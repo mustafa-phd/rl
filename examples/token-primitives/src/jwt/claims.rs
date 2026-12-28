@@ -500,12 +500,13 @@ pub fn validate_jwt_temporal_claims(
 
     if let Some(max_age) = policy.max_token_age_secs {
         let check_max = |lifetime_secs: u64| {
-            (lifetime_secs <= max_age)
-                .then_some(())
-                .ok_or(JwtError::TokenLifetimeExceeded {
+            if lifetime_secs > max_age {
+                return Err(JwtError::TokenLifetimeExceeded {
                     lifetime_secs,
                     max_token_age_secs: max_age,
-                })
+                });
+            }
+            Ok(())
         };
         if let Some(iat) = claims.iat {
             check_max(claims.exp.saturating_sub(iat))?;

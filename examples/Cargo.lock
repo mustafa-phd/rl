@@ -1609,6 +1609,7 @@ dependencies = [
  "redact-primitives",
  "redb",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "secret-primitives",
  "serde",
@@ -1642,6 +1643,7 @@ dependencies = [
  "media-primitives",
  "redact-primitives",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "secret-primitives",
  "serde",
@@ -1663,6 +1665,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "tracing",
  "tracing-subscriber",
@@ -1688,7 +1691,9 @@ dependencies = [
  "hmac",
  "ml-dsa",
  "ml-kem",
+ "quic-varint-primitives",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "secret-primitives",
  "serde",
@@ -1714,6 +1719,7 @@ dependencies = [
  "secret-primitives",
  "serde_json",
  "sha2 0.11.3",
+ "subtle",
  "token-primitives",
 ]
 
@@ -1722,6 +1728,7 @@ name = "level-10-nostd"
 version = "0.1.0"
 dependencies = [
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "stack-buf-primitives",
 ]
@@ -1733,6 +1740,7 @@ dependencies = [
  "ed25519-dalek",
  "rcgen",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "rustls",
  "rustls-pki-types",
@@ -1755,6 +1763,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "secret-primitives",
  "stack-buf-primitives",
@@ -2347,6 +2356,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "quic-varint-primitives"
+version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2504,6 +2521,10 @@ dependencies = [
 
 [[package]]
 name = "rl-alloc-counter"
+version = "0.1.0"
+
+[[package]]
+name = "rl-snippet-harness"
 version = "0.1.0"
 
 [[package]]

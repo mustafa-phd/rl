@@ -211,12 +211,18 @@ fn demo_injection_and_uploads() -> DemoResult {
     ];
     let png_fmt = validate_image_upload(&minimal_png, 1024)?;
     let synthetic_jpeg = [
-        0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', b'S', b'!',
-        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE1, 0x00, 0x0C, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', b'S',
+        b'!', // APP1 EXIF
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+        0x00, // SOF0 1x1
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, // SOS + scan byte
+        0xFF, 0xD9, // EOI
     ];
+    let jpg_fmt = validate_image_upload(&synthetic_jpeg, 1024)?;
     let stripped_jpeg = strip_jpeg_exif_metadata(&synthetic_jpeg)?;
     println!(
-        "4) Injection: sql='{}', path={}, html='{}', upload={png_fmt:?}, jpeg_exif_stripped={}B",
+        "4) Injection: sql='{}', path={}, html='{}', upload={png_fmt:?}/{jpg_fmt:?}, jpeg_exif_stripped={}B",
         order.to_sql(),
         safe_path.display(),
         escaped,

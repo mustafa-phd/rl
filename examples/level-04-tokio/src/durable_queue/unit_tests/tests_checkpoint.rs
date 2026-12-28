@@ -170,16 +170,17 @@ async fn extract_checkpoint_data_shares_dead_letter_last_error_arc() {
             .find(|rec| rec.id == job_id)
             .expect("checkpoint dead-letter job");
 
-        let (
-            JobStatus::DeadLetter {
-                last_error: stored_err,
-            },
-            JobStatus::DeadLetter {
-                last_error: cloned_err,
-            },
-        ) = (&stored_rec.status, &cloned_rec.status)
+        let JobStatus::DeadLetter {
+            last_error: stored_err,
+        } = &stored_rec.status
         else {
-            panic!("expected DeadLetter status in both store and checkpoint");
+            panic!("expected DeadLetter status in store");
+        };
+        let JobStatus::DeadLetter {
+            last_error: cloned_err,
+        } = &cloned_rec.status
+        else {
+            panic!("expected DeadLetter status in checkpoint");
         };
         assert!(
             Arc::ptr_eq(&err_arc, stored_err),

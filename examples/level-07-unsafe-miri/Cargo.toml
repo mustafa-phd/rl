@@ -8,9 +8,11 @@ publish.workspace = true
 
 [build-dependencies]
 cc = { workspace = true }
+rl-snippet-harness = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -20,9 +20,13 @@ thiserror = { workspace = true }
 token-primitives = { workspace = true }
 zeroize = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 rcgen = { workspace = true }
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -11,16 +11,20 @@
 //! - Strict two-pass metadata stripping for PNG, JPEG, and WebP (`strip_image_metadata`).
 
 mod jpeg;
+mod pdf;
 mod png;
 mod polyglot;
 mod webp;
 
 use thiserror::Error;
 
-pub use crate::jpeg::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
+pub use crate::jpeg::{
+    has_jpeg_exif_metadata, has_jpeg_exif_metadata_with_limits, strip_jpeg_exif_metadata,
+    strip_jpeg_exif_metadata_with_limits,
+};
 pub use crate::png::crc32_ieee;
 pub use crate::polyglot::contains_html_polyglot;
-pub use crate::webp::strip_webp_metadata;
+pub use crate::webp::{strip_webp_metadata, strip_webp_metadata_with_limits};
 
 /// Default maximum permitted size for either image dimension (width or height) in pixels.
 pub const DEFAULT_MAX_IMAGE_DIMENSION: u32 = 16_384;
@@ -77,7 +81,7 @@ impl MediaFormat {
             Some(Self::Jpeg)
         } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
             Some(Self::Webp)
-        } else if data.starts_with(b"%PDF-") {
+        } else if data.starts_with(pdf::PDF_MAGIC) {
             Some(Self::Pdf)
         } else {
             None
@@ -144,6 +148,19 @@ impl MediaLimits {
     /// Whether JPEG framing requires an `SOS` (`0xFF 0xDA`) marker before `EOI`.
     pub const fn require_jpeg_sos(&self) -> bool {
         self.require_jpeg_sos
+    }
+
+    pub(crate) fn check_payload_size(&self, bytes: &[u8]) -> Result<(), MediaValidationError> {
+        if bytes.is_empty() {
+            return Err(MediaValidationError::EmptyPayload);
+        }
+        if bytes.len() > self.max_bytes {
+            return Err(MediaValidationError::PayloadTooLarge {
+                actual: bytes.len(),
+                max: self.max_bytes,
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn check_dimensions(
@@ -218,6 +235,7 @@ pub struct ValidatedMedia<'a> {
     format: MediaFormat,
     bytes: &'a [u8],
     dimensions: Option<(u32, u32)>,
+    limits: MediaLimits,
 }
 
 impl<'a> ValidatedMedia<'a> {
@@ -239,6 +257,17 @@ impl<'a> ValidatedMedia<'a> {
     /// Returns verified `(width, height)` for image formats, or `None` for PDFs.
     pub const fn dimensions(&self) -> Option<(u32, u32)> {
         self.dimensions
+    }
+
+    /// Returns the [`MediaLimits`] enforced when this witness was constructed.
+    pub const fn limits(&self) -> MediaLimits {
+        self.limits
+    }
+
+    /// Strips metadata from this validated media payload under the exact [`MediaLimits`]
+    /// captured when this witness was validated.
+    pub fn strip_metadata(&self) -> Result<Vec<u8>, MediaValidationError> {
+        strip_image_metadata_with_limits(self.format, self.bytes, self.limits)
     }
 }
 
@@ -267,31 +296,26 @@ pub enum MediaValidationError {
     MalformedJpeg,
     #[error("malformed WebP RIFF container framing")]
     MalformedWebp,
+    #[error("malformed PDF container framing")]
+    MalformedPdf,
     #[error("image dimensions exceed maximum allowed pixel budget (Pixel Flood)")]
     ImageDimensionsExceeded,
-    #[error("uploaded image contains disallowed HTML/SVG/script polyglot signature")]
+    #[error("uploaded media contains disallowed HTML/SVG/script polyglot signature")]
     PolyglotRejected,
 }
 
 /// Validates raw media bytes (without a filename) against `allowed` formats and `limits`.
 ///
 /// Enforces non-empty bounded size, magic-byte detection, allowlist membership, strict
-/// binary container framing, pixel-flood dimension bounds, and zero-allocation HTML/SVG
-/// polyglot rejection on image payloads.
+/// binary container framing (including PDF header, body, `startxref`, and `%%EOF`),
+/// pixel-flood dimension bounds, and zero-allocation HTML/SVG polyglot rejection across
+/// all allowed formats.
 pub fn validate_payload(
     bytes: &[u8],
     allowed: &[MediaFormat],
     limits: MediaLimits,
 ) -> Result<(MediaFormat, Option<(u32, u32)>), MediaValidationError> {
-    if bytes.is_empty() {
-        return Err(MediaValidationError::EmptyPayload);
-    }
-    if bytes.len() > limits.max_bytes {
-        return Err(MediaValidationError::PayloadTooLarge {
-            actual: bytes.len(),
-            max: limits.max_bytes,
-        });
-    }
+    limits.check_payload_size(bytes)?;
 
     let format =
         MediaFormat::sniff_magic_bytes(bytes).ok_or(MediaValidationError::UnsupportedFormat)?;
@@ -303,10 +327,13 @@ pub fn validate_payload(
         MediaFormat::Png => Some(png::validate_png_framing(bytes, limits)?),
         MediaFormat::Jpeg => Some(jpeg::validate_jpeg_framing(bytes, limits)?),
         MediaFormat::Webp => Some(webp::validate_webp_framing(bytes, limits)?),
-        MediaFormat::Pdf => None,
+        MediaFormat::Pdf => {
+            pdf::validate_pdf_framing(bytes, limits)?;
+            None
+        }
     };
 
-    if format.is_image() && contains_html_polyglot(bytes) {
+    if contains_html_polyglot(bytes) {
         return Err(MediaValidationError::PolyglotRejected);
     }
 
@@ -320,8 +347,8 @@ pub fn validate_payload(
 /// 2. [`SafeFilename::parse`] against path traversal and control bytes.
 /// 3. Magic-byte detection and `allowed` format allowlist.
 /// 4. Optional `declared_content_type` base MIME parity.
-/// 5. Strict container framing, pixel-flood dimension bounds, and zero-allocation
-///    HTML/SVG polyglot rejection on images.
+/// 5. Strict container framing (PNG, JPEG, WebP, and PDF), pixel-flood dimension bounds,
+///    and zero-allocation HTML/SVG polyglot rejection across all allowed formats.
 pub fn validate_media<'a>(
     filename: &'a str,
     declared_content_type: Option<&str>,
@@ -329,15 +356,7 @@ pub fn validate_media<'a>(
     allowed: &[MediaFormat],
     limits: MediaLimits,
 ) -> Result<ValidatedMedia<'a>, MediaValidationError> {
-    if bytes.is_empty() {
-        return Err(MediaValidationError::EmptyPayload);
-    }
-    if bytes.len() > limits.max_bytes {
-        return Err(MediaValidationError::PayloadTooLarge {
-            actual: bytes.len(),
-            max: limits.max_bytes,
-        });
-    }
+    limits.check_payload_size(bytes)?;
 
     let safe_filename = SafeFilename::parse(filename)?;
     let format =
@@ -357,10 +376,13 @@ pub fn validate_media<'a>(
         MediaFormat::Png => Some(png::validate_png_framing(bytes, limits)?),
         MediaFormat::Jpeg => Some(jpeg::validate_jpeg_framing(bytes, limits)?),
         MediaFormat::Webp => Some(webp::validate_webp_framing(bytes, limits)?),
-        MediaFormat::Pdf => None,
+        MediaFormat::Pdf => {
+            pdf::validate_pdf_framing(bytes, limits)?;
+            None
+        }
     };
 
-    if format.is_image() && contains_html_polyglot(bytes) {
+    if contains_html_polyglot(bytes) {
         return Err(MediaValidationError::PolyglotRejected);
     }
 
@@ -369,6 +391,7 @@ pub fn validate_media<'a>(
         format,
         bytes,
         dimensions,
+        limits,
     })
 }
 
@@ -387,6 +410,7 @@ pub fn strip_image_metadata_with_limits(
     bytes: &[u8],
     limits: MediaLimits,
 ) -> Result<Vec<u8>, MediaValidationError> {
+    limits.check_payload_size(bytes)?;
     match format {
         MediaFormat::Png => png::strip_png_metadata(bytes, limits),
         MediaFormat::Jpeg => jpeg::strip_jpeg_metadata(bytes, limits),

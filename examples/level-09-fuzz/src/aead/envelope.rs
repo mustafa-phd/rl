@@ -131,24 +131,12 @@ fn fuzz_raw_untrusted_envelope(
     // تمرير مظروف SealedEnvelope خام غير موثوق مبني مباشرةً من Unstructured للتحقق من
     // رفض الأطوال والبيانات الوصفية التالفة مغلقًا على الفشل دون أي panic!
     let mut u_raw = Unstructured::new(data);
-    let (
-        Ok(match_mode),
-        Ok([kek_slot_raw, kek_ver_raw]),
-        Ok(raw_nonce),
-        Ok(raw_commit),
-        Ok(wrapped_mode),
-        Ok(raw_max_pt),
-    ) = (
-        u_raw.arbitrary::<u8>(),
-        u_raw.arbitrary::<[u32; 2]>(),
-        u_raw.arbitrary::<[u8; 12]>(),
-        u_raw.arbitrary::<[u8; 32]>(),
-        u_raw.arbitrary::<u8>(),
-        u_raw.arbitrary::<u16>(),
-    )
-    else {
-        return None;
-    };
+    let match_mode = u_raw.arbitrary::<u8>().ok()?;
+    let [kek_slot_raw, kek_ver_raw] = u_raw.arbitrary::<[u32; 2]>().ok()?;
+    let raw_nonce = u_raw.arbitrary::<[u8; 12]>().ok()?;
+    let raw_commit = u_raw.arbitrary::<[u8; 32]>().ok()?;
+    let wrapped_mode = u_raw.arbitrary::<u8>().ok()?;
+    let raw_max_pt = u_raw.arbitrary::<u16>().ok()?;
 
     let kek_slot = kek_slot_raw.max(1);
     let kek_ver = kek_ver_raw.max(1);
@@ -243,22 +231,22 @@ pub fn fuzz_raw_untrusted_envelope_with_outcome(
 /// يتحقق من دورة الختم والفتح (Wrap-Before-Encrypt) ومن رفض كل طفرات العبث بالمظروف أو `KMS`.
 pub fn fuzz_envelope_encryption(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (
-        Ok(master_secret),
-        Ok(slot_id),
-        Ok(key_version),
-        Ok(mutation),
-        Ok(record_id),
-        Ok(plaintext),
-    ) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<u32>(),
-        u.arbitrary::<u32>(),
-        u.arbitrary::<EnvelopeMutation>(),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 512),
-    )
-    else {
+    let Ok(master_secret) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(slot_id) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(key_version) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<EnvelopeMutation>() else {
+        return;
+    };
+    let Ok(record_id) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
         return;
     };
 

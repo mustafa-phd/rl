@@ -170,3 +170,46 @@ fn upload_rejects_forged_jpeg_polyglots_trailing_eoi_and_pixel_flood() {
         Err(UploadError::ImageDimensionsExceeded)
     );
 }
+
+#[test]
+fn upload_validates_pdf_framing_rejects_truncated_and_polyglot_pdfs_and_exposes_strippers() {
+    let pdf_policy = UploadPolicy::new(4096, &[AllowedMime::Pdf]);
+    let valid_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n0\n%%EOF\n";
+    let validated = validate_upload(
+        "report.pdf",
+        Some("application/pdf"),
+        valid_pdf,
+        &pdf_policy,
+    )
+    .unwrap();
+    assert_eq!(validated.mime(), AllowedMime::Pdf);
+
+    // Truncated %PDF- stub must be rejected as MalformedContainer
+    assert_eq!(
+        validate_upload(
+            "stub.pdf",
+            Some("application/pdf"),
+            b"%PDF-1.7\n",
+            &pdf_policy
+        ),
+        Err(UploadError::MalformedContainer)
+    );
+
+    // PDF with embedded HTML/script polyglot must be rejected
+    let polyglot_pdf =
+        b"%PDF-1.7\n1 0 obj\n(<script>alert(1)</script>)\nendobj\nstartxref\n0\n%%EOF\n";
+    assert_eq!(
+        validate_upload(
+            "polyglot.pdf",
+            Some("application/pdf"),
+            polyglot_pdf,
+            &pdf_policy,
+        ),
+        Err(UploadError::PolyglotRejected)
+    );
+
+    // Re-exported metadata stripping facade works directly from level_05_web_db::uploads
+    let png = minimal_valid_png(4, 4);
+    let stripped = strip_image_metadata(MediaFormat::Png, &png).unwrap();
+    assert_eq!(stripped, png);
+}

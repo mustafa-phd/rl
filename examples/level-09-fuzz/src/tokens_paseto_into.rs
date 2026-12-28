@@ -1,14 +1,58 @@
 //! أهداف الاختبار العشوائي لواجهات `PASETO v4.local` الصفرية التخصيص (`*_into`)
 //! ومسار التراجع إلى الكومة (`PasetoScratchBuf::Heap`) و [`secret_primitives::MinLenSecret::try_new`].
 
+use std::fmt::{self, Write as _};
+
 use crate::take_bounded_bytes;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
-use secret_primitives::{MinLenSecret, MinLenSecretError};
+use secret_primitives::{MinLenSecret, MinLenSecretError, SecretStr};
+use subtle::ConstantTimeEq;
 use token_primitives::{
     PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError, open_paseto_v4_local,
     open_paseto_v4_local_into, seal_paseto_v4_local, seal_paseto_v4_local_into,
 };
+
+struct StackFmtBuf {
+    buf: [u8; 32],
+    len: usize,
+}
+
+impl StackFmtBuf {
+    const fn new() -> Self {
+        Self {
+            buf: [0u8; 32],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).expect("stack fmt buffer holds valid UTF-8")
+    }
+}
+
+impl fmt::Write for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len.checked_add(bytes.len()).ok_or(fmt::Error)?;
+        if end > self.buf.len() {
+            return Err(fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn assert_secret_str_redacted(secret: SecretStr<'_>) {
+    let mut dbg_buf = StackFmtBuf::new();
+    write!(dbg_buf, "{secret:?}").expect("Debug output of SecretStr fits in stack buffer");
+    assert_eq!(dbg_buf.as_str(), "[REDACTED]");
+
+    let mut disp_buf = StackFmtBuf::new();
+    write!(disp_buf, "{secret}").expect("Display output of SecretStr fits in stack buffer");
+    assert_eq!(disp_buf.as_str(), "[REDACTED]");
+}
 
 /// الحد الأقصى لطول النص الصريح الذي يبقي جسم `PASETO v4.local` المفكوك داخل المكدس (`2048 - 64`).
 pub const PASETO_STACK_MAX_PLAINTEXT_LEN: usize = 2048 - 64;
@@ -62,14 +106,14 @@ pub(crate) fn assert_open_into_writes_zero_bytes_on_mac_failure(
     );
 }
 
-fn check_seal_into_buffer_sizing(
+fn check_seal_into_buffer_sizing<'a>(
     key: &PasetoLocalKey,
     nonce: [u8; tokens::PASETO_V4_LOCAL_NONCE_LEN],
     plaintext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],
-    token_buf: &mut [u8],
-) -> usize {
+    token_buf: &'a mut [u8],
+) -> SecretStr<'a> {
     let required_tok_len = expected_paseto_token_len(plaintext.len(), footer.len());
     assert!(token_buf.len() >= required_tok_len + 16);
 
@@ -94,17 +138,21 @@ fn check_seal_into_buffer_sizing(
     }
 
     // 2) مخزن بالحجم الدقيق (exact) يختم بنجاح
-    let exact_len = seal_paseto_v4_local_into(
-        key,
-        PasetoLocalOutboundNonce::from_bytes(nonce),
-        plaintext,
-        footer,
-        implicit_assertion,
-        &mut token_buf[..required_tok_len],
-    )
-    .expect("exact output buffer must succeed for seal_paseto_v4_local_into")
-    .len();
-    assert_eq!(exact_len, required_tok_len);
+    let exact_len = {
+        let exact_secret = seal_paseto_v4_local_into(
+            key,
+            PasetoLocalOutboundNonce::from_bytes(nonce),
+            plaintext,
+            footer,
+            implicit_assertion,
+            &mut token_buf[..required_tok_len],
+        )
+        .expect("exact output buffer must succeed for seal_paseto_v4_local_into");
+        assert_eq!(exact_secret.len(), required_tok_len);
+        assert!(!exact_secret.is_empty());
+        assert_secret_str_redacted(exact_secret);
+        exact_secret.len()
+    };
 
     // 3) مخزن أكبر من المطلوب (oversized) يترك البايتات اللاحقة سليمة تمامًا
     let oversized_len = required_tok_len + 16;
@@ -125,7 +173,20 @@ fn check_seal_into_buffer_sizing(
             .iter()
             .all(|&b| b == TOKEN_SENTINEL)
     );
-    required_tok_len
+
+    // 4) إعادة الختم في الشريحة الدقيقة لإرجاع SecretStr<'a> دون إعادة تحليل يدوية عبر from_utf8
+    let sealed_secret = seal_paseto_v4_local_into(
+        key,
+        PasetoLocalOutboundNonce::from_bytes(nonce),
+        plaintext,
+        footer,
+        implicit_assertion,
+        &mut token_buf[..required_tok_len],
+    )
+    .expect("final exact seal_paseto_v4_local_into must succeed");
+    assert_eq!(sealed_secret.len(), required_tok_len);
+    assert_secret_str_redacted(sealed_secret);
+    sealed_secret
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -141,113 +202,121 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
 ) {
     assert!(pt_buf.len() >= plaintext.len() + 16);
     assert!(footer_buf.len() >= footer.len() + 16);
-    let required_tok_len =
-        check_seal_into_buffer_sizing(key, nonce, plaintext, footer, implicit_assertion, token_buf);
-    let token_str = std::str::from_utf8(&token_buf[..required_tok_len])
-        .expect("sealed PASETO token must be valid ASCII UTF-8");
-
-    // 4) open_paseto_v4_local_into مع مخازن ناقصة (plaintext أو footer) يُرفض دون كتابة
-    if !plaintext.is_empty() {
-        pt_buf[..plaintext.len()].fill(PT_SENTINEL);
-        footer_buf[..footer.len()].fill(FOOTER_SENTINEL);
-        let err = open_paseto_v4_local_into(
+    let required_tok_len = {
+        let token_secret = check_seal_into_buffer_sizing(
             key,
-            token_str,
+            nonce,
+            plaintext,
+            footer,
             implicit_assertion,
-            &mut pt_buf[..plaintext.len() - 1],
-            &mut footer_buf[..footer.len()],
-        )
-        .unwrap_err();
-        assert_eq!(
-            err,
-            PrimitiveError::OutputBufferTooSmall {
-                required: plaintext.len(),
-                actual: plaintext.len() - 1,
-            }
+            token_buf,
         );
-        assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
-        assert!(
-            footer_buf[..footer.len()]
-                .iter()
-                .all(|&b| b == FOOTER_SENTINEL)
-        );
-    }
-    if !footer.is_empty() {
-        pt_buf[..plaintext.len()].fill(PT_SENTINEL);
-        footer_buf[..footer.len()].fill(FOOTER_SENTINEL);
-        let err = open_paseto_v4_local_into(
+        let token_str = token_secret.expose_secret();
+
+        // 4) open_paseto_v4_local_into مع مخازن ناقصة (plaintext أو footer) يُرفض دون كتابة
+        if !plaintext.is_empty() {
+            pt_buf[..plaintext.len()].fill(PT_SENTINEL);
+            footer_buf[..footer.len()].fill(FOOTER_SENTINEL);
+            let err = open_paseto_v4_local_into(
+                key,
+                token_str,
+                implicit_assertion,
+                &mut pt_buf[..plaintext.len() - 1],
+                &mut footer_buf[..footer.len()],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                PrimitiveError::OutputBufferTooSmall {
+                    required: plaintext.len(),
+                    actual: plaintext.len() - 1,
+                }
+            );
+            assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
+            assert!(
+                footer_buf[..footer.len()]
+                    .iter()
+                    .all(|&b| b == FOOTER_SENTINEL)
+            );
+        }
+        if !footer.is_empty() {
+            pt_buf[..plaintext.len()].fill(PT_SENTINEL);
+            footer_buf[..footer.len()].fill(FOOTER_SENTINEL);
+            let err = open_paseto_v4_local_into(
+                key,
+                token_str,
+                implicit_assertion,
+                &mut pt_buf[..plaintext.len()],
+                &mut footer_buf[..footer.len() - 1],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                PrimitiveError::OutputBufferTooSmall {
+                    required: footer.len(),
+                    actual: footer.len() - 1,
+                }
+            );
+            assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
+            assert!(
+                footer_buf[..footer.len()]
+                    .iter()
+                    .all(|&b| b == FOOTER_SENTINEL)
+            );
+        }
+
+        // 5) مخازن دقيقة (exact) ومخازن أكبر من المطلوب (oversized) في open_paseto_v4_local_into
+        let (opened_pt, opened_footer) = open_paseto_v4_local_into(
             key,
             token_str,
             implicit_assertion,
             &mut pt_buf[..plaintext.len()],
-            &mut footer_buf[..footer.len() - 1],
+            &mut footer_buf[..footer.len()],
         )
-        .unwrap_err();
-        assert_eq!(
-            err,
-            PrimitiveError::OutputBufferTooSmall {
-                required: footer.len(),
-                actual: footer.len() - 1,
-            }
-        );
-        assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
+        .expect("exact output buffers must open sealed PASETO v4.local token");
+        assert_eq!(opened_pt, plaintext);
+        assert_eq!(opened_footer, footer);
+
+        pt_buf[..plaintext.len() + 16].fill(PT_SENTINEL);
+        footer_buf[..footer.len() + 16].fill(FOOTER_SENTINEL);
+        let (ov_pt_len, ov_footer_len) = {
+            let (ov_pt, ov_footer) = open_paseto_v4_local_into(
+                key,
+                token_str,
+                implicit_assertion,
+                &mut pt_buf[..plaintext.len() + 16],
+                &mut footer_buf[..footer.len() + 16],
+            )
+            .expect("oversized output buffers must open sealed PASETO v4.local token");
+            assert_eq!(ov_pt, plaintext);
+            assert_eq!(ov_footer, footer);
+            (ov_pt.len(), ov_footer.len())
+        };
         assert!(
-            footer_buf[..footer.len()]
+            pt_buf[ov_pt_len..plaintext.len() + 16]
+                .iter()
+                .all(|&b| b == PT_SENTINEL)
+        );
+        assert!(
+            footer_buf[ov_footer_len..footer.len() + 16]
                 .iter()
                 .all(|&b| b == FOOTER_SENTINEL)
         );
-    }
 
-    // 5) مخازن دقيقة (exact) ومخازن أكبر من المطلوب (oversized) في open_paseto_v4_local_into
-    let (opened_pt, opened_footer) = open_paseto_v4_local_into(
-        key,
-        token_str,
-        implicit_assertion,
-        &mut pt_buf[..plaintext.len()],
-        &mut footer_buf[..footer.len()],
-    )
-    .expect("exact output buffers must open sealed PASETO v4.local token");
-    assert_eq!(opened_pt, plaintext);
-    assert_eq!(opened_footer, footer);
-
-    pt_buf[..plaintext.len() + 16].fill(PT_SENTINEL);
-    footer_buf[..footer.len() + 16].fill(FOOTER_SENTINEL);
-    let (ov_pt_len, ov_footer_len) = {
-        let (ov_pt, ov_footer) = open_paseto_v4_local_into(
+        // 6) فشل MAC عبر عبث بالادعاء الضمني أو بايت من الرمز لا يكتب أي بايت في المخرجات
+        let mut bad_assertion = [0u8; 129];
+        let bad_len = implicit_assertion.len().min(128);
+        bad_assertion[..bad_len].copy_from_slice(&implicit_assertion[..bad_len]);
+        bad_assertion[bad_len] = 0xFF;
+        assert_open_into_writes_zero_bytes_on_mac_failure(
             key,
             token_str,
-            implicit_assertion,
+            &bad_assertion[..bad_len + 1],
             &mut pt_buf[..plaintext.len() + 16],
             &mut footer_buf[..footer.len() + 16],
-        )
-        .expect("oversized output buffers must open sealed PASETO v4.local token");
-        assert_eq!(ov_pt, plaintext);
-        assert_eq!(ov_footer, footer);
-        (ov_pt.len(), ov_footer.len())
+        );
+        token_secret.len()
     };
-    assert!(
-        pt_buf[ov_pt_len..plaintext.len() + 16]
-            .iter()
-            .all(|&b| b == PT_SENTINEL)
-    );
-    assert!(
-        footer_buf[ov_footer_len..footer.len() + 16]
-            .iter()
-            .all(|&b| b == FOOTER_SENTINEL)
-    );
-
-    // 6) فشل MAC عبر عبث بالادعاء الضمني أو بايت من الرمز لا يكتب أي بايت في المخرجات
-    let mut bad_assertion = [0u8; 129];
-    let bad_len = implicit_assertion.len().min(128);
-    bad_assertion[..bad_len].copy_from_slice(&implicit_assertion[..bad_len]);
-    bad_assertion[bad_len] = 0xFF;
-    assert_open_into_writes_zero_bytes_on_mac_failure(
-        key,
-        token_str,
-        &bad_assertion[..bad_len + 1],
-        &mut pt_buf[..plaintext.len() + 16],
-        &mut footer_buf[..footer.len() + 16],
-    );
 
     let flip_pos = tokens::PASETO_V4_LOCAL_HEADER.len() + 4;
     let orig = token_buf[flip_pos];
@@ -267,12 +336,16 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
 /// يمرّن مسار المكدس صفري التخصيص لـ `seal_paseto_v4_local_into` و `open_paseto_v4_local_into`.
 pub(crate) fn fuzz_paseto_into_stack_path(data: &[u8], paseto_key: &PasetoLocalKey) {
     let mut u = Unstructured::new(data);
-    let (Ok(nonce), Ok(plaintext), Ok(footer), Ok(implicit_assertion)) = (
-        u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>(),
-        take_bounded_bytes(&mut u, 256),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 128),
-    ) else {
+    let Ok(nonce) = u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(footer) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(implicit_assertion) = take_bounded_bytes(&mut u, 128) else {
         return;
     };
     let mut token_buf = [0u8; 768];
@@ -385,11 +458,45 @@ fn fuzz_paseto_heap_spillover(data: &[u8], paseto_key: &PasetoLocalKey) {
     assert_eq!(opened_footer.as_slice(), footer.as_slice());
 }
 
+fn fuzz_secret_str_invariants(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let raw = take_bounded_bytes(&mut u, 128).unwrap_or(data);
+    // تحويل البايتات العشوائية إلى نص ASCII صالح دون تخصيص خارج السلسلة المحدودة
+    let mut ascii_buf = [0u8; 128];
+    let len = raw.len().min(ascii_buf.len());
+    for i in 0..len {
+        ascii_buf[i] = b'!' + (raw[i] % 94);
+    }
+    let text = std::str::from_utf8(&ascii_buf[..len]).expect("printable ASCII is valid UTF-8");
+    let secret = SecretStr::new(text);
+    assert_eq!(secret.expose_secret(), text);
+    assert_eq!(secret.len(), text.len());
+    assert_eq!(secret.is_empty(), text.is_empty());
+    assert_secret_str_redacted(secret);
+    assert!(bool::from(secret.ct_eq(&SecretStr::new(text))));
+
+    if len > 0 {
+        let mut mutated_buf = ascii_buf;
+        let flip_idx = usize::from(raw[0]) % len;
+        mutated_buf[flip_idx] = if mutated_buf[flip_idx] == b'!' {
+            b'"'
+        } else {
+            b'!'
+        };
+        let mutated_text =
+            std::str::from_utf8(&mutated_buf[..len]).expect("mutated ASCII is valid UTF-8");
+        assert!(!bool::from(secret.ct_eq(&SecretStr::new(mutated_text))));
+    } else {
+        assert!(!bool::from(secret.ct_eq(&SecretStr::new("x"))));
+    }
+}
+
 /// هدف الاختبار العشوائي الموحّد لواجهات `PASETO v4.local` (`*_into`)، ومسار التراجع إلى الكومة
-/// (`PasetoScratchBuf::Heap`)، وبناء [`MinLenSecret::try_new`] عبر الحدود الدنيا والقصوى.
+/// (`PasetoScratchBuf::Heap`)، وبناء [`MinLenSecret::try_new`]، وثوابت [`SecretStr`].
 pub fn fuzz_paseto_v4_local_into_and_min_len_secret(data: &[u8]) {
     let paseto_key = PasetoLocalKey::new([0x77u8; 32]);
     fuzz_paseto_into_stack_path(data, &paseto_key);
     fuzz_paseto_heap_spillover(data, &paseto_key);
     fuzz_min_len_secret_boundaries(data);
+    fuzz_secret_str_invariants(data);
 }

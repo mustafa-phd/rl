@@ -82,12 +82,18 @@
 //!    مملوكًا ولا تسقط قيود `Send`/`Sync` غير المقصودة على [`KeyBlinder`] أو [`KeyedTtlStore`].
 
 mod blinder;
+mod idempotency;
 mod session;
 mod store;
 
 #[doc(hidden)]
 pub use self::blinder::KeyDomainSeal;
 pub use self::blinder::{BlindedKey, DomainTag, KeyBlinder, KeyDomain, KeyInput, domain_bytes_eq};
+pub use self::idempotency::{
+    DEFAULT_COMPLETED_TTL_SECS, DEFAULT_INFLIGHT_TTL_SECS, DEFAULT_MAX_COMPLETED_IDEMPOTENCY,
+    DEFAULT_MAX_INFLIGHT_IDEMPOTENCY, IdempotencyConfig, IdempotencyDecision, IdempotencyError,
+    IdempotencyLease, IdempotencyStore,
+};
 pub use self::session::{
     AuthIssuer, BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
     SessionRegistryError, SessionVerifier, current_unix_timestamp,

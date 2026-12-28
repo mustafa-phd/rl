@@ -525,7 +525,10 @@ fn validate_h2_downgrade_completeness(
         }
     } else {
         // RFC 9113 §8.3.1: جميع الطلبات غير CONNECT تتطلب :method و :scheme (`http`/`https`) و :path
-        let (Some(scheme), Some(path)) = (state.scheme, state.path) else {
+        let Some(scheme) = state.scheme else {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        };
+        let Some(path) = state.path else {
             return Err(SmugglingError::HttpSmugglingRejected);
         };
         if !matches!(scheme, "http" | "https") {

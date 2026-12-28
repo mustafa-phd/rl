@@ -411,8 +411,9 @@ impl LoginRateLimiter {
                     self.lockout_secs,
                 );
                 let exp = Self::entry_expires_at(&state, self.window_secs);
-                let (window_start, failures, locked_until) =
-                    (state.window_start, state.failures, state.locked_until);
+                let window_start = state.window_start;
+                let failures = state.failures;
+                let locked_until = state.locked_until;
                 if vac.insert(state, exp).is_err() {
                     self.prune_expired(now_unix);
                     if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {

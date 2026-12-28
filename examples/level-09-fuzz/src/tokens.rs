@@ -199,7 +199,10 @@ fn fuzz_tokens_with_scratch(
         assert!(!norm_typ.is_empty() && !norm_typ.contains('/'));
     }
     if token_primitives::validate_safe_kid(text).is_ok() {
-        assert!(!text.is_empty() && text != "." && text.len() <= 128 && !text.contains(".."));
+        assert!(!text.is_empty());
+        assert_ne!(text, ".");
+        assert!(text.len() <= 128);
+        assert!(!text.contains(".."));
     }
 
     let allowlist_policy =
@@ -478,12 +481,16 @@ fn fuzz_eddsa_claims_hook_roundtrip(
 /// هدف اختبار عشوائي مخصَّص لخطافات المطالبات المستعارة (`JwtClaimsRef`) و`ValidatedJwtHeader::validate`.
 pub fn fuzz_jwt_claims_hooks(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (Ok(key_bytes), Ok(reject_jti), Ok(use_multi_aud), Ok(typ_sel)) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u8>(),
-    ) else {
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(reject_jti) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(use_multi_aud) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(typ_sel) = u.arbitrary::<u8>() else {
         return;
     };
     let sub = take_str(&mut u, 32);

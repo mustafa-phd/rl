@@ -316,8 +316,15 @@ fn png_framing_verifies_crc32_on_all_chunks_and_blocks_extended_html_polyglots()
 
 #[test]
 fn strip_jpeg_exif_metadata_rejects_short_and_non_soi_before_allocating() {
+    assert_eq!(
+        strip_jpeg_exif_metadata(&[]),
+        Err(InjectionError::InvalidUploadSize)
+    );
+    assert_eq!(
+        has_jpeg_exif_metadata(&[]),
+        Err(InjectionError::InvalidUploadSize)
+    );
     for invalid in [
-        &[][..],
         &[0xFF][..],
         &[0xFF, 0xD8][..],
         &[0xFF, 0xD8, 0xFF][..],
@@ -379,5 +386,45 @@ fn validate_image_upload_rejects_overflow_inducing_png_dimensions() {
     assert_eq!(
         validate_image_upload(&png_u32_max, 1024),
         Err(InjectionError::ImageDimensionsExceeded)
+    );
+}
+
+#[test]
+fn jpeg_upload_and_exif_helpers_reject_sos_less_streams_and_enforce_byte_limits() {
+    // SOI + SOF0(1x1) + EOI without SOS must be rejected identically across all three APIs.
+    let mut sos_less = vec![0xFF, 0xD8];
+    sos_less.extend_from_slice(&MINIMAL_SOF0);
+    sos_less.extend_from_slice(&[0xFF, 0xD9]);
+    assert_eq!(
+        validate_image_upload(&sos_less, 1024),
+        Err(InjectionError::MalformedJpeg)
+    );
+    assert_eq!(
+        has_jpeg_exif_metadata(&sos_less),
+        Err(InjectionError::MalformedJpeg)
+    );
+    assert_eq!(
+        strip_jpeg_exif_metadata(&sos_less),
+        Err(InjectionError::MalformedJpeg)
+    );
+
+    // Custom byte limit enforced by limit-aware EXIF helpers with InvalidUploadSize.
+    let mut valid_with_exif = vec![0xFF, 0xD8];
+    push_jpeg_segment(&mut valid_with_exif, 1, 0xE1, b"Exif\0\0GPS:secret");
+    valid_with_exif.extend_from_slice(&MINIMAL_SOF0);
+    valid_with_exif.extend_from_slice(&MINIMAL_SOS);
+    valid_with_exif.extend_from_slice(&[0xFF, 0xD9]);
+
+    let exact_limits = MediaLimits::new(valid_with_exif.len());
+    let tight_limits = MediaLimits::new(valid_with_exif.len() - 1);
+    assert!(has_jpeg_exif_metadata_with_limits(&valid_with_exif, exact_limits).unwrap());
+    assert!(strip_jpeg_exif_metadata_with_limits(&valid_with_exif, exact_limits).is_ok());
+    assert_eq!(
+        has_jpeg_exif_metadata_with_limits(&valid_with_exif, tight_limits),
+        Err(InjectionError::InvalidUploadSize)
+    );
+    assert_eq!(
+        strip_jpeg_exif_metadata_with_limits(&valid_with_exif, tight_limits),
+        Err(InjectionError::InvalidUploadSize)
     );
 }

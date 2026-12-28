@@ -74,24 +74,25 @@ pub(super) fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValida
     if u.len() < 40 {
         return;
     }
-    let (
-        Ok(sign_key_bytes),
-        Ok(kid_sel),
-        Ok(typ_sel),
-        Ok(has_nbf),
-        Ok(has_jti),
-        Ok(iat_offset),
-        Ok(raw_lifetime),
-    ) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<u8>(),
-        u.arbitrary::<u8>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u8>(),
-        u.arbitrary::<u16>(),
-    )
-    else {
+    let Ok(sign_key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(kid_sel) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(typ_sel) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(has_nbf) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(has_jti) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(iat_offset) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(raw_lifetime) = u.arbitrary::<u16>() else {
         return;
     };
 
@@ -367,7 +368,10 @@ pub(super) fn fuzz_encoding_and_safe_header(data: &[u8], text: &str) {
         return;
     }
     let mut u_hdr = Unstructured::new(data);
-    let (Ok(alg_sel), Ok(flags)) = (u_hdr.arbitrary::<u8>(), u_hdr.arbitrary::<u8>()) else {
+    let Ok(alg_sel) = u_hdr.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(flags) = u_hdr.arbitrary::<u8>() else {
         return;
     };
     let fuzzed_typ = take_str(&mut u_hdr, 32);

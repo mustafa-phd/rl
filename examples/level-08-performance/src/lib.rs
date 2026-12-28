@@ -273,7 +273,8 @@ pub fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
 /// الضرب النقطي الصديق للتحويل التلقائي (**Auto-Vectorization**) باستخدام `as_chunks::<8>()` و 8 مجمّعات.
 pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
+    let a = &a[..n];
+    let b = &b[..n];
 
     let mut acc = [0.0f32; 8];
     let (a_chunks, a_rem) = a.as_chunks::<8>();
@@ -293,7 +294,8 @@ pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
 /// الضرب النقطي باستخدام SIMD محمول على Rust المستقر عبر `wide::f32x8`.
 pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
+    let a = &a[..n];
+    let b = &b[..n];
 
     let mut acc = f32x8::ZERO;
     let (a_chunks, a_rem) = a.as_chunks::<8>();
@@ -415,7 +417,9 @@ fn add_slices_i32_neon(_token: simd_ops::NeonToken, a: &[i32], b: &[i32], out: &
 /// والأطوال غير المتساوية (`min(a.len(), b.len(), out.len())`)، وحالات الفيضان.
 pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
-    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
+    let a = &a[..n];
+    let b = &b[..n];
+    let out = &mut out[..n];
 
     simd_ops::dispatch_simd!(
         avx2: simd_ops::kernels::add_slices_i32_avx2,

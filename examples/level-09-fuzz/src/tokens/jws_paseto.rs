@@ -212,48 +212,27 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     Option<&'static str>,
     bool,
 )> {
-    let (
-        Ok(
-            [
-                alg_sel,
-                kid_sel,
-                typ_sel,
-                jku_sel,
-                x5u_sel,
-                crit_sel,
-                expected_typ_sel,
-            ],
-        ),
-        Ok(pin_kid),
-        Ok(allow_jku_hosts),
-        Ok(now_unix),
-        Ok(leeway_in_bounds),
-        Ok(raw_leeway),
-        Ok(use_separate_leeways),
-        Ok(iat_leeway_in_bounds),
-        Ok(raw_iat_leeway),
-        Ok(has_max_age),
-        Ok(max_age_in_bounds),
-        Ok(raw_max_age),
-        Ok(use_structured_claims),
-    ) = (
-        u.arbitrary::<[u8; 7]>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-    )
-    else {
-        return None;
-    };
+    let [
+        alg_sel,
+        kid_sel,
+        typ_sel,
+        jku_sel,
+        x5u_sel,
+        crit_sel,
+        expected_typ_sel,
+    ] = u.arbitrary::<[u8; 7]>().ok()?;
+    let pin_kid = u.arbitrary::<bool>().ok()?;
+    let allow_jku_hosts = u.arbitrary::<bool>().ok()?;
+    let now_unix = u.arbitrary::<u64>().ok()?;
+    let leeway_in_bounds = u.arbitrary::<bool>().ok()?;
+    let raw_leeway = u.arbitrary::<u64>().ok()?;
+    let use_separate_leeways = u.arbitrary::<bool>().ok()?;
+    let iat_leeway_in_bounds = u.arbitrary::<bool>().ok()?;
+    let raw_iat_leeway = u.arbitrary::<u64>().ok()?;
+    let has_max_age = u.arbitrary::<bool>().ok()?;
+    let max_age_in_bounds = u.arbitrary::<bool>().ok()?;
+    let raw_max_age = u.arbitrary::<u64>().ok()?;
+    let use_structured_claims = u.arbitrary::<bool>().ok()?;
 
     let presence = populate_fuzzed_jws_header_fields(
         u,
@@ -346,12 +325,16 @@ pub(super) fn fuzz_structured_paseto(
 ) {
     // 2) مسار PASETO v4.local الواعي بالبنية عبر Unstructured: يختم ويفتح ثم يتحقق من رفض العبث.
     let mut u = Unstructured::new(data);
-    let (Ok(nonce), Ok(plaintext), Ok(footer), Ok(implicit_assertion)) = (
-        u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>(),
-        take_bounded_bytes(&mut u, 256),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 128),
-    ) else {
+    let Ok(nonce) = u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(footer) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(implicit_assertion) = take_bounded_bytes(&mut u, 128) else {
         return;
     };
     let Ok(sealed) = tokens::seal_paseto_v4_local(

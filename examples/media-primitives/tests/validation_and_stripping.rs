@@ -3,8 +3,9 @@
 use media_primitives::{
     DEFAULT_MAX_IMAGE_DIMENSION, DEFAULT_MAX_IMAGE_PIXELS, MAX_FILENAME_LEN, MediaFormat,
     MediaLimits, MediaValidationError, SafeFilename, crc32_ieee, has_jpeg_exif_metadata,
-    strip_image_metadata, strip_jpeg_exif_metadata, strip_webp_metadata, validate_media,
-    validate_payload,
+    has_jpeg_exif_metadata_with_limits, strip_image_metadata, strip_image_metadata_with_limits,
+    strip_jpeg_exif_metadata, strip_jpeg_exif_metadata_with_limits, strip_webp_metadata,
+    strip_webp_metadata_with_limits, validate_media, validate_payload,
 };
 
 const MINIMAL_SOS: &[u8] = &[
@@ -185,11 +186,182 @@ fn valid_minimal_png_jpeg_webp_and_pdf_pass_validation_and_stripping() {
     .unwrap();
     assert_eq!(validated_vp8l.dimensions(), Some((64, 32)));
 
-    let pdf = b"%PDF-1.7\n1 0 obj\n";
+    let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Size 1 >>\nstartxref\n40\n%%EOF\n";
     let validated_pdf =
         validate_media("doc.pdf", Some("application/pdf"), pdf, &all, limits).unwrap();
     assert_eq!(validated_pdf.format(), MediaFormat::Pdf);
     assert_eq!(validated_pdf.dimensions(), None);
+    assert_eq!(
+        validated_pdf.strip_metadata(),
+        Err(MediaValidationError::UnsupportedFormat)
+    );
+}
+
+#[test]
+fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
+    let png = build_png(8, 8, &[(b"tEXt", b"Author\0alice")]);
+    let jpeg = build_jpeg(8, 8, &[(0xE1, b"Exif\0\0GPS:secret")]);
+    let webp = build_webp_vp8x(8, 8, 0x3C);
+
+    // Empty payloads must fail closed with EmptyPayload across all entrypoints.
+    for format in [
+        MediaFormat::Png,
+        MediaFormat::Jpeg,
+        MediaFormat::Webp,
+        MediaFormat::Pdf,
+    ] {
+        assert_eq!(
+            strip_image_metadata(format, &[]),
+            Err(MediaValidationError::EmptyPayload)
+        );
+        assert_eq!(
+            strip_image_metadata_with_limits(format, &[], MediaLimits::new(1024)),
+            Err(MediaValidationError::EmptyPayload)
+        );
+    }
+    assert_eq!(
+        has_jpeg_exif_metadata(&[]),
+        Err(MediaValidationError::EmptyPayload)
+    );
+    assert_eq!(
+        has_jpeg_exif_metadata_with_limits(&[], MediaLimits::new(1024)),
+        Err(MediaValidationError::EmptyPayload)
+    );
+    assert_eq!(
+        strip_jpeg_exif_metadata(&[]),
+        Err(MediaValidationError::EmptyPayload)
+    );
+    assert_eq!(
+        strip_jpeg_exif_metadata_with_limits(&[], MediaLimits::new(1024)),
+        Err(MediaValidationError::EmptyPayload)
+    );
+    assert_eq!(
+        strip_webp_metadata(&[]),
+        Err(MediaValidationError::EmptyPayload)
+    );
+    assert_eq!(
+        strip_webp_metadata_with_limits(&[], MediaLimits::new(1024)),
+        Err(MediaValidationError::EmptyPayload)
+    );
+
+    // Exact max_bytes passes; max_bytes - 1 fails with PayloadTooLarge.
+    let exact_png = MediaLimits::new(png.len());
+    let tight_png = MediaLimits::new(png.len() - 1);
+    assert!(strip_image_metadata_with_limits(MediaFormat::Png, &png, exact_png).is_ok());
+    assert_eq!(
+        strip_image_metadata_with_limits(MediaFormat::Png, &png, tight_png),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: png.len(),
+            max: png.len() - 1,
+        })
+    );
+
+    let exact_jpeg = MediaLimits::new(jpeg.len());
+    let tight_jpeg = MediaLimits::new(jpeg.len() - 1);
+    assert!(has_jpeg_exif_metadata_with_limits(&jpeg, exact_jpeg).unwrap());
+    assert_eq!(
+        has_jpeg_exif_metadata_with_limits(&jpeg, tight_jpeg),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: jpeg.len(),
+            max: jpeg.len() - 1,
+        })
+    );
+    assert!(strip_jpeg_exif_metadata_with_limits(&jpeg, exact_jpeg).is_ok());
+    assert_eq!(
+        strip_jpeg_exif_metadata_with_limits(&jpeg, tight_jpeg),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: jpeg.len(),
+            max: jpeg.len() - 1,
+        })
+    );
+    assert_eq!(
+        strip_image_metadata_with_limits(MediaFormat::Jpeg, &jpeg, tight_jpeg),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: jpeg.len(),
+            max: jpeg.len() - 1,
+        })
+    );
+
+    let exact_webp = MediaLimits::new(webp.len());
+    let tight_webp = MediaLimits::new(webp.len() - 1);
+    assert!(strip_webp_metadata_with_limits(&webp, exact_webp).is_ok());
+    assert_eq!(
+        strip_webp_metadata_with_limits(&webp, tight_webp),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: webp.len(),
+            max: webp.len() - 1,
+        })
+    );
+    assert_eq!(
+        strip_image_metadata_with_limits(MediaFormat::Webp, &webp, tight_webp),
+        Err(MediaValidationError::PayloadTooLarge {
+            actual: webp.len(),
+            max: webp.len() - 1,
+        })
+    );
+
+    // Witness-bound ValidatedMedia::strip_metadata preserves custom limits (even > 5 MiB or custom).
+    let custom_limits = MediaLimits::new(png.len());
+    let witness = validate_media(
+        "exact.png",
+        Some("image/png"),
+        &png,
+        &[MediaFormat::Png],
+        custom_limits,
+    )
+    .unwrap();
+    assert_eq!(witness.limits(), custom_limits);
+    let stripped = witness.strip_metadata().unwrap();
+    assert!(!stripped.windows(5).any(|w| w == b"alice"));
+}
+
+#[test]
+fn pdf_validation_rejects_truncated_malformed_and_polyglot_payloads() {
+    let allowed = [MediaFormat::Pdf];
+    let limits = MediaLimits::new(4096);
+
+    for malformed in [
+        b"%PDF-".as_slice(),
+        b"%PDF-9.9\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n".as_slice(),
+        b"%PDF-1.7\n1 0 obj\n".as_slice(),
+        b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".as_slice(),
+        b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\nTRAILING".as_slice(),
+        b"%PDF-1.7\nstartxref\n0\n%%EOF\n".as_slice(),
+    ] {
+        assert_eq!(
+            validate_payload(malformed, &allowed, limits),
+            Err(MediaValidationError::MalformedPdf),
+            "expected MalformedPdf for {:?}",
+            String::from_utf8_lossy(malformed)
+        );
+        assert_eq!(
+            validate_media(
+                "doc.pdf",
+                Some("application/pdf"),
+                malformed,
+                &allowed,
+                limits
+            ),
+            Err(MediaValidationError::MalformedPdf)
+        );
+    }
+
+    let polyglot_pdf =
+        b"%PDF-1.7\n1 0 obj\n(<script>alert(1)</script>)\nendobj\nstartxref\n0\n%%EOF\n";
+    assert_eq!(
+        validate_payload(polyglot_pdf, &allowed, limits),
+        Err(MediaValidationError::PolyglotRejected)
+    );
+    assert_eq!(
+        validate_media(
+            "polyglot.pdf",
+            Some("application/pdf"),
+            polyglot_pdf,
+            &allowed,
+            limits,
+        ),
+        Err(MediaValidationError::PolyglotRejected)
+    );
 }
 
 #[test]

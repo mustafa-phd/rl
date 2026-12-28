@@ -14,6 +14,7 @@ level-09-crypto-pqc = { workspace = true, features = ["test-vectors"] }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+subtle = { workspace = true }
 token-primitives = { workspace = true, features = ["test-forged-headers"] }
 
 [dev-dependencies]

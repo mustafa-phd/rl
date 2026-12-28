@@ -54,9 +54,9 @@ pub use token_primitives::{
     Hs256Key, JwtAudience as Audience, JwtClaims, JwtHeader, JwtValidationPolicy,
     MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
     PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalInboundNonce, PasetoLocalKey,
-    PasetoLocalOutboundNonce, SafeJwtHeader, SecretBuffer, SecretString, open_paseto_v4_local,
-    open_paseto_v4_local_into, pae_encode, revocation_retain_until_unix, seal_paseto_v4_local,
-    seal_paseto_v4_local_into,
+    PasetoLocalOutboundNonce, SafeJwtHeader, SecretBuffer, SecretStr, SecretString,
+    open_paseto_v4_local, open_paseto_v4_local_into, pae_encode, revocation_retain_until_unix,
+    seal_paseto_v4_local, seal_paseto_v4_local_into,
 };
 
 pub use jwks::{

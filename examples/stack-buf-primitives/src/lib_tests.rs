@@ -157,7 +157,8 @@ fn fixed_ascii_checked_constructors_hex_and_subslice_views() {
     assert_eq!(format!("{a:?}"), "FixedAscii(\"rust\")");
     assert_eq!(a.slice(0..2), Some("ru"));
     assert_eq!(a.slice(2..4), Some("st"));
-    let (rev_start, rev_end) = (3, 2);
+    let rev_start = 3;
+    let rev_end = 2;
     assert_eq!(a.slice(rev_start..rev_end), None);
     assert_eq!(a.slice(0..5), None);
 

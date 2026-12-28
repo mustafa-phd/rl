@@ -281,22 +281,22 @@ fn assert_hybrid_kdf_invariants(
 /// ومن فصل المجموعات (`SuiteId`) وربط الأدوار عند المدخلات الصالحة ذات النص المغلّف القياسي (`1088` بايت).
 pub fn fuzz_pqc_kdf(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (
-        Ok(suite_bit),
-        Ok(classical_shared_raw),
-        Ok(pqc_shared_raw),
-        Ok(kem_ciphertext),
-        Ok(domain_label),
-        Ok(info),
-    ) = (
-        u.arbitrary::<bool>(),
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<[u8; 32]>(),
-        take_bounded_bytes(&mut u, 1280),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 256),
-    )
-    else {
+    let Ok(suite_bit) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(classical_shared_raw) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(pqc_shared_raw) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(kem_ciphertext) = take_bounded_bytes(&mut u, 1280) else {
+        return;
+    };
+    let Ok(domain_label) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(info) = take_bounded_bytes(&mut u, 256) else {
         return;
     };
 

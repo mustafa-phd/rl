@@ -378,12 +378,10 @@ impl RaftNode {
             if !self.record_follower_match(from, match_index, ctx) {
                 return;
             }
-            let (quorum, committed_in_term, commit_index, current_term) = (
-                self.quorum(),
-                self.has_committed_in_current_term(),
-                self.commit_index,
-                self.current_term,
-            );
+            let quorum = self.quorum();
+            let committed_in_term = self.has_committed_in_current_term();
+            let commit_index = self.commit_index;
+            let current_term = self.current_term;
             if let RoleState::Leader(ref mut leader) = self.role_state
                 && read_round > 0
                 && read_round == leader.read_round

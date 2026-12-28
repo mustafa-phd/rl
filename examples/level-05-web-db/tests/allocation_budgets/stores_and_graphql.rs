@@ -331,6 +331,29 @@ fn assert_dataloader_nocache_and_hashmap_cache_budgets() {
         (buf.len(), fresh.batch_calls(), fresh.cached_len()),
         (6, 1, 4)
     );
+
+    // Full HashMapCache: `load_one` on an uncached key must fail closed with
+    // CacheCapacityExceeded BEFORE calling `batch_fn`, with zero heap allocations.
+    let mut full_loader = DataLoader::with_cache(
+        |ids: &[u64]| {
+            ids.iter()
+                .map(|&id| (id, id * 2))
+                .collect::<HashMap<_, _>>()
+        },
+        HashMapCache::with_max_entries(1),
+    );
+    assert_eq!(full_loader.load_one(1), Ok(Some(2)));
+    assert_eq!(full_loader.batch_calls(), 1);
+    let overflow = assert_zero_allocs(
+        &ALLOC,
+        "DataLoader(HashMapCache)::load_one (full cache rejection)",
+        || full_loader.load_one(2),
+    );
+    assert_eq!(
+        overflow,
+        Err(level_05_web_db::graphql_guard::BatchLoaderError::CacheCapacityExceeded)
+    );
+    assert_eq!(full_loader.batch_calls(), 1);
 }
 
 pub(crate) fn assert_graphql_nested_variable_document_budget() {

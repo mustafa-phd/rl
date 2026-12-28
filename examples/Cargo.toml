@@ -25,8 +25,10 @@ members = [
     "checksum-primitives",
     "graphql-guard-primitives",
     "media-primitives",
+    "quic-varint-primitives",
     "redact-primitives",
     "rl-alloc-counter",
+    "rl-snippet-harness",
     "rl-test-utils",
     "secret-primitives",
     "stack-buf-primitives",
@@ -73,11 +75,13 @@ ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 proptest = "1"
 prost = "0.13"
+quic-varint-primitives = { path = "quic-varint-primitives" }
 quote = "1"
 rcgen = "0.13"
 redact-primitives = { path = "redact-primitives" }
 redb = "2"
 rl-alloc-counter = { path = "rl-alloc-counter" }
+rl-snippet-harness = { path = "rl-snippet-harness" }
 rl-test-utils = { path = "rl-test-utils" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
