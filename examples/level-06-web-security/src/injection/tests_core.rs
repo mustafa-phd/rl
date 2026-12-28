@@ -167,6 +167,10 @@ pub(super) const MINIMAL_SOF0: [u8; 13] = [
     0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
 ];
 
+pub(super) const MINIMAL_SOS: [u8; 11] = [
+    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
+];
+
 #[test]
 fn html_escaping_and_magic_byte_validation() {
     let clean = escape_html("plain safe text 123");
@@ -178,13 +182,13 @@ fn html_escaping_and_magic_byte_validation() {
     let png = minimal_valid_png();
     assert_eq!(validate_image_upload(&png, 1024).unwrap(), ImageFormat::Png);
 
-    let valid_jpeg = [
+    let mut valid_jpeg = vec![
         0xFF, 0xD8, // SOI
         0xFF, 0xE0, 0x00, 0x04, b'O', b'K', // APP0
-        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
-        0x00, // SOF0 1x1
-        0xFF, 0xD9, // EOI
     ];
+    valid_jpeg.extend_from_slice(&MINIMAL_SOF0);
+    valid_jpeg.extend_from_slice(&MINIMAL_SOS);
+    valid_jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
     assert_eq!(
         validate_image_upload(&valid_jpeg, 1024).unwrap(),
         ImageFormat::Jpeg
@@ -233,17 +237,25 @@ fn image_upload_rejects_html_event_polyglots_truncated_and_trailing_payloads() {
     let mut polyglot_jpeg = vec![0xFF, 0xD8];
     push_jpeg_segment(&mut polyglot_jpeg, 1, 0xFE, b"<body onload=alert(1)>");
     polyglot_jpeg.extend_from_slice(&MINIMAL_SOF0);
+    polyglot_jpeg.extend_from_slice(&MINIMAL_SOS);
     polyglot_jpeg.extend_from_slice(&[0xFF, 0xD9]);
     assert_eq!(
         validate_image_upload(&polyglot_jpeg, 1024),
         Err(InjectionError::PolyglotRejected)
     );
 
-    // Truncated JPEG header with HTML fails on JPEG framing check first
-    assert_eq!(
-        validate_image_upload(b"\xFF\xD8\xFF<body onload=alert(1)>", 1024),
-        Err(InjectionError::MalformedJpeg)
-    );
+    // Truncated/forged JPEG headers with HTML fail on JPEG framing check first
+    for forged in [
+        b"\xFF\xD8\xFF<body onload=alert(1)>".as_slice(),
+        b"\xFF\xD8\xFF<script>alert(1)</script>".as_slice(),
+        b"\xFF\xD8\xFF\x01<script>alert(1)</script>".as_slice(),
+        b"\xFF\xD8\xFF\xE1\x00\x02<script>alert(1)</script>".as_slice(),
+    ] {
+        assert_eq!(
+            validate_image_upload(forged, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+    }
 
     // Truncated PNG (missing IHDR payload and IEND)
     let truncated_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";

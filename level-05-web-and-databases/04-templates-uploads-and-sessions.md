@@ -95,7 +95,7 @@ assert_eq!(validate_upload("image/png", png, "9f8e7d6c"), Ok("uploads/9f8e7d6c.p
 assert_eq!(validate_upload("image/png", b"<svg>", "11aa"), Err("unknown magic bytes"));
 ```
 
-فحص الحجم (`MAX_UPLOAD_BYTES`) أولًا يوقف تضخيم الذاكرة قبل فحص البايتات، ومطابقة البايتات السحرية مع `ct` (`Content-Type`) ترفض ملفات `<svg>` المتنكّرة، بينما يغلق توليد المسار من المعرّف العشوائي `id` وامتداد مثبَّت باب تجاوز المسار (`Path Traversal`). ولا يكتفي الإنتاج بالبادئة السحرية وحدها ضد ملفات `Polyglot`، بل يتحقّق من بنية الحاوية الكاملة أو يعيد ترميز الصورة قبل التخزين.
+فحص الحجم (`MAX_UPLOAD_BYTES`) أولًا يوقف تضخيم الذاكرة قبل فحص البايتات، ومطابقة البايتات السحرية مع `ct` (`Content-Type`) ترفض ملفات `<svg>` المتنكّرة، بينما يغلق توليد المسار من المعرّف العشوائي `id` وامتداد مثبَّت باب تجاوز المسار (`Path Traversal`). ولا يكتفي الإنتاج بالبادئة السحرية وحدها؛ بل يتحقّق من تأطير الحاوية الكامل وسقف الأبعاد والبكسلات ضد **طوفان البكسلات (`Pixel Flood`)** ويمسح ملفات `Polyglot` أو يعيد ترميز الصورة قبل التخزين.
 
 ---
 
@@ -263,7 +263,7 @@ assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("
 
 لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
 
-- **القوالب والرفع:** راجع التهريب التلقائي في [`examples/level-05-web-db/src/templates.rs`](../examples/level-05-web-db/src/templates.rs) (`escape_html` و`HtmlEscaped` و`UserCardTemplate`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`).
+- **القوالب والرفع:** راجع التهريب في [`examples/level-05-web-db/src/templates.rs`](../examples/level-05-web-db/src/templates.rs) (`escape_html` و`HtmlEscaped` و`UserCardTemplate`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`) المفوَّضة إلى حزمة [`examples/media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`validate_media` و`MediaLimits` و`SafeFilename`).
 - **الجلسات ونطاقات المفاتيح:** راجع الجلسات المحصَّنة في [`examples/level-05-web-db/src/sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
 - **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 

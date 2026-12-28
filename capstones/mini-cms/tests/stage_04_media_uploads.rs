@@ -4,29 +4,38 @@
 //! size limits, magic-bytes sniffing, SVG/HTML rejection, Path Traversal prevention,
 //! JPEG/PNG/WebP EXIF/XMP/ICCP stripping, and isolated storage.
 
+use media_primitives::crc32_ieee;
 use mini_cms::error::CmsError;
 use mini_cms::media::{
-    AllowedImageMime, MediaPolicy, MediaStorage, strip_webp_metadata, validate_and_prepare_media,
-    validate_filename,
+    AllowedImageMime, MediaPolicy, MediaStorage, strip_image_metadata, strip_webp_metadata,
+    validate_and_prepare_media, validate_filename,
 };
 use tempfile::tempdir;
 
-fn sample_png_with_text_chunk() -> Vec<u8> {
-    let mut png = Vec::new();
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png.extend_from_slice(&13u32.to_be_bytes());
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&[0u8; 13]);
-    png.extend_from_slice(&[0u8; 4]);
-    let secret_meta = b"GPS\x0037.7749,-122.4194";
-    png.extend_from_slice(&(secret_meta.len() as u32).to_be_bytes());
-    png.extend_from_slice(b"tEXt");
-    png.extend_from_slice(secret_meta);
-    png.extend_from_slice(&[0u8; 4]);
-    png.extend_from_slice(&0u32.to_be_bytes());
-    png.extend_from_slice(b"IEND");
-    png.extend_from_slice(&[0u8; 4]);
+fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let crc_start = buf.len();
+    buf.extend_from_slice(chunk_type);
+    buf.extend_from_slice(data);
+    buf.extend_from_slice(&crc32_ieee(&buf[crc_start..]).to_be_bytes());
+}
+
+fn build_png(width: u32, height: u32, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    append_png_chunk(&mut png, b"IHDR", &ihdr);
+    for (tag, data) in extra_chunks {
+        append_png_chunk(&mut png, tag, data);
+    }
+    append_png_chunk(&mut png, b"IEND", &[]);
     png
+}
+
+fn sample_png_with_text_chunk() -> Vec<u8> {
+    build_png(1, 1, &[(b"tEXt", b"GPS\x0037.7749,-122.4194")])
 }
 
 fn sample_jpeg_with_exif_and_comment() -> Vec<u8> {
@@ -47,6 +56,13 @@ fn sample_jpeg_with_exif_and_comment() -> Vec<u8> {
     jpg.extend_from_slice(&[0xFF, 0xE0]);
     jpg.extend_from_slice(&app0_len.to_be_bytes());
     jpg.extend_from_slice(jfif);
+    // Valid 1x1 SOF0 + minimal SOS + EOI
+    jpg.extend_from_slice(&[
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    jpg.extend_from_slice(&[
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
+    ]);
     jpg.extend_from_slice(&[0xFF, 0xD9]);
     jpg
 }
@@ -262,20 +278,8 @@ fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
     let policy = MediaPolicy::default();
 
     // Build a valid PNG carrying an iCCP chunk and verify iCCP is stripped.
-    let mut png_with_iccp = Vec::new();
-    png_with_iccp.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png_with_iccp.extend_from_slice(&13u32.to_be_bytes());
-    png_with_iccp.extend_from_slice(b"IHDR");
-    png_with_iccp.extend_from_slice(&[0u8; 13]);
-    png_with_iccp.extend_from_slice(&[0u8; 4]);
     let iccp_payload = b"ICC_PROFILE_SECRET_DATA";
-    png_with_iccp.extend_from_slice(&(iccp_payload.len() as u32).to_be_bytes());
-    png_with_iccp.extend_from_slice(b"iCCP");
-    png_with_iccp.extend_from_slice(iccp_payload);
-    png_with_iccp.extend_from_slice(&[0u8; 4]);
-    png_with_iccp.extend_from_slice(&0u32.to_be_bytes());
-    png_with_iccp.extend_from_slice(b"IEND");
-    png_with_iccp.extend_from_slice(&[0u8; 4]);
+    let png_with_iccp = build_png(1, 1, &[(b"iCCP", iccp_payload)]);
 
     let prepared =
         validate_and_prepare_media("icc.png", Some("image/png"), &png_with_iccp, &policy).unwrap();
@@ -339,20 +343,8 @@ async fn media_storage_save_cleans_up_temp_files_on_cancellation() {
     let policy = MediaPolicy::default();
 
     // Build a valid 256 KiB PNG so async file writes yield across multiple polls.
-    let mut large_png = Vec::new();
-    large_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    large_png.extend_from_slice(&13u32.to_be_bytes());
-    large_png.extend_from_slice(b"IHDR");
-    large_png.extend_from_slice(&[0u8; 13]);
-    large_png.extend_from_slice(&[0u8; 4]);
     let idat = vec![0xABu8; 256 * 1024];
-    large_png.extend_from_slice(&(idat.len() as u32).to_be_bytes());
-    large_png.extend_from_slice(b"IDAT");
-    large_png.extend_from_slice(&idat);
-    large_png.extend_from_slice(&[0u8; 4]);
-    large_png.extend_from_slice(&0u32.to_be_bytes());
-    large_png.extend_from_slice(b"IEND");
-    large_png.extend_from_slice(&[0u8; 4]);
+    let large_png = build_png(1, 1, &[(b"IDAT", &idat)]);
 
     let prepared =
         validate_and_prepare_media("large.png", Some("image/png"), &large_png, &policy).unwrap();
@@ -385,4 +377,50 @@ async fn media_storage_save_cleans_up_temp_files_on_cancellation() {
         stray_tmps.is_empty(),
         "RAII TempFileGuard must leave zero stray .tmp files after cancellation: {stray_tmps:?}"
     );
+}
+
+#[test]
+fn rejects_forged_jpeg_polyglots_trailing_eoi_and_pixel_flood_headers() {
+    let policy = MediaPolicy::default();
+
+    for forged in [
+        b"\xFF\xD8\xFF<script>alert(1)</script>".as_slice(),
+        b"\xFF\xD8\xFF\x01<script>alert(1)</script>".as_slice(),
+        b"\xFF\xD8\xFF\xE1\x00\x02<script>alert(1)</script>".as_slice(),
+    ] {
+        assert!(matches!(
+            validate_and_prepare_media("evil.jpg", Some("image/jpeg"), forged, &policy),
+            Err(CmsError::UnsupportedMediaType(_))
+        ));
+        assert!(matches!(
+            strip_image_metadata(AllowedImageMime::Jpeg, forged),
+            Err(CmsError::UnsupportedMediaType(_))
+        ));
+    }
+
+    let mut trailing_eoi = sample_jpeg_with_exif_and_comment();
+    trailing_eoi.extend_from_slice(b"<script>alert(1)</script>");
+    assert!(matches!(
+        validate_and_prepare_media("tail.jpg", Some("image/jpeg"), &trailing_eoi, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+    assert!(matches!(
+        strip_image_metadata(AllowedImageMime::Jpeg, &trailing_eoi),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+
+    let flood_png = build_png(10_000, 10_000, &[]);
+    assert!(matches!(
+        validate_and_prepare_media("flood.png", Some("image/png"), &flood_png, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+
+    let flood_jpeg = [
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x27, 0x10, 0x27, 0x10, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0xFF, 0xD9,
+    ];
+    assert!(matches!(
+        validate_and_prepare_media("flood.jpg", Some("image/jpeg"), &flood_jpeg, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
 }

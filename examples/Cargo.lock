@@ -1233,6 +1233,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -1603,6 +1604,7 @@ dependencies = [
  "graphql-guard-primitives",
  "http-body-util",
  "libsql",
+ "media-primitives",
  "prost",
  "redact-primitives",
  "redb",
@@ -1635,6 +1637,9 @@ dependencies = [
  "getrandom 0.4.4",
  "graphql-guard-primitives",
  "hmac",
+ "http-body-util",
+ "libsql",
+ "media-primitives",
  "redact-primitives",
  "rl-alloc-counter",
  "rl-test-utils",
@@ -1907,6 +1912,14 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "media-primitives"
+version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "memchr"

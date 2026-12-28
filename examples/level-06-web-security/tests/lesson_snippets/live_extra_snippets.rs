@@ -50,7 +50,8 @@ fn live_extra_l64_validate_upload() {
     use l64_validate_upload::{UploadGuardError, validate_upload};
 
     let jpeg = [
-        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xFF, 0xD9,
+        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0,
+        0x3F, 0, 0x12, 0xFF, 0xD9,
     ];
     assert_eq!(
         validate_upload("avatar.jpg", &jpeg, 4_096, 25_000_000),

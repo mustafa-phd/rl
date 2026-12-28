@@ -12,6 +12,7 @@ axum = { workspace = true }
 ed25519-dalek = { workspace = true }
 graphql-guard-primitives = { workspace = true }
 libsql = { workspace = true }
+media-primitives = { workspace = true }
 prost = { workspace = true }
 redact-primitives = { workspace = true }
 redb = { workspace = true }

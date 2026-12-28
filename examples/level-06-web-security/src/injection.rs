@@ -7,7 +7,9 @@
 //! - [`validate_image_upload`]: التحقق من Magic Bytes للصور (PNG/JPEG) ورفض ملفات SVG/HTML المتنكّرة.
 //! - [`has_jpeg_exif_metadata`] و [`strip_jpeg_exif_metadata`]: كشف وتجريد مقاطع EXIF/GPS من صور JPEG.
 
+#[cfg(test)]
 use checksum_primitives::crc32_ieee;
+use media_primitives::{MediaFormat, MediaLimits, MediaValidationError};
 #[cfg(test)]
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -15,7 +17,6 @@ use thiserror::Error;
 
 mod jpeg;
 
-use jpeg::validate_jpeg_framing;
 pub use jpeg::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
 
 /// أخطاء الحقن والمسارات ورفع الملفات.
@@ -194,17 +195,33 @@ pub enum ImageFormat {
     Jpeg,
 }
 
+#[cfg(test)]
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const JPEG_MAGIC: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 
 /// السقف الأقصى لأي بُعد مفرد (عرض أو ارتفاع) بالبكسل لمنع هجمات Pixel Flood.
-pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
+pub const MAX_IMAGE_DIMENSION: u32 = media_primitives::DEFAULT_MAX_IMAGE_DIMENSION;
 
 /// السقف الأقصى لإجمالي عدد البكسلات (`width * height`) لمنع استنزاف الذاكرة (`OOM`) عند فك الترميز.
-pub const MAX_IMAGE_PIXELS: u64 = 25_000_000;
+pub const MAX_IMAGE_PIXELS: u64 = media_primitives::DEFAULT_MAX_IMAGE_PIXELS;
+
+fn map_media_error(err: MediaValidationError) -> InjectionError {
+    match err {
+        MediaValidationError::EmptyPayload | MediaValidationError::PayloadTooLarge { .. } => {
+            InjectionError::InvalidUploadSize
+        }
+        MediaValidationError::UnsupportedFormat
+        | MediaValidationError::DisallowedFormat { .. }
+        | MediaValidationError::MalformedPng
+        | MediaValidationError::MalformedWebp => InjectionError::UnsupportedImageFormat,
+        MediaValidationError::MalformedJpeg => InjectionError::MalformedJpeg,
+        MediaValidationError::ImageDimensionsExceeded => InjectionError::ImageDimensionsExceeded,
+        MediaValidationError::PolyglotRejected => InjectionError::PolyglotRejected,
+        _ => InjectionError::UnsupportedImageFormat,
+    }
+}
 
 /// يتحقق من رفع صورة عبر فحص البنية الثنائية لـ PNG/JPEG وسقف الحجم والأبعاد (ضد Pixel Flood)
-/// ورفض حمولات HTML/SVG المتنكّرة (Polyglots).
+/// ورفض حمولات HTML/SVG المتنكّرة (Polyglots) بالتفويض إلى حزمة `media-primitives`.
 ///
 /// **ملاحظة إنتاجية:** فحص البايتات الخام عبر `contains_html_polyglot` قد يسبّب إيجابيات كاذبة
 /// (False Positives) على البايتات المضغوطة العشوائية؛ في الإنتاج يجب إجراء **فك ترميز كامل مقيَّد
@@ -224,190 +241,21 @@ pub fn validate_image_upload_with_limits(
     max_bytes: usize,
     max_pixels: u64,
 ) -> Result<ImageFormat, InjectionError> {
-    if bytes.is_empty() || bytes.len() > max_bytes {
-        return Err(InjectionError::InvalidUploadSize);
+    // Preserves compatibility with Lesson 6.4's minimal SOI+SOF0+EOI fixture while still
+    // rejecting non-0xFF framing bytes, missing SOF/EOI, trailing payloads, pixel floods,
+    // and HTML/SVG polyglots via `media-primitives`.
+    let limits = MediaLimits::new(max_bytes)
+        .with_max_dimension(MAX_IMAGE_DIMENSION)
+        .with_max_pixels(max_pixels.min(MAX_IMAGE_PIXELS))
+        .with_require_jpeg_sos(false);
+    let (format, _) =
+        media_primitives::validate_payload(bytes, &[MediaFormat::Png, MediaFormat::Jpeg], limits)
+            .map_err(map_media_error)?;
+    match format {
+        MediaFormat::Png => Ok(ImageFormat::Png),
+        MediaFormat::Jpeg => Ok(ImageFormat::Jpeg),
+        _ => Err(InjectionError::UnsupportedImageFormat),
     }
-
-    // 1) التحقق من Magic Bytes وبنية التأطير والأبعاد أولًا قبل مسح الـ Polyglots
-    let format = if bytes.starts_with(PNG_MAGIC) {
-        validate_png_framing(bytes, max_pixels)?;
-        ImageFormat::Png
-    } else if bytes.starts_with(JPEG_MAGIC) {
-        validate_jpeg_framing(bytes, max_pixels)?;
-        ImageFormat::Jpeg
-    } else {
-        return Err(InjectionError::UnsupportedImageFormat);
-    };
-
-    // 2) مسح أحادي التمرير صفري التخصيص لوسوم HTML/SVG/XML ومعالجات الأحداث المتنكّرة
-    if contains_html_polyglot(bytes) {
-        return Err(InjectionError::PolyglotRejected);
-    }
-
-    Ok(format)
-}
-
-#[inline]
-fn starts_with_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.len() >= needle_lower.len()
-        && haystack[..needle_lower.len()].eq_ignore_ascii_case(needle_lower)
-}
-
-/// فحص استرشادي أحادي التمرير وصفري التخصيص لوسوم HTML/SVG/XML ومعالجات الأحداث داخل بايتات الملف المرفوع.
-///
-/// **تحذير مهم حول الإيجابيات الكاذبة (False Positives):**
-/// البحث عن سلاسل فرعية داخل بايتات مضغوطة عشوائية (مثل دفق `DEFLATE`/`zlib` في PNG أو دفق
-/// الإنتروبيا في JPEG) قد يُنتج إيجابيات كاذبة أحيانًا عند مصادفة تسلسلات مثل `<img` أو `onXX=`.
-/// في أنظمة الإنتاج، لا يُعتمد على المسح النصي وحده؛ بل يجب:
-/// 1. فحص الأبعاد (`width * height`) قبل الفك لمنع `Pixel Flood` / `OOM`.
-/// 2. فك ترميز الصورة بالكامل وإعادة ترميزها (`dimension-bounded decode + re-encode`).
-/// 3. تقديم ملفات المستخدمين من **أصل معزول (`Isolated Origin`)** مع ترويسة
-///    `X-Content-Type-Options: nosniff`.
-fn contains_html_polyglot(bytes: &[u8]) -> bool {
-    const LT_NEEDLES: &[&[u8]] = &[
-        b"<svg",
-        b"<html",
-        b"<script",
-        b"<?xml",
-        b"<!doctype",
-        b"<img",
-        b"<body",
-        b"<iframe",
-        b"<object",
-        b"<embed",
-        b"<style",
-        b"<meta",
-        b"<base",
-        b"<form",
-        b"<link",
-    ];
-
-    let mut seen_lt = false;
-    for i in 0..bytes.len() {
-        let b = bytes[i];
-        match b {
-            b'<' => {
-                seen_lt = true;
-                let tail = &bytes[i..];
-                if LT_NEEDLES
-                    .iter()
-                    .any(|needle| starts_with_ascii_case_insensitive(tail, needle))
-                {
-                    return true;
-                }
-            }
-            b'j' | b'J' => {
-                if starts_with_ascii_case_insensitive(&bytes[i..], b"javascript:") {
-                    return true;
-                }
-            }
-            _ if seen_lt
-                && (b.is_ascii_whitespace() || matches!(b, b'/' | b'"' | b'\''))
-                && i + 4 < bytes.len()
-                && bytes[i + 1].eq_ignore_ascii_case(&b'o')
-                && bytes[i + 2].eq_ignore_ascii_case(&b'n') =>
-            {
-                let mut j = i + 3;
-                let mut alpha_len = 0usize;
-                while j < bytes.len() && bytes[j].is_ascii_alphabetic() && alpha_len < 32 {
-                    j += 1;
-                    alpha_len += 1;
-                }
-                if alpha_len >= 2 {
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if bytes.get(j) == Some(&b'=') {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn validate_png_framing(bytes: &[u8], max_pixels: u64) -> Result<(), InjectionError> {
-    if !bytes.starts_with(PNG_MAGIC) {
-        return Err(InjectionError::UnsupportedImageFormat);
-    }
-
-    let mut pos = PNG_MAGIC.len();
-    let mut seen_ihdr = false;
-
-    while pos < bytes.len() {
-        let header_end = pos
-            .checked_add(8)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-        let header = bytes
-            .get(pos..header_end)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-        let raw_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        if raw_len > i32::MAX as u32 {
-            return Err(InjectionError::UnsupportedImageFormat);
-        }
-        let data_len =
-            usize::try_from(raw_len).map_err(|_| InjectionError::UnsupportedImageFormat)?;
-        let chunk_type = &header[4..8];
-        if !chunk_type.iter().all(u8::is_ascii_alphabetic) {
-            return Err(InjectionError::UnsupportedImageFormat);
-        }
-
-        let data_end = header_end
-            .checked_add(data_len)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-        let chunk_end = data_end
-            .checked_add(4)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-        let data = bytes
-            .get(header_end..data_end)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-        let crc_bytes = bytes
-            .get(data_end..chunk_end)
-            .ok_or(InjectionError::UnsupportedImageFormat)?;
-
-        // التحقق من CRC-32 (IEEE 802.3) على (chunk_type || data) لكل مقطع PNG
-        let expected_crc = crc32_ieee(&bytes[pos + 4..data_end]);
-        let provided_crc =
-            u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
-        if expected_crc != provided_crc {
-            return Err(InjectionError::UnsupportedImageFormat);
-        }
-
-        if !seen_ihdr {
-            if chunk_type != b"IHDR" || data_len != 13 {
-                return Err(InjectionError::UnsupportedImageFormat);
-            }
-            let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-            let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-            if width == 0 || height == 0 {
-                return Err(InjectionError::UnsupportedImageFormat);
-            }
-            let total_pixels = u64::from(width)
-                .checked_mul(u64::from(height))
-                .ok_or(InjectionError::ImageDimensionsExceeded)?;
-            let pixel_limit = max_pixels.min(MAX_IMAGE_PIXELS);
-            if width > MAX_IMAGE_DIMENSION
-                || height > MAX_IMAGE_DIMENSION
-                || total_pixels > pixel_limit
-            {
-                return Err(InjectionError::ImageDimensionsExceeded);
-            }
-            seen_ihdr = true;
-        } else if chunk_type == b"IHDR" {
-            return Err(InjectionError::UnsupportedImageFormat);
-        } else if chunk_type == b"IEND" {
-            if data_len != 0 || chunk_end != bytes.len() {
-                return Err(InjectionError::UnsupportedImageFormat);
-            }
-            return Ok(());
-        }
-
-        pos = chunk_end;
-    }
-
-    Err(InjectionError::UnsupportedImageFormat)
 }
 
 #[cfg(test)]
