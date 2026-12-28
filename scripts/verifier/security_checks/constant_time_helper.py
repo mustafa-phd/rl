@@ -23,6 +23,7 @@ from verifier.rust_audit import (
     extract_fn_decl_and_body_spans,
     get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
+    register_doc_exemption_variant,
     strip_cfg_test_via_audit,
     strip_line_comments,
 )
@@ -460,6 +461,7 @@ def _strip_rust_file_exemptions(
     masked_lines = lex_rust2024_via_audit(text).masked_code.splitlines()
     out_lines: List[str] = []
     stripped_any = False
+    doc_only = True
     in_compile_fail_doc = False
     doc_fence_char = ""
     doc_fence_len = 0
@@ -530,6 +532,7 @@ def _strip_rust_file_exemptions(
         if scoped_rules is not None:
             if rule is not None and rule in scoped_rules:
                 stripped_any = True
+                doc_only = False
                 if masked_line.strip() == "":
                     pending_item_skip = True
                     pending_paren_depth = 0
@@ -545,6 +548,8 @@ def _strip_rust_file_exemptions(
 
         if "// ❌" in line or allow_re.search(line):
             stripped_any = True
+            if masked_line.strip() != "" or allow_re.search(line):
+                doc_only = False
             brace_delta = masked_line.count("{") - masked_line.count("}")
             if brace_delta > 0:
                 skip_brace_depth = brace_delta
@@ -555,7 +560,10 @@ def _strip_rust_file_exemptions(
 
     if not stripped_any:
         return text
-    return "\n".join(out_lines)
+    result = "\n".join(out_lines)
+    if doc_only:
+        register_doc_exemption_variant(text, result)
+    return result
 
 
 _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(

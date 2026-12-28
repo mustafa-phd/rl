@@ -8,7 +8,7 @@ import subprocess
 from typing import Dict, List, Set, Tuple
 
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS,
+    RUST_POLICY_WORKSPACE_ROOTS,
     TOMLDecodeError,
     load_manifest,
     snapshot_iter_manifests,
@@ -103,7 +103,7 @@ def verify_offline_lockfile_drift(
     """Detect Cargo.toml vs Cargo.lock drift offline across workspace, capstone, and tool crates."""
     checked_roots: Set[pathlib.Path] = set()
     candidates: List[pathlib.Path] = []
-    for ws_name in (*RUST_WORKSPACE_ROOTS, "tools"):
+    for ws_name in RUST_POLICY_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue

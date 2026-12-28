@@ -376,7 +376,7 @@ class TestLevel12LogicalBlindnessAndHandshakeGuards(unittest.TestCase):
 
 
 class TestOpeningFnMainPermission(unittest.TestCase):
-    """Tests that opening runnable `fn main()` programs (5..=15 lines) are allowed in Levels 2-12."""
+    """Tests that opening runnable `fn main()` programs are allowed in Levels 2-12."""
 
     def _run_short_fn_main(self, rel_path: str, md_body: str) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:

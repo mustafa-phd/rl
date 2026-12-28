@@ -36,6 +36,7 @@ _INTERNAL_DOC_FILES = frozenset({"AGENTS.md"})
 _INTERNAL_DOC_DIRS = frozenset({".github", "scripts"})
 _NON_NUMBERED_COURSE_TRACKS = frozenset({"principal-judgment"})
 RUST_WORKSPACE_ROOTS: Tuple[str, ...] = ("examples", "exercises", "capstones")
+RUST_POLICY_WORKSPACE_ROOTS: Tuple[str, ...] = (*RUST_WORKSPACE_ROOTS, "tools")
 
 
 def iter_rust_workspace_roots(repo_root: pathlib.Path) -> Tuple[Tuple[str, pathlib.Path], ...]:
@@ -205,7 +206,7 @@ class RepoSnapshot:
         if "مصادر.txt" in text_map or "مصادر.txt" in all_rels:
             policy_extra.append(root / "مصادر.txt")
         policy_extra.extend(root / r for r in manifest_rels)
-        for prefix in tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS):
+        for prefix in tuple(f"{r}/" for r in RUST_POLICY_WORKSPACE_ROOTS):
             policy_extra.extend(root / r for r in rs_rels if r.startswith(prefix))
         policy_extra.extend(root / r for r in sh_rels)
         policy_extra.extend(root / r for r in workflow_rels)

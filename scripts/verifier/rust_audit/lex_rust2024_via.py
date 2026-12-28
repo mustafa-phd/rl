@@ -25,6 +25,8 @@ from .crate_id_for import (
     _SNAPSHOT_LEX_CACHE, _SNAPSHOT_RS_BATCH_DONE, _SNAPSHOT_SYMBOL_INDEX_CACHE,
     _SNIPPET_SECURITY_CHECKS, _adapt_lex_result, _canonical_cache_key, _decode_symbol_index,
     _ensure_snapshot_rs_batch, _lex_rust2024_standalone, _make_masked_self_lex,
+    _materialize_snapshot_lazy_variant, crate_id_for_rs_path,
+    register_cfg_test_stripped_variant,
 )
 
 _CACHED_AST_CHECKS = frozenset(_SNIPPET_SECURITY_CHECKS) | frozenset(_RS_ONLY_AST_CHECKS)
@@ -63,6 +65,10 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
         lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
         if lex_cache is not None and (cached := lex_cache.get(canon)) is not None:
             return _adapt_lex_result(cached, code)
+        if _materialize_snapshot_lazy_variant(snap, canon):
+            lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
+            if lex_cache is not None and (cached := lex_cache.get(canon)) is not None:
+                return _adapt_lex_result(cached, code)
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             lex_cache = _SNAPSHOT_LEX_CACHE[snap]
@@ -99,6 +105,10 @@ def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
         insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)
         if insp_cache is not None and (cached := insp_cache.get(canon)) is not None:
             return cached
+        if _materialize_snapshot_lazy_variant(snap, canon):
+            insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)
+            if insp_cache is not None and (cached := insp_cache.get(canon)) is not None:
+                return cached
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
@@ -134,6 +144,10 @@ def symbol_index_via_audit(code: str) -> RustSymbolIndex:
         sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
         if sym_cache is not None and (cached := sym_cache.get(canon)) is not None:
             return cached
+        if _materialize_snapshot_lazy_variant(snap, canon):
+            sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
+            if sym_cache is not None and (cached := sym_cache.get(canon)) is not None:
+                return cached
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
@@ -262,6 +276,15 @@ def audit_ast_checks_via_audit(
             )
             if cached_pre is not None and set(checks).issubset(cached_pre.executed_checks):
                 return _filter_cached_findings(cached_pre.findings, checks)
+        if _materialize_snapshot_lazy_variant(snap, canon):
+            sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
+            if sec_cache is not None:
+                cached_lazy = _lookup_snapshot_ast_cache_entry(
+                    sec_cache, snap, canon, checks,
+                    require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id,
+                )
+                if cached_lazy is not None and set(checks).issubset(cached_lazy.executed_checks):
+                    return _filter_cached_findings(cached_lazy.findings, checks)
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
@@ -274,6 +297,8 @@ def audit_ast_checks_via_audit(
                 if set(checks).issubset(cached.executed_checks):
                     return _filter_cached_findings(cached.findings, checks)
                 missing = tuple(c for c in checks if c not in cached.executed_checks)
+                metrics = snap.get_cache("_audit_metrics")
+                metrics["standalone_ast_misses"] = int(metrics.get("standalone_ast_misses", 0)) + 1
                 fetched_missing = list(
                     _audit_ast_checks_standalone(
                         code, missing, require_inline_mod, check_sealed_unit_markers,
@@ -296,6 +321,8 @@ def audit_ast_checks_via_audit(
                 and canon not in _SNAPSHOT_LEX_CACHE.get(snap, {})
                 and set(checks).issubset(_SNIPPET_SECURITY_CHECKS)
             ):
+                metrics = snap.get_cache("_audit_metrics")
+                metrics["standalone_ast_misses"] = int(metrics.get("standalone_ast_misses", 0)) + 1
                 fetched = list(
                     _audit_ast_checks_standalone(
                         code, _SNIPPET_SECURITY_CHECKS, require_inline_mod,
@@ -310,6 +337,9 @@ def audit_ast_checks_via_audit(
                     crate_id=None,
                 )
                 return _filter_cached_findings(fetched, checks)
+    if snap is not None:
+        metrics = snap.get_cache("_audit_metrics")
+        metrics["standalone_ast_misses"] = int(metrics.get("standalone_ast_misses", 0)) + 1
     fetched = list(
         _audit_ast_checks_standalone(
             code, tuple(checks), require_inline_mod, check_sealed_unit_markers,
@@ -409,7 +439,9 @@ def strip_cfg_test_via_audit(code: str) -> str:
         for idx in range(start, end):
             if chars[idx] not in ("\n", "\r"):
                 chars[idx] = " "
-    return "".join(chars)
+    stripped = "".join(chars)
+    register_cfg_test_stripped_variant(code, stripped)
+    return stripped
 
 
 def count_inline_cfg_test_lines_via_audit(code: str) -> int:

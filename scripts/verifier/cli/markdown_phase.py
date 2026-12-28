@@ -278,6 +278,12 @@ def _run_lesson_or_readme_checks(
         rel_doc = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if is_extended_teaching_markdown_path(rel_doc):
             effective_max_rust_lines = args.max_rust_block_lines
+            verify_curriculum_pedagogy(
+                md_file, text, repo_root, errors, strict_all=args.strict_pedagogy_all
+            )
+            verify_walkthrough_identifier_parity(md_file, text, repo_root, errors)
+            verify_predict_section_no_comment_spoilers(md_file, text, repo_root, errors)
+            verify_no_duplicate_pub_mod_in_challenge_solution(md_file, text, repo_root, errors)
             verify_core_snippet_line_cap(
                 md_file, text, repo_root, errors, max_non_empty_lines=effective_max_rust_lines
             )

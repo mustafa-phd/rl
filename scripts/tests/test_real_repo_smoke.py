@@ -280,6 +280,61 @@ class TestRealRepoSmoke(unittest.TestCase):
             )
         self.assertEqual(len(mismatch_misses), 1, mismatch_misses)
 
+    def test_real_repo_zero_ast_misses_and_no_extra_batches_for_repo_wide_security_scanners(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        from verifier.core import extract_fenced_blocks
+        from verifier.parsers import is_rust_fence_info
+        from verifier.rust_audit import close_snapshot_audit, crate_id_for
+        from verifier.security_checks.exercise_security_parity import (
+            verify_no_contains_key_before_insert,
+        )
+        from verifier.security_checks.safe_raw_ptr_write_guard import (
+            verify_safe_raw_ptr_write_repo_guard,
+        )
+
+        prewarm_bodies = [
+            blk.body
+            for md_file in (*self._snapshot.doc_files, *self._snapshot.lesson_files)
+            for blk in extract_fenced_blocks(md_file, self._snapshot.read_text(md_file))
+            if is_rust_fence_info(blk.info) and blk.body
+        ]
+        crate_id_for.prewarm_snapshot_snippets(
+            self._snapshot, prewarm_bodies, include_security_checks=True, include_rs_files=True
+        )
+        metrics = self._snapshot.get_cache("_audit_metrics")
+        before_misses = int(metrics.get("standalone_ast_misses", 0))
+        extra_batches: list[int] = []
+        orig_batch = close_snapshot_audit.run_ex_guard_audit_batch
+
+        def counting_batch(requests, *args, **kwargs):
+            extra_batches.append(len(requests))
+            return orig_batch(requests, *args, **kwargs)
+
+        with mock.patch("verifier.rust_audit.run_ex_guard_audit_batch", side_effect=counting_batch):
+            errs: list[str] = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(REPO_ROOT, errs)
+            verify_safe_raw_ptr_write_repo_guard(REPO_ROOT, errs)
+            verify_course.verify_invariant_secret_zeroize_guard(REPO_ROOT, errs)
+            verify_no_contains_key_before_insert(REPO_ROOT, errs)
+            verify_course.verify_no_option_unwrap_or_default_in_typestate_builders(REPO_ROOT, errs)
+            verify_course.verify_verifier_sealing_and_secret_derives(REPO_ROOT, errs)
+            self.assertEqual(errs, [])
+
+        after_misses = int(metrics.get("standalone_ast_misses", 0))
+        self.assertEqual(
+            after_misses - before_misses,
+            0,
+            f"Expected 0 standalone AST misses across repo-wide security scanners, got {after_misses - before_misses}",
+        )
+        self.assertEqual(
+            extra_batches,
+            [],
+            f"Expected 0 extra ex-guard-audit batches after prewarm, got {extra_batches}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

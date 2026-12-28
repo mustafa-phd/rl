@@ -41,8 +41,12 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'get_rust_crate_attrs', 'get_rust_symbol_index', 'inspect_exercise_via_audit',
         'lex_rust2024_via_audit', 'strip_cfg_test_via_audit', 'symbol_index_via_audit',
     ),
+    '.lazy_variants': (
+        'register_cfg_test_stripped_variant', 'register_comment_stripped_variant',
+        'register_doc_exemption_variant',
+    ),
     '.run_ex_guard': ('run_ex_guard_audit_files',),
-    '.check_profiles': ('is_structural_only_rs_file',),
+    '.check_profiles': ('is_internal_tooling_crate', 'is_structural_only_rs_file'),
     '.rust_code_helpers': (
         'classify_block', 'collect_rust_literal_ranges', 'extract_block_expected_error_codes',
         'extract_brace_body', 'extract_fn_body', 'extract_fn_body_spans',

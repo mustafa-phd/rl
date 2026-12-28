@@ -272,6 +272,38 @@ class TestCliOnlyLevel(unittest.TestCase):
             self.assertEqual(mock_doctests.call_args.kwargs["only_levels"], {"level-10"})
             mock_ex10.assert_called_once()
 
+    def test_only_level_06_includes_all_six_companion_crates_and_no_duplicate_runner(self) -> None:
+        from verifier.cli import scoped_level_phase
+
+        self.assertFalse(hasattr(scoped_level_phase, "run_scoped_level_phase"))
+        expected_companions = (
+            "authority-primitives",
+            "graphql-guard-primitives",
+            "token-primitives",
+            "ttl-store",
+            "redact-primitives",
+            "secret-primitives",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "examples" / "level-06-web-security").mkdir(parents=True)
+            for name in expected_companions:
+                (repo / "examples" / name).mkdir(parents=True)
+            (repo / "examples" / "level-07-unsafe-miri").mkdir(parents=True)
+
+            matched = scoped_level_phase._matching_example_crate_dirs(repo, {"6"})
+            matched_names = [p.name for p in matched]
+            self.assertIn("level-06-web-security", matched_names)
+            for name in expected_companions:
+                self.assertIn(name, matched_names)
+                self.assertTrue(
+                    scoped_level_phase._error_matches_scope(
+                        f"examples/{name}/src/lib.rs:1: demo error", {"level-06"}, set()
+                    ),
+                    name,
+                )
+            self.assertNotIn("level-07-unsafe-miri", matched_names)
+
 
 if __name__ == "__main__":
     unittest.main()

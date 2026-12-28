@@ -387,6 +387,152 @@ def _collect_crate_src_todo_functions(
     return todo_fns
 
 
+_DRILL_RUST_HINT_RE = re.compile(r"\b(?:fn|struct|enum|trait|impl|mod)\b|#!?\[|drill_\d+::")
+
+
+def _unescape_rust_string_body(raw: str) -> str:
+    """Decode standard Rust string escapes for pure-Python prewarm literal extraction."""
+    if "\\" not in raw:
+        return raw
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    simple = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+    while i < n:
+        ch = raw[i]
+        if ch != "\\" or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = raw[i + 1]
+        if nxt in simple:
+            out.append(simple[nxt])
+            i += 2
+        elif nxt == "\n":
+            i += 2
+            while i < n and raw[i] in (" ", "\t", "\r", "\n"):
+                i += 1
+        elif nxt == "x" and i + 3 < n:
+            try:
+                out.append(chr(int(raw[i + 2 : i + 4], 16)))
+                i += 4
+            except ValueError:
+                out.append(ch)
+                i += 1
+        elif nxt == "u" and i + 2 < n and raw[i + 2] == "{":
+            close = raw.find("}", i + 3)
+            if close != -1:
+                try:
+                    out.append(chr(int(raw[i + 3 : close], 16)))
+                    i = close + 1
+                    continue
+                except ValueError:
+                    pass
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _scan_rust_string_at(code: str, i: int) -> Optional[Tuple[str, int]]:
+    """If `code[i:]` starts a Rust raw or normal string literal, return `(decoded_body, next_idx)`."""
+    n = len(code)
+    ch = code[i]
+    if ch == "r" and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
+        j = i + 1
+        while j < n and code[j] == "#":
+            j += 1
+        if j < n and code[j] == '"':
+            close_seq = '"' + ("#" * (j - (i + 1)))
+            end = code.find(close_seq, j + 1)
+            if end != -1:
+                return code[j + 1 : end], end + len(close_seq)
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if code[j] == "\\":
+                j += 2
+            elif code[j] == '"':
+                break
+            else:
+                j += 1
+        if j < n and code[j] == '"':
+            return _unescape_rust_string_body(code[i + 1 : j]), j + 1
+    return None
+
+
+def _extract_prewarm_rust_literals(code: str) -> List[str]:
+    """Pure-Python extractor for Rust-like string literals (normal, raw, and `concat!`) used during
+    upfront single-batch prewarm so prewarm never triggers an early `ex-guard-audit` IPC batch."""
+    lits: List[str] = []
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n:
+            if code[i + 1] == "/":
+                nl = code.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if code[i + 1] == "*":
+                depth = 1
+                i += 2
+                while i < n and depth > 0:
+                    if code[i : i + 2] == "/*":
+                        depth += 1
+                        i += 2
+                    elif code[i : i + 2] == "*/":
+                        depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+                continue
+        if (
+            code.startswith("concat!", i)
+            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_"))
+        ):
+            j = i + 7
+            while j < n and code[j].isspace():
+                j += 1
+            if j < n and code[j] in "([{" :
+                close_ch = {"(": ")", "[": "]", "{": "}"}[code[j]]
+                j += 1
+                parts: List[str] = []
+                ok = True
+                while j < n:
+                    while j < n and (code[j].isspace() or code[j] == ","):
+                        j += 1
+                    if j < n and code[j] == close_ch:
+                        j += 1
+                        break
+                    if j + 1 < n and code[j : j + 2] == "//":
+                        nl = code.find("\n", j + 2)
+                        j = n if nl == -1 else nl + 1
+                        continue
+                    lit = _scan_rust_string_at(code, j)
+                    if lit is None:
+                        ok = False
+                        break
+                    parts.append(lit[0])
+                    j = lit[1]
+                if ok and parts:
+                    joined = "".join(parts)
+                    if _DRILL_RUST_HINT_RE.search(joined):
+                        lits.append(joined)
+                    i = j
+                    continue
+        lit = _scan_rust_string_at(code, i)
+        if lit is not None:
+            if _DRILL_RUST_HINT_RE.search(lit[0]):
+                lits.append(lit[0])
+            i = lit[1]
+            continue
+        i += 1
+    return lits
+
+
 _L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\bstruct\s+JwksCache\b"),

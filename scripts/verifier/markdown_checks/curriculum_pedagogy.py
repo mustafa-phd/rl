@@ -7,7 +7,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
+from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix
 
 from .pedagogical_ordering import (
     DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
@@ -39,7 +39,7 @@ def verify_curriculum_pedagogy(
     """
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
 
     pedagogy_violations: List[str] = []

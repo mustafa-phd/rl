@@ -720,6 +720,47 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         verify_sealed_typestate_extra_rules(good_order, good_order, "demo.rs:1", errs_good_ord)
         self.assertEqual(errs_good_ord, [])
 
+    def test_harden_cookie_comment_indirect_sof_discard_and_fn_regexes(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import (
+            _predicate_excludes_forbidden_cookie_octets,
+            validate_upload_uses_sof_result,
+        )
+
+        # Comment cannot satisfy forbidden cookie-octet exclusion
+        self.assertFalse(
+            _predicate_excludes_forbidden_cookie_octets(
+                'matches!(b, 0x21..=0x7E) // && !b"\\",:;\\\\".contains(&b)'
+            )
+        )
+        self.assertFalse(
+            _predicate_excludes_forbidden_cookie_octets(
+                'matches!(b, 0x21..=0x7E) /* && !b"\\",:;\\\\".contains(&b) */'
+            )
+        )
+
+        # Indirect jpeg_sof_dims discards must be rejected
+        for bad_indirect in (
+            "fn validate_upload(b: &[u8]) -> Option<(u32, u32)> { let d = jpeg_sof_dims(b); let _ = d; Some((800, 600)) }",
+            "fn validate_upload(b: &[u8]) -> Option<(u32, u32)> { let d = jpeg_sof_dims(b); drop(d); Some((800, 600)) }",
+            "fn validate_upload(b: &[u8]) -> Option<(u32, u32)> { let (w, h) = jpeg_sof_dims(b)?; Some((800, 600)) }",
+        ):
+            self.assertFalse(validate_upload_uses_sof_result(bad_indirect), bad_indirect)
+
+        # Generic/whitespace signatures for classify_tsv_cell, check_h1_framing, validate_h2_final
+        bad_tsv = "```rust\nfn classify_tsv_cell<T: AsRef<str>>(s: T) -> bool { s.as_ref().starts_with('=') }\n```\n"
+        errs_tsv = _check("02-authorization-idor-and-data-exposure.md", bad_tsv)
+        self.assertTrue(any("classify_tsv_cell" in e for e in errs_tsv), errs_tsv)
+
+        bad_h1_h2 = (
+            "```rust\n"
+            "fn check_h1_framing<T>(raw: &str, _x: T) -> &str { raw.trim() }\n"
+            "fn validate_h2_final <'a> (_h: &[(&'a str, &'a str)]) -> Result<(), &'static str> { Ok(()) }\n"
+            "```\n"
+        )
+        errs_h1_h2 = _check("05-protocol-ssrf-and-request-smuggling.md", bad_h1_h2)
+        self.assertTrue(any("HTTP/1.1 framing guard" in e for e in errs_h1_h2), errs_h1_h2)
+        self.assertTrue(any("validate_h2_final" in e for e in errs_h1_h2), errs_h1_h2)
+
 
 if __name__ == "__main__":
     unittest.main()
