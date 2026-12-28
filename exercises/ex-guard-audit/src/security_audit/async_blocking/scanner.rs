@@ -51,10 +51,26 @@ pub(super) fn scan_block_blocking(
     if block_has_local_use(block) {
         scope.in_scope(|local| {
             populate_scope_for_block(block, local);
-            scan_block_stmts_blocking(block, in_async, fn_name, local, skip_cfg_test, sig, findings);
+            scan_block_stmts_blocking(
+                block,
+                in_async,
+                fn_name,
+                local,
+                skip_cfg_test,
+                sig,
+                findings,
+            );
         });
     } else {
-        scan_block_stmts_blocking(block, in_async, fn_name, scope, skip_cfg_test, sig, findings);
+        scan_block_stmts_blocking(
+            block,
+            in_async,
+            fn_name,
+            scope,
+            skip_cfg_test,
+            sig,
+            findings,
+        );
     }
 }
 

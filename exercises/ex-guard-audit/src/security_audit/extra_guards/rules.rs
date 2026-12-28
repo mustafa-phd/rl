@@ -248,11 +248,8 @@ fn resolve_impl_target_names(
 ) -> Vec<String> {
     let mut out = Vec::new();
     let mut visiting = HashSet::new();
-    let _ = resolver.type_matches_resolved_in_scope(
-        ty,
-        mod_path,
-        &mut visiting,
-        &mut |resolved, _| {
+    let _ =
+        resolver.type_matches_resolved_in_scope(ty, mod_path, &mut visiting, &mut |resolved, _| {
             if let Some(id) = last_type_ident(resolved) {
                 let clean = strip_raw_ident(id);
                 for cand in collect_alias_candidates(&clean, aliases) {
@@ -261,8 +258,7 @@ fn resolve_impl_target_names(
                 out.push(clean);
             }
             false
-        },
-    );
+        });
     out
 }
 

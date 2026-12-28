@@ -168,7 +168,9 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn has_derive_zeroize_on_drop(&self, name: &str) -> bool {
         let key = strip_raw_ident_str(name);
-        self.struct_fields.get(key).is_some_and(|e| e.derives_zeroize)
+        self.struct_fields
+            .get(key)
+            .is_some_and(|e| e.derives_zeroize)
             || self.enum_fields.get(key).is_some_and(|e| e.derives_zeroize)
     }
 
@@ -195,7 +197,9 @@ impl<'a> LocalTypeResolver<'a> {
             return None;
         }
         let name = IdentBuf::from_ident(&tp.path.segments[0].ident);
-        let def = self.type_aliases.lookup_unqualified(&[], name.as_clean_str())?;
+        let def = self
+            .type_aliases
+            .lookup_unqualified(&[], name.as_clean_str())?;
         if !visiting.insert(def.id) {
             return None;
         }
@@ -316,9 +320,9 @@ impl<'a> LocalTypeResolver<'a> {
         visiting: &mut HashSet<usize>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
-        tp.qself
-            .as_ref()
-            .is_some_and(|qs| self.type_matches_resolved_in_scope(&qs.ty, mod_path, visiting, predicate))
+        tp.qself.as_ref().is_some_and(|qs| {
+            self.type_matches_resolved_in_scope(&qs.ty, mod_path, visiting, predicate)
+        })
     }
 
     /// يتجوّل عبر معاملات الأنواع العامة (`generics.params`) وجمل `where` (`generics.where_clause`)،
@@ -371,7 +375,10 @@ impl<'a> LocalTypeResolver<'a> {
                 if let syn::WherePredicate::Type(pt) = wp
                     && let Type::Path(tp) = unwrap_type_parens_groups(&pt.bounded_ty)
                     && tp.qself.is_none()
-                    && tp.path.get_ident().is_some_and(|id| strip_raw_ident(id) == target)
+                    && tp
+                        .path
+                        .get_ident()
+                        .is_some_and(|id| strip_raw_ident(id) == target)
                     && pt.bounds.iter().any(&mut pred)
                 {
                     return true;
@@ -390,7 +397,10 @@ impl<'a> LocalTypeResolver<'a> {
         predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> Option<bool> {
         let key = strip_raw_ident_str(name);
-        let entry = self.struct_fields.get(key).or_else(|| self.enum_fields.get(key))?;
+        let entry = self
+            .struct_fields
+            .get(key)
+            .or_else(|| self.enum_fields.get(key))?;
         if !visiting.insert(entry.id) {
             return Some(false);
         }

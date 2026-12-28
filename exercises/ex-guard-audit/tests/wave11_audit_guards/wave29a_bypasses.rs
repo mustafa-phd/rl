@@ -327,11 +327,15 @@ fn l6_session_auth_resolves_local_type_aliases_for_bool_refcell_and_scopes() {
     let parsed = ParsedSource::parse(bypass_src).expect("parse session alias bypass");
     let findings = audit_session_auth_drift(&parsed);
     assert!(
-        findings.iter().any(|f| f.kind == "auth_raw_bool_transition"),
+        findings
+            .iter()
+            .any(|f| f.kind == "auth_raw_bool_transition"),
         "expected auth_raw_bool_transition through type Flag = bool, got: {findings:?}"
     );
     assert!(
-        findings.iter().any(|f| f.kind == "session_refcell_audit_log"),
+        findings
+            .iter()
+            .any(|f| f.kind == "session_refcell_audit_log"),
         "expected session_refcell_audit_log through type LogBuf, got: {findings:?}"
     );
     assert_eq!(

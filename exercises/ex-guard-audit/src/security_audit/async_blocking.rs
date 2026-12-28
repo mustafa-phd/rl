@@ -181,36 +181,43 @@ fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut Async
     if full_path.len() == 2 {
         if full_path[0] == "std" {
             match full_path[1].as_str() {
-                "fs" => out.mod_bindings.bind(alias.to_owned(), BlockingModTarget::StdFs),
-                "thread" => out.mod_bindings.bind(alias.to_owned(), BlockingModTarget::StdThread),
-                "net" => out.mod_bindings.bind(alias.to_owned(), BlockingModTarget::StdNet),
+                "fs" => out
+                    .mod_bindings
+                    .bind(alias.to_owned(), BlockingModTarget::StdFs),
+                "thread" => out
+                    .mod_bindings
+                    .bind(alias.to_owned(), BlockingModTarget::StdThread),
+                "net" => out
+                    .mod_bindings
+                    .bind(alias.to_owned(), BlockingModTarget::StdNet),
                 _ => {}
             }
         } else if full_path[0] == "tokio"
             && matches!(full_path[1].as_str(), "fs" | "net" | "time" | "task")
         {
-            out.mod_bindings.bind(alias.to_owned(), BlockingModTarget::NonBlocking);
+            out.mod_bindings
+                .bind(alias.to_owned(), BlockingModTarget::NonBlocking);
         }
     } else if full_path.len() == 3 {
         if full_path[0] == "std" {
             if full_path[1] == "fs" {
-                out.leaf_bindings.bind(alias.to_owned(), BlockingLeafTarget::StdFs);
+                out.leaf_bindings
+                    .bind(alias.to_owned(), BlockingLeafTarget::StdFs);
             } else if full_path[1] == "thread" && full_path[2] == "sleep" {
-                out.leaf_bindings.bind(alias.to_owned(), BlockingLeafTarget::StdThreadSleep);
+                out.leaf_bindings
+                    .bind(alias.to_owned(), BlockingLeafTarget::StdThreadSleep);
             } else if full_path[1] == "net" && full_path[2].starts_with("Tcp") {
-                out.leaf_bindings.bind(alias.to_owned(), BlockingLeafTarget::StdNetTcp);
+                out.leaf_bindings
+                    .bind(alias.to_owned(), BlockingLeafTarget::StdNetTcp);
             }
         } else if full_path[0] == "tokio" {
-            out.leaf_bindings.bind(alias.to_owned(), BlockingLeafTarget::NonBlocking);
+            out.leaf_bindings
+                .bind(alias.to_owned(), BlockingLeafTarget::NonBlocking);
         }
     }
 }
 
-fn walk_async_blocking_use(
-    tree: &UseTree,
-    prefix: &mut Vec<String>,
-    out: &mut AsyncBlockingScope,
-) {
+fn walk_async_blocking_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut AsyncBlockingScope) {
     match tree {
         UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
@@ -378,11 +385,7 @@ fn check_blocking_path(
         return;
     }
 
-    if scope.has_glob(GLOB_STD_THREAD)
-        && is_call_callee
-        && segs.len() == 1
-        && segs[0] == "sleep"
-    {
+    if scope.has_glob(GLOB_STD_THREAD) && is_call_callee && segs.len() == 1 && segs[0] == "sleep" {
         sig.std_thread_sleep = true;
     } else if scope.has_glob(GLOB_STD_NET)
         && (is_call_callee || segs.len() >= 2)

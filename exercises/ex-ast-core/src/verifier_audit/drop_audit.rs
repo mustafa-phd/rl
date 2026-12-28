@@ -302,9 +302,7 @@ impl<'a> DropEnv<'a> {
             Expr::MethodCall(mc) if mc.args.is_empty() && mc.method == "len" => {
                 self.expr_secret_field(&mc.receiver)
             }
-            Expr::Path(ep) if ep.qself.is_none() => {
-                self.len_bindings.lookup(ep.path.get_ident()?)
-            }
+            Expr::Path(ep) if ep.qself.is_none() => self.len_bindings.lookup(ep.path.get_ident()?),
             _ => None,
         }
     }

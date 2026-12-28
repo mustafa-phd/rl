@@ -158,7 +158,10 @@ const SIMPLE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
     ("ct_helpers", audit_constant_time_helpers_with_cfg),
     ("mac_verifier_ct", audit_mac_verifier_ct_with_cfg),
     ("ffi_audit", audit_foreign_mod_ffi_with_cfg),
-    ("auth_extractor", audit_auth_extractor_encapsulation_with_cfg),
+    (
+        "auth_extractor",
+        audit_auth_extractor_encapsulation_with_cfg,
+    ),
     ("session_auth", audit_session_auth_drift_with_cfg),
     ("provenance", audit_provenance_structs_with_cfg),
     (
@@ -243,9 +246,9 @@ struct CrateAuditContexts<'a> {
 fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     let parse_calls_before = ParsedSource::__parse_call_count();
     let root_val = parse_json(raw_manifest)?;
-    let request_id = root_val.get("request_id").filter(|v| {
-        matches!(v, JsonValue::Number(_) | JsonValue::Str(_))
-    });
+    let request_id = root_val
+        .get("request_id")
+        .filter(|v| matches!(v, JsonValue::Number(_) | JsonValue::Str(_)));
     let requests = root_val
         .get("requests")
         .and_then(JsonValue::as_array)

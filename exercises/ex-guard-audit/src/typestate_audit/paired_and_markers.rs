@@ -40,20 +40,48 @@ pub(super) fn collect_phantom_data_inners(
     }
     match ty {
         Type::Group(g) => collect_phantom_data_inners(
-            &g.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+            &g.elem,
+            resolver,
+            mod_path,
+            aliases,
+            fallback_line,
+            visiting,
+            depth + 1,
+            out,
         ),
         Type::Paren(p) => collect_phantom_data_inners(
-            &p.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+            &p.elem,
+            resolver,
+            mod_path,
+            aliases,
+            fallback_line,
+            visiting,
+            depth + 1,
+            out,
         ),
         Type::Tuple(t) => {
             for elem in &t.elems {
                 collect_phantom_data_inners(
-                    elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+                    elem,
+                    resolver,
+                    mod_path,
+                    aliases,
+                    fallback_line,
+                    visiting,
+                    depth + 1,
+                    out,
                 );
             }
         }
         Type::Array(a) => collect_phantom_data_inners(
-            &a.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+            &a.elem,
+            resolver,
+            mod_path,
+            aliases,
+            fallback_line,
+            visiting,
+            depth + 1,
+            out,
         ),
         Type::Path(tp) if is_phantom_data_path(&tp.path, aliases) => {
             if let Some(last) = tp.path.segments.last()
@@ -62,7 +90,11 @@ pub(super) fn collect_phantom_data_inners(
                 for arg in &ab.args {
                     if let GenericArgument::Type(inner) = arg {
                         let span_line = inner.span().start().line;
-                        let line = if span_line > 0 { span_line } else { fallback_line };
+                        let line = if span_line > 0 {
+                            span_line
+                        } else {
+                            fallback_line
+                        };
                         out.push((Cow::Owned(inner.clone()), line));
                     }
                 }
@@ -76,7 +108,13 @@ pub(super) fn collect_phantom_data_inners(
                 });
             if let Some((alias_key, def_mod, target)) = expanded {
                 collect_phantom_data_inners(
-                    target.as_ref(), resolver, def_mod, aliases, fallback_line, visiting, depth + 1,
+                    target.as_ref(),
+                    resolver,
+                    def_mod,
+                    aliases,
+                    fallback_line,
+                    visiting,
+                    depth + 1,
                     out,
                 );
                 visiting.remove(&alias_key);

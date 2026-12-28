@@ -259,14 +259,14 @@ fn substitute_path_args_cow(
                 GenericArgument::AssocType(assoc) => {
                     match substitute_type_params(&assoc.ty, subst, depth + 1) {
                         Cow::Borrowed(_) => Cow::Borrowed(arg),
-                        Cow::Owned(new_ty) => Cow::Owned(GenericArgument::AssocType(
-                            syn::AssocType {
+                        Cow::Owned(new_ty) => {
+                            Cow::Owned(GenericArgument::AssocType(syn::AssocType {
                                 ident: assoc.ident.clone(),
                                 generics: assoc.generics.clone(),
                                 eq_token: assoc.eq_token,
                                 ty: new_ty,
-                            },
-                        )),
+                            }))
+                        }
                     }
                 }
                 GenericArgument::Constraint(constraint) => {

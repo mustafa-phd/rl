@@ -59,10 +59,11 @@ impl<'a> RawSecretTypeIndex<'a> {
         visited: &mut RawSecretVisited,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, def_mod, target)) =
-            self.resolver
-                .resolve_alias_type_in_scope_with_mod(inner, mod_path, &mut visited.aliases)
-        {
+        if let Some((alias, def_mod, target)) = self.resolver.resolve_alias_type_in_scope_with_mod(
+            inner,
+            mod_path,
+            &mut visited.aliases,
+        ) {
             let hit = self.type_is_u8(target.as_ref(), aliases, def_mod, visited);
             visited.aliases.remove(&alias);
             return hit;
@@ -109,10 +110,11 @@ impl<'a> RawSecretTypeIndex<'a> {
         visited: &mut RawSecretVisited,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, def_mod, target)) =
-            self.resolver
-                .resolve_alias_type_in_scope_with_mod(inner, mod_path, &mut visited.aliases)
-        {
+        if let Some((alias, def_mod, target)) = self.resolver.resolve_alias_type_in_scope_with_mod(
+            inner,
+            mod_path,
+            &mut visited.aliases,
+        ) {
             let hit = self.check_type(target.as_ref(), aliases, def_mod, visited);
             visited.aliases.remove(&alias);
             if hit {
