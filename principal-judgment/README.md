@@ -19,7 +19,7 @@
 
 | # | الدرس | المحاور الجوهرية | تمرين الدفاع المرتبط |
 | --- | --- | --- | --- |
-| 5 | [أهداف مستوى الخدمة وميزانية الأخطاء (`SLOs`, `SLIs`, `Error Budgets`)](05-slos-slis-and-error-budgets.md) | `SLI`/`SLO`/`SLA`، معدل الاستهلاك متعدد النوافذ، `p99`/`p999` وتضخّم التفرّع، وميزانية الأخطاء مقابل سرعة الإطلاق | [تمرين الدفاع 2](exercises/02-slo-burn-rate-and-load-shedding.md) |
+| 5 | [أهداف مستوى الخدمة وميزانية الأخطاء (`SLOs`, `SLIs`, `Error Budgets`)](05-slos-slis-and-error-budgets.md) | مؤشرات وأهداف واتفاقيات مستوى الخدمة (`SLI`/`SLO`/`SLA`)، معدل الاستهلاك متعدد النوافذ، `p99`/`p999` وتضخّم التفرّع، وميزانية الأخطاء مقابل سرعة الإطلاق | [تمرين الدفاع 2](exercises/02-slo-burn-rate-and-load-shedding.md) |
 | 6 | [موازنة الأحمال وإدارة حركة المرور (`Load Balancing & Traffic`)](06-load-balancing-and-traffic-management.md) | `L4` مقابل `L7`، `P2C` و`Peak-EWMA`، التجزئة المتسقة بأحمال مقيَّدة، التزامن التكيّفي، تخفيف الحمل، قاطع الدائرة، و`Singleflight` | [تمرين الدفاع 2](exercises/02-slo-burn-rate-and-load-shedding.md) |
 | 7 | [تخطيط السعة ومعمارية أنظمة إدارة المحتوى واسعة النطاق](07-capacity-planning-and-cms-scale-architecture.md) | قانون ليتل ومنحنى التشبّع، هرمية الذاكرة المخبئية وإبطال `Surrogate-Key`، نسخ القراءة وتجزئة الكتابة، خط الوسائط، وعزل الإضافات | [تمرين الدفاع 1](exercises/01-high-scale-cms-spike.md) · [تمرين الدفاع 3](exercises/03-capacity-planning-forecast.md) |
 | 8 | [مراجعات التصميم بمستوى Principal والدفاع عن `RFC`](08-principal-design-reviews-and-rfc-defense.md) | `RFC` مقابل `ADR`، صيد نقاط الفشل المخفية، جدول الفشل ونطاق الانفجار، تكلفة كل تسعة توافر، وهجرة `Expand-and-Contract` | [تمرين الدفاع 4](exercises/04-hostile-design-review-critique.md) |
@@ -44,7 +44,7 @@
 | 1 | [ذروة منصة `CMS` واسعة النطاق متعدّدة المستأجرين](exercises/01-high-scale-cms-spike.md) | `50,000` موقع، ذروة `25x` خلال 90 ثانية، عزل الإضافات، وخط الوسائط | `Senior` / `Staff` / `Principal` |
 | 2 | [حادث استهلاك ميزانية الأخطاء وتخفيف الحمل](exercises/02-slo-burn-rate-and-load-shedding.md) | إنذار `Burn Rate` أثناء تدهور بطيء وتأثر مسار الدفع الحرج | `Senior` / `Staff` / `Principal` |
 | 3 | [التنبؤ وتخطيط السعة لـ 12 شهرًا](exercises/03-capacity-planning-forecast.md) | نمو مركّب `12%` شهريًا + ذروة موسمية `8x` + هامش `N+2` | `Senior` / `Staff` / `Principal` |
-| 4 | [مراجعة تصميم عدائية ونقد `RFC` معيب](exercises/04-hostile-design-review-critique.md) | تفكيك `RFC` مليء بنقاط فشل مخفية وتقديم بديل قابل للتراجع | `Senior` / `Staff` / `Principal` |
+| 4 | [مراجعة تصميم عدائية ونقد وثيقة `RFC` معيبة](exercises/04-hostile-design-review-critique.md) | تفكيك وثيقة `RFC` مليئة بنقاط فشل مخفية وتقديم بديل قابل للتراجع | `Senior` / `Staff` / `Principal` |
 
 ---
 
