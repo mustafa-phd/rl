@@ -109,6 +109,7 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 نقطة نهاية داخلية تقرأ مستندًا حساسًا بعد التحقق من رمز API ثابت ومعرّف المستند، وفيها ثلاث ثغرات متزامنة:
 
 ```rust,lib
+// [vulnerable] نمط معيب للمراجعة: رمز مشترك من المستدعي وغياب عزل المستأجر (IDOR)
 pub struct Document {
     pub id: u64,
     pub tenant_id: u64,
