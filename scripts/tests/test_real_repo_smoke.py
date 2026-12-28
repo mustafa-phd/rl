@@ -234,6 +234,52 @@ class TestRealRepoSmoke(unittest.TestCase):
         )
         self.assertEqual(arena_errors, [])
 
+    def test_real_repo_passes_stack_buf_primitives_zeroization_guardrails(self) -> None:
+        real_sb_errors: list[str] = []
+        verify_course.verify_stack_buf_and_zeroization_guardrails(REPO_ROOT, real_sb_errors)
+        self.assertEqual(
+            [e for e in real_sb_errors if "stack-buf-primitives" in e], []
+        )
+
+    def test_real_repo_zero_ast_cache_misses_under_active_snapshot(self) -> None:
+        from unittest import mock
+
+        from verifier.rust_audit import crate_id_for, lex_rust2024_via
+        from verifier.security_checks import verify_rust_file_typestate_compliance
+
+        crate_id_for._ensure_snapshot_rs_batch(self._snapshot)
+        misses: list[tuple[object, ...]] = []
+        orig = lex_rust2024_via._audit_ast_checks_standalone
+
+        def counting_standalone(*args: object, **kwargs: object):
+            misses.append((args[1], args[2], args[3], args[4]))
+            return orig(*args, **kwargs)
+
+        with mock.patch.object(
+            lex_rust2024_via, "_audit_ast_checks_standalone", side_effect=counting_standalone
+        ):
+            for rs_file in self._snapshot.rs_files:
+                text = self._snapshot.read_text(rs_file)
+                errs: list[str] = []
+                verify_rust_file_security_drift_guardrails(rs_file, text, REPO_ROOT, errs)
+                verify_rust_file_typestate_compliance(rs_file, text, REPO_ROOT, errs)
+        self.assertEqual(misses, [], f"Expected 0 AST cache misses, got {len(misses)}: {misses[:5]}")
+
+        # Non-vacuity check: deliberately mismatched skip_cfg_test=False on a cfg-sensitive check
+        # must trigger a standalone fallback miss.
+        sample_rs = REPO_ROOT / "examples" / "level-04-tokio" / "src" / "blocking_isolation.rs"
+        sample_text = self._snapshot.read_text(sample_rs)
+        mismatch_misses: list[tuple[object, ...]] = []
+        with mock.patch.object(
+            lex_rust2024_via,
+            "_audit_ast_checks_standalone",
+            side_effect=lambda *a, **kw: (mismatch_misses.append(a[1:5]), ())[1],
+        ):
+            lex_rust2024_via.audit_ast_checks_via_audit(
+                sample_text, ["blocking_in_async"], skip_cfg_test=False
+            )
+        self.assertEqual(len(mismatch_misses), 1, mismatch_misses)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,17 @@ def is_numbered_level_lesson_path(rel: pathlib.PurePath) -> bool:
     return is_course_lesson_path(rel) and rel.parts[0] not in _NON_NUMBERED_COURSE_TRACKS
 
 
+def is_extended_teaching_markdown_path(rel: pathlib.PurePath) -> bool:
+    """Return True for course lessons plus teaching guides under `capstones/` and `principal-judgment/exercises/`."""
+    if is_course_lesson_path(rel):
+        return True
+    if rel.suffix != ".md" or not rel.parts:
+        return False
+    return rel.parts[0] == "capstones" or (
+        len(rel.parts) >= 3 and rel.parts[0] == "principal-judgment" and rel.parts[1] == "exercises"
+    )
+
+
 def _is_cached_file(name: str) -> bool:
     if name in _CACHED_FILENAMES:
         return True

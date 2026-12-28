@@ -19,8 +19,9 @@ _L05_BLACK_BOX_FILES = frozenset(
 
 _PLAINTEXT_SHA256_FORMAT_RE = re.compile(r'format!\s*\(\s*"sha256:[^"]*"')
 _UNAUTH_PRIMARY_CTOR_RE = re.compile(
-    r"\bpub\s+fn\s+primary\s*\([^)]*\)\s*->\s*(?:Option\s*<\s*)?Session\s*<\s*Primary\s*>"
+    r"\bpub(?:\s*\([^)]*\))?\s+fn\s+primary\s*(?:<[^>]*>)?\s*\([^)]*\)\s*->\s*(?:(?:Option|Result)\s*<\s*)?Session\s*<\s*Primary\s*>"
 )
+_PORT_PARSE_RE = re.compile(r"(?:\.parse\b|\bu16\s*::\s*from_str\b|::\s*from_str\b)")
 _BASH_LOANWORD_RE = re.compile(r"(?:كوكي|بكوكي|الكاش)")
 _CALLER_SUPPLIED_EXPECTED_RE = re.compile(
     r"\bfn\s+(?:verify_and_rotate|verify_otp|verify_token)\s*\([^)]*\bexpected\s*:"
@@ -184,28 +185,32 @@ def verify_l06_wave10a_guards(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`HardenedRelease::approve` must require sealed `NonRootContainer` rather than raw `uid: u32`"
             )
-        if re.search(r"\bfn\s+parse_authority\b", code) and ".parse" in code:
+        if re.search(r"\bfn\s+parse_authority\b", code) and _PORT_PARSE_RE.search(code):
             masked_block = lex_rust2024_via_audit(block.body).masked_code
             for pa_body in extract_all_fn_bodies(masked_block, "parse_authority"):
-                if ".parse" not in pa_body:
+                parse_m = _PORT_PARSE_RE.search(pa_body)
+                if parse_m is None:
                     continue
                 digit_pos = pa_body.find("is_ascii_digit")
-                parse_pos = pa_body.find(".parse")
-                if digit_pos == -1 or digit_pos > parse_pos:
+                if digit_pos == -1 or digit_pos > parse_m.start():
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                        "`parse_authority` must validate `is_ascii_digit()` before `.parse()` to reject `+443`"
+                        "`parse_authority` must validate `is_ascii_digit()` before `.parse()` / `from_str()` to reject `+443`"
                     )
                     break
-        has_ct_rot = (
-            _has_black_box_ct_expr(code)
-            or "subtle::ConstantTimeEq" in code
-            or "ConstantTimeEq" in code
-            or "ct_eq(" in code
-        )
-        if re.search(r"\bfn\s+rot\b", code) and (_PLAIN_NE_TOKEN_CHECK_RE.search(code) or not has_ct_rot):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rot` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
-                "or `std::hint::black_box` rather than plain `!=`"
+        if re.search(r"\bfn\s+rot\b", code):
+            masked_rot = lex_rust2024_via_audit(block.body).masked_code
+            has_ct_rot = (
+                _has_black_box_ct_expr(masked_rot)
+                or "subtle::ConstantTimeEq" in masked_rot
+                or "ConstantTimeEq" in masked_rot
+                or "ct_eq(" in masked_rot
             )
+            if re.search(r"\bfn\s+rot\b", masked_rot) and (
+                _PLAIN_NE_TOKEN_CHECK_RE.search(masked_rot) or not has_ct_rot
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`rot` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
+                    "or `std::hint::black_box` rather than plain `!=`"
+                )

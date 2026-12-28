@@ -92,6 +92,16 @@ fn hardened_router() -> Router {
         )
 }
 
+fn level_06_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../level-06-web-and-application-security")
+}
+
+fn read_l06_lesson(file: &str) -> String {
+    std::fs::read_to_string(level_06_dir().join(file))
+        .unwrap_or_else(|e| panic!("failed to read Level 6 lesson `{file}`: {e}"))
+}
+
 fn extract_l06_rust_block(md: &str, needle: &str) -> String {
     let mut in_rust = false;
     let mut cur = String::new();
@@ -142,6 +152,96 @@ fn compile_and_run_l06_std_snippet(tag: &str, snippet: &str, extra_asserts: &str
         run.status.success(),
         "snippet `{tag}` failed behavioral assertions:\n{}",
         String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+fn compile_and_run_l06_lib_consumer(tag: &str, lib_snippet: &str, consumer_main: &str) {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("rl_l06_lib_{}_{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib_src = dir.join("lib.rs");
+    let rlib = dir.join("libl06_snippet.rlib");
+    let bin_src = dir.join("consumer.rs");
+    let bin = dir.join("consumer");
+    std::fs::write(&lib_src, lib_snippet).unwrap();
+    let lib_out = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--crate-name=l06_snippet",
+            "-D",
+            "warnings",
+        ])
+        .arg(&lib_src)
+        .arg("-o")
+        .arg(&rlib)
+        .output()
+        .expect("rustc must compile lib snippet");
+    assert!(
+        lib_out.status.success(),
+        "rust,lib snippet `{tag}` failed to compile:\n{}",
+        String::from_utf8_lossy(&lib_out.stderr)
+    );
+    let wrapped = format!("fn main() {{\n{consumer_main}\n}}\n");
+    std::fs::write(&bin_src, wrapped).unwrap();
+    let bin_out = Command::new("rustc")
+        .args(["--edition=2024", "-D", "warnings", "--extern"])
+        .arg(format!("l06_snippet={}", rlib.display()))
+        .arg(&bin_src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("rustc must compile external consumer");
+    assert!(
+        bin_out.status.success(),
+        "external consumer for `{tag}` failed to compile:\n{}",
+        String::from_utf8_lossy(&bin_out.stderr)
+    );
+    let run = Command::new(&bin)
+        .output()
+        .expect("compiled consumer must run");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "external consumer for `{tag}` failed at runtime:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+static CARGO_HARNESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn compile_and_run_l06_cargo_snippet(
+    tag: &str,
+    snippet: &str,
+    extra_test_body: &str,
+    deps_toml: &str,
+) {
+    use std::process::Command;
+    let _guard = CARGO_HARNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("rl_l06_cargo_{}_{tag}", std::process::id()));
+    let src_dir = dir.join("src");
+    let target_dir = std::env::temp_dir().join("rl_l06_snippet_cargo_target");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let manifest = format!(
+        "[package]\nname = \"l06_snippet_harness\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{deps_toml}\n"
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    let lib_rs = format!(
+        "{snippet}\n\n#[test]\nfn harness_behavioral_assertions() {{\n{extra_test_body}\n}}\n"
+    );
+    std::fs::write(src_dir.join("lib.rs"), lib_rs).unwrap();
+    let out = Command::new("cargo")
+        .args(["test", "--offline", "--quiet", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .expect("cargo test must run on extracted external snippet");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "external snippet `{tag}` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -197,6 +297,8 @@ fn assert_l06_std_snippet_compile_fails_with_code(
 mod audit_parity_guards;
 #[path = "lesson_snippets/axum_and_core_parity.rs"]
 mod axum_and_core_parity;
+#[path = "lesson_snippets/extracted_security_protections.rs"]
+mod extracted_security_protections;
 #[path = "lesson_snippets/h2_and_webhook_parity.rs"]
 mod h2_and_webhook_parity;
 #[path = "lesson_snippets/hardening_guards.rs"]

@@ -22,9 +22,9 @@ from .ast_cache import (
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
     _RS_ONLY_AST_CHECKS, _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_EXERCISE_CACHE,
-    _SNAPSHOT_LEX_CACHE, _SNAPSHOT_SYMBOL_INDEX_CACHE, _SNIPPET_SECURITY_CHECKS,
-    _adapt_lex_result, _canonical_cache_key, _decode_symbol_index, _ensure_snapshot_rs_batch,
-    _lex_rust2024_standalone, _make_masked_self_lex,
+    _SNAPSHOT_LEX_CACHE, _SNAPSHOT_RS_BATCH_DONE, _SNAPSHOT_SYMBOL_INDEX_CACHE,
+    _SNIPPET_SECURITY_CHECKS, _adapt_lex_result, _canonical_cache_key, _decode_symbol_index,
+    _ensure_snapshot_rs_batch, _lex_rust2024_standalone, _make_masked_self_lex,
 )
 
 _CACHED_AST_CHECKS = frozenset(_SNIPPET_SECURITY_CHECKS) | frozenset(_RS_ONLY_AST_CHECKS)
@@ -59,14 +59,17 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
         )
     snap = get_active_snapshot()
     if snap is not None:
+        canon = _canonical_cache_key(code)
         lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
-        if lex_cache is None:
+        if lex_cache is not None and (cached := lex_cache.get(canon)) is not None:
+            return _adapt_lex_result(cached, code)
+        if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             lex_cache = _SNAPSHOT_LEX_CACHE[snap]
-        canon = _canonical_cache_key(code)
-        cached = lex_cache.get(canon)
-        if cached is not None:
-            return _adapt_lex_result(cached, code)
+            if (cached := lex_cache.get(canon)) is not None:
+                return _adapt_lex_result(cached, code)
+        if lex_cache is None:
+            lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
         res = _lex_rust2024_standalone(code)
         lex_cache[canon] = res
         lex_cache.setdefault(
@@ -92,14 +95,17 @@ def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
         return {}
     snap = get_active_snapshot()
     if snap is not None:
+        canon = _canonical_cache_key(code)
         insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)
-        if insp_cache is None:
+        if insp_cache is not None and (cached := insp_cache.get(canon)) is not None:
+            return cached
+        if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
-        canon = _canonical_cache_key(code)
-        cached = insp_cache.get(canon)
-        if cached is not None:
-            return cached
+            if (cached := insp_cache.get(canon)) is not None:
+                return cached
+        if insp_cache is None:
+            insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
         res = _inspect_exercise_standalone(code)
         insp_cache[canon] = res
         return res
@@ -124,14 +130,17 @@ def symbol_index_via_audit(code: str) -> RustSymbolIndex:
         return _EMPTY_SYMBOL_INDEX
     snap = get_active_snapshot()
     if snap is not None:
+        canon = _canonical_cache_key(code)
         sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
-        if sym_cache is None:
+        if sym_cache is not None and (cached := sym_cache.get(canon)) is not None:
+            return cached
+        if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
-        canon = _canonical_cache_key(code)
-        cached = sym_cache.get(canon)
-        if cached is not None:
-            return cached
+            if (cached := sym_cache.get(canon)) is not None:
+                return cached
+        if sym_cache is None:
+            sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
         res = _symbol_index_standalone(code)
         sym_cache[canon] = res
         return res
@@ -246,7 +255,14 @@ def audit_ast_checks_via_audit(
     snap = get_active_snapshot(repo_root)
     if snap is not None and _CACHED_AST_CHECKS.issuperset(checks):
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
-        if sec_cache is None or snap not in _SNAPSHOT_LEX_CACHE:
+        if sec_cache is not None:
+            cached_pre = _lookup_snapshot_ast_cache_entry(
+                sec_cache, snap, canon, checks,
+                require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id,
+            )
+            if cached_pre is not None and set(checks).issubset(cached_pre.executed_checks):
+                return _filter_cached_findings(cached_pre.findings, checks)
+        if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:
