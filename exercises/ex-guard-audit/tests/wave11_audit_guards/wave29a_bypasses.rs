@@ -133,20 +133,24 @@ fn token_issuer_secret_catches_chained_default_type_params_and_accepts_secret_ov
 fn ffi_audit_accepts_self_nested_generic_array_alias_and_rejects_non_ffi_nested() {
     let safe_src = r#"
         type Arr<T> = [T; 2];
-        pub extern "C" fn take_matrix(m: Arr<Arr<u32>>) -> u32 {
-            std::panic::catch_unwind(|| m[0][0]).unwrap_or(0)
+        #[repr(C)]
+        pub struct Matrix { pub data: Arr<Arr<u32>> }
+        pub extern "C" fn take_matrix(m: Matrix) -> u32 {
+            std::panic::catch_unwind(|| m.data[0][0]).unwrap_or(0)
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse safe nested alias");
     let safe_findings = audit_foreign_mod_ffi(&parsed_safe);
     assert!(
         safe_findings.is_empty(),
-        "expected zero ffi_audit findings for Arr<Arr<u32>>, got: {safe_findings:?}"
+        "expected zero ffi_audit findings for Arr<Arr<u32>> in repr(C) struct, got: {safe_findings:?}"
     );
 
     let bad_src = r#"
         type Arr<T> = [T; 2];
-        pub extern "C" fn take_bad_matrix(m: Arr<Arr<String>>) -> u32 {
+        #[repr(C)]
+        pub struct BadMatrix { pub data: Arr<Arr<String>> }
+        pub extern "C" fn take_bad_matrix(m: BadMatrix) -> u32 {
             std::panic::catch_unwind(|| { let _ = m; 0 }).unwrap_or(0)
         }
     "#;

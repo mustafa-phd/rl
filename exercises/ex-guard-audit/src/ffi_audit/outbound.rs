@@ -51,9 +51,17 @@ pub(super) fn audit_outbound_ffi_fn(
     };
     let mut local_shadows = LexicalShadowScope::new();
     local_shadows.push_sig_params(sig);
+    let mut type_env = super::effects::LocalTypeEnv::from_sig(sig, ctx, mod_path);
     if let Some(block) = block
         && !ctx.is_no_std
-        && !block_is_unwind_safe(block, ctx, mod_path, param_sh, &mut local_shadows)
+        && !block_is_unwind_safe(
+            block,
+            ctx,
+            mod_path,
+            param_sh,
+            &mut local_shadows,
+            &mut type_env,
+        )
     {
         let d = if is_unwind {
             (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))

@@ -1,101 +1,14 @@
 //! فحص حراسة `std::panic::catch_unwind` ومنع تظليلها عبر `use` أو `mod std`/`mod panic` أو مسارات مزيفة.
 
 use ex_ast_core::shared::strip_raw_ident;
-use syn::{Expr, Item, Stmt, UseTree};
+use syn::{Expr, Item, Stmt};
 
 use super::FileFfiContext;
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct UnwindShadow {
-    pub(super) catch_unwind: bool,
-    pub(super) panic: bool,
-    pub(super) std_mod: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StdPanicPathState {
-    Root,
-    Std,
-    StdPanic,
-    Other,
-}
-
-fn use_tree_shadows_catch_unwind_state(tree: &UseTree, state: StdPanicPathState) -> bool {
-    match tree {
-        UseTree::Path(p) => {
-            let id = strip_raw_ident(&p.ident);
-            let next = match state {
-                StdPanicPathState::Root if id == "std" => StdPanicPathState::Std,
-                StdPanicPathState::Std if id == "panic" => StdPanicPathState::StdPanic,
-                _ => StdPanicPathState::Other,
-            };
-            use_tree_shadows_catch_unwind_state(&p.tree, next)
-        }
-        UseTree::Name(n) => {
-            strip_raw_ident(&n.ident) == "catch_unwind" && state != StdPanicPathState::StdPanic
-        }
-        UseTree::Rename(r) => {
-            strip_raw_ident(&r.rename) == "catch_unwind"
-                && !(state == StdPanicPathState::StdPanic
-                    && strip_raw_ident(&r.ident) == "catch_unwind")
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|t| use_tree_shadows_catch_unwind_state(t, state)),
-        UseTree::Glob(_) => state != StdPanicPathState::StdPanic,
-    }
-}
-
-pub(super) fn use_tree_shadows_catch_unwind(tree: &UseTree) -> bool {
-    use_tree_shadows_catch_unwind_state(tree, StdPanicPathState::Root)
-}
-
-fn use_tree_shadows_panic_state(tree: &UseTree, state: StdPanicPathState) -> bool {
-    match tree {
-        UseTree::Path(p) => {
-            let id = strip_raw_ident(&p.ident);
-            let next = match state {
-                StdPanicPathState::Root if id == "std" => StdPanicPathState::Std,
-                _ => StdPanicPathState::Other,
-            };
-            use_tree_shadows_panic_state(&p.tree, next)
-        }
-        UseTree::Name(n) => strip_raw_ident(&n.ident) == "panic" && state != StdPanicPathState::Std,
-        UseTree::Rename(r) => {
-            strip_raw_ident(&r.rename) == "panic"
-                && !(state == StdPanicPathState::Std && strip_raw_ident(&r.ident) == "panic")
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|t| use_tree_shadows_panic_state(t, state)),
-        UseTree::Glob(_) => state != StdPanicPathState::Std,
-    }
-}
-
-pub(super) fn use_tree_shadows_panic(tree: &UseTree) -> bool {
-    use_tree_shadows_panic_state(tree, StdPanicPathState::Root)
-}
-
-fn use_tree_shadows_std_state(tree: &UseTree, at_root: bool) -> bool {
-    match tree {
-        UseTree::Path(p) => use_tree_shadows_std_state(&p.tree, false),
-        UseTree::Name(n) => !at_root && strip_raw_ident(&n.ident) == "std",
-        UseTree::Rename(r) => {
-            strip_raw_ident(&r.rename) == "std" && !(at_root && strip_raw_ident(&r.ident) == "std")
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|t| use_tree_shadows_std_state(t, at_root)),
-        UseTree::Glob(_) => !at_root,
-    }
-}
-
-pub(super) fn use_tree_shadows_std(tree: &UseTree) -> bool {
-    use_tree_shadows_std_state(tree, true)
-}
+use super::effects::{
+    LocalTypeEnv, ProvenType, infer_expr_type, operands_have_matching_primitive_or_ptr,
+};
+pub(super) use super::shadows::UnwindShadow;
+use super::shadows::{use_tree_shadows_catch_unwind, use_tree_shadows_panic, use_tree_shadows_std};
 
 pub(super) use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_pg;
 
@@ -165,6 +78,7 @@ pub(super) fn call_is_safe_helper(
 pub(super) fn is_genuine_catch_unwind(
     ec: &syn::ExprCall,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     sh: UnwindShadow,
 ) -> bool {
     let (1, Expr::Path(ep)) = (ec.args.len(), unwrap_pg(&ec.func)) else {
@@ -173,8 +87,9 @@ pub(super) fn is_genuine_catch_unwind(
     if ep.qself.is_some() {
         return false;
     }
-    let std_shadowed = sh.std_mod || ctx.shadowed_std;
-    let panic_shadowed = sh.panic || ctx.shadowed_panic;
+    let (mod_sh, extern_std_shadowed) = ctx.mod_shadow_flags(mod_path);
+    let std_shadowed = sh.std_mod || mod_sh.std_mod;
+    let panic_shadowed = sh.panic || mod_sh.panic;
     let segs: Vec<String> = ep
         .path
         .segments
@@ -184,14 +99,14 @@ pub(super) fn is_genuine_catch_unwind(
     let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
     match seg_refs.as_slice() {
         ["catch_unwind"] if ep.path.leading_colon.is_none() => {
-            !sh.catch_unwind && !ctx.shadowed_catch_unwind && !std_shadowed
+            !sh.catch_unwind && !mod_sh.catch_unwind && !std_shadowed
         }
         ["panic", "catch_unwind"] if ep.path.leading_colon.is_none() => {
             !panic_shadowed && !std_shadowed
         }
         ["std", "panic", "catch_unwind"] => {
             if ep.path.leading_colon.is_some() {
-                !ctx.extern_std_shadowed
+                !extern_std_shadowed
             } else {
                 !std_shadowed
             }
@@ -265,19 +180,77 @@ pub(super) fn block_is_unwind_safe(
     mod_path: &[String],
     parent_sh: UnwindShadow,
     local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+    type_env: &mut LocalTypeEnv,
 ) -> bool {
     let mut sh = parent_sh;
     local_shadows.in_scope(|ls| {
-        for stmt in &block.stmts {
-            stmt_shadow_update(stmt, &mut sh);
-            if let Stmt::Item(item) = stmt {
-                ls.push_item_shadows(item);
+        type_env.in_scope(|env| {
+            for stmt in &block.stmts {
+                stmt_shadow_update(stmt, &mut sh);
+                if let Stmt::Item(item) = stmt {
+                    ls.push_item_shadows(item);
+                }
             }
-        }
-        !ex_ast_core::ast::walk_reachable_block(block, 0, |ev, _| {
-            unwind_event_action(ev, ctx, mod_path, &mut sh, ls)
+            !ex_ast_core::ast::walk_reachable_block(block, 0, |ev, _| {
+                unwind_event_action(ev, ctx, mod_path, &mut sh, ls, env)
+            })
         })
     })
+}
+
+fn expr_is_unwind_safe(
+    expr: &Expr,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+    sh: &mut UnwindShadow,
+    local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+    type_env: &mut LocalTypeEnv,
+) -> bool {
+    !ex_ast_core::ast::walk_reachable_expr(expr, 0, |ev, _| {
+        unwind_event_action(ev, ctx, mod_path, sh, local_shadows, type_env)
+    })
+}
+
+fn bind_cond_let_shadows(
+    cond: &Expr,
+    sh: &mut UnwindShadow,
+    ls: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+    env: &mut LocalTypeEnv,
+) {
+    match unwrap_pg(cond) {
+        Expr::Let(el) => {
+            sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&el.pat, "catch_unwind");
+            ls.push_pat(&el.pat);
+            env.bind_pat_unknown(&el.pat);
+        }
+        Expr::Binary(eb) if matches!(eb.op, syn::BinOp::And(_)) => {
+            bind_cond_let_shadows(&eb.left, sh, ls, env);
+            bind_cond_let_shadows(&eb.right, sh, ls, env);
+        }
+        _ => {}
+    }
+}
+
+fn is_catch_unwind_result_method(
+    mc: &syn::ExprMethodCall,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+    sh: UnwindShadow,
+    local_shadows: &[String],
+) -> bool {
+    let method = strip_raw_ident(&mc.method);
+    if !matches!(
+        method.as_str(),
+        "unwrap_or" | "map_or" | "ok" | "is_ok" | "is_err"
+    ) {
+        return false;
+    }
+    matches!(
+        unwrap_pg(&mc.receiver),
+        Expr::Call(ec)
+            if is_genuine_catch_unwind(ec, ctx, mod_path, sh)
+                && catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows)
+    )
 }
 
 fn unwind_event_action(
@@ -286,6 +259,7 @@ fn unwind_event_action(
     mod_path: &[String],
     sh: &mut UnwindShadow,
     local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+    type_env: &mut LocalTypeEnv,
 ) -> ex_ast_core::ast::walker::WalkAction {
     use ex_ast_core::ast::ReachableEvent;
     use ex_ast_core::ast::walker::WalkAction;
@@ -295,24 +269,80 @@ fn unwind_event_action(
         ReachableEvent::Stmt(s) => {
             stmt_shadow_update(s, sh);
             if let Stmt::Local(l) = s {
+                let is_cu_res = l.init.as_ref().is_some_and(|init| {
+                    matches!(
+                        unwrap_pg(&init.expr),
+                        Expr::Call(ec)
+                            if is_genuine_catch_unwind(ec, ctx, mod_path, *sh)
+                                && catch_unwind_wraps_closure(
+                                    &ec.args[0],
+                                    ctx,
+                                    local_shadows.as_slice(),
+                                )
+                    )
+                });
                 sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&l.pat, "catch_unwind");
                 local_shadows.push_pat(&l.pat);
+                if is_cu_res {
+                    type_env.bind_pat_with_type(&l.pat, ProvenType::OptionPrimitive);
+                } else {
+                    type_env.bind_local(l, ctx, mod_path);
+                }
             }
             WalkAction::Continue
         }
         ReachableEvent::Expr(e) => match e {
             Expr::Block(b) if b.block.stmts.iter().any(stmt_adds_any_shadow) => so(
-                block_is_unwind_safe(&b.block, ctx, mod_path, *sh, local_shadows),
+                block_is_unwind_safe(&b.block, ctx, mod_path, *sh, local_shadows, type_env),
+                WalkAction::Break,
+            ),
+            Expr::If(ei) => {
+                let mut cond_sh = *sh;
+                let ok = local_shadows.in_scope(|ls| {
+                    type_env.in_scope(|env| {
+                        if !expr_is_unwind_safe(&ei.cond, ctx, mod_path, &mut cond_sh, ls, env) {
+                            return false;
+                        }
+                        bind_cond_let_shadows(&ei.cond, &mut cond_sh, ls, env);
+                        if !block_is_unwind_safe(&ei.then_branch, ctx, mod_path, cond_sh, ls, env) {
+                            return false;
+                        }
+                        ei.else_branch.as_ref().is_none_or(|(_, else_e)| {
+                            let mut else_sh = *sh;
+                            expr_is_unwind_safe(else_e, ctx, mod_path, &mut else_sh, ls, env)
+                        })
+                    })
+                });
+                so(ok, WalkAction::Break)
+            }
+            Expr::While(ew) => {
+                let mut loop_sh = *sh;
+                let ok = local_shadows.in_scope(|ls| {
+                    type_env.in_scope(|env| {
+                        if !expr_is_unwind_safe(&ew.cond, ctx, mod_path, &mut loop_sh, ls, env) {
+                            return false;
+                        }
+                        bind_cond_let_shadows(&ew.cond, &mut loop_sh, ls, env);
+                        block_is_unwind_safe(&ew.body, ctx, mod_path, loop_sh, ls, env)
+                    })
+                });
+                so(ok, WalkAction::Break)
+            }
+            Expr::Loop(el) => so(
+                block_is_unwind_safe(&el.body, ctx, mod_path, *sh, local_shadows, type_env),
                 WalkAction::Break,
             ),
             Expr::Closure(c) => {
                 let mut csh = *sh;
                 let bad = local_shadows.in_scope(|ls| {
-                    for pat in &c.inputs {
-                        ls.push_pat(pat);
-                    }
-                    ex_ast_core::ast::walk_reachable_expr(&c.body, 0, |ce, _| {
-                        unwind_event_action(ce, ctx, mod_path, &mut csh, ls)
+                    type_env.in_scope(|env| {
+                        for pat in &c.inputs {
+                            ls.push_pat(pat);
+                            env.bind_pat_unknown(pat);
+                        }
+                        ex_ast_core::ast::walk_reachable_expr(&c.body, 0, |ce, _| {
+                            unwind_event_action(ce, ctx, mod_path, &mut csh, ls, env)
+                        })
                     })
                 });
                 so(!bad, WalkAction::Break)
@@ -321,35 +351,92 @@ fn unwind_event_action(
                 for arm in &em.arms {
                     sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&arm.pat, "catch_unwind");
                     local_shadows.push_pat(&arm.pat);
+                    type_env.bind_pat_unknown(&arm.pat);
                 }
                 WalkAction::Continue
             }
-            Expr::Call(ec) if is_genuine_catch_unwind(ec, ctx, *sh) => so(
+            Expr::Call(ec) if is_genuine_catch_unwind(ec, ctx, mod_path, *sh) => so(
                 catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows.as_slice()),
                 WalkAction::Continue,
             ),
             Expr::Call(ec) if call_is_safe_helper(ec, ctx, mod_path, local_shadows.as_slice()) => {
                 WalkAction::Continue
             }
-            Expr::MethodCall(mc) if super::infallible::method_name_is_infallible(mc) => {
+            Expr::MethodCall(mc)
+                if is_catch_unwind_result_method(
+                    mc,
+                    ctx,
+                    mod_path,
+                    *sh,
+                    local_shadows.as_slice(),
+                ) || super::infallible::method_is_infallible(mc, type_env, ctx, mod_path) =>
+            {
                 WalkAction::Continue
             }
-            e if is_infallible_expr(e) => WalkAction::Continue,
+            e if is_infallible_expr(e, type_env, ctx, mod_path) => WalkAction::Continue,
             _ => WalkAction::Break,
         },
     }
 }
 
-#[rustfmt::skip]
-fn is_infallible_expr(e: &Expr) -> bool {
+fn is_infallible_expr(
+    e: &Expr,
+    env: &LocalTypeEnv,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+) -> bool {
     match e {
-        Expr::Unary(u) => matches!(u.op, syn::UnOp::Not(_)) || (matches!(u.op, syn::UnOp::Neg(_)) && matches!(unwrap_pg(&u.expr), Expr::Lit(_))),
-        Expr::Binary(b) => matches!(b.op, syn::BinOp::BitXor(_) | syn::BinOp::BitAnd(_) | syn::BinOp::BitOr(_) | syn::BinOp::And(_) | syn::BinOp::Or(_)
-            | syn::BinOp::Eq(_) | syn::BinOp::Ne(_) | syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_)),
-        _ => matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Paren(_) | Expr::Group(_) | Expr::Cast(_)
-            | Expr::Field(_) | Expr::Reference(_) | Expr::Return(_) | Expr::Let(_) | Expr::Tuple(_)
-            | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
-            | Expr::Loop(_) | Expr::Match(_)),
+        Expr::Unary(u) => match u.op {
+            syn::UnOp::Not(_) => matches!(
+                infer_expr_type(&u.expr, env, ctx, mod_path),
+                ProvenType::Bool | ProvenType::PrimitiveInt
+            ),
+            syn::UnOp::Neg(_) => matches!(unwrap_pg(&u.expr), Expr::Lit(_)),
+            _ => false,
+        },
+        Expr::Binary(b) => match b.op {
+            syn::BinOp::And(_) | syn::BinOp::Or(_) => true,
+            syn::BinOp::Eq(_)
+            | syn::BinOp::Ne(_)
+            | syn::BinOp::Lt(_)
+            | syn::BinOp::Le(_)
+            | syn::BinOp::Gt(_)
+            | syn::BinOp::Ge(_) => {
+                let l = infer_expr_type(&b.left, env, ctx, mod_path);
+                let r = infer_expr_type(&b.right, env, ctx, mod_path);
+                operands_have_matching_primitive_or_ptr(l, r)
+            }
+            syn::BinOp::BitXor(_) | syn::BinOp::BitAnd(_) | syn::BinOp::BitOr(_) => {
+                let l = infer_expr_type(&b.left, env, ctx, mod_path);
+                let r = infer_expr_type(&b.right, env, ctx, mod_path);
+                matches!(
+                    (l, r),
+                    (ProvenType::PrimitiveInt, ProvenType::PrimitiveInt)
+                        | (ProvenType::Bool, ProvenType::Bool)
+                )
+            }
+            _ => false,
+        },
+        _ => matches!(
+            e,
+            Expr::Lit(_)
+                | Expr::Path(_)
+                | Expr::Paren(_)
+                | Expr::Group(_)
+                | Expr::Cast(_)
+                | Expr::Field(_)
+                | Expr::Reference(_)
+                | Expr::Return(_)
+                | Expr::Let(_)
+                | Expr::Tuple(_)
+                | Expr::Array(_)
+                | Expr::Struct(_)
+                | Expr::Block(_)
+                | Expr::If(_)
+                | Expr::While(_)
+                | Expr::Loop(_)
+                | Expr::Match(_)
+        ),
     }
 }
 

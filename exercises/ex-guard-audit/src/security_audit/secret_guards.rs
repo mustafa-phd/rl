@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{
     GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, TraitItem, Type,
-    TypeParamBound, Visibility,
+    Visibility,
 };
 
 use super::SecurityAuditFinding;
@@ -107,109 +107,14 @@ fn unwrap_result_ok_type<'a>(
     Cow::Borrowed(inner)
 }
 
-fn bound_contains_raw_string(
-    bound: &TypeParamBound,
-    ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<usize>,
-) -> bool {
-    let TypeParamBound::Trait(tb) = bound else {
-        return false;
-    };
-    tb.path.segments.iter().any(|seg| {
-        let PathArguments::AngleBracketed(ab) = &seg.arguments else {
-            return false;
-        };
-        ab.args.iter().any(|arg| match arg {
-            GenericArgument::Type(inner) => {
-                type_contains_raw_string_inner(inner, ctx, visiting, true)
-            }
-            GenericArgument::AssocType(at) => {
-                type_contains_raw_string_inner(&at.ty, ctx, visiting, true)
-            }
-            _ => false,
-        })
-    })
-}
-
 fn type_contains_raw_string(
     ty: &Type,
     ctx: &IssuerAliasCtx<'_>,
     visiting: &mut HashSet<usize>,
 ) -> bool {
-    type_contains_raw_string_inner(ty, ctx, visiting, false)
-}
-
-fn type_contains_raw_string_inner(
-    ty: &Type,
-    ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<usize>,
-    include_str_slice: bool,
-) -> bool {
-    match unwrap_type_parens_groups(ty) {
-        Type::Reference(r) => {
-            type_contains_raw_string_inner(&r.elem, ctx, visiting, include_str_slice)
-        }
-        Type::Slice(s) => type_contains_raw_string_inner(&s.elem, ctx, visiting, include_str_slice),
-        Type::Array(a) => type_contains_raw_string_inner(&a.elem, ctx, visiting, include_str_slice),
-        Type::Tuple(t) => t
-            .elems
-            .iter()
-            .any(|e| type_contains_raw_string_inner(e, ctx, visiting, include_str_slice)),
-        Type::ImplTrait(it) => it
-            .bounds
-            .iter()
-            .any(|b| bound_contains_raw_string(b, ctx, visiting)),
-        Type::TraitObject(to) => to
-            .bounds
-            .iter()
-            .any(|b| bound_contains_raw_string(b, ctx, visiting)),
-        ty @ Type::Path(tp) => {
-            if let Some(qself) = &tp.qself
-                && type_contains_raw_string_inner(&qself.ty, ctx, visiting, include_str_slice)
-            {
-                return true;
-            }
-            if let Some(last) = tp.path.segments.last() {
-                let name = strip_raw_ident(&last.ident);
-                let is_single = tp.path.segments.len() == 1;
-                if name == "String"
-                    || (is_single && alias_resolves_to(&name, "String", ctx.use_aliases))
-                    || (include_str_slice
-                        && (name == "str"
-                            || (is_single && alias_resolves_to(&name, "str", ctx.use_aliases))))
-                {
-                    return true;
-                }
-                if let Some((alias_key, def_mod, target)) = resolve_alias_in_ctx(ty, ctx, visiting)
-                {
-                    let next_ctx = ctx.with_mod_path(def_mod);
-                    let hit = type_contains_raw_string_inner(
-                        target.as_ref(),
-                        &next_ctx,
-                        visiting,
-                        include_str_slice,
-                    );
-                    visiting.remove(&alias_key);
-                    if hit {
-                        return true;
-                    }
-                }
-                if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                    return ab.args.iter().any(|arg| match arg {
-                        GenericArgument::Type(inner) => {
-                            type_contains_raw_string_inner(inner, ctx, visiting, include_str_slice)
-                        }
-                        GenericArgument::AssocType(at) => {
-                            type_contains_raw_string_inner(&at.ty, ctx, visiting, include_str_slice)
-                        }
-                        _ => false,
-                    });
-                }
-            }
-            false
-        }
-        _ => false,
-    }
+    let crate_res = ctx.crate_aliases.map(|c| &c.resolver);
+    ex_ast_core::security::secret::SecretTypeClassifier::new(ctx.local_resolver)
+        .type_contains_raw_string(ty, ctx.use_aliases, ctx.mod_path, crate_res, visiting)
 }
 
 fn name_matches_issuer_impl_type(name: &str, aliases: &HashMap<String, Vec<String>>) -> bool {

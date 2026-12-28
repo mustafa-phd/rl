@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![cfg(feature = "taint")]
 
 use ex_guard_kit::DrillContract;
 

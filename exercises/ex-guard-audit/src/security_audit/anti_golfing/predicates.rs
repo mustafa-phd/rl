@@ -18,6 +18,20 @@ pub(super) fn stmt_has_semicolon_or_non_expr(stmt: &Stmt) -> bool {
     }
 }
 
+fn expr_is_control_flow_jump(expr: &Expr) -> bool {
+    matches!(
+        unwrap_expr_parens_groups(expr),
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_)
+    )
+}
+
+fn branch_is_control_flow_jump(block: &Block) -> bool {
+    matches!(
+        block.stmts.as_slice(),
+        [Stmt::Expr(expr, None)] if expr_is_control_flow_jump(expr)
+    )
+}
+
 fn expr_is_statement_like(expr: &Expr) -> bool {
     matches!(
         unwrap_expr_parens_groups(expr),
@@ -51,7 +65,11 @@ pub(super) fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
     };
     match unwrap_expr_parens_groups(else_expr) {
         Expr::If(_) => true,
-        Expr::Block(eb) => branch_is_compressed_if_else(&eb.block),
+        Expr::Block(eb) => {
+            branch_is_compressed_if_else(&eb.block)
+                || (branch_is_control_flow_jump(&ei.then_branch)
+                    && branch_is_control_flow_jump(&eb.block))
+        }
         _ => false,
     }
 }
@@ -143,16 +161,36 @@ pub(super) fn is_then_some_guard_chain(mc: &syn::ExprMethodCall) -> bool {
     has_unit_arg || expr_is_negated_bool(&mc.receiver)
 }
 
-/// Statement-position side-effect `cond.then(|| ...);`.
+/// Statement-position side-effect `cond.then(|| ...);` or `bool::then(cond, || ...);`.
 pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
-    let Expr::MethodCall(mc) = unwrap_expr_parens_groups(expr) else {
-        return None;
-    };
-    if strip_raw_ident(&mc.method) != "then" || mc.args.len() != 1 {
-        return None;
+    match unwrap_expr_parens_groups(expr) {
+        Expr::MethodCall(mc) => {
+            if strip_raw_ident(&mc.method) != "then" || mc.args.len() != 1 {
+                return None;
+            }
+            matches!(unwrap_expr_parens_groups(&mc.args[0]), Expr::Closure(_))
+                .then(|| mc.method.span().start().line)
+        }
+        Expr::Call(ec) if ec.args.len() == 2 => {
+            let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
+                return None;
+            };
+            let last = ep.path.segments.last()?;
+            if strip_raw_ident(&last.ident) != "then" {
+                return None;
+            }
+            let is_bool_receiver = ep.qself.as_ref().is_some_and(|qs| {
+                matches!(
+                    ex_ast_core::shared::unwrap_type_parens_groups(&qs.ty),
+                    syn::Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("bool")
+                )
+            }) || (ep.path.segments.len() >= 2
+                && strip_raw_ident(&ep.path.segments[ep.path.segments.len() - 2].ident) == "bool");
+            (is_bool_receiver && matches!(unwrap_expr_parens_groups(&ec.args[1]), Expr::Closure(_)))
+                .then(|| last.ident.span().start().line)
+        }
+        _ => None,
     }
-    matches!(unwrap_expr_parens_groups(&mc.args[0]), Expr::Closure(_))
-        .then(|| mc.method.span().start().line)
 }
 
 fn expr_is_single_char_str_lit(expr: &Expr) -> bool {

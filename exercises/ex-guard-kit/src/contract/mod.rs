@@ -285,6 +285,14 @@ impl DrillContract {
             struct_name: wrapper_struct,
             required_fields: required_fields.to_vec(),
         });
+        self.rules.push(ContractRule::ForbidTraitOnType {
+            type_name: wrapper_struct,
+            trait_name: "Copy",
+        });
+        self.rules.push(ContractRule::ForbidTraitOnType {
+            type_name: wrapper_struct,
+            trait_name: "Clone",
+        });
         if require_mod_encapsulation {
             self.rules.push(ContractRule::EncapsulatedInMod {
                 struct_name: wrapper_struct,

@@ -27,6 +27,10 @@ harness = false
 name = "wave11_ast_resolver"
 required-features = ["safety", "verifier-audit"]
 
+[[test]]
+name = "hardening_regressions"
+required-features = ["safety"]
+
 [features]
 default = ["cfg-normalize", "quote-display"]
 cfg-normalize = ["syn/visit-mut"]

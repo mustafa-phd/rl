@@ -1,11 +1,15 @@
-//! تدقيق بوابات `unsafe fn` الآمنة مع اجتياز `impl Trait` و`dyn Trait` وفك الأسماء المستعارة المحلية.
+//! تدقيق بوابات `unsafe fn` الآمنة مع اجتياز `impl Trait` و`dyn Trait` وفك الأسماء المستعارة المحلية
+//! وحقول البنى المغلّفة وماكروهات `impl`/`trait` وتخطّي شيفرة `#[cfg(any())]` الميتة.
 
 use std::collections::HashSet;
 
-use crate::ast::cfg::attrs_is_test_only;
+use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
+
+use crate::ast::cfg::{attrs_is_false_in_prod, attrs_is_test_only};
 use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use crate::security::pointer::TypeCapabilityScanner;
 use crate::shared::LocalTypeResolver;
 
 use super::SafetyAuditFinding;
@@ -13,120 +17,37 @@ use super::SafetyAuditFinding;
 /// علامة تعريفية ثابتة داخل وصف المخالفة لتمييز بوابات `unsafe fn` الآمنة.
 pub const SAFE_UNSAFE_FN_TRAMPOLINE_TAG: &str = "[safe-unsafe-fn-trampoline]";
 
-fn path_contains_unsafe_bare_fn(
-    path: &syn::Path,
-    mod_path: &[String],
-    resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<usize>,
-) -> bool {
-    path.segments.iter().any(|s| match &s.arguments {
-        syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|a| match a {
-            syn::GenericArgument::Type(i) => {
-                type_contains_unsafe_bare_fn(i, mod_path, resolver, visiting)
-            }
-            syn::GenericArgument::AssocType(at) => {
-                type_contains_unsafe_bare_fn(&at.ty, mod_path, resolver, visiting)
-            }
-            _ => false,
-        }),
-        syn::PathArguments::Parenthesized(p) => {
-            p.inputs
-                .iter()
-                .any(|i| type_contains_unsafe_bare_fn(i, mod_path, resolver, visiting))
-                || matches!(&p.output, syn::ReturnType::Type(_, r) if type_contains_unsafe_bare_fn(r, mod_path, resolver, visiting))
-        }
-        syn::PathArguments::None => false,
-    })
-}
-
-fn bound_contains_unsafe_bare_fn(
-    bound: &syn::TypeParamBound,
-    mod_path: &[String],
-    resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<usize>,
-) -> bool {
-    matches!(
-        bound,
-        syn::TypeParamBound::Trait(tb)
-            if path_contains_unsafe_bare_fn(&tb.path, mod_path, resolver, visiting)
-    )
-}
-
-fn type_contains_unsafe_bare_fn(
-    ty: &syn::Type,
-    mod_path: &[String],
-    resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<usize>,
-) -> bool {
-    if let Some((alias, def_mod, target)) =
-        resolver.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
-    {
-        let hit = type_contains_unsafe_bare_fn(target.as_ref(), def_mod, resolver, visiting);
-        visiting.remove(&alias);
-        if hit {
-            return true;
-        }
-    }
-    match ty {
-        syn::Type::BareFn(bf) => {
-            bf.unsafety.is_some()
-                || bf
-                    .inputs
-                    .iter()
-                    .any(|a| type_contains_unsafe_bare_fn(&a.ty, mod_path, resolver, visiting))
-                || matches!(&bf.output, syn::ReturnType::Type(_, r) if type_contains_unsafe_bare_fn(r, mod_path, resolver, visiting))
-        }
-        syn::Type::Reference(r) => {
-            type_contains_unsafe_bare_fn(&r.elem, mod_path, resolver, visiting)
-        }
-        syn::Type::Ptr(p) => type_contains_unsafe_bare_fn(&p.elem, mod_path, resolver, visiting),
-        syn::Type::Slice(s) => type_contains_unsafe_bare_fn(&s.elem, mod_path, resolver, visiting),
-        syn::Type::Array(a) => type_contains_unsafe_bare_fn(&a.elem, mod_path, resolver, visiting),
-        syn::Type::Paren(p) => type_contains_unsafe_bare_fn(&p.elem, mod_path, resolver, visiting),
-        syn::Type::Group(g) => type_contains_unsafe_bare_fn(&g.elem, mod_path, resolver, visiting),
-        syn::Type::Tuple(t) => t
-            .elems
-            .iter()
-            .any(|e| type_contains_unsafe_bare_fn(e, mod_path, resolver, visiting)),
-        syn::Type::ImplTrait(it) => it
-            .bounds
-            .iter()
-            .any(|b| bound_contains_unsafe_bare_fn(b, mod_path, resolver, visiting)),
-        syn::Type::TraitObject(to) => to
-            .bounds
-            .iter()
-            .any(|b| bound_contains_unsafe_bare_fn(b, mod_path, resolver, visiting)),
-        syn::Type::Path(tp) => {
-            resolver.qself_matches_in_scope(tp, mod_path, visiting, &mut |q, v| {
-                type_contains_unsafe_bare_fn(q, mod_path, resolver, v)
-            }) || path_contains_unsafe_bare_fn(&tp.path, mod_path, resolver, visiting)
-        }
-        _ => false,
-    }
-}
-
 fn check_sig_for_unsafe_fn_trampoline(
     sig: &syn::Signature,
     enclosing_generics: &[&syn::Generics],
+    enclosing_self_ty: Option<&syn::Type>,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
     out: &mut Vec<SafetyAuditFinding>,
 ) {
+    let scanner = TypeCapabilityScanner::new(resolver);
     let generics_have_unsafe = |g: &syn::Generics| {
         LocalTypeResolver::any_generic_type_or_bound_in(
             g,
-            |ty| type_contains_unsafe_bare_fn(ty, mod_path, resolver, &mut HashSet::new()),
-            |bound| bound_contains_unsafe_bare_fn(bound, mod_path, resolver, &mut HashSet::new()),
+            |ty| scanner.type_contains_unsafe_bare_fn(ty, mod_path),
+            |bound| scanner.bound_contains_unsafe_bare_fn(bound, mod_path),
         )
     };
+    let receiver_has_unsafe = enclosing_self_ty.is_some_and(|self_ty| {
+        sig.inputs
+            .iter()
+            .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
+            && scanner.type_contains_unsafe_bare_fn(self_ty, mod_path)
+    });
     let bad = sig.unsafety.is_none()
         && (sig.inputs.iter().any(|i| {
             matches!(
                 i,
                 syn::FnArg::Typed(pt)
-                    if type_contains_unsafe_bare_fn(&pt.ty, mod_path, resolver, &mut HashSet::new())
+                    if scanner.type_contains_unsafe_bare_fn(&pt.ty, mod_path)
             )
-        }) || generics_have_unsafe(&sig.generics)
+        }) || receiver_has_unsafe
+            || generics_have_unsafe(&sig.generics)
             || enclosing_generics.iter().any(|g| generics_have_unsafe(g)));
     if bad {
         let s = sig.ident.span().start();
@@ -150,6 +71,22 @@ struct TrampolineWalkCtx<'a> {
     out: Vec<SafetyAuditFinding>,
 }
 
+impl TrampolineWalkCtx<'_> {
+    fn is_skipped(&self, attrs: &[syn::Attribute]) -> bool {
+        attrs_is_false_in_prod(attrs) || (self.skip_cfg_test && attrs_is_test_only(attrs))
+    }
+}
+
+fn wrap_tokens_in_block(kw: &str, name: &str, body: TokenStream) -> TokenStream {
+    let mut ts = TokenStream::new();
+    ts.extend([
+        TokenTree::Ident(Ident::new(kw, Span::call_site())),
+        TokenTree::Ident(Ident::new(name, Span::call_site())),
+        TokenTree::Group(Group::new(Delimiter::Brace, body)),
+    ]);
+    ts
+}
+
 fn walk_nested_block(
     block: &syn::Block,
     enclosing: &[&syn::Generics],
@@ -164,7 +101,7 @@ fn walk_nested_block(
             WalkAction::SkipChildren
         }
         AstEvent::Stmt(syn::Stmt::Macro(sm)) => {
-            if !(ctx.skip_cfg_test && attrs_is_test_only(&sm.attrs)) {
+            if !ctx.is_skipped(&sm.attrs) {
                 let mut nested = enclosing.to_vec();
                 expand_macro_for_trampolines(&sm.mac, &mut nested, mod_path, macro_depth, ctx);
             }
@@ -209,6 +146,116 @@ fn expand_macro_for_trampolines(
     ctx.active_macros.remove(&macro_name);
 }
 
+fn walk_impl_items(
+    items: &[syn::ImplItem],
+    enclosing: &[&syn::Generics],
+    self_ty: &syn::Type,
+    mod_path: &[String],
+    macro_depth: usize,
+    ctx: &mut TrampolineWalkCtx<'_>,
+) {
+    for ii in items {
+        match ii {
+            syn::ImplItem::Fn(m) => {
+                if ctx.is_skipped(&m.attrs) {
+                    continue;
+                }
+                check_sig_for_unsafe_fn_trampoline(
+                    &m.sig,
+                    enclosing,
+                    Some(self_ty),
+                    mod_path,
+                    ctx.resolver,
+                    &mut ctx.out,
+                );
+                walk_nested_block(&m.block, enclosing, mod_path, macro_depth, ctx);
+            }
+            syn::ImplItem::Macro(im) => {
+                if ctx.is_skipped(&im.attrs) || macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+                    continue;
+                }
+                let Some(last) = im.mac.path.segments.last() else {
+                    continue;
+                };
+                let macro_name = crate::shared::strip_raw_ident(&last.ident);
+                if !ctx.active_macros.insert(macro_name.clone()) {
+                    continue;
+                }
+                for stream in ctx.parsed.macro_index().expand_invocation_streams(&im.mac) {
+                    let wrapped = wrap_tokens_in_block("impl", "__TrampolineExpand", stream);
+                    if let Ok(parsed_impl) = syn::parse2::<syn::ItemImpl>(wrapped) {
+                        walk_impl_items(
+                            &parsed_impl.items,
+                            enclosing,
+                            self_ty,
+                            mod_path,
+                            macro_depth + 1,
+                            ctx,
+                        );
+                    }
+                }
+                ctx.active_macros.remove(&macro_name);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_trait_items(
+    items: &[syn::TraitItem],
+    enclosing: &[&syn::Generics],
+    mod_path: &[String],
+    macro_depth: usize,
+    ctx: &mut TrampolineWalkCtx<'_>,
+) {
+    for ti in items {
+        match ti {
+            syn::TraitItem::Fn(m) => {
+                if ctx.is_skipped(&m.attrs) {
+                    continue;
+                }
+                check_sig_for_unsafe_fn_trampoline(
+                    &m.sig,
+                    enclosing,
+                    None,
+                    mod_path,
+                    ctx.resolver,
+                    &mut ctx.out,
+                );
+                if let Some(b) = &m.default {
+                    walk_nested_block(b, enclosing, mod_path, macro_depth, ctx);
+                }
+            }
+            syn::TraitItem::Macro(tm) => {
+                if ctx.is_skipped(&tm.attrs) || macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+                    continue;
+                }
+                let Some(last) = tm.mac.path.segments.last() else {
+                    continue;
+                };
+                let macro_name = crate::shared::strip_raw_ident(&last.ident);
+                if !ctx.active_macros.insert(macro_name.clone()) {
+                    continue;
+                }
+                for stream in ctx.parsed.macro_index().expand_invocation_streams(&tm.mac) {
+                    let wrapped = wrap_tokens_in_block("trait", "__TrampolineExpand", stream);
+                    if let Ok(parsed_trait) = syn::parse2::<syn::ItemTrait>(wrapped) {
+                        walk_trait_items(
+                            &parsed_trait.items,
+                            enclosing,
+                            mod_path,
+                            macro_depth + 1,
+                            ctx,
+                        );
+                    }
+                }
+                ctx.active_macros.remove(&macro_name);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn walk_item_for_trampolines<'a>(
     item: &'a syn::Item,
     enclosing: &mut Vec<&'a syn::Generics>,
@@ -217,7 +264,7 @@ fn walk_item_for_trampolines<'a>(
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
 ) {
-    if ctx.skip_cfg_test && attrs_is_test_only(crate::shared::item_attrs(item)) {
+    if ctx.is_skipped(crate::shared::item_attrs(item)) {
         return;
     }
     match item {
@@ -225,6 +272,7 @@ fn walk_item_for_trampolines<'a>(
             check_sig_for_unsafe_fn_trampoline(
                 &f.sig,
                 enclosing,
+                None,
                 mod_path,
                 ctx.resolver,
                 &mut ctx.out,
@@ -233,42 +281,19 @@ fn walk_item_for_trampolines<'a>(
         }
         syn::Item::Impl(imp) => {
             enclosing.push(&imp.generics);
-            for ii in &imp.items {
-                if let syn::ImplItem::Fn(m) = ii {
-                    if ctx.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                        continue;
-                    }
-                    check_sig_for_unsafe_fn_trampoline(
-                        &m.sig,
-                        enclosing,
-                        mod_path,
-                        ctx.resolver,
-                        &mut ctx.out,
-                    );
-                    walk_nested_block(&m.block, enclosing, mod_path, macro_depth, ctx);
-                }
-            }
+            walk_impl_items(
+                &imp.items,
+                enclosing,
+                &imp.self_ty,
+                mod_path,
+                macro_depth,
+                ctx,
+            );
             enclosing.pop();
         }
         syn::Item::Trait(tr) => {
             enclosing.push(&tr.generics);
-            for ti in &tr.items {
-                if let syn::TraitItem::Fn(m) = ti {
-                    if ctx.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                        continue;
-                    }
-                    check_sig_for_unsafe_fn_trampoline(
-                        &m.sig,
-                        enclosing,
-                        mod_path,
-                        ctx.resolver,
-                        &mut ctx.out,
-                    );
-                    if let Some(b) = &m.default {
-                        walk_nested_block(b, enclosing, mod_path, macro_depth, ctx);
-                    }
-                }
-            }
+            walk_trait_items(&tr.items, enclosing, mod_path, macro_depth, ctx);
             enclosing.pop();
         }
         syn::Item::Mod(m) if descend_mods => {

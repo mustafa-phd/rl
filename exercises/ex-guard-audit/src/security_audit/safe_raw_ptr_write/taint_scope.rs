@@ -118,6 +118,7 @@ impl TaintScope {
                 self.mark_assign_lhs_tainted(&eu.expr);
             }
             Expr::Reference(er) => self.mark_assign_lhs_tainted(&er.expr),
+            Expr::RawAddr(er) => self.mark_assign_lhs_tainted(&er.expr),
             Expr::Struct(es) => {
                 for f in &es.fields {
                     self.mark_assign_lhs_tainted(&f.expr);

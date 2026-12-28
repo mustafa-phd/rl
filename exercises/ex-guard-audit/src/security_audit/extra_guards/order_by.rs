@@ -1,43 +1,9 @@
-//! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
+//! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
 
 use std::collections::HashMap;
 
-use ex_ast_core::ast::{alias_resolves_to, collect_alias_candidates};
+pub(super) use ex_ast_core::security::format_macro::macro_is_format;
 use ex_ast_core::shared::strip_raw_ident;
-
-const FORMAT_MACROS: &[&str] = &["format", "write", "writeln"];
-
-pub(super) fn macro_is_format(
-    mac: &syn::Macro,
-    aliases: &HashMap<String, Vec<String>>,
-    local_aliases: Option<&HashMap<String, Vec<String>>>,
-) -> bool {
-    let Some(last) = mac.path.segments.last() else {
-        return false;
-    };
-    let name = strip_raw_ident(&last.ident);
-    if FORMAT_MACROS.contains(&name.as_str()) {
-        return true;
-    }
-    if mac.path.segments.len() != 1 {
-        return false;
-    }
-    let resolves_any = |ident: &str, map: &HashMap<String, Vec<String>>| {
-        FORMAT_MACROS
-            .iter()
-            .any(|t| alias_resolves_to(ident, t, map))
-    };
-    if resolves_any(&name, aliases) {
-        return true;
-    }
-    let Some(local) = local_aliases else {
-        return false;
-    };
-    resolves_any(&name, local)
-        || collect_alias_candidates(&name, local)
-            .into_iter()
-            .any(|cand| cand != name.as_str() && resolves_any(cand, aliases))
-}
 
 pub(super) fn collect_local_use_aliases_from_tree(
     tree: &syn::UseTree,

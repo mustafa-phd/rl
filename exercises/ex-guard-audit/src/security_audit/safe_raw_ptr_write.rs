@@ -346,6 +346,7 @@ fn expr_uses_tainted_in_unsafe(
         | Expr::Group(syn::ExprGroup { expr, .. })
         | Expr::Unary(syn::ExprUnary { expr, .. })
         | Expr::Reference(syn::ExprReference { expr, .. })
+        | Expr::RawAddr(syn::ExprRawAddr { expr, .. })
         | Expr::Cast(syn::ExprCast { expr, .. })
         | Expr::Try(syn::ExprTry { expr, .. })
         | Expr::Let(syn::ExprLet { expr, .. }) => {

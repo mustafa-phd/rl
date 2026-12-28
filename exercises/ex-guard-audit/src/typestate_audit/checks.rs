@@ -336,6 +336,7 @@ pub(super) struct ScopeSealedData {
     sealed_pairs: HashMap<&'static str, HashSet<String>>,
     outer_traits: Vec<(String, Vec<BoundPathSummary>)>,
     sealed_uses: Vec<SealedUseImport>,
+    leak_check: ex_ast_core::security::sealed::ScopeSealedLeakCheck,
 }
 
 #[derive(Default)]
@@ -373,15 +374,22 @@ impl ScopeSealedIndex {
                     }
                 }
                 Item::Use(u) => {
+                    let scope = index.scopes.entry(ctx.scope_id).or_default();
+                    scope.leak_check.record_use(u);
                     let mut imports = Vec::new();
                     collect_sealed_use_imports(&u.tree, None, &mut imports);
                     if !imports.is_empty() {
+                        scope.sealed_uses.extend(imports);
+                    }
+                    if let Some(parent_scope) = ctx.parent_scope_id
+                        && matches!(&u.tree, syn::UseTree::Path(p) if p.ident == "super")
+                    {
                         index
                             .scopes
-                            .entry(ctx.scope_id)
+                            .entry(parent_scope)
                             .or_default()
-                            .sealed_uses
-                            .extend(imports);
+                            .leak_check
+                            .record_use(u);
                     }
                 }
                 _ => {}

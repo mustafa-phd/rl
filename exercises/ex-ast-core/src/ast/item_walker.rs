@@ -296,7 +296,7 @@ impl ItemWalkerState {
                         sealed_mod_kind: sealed_kind,
                     };
                     if let Some((_, inner)) = &m.content {
-                        self.mod_dir_stack.push(mod_name);
+                        self.mod_dir_stack.push(clean_name.to_owned());
                         self.walk_items_slice(
                             inner,
                             child_scope,
