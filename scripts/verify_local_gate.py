@@ -115,6 +115,8 @@ def build_gate_steps(
             )
         else:
             course_cmd.extend(["--check-drill-stub-rejection", "--check-starter-fail"])
+            if include_cargo or full_ci:
+                course_cmd.append("--check-exercises-clippy-matrix")
         if verbose:
             course_cmd.append("--verbose")
         steps.append(GateStep(name="verify-course", cmd=tuple(course_cmd)))
@@ -347,12 +349,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cargo",
         action="store_true",
-        help="Include examples/ and exercises/ Cargo test, doctest, and clippy checks.",
+        help="Include examples/ and exercises/ Cargo test, doctest, clippy, and exercise Clippy matrix checks.",
     )
     parser.add_argument(
         "--full-ci",
         action="store_true",
-        help="Run full verify-lessons.yml local parity (starter-fail, drill-stub, Cargo checks).",
+        help="Run full verify-lessons.yml local parity (starter-fail, drill-stub, exercise Clippy matrix, Cargo checks).",
     )
     parser.add_argument(
         "--workers",

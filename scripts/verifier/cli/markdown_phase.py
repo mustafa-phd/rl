@@ -108,7 +108,13 @@ from verifier.security_checks import (
     verify_security_drift_guardrails,
     verify_typestate_compliance,
 )
-from verifier.snapshot import get_active_snapshot, is_course_track_dir, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    get_active_snapshot,
+    is_course_track_dir,
+    is_extended_teaching_markdown_path,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 
 def _run_common_markdown_checks(
@@ -269,6 +275,17 @@ def _run_lesson_or_readme_checks(
         verify_lesson_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
         )
+        rel_doc = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        if is_extended_teaching_markdown_path(rel_doc):
+            effective_max_rust_lines = args.max_rust_block_lines
+            verify_core_snippet_line_cap(
+                md_file, text, repo_root, errors, max_non_empty_lines=effective_max_rust_lines
+            )
+            verify_appendix_snippet_guardrails(
+                md_file, text, repo_root, errors, max_lines=effective_max_rust_lines
+            )
+            verify_per_section_four_step_flow(md_file, text, repo_root, errors)
+            verify_post_code_walkthroughs(md_file, text, repo_root, errors)
 
 
 def run_markdown_files_phase(
@@ -301,6 +318,8 @@ def run_markdown_files_phase(
         else:
             text = snapshot_read_text(md_file)
         is_lesson = md_file in lesson_set
+        rel_md = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        is_extended_teaching = is_lesson or is_extended_teaching_markdown_path(rel_md)
         if run_standard:
             _run_common_markdown_checks(
                 md_file, text, repo_root, args, stats, errors,
@@ -345,7 +364,10 @@ def run_markdown_files_phase(
                     verify_no_hardcoded_past_clock_timestamps(block, repo_root, errors)
                     verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
                 else:
-                    rel_md = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+                    if is_extended_teaching:
+                        verify_rust_block_length(
+                            block, repo_root, errors, max_lines=effective_max_rust_lines
+                        )
                     if rel_md.parts and is_course_track_dir(rel_md.parts[0]):
                         verify_security_drift_guardrails(block, repo_root, errors)
             if run_miri and miri_crate_dir is not None:
@@ -366,6 +388,7 @@ def run_markdown_files_phase(
                 md_file, rust_blocks, repo_root, errors
             )
             verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors)
+        if run_standard and is_extended_teaching:
             verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors)
             verify_consecutive_rust_block_walls(
                 md_file, text, rust_blocks, repo_root, errors,

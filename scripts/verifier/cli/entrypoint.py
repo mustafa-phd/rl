@@ -99,12 +99,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if not only_levels
                     else []
                 )
+                scoped_crate_ids: Optional[List[str]] = None
+                if only_levels:
+                    from verifier.cli.repo_phase import (
+                        _matching_example_crate_dirs,
+                        _matching_exercise_crate_dirs,
+                    )
+
+                    scoped_dirs = [
+                        *_matching_example_crate_dirs(repo_root, only_levels),
+                        *_matching_exercise_crate_dirs(repo_root, only_levels),
+                    ]
+                    scoped_crate_ids = [
+                        snapshot_rel_posix(d, repo_root) for d in scoped_dirs
+                    ]
                 cli_mod.prewarm_snapshot_snippets(
                     snapshot,
                     prewarm_bodies,
                     include_security_checks=True,
-                    include_rs_files=not only_levels,
+                    include_rs_files=(not only_levels) or bool(scoped_crate_ids),
                     structural_only_snippets=drill_literals,
+                    rs_crate_ids=scoped_crate_ids,
                 )
 
             pending_rust_blocks = cli_mod.run_markdown_files_phase(

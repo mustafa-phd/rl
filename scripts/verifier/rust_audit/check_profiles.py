@@ -80,6 +80,11 @@ def needs_slsa_gate_check(source: str) -> bool:
     return any(tok in lowered for tok in _SLSA_GATE_PREFILTER_TOKENS)
 
 
+def needs_safety_check(source: str) -> bool:
+    """Return True iff `source` contains the `unsafe` keyword inspected by `safety`."""
+    return "unsafe" in source
+
+
 def is_internal_tooling_crate(crate_id: Optional[str]) -> bool:
     """Return True if `crate_id` belongs to internal verifier/AST tooling crates."""
     return crate_id in INTERNAL_TOOLING_CRATES
@@ -113,17 +118,20 @@ def resolve_rs_batch_checks(
     if is_structural_only_rs_file(rel_posix, crate_id):
         return list(STRUCTURAL_CHECKS)
     run_slsa = needs_slsa_gate_check(source)
+    run_safety = needs_safety_check(source)
     if rel_posix and "/tests/" in f"/{rel_posix}":
         checks = list(STRUCTURAL_CHECKS)
         for chk in _TEST_FILE_SECURITY_CHECKS:
-            if chk == "level11_slsa_gate" and not run_slsa:
+            if (chk == "level11_slsa_gate" and not run_slsa) or (chk == "safety" and not run_safety):
                 continue
             checks.append(chk)
         return checks
     return [
         chk
         for chk in full_rs_checks
-        if chk != "anti_golfing" and (chk != "level11_slsa_gate" or run_slsa)
+        if chk != "anti_golfing"
+        and (chk != "level11_slsa_gate" or run_slsa)
+        and (chk != "safety" or run_safety)
     ]
 
 
@@ -175,8 +183,9 @@ def resolve_snippet_batch_checks(
     if not include_security_checks:
         return checks
     run_slsa = needs_slsa_gate_check(source)
+    run_safety = needs_safety_check(source)
     for chk in snippet_security_checks:
-        if chk == "level11_slsa_gate" and not run_slsa:
+        if (chk == "level11_slsa_gate" and not run_slsa) or (chk == "safety" and not run_safety):
             continue
         checks.append(chk)
     return checks

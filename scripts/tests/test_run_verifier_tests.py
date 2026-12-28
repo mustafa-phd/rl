@@ -36,6 +36,8 @@ class TestRunVerifierTestsClassification(unittest.TestCase):
         self.assertEqual(set(fast) & set(slow), set())
         self.assertEqual(sorted(fast + slow), discovered)
         self.assertIn("test_run_verifier_tests.py", fast)
+        self.assertIn("test_security_checks_15.py", fast)
+        self.assertIn("test_exercise_checks_01.py", slow)
         self.assertIn("test_cargo_checks_09.py", slow)
         self.assertIn("test_level10_wave9d_guardrails.py", slow)
 
@@ -274,6 +276,60 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         self.assertIn("--skip-external-compile", fast_course)
         self.assertIn("--no-check-starter-fail", fast_course)
         self.assertIn("--no-check-drill-stub-rejection", fast_course)
+        self.assertNotIn("--check-exercises-clippy-matrix", course_cmd)
+        self.assertNotIn("--check-exercises-clippy-matrix", fast_course)
+
+    def test_exercises_clippy_matrix_gate_parity_and_ex_ast_core_features(self) -> None:
+        import re
+        import verify_local_gate
+        from verifier.cargo_checks.exercise_clippy_matrix import (
+            build_exercises_clippy_matrix_commands,
+        )
+
+        wf_path = run_verifier_tests.REPO_ROOT / ".github" / "workflows" / "verify-lessons.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        self.assertIn("--check-exercises-clippy-matrix", wf_text)
+        self.assertRegex(wf_text, r"(?m)^on:\s*\n\s+workflow_dispatch:\s*$")
+        self.assertIsNone(re.search(r"(?m)^\s+(?:pull_request|push):", wf_text))
+
+        for flag_kwargs in ({"include_cargo": True}, {"full_ci": True}):
+            steps = verify_local_gate.build_gate_steps(
+                python_exe=sys.executable, **flag_kwargs
+            )
+            by_name = {step.name: step.cmd for step in steps}
+            self.assertIn("--check-exercises-clippy-matrix", by_name["verify-course"])
+
+        for flag_kwargs in (
+            {"include_cargo": True, "fast_only": True},
+            {"full_ci": True, "fast_only": True},
+        ):
+            steps = verify_local_gate.build_gate_steps(
+                python_exe=sys.executable, **flag_kwargs
+            )
+            by_name = {step.name: step.cmd for step in steps}
+            self.assertNotIn("--check-exercises-clippy-matrix", by_name["verify-course"])
+
+        cmds = build_exercises_clippy_matrix_commands(run_verifier_tests.REPO_ROOT)
+        joined = [" ".join(cmd) for _, cmd in cmds]
+        expected_features = (
+            "cfg-normalize",
+            "extra-traits",
+            "lifetime-audit",
+            "quote-display",
+            "safety",
+            "taint",
+            "verifier-audit",
+        )
+        for feat in expected_features:
+            self.assertTrue(
+                any(
+                    "-p ex-ast-core" in line
+                    and "--no-default-features" in line
+                    and f"--features {feat}" in line
+                    for line in joined
+                ),
+                f"Missing ex-ast-core Clippy matrix command for feature `{feat}`",
+            )
 
     def test_fallback_audit_worker_reused_when_snapshot_is_none_and_respects_run_mock(
         self,

@@ -17,7 +17,8 @@ from .ast_cache import (
     _shift_spans, canonical_ast_cache_key_for_check, store_ast_findings_by_check,
 )
 from .check_profiles import (
-    mask_typestate_allow_lines, needs_slsa_gate_check, resolve_rs_batch_checks, resolve_snippet_batch_checks,
+    mask_typestate_allow_lines, needs_safety_check, needs_slsa_gate_check,
+    resolve_rs_batch_checks, resolve_snippet_batch_checks,
 )
 from .close_snapshot_audit import (
     _decode_item_symbols, _decode_lex_result, _decode_symbol_index,
@@ -145,11 +146,16 @@ _AST_CHECK_SET: frozenset[str] = frozenset(_SNIPPET_SECURITY_CHECKS) | frozenset
 
 
 def _executed_ast_checks_for_request(checks: Sequence[str], source: str) -> frozenset[str]:
-    """Return the AST security checks covered by `checks` (including soundly prefiltered SLSA)."""
+    """Return the AST security checks covered by `checks` (including soundly prefiltered checks)."""
     ast_checks = frozenset(c for c in checks if c in _AST_CHECK_SET)
-    if ast_checks and "level11_slsa_gate" not in ast_checks and not needs_slsa_gate_check(source):
-        return ast_checks | {"level11_slsa_gate"}
-    return ast_checks
+    if not ast_checks:
+        return ast_checks
+    extra: set[str] = set()
+    if "level11_slsa_gate" not in ast_checks and not needs_slsa_gate_check(source):
+        extra.add("level11_slsa_gate")
+    if "safety" not in ast_checks and not needs_safety_check(source):
+        extra.add("safety")
+    return ast_checks | extra if extra else ast_checks
 
 
 def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
@@ -354,14 +360,18 @@ def _populate_comment_stripped_lex_cache(
 
 def _build_rs_batch_requests(
     snap: RepoSnapshot,
+    crate_ids: Optional[Sequence[str]] = None,
 ) -> Tuple[List[Dict[str, object]], Dict[Tuple[str, Optional[str]], Tuple[str, str]]]:
     requests: List[Dict[str, object]] = []
     seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
     req_by_id: Dict[str, Dict[str, object]] = {}
+    crate_filter = frozenset(crate_ids) if crate_ids is not None else None
     for rs_path in snap.rs_files:
+        cid = crate_id_for_rs_path(rs_path, snap.resolved_root)
+        if crate_filter is not None and cid not in crate_filter:
+            continue
         text = snap.read_text(rs_path)
         canon = _canonical_cache_key(text)
-        cid = crate_id_for_rs_path(rs_path, snap.resolved_root)
         entry_key = (canon, cid)
         rs_checks = resolve_rs_batch_checks(snap.rel_posix(rs_path), cid, text, _RS_BATCH_CHECKS)
         if entry_key in seen_entries:
@@ -409,6 +419,8 @@ def _store_rs_batch_results(
     results: Mapping[str, Dict[str, object]],
     seen_entries: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
     requests: Optional[Sequence[Mapping[str, object]]] = None,
+    *,
+    mark_full_done: bool = True,
 ) -> None:
     lex_by_text = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
     insp_by_text = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
@@ -474,7 +486,8 @@ def _store_rs_batch_results(
                     _populate_cfg_test_stripped_cache(
                         doc_text, doc_lex, doc_insp, lex_by_text, insp_by_text,
                     )
-    _SNAPSHOT_RS_BATCH_DONE.add(snap)
+    if mark_full_done:
+        _SNAPSHOT_RS_BATCH_DONE.add(snap)
 
 
 def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
@@ -499,13 +512,13 @@ def prewarm_snapshot_snippets(
     include_security_checks: bool = True,
     include_rs_files: bool = True,
     structural_only_snippets: Sequence[str] = (),
+    rs_crate_ids: Optional[Sequence[str]] = None,
 ) -> None:
     """Batch-audit and batch-lex workspace `.rs` files (optional) and Markdown Rust snippets."""
     need_rs = include_rs_files and snap not in _SNAPSHOT_RS_BATCH_DONE
-    rs_requests: List[Dict[str, object]] = []
-    rs_seen: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
-    if need_rs:
-        rs_requests, rs_seen = _build_rs_batch_requests(snap)
+    rs_requests, rs_seen = (
+        _build_rs_batch_requests(snap, crate_ids=rs_crate_ids) if need_rs else ([], {})
+    )
     lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
     insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
     sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
@@ -513,28 +526,19 @@ def prewarm_snapshot_snippets(
 
     snip_requests: List[Dict[str, object]] = []
     seen: Dict[str, Tuple[str, str, frozenset[str], bool]] = {}
-    snippet_groups = (
-        (snippets, include_security_checks),
-        (structural_only_snippets, False),
-    )
-    for group_snips, group_sec in snippet_groups:
+    for group_snips, group_sec in ((snippets, include_security_checks), (structural_only_snippets, False)):
         for snip in group_snips:
             if not snip:
                 continue
             canon = _canonical_cache_key(snip)
             if not canon or canon in seen:
                 continue
-            snip_checks = resolve_snippet_batch_checks(
-                snip, _SNIPPET_SECURITY_CHECKS, include_security_checks=group_sec
-            )
+            snip_checks = resolve_snippet_batch_checks(snip, _SNIPPET_SECURITY_CHECKS, include_security_checks=group_sec)
             want_exec = _executed_ast_checks_for_request(snip_checks, snip)
-            all_sec_cached = (
-                not group_sec
-                or all(
-                    (e := sec_cache.get(canonical_ast_cache_key_for_check(canon, c, True, True, False, None)))
-                    is not None and c in e.executed_checks
-                    for c in want_exec
-                )
+            all_sec_cached = not group_sec or all(
+                (e := sec_cache.get(canonical_ast_cache_key_for_check(canon, c, True, True, False, None)))
+                is not None and c in e.executed_checks
+                for c in want_exec
             )
             if canon in lex_cache and canon in insp_cache and canon in sym_cache and all_sec_cached:
                 continue
@@ -547,11 +551,11 @@ def prewarm_snapshot_snippets(
     combined = rs_requests + snip_requests
     if not combined:
         if need_rs:
-            _store_rs_batch_results(snap, {}, rs_seen, rs_requests)
+            _store_rs_batch_results(snap, {}, rs_seen, rs_requests, mark_full_done=(rs_crate_ids is None))
         return
     results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(combined, repo_root=snap.resolved_root)
     if need_rs:
-        _store_rs_batch_results(snap, results, rs_seen, rs_requests)
+        _store_rs_batch_results(snap, results, rs_seen, rs_requests, mark_full_done=(rs_crate_ids is None))
     for canon, (req_id, snip, want_exec, group_sec) in seen.items():
         item = results.get(req_id)
         if not item:
@@ -586,14 +590,7 @@ def _lex_rust2024_standalone(code: str) -> RustLexResult:
     results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(
         [{"id": "lex:0", "source": code, "checks": ["lex"]}]
     )
-    item = results.get("lex:0", {})
-    raw_lex = item.get("lex")
+    raw_lex = results.get("lex:0", {}).get("lex")
     if isinstance(raw_lex, dict):
         return _decode_lex_result(code, raw_lex)
-    return RustLexResult(
-        source=code,
-        masked_code=code,
-        comment_spans=(),
-        literal_spans=(),
-        attr_spans=(),
-    )
+    return RustLexResult(source=code, masked_code=code, comment_spans=(), literal_spans=(), attr_spans=())

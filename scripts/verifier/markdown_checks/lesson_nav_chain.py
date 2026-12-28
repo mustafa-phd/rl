@@ -196,8 +196,8 @@ def _check_chain_reachability(
     errors: List[str],
 ) -> None:
     """Verify full forward and backward reachability across all lessons."""
-    heads = [rel for rel in lesson_rels if prev_map.get(rel) is None]
-    tails = [rel for rel in lesson_rels if next_map.get(rel) in (None, "README.md")]
+    heads = [rel for rel in lesson_rels if prev_map.get(rel) not in lesson_set]
+    tails = [rel for rel in lesson_rels if next_map.get(rel) not in lesson_set]
 
     if len(heads) == 1:
         visited_fwd: Set[str] = set()
@@ -258,10 +258,29 @@ def _partition_contiguous_level_runs(
     return runs
 
 
+def _is_valid_external_level_lesson(
+    rel: str, target: Optional[str], resolved_root: pathlib.Path, scoped: bool
+) -> bool:
+    """Return True when `scoped` is True and `target` is an existing lesson file in another level."""
+    if not scoped or not target or target == rel:
+        return False
+    target_rel = pathlib.PurePosixPath(target)
+    rel_path = pathlib.PurePosixPath(rel)
+    return (
+        _is_lesson_file(target_rel)
+        and bool(target_rel.parts)
+        and bool(rel_path.parts)
+        and target_rel.parts[0] != rel_path.parts[0]
+        and (resolved_root / target_rel).is_file()
+    )
+
+
 def _verify_single_nav_chain(
     lessons: Sequence[Tuple[str, pathlib.Path]],
     resolved_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped: bool = False,
 ) -> None:
     if len(lessons) < 2:
         return
@@ -291,7 +310,14 @@ def _verify_single_nav_chain(
         prev_target: Optional[str] = None
         if prev_entries:
             ln, target = prev_entries[0]
-            if target is None or target not in lesson_set or target == rel:
+            if (
+                target is None
+                or target == rel
+                or (
+                    target not in lesson_set
+                    and not _is_valid_external_level_lesson(rel, target, resolved_root, scoped)
+                )
+            ):
                 errors.append(
                     f"{rel}:{ln}: nav-chain lint: invalid `**السابق:**` target "
                     f"'{target or ''}' (expected another lesson file)"
@@ -306,7 +332,14 @@ def _verify_single_nav_chain(
             allow_readme = (rel == _LAST_LESSON_REL) if has_canonical_last else (target == "README.md")
             if target == "README.md" and allow_readme:
                 next_target = "README.md"
-            elif target is None or target not in lesson_set or target == rel:
+            elif (
+                target is None
+                or target == rel
+                or (
+                    target not in lesson_set
+                    and not _is_valid_external_level_lesson(rel, target, resolved_root, scoped)
+                )
+            ):
                 errors.append(
                     f"{rel}:{ln}: nav-chain lint: invalid `**التالي:**` target "
                     f"'{target or ''}' (expected another lesson file)"
@@ -379,4 +412,4 @@ def verify_lesson_nav_chain(
 
     lessons.sort(key=lambda item: item[0])
     for run in _partition_contiguous_level_runs(lessons):
-        _verify_single_nav_chain(run, resolved_root, errors)
+        _verify_single_nav_chain(run, resolved_root, errors, scoped=(lesson_files is not None))
