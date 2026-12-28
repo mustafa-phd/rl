@@ -20,6 +20,7 @@ from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import (
     get_parsed_markdown_view_for_text,
+    snapshot_glob_files,
     snapshot_read_text,
     snapshot_rel_posix,
 )
@@ -370,7 +371,7 @@ def verify_level10_parity_guardrails(
         ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
         if ex10_src.is_dir():
             actual_doctests = 0
-            for rs_file in sorted(ex10_src.glob("*.rs")):
+            for rs_file in snapshot_glob_files(ex10_src, "*.rs"):
                 actual_doctests += len(
                     _LEVEL_10_COMPILE_FAIL_DOC_RE.findall(snapshot_read_text(rs_file))
                 )

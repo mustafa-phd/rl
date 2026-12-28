@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import Any, Dict, List, Tuple
+from typing import Dict, Tuple
+
+from verifier.lazy_facade import make_lazy_facade
 
 _EXPORTS: Dict[str, Tuple[str, ...]] = {
     'verifier.core': (
@@ -151,21 +152,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.safe_raw_ptr_write_guard': ('verify_safe_raw_ptr_write_code', 'verify_safe_raw_ptr_write_markdown_guard', 'verify_safe_raw_ptr_write_repo_guard'),
 }
-_SYMBOL_TO_MODULE: Dict[str, str] = {sym: mod for mod, syms in _EXPORTS.items() for sym in syms}
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
-
-def __getattr__(name: str) -> Any:
-    mod_name = _SYMBOL_TO_MODULE.get(name)
-    if mod_name is not None:
-        mod = importlib.import_module(mod_name, __name__)
-        val = getattr(mod, name)
-        globals()[name] = val
-        return val
-    if name in _STDLIB_EXPORTS:
-        val = importlib.import_module(name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-def __dir__() -> List[str]:
-    return sorted(set(globals()) | set(_SYMBOL_TO_MODULE) | set(_STDLIB_EXPORTS))
+_SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(
+    __name__, globals(), _EXPORTS, stdlib_exports=_STDLIB_EXPORTS
+)

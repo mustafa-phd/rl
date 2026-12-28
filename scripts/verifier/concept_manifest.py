@@ -4,7 +4,12 @@ from dataclasses import dataclass
 import re
 from typing import Callable, FrozenSet, List, Optional, Sequence, Tuple
 
-_LEVEL_DIR_RE = re.compile(r"^level-(\d{2})-")
+LEVEL_DIR_NUM_RE = re.compile(r"^level-(\d{2})-")
+_LEVEL_DIR_RE = LEVEL_DIR_NUM_RE
+CLOSURE_PARAM_RE = re.compile(r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)")
+QUESTION_MARK_OP_RE = re.compile(r"\?")
+USE_IMPORT_STMT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
+UNWRAP_CALL_RE = re.compile(r"\.\s*unwrap\s*\(\s*\)")
 _LESSON_FILE_ORDER_RE = re.compile(r"^(\d+)([a-z]?)-")
 
 # Pre-existing Level 4 unsafe allowlist (empty — all 3 Level 4 lessons are now 100% safe).
@@ -75,7 +80,7 @@ INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
         name="level-02-closures",
         level=2,
         introducing_lesson_file="05-iterators-and-closures.md",
-        pattern=re.compile(r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)"),
+        pattern=CLOSURE_PARAM_RE,
         description="closure syntax `{match}`",
     ),
     IntraLevelConceptRule(
@@ -100,7 +105,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
     ConceptRule(
         name="try-operator",
         introducing_level=2,
-        pattern=re.compile(r"\?"),
+        pattern=QUESTION_MARK_OP_RE,
         description="`?` error-propagation operator `{match}`",
     ),
     ConceptRule(
@@ -127,7 +132,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
     ConceptRule(
         name="use-imports",
         introducing_level=3,
-        pattern=re.compile(r"\buse\s+[a-zA-Z_:]"),
+        pattern=USE_IMPORT_STMT_RE,
         description="`use` import `{match}`",
     ),
     ConceptRule(
@@ -160,7 +165,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
     ConceptRule(
         name="unwrap-method",
         introducing_level=2,
-        pattern=re.compile(r"\.\s*unwrap\s*\(\s*\)"),
+        pattern=UNWRAP_CALL_RE,
         description="`.unwrap()` call `{match}`",
     ),
     ConceptRule(

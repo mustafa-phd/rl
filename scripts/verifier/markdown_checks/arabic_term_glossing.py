@@ -10,10 +10,12 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     HTTP_URL_STRIP_RE,
     INLINE_BACKTICK_SPAN_RE,
+    LINK_RE,
     is_course_track_markdown_path,
     snapshot_read_text,
     strip_fenced_blocks_for_links,
 )
+from verifier.core.shared_patterns import ARABIC_WORD_RE
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
@@ -28,7 +30,7 @@ from .arabic_glossary_registry import (
 _MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
 _FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
 _ESCAPE_SEQ_RE = re.compile(r"\\[nrt0]")
-_ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]{2,}")
+_ARABIC_WORD_RE = ARABIC_WORD_RE
 _GLOSS_PROXIMITY_RADIUS = 150
 _SINGLE_FILE_GLOSS_RADIUS = 80
 _CODE_LIKE_SPAN_RE = re.compile(
@@ -108,11 +110,88 @@ def _is_glossing_target(rel: pathlib.PurePath) -> bool:
     return False
 
 
+def _verify_glossary_level_link_targets(
+    repo_root: pathlib.Path,
+    level_link: str,
+    context_label: str,
+    errors: List[str],
+) -> None:
+    """Verify every Markdown link target in `level_link` resolves to an existing file."""
+    for target in LINK_RE.findall(level_link):
+        target_path = target.split("#", 1)[0].strip()
+        if not target_path or target_path.startswith(("http://", "https://")):
+            continue
+        if not (repo_root / target_path).is_file():
+            errors.append(
+                f"glossary.json: glossary-parity lint: {context_label} has broken level_link "
+                f"target `{target_path}` (file does not exist)"
+            )
+
+
+def _verify_glossary_manifest_parity(
+    repo_root: pathlib.Path,
+    manifest: Dict[str, object],
+    errors: List[str],
+) -> None:
+    """Verify tracked_terms coverage, duplicate rows, and level_link target/parity in glossary.json."""
+    rows: List[Dict[str, str]] = []
+    seen_displays: Set[str] = set()
+    for section in manifest.get("sections", []):  # type: ignore[union-attr]
+        if not isinstance(section, dict):
+            continue
+        for row in section.get("rows", []):
+            if not isinstance(row, dict):
+                continue
+            display = str(row.get("display", "")).strip()
+            level_link = str(row.get("level_link", "")).strip()
+            if display in seen_displays:
+                errors.append(
+                    f"glossary.json: glossary-parity lint: duplicate row `{display}` in sections[*].rows"
+                )
+            else:
+                seen_displays.add(display)
+            if level_link:
+                _verify_glossary_level_link_targets(
+                    repo_root, level_link, f"row `{display}`", errors
+                )
+            rows.append({"display": display, "level_link": level_link})
+
+    seen_tracked: Set[str] = set()
+    for entry in manifest.get("tracked_terms", []):  # type: ignore[union-attr]
+        if not isinstance(entry, dict):
+            continue
+        term = str(entry.get("term", "")).strip()
+        if not term:
+            continue
+        if term in seen_tracked:
+            errors.append(
+                f"glossary.json: glossary-parity lint: duplicate tracked_terms entry `{term}`"
+            )
+            continue
+        seen_tracked.add(term)
+        term_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
+        matched_rows = [r for r in rows if term_re.search(r["display"])]
+        if not matched_rows:
+            errors.append(
+                f"glossary.json: glossary-parity lint: tracked term `{term}` is missing from sections[*].rows"
+            )
+        tt_link = str(entry.get("level_link", "")).strip()
+        if tt_link:
+            _verify_glossary_level_link_targets(
+                repo_root, tt_link, f"tracked term `{term}`", errors
+            )
+            if matched_rows and tt_link not in {r["level_link"] for r in matched_rows}:
+                errors.append(
+                    f"glossary.json: glossary-parity lint: tracked term `{term}` level_link "
+                    f"`{tt_link}` does not match sections[*].rows"
+                )
+
+
 def verify_glossary_registry_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify GLOSSARY.md matches glossary.json byte-for-byte and every acronym is registered."""
+    """Verify GLOSSARY.md matches glossary.json, has no duplicate rows, and links/terms stay in parity."""
     glossary_path = repo_root / "GLOSSARY.md"
     if not glossary_path.is_file():
         return
@@ -134,14 +213,24 @@ def verify_glossary_registry_parity(
                 "GLOSSARY.md: glossary-parity lint: GLOSSARY.md is out of sync with glossary.json; "
                 "regenerate with `python3 scripts/generate_glossary.py`"
             )
+        _verify_glossary_manifest_parity(repo_root, manifest, errors)
 
+    seen_md_rows: Dict[str, int] = {}
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not line.startswith("|"):
             continue
         cols = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cols) < 2 or cols[0].startswith("---") or "المصطلح" in cols[0]:
             continue
-        for token in _GLOSSARY_ACRONYM_RE.findall(cols[0]):
+        term_cell = cols[0]
+        if term_cell in seen_md_rows:
+            errors.append(
+                f"GLOSSARY.md:{line_no}: glossary-parity lint: duplicate glossary row `{term_cell}` "
+                f"(first defined at line {seen_md_rows[term_cell]})"
+            )
+        else:
+            seen_md_rows[term_cell] = line_no
+        for token in _GLOSSARY_ACRONYM_RE.findall(term_cell):
             if token in _GLOSSARY_PARITY_EXEMPT_TOKENS:
                 continue
             if token not in registered:

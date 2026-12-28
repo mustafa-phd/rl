@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import Any, List
+from .lazy_facade import make_lazy_facade
 
 __all__ = [
     "cargo_checks",
@@ -16,16 +15,5 @@ __all__ = [
     "security_checks",
     "snapshot",
 ]
-_LAZY_SUBMODULES = frozenset(__all__ + ["concept_manifest", "meta_lint"])
-
-
-def __getattr__(name: str) -> Any:
-    if name in _LAZY_SUBMODULES:
-        mod = importlib.import_module(f".{name}", __name__)
-        globals()[name] = mod
-        return mod
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> List[str]:
-    return sorted(set(globals()) | set(_LAZY_SUBMODULES))
+_LAZY_SUBMODULES = frozenset(__all__ + ["concept_manifest", "lazy_facade", "meta_lint"])
+_, __getattr__, __dir__ = make_lazy_facade(__name__, globals(), submodules=_LAZY_SUBMODULES)

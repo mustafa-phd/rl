@@ -14,6 +14,7 @@ from verifier.rust_audit import (
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
     iter_rust_workspace_roots,
+    snapshot_glob_files,
     snapshot_iter_rs_files,
     snapshot_read_text,
     snapshot_rel_posix,
@@ -209,7 +210,7 @@ def _collect_crate_root_files(crate_dir: pathlib.Path) -> List[pathlib.Path]:
             root_files.append(candidate)
     for sub_dir in (src_dir / "bin", crate_dir / "examples", crate_dir / "benches"):
         if sub_dir.is_dir():
-            root_files.extend(sorted(sub_dir.glob("*.rs")))
+            root_files.extend(snapshot_glob_files(sub_dir, "*.rs"))
     return root_files
 
 

@@ -10,8 +10,9 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
     BACKTICK_SLUG_RE,
 )
+from verifier.core.shared_patterns import NONCE_WORD_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_read_text
 
 from .catalog_parity import (
     verify_examples_lesson_range_parity, verify_examples_reverse_pub_mod_coverage,
@@ -189,8 +190,7 @@ def verify_workspace_primitive_coverage(
             if level_num not in level_text_cache:
                 level_text_cache[level_num] = "\n".join(
                     snapshot_read_text(md)
-                    for md in sorted(level_dir.glob("*.md"))
-                    if md.is_file()
+                    for md in snapshot_glob_files(level_dir, "*.md")
                 )
             combined = level_text_cache[level_num]
             shared_ident = shared_name.replace("-", "_")
@@ -357,7 +357,7 @@ _JWKS_ROTATION_STAGE_RES = (
 _OAUTH_STATE_RE = re.compile(r"\bstate\b")
 
 
-_OAUTH_NONCE_RE = re.compile(r"\bnonce\b")
+_OAUTH_NONCE_RE = NONCE_WORD_RE
 
 
 _OAUTH_STATE_NONCE_WALKTHROUGH_MARKERS = ("CSRF", "Login Mixing", "Replay", "مقابل", "vs")

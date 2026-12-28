@@ -7,6 +7,7 @@ import re
 from typing import List, Sequence
 
 from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields
+from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, strip_line_comments
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import is_unvalidated_pending_order_input
@@ -37,10 +38,7 @@ _L06_05C_NAME = "05c-routing-webhooks-and-graphql-security.md"
 _L06_06_NAME = "06-infrastructure-dos-and-patch-bypass.md"
 _L06_07_NAME = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
 
-_VULNERABLE_MARKER_RE = re.compile(
-    r"^//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
-    re.IGNORECASE,
-)
+_VULNERABLE_MARKER_RE = VULNERABLE_DEMO_MARKER_RE
 _VERIFY_FAIL_CLOSED_SIG_RE = re.compile(
     r"\bfn\s+verify\s*\([^)]*\)\s*->\s*(?:Result|Option)\s*<"
 )

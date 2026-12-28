@@ -12,8 +12,8 @@ from verifier.core import (
 )
 from verifier.rust_audit import classify_block, inspect_exercise_via_audit
 from verifier.snapshot import (
-    get_parsed_markdown_view_for_text, snapshot_iter_rs_files, snapshot_read_text,
-    snapshot_rel_posix,
+    get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_iter_rs_files,
+    snapshot_read_text, snapshot_rel_posix,
 )
 
 from .drill_comment_spoilers import (
@@ -221,8 +221,8 @@ def _iter_lesson_files(
     for entry in sorted(repo_root.iterdir()):
         if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
             continue
-        for md_file in sorted(entry.glob("*.md")):
-            if md_file.is_file() and md_file.name != "README.md":
+        for md_file in snapshot_glob_files(entry, "*.md"):
+            if md_file.name != "README.md":
                 found.append(md_file)
     return found
 
@@ -357,8 +357,8 @@ def verify_cross_level_challenge_anti_spoilers(
     for entry in sorted(repo_root.iterdir()):
         if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
             continue
-        for md_file in sorted(entry.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
+        for md_file in snapshot_glob_files(entry, "*.md"):
+            if md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
             challenge_spans = _extract_lesson_challenge_spans(text)
@@ -429,7 +429,7 @@ def _collect_unified_drill_symbols(
     drill_files: List[pathlib.Path] = []
     drills_dir = crate_dir / "drills"
     if drills_dir.is_dir():
-        drill_files.extend(sorted(p for p in drills_dir.glob("*.rs") if p.is_file()))
+        drill_files.extend(snapshot_glob_files(drills_dir, "*.rs"))
     src_dir = crate_dir / "src"
     if src_dir.is_dir():
         drill_files.extend(

@@ -17,8 +17,8 @@ from verifier.cargo_checks.collect_exercise_crate import extract_candidate_rust_
 from verifier.core import strip_fenced_blocks_for_links
 from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix,
-    snapshot_resolved_root,
+    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_glob_dirs, snapshot_iter_files,
+    snapshot_read_text, snapshot_rel_posix, snapshot_resolved_root,
 )
 
 
@@ -165,7 +165,7 @@ def _find_owning_exercise_dir(repo_root: pathlib.Path, level_dir_name: str) -> O
     ex_root = repo_root / "exercises"
     if not ex_root.is_dir():
         return None
-    matches = sorted(p for p in ex_root.glob(f"ex-{m.group(1)}-*") if p.is_dir())
+    matches = snapshot_glob_dirs(ex_root, f"ex-{m.group(1)}-*")
     return matches[0] if len(matches) == 1 else None
 
 
@@ -213,16 +213,12 @@ def _find_actual_defining_sibling(
     if not src_dir.is_dir():
         return None
 
-    for dirpath, dirnames, filenames in os.walk(src_dir):
-        dirnames[:] = sorted(d for d in dirnames if d != "tests")
-        for fname in sorted(filenames):
-            if not fname.endswith(".rs"):
-                continue
-            cand = (pathlib.Path(dirpath) / fname).resolve()
-            if cand == rs_path:
-                continue
-            if _symbol_defined_in_file(sym, _get_file_defined_symbols(cand, cache)):
-                return snapshot_rel_posix(cand, resolved_root)
+    for cand_raw in snapshot_iter_files(src_dir, suffix=".rs", exclude_dirs=frozenset({"tests"})):
+        cand = cand_raw.resolve()
+        if cand == rs_path:
+            continue
+        if _symbol_defined_in_file(sym, _get_file_defined_symbols(cand, cache)):
+            return snapshot_rel_posix(cand, resolved_root)
     return None
 
 

@@ -7,6 +7,7 @@ import re
 from typing import List, Sequence, Set, Tuple
 
 from verifier.core import CodeBlock, INLINE_CODE_RE, RUST_IDENT_CAPTURE_RE, extract_fenced_blocks
+from verifier.core.shared_patterns import PROPOSED_SOLUTION_DETAILS_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_rel_posix
@@ -24,10 +25,7 @@ _DUAL_ASSERT_CLAIM_RE = re.compile(
     r"(?:جملتا\s+`?assert|الاختبار\s+الثاني|تؤكّ?د\s+[^\n]{0,30}كلتا\s+الحالتين)"
 )
 _CHALLENGE_H2_RE = re.compile(r"^##\s+(?:تحد[ّي]|التحد[ّي])\b")
-_CHALLENGE_DETAILS_RE = re.compile(
-    r"<details(?:\s+open)?>\s*<summary>\s*الحل\s+المقترح\s*</summary>(.*?)</details>",
-    re.S,
-)
+_CHALLENGE_DETAILS_RE = PROPOSED_SOLUTION_DETAILS_RE
 _CHALLENGE_PASCAL_REQ_RE = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*(?:<[^>]*>|\([^)]*\))?$")
 _EMPTY_SLICE_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(\s*&\s*\[\s*\]")
 _ASSERT_CLAIM_RE = re.compile(

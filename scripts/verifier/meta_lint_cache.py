@@ -10,7 +10,7 @@ import pathlib
 import tempfile
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-META_LINT_RULE_VERSION = "meta-lint-v2"
+META_LINT_RULE_VERSION = "meta-lint-v3"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_LOADED_PATHS: Set[str] = set()
@@ -175,3 +175,64 @@ def check_package_dag_cycles(
     for pkg in sorted(package_edges):
         if state.get(pkg, 0) == 0:
             _dfs(pkg, [pkg])
+
+
+def _extract_const_str(node: ast.AST) -> Optional[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _extract_const_str(node.left), _extract_const_str(node.right)
+        return (left + right) if (left is not None and right is not None) else None
+    return None
+
+
+def check_direct_filesystem_walk_call(node: ast.Call, rel_posix: str, errors: List[str]) -> None:
+    """Reject direct `.glob()`, `.rglob()`, and `os.walk()` calls outside `scripts/verifier/snapshot.py`."""
+    if rel_posix == "scripts/verifier/snapshot.py" or not isinstance(node.func, ast.Attribute):
+        return
+    attr = node.func.attr
+    if attr in ("glob", "rglob"):
+        errors.append(
+            f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `.{attr}(...)` call outside "
+            "`scripts/verifier/snapshot.py`; use `snapshot_glob_files`, `snapshot_glob_dirs`, or `snapshot_iter_files`"
+        )
+    elif attr == "walk" and isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+        errors.append(
+            f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `os.walk(...)` call outside "
+            "`scripts/verifier/snapshot.py`; use `snapshot_iter_files` or `snapshot_iter_rs_files`"
+        )
+
+
+def extract_re_compile_literals(tree: ast.Module) -> List[List[Any]]:
+    """Extract `[pattern, lineno]` pairs for all constant-string `re.compile(...)` calls in `tree`."""
+    found: List[List[Any]] = []
+    for node in ast.walk(tree):
+        if _is_re_compile_call(node) and node.args:
+            pat = _extract_const_str(node.args[0])
+            if pat is not None:
+                found.append([pat, node.lineno])
+    return found
+
+
+def check_cross_module_duplicate_regexes(
+    verifier_re_literals: List[Tuple[str, List[List[Any]]]],
+    errors: List[str],
+) -> None:
+    """Reject identical `re.compile` pattern literals repeated across 2+ production verifier modules."""
+    by_pattern: Dict[str, Dict[str, int]] = {}
+    for rel_posix, items in verifier_re_literals:
+        for pat, lineno in items:
+            locs = by_pattern.setdefault(pat, {})
+            if rel_posix not in locs:
+                locs[rel_posix] = lineno
+    for pat, locs in sorted(by_pattern.items()):
+        if len(locs) < 2:
+            continue
+        ordered = sorted(locs.items())
+        first_rel, first_ln = ordered[0]
+        for dup_rel, dup_ln in ordered[1:]:
+            errors.append(
+                f"{dup_rel}:{dup_ln}: verifier-meta-lint: cross-module duplicate `re.compile` "
+                f"pattern `{pat}` (also compiled in `{first_rel}:{first_ln}`); consolidate into "
+                "Layer-0 or `verifier.core.shared_patterns`"
+            )

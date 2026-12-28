@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import MARKDOWN_HR_RE, strip_fenced_blocks_for_links
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .examples_readme_inventory import (
     _HSM_CANONICAL_REQUIRED_MARKERS, _HSM_INTERNALS_MARKERS, _JWKS_ROTATION_STAGE_RES,
@@ -109,7 +109,7 @@ def _verify_token_primitives_const_parity(
         )
         return
     expected_consts: Dict[str, int] = {}
-    for rs_file in sorted(jwt_dir.glob("*.rs")):
+    for rs_file in snapshot_glob_files(jwt_dir, "*.rs"):
         jwt_src = snapshot_read_text(rs_file)
         for m in _TOKEN_PRIM_CONST_RE.finditer(jwt_src):
             expected_consts[m.group(1)] = int(m.group(2).replace("_", ""))

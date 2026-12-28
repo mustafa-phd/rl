@@ -18,7 +18,6 @@ Enforces anti-regression invariants across the verifier package in a single AST 
 from __future__ import annotations
 
 import ast
-import os
 import pathlib
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -26,13 +25,16 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from verifier.meta_lint_cache import (
     META_LINT_RULE_VERSION,
     check_cached_bindings_against_prod_refs,
+    check_cross_module_duplicate_regexes,
+    check_direct_filesystem_walk_call,
     check_package_dag_cycles,
     extract_module_bindings,
+    extract_re_compile_literals,
     load_meta_lint_cache,
     make_meta_lint_cache_key,
     save_meta_lint_cache,
 )
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_iter_files, snapshot_read_text, snapshot_rel_posix
 
 _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
     "#[cfg(test)]",
@@ -47,8 +49,8 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 # Strict topological layer ranks for `scripts/verifier/` packages.
 # Lower-ranked layers must never import higher-ranked layers.
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
-    "snapshot": 0, "concept_manifest": 0, "facade_map": 0, "parsers": 1, "core": 2,
-    "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
+    "snapshot": 0, "snapshot_helpers": 0, "concept_manifest": 0, "facade_map": 0, "lazy_facade": 0,
+    "parsers": 1, "core": 2, "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
     "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "meta_lint_cache": 5, "cli": 6,
 }
 _PARSE_FENCE_OPEN_ALLOWED_FILES: frozenset[str] = frozenset({
@@ -95,15 +97,12 @@ def _check_lazy_verify_course_facade(tree: ast.Module, rel_posix: str, errors: L
                 errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: eager `globals()` re-export loop in `scripts/verify_course.py`; use PEP 562 `__getattr__`")
 
 
+_PROD_PY_EXCLUDE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", "tests"})
+
+
 def _iter_production_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:
     """Yield production `.py` files under `root_dir`, excluding `tests/` and cache dirs."""
-    py_files: List[pathlib.Path] = []
-    if not root_dir.is_dir():
-        return py_files
-    for dirpath, dirnames, filenames in os.walk(root_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".pytest_cache", ".mypy_cache", "tests"))
-        py_files.extend(pathlib.Path(dirpath) / f for f in sorted(filenames) if f.endswith(".py"))
-    return sorted(py_files)
+    return snapshot_iter_files(root_dir, suffix=".py", exclude_dirs=_PROD_PY_EXCLUDE_DIRS)
 
 
 def _is_re_compile_call(node: ast.AST) -> bool:
@@ -350,6 +349,8 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
+        if self.is_verifier:
+            check_direct_filesystem_walk_call(node, self.rel_posix, self.errors)
         if self.is_verifier and not self.is_meta_lint:
             call_name = (
                 node.func.id
@@ -491,6 +492,7 @@ def verify_verifier_meta_lint(
     declared_checks: Set[str] = set()
     package_edges: Dict[str, Set[str]] = {}
     verifier_bindings: List[Tuple[str, Dict[str, Any]]] = []
+    verifier_re_literals: List[Tuple[str, List[List[Any]]]] = []
     crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
 
     for py_file in prod_script_files:
@@ -522,6 +524,7 @@ def verify_verifier_meta_lint(
             file_declared: Set[str] = set()
             file_edges: Dict[str, Set[str]] = {}
             bindings: Optional[Dict[str, Any]] = None
+            re_literals: List[List[Any]] = []
             if is_verifier:
                 module_lines = len(source.splitlines())
                 if module_lines > _MAX_VERIFIER_MODULE_LINES:
@@ -530,6 +533,7 @@ def verify_verifier_meta_lint(
                         f"(exceeds max {_MAX_VERIFIER_MODULE_LINES}); decompose into cohesive submodules"
                     )
                 bindings = extract_module_bindings(tree, rel_posix)
+                re_literals = extract_re_compile_literals(tree)
                 if rel_posix == crate_id_rel:
                     file_declared.update(_extract_declared_ex_guard_checks(tree))
             if rel_posix == "scripts/verify_course.py":
@@ -557,6 +561,7 @@ def verify_verifier_meta_lint(
                 "declared_checks": sorted(file_declared),
                 "package_edges": {k: sorted(v) for k, v in file_edges.items()},
                 "bindings": bindings,
+                "re_literals": re_literals,
             }
             ast_cache[cache_key] = entry
             cache_dirty = True
@@ -569,6 +574,8 @@ def verify_verifier_meta_lint(
             package_edges.setdefault(src_pkg, set()).update(dst_pkgs)
         if is_verifier and isinstance(entry.get("bindings"), dict):
             verifier_bindings.append((rel_posix, entry["bindings"]))
+        if is_verifier and isinstance(entry.get("re_literals"), list):
+            verifier_re_literals.append((rel_posix, entry["re_literals"]))
 
     if cache_dirty:
         save_meta_lint_cache(ast_cache, cache_path)
@@ -577,5 +584,6 @@ def verify_verifier_meta_lint(
     for unconsumed in sorted(declared_checks - consumed_checks):
         errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
     check_package_dag_cycles(package_edges, errors)
+    check_cross_module_duplicate_regexes(verifier_re_literals, errors)
     for rel_posix, bindings in verifier_bindings:
         check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)

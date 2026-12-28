@@ -10,7 +10,7 @@ from verifier.core import (
     BACKTICK_SLUG_RE,
 )
 from verifier.rust_audit import symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .miri_block import (
     _EXERCISE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
@@ -195,7 +195,7 @@ def verify_examples_lesson_range_parity(
     for level_num, ldir in level_dirs.items():
         lvl_int = int(level_num)
         lmap: Dict[str, str] = {}
-        for md in sorted(ldir.glob("*.md")):
+        for md in snapshot_glob_files(ldir, "*.md"):
             if md.name == "README.md":
                 continue
             fm = _LESSON_FILE_NUM_RE.match(md.name)

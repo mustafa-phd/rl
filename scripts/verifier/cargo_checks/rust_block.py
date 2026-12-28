@@ -12,6 +12,7 @@ from verifier.core import (
     CodeBlock, FN_MAIN_RE, RUSTC_EMITTED_ERROR_CODE_RE, Stats, first_diagnostic_line,
     parse_workspace_members, resolve_block_edition, split_top_level_commas,
 )
+from verifier.core.shared_patterns import CRATE_FEATURE_ATTR_RE
 from verifier.rust_audit import (
     classify_block, extract_block_expected_error_codes, is_miri_compile_only_tool_block,
     prepare_rust_block_source, should_skip_block, strip_line_comments, symbol_index_via_audit,
@@ -443,7 +444,7 @@ _CRATE_ROOT_PATH_PREFIX_RE = re.compile(r"(?<![:.\w])([a-z][a-z0-9_]*)\s*::")
 _CRATE_ROOT_IDENT_HEAD_RE = re.compile(r"^\s*(?:::\s*)?([a-z][a-z0-9_]*)")
 
 
-_EXT_NIGHTLY_FEATURE_RE = re.compile(r"^\s*#!\[feature\(", re.M)
+_EXT_NIGHTLY_FEATURE_RE = CRATE_FEATURE_ATTR_RE
 
 
 _EXT_FN_MAIN_RE = FN_MAIN_RE

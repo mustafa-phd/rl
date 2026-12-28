@@ -14,6 +14,7 @@ from verifier.core import (
     is_non_core_teaching_h2,
     strip_fenced_blocks_for_links,
 )
+from verifier.core.shared_patterns import ARABIC_WORD_RE, NONEMPTY_BACKTICK_SPAN_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
 from verifier.snapshot import (
@@ -30,13 +31,13 @@ from .short_fn_main import (
 )
 
 _APPENDIX_RUST_BLOCK_MAX_LINES = 0
-_STEP1_ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]{2,}")
+_STEP1_ARABIC_WORD_RE = ARABIC_WORD_RE
 _STEP1_ANALOGY_PREFIX_RE = re.compile(
     r"^\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
 )
 _STEP1_MIN_CORE_ARABIC_WORDS = 6
 _STEP1_MIN_NON_CORE_ARABIC_WORDS = 3
-_WALKTHROUGH_BACKTICK_RE = re.compile(r"`([^`]+)`")
+_WALKTHROUGH_BACKTICK_RE = NONEMPTY_BACKTICK_SPAN_RE
 _WALKTHROUGH_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WALKTHROUGH_MIN_ARABIC_WORDS_BEFORE_FENCE = 7
 

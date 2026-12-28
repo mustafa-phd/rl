@@ -10,6 +10,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from typing import Dict, List, Set
+from verifier.concept_manifest import LEVEL_DIR_NUM_RE
 from verifier.core import (
     CodeBlock,
     Stats,
@@ -95,7 +96,7 @@ _EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
 
 
 
-_LEVEL_PREFIX_RE = re.compile(r"^level-(\d{2})-")
+_LEVEL_PREFIX_RE = LEVEL_DIR_NUM_RE
 
 
 _CANDIDATE_MACRO_RE = re.compile(r"^([a-z_][a-z0-9_]*)!$")

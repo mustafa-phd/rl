@@ -6,7 +6,8 @@ import pathlib
 import re
 import sys
 import urllib.parse
-from typing import Dict, List, Optional, Sequence, Set
+from decimal import Decimal
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     iter_course_track_markdown_files,
     parse_workspace_members,
@@ -14,7 +15,8 @@ from verifier.core import (
 )
 from verifier.parsers import extract_markdown_http_link_urls
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_read_text, snapshot_rel_posix,
+    RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_glob_files,
+    snapshot_read_text, snapshot_rel_posix,
 )
 
 
@@ -222,6 +224,54 @@ def _verify_readme_lesson_title_parity(
                 )
 
 
+_README_LEVEL_ROW_RE = re.compile(r"^\*\*\d+\.\s")
+_README_WEEK_RANGE_RE = re.compile(
+    r"~?(\d+(?:\.\d+)?)(?:\s*[–-]\s*(\d+(?:\.\d+)?))?\s*(?:أسابيع|أسبوعًا|أسبوع)"
+)
+
+
+def _format_decimal_week(val: Decimal) -> str:
+    norm = val.normalize()
+    return format(norm, "f") if norm != norm.to_integral_value() else str(int(norm))
+
+
+def _verify_readme_study_week_sum(root_text: str, errors: List[str]) -> None:
+    """Verify README.md total study-week summary matches the arithmetic sum of per-level ranges."""
+    sum_lo = Decimal(0)
+    sum_hi = Decimal(0)
+    level_rows = 0
+    declared: Optional[Tuple[int, Decimal, Decimal]] = None
+
+    for line_no, line in enumerate(root_text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cols = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cols) < 4:
+            continue
+        week_m = _README_WEEK_RANGE_RE.search(cols[3])
+        if week_m is None:
+            continue
+        lo = Decimal(week_m.group(1))
+        hi = Decimal(week_m.group(2)) if week_m.group(2) is not None else lo
+        if _README_LEVEL_ROW_RE.match(cols[0]):
+            sum_lo += lo
+            sum_hi += hi
+            level_rows += 1
+        elif "المجموع التقديري" in cols[0]:
+            declared = (line_no, lo, hi)
+
+    if level_rows > 0 and declared is not None:
+        decl_line, decl_lo, decl_hi = declared
+        if decl_lo != sum_lo or decl_hi != sum_hi:
+            decl_s = f"{_format_decimal_week(decl_lo)}–{_format_decimal_week(decl_hi)}"
+            sum_s = f"{_format_decimal_week(sum_lo)}–{_format_decimal_week(sum_hi)}"
+            errors.append(
+                f"README.md:{decl_line}: index-parity lint: declared total study weeks ({decl_s}) "
+                f"does not match arithmetic sum of per-level week ranges ({sum_s})"
+            )
+
+
 def verify_index_and_manifest_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -236,7 +286,7 @@ def verify_index_and_manifest_parity(
     lesson_h1_tokens: Dict[str, tuple[str, Set[str]]] = {}
     for tdir in track_dirs:
         trk_lessons = [
-            p for p in sorted(tdir.glob("*.md")) if p.is_file() and p.name != "README.md"
+            p for p in snapshot_glob_files(tdir, "*.md") if p.name != "README.md"
         ]
         lessons_by_track[tdir] = trk_lessons
         if is_numbered_level_lesson_path(pathlib.PurePosixPath(tdir.name, "01.md")):
@@ -250,25 +300,27 @@ def verify_index_and_manifest_parity(
             )
 
     root_readme = repo_root / "README.md"
-    if all_lessons and root_readme.is_file():
+    if root_readme.is_file():
         root_text = snapshot_read_text(root_readme)
-        for lesson in all_lessons:
-            rel_posix = snapshot_rel_posix(lesson, repo_root)
-            if rel_posix not in root_text:
-                errors.append(
-                    f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
-                )
-        for m in re.finditer(r"(\d+)\s+درسًا", root_text):
-            declared = int(m.group(1))
-            if declared != len(all_lessons):
-                errors.append(
-                    f"README.md: index-parity lint: declared lesson count ({declared}) "
-                    f"does not match lessons on disk ({len(all_lessons)})"
-                )
-                break
-        _verify_readme_lesson_title_parity(
-            "README.md", root_text, repo_root, repo_root, lesson_h1_tokens, errors
-        )
+        _verify_readme_study_week_sum(root_text, errors)
+        if all_lessons:
+            for lesson in all_lessons:
+                rel_posix = snapshot_rel_posix(lesson, repo_root)
+                if rel_posix not in root_text:
+                    errors.append(
+                        f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
+                    )
+            for m in re.finditer(r"(\d+)\s+درسًا", root_text):
+                declared = int(m.group(1))
+                if declared != len(all_lessons):
+                    errors.append(
+                        f"README.md: index-parity lint: declared lesson count ({declared}) "
+                        f"does not match lessons on disk ({len(all_lessons)})"
+                    )
+                    break
+            _verify_readme_lesson_title_parity(
+                "README.md", root_text, repo_root, repo_root, lesson_h1_tokens, errors
+            )
 
     for ldir, lvl_lessons in lessons_by_track.items():
         level_readme = ldir / "README.md"

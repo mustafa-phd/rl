@@ -11,7 +11,7 @@ from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     collect_exercise_todo_free_fns, discover_anti_spoiler_level_mappings,
@@ -60,7 +60,7 @@ def verify_lesson_prose_symbol_drift(
         if not watched:
             continue
 
-        for md_file in sorted(level_dir.glob("*.md")):
+        for md_file in snapshot_glob_files(level_dir, "*.md"):
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
@@ -250,7 +250,7 @@ def verify_level08_abi_and_anti_spoilers(
     if not level08_dir.is_dir():
         return
 
-    for md_file in sorted(level08_dir.glob("*.md")):
+    for md_file in snapshot_glob_files(level08_dir, "*.md"):
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
@@ -327,9 +327,7 @@ def _collect_crate_drill_metadata(
     drill_symbols: Dict[str, Set[str]] = {}
     if not drills_dir.is_dir():
         return symbols, lib_drills, drill_symbols
-    for drill_file in sorted(drills_dir.glob("*.rs")):
-        if not drill_file.is_file():
-            continue
+    for drill_file in snapshot_glob_files(drills_dir, "*.rs"):
         rel_drill = snapshot_rel_posix(drill_file, repo_root)
         sym_idx = get_rust_symbol_index(drill_file)
         if not any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
@@ -356,9 +354,7 @@ def _collect_crate_drill_functions(
     fns: Dict[str, str] = {}
     if not drills_dir.is_dir():
         return fns
-    for drill_file in sorted(drills_dir.glob("*.rs")):
-        if not drill_file.is_file():
-            continue
+    for drill_file in snapshot_glob_files(drills_dir, "*.rs"):
         rel_drill = snapshot_rel_posix(drill_file, repo_root)
         sym_idx = get_rust_symbol_index(drill_file)
         for fn in sym_idx.functions:

@@ -8,6 +8,7 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
+from verifier.core.shared_patterns import UNCODED_COMPILE_FAIL_RE
 from verifier.core import (
     BasicSyntaxReteachRule,
     CodeBlock,
@@ -54,10 +55,7 @@ def verify_lesson_readme_backlink(
     )
 
 
-_LESSON_INLINE_UNCODED_MARKER_RE = re.compile(
-    r"^//\s*verify:\s*uncoded-compile-fail\b",
-    re.IGNORECASE,
-)
+_LESSON_INLINE_UNCODED_MARKER_RE = UNCODED_COMPILE_FAIL_RE
 
 
 def _format_missing_safety_site(detail: str) -> str:

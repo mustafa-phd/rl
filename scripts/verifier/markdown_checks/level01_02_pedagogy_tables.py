@@ -5,6 +5,9 @@ from __future__ import annotations
 import re
 from typing import Dict
 
+from verifier.concept_manifest import QUESTION_MARK_OP_RE, USE_IMPORT_STMT_RE
+from verifier.core.shared_patterns import HOW_TO_RUN_H2_RE, TRAIT_KEYWORD_RE
+
 from .bincode_ban_markdown import (
     DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES, DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     _LESSON_01_TARGET_REL, _LESSON_02_TARGET_REL, _LESSON_03_TARGET_REL, _LESSON_04_TARGET_REL,
@@ -30,13 +33,13 @@ _PEDAGOGICAL_L1_2_LOOP_RE = re.compile(r"\bloop\b")
 
 _PEDAGOGICAL_L1_2_STR_SLICE_RE = re.compile(r"&\s*(?:'[a-zA-Z_]\w*\s+)?str\b")
 
-_PEDAGOGICAL_L1_2_TRY_OP_RE = re.compile(r"\?")
+_PEDAGOGICAL_L1_2_TRY_OP_RE = QUESTION_MARK_OP_RE
 
 _PEDAGOGICAL_L1_3_OPTION_REF_RE = re.compile(r"\bOption\s*<\s*&")
 
 _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
 
-_PEDAGOGICAL_L1_3_USE_IMPORT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
+_PEDAGOGICAL_L1_3_USE_IMPORT_RE = USE_IMPORT_STMT_RE
 
 OPENING_FN_MAIN_MAX_LINES = 0
 
@@ -77,9 +80,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "arrays": re.compile(r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I),
             "tuples": re.compile(r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I),
             "turbofish": re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I),
-            "cargo_run": re.compile(
-                r"^##\s+(?:الخطوة الأخيرة:\s*)?كيف تشغ[ّ]?ل", re.I
-            ),
+            "cargo_run": HOW_TO_RUN_H2_RE,
         },
         section_orders=(
             _PedagogySectionOrderRule(
@@ -418,7 +419,7 @@ _L2_06B_REL = (
 _L2_07_REL = "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md"
 
 
-_PEDAGOGICAL_L2_TRAIT_RE = re.compile(r"\btrait\b")
+_PEDAGOGICAL_L2_TRAIT_RE = TRAIT_KEYWORD_RE
 
 
 _PEDAGOGICAL_L2_IMPL_FROM_RE = re.compile(r"\bimpl\s+(?:std::convert::)?From\b")

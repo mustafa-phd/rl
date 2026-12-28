@@ -25,13 +25,15 @@ from verifier.core import (
     skip_balanced_delims,
 )
 
+from verifier.core.shared_patterns import INNER_ATTR_LINE_RE
+
 from .lex_rust2024_via import lex_rust2024_via_audit, symbol_index_via_audit
 
 _CFG_ATTR_NO_STD_FALLBACK_RE = re.compile(
     r"^\s*#!\[cfg_attr\s*\([^]]*\bno_std\b[^]]*\)\]", re.M
 )
 _BLOCK_FN_MAIN_RE = FN_MAIN_RE
-_BLOCK_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
+_BLOCK_CRATE_ATTR_RE = INNER_ATTR_LINE_RE
 _FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\b")
 _FN_SIG_DELIM_RE = re.compile(r"[()\[\]<>;{]")
 

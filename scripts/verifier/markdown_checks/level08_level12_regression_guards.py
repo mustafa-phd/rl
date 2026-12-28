@@ -30,6 +30,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
     MOD_SEALED_RE,
 )
+from verifier.core.shared_patterns import PROPOSED_SOLUTION_DETAILS_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
     classify_block,
@@ -48,10 +49,7 @@ _L12_04_REL = f"{_L12_DIR}/04-proof-oriented-invariant-design.md"
 _L12_05_REL = f"{_L12_DIR}/05-capstone-principal-systems-architecture.md"
 _L12_HANDSHAKE_RS_REL = "examples/level-12-verification/src/handshake.rs"
 
-_CAPSTONE_SOLUTION_DETAILS_RE = re.compile(
-    r"<details(?:\s+open)?>\s*<summary>\s*الحل\s+المقترح\s*</summary>(.*?)</details>",
-    re.DOTALL,
-)
+_CAPSTONE_SOLUTION_DETAILS_RE = PROPOSED_SOLUTION_DETAILS_RE
 _CAPSTONE_MOD_GATE_RE = re.compile(r"\bmod\s+capstone_gate\b")
 _CAPSTONE_SETTLE_AUTH_RE = re.compile(
     r"\bfn\s+settle\s*\([^)]*Order\s*<\s*Authorized\s*>",

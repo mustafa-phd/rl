@@ -16,7 +16,7 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import (
     TOMLDecodeError, get_parsed_markdown_view_for_text, load_manifest,
-    get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files,
+    get_active_snapshot, is_course_lesson_path, snapshot_glob_files, snapshot_iter_rs_files,
     snapshot_read_text, snapshot_resolved_root, snapshot_rel_posix
 )
 
@@ -286,7 +286,7 @@ def verify_example_link_symbol_parity(
             if fm is None:
                 continue
             formal_filename = fm.group(1)
-            matching_files = sorted(examples_dir.glob(f"*/formal/{formal_filename}"))
+            matching_files = snapshot_glob_files(examples_dir, f"*/formal/{formal_filename}")
             if not matching_files:
                 continue
             formal_syms = CrateSymbolIndex()

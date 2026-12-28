@@ -24,8 +24,9 @@ from verifier.core import (
     extract_fenced_blocks,
     RUST_IDENT_WORD_RE,
 )
+from verifier.core.shared_patterns import NONEMPTY_BACKTICK_SPAN_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
 from .extract_challenge_requested import (
@@ -62,7 +63,7 @@ def verify_cross_level_drill_anti_spoilers(
         if not drill_symbols:
             continue
 
-        for md_file in sorted(level_dir.glob("*.md")):
+        for md_file in snapshot_glob_files(level_dir, "*.md"):
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
@@ -125,7 +126,7 @@ def verify_drill_harness_guard_coverage(
         drills_dir = crate_dir / "drills"
         if not drills_dir.is_dir():
             continue
-        drill_files = [p for p in drills_dir.glob("*.rs") if p.is_file()]
+        drill_files = snapshot_glob_files(drills_dir, "*.rs")
         if not drill_files:
             continue
 
@@ -235,7 +236,7 @@ def verify_drill_stub_rejection(
             drills_dir = crate_dir / "drills"
             if not drills_dir.is_dir():
                 continue
-            drill_files = sorted(p for p in drills_dir.glob("*.rs") if p.is_file())
+            drill_files = snapshot_glob_files(drills_dir, "*.rs")
             if not drill_files:
                 continue
 
@@ -335,7 +336,7 @@ _PROSE_DRIFT_PUB_TYPE_RE = re.compile(
 )
 
 
-_PROSE_DRIFT_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+_PROSE_DRIFT_BACKTICK_SPAN_RE = NONEMPTY_BACKTICK_SPAN_RE
 
 
 

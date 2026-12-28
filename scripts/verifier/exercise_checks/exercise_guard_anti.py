@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from verifier.core import find_matching_paren_end
+from verifier.core.shared_patterns import TRAIT_KEYWORD_RE
 from verifier.rust_audit import (
     extract_fn_body_spans,
     get_cfg_test_spans_via_audit,
@@ -312,7 +313,7 @@ _EX01_FORBIDDEN_SYNTAX_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("struct", re.compile(r"\bstruct\b")),
     ("enum", re.compile(r"\benum\b")),
     ("impl", re.compile(r"\bimpl\b")),
-    ("trait", re.compile(r"\btrait\b")),
+    ("trait", TRAIT_KEYWORD_RE),
     ("RefCell", re.compile(r"\bRefCell\b")),
     ("Cell", re.compile(r"\bCell\b")),
 )
