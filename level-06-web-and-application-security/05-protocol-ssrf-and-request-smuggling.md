@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← فحص `IpAddr` و`IMDSv2` ← `DNS Rebinding` ونمط `PinnedPublicEndpoint` ← فخّ عناوين `IP` الرقمية في `reqwest` ← تهريب `HTTP/1.1` ومحلّل `chunked` الصارم (`+4` Smuggling Footgun) ← تهريب الطلبات عند خفض `HTTP/2` و`HTTP/3` ← نوع السلطة `AuthorityHost<'a>` ← ملحق التحصين المتقدّم للإنتاج.
 
-> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
+> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md)؛ ولخوارزميات موازنة الأحمال وبناء الوكيل العكسي التطبيقي راجع [20.4 الوكلاء العكسيون وموازنة الأحمال](../level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md).
 
 - **التطبيق المرجعي المرافق:** راجع حراس `SSRF` في [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) (مع [`authority-primitives`](../examples/authority-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر البداية (`Starter Lab`):** طبّق `is_safe_ssrf_ip` وبقية تمارين البروتوكولات في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
@@ -297,41 +297,42 @@ async fn send_pinned_https_request(
 نتحقق من أن كل اسم ترويسة مكوّن حصريًا من بايتات `RFC 9110 tchar` (دون مسافات قبل `:`)، ونشذّب فقط فراغات `OWS` (`[' ', '\t']`) بدل `.trim()` (لأن `.trim()` يبتلع محارف تحكم أخرى)، ونرفض بايتات التحكم داخل القيم، ونمنع اجتماع `Content-Length` مع `Transfer-Encoding`:
 
 ```rust
-fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
-    let is_tchar = |byte: u8| {
-        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
-    };
+#[derive(Debug, PartialEq, Eq)]
+enum H1FramingError {
+    InvalidHeader,
+    BadContentLength,
+    BadTransferEncoding,
+    AmbiguousClTe,
+}
+
+fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), H1FramingError> {
+    let is_tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let mut saw_content_length = false;
     let mut saw_transfer_encoding = false;
-
     for &(name, value) in headers {
         let valid_name = !name.is_empty() && name.bytes().all(is_tchar);
-        let has_control_byte = value
-            .bytes()
-            .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f);
-        if !valid_name || has_control_byte {
-            return Err("invalid HTTP/1.1 header name or control byte in value");
+        let has_ctrl = value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
+        if !valid_name || has_ctrl {
+            return Err(H1FramingError::InvalidHeader);
         }
-
         let trimmed_ows = value.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             let valid_digits = !trimmed_ows.is_empty()
                 && trimmed_ows.bytes().all(|byte| byte.is_ascii_digit())
                 && trimmed_ows.parse::<u64>().is_ok();
             if saw_content_length || !valid_digits {
-                return Err("duplicate or malformed Content-Length");
+                return Err(H1FramingError::BadContentLength);
             }
             saw_content_length = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             if saw_transfer_encoding || !trimmed_ows.eq_ignore_ascii_case("chunked") {
-                return Err("duplicate or unsupported Transfer-Encoding");
+                return Err(H1FramingError::BadTransferEncoding);
             }
             saw_transfer_encoding = true;
         }
     }
-
     if saw_content_length && saw_transfer_encoding {
-        return Err("ambiguous CL.TE framing rejected");
+        return Err(H1FramingError::AmbiguousClTe);
     }
     Ok(())
 }
@@ -354,6 +355,12 @@ assert!(check_h1_framing(&[("Transfer-Encoding ", "chunked")]).is_err());
 ثم نرفض أي بايتات ذيل مهرَّبة بعد قطعة الإنهاء `0\r\n\r\n`:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum ChunkParseError {
+    TruncatedSize, InvalidUtf8, InvalidHex, SizeOverflow,
+    TrailingBytes, ExceedsMax, TruncatedPayload, MissingCrlf,
+}
+
 struct ChunkedBodyIter<'a> {
     remaining: &'a [u8],
     max_chunk_bytes: usize,
@@ -364,40 +371,31 @@ impl<'a> ChunkedBodyIter<'a> {
         Self { remaining: raw_body, max_chunk_bytes }
     }
 
-    fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, &'static str> {
-        let crlf_pos = self
-            .remaining
-            .windows(2)
-            .position(|window| window == b"\r\n")
-            .ok_or("truncated chunk size line")?;
-
+    fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, ChunkParseError> {
+        let crlf_pos = self.remaining.windows(2).position(|w| w == b"\r\n")
+            .ok_or(ChunkParseError::TruncatedSize)?;
         let size_hex = std::str::from_utf8(&self.remaining[..crlf_pos])
-            .map_err(|_| "non-UTF-8 chunk size")?;
+            .map_err(|_| ChunkParseError::InvalidUtf8)?;
         if size_hex.is_empty() || !size_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("non-hex or signed chunk size rejected");
+            return Err(ChunkParseError::InvalidHex);
         }
         let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| "chunk size overflow")?;
-
+            .map_err(|_| ChunkParseError::SizeOverflow)?;
         let after_size = &self.remaining[crlf_pos + 2..];
         if chunk_len == 0 {
             return if after_size == b"\r\n" {
                 self.remaining = b"";
                 Ok(None)
             } else {
-                Err("trailing smuggled bytes after terminal chunk")
+                Err(ChunkParseError::TrailingBytes)
             };
         }
-
         if chunk_len > self.max_chunk_bytes {
-            return Err("chunk exceeds max_chunk_bytes");
+            return Err(ChunkParseError::ExceedsMax);
         }
-        let (chunk_data, tail) = after_size
-            .split_at_checked(chunk_len)
-            .ok_or("truncated chunk payload")?;
-        self.remaining = tail
-            .strip_prefix(b"\r\n")
-            .ok_or("missing CRLF after chunk payload")?;
+        let (chunk_data, tail) = after_size.split_at_checked(chunk_len)
+            .ok_or(ChunkParseError::TruncatedPayload)?;
+        self.remaining = tail.strip_prefix(b"\r\n").ok_or(ChunkParseError::MissingCrlf)?;
         Ok(Some(chunk_data))
     }
 }
@@ -420,10 +418,7 @@ for malformed in [
 
 // 3) رفض طلب DELETE /admin المهرَّب في ذيل 0\r\n\r\n:
 let smuggled = b"0\r\n\r\nDELETE /admin HTTP/1.1\r\nHost: internal\r\n\r\n";
-assert_eq!(
-    ChunkedBodyIter::new(smuggled, 1024).next_chunk(),
-    Err("trailing smuggled bytes after terminal chunk")
-);
+assert_eq!(ChunkedBodyIter::new(smuggled, 1024).next_chunk(), Err(ChunkParseError::TrailingBytes));
 ```
 
 لاحظ أن كل قطعة تُقتطع بصفر نسخ عبر `split_at_checked` بلا `panic!`، وأن أي ذيل مهرَّب بعد `0\r\n\r\n` يسقط فورًا بدل أن ينزلق إلى الطلب التالي.
@@ -583,29 +578,32 @@ for ip in [
 
 ## تحدي
 
-اكتب دالة `parse_strict_chunk_size(size_hex: &str) -> Result<usize, &'static str>` ترفض القيم الفارغة وأي إشارة (`+4`، `-4`) أو مسافات أو بادئة `0x` قبل استدعاء `usize::from_str_radix(size_hex, 16)`.
+اكتب دالة `parse_strict_chunk_size(size_hex: &str) -> Result<usize, ChunkSizeError>` ترفض القيم الفارغة وأي إشارة (`+4`، `-4`) أو مسافات أو بادئة `0x` قبل استدعاء `usize::from_str_radix(size_hex, 16)`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn parse_strict_chunk_size(size_hex: &str) -> Result<usize, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum ChunkSizeError {
+    InvalidHex,
+    Overflow,
+}
+
+fn parse_strict_chunk_size(size_hex: &str) -> Result<usize, ChunkSizeError> {
     if size_hex.is_empty() || !size_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("invalid chunk size hex");
+        return Err(ChunkSizeError::InvalidHex);
     }
-    usize::from_str_radix(size_hex, 16).map_err(|_| "chunk size overflow")
+    usize::from_str_radix(size_hex, 16).map_err(|_| ChunkSizeError::Overflow)
 }
 
 assert_eq!(parse_strict_chunk_size("1a"), Ok(26));
-assert!(parse_strict_chunk_size("+4").is_err());
-assert!(parse_strict_chunk_size("0x4").is_err());
-assert!(parse_strict_chunk_size("").is_err());
+assert_eq!(parse_strict_chunk_size("+4"), Err(ChunkSizeError::InvalidHex));
+assert_eq!(parse_strict_chunk_size("0x4"), Err(ChunkSizeError::InvalidHex));
+assert_eq!(parse_strict_chunk_size(""), Err(ChunkSizeError::InvalidHex));
 ```
 
 فحص `is_ascii_hexdigit()` قبل `from_str_radix` يغلق فخّ قبول `+4` في Rust ويطابق `RFC 9112 §7.1`.
-
 </details>
-
----
 
 ## ملحق: التحصين المتقدّم للإنتاج (`SSRF` وتخفيض `HTTP/2` وحزمة `authority-primitives`)
 
@@ -639,11 +637,7 @@ fn webhook_target_rejects_legacy_ip_and_localhost() {
 }
 ```
 
-يُظهر الاختبار أن الحارس يصدّ العناوين الست‌عشرية والثمانية و`*.localhost` و`[::1]` قبل إنشاء أي اتصال صادر.
-
-كما يرفض أي اسم مضيف مخالف لقواعد التسمية في `RFC 1035` عبر خطأ صريح `SsrfError::InvalidUrl`.
-
-بهذا تتكامل طبقة تحليل الرابط مع فحص المقبس المثبَّت في نقطة تحقق واحدة.
+يُظهر الاختبار أن الحارس يصدّ العناوين الست‌عشرية والثمانية و`*.localhost` و`[::1]` ويرفض أي اسم مضيف مخالف لقواعد `RFC 1035` عبر `SsrfError::InvalidUrl` قبل إنشاء أي اتصال صادر، فتتكامل طبقة تحليل الرابط مع فحص المقبس المثبَّت في نقطة تحقق واحدة.
 
 ### 2. مدقّق تأطير `HTTP/1.1` وتخفيض `HTTP/2` في الحزمة المرجعية
 

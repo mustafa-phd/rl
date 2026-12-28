@@ -388,7 +388,7 @@ println!("queries={query_count}, cached={}", cache.len());
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
 1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا؛ فتُزيل التكرار داخل الدفعة الواحدة وتُعيد النتائج دون تخزين مؤقت عبر النداءات ودون استنساخ مهدر، لكن تكرار المفتاح لاحقًا يُعيد الاستعلام. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** بقراءات مستعارة (`get_ref`) في تمريرة واحدة فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
-2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
+2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`request.into_inner().data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
@@ -477,18 +477,23 @@ println!("without={without_dataloader} | with={with_dataloader}");
 
 **التشبيه:** التجميع الدفعي المقيَّد يشبه **صندوق شحن بسعة قصوى ثابتة**: تضع كل عنصر جديد مرةً واحدة بترتيب وصوله، وترفض الشحنة فور تجاوز عدد العناصر الفريدة سعة الصندوق؛ وحدود التشبيه أن `DataLoader` الفعلي يوزّع النتائج أيضًا بالترتيب نفسه على كل حقل طالب.
 
-اكتب دالة `plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str>` تمثّل مرحلة التجميع الدفعي قبل استعلام `WHERE id IN (...)`: تُرجع المفاتيح الفريدة بترتيب ظهورها الأول، وترفض الدفعة بـ `Err("batch size limit exceeded")` فور تجاوز عدد المفاتيح الفريدة السقف `max_batch`.
+اكتب دالة `plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, BatchPlanError>` تمثّل مرحلة التجميع الدفعي قبل استعلام `WHERE id IN (...)`: تُرجع المفاتيح الفريدة بترتيب ظهورها الأول، وترفض الدفعة بـ `Err(BatchPlanError::LimitExceeded)` فور تجاوز عدد المفاتيح الفريدة السقف `max_batch`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum BatchPlanError {
+    LimitExceeded,
+}
+
+fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, BatchPlanError> {
     let mut seen = std::collections::HashSet::new();
     let mut unique = Vec::new();
     for &id in keys {
         if seen.insert(id) {
             if unique.len() >= max_batch {
-                return Err("batch size limit exceeded");
+                return Err(BatchPlanError::LimitExceeded);
             }
             unique.push(id);
         }
@@ -496,10 +501,10 @@ fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static
     Ok(unique)
 }
 assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
-assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
+assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err(BatchPlanError::LimitExceeded));
 ```
 
-يفحص `plan_batch_fetch` السقف `unique.len() >= max_batch` قبل إضافة كل مفتاح جديد فقط (بعد تمريره عبر `seen.insert(id)`)؛ فلا تُحسب المفاتيح المكرّرة ضد السقف، وتُرفض الدفعة فور محاولة تجاوز `max_batch` بـ `Err("batch size limit exceeded")`.
+يفحص `plan_batch_fetch` السقف `unique.len() >= max_batch` قبل إضافة كل مفتاح جديد فقط (بعد تمريره عبر `seen.insert(id)`)؛ فلا تُحسب المفاتيح المكرّرة ضد السقف، وتُرفض الدفعة فور محاولة تجاوز `max_batch` بـ `Err(BatchPlanError::LimitExceeded)`.
 
 </details>
 

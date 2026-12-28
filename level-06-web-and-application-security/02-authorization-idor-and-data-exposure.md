@@ -176,7 +176,7 @@ struct AuthIssuer {
 }
 
 impl AuthIssuer {
-    fn try_new() -> Result<Self, &'static str> {
+    fn try_new() -> Result<Self, SessionLookupError> {
         Ok(Self { sessions: HashMap::new() })
     }
 
@@ -200,7 +200,7 @@ impl AuthIssuer {
     }
 }
 
-let mut issuer = AuthIssuer::try_new().unwrap();
+let mut issuer = AuthIssuer::try_new().expect("issuer init");
 issuer.register("tok-u10", 1, 10, 1_060);
 issuer.register("tok-u11", 1, 11, 2_000);
 assert_eq!(issuer.verify_at("tok-u10", 1_060), Err(SessionLookupError::SessionExpired));
@@ -494,7 +494,7 @@ println!(
 ## تحدي
 
 1. اكتب نوعًا مقيدًا `PageLimit` (Newtype فوق `usize`) يرفض القيمة `0` ويحصر القيمة القصوى بـ `50` لمنع كشف جميع المستخدمين (`Unbounded Pagination`).
-2. طبّق مجرّد `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str>` يتحقق من `SOI` (`0xFF 0xD8`)، ويتجاوز بايتات الحشو `0xFF`، ويدعم العلامات المستقلة (`TEM` `0x01` و`RST0..=RST7` `0xD0..=0xD7`)، ويمرّ على بيانات المسح بعد `SOS` (`0xFF 0xDA`) مع حشو `0xFF 0x00`، ويسقط مقاطع `APP1/EXIF` (`0xE1`) حتى `EOI` (`0xFF 0xD9`) مع رفض أي بايتات زائدة بعد `EOI`.
+2. طبّق مجرّد `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, InjectionError>` يتحقق من `SOI` (`0xFF 0xD8`)، ويتجاوز بايتات الحشو `0xFF`، ويدعم العلامات المستقلة (`TEM` `0x01` و`RST0..=RST7` `0xD0..=0xD7`)، ويمرّ على بيانات المسح بعد `SOS` (`0xFF 0xDA`) مع حشو `0xFF 0x00`، ويسقط مقاطع `APP1/EXIF` (`0xE1`) حتى `EOI` (`0xFF 0xD9`) مع رفض أي بايتات زائدة بعد `EOI`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -648,10 +648,12 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
-use level_06_web_security::injection::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
+use level_06_web_security::injection::{
+    InjectionError, has_jpeg_exif_metadata, strip_jpeg_exif_metadata,
+};
 
-fn strip_jpeg_app1_segments(jpeg_bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
-    strip_jpeg_exif_metadata(jpeg_bytes).map_err(|_| "malformed jpeg")
+fn strip_jpeg_app1_segments(jpeg_bytes: &[u8]) -> Result<Vec<u8>, InjectionError> {
+    strip_jpeg_exif_metadata(jpeg_bytes)
 }
 
 #[test]
@@ -675,7 +677,7 @@ fn strip_exif_preserves_sos_and_rejects_trailing() {
 | الفئة | آلية الهجوم | الدفاع المعماري في Rust |
 | --- | --- | --- |
 | **`IDOR` / `BOLA`** | تعديل معرّف المورد (`/invoices/102`) للوصول لبيانات غيرك أو الاستيلاء على حساب (`IDOR → ATO`) | استخراج `Actor` عبر `Actor::authenticate_at` وتقييد الاستعلام بـ `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
-| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض التحكم المبني على الأدوار والسمات (**`RBAC`/`ABAC`**) عبر مستخرج نوعي (`AdminPrincipal`) أو `tower::Layer` برفض افتراضي (**Deny-by-Default**) |
+| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والسمات (`ABAC`) والعلاقات (`ReBAC`) برفض افتراضي — راجع [6.2ب](02b-rbac-abac-rebac-and-policy-engines.md) |
 | **ترتيب الوسطاء (`Middleware`)** | الوصول لـ `/admin` بسبب إضافة طبقة المصادقة قبل المسارات الإدارية | تجميع المسارات في `Router::new().nest("/admin", admin_routes.layer(require_admin))` لأن `layer` تغطي المسارات السابقة لها فقط |
 | **عزل المستأجرين (`Multi-Tenant`)** | تسريب بيانات منظمة أخرى عند نسيان فلتر `tenant_id` | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` + `TenantScoped<T>` + إرجاع `404 Not Found` خارجيًا |
 | **منطق العمل (`Business Logic`)** | تمرير كمية سالبة (`qty = -5`) أو تكرار قسيمة خصم | استخدام أنواع نطاق مقيدة (`NonZeroU64`, `PositiveAmount::try_from`) ترفض الصفر والسالب والفيضان |
@@ -695,4 +697,4 @@ fn strip_exif_preserves_sos_and_rejects_trailing() {
 - افصل **DTOs** الطلبات والاستجابات بـ **`#[serde(deny_unknown_fields)]`** وأنواع نطاق مقيدة (`NonZeroU64`, `PageLimit`) لمنع `Mass Assignment` وثغرات منطق العمل وكشف جميع المستخدمين.
 - غلّف كل سرّ في **`Redacted<T>`** يحجب `Debug`/`Display`، اعزل ملفات النشر عن `.env` و`/.git/`، عقّم خلايا `CSV`/`TSV` ضد حقن الصيغ، وجرّد بيانات `EXIF/GPS` عند رفع الصور.
 
-**المصادر:** [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)، [OWASP IDOR Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html)، [PortSwigger Access Control & Business Logic Labs](https://portswigger.net/web-security/access-control)، [Serde Container Attributes (`deny_unknown_fields`)](https://serde.rs/container-attrs.html)، [`docs.rs/secrecy`](https://docs.rs/secrecy/)، [`docs.rs/csv` (RFC 4180)](https://docs.rs/csv/)، [`docs.rs/cap-std` (Capability-Based FS)](https://docs.rs/cap-std/) | **السابق:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **التالي:** [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](03-csrf-clickjacking-cors-and-cswsh.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)، [OWASP IDOR Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html)، [PortSwigger Access Control & Business Logic Labs](https://portswigger.net/web-security/access-control)، [Serde Container Attributes (`deny_unknown_fields`)](https://serde.rs/container-attrs.html)، [`docs.rs/secrecy`](https://docs.rs/secrecy/)، [`docs.rs/csv` (RFC 4180)](https://docs.rs/csv/)، [`docs.rs/cap-std` (Capability-Based FS)](https://docs.rs/cap-std/) | **السابق:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **التالي:** [6.2ب هندسة التفويض المؤسسي (`RBAC`، `ABAC`، `ReBAC` ومحركات السياسات)](02b-rbac-abac-rebac-and-policy-engines.md) | **الدليل:** [دليل المستوى](./README.md)

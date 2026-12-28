@@ -149,10 +149,15 @@ fn is_dangling_cname(cname_target: &str, live_resources: &[&str]) -> bool {
             .any(|resource| resource.eq_ignore_ascii_case(&normalized))
 }
 
-fn reject_iis_tilde(path: &str) -> Result<&str, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum PathProbeError {
+    IisTildeProbe,
+}
+
+fn reject_iis_tilde(path: &str) -> Result<&str, PathProbeError> {
     let lower = path.to_ascii_lowercase();
     if lower.contains('~') || lower.contains("%7e") {
-        return Err("IIS tilde short-name probe rejected");
+        return Err(PathProbeError::IisTildeProbe);
     }
     Ok(path)
 }
@@ -207,23 +212,33 @@ struct TlvRecord<'a> {
     value: &'a [u8],
 }
 
-fn parse_tlv(frame: &[u8], max_value_bytes: usize) -> Result<TlvRecord<'_>, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum TlvParseError {
+    TruncatedHeader,
+    ValueExceedsCeiling,
+    LengthExceedsFrame,
+}
+
+fn parse_tlv(frame: &[u8], max_value_bytes: usize) -> Result<TlvRecord<'_>, TlvParseError> {
     let (header, payload) = frame
         .split_at_checked(4)
-        .ok_or("truncated TLV header")?;
+        .ok_or(TlvParseError::TruncatedHeader)?;
     let declared_len = u16::from_be_bytes([header[2], header[3]]) as usize;
     if declared_len > max_value_bytes {
-        return Err("TLV value exceeds ceiling");
+        return Err(TlvParseError::ValueExceedsCeiling);
     }
     let value = payload
         .get(..declared_len)
-        .ok_or("declared TLV length exceeds frame")?;
+        .ok_or(TlvParseError::LengthExceedsFrame)?;
     Ok(TlvRecord { tag: header[0], flags: header[1], value })
 }
 
 let record = parse_tlv(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
 assert_eq!(record, TlvRecord { tag: 0x2A, flags: 0x03, value: b"OK" });
-assert_eq!(parse_tlv(&[0x2A, 0x03, 0x03, 0xE8, b'A'], 64), Err("TLV value exceeds ceiling"));
+assert_eq!(
+    parse_tlv(&[0x2A, 0x03, 0x03, 0xE8, b'A'], 64),
+    Err(TlvParseError::ValueExceedsCeiling)
+);
 ```
 
 يُعيد `split_at_checked(4)` و`.get(..declared_len)` خطأً مُدارًا بدل انهيار المهمة؛ فلا يستطيع أي إطار مبتور أو طول متضخم إسقاط الخادم.
@@ -325,17 +340,26 @@ enum RouteClass {
     Rejected,
 }
 
-fn fold_fullwidth_ascii(raw: &str) -> Result<String, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum PathDecodeError {
+    ConfusableOrControl,
+    ForbiddenEncoding,
+    InvalidHex,
+    DecodedControlByte,
+    InvalidUtf8,
+}
+
+fn fold_fullwidth_ascii(raw: &str) -> Result<String, PathDecodeError> {
     raw.chars()
         .map(|ch| match ch {
             '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
             ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
-            _ => Err("control or non-ASCII confusable rejected"),
+            _ => Err(PathDecodeError::ConfusableOrControl),
         })
         .collect()
 }
 
-fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
+fn decode_ascii_path(raw: &str) -> Result<String, PathDecodeError> {
     let folded = fold_fullwidth_ascii(raw)?;
     let lower = folded.to_ascii_lowercase();
     if folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
@@ -343,18 +367,24 @@ fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
             .iter()
             .any(|forbidden| lower.contains(forbidden))
     {
-        return Err("encoded delimiter or double-encoding rejected");
+        return Err(PathDecodeError::ForbiddenEncoding);
     }
 
     let mut decoded = Vec::with_capacity(lower.len());
     let mut bytes = lower.bytes();
     while let Some(byte) = bytes.next() {
         if byte == b'%' {
-            let hi = bytes.next().and_then(|b| (b as char).to_digit(16)).ok_or("bad hex")?;
-            let lo = bytes.next().and_then(|b| (b as char).to_digit(16)).ok_or("bad hex")?;
+            let hi = bytes
+                .next()
+                .and_then(|b| (b as char).to_digit(16))
+                .ok_or(PathDecodeError::InvalidHex)?;
+            let lo = bytes
+                .next()
+                .and_then(|b| (b as char).to_digit(16))
+                .ok_or(PathDecodeError::InvalidHex)?;
             let value = (hi * 16 + lo) as u8;
             if value <= 0x20 || value >= 0x7f {
-                return Err("decoded control or non-ASCII byte rejected");
+                return Err(PathDecodeError::DecodedControlByte);
             }
             decoded.push(value);
         } else {
@@ -363,7 +393,7 @@ fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
     }
     String::from_utf8(decoded)
         .map(|text| text.to_ascii_lowercase())
-        .map_err(|_| "invalid UTF-8 path")
+        .map_err(|_| PathDecodeError::InvalidUtf8)
 }
 
 fn classify_route(raw_path: &str) -> RouteClass {

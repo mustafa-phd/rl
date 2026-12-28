@@ -509,7 +509,7 @@ pub fn jpeg_sof_dims(jpeg_bytes: &[u8]) -> Result<(u32, u32), JpegSofError> {
             .filter(|&end| end <= jpeg_bytes.len())
             .ok_or(JpegSofError::InvalidSegmentLength)?;
         if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            if segment_len < 7 {
+            if segment_len < 8 {
                 return Err(JpegSofError::TruncatedSof);
             }
             let height = read_u16_be(jpeg_bytes, payload_start + 3)
@@ -532,7 +532,7 @@ pub fn jpeg_sof_dims(jpeg_bytes: &[u8]) -> Result<(u32, u32), JpegSofError> {
 }
 ```
 
-فحص `segment_len >= 2` بجمع آمن (`checked_add`)، ورفض العلامات غير الصالحة (`0x00 | 0xD8`) والمقاطع المبتورة (`segment_len < 7`)، وحساب `u64::from(width).checked_mul(u64::from(height))` قبل المقارنة بسقف `25_000_000` تغلق الحلقات اللانهائية وفيضان البكسلات معًا.
+فحص `segment_len >= 2` بجمع آمن (`checked_add`)، ورفض العلامات غير الصالحة (`0x00 | 0xD8`) ومقاطع `SOF` المبتورة دون الحدّ الأدنى لمعيار `ITU-T T.81` (`segment_len < 8`)، وحساب `u64::from(width).checked_mul(u64::from(height))` قبل المقارنة بسقف `25_000_000` تغلق الحلقات اللانهائية وفيضان البكسلات معًا.
 
 > **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` بـ `checked_mul` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا ملفات تعريف ارتباط مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
 
@@ -649,11 +649,12 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
         validate_image_upload(&bad_crc_png, 4_096),
         Err(InjectionError::UnsupportedImageFormat),
     );
-    let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xFF, 0xD9];
-    assert_eq!(
-        validate_upload("photo.jpg", &jpeg, 4_096, 25_000_000),
-        Ok(("image/jpeg", "attachment", "nosniff"))
-    );
+    let jpeg = [
+        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+        0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0x00, 0xFF, 0xD9,
+    ];
+    let expected = Ok(("image/jpeg", "attachment", "nosniff"));
+    assert_eq!(validate_upload("photo.jpg", &jpeg, 4_096, 25_000_000), expected);
 }
 ```
 
@@ -666,7 +667,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
-- **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور الويب قبل الحفظ.
+- **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور **WebP** (صيغة صور الويب) قبل الحفظ.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 
 ```rust

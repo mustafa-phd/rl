@@ -79,23 +79,46 @@ pub fn sanitize_demo() -> String {
 
 ```rust
 const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
-fn validate_upload(ct: &str, bytes: &[u8], id: &str) -> Result<String, &'static str> {
+
+#[derive(Debug, PartialEq, Eq)]
+enum UploadError {
+    InvalidSize,
+    UnknownMagicBytes,
+}
+
+fn validate_upload(
+    content_type: &str,
+    bytes: &[u8],
+    upload_id: &str,
+) -> Result<String, UploadError> {
+    if bytes.is_empty() || bytes.len() > MAX_UPLOAD_BYTES {
+        return Err(UploadError::InvalidSize);
+    }
     match bytes {
-        [] => Err("invalid size"),
-        _ if bytes.len() > MAX_UPLOAD_BYTES => Err("invalid size"),
-        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] if ct == "image/png" => {
-            Ok(format!("uploads/{id}.png"))
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] if content_type == "image/png" => {
+            Ok(format!("uploads/{upload_id}.png"))
         }
-        [0xFF, 0xD8, 0xFF, ..] if ct == "image/jpeg" => Ok(format!("uploads/{id}.jpg")),
-        _ => Err("unknown magic bytes"),
+        [0xFF, 0xD8, 0xFF, ..] if content_type == "image/jpeg" => {
+            Ok(format!("uploads/{upload_id}.jpg"))
+        }
+        _ => Err(UploadError::UnknownMagicBytes),
     }
 }
+
 let png = b"\x89PNG\r\n\x1a\nbody";
-assert_eq!(validate_upload("image/png", png, "9f8e7d6c"), Ok("uploads/9f8e7d6c.png".into()));
-assert_eq!(validate_upload("image/png", b"<svg>", "11aa"), Err("unknown magic bytes"));
+assert_eq!(
+    validate_upload("image/png", png, "9f8e7d6c"),
+    Ok("uploads/9f8e7d6c.png".into())
+);
+assert_eq!(
+    validate_upload("image/png", b"<svg>", "11aa"),
+    Err(UploadError::UnknownMagicBytes)
+);
 ```
 
-فحص الحجم (`MAX_UPLOAD_BYTES`) أولًا يوقف تضخيم الذاكرة قبل فحص البايتات، ومطابقة البايتات السحرية مع `ct` (`Content-Type`) ترفض ملفات `<svg>` المتنكّرة، بينما يغلق توليد المسار من المعرّف العشوائي `id` وامتداد مثبَّت باب تجاوز المسار (`Path Traversal`). ولا يكتفي الإنتاج بالبادئة السحرية وحدها؛ بل يتحقّق من تأطير الحاوية الكامل وسقف الأبعاد والبكسلات ضد **طوفان البكسلات (`Pixel Flood`)** ويمسح ملفات `Polyglot` أو يعيد ترميز الصورة قبل التخزين.
+فحص الحجم (`MAX_UPLOAD_BYTES`) أولًا يوقف تضخيم الذاكرة قبل فحص البايتات، ومطابقة البايتات السحرية مع `content_type` (`Content-Type`) ترفض ملفات `<svg>` المتنكّرة، بينما يغلق توليد المسار من المعرّف العشوائي `upload_id` وامتداد مثبَّت باب تجاوز المسار (`Path Traversal`).
+
+ولا يكتفي الإنتاج بالبادئة السحرية وحدها؛ بل يتحقّق من تأطير الحاوية الكامل وسقف الأبعاد والبكسلات ضد **طوفان البكسلات (`Pixel Flood`)** ويمسح ملفات `Polyglot` أو يعيد ترميز الصورة قبل التخزين.
 
 ولسدّ فجوة الملفات متعددة الأوجه والبيانات الوصفية في الإنتاج، تفصل حزمة البدائيات فحص الحاويات وتجريدها: يمسح [`polyglot.rs`](../examples/media-primitives/src/polyglot.rs) (`contains_html_polyglot`) البايتات بتمريرة واحدة بلا تخصيص لكشف وسوم صفحات الويب والرسوم المتجهة، ويتحقّق [`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) من تأطير حاوية صور الويب وأبعادها ويجرّد مقاطعها الوصفية.
 
@@ -157,6 +180,12 @@ println!(
 لنجمع المسارات الثلاثة معًا في دالة متماسكة تفحص الجلسة ثم البايتات السحرية ثم تُصيّر بطاقة `HTML` مُهرَّبة بالكامل:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum AvatarUploadError {
+    Unauthenticated,
+    UnsupportedMediaType,
+}
+
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -165,10 +194,10 @@ fn save_avatar(
     user: Option<&str>,
     bytes: &[u8],
     upload_id: &str,
-) -> Result<String, &'static str> {
-    let authenticated_user = user.ok_or("401 unauthenticated")?;
+) -> Result<String, AvatarUploadError> {
+    let authenticated_user = user.ok_or(AvatarUploadError::Unauthenticated)?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("415 unsupported media type");
+        return Err(AvatarUploadError::UnsupportedMediaType);
     }
     Ok(format!(
         "<p>{} -> uploads/{}.png</p>",
@@ -178,13 +207,13 @@ fn save_avatar(
 }
 
 let png = b"\x89PNG\r\n\x1a\npx";
-let ok = save_avatar(Some("سارة <admin>"), png, "c7").unwrap();
-let err = save_avatar(None, png, "c7");
-println!("{ok} | {err:?}");
-// <p>سارة &lt;admin&gt; -> uploads/c7.png</p> | Err("401 unauthenticated")
+let rendered = save_avatar(Some("سارة <admin>"), png, "c7").unwrap();
+let unauthenticated = save_avatar(None, png, "c7");
+println!("{rendered} | {unauthenticated:?}");
+// <p>سارة &lt;admin&gt; -> uploads/c7.png</p> | Err(Unauthenticated)
 ```
 
-تفرض `save_avatar` ترتيبًا أمنيًا غير قابل للتجاوز: المصادقة أولًا (`401 unauthenticated`)، ثم التحقّق من البايتات السحرية لصورة `PNG` (`415 unsupported media type`)، وأخيرًا تمرير كل نص ديناميكي عبر `escape_markup` بحيث يتحوّل `<admin>` إلى `&lt;admin&gt;` قبل العرض.
+تفرض `save_avatar` ترتيبًا أمنيًا غير قابل للتجاوز: المصادقة أولًا (`AvatarUploadError::Unauthenticated`)، ثم التحقّق من البايتات السحرية لصورة `PNG` (`AvatarUploadError::UnsupportedMediaType`)، وأخيرًا تمرير كل نص ديناميكي عبر `escape_markup` بحيث يتحوّل `<admin>` إلى `&lt;admin&gt;` قبل العرض.
 
 ### خطأ قريب (Near-Miss): بناء مسار التخزين من اسم الملف القادم من العميل
 
@@ -196,8 +225,11 @@ fn bad_path(client_filename: &str) -> String {
     format!("/var/app/uploads/{client_filename}")
 }
 
-let p = bad_path("../../etc/passwd");
-assert!(!p.contains(".."), "Path Traversal escaped uploads directory: {p}");
+let resolved_path = bad_path("../../etc/passwd");
+assert!(
+    !resolved_path.contains(".."),
+    "Path Traversal escaped uploads directory: {resolved_path}"
+);
 ```
 
 **لماذا يفشل؟** لأن السلسلة `"../../etc/passwd"` تخرج من `/var/app/uploads/` إلى ملفات النظام الحساسة؛ الحل الصحيح هو تجاهل اسم العميل نهائيًا وتوليد معرّف عشوائي جديد على الخادم مع امتداد مُثبَّت من البايتات السحرية.
@@ -220,10 +252,14 @@ assert!(!p.contains(".."), "Path Traversal escaped uploads directory: {p}");
 
 ```rust
 use std::collections::HashMap;
-let mut s = HashMap::from([("sid_old", "guest")]);
-s.remove("sid_old");
-s.insert("sid_new", "ali");
-println!("old={:?} | new={:?}", s.get("sid_old"), s.get("sid_new"));
+let mut sessions = HashMap::from([("sid_old", "guest")]);
+sessions.remove("sid_old");
+sessions.insert("sid_new", "ali");
+println!(
+    "old={:?} | new={:?}",
+    sessions.get("sid_old"),
+    sessions.get("sid_new")
+);
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -233,26 +269,47 @@ println!("old={:?} | new={:?}", s.get("sid_old"), s.get("sid_new"));
 
 ## تحدي
 
-اكتب دالة `is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str>` تقبل فقط ملفات `PDF` التي لا يتجاوز حجمها `max`، وتبدأ بالبايتات السحرية `b"%PDF-"`، وتحمل نوع المحتوى `"application/pdf"`. اختبر حالة صالحة وحالة حجم زائد وحالة بايتات مزوّرة.
+اكتب تعداد الخطأ `PdfUploadError` ودالة `is_safe_pdf_upload(content_type: &str, bytes: &[u8], max_bytes: usize) -> Result<(), PdfUploadError>` التي تقبل فقط ملفات `PDF` التي لا يتجاوز حجمها `max_bytes`، وتبدأ بالبايتات السحرية `b"%PDF-"`، وتحمل نوع المحتوى `"application/pdf"`. اختبر حالة صالحة وحالة حجم زائد وحالة بايتات مزوّرة.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str> {
-    if bytes.is_empty() || bytes.len() > max {
-        return Err("size");
+#[derive(Debug, PartialEq, Eq)]
+enum PdfUploadError {
+    InvalidSize,
+    InvalidMagicBytes,
+    UnsupportedContentType,
+}
+
+fn is_safe_pdf_upload(
+    content_type: &str,
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<(), PdfUploadError> {
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return Err(PdfUploadError::InvalidSize);
     }
     if !bytes.starts_with(b"%PDF-") {
-        return Err("magic");
+        return Err(PdfUploadError::InvalidMagicBytes);
     }
-    if ct != "application/pdf" {
-        return Err("content-type");
+    if content_type != "application/pdf" {
+        return Err(PdfUploadError::UnsupportedContentType);
     }
     Ok(())
 }
-assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7\nbody", 1024), Ok(()));
-assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4), Err("size"));
-assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("magic"));
+
+assert_eq!(
+    is_safe_pdf_upload("application/pdf", b"%PDF-1.7\nbody", 1024),
+    Ok(())
+);
+assert_eq!(
+    is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4),
+    Err(PdfUploadError::InvalidSize)
+);
+assert_eq!(
+    is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024),
+    Err(PdfUploadError::InvalidMagicBytes)
+);
 ```
 
 فحص الحجم قبل البايتات السحرية `%PDF-` ثم مطابقة `application/pdf` يضمن رفض الملفات الضخمة أو المزوّرة بوسوم `HTML` في أرخص مرحلة ممكنة.

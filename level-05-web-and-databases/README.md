@@ -95,10 +95,13 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 
 > **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** بـ 13 وحدة عامة (`web`، `rest_patterns`، `bearer_auth`، `grpc`، `grpc_web`، `graphql_guard`، `auth`، `api_keys`، `libsql_store`، `kv_store`، `templates`، `uploads`، و`sessions`). أكمِل `ex-05-web-db` أولًا قبل الاطلاع عليها.
 
-- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (أصول `CORS`) و[`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و[`ttl-store`](../examples/ttl-store/) (`KeyedTtlStore`) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) (توقيع والتحقق من `JWT HS256` و`EdDSA` و`PASETO v4.local` و`PKCE S256`).
+- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (أصول `CORS`) و[`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و[`ttl-store`](../examples/ttl-store/) (`KeyedTtlStore` و`IdempotencyStore`) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) (`JWT HS256`/`EdDSA` و`PASETO v4.local` و`PKCE S256`).
+- **حزم الوسائط والتنقيح:** تستخدم أيضًا [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات).
+- **مثال خادم قابل للتشغيل:** يطبّق [`hello_server.rs`](../examples/level-05-web-db/examples/hello_server.rs) خادم `Axum` كاملًا على `127.0.0.1:0` مع طبقة `PrefixLayer` وإرسال طلب `HTTP` حقيقي وإغلاق آمن.
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
+cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --example hello_server
 ```
 
 ---

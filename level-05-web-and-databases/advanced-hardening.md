@@ -175,18 +175,23 @@ println!("same={}", pae(&[b"ab", b"c"]) == pae(&[b"a", b"bc"]));
 
 ## تحدي
 
-اكتب دالة `try_insert_bounded(keys: &mut Vec<&'static str>, capacity: usize, key_id: &'static str) -> Result<(), &'static str>` ترفض الإدراج بخطأ `"capacity exceeded"` عند بلوغ السقف `capacity`.
+اكتب تعداد الخطأ `BoundedInsertError` ودالة `try_insert_bounded(keys: &mut Vec<&'static str>, capacity: usize, key_id: &'static str) -> Result<(), BoundedInsertError>` التي ترفض الإدراج بـ `BoundedInsertError::CapacityExceeded` عند بلوغ السقف `capacity`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum BoundedInsertError {
+    CapacityExceeded,
+}
+
 fn try_insert_bounded(
     keys: &mut Vec<&'static str>,
     capacity: usize,
     key_id: &'static str,
-) -> Result<(), &'static str> {
+) -> Result<(), BoundedInsertError> {
     if keys.len() >= capacity {
-        return Err("capacity exceeded");
+        return Err(BoundedInsertError::CapacityExceeded);
     }
     keys.push(key_id);
     Ok(())
@@ -195,13 +200,13 @@ fn try_insert_bounded(
 let mut keys = vec!["k1"];
 assert_eq!(
     try_insert_bounded(&mut keys, 1, "k2"),
-    Err("capacity exceeded")
+    Err(BoundedInsertError::CapacityExceeded)
 );
 println!("bounded ok");
 // bounded ok
 ```
 
-فحص `keys.len() >= capacity` قبل `keys.push` يفرض سقف الذاكرة حتميًا ويرفض أي إدراج زائد بخطأ صريح `"capacity exceeded"` دون تخصيص إضافي.
+فحص `keys.len() >= capacity` قبل `keys.push` يفرض سقف الذاكرة حتميًا ويرفض أي إدراج زائد بخطأ صريح `BoundedInsertError::CapacityExceeded` دون تخصيص إضافي.
 
 </details>
 

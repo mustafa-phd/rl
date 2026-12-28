@@ -202,25 +202,35 @@ pub fn check_state(
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من وسم المصادقة `MAC` (كاشف حالة `State Oracle`)
 
-انظر ما يحدث عندما تفحص الدالة حالة الإلغاء قبل مقارنة البصمة: يمرّر المهاجم بصمة مزوّرة (`0x0000_0000`) فيحصل على `"revoked"` بدل الخطأ المعتم `"invalid key"`:
+انظر ما يحدث عندما تفحص الدالة حالة الإلغاء قبل مقارنة البصمة: يمرّر المهاجم بصمة مزوّرة (`0x0000_0000`) فيحصل على `VerifyKeyError::Revoked` بدل الخطأ المعتم `VerifyKeyError::InvalidKey`:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum VerifyKeyError {
+    Revoked,
+    InvalidKey,
+}
+
 // ❌ [runtime] فحص الحالة قبل التحقق من البصمة يكشف للمهاجم حالة key_id دون معرفة السرّ!
-fn bad_verify(stored_digest: u64, revoked: bool, candidate: u64) -> Result<(), &'static str> {
+fn bad_verify(stored_digest: u64, revoked: bool, candidate: u64) -> Result<(), VerifyKeyError> {
     if revoked {
-        return Err("revoked"); // تسريب حالة قبل إثبات ملكية السرّ!
+        return Err(VerifyKeyError::Revoked); // تسريب حالة قبل إثبات ملكية السرّ!
     }
     if candidate != stored_digest {
-        return Err("invalid key");
+        return Err(VerifyKeyError::InvalidKey);
     }
     Ok(())
 }
 
 let err = bad_verify(0xDEAD_BEEF, true, 0x0000_0000).unwrap_err();
-assert_eq!(err, "invalid key", "State Oracle leaked 'revoked' to unauthenticated attacker!");
+assert_eq!(
+    err,
+    VerifyKeyError::InvalidKey,
+    "State Oracle leaked Revoked to unauthenticated attacker!"
+);
 ```
 
-**لماذا يفشل؟** لأن `bad_verify` فحصت `revoked` قبل مطابقة `candidate`، فأعادت `"revoked"` لسرّ مزوّر؛ التحقق **`MAC-First`** يرفض فورًا بـ `"invalid key"` قبل لمس أي حقل حالة.
+**لماذا يفشل؟** لأن `bad_verify` فحصت `revoked` قبل مطابقة `candidate`، فأعادت `VerifyKeyError::Revoked` لسرّ مزوّر؛ التحقق **`MAC-First`** يرفض فورًا بـ `VerifyKeyError::InvalidKey` قبل لمس أي حقل حالة.
 
 ### خطأ قريب (Near-Miss): محاولة بناء سجل مفتاح مغلَّف من خارج وحدته (`E0451`)
 
@@ -248,7 +258,7 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 **المشكلة:** الاعتماد على مفاتيح `API` وحدها لكل سيناريو (من تطبيقات المتصفح إلى التواصل الداخلي بين الخدمات المصغّرة) يترك ثغرات مثل سرقة رمز الحامل أو التصيّد البشري.
 
-**التشبيه:** اختيار أسلوب الوصول يشبه **اختيار نوع القفل حسب قيمة الغرفة وطبيعة الزائر**: بطاقة دخول بسيطة للمطوّرين (`API Keys`)، أو ختم موقّع لكل طرد (`HMAC Signing`)، أو هوية عتادية بالتوثيق المتبادل لا تغادر الجهاز (`mTLS`/`Passkeys`)؛ ويتوقف التشبيه لأن الأنظمة الإنتاجية غالبًا ما تجمع عدة أساليب لطبقتَي البشر والخدمات (**`M2M`** — *Machine-to-Machine*).
+**التشبيه:** اختيار أسلوب الوصول يشبه **اختيار نوع القفل حسب قيمة الغرفة وطبيعة الزائر**: بطاقة دخول بسيطة للمطوّرين (`API Keys`)، أو ختم موقّع لكل طرد (`HMAC Signing`)، أو هوية عتادية بأمان طبقة النقل المتبادل (**`mTLS`**) ومفاتيح المرور (`Passkeys`) لا تغادر الجهاز؛ ويتوقف التشبيه لأن الأنظمة الإنتاجية غالبًا ما تجمع عدة أساليب لطبقتَي البشر والخدمات (**`M2M`** — *Machine-to-Machine*).
 
 قبل قراءة الجدول، إليك تعريفًا سريعًا بالأساليب الإضافية التي ستظهر فيه:
 - **توقيع الطلبات (`HMAC Request Signing`):** بدل إرسال السرّ نفسه، يوقّع العميل تفاصيل الطلب (المسار والجسم والوقت) بالسرّ المشترك ويرسل التوقيع فقط (كما في `AWS SigV4`).
@@ -264,7 +274,7 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 | **1. API Keys** | `sk_live_<id>_<secret>` + `HMAC-SHA256(pepper)` | ذات حالة (`Stateful` عبر `KeyedTtlStore`) | ضعيفة عند تسريب السرّ (رمز حامل) | تكاملات M2M ومطوّرين | `KeyedTtlStore` + `ApiKeyRecord` (`examples/level-05-web-db/src/api_keys.rs`) | تخزين السرّ خامًا أو `HashMap` بلا سقف |
 | **2. HMAC Request Signing** | توقيع الطلب `(method, path, body_hash, ts, nonce)` | هجين (تخزين مؤقت لـ `nonce`) | **عالية جدًا** (يربط بالحمولة والوقت) | APIs حساسة (AWS SigV4) | `hmac` + `sha2` + `subtle` | نسيان توقيع Query/Body أو غياب نافذة زمنية |
 | **3. `JWT` مقابل `PASETO v4`** | رمز موقَّع/مشفّر يحمل المطالبات (`exp`/`aud`/`jti`) | Stateless (مع `jti` اختياري) | متوسطة (قابل للاستخدام حتى `exp`) | `OIDC` (`JWT`) أو داخلي (`PASETO`) | `jsonwebtoken` / `pasetors` / `token-primitives` | قبول `alg: none` أو خلط `EdDSA → HS256` |
-| **4. `OAuth 2.0`/`OIDC` + `DPoP`** | `Auth Code + PKCE S256` + ربط المفتاح (`RFC 9449`) | هجين (`Refresh` خادمي) | **عالية جدًا مع `DPoP`** | الويب (SPA/SSR) والجوال | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh` في `localStorage` |
+| **4. `OAuth 2.0`/`OIDC` + `DPoP`** | رمز التفويض مع إثبات تبادل الرمز (`Auth Code + PKCE S256`) وربط المفتاح (`RFC 9449`) | هجين (`Refresh` خادمي) | **عالية جدًا مع `DPoP`** | الويب (SPA/SSR) والجوال | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh` في `localStorage` |
 | **5. Mutual TLS (`mTLS`/`SPIFFE`)** | مصادقة متبادلة بشهادات X.509 (`RFC 8705`) | Stateless في النقل | **قصوى** (المفتاح الخاص لا يغادر العميل) | خدمات مصغّرة (استدعاء بعيد `gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير أو فحص الاسم البديل (`SAN`) |
 | **6. مفاتيح المرور (`Passkeys`) / `WebAuthn`** | توقيع تحدّي بمفتاح مربوط بمعرّف الطرف المعتمِد (`RP ID` / `FIDO2`) | ذات حالة (`Stateful`: `challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** | تسجيل دخول البشر | `webauthn-rs` | إغفال فحص `origin`/`rpId` أو إعادة `challenge` |
 | **7. Webhook Signatures** | `HMAC-SHA256` مسبوق الطول `(ts, nonce, raw_body)` | Stateless + تخزين مؤقت لـ `nonce` | عالية ضد التزوير و `Replay` | أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` + `hmac` + `subtle` | نسيان ربط `nonce` أو تحليل JSON قبل التحقق |
@@ -286,15 +296,24 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 ماذا يُرجع `rotate_status` إذا حاولنا تدوير مفتاح حالته `ApiKeyStatus::Revoked`؟
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum RotateKeyError {
+    Revoked,
+    Expired,
+}
+
 #[derive(Clone, Copy)]
 enum ApiKeyStatus {
     Active { expires_at_unix: Option<u64> },
     Revoked,
 }
-fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, &'static str> {
+
+fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, RotateKeyError> {
     match status {
-        ApiKeyStatus::Revoked => Err("cannot rotate revoked key"),
-        ApiKeyStatus::Active { expires_at_unix: Some(e) } if now >= e => Err("expired"),
+        ApiKeyStatus::Revoked => Err(RotateKeyError::Revoked),
+        ApiKeyStatus::Active {
+            expires_at_unix: Some(expires_at),
+        } if now >= expires_at => Err(RotateKeyError::Expired),
         ApiKeyStatus::Active { .. } => Ok(now.saturating_add(grace)),
     }
 }
@@ -305,14 +324,14 @@ println!("{active:?} | {revoked:?}");
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`Ok(1300) | Err("cannot rotate revoked key")`**؛ تدوير مفتاح ملغًى أو منتهٍ كان سيعيده إلى الحياة أثناء نافذة السماح (`Dual-Active Window`)، ولذلك يحظره التعداد المغلق `ApiKeyStatus` صراحةً.
+سيطبع **`Ok(1300) | Err(RotateKeyError::Revoked)`**؛ تدوير مفتاح ملغًى أو منتهٍ كان سيعيده إلى الحياة أثناء نافذة السماح (`Dual-Active Window`)، ولذلك يحظره التعداد المغلق `ApiKeyStatus` صراحةً.
 </details>
 
 ## تحدي
 
 قبل تمرير مفتاح API القادم عبر ترويسة `Authorization` إلى مخزن المفاتيح، تحتاج بوابة `HTTP` في المستوى 5 إلى استخراج المفتاح بدقة ومنع اختلاط بيئة الاختبار بالإنتاج وتنقيح الجزء السري قبل كتابة أي سجل.
 
-اكتب دالة `extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str>` تحقق الشروط التالية:
+اكتب دالة `extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, BearerParseError>` تحقق الشروط التالية:
 
 - **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض أي فراغات في الرمز (المسافات، علامات الجدولة `\t`، والأسطر الجديدة `\n`) أو الحقول الفارغة أو السرّ القصير.
 - **التنقيح الآمن للسجلات:** تعيد نصًا منقّحًا بصيغة `<env_prefix>_<key_id>_***` دون كشف `<secret>` أبدًا.
@@ -323,26 +342,40 @@ println!("{active:?} | {revoked:?}");
 نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
 
 ```rust
-fn extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str> {
-    let token = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
+#[derive(Debug, PartialEq, Eq)]
+enum BearerParseError {
+    MissingBearerPrefix,
+    WhitespaceInToken,
+    EnvironmentMismatch,
+    MalformedKey,
+    ShortSecret,
+}
+
+fn extract_and_redact_bearer(
+    header: &str,
+    expected_env: &str,
+) -> Result<String, BearerParseError> {
+    let token = header
+        .strip_prefix("Bearer ")
+        .ok_or(BearerParseError::MissingBearerPrefix)?;
     if token.chars().any(char::is_whitespace) {
-        return Err("whitespace in token");
+        return Err(BearerParseError::WhitespaceInToken);
     }
     let rest = token
         .strip_prefix(&format!("{expected_env}_"))
-        .ok_or("env mismatch")?;
-    let (key_id, secret) = rest.split_once('_').ok_or("malformed key")?;
+        .ok_or(BearerParseError::EnvironmentMismatch)?;
+    let (key_id, secret) = rest.split_once('_').ok_or(BearerParseError::MalformedKey)?;
     if key_id.is_empty() || secret.len() < 16 {
-        return Err("short secret");
+        return Err(BearerParseError::ShortSecret);
     }
     Ok(format!("{expected_env}_{key_id}_***"))
 }
 
-let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
-assert_eq!(ok, Ok("sk_live_k01_***".into()));
+let redacted = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
+assert_eq!(redacted, Ok("sk_live_k01_***".into()));
 assert_eq!(
     extract_and_redact_bearer("Bearer sk_a\tb", "sk"),
-    Err("whitespace in token")
+    Err(BearerParseError::WhitespaceInToken)
 );
 ```
 
