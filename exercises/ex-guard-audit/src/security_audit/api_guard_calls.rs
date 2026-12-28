@@ -53,7 +53,7 @@ fn pat_is_err_variant(pat: &Pat) -> bool {
             .path
             .segments
             .last()
-            .is_some_and(|s| strip_raw_ident(&s.ident) == "Err"),
+            .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "Err")),
         Pat::Or(po) => po.cases.iter().any(pat_is_err_variant),
         _ => false,
     }

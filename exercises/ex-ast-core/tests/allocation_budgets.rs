@@ -6,8 +6,8 @@ use ex_ast_core::secret_taxonomy::{
     is_token_issuer_method_name,
 };
 use ex_ast_core::shared::{
-    contains_ascii_case_insensitive, last_type_ident, pat_single_ident, strip_raw_ident_str,
-    unwrap_expr, unwrap_type_parens_groups,
+    contains_ascii_case_insensitive, ident_eq_raw, ident_in_raw, last_type_ident, pat_single_ident,
+    strip_raw_ident_str, unwrap_expr, unwrap_type_parens_groups,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -23,6 +23,21 @@ fn main() {
     let stripped =
         ALLOC.assert_zero_allocs("strip_raw_ident_str", || strip_raw_ident_str("r#type"));
     assert_eq!(stripped, "type");
+
+    let raw_ident: syn::Ident = syn::parse_str("r#type").expect("parse r#type");
+    let plain_ident: syn::Ident = syn::parse_str("unwrap").expect("parse unwrap");
+    let eq_ok = ALLOC.assert_zero_allocs("ident_eq_raw", || {
+        ident_eq_raw(&raw_ident, "type")
+            && !ident_eq_raw(&raw_ident, "other")
+            && ident_eq_raw(&plain_ident, "unwrap")
+    });
+    assert!(eq_ok);
+    let in_ok = ALLOC.assert_zero_allocs("ident_in_raw", || {
+        ident_in_raw(&raw_ident, &["match", "type", "fn"])
+            && ident_in_raw(&plain_ident, &["expect", "unwrap"])
+            && !ident_in_raw(&plain_ident, &["ok", "err"])
+    });
+    assert!(in_ok);
 
     let secret_hit = ALLOC.assert_zero_allocs("is_secret_field_name(secret)", || {
         is_secret_field_name("password_hash")
@@ -138,6 +153,38 @@ fn main() {
                 ex_ast_core::audit_parsed_verifiers(&parsed)
             });
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    #[cfg(feature = "safety")]
+    {
+        let trampoline_sample = r#"
+            pub mod outer {
+                pub trait Ops<T> {
+                    fn apply(&self, v: T) -> T;
+                }
+                pub struct Boxed<T>(T);
+                impl<T> Ops<T> for Boxed<T> {
+                    fn apply(&self, v: T) -> T {
+                        fn inner_helper<U>(u: U) -> U { u }
+                        inner_helper(v)
+                    }
+                }
+                impl<T> Boxed<T> {
+                    pub fn wrap(v: T) -> Self { Self(v) }
+                }
+            }
+        "#;
+        let trampoline_parsed =
+            ParsedSource::parse(trampoline_sample).expect("parse trampoline_sample");
+        let trampoline_findings = ALLOC.assert_max_allocs(
+            "audit_safe_unsafe_fn_trampolines_for_parsed",
+            AllocDelta::new(96, 8),
+            || ex_ast_core::safety::audit_safe_unsafe_fn_trampolines_for_parsed(&trampoline_parsed),
+        );
+        assert!(
+            trampoline_findings.is_empty(),
+            "unexpected trampoline findings: {trampoline_findings:?}"
+        );
     }
 
     println!("ex-ast-core allocation_budgets: all checks passed.");

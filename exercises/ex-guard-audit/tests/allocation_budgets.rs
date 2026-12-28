@@ -249,6 +249,44 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
         "unexpected typestate findings: {ts_findings:?}"
     );
 
+    let phantom_src = ParsedSource::parse(
+        r#"
+        use std::marker::PhantomData;
+        mod sealed { pub trait State {} }
+        pub struct Init;
+        pub struct Ready;
+        impl sealed::State for Init {}
+        impl sealed::State for Ready {}
+        pub struct Machine<S: sealed::State> {
+            id: u64,
+            _state: PhantomData<fn() -> S>,
+            _invariant: PhantomData<fn(S) -> S>,
+            _ptr: PhantomData<fn() -> *const u8>,
+        }
+        pub struct Channel<A, B> {
+            _a: PhantomData<fn() -> A>,
+            _b: PhantomData<fn() -> B>,
+            _pair: PhantomData<fn() -> (A, B)>,
+        }
+        "#,
+    )
+    .expect("parse phantom sample");
+    let phantom_cold = ALLOC.assert_max_allocs(
+        "audit_typestate_with_context_phantom_cold",
+        AllocDelta::new(280, 32),
+        || audit_typestate_with_context(&phantom_src, false, false, Some(&ts_ctx)),
+    );
+    assert!(
+        phantom_cold.is_empty(),
+        "unexpected phantom typestate findings: {phantom_cold:?}"
+    );
+    let phantom_warm = ALLOC.assert_max_allocs(
+        "audit_typestate_with_context_phantom_warm",
+        AllocDelta::new(208, 24),
+        || audit_typestate_with_context(&phantom_src, false, false, Some(&ts_ctx)),
+    );
+    assert!(phantom_warm.is_empty());
+
     let sym = ALLOC.assert_max_allocs("extract_symbol_index", AllocDelta::new(256, 32), || {
         extract_symbol_index(clean_src, 0)
     });
@@ -420,7 +458,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let golf_findings = ALLOC.assert_max_allocs(
         "audit_anti_golfing_realistic",
-        AllocDelta::new(896, 128),
+        AllocDelta::new(96, 16),
         || audit_anti_golfing(&realistic_src),
     );
     assert!(

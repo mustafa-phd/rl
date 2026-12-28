@@ -89,7 +89,7 @@ pub(super) fn normalize_key(mut expr: &Expr) -> String {
         let unwrapped = unwrap_expr(expr);
         if let Expr::MethodCall(mc) = unwrapped
             && mc.args.is_empty()
-            && KEY_CONVERSION_METHODS.contains(&strip_raw_ident(&mc.method).as_str())
+            && ex_ast_core::shared::ident_in_raw(&mc.method, KEY_CONVERSION_METHODS)
         {
             expr = &mc.receiver;
             continue;

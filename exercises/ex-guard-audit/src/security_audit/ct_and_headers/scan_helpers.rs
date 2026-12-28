@@ -157,41 +157,47 @@ pub(super) fn block_is_pure_stub(block: &Block) -> bool {
 }
 
 pub(super) fn item_shadow_flags(item: &Item) -> ShadowFlags {
+    use ex_ast_core::shared::ident_eq_raw;
     let mut flags = ShadowFlags::default();
     match item {
-        Item::Fn(f) if strip_raw_ident(&f.sig.ident) == "black_box" => flags.black_box = true,
-        Item::Const(c) if strip_raw_ident(&c.ident) == "black_box" => flags.black_box = true,
-        Item::Static(s) if strip_raw_ident(&s.ident) == "black_box" => flags.black_box = true,
-        Item::Struct(s) if strip_raw_ident(&s.ident) == "black_box" => flags.black_box = true,
-        Item::Type(t) if strip_raw_ident(&t.ident) == "black_box" => flags.black_box = true,
+        Item::Fn(f) if ident_eq_raw(&f.sig.ident, "black_box") => flags.black_box = true,
+        Item::Const(c) if ident_eq_raw(&c.ident, "black_box") => flags.black_box = true,
+        Item::Static(s) if ident_eq_raw(&s.ident, "black_box") => flags.black_box = true,
+        Item::Struct(s) if ident_eq_raw(&s.ident, "black_box") => flags.black_box = true,
+        Item::Type(t) if ident_eq_raw(&t.ident, "black_box") => flags.black_box = true,
         Item::Macro(m)
             if m.ident
                 .as_ref()
-                .is_some_and(|id| strip_raw_ident(id) == "black_box") =>
+                .is_some_and(|id| ident_eq_raw(id, "black_box")) =>
         {
             flags.black_box = true;
         }
         Item::Enum(e)
             if e.variants
                 .iter()
-                .any(|v| strip_raw_ident(&v.ident) == "black_box") =>
+                .any(|v| ident_eq_raw(&v.ident, "black_box")) =>
         {
             flags.black_box = true;
         }
-        Item::Mod(m) => match strip_raw_ident(&m.ident).as_str() {
-            "std" => flags.std_mod = true,
-            "core" => flags.core_mod = true,
-            "hint" => flags.hint_mod = true,
-            "black_box" => flags.black_box = true,
-            _ => {}
-        },
+        Item::Mod(m) => {
+            if ident_eq_raw(&m.ident, "std") {
+                flags.std_mod = true;
+            } else if ident_eq_raw(&m.ident, "core") {
+                flags.core_mod = true;
+            } else if ident_eq_raw(&m.ident, "hint") {
+                flags.hint_mod = true;
+            } else if ident_eq_raw(&m.ident, "black_box") {
+                flags.black_box = true;
+            }
+        }
         Item::ExternCrate(ec) => {
             if let Some((_, rename)) = &ec.rename {
-                match strip_raw_ident(rename).as_str() {
-                    "std" => flags.std_mod = true,
-                    "core" => flags.core_mod = true,
-                    "hint" => flags.hint_mod = true,
-                    _ => {}
+                if ident_eq_raw(rename, "std") {
+                    flags.std_mod = true;
+                } else if ident_eq_raw(rename, "core") {
+                    flags.core_mod = true;
+                } else if ident_eq_raw(rename, "hint") {
+                    flags.hint_mod = true;
                 }
             }
         }

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod index;
 #[cfg(feature = "lifetime-audit")]
 pub mod lifetime_audit;
 #[cfg(feature = "safety")]
@@ -18,6 +19,7 @@ pub mod shared;
 pub mod verifier_audit;
 
 pub use ast::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
+pub use index::{ExpandedFileIndex, UseAliasTable};
 #[cfg(feature = "lifetime-audit")]
 pub use lifetime_audit::{
     UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,

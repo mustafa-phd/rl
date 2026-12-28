@@ -3,7 +3,7 @@
 use syn::{Item, UseName, UseRename, UseTree, Visibility};
 
 use crate::ast::attrs_is_false_in_prod;
-use crate::shared::strip_raw_ident;
+use crate::shared::ident_eq_raw;
 
 /// يتحقق مما إذا كانت شجرة `use` تسرب وحدة مختومة أو سمة مختومة (بما في ذلك globs والأسماء المستعارة).
 #[must_use]
@@ -15,15 +15,16 @@ pub fn use_tree_leaks_sealed(
 ) -> bool {
     match tree {
         UseTree::Path(p) => {
-            let seg = strip_raw_ident(&p.ident);
-            let matched = matched_mod || target_mods.iter().any(|m| seg == m.as_str());
+            let matched = matched_mod
+                || target_mods
+                    .iter()
+                    .any(|m| ident_eq_raw(&p.ident, m.as_str()));
             use_tree_leaks_sealed(&p.tree, target_mods, trait_name, matched)
         }
         UseTree::Name(UseName { ident }) | UseTree::Rename(UseRename { ident, .. }) => {
-            let name = strip_raw_ident(ident);
-            name == trait_name
-                || target_mods.iter().any(|m| name == m.as_str())
-                || (matched_mod && name == "self")
+            ident_eq_raw(ident, trait_name)
+                || target_mods.iter().any(|m| ident_eq_raw(ident, m.as_str()))
+                || (matched_mod && ident_eq_raw(ident, "self"))
         }
         UseTree::Glob(_) => matched_mod,
         UseTree::Group(g) => g

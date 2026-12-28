@@ -3,19 +3,19 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use ex_ast_core::ast::{ScopeStack, any_expr_child, walk_macro_cursor_tokens};
+use ex_ast_core::ast::{LexicalScopeStack, any_expr_child, walk_macro_cursor_tokens};
 use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_parens_groups};
 use syn::{Expr, Stmt, UnOp};
 
-/// نطاق تلويث للمعرّفات المشتقة من مؤشر خام مبني على [`ScopeStack`].
+/// نطاق تلويث للمعرّفات المشتقة من مؤشر خام مبني على [`LexicalScopeStack`].
 pub(super) struct TaintScope {
-    stack: ScopeStack<bool>,
+    stack: LexicalScopeStack<bool>,
     outer_tainted: HashSet<String>,
 }
 
 impl TaintScope {
     pub(super) fn from_params(params: Vec<String>) -> Self {
-        let mut stack = ScopeStack::new();
+        let mut stack = LexicalScopeStack::new();
         for name in params {
             stack.bind(name, true);
         }
@@ -25,14 +25,10 @@ impl TaintScope {
         }
     }
 
-    pub(super) fn is_tainted(&self, ident: &str) -> bool {
-        self.stack
-            .lookup_str(ident)
-            .unwrap_or_else(|| self.outer_tainted.contains(ident))
-    }
-
     fn is_ident_tainted(&self, ident: &syn::Ident) -> bool {
-        self.is_tainted(&strip_raw_ident(ident))
+        self.stack.lookup(ident).unwrap_or_else(|| {
+            !self.outer_tainted.is_empty() && self.outer_tainted.contains(&strip_raw_ident(ident))
+        })
     }
 
     pub(super) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {

@@ -20,11 +20,11 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::shared::last_type_ident;
 use predicates::{
-    find_inline_outer_attr_line, is_single_char_err_method_call, is_single_line,
+    ItemName, block_is_single_line, find_inline_outer_attr_line, is_single_char_err_method_call,
     is_single_line_bool_let_else, is_single_line_for_loop, is_single_line_while_loop,
     is_then_some_guard_chain, is_tuple_literal_packing_local, item_decl_line_and_name,
+    lines_are_single_line,
 };
-use syn::spanned::Spanned;
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
@@ -48,7 +48,12 @@ impl AntiGolfingCollector {
         attrs_is_false_in_prod(attrs) || (self.skip_cfg_test && attrs_is_test_only(attrs))
     }
 
-    fn check_inline_attrs(&mut self, attrs: &[syn::Attribute], decl_line: usize, item_name: &str) {
+    fn check_inline_attrs(
+        &mut self,
+        attrs: &[syn::Attribute],
+        decl_line: usize,
+        item_name: ItemName<'_>,
+    ) {
         if let Some(line) = find_inline_outer_attr_line(attrs, decl_line) {
             self.push(
                 "anti_golfing_inline_attr",
@@ -61,14 +66,14 @@ impl AntiGolfingCollector {
         }
     }
 
-    fn push(&mut self, kind: &'static str, line: usize, item_name: &str, detail: String) {
+    fn push(&mut self, kind: &'static str, line: usize, item_name: ItemName<'_>, detail: String) {
         let line = line.max(1);
         if self.seen.insert((kind, line)) {
             self.findings.push(SecurityAuditFinding {
                 audit: "anti_golfing",
                 kind,
                 line,
-                item_name: item_name.to_owned(),
+                item_name: item_name.to_owned_name(),
                 detail,
             });
         }
@@ -79,36 +84,44 @@ impl AntiGolfingCollector {
         attrs: &[syn::Attribute],
         sig: &syn::Signature,
         block: &Block,
-        span: proc_macro2::Span,
         label: &str,
     ) {
         if self.is_skipped(attrs) {
             return;
         }
-        let mname = sig.ident.to_string();
-        self.check_inline_attrs(attrs, sig.fn_token.span.start().line, &mname);
-        if block.stmts.len() >= 2 && is_single_line(span) {
+        let mname = ItemName::Ident(&sig.ident);
+        self.check_inline_attrs(attrs, sig.fn_token.span.start().line, mname);
+        if block.stmts.len() >= 2
+            && lines_are_single_line(
+                sig.fn_token.span.start().line,
+                block.brace_token.span.close().end().line,
+            )
+        {
             self.push(
                 "anti_golfing_compressed_item",
                 sig.ident.span().start().line,
-                &mname,
+                mname,
                 format!(
                     "anti-golfing lint: {label} `{mname}` packs {} statements onto a single line; format across multiple lines",
                     block.stmts.len()
                 ),
             );
         }
-        self.scan_block(block, &mname);
+        self.scan_block(block, mname);
     }
 
     fn check_impl_item(&mut self, imp: &syn::ItemImpl) {
-        let name =
-            last_type_ident(&imp.self_ty).map_or_else(|| "impl".to_owned(), ToString::to_string);
-        if !imp.items.is_empty() && is_single_line(imp.span()) {
+        let name = last_type_ident(&imp.self_ty).map_or(ItemName::Static("impl"), ItemName::Ident);
+        if !imp.items.is_empty()
+            && lines_are_single_line(
+                imp.impl_token.span.start().line,
+                imp.brace_token.span.close().end().line,
+            )
+        {
             self.push(
                 "anti_golfing_compressed_impl_trait",
                 imp.impl_token.span.start().line,
-                &name,
+                name,
                 format!(
                     "anti-golfing lint: `impl` block for `{name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
                     imp.items.len()
@@ -118,18 +131,18 @@ impl AntiGolfingCollector {
         for ii in &imp.items {
             match ii {
                 ImplItem::Fn(m) => {
-                    self.check_fn_body(&m.attrs, &m.sig, &m.block, m.span(), "method");
+                    self.check_fn_body(&m.attrs, &m.sig, &m.block, "method");
                 }
                 ImplItem::Const(c) if !self.is_skipped(&c.attrs) => {
-                    let cname = c.ident.to_string();
-                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, &cname);
-                    self.scan_expr(&c.expr, &cname);
+                    let cname = ItemName::Ident(&c.ident);
+                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, cname);
+                    self.scan_expr(&c.expr, cname);
                 }
                 ImplItem::Type(t) if !self.is_skipped(&t.attrs) => {
                     self.check_inline_attrs(
                         &t.attrs,
                         t.type_token.span.start().line,
-                        &t.ident.to_string(),
+                        ItemName::Ident(&t.ident),
                     );
                 }
                 _ => {}
@@ -138,12 +151,17 @@ impl AntiGolfingCollector {
     }
 
     fn check_trait_item(&mut self, tr: &syn::ItemTrait) {
-        let name = tr.ident.to_string();
-        if !tr.items.is_empty() && is_single_line(tr.span()) {
+        let name = ItemName::Ident(&tr.ident);
+        if !tr.items.is_empty()
+            && lines_are_single_line(
+                tr.trait_token.span.start().line,
+                tr.brace_token.span.close().end().line,
+            )
+        {
             self.push(
                 "anti_golfing_compressed_impl_trait",
                 tr.ident.span().start().line,
-                &name,
+                name,
                 format!(
                     "anti-golfing lint: `trait {name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
                     tr.items.len()
@@ -154,27 +172,27 @@ impl AntiGolfingCollector {
             match ti {
                 TraitItem::Fn(m) => {
                     if let Some(blk) = &m.default {
-                        self.check_fn_body(&m.attrs, &m.sig, blk, m.span(), "default trait method");
+                        self.check_fn_body(&m.attrs, &m.sig, blk, "default trait method");
                     } else if !self.is_skipped(&m.attrs) {
                         self.check_inline_attrs(
                             &m.attrs,
                             m.sig.fn_token.span.start().line,
-                            &m.sig.ident.to_string(),
+                            ItemName::Ident(&m.sig.ident),
                         );
                     }
                 }
                 TraitItem::Const(c) if !self.is_skipped(&c.attrs) => {
-                    let cname = c.ident.to_string();
-                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, &cname);
+                    let cname = ItemName::Ident(&c.ident);
+                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, cname);
                     if let Some((_, expr)) = &c.default {
-                        self.scan_expr(expr, &cname);
+                        self.scan_expr(expr, cname);
                     }
                 }
                 TraitItem::Type(t) if !self.is_skipped(&t.attrs) => {
                     self.check_inline_attrs(
                         &t.attrs,
                         t.type_token.span.start().line,
-                        &t.ident.to_string(),
+                        ItemName::Ident(&t.ident),
                     );
                 }
                 _ => {}
@@ -187,8 +205,11 @@ impl AntiGolfingCollector {
             return;
         }
         if let Item::Mod(m) = item {
-            let name = m.ident.to_string();
-            self.check_inline_attrs(&m.attrs, m.mod_token.span.start().line, &name);
+            self.check_inline_attrs(
+                &m.attrs,
+                m.mod_token.span.start().line,
+                ItemName::Ident(&m.ident),
+            );
             if let Some((_, items)) = &m.content {
                 for sub in items {
                     self.check_nested_item(sub);
@@ -205,24 +226,27 @@ impl AntiGolfingCollector {
             return;
         }
         if let Some((decl_line, item_name)) = item_decl_line_and_name(item) {
-            self.check_inline_attrs(attrs, decl_line, &item_name);
+            self.check_inline_attrs(attrs, decl_line, item_name);
         }
         match item {
             Item::Fn(f) => {
-                self.check_fn_body(&f.attrs, &f.sig, &f.block, f.span(), "function");
+                self.check_fn_body(&f.attrs, &f.sig, &f.block, "function");
             }
             Item::Impl(imp) => self.check_impl_item(imp),
             Item::Trait(tr) => self.check_trait_item(tr),
             Item::Struct(st) => {
                 if let Fields::Named(named) = &st.fields
                     && named.named.len() >= 3
-                    && is_single_line(st.span())
+                    && lines_are_single_line(
+                        st.struct_token.span.start().line,
+                        named.brace_token.span.close().end().line,
+                    )
                 {
-                    let name = st.ident.to_string();
+                    let name = ItemName::Ident(&st.ident);
                     self.push(
                         "anti_golfing_compressed_item",
                         st.ident.span().start().line,
-                        &name,
+                        name,
                         format!(
                             "anti-golfing lint: `struct {name}` with {} named fields is compressed onto a single line; format each field on its own line",
                             named.named.len()
@@ -231,12 +255,17 @@ impl AntiGolfingCollector {
                 }
             }
             Item::Enum(en) => {
-                if en.variants.len() >= 3 && is_single_line(en.span()) {
-                    let name = en.ident.to_string();
+                if en.variants.len() >= 3
+                    && lines_are_single_line(
+                        en.enum_token.span.start().line,
+                        en.brace_token.span.close().end().line,
+                    )
+                {
+                    let name = ItemName::Ident(&en.ident);
                     self.push(
                         "anti_golfing_compressed_item",
                         en.ident.span().start().line,
-                        &name,
+                        name,
                         format!(
                             "anti-golfing lint: `enum {name}` with {} variants is compressed onto a single line; format each variant on its own line",
                             en.variants.len()
@@ -244,13 +273,13 @@ impl AntiGolfingCollector {
                     );
                 }
             }
-            Item::Const(c) => self.scan_expr(&c.expr, &c.ident.to_string()),
-            Item::Static(s) => self.scan_expr(&s.expr, &s.ident.to_string()),
+            Item::Const(c) => self.scan_expr(&c.expr, ItemName::Ident(&c.ident)),
+            Item::Static(s) => self.scan_expr(&s.expr, ItemName::Ident(&s.ident)),
             _ => {}
         }
     }
 
-    fn handle_event(&mut self, ev: AstEvent<'_>, item_name: &str) -> WalkAction {
+    fn handle_event(&mut self, ev: AstEvent<'_>, item_name: ItemName<'_>) -> WalkAction {
         if let AstEvent::Stmt(Stmt::Item(it)) = ev {
             self.check_nested_item(it);
             return WalkAction::SkipChildren;
@@ -259,7 +288,7 @@ impl AntiGolfingCollector {
         WalkAction::Continue
     }
 
-    fn check_event(&mut self, ev: AstEvent<'_>, item_name: &str) {
+    fn check_event(&mut self, ev: AstEvent<'_>, item_name: ItemName<'_>) {
         match ev {
             AstEvent::Local(local) => {
                 if is_single_line_bool_let_else(local) {
@@ -334,7 +363,7 @@ impl AntiGolfingCollector {
         kind: &'static str,
         kw: &str,
         body: &Block,
-        item_name: &str,
+        item_name: ItemName<'_>,
     ) {
         if single_line {
             self.push(
@@ -350,8 +379,8 @@ impl AntiGolfingCollector {
         }
     }
 
-    fn check_multi_stmt_block(&mut self, block: &Block, item_name: &str) {
-        if block.stmts.len() >= 2 && is_single_line(block.span()) {
+    fn check_multi_stmt_block(&mut self, block: &Block, item_name: ItemName<'_>) {
+        if block.stmts.len() >= 2 && block_is_single_line(block) {
             self.push(
                 "anti_golfing_multi_stmt_block",
                 block.brace_token.span.open().start().line,
@@ -364,11 +393,11 @@ impl AntiGolfingCollector {
         }
     }
 
-    fn scan_block(&mut self, block: &Block, item_name: &str) {
+    fn scan_block(&mut self, block: &Block, item_name: ItemName<'_>) {
         let _ = walk_block_prunable(block, true, |ev, _| self.handle_event(ev, item_name));
     }
 
-    fn scan_expr(&mut self, expr: &Expr, item_name: &str) {
+    fn scan_expr(&mut self, expr: &Expr, item_name: ItemName<'_>) {
         let _ = walk_expr_prunable(expr, true, |ev, _| self.handle_event(ev, item_name));
     }
 }

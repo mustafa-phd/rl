@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ex_guard_audit::json_mini::JsonValue;
 use ex_guard_audit::{ParsedSource, RustLexExport, lex_rust2024_for_export};
 
-use super::AST_CHECKS;
+use super::registry::is_ast_check;
 
 pub(super) type ParsedEntry = (Arc<str>, usize, ParsedSource);
 
@@ -113,7 +113,7 @@ pub(super) fn prepare_batch_requests<'a>(
         } else {
             None
         };
-        let needs_ast = checks.iter().any(|c| AST_CHECKS.contains(c))
+        let needs_ast = checks.iter().any(|c| is_ast_check(c))
             || crate_id.is_some_and(|cid| crates_needing_ctx.contains(cid));
         let parsed = if needs_ast {
             Some(parse_lenient_for_ast(raw_src, source_path))

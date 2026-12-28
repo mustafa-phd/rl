@@ -12,6 +12,7 @@ pub(crate) use shadow::body_has_ufcs_ptr_volatile_call;
 use wait_ready::ReadOutcome;
 
 use crate::ParsedSource;
+use crate::contract::security_rules::eval_volatile_mmio_fn;
 use crate::symbol_shadow::{FnDefPolicy, check_fn_local_shadowing, check_symbol_shadowing};
 
 /// يتحقق من أن `VolatileReg::read` و`VolatileReg::write` تنفّذان وصولًا متطايرًا حقيقيًا
@@ -21,111 +22,8 @@ pub fn verify_volatile_read_write_guard(
     file_label: &str,
     parsed: &ParsedSource,
 ) -> Result<(), String> {
-    check_symbol_shadowing(
-        parsed,
-        file_label,
-        &["read_volatile", "write_volatile"],
-        FnDefPolicy::ForbidAllFnDefs,
-        "استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` (أو أساليب المؤشر) مباشرةً.",
-    )?;
-
-    let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
-    let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
-
-    let read_body = parsed.unique_fn_body(file_label, "read")?;
-    check_fn_local_shadowing(
-        &read_body,
-        "VolatileReg::read",
-        &["read_volatile", "write_volatile"],
-    )?;
-    let uses_core_ptr_read = read_body.contains_method_call("read_volatile")
-        || body_has_ufcs_ptr_volatile_call(&read_body, parsed, "read_volatile")
-        || read_body.contains_path(&["core", "ptr", "read_volatile"])
-        || parsed.has_use_path(&["core", "ptr", "read_volatile"])
-        || has_core_ptr_glob
-        || core_ptr_aliases
-            .iter()
-            .any(|alias| read_body.contains_path(&[alias.as_str(), "read_volatile"]));
-    if !uses_core_ptr_read {
-        return Err(
-            "انتهاك مسار الوصول المتطاير: يجب أن تستدعي `VolatileReg::read` الدالة `core::ptr::read_volatile` أو أسلوب المؤشر `.read_volatile()`."
-                .to_string(),
-        );
-    }
-    if !read_body.contains_call_in_unsafe_block_in_source(parsed, "read_volatile") {
-        return Err(
-            "انتهاك MMIO: يجب أن تستدعي `VolatileReg::read` الدالة `read_volatile(...)` داخل كتلة `unsafe { ... }` صريحة بدل فك المرجعية الخام."
-                .to_string(),
-        );
-    }
-    if !read_body.has_only_diverging_preconditions_in_source(parsed, "read_volatile") {
-        return Err(
-            "انتهاك مسار التنفيذ: يُمنع إخفاء `read_volatile` خلف تفرّع شرطي أو حلقة داخل `VolatileReg::read`."
-                .to_string(),
-        );
-    }
-    if !read_body.has_unsafe_call_with_all_tainted_args_in_source(
-        parsed,
-        &["read_volatile"],
-        &[&["self"]],
-    ) {
-        return Err(
-            "انتهاك تدفّق MMIO: يجب أن يتدفّق مؤشّر السجل المشتق من `self` مباشرةً إلى استدعاء `read_volatile` داخل كتلة `unsafe { ... }` في `VolatileReg::read` دون فك مرجعية خام `*ptr` أو تهريب عبر `&local`."
-                .to_string(),
-        );
-    }
-
-    let write_body = parsed.unique_fn_body(file_label, "write")?;
-    check_fn_local_shadowing(
-        &write_body,
-        "VolatileReg::write",
-        &["write_volatile", "read_volatile"],
-    )?;
-    let uses_core_ptr_write = write_body.contains_method_call("write_volatile")
-        || body_has_ufcs_ptr_volatile_call(&write_body, parsed, "write_volatile")
-        || write_body.contains_path(&["core", "ptr", "write_volatile"])
-        || parsed.has_use_path(&["core", "ptr", "write_volatile"])
-        || has_core_ptr_glob
-        || core_ptr_aliases
-            .iter()
-            .any(|alias| write_body.contains_path(&[alias.as_str(), "write_volatile"]));
-    if !uses_core_ptr_write {
-        return Err(
-            "انتهاك مسار الوصول المتطاير: يجب أن تستدعي `VolatileReg::write` الدالة `core::ptr::write_volatile` أو أسلوب المؤشر `.write_volatile()`."
-                .to_string(),
-        );
-    }
-    if !write_body.contains_call_in_unsafe_block_in_source(parsed, "write_volatile") {
-        return Err(
-            "انتهاك MMIO: يجب أن تستدعي `VolatileReg::write` الدالة `write_volatile(...)` داخل كتلة `unsafe { ... }` صريحة بدل الكتابة غير المتطايرة."
-                .to_string(),
-        );
-    }
-    if !write_body.has_only_diverging_preconditions_in_source(parsed, "write_volatile") {
-        return Err(
-            "انتهاك مسار التنفيذ: يُمنع إخفاء `write_volatile` خلف تفرّع شرطي أو حلقة داخل `VolatileReg::write`."
-                .to_string(),
-        );
-    }
-    let write_params = write_body.param_names();
-    let Some(val_param) = write_params.first().map(String::as_str) else {
-        return Err(
-            "انتهاك تدفّق MMIO: يجب أن تستقبل `VolatileReg::write` قيمة مُسمّاة لتمريرها إلى `write_volatile` داخل كتلة `unsafe { ... }`."
-                .to_string(),
-        );
-    };
-    if !write_body.has_unsafe_call_with_all_tainted_args_in_source(
-        parsed,
-        &["write_volatile"],
-        &[&["self"], &[val_param]],
-    ) {
-        return Err(
-            "انتهاك تدفّق MMIO: يجب أن يتدفّق مؤشّر السجل المشتق من `self` والقيمة `val` معًا إلى استدعاء `write_volatile` واحد داخل كتلة `unsafe { ... }` في `VolatileReg::write` دون فك مرجعية خام `*ptr` أو تهريب عبر `&mut local`."
-                .to_string(),
-        );
-    }
-
-    Ok(())
+    eval_volatile_mmio_fn(parsed, file_label, "read", "read_volatile", 0, true)?;
+    eval_volatile_mmio_fn(parsed, file_label, "write", "write_volatile", 1, true)
 }
 
 /// يتحقق من أن `VolatileReg::wait_ready` تفوّض القراءة إلى `self.read()` وتستدعي

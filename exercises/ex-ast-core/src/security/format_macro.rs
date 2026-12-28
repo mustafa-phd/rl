@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{alias_resolves_to, collect_alias_candidates};
-use crate::shared::strip_raw_ident;
+use crate::shared::{ident_in_raw, strip_raw_ident};
 
 /// القائمة القانونية الموحّدة لماكروهات التنسيق النصي.
 pub const CANONICAL_FORMAT_MACROS: &[&str] = &["format", "format_args", "write", "writeln"];
@@ -18,13 +18,13 @@ pub fn macro_is_format(
     let Some(last) = mac.path.segments.last() else {
         return false;
     };
-    let name = strip_raw_ident(&last.ident);
-    if CANONICAL_FORMAT_MACROS.contains(&name.as_str()) {
+    if ident_in_raw(&last.ident, CANONICAL_FORMAT_MACROS) {
         return true;
     }
-    if mac.path.segments.len() != 1 {
+    if mac.path.segments.len() != 1 || (aliases.is_empty() && local_aliases.is_none()) {
         return false;
     }
+    let name = strip_raw_ident(&last.ident);
     let resolves_any = |ident: &str, map: &HashMap<String, Vec<String>>| {
         CANONICAL_FORMAT_MACROS
             .iter()

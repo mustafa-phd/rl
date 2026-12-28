@@ -1,13 +1,63 @@
 //! محمولات فحص شجرة الـ AST لمدقّق أنماط ضغط الشيفرة (Anti-Golfing — Wave 24B + Wave 28C).
 
-use ex_ast_core::shared::{is_compound_assign_op, strip_raw_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_in_raw, is_compound_assign_op, unwrap_expr_parens_groups,
+};
 use syn::spanned::Spanned;
 use syn::{Attribute, Block, Expr, Lit, Pat, Stmt};
 
-pub(super) fn is_single_line(sp: proc_macro2::Span) -> bool {
-    let start = sp.start().line;
-    let end = sp.end().line;
+#[derive(Clone, Copy)]
+pub(super) enum ItemName<'a> {
+    Ident(&'a syn::Ident),
+    Static(&'static str),
+}
+
+impl ItemName<'_> {
+    pub(super) fn to_owned_name(self) -> String {
+        match self {
+            Self::Ident(id) => id.to_string(),
+            Self::Static(s) => s.to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for ItemName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ident(id) => std::fmt::Display::fmt(id, f),
+            Self::Static(s) => f.write_str(s),
+        }
+    }
+}
+
+pub(super) fn lines_are_single_line(start: usize, end: usize) -> bool {
     start > 0 && start == end
+}
+
+pub(super) fn block_is_single_line(block: &Block) -> bool {
+    lines_are_single_line(
+        block.brace_token.span.open().start().line,
+        block.brace_token.span.close().end().line,
+    )
+}
+
+pub(super) fn expr_if_end_line(ei: &syn::ExprIf) -> usize {
+    match &ei.else_branch {
+        None => ei.then_branch.brace_token.span.close().end().line,
+        Some((_, else_expr)) => match unwrap_expr_parens_groups(else_expr) {
+            Expr::Block(eb) => eb.block.brace_token.span.close().end().line,
+            Expr::If(nested) => expr_if_end_line(nested),
+            other => other.span().end().line,
+        },
+    }
+}
+
+pub(super) fn macro_delimiter_end_line(delim: &syn::MacroDelimiter) -> usize {
+    match delim {
+        syn::MacroDelimiter::Paren(p) => p.span.close().end().line,
+        syn::MacroDelimiter::Brace(b) => b.span.close().end().line,
+        syn::MacroDelimiter::Bracket(b) => b.span.close().end().line,
+    }
 }
 
 pub(super) fn stmt_has_semicolon_or_non_expr(stmt: &Stmt) -> bool {
@@ -51,7 +101,7 @@ pub(super) fn branch_is_compressed_if_else(block: &Block) -> bool {
 }
 
 pub(super) fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
-    if !is_single_line(ei.span()) {
+    if !lines_are_single_line(ei.if_token.span.start().line, expr_if_end_line(ei)) {
         return false;
     }
     if ei.else_branch.is_none() {
@@ -135,7 +185,18 @@ pub(super) fn is_single_line_bool_let_else(local: &syn::Local) -> bool {
     if !pat_is_bool_lit(&local.pat) {
         return false;
     }
-    is_single_line(local.span()) || is_single_line(diverge_expr.span())
+    let local_single = lines_are_single_line(
+        local.let_token.span.start().line,
+        local.semi_token.span.end().line,
+    );
+    let diverge_single = match unwrap_expr_parens_groups(diverge_expr) {
+        Expr::Block(eb) => block_is_single_line(&eb.block),
+        other => {
+            let sp = other.span();
+            lines_are_single_line(sp.start().line, sp.end().line)
+        }
+    };
+    local_single || diverge_single
 }
 
 fn expr_is_unit(expr: &Expr) -> bool {
@@ -154,7 +215,7 @@ fn expr_is_negated_bool(expr: &Expr) -> bool {
 
 /// Rule B: `.then_some(())` guard chains and negated-receiver `(!(...)).then_some(...)` guards.
 pub(super) fn is_then_some_guard_chain(mc: &syn::ExprMethodCall) -> bool {
-    if strip_raw_ident(&mc.method) != "then_some" {
+    if !ident_eq_raw(&mc.method, "then_some") {
         return false;
     }
     let has_unit_arg = mc.args.len() == 1 && expr_is_unit(&mc.args[0]);
@@ -165,7 +226,7 @@ pub(super) fn is_then_some_guard_chain(mc: &syn::ExprMethodCall) -> bool {
 pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
     match unwrap_expr_parens_groups(expr) {
         Expr::MethodCall(mc) => {
-            if strip_raw_ident(&mc.method) != "then" || mc.args.len() != 1 {
+            if !ident_eq_raw(&mc.method, "then") || mc.args.len() != 1 {
                 return None;
             }
             matches!(unwrap_expr_parens_groups(&mc.args[0]), Expr::Closure(_))
@@ -176,7 +237,7 @@ pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
                 return None;
             };
             let last = ep.path.segments.last()?;
-            if strip_raw_ident(&last.ident) != "then" {
+            if !ident_eq_raw(&last.ident, "then") {
                 return None;
             }
             let is_bool_receiver = ep.qself.as_ref().is_some_and(|qs| {
@@ -185,7 +246,7 @@ pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
                     syn::Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("bool")
                 )
             }) || (ep.path.segments.len() >= 2
-                && strip_raw_ident(&ep.path.segments[ep.path.segments.len() - 2].ident) == "bool");
+                && ident_eq_raw(&ep.path.segments[ep.path.segments.len() - 2].ident, "bool"));
             (is_bool_receiver && matches!(unwrap_expr_parens_groups(&ec.args[1]), Expr::Closure(_)))
                 .then(|| last.ident.span().start().line)
         }
@@ -198,10 +259,7 @@ fn expr_is_single_char_str_lit(expr: &Expr) -> bool {
         Expr::Lit(el) => matches!(&el.lit, Lit::Str(s) if s.value().chars().count() == 1),
         Expr::MethodCall(mc)
             if mc.args.is_empty()
-                && matches!(
-                    strip_raw_ident(&mc.method).as_str(),
-                    "to_string" | "to_owned" | "into"
-                ) =>
+                && ident_in_raw(&mc.method, &["to_string", "to_owned", "into"]) =>
         {
             expr_is_single_char_str_lit(&mc.receiver)
         }
@@ -211,7 +269,7 @@ fn expr_is_single_char_str_lit(expr: &Expr) -> bool {
                     .path
                     .segments
                     .last()
-                    .is_some_and(|s| strip_raw_ident(&s.ident) == "from")
+                    .is_some_and(|s| ident_eq_raw(&s.ident, "from"))
             {
                 return expr_is_single_char_str_lit(&ec.args[0]);
             }
@@ -247,7 +305,7 @@ pub(super) fn is_single_char_err_call(call: &syn::ExprCall) -> Option<usize> {
         return None;
     };
     let last = ep.path.segments.last()?;
-    if strip_raw_ident(&last.ident) != "Err" {
+    if !ident_eq_raw(&last.ident, "Err") {
         return None;
     }
     expr_is_single_char_str_lit(&call.args[0]).then(|| last.ident.span().start().line)
@@ -258,10 +316,12 @@ pub(super) fn is_single_char_err_method_call(mc: &syn::ExprMethodCall) -> Option
     if mc.args.len() != 1 {
         return None;
     }
-    let hit = match strip_raw_ident(&mc.method).as_str() {
-        "ok_or" => expr_is_single_char_str_lit(&mc.args[0]),
-        "ok_or_else" | "map_err" => closure_returns_single_char_str_lit(&mc.args[0]),
-        _ => false,
+    let hit = if ident_eq_raw(&mc.method, "ok_or") {
+        expr_is_single_char_str_lit(&mc.args[0])
+    } else if ident_in_raw(&mc.method, &["ok_or_else", "map_err"]) {
+        closure_returns_single_char_str_lit(&mc.args[0])
+    } else {
+        false
     };
     hit.then(|| mc.method.span().start().line)
 }
@@ -275,7 +335,7 @@ pub(super) fn find_inline_outer_attr_line(attrs: &[Attribute], decl_line: usize)
         if !matches!(attr.style, syn::AttrStyle::Outer) || attr.path().is_ident("doc") {
             continue;
         }
-        let attr_line = attr.span().end().line;
+        let attr_line = attr.bracket_token.span.close().end().line;
         if attr_line == decl_line {
             return Some(attr_line);
         }
@@ -283,36 +343,45 @@ pub(super) fn find_inline_outer_attr_line(attrs: &[Attribute], decl_line: usize)
     None
 }
 
-/// Returns `(decl_line, item_name)` for an `Item` to check inline outer attributes.
-pub(super) fn item_decl_line_and_name(item: &syn::Item) -> Option<(usize, String)> {
+/// Returns `(decl_line, item_name)` for an `Item` to check inline outer attributes without allocating.
+pub(super) fn item_decl_line_and_name(item: &syn::Item) -> Option<(usize, ItemName<'_>)> {
     use ex_ast_core::shared::last_type_ident;
     use syn::Item;
     match item {
-        Item::Fn(f) => Some((f.sig.fn_token.span.start().line, f.sig.ident.to_string())),
+        Item::Fn(f) => Some((
+            f.sig.fn_token.span.start().line,
+            ItemName::Ident(&f.sig.ident),
+        )),
         Item::Impl(i) => Some((
             i.impl_token.span.start().line,
-            last_type_ident(&i.self_ty).map_or_else(|| "impl".to_owned(), ToString::to_string),
+            last_type_ident(&i.self_ty).map_or(ItemName::Static("impl"), ItemName::Ident),
         )),
-        Item::Trait(t) => Some((t.trait_token.span.start().line, t.ident.to_string())),
-        Item::Struct(s) => Some((s.struct_token.span.start().line, s.ident.to_string())),
-        Item::Enum(e) => Some((e.enum_token.span.start().line, e.ident.to_string())),
-        Item::Const(c) => Some((c.const_token.span.start().line, c.ident.to_string())),
-        Item::Static(s) => Some((s.static_token.span.start().line, s.ident.to_string())),
-        Item::Mod(m) => Some((m.mod_token.span.start().line, m.ident.to_string())),
-        Item::Type(t) => Some((t.type_token.span.start().line, t.ident.to_string())),
-        Item::Use(u) => Some((u.use_token.span.start().line, "use".to_owned())),
+        Item::Trait(t) => Some((t.trait_token.span.start().line, ItemName::Ident(&t.ident))),
+        Item::Struct(s) => Some((s.struct_token.span.start().line, ItemName::Ident(&s.ident))),
+        Item::Enum(e) => Some((e.enum_token.span.start().line, ItemName::Ident(&e.ident))),
+        Item::Const(c) => Some((c.const_token.span.start().line, ItemName::Ident(&c.ident))),
+        Item::Static(s) => Some((s.static_token.span.start().line, ItemName::Ident(&s.ident))),
+        Item::Mod(m) => Some((m.mod_token.span.start().line, ItemName::Ident(&m.ident))),
+        Item::Type(t) => Some((t.type_token.span.start().line, ItemName::Ident(&t.ident))),
+        Item::Use(u) => Some((u.use_token.span.start().line, ItemName::Static("use"))),
         _ => None,
     }
 }
 
 /// Rule C1: single-line `for ... { ... }` loop whose header and body sit on the same line.
 pub(super) fn is_single_line_for_loop(ef: &syn::ExprForLoop) -> bool {
-    is_single_line(ef.span())
+    lines_are_single_line(
+        ef.for_token.span.start().line,
+        ef.body.brace_token.span.close().end().line,
+    )
 }
 
 /// Single-line `while ... { ... }` loop whose header and body sit on the same line.
 pub(super) fn is_single_line_while_loop(ew: &syn::ExprWhile) -> bool {
-    is_single_line(ew.span())
+    lines_are_single_line(
+        ew.while_token.span.start().line,
+        ew.body.brace_token.span.close().end().line,
+    )
 }
 
 /// Rule C2: closure with a single-line block body containing a semicolon or multiple statements.
@@ -320,7 +389,7 @@ pub(super) fn is_semicolon_packed_closure(ec: &syn::ExprClosure) -> Option<usize
     let Expr::Block(eb) = unwrap_expr_parens_groups(&ec.body) else {
         return None;
     };
-    if !is_single_line(eb.block.span()) {
+    if !block_is_single_line(&eb.block) {
         return None;
     }
     let has_semi_or_multi =
@@ -354,10 +423,11 @@ fn count_and_conditions(expr: &Expr) -> usize {
 /// Flags single-line `assert!` / `debug_assert!` combining 3+ independent conditions via `&&`.
 pub(super) fn chained_assert_condition_count(mac: &syn::Macro) -> Option<usize> {
     let last = mac.path.segments.last()?;
-    if !matches!(
-        strip_raw_ident(&last.ident).as_str(),
-        "assert" | "debug_assert"
-    ) || !is_single_line(mac.span())
+    if !ident_in_raw(&last.ident, &["assert", "debug_assert"])
+        || !lines_are_single_line(
+            mac.bang_token.span.start().line,
+            macro_delimiter_end_line(&mac.delimiter),
+        )
     {
         return None;
     }

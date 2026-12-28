@@ -1,33 +1,38 @@
-//! مكدس النطاقات الخالي من النسخ مع حارس RAII (`ScopeStack` / `ScopeGuard`).
+//! مكدس النطاقات المعجمي الخالي من النسخ مع حارس RAII (`LexicalScopeStack` / `ScopeGuard`).
 
 use std::ops::{Deref, DerefMut};
 
 use crate::shared::strip_raw_ident_str;
 
-/// مكدس نطاقات بإضافة فقط (append-only) لتتبّع الارتباطات النشطة أو المظلَّلة `(name, value)`
+/// مكدس نطاقات معجمي بإضافة فقط (append-only) لتتبّع الارتباطات النشطة أو المظلَّلة `(name, value)`
 /// دون أي نسخ للـ `Vec` عند دخول الكتل المتداخلة.
 #[derive(Clone)]
-pub struct ScopeStack<T = bool> {
-    entries: Vec<(String, T)>,
+pub struct LexicalScopeStack<T = bool> {
+    names: Vec<String>,
+    values: Vec<T>,
     scope_checkpoints: Vec<usize>,
 }
 
-impl<T> Default for ScopeStack<T> {
+/// اسم بديل متوافق للخلف لـ [`LexicalScopeStack`].
+pub type ScopeStack<T = bool> = LexicalScopeStack<T>;
+
+impl<T> Default for LexicalScopeStack<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            names: Vec::new(),
+            values: Vec::new(),
             scope_checkpoints: Vec::new(),
         }
     }
 }
 
-/// حارس RAII يقتطع [`ScopeStack`] عند الخروج من النطاق في زمن O(1) حتى مع العودة المبكرة.
+/// حارس RAII يقتطع [`LexicalScopeStack`] عند الخروج من النطاق في زمن O(1) حتى مع العودة المبكرة.
 pub struct ScopeGuard<'a, T = bool> {
-    stack: &'a mut ScopeStack<T>,
+    stack: &'a mut LexicalScopeStack<T>,
     checkpoint: usize,
 }
 
-impl<T> ScopeStack<T> {
+impl<T> LexicalScopeStack<T> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -35,30 +40,36 @@ impl<T> ScopeStack<T> {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.names.is_empty()
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.names.len()
     }
 
     #[must_use]
-    pub fn entries(&self) -> &[(String, T)] {
-        &self.entries
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    #[must_use]
+    pub fn values(&self) -> &[T] {
+        &self.values
     }
 
     /// يدخل نطاقًا جديدًا ويعيد نقطة الاستعادة (`checkpoint`) للاستخدام اليدوي مع [`Self::leave_scope`].
     #[must_use]
     pub fn enter_scope(&mut self) -> usize {
-        let checkpoint = self.entries.len();
+        let checkpoint = self.names.len();
         self.scope_checkpoints.push(checkpoint);
         checkpoint
     }
 
     /// يغادر النطاق الحالي ويقتطع الارتباطات المضافة بعد `checkpoint` في زمن O(1).
     pub fn leave_scope(&mut self, checkpoint: usize) {
-        self.entries.truncate(checkpoint);
+        self.names.truncate(checkpoint);
+        self.values.truncate(checkpoint);
         self.scope_checkpoints.pop();
     }
 
@@ -83,15 +94,16 @@ impl<T> ScopeStack<T> {
 
     /// يسجّل ربطًا جديدًا في قمة المكدس.
     pub fn bind(&mut self, name: String, value: T) {
-        self.entries.push((name, value));
+        self.names.push(name);
+        self.values.push(value);
     }
 
     /// يستعلم بالمرجع عن أحدث قيمة مسجّلة للمعرّف في المكدس.
     #[must_use]
     pub fn lookup_ref(&self, ident: &proc_macro2::Ident) -> Option<&T> {
-        for (entry_name, value) in self.entries.iter().rev() {
+        for (idx, entry_name) in self.names.iter().enumerate().rev() {
             if super::ident_eq(ident, entry_name) {
-                return Some(value);
+                return self.values.get(idx);
             }
         }
         None
@@ -101,21 +113,25 @@ impl<T> ScopeStack<T> {
     #[must_use]
     pub fn lookup_str_ref(&self, name: &str) -> Option<&T> {
         let clean = strip_raw_ident_str(name);
-        self.entries
+        self.names
             .iter()
+            .enumerate()
             .rev()
-            .find(|(entry_name, _)| entry_name == clean)
-            .map(|(_, value)| value)
+            .find(|(_, entry_name)| entry_name.as_str() == clean)
+            .and_then(|(idx, _)| self.values.get(idx))
     }
 
     /// يعيد مرجعًا قابلًا للتعديل لأحدث ربط مطابق لـ `name` في المكدس.
     pub fn lookup_str_mut(&mut self, name: &str) -> Option<&mut T> {
         let clean = strip_raw_ident_str(name);
-        self.entries
-            .iter_mut()
+        let idx = self
+            .names
+            .iter()
+            .enumerate()
             .rev()
-            .find(|(entry_name, _)| entry_name == clean)
-            .map(|(_, value)| value)
+            .find(|(_, entry_name)| entry_name.as_str() == clean)
+            .map(|(idx, _)| idx)?;
+        self.values.get_mut(idx)
     }
 
     /// يحدّث أحدث ربط قائم لـ `name` في مكانه، أو يضيف ربطًا جديدًا إن لم يوجد.
@@ -124,12 +140,12 @@ impl<T> ScopeStack<T> {
         if let Some(slot) = self.lookup_str_mut(clean) {
             *slot = value;
         } else {
-            self.entries.push((clean.to_owned(), value));
+            self.bind(clean.to_owned(), value);
         }
     }
 }
 
-impl<T: Copy> ScopeStack<T> {
+impl<T: Copy> LexicalScopeStack<T> {
     /// يحدّث قيمة متغيّر مُعاد تعيينه (`Expr::Assign`):
     /// - إن كان الربط في النطاق الحالي، يحدّثه في مكانه دائمًا.
     /// - إن كان الربط في نطاق خارجي وقرّرت الدالة `should_update_outer(old, new)` نفوذ التحديث،
@@ -140,20 +156,21 @@ impl<T: Copy> ScopeStack<T> {
     {
         let clean = strip_raw_ident_str(name);
         let current_cp = self.current_checkpoint();
-        if let Some((idx, (_, entry_val))) = self
-            .entries
-            .iter_mut()
+        if let Some(idx) = self
+            .names
+            .iter()
             .enumerate()
             .rev()
-            .find(|(_, (entry_name, _))| entry_name == clean)
+            .find(|(_, entry_name)| entry_name.as_str() == clean)
+            .map(|(idx, _)| idx)
         {
-            if idx >= current_cp || should_update_outer(*entry_val, value) {
-                *entry_val = value;
+            if idx >= current_cp || should_update_outer(self.values[idx], value) {
+                self.values[idx] = value;
             } else {
-                self.entries.push((clean.to_owned(), value));
+                self.bind(clean.to_owned(), value);
             }
         } else {
-            self.entries.push((clean.to_owned(), value));
+            self.bind(clean.to_owned(), value);
         }
     }
 
@@ -174,12 +191,12 @@ impl<T: Copy> ScopeStack<T> {
         let mut names = Vec::new();
         super::collect_pat_idents(pat, &mut names);
         for name in names {
-            self.entries.push((name, value));
+            self.bind(name, value);
         }
     }
 }
 
-impl ScopeStack<bool> {
+impl LexicalScopeStack<bool> {
     /// يحدّث حالة التلوّث الثنائية لمتغيّر مُعاد تعيينه (`Expr::Assign`).
     pub fn assign(&mut self, name: &str, active: bool) {
         self.assign_with(name, active, |_, new_active| new_active);
@@ -199,7 +216,7 @@ impl ScopeStack<bool> {
 }
 
 impl<T> Deref for ScopeGuard<'_, T> {
-    type Target = ScopeStack<T>;
+    type Target = LexicalScopeStack<T>;
 
     fn deref(&self) -> &Self::Target {
         self.stack
@@ -214,7 +231,8 @@ impl<T> DerefMut for ScopeGuard<'_, T> {
 
 impl<T> Drop for ScopeGuard<'_, T> {
     fn drop(&mut self) {
-        self.stack.entries.truncate(self.checkpoint);
+        self.stack.names.truncate(self.checkpoint);
+        self.stack.values.truncate(self.checkpoint);
         self.stack.scope_checkpoints.pop();
     }
 }

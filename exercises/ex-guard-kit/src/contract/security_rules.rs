@@ -32,6 +32,7 @@ pub(crate) fn eval_volatile_mmio_fn(
     fn_name: &str,
     intrinsic: &str,
     required_tainted_params: usize,
+    require_self: bool,
 ) -> Result<(), String> {
     check_symbol_shadowing(
         parsed,
@@ -73,11 +74,17 @@ pub(crate) fn eval_volatile_mmio_fn(
             "انتهاك تدفّق MMIO في `{label}`: يجب أن تستقبل `{fn_name}` على الأقل {required_tainted_params} معامل(ات) مُسمّاة لتمريرها إلى `{intrinsic}` داخل كتلة `unsafe {{ ... }}`."
         ));
     }
-    let required_groups: Vec<[&str; 1]> = params
-        .iter()
-        .take(required_tainted_params)
-        .map(|p| [p.as_str()])
-        .collect();
+    let mut required_groups: Vec<[&str; 1]> =
+        Vec::with_capacity(usize::from(require_self) + required_tainted_params);
+    if require_self {
+        required_groups.push(["self"]);
+    }
+    required_groups.extend(
+        params
+            .iter()
+            .take(required_tainted_params)
+            .map(|p| [p.as_str()]),
+    );
     let group_slices: Vec<&[&str]> = required_groups.iter().map(|g| g.as_slice()).collect();
     if !body.has_unsafe_call_with_all_tainted_args_in_source(parsed, &[intrinsic], &group_slices) {
         return Err(format!(

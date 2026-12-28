@@ -1,8 +1,6 @@
 //! تدقيق بوابات `unsafe fn` الآمنة مع اجتياز `impl Trait` و`dyn Trait` وفك الأسماء المستعارة المحلية
 //! وحقول البنى المغلّفة وماكروهات `impl`/`trait` وتخطّي شيفرة `#[cfg(any())]` الميتة.
 
-use std::collections::HashSet;
-
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 use crate::ast::cfg::{attrs_is_false_in_prod, attrs_is_test_only};
@@ -10,16 +8,126 @@ use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use crate::security::pointer::TypeCapabilityScanner;
-use crate::shared::LocalTypeResolver;
+use crate::shared::{LocalTypeResolver, StackIdentBuf};
 
 use super::SafetyAuditFinding;
 
 /// علامة تعريفية ثابتة داخل وصف المخالفة لتمييز بوابات `unsafe fn` الآمنة.
 pub const SAFE_UNSAFE_FN_TRAMPOLINE_TAG: &str = "[safe-unsafe-fn-trampoline]";
 
+const INLINE_GENERICS_CAP: usize = 8;
+
+struct EnclosingGenerics<'a> {
+    inline: [Option<&'a syn::Generics>; INLINE_GENERICS_CAP],
+    len: usize,
+    overflow: Vec<&'a syn::Generics>,
+}
+
+impl<'a> EnclosingGenerics<'a> {
+    const fn new() -> Self {
+        Self {
+            inline: [None; INLINE_GENERICS_CAP],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, g: &'a syn::Generics) {
+        if self.len < INLINE_GENERICS_CAP {
+            self.inline[self.len] = Some(g);
+        } else {
+            self.overflow.push(g);
+        }
+        self.len += 1;
+    }
+
+    fn pop(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        self.len -= 1;
+        if self.len < INLINE_GENERICS_CAP {
+            self.inline[self.len] = None;
+        } else {
+            self.overflow.pop();
+        }
+    }
+
+    fn any(&self, mut pred: impl FnMut(&syn::Generics) -> bool) -> bool {
+        let inline_len = self.len.min(INLINE_GENERICS_CAP);
+        for g in self.inline[..inline_len].iter().flatten() {
+            if pred(g) {
+                return true;
+            }
+        }
+        self.overflow.iter().any(|g| pred(g))
+    }
+
+    fn reborrow<'b>(&'b self) -> EnclosingGenerics<'b> {
+        let mut out = EnclosingGenerics::new();
+        let inline_len = self.len.min(INLINE_GENERICS_CAP);
+        for g in self.inline[..inline_len].iter().flatten() {
+            out.push(g);
+        }
+        for g in &self.overflow {
+            out.push(g);
+        }
+        out
+    }
+}
+
+struct ActiveMacroStack {
+    slots: [StackIdentBuf; MAX_MACRO_RECURSION_DEPTH],
+    len: usize,
+    overflow: Vec<String>,
+}
+
+impl ActiveMacroStack {
+    const fn new() -> Self {
+        Self {
+            slots: [StackIdentBuf::empty(); MAX_MACRO_RECURSION_DEPTH],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, ident: &syn::Ident) -> bool {
+        let buf = StackIdentBuf::format_ident(ident);
+        if let Some(name) = buf.as_stripped_str() {
+            for slot in &self.slots[..self.len] {
+                if slot.as_stripped_str() == Some(name) {
+                    return false;
+                }
+            }
+            if self.len >= MAX_MACRO_RECURSION_DEPTH {
+                return false;
+            }
+            self.slots[self.len] = buf;
+            self.len += 1;
+            true
+        } else {
+            let owned = crate::shared::strip_raw_ident(ident);
+            if self.overflow.iter().any(|s| s == &owned) {
+                return false;
+            }
+            self.overflow.push(owned);
+            true
+        }
+    }
+
+    fn pop(&mut self, ident: &syn::Ident) {
+        let buf = StackIdentBuf::format_ident(ident);
+        if buf.as_stripped_str().is_some() {
+            self.len = self.len.saturating_sub(1);
+        } else {
+            self.overflow.pop();
+        }
+    }
+}
+
 fn check_sig_for_unsafe_fn_trampoline(
     sig: &syn::Signature,
-    enclosing_generics: &[&syn::Generics],
+    enclosing_generics: &EnclosingGenerics<'_>,
     enclosing_self_ty: Option<&syn::Type>,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
@@ -48,7 +156,7 @@ fn check_sig_for_unsafe_fn_trampoline(
             )
         }) || receiver_has_unsafe
             || generics_have_unsafe(&sig.generics)
-            || enclosing_generics.iter().any(|g| generics_have_unsafe(g)));
+            || enclosing_generics.any(generics_have_unsafe));
     if bad {
         let s = sig.ident.span().start();
         let detail = format!(
@@ -67,7 +175,7 @@ struct TrampolineWalkCtx<'a> {
     skip_cfg_test: bool,
     parsed: &'a ParsedSource,
     resolver: &'a LocalTypeResolver<'a>,
-    active_macros: HashSet<String>,
+    active_macros: ActiveMacroStack,
     out: Vec<SafetyAuditFinding>,
 }
 
@@ -89,21 +197,20 @@ fn wrap_tokens_in_block(kw: &str, name: &str, body: TokenStream) -> TokenStream 
 
 fn walk_nested_block(
     block: &syn::Block,
-    enclosing: &[&syn::Generics],
-    mod_path: &[String],
+    enclosing: &EnclosingGenerics<'_>,
+    mod_path: &mut Vec<String>,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
 ) {
     let _ = walk_block_prunable(block, true, |ev, _| match ev {
         AstEvent::Stmt(syn::Stmt::Item(item)) => {
-            let mut nested = enclosing.to_vec();
+            let mut nested = enclosing.reborrow();
             walk_item_for_trampolines(item, &mut nested, mod_path, true, macro_depth, ctx);
             WalkAction::SkipChildren
         }
         AstEvent::Stmt(syn::Stmt::Macro(sm)) => {
             if !ctx.is_skipped(&sm.attrs) {
-                let mut nested = enclosing.to_vec();
-                expand_macro_for_trampolines(&sm.mac, &mut nested, mod_path, macro_depth, ctx);
+                expand_macro_for_trampolines(&sm.mac, enclosing, mod_path, macro_depth, ctx);
             }
             WalkAction::Continue
         }
@@ -113,8 +220,8 @@ fn walk_nested_block(
 
 fn expand_macro_for_trampolines(
     mac: &syn::Macro,
-    enclosing: &mut Vec<&syn::Generics>,
-    mod_path: &[String],
+    enclosing: &EnclosingGenerics<'_>,
+    mod_path: &mut Vec<String>,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
 ) {
@@ -124,13 +231,12 @@ fn expand_macro_for_trampolines(
     let Some(last) = mac.path.segments.last() else {
         return;
     };
-    let macro_name = crate::shared::strip_raw_ident(&last.ident);
-    if !ctx.active_macros.insert(macro_name.clone()) {
+    if !ctx.active_macros.push(&last.ident) {
         return;
     }
     for stream in ctx.parsed.macro_index().expand_invocation_streams(mac) {
         if let Ok(file) = syn::parse2::<syn::File>(stream) {
-            let mut local_enclosing: Vec<&syn::Generics> = enclosing.to_vec();
+            let mut local_enclosing = enclosing.reborrow();
             for item in &file.items {
                 walk_item_for_trampolines(
                     item,
@@ -143,14 +249,14 @@ fn expand_macro_for_trampolines(
             }
         }
     }
-    ctx.active_macros.remove(&macro_name);
+    ctx.active_macros.pop(&last.ident);
 }
 
-fn walk_impl_items(
-    items: &[syn::ImplItem],
-    enclosing: &[&syn::Generics],
-    self_ty: &syn::Type,
-    mod_path: &[String],
+fn walk_impl_items<'a>(
+    items: &'a [syn::ImplItem],
+    enclosing: &mut EnclosingGenerics<'a>,
+    self_ty: &'a syn::Type,
+    mod_path: &mut Vec<String>,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
 ) {
@@ -177,16 +283,16 @@ fn walk_impl_items(
                 let Some(last) = im.mac.path.segments.last() else {
                     continue;
                 };
-                let macro_name = crate::shared::strip_raw_ident(&last.ident);
-                if !ctx.active_macros.insert(macro_name.clone()) {
+                if !ctx.active_macros.push(&last.ident) {
                     continue;
                 }
                 for stream in ctx.parsed.macro_index().expand_invocation_streams(&im.mac) {
                     let wrapped = wrap_tokens_in_block("impl", "__TrampolineExpand", stream);
                     if let Ok(parsed_impl) = syn::parse2::<syn::ItemImpl>(wrapped) {
+                        let mut local_enclosing = enclosing.reborrow();
                         walk_impl_items(
                             &parsed_impl.items,
-                            enclosing,
+                            &mut local_enclosing,
                             self_ty,
                             mod_path,
                             macro_depth + 1,
@@ -194,17 +300,17 @@ fn walk_impl_items(
                         );
                     }
                 }
-                ctx.active_macros.remove(&macro_name);
+                ctx.active_macros.pop(&last.ident);
             }
             _ => {}
         }
     }
 }
 
-fn walk_trait_items(
-    items: &[syn::TraitItem],
-    enclosing: &[&syn::Generics],
-    mod_path: &[String],
+fn walk_trait_items<'a>(
+    items: &'a [syn::TraitItem],
+    enclosing: &mut EnclosingGenerics<'a>,
+    mod_path: &mut Vec<String>,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
 ) {
@@ -233,23 +339,23 @@ fn walk_trait_items(
                 let Some(last) = tm.mac.path.segments.last() else {
                     continue;
                 };
-                let macro_name = crate::shared::strip_raw_ident(&last.ident);
-                if !ctx.active_macros.insert(macro_name.clone()) {
+                if !ctx.active_macros.push(&last.ident) {
                     continue;
                 }
                 for stream in ctx.parsed.macro_index().expand_invocation_streams(&tm.mac) {
                     let wrapped = wrap_tokens_in_block("trait", "__TrampolineExpand", stream);
                     if let Ok(parsed_trait) = syn::parse2::<syn::ItemTrait>(wrapped) {
+                        let mut local_enclosing = enclosing.reborrow();
                         walk_trait_items(
                             &parsed_trait.items,
-                            enclosing,
+                            &mut local_enclosing,
                             mod_path,
                             macro_depth + 1,
                             ctx,
                         );
                     }
                 }
-                ctx.active_macros.remove(&macro_name);
+                ctx.active_macros.pop(&last.ident);
             }
             _ => {}
         }
@@ -258,8 +364,8 @@ fn walk_trait_items(
 
 fn walk_item_for_trampolines<'a>(
     item: &'a syn::Item,
-    enclosing: &mut Vec<&'a syn::Generics>,
-    mod_path: &[String],
+    enclosing: &mut EnclosingGenerics<'a>,
+    mod_path: &mut Vec<String>,
     descend_mods: bool,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
@@ -298,11 +404,11 @@ fn walk_item_for_trampolines<'a>(
         }
         syn::Item::Mod(m) if descend_mods => {
             if let Some((_, items)) = &m.content {
-                let mut child_path = mod_path.to_vec();
-                child_path.push(crate::shared::strip_raw_ident(&m.ident));
+                mod_path.push(crate::shared::strip_raw_ident(&m.ident));
                 for sub in items {
-                    walk_item_for_trampolines(sub, enclosing, &child_path, true, macro_depth, ctx);
+                    walk_item_for_trampolines(sub, enclosing, mod_path, true, macro_depth, ctx);
                 }
+                mod_path.pop();
             }
         }
         syn::Item::Macro(im) => {
@@ -331,15 +437,27 @@ pub fn audit_safe_unsafe_fn_trampolines_for_parsed_with_cfg(
         skip_cfg_test,
         parsed,
         resolver: parsed.local_type_resolver(),
-        active_macros: HashSet::new(),
+        active_macros: ActiveMacroStack::new(),
         out: Vec::new(),
     };
+    let mut mod_path_buf = Vec::new();
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
     walk_expanded_items(parsed, opts, &mut |item, ctx| {
-        let mut enclosing = Vec::new();
-        walk_item_for_trampolines(item, &mut enclosing, ctx.mod_path, false, 0, &mut walk_ctx);
+        mod_path_buf.clear();
+        if !ctx.mod_path.is_empty() {
+            mod_path_buf.extend(ctx.mod_path.iter().cloned());
+        }
+        let mut enclosing = EnclosingGenerics::new();
+        walk_item_for_trampolines(
+            item,
+            &mut enclosing,
+            &mut mod_path_buf,
+            false,
+            0,
+            &mut walk_ctx,
+        );
     });
     walk_ctx.out
 }

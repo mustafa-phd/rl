@@ -335,10 +335,9 @@ pub fn audit_constant_time_helpers_with_cfg(
 
     let mut count_fn = |ident: &syn::Ident, attrs: &[Attribute]| {
         if !attrs_have_test_fn_attr(attrs) {
-            let clean = strip_raw_ident(ident);
-            if clean == "ct_eq" {
+            if ex_ast_core::shared::ident_eq_raw(ident, "ct_eq") {
                 ct_eq_count += 1;
-            } else if clean == "constant_time_eq" {
+            } else if ex_ast_core::shared::ident_eq_raw(ident, "constant_time_eq") {
                 constant_time_eq_count += 1;
             }
         }
@@ -347,7 +346,7 @@ pub fn audit_constant_time_helpers_with_cfg(
     walk_expanded_items(parsed, walk_opts, &mut |item, _ctx| match item {
         Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
         Item::Fn(f) => {
-            if strip_raw_ident(&f.sig.ident) == "black_box" {
+            if ex_ast_core::shared::ident_eq_raw(&f.sig.ident, "black_box") {
                 imports.black_box_shadowed = true;
             }
             count_fn(&f.sig.ident, &f.attrs);

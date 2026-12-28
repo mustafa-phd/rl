@@ -388,7 +388,7 @@ pub fn audit_provenance_structs_with_cfg(
         if named.named.iter().any(|f| {
             f.ident
                 .as_ref()
-                .is_some_and(|id| strip_raw_ident(id) == "trusted_builder")
+                .is_some_and(|id| ex_ast_core::shared::ident_eq_raw(id, "trusted_builder"))
         }) {
             let detail = format!(
                 "security-drift lint: deserializable struct `{name}` must not define a self-attesting `trusted_builder` field; pin the trusted builder identity and verifying key on a non-`Deserialize` server trust root"

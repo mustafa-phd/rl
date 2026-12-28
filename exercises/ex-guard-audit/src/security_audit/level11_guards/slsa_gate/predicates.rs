@@ -150,7 +150,7 @@ pub(super) fn call_is_plain_identity_eq(ec: &syn::ExprCall) -> bool {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| matches!(strip_raw_ident(&s.ident).as_str(), "eq" | "ne"))
+                .is_some_and(|s| ex_ast_core::shared::ident_in_raw(&s.ident, &["eq", "ne"]))
     );
     if !is_eq || ec.args.len() < 2 {
         return false;

@@ -328,14 +328,15 @@ pub fn audit_stack_buf_zeroize_with_cfg(
             let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
                 path.segments
                     .last()
-                    .is_some_and(|s| strip_raw_ident(&s.ident) == "Drop")
+                    .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "Drop"))
             });
             let self_ty_name = impl_self_type_ident(&imp.self_ty);
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !is_skipped_prod_attrs(&m.attrs)
                 {
-                    let in_drop = is_drop_impl && strip_raw_ident(&m.sig.ident) == "drop";
+                    let in_drop =
+                        is_drop_impl && ex_ast_core::shared::ident_eq_raw(&m.sig.ident, "drop");
                     check_fn_stack_buf_zeroize(
                         parsed,
                         &m.sig,

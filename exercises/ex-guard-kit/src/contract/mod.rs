@@ -14,7 +14,7 @@ pub use bypasses::{
 };
 mod eval;
 #[cfg(feature = "taint")]
-mod security_rules;
+pub(crate) mod security_rules;
 
 use ex_ast_core::ast::ParsedSource;
 
