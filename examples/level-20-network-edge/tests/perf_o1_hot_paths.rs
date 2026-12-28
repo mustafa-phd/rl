@@ -159,3 +159,121 @@ fn hot_path_release_timing_probe() {
         s3_elapsed, queue_elapsed, dhcp_elapsed
     );
 }
+
+#[test]
+fn cache_directives_parse_handles_rfc9111_quoted_private_and_escapes() {
+    use level_20_network_edge::routing_dns_edge::CacheDirectives;
+
+    let d1 = CacheDirectives::parse("private=\"Set-Cookie, Authorization\", max-age=3600");
+    assert!(d1.private);
+    assert_eq!(d1.max_age, Some(3600));
+    assert_eq!(d1.effective_edge_ttl(), None);
+
+    // Comma and directive-like text inside quotes must NOT split into separate directives
+    let d2 = CacheDirectives::parse("private=\"Set-Cookie, max-age=9999\", s-maxage=120");
+    assert!(d2.private);
+    assert_eq!(d2.max_age, None);
+    assert_eq!(d2.s_maxage, Some(120));
+    assert_eq!(d2.effective_edge_ttl(), None);
+
+    // Escaped quote inside quoted-string must stay inside the quoted directive
+    let d3 = CacheDirectives::parse("private=\"X-\\\"Token\\\", X-Auth\", max-age=60");
+    assert!(d3.private);
+    assert_eq!(d3.max_age, Some(60));
+    assert_eq!(d3.effective_edge_ttl(), None);
+
+    // Qualified no-cache="Set-Cookie" also disables shared caching
+    let d4 = CacheDirectives::parse("no-cache=\"Set-Cookie, X-Csrf\", s-maxage=300");
+    assert!(d4.no_cache);
+    assert_eq!(d4.s_maxage, Some(300));
+    assert_eq!(d4.effective_edge_ttl(), None);
+}
+
+#[test]
+fn waf_unclosed_sql_comments_scale_linearly_on_64k_payload() {
+    use level_20_network_edge::zero_trust_security::canonicalize_waf_input;
+
+    // Preserves output for closed and trailing unclosed comments
+    assert_eq!(
+        canonicalize_waf_input("/q?a=1/*c1*/+union/*c2*/select+1/*unclosed", 1024).unwrap(),
+        "/q?a=1 union select 1/*unclosed"
+    );
+
+    // 65,536-byte payload of repeated truly-unclosed "/*x" must finish in linear time
+    let mut adversarial = "/*x".repeat(21_845);
+    adversarial.push('/');
+    assert_eq!(adversarial.len(), 65_536);
+    let t0 = Instant::now();
+    let out = canonicalize_waf_input(&adversarial, 65_536).expect("linear-time canonicalization");
+    let elapsed = t0.elapsed();
+    assert_eq!(out, adversarial);
+    assert!(
+        elapsed.as_secs() < 2,
+        "WAF comment normalization took too long ({elapsed:?}), possible O(N^2) regression"
+    );
+}
+
+#[test]
+fn bgp_selection_scales_linearly_across_large_tables_and_over_64_neighbors() {
+    use level_20_network_edge::ip_link::Ipv4Cidr;
+    use level_20_network_edge::routing_dns_edge::{
+        BgpOrigin, BgpRoute, RoaRecord, select_best_bgp_path,
+    };
+
+    let prefix = Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24).unwrap();
+    let roas: Vec<RoaRecord> = (0..100u32)
+        .map(|i| RoaRecord {
+            prefix,
+            max_length: 24,
+            origin_asn: 64_500 + i,
+        })
+        .collect();
+
+    // 100 distinct neighbor ASNs (> 64 stack table capacity -> exercises BTreeMap spill),
+    // 20 routes per neighbor = 2,000 candidates.
+    let mut candidates = Vec::with_capacity(2_000);
+    for neighbor_idx in 0..100u32 {
+        let neighbor_as = 65_000 + neighbor_idx;
+        for variant in 0..20u32 {
+            candidates.push(BgpRoute {
+                prefix,
+                local_pref: 100,
+                as_path: vec![neighbor_as, 64_500 + (neighbor_idx % 100)],
+                origin: BgpOrigin::Igp,
+                med: 100 - variant,
+                peer_id: 1_000 + neighbor_idx * 20 + variant,
+            });
+        }
+    }
+    // Insert a clear overall winner at neighbor 65_075 (beyond 64-entry stack threshold)
+    candidates.push(BgpRoute {
+        prefix,
+        local_pref: 200,
+        as_path: vec![65_075, 64_575],
+        origin: BgpOrigin::Igp,
+        med: 5,
+        peer_id: 99_999,
+    });
+
+    let t0 = Instant::now();
+    let best = select_best_bgp_path(64_000, &candidates, &roas).expect("best bgp route");
+    let elapsed = t0.elapsed();
+    assert_eq!(best.peer_id, 99_999);
+    assert!(
+        elapsed.as_secs() < 2,
+        "select_best_bgp_path took too long ({elapsed:?})"
+    );
+}
+
+#[test]
+fn cloud_primitives_error_implements_copy() {
+    use level_20_network_edge::cloud_primitives::CloudPrimitivesError;
+
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<CloudPrimitivesError>();
+
+    let err = CloudPrimitivesError::InvalidPresignedSignature;
+    let copy_a = err;
+    let copy_b = err;
+    assert_eq!(copy_a, copy_b);
+}

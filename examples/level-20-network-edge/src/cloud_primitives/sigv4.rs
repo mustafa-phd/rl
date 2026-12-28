@@ -111,7 +111,7 @@ impl<'a> S3PresignedEnvelope<'a, VerifiedS3Request> {
 /// ويشتق المفاتيح الوسطية داخل `CtDigest32` دون أي نسخ خام على المكدس.
 #[derive(Debug)]
 pub struct SigV4Signer {
-    secret_key: SecretBuffer,
+    prefixed_secret_key: SecretBuffer,
 }
 
 impl SigV4Signer {
@@ -119,10 +119,14 @@ impl SigV4Signer {
         Self::from_secret_bytes(&secret_key)
     }
 
-    /// يُنشئ موقّعًا من مفتاح سري بطول متغير (يدعم مفاتيح `AWS` القياسية مثل 40 بايت).
+    /// يُنشئ موقّعًا من مفتاح سري بطول متغير (يدعم مفاتيح `AWS` القياسية مثل 40 بايت)
+    /// مع تثبيت بادئة `"AWS4"` مسبقًا داخل `SecretBuffer` لمنع أي تخصيص على الكومة عند التحقق.
     pub fn from_secret_bytes(secret_key: &[u8]) -> Self {
+        let mut prefixed = Vec::with_capacity(4 + secret_key.len());
+        prefixed.extend_from_slice(b"AWS4");
+        prefixed.extend_from_slice(secret_key);
         Self {
-            secret_key: SecretBuffer::new(secret_key.to_vec()),
+            prefixed_secret_key: SecretBuffer::new(prefixed),
         }
     }
 
@@ -141,12 +145,7 @@ impl SigV4Signer {
             }
         }
 
-        let mut prefixed = Vec::with_capacity(4 + self.secret_key.len());
-        prefixed.extend_from_slice(b"AWS4");
-        prefixed.extend_from_slice(self.secret_key.as_slice());
-        let k_secret = SecretBuffer::new(prefixed);
-
-        let mut k_date_mac = init_hmac_sha256(k_secret.as_slice());
+        let mut k_date_mac = init_hmac_sha256(self.prefixed_secret_key.as_slice());
         k_date_mac.update(date_scope.as_bytes());
         let k_date = finalize_hmac_digest(k_date_mac);
 
