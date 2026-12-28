@@ -379,6 +379,29 @@
 - AWS Builders' Library (Timeouts, Retries, and Backoff with Jitter) — https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
 - Designing Data-Intensive Applications (Reference Guide) — https://dataintensive.net/
 - IETF RFC 9110 — HTTP Semantics (Conditional Requests & Idempotency) — https://datatracker.ietf.org/doc/html/rfc9110
+- Michael Nygard — Documenting Architecture Decisions — https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions
+- ADR GitHub Organization — https://adr.github.io/
+- AWS Prescriptive Guidance — ADR Process — https://docs.aws.amazon.com/prescriptive-guidance/latest/architectural-decision-records/welcome.html
+- Fundamentals of Software Architecture — Trade-Off Analysis — https://www.oreilly.com/library/view/fundamentals-of-software/9781492043447/
+- Rust API Guidelines — Type Safety — https://rust-lang.github.io/api-guidelines/type-safety.html
+- Google Engineering Practices — Code Review Guidelines — https://google.github.io/eng-practices/review/
+- The Rustonomicon — Aliasing — https://doc.rust-lang.org/nomicon/aliasing.html
+- OWASP API Security — BOLA (Broken Object Level Authorization) — https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/
+- Google SRE Book — Postmortem Culture — https://sre.google/sre-book/postmortem-culture/
+- Tokio Docs — Bridging with Sync Code (spawn_blocking) — https://tokio.rs/tokio/topics/bridging
+- Google SRE Book — Service Level Objectives — https://sre.google/sre-book/service-level-objectives/
+- Google SRE Workbook — Alerting on SLOs — https://sre.google/workbook/alerting-on-slos/
+- The Tail at Scale — Jeff Dean & Luiz André Barroso — https://research.google/pubs/the-tail-at-scale/
+- The Power of Two Random Choices — Michael Mitzenmacher — https://www.eecs.harvard.edu/~michaelm/postscripts/tpds2001.pdf
+- Consistent Hashing with Bounded Loads — Mirrokni et al. (Google) — https://arxiv.org/abs/1608.01350
+- AWS Builders' Library — Using Load Shedding to Avoid Overload — https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/
+- Little's Law — John D. C. Little (Operations Research) — https://pubsonline.informs.org/doi/abs/10.1287/opre.9.3.383
+- IETF RFC 9111 — HTTP Caching (RFC Editor) — https://www.rfc-editor.org/rfc/rfc9111
+- IETF RFC 5861 — HTTP Cache-Control Extensions for Stale Content (RFC Editor) — https://www.rfc-editor.org/rfc/rfc5861
+- Fastly — Surrogate-Key Cache Invalidation — https://www.fastly.com/documentation/guides/full-site-delivery/purging/working-with-surrogate-keys/
+- AWS Builders' Library — Static Stability Using Availability Zones — https://aws.amazon.com/builders-library/static-stability-using-availability-zones/
+- Google SRE Book — Embracing Risk — https://sre.google/sre-book/embracing-risk/
+- Martin Fowler — Parallel Change (Expand and Contract) — https://martinfowler.com/bliki/ParallelChange.html
 
 ## مشروع الجسر التطبيقي (`capstones/mini-cms/` و `capstones/mini-cms-reference/`)
 - Axum Documentation (Extractors, Router & State) — https://docs.rs/axum/
