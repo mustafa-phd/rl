@@ -205,7 +205,7 @@ struct MockValve(bool);
 struct PressureGauge(MockSpi, MockValve);
 impl PressureGauge {
     fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
-        self.0.0.map_err(GaugeError::Spi).inspect(|&v| if v > max { self.1.0 = true; })
+        self.0.0.map_err(GaugeError::Spi).inspect(|&v| self.1.0 |= v > max)
     }
 }
 #[test] fn opens_valve_only_above_limit() {

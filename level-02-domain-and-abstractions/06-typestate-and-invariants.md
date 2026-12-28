@@ -332,10 +332,10 @@ pub mod fs_handle {
 1. تقفل `mod fs_handle` و`mod sealed` السمة `State` وعلامتَي `Closed(())` و`Open(())` بحقل خاص فلا يمكن تزوير حالة خارج الوحدة.
 2. تستهلك `open` المقبض المغلق `FileHandle<Closed>` بالقيمة لتعيد `FileHandle<Open>`.
 
-ثانيًا، نتيح الكتابة `write` حصريًا على `FileHandle<Open>`:
+ثانيًا، نتيح الكتابة `write` حصريًا على `FileHandle<Open>` داخل `pub mod fs_handle_write`:
 
 ```rust,lib
-pub mod fs_handle {
+pub mod fs_handle_write {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
@@ -354,10 +354,10 @@ pub mod fs_handle {
 1. لا تقبل `write` إلا `&mut FileHandle<Open>`، فيستحيل الكتابة إلى مقبض مغلق وقت الترجمة.
 2. تُلحق `h.0.push_str(msg)` النص بالمخزن الداخلي الخاص داخل الوحدة.
 
-ثالثًا، نغلق المقبض استهلاكيًا عبر `close` للعودة من `FileHandle<Open>` إلى `FileHandle<Closed>`:
+ثالثًا، نغلق المقبض استهلاكيًا عبر `close` للعودة من `FileHandle<Open>` إلى `FileHandle<Closed>` داخل `pub mod fs_handle_close`:
 
 ```rust,lib
-pub mod fs_handle {
+pub mod fs_handle_close {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}

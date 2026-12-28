@@ -267,10 +267,10 @@ class OpeningFnMainGuardTests(unittest.TestCase):
     def test_rejects_lesson_with_no_runnable_rust_block(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            lesson = root / "principal-judgment" / "01-sample.md"
+            lesson = root / "level-05-web-and-databases" / "01-sample.md"
             lesson.parent.mkdir(parents=True, exist_ok=True)
             md = (
-                "# تمرين حكم هندسي\n\n"
+                "# درس عملي\n\n"
                 "```rust,compile_fail\n"
                 "let x: u8 = \"oops\";\n"
                 "```\n"
@@ -281,6 +281,32 @@ class OpeningFnMainGuardTests(unittest.TestCase):
             verify_opening_fn_main_guard(lesson, md, root, errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("no runnable positive Rust opening block", errors[0])
+
+    def test_levels_1_to_4_and_principal_judgment_reject_wrapped_opening_fn_main(self) -> None:
+        for rel_dir in ("level-02-domain-and-abstractions", "principal-judgment"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                lesson = root / rel_dir / "01-sample.md"
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                md = (
+                    "# درس\n\n"
+                    "```rust\n"
+                    "fn main() {\n"
+                    "    let x = 42;\n"
+                    "    println!(\"{x}\");\n"
+                    "    // 42\n"
+                    "}\n"
+                    "```\n"
+                )
+                lesson.write_text(md, encoding="utf-8")
+
+                from verifier.markdown_checks import verify_short_fn_main_wrappers
+                errors: list[str] = []
+                verify_short_fn_main_wrappers(lesson, md, root, errors)
+                self.assertTrue(
+                    any("short-fn-main" in e for e in errors),
+                    f"Expected short-fn-main rejection for {rel_dir}, got: {errors}",
+                )
 
     def test_rejects_opening_fn_main_over_15_non_empty_lines(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

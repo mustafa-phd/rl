@@ -110,6 +110,7 @@ def verify_level11_security_code_guardrails(
             "level11_empty_signer",
             "level11_vault_xor",
             "level11_slsa_gate",
+            "discarded_audit_log",
         ],
         skip_cfg_test=skip_cfg_test,
     )

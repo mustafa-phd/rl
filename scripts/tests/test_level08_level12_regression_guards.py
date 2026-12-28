@@ -451,10 +451,14 @@ class TestOpeningFnMainPermission(unittest.TestCase):
             "level-01-foundations/02-functions-and-control-flow.md",
             "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
         ):
-            self.assertEqual(self._run_short_fn_main(rel, l1_opening_md), [])
+            opening_errors = self._run_short_fn_main(rel, l1_opening_md)
+            self.assertEqual(
+                len(opening_errors), 1, f"{rel}: Level 1-4 must reject opening fn main(), got {opening_errors}"
+            )
+            self.assertIn("short-fn-main lint", opening_errors[0])
 
             with_mid = (
-                l1_opening_md
+                "# L1/L2\n\n```rust\nlet a = 1;\nprintln!(\"{a}\");\n// 1\n```\n"
                 + "\n## مفهوم\n\n"
                 + "```rust\n"
                 + "fn main() {\n"

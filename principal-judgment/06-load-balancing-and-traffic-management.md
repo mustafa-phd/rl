@@ -26,12 +26,10 @@ fn pick_p2c<'a>(a: (&'a str, u32, f64), b: (&'a str, u32, f64)) -> &'a str {
         b.0
     }
 }
-fn main() {
-    let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
-    let node_b = ("node-b", 2, 45.0); // طلبان لكن الخادم بطيء -> 90.0
-    println!("chosen={}", pick_p2c(node_a, node_b));
-    // chosen=node-a
-}
+let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
+let node_b = ("node-b", 2, 45.0); // طلبان لكن الخادم بطيء -> 90.0
+println!("chosen={}", pick_p2c(node_a, node_b));
+// chosen=node-a
 ```
 
 **شرح خطوةً بخطوة:**

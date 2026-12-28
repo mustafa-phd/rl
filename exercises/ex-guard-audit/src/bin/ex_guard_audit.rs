@@ -29,11 +29,11 @@ use ex_guard_audit::{
     RustLexExport, SecurityAuditFinding, SymbolIndex, VerifierAuditKind, audit_anti_golfing,
     audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
     audit_blocking_in_async, audit_canonical_ed25519_key, audit_constant_time_helpers,
-    audit_contains_key_before_insert, audit_filtered_verifiers, audit_foreign_mod_ffi,
-    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard_with_context,
-    audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
-    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
-    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
+    audit_contains_key_before_insert, audit_discarded_audit_log, audit_filtered_verifiers,
+    audit_foreign_mod_ffi, audit_from_request_parts_raw_headers,
+    audit_invariant_zeroize_guard_with_context, audit_jwt_claims, audit_level11_empty_signer,
+    audit_level11_slsa_gate, audit_level11_traceparent, audit_level11_vault_xor,
+    audit_mac_verifier_ct, audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
     audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
     audit_safety_comments_for_parsed, audit_session_auth_drift, audit_stack_buf_zeroize,
     audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
@@ -148,6 +148,7 @@ const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
     ("level11_vault_xor", audit_level11_vault_xor),
     ("level11_slsa_gate", audit_level11_slsa_gate),
     ("safe_raw_ptr_write", audit_safe_raw_ptr_write),
+    ("discarded_audit_log", audit_discarded_audit_log),
 ];
 
 const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
@@ -203,6 +204,7 @@ const AST_CHECKS: &[&str] = &[
     "level11_vault_xor",
     "level11_slsa_gate",
     "safe_raw_ptr_write",
+    "discarded_audit_log",
     "safe_unsafe_fn_trampoline",
     "contains_key_before_insert",
     "api_guard_calls",
@@ -396,6 +398,7 @@ fn push_batch_parse_errors<'a>(
         "level11_vault_xor",
         "level11_slsa_gate",
         "safe_raw_ptr_write",
+        "discarded_audit_log",
     ] {
         if want(name) {
             push_parse_err(name);

@@ -297,7 +297,7 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
         }
         self.assertEqual(
             set(verify_course.REBUILT_WORKING_OPENING_LEVELS),
-            expected_applied | {"principal-judgment"},
+            expected_applied,
         )
         self.assertEqual(set(verify_course.REBUILT_APPENDIX_LEVELS), expected_applied)
         expected_all_12 = {

@@ -159,6 +159,8 @@ def verify_short_fn_main_wrappers(
         allow_opening_main = (
             is_opening_runnable
             and not is_l1_1
+            and bool(rel.parts)
+            and rel.parts[0] in REBUILT_WORKING_OPENING_LEVELS
             and non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
         )
 

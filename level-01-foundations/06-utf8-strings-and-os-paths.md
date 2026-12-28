@@ -213,7 +213,7 @@ println!("good=({ok_good}, {}), bad={ok_bad}", good_path.display());
 ما ناتج الطباعة في الكود التالي؟
 
 ```rust
-let s = "مَ"; // حرف ميم + فتحة
+let s = "مَ";
 println!("bytes={} | chars={}", s.len(), s.chars().count());
 println!("boundary1={} | boundary2={}", s.is_char_boundary(1), s.is_char_boundary(2));
 ```

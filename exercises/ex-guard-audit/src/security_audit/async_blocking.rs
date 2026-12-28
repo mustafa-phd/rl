@@ -365,7 +365,7 @@ fn check_blocking_path(
     {
         match mod_target {
             BlockingModTarget::StdFs => {
-                if is_call_callee || segs.len() >= 3 {
+                if is_call_callee || segs.len() >= 3 || segs[1] == "OpenOptions" {
                     sig.std_fs = true;
                 }
             }

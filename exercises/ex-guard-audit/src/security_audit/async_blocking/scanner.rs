@@ -226,6 +226,11 @@ fn handle_blocking_event(
                     return WalkAction::SkipChildren;
                 }
                 if let Expr::Path(ep) = c.func.as_ref() {
+                    if let Some(qself) = &ep.qself
+                        && let syn::Type::Path(tp) = qself.ty.as_ref()
+                    {
+                        check_blocking_path(&tp.path, true, scope, sig);
+                    }
                     check_blocking_path(&ep.path, true, scope, sig);
                 }
             }
@@ -257,7 +262,20 @@ fn handle_blocking_event(
             }
             WalkAction::Continue
         }
+        AstEvent::Stmt(Stmt::Local(loc)) if in_async => {
+            if let syn::Pat::Type(pt) = &loc.pat
+                && let syn::Type::Path(tp) = pt.ty.as_ref()
+            {
+                check_blocking_path(&tp.path, true, scope, sig);
+            }
+            WalkAction::Continue
+        }
         AstEvent::ExprPath(ep) if in_async => {
+            if let Some(qself) = &ep.qself
+                && let syn::Type::Path(tp) = qself.ty.as_ref()
+            {
+                check_blocking_path(&tp.path, true, scope, sig);
+            }
             check_blocking_path(&ep.path, false, scope, sig);
             WalkAction::Continue
         }

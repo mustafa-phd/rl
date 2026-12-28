@@ -33,6 +33,7 @@ class IntraLevelConceptRule:
     pattern: re.Pattern[str]
     description: str
     allowlisted_files: FrozenSet[str] = frozenset()
+    match_raw: bool = False
 
 
 # Lessons 2.6 and 2.6b introduce `mod` + `pub` + `mod sealed` from first principles
@@ -52,6 +53,14 @@ INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
         introducing_lesson_file="02-functions-and-control-flow.md",
         pattern=re.compile(r"(?:\+=|-=|\*=|/=|%=)"),
         description="compound assignment operator `{match}`",
+    ),
+    IntraLevelConceptRule(
+        name="level-01-binary-hex-format-spec",
+        level=1,
+        introducing_lesson_file="06-utf8-strings-and-os-paths.md",
+        pattern=re.compile(r"\{[^{}\n]*:#[bxBX]\}"),
+        description="binary/hex format specifier `{match}`",
+        match_raw=True,
     ),
     IntraLevelConceptRule(
         name="level-02-iterator-adapters",
@@ -147,6 +156,18 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=3,
         pattern=re.compile(r"#\[\s*test\s*\]"),
         description="test attribute `{match}`",
+    ),
+    ConceptRule(
+        name="unwrap-method",
+        introducing_level=2,
+        pattern=re.compile(r"\.\s*unwrap\s*\(\s*\)"),
+        description="`.unwrap()` call `{match}`",
+    ),
+    ConceptRule(
+        name="vec-repeat-macro",
+        introducing_level=2,
+        pattern=re.compile(r"\bvec!\s*\[[^\]\n;]+;[^\]\n]+\]"),
+        description="`vec![val; n]` repeat syntax `{match}`",
     ),
     ConceptRule(
         name="std-io-fs-process",
@@ -255,8 +276,11 @@ def verify_cross_level_concepts(
 
     for block_start, body in rust_blocks:
         masked = mask_fn(body)
+        raw_lines = body.splitlines()
         for offset, code_line in enumerate(masked.splitlines(), 1):
             abs_line = block_start + offset
+            raw_line = raw_lines[offset - 1] if offset - 1 < len(raw_lines) else ""
+            raw_no_comment = re.sub(r"//.*$", "", raw_line)
             for rule in applicable_rules:
                 for m in rule.pattern.finditer(code_line):
                     desc = rule.description.format(match=m.group(0).strip())
@@ -274,7 +298,8 @@ def verify_cross_level_concepts(
                         "introduces it"
                     )
             for intra_rule in applicable_intra_rules:
-                for m in intra_rule.pattern.finditer(code_line):
+                target_line = raw_no_comment if intra_rule.match_raw else code_line
+                for m in intra_rule.pattern.finditer(target_line):
                     desc = intra_rule.description.format(match=m.group(0).strip())
                     errors.append(
                         f"{rel_posix}:{abs_line}: pedagogical-ordering lint: {desc} "

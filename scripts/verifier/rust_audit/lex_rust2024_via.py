@@ -242,6 +242,7 @@ def _filter_cached_findings(
             "level11_slsa_gate",
             "newtype_privacy",
             "safe_raw_ptr_write",
+            "discarded_audit_log",
             "api_guard_calls",
             "safe_unsafe_fn_trampoline",
             "contains_key_before_insert",
@@ -287,6 +288,7 @@ def audit_ast_checks_via_audit(
                     or "level11_vault_xor" in checks
                     or "level11_slsa_gate" in checks
                     or "safe_raw_ptr_write" in checks
+                    or "discarded_audit_log" in checks
                 )
                 cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
                 uses_crate_ctx = "typestate" in checks or "token_issuer_secret" in checks

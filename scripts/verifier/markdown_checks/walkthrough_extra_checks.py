@@ -16,6 +16,14 @@ _ASSERT_CLAIM_RE = re.compile(
     r"(?:`assert(?:_eq|_ne)?!`|تؤكّ?د\s+`?assert|يتحقّ?ق\s+عبر\s+`?assert|باستخدام\s+`?assert(?:_eq|_ne)?!?`?)"
 )
 _RUST_ASSERT_MACRO_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?\s*!")
+_PRINT_CLAIM_RE = re.compile(
+    r"(?:`(?:e?print(?:ln)?|dbg)!`|"
+    r"(?:تطبع|يطبع|نطبع|تُطبع|يُطبع)\s+(?:[^\n`]{0,30}?`([^`\n]+)`|(?:السطر|الناتج|النتيجة|المخرج|القيمة)))"
+)
+_PRINT_NEGATION_RE = re.compile(
+    r"(?:لا|لن|دون|بدون|عدم|تمنع|يمنع|تتجنّ?ب|يتجنّ?ب|ليس|ليست)\s+$"
+)
+_RUST_PRINT_MACRO_RE = re.compile(r"\b(?:[eh]?print(?:ln)?|dbg|format)\s*!")
 _LINES_MAP_WHILE_OK_RE = re.compile(
     r"\.\s*lines\s*\(\s*\)\s*\.\s*map_while\s*\(\s*(?:std::result::|core::result::)?Result::ok\s*\)",
     re.S,
@@ -95,6 +103,39 @@ def check_walkthrough_assertion_claim_parity(
             "walkthrough claims an `assert` check ran, but the immediately preceding Rust "
             "snippet contains no `assert!`/`assert_eq!`/`assert_ne!` macro"
         )
+
+
+def check_walkthrough_print_claim_parity(
+    rel_posix: str,
+    ln_no: int,
+    raw: str,
+    last_rust_body: str,
+    preceding_body: str,
+    has_comp_ref: bool,
+    wt_has_comp_ref: bool,
+    errors: List[str],
+) -> None:
+    """Flag walkthrough steps claiming a snippet prints output when paired Rust code has no print macro."""
+    if has_comp_ref or wt_has_comp_ref:
+        return
+    m = _PRINT_CLAIM_RE.search(raw)
+    if not m:
+        return
+    if _PRINT_NEGATION_RE.search(raw[: m.start()]):
+        return
+    if _RUST_PRINT_MACRO_RE.search(last_rust_body) or _RUST_PRINT_MACRO_RE.search(preceding_body):
+        return
+    claimed_tok = (m.group(1) or "").strip()
+    if claimed_tok:
+        for ln in last_rust_body.splitlines():
+            s = ln.strip()
+            if s.startswith("//") and claimed_tok in s:
+                return
+    errors.append(
+        f"{rel_posix}:{ln_no}: walkthrough-print-claim-parity lint: "
+        "walkthrough claims the snippet prints output, but the paired Rust snippet "
+        "contains no `println!`/`print!`/`eprintln!`/`dbg!` statement"
+    )
 
 
 def verify_no_duplicate_walkthrough_headings(
