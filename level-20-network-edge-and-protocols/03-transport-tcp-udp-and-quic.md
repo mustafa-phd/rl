@@ -288,7 +288,6 @@ assert_eq!(balance, 1_000, "لا يجوز تعديل الرصيد قبل اكت�
 
 ```rust
 struct MigratedPath {
-    previous_cwnd: usize,
     initial_cwnd: usize,
     received_on_new_path: usize,
     path_validated: bool,
@@ -296,7 +295,7 @@ struct MigratedPath {
 
 fn effective_send_window(path: &MigratedPath) -> usize {
     if path.path_validated {
-        path.previous_cwnd
+        path.initial_cwnd
     } else {
         let anti_amp_cap = path.received_on_new_path.saturating_mul(3);
         path.initial_cwnd.min(anti_amp_cap)
@@ -304,7 +303,6 @@ fn effective_send_window(path: &MigratedPath) -> usize {
 }
 
 let unvalidated_cellular = MigratedPath {
-    previous_cwnd: 64_000,
     initial_cwnd: 14_400,
     received_on_new_path: 1_200,
     path_validated: false,
@@ -326,9 +324,9 @@ println!(
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `before_probe=3600 after_probe=64000 ready_streams=2`:
+تطبع `before_probe=3600 after_probe=14400 ready_streams=2`:
 - قبل نجاح `Path Challenge / Response` (`path_validated: false`) لا يرث المسار الجديد نافذة `Wi-Fi` القديمة (`64_000`) ولا حتى كامل `initial_cwnd` (`14_400`)، بل يُقيَّد بالحدّ الأدنى بين `initial_cwnd` وسقف منع التضخيم `3 × 1_200 = 3_600` بايت وفق `RFC 9000` §8.2 لمنع استغلال هجرة الاتصال في هجوم تضخيم ضد عنوان ضحية منتحَل.
-- بعد إثبات ملكية المسار الجديد (`path_validated: true`) يُرفع قيد التضخيم فتعود الميزانية المتاحة إلى سعة النافذة العاملة (`64_000` بايت في هذا النموذج المبسط؛ وفي التنفيذ الإنتاجي تبدأ من `initial_cwnd` وتنمو مجددًا على المسار الجديد وفق خوارزمية الازدحام).
+- بعد إثبات ملكية المسار الجديد (`path_validated: true`) يُرفع قيد التضخيم وتُضبط نافذة الازدحام على `initial_cwnd` (`14_400` بايت) وفق `RFC 9000` §9.4؛ لأن سعة شبكة الجوال الجديدة غير معروفة ولا يجوز وراثة نافذة `Wi-Fi` السابقة (`64_000`) قبل إعادة استكشاف الازدحام على المسار الجديد.
 - فجوة الحزم على التدفق `0` تُعطّله وحده دون حجب رأس الطابور (`HoL Blocking`)، فيبقى التدفقان `4` و`8` جاهزَين للتسليم الفوري (`ready_streams=2`).
 
 </details>

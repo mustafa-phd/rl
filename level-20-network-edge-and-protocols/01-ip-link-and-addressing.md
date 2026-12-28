@@ -259,7 +259,8 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 
 طبّق الدوال الخمس في [`exercises/ex-20-network-edge/src/ip_link.rs`](../exercises/ex-20-network-edge/src/ip_link.rs) وأصلح التدريب [`exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs`](../exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs) بحيث تجتاز اختبارات `ip_link` و`allocation_budgets` دون أي تخصيص على الكومة.
 
-بعد اجتياز الاختبارات (بالتحقق الصفري عبر [`rl-alloc-counter`](../examples/rl-alloc-counter/) وأدوات [`rl-test-utils`](../examples/rl-test-utils/))، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
+بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
+<!-- dev-dependencies: examples/rl-alloc-counter examples/rl-test-utils -->
 
 ---
 

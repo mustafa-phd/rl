@@ -80,7 +80,8 @@ println!("ok={} deep={}", xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within
 **لماذا نقيّد عمق التداخل قبل فكّ محتوى `XML-RPC`؟**
 مراقبة `depth` عبر `max_depth` تمنع استنزاف المكدس برسائل متداخلة عمدًا، وبدمجها مع تعطيل `<!DOCTYPE` و`<!ENTITY` وفرض حدّ حجم الحمولة يُغلق سطح هجمات `XXE` و`Billion Laughs` بالكامل.
 
-وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/ip_link/nat.rs) هذه الضوابط واستخراج اسم الدالة بصفر تخصيص إضافي.
+وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/ip_link/nat.rs) هذه الضوابط عبر تقسيم الرموز والتحقق من البنية بصفر نسخ على شريحة الإدخال،
+ثم يخصّص الحقول المملوكة (`String` لاسم الدالة و`Vec` للمعاملات) داخل `XmlRpcCall` فقط عند قبول حمولة صالحة.
 
 ---
 
