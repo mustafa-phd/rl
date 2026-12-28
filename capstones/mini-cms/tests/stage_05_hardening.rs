@@ -264,7 +264,11 @@ async fn concurrent_idempotent_create_and_upload_prevent_duplicates_and_reject_m
         .filter(|l| l.action == "media:upload")
         .count();
     assert_eq!(upload_events, 1);
-    let stored_files = std::fs::read_dir(dir.path()).unwrap().count();
+    let mut stored_files = 0usize;
+    let mut dir_entries = tokio::fs::read_dir(dir.path()).await.unwrap();
+    while dir_entries.next_entry().await.unwrap().is_some() {
+        stored_files += 1;
+    }
     assert_eq!(stored_files, 1);
 }
 
