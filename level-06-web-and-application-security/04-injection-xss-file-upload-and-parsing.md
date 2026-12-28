@@ -459,7 +459,7 @@ pub fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
   while b.get(i) == Some(&0xFF) {
     i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
     let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("bad") }
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { Err("bad") }
     else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
     i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
     if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
@@ -557,7 +557,7 @@ pub fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
   while b.get(i) == Some(&0xFF) {
     i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
     let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("bad") }
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { Err("bad") }
     else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
     i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
     if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
@@ -589,7 +589,7 @@ pub fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
   while b.get(i) == Some(&0xFF) {
     i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
     let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("no SOF") }
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { Err("no SOF") }
     else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
     i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
     if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {

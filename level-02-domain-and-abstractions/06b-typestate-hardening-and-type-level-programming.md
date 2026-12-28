@@ -260,7 +260,7 @@ mod cfg {
         b.0.0
     }
 }
-if let Ok(b) = cfg::host("api.local") { println!("host={}", cfg::build(b)); } // host=api.local
+println!("host={}", cfg::host("api.local").map(cfg::build).unwrap_or_default()); // host=api.local
 ```
 
 **شرح خطوةً بخطوة:**

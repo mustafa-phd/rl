@@ -669,16 +669,16 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 use level_10_nostd::xdp::XdpAction::{self, Drop, Pass};
 pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> XdpAction {
     let be16 = |o| pkt.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
-    let (Some(mut et), mut off) = (be16(12), 14usize) else { return Drop };
+    let mut st = (be16(12).unwrap_or(0x8100), 14usize);
     for _ in 0..2 {
-        if matches!(et, 0x8100 | 0x88A8 | 0x9100) {
-            et = be16(off + 2).unwrap_or(0x8100);
-            off += 4;
+        if matches!(st.0, 0x8100 | 0x88A8 | 0x9100) {
+            st.0 = be16(st.1 + 2).unwrap_or(0x8100);
+            st.1 += 4;
         }
     }
-    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { Drop }
-    else if et == 0x0806 { if pkt.len().saturating_sub(off) >= 28 { Pass } else { Drop } }
-    else { next(pkt, off, et) }
+    if matches!(st.0, 0x8100 | 0x88A8 | 0x9100) { Drop }
+    else if st.0 == 0x0806 { if pkt.len().saturating_sub(st.1) >= 28 { Pass } else { Drop } }
+    else { next(pkt, st.1, st.0) }
 }
 ```
 **شرح خطوةً بخطوة:**
