@@ -13,7 +13,8 @@
 ```rust
 use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, mem::MaybeUninit, ptr::NonNull};
 fn main() {
-    let (mut slot, layout) = (MaybeUninit::<u32>::uninit(), Layout::new::<u64>());
+    let mut slot = MaybeUninit::<u32>::uninit();
+    let layout = Layout::new::<u64>();
     let stack_val = *slot.write(42);
     // SAFETY: `layout` بحجم 8 بايت > 0.
     let raw = unsafe { alloc(layout).cast::<u64>() };

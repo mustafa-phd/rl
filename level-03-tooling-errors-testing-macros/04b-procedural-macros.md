@@ -80,7 +80,8 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
     if let Data::Union(u) = &ast.data {
         return syn::Error::new_spanned(u.union_token, "لا يدعم union").to_compile_error().into();
     }
-    let (name, raw) = (&ast.ident, ast.ident.to_string());
+    let name = &ast.ident;
+    let raw = ast.ident.to_string();
     let clean = raw.strip_prefix("r#").unwrap_or(&raw);
     let (ig, tg, wc) = ast.generics.split_for_impl();
     quote! { impl #ig #name #tg #wc { pub fn type_name() -> &'static str { #clean } } }.into()
@@ -168,7 +169,8 @@ fn build_audit_tag_ident(f: &ItemFn) -> syn::Ident {
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
 use {proc_macro::TokenStream as Ts, quote::{format_ident, quote}, syn::{ItemFn, LitStr}};
-#[proc_macro_attribute] pub fn audit_call(attr: Ts, item: Ts) -> Ts {
+#[proc_macro_attribute]
+pub fn audit_call(attr: Ts, item: Ts) -> Ts {
     let tag = syn::parse_macro_input!(attr as LitStr);
     let ItemFn { attrs, vis, sig, block } = syn::parse_macro_input!(item as ItemFn);
     let cfgs: Vec<_> = attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
@@ -210,7 +212,8 @@ struct RouteEntry {
 }
 impl Parse for RouteEntry {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let (method, path) = (input.parse()?, input.parse()?);
+        let method = input.parse()?;
+        let path = input.parse()?;
         input.parse::<Token![=>]>()?;
         Ok(Self { method, path, handler: input.parse()? })
     }
@@ -281,7 +284,9 @@ pub fn build_route_arm(
 // [خارجي: proc-macro = true مع syn ("full") و quote]
 use syn::{parse::{ParseStream, Parser}, punctuated::Punctuated, Ident, LitStr, Token};
 fn parse_route(i: ParseStream<'_>) -> syn::Result<(String, LitStr, Ident)> {
-    let (m, p, _) = (i.parse::<Ident>()?.to_string(), i.parse()?, i.parse::<Token![=>]>()?);
+    let m = i.parse::<Ident>()?.to_string();
+    let p = i.parse()?;
+    i.parse::<Token![=>]>()?;
     Ok((m, p, i.parse()?))
 }
 #[proc_macro]
@@ -289,7 +294,12 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let f = |i: ParseStream<'_>| Punctuated::<_, Token![;]>::parse_terminated_with(i, parse_route);
     f.parse(input).map(|es| {
         let arms = es.iter().map(|(m, p, h)| quote::quote! { (#m, #p) => Some(#h), });
-        quote::quote! { |m: &str, p: &str| match (m, p) { #(#arms)* _ => None } }
+        quote::quote! {
+            |m: &str, p: &str| match (m, p) {
+                #(#arms)*
+                _ => None,
+            }
+        }
     }).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 ```

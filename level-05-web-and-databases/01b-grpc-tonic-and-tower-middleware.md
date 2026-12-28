@@ -420,7 +420,8 @@ impl Gate {
     }
 }
 let [mut ga, mut gb, mut srv] = [Gate { active: 0, max: 1 }; 3];
-let (per_route, server_wide) = (ga.enter() + gb.enter(), srv.enter() + srv.enter());
+let per_route = ga.enter() + gb.enter();
+let server_wide = srv.enter() + srv.enter();
 println!("per_route={per_route} | server_wide={server_wide}"); // per_route=2 | server_wide=1
 ```
 

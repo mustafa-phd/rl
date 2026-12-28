@@ -306,11 +306,9 @@ println!("sender-constrained at+jwt check ok");
 fn is_expired(now: u64, exp: u64, leeway: u64) -> bool {
     now >= exp.saturating_add(leeway)
 }
-let (a, b, c) = (
-    is_expired(1_050, 1_000, 30),
-    is_expired(1_030, 1_000, 30),
-    is_expired(1_000, u64::MAX, 30),
-);
+let a = is_expired(1_050, 1_000, 30);
+let b = is_expired(1_030, 1_000, 30);
+let c = is_expired(1_000, u64::MAX, 30);
 println!("{a} {b} {c}");
 ```
 
@@ -464,7 +462,9 @@ impl<'a> ValidatedJwtHeader<'a> {
 let b64 = "eyJhbGciOiJFZERTQSJ9";
 assert!(ValidatedJwtHeader::validate_eddsa(b64, "HS256", Some("ed-2026")).is_none());
 let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, "EdDSA", Some("ed-2026")) else { return };
-assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed-2026"));
+assert_eq!(proof.header_b64, b64);
+assert_eq!(proof.alg, "EdDSA");
+assert_eq!(proof.kid, Some("ed-2026"));
 ```
 
 **شرح خطوةً بخطوة:**

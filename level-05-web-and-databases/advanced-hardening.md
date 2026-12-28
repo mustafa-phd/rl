@@ -15,7 +15,8 @@
 struct StackLabel([u8; 16], usize);
 impl StackLabel {
     fn from_trunc(s: &str) -> Self {
-        let (mut b, n) = ([0u8; 16], s.floor_char_boundary(s.len().min(16)));
+        let mut b = [0u8; 16];
+        let n = s.floor_char_boundary(s.len().min(16));
         b[..n].copy_from_slice(&s.as_bytes()[..n]);
         Self(b, n)
     }

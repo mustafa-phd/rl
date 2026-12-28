@@ -12,7 +12,8 @@
 
 ```rust
 fn main() {
-    let (enc, dec) = (u32::to_be_bytes, u32::from_le_bytes); // خطأ: خلط Endianness!
+    let enc = u32::to_be_bytes; // خطأ: خلط Endianness!
+    let dec = u32::from_le_bytes;
     let mut lo = 0u32;
     let mut hi = 1000u32;
     while lo + 1 < hi {

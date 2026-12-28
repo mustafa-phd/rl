@@ -19,10 +19,13 @@ fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
     }
 }
 fn main() {
-    let (n, d) = (u32::MAX, 2u32); // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
+    let n = u32::MAX; // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
+    let d = 2u32;
     let naive_overflow = n.checked_add(d - 1).is_none();
     let safe_result = ceil_div_u32(n, d).expect("non-zero divisor");
-    assert!(naive_overflow && ceil_div_u32(10, 0).is_none() && ceil_div_u32(0, 7) == Some(0));
+    assert!(naive_overflow);
+    assert!(ceil_div_u32(10, 0).is_none());
+    assert_eq!(ceil_div_u32(0, 7), Some(0));
     println!("counterexample=({n}, {d}): naive_overflow={naive_overflow}, safe={safe_result}");
     // counterexample=(4294967295, 2): naive_overflow=true, safe=2147483648
 }
@@ -253,7 +256,10 @@ fn snap_to_step(val: u32, step: u32) -> u32 {
 let cases = [(0, 8, 0), (15, 8, 8), (16, 8, 16), (u32::MAX, 16, u32::MAX - 15)];
 for (v, step, exp) in cases {
     let r = snap_to_step(v, step);
-    assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
+    assert!(r <= v);
+    assert_eq!(r % step, 0);
+    assert!((v - r) < step);
+    assert_eq!(r, exp);
 }
 println!("snap_to_step properties verified");
 // snap_to_step properties verified

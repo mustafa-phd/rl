@@ -177,7 +177,9 @@ assert!(!flag.load(Acquire));
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 fn add_with_ttas(flag: &AtomicBool, total: &AtomicU64, v: u64) {
     while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
-        while flag.load(Relaxed) { std::hint::spin_loop(); }
+        while flag.load(Relaxed) {
+            std::hint::spin_loop();
+        }
     }
     total.store(total.load(Relaxed) + v, Relaxed);
     flag.store(false, Release);

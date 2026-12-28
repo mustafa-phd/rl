@@ -413,12 +413,19 @@ fn step_vm(op: u8, arg: u8, s: &mut [i64; 4],
         Ok(*pc = usize::from(arg))
     } else if op == 11 {
         *sp = sp.checked_sub(1).ok_or("underflow")?;
-        Ok(if s.get(*sp).copied().ok_or("underflow")? != 0 { *pc = usize::from(arg) })
-    } else { Err("bad-op") }
+        if s.get(*sp).copied().ok_or("underflow")? != 0 {
+            *pc = usize::from(arg);
+        }
+        Ok(())
+    } else {
+        Err("bad-op")
+    }
 }
 let mut s = [0; 4];
 let [mut sp, mut pc] = [0, 0];
-assert!(step_vm(1, 7, &mut s, &mut sp, &mut pc).is_ok() && s[0] == 7 && sp == 1);
+assert!(step_vm(1, 7, &mut s, &mut sp, &mut pc).is_ok());
+assert_eq!(s[0], 7);
+assert_eq!(sp, 1);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -535,7 +542,10 @@ pub fn summarize_pt_load(table: &[u8], len: usize) -> Option<(usize, u64)> {
     let mut loads = 0usize;
     let mut total = 0u64;
     for e in table.chunks_exact(56).filter(|e| u32_le(e, 0) == Some(1)) {
-        let (fl, off, fsz, msz) = (u32_le(e, 4)?, u64_le(e, 8)?, u64_le(e, 32)?, u64_le(e, 40)?);
+        let fl = u32_le(e, 4)?;
+        let off = u64_le(e, 8)?;
+        let fsz = u64_le(e, 32)?;
+        let msz = u64_le(e, 40)?;
         if (fl & 0x3) == 0x3 || fsz > msz || usize::try_from(off.checked_add(fsz)?).ok()? > len {
             return None;
         }

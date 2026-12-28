@@ -98,7 +98,9 @@ verus! {
             invariant 1 <= idx <= s.len(), forall|j: int| 0 <= j < idx ==> best >= s[j],
                 exists|j: int| 0 <= j < idx && best == s[j], decreases s.len() - idx,
         {
-            if s[idx] > best { best = s[idx]; }
+            if s[idx] > best {
+                best = s[idx];
+            }
             idx += 1;
         }
         best
@@ -152,9 +154,13 @@ fn binary_search_buggy(slice: &[u32], target: u32) -> Option<usize> {
     let mut hi = slice.len() - 1; // يستثني العنصر الأخير!
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if slice[mid] < target { lo = mid + 1; }
-        else if slice[mid] > target { hi = mid; }
-        else { return Some(mid); }
+        if slice[mid] < target {
+            lo = mid + 1;
+        } else if slice[mid] > target {
+            hi = mid;
+        } else {
+            return Some(mid);
+        }
     }
     None
 }

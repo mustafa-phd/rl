@@ -381,7 +381,8 @@ fn charge(s: &mut Store, k: &'static str, body: &'static str) -> (u16, &'static 
     (201, "ok:$20")
 }
 let mut s = Store::new();
-let (a, b) = (charge(&mut s, "k1", "20"), charge(&mut s, "k1", "20"));
+let a = charge(&mut s, "k1", "20");
+let b = charge(&mut s, "k1", "20");
 let c = charge(&mut s, "k1", "99");
 println!("{a:?} | {b:?} | {c:?}");
 // (201, "ok:$20") | (200, "ok:$20") | (409, "mismatch")
@@ -404,7 +405,8 @@ fn cond_put(cur: &str, im: Option<&str>) -> u16 {
     }
 }
 let g = cond_get("v3", Some("v3"));
-let (w, s) = (cond_put("v3", Some("W/v3")), cond_put("v3", Some("v3")));
+let w = cond_put("v3", Some("W/v3"));
+let s = cond_put("v3", Some("v3"));
 println!("get={g} weak={w} strong={s}");
 // get=304 weak=412 strong=200
 ```

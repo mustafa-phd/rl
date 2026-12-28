@@ -21,7 +21,8 @@ use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit, Payload}};
 
 fn main() -> Result<(), &'static str> {
     let cipher = Aes256Gcm::new(&[0x42u8; 32].into()); // في الإنتاج: OsRng + Zeroizing
-    let (nonce, aad) = (Nonce::from([0x24u8; 12]), b"v1|c2s|seq=1");
+    let nonce = Nonce::from([0x24u8; 12]);
+    let aad = b"v1|c2s|seq=1";
     let mut ct = cipher.encrypt(&nonce, Payload { msg: b"pay:500", aad }).map_err(|_| "seal")?;
     let pt = cipher.decrypt(&nonce, Payload { msg: &ct, aad }).map_err(|_| "open")?;
     println!("sealed_len={} opened={}", ct.len(), String::from_utf8_lossy(&pt));
@@ -37,8 +38,6 @@ fn main() -> Result<(), &'static str> {
 1. أنشأنا مشفّر `AES-256-GCM` بمفتاح طوله `32` بايتًا، ومرّرنا رقمًا فريدًا (`Nonce` بطول `12` بايتًا) مع ترويسة `AAD` غير مشفّرة لكنها مصادَقة.
 2. أضافت `encrypt` وسم مصادقة بطول `16` بايتًا فتحوّل النص (`7` بايتات) إلى `23` بايتًا، وأعادت `decrypt` النص الأصلي بعد التحقق من الوسم.
 3. فور قلب بتّ واحد (`ct[0] ^= 0x01`)، رفضت `decrypt` النص المشفّر قبل تسليم أي بايت واضح.
-
----
 
 ## 1. هجمات القنوات الجانبية والمقارنة ثابتة الزمن عبر `subtle`
 
@@ -392,7 +391,9 @@ impl std::fmt::Debug for GatewayConfig {
             .field("timeout_ms", &self.timeout_ms).finish_non_exhaustive()
     }
 }
-let (ep, ms, sec) = ("https://api.internal", 2_500, "sk_live_999".into());
+let ep = "https://api.internal";
+let ms = 2_500;
+let sec = "sk_live_999".into();
 let cfg = GatewayConfig { endpoint: ep, timeout_ms: ms, bearer_secret: sec };
 assert!(!format!("{cfg:?}").contains(&cfg.bearer_secret));
 println!("{cfg:?}");
@@ -498,7 +499,9 @@ impl ReplayWindow {
     }
 }
 let w = ReplayWindow::Active { hi: 10, bits: 1 };
-assert!(!w.check(10) && w.check(11) && ReplayWindow::default().check(0));
+assert!(!w.check(10));
+assert!(w.check(11));
+assert!(ReplayWindow::default().check(0));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -642,7 +645,8 @@ pub trait KekProvider: Send + Sync {
 use level_09_crypto_pqc::aead::{DEFAULT_MAX_RECORD_ID_LEN as MAX_ID, EnvelopeError as E};
 use level_09_crypto_pqc::aead::{KekHandle, SealedEnvelope};
 pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -> Result<(), E> {
-    let (cl, m) = (env.ciphertext.len(), pt.saturating_add(16));
+    let cl = env.ciphertext.len();
+    let m = pt.saturating_add(16);
     if rid.len() > MAX_ID {
         Err(E::RecordIdTooLarge { record_id_len: rid.len(), max_record_id_len: MAX_ID })
     } else if k.slot_id() != env.slot_id {

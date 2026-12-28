@@ -251,7 +251,8 @@ fn transpose_tiled(src: &[u32], dst: &mut [u32], n: usize, tile: usize) {
         }
     }
 }
-let (src, mut dst) = ((0..256u32).collect::<Vec<_>>(), vec![0u32; 256]);
+let src: Vec<u32> = (0..256).collect();
+let mut dst = vec![0u32; 256];
 transpose_tiled(&src, &mut dst, 16, 8);
 assert_eq!((dst[18], dst[33]), (src[33], src[18]));
 ```

@@ -21,7 +21,8 @@ use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 fn main() -> Result<(), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
-    let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
+    let s_ss = Zeroizing::new(sender_ss);
+    let r_ss = Zeroizing::new(dk.decapsulate(&ct));
     println!("ct_len={} ss_len={}", ct.as_slice().len(), s_ss.as_slice().len());
     // ct_len=1088 ss_len=32
     if bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice())) {
@@ -492,7 +493,8 @@ use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 pub fn run_mlkem768_round() -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, s_ss) = ek.encapsulate();
-    let (s_ss, r_ss) = (Zeroizing::new(s_ss), Zeroizing::new(dk.decapsulate(&ct)));
+    let s_ss = Zeroizing::new(s_ss);
+    let r_ss = Zeroizing::new(dk.decapsulate(&ct));
     let ok = s_ss.as_slice().ct_eq(r_ss.as_slice()) & !s_ss.as_slice().ct_eq(&[0; 32]);
     if !bool::from(ok) {
         return Err("bad ML-KEM or zero secret");

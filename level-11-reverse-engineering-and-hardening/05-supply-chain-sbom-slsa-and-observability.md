@@ -292,7 +292,10 @@ println!("{parent}\n{child}");
 ```rust,lib
 pub fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
     let mut p = hdr.split(':');
-    let (v, sid, sh, sm) = (p.next()?, p.next()?, p.next()?, p.next()?);
+    let v = p.next()?;
+    let sid = p.next()?;
+    let sh = p.next()?;
+    let sm = p.next()?;
     let is_hex = |s: &str, n| s.len() == n && s.bytes().any(|b| b != b'0')
         && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) {
