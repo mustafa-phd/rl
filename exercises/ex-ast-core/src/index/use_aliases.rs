@@ -176,23 +176,28 @@ impl UseAliasTable {
         table
     }
 
+    fn record_rename(&mut self, path: &[String], local: &str) {
+        let Some(target_leaf) = path.last() else {
+            return;
+        };
+        if local != target_leaf {
+            let entry = self.renames.entry(local.to_owned()).or_default();
+            if !entry.iter().any(|t| t == target_leaf) {
+                entry.push(target_leaf.clone());
+            }
+        }
+        let full = path.join("::");
+        let full_entry = self.full_paths.entry(local.to_owned()).or_default();
+        if !full_entry.contains(&full) {
+            full_entry.push(full);
+        }
+    }
+
     /// يدمج استيرادات `use` من `tree` في الجدول.
     pub fn record_use_tree(&mut self, tree: &UseTree) {
         walk_use_tree_entries(tree, &mut |path, leaf| {
-            if let UseLeaf::Rename { local } = leaf
-                && let Some(target_leaf) = path.last()
-            {
-                if local != target_leaf {
-                    let entry = self.renames.entry(local.to_owned()).or_default();
-                    if !entry.iter().any(|t| t == target_leaf) {
-                        entry.push(target_leaf.clone());
-                    }
-                }
-                let full = path.join("::");
-                let full_entry = self.full_paths.entry(local.to_owned()).or_default();
-                if !full_entry.contains(&full) {
-                    full_entry.push(full);
-                }
+            if let UseLeaf::Rename { local } = leaf {
+                self.record_rename(path, local);
             }
         });
     }
@@ -207,20 +212,11 @@ impl UseAliasTable {
         for tree in trees {
             walk_use_tree_entries(tree, &mut |path, leaf| {
                 if let UseLeaf::Rename { local } = leaf
-                    && let Some(target_leaf) = path.last()
+                    && !path.is_empty()
                 {
-                    let tbl = child.get_or_insert_with(|| self.clone());
-                    if local != target_leaf {
-                        let entry = tbl.renames.entry(local.to_owned()).or_default();
-                        if !entry.iter().any(|t| t == target_leaf) {
-                            entry.push(target_leaf.clone());
-                        }
-                    }
-                    let full = path.join("::");
-                    let full_entry = tbl.full_paths.entry(local.to_owned()).or_default();
-                    if !full_entry.contains(&full) {
-                        full_entry.push(full);
-                    }
+                    child
+                        .get_or_insert_with(|| self.clone())
+                        .record_rename(path, local);
                 }
             });
         }

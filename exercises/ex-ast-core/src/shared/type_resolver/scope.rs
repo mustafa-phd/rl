@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use syn::{GenericArgument, PathArguments, Type};
 
-use super::subst::{MAX_SUBST_DEPTH, substitute_type_params};
+use super::subst::{MAX_SUBST_DEPTH, TypeRewriter, rewrite_type_cow, substitute_type_params};
 use crate::shared::{strip_raw_ident, strip_raw_ident_str, with_stripped_ident};
 
 static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
@@ -342,5 +342,42 @@ impl<'a> AliasScope<'a> {
         visiting.insert(id);
         let expanded = substitute_type_params(def.target.as_ref(), &subst, 0);
         Some((id, def.mod_id, expanded))
+    }
+
+    /// يوسّع الأسماء المستعارة عوديًا داخل وسيط نوع عام بعمق محدود وتكلفة صفرية عند غياب التطابق.
+    pub(super) fn expand_aliases_in_arg<'t>(
+        &self,
+        ty: &'t Type,
+        ctx: ExpandCtx<'_>,
+        visiting: &mut HashSet<usize>,
+        depth: usize,
+    ) -> Cow<'t, Type> {
+        let mut rewriter = AliasExpandRewriter {
+            scope: self,
+            ctx,
+            visiting,
+        };
+        rewrite_type_cow(ty, &mut rewriter, depth)
+    }
+}
+
+struct AliasExpandRewriter<'a, 's, 'c, 'v> {
+    scope: &'s AliasScope<'a>,
+    ctx: ExpandCtx<'c>,
+    visiting: &'v mut HashSet<usize>,
+}
+
+impl TypeRewriter for AliasExpandRewriter<'_, '_, '_, '_> {
+    fn try_rewrite(&mut self, ty: &Type, depth: usize) -> Option<Type> {
+        let (id, def_mod_id, expanded) =
+            self.scope
+                .expand_alias_type(ty, self.ctx, self.visiting, depth)?;
+        let def_ctx = self.ctx.with_mod_path(self.ctx.mods.path_of(def_mod_id));
+        let fully = self
+            .scope
+            .expand_aliases_in_arg(expanded.as_ref(), def_ctx, self.visiting, depth + 1)
+            .into_owned();
+        self.visiting.remove(&id);
+        Some(fully)
     }
 }

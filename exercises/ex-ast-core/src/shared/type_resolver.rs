@@ -3,10 +3,10 @@
 //! مع كشف الدورات، مع دعم التخبئة عبر `OnceLock`.
 
 mod collect;
-mod expand_arg;
-mod expand_arg_path;
 mod scope;
 mod subst;
+#[cfg(all(test, any(feature = "quote-display", feature = "verifier-audit")))]
+mod tests;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
