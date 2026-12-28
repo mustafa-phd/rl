@@ -25,10 +25,8 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحول عنوان المضيف `198.51.100.42` وعنوان الشبكة `198.51.100.0` إلى أعداد صحيحة `u32` عبر `u32::from`.
-2. نكوّن قناع بادئة `/24` بإزاحة جميع البتات المضاءة (`!0u32`) بمقدار `32 - 24 = 8` بتّات لليسار.
-3. نقارن البتات الأربع والعشرين العليا بين العنوان والشبكة؛ تطابقهما يثبت الانتماء فورًا بصفر تخصيص.
+**لماذا نحسب البادئة على `u32` بدل تحليل النص؟**
+تحويل `host` و`doc_net` إلى `u32` عبر `u32::from` يسمح ببناء قناع `/24` بإزاحة جميع البتّات المضاءة (`!0u32 << (32 - 24)`) ومقارنة البتّات الأربع والعشرين العليا بتعليمة معالج واحدة وبصفر تخصيص على الكومة، وهو ما تتطلبه مسارات التوجيه عالية السرعة.
 
 ---
 
@@ -41,7 +39,7 @@ fn main() {
 **أين ينكسر التشبيه:** في `IPv4` يمتد طول البادئة من `0` إلى `32` بتًا فقط، وأي قيمة فوق `32` باطلة تمامًا ويجب رفضها قبل الحساب؛ أما في **بروتوكول الإنترنت الإصدار السادس (`IPv6`)** فيمتد الطول إلى `128` بتًا مع فصل صريح للنطاقات مثل الرابط المحلي (`fe80::/10`) والعالمي (`2000::/3`).
 
 ```rust
-fn ipv4_prefix_host_capacity(prefix_len: u8) -> Option<u64> {
+fn ipv4_prefix_address_count(prefix_len: u8) -> Option<u64> {
     if prefix_len > 32 {
         return None;
     }
@@ -49,15 +47,30 @@ fn ipv4_prefix_host_capacity(prefix_len: u8) -> Option<u64> {
     Some(1u64 << host_bits)
 }
 
-let slash_24 = ipv4_prefix_host_capacity(24);
-let slash_0 = ipv4_prefix_host_capacity(0);
-let invalid = ipv4_prefix_host_capacity(33);
-println!("slash_24={slash_24:?} slash_0={slash_0:?} invalid={invalid:?}");
-// slash_24=Some(256) slash_0=Some(4294967296) invalid=None
+fn ipv4_usable_host_count(prefix_len: u8) -> Option<u64> {
+    let total_addresses = ipv4_prefix_address_count(prefix_len)?;
+    match prefix_len {
+        32 => Some(1),
+        31 => Some(2), // RFC 3021: روابط نقطة-إلى-نقطة بلا عنوان بث
+        _ => Some(total_addresses - 2),
+    }
+}
+
+let slash_24_total = ipv4_prefix_address_count(24);
+let slash_24_hosts = ipv4_usable_host_count(24);
+let slash_0_total = ipv4_prefix_address_count(0);
+let invalid = ipv4_prefix_address_count(33);
+println!(
+    "total={:?} usable={:?} slash_0={:?} invalid={:?}",
+    slash_24_total, slash_24_hosts, slash_0_total, invalid
+);
+// total=Some(256) usable=Some(254) slash_0=Some(4294967296) invalid=None
 ```
 
-**لماذا يعمل هذا التصميم بأمان؟**
-فحص `prefix_len > 32` قبل الطرح يمنع الطفح السفلي (`underflow`)، وحساب `1u64 << host_bits` في `u64` يتفادى فيضان الإزاحة عند `/0` حيث يساوي `host_bits` القيمة `32` (أي `2^32` عنوانًا في فضاء `IPv4` بالكامل). القاعدة نفسها تنطبق عند بناء قناع البادئة في `u32`: يجب حراسة `/0` صراحةً بإرجاع قناع صفري (`0`) بدل إزاحة `u32` بمقدار `32` بتًا.
+**لماذا نفرّق بين إجمالي العناوين والمضيفين القابلين للتخصيص؟**
+في شبكة `/24` يبلغ إجمالي العناوين `256` (`2^8`)، لكن عنوان الشبكة (`.0`) وعنوان البث (`.255`) محجوزان، فلا يبقى للتخصيص سوى **`254` مضيفًا** (مع استثناء `/31` لروابط نقطة-إلى-نقطة وفق `RFC 3021` و`/32` لمضيف مفرد).
+
+كما يمنع فحص `prefix_len > 32` الطفح السفلي (`underflow`)، ويمنع حساب `1u64 << host_bits` في `u64` فيضان الإزاحة عند `/0` حيث يساوي `host_bits` القيمة `32` (`2^32` عنوانًا)؛ والقاعدة نفسها تحكم بناء قناع `u32` بحراسة `/0` صراحةً بقناع صفري (`0`).
 
 ---
 
@@ -73,19 +86,22 @@ println!("slash_24={slash_24:?} slash_0={slash_0:?} invalid={invalid:?}");
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
-let mut cache: HashMap<Ipv4Addr, ([u8; 6], bool)> = HashMap::new();
-let gw = Ipv4Addr::new(192, 0, 2, 1);
-cache.insert(gw, ([0x00, 0x11, 0x22, 0x33, 0x44, 0x55], true));
-let forged = [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01];
-let rejected = matches!(cache.get(&gw), Some((m, true)) if *m != forged);
-println!("gw_spoof_rejected={rejected}");
-// gw_spoof_rejected=true
+let mut neighbor_cache: HashMap<Ipv4Addr, ([u8; 6], bool)> = HashMap::new();
+let gateway_ip = Ipv4Addr::new(192, 0, 2, 1);
+neighbor_cache.insert(gateway_ip, ([0x00, 0x11, 0x22, 0x33, 0x44, 0x55], true));
+let forged_mac = [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01];
+let spoof_rejected = matches!(
+    neighbor_cache.get(&gateway_ip),
+    Some((pinned_mac, true)) if *pinned_mac != forged_mac
+);
+println!("gateway_spoof_rejected={spoof_rejected}");
+// gateway_spoof_rejected=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. نُخزّن العنوان الفيزيائي للبوابة مرفقًا بعلم تثبيت (`true`) يمنع استبداله ديناميكيًا.
-2. عند وصول إعلان جديد بعنوان فيزيائي مختلف لمدخل مثبّت، يُرفض التحديث فورًا.
-3. يضيف التنفيذ المرجعي في [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) مدة بقاء وسقف سعة صارمًا عبر `BoundedTtlStore` ([`ttl-store`](../examples/ttl-store/)) لمنع استنزاف الذاكرة عند فيضان إعلانات الجيران.
+**لماذا يمنع التثبيت إفساد جدول الجيران؟**
+لأن `ARP` يفتقر للمصادقة، يكفي وسم مدخل البوابة بعلم التثبيت (`true`) لرفض أي إعلان يحمل عنوانًا فيزيائيًا مختلفًا (`forged_mac`) عن `pinned_mac` دون الكتابة فوقه.
+
+ويضيف التنفيذ المرجعي في [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) مدة بقاء وسقف سعة صارمًا عبر `BoundedTtlStore` ([`ttl-store`](../examples/ttl-store/)) لمنع استنزاف الذاكرة عند فيضان إعلانات الجيران.
 
 ---
 
@@ -109,10 +125,8 @@ println!("ok={ok:?} too_small={too_small:?}");
 // ok=Some(1280) too_small=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. نجد أصغر `MTU` على امتداد قفزات المسار لأن أضيق رابط يحدّد سعة المسار كله.
-2. نتحقق من أن الناتج لا يقل عن الحد الأدنى الإلزامي لـ `IPv6` (`1280` بايتًا وفق `RFC 8200`).
-3. أي إعلان مسار يقل عن `1280` يُرفض بإرجاع `None` لمنع هجمات تقليص `MTU` الخبيثة.
+**لماذا نفرض حدًا أدنى صارمًا لاكتشاف `MTU`؟**
+أضيق رابط على المسار (`min_mtu`) يحدّد سعة المسار كله، لكن قبول إعلان يقل عن `1280` بايتًا يخرق `RFC 8200` ويفتح باب هجمات تقليص `MTU` الخبيثة التي تُضعف الإنتاجية؛ لذا يُعيد الفحص `None` فور هبوط أي قفزة دون الحد المعياري.
 
 ---
 
@@ -138,10 +152,8 @@ println!(
 // early=false halfway=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. يبدأ مؤقت التجديد الأول (`T1`) في `DHCP` عادةً عند `50%` من مدة الإيجار (`lease_secs / 2`).
-2. عند مرور `1200` ثانية من عقد مدته ساعة (`3600`) يبقى العنوان ساريًا دون تجديد.
-3. عند بلوغ المنتصف (`1800`) يطلب العميل التجديد مبكرًا لتفادي انقطاع الجلسات النشطة.
+**لماذا يبدأ التجديد عند نصف مدة الإيجار؟**
+انطلاق مؤقت التجديد الأول (`T1`) عند `lease_secs / 2` يمنح العميل هامشًا زمنيًا واسعًا للتواصل مع خادم `DHCP` وتجديد العقد قبل انتهائه، ما يمنع إسقاط الجلسات النشطة أو سحب العنوان فجأة عند انقطاع مؤقت للخادم.
 
 ---
 
@@ -157,18 +169,19 @@ println!(
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
-let mut eim: HashMap<(Ipv4Addr, u16), u16> = HashMap::new();
-let client = (Ipv4Addr::new(100, 64, 1, 9), 51_000);
-let ext1 = *eim.entry(client).or_insert(40_000);
-let ext2 = *eim.entry(client).or_insert(40_001);
-println!("ext1={ext1} ext2={ext2} same={}", ext1 == ext2);
-// ext1=40000 ext2=40000 same=true
+let mut eim_bindings: HashMap<(Ipv4Addr, u16), u16> = HashMap::new();
+let client_endpoint = (Ipv4Addr::new(100, 64, 1, 9), 51_000);
+let first_ext_port = *eim_bindings.entry(client_endpoint).or_insert(40_000);
+let second_ext_port = *eim_bindings.entry(client_endpoint).or_insert(40_001);
+println!(
+    "first={first_ext_port} second={second_ext_port} stable={}",
+    first_ext_port == second_ext_port
+);
+// first=40000 second=40000 stable=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. نربط الزوج الداخلي `(IP, Port)` بمنفذ خارجي ثابت عبر `entry(client).or_insert(...)` بغضّ النظر عن الوجهة.
-2. عند إرسال العميل حزمة ثانية من المنفذ الداخلي نفسه، يُعاد استخدام المنفذ الخارجي `40000` ذاته.
-3. يحافظ هذا الثبات على استقرار جلسات `UDP` و`QUIC` خلف `CGNAT` مع تتبّع واضح للتعيينات.
+**لماذا يُعدّ ثبات المنفذ الخارجي شرطًا لنجاح `QUIC` خلف `CGNAT`؟**
+عندما تُربط نقطة النهاية الداخلية `client_endpoint` بمنفذ خارجي واحد عبر `entry(...).or_insert(...)` بغضّ النظر عن الوجهة، تتلقى الوجهات المختلفة المنفذ الخارجي نفسه (`40000`)؛ وهو ما تحتاجه بروتوكولات `UDP` و`QUIC` للحفاظ على استقرار الجلسات واجتياز `NAT` دون انقطاع متكرر.
 
 ---
 
@@ -182,19 +195,17 @@ println!("ext1={ext1} ext2={ext2} same={}", ext1 == ext2);
 
 ```rust
 fn count_active_sessions(expiries: &[u64], now_secs: u64) -> usize {
-    expiries.iter().filter(|&&exp| exp > now_secs).count()
+    expiries.iter().filter(|&&expiry_secs| expiry_secs > now_secs).count()
 }
 
-let table = [120u64, 45, 300, 60];
-let active = count_active_sessions(&table, 60);
-println!("active_nat_sessions={active}");
+let session_expiries = [120u64, 45, 300, 60];
+let active_count = count_active_sessions(&session_expiries, 60);
+println!("active_nat_sessions={active_count}");
 // active_nat_sessions=2
 ```
 
-**شرح خطوةً بخطوة:**
-1. نفحص كل جلسة في جدول `NAT` بمقارنة وقت انتهائها (`exp`) بالوقت الرتيب الحالي (`now_secs`).
-2. الجلسات التي بلغت وقت انتهائها (`45` و`60`) تُعدّ منتهية وتُستبعد من العدّ (`exp > now_secs`).
-3. تبقى جلستان نشطتان فقط (`120` و`300`) بزمن خطي محصور وصفر تخصيص على الكومة.
+**لماذا نستخدم مقارنة صارمة (`expiry_secs > now_secs`)؟**
+الجلسة التي بلغت لحظة انتهائها (`60`) أو تجاوزتها (`45`) لم تعد صالحة ويجب إسقاطها فورًا كي لا تستهلك فتحات الجدول المحدودة؛ وتُنجز هذه التصفية على الشريحة مباشرةً بزمن خطي محصور وصفر تخصيص على الكومة.
 
 ### خطأ قريب
 

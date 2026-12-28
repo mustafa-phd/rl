@@ -14,57 +14,45 @@
 
 ```rust
 fn main() {
-    let raw = "+42";
-    let valid_digits = !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit());
-    let cl = valid_digits.then(|| raw.parse::<u64>().ok()).flatten();
-    println!("raw={raw:?} parsed_cl={cl:?}");
-    // raw="+42" parsed_cl=None
+    let raw_length = "+42";
+    let valid_digits = !raw_length.is_empty()
+        && raw_length.bytes().all(|byte| byte.is_ascii_digit());
+    let parsed_length = valid_digits.then(|| raw_length.parse::<u64>().ok()).flatten();
+    println!("raw={raw_length:?} parsed={parsed_length:?}");
+    // raw="+42" parsed=None
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نفحص `!raw.is_empty()` لمنع السلسلة الفارغة و`raw.bytes().all(|b| b.is_ascii_digit())` لرفض `+` والمسافات والأحرف.
-2. يُرفض `"+42"` فورًا وتُعاد `None` بدل تمريره بصمت إلى الخادم الخلفي.
-3. يُغلق هذا الفحص تباين المحلّلات بين الوسيط والخلفية بزمن خطي وصفر تخصيص.
+**لماذا لا يكفي `parse::<u64>()` وحده في محلّلات `HTTP`؟**
+تقبل دالة `str::parse::<u64>()` إشارة الجمع المسبقة (`"+42"`)، بينما يشترط `RFC 9110` §8.6 أرقام `ASCII` عشرية صرفة (`1*DIGIT`). فحص `!raw_length.is_empty()` مع `byte.is_ascii_digit()` يرفض الإشارات والمسافات بزمن خطي وصفر تخصيص ويغلق تباين المحلّلات بين الوسيط والخلفية.
 
 ---
 
 ## 1. `HTTP/1.1`: التأطير النصي، `Keep-Alive`، وتهريب `CL.TE`/`TE.CL`
 
-**المشكلة:** كيف يمنع محلّل `HTTP/1.1` فوق بروتوكول التحكم في النقل (`TCP`) مع **إبقاء الاتصال مفتوحًا (`Keep-Alive`)** هجمات **تهريب `CL.TE`/`TE.CL`** عندما يحمل طلب واحد `Content-Length` و`Transfer-Encoding` معًا أو يكرّر `Content-Length` بقيمتين مختلفتين؟
+**المشكلة:** كيف يمنع محلّل `HTTP/1.1` فوق بروتوكول التحكم في النقل (`TCP`) مع **إبقاء الاتصال مفتوحًا (`Keep-Alive`)** هجمات **تهريب الطلبات (`CL.TE` — حيث يعتمد الوسيط على `Content-Length` وتعتمد الخلفية على `Transfer-Encoding` — و`TE.CL` — حيث يحدث العكس)** عندما يحمل طلب واحد الترويستين معًا أو يكرّر `Content-Length` بقيمتين مختلفتين؟
 
 **التشبيه:** مثل طابور محاسبة واحد يحمل فيه زبون طردًا عليه ملصقان متناقضان للوزن؛ فيحسب الكاشير الأول الطرد وفق الملصق العلوي ويحسب الثاني وفق السفلي، فتختلط بضاعة زبونين.
 
-**أين ينكسر التشبيه:** يأمر معيار `RFC 9112` §6.3 برفض أي طلب يجمع بين الترويستين أو يحمل قيم `Content-Length` غير رقمية أو متناقضة فورًا برمز `400 Bad Request` وإغلاق الاتصال بدل التخمين.
+**أين ينكسر التشبيه:** يأمر معيار `RFC 9112` §6.3 برفض أي طلب يجمع بين الترويستين أو يحمل قيم `Content-Length` غير رقمية أو متناقضة فورًا برمز `400 Bad Request` وإغلاق الاتصال بدل التخمين؛ كما يحصر معيار `RFC 9110` §5.6.3 **المسافات الاختيارية (`OWS`)** حول قيم الترويسات في المسافة العادية (`SP`) وعلامة الجدولة (`HTAB`) فقط دون غيرهما من مسافات التحكم مثل `\x0B`.
 
 ```rust
-fn single_content_length(values: &[&str]) -> Option<u64> {
-    let mut parsed_len = None;
-    for raw_value in values {
-        // RFC 9110 §5.6.3: المسافات الاختيارية (OWS) هي مسافة SP أو Tab فقط
-        let trimmed = raw_value.trim_matches([' ', '\t']);
-        let is_ascii_digits = !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit());
-        let len = is_ascii_digits.then(|| trimmed.parse::<u64>().ok()).flatten()?;
-        if parsed_len.is_some_and(|prev| prev != len) {
-            return None;
-        }
-        parsed_len = Some(len);
-    }
-    parsed_len
+fn trim_http_ows(raw_header_value: &str) -> &str {
+    // RFC 9110 §5.6.3: المسافات الاختيارية (OWS) هي SP وHTAB فقط
+    raw_header_value.trim_matches([' ', '\t'])
 }
-println!(
-    "ok={:?} plus={:?} vtab={:?}",
-    single_content_length(&[" 42\t", "42"]),
-    single_content_length(&["+42"]),
-    single_content_length(&["\x0B42"])
-);
-// ok=Some(42) plus=None vtab=None
+
+let clean_ows = trim_http_ows(" 42\t");
+let vtab_left_intact = trim_http_ows("\x0B42");
+let vtab_is_digits = vtab_left_intact.bytes().all(|byte| byte.is_ascii_digit());
+println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
+// clean="42" vtab_digits=false
 ```
 
 **لماذا نستخدم `trim_matches([' ', '\t'])` بدل `trim()`؟**
-دالة `str::trim()` تزيل كل مسافات Unicode بما فيها `\x0B` و`\r` و`\n`، بينما يسمح معيار `RFC 9110` §5.6.3 بمسافات `OWS` (`SP` و`HTAB` فقط) حول قيمة الترويسة؛ وتطبيع المسافات بصرامة مع فرض قاعدة `1*DIGIT` ورفض القيم المتناقضة يغلق تباين المحلّلات.
+دالة `str::trim()` تزيل كل مسافات Unicode بما فيها الجدولة العمودية (`\x0B`) و`\r` و`\n`، ما قد يجعل الوسيط يقبل ترويسة مشوّهة يرفضها الخادم الخلفي؛ أما `trim_http_ows` فتُبقي `\x0B` ظاهرًا فيُرفض فورًا بفحص `is_ascii_digit()`.
 
-يعيد التنفيذ المرجعي في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) أخطاء `HttpEdgeError` من نوع `Copy` بصفر تخصيص على مسار الرفض.
+ويعيد التنفيذ المرجعي في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) أخطاء `HttpEdgeError` من نوع `Copy` بصفر تخصيص على مسار الرفض.
 
 ---
 
@@ -90,10 +78,10 @@ println!("resets={resets} goaway={goaway}");
 // resets=3 goaway=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. لا يكفي تتبّع التدفقات النشطة وحدها لأن `RST_STREAM` يحرّر التدفق فورًا قبل انتهاء المعالجة.
-2. عدّاد `resets` يرصد وتيرة الإلغاءات السريعة ويطلق `goaway = true` فور تجاوز السقف `2`.
-3. يجمع [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge.rs) بين سقف التدفقات المتزامنة ونافذة كشف الإلغاءات السريعة معًا.
+**لماذا لا يكفي سقف التدفقات المتزامنة لصدّ `Rapid Reset`؟**
+إطار `RST_STREAM` يُحرر فتحة التدفق فورًا قبل انتهاء المعالجة الخلفية، فيبقى عدد التدفقات النشطة منخفضًا بينما ينهار المعالج؛ لذلك يرصد عدّاد `resets` وتيرة الإلغاءات ويطلق `goaway = true` فور تجاوز `max_resets`.
+
+ويجمع [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge.rs) هذا العدّاد مع سقف التدفقات المتزامنة في مسار واحد.
 
 ---
 
@@ -135,21 +123,23 @@ println!("h3_ready_streams={}", ready_h3_streams(&streams));
 2. **امنع رموز `Connection` القادمة من عميل غير موثوق من حذف الترويسات المحمية** (`X-Forwarded-For`، `X-Real-IP`، `X-Internal-Auth`)؛ وألغِ أي ترويسات داخلية جاءت من الإنترنت قبل إعادة حقنها بقيم موثوقة.
 
 ```rust
-fn can_strip_header(name: &str) -> bool {
+fn can_strip_header(header_name: &str) -> bool {
     const PROTECTED: [&str; 3] = ["x-forwarded-for", "x-real-ip", "x-internal-auth"];
-    !PROTECTED.iter().any(|p| name.eq_ignore_ascii_case(p))
+    !PROTECTED
+        .iter()
+        .any(|protected_header| header_name.eq_ignore_ascii_case(protected_header))
 }
 
-let attacker_req = can_strip_header("X-Internal-Auth");
-let benign_hop = can_strip_header("Keep-Alive");
-println!("strip_auth={attacker_req} strip_keep_alive={benign_hop}");
+let attacker_attempt = can_strip_header("X-Internal-Auth");
+let standard_hop_header = can_strip_header("Keep-Alive");
+println!("strip_auth={attacker_attempt} strip_keep_alive={standard_hop_header}");
 // strip_auth=false strip_keep_alive=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. تمنع `can_strip_header` أي رمز وارد داخل `Connection:` من حذف الترويسات الأمنية المحمية (`strip_auth=false`).
-2. تسمح بتجريد ترويسات القفزة الواحدة الفعلية مثل `Keep-Alive` (`strip_keep_alive=true`) قبل حقن الترويسات الداخلية.
-3. ينفّذ [`ReverseProxySanitizer`](../examples/level-20-network-edge/src/http_edge.rs) تجريد القفزة الواحدة والتحقق من قائمة شبكات **التوجيه بين النطاقات بلا فئات** الموثوقة لـ `X-Forwarded-For` معًا.
+**لماذا نحمي الترويسات الأمنية من ترويسة `Connection:`؟**
+لأن عميلًا خبيثًا قد يدرج `X-Internal-Auth` داخل `Connection:` لدفع الوسيط إلى حذفها قبل الوصول للخلفية؛ فتمنع `can_strip_header` تجريد الترويسات المحمية وتسمح فقط بتجريد ترويسات القفزة الواحدة الحقيقية مثل `Keep-Alive`، مع حصر الثقة بترويسة `X-Forwarded-For` على شبكات **التوجيه بين النطاقات بلا فئات (`CIDR`)** الموثوقة.
+
+وينفّذ [`ReverseProxySanitizer`](../examples/level-20-network-edge/src/http_edge.rs) هذا التجريد وفحص الشبكات الموثوقة قبل إعادة حقن الترويسات.
 
 ---
 
@@ -188,18 +178,25 @@ println!("l4_node={} l7_pool={}", route_l4_bucket(51_420, 4), route_l7_pool("/ap
 **أين ينكسر التشبيه:** يتفوق `P2C` للخدمات عديمة الحالة بتخفيض ذروة الأحمال أسيًا بزمن `O(1)`، بينما تُعدّ التجزئة المتسقة (`Maglev` / `Rendezvous`) ضرورية عندما تريد رفع نسبة إصابة الذاكرة المؤقتة المحلية على الخوادم الخلفية.
 
 ```rust
-let loads = [("app-1", 45u32), ("app-2", 4u32), ("app-3", 19u32)];
-let a = loads[0];
-let b = loads[1];
-let chosen = if a.1 <= b.1 { a.0 } else { b.0 };
+struct BackendCandidate<'a> {
+    name: &'a str,
+    inflight: u32,
+}
+
+let candidates = [
+    BackendCandidate { name: "app-1", inflight: 45 },
+    BackendCandidate { name: "app-2", inflight: 4 },
+    BackendCandidate { name: "app-3", inflight: 19 },
+];
+let first = &candidates[0];
+let second = &candidates[1];
+let chosen = if first.inflight <= second.inflight { first.name } else { second.name };
 println!("p2c_chosen={chosen}");
 // p2c_chosen=app-2
 ```
 
-**شرح خطوةً بخطوة:**
-1. يقارن `P2C` الحمل الجاري (`inflight`) لمرشحين سليمين فقط دون مسح القائمة كلها.
-2. يتجنب المرشح المثقل (`45`) ويختار الأخف (`app-2` بحمل `4`) بزمن ثابت `O(1)`.
-3. في [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) تبقى حقول `BackendNode` خاصةً فلا تُعدَّل صحة العقدة إلا عبر دوال الموازن المتحقق منها.
+**لماذا يكفي فحص مرشّحَين فقط في `P2C`؟**
+مقارنة الحمل الجاري (`inflight`) لمرشحين سليمين فقط تُجنّب العقدة المثقلة (`app-1` بحمل `45`) وتختار الأخف (`app-2` بحمل `4`) بزمن ثابت `O(1)` دون مسح الأسطول كله؛ وفي [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) تبقى حقول `BackendNode` خاصةً فلا تُعدَّل صحة العقدة إلا عبر دوال الموازن المتحقق منها.
 
 ---
 
@@ -219,10 +216,8 @@ println!("outlier_ejected={ejected}");
 // outlier_ejected=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. يرصد الموازن الأخطاء المتتالية (`5xx`) لكل خادم خلفي أثناء الحركة الفعلية (فحص سلبي).
-2. عند بلوغ العتبة (`5`) يُطرد الخادم مؤقتًا (`outlier_ejected=true`) لحماية المستخدمين.
-3. يُعاد إدخال الخادم تدريجيًا بعد فترة تهدئة إذا نجحت الفحوص الصحية.
+**لماذا يكمّل الفحص السلبي الفحص الصحي النشط؟**
+قد ينجح مسار `/health` بينما تفشل الطلبات الحقيقية برموز `5xx`؛ فيرصد عدّاد `consecutive_5xx` الأخطاء المتتالية أثناء الحركة الفعلية ويطرد الخادم مؤقتًا (`outlier_ejected=true`) فور بلوغ `eject_threshold` لحماية المستخدمين حتى تنتهي فترة التهدئة.
 
 ---
 
@@ -246,10 +241,8 @@ println!("ready={ready} maint={maint} bad={bad}");
 // ready=true maint=false bad=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُسمح بالمرور فقط عندما يكون الخادم سليمًا وغير خاضع للتصريف الهادئ وتحت عتبة طرد الشواذ (`< 5`).
-2. تفعيل التصريف (`maint`) يوقف الطلبات الجديدة فورًا مع السماح للطلبات الجارية بالاكتمال.
-3. بلوغ 5 أخطاء متتالية (`bad`) يعزل الخادم تلقائيًا قبل أن يفسد تجربة بقية المستخدمين.
+**لماذا تُجمع شروط الأهلية الثلاثة بعامل `&&` الصارم؟**
+إغلاق المسار على الفشل (`Fail-Closed`) يضمن إيقاف الطلبات الجديدة فور تفعيل التصريف الهادئ (`maint`) مع السماح للطلبات الجارية بالاكتمال، وعزل أي عقدة بلغت 5 أخطاء متتالية (`bad`) تلقائيًا قبل أن تفسد تجربة بقية المستخدمين.
 
 ### خطأ قريب
 
@@ -282,16 +275,18 @@ assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل 
 عند مقارنة مرشّحَين سليمَين متساويَي الحمل (`12` طلبًا جاريًا لكل منهما) في اختيار `P2C`، أيّ مرشّح يفوز؟
 
 ```rust
-let a = (1u32, 12u32);
-let b = (2u32, 12u32);
-let winner = if a.1 <= b.1 { a.0 } else { b.0 };
+let first_id = 1u32;
+let first_inflight = 12u32;
+let second_id = 2u32;
+let second_inflight = 12u32;
+let winner = if first_inflight <= second_inflight { first_id } else { second_id };
 println!("winner={winner}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `winner=1`؛ فبسبب المقارنة `a.1 <= b.1`، عند تساوي الحمل (`12 == 12`) يفوز المرشح الأول `1` بشكل حتمي دون تذبذب.
+تطبع `winner=1`؛ فبسبب المقارنة `first_inflight <= second_inflight`، عند تساوي الحمل (`12 == 12`) يفوز المرشح الأول `1` بشكل حتمي دون تذبذب.
 
 </details>
 

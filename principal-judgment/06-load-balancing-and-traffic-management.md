@@ -17,28 +17,34 @@
 تأمّل كيف تحسب خوارزمية **اختيار الأفضل من اثنين (`P2C`)** درجة كل مرشح (`in_flight × ewma_ms`) وتختار الأخف في زمن ثابت `O(1)` دون مسح الأسطول:
 
 ```rust
-fn pick_p2c<'a>(a: (&'a str, u32, f64), b: (&'a str, u32, f64)) -> &'a str {
-    let score_a = (a.1.max(1) as f64) * a.2;
-    let score_b = (b.1.max(1) as f64) * b.2;
-    if score_a <= score_b {
-        a.0
+struct BackendCandidate<'a> {
+    name: &'a str,
+    in_flight: u32,
+    ewma_ms: f64,
+}
+
+fn pick_p2c<'a>(first: &BackendCandidate<'a>, second: &BackendCandidate<'a>) -> &'a str {
+    let first_score = (first.in_flight.max(1) as f64) * first.ewma_ms;
+    let second_score = (second.in_flight.max(1) as f64) * second.ewma_ms;
+    if first_score <= second_score {
+        first.name
     } else {
-        b.0
+        second.name
     }
 }
-let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
-let node_b = ("node-b", 2, 45.0); // طلبان لكن الخادم بطيء -> 90.0
-println!("chosen={}", pick_p2c(node_a, node_b));
+
+let node_a = BackendCandidate { name: "node-a", in_flight: 4, ewma_ms: 12.0 };
+let node_b = BackendCandidate { name: "node-b", in_flight: 2, ewma_ms: 45.0 };
+println!("chosen={}", pick_p2c(&node_a, &node_b));
 // chosen=node-a
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `pick_p2c` درجة حمل مركّبة لكل من الخادمين بضرب عدد الطلبات الجارية (`a.1.max(1)`) في متوسط زمن الاستجابة المرجّح أسيًا (`a.2`).
-2. رغم أن `node-b` يحمل طلبين فقط مقابل 4 على `node-a`، فإن بطء استجابته (`45ms`) يرفع درجته إلى `90.0` مقابل `48.0`، فيتجنّبه الموازن فورًا ويختار `node-a`.
+**لماذا نضرب `in_flight` في `ewma_ms` بدل الاكتفاء بعدد الطلبات؟**
+رغم أن `node-b` يحمل طلبين فقط مقابل `4` على `node-a`، فإن بطء استجابته (`45ms`) يرفع درجته المركّبة إلى `90.0` مقابل `48.0`، فيتجنّبه الموازن فورًا في زمن `O(1)` دون مسح الأسطول.
 
 ### خطأ قريب: الاختيار وفق `in_flight` فقط دون زمن الاستجابة
 
-لو قارنت بين الخادمين بعدد الطلبات الجارية فقط (`a.1 <= b.1`)، لاخترت `node-b` لأنه يحمل طلبين فقط — رغم أنه يعاني من بطء أو أعطال متكررة تفرغ طابوره بسرعة بالأخطاء (`Black-Hole Node`). دمج `Peak-EWMA` يغلق هذه الثغرة مباشرةً.
+لو قارنت بين الخادمين بعدد الطلبات الجارية فقط (`first.in_flight <= second.in_flight`)، لاخترت `node-b` لأنه يحمل طلبين فقط — رغم أنه يعاني من بطء أو أعطال متكررة تفرغ طابوره بسرعة بالأخطاء (`Black-Hole Node`). دمج `Peak-EWMA` يغلق هذه الثغرة مباشرةً.
 
 ---
 
@@ -78,9 +84,8 @@ println!("server_cap={}", cap);
 // server_cap=125
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسم الدالة `total_in_flight` على عدد الخوادم (`1000 / 10 = 100`) ثم تضرب في `(1 + 0.25)` وتقرّب لأعلى إلى `125`.
-2. بذلك نحافظ على تقارب الذاكرة المخبئية (`Cache Locality`) في الحالة الطبيعية، ونوزّع المفتاح الساخن تلقائيًا على الجيران لحظة تجاوز السقف دون إسقاط أي عقدة.
+**لماذا يحمي معامل المرونة `epsilon` من المفتاح الساخن؟**
+بقسمة `total_in_flight` على عدد الخوادم (`1000 / 10 = 100`) ثم الضرب في `(1 + 0.25)` والتقريب لأعلى إلى `125`، نحافظ على تقارب الذاكرة المخبئية في الوضع الطبيعي ونفيّض المفتاح الساخن تلقائيًا على العقد المجاورة فور بلوغ السقف.
 
 ---
 
@@ -96,26 +101,49 @@ println!("server_cap={}", cap);
 - **قاطع الدائرة (`Circuit Breaker`):** ينتقل بحتمية بين ثلاث حالات: `Closed` (التمرير الطبيعي)، ثم `Open(opened_at)` (رفض فوري `Fail-Fast` مع حفظ طابع زمني رتيب `Monotonic Timestamp` للحظة الفتح حتى تنتهي فترة التبريد)، ثم `HalfOpen` (تمرير طلب فحص واحد يغلق الدائرة عند نجاحه أو يعيد فتحها بطابع زمني جديد عند فشله):
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Breaker {
-    Closed, Open(u64), HalfOpen }
-fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
-    match s {
-        Breaker::Open(t) if now_s.saturating_sub(t) >= 30 => Breaker::HalfOpen,
-        Breaker::HalfOpen => if ok { Breaker::Closed } else { Breaker::Open(now_s) },
-        Breaker::Closed if fails >= 5 => Breaker::Open(now_s),
-        _ => s, }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CircuitBreaker {
+    Closed,
+    Open { opened_at_secs: u64 },
+    HalfOpen,
 }
+
+fn transition_breaker(
+    state: CircuitBreaker,
+    now_secs: u64,
+    consecutive_failures: u32,
+    probe_ok: bool,
+) -> CircuitBreaker {
+    match state {
+        CircuitBreaker::Open { opened_at_secs }
+            if now_secs.saturating_sub(opened_at_secs) >= 30 =>
+        {
+            CircuitBreaker::HalfOpen
+        }
+        CircuitBreaker::HalfOpen if probe_ok => CircuitBreaker::Closed,
+        CircuitBreaker::HalfOpen => CircuitBreaker::Open { opened_at_secs: now_secs },
+        CircuitBreaker::Closed if consecutive_failures >= 5 => {
+            CircuitBreaker::Open { opened_at_secs: now_secs }
+        }
+        _ => state,
+    }
+}
+
 #[test]
 fn breaker_recovers_and_reopens() {
-    let h = step(step(step(Breaker::Closed, 10, 5, false), 39, 0, true), 40, 0, true);
-    assert!(step(h, 41, 0, true) == Breaker::Closed && step(h, 41, 1, false) == Breaker::Open(41));
+    let opened = transition_breaker(CircuitBreaker::Closed, 10, 5, false);
+    let still_open = transition_breaker(opened, 39, 0, true);
+    let half_open = transition_breaker(still_open, 40, 0, true);
+    assert_eq!(transition_breaker(half_open, 41, 0, true), CircuitBreaker::Closed);
+    assert_eq!(
+        transition_breaker(half_open, 41, 1, false),
+        CircuitBreaker::Open { opened_at_secs: 41 }
+    );
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)`، ويبقى مفتوحًا قبل انقضاء `30` ثانية؛ وبفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30` ينتقل تلقائيًا إلى `Breaker::HalfOpen`، حيث يغلق نجاح الفحص (`ok == true`) الدائرة بينما يعيد فشله فتحها إلى `Breaker::Open(now_s)`.
-2. يختبر `breaker_recovers_and_reopens` آلة الحالة حتميًا دون أي `sleep`: يفتح القاطع عند `now_s = 10`، ويبقيه مفتوحًا عند `39`، ثم ينقله إلى `HalfOpen` عند `40`، ويثبت أن نجاح الفحص عند `41` يعيده إلى `Closed` بينما فشله يعيد فتحه إلى `Open(41)`.
+**لماذا نختبر انتقالات `CircuitBreaker` بطابع زمني رتيب دون `sleep`؟**
+يفتح `transition_breaker` الدائرة عند بلوغ `consecutive_failures >= 5` ويُبقيها مفتوحة قبل انقضاء `30` ثانية عبر الطرح المشبّع `now_secs.saturating_sub(opened_at_secs)`، ثم يسمح بطلب فحص وحيد في `HalfOpen` يُغلقها عند النجاح أو يعيد فتحها بطابع زمني جديد عند الفشل — فيعمل الاختبار حتميًا وفوريًا.
 
 ---
 
@@ -157,9 +185,8 @@ assert!(!shed_priority(85, 2));
 assert!(!shed_priority(99, 1));
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطابق `match priority` مستوى أولوية الطلب فيُسقط الأولوية الدنيا (`3`) عند تشبّع `80%` فأكثر والمتوسطة (`2`) عند `92%` فأكثر، بينما يحمي الأولوية القصوى (`1`) دائمًا.
-2. يتحقق التأكيد من إسقاط طلب أولوية `3` عند `85%` مع الإبقاء على الأولوية `2` عند الحمل نفسه وحماية الأولوية `1` حتى عند `99%`.
+**لماذا نحمي الأولوية القصوى حتى عند تشبّع `99%`؟**
+تُسقط `shed_priority` الأولوية الدنيا (`3`) عند `80%` والمتوسطة (`2`) عند `92%` فتُفرّغ موارد المعالج والذاكرة مبكرًا، وتُبقي الأولوية القصوى (`1` مثل الدفع وفحوص الصحة) تعمل حتى تحت أقصى ضغط.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج
