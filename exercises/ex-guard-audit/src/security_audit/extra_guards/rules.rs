@@ -64,6 +64,56 @@ fn collect_local_use_aliases_from_tree(
     }
 }
 
+fn contains_order_by_ws(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for (i, _) in s.char_indices() {
+        if i + 5 > bytes.len() {
+            break;
+        }
+        if bytes[i..i + 5].eq_ignore_ascii_case(b"ORDER") {
+            let rest = &s[i + 5..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len()
+                && trimmed.len() >= 2
+                && trimmed.as_bytes()[..2].eq_ignore_ascii_case(b"BY")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::TokenStream) -> bool {
+    fn scan(stream: &proc_macro2::TokenStream, has_order_by: &mut bool, has_brace: &mut bool) {
+        for tt in stream.clone() {
+            match tt {
+                proc_macro2::TokenTree::Literal(lit) => {
+                    if let Ok(ls) =
+                        syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
+                    {
+                        let val = ls.value();
+                        *has_brace |= val.contains('{');
+                        *has_order_by |= contains_order_by_ws(&val);
+                    }
+                }
+                proc_macro2::TokenTree::Group(g) => scan(&g.stream(), has_order_by, has_brace),
+                _ => {}
+            }
+            if *has_order_by && *has_brace {
+                return;
+            }
+        }
+    }
+    let (mut has_order_by, mut has_brace) = (false, false);
+    scan(tokens, &mut has_order_by, &mut has_brace);
+    if has_order_by && has_brace {
+        return true;
+    }
+    let raw = tokens.to_string();
+    contains_order_by_ws(&raw) && raw.contains('{')
+}
+
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
@@ -154,19 +204,15 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                 walk_prod_nodes(std::slice::from_ref(item), &mut |node| {
                     if let WalkNode::Macro(mac) = node
                         && macro_is_format(mac, ctx.aliases, local_aliases.as_ref())
+                        && format_macro_has_order_by_interpolation(&mac.tokens)
                     {
-                        let tokens = mac.tokens.to_string();
-                        let upper = tokens.to_ascii_uppercase();
-                        if upper.contains("ORDER BY") && tokens.contains('{') {
-                            findings.push(SecurityAuditFinding {
-                                line: line_of(mac.path.span()),
-                                kind: "order_by_format_interpolation",
-                                item_name: "format!".to_owned(),
-                                detail: "dynamic `ORDER BY` interpolation inside `format!`"
-                                    .to_owned(),
-                                audit: "app_state_and_order_by",
-                            });
-                        }
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(mac.path.span()),
+                            kind: "order_by_format_interpolation",
+                            item_name: "format!".to_owned(),
+                            detail: "dynamic `ORDER BY` interpolation inside `format!`".to_owned(),
+                            audit: "app_state_and_order_by",
+                        });
                     }
                 });
             }

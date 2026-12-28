@@ -79,6 +79,8 @@ pub struct ItemWalkContext<'a> {
     /// مسار الملف المصدري الحالي (إن وُجد).
     #[allow(dead_code)]
     pub current_file: Option<&'a Path>,
+    /// مسار الوحدات المعجمي المتداخل الحالي (`mod a { mod b { ... } }` -> `["a", "b"]`).
+    pub mod_path: &'a [String],
 }
 
 /// يجتاز جميع العناصر في [`ParsedSource`] مع توسيع `Item::Macro` و`include!` و`#[path = "..."] mod`
@@ -266,6 +268,7 @@ impl ItemWalkerState {
                     in_sealed_mod: scope.in_sealed_mod,
                     sealed_mod_kind: scope.sealed_mod_kind,
                     current_file,
+                    mod_path: &self.mod_dir_stack,
                 };
                 visitor(item, &ctx);
             }

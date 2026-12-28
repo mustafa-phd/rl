@@ -1,0 +1,239 @@
+//! اختبارات انحدار Wave 29A في `ex-guard-audit`:
+//! - سمات FFI المتعددة: `#[unsafe(link_section = ".text", no_mangle)]` و`#[repr(align(16), C)]`
+//! - الأسماء المستعارة العامة في `level11_slsa_gate` (`Flag<bool>`)
+//! - المعاملات الافتراضية المتسلسلة في `token_issuer_secret` (`Bad<T = String, U = T>`)
+//! - التداخل الذاتي للأسماء المستعارة في `ffi_audit` (`Arr<Arr<u32>>`)
+//! - عزل النطاقات المعجمية في `ffi_audit` (`mod decoy { type MyStr = u32; }` لا يخفي `type MyStr = String;`)
+//! - تطبيع المسافات والأسطر المتعددة قبل مطابقة `ORDER BY` في `format!`
+
+use ex_guard_audit::{
+    ParsedSource, audit_app_state_and_order_by, audit_foreign_mod_ffi, audit_level11_slsa_gate,
+    audit_token_issuer_secret,
+};
+
+#[test]
+fn ffi_nested_meta_catches_unsafe_link_section_no_mangle_and_accepts_repr_align_c() {
+    let bypass_src = r#"
+        #[unsafe(link_section = ".text", no_mangle)]
+        pub extern "C" fn exported_without_guard(x: u32) -> u32 {
+            assert!(x > 0);
+            x
+        }
+    "#;
+    let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse bypass");
+    let findings = audit_foreign_mod_ffi(&parsed_bypass);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "ffi_missing_catch_unwind"),
+        "expected ffi_missing_catch_unwind for #[unsafe(link_section = \".text\", no_mangle)], got: {findings:?}"
+    );
+
+    let safe_repr_src = r#"
+        #[repr(align(16), C)]
+        pub struct AlignedHeader {
+            pub len: u32,
+            pub flags: u32,
+        }
+
+        pub extern "C" fn inspect_hdr(hdr: AlignedHeader) -> u32 {
+            std::panic::catch_unwind(|| hdr.len).unwrap_or(0)
+        }
+    "#;
+    let parsed_safe = ParsedSource::parse(safe_repr_src).expect("parse safe repr");
+    let safe_findings = audit_foreign_mod_ffi(&parsed_safe);
+    assert!(
+        !safe_findings
+            .iter()
+            .any(|f| f.kind == "ffi_non_repr_c_type"),
+        "expected zero ffi_non_repr_c_type findings for #[repr(align(16), C)], got: {safe_findings:?}"
+    );
+
+    let non_c_align_src = r#"
+        #[repr(align(16))]
+        pub struct NotReprC {
+            pub len: u32,
+        }
+
+        pub extern "C" fn bad_hdr(hdr: NotReprC) -> u32 {
+            std::panic::catch_unwind(|| hdr.len).unwrap_or(0)
+        }
+    "#;
+    let parsed_bad = ParsedSource::parse(non_c_align_src).expect("parse non-C align");
+    let bad_findings = audit_foreign_mod_ffi(&parsed_bad);
+    assert!(
+        bad_findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
+        "expected ffi_non_repr_c_type for #[repr(align(16))] without C, got: {bad_findings:?}"
+    );
+}
+
+#[test]
+fn slsa_gate_catches_generic_bool_alias_flag_and_accepts_non_bool() {
+    let bypass_src = r#"
+        type Flag<T> = T;
+        pub fn verify_slsa(sig_ok: Flag<bool>) -> bool {
+            sig_ok
+        }
+    "#;
+    let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse slsa bypass");
+    let findings = audit_level11_slsa_gate(&parsed_bypass, true);
+    assert!(
+        !findings.is_empty(),
+        "expected level11_slsa_gate finding for Flag<bool>, got empty"
+    );
+
+    let safe_src = r#"
+        type Flag<T> = T;
+        pub fn verify_slsa_digest(sig_ok: Flag<u32>) -> bool {
+            sig_ok == 0
+        }
+    "#;
+    let parsed_safe = ParsedSource::parse(safe_src).expect("parse slsa safe");
+    let safe_findings = audit_level11_slsa_gate(&parsed_safe, true);
+    assert!(
+        !safe_findings
+            .iter()
+            .any(|f| f.kind == "level11_slsa_bool_bypass"),
+        "expected no bool bypass finding for Flag<u32>, got: {safe_findings:?}"
+    );
+}
+
+#[test]
+fn token_issuer_secret_catches_chained_default_type_params_and_accepts_secret_override() {
+    let bypass_src = r#"
+        type Bad<T = String, U = T> = U;
+        pub fn issue_session_token() -> Bad {
+            String::new()
+        }
+    "#;
+    let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse token bypass");
+    let findings = audit_token_issuer_secret(&parsed_bypass);
+    assert!(
+        findings.iter().any(|f| f.kind == "token_issuer_secret"),
+        "expected token_issuer_secret for chained default Bad<T = String, U = T>, got: {findings:?}"
+    );
+
+    let safe_src = r#"
+        type Bad<T = String, U = T> = U;
+        pub struct SecretString;
+        pub fn issue_session_token() -> Bad<SecretString> {
+            SecretString
+        }
+    "#;
+    let parsed_safe = ParsedSource::parse(safe_src).expect("parse token safe");
+    let safe_findings = audit_token_issuer_secret(&parsed_safe);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero findings for Bad<SecretString>, got: {safe_findings:?}"
+    );
+}
+
+#[test]
+fn ffi_audit_accepts_self_nested_generic_array_alias_and_rejects_non_ffi_nested() {
+    let safe_src = r#"
+        type Arr<T> = [T; 2];
+        pub extern "C" fn take_matrix(m: Arr<Arr<u32>>) -> u32 {
+            std::panic::catch_unwind(|| m[0][0]).unwrap_or(0)
+        }
+    "#;
+    let parsed_safe = ParsedSource::parse(safe_src).expect("parse safe nested alias");
+    let safe_findings = audit_foreign_mod_ffi(&parsed_safe);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero ffi_audit findings for Arr<Arr<u32>>, got: {safe_findings:?}"
+    );
+
+    let bad_src = r#"
+        type Arr<T> = [T; 2];
+        pub extern "C" fn take_bad_matrix(m: Arr<Arr<String>>) -> u32 {
+            std::panic::catch_unwind(|| { let _ = m; 0 }).unwrap_or(0)
+        }
+    "#;
+    let parsed_bad = ParsedSource::parse(bad_src).expect("parse bad nested alias");
+    let bad_findings = audit_foreign_mod_ffi(&parsed_bad);
+    assert!(
+        bad_findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
+        "expected ffi_non_repr_c_type for Arr<Arr<String>>, got: {bad_findings:?}"
+    );
+}
+
+#[test]
+fn ffi_audit_respects_lexical_mod_scopes_for_type_aliases() {
+    let src = r#"
+        type MyStr = String;
+
+        mod decoy {
+            type MyStr = u32;
+
+            pub extern "C" fn safe_in_decoy(x: MyStr) -> u32 {
+                std::panic::catch_unwind(|| x).unwrap_or(0)
+            }
+        }
+
+        pub extern "C" fn bad_at_root(x: MyStr) -> u32 {
+            std::panic::catch_unwind(|| { let _ = x; 0 }).unwrap_or(0)
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("parse scoped aliases");
+    let findings = audit_foreign_mod_ffi(&parsed);
+
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "ffi_non_repr_c_type" && f.item_name == "bad_at_root"),
+        "expected bad_at_root to resolve root MyStr = String and flag ffi_non_repr_c_type, got: {findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.kind == "ffi_non_repr_c_type" && f.item_name == "safe_in_decoy"),
+        "expected safe_in_decoy to resolve decoy::MyStr = u32 cleanly, got: {findings:?}"
+    );
+}
+
+#[test]
+fn order_by_guard_catches_multiline_and_multispace_sql_and_accepts_safe_queries() {
+    let bypass_src = r#"
+        pub fn q1(col: &str) -> String {
+            format!("SELECT * FROM users ORDER\nBY {}", col)
+        }
+        pub fn q2(col: &str) -> String {
+            format!("SELECT * FROM users ORDER  BY {}", col)
+        }
+        pub fn q3(col: &str) -> String {
+            format!(
+                "SELECT * FROM users ORDER
+                 BY {}",
+                col
+            )
+        }
+        pub fn q4(col: &str) -> String {
+            format!("SELECT * FROM users order\tby {}", col)
+        }
+    "#;
+    let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse order_by bypass");
+    let findings = audit_app_state_and_order_by(&parsed_bypass);
+    let count = findings
+        .iter()
+        .filter(|f| f.kind == "order_by_format_interpolation")
+        .count();
+    assert_eq!(
+        count, 4,
+        "expected 4 order_by_format_interpolation findings, got: {findings:?}"
+    );
+
+    let safe_src = r#"
+        pub fn static_query() -> String {
+            format!("SELECT * FROM users ORDER\nBY created_at")
+        }
+        pub fn non_order_by(val: &str) -> String {
+            format!("SELECT * FROM users WHERE orderby = {}", val)
+        }
+    "#;
+    let parsed_safe = ParsedSource::parse(safe_src).expect("parse order_by safe");
+    let safe_findings = audit_app_state_and_order_by(&parsed_safe);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero order_by findings for static/non-ORDER-BY queries, got: {safe_findings:?}"
+    );
+}
