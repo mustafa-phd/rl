@@ -182,7 +182,7 @@ def verify_workspace_primitive_coverage(
             continue
 
         for dep_dir in _iter_local_workspace_path_deps(
-            crate_dir, repo_root, include_dev=False
+            crate_dir, repo_root, include_dev=False, include_build=False
         ):
             shared_name = dep_dir.name
             if _LEVEL_PREFIX_RE.match(shared_name) is not None or shared_name == "rl-snippet-harness":

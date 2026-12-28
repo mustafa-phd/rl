@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
-from typing import List, Optional, Set, Tuple
+from typing import List, Optional, Tuple
 from verifier.core import (
     CT_EQ_HELPER_NAME_RE,
     CodeBlock,
@@ -48,9 +48,11 @@ def verify_constant_time_helper_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*`
-    without `black_box` or `subtle`, and reject short-circuiting `==`/`!=` in positive
-    `verify_hmac*`/`verify_signature*`/`verify_mac*`/`verify_tag*` bodies via `ex-guard-audit`."""
+    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq`/`constant_time_eq_choice`
+    or `ct_select*`/`ct_swap*` without `black_box` or `subtle`, reject short-circuiting `==`/`!=`
+    in positive `verify_hmac*`/`verify_signature*`/`verify_mac*`/`verify_tag*` bodies via
+    `ex-guard-audit`, and reject boolean short-circuiting (`&&`/`||`) between two constant-time
+    equality calls while allowing MAC-first expiry checks (`constant_time_eq(...) && now_unix < expires_at`)."""
     if any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
         ct_code = (
             _strip_rust_file_exemptions(code, rule="ct_helpers")
@@ -72,6 +74,7 @@ def verify_constant_time_helper_guardrails(
             if (
                 loc.startswith(_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX)
                 and finding.get("item_name") == "verify_mac"
+                and finding.get("kind") != "mac_verifier_short_circuit_ct"
                 and "KeyStore" in code
             ):
                 continue

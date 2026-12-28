@@ -123,6 +123,89 @@ def _has_crammed_multi_close_braces(code: str) -> bool:
     return False
 
 
+_L06_02B_DELETE_SAFE_RE = re.compile(r"\bfn\s+delete_deployment_safe\b")
+_L06_02B_AUTH_EXPORT_RE = re.compile(r"\bfn\s+authorize_export\s*(?:<[^>]*>)?\s*\(")
+_L06_02B_BOOL_PARAM_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*:\s*bool\b")
+_L06_02B_CAN_VIEW_RE = re.compile(r"\bfn\s+can_view_object\b")
+_L06_02B_DEPTH_CHECK_RE = re.compile(r"\bdepth\s*>=\s*max_depth\b")
+_L06_02B_VISITED_CHECK_RE = re.compile(r"\b(?:visited[A-Za-z0-9_]*|reachable_subjects)\s*\.\s*contains\s*\(")
+_L06_02B_X_ROLE_HEADER_RE = re.compile(r'"x-role"', re.I)
+
+
+def verify_l06_02b_policy_and_rebac(
+    rel_posix: str,
+    rust_blocks: Sequence[CodeBlock],
+    has_headings: bool,
+    errors: List[str],
+) -> None:
+    """Enforce Level 6.2b `delete_deployment_safe`, `authorize_export`, and ReBAC BFS invariants."""
+    found_delete_safe = False
+    found_can_view = False
+    found_auth_export = False
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        if _L06_02B_DELETE_SAFE_RE.search(masked):
+            found_delete_safe = True
+            for body in extract_all_fn_bodies(code, "delete_deployment_safe"):
+                if _L06_02B_X_ROLE_HEADER_RE.search(body):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        "`delete_deployment_safe` must not authorize via raw `x-role` header; "
+                        "extract a cryptographically verified `VerifiedPrincipal`"
+                    )
+            if "VerifiedPrincipal" not in masked:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`delete_deployment_safe` must require `VerifiedPrincipal` extractor"
+                )
+        m_exp = _L06_02B_AUTH_EXPORT_RE.search(masked)
+        if m_exp:
+            found_auth_export = True
+            depth, pos, n = 1, m_exp.end(), len(masked)
+            while pos < n and depth > 0:
+                depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
+                pos += 1
+            params = masked[m_exp.end() : max(m_exp.end(), pos - 1)]
+            if len(_L06_02B_BOOL_PARAM_RE.findall(params)) >= 2:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`authorize_export` must use typed domain enums/structs rather than raw `bool` parameters"
+                )
+        if _L06_02B_CAN_VIEW_RE.search(masked):
+            found_can_view = True
+            for body in extract_all_fn_bodies(masked, "can_view_object"):
+                depth_matches = list(_L06_02B_DEPTH_CHECK_RE.finditer(body))
+                if not depth_matches:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        "`can_view_object` must enforce `depth >= max_depth` bound"
+                    )
+                    continue
+                for dm in depth_matches:
+                    loop_start = body.rfind("while ", 0, dm.start())
+                    segment = body[max(0, loop_start) : dm.start()]
+                    if not _L06_02B_VISITED_CHECK_RE.search(segment):
+                        errors.append(
+                            f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                            "`can_view_object` must check `visited`/`reachable_subjects.contains(...)` "
+                            "before `depth >= max_depth` so cyclic edges do not trigger false `DepthLimitExceeded`"
+                        )
+                        break
+    if has_headings and not found_delete_safe:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `delete_deployment_safe` snippet"
+        )
+    if has_headings and not found_can_view:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `can_view_object` ReBAC BFS snippet"
+        )
+    if has_headings and not found_auth_export:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing typed `authorize_export` snippet"
+        )
+
+
 def verify_l06_wave10a_guards(
     rel_posix: str,
     file_path: pathlib.Path,

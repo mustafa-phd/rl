@@ -372,6 +372,8 @@ _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/level-09-crypto-pqc/src/",
     "examples/level-20-network-edge/src/",
     "examples/authority-primitives/src/",
+    "examples/media-primitives/src/",
+    "examples/redact-primitives/src/",
     "examples/ttl-store/src/",
     "examples/secret-primitives/src/",
     "exercises/ex-06-web-security/src/",

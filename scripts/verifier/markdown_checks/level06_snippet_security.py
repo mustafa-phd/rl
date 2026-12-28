@@ -19,9 +19,8 @@ from .level06_appendix_guards import (
     verify_l06_06_classify_route_decode, verify_l06_07_owasp_proofs,
 )
 from .level06_wave10a_guards import (
-    is_l05_black_box_target,
-    verify_l05_black_box_disclaimer,
-    verify_l06_wave10a_guards,
+    is_l05_black_box_target, verify_l05_black_box_disclaimer,
+    verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards,
 )
 from verifier.snapshot import snapshot_rel_posix
 
@@ -30,6 +29,7 @@ _L06_01_NAME = "01-authentication-identity-and-ato.md"
 _L06_01B_NAME = "01b-passkeys-argon2id-and-mfa-hardening.md"
 _L06_01C_NAME = "01c-account-recovery-and-enterprise-identity.md"
 _L06_02_NAME = "02-authorization-idor-and-data-exposure.md"
+_L06_02B_NAME = "02b-rbac-abac-rebac-and-policy-engines.md"
 _L06_03_NAME = "03-csrf-clickjacking-cors-and-cswsh.md"
 _L06_04_NAME = "04-injection-xss-file-upload-and-parsing.md"
 _L06_05_NAME = "05-protocol-ssrf-and-request-smuggling.md"
@@ -99,9 +99,7 @@ def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]
 
 
 def _verify_l06_02_actor_verify(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], errors: List[str],
 ) -> None:
     """Ensure `Actor::verify` / `AuthIssuer::verify` fail closed (`Result`/`Option`) and never default to `Role::Member`."""
     found_actor = False
@@ -578,6 +576,8 @@ def verify_level06_snippet_security_guards(
         _verify_l06_02_actor_verify(rel_posix, rust_blocks, errors)
         verify_l06_02_tsv_breakout(rel_posix, rust_blocks, has_headings, errors)
         verify_l06_02_actor_no_raw_admin(rel_posix, rust_blocks, has_headings, errors)
+    elif rel.name == _L06_02B_NAME:
+        verify_l06_02b_policy_and_rebac(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_03_NAME:
         _verify_l06_03_csrf_empty_sid(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_04_NAME:

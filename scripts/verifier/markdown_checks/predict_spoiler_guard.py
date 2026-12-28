@@ -21,6 +21,14 @@ _CHALLENGE_HEADING_RE = re.compile(r"^#{2,3}\s+تحد")
 _H1_OR_H2_RE = re.compile(r"^#{1,2}\s+")
 _SAFETY_COMMENT_START_RE = re.compile(r"^(?://\s*SAFETY\s*:|///\s*#\s*Safety\b)", re.I)
 _PUB_MOD_DECL_RE = re.compile(r"\bpub\s+mod\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_L20_DIR_PREFIX = "level-20-network-edge-and-protocols/"
+_L20_QUIZ_SPOILER_FN_RE = re.compile(r"\bfn\s+(pick_p2c|allows_sys_subscription)\b")
+_L20_SPACED_Q_VALID_RE = re.compile(
+    r"(?:تُ?قبَل\s+المسافات(?:\s+الاختيارية)?\s+حول\s+(?:علامة\s+)?`?=`?|"
+    r"المسافات(?:\s+الاختيارية)?\s+حول\s+`?;`?\s+و`?=`?\s+مسموح|"
+    r"(?:optional\s+)?whitespace\s+around\s+`?=`?\s+(?:in\s+`?q=`?\s+)?is\s+(?:valid|allowed))",
+    re.I,
+)
 
 
 def _allowed_safety_comment_lines(body_lines: List[str], comment_lines: Set[int]) -> Set[int]:
@@ -82,17 +90,36 @@ def verify_predict_section_no_comment_spoilers(
         if DETAILS_CLOSE_TAG_RE.search(s):
             details_depth = max(0, details_depth - 1)
 
+    rel_posix = rel.as_posix()
+    is_l20 = rel_posix.startswith(_L20_DIR_PREFIX)
+    if is_l20:
+        for idx, raw in enumerate(lines, 1):
+            if _L20_SPACED_Q_VALID_RE.search(raw):
+                errors.append(
+                    f"{rel_posix}:{idx}: level20-rfc9110-qvalue lint: RFC 9110 §12.4.2 "
+                    "(`weight = OWS \";\" OWS \"q=\" qvalue`) forbids whitespace around `=` in `q=`; "
+                    "do not claim spaced `q =` syntax is valid"
+                )
+
     if not prompt_lines:
         return
 
-    rel_posix = rel.as_posix()
     for block in extract_fenced_blocks(file_path, text):
         if block.line_no not in prompt_lines:
             continue
         if is_rust_fence_info(block.info):
+            if is_l20 or "//" in block.body or "/*" in block.body:
+                lex = lex_rust2024_via_audit(block.body)
+            else:
+                continue
+            if is_l20:
+                for spoiler_m in _L20_QUIZ_SPOILER_FN_RE.finditer(lex.masked_code):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: predict-spoiler lint: Level 20 prediction "
+                        f"prompt must not leak starter exercise implementation `{spoiler_m.group(1)}`"
+                    )
             if "//" not in block.body and "/*" not in block.body:
                 continue
-            lex = lex_rust2024_via_audit(block.body)
             comment_lines: Set[int] = set()
             for span in lex.comment_spans:
                 comment_text = block.body[span.start : span.end]

@@ -279,6 +279,7 @@ class TestCliOnlyLevel(unittest.TestCase):
         expected_companions = (
             "authority-primitives",
             "graphql-guard-primitives",
+            "media-primitives",
             "token-primitives",
             "ttl-store",
             "redact-primitives",
@@ -288,8 +289,13 @@ class TestCliOnlyLevel(unittest.TestCase):
             repo = pathlib.Path(tmp)
             (repo / "examples" / "level-06-web-security").mkdir(parents=True)
             for name in expected_companions:
-                (repo / "examples" / name).mkdir(parents=True)
+                (repo / "examples" / name / "src").mkdir(parents=True)
             (repo / "examples" / "level-07-unsafe-miri").mkdir(parents=True)
+            (repo / "examples" / "media-primitives" / "src" / "lib.rs").write_text(
+                "/// ```compile_fail,E0451\n/// let _ = media_primitives::ImageDims { width: 1, height: 1 };\n/// ```\n"
+                "pub struct ImageDims { width: u32, height: u32 }\n",
+                encoding="utf-8",
+            )
 
             matched = scoped_level_phase._matching_example_crate_dirs(repo, {"6"})
             matched_names = [p.name for p in matched]
@@ -303,6 +309,18 @@ class TestCliOnlyLevel(unittest.TestCase):
                     name,
                 )
             self.assertNotIn("level-07-unsafe-miri", matched_names)
+
+            from verifier.cargo_checks.compile_fail_doctests import (
+                _collect_and_verify_compile_fail_doctest_pins,
+            )
+
+            dt_errors: list[str] = []
+            scoped_dts = _collect_and_verify_compile_fail_doctest_pins(
+                repo, dt_errors, only_levels={"level-06"}
+            )
+            self.assertEqual(dt_errors, [])
+            self.assertEqual(len(scoped_dts), 1)
+            self.assertIn("media-primitives", str(scoped_dts[0].file_path))
 
 
 if __name__ == "__main__":

@@ -269,14 +269,22 @@ _RETIRED_FOUR_STEP_PHRASING_RE = re.compile(
     r"rigid\s+4-step\s+template|mandatory\s+4-step\s+walkthrough)",
     re.IGNORECASE,
 )
+_RETIRED_15_LINE_CAP_RE = re.compile(r"(?:في\s+15\s+سطر[ًًا]+|15\s+سطر[ًًا]+|(?:hard\s+)?15-line\s+cap)", re.IGNORECASE)
+_UNCHECKED_LEN_AS_U32_RE = re.compile(r"\.len\s*\(\s*\)\s+as\s+u32\b")
 
 
 def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None:
-    """Reject Level 9 prose claiming manual `impl ZeroizeOnDrop` wipes memory on drop
-    or reintroducing retired rigid 4-step template phrasing."""
-    if not rel.startswith(_L09_DIR_PREFIX):
-        return
+    """Reject retired 15-line cap framing in headings/maps, retired 4-step phrasing, and false ZeroizeOnDrop prose."""
+    is_l09 = rel.startswith(_L09_DIR_PREFIX)
     for line_no, line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+        s = line.lstrip()
+        if (s.startswith("#") or "خريطة الدرس" in line) and _RETIRED_15_LINE_CAP_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: level09-retired-15line-cap lint: retired 15-line cap framing "
+                "is disallowed in lesson headings and opening maps"
+            )
+        if not is_l09:
+            continue
         if _RETIRED_FOUR_STEP_PHRASING_RE.search(line):
             errors.append(
                 f"{rel}:{line_no}: level09-retired-4step lint: retired rigid 4-step template "
@@ -295,10 +303,7 @@ def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None
 
 
 def _check_lease_five_gates(
-    rel: str,
-    block: CodeBlock,
-    code_only: str,
-    errors: List[str],
+    rel: str, block: CodeBlock, code_only: str, errors: List[str],
 ) -> None:
     """Ensure `validate_lease` in Level 9 enforces all five temporal gates."""
     for match in _FN_VALIDATE_LEASE_RE.finditer(code_only):
@@ -317,10 +322,7 @@ def _check_lease_five_gates(
 
 
 def _check_kek_handle_privacy(
-    rel: str,
-    block: CodeBlock,
-    code_only: str,
-    errors: List[str],
+    rel: str, block: CodeBlock, code_only: str, errors: List[str],
 ) -> None:
     """Ensure `KekHandle` keeps `slot_id` and `key_version` private in Level 9 snippets."""
     for match in _STRUCT_KEK_HANDLE_RE.finditer(code_only):
@@ -448,6 +450,11 @@ def verify_level09_security_helper_and_vm_invariants(
                 "lifetime check must explicitly enforce `iat < exp` to reject inverted tokens"
             )
         if is_level09:
+            if _UNCHECKED_LEN_AS_U32_RE.search(code_only):
+                errors.append(
+                    f"{rel}:{block.line_no}: level09-checked-len-cast lint: unchecked `.len() as u32` "
+                    "cast is disallowed in Level 9; use `u32::try_from(...len())` instead"
+                )
             _check_lease_five_gates(rel, block, code_only, errors)
             _check_kek_handle_privacy(rel, block, code_only, errors)
             _check_typ_case_insensitive(rel, block, errors)

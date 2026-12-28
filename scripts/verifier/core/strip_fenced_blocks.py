@@ -12,6 +12,16 @@ from .code_block import is_fence_close, parse_fence_open
 from .constants_and_patterns import TEST_ATTR_NAME_RE
 from .is_miri_compile import FN_QUALIFIER_WORDS
 
+LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
+    "authority-primitives",
+    "graphql-guard-primitives",
+    "media-primitives",
+    "redact-primitives",
+    "secret-primitives",
+    "token-primitives",
+    "ttl-store",
+)
+
 
 def has_test_attribute(
     code: str,

@@ -222,6 +222,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.level10_xdp_mmio_guardrails': (
         'verify_ebpf_unchecked_ctx_data_add_guard',
+        'verify_ebpf_verifier_invariants',
         'verify_level10_mmio_bitmask_add_guard',
     ),
     '.level05_wave2_guards': (
