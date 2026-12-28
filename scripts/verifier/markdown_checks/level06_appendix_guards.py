@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, find_struct_pub_fields
+from verifier.core import CodeBlock, extract_all_fn_bodies, find_struct_pub_fields, mask_spans
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
@@ -13,15 +13,13 @@ _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
 _BOOL_PARAM_RE = re.compile(r":[^,)]*\bbool\b")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
-    r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
+    r"\bstruct\s+Actor\s*(?:<[^>]*>)?(?:\s+where\b[^{;]*)?\s*\{[^}]*\badmin\s*:\s*bool\b"
 )
 _L06_07_PROOF_STRUCTS = ("NonRootContainer", "TenantProof", "SupplyChainProof", "HardenedRelease")
 _L06_07_PROOF_STRUCT_SET = frozenset(_L06_07_PROOF_STRUCTS)
 _VERIFY_FN_RE = re.compile(r"\bfn\s+verify\s*(?:<[^>]*>)?\s*\(")
 _JPEG_SOF_CALL_RE = re.compile(r"\b(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\(")
-_JPEG_SOF_DISCARD_RE = re.compile(
-    r"\blet\s+_\s*=\s*(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\("
-)
+_JPEG_SOF_FN_SHADOW_RE = re.compile(r"\bfn\s+(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\b")
 _JPEG_SOF_CLOSURE_SHADOW_RE = re.compile(
     r"\blet\s+(?:mut\s+)?(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*=\s*\|"
 )
@@ -33,56 +31,63 @@ _RAW_OTP_EQ_RE = re.compile(
     r"|\b(?:code|c|otp)\b\s*==\s*&?\b(?:self\.0|self\.expected_otp|expected_otp)(?:\[\.\.\])?"
 )
 _UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
-    r"\bpub\s+fn\s+actor\s*\([^)]*\btid\s*:\s*u64\b"
+    r"\bpub(?:\s*\([^)]*\))?\s+fn\s+actor\s*(?:<[^>]*>)?\s*\([^)]*\btid\s*:\s*u64\b"
 )
+_VALIDATE_UPLOAD_DELEGATE_RE = re.compile(r"\bvalidate_image_upload(?:_with_limits)?\s*\(")
 
 
-def validate_upload_uses_sof_result(code: str) -> bool:
-    """Return True if a SOF parser call in `code` is used rather than discarded or shadowed."""
-    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(code):
-        return False
-    if _JPEG_SOF_DISCARD_RE.search(code):
-        return False
-    if "level_06_web_security::injection" in code and re.search(
-        r"\bvalidate_image_upload(?:_with_limits)?\s*\(", code
-    ):
-        if not re.search(
-            r"\blet\s+_\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*validate_image_upload(?:_with_limits)?\s*\(",
-            code,
-        ):
+def _mask_comment_spans(code: str, comment_spans: Sequence[object]) -> str:
+    return mask_spans(code, ((s.start, s.end) for s in comment_spans))  # type: ignore[attr-defined]
+
+
+def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
+    """Return True if the call at `match` is discarded via `_`/`_x`/tuple/typed `let`, `drop(...)`, or bare `;`."""
+    stmt_start = max(masked.rfind(";", 0, match.start()), masked.rfind("{", 0, match.start()), masked.rfind("}", 0, match.start()))
+    prefix = masked[stmt_start + 1 : match.start()]
+    if re.search(r"\bfn\s+$", prefix) or re.search(r"\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix):
+        return True
+    m_let = re.search(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix)
+    if m_let:
+        pat = m_let.group(1).split(":", 1)[0]
+        bindings = [i for i in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", pat) if i not in ("Some", "Ok", "Err", "mut", "ref")]
+        if bindings and all(i.startswith("_") for i in bindings):
             return True
-    for m in _JPEG_SOF_CALL_RE.finditer(code):
-        prefix = code[max(0, m.start() - 32) : m.start()]
-        if re.search(r"\blet\s+_\s*=\s*$", prefix):
-            continue
-        depth = 1
-        pos = m.end()
-        while pos < len(code) and depth > 0:
-            if code[pos] == "(":
-                depth += 1
-            elif code[pos] == ")":
-                depth -= 1
-            pos += 1
-        tail = code[pos:].lstrip()
-        if tail.startswith(";") or re.match(r"^\.\s*ok\s*\(\s*\)\s*;", tail):
-            if not re.search(r"(?:\blet\s+(?!_\b)[A-Za-z_(]|=\s*$|\breturn\s+$)", prefix):
-                continue
+    depth, pos = 1, match.end()
+    while pos < len(masked) and depth > 0:
+        depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
+        pos += 1
+    tail = masked[pos:].lstrip()
+    if (tail.startswith(";") or re.match(r"^\.\s*ok\s*\(\s*\)\s*;", tail)) and not re.search(r"(?:\blet\s+|=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$|\breturn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)*$)", prefix):
         return True
     return False
 
 
+def validate_upload_uses_sof_result(code: str) -> bool:
+    """Return True if a SOF parser call in `code` is used rather than discarded or shadowed."""
+    masked = lex_rust2024_via_audit(code).masked_code
+    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked):
+        return False
+    if any(_JPEG_SOF_FN_SHADOW_RE.search(body) for body in extract_all_fn_bodies(masked, "validate_upload")):
+        return False
+    if "level_06_web_security::injection" in masked:
+        for m in _VALIDATE_UPLOAD_DELEGATE_RE.finditer(masked):
+            if not _call_result_is_discarded(masked, m):
+                return True
+    return any(not _call_result_is_discarded(masked, m) for m in _JPEG_SOF_CALL_RE.finditer(masked))
+
+
 def verify_l06_04_upload_anti_regressions(
-    rel_posix: str,
-    line_no: int,
-    code: str,
-    errors: List[str],
+    rel_posix: str, line_no: int, code: str, errors: List[str],
 ) -> None:
-    """Reject local `jpeg_sof_dims` closure shadowing and 4-byte PNG prefix checks in Lesson 6.4."""
-    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(code):
+    """Reject local `jpeg_sof_dims` closure/fn shadowing and 4-byte PNG prefix checks in Lesson 6.4."""
+    masked = lex_rust2024_via_audit(code).masked_code
+    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked) or any(
+        _JPEG_SOF_FN_SHADOW_RE.search(b) for b in extract_all_fn_bodies(masked, "validate_upload")
+    ):
         errors.append(
             f"{rel_posix}:{line_no}: level06-snippet-security lint: "
             "`validate_upload` must not shadow `jpeg_sof_dims`/`parse_jpeg_sof`/`scan_jpeg_sof` "
-            "with a local fixed-offset closure"
+            "with a local closure or nested function"
         )
     if _PNG_4BYTE_PREFIX_RE.search(code):
         errors.append(
@@ -283,8 +288,10 @@ def _fn_has_bool_param(code: str, fn_re: re.Pattern[str]) -> bool:
 
 
 def _has_logical_or_disjunction(expr: str) -> bool:
-    """Return True if `expr` contains a logical `||` disjunction outside literals/comments and `!(...)`."""
-    n, i, neg_depth, neg_stack = len(expr), 0, 0, []
+    """Return True if `expr` contains `||` or bitwise `|` disjunction outside literals/comments, `!(...)`, and `matches!(...)`."""
+    n, i, neg_depth, matches_depth = len(expr), 0, 0, 0
+    neg_stack: List[bool] = []
+    matches_stack: List[bool] = []
     while i < n:
         nxt = _skip_rust_literal_or_comment(expr, i)
         if nxt != i:
@@ -292,13 +299,21 @@ def _has_logical_or_disjunction(expr: str) -> bool:
             continue
         ch = expr[i]
         if ch == "(":
-            is_neg = expr[:i].rstrip().endswith("!")
+            before = expr[:i].rstrip()
+            is_neg = before.endswith("!")
+            is_matches = before.endswith("matches!")
             neg_stack.append(is_neg)
+            matches_stack.append(is_matches)
             neg_depth += int(is_neg)
+            matches_depth += int(is_matches)
         elif ch == ")" and neg_stack:
             neg_depth = max(0, neg_depth - int(neg_stack.pop()))
+            matches_depth = max(0, matches_depth - int(matches_stack.pop()))
         elif expr.startswith("||", i) and neg_depth == 0:
             return True
+        elif ch == "|" and neg_depth == 0 and matches_depth == 0:
+            if not (i + 1 < n and expr[i + 1] == "|") and not (i > 0 and expr[i - 1] == "|"):
+                return True
         i += 1
     return False
 
@@ -327,28 +342,23 @@ def _predicate_excludes_forbidden_cookie_octets(predicate: str) -> bool:
 
 
 def verify_l06_01c_cookie_octet(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Enforce RFC 6265 `cookie-octet` allowlist (excluding `:`) in Lesson 6.1c `rot`."""
     found_rot = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
-        if not re.search(r"\bfn\s+rot\b", code):
+        lex = lex_rust2024_via_audit(block.body)
+        if not re.search(r"\bfn\s+rot\b", lex.masked_code):
             continue
         found_rot = True
-        if not _has_strict_cookie_octet_guard(code):
+        if not _has_strict_cookie_octet_guard(lex.masked_code, _mask_comment_spans(block.body, lex.comment_spans)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, "
                 "excluding `:`, `\"`, `,`, `;`, `\\`)"
             )
     if has_headings and not found_rot:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rot(` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rot(` snippet")
 
 
 def verify_l06_02_tsv_breakout(
@@ -375,18 +385,20 @@ def verify_l06_02_tsv_breakout(
         )
 
 
-def _has_strict_cookie_octet_guard(code: str) -> bool:
+def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bool:
     """Return True if `code` enforces RFC 6265 cookie-octet allowlist (excluding `:`, `"`, `,`, `;`, `\\`)."""
-    if _COOKIE_OCTET_GUARD_RE.search(code):
+    if raw_code is None:
+        lex = lex_rust2024_via_audit(code)
+        masked, raw = lex.masked_code, _mask_comment_spans(code, lex.comment_spans)
+    else:
+        masked, raw = code, raw_code
+    if _COOKIE_OCTET_GUARD_RE.search(masked):
         return True
-    broad_matches = list(_COOKIE_OCTET_BROAD_RANGE_RE.finditer(code))
+    broad_matches = list(_COOKIE_OCTET_BROAD_RANGE_RE.finditer(masked))
     if not broad_matches:
         return False
-    # Require explicit exclusion of all 5 RFC 6265 forbidden octets inside each 0x21..=0x7E predicate.
     return all(
-        _predicate_excludes_forbidden_cookie_octets(
-            _extract_cookie_octet_predicate(code, m.start(), m.end())
-        )
+        _predicate_excludes_forbidden_cookie_octets(_extract_cookie_octet_predicate(raw, m.start(), m.end()))
         for m in broad_matches
     )
 
@@ -466,22 +478,20 @@ def verify_l06_01b_passkey_status(
 
 
 def verify_l06_01c_rotate_ok_part(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Require `rotate_or_revoke` to validate RFC 6265 cookie-octets via `ok_part` and hash validators, or delegate to `RememberMeStore`."""
     found_rotate = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        lex = lex_rust2024_via_audit(block.body)
+        code = lex.masked_code
         if "level_06_web_security::modern_auth" in code and "RememberMeStore" in code:
             found_rotate = True
             continue
         if not re.search(r"\bfn\s+rotate_or_revoke\b", code):
             continue
         found_rotate = True
-        if "ok_part(" not in code or not _has_strict_cookie_octet_guard(code):
+        if "ok_part(" not in code or not _has_strict_cookie_octet_guard(code, _mask_comment_spans(block.body, lex.comment_spans)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`rotate_or_revoke` must validate inputs with RFC 6265 `ok_part` cookie-octet allowlist "
@@ -493,21 +503,16 @@ def verify_l06_01c_rotate_ok_part(
                 "`rotate_or_revoke` must compare and rotate hashed validators via `digest(...)`"
             )
     if has_headings and not found_rotate:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `rotate_or_revoke` or `RememberMeStore` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `rotate_or_revoke` or `RememberMeStore` snippet")
 
 
 def verify_l06_02_actor_no_raw_admin(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Reject forgeable `Actor { admin: bool }` and require `is_admin()`/`Role::Admin` in Lesson 6.2."""
     found_fetch = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if _UNAUTH_ACTOR_TID_CTOR_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -527,9 +532,7 @@ def verify_l06_02_actor_no_raw_admin(
                     "`fetch_invoice` must check `is_admin()` or `Role::Admin` instead of raw `admin: bool`"
                 )
     if has_headings and not found_fetch:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fetch_invoice` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fetch_invoice` snippet")
 
 
 def verify_l06_06_classify_route_decode(

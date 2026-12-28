@@ -27,11 +27,11 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.crate_id_for': (
         '_RS_BATCH_CHECKS', '_SNAPSHOT_AST_FINDINGS_CACHE', '_SNAPSHOT_CRATE_ID_CACHE',
-        '_SNAPSHOT_EXERCISE_CACHE', '_SNAPSHOT_LEX_CACHE', '_SNAPSHOT_SYMBOL_INDEX_CACHE',
-        '_SNIPPET_SECURITY_CHECKS', '_adapt_lex_result', '_canonical_cache_key',
-        '_decode_item_symbols', '_decode_symbol_index', '_ensure_snapshot_rs_batch',
-        '_lex_rust2024_standalone', '_make_masked_self_lex', 'crate_id_for_rs_path',
-        'prewarm_snapshot_snippets',
+        '_SNAPSHOT_EXERCISE_CACHE', '_SNAPSHOT_LEX_CACHE', '_SNAPSHOT_RS_BATCH_DONE',
+        '_SNAPSHOT_SYMBOL_INDEX_CACHE', '_SNIPPET_SECURITY_CHECKS', '_adapt_lex_result',
+        '_canonical_cache_key', '_decode_item_symbols', '_decode_symbol_index',
+        '_ensure_snapshot_rs_batch', '_lex_rust2024_standalone', '_make_masked_self_lex',
+        'crate_id_for_rs_path', 'prewarm_snapshot_snippets',
     ),
     '.lex_rust2024_via': (
         '_audit_ast_checks_standalone', '_filter_cached_findings',

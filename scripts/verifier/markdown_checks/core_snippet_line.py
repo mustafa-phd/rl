@@ -16,7 +16,11 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
+from verifier.snapshot import (
+    is_course_lesson_path,
+    is_extended_teaching_markdown_path,
+    snapshot_rel_posix,
+)
 
 from .short_fn_main import (
     _HORIZONTAL_RULE_LINE_RE, _LEVEL06_CURL_STEP_HEADING_RE, _OPTIONAL_APPENDIX_HEADING_RE,
@@ -32,6 +36,9 @@ _STEP1_ANALOGY_PREFIX_RE = re.compile(
 )
 _STEP1_MIN_CORE_ARABIC_WORDS = 6
 _STEP1_MIN_NON_CORE_ARABIC_WORDS = 3
+_WALKTHROUGH_BACKTICK_RE = re.compile(r"`([^`]+)`")
+_WALKTHROUGH_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_WALKTHROUGH_MIN_ARABIC_WORDS_BEFORE_FENCE = 7
 
 
 def verify_core_snippet_line_cap(
@@ -50,7 +57,7 @@ def verify_core_snippet_line_cap(
     if max_non_empty_lines <= 0:
         return
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
     prose_lines = list(strip_fenced_blocks_for_links(text))
@@ -87,7 +94,7 @@ def verify_per_section_four_step_flow(
     """Verify every main-body `## ` teaching section across all course tracks introduces concept
     prose before its first Rust snippet (rejecting divider/comment/blockquote-only headers)."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -150,16 +157,27 @@ def verify_per_section_four_step_flow(
                 )
 
 
+def _prose_references_code_concept(prose_text: str, code_body: str) -> bool:
+    """Return True if backticked inline code in `prose_text` references any identifier from `code_body`."""
+    code_idents = set(_WALKTHROUGH_IDENT_RE.findall(code_body))
+    if not code_idents:
+        return True
+    for m in _WALKTHROUGH_BACKTICK_RE.finditer(prose_text):
+        if code_idents.intersection(_WALKTHROUGH_IDENT_RE.findall(m.group(1))):
+            return True
+    return False
+
+
 def verify_post_code_walkthroughs(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Require a post-code Arabic walkthrough after every positive main-body and appendix Rust block
-    instead of jumping directly to the next Markdown heading or fenced code block."""
+    """Require a substantive post-code Arabic walkthrough after every positive main-body and appendix
+    Rust block instead of jumping directly to the next heading/fence or using a trivial transition."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -177,27 +195,48 @@ def verify_post_code_walkthroughs(
         expectation, _ = classify_block(block)
         if expectation in ("compile_fail", "runtime_fail"):
             continue
-        next_nonempty = None
+        prose_between: List[str] = []
+        boundary: Optional[str] = None
         for idx in range(block.end_line, len(lines)):
             st = lines[idx].strip()
             if not st or st.startswith("<!--") or _HORIZONTAL_RULE_LINE_RE.fullmatch(st):
                 continue
-            next_nonempty = st
-            break
-        if next_nonempty is not None and (
-            next_nonempty.startswith("#")
-            or next_nonempty.startswith("```")
-            or next_nonempty.startswith("~~~")
-        ):
-            if next_nonempty.startswith("#") and _LEVEL06_CURL_STEP_HEADING_RE.match(next_nonempty):
-                continue
-            in_appendix = appendix_line_no is not None and block.line_no >= appendix_line_no
-            scope = "appendix" if in_appendix else "main-body"
-            target_kind = "heading" if next_nonempty.startswith("#") else "code block"
-            errors.append(
-                f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: {scope} Rust block "
-                f"jumps directly to the next {target_kind} without an Arabic walkthrough"
-            )
+            if (
+                st.startswith("#")
+                or st.startswith("```")
+                or st.startswith("~~~")
+                or st.lower().startswith(("<details", "</details"))
+            ):
+                boundary = st
+                break
+            prose_between.append(st)
+        in_appendix = appendix_line_no is not None and block.line_no >= appendix_line_no
+        scope = "appendix" if in_appendix else "main-body"
+        if not prose_between:
+            if boundary is not None and (
+                boundary.startswith("#")
+                or boundary.startswith("```")
+                or boundary.startswith("~~~")
+            ):
+                if boundary.startswith("#") and _LEVEL06_CURL_STEP_HEADING_RE.match(boundary):
+                    continue
+                target_kind = "heading" if boundary.startswith("#") else "code block"
+                errors.append(
+                    f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: {scope} Rust block "
+                    f"jumps directly to the next {target_kind} without an Arabic walkthrough"
+                )
+            continue
+        if boundary is not None and (boundary.startswith("```") or boundary.startswith("~~~")):
+            joined = " ".join(prose_between)
+            ar_words = len(_STEP1_ARABIC_WORD_RE.findall(joined))
+            has_ref = _prose_references_code_concept(joined, block.body)
+            if len(prose_between) == 1 and ar_words < _WALKTHROUGH_MIN_ARABIC_WORDS_BEFORE_FENCE and not has_ref:
+                errors.append(
+                    f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: {scope} Rust block "
+                    f"is followed only by a trivial one-line transition ({ar_words} Arabic words, no "
+                    "code-concept reference) before the next code block; add a substantive Arabic "
+                    "walkthrough explaining identifiers from the snippet"
+                )
 
 
 def verify_main_body_table_lead_ins(
@@ -360,7 +399,7 @@ def verify_appendix_snippet_guardrails(
     """Enforce appendix anti-golfing (zero jammed multi-statement lines) and an optional
     line cap (`max_lines > 0`) across all course tracks."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
     prose_lines = list(strip_fenced_blocks_for_links(text))

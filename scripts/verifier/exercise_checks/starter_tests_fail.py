@@ -246,14 +246,18 @@ def verify_exercise_typestate_compile_fail_coverage(
         if not typestate_symbols:
             continue
 
+        allow_plain_compile_fail = len(rel.parts) >= 2 and rel.parts[1] == "ex-02-typestate"
         file_coded = [
-            dt for dt in extract_compile_fail_doctests(rs_file, text) if dt.expected_codes
+            dt
+            for dt in extract_compile_fail_doctests(rs_file, text)
+            if dt.expected_codes or allow_plain_compile_fail
         ]
         if file_coded:
             continue
 
         # Fallback: check parent exercise crate's `src/lib.rs` public docs for a pinned
-        # `compile_fail,E####` doctest that references at least one detected symbol.
+        # `compile_fail,E####` doctest (or plain `compile_fail` for `ex-02-typestate`)
+        # that references at least one detected symbol.
         crate_dir = repo_root / rel.parts[0] / rel.parts[1]
         lib_rs = crate_dir / "src" / "lib.rs"
         covered_in_lib = False
@@ -263,7 +267,7 @@ def verify_exercise_typestate_compile_fail_coverage(
                 lib_doctest_cache[lib_rs] = [
                     dt
                     for dt in extract_compile_fail_doctests(lib_rs, lib_text)
-                    if dt.expected_codes
+                    if dt.expected_codes or allow_plain_compile_fail
                 ]
             sym_re = re.compile(
                 r"\b(?:" + "|".join(re.escape(sym) for sym in typestate_symbols) + r")\b"

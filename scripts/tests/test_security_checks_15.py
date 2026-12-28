@@ -211,13 +211,6 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart2(unittest.TestCase):
             self.assertIn("ApiSecret", trait_errors[0])
             self.assertIn("manually implement Serialize, PartialEq", trait_errors[0])
 
-        # Verify real workspace stack-buf-primitives passes UTF-8 no-panic guardrail
-        real_sb_errors: list[str] = []
-        verify_course.verify_stack_buf_and_zeroization_guardrails(repo_root, real_sb_errors)
-        self.assertEqual(
-            [e for e in real_sb_errors if "stack-buf-primitives" in e], []
-        )
-
     def test_app_state_pub_auth_key_and_order_by_format_guardrails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

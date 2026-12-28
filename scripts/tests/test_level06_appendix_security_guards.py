@@ -617,6 +617,109 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         errs_jpeg = _check("04-injection-xss-file-upload-and-parsing.md", bad_jpeg)
         self.assertTrue(any("l == 0" in e or ">= 2" in e for e in errs_jpeg), errs_jpeg)
 
+    def test_wave29a_12_level06_regex_bypasses_and_safe_controls(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import (
+            _has_strict_cookie_octet_guard,
+            validate_upload_uses_sof_result,
+        )
+        from verifier.security_checks.typestate_sealed_rules import verify_sealed_typestate_extra_rules
+
+        # 1-4: validate_upload_uses_sof_result discards, shadows, and string spoofing
+        for bad_upload in (
+            "fn validate_upload(b: &[u8]) { let _dims = jpeg_sof_dims(b); }",
+            "fn validate_upload(b: &[u8]) { drop(jpeg_sof_dims(b)); }",
+            "fn validate_upload(b: &[u8]) { let (_) = jpeg_sof_dims(b); }",
+            "fn validate_upload(b: &[u8]) { let _: Option<(u32, u32)> = jpeg_sof_dims(b); }",
+            "fn validate_upload(b: &[u8]) { let (_w, _h) = jpeg_sof_dims(b).unwrap(); }",
+            "fn validate_upload(b: &[u8]) { fn jpeg_sof_dims(_: &[u8]) -> (u32, u32) { (1, 1) } let d = jpeg_sof_dims(b); let _ = d; }",
+            'fn validate_upload(_b: &[u8]) { let _ = "let d = jpeg_sof_dims(b);"; }',
+        ):
+            self.assertFalse(validate_upload_uses_sof_result(bad_upload), bad_upload)
+        self.assertTrue(
+            validate_upload_uses_sof_result(
+                "fn validate_upload(b: &[u8]) -> Option<(u32, u32)> { let (w, h) = jpeg_sof_dims(b)?; Some((w, h)) }"
+            )
+        )
+
+        # 5-6: single bitwise `|` on bool and string-literal spoofing in cookie-octet guard
+        self.assertFalse(
+            _has_strict_cookie_octet_guard(
+                'fn rot(s: &str) -> bool { s.bytes().all(|b| (0x21..=0x7E).contains(&b) | !b":\\",;\\\\".contains(&b)) }'
+            )
+        )
+        self.assertFalse(
+            _has_strict_cookie_octet_guard(
+                'fn rot(_s: &str) -> bool { let _ = "0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E"; true }'
+            )
+        )
+        self.assertTrue(
+            _has_strict_cookie_octet_guard(
+                'fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E) && !matches!(b, b\':\' | b\'"\' | b\',\' | b\';\' | b\'\\\\\')) }'
+            )
+        )
+
+        # 7-8: Actor<T> where clause + pub(crate) fn actor(tid: u64)
+        bad_actor = (
+            "```rust\n"
+            "pub struct Actor<T> where T: Copy { pub id: T, admin: bool }\n"
+            "pub(crate) fn actor(tid: u64) -> Actor<u64> { Actor { id: tid, admin: false } }\n"
+            "```\n"
+        )
+        errs_actor = _check("02-authorization-idor-and-data-exposure.md", bad_actor)
+        self.assertTrue(any("admin: bool" in e for e in errs_actor), errs_actor)
+        self.assertTrue(any("pub fn actor(tid: u64)" in e for e in errs_actor), errs_actor)
+
+        # 9-10: AuthIssuer() empty tuple struct & .trim_start()/.trim_end()
+        errs_empty_issuer = _check(
+            "02-authorization-idor-and-data-exposure.md",
+            "```rust\npub struct AuthIssuer();\n```\n",
+        )
+        self.assertTrue(any("AuthIssuer" in e for e in errs_empty_issuer), errs_empty_issuer)
+
+        errs_trim = _check(
+            "05-protocol-ssrf-and-request-smuggling.md",
+            "```rust\nfn check_h1_framing(raw: &str) -> &str { raw.trim_start().trim_end() }\n```\n",
+        )
+        self.assertTrue(any("trim" in e.lower() or "ows" in e.lower() for e in errs_trim), errs_trim)
+
+        # 11-12: Result<Session<Primary>>, u16::from_str, string-literal "ConstantTimeEq" in rot
+        errs_primary = _check(
+            "01-authentication-identity-and-ato.md",
+            "```rust\npub(crate) fn primary() -> Result<Session<Primary>, ()> { Err(()) }\n```\n",
+        )
+        self.assertTrue(any("Session<Primary>" in e for e in errs_primary), errs_primary)
+
+        errs_from_str = _check(
+            "05-protocol-ssrf-and-request-smuggling.md",
+            "```rust\nfn parse_authority(raw: &str) -> Result<u16, ()> { u16::from_str(raw).map_err(|_| ()) }\n```\n",
+        )
+        self.assertTrue(any("parse_authority" in e for e in errs_from_str), errs_from_str)
+
+        errs_rot_spoof = _check(
+            "01c-account-recovery-and-enterprise-identity.md",
+            '```rust\nfn rot(a: &[u8], b: &[u8]) -> bool { let _ = "ConstantTimeEq"; a.len() == b.len() }\n```\n',
+        )
+        self.assertTrue(any("ConstantTimeEq" in e for e in errs_rot_spoof), errs_rot_spoof)
+
+        # Order<S> with trailing where clause or inline generic bounds
+        for bad_order in (
+            "pub struct Order<S>(pub S) where S: Copy;",
+            "pub struct Order<S: Copy>(pub S);",
+            "pub struct Order<S: From<u8>>(pub S);",
+        ):
+            errs_ord: list[str] = []
+            verify_sealed_typestate_extra_rules(bad_order, bad_order, "demo.rs:1", errs_ord)
+            self.assertTrue(any("Order" in e for e in errs_ord), f"missed {bad_order}: {errs_ord}")
+
+        good_order = (
+            "mod sealed { pub trait Sealed {} }\n"
+            "pub trait State: sealed::Sealed {}\n"
+            "pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);\n"
+        )
+        errs_good_ord: list[str] = []
+        verify_sealed_typestate_extra_rules(good_order, good_order, "demo.rs:1", errs_good_ord)
+        self.assertEqual(errs_good_ord, [])
+
 
 if __name__ == "__main__":
     unittest.main()

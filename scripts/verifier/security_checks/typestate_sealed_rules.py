@@ -23,11 +23,11 @@ _UNSEALED_CAN_RW_TRAIT_RE = re.compile(
 )
 _SEALED_SUPERTRAIT_RE = re.compile(r":\s*(?:[A-Za-z_]\w*::)*Sealed\b")
 _UNSEALED_ORDER_TUPLE_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>([^{;(]*)\(([^)]*)\)\s*;",
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<((?:[^<>]|<[^<>]*>)+)>\s*\(([^)]*)\)([^{;(]*);",
     re.S,
 )
 _UNSEALED_ORDER_BRACE_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>([^{;(]*)\{"
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<((?:[^<>]|<[^<>]*>)+)>([^{;(]*)\{"
 )
 _PUB_FIELD_IN_BRACE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[A-Za-z_]\w*\s*:")
 
@@ -88,7 +88,7 @@ def verify_sealed_typestate_extra_rules(
         )
 
     for ord_m in _UNSEALED_ORDER_TUPLE_RE.finditer(masked):
-        generics_inner, where_tail, inner = ord_m.group(1), ord_m.group(2), ord_m.group(3)
+        generics_inner, inner, where_tail = ord_m.group(1), ord_m.group(2), ord_m.group(3)
         if (
             "PhantomData" not in inner
             or re.search(r"\bpub\b", inner)

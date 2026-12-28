@@ -416,8 +416,12 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                 "<details>\n<summary>Collapsed</summary>\n\n"
                 f"```rust\n{long_body}\n```\n\n</details>\n"
             )
+            default_errs: list[str] = []
+            verify_core_snippet_line_cap(md, doc, root, default_errs)
+            self.assertEqual(default_errs, [], default_errs)
+
             errs: list[str] = []
-            verify_core_snippet_line_cap(md, doc, root, errs)
+            verify_core_snippet_line_cap(md, doc, root, errs, max_non_empty_lines=15)
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(all("core-snippet-cap lint" in e for e in errs), errs)
 
@@ -500,12 +504,13 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                     if not blk.info_tokens or blk.info_tokens[0] != "rust":
                         continue
                     lines = blk.body.splitlines()
-                    non_blank = [ln for ln in lines if ln.strip()]
-                    self.assertLessEqual(
-                        len(non_blank),
-                        DEFAULT_MAX_RUST_BLOCK_LINES,
-                        f"{md.name}:{blk.line_no} has {len(non_blank)} non-blank lines",
-                    )
+                    if DEFAULT_MAX_RUST_BLOCK_LINES > 0:
+                        non_blank = [ln for ln in lines if ln.strip()]
+                        self.assertLessEqual(
+                            len(non_blank),
+                            DEFAULT_MAX_RUST_BLOCK_LINES,
+                            f"{md.name}:{blk.line_no} has {len(non_blank)} non-blank lines",
+                        )
                     for idx, ln in enumerate(lines, start=blk.line_no + 1):
                         self.assertLessEqual(
                             len(ln),
