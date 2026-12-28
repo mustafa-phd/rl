@@ -486,7 +486,7 @@ assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed
 - **الترويسة والسياسة والتوقيع (`jwt/`):** تفحص [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) (`SafeJwtHeader`) الترويسة مرةً واحدة، وتضبط [`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) (`JwtHeaderPolicy`) سياسات الخوارزميات، وتتحقّق [`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) (`verify_jwt_hs256`) من التوقيع.
 - **المطالبات المملوكة والمستعارة:** تفصل [`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) (`JwtClaims`) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) (`JwtClaimsRef`) فحص النوافذ الزمنية والجمهور عن تحليل الترويسة.
 
-تبدأ البوابات الثلاث الأولى في `check_bounds` برفض النافذة المنقلبة (`Inverted`) والإصدار المستقبلي (`Future`) وانتهاء الصلاحية (`Expired`) بحساب مشبَع على `LeaseWindow<'a>`:
+نبدأ بتمثيل نافذة العقد الزمني في `LeaseWindow<'a>` لكشف أي نافذة مقلوبة (`iat >= exp` أو `nbf >= exp`) بصفر تخصيص إضافي:
 
 ```rust,lib
 pub struct LeaseWindow<'a> {
@@ -506,28 +506,7 @@ impl LeaseWindow<'_> {
 1. يجمع `LeaseWindow<'a>` هوية صاحب الرمز `principal` مع طوابع الزمن الثلاثة (`iat`، `nbf`، `exp`) كمرجع بصفر تخصيص إضافي.
 2. تكشف `is_inverted` فورًا أي نافذة زمنية مقلوبة (`iat >= exp` أو `nbf >= exp`) قبل مقارنة الوقت الحالي `t`.
 
-وفوق هذه البوابة، تفحص `check_bounds` الحدود الثلاثة (النافذة المقلوبة، والإصدار المستقبلي، وانتهاء الصلاحية) بحساب مشبَع يمنع الفيضان:
-
-```rust,lib
-pub enum LeaseErr {
-    Inverted,
-    Future,
-    Expired,
-}
-pub fn check_bounds<'a>(
-    p: &'a str, iat: u64, nbf: Option<u64>, exp: u64, t: u64, s: u64,
-) -> Result<&'a str, LeaseErr> {
-    (nbf.is_none_or(|n| n < exp) && iat < exp).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (iat <= t.saturating_add(s)).then_some(()).ok_or(LeaseErr::Future)?;
-    (t < exp.saturating_add(s)).then_some(p).ok_or(LeaseErr::Expired)
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تفحص `check_bounds` أولًا أي نافذة مقلوبة (`nbf >= exp` أو `iat >= exp`) فترفضها بخطأ `LeaseErr::Inverted`.
-2. ترفض الدالة بعدها الإصدار المستقبلي (`iat > t.saturating_add(s)` بخطأ `LeaseErr::Future`) وانتهاء الصلاحية (`t >= exp.saturating_add(s)` بخطأ `LeaseErr::Expired`) قبل إرجاع `p` بصفر تخصيص إضافي.
-
-وتجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) في مسار تحقق واحد قابل للتشغيل:
+وفوق هذه البوابة، تجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع يمنع الفيضان:
 
 ```rust,lib
 pub enum LeaseErr {

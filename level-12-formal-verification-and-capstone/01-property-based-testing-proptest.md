@@ -83,14 +83,14 @@ println!("roundtrip & idempotence properties verified");
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
-use level_12_verification::{decode_u32, encode_u32, normalize_spaces};
 use proptest::prelude::*;
-fn boundary_u32() -> impl Strategy<Value = u32> {
+pub fn boundary_u32() -> impl Strategy<Value = u32> {
     prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]
 }
 proptest! {
     #[test]
     fn roundtrip_and_slug(x in boundary_u32(), s in "[a-zA-Z0-9_ \\t-]{0,32}") {
+        use level_12_verification::{decode_u32, encode_u32, normalize_spaces};
         prop_assert_eq!(decode_u32(encode_u32(x)), x);
         let once = normalize_spaces(&s);
         prop_assert_eq!(normalize_spaces(&once), once);
@@ -421,20 +421,20 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 
 *(التنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`)*:
 
-```rust
-// [خارجي: يتطلب تعريف enum Op من القسم 3 أعلاه]
+```rust,lib
+pub enum Op {
+    Push(u8),
+    Pop,
+}
 pub fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut buf, mut head, mut len, mut model) = ([0; N], 0, 0, std::collections::VecDeque::new());
+    let (mut buf, mut h, mut len, mut m) = ([0; N], 0, 0, std::collections::VecDeque::new());
     for op in ops {
         if let &Op::Push(v) = op && len < N {
-            buf[(head + len) % N] = v;
-            len += 1;
-            model.push_back(v);
+            (buf[(h + len) % N], len, ()) = (v, len + 1, m.push_back(v));
         } else if matches!(op, Op::Pop) && len > 0 {
-            assert_eq!(Some(buf[head]), model.pop_front());
-            (head, len) = ((head + 1) % N, len - 1);
+            (h, len, ()) = ((h + 1) % N, len - 1, assert_eq!(Some(buf[h]), m.pop_front()));
         }
-        assert_eq!(len, model.len());
+        assert_eq!(len, m.len());
     }
 }
 ```

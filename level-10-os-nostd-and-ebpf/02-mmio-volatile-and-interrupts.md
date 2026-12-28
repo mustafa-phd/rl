@@ -583,14 +583,14 @@ impl CanWrite for RwCell {}
 
 ```rust,lib
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::mmio::{CanRead, CanWrite};
+use level_10_nostd::mmio::{Readable, Writable};
 pub struct HwCell<T, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);
 impl<T: Copy, M> HwCell<T, M> {
-    pub fn load(&self) -> T where M: CanRead {
+    pub fn load(&self) -> T where M: Readable {
         // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
         unsafe { core::ptr::read_volatile(self.0.get()) }
     }
-    pub fn store(&mut self, val: T) where M: CanWrite {
+    pub fn store(&mut self, val: T) where M: Writable {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
         unsafe { core::ptr::write_volatile(self.0.get(), val) }
     }
@@ -598,8 +598,8 @@ impl<T: Copy, M> HwCell<T, M> {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يربط `PhantomData<fn() -> M>` وضع الوصول `M` بالهيكل دون زيادة حجمه بايتًا واحدًا، وتقيّد `where M: CanRead` و`where M: CanWrite` القراءة والكتابة وقت الترجمة.
-2. تنفّذ `load` و`store` القراءة والكتابة المتطايرة فوق `UnsafeCell<T>`، بينما تجمع `update(&mut self, f: impl FnOnce(T) -> T)` بينهما لدورة القراءة-التعديل-الكتابة على سجلّات `CanRead + CanWrite` فقط كما في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`).
+1. يربط `PhantomData<fn() -> M>` وضع الوصول `M` بالهيكل دون زيادة حجمه بايتًا واحدًا، وتقيّد `where M: Readable` و`where M: Writable` المستوردتان من `level_10_nostd::mmio` القراءة والكتابة وقت الترجمة.
+2. تنفّذ `load` و`store` القراءة والكتابة المتطايرة فوق `UnsafeCell<T>`، بينما تجمع `update(&mut self, f: impl FnOnce(T) -> T)` بينهما لدورة القراءة-التعديل-الكتابة على سجلّات `Readable + Writable` فقط كما في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`).
 
 ### 4. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
 

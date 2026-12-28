@@ -417,7 +417,7 @@ fn main() -> Result<(), &'static str> {
 
 ```rust
 fn post_quantum_symmetric_bits(classical_bits: u32) -> u32 {
-    classical_bits / 2 // خوارزمية غروفر تخفض البحث من 2^n إلى 2^(n/2)
+    classical_bits / 2
 }
 
 println!(
@@ -430,7 +430,7 @@ println!(
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`AES-128 -> 64-bit, AES-256 -> 128-bit`**؛ لذلك يظل `AES-256` (و `ChaCha20-Poly1305`) آمنًا كمّيًا بينما ينخفض `AES-128` نظريًا إلى `64-bit`.
+سيطبع **`AES-128 -> 64-bit, AES-256 -> 128-bit`**؛ لأن خوارزمية غروفر تخفض تعقيد البحث من $2^n$ إلى $2^{n/2}$ (نصف عدد البتّات)، لذلك يظل `AES-256` (و `ChaCha20-Poly1305`) آمنًا كمّيًا بينما ينخفض `AES-128` نظريًا إلى `64-bit`.
 
 </details>
 
