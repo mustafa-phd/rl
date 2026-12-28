@@ -58,11 +58,12 @@ fn paseto_into_rejects_undersized_buffers_and_never_writes_before_mac() {
             footer,
             assertion,
             &mut tok_buf[..tok_len - 1],
-        ),
-        Err(PrimitiveError::OutputBufferTooSmall {
+        )
+        .unwrap_err(),
+        PrimitiveError::OutputBufferTooSmall {
             required: tok_len,
             actual: tok_len - 1,
-        })
+        }
     );
 
     // إعادة الختم ثم التحقق من أن فشل MAC لا يكتب أي بايت في plaintext_out أو footer_out
@@ -79,7 +80,13 @@ fn paseto_into_rejects_undersized_buffers_and_never_writes_before_mac() {
     let mut pt_out = [0xA5u8; 64];
     let mut footer_out = [0x5Au8; 32];
     assert_eq!(
-        open_paseto_v4_local_into(&key, tok, b"tenant=evil", &mut pt_out, &mut footer_out),
+        open_paseto_v4_local_into(
+            &key,
+            tok.expose_secret(),
+            b"tenant=evil",
+            &mut pt_out,
+            &mut footer_out,
+        ),
         Err(PrimitiveError::PasetoDecryptionFailed)
     );
     assert!(pt_out.iter().all(|&b| b == 0xA5));
@@ -117,9 +124,14 @@ fn paseto_into_exercises_exact_stack_boundaries_and_heap_spillover() {
         )
         .expect("seal_paseto_v4_local_into must succeed across stack/heap boundary");
 
-        let (opened_pt, opened_footer) =
-            open_paseto_v4_local_into(&key, tok, b"boundary-check", &mut pt_out, &mut footer_out)
-                .expect("open_paseto_v4_local_into must roundtrip across stack/heap boundary");
+        let (opened_pt, opened_footer) = open_paseto_v4_local_into(
+            &key,
+            tok.expose_secret(),
+            b"boundary-check",
+            &mut pt_out,
+            &mut footer_out,
+        )
+        .expect("open_paseto_v4_local_into must roundtrip across stack/heap boundary");
         assert_eq!(opened_pt, pt.as_slice());
         assert_eq!(opened_footer, footer.as_slice());
     }

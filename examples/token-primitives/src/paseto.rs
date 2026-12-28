@@ -7,7 +7,7 @@ use crate::encoding::{
 use crate::hmac::pae_update;
 use crate::{
     CtDigest32, PasetoLocalInboundNonce, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
-    SecretBuffer, SecretString,
+    SecretBuffer, SecretStr, SecretString,
 };
 use blake2::{
     Blake2bMac,
@@ -358,7 +358,7 @@ pub fn seal_paseto_v4_local_into<'a>(
     footer: &[u8],
     implicit_assertion: &[u8],
     out: &'a mut [u8],
-) -> Result<&'a str, PrimitiveError> {
+) -> Result<SecretStr<'a>, PrimitiveError> {
     let lengths = compute_paseto_seal_lengths(plaintext.len(), footer.len())?;
     if out.len() < lengths.total_len {
         return Err(PrimitiveError::OutputBufferTooSmall {
@@ -409,7 +409,9 @@ pub fn seal_paseto_v4_local_into<'a>(
         }
         Ok(())
     })?;
-    std::str::from_utf8(dst).map_err(|_| PrimitiveError::PasetoEncryptionFailed)
+    std::str::from_utf8(dst)
+        .map(SecretStr::new)
+        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)
 }
 
 /// يشفّر حمولة في رمز محلي متوافق سلكيًا مع مواصفة `PASETO v4.local`:

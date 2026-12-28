@@ -49,7 +49,13 @@ fn paseto_v4_local_into_roundtrip_bounds_and_encrypt_then_mac() {
     let mut pt_buf = [0xDDu8; 128];
     let mut footer_buf = [0xEEu8; 64];
     assert_eq!(
-        open_paseto_v4_local_into(&wrong_key, token, implicit, &mut pt_buf, &mut footer_buf),
+        open_paseto_v4_local_into(
+            &wrong_key,
+            token.expose_secret(),
+            implicit,
+            &mut pt_buf,
+            &mut footer_buf,
+        ),
         Err(PrimitiveError::PasetoDecryptionFailed)
     );
     assert_eq!(pt_buf, [0xDDu8; 128]);
@@ -58,7 +64,13 @@ fn paseto_v4_local_into_roundtrip_bounds_and_encrypt_then_mac() {
     // OutputBufferTooSmall on plaintext_out and footer_out must leave buffers untouched.
     let mut tiny_pt = [0xAAu8; 4];
     assert_eq!(
-        open_paseto_v4_local_into(&key, token, implicit, &mut tiny_pt, &mut footer_buf),
+        open_paseto_v4_local_into(
+            &key,
+            token.expose_secret(),
+            implicit,
+            &mut tiny_pt,
+            &mut footer_buf,
+        ),
         Err(PrimitiveError::OutputBufferTooSmall {
             required: payload.len(),
             actual: 4,
@@ -69,7 +81,13 @@ fn paseto_v4_local_into_roundtrip_bounds_and_encrypt_then_mac() {
 
     let mut tiny_footer = [0xBBu8; 4];
     assert_eq!(
-        open_paseto_v4_local_into(&key, token, implicit, &mut pt_buf, &mut tiny_footer),
+        open_paseto_v4_local_into(
+            &key,
+            token.expose_secret(),
+            implicit,
+            &mut pt_buf,
+            &mut tiny_footer,
+        ),
         Err(PrimitiveError::OutputBufferTooSmall {
             required: footer.len(),
             actual: 4,
@@ -79,8 +97,14 @@ fn paseto_v4_local_into_roundtrip_bounds_and_encrypt_then_mac() {
     assert_eq!(tiny_footer, [0xBBu8; 4]);
 
     // Valid open_paseto_v4_local_into decrypts into caller buffers.
-    let (pt, ft) = open_paseto_v4_local_into(&key, token, implicit, &mut pt_buf, &mut footer_buf)
-        .expect("open_paseto_v4_local_into should succeed");
+    let (pt, ft) = open_paseto_v4_local_into(
+        &key,
+        token.expose_secret(),
+        implicit,
+        &mut pt_buf,
+        &mut footer_buf,
+    )
+    .expect("open_paseto_v4_local_into should succeed");
     assert_eq!(pt, payload);
     assert_eq!(ft, footer);
 
@@ -101,7 +125,7 @@ fn paseto_v4_local_into_roundtrip_bounds_and_encrypt_then_mac() {
     let mut max_ft_out = vec![0u8; max_footer.len()];
     let (opened_pt, opened_ft) = open_paseto_v4_local_into(
         &key,
-        max_token,
+        max_token.expose_secret(),
         b"max-ctx",
         &mut max_pt_out,
         &mut max_ft_out,

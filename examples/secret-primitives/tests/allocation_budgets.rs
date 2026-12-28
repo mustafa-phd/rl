@@ -2,7 +2,7 @@
 
 use rl_alloc_counter::CountingAllocator;
 use secret_primitives::{
-    AesGcmInboundNonce, AesGcmNonceCounter, CtDigest32, Secret, constant_time_eq,
+    AesGcmInboundNonce, AesGcmNonceCounter, CtDigest32, Secret, SecretStr, constant_time_eq,
 };
 
 #[global_allocator]
@@ -41,4 +41,14 @@ fn secret_primitives_zero_allocation_budgets() {
 
     let secret = ALLOC.assert_zero_allocs("Secret<[u8; 16]>::new", || Secret::new([0x33u8; 16]));
     assert_eq!(secret.expose_secret().len(), 16);
+
+    let secret_str = ALLOC.assert_zero_allocs("SecretStr::new", || {
+        SecretStr::new("v4.local.zero-alloc-token")
+    });
+    let exposed_len = ALLOC.assert_zero_allocs("SecretStr::expose_secret/len/is_empty", || {
+        assert!(!secret_str.is_empty());
+        assert_eq!(secret_str.expose_secret(), "v4.local.zero-alloc-token");
+        secret_str.len()
+    });
+    assert_eq!(exposed_len, "v4.local.zero-alloc-token".len());
 }

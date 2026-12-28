@@ -83,6 +83,6 @@ pub use secret_primitives::hmac_framing::HmacSha256;
 pub use secret_primitives::{
     CtDigest32, InboundNonce, MinLenSecret, MinLenSecretError, NonceDomain, OutboundNonce,
     PasetoLocalInboundNonce, PasetoLocalNonceDomain, PasetoLocalOutboundNonce, SecretBuffer,
-    SecretKeyBytes, SecretString, constant_time_eq,
+    SecretKeyBytes, SecretStr, SecretString, constant_time_eq,
 };
 pub use stack_buf_primitives::StackScratch;

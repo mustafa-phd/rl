@@ -16,6 +16,7 @@ pub const REDACTED_SECRET_WRAPPERS: &[&str] = &[
     "SecretBuffer",
     "MinLenSecret",
     "SecretString",
+    "SecretStr",
     "CtDigest32",
     "Zeroizing",
     "SecretBox",

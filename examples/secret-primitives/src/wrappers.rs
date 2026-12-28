@@ -1,4 +1,4 @@
-//! أغلفة الأسرار المحصَّنة: `Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`.
+//! أغلفة الأسرار المحصَّنة: `Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `SecretStr`.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -402,6 +402,52 @@ impl ConstantTimeEq for SecretString {
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString([REDACTED])")
+    }
+}
+
+/// غلاف سري مستعار صفري التخصيص حول `&'a str` (مثل رموز `PASETO` المكتوبة مباشرةً في مخزن المستدعي)
+/// يحجب القيمة الخام في `Debug`/`Display` (`"[REDACTED]"`)، ويمنع المقارنة قصيرة الدائرة (`==`)
+/// والتسلسل العرضي (`Serialize`) أو التفكيك الضمني (`Deref<Target = str>`).
+#[derive(Clone, Copy)]
+pub struct SecretStr<'a>(&'a str);
+
+impl<'a> SecretStr<'a> {
+    /// يغلّف شريحة نصية سرية مستعارة دون أي تخصيص على الكومة.
+    pub const fn new(value: &'a str) -> Self {
+        Self(value)
+    }
+
+    /// وصول صريح ومقصود إلى الشريحة النصية السرية عند الحاجة فقط.
+    pub const fn expose_secret(&self) -> &'a str {
+        self.0
+    }
+
+    /// طول النص بالبايتات.
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// يعيد `true` إذا كانت الشريحة النصية فارغة.
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl ConstantTimeEq for SecretStr<'_> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.0.as_bytes().ct_eq(other.0.as_bytes())
+    }
+}
+
+impl fmt::Debug for SecretStr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl fmt::Display for SecretStr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
     }
 }
 

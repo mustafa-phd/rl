@@ -6,7 +6,8 @@ use secret_primitives::{
     CsrfInboundNonce, CsrfNonceDomain, CsrfOutboundNonce, CtDigest32, MinLenSecret,
     MinLenSecretError, NonEmptySecretDomain, NonEmptySecretString, NonceDomain,
     PasetoLocalInboundNonce, PasetoLocalNonceDomain, PasetoLocalOutboundNonce, Secret,
-    SecretBuffer, SecretKeyBytes, SecretString, constant_time_eq, constant_time_eq_choice,
+    SecretBuffer, SecretKeyBytes, SecretStr, SecretString, constant_time_eq,
+    constant_time_eq_choice,
 };
 use std::collections::HashSet;
 use subtle::ConstantTimeEq;
@@ -134,6 +135,35 @@ fn secret_string_redacts_debug_zeroizes_and_compares_constant_time() {
     s_a.zeroize();
     assert!(s_a.is_empty());
     assert_eq!(s_a.as_str(), "");
+}
+
+#[test]
+fn secret_str_redacts_debug_display_exposes_and_compares_constant_time() {
+    let raw = "v4.local.super-secret-paseto-token";
+    let s_a = SecretStr::new(raw);
+    let s_copy = s_a;
+    let s_other = SecretStr::new("v4.local.different-paseto-token!!!");
+    let empty = SecretStr::new("");
+
+    assert_eq!(s_a.expose_secret(), raw);
+    assert_eq!(s_copy.expose_secret(), raw);
+    assert_eq!(s_a.len(), raw.len());
+    assert!(!s_a.is_empty());
+    assert_eq!(empty.len(), 0);
+    assert!(empty.is_empty());
+    assert_eq!(empty.expose_secret(), "");
+
+    assert!(bool::from(s_a.ct_eq(&s_copy)));
+    assert!(!bool::from(s_a.ct_eq(&s_other)));
+
+    let dbg = format!("{s_a:?}");
+    let disp = format!("{s_a}");
+    assert_eq!(dbg, "[REDACTED]");
+    assert_eq!(disp, "[REDACTED]");
+    assert!(!dbg.contains("super-secret"));
+    assert!(!disp.contains("super-secret"));
+    assert_eq!(format!("{empty:?}"), "[REDACTED]");
+    assert_eq!(format!("{empty}"), "[REDACTED]");
 }
 
 #[test]
