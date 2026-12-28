@@ -7,12 +7,13 @@ use crate::error::CmsError;
 
 /// Converts untrusted Markdown into strictly sanitized HTML using `pulldown-cmark` + `ammonia`.
 pub fn render_markdown_safe(markdown: &str) -> String {
-    let _ = markdown;
+    let _ = (markdown, pulldown_cmark::Options::empty, ammonia::clean);
     todo!("Stage 3: render Markdown with pulldown-cmark and sanitize HTML with ammonia")
 }
 
 /// Generates a 128-bit cryptographically random Base64URL nonce for per-request CSP headers.
 pub fn generate_csp_nonce() -> Result<String, CmsError> {
+    let _ = token_primitives::base64url_encode;
     todo!("Stage 3: generate 16 CSPRNG bytes and encode with token_primitives::base64url_encode")
 }
 
