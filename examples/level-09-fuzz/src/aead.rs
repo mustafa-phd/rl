@@ -181,29 +181,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
     }
 }
 
-/// هدف اختبار عشوائي للقنوات الاتجاهية ([`aead::derive_directional_channels`]
-/// و[`aead::derive_directional_channels_with_limit`]) ومسارات إعادة استخدام المخازن الموضعية
-/// (`SecretStackBuf` و`Vec<u8>`) وحواف سعة `SecretStackBuf` عند `seal_aes_256_gcm_in_place`
-/// و`AeadSealer::seal_in_place` للتأكد من الإغلاق التام على الفشل دون تسرب نص مشفّر غير مصادَق.
-pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(master_key) = u.arbitrary::<[u8; 32]>() else {
-        return;
-    };
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
-        return;
-    };
-    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
-        return;
-    };
-    let Ok(msg_a) = take_bounded_bytes(&mut u, 64) else {
-        return;
-    };
-    let Ok(msg_b) = take_bounded_bytes(&mut u, 64) else {
-        return;
-    };
-
-    // 1) اشتقاق قنوات اتجاهية عبر derive_directional_channels وتبادل ثنائي الاتجاه مع إعادة استخدام نفس SecretStackBuf
+fn fuzz_directional_channel_exchange(master_key: [u8; 32], aad: &[u8], msg_a: &[u8], msg_b: &[u8]) {
     let (mut init_sealer, mut init_opener) = aead::derive_directional_channels(
         aead::SecretKey::new(master_key),
         aead::PeerRole::Initiator,
@@ -262,14 +240,37 @@ pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
             .expect("Initiator opener must open Responder frame in place");
         assert_eq!(scratch.reusable_vec.as_slice(), msg_b);
     });
+}
 
-    // 2) حواف سعة SecretStackBuf المباشرة: سعة مطابقة تمامًا (32 + 16) مقابل ناقصة ببايت واحد (32 + 15) ومعدومة الاحتياطي (32)
+fn assert_short_oneshot_rejected<const N: usize>(
+    key: &aead::SecretKey,
+    seq_gen: &mut aead::NonceSequence,
+    aad: &[u8],
+    payload: &[u8; 32],
+) -> aead::SecretStackBuf<N> {
+    let (nonce, _) = seq_gen.next_nonce().expect("next nonce");
+    let mut buf = aead::SecretStackBuf::<N>::new();
+    buf.try_extend_from_slice(payload).unwrap();
+    assert_eq!(
+        aead::seal_aes_256_gcm_in_place(key, nonce, aad, &mut buf),
+        Err(aead::AeadError::EncryptionFailed)
+    );
+    assert_eq!(buf.as_bytes(), payload);
+    buf
+}
+
+fn fuzz_stack_buf_capacity_edges(
+    master_key: [u8; 32],
+    static_iv: [u8; 12],
+    aad: &[u8],
+    msg_a: &[u8],
+) {
     let mut exact_payload = [0u8; 32];
     for (i, dst) in exact_payload.iter_mut().enumerate() {
         *dst = msg_a.get(i).copied().unwrap_or(master_key[i]);
     }
 
-    // 2a) oneshot: سعة مطابقة تمامًا تنجح وتُعاد للمخزن ذاته، وسعة ناقصة ترفض مغلقًا دون تعديل البايتات
+    // oneshot: سعة مطابقة تمامًا تنجح وتُعاد للمخزن ذاته، وسعة ناقصة ترفض مغلقًا دون تعديل البايتات
     let oneshot_key = aead::SecretKey::new(master_key);
     let mut seq_gen = aead::NonceSequence::new(aead::SecretKeyBytes::new(static_iv));
     let (nonce_ok, s_ok) = seq_gen.next_nonce().expect("fresh nonce");
@@ -297,23 +298,6 @@ pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
         .expect("exact-capacity SecretStackBuf must open in place");
     assert_eq!(exact_buf.as_bytes(), &exact_payload);
 
-    fn assert_short_oneshot_rejected<const N: usize>(
-        key: &aead::SecretKey,
-        seq_gen: &mut aead::NonceSequence,
-        aad: &[u8],
-        payload: &[u8; 32],
-    ) -> aead::SecretStackBuf<N> {
-        let (nonce, _) = seq_gen.next_nonce().expect("next nonce");
-        let mut buf = aead::SecretStackBuf::<N>::new();
-        buf.try_extend_from_slice(payload).unwrap();
-        assert_eq!(
-            aead::seal_aes_256_gcm_in_place(key, nonce, aad, &mut buf),
-            Err(aead::AeadError::EncryptionFailed)
-        );
-        assert_eq!(buf.as_bytes(), payload);
-        buf
-    }
-
     let mut short_by_one = assert_short_oneshot_rejected::<{ 32 + aead::AES_GCM_TAG_LEN - 1 }>(
         &oneshot_key,
         &mut seq_gen,
@@ -322,7 +306,7 @@ pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
     );
     let _ = assert_short_oneshot_rejected::<32>(&oneshot_key, &mut seq_gen, aad, &exact_payload);
 
-    // 2b) AeadSealer::seal_in_place على SecretStackBuf ناقص ببايت واحد ومعدوم الاحتياطي
+    // AeadSealer::seal_in_place على SecretStackBuf ناقص ببايت واحد ومعدوم الاحتياطي
     let (sealer_short, _opener_short) = aead::derive_directional_channels_with_limit(
         aead::SecretKey::new(master_key),
         aead::PeerRole::Initiator,
@@ -336,6 +320,32 @@ pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
         aead::AeadError::EncryptionFailed
     );
     assert_eq!(short_by_one.as_bytes(), &exact_payload);
+}
+
+/// هدف اختبار عشوائي للقنوات الاتجاهية ([`aead::derive_directional_channels`]
+/// و[`aead::derive_directional_channels_with_limit`]) ومسارات إعادة استخدام المخازن الموضعية
+/// (`SecretStackBuf` و`Vec<u8>`) وحواف سعة `SecretStackBuf` عند `seal_aes_256_gcm_in_place`
+/// و`AeadSealer::seal_in_place` للتأكد من الإغلاق التام على الفشل دون تسرب نص مشفّر غير مصادَق.
+pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(master_key) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(msg_a) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+    let Ok(msg_b) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+
+    fuzz_directional_channel_exchange(master_key, aad, msg_a, msg_b);
+    fuzz_stack_buf_capacity_edges(master_key, static_iv, aad, msg_a);
 }
 
 /// هدف اختبار عشوائي لـ [`aead::InboundNonce::try_from_slice`] على نطاقَي

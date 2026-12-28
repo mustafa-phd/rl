@@ -168,7 +168,8 @@ impl IdempotencyStore {
         );
         let store_key = SecretKeyBytes::new(*derived.as_bytes());
         let blinder = KeyBlinder::from_key(store_key);
-        let config = IdempotencyConfig::new(max_entries, ttl_secs);
+        let config =
+            IdempotencyConfig::try_new(max_entries.max(1), ttl_secs.max(1)).unwrap_or_default();
         Self {
             fingerprint_key,
             inner: CoreIdempotencyStore::from_blinder(blinder, config),

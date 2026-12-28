@@ -145,14 +145,60 @@ impl TokenFuzzScratch {
 impl Drop for TokenFuzzScratch {
     fn drop(&mut self) {
         use sha2::digest::zeroize::Zeroize as _;
-        self.signed_token.zeroize();
-        self.paseto_mutated_token.zeroize();
-        self.signing_input.zeroize();
-        self.sig_b64.zeroize();
-        self.tampered_assertion.zeroize();
-        self.tampered_eddsa.zeroize();
-        self.paseto_body.zeroize();
-        self.paseto_body_b64.zeroize();
+        let Self {
+            text,
+            raw_b64,
+            header_json,
+            claims_bytes,
+            header_b64,
+            claims_b64,
+            signing_input,
+            sig_b64,
+            signed_token,
+            tampered_assertion,
+            paseto_body,
+            paseto_body_b64,
+            paseto_footer,
+            paseto_footer_b64,
+            paseto_mutated_token,
+            hdr_alg,
+            hdr_kid,
+            hdr_typ,
+            hdr_jku,
+            hdr_x5u,
+            hdr_crit,
+            claims_sub,
+            claims_iss,
+            claims_aud_a,
+            claims_jti,
+            tampered_eddsa,
+        } = self;
+        text.zeroize();
+        raw_b64.zeroize();
+        header_json.zeroize();
+        claims_bytes.zeroize();
+        header_b64.zeroize();
+        claims_b64.zeroize();
+        signing_input.zeroize();
+        sig_b64.zeroize();
+        signed_token.zeroize();
+        tampered_assertion.zeroize();
+        paseto_body.zeroize();
+        paseto_body_b64.zeroize();
+        paseto_footer.zeroize();
+        paseto_footer_b64.zeroize();
+        paseto_mutated_token.zeroize();
+        hdr_alg.zeroize();
+        hdr_kid.zeroize();
+        hdr_typ.zeroize();
+        hdr_jku.zeroize();
+        hdr_x5u.zeroize();
+        hdr_crit.zeroize();
+        claims_sub.zeroize();
+        claims_iss.zeroize();
+        claims_aud_a.zeroize();
+        claims_jti.zeroize();
+        tampered_eddsa.zeroize();
     }
 }
 

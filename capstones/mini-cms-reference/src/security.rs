@@ -248,8 +248,11 @@ impl IdempotencyStore {
     /// and `EvictSoonest` completed response caching.
     pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
         let cap = max_entries.max(1);
-        let config = IdempotencyConfig::new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)
-            .with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS);
+        let config = IdempotencyConfig::try_new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)
+            .and_then(|cfg| cfg.try_with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS))
+            .map_err(|err| {
+                CmsError::Internal(Cow::Owned(format!("Invalid idempotency config: {err}")))
+            })?;
         let inner = KeyedIdempotencyStore::try_new(config).map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
