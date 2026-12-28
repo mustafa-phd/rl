@@ -20,9 +20,7 @@ macro_rules! double {
     }};
 }
 
-fn main() {
-    assert_eq!(double!(21), 42);
-}
+assert_eq!(double!(21), 42);
 ```
 
 **ما يحدث خطوة خطوة:**

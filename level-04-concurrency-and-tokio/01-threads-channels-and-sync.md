@@ -17,13 +17,11 @@
 ```rust
 use std::thread;
 
-fn main() {
-    let nums = [10, 20, 30, 40];
-    thread::scope(|s| {
-        s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
-        s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
-    });
-}
+let nums = [10, 20, 30, 40];
+thread::scope(|s| {
+    s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
+    s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
+});
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -249,6 +247,15 @@ println!("تم التحقق بنجاح");
 ## تحدي
 
 استخدم `thread::scope` لتشغيل خيطين على شريحة السجلات التالية دون نسخها ودون `Arc`:
+
+```rust
+let logs = [
+    "INFO boot", "ERROR disk full", "WARN retry",
+    "ERROR timeout", "INFO ok", "ERROR auth failed",
+];
+assert_eq!(logs.len(), 6);
+```
+
 - الخيط الأول يعدّ الأسطر التي تبدأ بـ `"ERROR"` في النصف الأول من الشريحة.
 - الخيط الثاني يعدّ الأسطر التي تبدأ بـ `"ERROR"` في النصف الثاني.
 - تجمع الدالة العددين وتتحقق من أن المجموع يساوي `3`.

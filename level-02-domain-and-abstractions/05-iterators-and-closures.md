@@ -13,18 +13,16 @@
 **كود قصير:** نكتب دالة مغلقة تقرأ `threshold` (`Fn`) وأخرى تعدّل `hits` (`FnMut`):
 
 ```rust
-fn main() {
-    let threshold = 20u32;
-    let is_slow = |x: u32| x > threshold; // Fn: يستعير threshold للقراءة فقط
+let threshold = 20u32;
+let is_slow = |x: u32| x > threshold; // Fn: يستعير threshold للقراءة فقط
 
-    let mut hits = 0u32;
-    let mut count_hit = |x: u32| hits += u32::from(x > threshold); // FnMut: يعدّل hits
-    count_hit(45);
-    count_hit(12);
-    count_hit(30);
-    println!("45={} | hits={hits}", is_slow(45));
-    // 45=true | hits=2
-}
+let mut hits = 0u32;
+let mut count_hit = |x: u32| hits += u32::from(x > threshold); // FnMut: يعدّل hits
+count_hit(45);
+count_hit(12);
+count_hit(30);
+println!("45={} | hits={hits}", is_slow(45));
+// 45=true | hits=2
 ```
 
 **ما يحدث خطوة خطوة:**

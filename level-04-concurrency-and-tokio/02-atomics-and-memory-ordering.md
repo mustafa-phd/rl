@@ -17,14 +17,12 @@
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn main() {
-    let hits = AtomicU64::new(0);
-    hits.fetch_add(1, Ordering::Relaxed);
-    hits.fetch_add(2, Ordering::Relaxed);
-    assert_eq!(hits.load(Ordering::Relaxed), 3);
-    println!("hits={}", hits.load(Ordering::Relaxed));
-    // hits=3
-}
+let hits = AtomicU64::new(0);
+hits.fetch_add(1, Ordering::Relaxed);
+hits.fetch_add(2, Ordering::Relaxed);
+assert_eq!(hits.load(Ordering::Relaxed), 3);
+println!("hits={}", hits.load(Ordering::Relaxed));
+// hits=3
 ```
 
 **ما يحدث خطوة خطوة:**

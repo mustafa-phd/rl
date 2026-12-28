@@ -23,10 +23,8 @@ fn print_two<'a>(a: &'a str, b: &'a str) {
     // Rust | Variance
 }
 
-fn main() {
-    let local = String::from("Variance");
-    print_two("Rust", &local); // تقصير &'static str إلى &'a str (طردي)
-}
+let local = String::from("Variance");
+print_two("Rust", &local); // تقصير &'static str إلى &'a str (طردي)
 ```
 
 **ما يحدث خطوة خطوة:**

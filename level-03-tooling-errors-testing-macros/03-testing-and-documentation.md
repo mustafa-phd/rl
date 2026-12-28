@@ -27,9 +27,7 @@ impl Clock for FakeClock {
         self.0
     }
 }
-fn main() {
-    assert!(!is_expired(100, &FakeClock(99)) && is_expired(100, &FakeClock(100)));
-}
+assert!(!is_expired(100, &FakeClock(99)) && is_expired(100, &FakeClock(100)));
 ```
 
 **ما يحدث خطوة خطوة:**

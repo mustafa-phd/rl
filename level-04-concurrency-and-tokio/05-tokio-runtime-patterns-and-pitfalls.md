@@ -19,18 +19,16 @@
 ```rust
 use std::sync::mpsc;
 
-fn main() {
-    let (tx, rx) = mpsc::sync_channel(4);
-    tx.send("job-1").unwrap();
-    tx.send("job-2").unwrap();
-    drop(tx); // إيقاف قبول طلبات جديدة مع إبقاء الطلبات المقبولة
-    let mut drained = Vec::new();
-    while let Ok(msg) = rx.recv() {
-        drained.push(msg);
-    }
-    println!("drained={drained:?}");
-    // drained=["job-1", "job-2"]
+let (tx, rx) = mpsc::sync_channel(4);
+tx.send("job-1").unwrap();
+tx.send("job-2").unwrap();
+drop(tx); // إيقاف قبول طلبات جديدة مع إبقاء الطلبات المقبولة
+let mut drained = Vec::new();
+while let Ok(msg) = rx.recv() {
+    drained.push(msg);
 }
+println!("drained={drained:?}");
+// drained=["job-1", "job-2"]
 ```
 
 وفي `Tokio` نطبّق المبدأ نفسه غير المتزامن عبر `CancellationToken` و `rx.close()` لتصريف كل طلب مقبول:

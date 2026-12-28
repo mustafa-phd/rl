@@ -39,12 +39,10 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 **كود قصير:**
 
 ```rust
-fn main() {
-    let a: i32 = 42;
-    let b = a; // نسخ بتّي ضمني (Copy)
-    println!("a={a}, b={b}");
-    // a=42, b=42
-}
+let a: i32 = 42;
+let b = a; // نسخ بتّي ضمني (Copy)
+println!("a={a}, b={b}");
+// a=42, b=42
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -261,7 +259,7 @@ println!("outside: x={x}, first={first}");
 
 ## تحدي
 
-اكتب دالة `append_tag(mut s: String) -> String` تستلم ملكية `String` وتضيف له `"-v1"` ثم تُرجع الملكية للمستدعي. أنشئ `let scratch = vec![1u8; 64];` وحرّره مبكرًا قبل استدعاء `append_tag` باستخدام `std::mem::drop(scratch)`، ثم اطبع النتيجة النهائية.
+اكتب دالة `append_tag(mut s: String) -> String` تستلم ملكية `String` وتضيف له `"-v1"` ثم تُرجع الملكية للمستدعي. أنشئ `let scratch = vec![1u8, 2, 3, 4];` وحرّره مبكرًا قبل استدعاء `append_tag` باستخدام `std::mem::drop(scratch)`، ثم اطبع النتيجة النهائية.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -272,9 +270,9 @@ fn append_tag(mut s: String) -> String {
     s
 }
 
-let scratch = vec![1u8; 64];
+let scratch = vec![1u8, 2, 3, 4];
 println!("حجم المخزن المؤقت: {}", scratch.len());
-// حجم المخزن المؤقت: 64
+// حجم المخزن المؤقت: 4
 std::mem::drop(scratch);
 
 let name = append_tag(String::from("service"));

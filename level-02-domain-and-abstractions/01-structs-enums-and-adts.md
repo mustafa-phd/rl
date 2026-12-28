@@ -19,12 +19,10 @@ struct Endpoint {
 }
 struct Port(u16);
 
-fn main() {
-    let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
-    let https = Port(443);
-    println!("{}:{} | port={}", ep.host, ep.port, https.0);
-    // 127.0.0.1:443 | port=443
-}
+let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
+let https = Port(443);
+println!("{}:{} | port={}", ep.host, ep.port, https.0);
+// 127.0.0.1:443 | port=443
 ```
 
 **ما يحدث خطوة خطوة:**

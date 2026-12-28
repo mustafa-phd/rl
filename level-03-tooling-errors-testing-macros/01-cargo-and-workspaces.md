@@ -22,11 +22,9 @@ mod core_auth {
     }
 }
 
-fn main() {
-    let tok = core_auth::build_token("  Admin ");
-    println!("{tok}");
-    // tok:admin
-}
+let tok = core_auth::build_token("  Admin ");
+println!("{tok}");
+// tok:admin
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -68,7 +66,6 @@ let _ = release_gate::approve;
 **كود قصير:** نجمع إعدادات الإصدار والتبعيات المشتركة وملف الإصدار في `Cargo.toml` الجذر:
 
 ```toml
-# الجذر: Cargo.toml (Virtual Workspace)
 [workspace]
 resolver = "3"        # الافتراضي في Edition 2024 (حلّ واعٍ بـ MSRV)
 members = ["crates/core-lib", "crates/cli-app"]
@@ -83,10 +80,10 @@ serde = { version = "1.0", features = ["derive"] }
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
-strip = "symbols"     # وللتشخيص: debug = "line-tables-only" مع split-debuginfo = "packed"
-                      # (split-debuginfo يفصل بيانات التصحيح في ملف مستقل عن الثنائي)
+strip = "symbols"
 ```
+
+ولإصدارات الإنتاج التي تحتاج تشخيصًا بعد النشر، أضف `codegen-units = 1` و `debug = "line-tables-only"` مع `split-debuginfo = "packed"` لفصل بيانات التصحيح في ملف مستقل عن الثنائي.
 
 وفي ملف الحزمة العضو نرث الإصدار والتبعية من الجذر ونربط الميزة الاختيارية بالبادئة **`dep:`** لمنع إنشاء ميزة ضمنية إضافية:
 
