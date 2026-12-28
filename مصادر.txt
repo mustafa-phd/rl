@@ -366,6 +366,7 @@
 - RFC 4303 (IP Encapsulating Security Payload — IPsec ESP) — https://datatracker.ietf.org/doc/html/rfc4303
 - RFC 7296 (Internet Key Exchange Protocol Version 2 — IKEv2) — https://datatracker.ietf.org/doc/html/rfc7296
 - RFC 9298 (Proxying UDP in HTTP — MASQUE) — https://datatracker.ietf.org/doc/html/rfc9298
+- RFC 9484 (Proxying IP in HTTP — MASQUE connect-ip) — https://datatracker.ietf.org/doc/html/rfc9484
 - NIST SP 800-207 (Zero Trust Architecture) — https://csrc.nist.gov/pubs/sp/800/207/final
 - OWASP Top Ten Web Application Security Risks — https://owasp.org/www-project-top-ten/
 - gRPC Core Concepts — https://grpc.io/docs/what-is-grpc/core-concepts/

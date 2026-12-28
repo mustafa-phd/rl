@@ -53,9 +53,9 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 61 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 62 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **61 اختبارًا** (`51` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **62 اختبارًا** (`52` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
 
 #### التمارين الأساسية (1–12)
 
@@ -108,7 +108,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --exam
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 61 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 62 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

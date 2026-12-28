@@ -267,9 +267,11 @@ fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
 let mut x = 11;
 let mut y = 22;
 ct_swap(false, &mut x, &mut y);
-assert_eq!((x, y), (11, 22));
+assert_eq!(x, 11);
+assert_eq!(y, 22);
 ct_swap(true, &mut x, &mut y);
-assert_eq!((x, y), (22, 11));
+assert_eq!(x, 22);
+assert_eq!(y, 11);
 println!("ct_swap verified");
 // ct_swap verified
 ```

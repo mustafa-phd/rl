@@ -49,7 +49,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-20-network-edge` (التمارين وتدريبات `drills/` الستة وتحدي الإنجاز `src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- **نقطة الدخول والبدائيات المشتركة:** مكتبة Rust 2024 تحت `#![forbid(unsafe_code)]` في [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) مبنية فوق [`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) و[`ttl-store`](../examples/ttl-store/) و[`authority-primitives`](../examples/authority-primitives/).
+- **نقطة الدخول والبدائيات المشتركة:** مكتبة Rust 2024 تحت `#![forbid(unsafe_code)]` في [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) مبنية فوق [`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) و[`ttl-store`](../examples/ttl-store/) و[`authority-primitives`](../examples/authority-primitives/) و[`quic-varint-primitives`](../examples/quic-varint-primitives/).
 - **وحدات العنونة والتوجيه والحافة:** [`ip_link`](../examples/level-20-network-edge/src/ip_link.rs) (مع [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs)) و[`routing_dns_edge`](../examples/level-20-network-edge/src/routing_dns_edge.rs) (مع [`edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs)).
 - **وحدات النقل وبروتوكولات الويب والأنفاق المشفّرة:** [`transport`](../examples/level-20-network-edge/src/transport.rs) (مع [`transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs)) و[`http_edge`](../examples/level-20-network-edge/src/http_edge.rs) و[`tls_pqc_tunnels`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
 - **وحدات أمن الحافة والثقة الصفرية:** [`zero_trust_security`](../examples/level-20-network-edge/src/zero_trust_security.rs) مع [`gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) و[`tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs).
@@ -90,8 +90,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-20-network-edge \
 - [ ] تصلح جميع تدريبات `Typestate` وتشخيص المترجم الـ 6 في `exercises/ex-20-network-edge/drills/` بصفر تحذيرات عند تشغيل `cargo clippy --all-targets -- -D warnings`.
 - [ ] تطبّق محلّلات الشبكة وبوابات الرفض قبل المصادقة (`CIDR`، `DNS`، `HTTP/1.1`، `TLS`، `WAF`، `MQTT`، `SigV4`) بصفر تخصيص على الكومة وتغلق المسارات على الفشل (`Fail-Closed`).
 - [ ] تربط معمارية شبكات الحافة في هذا المستوى ببقية مستويات المرجع:
-  - تهريب الطلبات في [المستوى 6](../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) والتشفير ما بعد الكمّي في [المستوى 9](../level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md).
-  - حماية المفاتيح العتادية في [المستوى 11](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) وموازنة الأحمال في [مختبر الحكم الهندسي (`principal-judgment`)](../principal-judgment/06-load-balancing-and-traffic-management.md).
+  - [6.5 هجمات البروتوكولات وتهريب الطلبات](../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) و[9.3 التهديدات الكمّية والتشفير ما بعد الكمّي](../level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md).
+  - [11.3 النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) و[الدرس 6: موازنة الأحمال وإدارة حركة المرور](../principal-judgment/06-load-balancing-and-traffic-management.md).
 
 ---
 

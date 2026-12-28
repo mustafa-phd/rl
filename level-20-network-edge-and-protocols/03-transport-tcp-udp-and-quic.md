@@ -192,6 +192,8 @@ println!("len1={} len2={}", decode_varint_len(0x25), decode_varint_len(0x7B));
 **لماذا يُفكّ طول `QUIC VarInt` بتعليمة إزاحة واحدة؟**
 إزاحة `first_byte >> 6` تستخرج البتّين العلويين (`0..=3`) مباشرةً، وتحسب `1usize << prefix` الطول بالبايتات (`1` لـ `0x25` و`2` لـ `0x7B`) بزمن ثابت `O(1)` دون تفرّع؛ وبعد معرفة الطول يتحقّق المحلّل الكامل من كفاية بايتات الشريحة قبل قراءة القيمة.
 
+يوفّر التنفيذ الإنتاجي الصفري التخصيص في [`quic-varint-primitives`](../examples/quic-varint-primitives/src/lib.rs) دوال `encode_quic_varint` و`decode_quic_varint` و`decode_quic_frame_type`.
+
 ---
 
 ## 7. استئناف `QUIC` الفوري (`0-RTT`) ومخاطر إعادة التشغيل
