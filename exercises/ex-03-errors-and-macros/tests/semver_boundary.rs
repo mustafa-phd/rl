@@ -27,6 +27,10 @@ fn non_exhaustive_enum_requires_wildcard_across_crate_boundary() {
     milestone_ast
         .assert_non_exhaustive("src/milestone.rs", &["PolicyError"])
         .expect("حارس #[non_exhaustive] على PolicyError");
+    assert!(
+        milestone_ast.struct_all_fields_private("PolicyRule", &["action", "service", "port"]),
+        "حارس التغليف في src/milestone.rs: يجب أن تبقى حقول PolicyRule (`action`, `service`, `port`) خاصة"
+    );
     let panic_ast = ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!(
         "../src/panic_containment.rs"
     ));

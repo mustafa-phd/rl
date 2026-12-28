@@ -414,12 +414,20 @@ fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
     }
     std::borrow::Cow::Owned(out)
 }
-println!("{}", matches!(sanitize_log_line("a\nb"), std::borrow::Cow::Owned(_))); // true
+
+let clean = sanitize_log_line("GET /health 200");
+let dirty = sanitize_log_line("a\nb");
+println!(
+    "clean_borrowed={} ({clean}) | dirty_owned={} ({dirty})",
+    matches!(clean, std::borrow::Cow::Borrowed(_)),
+    matches!(dirty, std::borrow::Cow::Owned(_)),
+);
+// clean_borrowed=true (GET /health 200) | dirty_owned=true (a b)
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفحص `sanitize_log_line` بايتات السطر أولًا في حلقة `for` واضحة وتعيد `Cow::Borrowed(line)` بصفر تخصيص إذا خلا من محارف التحكم، وإلا تبني `String` جديدة وتستبدل كل محرف تحكم بمسافة داخل `Cow::Owned`.
-2. يؤكّد `matches!` أن السطر الملوّث `"a\nb"` عاد مملوكًا (`Cow::Owned`) بالقيمة المعقّمة `"a b"` (بينما يعيد السطر النظيف `"ok"` فرع `Cow::Borrowed` دون تخصيص).
+2. نطبع الحالتين معًا: السطر النظيف `"GET /health 200"` يعود مستعارًا (`Cow::Borrowed`) كما هو، بينما يعود السطر الملوّث `"a\nb"` مملوكًا (`Cow::Owned`) بالقيمة المعقّمة `"a b"`.
 
 </details>
 

@@ -13,7 +13,9 @@
 //! # إثبات `Typestate` لمسار النشر وقت الترجمة (`compile_fail` doctests)
 //!
 //! ## 1. استحالة النشر (`deploy`) من حالة `Draft` قبل الاعتماد (`approve`)
-//! ```compile_fail,E0599
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0599
 //! use ex_02_typestate::milestone::{DeployError, DeployTicket, MemoryAuditSink, ReleaseId};
 //!
 //! fn main() -> Result<(), DeployError> {
@@ -26,7 +28,9 @@
 //! ```
 //!
 //! ## 2. استحالة التراجع (`rollback`) من حالة `Approved` قبل النشر الفعلي (`deploy`)
-//! ```compile_fail,E0599
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0599
 //! use ex_02_typestate::milestone::{DeployError, DeployTicket, MemoryAuditSink, ReleaseId};
 //!
 //! fn main() -> Result<(), DeployError> {
@@ -40,7 +44,9 @@
 //! ```
 //!
 //! ## 3. استحالة تسجيل تذكرة غير منشورة (`Draft`) في `ReleaseLedger::record_deployed`
-//! ```compile_fail,E0308
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0308
 //! use ex_02_typestate::milestone::{DeployError, DeployTicket, ReleaseId, ReleaseLedger};
 //!
 //! fn main() -> Result<(), DeployError> {
@@ -53,7 +59,9 @@
 //! ```
 //!
 //! ## 4. استحالة تزوير `DeployTicket<Deployed>` مباشرةً من خارج الحزمة
-//! ```compile_fail,E0451
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0451
 //! use std::marker::PhantomData;
 //! use ex_02_typestate::milestone::{DeployError, DeployTicket, Deployed, ReleaseId};
 //!
@@ -72,7 +80,9 @@
 //! ```
 //!
 //! ## 5. استحالة اختراع حالة تذكرة خارجية لسمة `TicketState` المختومة
-//! ```compile_fail,E0277
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0277
 //! use ex_02_typestate::milestone::TicketState;
 //!
 //! struct ForgedTicketState;
@@ -105,7 +115,9 @@ pub enum DeployError {
 /// معرّف إصدار موجب مضغوط بفجوة `NonZeroU64` (`size_of::<Option<ReleaseId>>() == 8`).
 ///
 /// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
-/// ```compile_fail,E0451
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0451
 /// use ex_02_typestate::milestone::ReleaseId;
 /// use std::num::NonZeroU64;
 ///

@@ -73,7 +73,9 @@ use std::process::ExitCode;
 /// هرمية أخطاء مكتبة مُنمَّطة لتحليل مهلة إعادة المحاولة بالملي ثانية (`50..=30_000`).
 ///
 /// تحمل السمة `#[non_exhaustive]` لحماية التوافق المستقبلي وفق `SemVer`:
-/// ```compile_fail,E0004
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0004
 /// use ex_03_errors_and_macros::RetryBudgetError;
 ///
 /// fn classify(err: RetryBudgetError) -> u8 {
@@ -271,7 +273,9 @@ pub mod tenant_registry {
     /// معرّف مستأجر عام بحقل خاص يحافظ على التغليف ويمنع البناء العشوائي خارج الوحدة.
     ///
     /// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
-    /// ```compile_fail,E0451
+    /// <!-- verify: uncoded-compile-fail -->
+    /// ```compile_fail
+    /// // Expected compiler error: E0451
     /// use ex_03_errors_and_macros::tenant_registry::TenantId;
     ///
     /// fn bypass() -> TenantId {
@@ -371,7 +375,9 @@ impl ReleaseVer {
 /// نتيجة فحص صحة خدمة قابلة للتطور المستقبلي دون كسر `SemVer`.
 ///
 /// حذف ذراع `_ => ...` عند المطابقة من خارج الحزمة يفشل وقت الترجمة (`E0004`):
-/// ```compile_fail,E0004
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0004
 /// use ex_03_errors_and_macros::HealthProbe;
 ///
 /// fn score(probe: HealthProbe) -> u8 {

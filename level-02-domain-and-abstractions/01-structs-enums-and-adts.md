@@ -206,8 +206,9 @@ match pkt {
     Packet { id: code @ 400..=499, ref payload } => println!("client {code}: {payload}"),
     Packet { id, ref payload } => println!("ok {id}: {payload}"),
 }
-if let Packet { id: 404, ref mut payload } = pkt {
-    payload.push_str("!");
+match pkt {
+    Packet { id: 404, ref mut payload } => payload.push_str("!"),
+    _ => {}
 }
 println!("updated={}", pkt.payload);
 // client 404: not-found
@@ -216,7 +217,7 @@ println!("updated={}", pkt.payload);
 
 **ما يحدث خطوة خطوة:**
 1. يطابق `code @ 400..=499` رمز الخطأ `404` ويربطه بالمتغير `code`، بينما تستعير `ref payload` النص دون نقله خارج `pkt`.
-2. لأن `pkt` بقيت صالحة بعد `match`، يأخذ `if let` مرجعًا قابلًا للتعديل عبر `ref mut payload` ويضيف `"!"` في مكانها.
+2. لأن `pkt` بقيت صالحة بعد `match` الأولى، يأخذ `match` الثاني مرجعًا قابلًا للتعديل عبر `ref mut payload` عند مطابقة `id: 404` ويضيف `"!"` في مكانها.
 
 وتتيح **أنماط الشرائح (`Slice Patterns`)** تفكيك الشرائح بلا فهرسة يدوية (`[]`، `[only]`، `[first, .., last]`)، بينما يبني **تحديث الهياكل (`..base`)** نسخة معدّلة بنقل بقية الحقول:
 

@@ -291,29 +291,48 @@ struct Report {
 
 ## قسم متقدم يمكن تخطيه: تفادي `Deadlock` في الأنابيب، `BrokenPipe`، والكتابة الذرّية
 
-- **تفادي `Deadlock` في أنابيب `Command`:** مخزن أنبوب النواة محدود (~64 كيلوبايت ثنائي `KiB`)؛ إذا كتبت 256 KiB إلى `child.stdin` *قبل* `wait_with_output()` سيتوقف الأب والابن معًا. على خيط واحد، اكتب الحمولة في ملف مؤقت ومرّره بـ **`Stdio::from(file)`** (أو استخدم `std::thread::scope` في [4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
+- **تفادي `Deadlock` في أنابيب `Command`:** مخزن أنبوب النواة محدود (~64 KiB)؛ الكتابة المباشرة لـ 256 KiB في `child.stdin` قبل `wait_with_output()` تُجمّد الأب والابن معًا. على خيط واحد، أنشئ ملفًا مؤقتًا فريدًا بخيار **`create_new(true)`** (لمنع التصادم وسباقات الروابط الرمزية في `/tmp`، أو استخدم `tempfile` إنتاجيًا) ومرّره عبر **`Stdio::from(file)`** (أو استخدم `std::thread::scope` في [4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
 
 ```rust
-use std::fs::{self, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn create_unique_temp_file() -> io::Result<(PathBuf, File)> {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for attempt in 0u32..64 {
+        let path = std::env::temp_dir().join(format!("rl-pipe-{pid}-{nanos}-{attempt}.bin"));
+        match OpenOptions::new().create_new(true).read(true).write(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(ErrorKind::AlreadyExists, "failed to allocate unique temp file"))
+}
 
 fn feed_cat_via_file(payload: &[u8]) -> io::Result<Vec<u8>> {
-    let path = std::env::temp_dir().join(format!("rl-pipe-{}.bin", std::process::id()));
-    let mut f = OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path)?;
-    f.write_all(payload)?;
-    f.seek(SeekFrom::Start(0))?;
-    let out = Command::new("cat").stdin(Stdio::from(f)).stdout(Stdio::piped()).output();
+    let (path, mut file) = create_unique_temp_file()?;
+    file.write_all(payload)?;
+    file.seek(SeekFrom::Start(0))?;
+    let out = Command::new("cat").stdin(Stdio::from(file)).stdout(Stdio::piped()).output();
     let _ = fs::remove_file(&path);
     Ok(out?.stdout)
 }
+
 let big = vec![b'x'; 256 * 1024]; // أكبر من أنبوب 64 KiB — بلا Deadlock!
 assert_eq!(feed_cat_via_file(&big).unwrap().len(), big.len());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تكتب الدالة الحمولة الكبيرة (`256 KiB`) في ملف مؤقت ثم تعيد مؤشر القراءة إلى بدايته بـ `seek(SeekFrom::Start(0))`.
-2. تمرّر الملف مباشرةً إلى مدخل `cat` عبر `Stdio::from(f)` وتلتقط مخرجاته بـ `.output()`، ثم تحذف الملف المؤقت وتتحقق من عودة جميع البايتات دون جمود.
+1. تنشئ `create_unique_temp_file` ملفًا مؤقتًا جديدًا حصريًا عبر `create_new(true)` مع معرّف فريد (`pid` + طابع نانوثانية + عدّاد محاولات)، فتتجنّب الكتابة فوق ملف موجود أو سباق الروابط الرمزية في المجلد المؤقت.
+2. تكتب `feed_cat_via_file` الحمولة الكبيرة (`256 KiB`) وتعيد المؤشر إلى البداية بـ `seek(SeekFrom::Start(0))`، ثم تمرّر الملف إلى مدخل `cat` عبر `Stdio::from(file)` وتحذفه فورًا بعد التقاط المخرجات.
 
 - **معالجة `BrokenPipe` (إشارة انقطاع الأنبوب `SIGPIPE`):** عند تمرير مخرجاتك إلى `| head -n 5`، ينهار `println!` بـ `panic!`. اكتب عبر `writeln!(stdout.lock(), ...)` وعالج `io::ErrorKind::BrokenPipe` بالخروج النظيف بـ `ExitCode::SUCCESS`.
 - **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفًا حرجًا بـ `fs::write` مباشرةً؛ اكتب في ملف مؤقت في نفس المجلد، استدعِ `flush()` و `sync_all()`، بدّله بـ `fs::rename`، ثم استدعِ `sync_all()` على المجلد الأب.

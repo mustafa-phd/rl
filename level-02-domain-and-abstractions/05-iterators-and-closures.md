@@ -174,7 +174,10 @@ struct StepRange {
 impl Iterator for StepRange {
     type Item = u32;
     fn next(&mut self) -> Option<u32> {
-        let val = (self.cur < self.end).then_some(self.cur)?;
+        if self.cur >= self.end {
+            return None;
+        }
+        let val = self.cur;
         self.cur += self.step;
         Some(val)
     }
@@ -351,7 +354,10 @@ struct Countdown(u32);
 impl Iterator for Countdown {
     type Item = u32;
     fn next(&mut self) -> Option<u32> {
-        let cur = (self.0 > 0).then_some(self.0)?;
+        if self.0 == 0 {
+            return None;
+        }
+        let cur = self.0;
         self.0 -= 1;
         Some(cur)
     }

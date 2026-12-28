@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 /// - عند تساوي الطول بالبايتات، أعد الشريحة الأولى `a`.
 /// - يجب أن ترتبط مدة صلاحية الشريحة المُعادة بكلتا الشريحتين المدخلتين:
 ///
-/// ```compile_fail,E0597
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0597
 /// use ex_01_ownership::longest_slice;
 /// let outer = String::from("rust");
 /// let result;
@@ -195,7 +197,9 @@ pub fn apply_to_buffer(
 /// [`apply_to_buffer`] دون استهلاك `buf`، ثم ألحق `second` بـ `buf` مباشرةً
 /// وأعد `(len_before, len_after_first, final_len)`.
 ///
-/// ```compile_fail,E0382
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0382
 /// let mut text = String::from("ok");
 /// let r: &mut String = &mut text;
 /// // ❌ خطأ ترجمة E0382: غياب النوع المرجعي الصريح في `let moved = r;` ينقل `r` بدل إعادة استعارته
