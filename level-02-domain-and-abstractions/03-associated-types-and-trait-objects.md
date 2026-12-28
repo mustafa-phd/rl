@@ -365,10 +365,16 @@ println!(
 
 ## تحدي
 
-عرّف سمة `AccessRule` بدالة `fn allows(&self, path: &str) -> bool` ودالة مساعدة عامة `fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized` (كي تبقى السمة متوافقة مع `dyn`)، ثم طبّقها على `PrefixRule(&'static str)` و `ExactRule(&'static str)`، واكتب `fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool` واختبرها.
+**المشكلة:** وجود دالة عامة مثل `labeled<T>` داخل سمة يمنع استخدامها مع `dyn` ما لم تُستثنَ بقيد `where Self: Sized`، كما أن اختبار شريحة فارغة فقط لا يثبت عمل الإرسال الديناميكي عبر `Vtable` على قواعد فعلية.
+
+**التشبيه:** السمة `AccessRule` تشبه **بوابة أمنية موحّدة تفحص البطاقات عبر قارئ قياسي (`allows`)**، بينما تُستخدم أداة طباعة الملصق المخصّص (`labeled`) في مكتب الإصدار فقط على كل نوع بطاقة معروف (`Sized`)؛ وحدود التشبيه أن القارئ الديناميكي `&dyn AccessRule` لا يرى الدوال المستثناة بـ `where Self: Sized`.
+
+عرّف سمة `AccessRule` بدالة `fn allows(&self, path: &str) -> bool` ودالة مساعدة عامة `fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized` (كي تبقى السمة متوافقة مع `dyn`)، ثم طبّقها على `PrefixRule(&'static str)` و`ExactRule(&'static str)`، واكتب `fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool` واختبرها على شريحة غير فارغة.
 
 <details>
 <summary>الحل المقترح</summary>
+
+أولًا، نعرّف السمة `AccessRule` مع الدالة `labeled` المقيَّدة بـ `where Self: Sized` ونطبّقها على `PrefixRule`:
 
 ```rust
 trait AccessRule {
@@ -384,33 +390,61 @@ impl AccessRule for PrefixRule {
     }
 }
 let rule = PrefixRule("/api");
-println!("{} | {}", rule.allows("/api/v1"), rule.labeled(1)); // true | rule:1
+println!("{} | {}", rule.allows("/api/v1"), rule.labeled(1));
+// true | rule:1
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفصل السمة `AccessRule` دالة `labeled` العامة بقيد `where Self: Sized` حتى تبقى السمة صالحة للاستخدام مع `dyn`.
-2. يطبّق `PrefixRule` دالة `allows` بالتحقق من `starts_with`، ثم نستدعي `allows` و`labeled` مباشرةً على النوع الملموس.
+1. تقيّد `AccessRule` الدالة العامة `labeled` بشرط `where Self: Sized` كي تبقى السمة متوافقة مع `dyn AccessRule`.
+2. يطبّق `PrefixRule` دالة `allows` عبر `starts_with`، ثم نستدعي `allows` و`labeled` مباشرةً على النوع الملموس.
 
-ثم نكتب الدالة الحرة `any_allows` التي تستقبل الشريحة `&[&dyn AccessRule]` لاختبار مطابقة المسار دون معرفة الأنواع الملموسة وقت الترجمة:
+ثانيًا، نطبّق السمة نفسها (مع إبقاء `labeled`) على `ExactRule` للمطابقة الحرفية الكاملة للمسار:
 
 ```rust
 trait AccessRule {
     fn allows(&self, path: &str) -> bool;
-}
-fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    for r in rules {
-        if r.allows(path) {
-            return true;
-        }
+    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
+        format!("rule:{id}")
     }
-    false
 }
-println!("allowed={}", any_allows(&[], "/ok")); // allowed=false
+struct ExactRule(&'static str);
+impl AccessRule for ExactRule {
+    fn allows(&self, p: &str) -> bool {
+        p == self.0
+    }
+}
+let exact = ExactRule("/health");
+println!("{} | {}", exact.allows("/health"), exact.labeled("ok"));
+// true | rule:ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تعرّف السمة `AccessRule` دالة `allows` المتوافقة مع `dyn` لفحص السماح للمسار.
-2. تمرّ `any_allows` على شريحة كائنات السمات `&[&dyn AccessRule]` عبر الإرسال الديناميكي وتعيد `true` فور مطابقة أول قاعدة، وتعيد `false` عند شريحة فارغة.
+1. يحتفظ تعريف `AccessRule` بدالة `labeled` المقيَّدة بـ `where Self: Sized` دون حذفها.
+2. يتحقّق `ExactRule` من المساواة التامة `p == self.0`، فيطبع `true | rule:ok` عند مطابقة `"/health"` وتوليد الملصق `"rule:ok"`.
+
+ثالثًا، نكتب الدالة الحرة `any_allows` لاستقبال شريحة غير فارغة `&[&dyn AccessRule]` واختبار الإرسال الديناميكي على مسار مقبول وآخر مرفوض:
+
+```rust
+trait AccessRule {
+    fn allows(&self, path: &str) -> bool;
+    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
+        format!("rule:{id}")
+    }
+}
+impl AccessRule for &str {
+    fn allows(&self, p: &str) -> bool {
+        p == *self
+    }
+}
+fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
+    !rules.is_empty() && (rules[0].allows(path) || any_allows(&rules[1..], path))
+}
+println!("{} | {}", any_allows(&[&"/ok"], "/ok"), "/ok".labeled(1)); // true | rule:1
+```
+
+**شرح خطوةً بخطوة:**
+1. تبقى `AccessRule` متوافقة مع `dyn` رغم احتفاظها بـ `labeled`، وتفحص `any_allows` عناصر الشريحة `&[&dyn AccessRule]` عبر الإرسال الديناميكي حتى تجد أول قاعدة مطابقة.
+2. يختبر `println!` شريحةً غير فارغة `&[&"/ok"]` عبر `any_allows` ثم يستدعي `labeled(1)` على النوع الملموس، فيطبع `true | rule:1`.
 
 </details>
 

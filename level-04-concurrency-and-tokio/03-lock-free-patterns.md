@@ -167,29 +167,33 @@ assert!(!flag.load(Acquire));
 1. تحاول `compare_exchange_weak(false, true, Acquire, Relaxed)` قلب العلم من `false` إلى `true`؛ وإذا كان محجوزًا تدور الحلقة الداخلية على `load(Relaxed)` مع `spin_loop()` لتفادي ارتداد سطر التخزين المؤقت بين النوى.
 2. عند انتهاء المقطع الحرج يُعاد العلم إلى `false` بترتيب `Release` ليصبح متاحًا للخيط التالي.
 
-ثالثًا، نستخدم القفل نفسه عبر `thread::scope` لحماية تحديث مشترك بين أربعة خيوط دون أي سباق بيانات:
+ثالثًا، نستخدم قفل `TTAS` عبر `std::thread::scope` لمشاركة المتغيّرين المحلّيين `flag` و`total` مباشرةً بالاستعارة (`&flag` و`&total`) بين الخيوط دون حاجة إلى `Arc`:
+
+**المشكلة:** تحديث عدّاد مشترك بقراءة ثم كتابة من عدة خيوط يسبّب فقدان تحديثات ما لم يُحصر المقطع الحرج داخل قفل يفرض حاجزَي `Acquire` و`Release`.
+
+**التشبيه:** استخدام `std::thread::scope` مع قفل `TTAS` يشبه **تشارك دفتر حسابات واحد على طاولة اجتماع محدودة المدة**: يأخذ كل موظف القلم (`&flag`)، يقرأ المجموع (`&total`) ويضيف حصته، ثم يعيد القلم، ولا يُغادر أحد الغرفة قبل انتهاء جميع الموظفين؛ وحدود التشبيه أن قفل الدوران مناسب فقط للمقاطع القصيرة جدًا في الذاكرة.
 
 ```rust
-use std::{sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, thread};
-fn with_ttas_lock(flag: &AtomicBool, f: impl FnOnce()) {
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+fn add_with_ttas(flag: &AtomicBool, total: &AtomicU64, v: u64) {
     while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
-        while flag.load(Relaxed) {
-            std::hint::spin_loop();
-        }
+        while flag.load(Relaxed) { std::hint::spin_loop(); }
     }
-    f();
+    total.store(total.load(Relaxed) + v, Relaxed);
     flag.store(false, Release);
 }
-let sh = &(AtomicBool::new(false), AtomicU64::new(0));
-thread::scope(|s| for v in [15u64, 92, 41, 77] {
-    s.spawn(move || with_ttas_lock(&sh.0, || sh.1.store(sh.1.load(Relaxed) + v, Relaxed)));
+let flag = AtomicBool::new(false);
+let total = AtomicU64::new(0);
+std::thread::scope(|s| {
+    s.spawn(|| add_with_ttas(&flag, &total, 100));
+    s.spawn(|| add_with_ttas(&flag, &total, 125));
 });
-assert_eq!(sh.1.load(Acquire), 225);
+assert_eq!(total.load(Acquire), 225);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يستعير `thread::scope` المرجعين `&flag` و `&total` مباشرةً عبر أربعة خيوط دون حاجة إلى `Arc`.
-2. تحجز `with_ttas_lock` العلم بترتيب `Acquire` قبل قراءة `total` وجمع `v` إليه، ثم تحرّره بترتيب `Release` ليُضمن المجموع `225` بلا سباق بيانات.
+1. يستعير `std::thread::scope` المرجعين `&flag` و`&total` مباشرةً من المكدّس عبر خيطين متوازيين دون الحاجة إلى `Arc`، لأن النطاق يضمن انضمام الخيوط قبل خروج المتغيّرين من النطاق.
+2. تحجز `add_with_ttas` العلم `flag` بترتيب `Acquire` قبل قراءة `total` وجمع `v` إليه، ثم تحرّره بترتيب `Release` ليُضمن المجموع `225` بلا سباق بيانات.
 
 - **متى يصبح `SpinLock` كارثة؟** في مساحة المستخدم إذا أوقف نظام التشغيل الخيط المالك للقفل، تحرق بقية النوى 100% من المعالج دون فائدة؛ استخدم `std::sync::Mutex` هناك واحصر `SpinLock` في النوى أو المقاطع البالغة بضع نانوثوانٍ. (تغليف بيانات غير ذرّية بـ `UnsafeCell` ندرسه في [الدرس 7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)).
 

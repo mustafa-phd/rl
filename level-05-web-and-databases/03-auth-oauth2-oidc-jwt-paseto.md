@@ -445,7 +445,11 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 
 ## توقّع النتيجة
 
-ماذا يطبع البرنامج التالي عند محاولة إعادة استخدام `Refresh Token` قديم (`rt_1`) بعد تدويره؟
+**المشكلة:** إذا قبلت دالة تدوير رمز التحديث (`Refresh Token`) أي رمز غير موجود في قائمة الرموز المستهلكة دون مطابقته مع الرمز النشط الحالي `cur`، فسيتمكّن مهاجم يحمل رمزًا مزوَّرًا من تدوير الجلسة وإبطال الرمز الشرعي للمستخدم.
+
+**التشبيه:** تدوير رمز التحديث يشبه **تسليم تذكرة دخول مرقّمة عند بوابة واحدة**: لا يقبل الحارس إلا الرقم الحالي المسجّل في دفتره (`cur`)، وإذا قدّم شخص تذكرة قديمة استُهلكت سابقًا يُطلق إنذار سرقة ويُغلق العائلة كلها، أما التذكرة المزوَّرة التي لم تصدر أصلًا فتُرفض فورًا دون المساس بالتذكرة الشرعية الحالية؛ وحدود التشبيه أن الخادم الحقيقي يربط التدوير بقاعدة بيانات ذرّية تمنع سباق الطلبات المتزامنة.
+
+ماذا يطبع البرنامج التالي عند تقديم رمز مزوَّر (`forged`)، ثم تدوير الرمز الشرعي (`rt_1`)، ثم محاولة إعادة استخدام `rt_1` المستهلك؟
 
 ```rust
 let mut cur = "rt_1";
@@ -456,17 +460,21 @@ let mut rotate = |p, next| if revoked {
 } else if used.contains(p) {
     revoked = true;
     "reuse_detected_revoked_all"
+} else if p != cur {
+    "invalid_token"
 } else {
-    used.insert(cur);
-    cur = next;
+    used.insert(std::mem::replace(&mut cur, next));
     "rotated"
 };
-println!("{} | {} | {}", rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
+println!("{} | {} | {}", rotate("forged", "rt_x"), rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"));
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`rotated | reuse_detected_revoked_all | family_revoked`**؛ إعادة تقديم `rt_1` بعد استهلاكه تكشف سرقة الرمز وتُبطل العائلة كلها فورًا، فلا يعود حتى `rt_2` الشرعي مقبولًا.
+سيطبع **`invalid_token | rotated | reuse_detected_revoked_all`**؛ وهكذا تسير الاستدعاءات خطوةً بخطوة:
+1. في الاستدعاء الأول `rotate("forged", "rt_x")` لا تكون العائلة ملغاة ولا الرمز في `used`، فيلتقطه الشرط `p != cur` ويعيد `"invalid_token"` دون تعديل `cur` أو `used`.
+2. في الاستدعاء الثاني `rotate("rt_1", "rt_2")` يطابق الرمز `cur`، فتسجّل الدالة `"rt_1"` في `used` وتستبدل `cur` بـ `"rt_2"` عبر `std::mem::replace` وتعيد `"rotated"`.
+3. في الاستدعاء الثالث `rotate("rt_1", "rt_3")` يجد الشرط `used.contains(p)` الرمز القديم المستهلك، فيضبط `revoked = true` ويعيد `"reuse_detected_revoked_all"`؛ وأي استدعاء لاحق مثل `rotate("rt_2", "rt_4")` سيعيد `"family_revoked"`.
 </details>
 
 ## تحدي

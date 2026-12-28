@@ -480,14 +480,17 @@ println!("without={without_dataloader} | with={with_dataloader}");
 
 ## تحدي
 
+**المشكلة:** إذا جمع محلّل `GraphQL` معرّفات غير محدودة في استعلام `WHERE id IN (...)` واحد دون إزالة التكرار أو فرض سقف، يستطيع المهاجم تمرير آلاف المعرّفات لاستنزاف قاعدة البيانات.
+
+**التشبيه:** التجميع الدفعي المقيَّد يشبه **صندوق شحن بسعة قصوى ثابتة**: تضع كل عنصر جديد مرةً واحدة بترتيب وصوله، وترفض الشحنة فور تجاوز عدد العناصر الفريدة سعة الصندوق؛ وحدود التشبيه أن `DataLoader` الفعلي يوزّع النتائج أيضًا بالترتيب نفسه على كل حقل طالب.
+
 اكتب دالة `plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str>` تمثّل مرحلة التجميع الدفعي قبل استعلام `WHERE id IN (...)`: تُرجع المفاتيح الفريدة بترتيب ظهورها الأول، وترفض الدفعة بـ `Err("batch size limit exceeded")` فور تجاوز عدد المفاتيح الفريدة السقف `max_batch`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::HashSet;
 fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str> {
-    let mut seen = HashSet::new();
+    let mut seen = std::collections::HashSet::new();
     let mut unique = Vec::new();
     for &id in keys {
         if seen.insert(id) {
@@ -500,11 +503,12 @@ fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static
     Ok(unique)
 }
 assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
+assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتتبع `plan_batch_fetch` المفاتيح الفريدة عبر `seen.insert(id)` وتتحقق من السقف `max_batch` قبل إضافة كل عنصر إلى `unique`.
-2. تؤكد الاختبارات إزالة التكرار مع الحفاظ على الترتيب ورفض الدفعة عند تجاوز الحد الأقصى.
+1. تتتبع `plan_batch_fetch` المفاتيح الفريدة عبر `seen.insert(id)` وتفحص السقف `unique.len() >= max_batch` قبل إضافة كل عنصر جديد إلى `unique`.
+2. يؤكد الاختبار الأول إزالة التكرار مع الحفاظ على ترتيب الظهور الأول (`[3, 1, 2]`)، ويؤكد الاختبار الثاني رفض الدفعة المتجاوزة للسقف (`4` مفاتيح فريدة مع سقف `3`) بخطأ `Err("batch size limit exceeded")`.
 
 </details>
 
