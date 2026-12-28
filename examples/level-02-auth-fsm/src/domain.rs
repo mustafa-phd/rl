@@ -72,6 +72,7 @@ pub enum TaskStatus {
 
 /// أخطاء النطاق الصريحة للمكتبة دون أي `unwrap()` أو `panic!`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuthError {
     /// معرّف رقمي غير صالح (مثل `0`).
     InvalidId(&'static str),

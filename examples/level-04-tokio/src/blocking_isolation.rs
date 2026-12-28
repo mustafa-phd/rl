@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
 /// أخطاء تنفيذ المهام الحاجبة أو الحسابية المعزولة.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BlockingError {
     /// جميع التصاريح أو خانات الطابور مشغولة — يُترجم في خوادم الويب إلى HTTP 429 أو 503.
     #[error("blocking/CPU pool is overloaded (load shed)")]

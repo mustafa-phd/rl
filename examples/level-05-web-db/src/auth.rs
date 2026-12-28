@@ -82,6 +82,7 @@ pub use typestate::{
 
 /// أخطاء وحدة المصادقة والرموز الأمنية المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum AuthError {
     #[error(transparent)]
     Jwt(#[from] JwtError),

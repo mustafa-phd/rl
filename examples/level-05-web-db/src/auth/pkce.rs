@@ -5,6 +5,7 @@ use token_primitives::PrimitiveError;
 
 /// أخطاء التحقق من `PKCE S256`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum PkceError {
     #[error(transparent)]
     Primitive(#[from] PrimitiveError),

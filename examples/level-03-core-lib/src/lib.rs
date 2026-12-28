@@ -13,6 +13,7 @@ pub use ttl_store::{Clock, ClockError, FixedClock};
 
 /// أخطاء تهيئة الخدمة المُنمَّطة للمكتبة (قابلة للمطابقة عبر `match`).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// النص المُدخل فارغ أو يحتوي مسافات فقط.
     #[error("الإعداد فارغ")]

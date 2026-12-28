@@ -43,6 +43,7 @@ impl SameSite {
 
 /// أخطاء تهيئة وإصدار والتحقق من جلسات ملفات تعريف الارتباط.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum SessionError {
     #[error("invalid cookie name or attribute")]
     InvalidCookieConfig,

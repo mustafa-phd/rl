@@ -4,6 +4,7 @@ use crate::pkce::{PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN};
 
 /// أخطاء البدائيات السلكية التشفيرية المشتركة (`Base64url`، `PASETO v4.local`، و `PKCE S256`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PrimitiveError {
     #[error("malformed token structure")]
     MalformedToken,

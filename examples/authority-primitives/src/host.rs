@@ -12,6 +12,7 @@ const MAX_DNS_LABEL_LEN: usize = 63;
 
 /// أخطاء تحليل والتحقق من المضيفين والسلطات والمنافذ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuthorityError {
     /// المدخل فارغ.
     EmptyInput,

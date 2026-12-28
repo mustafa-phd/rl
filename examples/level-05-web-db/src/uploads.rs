@@ -48,6 +48,7 @@ impl AllowedMime {
 
 /// أخطاء التحقق من رفع الملفات المحدود.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum UploadError {
     #[error("uploaded file payload must not be empty")]
     EmptyPayload,

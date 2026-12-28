@@ -46,6 +46,7 @@ pub(super) const DEFAULT_MAX_MESSAGES_NONZERO: NonZeroU64 =
 
 /// أخطاء التشفير وفك التشفير المصادَق (AEAD).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AeadError {
     #[error("AES-256-GCM encryption failed")]
     EncryptionFailed,

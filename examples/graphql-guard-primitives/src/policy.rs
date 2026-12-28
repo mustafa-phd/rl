@@ -7,6 +7,7 @@ use thiserror::Error;
 
 /// النطاق الوظيفي لخطأ حارس `GraphQL` لتصنيف الرفض بسرعة وبصفر تخصيصات (مقاييس/تسجيل/سياسة استجابة).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum GraphQlErrorDomain {
     /// قيود ميزانية الاستعلام (العمق، الأسماء المستعارة، التعقيد، الدُفعات، الاستكشاف، البنية).
     QueryBudget,
@@ -20,6 +21,7 @@ pub enum GraphQlErrorDomain {
 
 /// الخطأ المعياري الموحّد والصفرِيّ التخصيص (`Copy`) لجميع حراس وسياسات وتفويض `GraphQL`.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GraphQlGuardError {
     #[error("GraphQL query size {bytes} bytes exceeds maximum allowed {max}")]
     QueryTooLarge { bytes: usize, max: usize },
@@ -122,7 +124,8 @@ impl From<ttl_store::keyed::SessionRegistryError> for GraphQlGuardError {
             ttl_store::keyed::SessionRegistryError::RngUnavailable => Self::RngUnavailable,
             ttl_store::keyed::SessionRegistryError::EmptyToken
             | ttl_store::keyed::SessionRegistryError::DuplicateToken
-            | ttl_store::keyed::SessionRegistryError::ClockUnavailable => Self::FieldUnauthorized,
+            | ttl_store::keyed::SessionRegistryError::ClockUnavailable
+            | _ => Self::FieldUnauthorized,
         }
     }
 }
@@ -147,6 +150,7 @@ pub enum FieldSuggestionPolicy {
 
 /// أخطاء بناء سياسة حارس `GraphQL` عند تجاوز الحدود الآمنة المسموح بها.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GraphQlPolicyError {
     #[error("GraphQL policy limit '{field}' value {value} is outside safe range {min}..={max}")]
     LimitOutOfBounds {

@@ -57,6 +57,7 @@ impl<T> fmt::Debug for TaggedPtr<T> {
 
 /// أخطاء بناء أو إعادة وسم [`TaggedPtr`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TaggedPtrError {
     /// قيمة الوسم تتجاوز بتّات المحاذاة المتاحة (`TaggedPtr::<T>::tag_mask()`).
     TagOverflow,

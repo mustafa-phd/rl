@@ -16,6 +16,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RestPatternError {
     #[error("tenant id must not be empty")]
     EmptyTenantId,

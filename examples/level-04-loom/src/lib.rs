@@ -125,6 +125,7 @@ impl std::error::Error for RecvError {}
 ///
 /// - [`TryRecvError::Empty`]: لم تُنشر القيمة بعد، وتُعاد ملكية [`Receiver<T>`] للمستدعي لإعادة المحاولة أو استدعاء [`Receiver::recv`].
 /// - [`TryRecvError::Closed`]: أُسقط [`Sender`] دون إرسال قيمة واستُهلك [`Receiver`].
+#[non_exhaustive]
 pub enum TryRecvError<T> {
     /// القناة ما زالت فارغة؛ استعد [`Receiver<T>`] لإعادة الفحص أو الانتظار عبر [`Receiver::recv`].
     Empty(Receiver<T>),

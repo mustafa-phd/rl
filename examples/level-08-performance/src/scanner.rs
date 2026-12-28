@@ -10,6 +10,7 @@ use kernels::{scan_simd_portable_sink, scan_simd_sink};
 
 /// أخطاء ماسح JSON الهيكلي المغلق على الفشل (`Fail-Closed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JsonScanError {
     /// سلسلة نصية JSON فُتحت بعلامة اقتباس `"` عند الإزاحة `open_pos` ولم تُغلق قبل نهاية المدخل.
     UnclosedString { open_pos: usize },

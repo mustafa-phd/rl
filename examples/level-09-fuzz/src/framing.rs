@@ -205,6 +205,7 @@ pub fn fuzz_bounded_frame_spec(data: &[u8]) {
 
 /// أخطاء معالجة رسالة البروتوكول المهيكَلة (دون أي `panic!`).
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProtocolError {
     PayloadTooLarge(usize),
     CloseWithNonEmptyPayload,
@@ -296,17 +297,17 @@ fn parse_frame_stream_oracle_into(
                 push_frame_record(frames, payloads, frame);
                 rest = tail;
             }
-            Err(framing::ParseError::UnsupportedVersion(v)) => {
-                return Some(framing::DecodeError::UnsupportedVersion(v));
-            }
-            Err(framing::ParseError::InvalidFlags(f)) => {
-                return Some(framing::DecodeError::InvalidFlags(f));
-            }
-            Err(framing::ParseError::PayloadTooLarge(n)) => {
-                return Some(framing::DecodeError::PayloadTooLarge(n));
-            }
-            Err(framing::ParseError::Truncated) => {
-                return Some(framing::DecodeError::Truncated);
+            Err(err) => {
+                return Some(match err {
+                    framing::ParseError::UnsupportedVersion(v) => {
+                        framing::DecodeError::UnsupportedVersion(v)
+                    }
+                    framing::ParseError::InvalidFlags(f) => framing::DecodeError::InvalidFlags(f),
+                    framing::ParseError::PayloadTooLarge(n) => {
+                        framing::DecodeError::PayloadTooLarge(n)
+                    }
+                    _ => framing::DecodeError::Truncated,
+                });
             }
         }
     }

@@ -23,6 +23,7 @@ use super::revocation::{RevocationStore, enforce_jti_revocation};
 
 /// أخطاء مخزن ومحقّق مفاتيح `JWKS` بصفر تخصيصات كومة (`Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum JwksError {
     #[error(transparent)]
     InvalidKeyId(#[from] JwtError),

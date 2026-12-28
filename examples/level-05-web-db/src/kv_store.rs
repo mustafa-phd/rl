@@ -10,6 +10,7 @@ pub const AUDIT_TABLE: TableDefinition<u64, &str> = TableDefinition::new("audit_
 
 /// أخطاء طبقة تخزين `redb` (تُغلف داخل `Box` لتقليص حجم `Result` على المكدس).
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum KvError {
     #[error("redb database error: {0}")]
     Database(Box<redb::DatabaseError>),

@@ -30,6 +30,7 @@ pub use token_primitives::{
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum TokenError {
     #[error(transparent)]
     Jwt(#[from] JwtError),

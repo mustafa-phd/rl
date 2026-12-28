@@ -10,6 +10,7 @@ use thiserror::Error;
 
 /// أخطاء التحقق من مفتاح عام `Ed25519` قياسي وقوي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum Ed25519KeyError {
     /// تمثيل الإحداثي `y` غير قياسي (`y >= 2^255 - 19`).
     #[error("Ed25519 public key encoding is non-canonical (y >= p)")]

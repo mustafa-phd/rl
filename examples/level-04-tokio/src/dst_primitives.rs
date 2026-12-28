@@ -52,6 +52,7 @@ impl NodeSet {
 
 /// خطأ بناء [`NodeSet`] عند تمرير معرّف عقدة خارج السعة المدعومة (`0..NodeSet::MAX_NODES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum NodeSetError {
     #[error("node id {node} exceeds NodeSet capacity ({max_nodes})")]
     NodeOutOfRange { node: usize, max_nodes: usize },

@@ -12,6 +12,7 @@ use zeroize::ZeroizeOnDrop;
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist) بصفر تخصيصات كومة (`Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum RevocationError {
     #[error(transparent)]
     InvalidLeeway(#[from] JwtError),

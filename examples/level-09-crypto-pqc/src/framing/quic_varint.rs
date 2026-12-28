@@ -13,6 +13,7 @@ pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
 /// لـ **حقل نوع الإطار (`Frame Type`)** أن يكون بأقصر تمثيل ممكن، وهو ما يفرضه
 /// [`decode_quic_frame_type`] بإرجاع [`QuicVarintError::NonCanonical`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum QuicVarintError {
     #[error("truncated QUIC varint")]
     Truncated,

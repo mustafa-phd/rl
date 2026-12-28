@@ -38,6 +38,7 @@ pub enum KmsError {
 
 /// أخطاء التشفير المغلَّف (`Envelope Encryption`: `DEK` + `KEK` + `AES-256-GCM`).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum EnvelopeError {
     #[error("OS CSPRNG failed while generating DEK or nonce")]
     RngFailed,

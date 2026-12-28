@@ -13,9 +13,7 @@
 //!
 //! يتحقق هذا الاختبار من أن `PhantomData<(*mut u8, PhantomPinned)>` يُلغي `Unpin`:
 //!
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0277
+//! ```compile_fail,E0277
 //! use std::marker::{PhantomData, PhantomPinned};
 //!
 //! struct OpaqueCtx {

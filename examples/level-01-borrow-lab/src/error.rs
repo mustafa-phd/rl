@@ -99,6 +99,7 @@ impl fmt::Display for SanitizedLevelToken {
 
 /// تصنيف دقيق لسبب رفض سطر سجل أثناء التحليل الصفري النسخ.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseErrorKind {
     /// السطر فارغ أو يحتوي مسافات فقط.
     EmptyLine,

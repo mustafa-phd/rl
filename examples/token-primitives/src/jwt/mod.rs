@@ -103,6 +103,7 @@ pub const DEFAULT_MAX_JWT_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
 
 /// أخطاء التحقق الموحّد من ترويسة `JWT` وسياستها بصفر تخصيصات كومة (`Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum JwtError {
     #[error("malformed JWT structure")]
     MalformedToken,
