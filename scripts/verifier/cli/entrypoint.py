@@ -94,13 +94,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                     for blk in extract_fenced_blocks(md_file, md_text):
                         if is_rust_fence_info(blk.info) and blk.body:
                             prewarm_bodies.append(blk.body)
-                drill_literals = (
-                    collect_exercise_drill_prewarm_literals(
-                        repo_root, skip_compile=args.skip_compile
-                    )
-                    if not only_levels
-                    else []
-                )
                 scoped_crate_ids: Optional[List[str]] = None
                 if only_levels:
                     from verifier.cli.repo_phase import (
@@ -120,9 +113,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                     prewarm_bodies,
                     include_security_checks=True,
                     include_rs_files=(not only_levels) or bool(scoped_crate_ids),
-                    structural_only_snippets=drill_literals,
                     rs_crate_ids=scoped_crate_ids,
                 )
+                if not only_levels:
+                    drill_literals = collect_exercise_drill_prewarm_literals(
+                        repo_root, skip_compile=args.skip_compile
+                    )
+                    if drill_literals:
+                        cli_mod.prewarm_snapshot_snippets(
+                            snapshot,
+                            (),
+                            include_security_checks=False,
+                            include_rs_files=False,
+                            structural_only_snippets=drill_literals,
+                        )
 
             pending_rust_blocks = cli_mod.run_markdown_files_phase(
                 all_files, lesson_set, repo_root, args, run_standard, run_miri,

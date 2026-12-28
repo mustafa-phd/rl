@@ -184,7 +184,7 @@ class TestWave8BLevel06SecurityAndRedTeamParity(unittest.TestCase):
                 "    let l = u16::from_be_bytes([data[2], data[3]]) as usize;\n"
                 "    if l < 2 { return Err(()); }\n"
                 "    if matches!(m, 0xC0 | 0xC2) {\n"
-                "        if l < 7 { return Err(()); }\n"
+                "        if l < 8 { return Err(()); }\n"
                 "        return Ok(());\n"
                 "    }\n"
                 "    Ok(())\n"

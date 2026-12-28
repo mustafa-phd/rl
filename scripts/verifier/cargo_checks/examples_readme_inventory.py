@@ -185,7 +185,7 @@ def verify_workspace_primitive_coverage(
             crate_dir, repo_root, include_dev=False
         ):
             shared_name = dep_dir.name
-            if _LEVEL_PREFIX_RE.match(shared_name) is not None:
+            if _LEVEL_PREFIX_RE.match(shared_name) is not None or shared_name == "rl-snippet-harness":
                 continue
             if level_num not in level_text_cache:
                 level_text_cache[level_num] = "\n".join(

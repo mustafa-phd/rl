@@ -108,38 +108,14 @@ def _strip_doc_only_exemptions(
     """Mirror `_strip_rust_file_exemptions` for doc/comment-only lines without extra IPC."""
     if "compile_fail" not in orig_text and "// ❌" not in orig_text:
         return None
+    from .rust_exemption_index import get_rust_exemption_index
+
+    doc_lines_1based = get_rust_exemption_index(orig_text, decoded_lex).doc_only_lines
+    if not doc_lines_1based:
+        return None
+    doc_lines = {ln - 1 for ln in doc_lines_1based}
     raw_lines = orig_text.splitlines()
     masked_lines = decoded_lex.masked_code.splitlines()
-    doc_lines: set[int] = set()
-    in_cf = False
-    f_ch, f_len = "", 0
-    for i, line in enumerate(raw_lines):
-        stripped = line.lstrip()
-        is_doc = stripped.startswith(("///", "//!"))
-        doc_body = stripped[3:] if is_doc else ""
-        if in_cf:
-            if is_doc:
-                doc_lines.add(i)
-                b = doc_body.lstrip()
-                if b.startswith(f_ch * f_len) and b[f_len:].strip() == "":
-                    in_cf = False
-                continue
-            in_cf = False
-        if is_doc:
-            b = doc_body.lstrip()
-            if b.startswith(("```", "~~~")):
-                ch = b[0]
-                n = len(b) - len(b.lstrip(ch))
-                info = b[n:].lower()
-                if n >= 3 and "compile_fail" in info:
-                    in_cf, f_ch, f_len = True, ch, n
-                    doc_lines.add(i)
-                    continue
-        m_line = masked_lines[i] if i < len(masked_lines) else line
-        if "// ❌" in line and m_line.strip() == "":
-            doc_lines.add(i)
-    if not doc_lines:
-        return None
     out_raw = ["" if i in doc_lines else line for i, line in enumerate(raw_lines)]
     out_masked = ["" if i in doc_lines else line for i, line in enumerate(masked_lines)]
     doc_text = "\n".join(out_raw)

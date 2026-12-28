@@ -58,8 +58,7 @@ _PARSE_FENCE_OPEN_ALLOWED_FILES: frozenset[str] = frozenset({
     "scripts/verifier/core/code_block.py",
     "scripts/verifier/core/strip_fenced_blocks.py",
     "scripts/verifier/cargo_checks/extract_compile_fail.py",
-    "scripts/verifier/security_checks/constant_time_helper.py",
-    "scripts/verifier/security_checks/typestate_compliance.py",
+    "scripts/verifier/rust_audit/rust_exemption_index.py",
 })
 _EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset(
     {"lex", "exercise_inspect", "symbol_index", "typestate_context", "safety", "verifier", "api_guard_calls"}
@@ -463,6 +462,13 @@ def _extract_declared_ex_guard_checks(tree: ast.Module) -> Set[str]:
 
 
 def _extract_rust_ast_checks(repo_root: pathlib.Path) -> Set[str]:
+    if not snapshot_is_dir(repo_root / "exercises" / "ex-guard-audit"):
+        return set()
+    from verifier.rust_audit import dump_audit_registry
+
+    registry = dump_audit_registry(repo_root)
+    if registry:
+        return set(registry.keys()) - _EX_GUARD_STRUCTURAL_CHECKS
     rs_path = repo_root / "exercises" / "ex-guard-audit" / "src" / "bin" / "ex_guard_audit.rs"
     m = _RUST_AST_CHECKS_RE.search(snapshot_read_text(rs_path)) if snapshot_is_file(rs_path) else None
     return (set(re.findall(r'"([a-z0-9_]+)"', m.group(1))) - _EX_GUARD_STRUCTURAL_CHECKS) if m else set()

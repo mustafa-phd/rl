@@ -31,7 +31,7 @@ EXPECTED_FLOORS = {
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),
     "ex-12-invariants": (8, 2),
-    "ex-20-network-edge": (21, 26),
+    "ex-20-network-edge": (21, 31),
 }
 
 
@@ -80,7 +80,7 @@ class TestCompileFailProbeParity(unittest.TestCase):
             errors: list[str] = []
             verify_exercise_compile_fail_probe_parity(root, errors)
             self.assertTrue(any("ex-20-network-edge" in e and "expected at least 21" in e for e in errors), errors)
-            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 26" in e for e in errors), errors)
+            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 31" in e for e in errors), errors)
 
     def test_live_repo_passes_compile_fail_probe_parity(self) -> None:
         errors: list[str] = []

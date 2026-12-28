@@ -73,7 +73,7 @@ class TestWave10ACanonicalEncoderNoPanicsFailClosed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             _seed_all_canonical_encoder_files(root)
-            removed = "examples/level-09-crypto-pqc/src/framing/quic_varint.rs"
+            removed = "examples/quic-varint-primitives/src/lib.rs"
             (root / removed).unlink()
 
             errors: list[str] = []
@@ -85,7 +85,7 @@ class TestWave10ACanonicalEncoderNoPanicsFailClosed(unittest.TestCase):
 
     def test_prod_unwrap_and_expect_in_split_modules_are_rejected(self) -> None:
         split_targets = (
-            "examples/level-09-crypto-pqc/src/framing/quic_varint.rs",
+            "examples/quic-varint-primitives/src/lib.rs",
             "examples/level-09-crypto-pqc/src/aead/session/opener.rs",
             "examples/level-09-crypto-pqc/src/binary_vm/bounds.rs",
             "examples/token-primitives/src/jwt/claims_ref.rs",

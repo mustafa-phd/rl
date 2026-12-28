@@ -26,7 +26,7 @@ from verifier.security_checks import (
     is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 # --- 1. W3C traceparent non-zero spec prose guard ---
 
@@ -202,3 +202,93 @@ def verify_level11_re_lab_regression_guard(
                 f"{rel}: level11-01-regression lint: required companion example file "
                 f"`{example_rel}` is missing"
             )
+
+
+_L11_05_REL = "level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md"
+_L20_README_REL = "level-20-network-edge-and-protocols/README.md"
+_L20_SNIPPET_HARNESS_TEST_REL = "examples/level-20-network-edge/tests/lesson_snippets.rs"
+_L20_REQUIRED_README_CRATES = (
+    "level-20-network-edge",
+    "ex-20-network-edge",
+    "secret-primitives",
+    "token-primitives",
+    "ttl-store",
+    "authority-primitives",
+)
+_L20_REQUIRED_CROSS_LINKS = (
+    "level-12-formal-verification-and-capstone/README.md",
+    "level-09-networking-crypto-and-pqc/README.md",
+)
+_L20_SNIPPET_TEST_PREFIXES = tuple(f"l20{i}_" for i in range(1, 9))
+
+
+def verify_level11_05_slsa_ed25519_dsse_pae_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Verify Lesson 11.5 retains real `ed25519_dalek` verification over `DSSEv1 ` PAE framing."""
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    if rel != _L11_05_REL:
+        return
+    rust_bodies = [
+        b.body
+        for b in extract_fenced_blocks(file_path, text, repo_root=repo_root)
+        if is_rust_fence_info(b.info) and not is_vulnerable_demo_block(b)
+    ]
+    joined = "\n".join(rust_bodies)
+    if "ed25519_dalek" not in joined or "verify_strict" not in joined:
+        errors.append(
+            f"{rel}:1: level11-slsa-dsse lint: Lesson 11.5 must retain cryptographic "
+            "`ed25519_dalek` verification (`verify_strict`) in its SLSA attestation snippet"
+        )
+    if 'b"DSSEv1 "' not in joined:
+        errors.append(
+            f"{rel}:1: level11-slsa-dsse lint: Lesson 11.5 must frame SLSA payloads with "
+            '`b"DSSEv1 "` DSSE PAE encoding before Ed25519 verification'
+        )
+
+
+def verify_level20_readme_and_snippet_harness_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Verify Level 20 README cross-links/crate parity and `rl-snippet-harness` lesson coverage."""
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    if rel != _L20_README_REL:
+        return
+    for crate_name in _L20_REQUIRED_README_CRATES:
+        if crate_name not in text:
+            errors.append(
+                f"{rel}:1: level20-readme-parity lint: missing required crate reference `{crate_name}`"
+            )
+    for target in _L20_REQUIRED_CROSS_LINKS:
+        if target not in text:
+            errors.append(
+                f"{rel}:1: level20-cross-link lint: missing required cross-level link to `{target}`"
+            )
+    harness_test = repo_root / _L20_SNIPPET_HARNESS_TEST_REL
+    if not snapshot_is_file(harness_test):
+        errors.append(
+            f"{rel}:1: level20-snippet-harness lint: missing `{_L20_SNIPPET_HARNESS_TEST_REL}`"
+        )
+        return
+    harness_text = snapshot_read_text(harness_test)
+    if "rl_snippet_harness::compile_and_run_std_snippet" not in harness_text:
+        errors.append(
+            f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: must invoke "
+            "`rl_snippet_harness::compile_and_run_std_snippet`"
+        )
+    missing_lessons = [p for p in _L20_SNIPPET_TEST_PREFIXES if p not in harness_text]
+    if missing_lessons:
+        errors.append(
+            f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: missing snippet "
+            f"harness coverage for lesson prefix(es): {', '.join(missing_lessons)}"
+        )

@@ -71,7 +71,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_lesson_bullet_length', 'verify_lesson_prose_length',
         'verify_lesson_table_row_length', 'verify_list_block_limits',
         'verify_readme_table_row_length', 'verify_blockquote_length',
-        'verify_closing_takeaway_length', 'verify_heading_table_spacing',
+        'verify_closing_takeaway_length', 'verify_gfm_table_columns', 'verify_heading_table_spacing',
         'verify_post_table_duplication', 'verify_len_structure', 'verify_lesson_line_count',
         'verify_markdown_bold_delimiters', 'verify_external_snippet_hygiene',
         'verify_lesson_code_block_governance', 'verify_bincode_ban_markdown',
@@ -87,6 +87,10 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_level09_structure_and_anti_stub_guardrails', 'verify_excluded_platform_domains',
         'verify_level05_03_regression_guards', 'verify_level10_parity_guardrails',
         'verify_level08_regression_guards', 'verify_walkthrough_identifier_parity',
+        'verify_level03_macro_hygiene_and_route_table_parity',
+        'verify_level05_tower_middleware_ordering',
+        'verify_level11_05_slsa_ed25519_dsse_pae_guard',
+        'verify_level20_readme_and_snippet_harness_parity',
     ),
     'verifier.exercise_checks': (
         'extract_markdown_http_link_urls', 'REQUIRED_WORKSPACE_EDITION', 'is_fence_close',
@@ -113,6 +117,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_exercise_structural_and_level3_parity', 'verify_ex10_nostd_mmio_parity',
         'verify_ex04_concurrency_completeness', 'verify_level04_readme_parity',
         'verify_sloc_and_inline_test_guardrails',
+        'verify_untested_public_todo_starter_apis',
     ),
     'verifier.meta_lint': (
         'verify_verifier_meta_lint',

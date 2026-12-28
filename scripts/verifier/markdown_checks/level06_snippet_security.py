@@ -63,8 +63,8 @@ _FORGEABLE_UNIT_ISSUER_RE = re.compile(
     r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:<[^>]*>\s*)?"
     r"(?:;|\{\s*\}|\(\s*\)|\{[^}]*\bpub(?:\s*\([^)]*\))?\b|\([^)]*\bpub(?:\s*\([^)]*\))?\b)"
 )
-_JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*[A-Za-z_]\w*\s*>=\s*7\b")
-_JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b[A-Za-z_]\w*\s*(?:<\s*7|>=\s*7)\b")
+_JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*[A-Za-z_]\w*\s*>=\s*[78]\b")
+_JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b[A-Za-z_]\w*\s*(?:<\s*8|>=\s*8)\b")
 _STR_TRIM_RE = re.compile(r"\.trim(?:_start|_end)?\s*\(\s*\)")
 _H1_OWS_TRIM_RE = re.compile(r"trim_matches\s*\([^)]*['\"]\\t['\"][^)]*\)|matches!\s*\([^)]*b' '\s*\|\s*b'\\t'")
 _H1_CTRL_LOW_RE = re.compile(r"<\s*(?:0x20|32)\b")
@@ -391,7 +391,7 @@ def _verify_l06_04_jpeg_sof_markers(
             if _JPEG_SOF_SKIP_TRUNCATED_RE.search(code) or not _JPEG_SOF_LEN_CHECK_RE.search(code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "JPEG SOF scanner must fail closed (`Err`) on truncated SOF segments (`l < 7` / `len < 7`)"
+                    "JPEG SOF scanner must fail closed (`Err`) on truncated SOF segments (`l < 8` / `len < 8`)"
                 )
         if "fn validate_upload(" in code:
             found_validate_upload = True

@@ -301,3 +301,55 @@ def verify_workspace_formatting(
                 f"{rel_manifest}: workspace-fmt lint: unformatted Rust code detected ({summary}); "
                 f"run `cargo fmt --manifest-path {rel_manifest}`"
             )
+
+
+_CAPSTONE_STALE_TYPE_RE = re.compile(r"\b(TempFileGuard|RequestBodyLimitLayer)\b")
+_CAPSTONE_STALE_TYPE_REPLACEMENTS: Dict[str, str] = {
+    "TempFileGuard": "FileCleanupGuard",
+    "RequestBodyLimitLayer": "DefaultBodyLimit",
+}
+_CAPSTONE_NONCE_HTML_LINE_RE = re.compile(r"(?=.*nonce)(?=.*HTML)", re.I)
+_CAPSTONE_PUBLIC_CACHE_RE = re.compile(r"Cache-Control:\s*public\s*,\s*max-age", re.I)
+_CAPSTONE_NO_STORE_RE = re.compile(r"Cache-Control:\s*no-store", re.I)
+
+
+def verify_capstone_readme_security(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify capstone READMEs enforce `Cache-Control: no-store` for nonce-bearing HTML
+    and never regress to stale renamed type names (`TempFileGuard`, `RequestBodyLimitLayer`)."""
+    capstones_dir = repo_root / "capstones"
+    if not snapshot_is_dir(capstones_dir):
+        return
+    for entry in sorted(snapshot_iterdir(capstones_dir)):
+        readme = entry / "README.md"
+        if not snapshot_is_dir(entry) or not snapshot_is_file(readme):
+            continue
+        rel = snapshot_rel_posix(readme, repo_root)
+        text = snapshot_read_text(readme)
+        has_nonce_html = False
+        has_nonce_no_store = False
+        for line_no, raw_line in enumerate(text.splitlines(), start=1):
+            for m in _CAPSTONE_STALE_TYPE_RE.finditer(raw_line):
+                stale = m.group(1)
+                repl = _CAPSTONE_STALE_TYPE_REPLACEMENTS[stale]
+                errors.append(
+                    f"{rel}:{line_no}: capstone-readme-security lint: stale type name `{stale}` "
+                    f"found in capstone README; use `{repl}` instead"
+                )
+            if _CAPSTONE_NONCE_HTML_LINE_RE.search(raw_line):
+                has_nonce_html = True
+                if _CAPSTONE_NO_STORE_RE.search(raw_line):
+                    has_nonce_no_store = True
+                elif _CAPSTONE_PUBLIC_CACHE_RE.search(raw_line):
+                    errors.append(
+                        f"{rel}:{line_no}: capstone-readme-security lint: nonce-bearing HTML "
+                        "route must specify `Cache-Control: no-store`, not `public, max-age`"
+                    )
+        if has_nonce_html and not has_nonce_no_store:
+            errors.append(
+                f"{rel}:1: capstone-readme-security lint: capstone README documents nonce-bearing "
+                "HTML routes without requiring `Cache-Control: no-store`"
+            )
+

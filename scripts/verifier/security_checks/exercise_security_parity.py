@@ -572,7 +572,7 @@ def verify_single_global_alloc_harness(
     examples_manifest = repo_root / "examples" / "Cargo.toml"
     if snapshot_is_file(examples_manifest):
         for member in parse_workspace_members(examples_manifest):
-            if "/" in member or member == "rl-alloc-counter":
+            if "/" in member or member in ("rl-alloc-counter", "rl-snippet-harness"):
                 continue
             if ("examples", member) not in crates_with_alloc_budget_test:
                 errors.append(

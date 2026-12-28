@@ -165,7 +165,7 @@ def verify_stack_buf_and_zeroization_guardrails(
 
                     if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
                         for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(
-                            prod_masked
+                            prod_masked, already_masked=True
                         ):
                             if "zeroize" not in fn_name.lower():
                                 continue
@@ -213,7 +213,7 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
     "examples/level-11-security/src/policy/provenance/types.rs",
     "examples/level-11-security/src/policy/provenance/verify.rs",
     "examples/level-09-crypto-pqc/src/framing.rs",
-    "examples/level-09-crypto-pqc/src/framing/quic_varint.rs",
+    "examples/quic-varint-primitives/src/lib.rs",
     "examples/level-09-crypto-pqc/src/tokens.rs",
     "examples/level-09-crypto-pqc/src/aead/envelope.rs",
     "examples/level-09-crypto-pqc/src/aead/session.rs",
@@ -236,6 +236,7 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
 _CANONICAL_NO_PANIC_CRATE_SRC_DIRS: Tuple[str, ...] = (
     "examples/level-09-crypto-pqc/src",
     "examples/level-20-network-edge/src",
+    "examples/quic-varint-primitives/src",
     "examples/secret-primitives/src",
     "examples/token-primitives/src",
 )
@@ -272,7 +273,10 @@ def verify_level04_tokio_no_production_panics(
         )
 
 
-_FUZZ_ORACLE_CRATE_PREFIXES: Tuple[str, ...] = ("examples/level-09-fuzz/src/",)
+_FUZZ_ORACLE_CRATE_PREFIXES: Tuple[str, ...] = (
+    "examples/level-09-fuzz/src/",
+    "examples/rl-snippet-harness/src/",
+)
 
 
 def verify_examples_no_production_expect(

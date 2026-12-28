@@ -17,7 +17,7 @@ from verifier.core import (
     MOD_SEALED_OR_PRIVATE_RE,
 )
 from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
@@ -381,7 +381,7 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
     ("ex-12-invariants", 8, 2),
-    ("ex-20-network-edge", 21, 26),
+    ("ex-20-network-edge", 21, 31),
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")
@@ -432,3 +432,86 @@ def verify_exercise_compile_fail_probe_parity(
                 f"found {forbid_count} `forbid_trait_compile_fail` probe(s) "
                 f"(expected at least {min_forbid_trait})"
             )
+
+
+def _is_starter_api_tested(
+    fn_name: str,
+    owner: Optional[str],
+    rel_rs: str,
+    rs_text: str,
+    test_corpus: List[Tuple[str, str]],
+) -> bool:
+    """Return True if a public `todo!()` starter API is referenced by crate tests,
+    a tested trait impl on the same owner, or a tested facade doc link in the same file."""
+    pat = re.compile(rf"\b{re.escape(fn_name)}\b")
+    for rel_t, t_txt in test_corpus:
+        if rel_t == rel_rs:
+            pos = t_txt.find("#[cfg(test)]")
+            if pos != -1 and pat.search(t_txt[pos:]):
+                return True
+        elif pat.search(t_txt):
+            return True
+    if owner is not None and f"self.{fn_name}(" in rs_text:
+        owner_pat = re.compile(rf"\b{re.escape(owner)}\b")
+        if any(owner_pat.search(t_txt) for rel_t, t_txt in test_corpus if rel_t != rel_rs):
+            return True
+    if f"[`{fn_name}`]" in rs_text:
+        return True
+    return False
+
+
+def verify_untested_public_todo_starter_apis(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
+) -> None:
+    """AST-backed guard ensuring every public `todo!()` starter API in `exercises/ex-*`
+    has direct or delegated unit test coverage."""
+    exercises_dir = repo_root / "exercises"
+    if not snapshot_is_dir(exercises_dir):
+        return
+    for member in parse_workspace_members(exercises_dir / "Cargo.toml") or ():
+        if "/" in member or not EX_CRATE_LEVEL_RE.match(member):
+            continue
+        if scoped_crates is not None and member not in scoped_crates:
+            continue
+        crate_dir = exercises_dir / member
+        src_dir = crate_dir / "src"
+        if not snapshot_is_dir(src_dir):
+            continue
+        test_corpus: List[Tuple[str, str]] = []
+        tests_dir = crate_dir / "tests"
+        for base_dir in (src_dir, tests_dir):
+            if not snapshot_is_dir(base_dir):
+                continue
+            for rel_p, p in snapshot_iter_rs_entries(base_dir, repo_root):
+                txt = snapshot_read_text(p)
+                if (
+                    base_dir == tests_dir
+                    or p.name.endswith("_tests.rs")
+                    or "#[test]" in txt
+                    or "#[cfg(test)]" in txt
+                ):
+                    test_corpus.append((rel_p, txt))
+        for rel_rs, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+            if rs_file.name.endswith("_tests.rs"):
+                continue
+            rs_text = snapshot_read_text(rs_file)
+            idx = symbol_index_via_audit(rs_text)
+            for fn in idx.functions:
+                if (
+                    fn.visibility != "pub"
+                    or fn.in_cfg_test
+                    or fn.is_test
+                    or fn.in_trait_impl
+                    or fn.name.startswith("__")
+                    or not fn.has_todo_or_unimplemented
+                ):
+                    continue
+                if not _is_starter_api_tested(fn.name, fn.owner, rel_rs, rs_text, test_corpus):
+                    qual = f"{fn.owner}::{fn.name}" if fn.owner else fn.name
+                    errors.append(
+                        f"{rel_rs}:{fn.start_line}: starter-api-test-coverage lint: public "
+                        f"`todo!()` starter API `{qual}` has no test coverage in `{member}`"
+                    )

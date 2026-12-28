@@ -180,7 +180,7 @@ def verify_app_state_and_order_by_guardrails(
             open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
             if open_brace is None:
                 continue
-            body = extract_brace_body(masked_no_test, open_brace)
+            body = extract_brace_body(masked_no_test, open_brace, already_masked=True)
             if body is None:
                 continue
             if _PUB_AUTH_KEY_FIELD_RE.search(body):

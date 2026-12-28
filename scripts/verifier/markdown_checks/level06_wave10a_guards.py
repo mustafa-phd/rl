@@ -198,7 +198,7 @@ def verify_l06_wave10a_guards(
                         "`parse_authority` must validate `is_ascii_digit()` before `.parse()` / `from_str()` to reject `+443`"
                     )
                     break
-        if re.search(r"\bfn\s+rot\b", code):
+        if re.search(r"\bfn\s+(?:rot|rotate_or_revoke)\b", code):
             masked_rot = lex_rust2024_via_audit(block.body).masked_code
             has_ct_rot = (
                 _has_black_box_ct_expr(masked_rot)
@@ -206,11 +206,16 @@ def verify_l06_wave10a_guards(
                 or "ConstantTimeEq" in masked_rot
                 or "ct_eq(" in masked_rot
             )
-            if re.search(r"\bfn\s+rot\b", masked_rot) and (
-                _PLAIN_NE_TOKEN_CHECK_RE.search(masked_rot) or not has_ct_rot
-            ):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`rot` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
-                    "or `std::hint::black_box` rather than plain `!=`"
+            rot_m = re.search(r"\bfn\s+(rot|rotate_or_revoke)\b", masked_rot)
+            if rot_m:
+                fn_name = rot_m.group(1)
+                needs_ct = (
+                    _PLAIN_NE_TOKEN_CHECK_RE.search(masked_rot)
+                    or (fn_name == "rot" and not has_ct_rot)
                 )
+                if needs_ct:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        f"`{fn_name}` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
+                        "or `std::hint::black_box` rather than plain `!=`"
+                    )

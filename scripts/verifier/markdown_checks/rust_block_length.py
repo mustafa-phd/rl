@@ -152,15 +152,19 @@ def _detect_unspaced_eq_operator(s: str) -> Optional[str]:
     return None
 
 
+_ATTR_PREFIX_RE = re.compile(r"#!?\s*\[[^\]]*$")
+_TRAILING_IDENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)$")
+
+
 def _is_tuple_open_paren(masked_line: str, open_idx: int) -> bool:
     """Return True if `(` at `open_idx` starts a tuple expression rather than a call or attr."""
     before = masked_line[:open_idx].rstrip()
     if not before:
         return True
-    if re.search(r"#!?\s*\[[^\]]*$", before) or before[-1] == "!":
+    if _ATTR_PREFIX_RE.search(before) or before[-1] == "!":
         return False
     if before[-1].isalnum() or before[-1] == "_":
-        m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)$", before)
+        m = _TRAILING_IDENT_RE.search(before)
         return bool(m and m.group(1) in _TUPLE_EXPR_KW)
     return True
 

@@ -31,6 +31,43 @@ from collections.abc import Sequence
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+_CI_FMT_MANIFESTS: tuple[tuple[str, str], ...] = (
+    ("cargo-examples-fmt", "examples/Cargo.toml"),
+    ("cargo-exercises-fmt", "exercises/Cargo.toml"),
+)
+
+_CI_EXAMPLES_NO_DEFAULT_TESTS: tuple[str, ...] = (
+    "ttl-store",
+    "secret-primitives",
+    "token-primitives",
+    "level-09-crypto-pqc",
+    "level-03-core-lib",
+)
+
+# All 19 `cargo run` binary and example targets executed by verify-lessons.yml.
+_CI_EXAMPLE_RUN_TARGETS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("cargo-run-level01-basics", ("-p", "level-01-basics")),
+    ("cargo-run-level01-ownership-slices", ("-p", "level-01-basics", "--bin", "ownership_and_slices")),
+    ("cargo-run-level01-lifetimes-utf8", ("-p", "level-01-basics", "--bin", "lifetimes_and_utf8")),
+    ("cargo-run-level01-log-scanner", ("-p", "level-01-log-scanner")),
+    ("cargo-run-level01-borrow-lab", ("-p", "level-01-borrow-lab")),
+    ("cargo-run-level04-tasks-channels", ("-p", "level-04-tokio", "--example", "tasks_and_channels")),
+    ("cargo-run-level04-select-shutdown", ("-p", "level-04-tokio", "--example", "select_and_shutdown")),
+    ("cargo-run-level04-raft-dst-sim", ("-p", "level-04-tokio", "--example", "raft_dst_sim")),
+    ("cargo-run-level04-durable-queue", ("-p", "level-04-tokio", "--example", "durable_queue_and_blocking")),
+    ("cargo-run-level04-async-internals", ("-p", "level-04-tokio", "--example", "async_internals_and_cancel_safety")),
+    ("cargo-run-level05-hello-server", ("-p", "level-05-web-db", "--example", "hello_server")),
+    ("cargo-run-level06-web-security-demo", ("-p", "level-06-web-security", "--example", "web_security_demo")),
+    ("cargo-run-level07-counting-allocator", ("-p", "level-07-unsafe-miri", "--example", "counting_allocator")),
+    ("cargo-run-level07-tracing-spans", ("-p", "level-07-unsafe-miri", "--example", "tracing_spans")),
+    ("cargo-run-level07-c-ffi-boundary", ("-p", "level-07-unsafe-miri", "--example", "c_ffi_boundary")),
+    ("cargo-run-level08-profiling-workload", ("-p", "level-08-performance", "--profile", "profiling", "--example", "profiling_workload")),
+    ("cargo-run-level09-secure-session", ("-p", "level-09-crypto-pqc", "--example", "secure_session")),
+    ("cargo-run-level11-fast-xor-demo", ("-p", "level-11-security", "--example", "fast_xor_demo")),
+    ("cargo-run-level11-re-vault-target", ("-p", "level-11-security", "--example", "re_vault_target", "--", "R5-Vault")),
+    ("cargo-run-level12-capstone-system", ("-p", "level-12-verification", "--example", "capstone_system")),
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class GateStep:
@@ -291,11 +328,57 @@ def build_gate_steps(
         loom_env = (("RUSTFLAGS", "--cfg loom"),)
         steps.extend(
             [
+                *(
+                    GateStep(
+                        name=name,
+                        cmd=("cargo", "fmt", "--manifest-path", manifest, "--all", "--", "--check"),
+                    )
+                    for name, manifest in _CI_FMT_MANIFESTS
+                ),
                 GateStep(
-                    name="cargo-examples-level03-no-default",
+                    name="cargo-examples-test-default",
                     cmd=(
                         "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "-p", "level-03-core-lib", "--no-default-features",
+                        "--workspace",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-examples-clippy-default",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "--workspace", "--all-targets", "--", "-D", "warnings",
+                    ),
+                ),
+                *(
+                    GateStep(
+                        name=f"cargo-examples-{pkg}-no-default",
+                        cmd=(
+                            "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
+                            "-p", pkg, "--no-default-features",
+                        ),
+                    )
+                    for pkg in _CI_EXAMPLES_NO_DEFAULT_TESTS
+                ),
+                *(
+                    GateStep(
+                        name=name,
+                        cmd=("cargo", "run", "--locked", "--manifest-path", "examples/Cargo.toml", *extra_args),
+                    )
+                    for name, extra_args in _CI_EXAMPLE_RUN_TARGETS
+                ),
+                GateStep(
+                    name="cargo-run-level03-cli-json-smoke",
+                    cmd=(
+                        python_exe,
+                        "-c",
+                        "import json, subprocess; "
+                        "p = subprocess.run("
+                        "['cargo', 'run', '--locked', '--manifest-path', 'examples/Cargo.toml', "
+                        "'-p', 'level-03-cli', '--', '--pattern', 'ERROR', '--json'], "
+                        "input='INFO ok\\nERROR disk full\\nERROR timeout\\n', "
+                        "text=True, capture_output=True, check=True); "
+                        "data = json.loads(p.stdout); "
+                        "assert data['matched'] == 2, f'unexpected report: {data}'",
                     ),
                 ),
                 GateStep(
@@ -337,6 +420,13 @@ def build_gate_steps(
                     ),
                 ),
                 GateStep(
+                    name="cargo-exercises-nostd-mmio-check",
+                    cmd=(
+                        "cargo", "check", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-10-nostd-mmio",
+                    ),
+                ),
+                GateStep(
                     name="cargo-exercises-tooling-test",
                     cmd=(
                         "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
@@ -348,13 +438,6 @@ def build_gate_steps(
                     cmd=(
                         "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
                         "-p", "ex-guard-audit",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-ex-ast-core-default-clippy",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-ast-core", "--all-targets", "--", "-D", "warnings",
                     ),
                 ),
                 GateStep(
@@ -397,6 +480,13 @@ def build_gate_steps(
                             ),
                         ),
                     )
+                ),
+                GateStep(
+                    name="cargo-exercises-ex-ast-core-default-clippy",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-ast-core", "--all-targets", "--", "-D", "warnings",
+                    ),
                 ),
                 GateStep(
                     name="cargo-exercises-loom-compile",
