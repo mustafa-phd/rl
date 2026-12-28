@@ -126,19 +126,27 @@ println!("encoded={encoded}");
 ثانيًا، عند القراءة نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` ونرفض أي بايتات دخيلة (`Trailing Garbage`):
 
 ```rust
-fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum ClaimsParseError {
+    MissingLength,
+    InvalidLength,
+    Truncated,
+    TrailingGarbage,
+}
+
+fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, ClaimsParseError> {
     let mut fields = Vec::with_capacity(count);
     for _ in 0..count {
-        let (len_str, after) = rest.split_once(':').ok_or("missing length")?;
-        let len: usize = len_str.parse().map_err(|_| "bad length")?;
-        let (value, tail) = after.split_at_checked(len).ok_or("truncated")?;
+        let (len_str, after) = rest.split_once(':').ok_or(ClaimsParseError::MissingLength)?;
+        let len: usize = len_str.parse().map_err(|_| ClaimsParseError::InvalidLength)?;
+        let (value, tail) = after.split_at_checked(len).ok_or(ClaimsParseError::Truncated)?;
         fields.push(value);
         rest = tail;
     }
     if rest.is_empty() {
         Ok(fields)
     } else {
-        Err("trailing garbage")
+        Err(ClaimsParseError::TrailingGarbage)
     }
 }
 println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
@@ -296,6 +304,10 @@ auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &
 بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
 
 ```rust,lib
+#[derive(Debug, PartialEq, Eq)]
+pub enum RevocationError {
+    Revoked,
+}
 pub struct ClaimsRef<'a> {
     pub sub: &'a str,
     pub jti: &'a str,
@@ -304,9 +316,9 @@ pub struct Claims {
     pub sub: String,
     pub jti: String,
 }
-pub fn check_revoked(claims: ClaimsRef<'_>, denied_jti: &str) -> Result<Claims, &'static str> {
+pub fn check_revoked(claims: ClaimsRef<'_>, denied_jti: &str) -> Result<Claims, RevocationError> {
     if claims.jti == denied_jti {
-        return Err("revoked");
+        return Err(RevocationError::Revoked);
     }
     Ok(Claims {
         sub: claims.sub.to_owned(),
@@ -315,7 +327,7 @@ pub fn check_revoked(claims: ClaimsRef<'_>, denied_jti: &str) -> Result<Claims, 
 }
 ```
 
-استعارة الحقول في `ClaimsRef<'a>` تفصل فحص الإلغاء عن تخصيص الذاكرة: يُرفض الرمز الملغى بـ `Err("revoked")` بصفر تخصيصات، ولا يُستدعى `.to_owned()` إلا بعد اجتياز الفحص (كما في `verify_jwt_hs256_with_claims_hook` داخل `token-primitives`).
+استعارة الحقول في `ClaimsRef<'a>` تفصل فحص الإلغاء عن تخصيص الذاكرة: يُرفض الرمز الملغى بـ `Err(RevocationError::Revoked)` بصفر تخصيصات، ولا يُستدعى `.to_owned()` إلا بعد اجتياز الفحص (كما في `verify_jwt_hs256_with_claims_hook` داخل `token-primitives`).
 
 هذا يقودنا لسؤال منطقي: **أليس هناك صيغة رموز حديثة تُغلق باب ثغرات `alg` من الأساس بدل أن تطلب من كل مطوّر أن يتذكر تثبيتها؟**
 

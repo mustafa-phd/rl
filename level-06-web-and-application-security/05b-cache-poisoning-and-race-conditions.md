@@ -87,16 +87,23 @@ curl -i http://127.0.0.1:3000/account
 **لماذا ينجح `Fat GET`؟** بعض الخوادم تقرأ جسم طلب `GET` وتعدّل الاستجابة بناءً عليه بينما يتجاهل الـ `CDN` الجسم في مفتاح التخزين المؤقت. لذلك نرفض قبل بناء مفتاح التخزين أي طريقة غير `GET`/`HEAD`، وأي جسم غير فارغ (`body_len > 0`)، وأي ترويسة توجيه غير مفهرَسة:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum CacheEntryError {
+    NonCacheableMethod,
+    FatBody,
+    UnkeyedHeader,
+}
+
 fn check_cache_entry(
     method: &str,
     body_len: usize,
     headers: &[(&str, &str)],
-) -> Result<(), &'static str> {
+) -> Result<(), CacheEntryError> {
     if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
-        return Err("non-cacheable HTTP method");
+        return Err(CacheEntryError::NonCacheableMethod);
     }
     if body_len != 0 {
-        return Err("Fat GET/HEAD request body rejected");
+        return Err(CacheEntryError::FatBody);
     }
     let has_unkeyed = headers.iter().any(|&(name, _)| {
         matches!(
@@ -104,7 +111,7 @@ fn check_cache_entry(
             "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host"
         )
     });
-    if has_unkeyed { Err("unkeyed cache-poisoning header rejected") } else { Ok(()) }
+    if has_unkeyed { Err(CacheEntryError::UnkeyedHeader) } else { Ok(()) }
 }
 assert!(check_cache_entry("GET", 0, &[]).is_ok());
 assert!(check_cache_entry("GET", 12, &[]).is_err());
@@ -125,52 +132,54 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 في الحارس الموحّد التالي، نفكّ الترميز مرة واحدة، ونرفض الترميز المزدوج، ونطبّع مقاطع المسار (`.` و`..`) **قبل** تطبيق قواعد حماية المسارات الخاصة وامتدادات الملفات الثابتة:
 
 ```rust
-fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum CachePathError {
+    TruncatedEncoding, InvalidHex, InvalidUtf8,
+    InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
+}
+
+fn percent_decode_once(input: &str) -> Result<(String, bool), CachePathError> {
     let mut output = Vec::with_capacity(input.len());
     let mut changed = false;
     let mut bytes = input.as_bytes().iter();
     while let Some(&byte) = bytes.next() {
         if byte == b'%' {
-            let hi = *bytes.next().ok_or("truncated percent-encoding")?;
-            let lo = *bytes.next().ok_or("truncated percent-encoding")?;
+            let hi = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
+            let lo = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
             if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err("non-hex percent-encoding rejected");
+                return Err(CachePathError::InvalidHex);
             }
-            let hex_pair = [hi, lo];
-            let hex_str = std::str::from_utf8(&hex_pair).map_err(|_| "invalid hex")?;
-            let decoded_byte = u8::from_str_radix(hex_str, 16).map_err(|_| "invalid hex")?;
-            output.push(decoded_byte);
+            let pair = [hi, lo];
+            let hex = std::str::from_utf8(&pair).map_err(|_| CachePathError::InvalidHex)?;
+            output.push(u8::from_str_radix(hex, 16).map_err(|_| CachePathError::InvalidHex)?);
             changed = true;
         } else {
             output.push(byte);
         }
     }
-    let decoded = String::from_utf8(output).map_err(|_| "invalid UTF-8 after percent-decoding")?;
+    let decoded = String::from_utf8(output).map_err(|_| CachePathError::InvalidUtf8)?;
     Ok((decoded, changed))
 }
-
-fn canonicalize_path_segments(decoded_path: &str) -> Result<String, &'static str> {
+fn canonicalize_path_segments(decoded_path: &str) -> Result<String, CachePathError> {
     if !decoded_path.starts_with('/') || decoded_path.contains('\\') {
-        return Err("path must start with '/' and contain no backslashes");
+        return Err(CachePathError::InvalidPathPrefix);
     }
     let mut segments: Vec<&str> = Vec::new();
     for segment in decoded_path.split('/') {
         match segment {
             "" | "." => continue,
-            ".." => return Err("dot-segment traversal rejected"),
+            ".." => return Err(CachePathError::DotTraversal),
             clean => segments.push(clean),
         }
     }
     Ok(format!("/{}", segments.join("/")))
 }
-
 fn check_cache_deception(
-    raw_path: &str,
-    protected_prefixes: &[&str],
-) -> Result<String, &'static str> {
+    raw_path: &str, protected_prefixes: &[&str],
+) -> Result<String, CachePathError> {
     let (decoded_once, _) = percent_decode_once(raw_path)?;
     if decoded_once.contains('%') && percent_decode_once(&decoded_once)?.1 {
-        return Err("double percent-encoding rejected");
+        return Err(CachePathError::DoubleEncoding);
     }
     let canonical_path = canonicalize_path_segments(&decoded_once)?;
     let lower_path = canonical_path.to_ascii_lowercase();
@@ -181,21 +190,18 @@ fn check_cache_deception(
         lower_path == norm || lower_path.starts_with(&format!("{norm}/"))
     });
     if under_protected && looks_static {
-        return Err("Web Cache Deception: static extension under protected prefix");
+        return Err(CachePathError::CacheDeception);
     }
     Ok(canonical_path)
 }
-
 let protected = ["/account", "/admin"];
 assert!(check_cache_deception("/account/x%2ecss", &protected).is_err());
 assert!(check_cache_deception("/account/%2e%2e/admin", &protected).is_err());
 assert!(check_cache_deception("/account/%2e%2e/admin.css", &protected).is_err());
 assert!(check_cache_deception("/account/%252e%252e/x.css", &protected).is_err());
 assert!(check_cache_deception("/account/%+a", &protected).is_err());
-assert_eq!(
-    check_cache_deception("/accountant/logo.css", &protected).as_deref(),
-    Ok("/accountant/logo.css")
-);
+let ok_path = check_cache_deception("/accountant/logo.css", &protected);
+assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
 ```
 
 بفكّ الترميز وتطبيع المقاطع **قبل** فحص البادئة والامتداد، يُكتشف `/account/x%2ecss` بوصفه `/account/x.css` ويُرفَض، وتُرفض محاولات `/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
@@ -211,35 +217,40 @@ assert_eq!(
 
 ```rust
 use std::collections::BTreeMap;
+#[derive(Debug, PartialEq, Eq)]
+enum QueryCanonError {
+    TruncatedEncoding, InvalidHex, DoubleEncoding, InvalidUtf8,
+    ControlChar, CloakingDelimiter, DuplicateParameter,
+}
 
-fn decode_strict(raw: &str) -> Result<String, &'static str> {
+fn decode_strict(raw: &str) -> Result<String, QueryCanonError> {
     let mut output = Vec::with_capacity(raw.len());
     let mut bytes = raw.as_bytes().iter();
     while let Some(&byte) = bytes.next() {
         if byte == b'%' {
-            let hi = *bytes.next().ok_or("truncated percent-encoding")?;
-            let lo = *bytes.next().ok_or("truncated percent-encoding")?;
+            let hi = *bytes.next().ok_or(QueryCanonError::TruncatedEncoding)?;
+            let lo = *bytes.next().ok_or(QueryCanonError::TruncatedEncoding)?;
             if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err("invalid hex escape");
+                return Err(QueryCanonError::InvalidHex);
             }
-            let hex_pair = [hi, lo];
-            let hex_str = std::str::from_utf8(&hex_pair).map_err(|_| "invalid hex")?;
-            let decoded = u8::from_str_radix(hex_str, 16).map_err(|_| "invalid hex")?;
+            let pair = [hi, lo];
+            let hex = std::str::from_utf8(&pair).map_err(|_| QueryCanonError::InvalidHex)?;
+            let decoded = u8::from_str_radix(hex, 16).map_err(|_| QueryCanonError::InvalidHex)?;
             if decoded == b'%' {
-                return Err("double percent-encoding (%25) rejected");
+                return Err(QueryCanonError::DoubleEncoding);
             }
             output.push(decoded);
         } else {
             output.push(byte);
         }
     }
-    String::from_utf8(output).map_err(|_| "invalid UTF-8 in query component")
+    String::from_utf8(output).map_err(|_| QueryCanonError::InvalidUtf8)
 }
-fn encode_query_component_utf8(text: &str) -> Result<String, &'static str> {
+fn encode_query_component_utf8(text: &str) -> Result<String, QueryCanonError> {
     let mut canonical = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch.is_control() {
-            return Err("control character in query component rejected");
+            return Err(QueryCanonError::ControlChar);
         }
         if ch.is_ascii() {
             let byte = ch as u8;
@@ -255,14 +266,12 @@ fn encode_query_component_utf8(text: &str) -> Result<String, &'static str> {
     Ok(canonical)
 }
 fn canonicalize_query_full(
-    path: &str,
-    raw_query: Option<&str>,
-    allowed_keys: &[&str],
-) -> Result<String, &'static str> {
+    path: &str, raw_query: Option<&str>, allowed_keys: &[&str],
+) -> Result<String, QueryCanonError> {
     let mut normalized_params = BTreeMap::new();
     for pair in raw_query.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
         if pair.bytes().any(|byte| byte < 0x20 || byte == 0x7f || b";#".contains(&byte)) {
-            return Err("parameter cloaking delimiter or control byte rejected");
+            return Err(QueryCanonError::CloakingDelimiter);
         }
         let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
         let decoded_key = decode_strict(raw_key)?;
@@ -270,7 +279,7 @@ fn canonicalize_query_full(
         if allowed_keys.contains(&decoded_key.as_str())
             && normalized_params.insert(decoded_key, decoded_value).is_some()
         {
-            return Err("duplicate allowed query parameter (HPP) rejected");
+            return Err(QueryCanonError::DuplicateParameter);
         }
     }
     if normalized_params.is_empty() {
@@ -284,15 +293,11 @@ fn canonicalize_query_full(
     }
     Ok(format!("{path}?{}", query_parts.join("&")))
 }
-
-// استعلام بحث عربي خام ومُرمَّز نسبيًا ينتجان نفس المفتاح النظيف بلا تشويه %25:
 let from_utf8 = canonicalize_query_full("/search", Some("q=أمن Rust&utm=track"), &["q"]).unwrap();
-let from_encoded =
-    canonicalize_query_full("/search", Some("q=%D8%A3%D9%85%D9%86%20Rust"), &["q"]).unwrap();
+let enc_query = Some("q=%D8%A3%D9%85%D9%86%20Rust");
+let from_encoded = canonicalize_query_full("/search", enc_query, &["q"]).unwrap();
 assert_eq!(from_utf8, "/search?q=أمن%20Rust");
 assert_eq!(from_encoded, "/search?q=أمن%20Rust");
-
-// رفض الترميز المزدوج (%25) وإخفاء المعاملات (;) وتكرار المفتاح (HPP):
 assert!(canonicalize_query_full("/search", Some("q=%25D8%25A3"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=rust;cb=evil"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=a&q=b"), &["q"]).is_err());
@@ -336,10 +341,13 @@ assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(c
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum DebitError { InsufficientBalance }
+
+fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, DebitError> {
     let mut current = balance.load(Ordering::Acquire);
     loop {
-        let next = current.checked_sub(amount).ok_or("insufficient balance")?;
+        let next = current.checked_sub(amount).ok_or(DebitError::InsufficientBalance)?;
         match balance.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Ok(next),
             Err(observed) => current = observed,
@@ -348,12 +356,10 @@ fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static st
 }
 let balance = AtomicU64::new(100);
 assert_eq!(try_atomic_debit(&balance, 30), Ok(70));
-assert!(try_atomic_debit(&balance, 80).is_err());
+assert_eq!(try_atomic_debit(&balance, 80), Err(DebitError::InsufficientBalance));
 ```
 
 عند تنافس خيطين في اللحظة نفسها ينجح أحدهما فقط ويعيد الآخر المحاولة على الرصيد الأحدث `observed`، فيستحيل تجاوز الرصيد.
-
----
 
 ## 5. مفاتيح التكافؤ (`Idempotency Keys`) مع رفض المفتاح الفارغ
 
@@ -361,6 +367,13 @@ assert!(try_atomic_debit(&balance, 80).is_err());
 
 ```rust
 use std::collections::HashSet;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RedeemError {
+    EmptyKey,
+    DuplicateReplay,
+    Exhausted,
+}
 
 struct CouponLedger {
     redeemed_keys: HashSet<String>,
@@ -370,33 +383,27 @@ impl CouponLedger {
     fn new(remaining_uses: u32) -> Self {
         Self { redeemed_keys: HashSet::new(), remaining_uses }
     }
-    fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
+    fn redeem(&mut self, idempotency_key: &str) -> Result<u32, RedeemError> {
         let normalized_key = idempotency_key.trim();
         if normalized_key.is_empty() {
-            return Err("empty idempotency key");
+            return Err(RedeemError::EmptyKey);
         }
         if self.redeemed_keys.contains(normalized_key) {
-            return Err("duplicate replay");
+            return Err(RedeemError::DuplicateReplay);
         }
-        let next_remaining = self.remaining_uses.checked_sub(1).ok_or("coupon exhausted")?;
+        let next_remaining = self.remaining_uses.checked_sub(1).ok_or(RedeemError::Exhausted)?;
         self.redeemed_keys.insert(normalized_key.to_string());
         self.remaining_uses = next_remaining;
         Ok(self.remaining_uses)
     }
 }
 let mut ledger = CouponLedger::new(1);
-assert_eq!(ledger.redeem(""), Err("empty idempotency key"));
+assert_eq!(ledger.redeem(""), Err(RedeemError::EmptyKey));
 assert_eq!(ledger.redeem("req-1"), Ok(0));
-assert_eq!(ledger.redeem("req-1"), Err("duplicate replay"));
+assert_eq!(ledger.redeem("req-1"), Err(RedeemError::DuplicateReplay));
 ```
 
-رفض المفتاح الفارغ بعد `.trim()` يغلق ثغرة مشاركة مفتاح واحد بين عدة عملاء عند إرسال ترويسة `Idempotency-Key` فارغة.
-
-كذلك يضمن `HashSet::insert` فحصًا وتسجيلًا في خطوة واحدة قبل خصم العدّاد عبر `checked_sub(1)`.
-
-وفي الإنتاج يُنقل هذا الفحص إلى قيد `UNIQUE(tenant_id, idempotency_key)` داخل معاملة قاعدة البيانات.
-
----
+رفض المفتاح الفارغ بعد `.trim()` يغلق ثغرة مشاركة مفتاح واحد بين عدة عملاء عند إرسال ترويسة `Idempotency-Key` فارغة، كما يضمن `HashSet::insert` فحصًا وتسجيلًا قبل خصم العدّاد عبر `checked_sub(1)`؛ وفي الإنتاج يُنقل هذا الفحص إلى قيد `UNIQUE(tenant_id, idempotency_key)` داخل معاملة قاعدة البيانات.
 
 ## 6. آلة الحالة بالأنواع (`Typestate`) ومنع ثغرات الأسعار وتكديس القسائم
 
@@ -460,7 +467,6 @@ assert_eq!(shipped.summary(), (42, "rcpt_991"));
 
 ```rust
 use std::num::NonZeroU32;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Currency {
     Usd,
@@ -471,31 +477,36 @@ enum AppliedDiscount {
     Percent(u8),
     LoyaltyCents(u64),
 }
+#[derive(Debug)]
 struct Checkout {
     subtotal_cents: u64,
     currency: Currency,
     discount: Option<AppliedDiscount>,
 }
+#[derive(Debug, PartialEq, Eq)]
+enum CheckoutError {
+    CurrencyMismatch,
+    PriceOverflow,
+    CouponStacking,
+    DiscountCapExceeded,
+}
 impl Checkout {
     fn from_line(
-        unit_cents: u64,
-        quantity: NonZeroU32,
-        currency: Currency,
-        expected_currency: Currency,
-    ) -> Result<Self, &'static str> {
+        unit_cents: u64, quantity: NonZeroU32, currency: Currency, expected_currency: Currency,
+    ) -> Result<Self, CheckoutError> {
         if currency != expected_currency {
-            return Err("currency mismatch");
+            return Err(CheckoutError::CurrencyMismatch);
         }
-        let subtotal_cents =
-            unit_cents.checked_mul(u64::from(quantity.get())).ok_or("price overflow")?;
+        let subtotal_cents = unit_cents.checked_mul(u64::from(quantity.get()))
+            .ok_or(CheckoutError::PriceOverflow)?;
         Ok(Self { subtotal_cents, currency, discount: None })
     }
-    fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), &'static str> {
+    fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), CheckoutError> {
         if self.discount.is_some() {
-            return Err("coupon stacking rejected");
+            return Err(CheckoutError::CouponStacking);
         }
         if matches!(discount, AppliedDiscount::Percent(pct) if pct > 50) {
-            return Err("discount exceeds 50% cap");
+            return Err(CheckoutError::DiscountCapExceeded);
         }
         self.discount = Some(discount);
         Ok(())
@@ -513,22 +524,18 @@ impl Checkout {
         }
     }
 }
-
 let mut checkout =
     Checkout::from_line(2_500, NonZeroU32::new(4).unwrap(), Currency::Usd, Currency::Usd).unwrap();
 assert_eq!(checkout.currency, Currency::Usd);
-assert!(Checkout::from_line(9, NonZeroU32::new(1).unwrap(), Currency::Eur, Currency::Usd).is_err());
+let bad_curr = Checkout::from_line(9, NonZeroU32::new(1).unwrap(), Currency::Eur, Currency::Usd);
+assert_eq!(bad_curr.unwrap_err(), CheckoutError::CurrencyMismatch);
 assert!(checkout.apply_discount(AppliedDiscount::Percent(20)).is_ok());
-assert_eq!(
-    checkout.apply_discount(AppliedDiscount::LoyaltyCents(500)),
-    Err("coupon stacking rejected")
-);
+let stacked = checkout.apply_discount(AppliedDiscount::LoyaltyCents(500));
+assert_eq!(stacked, Err(CheckoutError::CouponStacking));
 assert_eq!(checkout.payable_cents(), 8_000);
 ```
 
 توسيع الضرب إلى `u128` عند حساب النسبة المئوية يمنع فيضان `u64` على المبالغ الكبيرة، و`Option<AppliedDiscount>` يجعل تكديس أكثر من قسيمة مستحيلًا بنيويًا.
-
----
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -545,17 +552,10 @@ assert_eq!(checkout.payable_cents(), 8_000);
 إذا انطلقت 8 خيوط متزامنة عبر `Barrier` لسحب `40` من رصيد ابتدائي `100` باستخدام `try_debit` (`try_update`)، كم خيطًا سينجح وما الرصيد النهائي؟
 
 ```rust
-use std::sync::{
-    Arc, Barrier,
-    atomic::{AtomicU64, Ordering::{AcqRel, Acquire}},
-};
-
+use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering::{AcqRel, Acquire}}};
 fn try_debit(balance: &AtomicU64, amount: u64) -> bool {
-    balance
-        .try_update(AcqRel, Acquire, |current| current.checked_sub(amount))
-        .is_ok()
+    balance.try_update(AcqRel, Acquire, |current| current.checked_sub(amount)).is_ok()
 }
-
 let balance = Arc::new(AtomicU64::new(100));
 let barrier = Arc::new(Barrier::new(8));
 let handles: Vec<_> = (0..8)
@@ -579,28 +579,28 @@ println!("winners={winners}, balance={}", balance.load(Acquire));
 
 ## تحدي
 
-اكتب دالة `normalize_idempotency_key(raw: &str) -> Result<&str, &'static str>` ترفض المفتاح الفارغ أو المؤلف من مسافات أو المتجاوز 64 بايتًا أو الحاوي على محارف تحكم.
+اكتب دالة `normalize_idempotency_key(raw: &str) -> Result<&str, IdempotencyKeyError>` ترفض المفتاح الفارغ أو المؤلف من مسافات أو المتجاوز 64 بايتًا أو الحاوي على محارف تحكم.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn normalize_idempotency_key(raw: &str) -> Result<&str, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum IdempotencyKeyError { Invalid }
+
+fn normalize_idempotency_key(raw: &str) -> Result<&str, IdempotencyKeyError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("invalid idempotency key");
+        return Err(IdempotencyKeyError::Invalid);
     }
     Ok(trimmed)
 }
 
 assert_eq!(normalize_idempotency_key("  req-42 "), Ok("req-42"));
-assert!(normalize_idempotency_key("   ").is_err());
+assert_eq!(normalize_idempotency_key("   "), Err(IdempotencyKeyError::Invalid));
 ```
 
 رفض المفتاح الفارغ قبل القيد الفريد يمنع تصادم العملاء على مفتاح مشترك.
-
 </details>
-
----
 
 ## ملحق: التحصين المتقدّم للإنتاج (`canonicalize_cache_key` و`split_quoted_csv`)
 
@@ -616,20 +616,14 @@ use level_06_web_security::protocol::{CacheKeyPolicy, CacheKeyRequest, canonical
 fn cache_key_rejects_deception_and_double_encoding() {
     let policy = CacheKeyPolicy::untrusted_edge(&[], &["/account"]);
     let make_req = |path| CacheKeyRequest {
-        method: "GET",
-        scheme: "https",
-        canonical_host: "app.example.com",
-        path,
-        query: None,
-        body_len: 0,
-        headers: &[],
+        method: "GET", scheme: "https", canonical_host: "app.example.com",
+        path, query: None, body_len: 0, headers: &[],
     };
-    for bad in [
-        "/account/x.css",
-        "/account/x%2ecss",
-        "/account/%2e%2e/admin.css",
-        "/account/%252e/x.css",
-    ] {
+    let bad_paths = [
+        "/account/x.css", "/account/x%2ecss",
+        "/account/%2e%2e/admin.css", "/account/%252e/x.css",
+    ];
+    for bad in bad_paths {
         assert!(canonicalize_cache_key(&make_req(bad), &policy).is_err());
     }
     assert!(canonicalize_cache_key(&make_req("/accountant/logo.css"), &policy).is_ok());
@@ -647,9 +641,16 @@ fn cache_key_rejects_deception_and_double_encoding() {
 الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يتتبّع `split_quoted_csv` حالتَي `in_quotes` و`escaped` ويرفض البايتات غير الـ `ASCII` والاقتباس غير المغلق:
 
 ```rust
-fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum CacheControlParseError {
+    InvalidByte,
+    EmptyDirective,
+    UnterminatedQuote,
+}
+
+fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, CacheControlParseError> {
     if raw_header.bytes().any(|b| !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f) {
-        return Err("non-ASCII or control byte in Cache-Control");
+        return Err(CacheControlParseError::InvalidByte);
     }
     let mut directives = Vec::new();
     let mut current = String::new();
@@ -659,7 +660,7 @@ fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, &'static str> {
         if byte == b',' && !in_quotes && !escaped {
             let item = std::mem::take(&mut current).trim().to_string();
             if item.is_empty() {
-                return Err("empty Cache-Control directive");
+                return Err(CacheControlParseError::EmptyDirective);
             }
             directives.push(item);
         } else if escaped {
@@ -672,12 +673,13 @@ fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, &'static str> {
             current.push(char::from(byte));
         }
     }
-    if in_quotes || escaped { Err("unterminated quoted-string") } else { Ok(directives) }
+    let unterminated = CacheControlParseError::UnterminatedQuote;
+    if in_quotes || escaped { Err(unterminated) } else { Ok(directives) }
 }
-
 let parsed = split_quoted_csv(r#"no-cache="X-Foo, no-store", private"#).unwrap();
 assert_eq!(parsed, vec![r#"no-cache="X-Foo, no-store""#, "private"]);
-assert!(split_quoted_csv(r#"no-cache="unterminated"#).is_err());
+let bad_cc = split_quoted_csv(r#"no-cache="unterminated"#);
+assert_eq!(bad_cc, Err(CacheControlParseError::UnterminatedQuote));
 ```
 
 بفضل تتبّع حالتَي الاقتباس والهروب، لا تنخدع البوابة بتوجيهات `no-store` المهرَّبة داخل سلسلة مقتبسة.

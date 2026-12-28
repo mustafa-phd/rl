@@ -6,7 +6,7 @@
 
 ---
 
-## المنهج المرتّب (11 درسًا)
+## المنهج المرتّب (12 درسًا)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
@@ -14,6 +14,7 @@
 | 6.1ب | [المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA` (`WebAuthn`, `Argon2id` & `MFA Pitfalls`)](./01b-passkeys-argon2id-and-mfa-hardening.md) | معيار مصادقة الويب المقاوم للتصيّد (`WebAuthn`)/`Passkeys`، خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`)+`Pepper`+فحص كلمات المرور المسرّبة (`HIBP`)، منع تعداد المستخدمين، ومزالق `MFA`/`RFC 8628`. |
 | 6.1ج | [استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `M2M`)](./01c-account-recovery-and-enterprise-identity.md) | استرداد الحساب، الروابط السحرية (`POST`)، `ActionTicket<K>`، `Remember-Me`، واتصالات خدمة-لخدمة (`M2M`) ببروتوكول أمان طبقة النقل المتبادل (`mTLS`) وإثبات حيازة المفتاح (`DPoP`). |
 | 6.2 | [التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](./02-authorization-idor-and-data-exposure.md) | عزل `tenant_id` (`TenantScoped<T>`)، صدّ كسر التحكم بالوصول (`BAC`) ومرجع الكائن المباشر (`IDOR`)/كسر تفويض الكائن (`BOLA`) وكسر تفويض الوظيفة (`BFLA`) والإسناد الجماعي، وحماية الأسرار (`Secret<T>`). |
+| 6.2ب | [نماذج التفويض المتقدّمة ومحرّكات السياسات (`RBAC`، `ABAC`، `ReBAC` & `Policy Engines`)](./02b-rbac-abac-rebac-and-policy-engines.md) | الرفض الافتراضي، فصل الأدوار عن القدرات (`RBAC`)، السياسات السياقية بالسمات (`ABAC`)، اجتياز العلاقات المقيَّد (`ReBAC`)، ومحرّكات `Cedar`/`OPA` ومحاذاة الأمان على مستوى الصف (`PostgreSQL RLS`). |
 | 6.3 | [تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](./03-csrf-clickjacking-cors-and-cswsh.md) | رموز مصادقة الرسالة المعتمدة على التجزئة (`HMAC`) المربوطة بالجلسة، `SameSite`، `Fetch Metadata`، مشاركة الموارد عبر الأصول (`CORS`)، واختطاف `WebSocket` عبر المواقع (`CSWSH`) و`frame-ancestors 'none'`. |
 | 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | صدّ حقن قواعد البيانات (`SQLi`) بالاستعلامات المعلَّمة، حقن القوالب (`SSTI`)، البرمجة النصية عبر المواقع (`XSS`)، كيانات `XML` الخارجية (`XXE`)، `Zip Slip`، فحص `Magic Bytes`، وهجوم التعبيرات النمطية (`ReDoS`). |
 | 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ تزوير الطلبات من جهة الخادم (`SSRF`) وإعادة ربط نظام أسماء النطاقات (`DNS Rebinding`) وخدمة بيانات المثيل (`IMDSv2`)، وتهريب بروتوكول نقل النص الفائق (`HTTP` — `RFC 9112/9113/9114`) ومحلّل `chunked`. |
@@ -46,7 +47,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 ### 2. الحزمة المرجعية للمقارنة بعد الحل (`examples`)
 
 - **بوابة دفاعات المستوى 6:** [`../examples/level-06-web-security/`](../examples/level-06-web-security/) (تغطي `auth`، `modern_auth`، `access`، `csrf`، `injection`، و`protocol`).
-- **حزم البدائيات المشتركة:** [`authority-primitives`](../examples/authority-primitives/)، [`checksum-primitives`](../examples/checksum-primitives/) (`#![no_std]`، `crc32_ieee`)، [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`token-primitives`](../examples/token-primitives/).
+- **حزم البدائيات المشتركة:** [`authority-primitives`](../examples/authority-primitives/)، [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`token-primitives`](../examples/token-primitives/) (بالإضافة إلى [`checksum-primitives`](../examples/checksum-primitives/) في اختبارات التطوير).
+- **حزم الوسائط والتنقيح:** [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية المضمَّنة في الصور `EXIF` ومقاطع صور الويب ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-06-web-security

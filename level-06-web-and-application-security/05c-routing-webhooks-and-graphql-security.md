@@ -202,9 +202,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::collections::HashMap;
 use subtle::ConstantTimeEq;
-
 type HmacSha256 = Hmac<Sha256>;
-
 fn frame_webhook_payload(timestamp_unix: i64, nonce: &str, body: &[u8]) -> Vec<u8> {
     let mut framed = Vec::with_capacity(24 + nonce.len() + body.len());
     framed.extend_from_slice(&timestamp_unix.to_be_bytes());
@@ -214,15 +212,12 @@ fn frame_webhook_payload(timestamp_unix: i64, nonce: &str, body: &[u8]) -> Vec<u
     framed.extend_from_slice(body);
     framed
 }
-
 trait MacVerifier {
     fn verify_mac(&self, message: &[u8], provided_signature: &[u8]) -> bool;
 }
-
 struct HmacSha256Verifier {
     secret: Vec<u8>,
 }
-
 impl HmacSha256Verifier {
     fn sign_framed(&self, message: &[u8]) -> Vec<u8> {
         let mut mac = HmacSha256::new_from_slice(&self.secret).expect("valid HMAC key");
@@ -230,7 +225,6 @@ impl HmacSha256Verifier {
         mac.finalize().into_bytes().to_vec()
     }
 }
-
 impl MacVerifier for HmacSha256Verifier {
     fn verify_mac(&self, message: &[u8], provided_signature: &[u8]) -> bool {
         HmacSha256::new_from_slice(&self.secret).is_ok_and(|mut mac| {
@@ -239,18 +233,22 @@ impl MacVerifier for HmacSha256Verifier {
         })
     }
 }
-
 struct WebhookGuard<V: MacVerifier> {
     verifier: V,
     max_skew_secs: u64,
     seen_nonces: HashMap<String, i64>,
 }
-
+#[derive(Debug, PartialEq, Eq)]
+enum WebhookVerifyError {
+    EmptyNonce,
+    StaleTimestamp,
+    ReplayedNonce,
+    InvalidSignature,
+}
 impl<V: MacVerifier> WebhookGuard<V> {
     fn new(verifier: V, max_skew_secs: u64) -> Self {
         Self { verifier, max_skew_secs, seen_nonces: HashMap::new() }
     }
-
     fn verify_webhook(
         &mut self,
         now_unix: i64,
@@ -258,46 +256,37 @@ impl<V: MacVerifier> WebhookGuard<V> {
         nonce: &str,
         body: &[u8],
         provided_signature: &[u8],
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), WebhookVerifyError> {
         if nonce.trim().is_empty() {
-            return Err("empty webhook nonce");
+            return Err(WebhookVerifyError::EmptyNonce);
         }
         if now_unix.abs_diff(timestamp_unix) > self.max_skew_secs {
-            return Err("stale webhook timestamp");
+            return Err(WebhookVerifyError::StaleTimestamp);
         }
         self.seen_nonces.retain(|_, exp| *exp >= now_unix);
         if self.seen_nonces.contains_key(nonce) {
-            return Err("replayed webhook nonce");
+            return Err(WebhookVerifyError::ReplayedNonce);
         }
-
         let framed = frame_webhook_payload(timestamp_unix, nonce, body);
         if !self.verifier.verify_mac(&framed, provided_signature) {
-            return Err("invalid webhook HMAC signature");
+            return Err(WebhookVerifyError::InvalidSignature);
         }
-
         let skew = i64::try_from(self.max_skew_secs).unwrap_or(i64::MAX);
-        let expires_at = timestamp_unix.saturating_add(skew);
-        self.seen_nonces.insert(nonce.to_string(), expires_at);
+        self.seen_nonces.insert(nonce.to_string(), timestamp_unix.saturating_add(skew));
         Ok(())
     }
 }
-
 #[test]
 fn webhook_guard_rejects_forged_payment_and_replay() {
     let verifier = HmacSha256Verifier { secret: b"whsec_super_secret_32_bytes_key!".to_vec() };
     let payment_event = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
     let valid_sig = verifier.sign_framed(&frame_webhook_payload(1_000, "nonce-1", payment_event));
-
     let mut guard = WebhookGuard::new(verifier, 300);
-    assert_eq!(
-        guard.verify_webhook(1_010, 1_000, "nonce-forged", payment_event, &[0xFF; 32]),
-        Err("invalid webhook HMAC signature")
-    );
+    let forged = guard.verify_webhook(1_010, 1_000, "nonce-forged", payment_event, &[0xFF; 32]);
+    assert_eq!(forged, Err(WebhookVerifyError::InvalidSignature));
     assert_eq!(guard.verify_webhook(1_010, 1_000, "nonce-1", payment_event, &valid_sig), Ok(()));
-    assert_eq!(
-        guard.verify_webhook(1_020, 1_000, "nonce-1", payment_event, &valid_sig),
-        Err("replayed webhook nonce")
-    );
+    let replayed = guard.verify_webhook(1_020, 1_000, "nonce-1", payment_event, &valid_sig);
+    assert_eq!(replayed, Err(WebhookVerifyError::ReplayedNonce));
 }
 ```
 
@@ -320,7 +309,13 @@ query GetOrder {
 في الحارس الموحّد التالي، نتخطى تعليقات `#` (المنتهية بـ `\n` أو `\r` وفق مواصفة `GraphQL`)، والسلاسل النصية العادية مع الهروب `\"`/`\\`، والسلاسل الكتلية `"""..."""` مع الهروب `\"""`، ونحسب عمق مجموعات الاختيار `{ ... }` بدقة فينهار أي استعلام بعمق 31 فورًا عند `max_depth = 3`:
 
 ```rust
-fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum GraphqlScanError {
+    UnterminatedBlockString, TruncatedEscape, UnescapedNewline, UnterminatedString,
+    ExceedsByteBudget, DepthLimitExceeded, UnbalancedBrace, UnclosedSelection,
+}
+
+fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, GraphqlScanError> {
     if bytes[start..].starts_with(b"\"\"\"") {
         let mut cursor = start + 3;
         while cursor < bytes.len() {
@@ -332,7 +327,7 @@ fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, &'static str
                 cursor += 1;
             }
         }
-        return Err("unterminated GraphQL block string");
+        return Err(GraphqlScanError::UnterminatedBlockString);
     }
 
     let mut cursor = start + 1;
@@ -341,21 +336,23 @@ fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, &'static str
             b'\\' => {
                 cursor += 2;
                 if cursor > bytes.len() {
-                    return Err("truncated escape in GraphQL string");
+                    return Err(GraphqlScanError::TruncatedEscape);
                 }
             }
             b'"' => return Ok(cursor + 1),
-            b'\n' | b'\r' => return Err("unescaped newline in GraphQL string"),
+            b'\n' | b'\r' => return Err(GraphqlScanError::UnescapedNewline),
             _ => cursor += 1,
         }
     }
-    Err("unterminated GraphQL string literal")
+    Err(GraphqlScanError::UnterminatedString)
 }
 
-fn preflight_depth(query: &str, max_bytes: usize, max_depth: usize) -> Result<usize, &'static str> {
+fn preflight_depth(
+    query: &str, max_bytes: usize, max_depth: usize,
+) -> Result<usize, GraphqlScanError> {
     let bytes = query.as_bytes();
     if bytes.len() > max_bytes {
-        return Err("GraphQL query exceeds byte budget");
+        return Err(GraphqlScanError::ExceedsByteBudget);
     }
     let mut cursor = 0usize;
     let mut current_depth = 0usize;
@@ -372,34 +369,29 @@ fn preflight_depth(query: &str, max_bytes: usize, max_depth: usize) -> Result<us
             b'{' => {
                 current_depth += 1;
                 if current_depth > max_depth {
-                    return Err("GraphQL query depth limit exceeded");
+                    return Err(GraphqlScanError::DepthLimitExceeded);
                 }
                 max_depth_seen = max_depth_seen.max(current_depth);
                 cursor += 1;
             }
             b'}' => {
-                current_depth = current_depth.checked_sub(1).ok_or("unbalanced closing brace")?;
+                current_depth = current_depth
+                    .checked_sub(1)
+                    .ok_or(GraphqlScanError::UnbalancedBrace)?;
                 cursor += 1;
             }
             _ => cursor += 1,
         }
     }
     if current_depth != 0 {
-        return Err("unclosed selection set in GraphQL query");
+        return Err(GraphqlScanError::UnclosedSelection);
     }
     Ok(max_depth_seen)
 }
-
-// 1) استعلام شرعي يحوي أقواسًا داخل سلسلة نصية وتعليق لا تُحسب عمقًا:
 let legitimate = "query { user(note: \"a\\\"b { { { }\") { name } # {{{ \n}";
 assert_eq!(preflight_depth(legitimate, 4096, 3), Ok(2));
-
-// 2) هجوم استنزاف بعمق 31 مستوى يُرفض فورًا عندما يكون max_depth = 3:
 let depth_31_attack = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
-assert_eq!(
-    preflight_depth(&depth_31_attack, 4096, 3),
-    Err("GraphQL query depth limit exceeded")
-);
+assert_eq!(preflight_depth(&depth_31_attack, 4096, 3), Err(GraphqlScanError::DepthLimitExceeded));
 ```
 
 | هجوم `GraphQL` | آلية الاستغلال | الدفاع المعماري في Rust (`graphql-guard-primitives`) |
@@ -487,21 +479,27 @@ let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 استعلام بعمق 2 فقط مثل `users(first: 10000) { posts(first: 10000) }` يمرّ من فحص العمق لكنه يطلب `100,000,000` صف! نراكم التكلفة **ضربيًا** بـ `saturating_mul` و`saturating_add` حتى لا يلتف `u64`:
 
 ```rust
-fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum GraphqlCostError { CostLimitExceeded }
+
+fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, GraphqlCostError> {
     let mut total_nodes = 0u64;
     let mut multiplier = 1u64;
     for &page_limit in limits {
         multiplier = multiplier.saturating_mul(page_limit.max(1));
         total_nodes = total_nodes.saturating_add(multiplier);
         if total_nodes > max_cost {
-            return Err("GraphQL multiplicative cost exceeded");
+            return Err(GraphqlCostError::CostLimitExceeded);
         }
     }
     Ok(total_nodes)
 }
 
 assert_eq!(graphql_multiplicative_cost(&[20, 10], 10_000), Ok(220));
-assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
+assert_eq!(
+    graphql_multiplicative_cost(&[10_000, 10_000], 10_000),
+    Err(GraphqlCostError::CostLimitExceeded)
+);
 ```
 
 بفضل `saturating_mul` و`saturating_add` يُكتشف تضخّم الصفوف الضربي (`10,000 × 10,000`) فورًا قبل إرسال الاستعلام إلى قاعدة البيانات ودون خطر التفاف `u64`.
@@ -543,32 +541,38 @@ for path in ["/dashboard", "//evil.com", "/\tevil.com", "/\\evil.com"] {
 
 ## تحدي
 
-اكتب دالة `check_graphql_limits(depth: usize, aliases: usize, max_depth: usize, max_aliases: usize) -> Result<(), &'static str>` ترفض أي استعلام يتجاوز حد العمق أو حد الأسماء المستعارة، واختبرها على حالة صالحة وحالتَي تجاوز.
+اكتب دالة `check_graphql_limits(depth: usize, aliases: usize, max_depth: usize, max_aliases: usize) -> Result<(), GraphqlLimitError>` ترفض أي استعلام يتجاوز حد العمق أو حد الأسماء المستعارة، واختبرها على حالة صالحة وحالتَي تجاوز.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum GraphqlLimitError {
+    DepthExceeded,
+    AliasesExceeded,
+}
+
 fn check_graphql_limits(
     depth: usize,
     aliases: usize,
     max_depth: usize,
     max_aliases: usize,
-) -> Result<(), &'static str> {
+) -> Result<(), GraphqlLimitError> {
     if depth > max_depth {
-        return Err("GraphQL query depth exceeded");
+        return Err(GraphqlLimitError::DepthExceeded);
     }
     if aliases > max_aliases {
-        return Err("GraphQL alias batching limit exceeded");
+        return Err(GraphqlLimitError::AliasesExceeded);
     }
     Ok(())
 }
 
-assert!(check_graphql_limits(3, 5, 3, 10).is_ok());
-assert!(check_graphql_limits(31, 1, 3, 10).is_err());
+assert_eq!(check_graphql_limits(3, 5, 3, 10), Ok(()));
+assert_eq!(check_graphql_limits(31, 1, 3, 10), Err(GraphqlLimitError::DepthExceeded));
+assert_eq!(check_graphql_limits(2, 11, 3, 10), Err(GraphqlLimitError::AliasesExceeded));
 ```
 
-فحص كل قيد على حدة برسالة خطأ محددة يسهّل التشخيص في سجلات المراقبة مع منع تجاوز أي من الحدّين.
-
+فحص كل قيد على حدة عبر خطأ نوعي محدد يسهّل التشخيص في سجلات المراقبة مع منع تجاوز أي من الحدّين.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (`safe_relative_redirect`، `WebhookVerifier`، و`check_graphql_budget`)
@@ -627,18 +631,12 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
     let valid_sig = verifier.sign(1_000, "nonce-1", payment_body).unwrap();
 
     assert!(verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).is_ok());
-    assert_eq!(
-        verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).unwrap_err(),
-        WebhookError::ReplayedNonce
-    );
-    assert_eq!(
-        verifier.verify(1_050, 1_000, "nonce-2", payment_body, "forged").unwrap_err(),
-        WebhookError::MalformedSignature
-    );
-    assert_eq!(
-        verifier.verify(2_000, 1_000, "nonce-3", payment_body, &valid_sig).unwrap_err(),
-        WebhookError::StaleTimestamp
-    );
+    let replayed = verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).unwrap_err();
+    assert_eq!(replayed, WebhookError::ReplayedNonce);
+    let forged = verifier.verify(1_050, 1_000, "nonce-2", payment_body, "forged").unwrap_err();
+    assert_eq!(forged, WebhookError::MalformedSignature);
+    let stale = verifier.verify(2_000, 1_000, "nonce-3", payment_body, &valid_sig).unwrap_err();
+    assert_eq!(stale, WebhookError::StaleTimestamp);
 }
 ```
 
@@ -659,22 +657,14 @@ use level_06_web_security::protocol::{GraphQlGuardPolicy, check_graphql_budget};
 #[test]
 fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
     let policy = GraphQlGuardPolicy::production()
-        .try_with_max_depth(3)
-        .unwrap()
-        .try_with_max_aliases(1)
-        .unwrap();
-
+        .try_with_max_depth(3).unwrap().try_with_max_aliases(1).unwrap();
     let valid_query = r#"query { user(note: "a\"b", block: """ " """) { id } # }
 }"#;
     assert_eq!(check_graphql_budget(valid_query, &policy).unwrap().max_depth_seen, 2);
-
     let depth_31_query = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
     assert!(check_graphql_budget(&depth_31_query, &policy).is_err());
-    for bad_h in [
-        "query { a: u { id } b: u { id } }",
-        "query { __schema { types { name } } }",
-    ] {
-        assert!(check_graphql_budget(bad_h, &policy).is_err());
+    for bad in ["query { a: u { id } b: u { id } }", "query { __schema { types { name } } }"] {
+        assert!(check_graphql_budget(bad, &policy).is_err());
     }
 }
 ```

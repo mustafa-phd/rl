@@ -495,26 +495,31 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 لماذا تمنع دالة `try_checkout` استنزاف اتصالات قاعدة البيانات عند ذروة الحمل؟ توقّع المخرجات قبل فتح الإجابة:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum PoolCheckoutError {
+    PoolExhausted,
+}
+
 struct ConnQuota {
     in_use: usize,
     limit: usize,
 }
 impl ConnQuota {
-    fn try_checkout(&mut self) -> Result<usize, &'static str> {
+    fn try_checkout(&mut self) -> Result<usize, PoolCheckoutError> {
         if self.in_use >= self.limit {
-            return Err("pool exhausted");
+            return Err(PoolCheckoutError::PoolExhausted);
         }
         self.in_use += 1;
         Ok(self.in_use)
     }
 }
-let mut q = ConnQuota { in_use: 0, limit: 2 };
-println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout());
+let mut quota = ConnQuota { in_use: 0, limit: 2 };
+println!("{:?} {:?} {:?}", quota.try_checkout(), quota.try_checkout(), quota.try_checkout());
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`Ok(1) Ok(2) Err("pool exhausted")`**؛ سقف الاتصالات يمنع إغراق قاعدة البيانات ويجبر الخادم على الانتظار بمهلة محددة أو إرجاع `503`.
+سيطبع **`Ok(1) Ok(2) Err(PoolCheckoutError::PoolExhausted)`**؛ سقف الاتصالات يمنع إغراق قاعدة البيانات ويجبر الخادم على الانتظار بمهلة محددة أو إرجاع `503`.
 </details>
 
 ## تحدي

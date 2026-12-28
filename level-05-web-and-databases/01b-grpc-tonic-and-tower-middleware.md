@@ -14,7 +14,7 @@
 
 وفي النصف الثاني نبني فهمنا لـ `tower::Service` و `tower::Layer` من المبادئ الأولى عبر طبقة `PrefixLayer` و `ServiceBuilder`، ثم نكشف فخًّا حرجًا بين حدّ التزامن لكل مسار مقابل الخادم كاملًا، ونختم بملحق التحصين المتقدّم للإنتاج.
 
-> **حدود الملكية والترابط المنهجي:** يكمّل هذا الدرس (**5.1ب**) أساسيات `HTTP` و `Axum` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) ببناء خدمات `gRPC` وطبقات `tower`، ويعتمد فقط على أساسيات `async`/`await` في Rust (قراءة اختيارية: [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)).
+> **حدود الملكية:** يكمّل **5.1ب** درس [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) (قراءة اختيارية: [4.5 `Tokio`](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md))؛ وللمقارنة البروتوكولية مع `XML-RPC` وبروتوكول النشر والاشتراك الخفيف (`MQTT`) راجع [20.7 بروتوكولات النداء البعيد](../level-20-network-edge-and-protocols/07-rpc-grpc-xmlrpc-and-mqtt.md).
 
 ## أول خادم وعميل `tonic` حقيقيَين فوق `HTTP/2`
 
@@ -613,6 +613,10 @@ println!("budget ok");
 
 ```rust
 mod grpc_limits {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum DecodeLimitError {
+        OutOfBounds,
+    }
     pub struct GrpcWebDecodeLimits {
         max_frame: usize,
         max_total: usize,
@@ -620,9 +624,9 @@ mod grpc_limits {
     pub const fn new(
         max_frame: usize,
         max_total: usize,
-    ) -> Result<GrpcWebDecodeLimits, &'static str> {
+    ) -> Result<GrpcWebDecodeLimits, DecodeLimitError> {
         if max_frame == 0 || max_total == 0 || max_frame > 64 << 20 || max_total > 256 << 20 {
-            return Err("frame or total decode limit out of bounds");
+            return Err(DecodeLimitError::OutOfBounds);
         }
         Ok(GrpcWebDecodeLimits {
             max_frame,
@@ -634,7 +638,7 @@ mod grpc_limits {
     }
 }
 assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4096));
-assert!(grpc_limits::new(0, 4096).is_err());
+assert_eq!(grpc_limits::new(0, 4096).err(), Some(grpc_limits::DecodeLimitError::OutOfBounds));
 ```
 
 إخفاء الحقلين `max_frame` و`max_total` داخل `mod grpc_limits` يجعل تجاوز التحقق عبر قالب هيكل مباشر خطأ ترجمة (`E0451`)، بينما يرفض `grpc_limits::new` القيم الصفرية أو المتجاوزة للسقف (`64 << 20` و`256 << 20`) دون أي ذعر، وتقرأ `grpc_limits::limits` القيم المحقَّقة بأمان.
@@ -646,6 +650,12 @@ assert!(grpc_limits::new(0, 4096).is_err());
 حتى لا تتمكّن أي شيفرة خارجية من إنشاء `AuthenticatedUser` مزوَّر وتجاوز فحص الترويسة، نُبقي حقله خاصًا داخل وحدة `mod auth` فلا يُبنى إلا عبر `verify_bearer`، ثم نمرّره إلى `dispatch` قبل لمس الخدمة:
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum DispatchError {
+    UnimplementedMethod,
+    Unauthenticated,
+}
+
 mod auth {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
@@ -663,16 +673,16 @@ fn dispatch(
     path: &str,
     auth_header: Option<&str>,
     item_id: i64,
-) -> Result<String, &'static str> {
+) -> Result<String, DispatchError> {
     if path != "/level05.Items/GetItem" {
-        return Err("unimplemented gRPC method");
+        return Err(DispatchError::UnimplementedMethod);
     }
-    let user = auth::verify_bearer(auth_header).ok_or("unauthenticated")?;
+    let user = auth::verify_bearer(auth_header).ok_or(DispatchError::Unauthenticated)?;
     Ok(format!("owner={} item={item_id}", user.subject()))
 }
 
-assert_eq!(dispatch("/evil/Probe", None, 1), Err("unimplemented gRPC method"));
-assert_eq!(dispatch("/level05.Items/GetItem", None, 1), Err("unauthenticated"));
+assert_eq!(dispatch("/evil/Probe", None, 1), Err(DispatchError::UnimplementedMethod));
+assert_eq!(dispatch("/level05.Items/GetItem", None, 1), Err(DispatchError::Unauthenticated));
 let response = dispatch("/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
 println!("{response}");
 // owner=alice item=7
@@ -682,9 +692,7 @@ println!("{response}");
 
 - **مصادقة الرمز الحامل (Bearer) الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
 - **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
-
 ---
-
 - ابدأ دائمًا بعقد **`.proto`** واضح أو هياكل **`prost::Message`** متوافقة مع إصدار `tonic` في مشروعك، واحجز أرقام الحقول المحذوفة بـ `reserved`.
 - توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و `tonic`؛ وضع **`TimeoutLayer` خارج `ConcurrencyLimitLayer`** مع تغليف **`Router` كاملًا من الخارج**.
 - راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لتفادي التغليف المزدوج وتأطير `gRPC-Web` وفرض حدّ المصادقة في `ItemsServer`.

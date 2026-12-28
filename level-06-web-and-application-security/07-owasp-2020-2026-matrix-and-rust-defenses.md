@@ -108,17 +108,23 @@ mod release_proofs {
         Writable,
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum ContainerPolicyError {
+        RootUidRejected,
+        WritableRootFs,
+    }
+
     pub struct NonRootContainer {
         uid: u32,
     }
 
     impl NonRootContainer {
-        pub fn verify(uid: u32, root_fs: RootFsPolicy) -> Result<Self, &'static str> {
+        pub fn verify(uid: u32, root_fs: RootFsPolicy) -> Result<Self, ContainerPolicyError> {
             if uid == 0 {
-                return Err("K01: root container (uid 0) rejected");
+                return Err(ContainerPolicyError::RootUidRejected);
             }
             if root_fs != RootFsPolicy::ReadOnly {
-                return Err("K01: writable root filesystem rejected");
+                return Err(ContainerPolicyError::WritableRootFs);
             }
             Ok(Self { uid })
         }
@@ -248,6 +254,12 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 ```rust
 use std::collections::HashMap;
 
+#[derive(Debug, PartialEq, Eq)]
+enum McpVerifyError {
+    UnapprovedTool,
+    DigestMismatch,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Sha256Digest([u8; 32]);
 
@@ -264,15 +276,15 @@ impl McpToolRegistry {
         self.pinned_tools.insert(tool_name.to_string(), digest);
     }
 
-    fn verify(&self, tool_name: &str, current_digest: Sha256Digest) -> Result<(), &'static str> {
+    fn verify(&self, tool_name: &str, current_digest: Sha256Digest) -> Result<(), McpVerifyError> {
         let pinned_digest = self
             .pinned_tools
             .get(tool_name)
-            .ok_or("unapproved MCP tool")?;
+            .ok_or(McpVerifyError::UnapprovedTool)?;
         if *pinned_digest == current_digest {
             Ok(())
         } else {
-            Err("MCP Rug Pull detected: tool definition digest changed")
+            Err(McpVerifyError::DigestMismatch)
         }
     }
 }
@@ -283,7 +295,7 @@ registry.approve("search_docs", approved_digest);
 assert!(registry.verify("search_docs", approved_digest).is_ok());
 assert_eq!(
     registry.verify("search_docs", Sha256Digest([0x00; 32])),
-    Err("MCP Rug Pull detected: tool definition digest changed")
+    Err(McpVerifyError::DigestMismatch)
 );
 ```
 
@@ -305,7 +317,7 @@ assert_eq!(
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق Rust طبيعيًا في `OWASP 2025: A10`؟** لأن الأخطاء قيم صريحة في `Result<T, E>` مع `#[must_use]` دون استثناءات خفية تقفز فوق فحوص التفويض، ويضمن `RAII` (`Drop`) تحرير الأقفال وتراجع المعاملات تلقائيًا.
-- **أين تتوقف مزايا Rust اللغوية وحدها؟** أمان الذاكرة **لا يمنع** `BOLA/IDOR` ولا تزوير الطلبات عبر المواقع (`CSRF`) ولا البرمجة النصية عبر المواقع (`XSS`) ولا `SSRF` ولا `Prompt Injection` تلقائيًا؛ بل الميزة الحقيقية هي ترميز قواعد الأمن نفسها داخل **براهين نوعية** يحرسها المترجم.
+- **أين تتوقف مزايا Rust اللغوية وحدها؟** أمان الذاكرة **لا يمنع** كسر التفويض على مستوى الكائن والمرجع المباشر غير الآمن (`BOLA/IDOR`) ولا تزوير الطلبات عبر المواقع (`CSRF`) ولا البرمجة النصية عبر المواقع (`XSS`) ولا `SSRF` ولا حقن المطالبات (`Prompt Injection`) تلقائيًا؛ بل الميزة الحقيقية هي ترميز قواعد الأمن نفسها داخل **براهين نوعية** يحرسها المترجم.
 
 ## خطأ شائع
 
@@ -323,7 +335,12 @@ enum AuthDecision {
     Deny,
 }
 
-fn check_policy(db_lookup: Result<bool, &'static str>) -> AuthDecision {
+#[derive(Debug, PartialEq, Eq)]
+enum PolicyDbError {
+    Timeout,
+}
+
+fn check_policy(db_lookup: Result<bool, PolicyDbError>) -> AuthDecision {
     match db_lookup {
         Ok(true) => AuthDecision::Allow,
         Ok(false) | Err(_) => AuthDecision::Deny,
@@ -333,23 +350,30 @@ fn check_policy(db_lookup: Result<bool, &'static str>) -> AuthDecision {
 let results = (
     check_policy(Ok(true)),
     check_policy(Ok(false)),
-    check_policy(Err("db timeout")),
+    check_policy(Err(PolicyDbError::Timeout)),
 );
 println!("{:?} {:?} {:?}", results.0, results.1, results.2);
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`Allow Deny Deny`**؛ عند انقطاع قاعدة البيانات (`Err("db timeout")`) يغلق النظام الباب (`Deny` — **Fail-Closed**) بدل السماح بالمرور أو الانهيار بـ `unwrap()`.
+سيطبع **`Allow Deny Deny`**؛ عند انقطاع قاعدة البيانات (`Err(PolicyDbError::Timeout)`) يغلق النظام الباب (`Deny` — **Fail-Closed**) بدل السماح بالمرور أو الانهيار بـ `unwrap()`.
 </details>
 
 ## تحدي
 
-اكتب `enum LlmToolCall` مغلقًا (`SearchDocs(String)` و`GetOrderStatus(u64)`) ضد **`LLM06: Excessive Agency`**، ودالة `dispatch_llm_tool(tool_name: &str, argument: &str, tenant_id: u64) -> Result<String, &'static str>` ترفض أي أداة خارج القائمة البيضاء وتربط التنفيذ بـ `tenant_id > 0` لمنع **`LLM08` / `API1`**.
+اكتب `enum LlmToolCall` مغلقًا (`SearchDocs(String)` و`GetOrderStatus(u64)`) ضد **`LLM06: Excessive Agency`**، ودالة `dispatch_llm_tool(tool_name: &str, argument: &str, tenant_id: u64) -> Result<String, ToolDispatchError>` ترفض أي أداة خارج القائمة البيضاء وتربط التنفيذ بـ `tenant_id > 0` لمنع **`LLM08` / `API1`**.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
+#[derive(Debug, PartialEq, Eq)]
+enum ToolDispatchError {
+    InvalidTenantId,
+    InvalidOrderId,
+    UnapprovedTool,
+}
+
 enum LlmToolCall {
     SearchDocs(String),
     GetOrderStatus(u64),
@@ -359,9 +383,9 @@ fn dispatch_llm_tool(
     tool_name: &str,
     argument: &str,
     tenant_id: u64,
-) -> Result<String, &'static str> {
+) -> Result<String, ToolDispatchError> {
     if tenant_id == 0 {
-        return Err("API1/LLM08: invalid tenant_id blocked");
+        return Err(ToolDispatchError::InvalidTenantId);
     }
     let clean_arg = argument.trim();
     let call = match tool_name {
@@ -369,10 +393,10 @@ fn dispatch_llm_tool(
         "get_order_status" => {
             let order_id = clean_arg
                 .parse::<u64>()
-                .map_err(|_| "invalid order_id argument")?;
+                .map_err(|_| ToolDispatchError::InvalidOrderId)?;
             LlmToolCall::GetOrderStatus(order_id)
         }
-        _ => return Err("LLM06: unapproved tool blocked"),
+        _ => return Err(ToolDispatchError::UnapprovedTool),
     };
 
     Ok(match call {
@@ -385,8 +409,14 @@ assert_eq!(
     dispatch_llm_tool("get_order_status", "42", 7),
     Ok("tenant=7 order=42".to_string())
 );
-assert!(dispatch_llm_tool("drop_table", "users", 7).is_err());
-assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
+assert_eq!(
+    dispatch_llm_tool("drop_table", "users", 7),
+    Err(ToolDispatchError::UnapprovedTool)
+);
+assert_eq!(
+    dispatch_llm_tool("search_docs", "rust", 0),
+    Err(ToolDispatchError::InvalidTenantId)
+);
 ```
 
 حصر الأدوات في `enum` مغلق وفرض `tenant_id > 0` يمنع الوكالة المفرطة (`LLM06`) وتسرب المستأجرين (`LLM08`/`API1`).
@@ -400,7 +430,7 @@ assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
 يجمع هذا الملحق جميع القوائم السبع (**70 خطرًا أمنيًا** من 2020 حتى 2026) مع آلية الفشل الجذرية والاكتشاف والدفاع المعماري في Rust، لتعود إليه كقائمة تحقق مرجعية عند مراجعة التصميم أو التدقيق الأمني.
 
 - **مفتاح اختصارات التدقيق والبناء:** `SAST` (التحليل الساكن للشيفرة)، `DAST` (الفحص الديناميكي للتطبيق)، `OTLP` (بروتوكول القياس المفتوح)، `PAT` (رمز الوصول الشخصي)، `PBAC` (التحكم بالوصول على مستوى خط الأنابيب)، `SBOM` (قائمة مكونات البرمجيات)، `SLSA` (إطار سلامة سلسلة التوريد)، و`CBOM` (قائمة المكونات التشفيرية).
-- **مفتاح اختصارات الوصول والبيانات:** `RBAC` (التحكم بالوصول المبني على الأدوار)، `BOPLA` (تفويض خصائص الكائن)، `PII` (البيانات الشخصية المعرِّفة)، `DLP` (منع تسرب البيانات)، و`RCE` (تنفيذ الشيفرة عن بُعد).
+- **مفتاح اختصارات الوصول والبيانات:** `RBAC` (التحكم بالوصول المبني على الأدوار)، `ABAC` (التحكم بالوصول المبني على السمات)، `ReBAC` (التحكم بالوصول المبني على العلاقات)، `BOPLA` (تفويض خصائص الكائن)، `PII` (البيانات الشخصية المعرِّفة)، `DLP` (منع تسرب البيانات)، و`RCE` (تنفيذ الشيفرة عن بُعد).
 
 ### 1. الفترة 2020–2021: `OWASP Top 10:2021` (أمن تطبيقات الويب — `A01–A10`)
 
@@ -455,7 +485,7 @@ assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
 | **API2** | **Broken Authentication** | `JWT` ضعيف، `OTP` بلا قفل، أو تسريب رموز الوصول | تنبيهات `credential stuffing` وتخمين `OTP` في SIEM، وفحص قبول رموز منتهية | `ElevatedSession<StepUpTier>`، خوارزمية JWT ثابتة، وقفل `OtpGuard` لكل حساب |
 | **API3** | **كسر تفويض خصائص الكائن — Broken Object Property Level Authorization (`BOPLA`)** | دمج **Excessive Data Exposure** و**Mass Assignment** | اختبارات `OpenAPI` لمطابقة حقول الرد، واختبار إرسال حقول غير مصرح بها (`role`) | فصل `RequestDto` (`#[serde(deny_unknown_fields)]`) عن `ResponseDto` المصغّر |
 | **API4** | **Unrestricted Resource Consumption** | غياب حدود الحجم/الترقيم/التزامن/GraphQL (`DoS`) | مراقبة قفزات CPU/RAM و`429`/`413` واستعلامات `limit` ضخمة في `OTLP` | `RequestBodyLimitLayer`، `TimeoutLayer`، `ConcurrencyLimitLayer`، `PageLimit`، وحدود `async-graphql` |
-| **API5** | **كسر تفويض الوظيفة (`BFLA`)** | استدعاء وظائف إدارية أو تبديل `GET` بـ `DELETE` من حساب عادي | مصفوفة اختبارات صلاحيات تلقائية لكل مسار وطريقة HTTP، ورصد وصول لـ `/admin` | مستخرج `AdminPrincipal` + تجميع مسارات الإدارة تحت طبقة تفويض إلزامية |
+| **API5** | **كسر تفويض الوظيفة (`BFLA`)** | استدعاء وظائف إدارية أو تبديل `GET` بـ `DELETE` من حساب عادي | مصفوفة اختبارات صلاحيات تلقائية لكل مسار وطريقة HTTP، ورصد وصول لـ `/admin` | مستخرج `AdminPrincipal` + محركات `RBAC`/`ABAC`/`ReBAC` برفض افتراضي ([6.2ب](02b-rbac-abac-rebac-and-policy-engines.md)) |
 | **API6** | **Unrestricted Access to Sensitive Business Flows** | أتمتة شراء التذاكر/الكوبونات أو استغلال سباقات الدفع | رصد طلبات متوازية سريعة (`Single-Packet`) وتكرار مفاتيح `Idempotency` | تحديثات ذرّية في DB + `Idempotency Keys` + حدود معدل حسب السلوك/الحساب |
 | **API7** | **Server-Side Request Forgery (`SSRF`)** | جلب روابط Webhooks أو صور من الشبكة الداخلية | مراقبة سجلات الخروج والـ DNS نحو عناوين خاصة أو `169.254.169.254` أو قفزات `302` | `PinnedPublicEndpoint` (`Resolve-Once` + فحص `IpAddr` + `Policy::none()`) |
 | **API8** | **Security Misconfiguration** | `CORS` خاطئ، طرق HTTP غير ضرورية، غياب ترويسات الأمن | فحص `CORS` وسياسة أمان المحتوى (`CSP`) وأمان النقل الصارم (`HSTS`) و`Introspection` في CI | `CorsLayer` صارم، تعطيل `Introspection`، وترويسات `CSP`/`nosniff`/`HSTS` |
@@ -483,11 +513,11 @@ assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
 
 | الرمز | الثغرة (`OWASP 2025`) | ما الجديد / آلية الفشل؟ | الاكتشاف (Detection) | الدفاع المعماري في Rust |
 | --- | --- | --- | --- | --- |
-| **A01** | **Broken Access Control** (يشمل `SSRF`) | تجاوز التفويض (`IDOR`/`BOLA`) وطلبات الخادم الداخلية غير المقيّدة | اختبارات تفويض عبر المستأجرين + رصد خروج نحو `169.254.169.254` أو RFC1918 | `TenantScoped<T>` + `RLS` + `PinnedPublicEndpoint` ضد `SSRF` و`DNS Rebinding` |
+| **A01** | **Broken Access Control** (يشمل `SSRF`) | تجاوز التفويض (`IDOR`/`BOLA`/`BFLA`) وطلبات الخادم الداخلية غير المقيّدة | اختبارات تفويض عبر المستأجرين + رصد خروج نحو `169.254.169.254` أو RFC1918 | `TenantScoped<T>` + `RLS` + `RBAC`/`ABAC`/`ReBAC` ([6.2ب](02b-rbac-abac-rebac-and-policy-engines.md)) + `PinnedPublicEndpoint` |
 | **A02** | **Security Misconfiguration** | صعود الترتيب بسبب تعقيد السحابة والخدمات المصغّرة وترويسات `CORS`/`CSP` | فحص إعدادات السحابة والحاويات (`Trivy`/`Checkov`) وماسحات الترويسات آليًا | إعدادات مكتوبة بالأنواع (`Fail-Closed`)، `CorsLayer` حرفي، ترويسات أمنية افتراضية |
 | **A03** | **Software Supply Chain Failures** *(مُوسَّعة في 2025)* | اختراق التبعيات، خطوط CI/CD، وبرامج البناء (`build.rs`) | `cargo-audit` + `cargo-deny` + `cargo-vet` + تحقق توقيع `SLSA`/SHA في CI | `Cargo.lock --locked`، `cargo-audit`/`cargo-deny`/`cargo-vet`، `SBOM`، وتوقيع `SLSA` |
 | **A04** | **Cryptographic Failures** | خوارزميات متقادمة، تسريب مفاتيح، وغياب الجاهزية ما بعد الكمّية | فحص `TLS` (`testssl.sh`)، جرد الخوارزميات (`CBOM`)، وماسح أسرار `gitleaks` | `rustls`، `argon2`، `subtle`، `zeroize`، وتغليف المفاتيح `ML-KEM` وتوقيعات `ML-DSA` الرقمية (المستوى 9) |
-| **A05** | **Injection** | `SQLi`، `XSS`، حقن القوالب `SSTI`، و`Command Injection` | `DAST` (`ZAP`/`Nuclei`)، قواعد `SAST`، ومراقبة أخطاء التحليل والاستعلامات الشاذة | استعلامات معلَّمة (`sqlx`)، `Askama`، `ammonia`، و`Command::new().arg()` |
+| **A05** | **Injection** | حقن استعلامات قواعد البيانات (`SQLi`)، `XSS`، حقن القوالب `SSTI`، وحقن أوامر النظام (`Command Injection`) | `DAST` (`ZAP`/`Nuclei`)، قواعد `SAST`، ومراقبة أخطاء التحليل والاستعلامات الشاذة | استعلامات معلَّمة (`sqlx`)، `Askama`، `ammonia`، و`Command::new().arg()` |
 | **A06** | **Insecure Design** | عيوب التصميم ومنطق العمل قبل كتابة الشيفرة | مراجعات `Threat Modeling` واختبارات خصائصية (`proptest`) واختبارات التشويش (`Fuzzing`) لمنطق الأعمال | `Typestate` (`PhantomData`)، `Newtypes`، واختبارات خصائصية (`proptest`) |
 | **A07** | **Authentication Failures** | تجاوز `JWT`/`SAML`/`MFA`، `Pre-Hijacking`، وتثبيت الجلسة | تنبيهات SIEM لمحاولات الدخول/`OTP` الفاشلة وتدقيق تدفقات `OAuth`/`SAML` | `ElevatedSession<StepUpTier>`، `CanonicalSubjectId`، تدوير الجلسة، وإثبات تبادل الرمز (`PKCE`) |
 | **A08** | **Software or Data Integrity Failures** | غياب التحقق من سلامة البيانات والـ Webhooks والرموز | رصد فشل تواقيع `HMAC`/التحقق من السلامة وتدقيق مصادر الحزم والـ Webhooks | `HMAC` بطول مسبوق، `serde` محدود، والتحقق من التواقيع الرقمية قبل المعالجة |

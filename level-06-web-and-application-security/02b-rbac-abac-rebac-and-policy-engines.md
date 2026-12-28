@@ -1,0 +1,573 @@
+# 6.2ب نماذج التفويض المتقدّمة ومحرّكات السياسات (`RBAC`، `ABAC`، `ReBAC` & `Policy Engines`)
+
+عزل المستأجرين (`TenantScoped<T>`) في الدرس السابق يمنع مستخدمًا من سرقة فاتورة منظمة أخرى، لكنه **لا يجيب وحده عن سؤال: «ماذا يُسمَح لهذا المستخدم أن يفعل داخل منظمته؟»**. هنا تظهر ثغرة **كسر تفويض الوظيفة (`BFLA` — Broken Function Level Authorization)** حين يستدعي عضو عادي نقطة نهاية إدارية مثل حذف السجلات أو اعتماد تحويل مالي لأن الخادم فحص تسجيل الدخول ونسي فحص الصلاحية.
+
+لمعالجة هذا السؤال هندسيًا نعتمد قاعدة **الرفض الافتراضي (`Deny-by-Default`)** عبر ثلاثة نماذج متدرّجة: **التحكم بالوصول المبني على الأدوار (`RBAC` — Role-Based Access Control)**، و**التحكم بالوصول المبني على السمات (`ABAC` — Attribute-Based Access Control)**، و**التحكم بالوصول المبني على العلاقات (`ReBAC` — Relationship-Based Access Control)**.
+
+**خريطة الدرس:** مختبر هجوم وإصلاح `BFLA` في `Axum` ← نموذج `RBAC` وفصل الأدوار عن القدرات ومشكلة انفجار الأدوار ← نموذج `ABAC` بسمات الفاعل والمورد والفعل والبيئة ← نموذج `ReBAC` وثلاثيات العلاقات واجتياز الرسم البياني المقيَّد ← مقارنة النماذج الثلاثة ← أخطاء قريبة (`Near-Miss`) ← ملحق محرّكات السياسات (`Cedar` و`OPA`) والنائب المرتبك ومحاذاة الأمان على مستوى الصف (`PostgreSQL RLS`).
+
+- **الحزمة المرجعية والمختبر:** راجع عزل المستأجرين والفاعل في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) وطبّق تمارين التفويض في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+---
+
+## 0. الهجوم أولًا: استغلال `BFLA` على خادم `Axum` وإغلاقه بالرفض الافتراضي
+
+**المشكلة:** كيف يمنع خادم `Axum` عضوًا موثَّقًا من تنفيذ وظيفة إدارية (`DELETE /api/admin/deployments/42`) عندما يكتفي المعالج بالتحقق من وجود جلسة صالحة؟
+
+**التشبيه:** التحقق من الهوية دون فحص الصلاحية يشبه **حارس مبنى يفحص بطاقة الموظف عند البوابة الرئيسية ثم يتركه يدخل غرفة الخزائن وغرفة الخوادم بحرية**؛ **حدّ التشبيه** أن التطبيقات الحقيقية لا تفحص اسم الدور فقط، بل تربط كل وظيفة بقدرة صريحة وتفشل مغلقةً عند غياب القاعدة.
+
+### الخادم المصاب (`Vulnerable Server`)
+
+يتحقق الخادم التالي من وجود ترويسة `X-Role` فقط، لكنه ينسى مطابقة الصلاحية المطلوبة لحذف عملية نشر إنتاجية، فينجح مستخدم عادي (`analyst`) في حذفها:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{
+    Router,
+    extract::Path,
+    http::{HeaderMap, StatusCode},
+    routing::delete,
+};
+
+async fn delete_deployment(
+    Path(deploy_id): Path<u64>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    let role = headers
+        .get("x-role")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if role.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    // ثغرة BFLA: المعالج تحقق من وجود دور فقط دون فحص صلاحية الحذف!
+    Ok(format!("deleted deployment {deploy_id} by role={role}"))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/api/admin/deployments/{id}", delete(delete_deployment));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, app).await
+}
+```
+
+عند استدعاء نقطة النهاية بهوية محلّل عادي (`analyst`) ينجح الحذف فورًا:
+
+```bash
+curl -i -X DELETE -H "X-Role: analyst" http://127.0.0.1:3000/api/admin/deployments/42
+# HTTP/1.1 200 OK
+# deleted deployment 42 by role=analyst
+```
+
+### الإصلاح المعماري: بوابة سياسة بالرفض الافتراضي (`Deny-by-Default`)
+
+بدل فحص النصوص داخل كل معالج، نحوّل الدور إلى تعداد مغلق ونربط كل وظيفة بقدرة (`Capability`) محددة؛ أي دور غير معروف أو قدرة غير ممنوحة صراحةً تُرفَض فورًا بـ `403 Forbidden`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{
+    Router,
+    extract::Path,
+    http::{HeaderMap, StatusCode},
+    routing::delete,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpsRole {
+    Analyst,
+    ReleaseAdmin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpsCapability {
+    ReadDeployment,
+    DeleteDeployment,
+}
+
+fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
+    matches!(
+        (role, capability),
+        (OpsRole::Analyst, OpsCapability::ReadDeployment)
+            | (
+                OpsRole::ReleaseAdmin,
+                OpsCapability::ReadDeployment | OpsCapability::DeleteDeployment
+            )
+    )
+}
+
+async fn delete_deployment_safe(
+    Path(deploy_id): Path<u64>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    let role = match headers.get("x-role").and_then(|value| value.to_str().ok()) {
+        Some("analyst") => OpsRole::Analyst,
+        Some("release-admin") => OpsRole::ReleaseAdmin,
+        _ => return Err(StatusCode::UNAUTHORIZED),
+    };
+    if !role_has_capability(role, OpsCapability::DeleteDeployment) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(format!("deleted deployment {deploy_id}"))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/api/admin/deployments/{id}", delete(delete_deployment_safe));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, app).await
+}
+```
+
+الآن يعيد الطلب نفسه برمز `analyst` حالة `403 Forbidden`، ولا يمرّ الحذف إلا لمن يملك قدرة `OpsCapability::DeleteDeployment` صراحةً (مع ملاحظة أن الإنتاج يستخرج الدور من جلسة أو رمز موقَّع لا من ترويسة خام).
+
+---
+
+## 1. نموذج `RBAC`: فصل الأدوار عن القدرات ومشكلة انفجار الأدوار
+
+**المشكلة:** كتابة شروط مثل `if user.role == "admin" || user.role == "ops"` داخل عشرات المعالجات تربط منطق الأعمال بأسماء الأدوار، فتجعل أي تعديل في الصلاحيات عرضةً للنسيان وتُنتج عشرات الأدوار المصطنعة (**انفجار الأدوار — `Role Explosion`**).
+
+**الحل المعماري:** افصل دائمًا بين **الدور (`Role`)** بوصفه تجميعة إدارية للمستخدمين، وبين **القدرة (`Capability`)** بوصفها الإذن الذرّي الذي تفحصه نقاط النهاية وفق مبدأ **أقل صلاحية (`Least Privilege`)**. عندها لا تسأل نقطة النهاية «ما اسم دور المستخدم؟» بل تسأل «هل يملك هذا الدور القدرة المطلوبة؟»:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Observer,
+    Operator,
+    SecurityOfficer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capability {
+    ViewMetrics,
+    RestartService,
+    RotateKeys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RbacError {
+    MissingCapability { role: Role, required: Capability },
+}
+
+fn capabilities_for(role: Role) -> &'static [Capability] {
+    match role {
+        Role::Observer => &[Capability::ViewMetrics],
+        Role::Operator => &[Capability::ViewMetrics, Capability::RestartService],
+        Role::SecurityOfficer => &[Capability::ViewMetrics, Capability::RotateKeys],
+    }
+}
+
+fn require_capability(role: Role, required: Capability) -> Result<(), RbacError> {
+    if capabilities_for(role).contains(&required) {
+        Ok(())
+    } else {
+        Err(RbacError::MissingCapability { role, required })
+    }
+}
+
+assert_eq!(require_capability(Role::Observer, Capability::ViewMetrics), Ok(()));
+assert_eq!(require_capability(Role::Operator, Capability::RestartService), Ok(()));
+assert_eq!(
+    require_capability(Role::Operator, Capability::RotateKeys),
+    Err(RbacError::MissingCapability {
+        role: Role::Operator,
+        required: Capability::RotateKeys,
+    })
+);
+assert_eq!(
+    require_capability(Role::SecurityOfficer, Capability::RestartService),
+    Err(RbacError::MissingCapability {
+        role: Role::SecurityOfficer,
+        required: Capability::RestartService,
+    })
+);
+```
+
+لاحظ كيف طبّق الجدول مبدأ **فصل المهام (`Separation of Duties`)**: المشغّل (`Operator`) يعيد تشغيل الخدمة لكنه لا يدوّر مفاتيح التشفير، ومسؤول الأمن (`SecurityOfficer`) يدوّر المفاتيح لكنه لا يعيد تشغيل الخدمات.
+
+لكن ماذا لو احتجنا قاعدة تقول: «يسمح للمشغّل بإعادة التشغيل **فقط داخل بيئة الاختبار، أو في الإنتاج أثناء نافذة الصيانة ومن داخل الشبكة الخاصة**»؟ لو حاولنا تمثيل كل تركيبة بدور مستقل مثل `ProdMaintenanceVpnOperator` لوقعنا فورًا في **انفجار الأدوار**. هنا ننتقل إلى `ABAC`.
+
+---
+
+## مثال عملي
+
+### 2. نموذج `ABAC`: قرارات مبنية على سمات الفاعل والمورد والفعل والبيئة
+
+**المشكلة:** الأدوار الثابتة لا تكفي عندما يعتمد قرار السماح على **السياق الديناميكي** مثل ملكية المورد، أو مستوى الحساسية، أو البيئة (`Staging` مقابل `Production`)، أو وقت الطلب.
+
+يقيس نموذج **التحكم بالوصول المبني على السمات (`ABAC`)** أربعة محاور متكاملة في كل قرار:
+1. **سمات الفاعل (`Subject`):** المستأجر (`tenant_id`)، القسم، ومستوى التصريح الأمني (`clearance`).
+2. **سمات المورد (`Resource`):** المستأجر المالك، درجة التصنيف (`classification`)، والبيئة المستهدفة.
+3. **الفعل (`Action`):** القراءة، التعديل، أو النشر.
+4. **سمات البيئة (`Environment`):** هل الطلب داخل نافذة الصيانة، وهل الجلسة موثَّقة بمصادقة متعددة العوامل (`MFA`)؟
+
+نصمّم المقيّم بحيث يكون **صريح الرفض** (`DenyReason`) ويفشل مغلقًا عند أول شرط مكسور:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Classification {
+    Internal = 1,
+    Confidential = 2,
+    Restricted = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvironmentTier {
+    Staging,
+    Production,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Read,
+    Deploy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DenyReason {
+    CrossTenantAccess,
+    InsufficientClearance,
+    MfaRequiredForProduction,
+    OutsideMaintenanceWindow,
+}
+
+struct SubjectAttrs {
+    tenant_id: u64,
+    clearance: Classification,
+    mfa_verified: bool,
+}
+
+struct ResourceAttrs {
+    tenant_id: u64,
+    classification: Classification,
+    tier: EnvironmentTier,
+}
+
+struct RequestContext {
+    in_maintenance_window: bool,
+}
+
+fn evaluate_abac(
+    subject: &SubjectAttrs,
+    resource: &ResourceAttrs,
+    action: Action,
+    context: &RequestContext,
+) -> Result<(), DenyReason> {
+    if subject.tenant_id != resource.tenant_id {
+        return Err(DenyReason::CrossTenantAccess);
+    }
+    if subject.clearance < resource.classification {
+        return Err(DenyReason::InsufficientClearance);
+    }
+    if action == Action::Deploy && resource.tier == EnvironmentTier::Production {
+        if !subject.mfa_verified {
+            return Err(DenyReason::MfaRequiredForProduction);
+        }
+        if !context.in_maintenance_window {
+            return Err(DenyReason::OutsideMaintenanceWindow);
+        }
+    }
+    Ok(())
+}
+
+let engineer = SubjectAttrs {
+    tenant_id: 7,
+    clearance: Classification::Confidential,
+    mfa_verified: false,
+};
+let prod_service = ResourceAttrs {
+    tenant_id: 7,
+    classification: Classification::Confidential,
+    tier: EnvironmentTier::Production,
+};
+let internal_doc = ResourceAttrs {
+    tenant_id: 7,
+    classification: Classification::Internal,
+    tier: EnvironmentTier::Staging,
+};
+let restricted_vault = ResourceAttrs {
+    tenant_id: 7,
+    classification: Classification::Restricted,
+    tier: EnvironmentTier::Production,
+};
+let window = RequestContext { in_maintenance_window: true };
+
+assert_eq!(evaluate_abac(&engineer, &internal_doc, Action::Deploy, &window), Ok(()));
+assert_eq!(evaluate_abac(&engineer, &prod_service, Action::Read, &window), Ok(()));
+assert_eq!(
+    evaluate_abac(&engineer, &restricted_vault, Action::Read, &window),
+    Err(DenyReason::InsufficientClearance)
+);
+assert_eq!(
+    evaluate_abac(&engineer, &prod_service, Action::Deploy, &window),
+    Err(DenyReason::MfaRequiredForProduction)
+);
+```
+
+بفحص عزل المستأجر أولًا ثم مستوى التصنيف ثم شروط البيئة و`MFA` على النشر الإنتاجي، عبّرنا عن سياسة غنية دون إنشاء دور جديد واحد. ومع ذلك، يظل `ABAC` محدودًا عندما تتسلسل الصلاحية عبر **شبكة علاقات متداخلة** مثل: «المستخدم عضو في فريق `Backend`، والفريق محرّر على مجلد `Q4`، والمجلد يحتوي المستند `budget.pdf`». هذا بالضبط ما يحلّه `ReBAC`.
+
+---
+
+## 3. نموذج `ReBAC`: ثلاثيات العلاقات واجتياز الرسم البياني المقيَّد
+
+**المشكلة:** في الأنظمة التعاونية (مثل المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات غير مباشرة (`user -> team -> folder -> doc`).
+
+يمثّل نموذج **التحكم بالوصول المبني على العلاقات (`ReBAC`)** (المستوحى من نظام **`Zanzibar`** لدى Google) كل علاقة بثلاثية بسيطة `(subject, relation, object)`. لكن اجتياز الرسم البياني يحمل خطرًا أمنيًا مباشرًا: إذا كوّن مهاجم أو خطأ تهيئة **حلقة دائرية** (`folder:a -> parent -> folder:b -> parent -> folder:a`) أو سلسلة عميقة جدًا، يدخل الخادم في حلقة لا نهائية أو استنزاف ذاكرة (`DoS`).
+
+لذلك ننفّذ الاجتياز بمكدّس صريح، ومجموعة `visited` لمنع الدورات، وسقف عمق صارم (`max_depth`) يفرض الرفض عند تجاوز الميزانية:
+
+```rust
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Member,
+    Parent,
+    Viewer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RelationTuple<'a> {
+    subject: &'a str,
+    relation: Relation,
+    object: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebacError {
+    DepthLimitExceeded,
+}
+
+fn can_view_object<'a>(
+    tuples: &[RelationTuple<'a>],
+    start_subject: &'a str,
+    target_object: &'a str,
+    max_depth: usize,
+) -> Result<bool, RebacError> {
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    let mut stack: Vec<(&'a str, usize)> = vec![(start_subject, 0)];
+
+    while let Some((current, depth)) = stack.pop() {
+        if !visited.insert(current) {
+            continue;
+        }
+        for tuple in tuples {
+            if tuple.subject != current {
+                continue;
+            }
+            if tuple.object == target_object && tuple.relation == Relation::Viewer {
+                return Ok(true);
+            }
+            if matches!(tuple.relation, Relation::Member | Relation::Parent | Relation::Viewer) {
+                if depth >= max_depth {
+                    return Err(RebacError::DepthLimitExceeded);
+                }
+                stack.push((tuple.object, depth + 1));
+            }
+        }
+    }
+    Ok(false)
+}
+
+let graph = [
+    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:core" },
+    RelationTuple { subject: "team:core", relation: Relation::Viewer, object: "folder:sec" },
+    RelationTuple { subject: "folder:sec", relation: Relation::Parent, object: "doc:plan" },
+    RelationTuple { subject: "folder:sec", relation: Relation::Viewer, object: "doc:plan" },
+];
+assert_eq!(can_view_object(&graph, "user:nadia", "doc:plan", 4), Ok(true));
+assert_eq!(can_view_object(&graph, "user:guest", "doc:plan", 4), Ok(false));
+
+let cyclic = [
+    RelationTuple { subject: "folder:a", relation: Relation::Parent, object: "folder:b" },
+    RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "folder:a" },
+];
+assert_eq!(can_view_object(&cyclic, "folder:a", "doc:secret", 4), Ok(false));
+```
+
+بفضل `visited.insert(current)` يتوقف الاجتياز فورًا أمام الحلقة الدائرية `folder:a ↔ folder:b` ويعيد `Ok(false)` بأمان، بينما يقطع `depth >= max_depth` أي سلسلة متداخلة مصمَّمة لاستنزاف المعالج.
+
+---
+
+## 4. مقارنة النماذج الثلاثة جنبًا إلى جنب
+
+| النموذج | سؤال القرار الجوهري | نقطة القوة الرئيسية | أين يتوقف / يضعف؟ |
+| --- | --- | --- | --- |
+| **`RBAC`** | هل يملك دور الفاعل هذه القدرة؟ | بسيط، سريع، سهل التدقيق في لوحات الإدارة | يعاني من **انفجار الأدوار** عند تعدد الشروط السياقية |
+| **`ABAC`** | هل تحقق سمات الفاعل والمورد والبيئة السياسة؟ | مرن جدًا لقواعد الوقت والمستأجر والتصنيف و`MFA` | يصعب تتبّع أثر السياسات عند كثرة الشروط المتداخلة |
+| **`ReBAC`** | هل يوجد مسار علاقة صالح بين الفاعل والمورد؟ | مثالي للمجلدات والفرق المتداخلة والمشاركة الدقيقة | يحتاج تخزين رسم بياني وحدود عمق وتناسق فهرسة |
+
+في أنظمة الإنتاج الناضجة نادرًا ما نختار نموذجًا واحدًا بمعزل عن الآخر: نستخدم **`RBAC`** للوظائف الإدارية الواضحة، ونضيف **`ABAC`** لقيود المستأجر والبيئة و`MFA`، ونلجأ إلى **`ReBAC`** فقط في الموارد ذات التسلسل الهرمي والمشاركة التعاونية.
+
+---
+
+### خطأ قريب (`Near-Miss`): تزوير سياق التفويض من خارج وحدته (`E0451`)
+
+إذا تُركت حقول بنية `AuthorizedPrincipal` عامة (`pub`)، يستطيع أي معالج أو اختبار بناء هوية بقدرات مشرف مباشرةً دون المرور ببوابة التحقق. إخفاء الحقول داخل وحدة مغلقة يحوّل هذا التجاوز إلى خطأ ترجمة `E0451`:
+
+```rust,compile_fail,E0451
+mod policy_gate {
+    pub struct AuthorizedPrincipal {
+        tenant_id: u64,
+        can_delete: bool,
+    }
+}
+
+// ❌ خطأ ترجمة E0451: لا يمكن تزوير AuthorizedPrincipal من خارج mod policy_gate
+let _forged = policy_gate::AuthorizedPrincipal {
+    tenant_id: 1,
+    can_delete: true,
+};
+```
+
+**لماذا يفشل وقت الترجمة؟** لأن المترجم يمنع تهيئة الحقول الخاصة خارج وحدتها، فلا تنشأ قيمة `AuthorizedPrincipal` إلا عبر دالة التحقق المعتمدة داخل `mod policy_gate`.
+
+### خطأ قريب (`Near-Miss`): سياسة تسمح افتراضيًا (`Fail-Open`) عند غياب القاعدة
+
+عندما تكتب سياسة تُعيد `true` في الذراع الافتراضي `_ => true` ظنًّا أنك «غطّيت حالات المنع»، فإن أي مسار أو فعل جديد يُضاف لاحقًا يصبح مفتوحًا للجميع تلقائيًا:
+
+```rust
+// ❌ [runtime] السماح الافتراضي (Fail-Open) يمنح صلاحية غير مقصودة لأي فعل جديد!
+fn insecure_allow_by_default(role: &str, action: &str) -> bool {
+    match (role, action) {
+        ("guest", "delete_billing") => false,
+        _ => true,
+    }
+}
+
+assert!(
+    !insecure_allow_by_default("guest", "export_audit_logs"),
+    "Fail-Open granted export_audit_logs to guest!"
+);
+```
+
+**لماذا يفشل؟** لأن القوائم السوداء لا تصمد أمام تطوّر النظام؛ القاعدة المعمارية الثابتة هي **الرفض الافتراضي (`_ => false`)** ولا يُسمح إلا بما ورد صراحةً في القائمة البيضاء.
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا يتفوّق فصل «القدرات» (`Capabilities`) وتعدادات Rust المغلقة على فحص النصوص؟** لأن مطابقة `match` الشاملة تُجبر المترجم على تنبيهك فور إضافة قدرة أو دور جديد، وتمنع الأخطاء الإملائية الصامتة مثل `"admn"`.
+- **متى يتوقف التقييم داخل شيفرة التطبيق وحدها؟** عندما تتغير السياسات يوميًا عبر فرق الأمن والامتثال دون إعادة نشر الثنائي، أو عندما تحتاج عشرات الخدمات المصغّرة إلى توحيد لغة سياسة واحدة؛ هنا تنتقل إلى محرّك سياسات خارجي (`Cedar` أو `OPA`) كما في الملحق.
+
+## خطأ شائع
+
+> **الخطأ:** الاعتماد على `if role == "admin"` مبعثرة في المعالجات، أو ترك ذراع `_ => true` في مقيّم السياسات، أو اجتياز علاقات `ReBAC` دون مجموعة `visited` وحدّ عمق.
+> **التصحيح:** اربط كل نقطة نهاية بقدرة صريحة تحت مبدأ الرفض الافتراضي، افحص عزل المستأجر أولًا في `ABAC`، وقيّد كل اجتياز `ReBAC` بـ `visited` و`max_depth`.
+
+## توقّع النتيجة
+
+ما القرار الذي تُرجعه الدالة التالية عند تقييم قاعدة **الرفض الصريح يغلب السماح (`Explicit Deny Overrides Allow`)**؟
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Allow,
+    Deny,
+}
+
+fn resolve_effects(effects: &[Effect]) -> Effect {
+    if effects.contains(&Effect::Deny) {
+        return Effect::Deny;
+    }
+    if effects.contains(&Effect::Allow) {
+        return Effect::Allow;
+    }
+    Effect::Deny
+}
+
+let case_conflict = resolve_effects(&[Effect::Allow, Effect::Deny]);
+let case_empty = resolve_effects(&[]);
+println!("{case_conflict:?} | {case_empty:?}");
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`Deny | Deny`**؛ في محرّكات السياسات القياسية (مثل إدارة الهويات والصلاحيات `AWS IAM` و`Cedar`) يغلب أي رفض صريح كل قواعد السماح، كما يؤدي غياب أي قاعدة (`&[]`) إلى الرفض الافتراضي (`Deny`).
+</details>
+
+## تحدي
+
+اكتب تعداد الخطأ `PolicyEvalError` ودالة `authorize_export(actor_tenant: u64, resource_tenant: u64, has_export_capability: bool, mfa_verified: bool, is_sensitive: bool) -> Result<(), PolicyEvalError>` تفرض بالترتيب:
+1. عزل المستأجر (`actor_tenant == resource_tenant`).
+2. امتلاك قدرة التصدير (`has_export_capability`).
+3. اشتراط `mfa_verified` إذا كان المورد حساسًا (`is_sensitive`).
+
+اختبر حالة نجاح وحالات الرفض الثلاث.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicyEvalError {
+    TenantMismatch,
+    MissingExportCapability,
+    MfaRequired,
+}
+
+fn authorize_export(
+    actor_tenant: u64,
+    resource_tenant: u64,
+    has_export_capability: bool,
+    mfa_verified: bool,
+    is_sensitive: bool,
+) -> Result<(), PolicyEvalError> {
+    if actor_tenant != resource_tenant {
+        return Err(PolicyEvalError::TenantMismatch);
+    }
+    if !has_export_capability {
+        return Err(PolicyEvalError::MissingExportCapability);
+    }
+    if is_sensitive && !mfa_verified {
+        return Err(PolicyEvalError::MfaRequired);
+    }
+    Ok(())
+}
+
+assert_eq!(authorize_export(10, 10, true, true, true), Ok(()));
+assert_eq!(
+    authorize_export(10, 20, true, true, false),
+    Err(PolicyEvalError::TenantMismatch)
+);
+assert_eq!(
+    authorize_export(10, 10, false, true, false),
+    Err(PolicyEvalError::MissingExportCapability)
+);
+assert_eq!(
+    authorize_export(10, 10, true, false, true),
+    Err(PolicyEvalError::MfaRequired)
+);
+```
+
+فحص عزل المستأجر قبل القدرة ثم `MFA` على البيانات الحساسة يجمع `RBAC` و`ABAC` في بوابة حتمية واضحة الأخطاء لا تسقط أبدًا إلى السماح الافتراضي.
+</details>
+
+---
+
+## ملحق: محرّكات السياسات الخارجية، النائب المرتبك، ومحاذاة `PostgreSQL RLS`
+
+### 1. محرّكات السياسات الخارجية (`Cedar` مقابل `OPA`)
+
+عندما تنضج المنصة وتحتاج فِرق الأمن إلى تحديث السياسات وتدقيقها رسميًا عبر عدة خدمات، يبرز محرّكان رائدان:
+- **`Cedar` (مكتوب بلغة Rust):** يدعم `RBAC` و`ABAC` معًا، يفرض قاعدة «الرفض الصريح يغلب السماح»، ويتميّز بإمكانية التحقق الصوري (`Formal Verification`) من سياساته وباندماجه المباشر داخل عملية Rust عبر حزمة `cedar-policy` بزمن استجابة بالميكروثانية.
+- **وكيل السياسات المفتوح (`OPA` — Open Policy Agent ولغة `Rego`):** معيار واسع الانتشار في منظومة `Kubernetes` وبوابات الوكيل العكسي، يلائم البيئات متعددة اللغات عندما تُفصل السياسة كخدمة جانبية (`Sidecar`) أو حزمة سياسات موزّعة.
+
+### 2. منع هجوم النائب المرتبك (`Confused Deputy`)
+
+تقع ثغرة **النائب المرتبك (`Confused Deputy`)** عندما يملك خادم خلفي أو وكيل صلاحية واسعة (مثل قراءة كل ملفات التخزين)، فيخدعه مستخدم محدود الصلاحية لتنفيذ عملية نيابةً عنه على مورد لا يملكه. **الدفاع المعماري في Rust:**
+- لا تنفّذ أي خدمة خلفية عملًا بامتيازاتها الخاصة فقط؛ بل مرّر دائمًا هوية الفاعل الأصلية (`Actor`) وبرهان المستأجر (`TenantProof`) أو رمز تفويض مقيّد النطاق (`RFC 8707 Resource Indicators`).
+- اربط كل طلب بين الخدمات بحدود وحدة مغلقة فلا تقبل الدالة الداخلية معرّف مورد عاريًا دون إرفاق الفاعل الموثَّق.
+
+### 3. محاذاة سمات `ABAC` مع أمن مستوى الصفوف في `PostgreSQL RLS`
+
+حتى لا يتحول خطأ في طبقة التطبيق إلى تسريب بيانات، يجب محاذاة سمات `ABAC` مع سياسات **أمن مستوى الصفوف (`PostgreSQL RLS` — Row-Level Security)** داخل المعاملة الواحدة:
+- اضبط المتغيرات المحلية داخل المعاملة عبر `SET LOCAL app.tenant_id = ...` و`SET LOCAL app.clearance = ...` بدل `SET` على مستوى الجلسة حتى لا تتسرّب عبر مجمّع الاتصالات.
+- فعّل `ALTER TABLE ... FORCE ROW LEVEL SECURITY` وشغّل التطبيق بدور يحمل `NOBYPASSRLS` فتعمل قاعدة البيانات كخط دفاع ثانٍ مطابق تمامًا لقرار `ABAC` في Rust.
+
+---
+
+- افصل دائمًا بين **الأدوار (`Roles`)** و**القدرات (`Capabilities`)**، وطبّق **الرفض الافتراضي (`Deny-by-Default`)** وقاعدة أن **الرفض الصريح يغلب السماح**.
+- استخدم **`RBAC`** لصلاحيات الوظائف الواضحة، و **`ABAC`** للسمات السياقية (المستأجر، التصنيف، البيئة، و`MFA`)، و **`ReBAC`** للعلاقات الهرمية مع `visited` وسقف عمق صارم (`max_depth`).
+- عند توسّع السياسات عبر عدة خدمات، اعتمد محرّكًا قياسيًا مثل **`Cedar`** أو **`OPA`**، وأغلق ثغرة **النائب المرتبك** بمحاذاة سمات التفويض مع `PostgreSQL RLS`.
+
+**المصادر:** [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)، [OWASP IDOR Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html)، [OWASP API Security Top 10:2023](https://owasp.org/API-Security/editions/2023/en/0x11-t10/)، [OWASP Top 10:2025](https://owasp.org/Top10/2025/)، [PortSwigger Access Control & Business Logic Labs](https://portswigger.net/web-security/access-control)، [`docs.rs/axum`](https://docs.rs/axum/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](03-csrf-clickjacking-cors-and-cswsh.md) | **الدليل:** [دليل المستوى](./README.md)
