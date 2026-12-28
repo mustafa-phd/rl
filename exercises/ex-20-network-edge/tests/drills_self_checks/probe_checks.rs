@@ -13,8 +13,28 @@ use super::fixtures::{
 };
 
 const PROBE_NOOP_DRIVER: &str = "extern crate drill;\nfn main() {}\n";
+const DEFAULT_TRAIT: &str = "::core::default::Default";
 
 type ProbeSpec = (&'static str, &'static str, &'static str, &'static str);
+
+struct TypestateProbeSpec {
+    tag: &'static str,
+    file_name: &'static str,
+    stub: &'static str,
+    p_trans: ProbeSpec,
+    p_witness: ProbeSpec,
+    p_field: ProbeSpec,
+    p_seal: ProbeSpec,
+    field_private: &'static str,
+    field_public: &'static str,
+    stage_trait: &'static str,
+    state_a: &'static str,
+    state_b: &'static str,
+    witness_name: &'static str,
+    witness_path: &'static str,
+    wrapper_name: &'static str,
+    wrapper_path: &'static str,
+}
 
 fn run_single_probe_check(
     label: &str,
@@ -29,6 +49,30 @@ fn run_single_probe_check(
         .add_lib_with_driver(file_name, "drill", true, PROBE_NOOP_DRIVER)
         .expect_external_compile_fail(file_name, probe.0, probe.1, probe.2, probe.3)
         .run_collecting_errors()
+}
+
+fn run_forbid_trait_probe_checks(
+    label: &str,
+    file_name: &'static str,
+    src: &str,
+    checks: &[(&'static str, &'static str)],
+) -> Vec<String> {
+    let tmp = ex_guard_kit::drills::TempDirGuard::new(label);
+    std::fs::write(tmp.path().join(file_name), src).expect("write trait probe self-check drill");
+    let mut suite = DrillSuite::new(label, env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(tmp.path())
+        .add_lib_with_driver(file_name, "drill", true, PROBE_NOOP_DRIVER);
+    for &(type_path, trait_path) in checks {
+        suite = suite.forbid_trait_compile_fail(file_name, type_path, trait_path);
+    }
+    suite.run_collecting_errors()
+}
+
+fn inject_inside_module(stub: &str, item: &str) -> String {
+    let prefix = stub
+        .strip_suffix("}\n")
+        .expect("probe stub must end with closing module brace");
+    format!("{prefix}    {item}\n}}\n")
 }
 
 pub(super) fn assert_all() {
@@ -55,13 +99,14 @@ fn assert_drill01_probes() {
         "pub fn format_port_label(_p: cgnat::SharedPort) -> u16 { todo!() }\n",
         "pub fn allocate_shared_port(_p: u16) -> Option<u16> { todo!() }\n",
     );
+    let file = "01_cgnat_private_pool.rs";
     let probe = (
         "E0603",
         "SharedPort",
         DRILL01_PRIVATE_CTOR_PROBE,
         "d01 E0603",
     );
-    let ok = run_single_probe_check("ex20_p01_ok", "01_cgnat_private_pool.rs", stub, probe);
+    let ok = run_single_probe_check("ex20_p01_ok", file, stub, probe);
     assert!(
         ok.is_empty(),
         "private SharedPort stub must pass E0603: {ok:?}"
@@ -71,68 +116,192 @@ fn assert_drill01_probes() {
         "pub struct SharedPort(pub u16);",
     );
     assert!(
-        !run_single_probe_check("ex20_p01_bad", "01_cgnat_private_pool.rs", &bad, probe).is_empty(),
+        !run_single_probe_check("ex20_p01_bad", file, &bad, probe).is_empty(),
         "public SharedPort field must fail E0603 probe"
+    );
+
+    let default_ok = run_forbid_trait_probe_checks(
+        "ex20_p01_def_ok",
+        file,
+        stub,
+        &[("cgnat::SharedPort", DEFAULT_TRAIT)],
+    );
+    assert!(
+        default_ok.is_empty(),
+        "non-Default SharedPort stub must pass Default probe: {default_ok:?}"
+    );
+    let bad_default = stub.replace(
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]",
+    );
+    assert!(
+        !run_forbid_trait_probe_checks(
+            "ex20_p01_def_bad",
+            file,
+            &bad_default,
+            &[("cgnat::SharedPort", DEFAULT_TRAIT)],
+        )
+        .is_empty(),
+        "Default-deriving SharedPort must fail Default compile-fail probe"
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn assert_typestate_drill_probes(
-    tag: &str,
-    file_name: &'static str,
-    stub: &str,
-    p_trans: ProbeSpec,
-    p_witness: ProbeSpec,
-    p_field: ProbeSpec,
-    p_seal: ProbeSpec,
-    field_private: &str,
-    field_public: &str,
-    stage_trait: &str,
-    state_a: &str,
-    state_b: &str,
-) {
-    for (name, probe) in [
-        ("trans", p_trans),
-        ("witness", p_witness),
-        ("field", p_field),
-        ("seal", p_seal),
+fn assert_typestate_trait_probes(spec: &TypestateProbeSpec) {
+    let tag = spec.tag;
+    let file = spec.file_name;
+    let ok_traits = run_forbid_trait_probe_checks(
+        &format!("ex20_{tag}_ok_traits"),
+        file,
+        spec.stub,
+        &[
+            (spec.witness_path, "Copy"),
+            (spec.witness_path, "Clone"),
+            (spec.witness_path, DEFAULT_TRAIT),
+            (spec.wrapper_path, "Copy"),
+            (spec.wrapper_path, "Clone"),
+        ],
+    );
+    assert!(
+        ok_traits.is_empty(),
+        "{tag} valid stub must pass all trait-forbid probes: {ok_traits:?}"
+    );
+
+    let witness_decl = format!("pub struct {}(());", spec.witness_name);
+    for (suffix, derive_attr, trait_path) in [
+        ("wit_copy", "#[derive(Copy, Clone)]", "Copy"),
+        ("wit_clone", "#[derive(Clone)]", "Clone"),
+        ("wit_default", "#[derive(Default)]", DEFAULT_TRAIT),
     ] {
-        let ok = run_single_probe_check(&format!("ex20_{tag}_ok_{name}"), file_name, stub, probe);
+        let mutated = spec
+            .stub
+            .replace(&witness_decl, &format!("{derive_attr}\n    {witness_decl}"));
+        assert!(
+            !run_forbid_trait_probe_checks(
+                &format!("ex20_{tag}_bad_{suffix}"),
+                file,
+                &mutated,
+                &[(spec.witness_path, trait_path)],
+            )
+            .is_empty(),
+            "{tag} witness with {derive_attr} must fail {trait_path} compile-fail probe"
+        );
+    }
+
+    let w_ty = format!("{}<{}>", spec.wrapper_name, spec.state_b);
+    let clone_impl = format!("impl Clone for {w_ty} {{ fn clone(&self) -> Self {{ todo!() }} }}");
+    let bad_wrap_clone = inject_inside_module(spec.stub, &clone_impl);
+    assert!(
+        !run_forbid_trait_probe_checks(
+            &format!("ex20_{tag}_bad_wrap_clone"),
+            file,
+            &bad_wrap_clone,
+            &[(spec.wrapper_path, "Clone")],
+        )
+        .is_empty(),
+        "{tag} Clone wrapper must fail Clone compile-fail probe"
+    );
+
+    let copy_impl = format!(
+        "impl Clone for {w_ty} {{ fn clone(&self) -> Self {{ *self }} }}\n    \
+         impl Copy for {w_ty} {{}}"
+    );
+    let bad_wrap_copy = inject_inside_module(spec.stub, &copy_impl);
+    assert!(
+        !run_forbid_trait_probe_checks(
+            &format!("ex20_{tag}_bad_wrap_copy"),
+            file,
+            &bad_wrap_copy,
+            &[(spec.wrapper_path, "Copy")],
+        )
+        .is_empty(),
+        "{tag} Copy wrapper must fail Copy compile-fail probe"
+    );
+}
+
+fn assert_typestate_drill_probes(spec: &TypestateProbeSpec) {
+    let tag = spec.tag;
+    let file = spec.file_name;
+    for (name, probe) in [
+        ("trans", spec.p_trans),
+        ("witness", spec.p_witness),
+        ("field", spec.p_field),
+        ("seal", spec.p_seal),
+    ] {
+        let ok = run_single_probe_check(&format!("ex20_{tag}_ok_{name}"), file, spec.stub, probe);
         assert!(
             ok.is_empty(),
             "{tag} valid stub must pass {name} probe: {ok:?}"
         );
     }
 
-    let bad_field = stub.replace(field_private, field_public);
+    let bad_trans = spec.stub.replace(
+        &format!("impl {}<{}>", spec.wrapper_name, spec.state_b),
+        &format!("impl<S: {}> {}<S>", spec.stage_trait, spec.wrapper_name),
+    );
+    assert!(
+        !run_single_probe_check(
+            &format!("ex20_{tag}_bad_trans"),
+            file,
+            &bad_trans,
+            spec.p_trans,
+        )
+        .is_empty(),
+        "{tag} unguarded terminal transition must fail E0599 probe"
+    );
+
+    let bad_witness = spec.stub.replace(
+        &format!("pub struct {}(());", spec.witness_name),
+        &format!("pub struct {}(pub ());", spec.witness_name),
+    );
+    assert!(
+        !run_single_probe_check(
+            &format!("ex20_{tag}_bad_witness"),
+            file,
+            &bad_witness,
+            spec.p_witness,
+        )
+        .is_empty(),
+        "{tag} public witness field must fail E0603 probe"
+    );
+
+    let bad_field = spec.stub.replace(spec.field_private, spec.field_public);
     assert!(
         !run_single_probe_check(
             &format!("ex20_{tag}_bad_field"),
-            file_name,
+            file,
             &bad_field,
-            p_field
+            spec.p_field,
         )
         .is_empty(),
         "{tag} public wrapper fields must fail E0451 probe"
     );
 
-    let sealed_trait_decl = format!("pub trait {stage_trait}: sealed::Sealed {{}}");
-    let unsealed_trait_decl = format!("pub trait {stage_trait} {{}}");
-    let bad_seal = stub
+    let sealed_trait_decl = format!("pub trait {}: sealed::Sealed {{}}", spec.stage_trait);
+    let unsealed_trait_decl = format!("pub trait {} {{}}", spec.stage_trait);
+    let bad_seal = spec
+        .stub
         .replace("    mod sealed { pub trait Sealed {} }\n", "")
         .replace(&sealed_trait_decl, &unsealed_trait_decl)
-        .replace(&format!("    impl sealed::Sealed for {state_a} {{}}\n"), "")
-        .replace(&format!("    impl sealed::Sealed for {state_b} {{}}\n"), "");
+        .replace(
+            &format!("    impl sealed::Sealed for {} {{}}\n", spec.state_a),
+            "",
+        )
+        .replace(
+            &format!("    impl sealed::Sealed for {} {{}}\n", spec.state_b),
+            "",
+        );
     assert!(
         !run_single_probe_check(
             &format!("ex20_{tag}_bad_seal"),
-            file_name,
+            file,
             &bad_seal,
-            p_seal
+            spec.p_seal,
         )
         .is_empty(),
         "{tag} unsealed stage trait must fail E0277 probe"
     );
+
+    assert_typestate_trait_probes(spec);
 }
 
 fn assert_drill02_probes() {
@@ -160,30 +329,34 @@ fn assert_drill02_probes() {
         "    }\n",
         "}\n",
     );
-    assert_typestate_drill_probes(
-        "d02",
-        "02_bgp_rpki_typestate.rs",
+    assert_typestate_drill_probes(&TypestateProbeSpec {
+        tag: "d02",
+        file_name: "02_bgp_rpki_typestate.rs",
         stub,
-        (
+        p_trans: (
             "E0599",
             "advertise",
             DRILL02_INVALID_TRANSITION_PROBE,
             "d02 E0599",
         ),
-        (
+        p_witness: (
             "E0603",
             "RoaPermit",
             DRILL02_PRIVATE_PERMIT_PROBE,
             "d02 E0603",
         ),
-        ("E0451", "asn", DRILL02_PRIVATE_FIELD_PROBE, "d02 E0451"),
-        ("E0277", "Sealed", DRILL02_SEALED_TRAIT_PROBE, "d02 E0277"),
-        "{ asn: u32, prefix_len: u8, _stage: PhantomData<fn() -> S> }",
-        "{ pub asn: u32, pub prefix_len: u8, pub _stage: PhantomData<fn() -> S> }",
-        "RouteStage",
-        "Unverified",
-        "RoaVerified",
-    );
+        p_field: ("E0451", "asn", DRILL02_PRIVATE_FIELD_PROBE, "d02 E0451"),
+        p_seal: ("E0277", "Sealed", DRILL02_SEALED_TRAIT_PROBE, "d02 E0277"),
+        field_private: "{ asn: u32, prefix_len: u8, _stage: PhantomData<fn() -> S> }",
+        field_public: "{ pub asn: u32, pub prefix_len: u8, pub _stage: PhantomData<fn() -> S> }",
+        stage_trait: "RouteStage",
+        state_a: "Unverified",
+        state_b: "RoaVerified",
+        witness_name: "RoaPermit",
+        witness_path: "bgp::RoaPermit",
+        wrapper_name: "BgpRoute",
+        wrapper_path: "bgp::BgpRoute<bgp::RoaVerified>",
+    });
 }
 
 fn assert_drill03_probes() {
@@ -211,35 +384,39 @@ fn assert_drill03_probes() {
         "    }\n",
         "}\n",
     );
-    assert_typestate_drill_probes(
-        "d03",
-        "03_quic_zero_rtt_typestate.rs",
+    assert_typestate_drill_probes(&TypestateProbeSpec {
+        tag: "d03",
+        file_name: "03_quic_zero_rtt_typestate.rs",
         stub,
-        (
+        p_trans: (
             "E0599",
             "dispatch",
             DRILL03_INVALID_TRANSITION_PROBE,
             "d03 E0599",
         ),
-        (
+        p_witness: (
             "E0603",
             "AntiReplayToken",
             DRILL03_PRIVATE_TOKEN_PROBE,
             "d03 E0603",
         ),
-        (
+        p_field: (
             "E0451",
             "stream_id",
             DRILL03_PRIVATE_FIELD_PROBE,
             "d03 E0451",
         ),
-        ("E0277", "Sealed", DRILL03_SEALED_TRAIT_PROBE, "d03 E0277"),
-        "{ stream_id: u64, _stage: PhantomData<fn() -> S> }",
-        "{ pub stream_id: u64, pub _stage: PhantomData<fn() -> S> }",
-        "RequestStage",
-        "Unchecked",
-        "ReplayChecked",
-    );
+        p_seal: ("E0277", "Sealed", DRILL03_SEALED_TRAIT_PROBE, "d03 E0277"),
+        field_private: "{ stream_id: u64, _stage: PhantomData<fn() -> S> }",
+        field_public: "{ pub stream_id: u64, pub _stage: PhantomData<fn() -> S> }",
+        stage_trait: "RequestStage",
+        state_a: "Unchecked",
+        state_b: "ReplayChecked",
+        witness_name: "AntiReplayToken",
+        witness_path: "quic::AntiReplayToken",
+        wrapper_name: "ZeroRttRequest",
+        wrapper_path: "quic::ZeroRttRequest<quic::ReplayChecked>",
+    });
 }
 
 fn assert_drill04_probes() {
@@ -267,30 +444,34 @@ fn assert_drill04_probes() {
         "    }\n",
         "}\n",
     );
-    assert_typestate_drill_probes(
-        "d04",
-        "04_wireguard_cryptokey_typestate.rs",
+    assert_typestate_drill_probes(&TypestateProbeSpec {
+        tag: "d04",
+        file_name: "04_wireguard_cryptokey_typestate.rs",
         stub,
-        (
+        p_trans: (
             "E0599",
             "forward",
             DRILL04_INVALID_TRANSITION_PROBE,
             "d04 E0599",
         ),
-        (
+        p_witness: (
             "E0603",
             "HandshakeProof",
             DRILL04_PRIVATE_PROOF_PROBE,
             "d04 E0603",
         ),
-        ("E0451", "peer_id", DRILL04_PRIVATE_FIELD_PROBE, "d04 E0451"),
-        ("E0277", "Sealed", DRILL04_SEALED_TRAIT_PROBE, "d04 E0277"),
-        "{ peer_id: u32, _stage: PhantomData<fn() -> S> }",
-        "{ pub peer_id: u32, pub _stage: PhantomData<fn() -> S> }",
-        "SessionStage",
-        "Unauthenticated",
-        "Authenticated",
-    );
+        p_field: ("E0451", "peer_id", DRILL04_PRIVATE_FIELD_PROBE, "d04 E0451"),
+        p_seal: ("E0277", "Sealed", DRILL04_SEALED_TRAIT_PROBE, "d04 E0277"),
+        field_private: "{ peer_id: u32, _stage: PhantomData<fn() -> S> }",
+        field_public: "{ pub peer_id: u32, pub _stage: PhantomData<fn() -> S> }",
+        stage_trait: "SessionStage",
+        state_a: "Unauthenticated",
+        state_b: "Authenticated",
+        witness_name: "HandshakeProof",
+        witness_path: "wireguard::HandshakeProof",
+        wrapper_name: "WgSession",
+        wrapper_path: "wireguard::WgSession<wireguard::Authenticated>",
+    });
 }
 
 fn assert_drill05_probes() {
@@ -318,30 +499,34 @@ fn assert_drill05_probes() {
         "    }\n",
         "}\n",
     );
-    assert_typestate_drill_probes(
-        "d05",
-        "05_zero_trust_access_typestate.rs",
+    assert_typestate_drill_probes(&TypestateProbeSpec {
+        tag: "d05",
+        file_name: "05_zero_trust_access_typestate.rs",
         stub,
-        (
+        p_trans: (
             "E0599",
             "forward_to_app",
             DRILL05_INVALID_TRANSITION_PROBE,
             "d05 E0599",
         ),
-        (
+        p_witness: (
             "E0603",
             "AccessProof",
             DRILL05_PRIVATE_PROOF_PROBE,
             "d05 E0603",
         ),
-        ("E0451", "app_id", DRILL05_PRIVATE_FIELD_PROBE, "d05 E0451"),
-        ("E0277", "Sealed", DRILL05_SEALED_TRAIT_PROBE, "d05 E0277"),
-        "{ app_id: u32, _stage: PhantomData<fn() -> S> }",
-        "{ pub app_id: u32, pub _stage: PhantomData<fn() -> S> }",
-        "AccessStage",
-        "Unverified",
-        "Verified",
-    );
+        p_field: ("E0451", "app_id", DRILL05_PRIVATE_FIELD_PROBE, "d05 E0451"),
+        p_seal: ("E0277", "Sealed", DRILL05_SEALED_TRAIT_PROBE, "d05 E0277"),
+        field_private: "{ app_id: u32, _stage: PhantomData<fn() -> S> }",
+        field_public: "{ pub app_id: u32, pub _stage: PhantomData<fn() -> S> }",
+        stage_trait: "AccessStage",
+        state_a: "Unverified",
+        state_b: "Verified",
+        witness_name: "AccessProof",
+        witness_path: "access::AccessProof",
+        wrapper_name: "AccessRequest",
+        wrapper_path: "access::AccessRequest<access::Verified>",
+    });
 }
 
 fn assert_drill06_probes() {
@@ -369,33 +554,37 @@ fn assert_drill06_probes() {
         "    }\n",
         "}\n",
     );
-    assert_typestate_drill_probes(
-        "d06",
-        "06_s3_presigned_typestate.rs",
+    assert_typestate_drill_probes(&TypestateProbeSpec {
+        tag: "d06",
+        file_name: "06_s3_presigned_typestate.rs",
         stub,
-        (
+        p_trans: (
             "E0599",
             "stream_object",
             DRILL06_INVALID_TRANSITION_PROBE,
             "d06 E0599",
         ),
-        (
+        p_witness: (
             "E0603",
             "SigV4Grant",
             DRILL06_PRIVATE_GRANT_PROBE,
             "d06 E0603",
         ),
-        (
+        p_field: (
             "E0451",
             "object_id",
             DRILL06_PRIVATE_FIELD_PROBE,
             "d06 E0451",
         ),
-        ("E0277", "Sealed", DRILL06_SEALED_TRAIT_PROBE, "d06 E0277"),
-        "{ object_id: u64, _stage: PhantomData<fn() -> S> }",
-        "{ pub object_id: u64, pub _stage: PhantomData<fn() -> S> }",
-        "SignStage",
-        "Unsigned",
-        "Authorized",
-    );
+        p_seal: ("E0277", "Sealed", DRILL06_SEALED_TRAIT_PROBE, "d06 E0277"),
+        field_private: "{ object_id: u64, _stage: PhantomData<fn() -> S> }",
+        field_public: "{ pub object_id: u64, pub _stage: PhantomData<fn() -> S> }",
+        stage_trait: "SignStage",
+        state_a: "Unsigned",
+        state_b: "Authorized",
+        witness_name: "SigV4Grant",
+        witness_path: "s3_sigv4::SigV4Grant",
+        wrapper_name: "S3ObjectReq",
+        wrapper_path: "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
+    });
 }
