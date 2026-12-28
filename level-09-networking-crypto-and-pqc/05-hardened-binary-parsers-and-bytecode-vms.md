@@ -288,7 +288,7 @@ println!("PT_LOAD W^X & bounds check ok");
 
 يتحقّق هذا المدقّق من كل تعليمة في الشيفرة الوسيطة قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]`) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا:
 
-نبدأ بدالة فكّ الترميز الموحَّدة `decode` التي تفسّر رمز العملية ومعامله وعرضه بالبايتات في مكان واحد:
+لتبسيط العرض ضمن مقاطع مركَّزة، نقسّم فكّ الترميز إلى خطوتين: نبدأ بالدالة `decode_basic` وتعداد `BasicInstr` لقراءة التعليمات الأساسية غير القافزة (`Halt` و`Push` و`Emit`) والتحقّق من بايت المعامل وحساب المؤشّر التالي:
 
 ```rust,lib
 pub enum BasicInstr {
@@ -333,7 +333,7 @@ pub fn decode_jump(code: &[u8], ip: usize) -> Option<(JumpInstr, usize)> {
 1. تفحص `decode_jump` وجود بايت هدف القفز `target` عند `ip + 1` قبل مطابقة `Jmp` (`6`) أو `Jnz` (`11`) وإرجاع المؤشّر التالي `ip + 2`.
 2. مشاركة قواعد فكّ الترميز نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
 
-ثم نبني فوقها برهان التحقق السكوني `VerifiedProgram<'a>` بخريطتَي بتّات `u128` على المكدس لرفض أي قفز إلى منتصف تعليمة (التنفيذ الكامل بخريطتَي `[u64; 4]` في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`):
+قبل بناء المدقّق السكوني، نعرّف الدالة المساعدة `op_width` التي تحدّد عرض كل رمز عملية مسموح بالبايت (`1` أو `2`) وترفض أي رمز مجهول بإرجاع `None`:
 
 ```rust,lib
 pub fn op_width(op: u8) -> Option<usize> {
@@ -349,7 +349,7 @@ pub fn op_width(op: u8) -> Option<usize> {
 1. تعيد `op_width` عرض كل تعليمة مسموحة بالبايت (`1` لـ `Halt`/`Emit` و`2` لـ `Push`/`Jmp`/`Jnz`).
 2. ترفض أي رمز عملية مجهول بـ `None` قبل حساب أهداف القفز.
 
-ثم نمرّر `op_width` إلى `verify_program` لبناء خريطتَي البتّات `valid` و`targets` على المكدس:
+بعدها نمرّر `op_width` إلى `verify_program` لبناء برهان التحقق السكوني `VerifiedProgram<'a>` عبر خريطتَي البتّات `valid` و`targets` (`u128`) على المكدس لرفض أي قفز إلى منتصف تعليمة:
 
 ```rust,lib
 pub struct VerifiedProgram<'a>(#[allow(dead_code)] &'a [u8]);
@@ -372,6 +372,8 @@ pub fn verify_program(code: &[u8], width: fn(u8) -> Option<usize>) -> Option<Ver
 **شرح خطوةً بخطوة:**
 1. تمسح `verify_program` الشيفرة بأكملها وتعلّم حدود التعليمات في `valid` وأهداف القفز (`Jmp`/`Jnz`) في `targets` على المكدس بصفر تخصيص كومة وبقراءة مفحوصة عبر `code.get` و`checked_add`.
 2. يتحقّق الشرط `(targets & !valid) == 0` من أن كل هدف قفز يطابق بداية تعليمة فعلية، فيُرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` ويمنع تهريب `Emit` (`9`).
+
+للاطلاع على التنفيذ الكامل لـ `VerifiedProgram<'a>` بخريطتَي `[u64; 4]`، راجع [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).
 
 ### 2. حلقة `run_sandbox` المقيَّدة بنوع `&VerifiedProgram<'_>` والمحلّل الموحَّد
 
@@ -546,7 +548,7 @@ pub fn summarize_pt_load(table: &[u8], len: usize) -> Option<(usize, u64)> {
 
 **شرح خطوةً بخطوة:**
 1. تقرأ `u32_le` و`u64_le` الأعداد عبر `first_chunk()` وتعيدان `Option` بلا `.unwrap()`، وتمرّ `summarize_pt_load` على كل مدخل بطول `56` بايتًا عبر `chunks_exact(56)` متخطّيةً الشرائح غير `PT_LOAD`.
-2. تفرض لكل شريحة `PT_LOAD` سياسة `W^X` (`(fl & 0x3) != 0x3`) و`fsz <= msz` وبقاء `end` ضمن `len` مع جمع مفحوص `checked_add`.
+2. تفرض لكل شريحة `PT_LOAD` سياسة `W^X` (`(fl & 0x3) != 0x3`) وشرط `fsz <= msz`، وتتحقّق من بقاء نهاية الشريحة ضمن حدود الملف عبر `off.checked_add(fsz)` المحوَّل بـ `usize::try_from` ومقارنته مع `len`، ثم تراكم الحجم الإجمالي `total` بجمع مفحوص عبر `checked_add`.
 
 يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ووحداته في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
 1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.
