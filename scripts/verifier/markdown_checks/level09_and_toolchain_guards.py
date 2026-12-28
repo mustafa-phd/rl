@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import pathlib
-from verifier.snapshot import TOMLDecodeError, load_toml_text, snapshot_rel_posix
+from verifier.snapshot import (
+    TOMLDecodeError,
+    get_parsed_markdown_view_for_text,
+    load_toml_text,
+    snapshot_rel_posix,
+)
 import re
 from typing import List
 
-from verifier.core import (CodeBlock, UNWRAP_DEK_CALL_RE, extract_fenced_blocks, is_fence_close, parse_fence_open)
+from verifier.core import (CodeBlock, UNWRAP_DEK_CALL_RE, extract_fenced_blocks)
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
@@ -94,32 +99,21 @@ def verify_no_rustc_ubsan_recommendation(
     """Ban recommending UBSan (`-Z sanitizer=undefined`) as a rustc sanitizer across all levels."""
     rel = snapshot_rel_posix(md_file, repo_root)
     doc_clarifies_no_rustc_ubsan = bool(_DOC_RUSTC_NO_UBSAN_RE.search(text))
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    fence_lang = ""
+    view = get_parsed_markdown_view_for_text(text)
 
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                in_fence = True
-                fence_char, fence_len, info = opened
-                fence_lang = info.split()[0].lower() if info.split() else ""
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-                fence_lang = ""
-                continue
-            if _Z_SANITIZER_UNDEFINED_RE.search(line) and fence_lang not in {"c", "cpp", "c++"}:
+    for start_line, _fence_len, info, body, _end_line in view.raw_fenced_blocks:
+        fence_lang = info.split()[0].lower() if info.split() else ""
+        if fence_lang in {"c", "cpp", "c++"}:
+            continue
+        for offset, line in enumerate(body.splitlines(), start=1):
+            if _Z_SANITIZER_UNDEFINED_RE.search(line):
                 errors.append(
-                    f"{rel}:{line_no}: rustc-ubsan-ban lint: `-Z sanitizer=undefined` is not "
+                    f"{rel}:{start_line + offset}: rustc-ubsan-ban lint: `-Z sanitizer=undefined` is not "
                     "a supported rustc sanitizer flag; use Miri/ASan/MSan/LSan/TSan for Rust "
                     "and reserve UBSan for C/C++ FFI compiled with Clang/GCC"
                 )
-            continue
 
+    for line_no, line in view.non_fenced_lines:
         if _Z_SANITIZER_UNDEFINED_RE.search(line) and not _UBSAN_CLARIFICATION_RE.search(line):
             errors.append(
                 f"{rel}:{line_no}: rustc-ubsan-ban lint: prose mentions `-Z sanitizer=undefined` "
@@ -255,20 +249,7 @@ def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None
     """Reject Level 9 prose claiming manual `impl ZeroizeOnDrop` wipes memory on drop."""
     if not rel.startswith(_L09_DIR_PREFIX):
         return
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                in_fence = True
-                fence_char, fence_len, _ = opened
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-            continue
+    for line_no, line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
         if (
             _ZEROIZE_ON_DROP_IMPL_PROSE_RE.search(line)
             and _ZEROIZE_WIPING_CLAIM_RE.search(line)

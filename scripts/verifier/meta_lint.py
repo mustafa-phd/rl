@@ -21,8 +21,17 @@ import ast
 import os
 import pathlib
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from verifier.meta_lint_cache import (
+    META_LINT_RULE_VERSION,
+    check_cached_bindings_against_prod_refs,
+    check_package_dag_cycles,
+    extract_module_bindings,
+    load_meta_lint_cache,
+    make_meta_lint_cache_key,
+    save_meta_lint_cache,
+)
 from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 _FROZEN_LEGACY_UNUSED_REGEXES: Dict[str, frozenset[str]] = {}
@@ -43,8 +52,15 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
     "snapshot": 0, "concept_manifest": 0, "facade_map": 0, "parsers": 1, "core": 2,
     "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
-    "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "cli": 6,
+    "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "meta_lint_cache": 5, "cli": 6,
 }
+_PARSE_FENCE_OPEN_ALLOWED_FILES: frozenset[str] = frozenset({
+    "scripts/verifier/core/code_block.py",
+    "scripts/verifier/core/strip_fenced_blocks.py",
+    "scripts/verifier/cargo_checks/extract_compile_fail.py",
+    "scripts/verifier/security_checks/constant_time_helper.py",
+    "scripts/verifier/security_checks/typestate_compliance.py",
+})
 _EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset(
     {"lex", "exercise_inspect", "symbol_index", "typestate_context", "safety", "verifier", "api_guard_calls"}
 )
@@ -132,16 +148,6 @@ def _pattern_matches_cfg_test_attr(pattern: str) -> bool:
     except re.error:
         return False
     return any(compiled.search(probe) is not None for probe in _CFG_TEST_PROBE_STRINGS)
-
-
-def _is_tracked_const_rhs(node: ast.AST) -> bool:
-    if isinstance(node, (ast.Name, ast.Tuple, ast.List, ast.Set, ast.Dict)):
-        return True
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in ("frozenset", "set", "tuple", "dict")
-    )
 
 
 def _is_init_reexport_stmt(stmt: ast.stmt) -> bool:
@@ -355,6 +361,20 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if self.is_verifier and not self.is_meta_lint:
+            call_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            )
+            if (
+                call_name == "parse_fence_open"
+                and self.rel_posix not in _PARSE_FENCE_OPEN_ALLOWED_FILES
+            ):
+                self.errors.append(
+                    f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `parse_fence_open` "
+                    "call outside core/doc-comment parsers; use `get_parsed_markdown_view` or "
+                    "`get_parsed_markdown_view_for_text` from `verifier.snapshot`"
+                )
             if self.rel_posix != "scripts/verifier/snapshot.py" and isinstance(node.func, ast.Attribute) and node.func.attr == "relative_to":
                 self.errors.append(f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `.relative_to(...)` call outside `scripts/verifier/snapshot.py`; use `snapshot_rel_posix` or `RepoSnapshot.rel_posix`")
             if _is_re_pattern_call(node) and node.args:
@@ -436,67 +456,6 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         return refs
 
 
-def _check_module_bindings_against_prod_refs(
-    tree: ast.Module, rel_posix: str, prod_refs: Set[str], errors: List[str]
-) -> None:
-    """Flag duplicate/unused `re.compile`, unused private constants, and unreferenced functions."""
-    allowlisted_re = _FROZEN_LEGACY_UNUSED_REGEXES.get(rel_posix, frozenset())
-    seen_re: Dict[str, int] = {}
-    is_init = rel_posix.endswith("/__init__.py")
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
-            targets = (
-                [t.id for t in stmt.targets if isinstance(t, ast.Name)]
-                if isinstance(stmt, ast.Assign)
-                else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else [])
-            )
-            if _is_re_compile_call(stmt.value):
-                for name in targets:
-                    if name in seen_re:
-                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: duplicate module-level `re.compile` binding `{name}` (first defined at line {seen_re[name]})")
-                    else:
-                        seen_re[name] = stmt.lineno
-                    if name not in allowlisted_re and name not in prod_refs:
-                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level `re.compile` binding `{name}`; remove dead regexes instead of leaving unreferenced patterns behind")
-            elif not is_init and _is_tracked_const_rhs(stmt.value):
-                for name in targets:
-                    if name.startswith("_") and not name.startswith("__") and name not in prod_refs:
-                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused private module-level constant `{name}`; remove dead aliases/collections instead of leaving unreferenced bindings behind")
-        elif not is_init and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not stmt.name.startswith("__") and stmt.name not in prod_refs:
-                errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level function `{stmt.name}`; remove dead helpers and any stale `__init__.py` re-exports")
-
-
-def _check_package_dag_cycles(
-    package_edges: Dict[str, Set[str]],
-    errors: List[str],
-) -> None:
-    """Verify the `scripts/verifier/` package dependency graph is strictly acyclic."""
-    state: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-    reported_cycles: Set[Tuple[str, ...]] = set()
-
-    def _dfs(node: str, path: List[str]) -> None:
-        state[node] = 1
-        for nxt in sorted(package_edges.get(node, ())):
-            nxt_state = state.get(nxt, 0)
-            if nxt_state == 1:
-                idx = path.index(nxt)
-                cycle = tuple(path[idx:] + [nxt])
-                if cycle not in reported_cycles:
-                    reported_cycles.add(cycle)
-                    errors.append(
-                        f"scripts/verifier: verifier-meta-lint: circular package dependency "
-                        f"detected: {' -> '.join(cycle)}"
-                    )
-            elif nxt_state == 0:
-                _dfs(nxt, path + [nxt])
-        state[node] = 2
-
-    for pkg in sorted(package_edges):
-        if state.get(pkg, 0) == 0:
-            _dfs(pkg, [pkg])
-
-
 def _extract_declared_ex_guard_checks(tree: ast.Module) -> Set[str]:
     declared: Set[str] = set()
     for stmt in tree.body:
@@ -528,6 +487,8 @@ def _extract_rust_ast_checks(repo_root: pathlib.Path) -> Set[str]:
 def verify_verifier_meta_lint(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    cache_path: Optional[pathlib.Path] = None,
 ) -> None:
     """Enforce production-only dead-code detection, AST size caps, `#[cfg(test)]`/mask guards,
     `ex-guard-audit` consumer parity, and layered DAG/import-boundary rules in a single AST pass."""
@@ -539,12 +500,14 @@ def verify_verifier_meta_lint(
     verifier_py_files = _iter_production_python_files(verifier_dir)
     verifier_file_set = set(verifier_py_files)
     prod_script_files = _iter_production_python_files(scripts_dir)
+    ast_cache = load_meta_lint_cache(cache_path)
+    cache_dirty = False
 
     prod_refs: Set[str] = set()
     consumed_checks: Set[str] = set()
     declared_checks: Set[str] = set()
     package_edges: Dict[str, Set[str]] = {}
-    verifier_trees: List[Tuple[str, ast.Module]] = []
+    verifier_bindings: List[Tuple[str, Dict[str, Any]]] = []
     crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
 
     for py_file in prod_script_files:
@@ -552,47 +515,85 @@ def verify_verifier_meta_lint(
         is_verifier = py_file in verifier_file_set
         try:
             source = snapshot_read_text(py_file)
-            tree = ast.parse(source, filename=rel_posix)
-        except (OSError, SyntaxError) as exc:
+        except OSError as exc:
             if is_verifier:
                 errors.append(
                     f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})"
                 )
             continue
 
-        if is_verifier:
-            module_lines = len(source.splitlines())
-            if module_lines > _MAX_VERIFIER_MODULE_LINES:
-                errors.append(
-                    f"{rel_posix}:1: verifier-meta-lint: module has {module_lines} lines "
-                    f"(exceeds max {_MAX_VERIFIER_MODULE_LINES}); decompose into cohesive submodules"
-                )
-            verifier_trees.append((rel_posix, tree))
-            if rel_posix == crate_id_rel:
-                declared_checks.update(_extract_declared_ex_guard_checks(tree))
+        cache_key = make_meta_lint_cache_key(rel_posix, source, META_LINT_RULE_VERSION)
+        entry = ast_cache.get(cache_key)
+        if entry is None:
+            try:
+                tree = ast.parse(source, filename=rel_posix)
+            except SyntaxError as exc:
+                if is_verifier:
+                    errors.append(
+                        f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})"
+                    )
+                continue
 
-        if rel_posix == "scripts/verify_course.py":
-            _check_lazy_verify_course_facade(tree, rel_posix, errors)
-        is_meta_lint = py_file.name == "meta_lint.py"
-        collect_consumers = (
-            is_verifier
-            and not rel_posix.startswith("scripts/verifier/rust_audit/")
-            and not is_meta_lint
-        )
-        visitor = _SinglePassMetaVisitor(
-            rel_posix,
-            is_verifier=is_verifier,
-            is_meta_lint=is_meta_lint,
-            collect_consumers=collect_consumers,
-            errors=errors,
-            consumed_checks=consumed_checks,
-            package_edges=package_edges,
-        )
-        prod_refs.update(visitor.visit_module_tree(tree, is_init=(py_file.name == "__init__.py")))
+            file_errors: List[str] = []
+            file_consumed: Set[str] = set()
+            file_declared: Set[str] = set()
+            file_edges: Dict[str, Set[str]] = {}
+            bindings: Optional[Dict[str, Any]] = None
+            if is_verifier:
+                module_lines = len(source.splitlines())
+                if module_lines > _MAX_VERIFIER_MODULE_LINES:
+                    file_errors.append(
+                        f"{rel_posix}:1: verifier-meta-lint: module has {module_lines} lines "
+                        f"(exceeds max {_MAX_VERIFIER_MODULE_LINES}); decompose into cohesive submodules"
+                    )
+                bindings = extract_module_bindings(tree, rel_posix)
+                if rel_posix == crate_id_rel:
+                    file_declared.update(_extract_declared_ex_guard_checks(tree))
+            if rel_posix == "scripts/verify_course.py":
+                _check_lazy_verify_course_facade(tree, rel_posix, file_errors)
+            is_meta_lint = py_file.name == "meta_lint.py"
+            collect_consumers = (
+                is_verifier
+                and not rel_posix.startswith("scripts/verifier/rust_audit/")
+                and not is_meta_lint
+            )
+            visitor = _SinglePassMetaVisitor(
+                rel_posix,
+                is_verifier=is_verifier,
+                is_meta_lint=is_meta_lint,
+                collect_consumers=collect_consumers,
+                errors=file_errors,
+                consumed_checks=file_consumed,
+                package_edges=file_edges,
+            )
+            file_refs = visitor.visit_module_tree(tree, is_init=(py_file.name == "__init__.py"))
+            entry = {
+                "errors": file_errors,
+                "prod_refs": sorted(file_refs),
+                "consumed_checks": sorted(file_consumed),
+                "declared_checks": sorted(file_declared),
+                "package_edges": {k: sorted(v) for k, v in file_edges.items()},
+                "bindings": bindings,
+            }
+            ast_cache[cache_key] = entry
+            cache_dirty = True
+
+        errors.extend(entry.get("errors", ()))
+        prod_refs.update(entry.get("prod_refs", ()))
+        consumed_checks.update(entry.get("consumed_checks", ()))
+        declared_checks.update(entry.get("declared_checks", ()))
+        for src_pkg, dst_pkgs in entry.get("package_edges", {}).items():
+            package_edges.setdefault(src_pkg, set()).update(dst_pkgs)
+        if is_verifier and isinstance(entry.get("bindings"), dict):
+            verifier_bindings.append((rel_posix, entry["bindings"]))
+
+    if cache_dirty:
+        save_meta_lint_cache(ast_cache, cache_path)
 
     declared_checks.update(_extract_rust_ast_checks(repo_root))
     for unconsumed in sorted(declared_checks - consumed_checks):
         errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
-    _check_package_dag_cycles(package_edges, errors)
-    for rel_posix, tree in verifier_trees:
-        _check_module_bindings_against_prod_refs(tree, rel_posix, prod_refs, errors)
+    check_package_dag_cycles(package_edges, errors)
+    for rel_posix, bindings in verifier_bindings:
+        allowlisted_re = _FROZEN_LEGACY_UNUSED_REGEXES.get(rel_posix, frozenset())
+        check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, allowlisted_re, errors)

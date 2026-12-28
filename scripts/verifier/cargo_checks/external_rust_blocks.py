@@ -13,13 +13,12 @@ from typing import Dict, List, Sequence, Set, Tuple
 from verifier.core import (
     CARGO_PACKAGE_ARG_RE, CodeBlock, INLINE_CODE_RE, LEVEL_CD_INSTRUCTION_RE,
     MARKDOWN_LINK_TARGET_SUB_RE, PARENT_EXAMPLES_SCRIPT_RE, ROOT_MANIFEST_PARENT_RE, Stats,
-    is_fence_close, parse_fence_open,
     parse_workspace_members, rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, is_course_lesson_path, is_course_track_readme,
-    load_manifest, snapshot_read_text, snapshot_rel_posix,
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, is_course_lesson_path,
+    is_course_track_readme, load_manifest, snapshot_read_text, snapshot_rel_posix,
 )
 
 from .rust_block import (
@@ -155,52 +154,36 @@ def verify_root_manifest_paths(
         return
 
     is_level_readme = rel.name == "README.md"
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
+    view = get_parsed_markdown_view(file_path, text)
+    fenced_lines = {
+        ln
+        for start_line, _fl, _info, _body, end_line in view.raw_fenced_blocks
+        for ln in range(start_line + 1, end_line)
+    }
+    fence_delims = {
+        ln
+        for start_line, _fl, _info, _body, end_line in view.raw_fenced_blocks
+        for ln in (start_line, end_line)
+    }
+    if view.unclosed_fence_start is not None:
+        fence_delims.add(view.unclosed_fence_start)
+        fenced_lines.update(range(view.unclosed_fence_start + 1, len(view.lines) + 1))
 
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if in_fence:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-                continue
-            if ROOT_MANIFEST_PARENT_RE.search(line):
-                errors.append(
-                    f"{rel}:{line_no}: root-path lint: parent-relative '--manifest-path ../' "
-                    "is forbidden; use repository-root paths ('examples/Cargo.toml' or 'exercises/Cargo.toml')"
-                )
-            if PARENT_EXAMPLES_SCRIPT_RE.search(line):
-                errors.append(
-                    f"{rel}:{line_no}: root-path lint: parent-relative '../examples/*.sh' "
-                    "script invocation is forbidden; use repository-root './examples/...' path"
-                )
-            if is_level_readme and LEVEL_CD_INSTRUCTION_RE.search(line):
-                errors.append(
-                    f"{rel}:{line_no}: root-path lint: 'cd level-NN-...' is forbidden in level READMEs; "
-                    "document repository-root execution instead"
-                )
+    for line_no, line in enumerate(view.lines, start=1):
+        if line_no in fence_delims:
             continue
-
-        opened = parse_fence_open(line)
-        if opened is not None:
-            in_fence = True
-            fence_char, fence_len, _info = opened
-            continue
-
-        line_no_md_links = MARKDOWN_LINK_TARGET_SUB_RE.sub("]()", line)
-        if ROOT_MANIFEST_PARENT_RE.search(line_no_md_links):
+        target = line if line_no in fenced_lines else MARKDOWN_LINK_TARGET_SUB_RE.sub("]()", line)
+        if ROOT_MANIFEST_PARENT_RE.search(target):
             errors.append(
                 f"{rel}:{line_no}: root-path lint: parent-relative '--manifest-path ../' "
                 "is forbidden; use repository-root paths ('examples/Cargo.toml' or 'exercises/Cargo.toml')"
             )
-        if PARENT_EXAMPLES_SCRIPT_RE.search(line_no_md_links):
+        if PARENT_EXAMPLES_SCRIPT_RE.search(target):
             errors.append(
                 f"{rel}:{line_no}: root-path lint: parent-relative '../examples/*.sh' "
                 "script invocation is forbidden; use repository-root './examples/...' path"
             )
-        if is_level_readme and LEVEL_CD_INSTRUCTION_RE.search(line_no_md_links):
+        if is_level_readme and LEVEL_CD_INSTRUCTION_RE.search(target):
             errors.append(
                 f"{rel}:{line_no}: root-path lint: 'cd level-NN-...' is forbidden in level READMEs; "
                 "document repository-root execution instead"
@@ -270,23 +253,14 @@ def verify_all_features_flag_usage(
     if not crate_features_map or "--all-features" not in text:
         return
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    lines = text.splitlines()
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    buf = ""
-    buf_start_line = 0
-
-    for line_no, line in enumerate(lines, start=1):
-        if in_fence:
-            if is_fence_close(line, fence_char, fence_len):
-                if buf:
-                    _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
-                    buf = ""
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-                continue
+    view = get_parsed_markdown_view(file_path, text)
+    for start_line, _fl, _info, body, _end_line in view.raw_fenced_blocks:
+        if "--all-features" not in body:
+            continue
+        buf = ""
+        buf_start_line = 0
+        for offset, line in enumerate(body.splitlines(), start=1):
+            line_no = start_line + offset
             stripped = line.rstrip()
             if not buf:
                 buf_start_line = line_no
@@ -296,15 +270,11 @@ def verify_all_features_flag_usage(
                 buf += stripped
                 _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
                 buf = ""
+        if buf:
+            _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
+    for line_no, line in view.non_fenced_lines:
+        if "--all-features" not in line:
             continue
-
-        opened = parse_fence_open(line)
-        if opened is not None:
-            in_fence = True
-            fence_char, fence_len, _info = opened
-            buf = ""
-            continue
-
         for m in INLINE_CODE_RE.finditer(line):
             span = m.group(0).strip("`")
             _check_all_features_command(span, rel, line_no, crate_features_map, errors)

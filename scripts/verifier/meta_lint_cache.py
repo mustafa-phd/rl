@@ -1,0 +1,177 @@
+"""Content-hash AST fact cache for `verifier.meta_lint`."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import pathlib
+import tempfile
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+META_LINT_RULE_VERSION = "meta-lint-v2"
+_DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
+_IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
+_DISK_LOADED_PATHS: Set[str] = set()
+
+
+def _is_re_compile_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "compile"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "re"
+    )
+
+
+def _is_tracked_const_rhs(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Name, ast.Tuple, ast.List, ast.Set, ast.Dict)):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("frozenset", "set", "tuple", "dict")
+    )
+
+
+def make_meta_lint_cache_key(rel_posix: str, source: str, rule_version: str = META_LINT_RULE_VERSION) -> str:
+    """Build a deterministic cache key from `(rel_posix, sha256(source), rule_version)`."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    return f"{rule_version}:{rel_posix}:{digest}"
+
+
+def load_meta_lint_cache(cache_path: Optional[pathlib.Path] = None) -> Dict[str, Dict[str, Any]]:
+    """Load persisted per-file AST facts from disk into memory (best-effort)."""
+    path = cache_path or _DEFAULT_CACHE_PATH
+    path_key = str(path)
+    if cache_path is None and path_key in _DISK_LOADED_PATHS:
+        return _IN_MEMORY_CACHE
+    loaded: Dict[str, Dict[str, Any]] = {}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                loaded = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+        except (OSError, ValueError):
+            loaded = {}
+    if cache_path is None:
+        _IN_MEMORY_CACHE.update(loaded)
+        _DISK_LOADED_PATHS.add(path_key)
+        return _IN_MEMORY_CACHE
+    return loaded
+
+
+def save_meta_lint_cache(
+    cache: Dict[str, Dict[str, Any]],
+    cache_path: Optional[pathlib.Path] = None,
+) -> None:
+    """Persist per-file AST facts atomically to disk (best-effort)."""
+    path = cache_path or _DEFAULT_CACHE_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def extract_module_bindings(tree: ast.Module, rel_posix: str) -> Dict[str, Any]:
+    """Extract serializable module-level binding facts for production dead-code checks."""
+    seen_re: Dict[str, int] = {}
+    re_bindings: List[List[Any]] = []
+    private_consts: List[List[Any]] = []
+    functions: List[List[Any]] = []
+    dup_re_errors: List[str] = []
+    is_init = rel_posix.endswith("/__init__.py")
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+            targets = (
+                [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+                if isinstance(stmt, ast.Assign)
+                else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else [])
+            )
+            if _is_re_compile_call(stmt.value):
+                for name in targets:
+                    if name in seen_re:
+                        dup_re_errors.append(
+                            f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: duplicate module-level "
+                            f"`re.compile` binding `{name}` (first defined at line {seen_re[name]})"
+                        )
+                    else:
+                        seen_re[name] = stmt.lineno
+                    re_bindings.append([name, stmt.lineno])
+            elif not is_init and _is_tracked_const_rhs(stmt.value):
+                for name in targets:
+                    if name.startswith("_") and not name.startswith("__"):
+                        private_consts.append([name, stmt.lineno])
+        elif not is_init and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not stmt.name.startswith("__"):
+                functions.append([stmt.name, stmt.lineno])
+    return {
+        "re_bindings": re_bindings,
+        "private_consts": private_consts,
+        "functions": functions,
+        "dup_re_errors": dup_re_errors,
+    }
+
+
+def check_cached_bindings_against_prod_refs(
+    rel_posix: str,
+    bindings: Dict[str, Any],
+    prod_refs: Set[str],
+    allowlisted_re: frozenset[str],
+    errors: List[str],
+) -> None:
+    """Validate cached module-level bindings against the global production reference set."""
+    errors.extend(bindings.get("dup_re_errors", ()))
+    for name, lineno in bindings.get("re_bindings", ()):
+        if name not in allowlisted_re and name not in prod_refs:
+            errors.append(
+                f"{rel_posix}:{lineno}: verifier-meta-lint: unused module-level `re.compile` "
+                f"binding `{name}`; remove dead regexes instead of leaving unreferenced patterns behind"
+            )
+    for name, lineno in bindings.get("private_consts", ()):
+        if name not in prod_refs:
+            errors.append(
+                f"{rel_posix}:{lineno}: verifier-meta-lint: unused private module-level constant "
+                f"`{name}`; remove dead aliases/collections instead of leaving unreferenced bindings behind"
+            )
+    for name, lineno in bindings.get("functions", ()):
+        if name not in prod_refs:
+            errors.append(
+                f"{rel_posix}:{lineno}: verifier-meta-lint: unused module-level function "
+                f"`{name}`; remove dead helpers and any stale `__init__.py` re-exports"
+            )
+
+
+def check_package_dag_cycles(
+    package_edges: Dict[str, Set[str]],
+    errors: List[str],
+) -> None:
+    """Verify the `scripts/verifier/` package dependency graph is strictly acyclic."""
+    state: Dict[str, int] = {}
+    reported_cycles: Set[Tuple[str, ...]] = set()
+
+    def _dfs(node: str, path: List[str]) -> None:
+        state[node] = 1
+        for nxt in sorted(package_edges.get(node, ())):
+            nxt_state = state.get(nxt, 0)
+            if nxt_state == 1:
+                idx = path.index(nxt)
+                cycle = tuple(path[idx:] + [nxt])
+                if cycle not in reported_cycles:
+                    reported_cycles.add(cycle)
+                    errors.append(
+                        f"scripts/verifier: verifier-meta-lint: circular package dependency "
+                        f"detected: {' -> '.join(cycle)}"
+                    )
+            elif nxt_state == 0:
+                _dfs(nxt, path + [nxt])
+        state[node] = 2
+
+    for pkg in sorted(package_edges):
+        if state.get(pkg, 0) == 0:
+            _dfs(pkg, [pkg])

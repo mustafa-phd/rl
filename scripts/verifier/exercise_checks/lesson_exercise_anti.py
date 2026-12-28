@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    DETAILS_OPEN_TAG_RE, is_fence_close, parse_fence_open, extract_fenced_blocks,
+    DETAILS_OPEN_TAG_RE, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
     classify_block,
@@ -14,7 +14,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,
@@ -26,31 +26,19 @@ from .drill_comment_spoilers import (
 
 def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
     """Return 1-based `[start, end)` line ranges for `## تحدي` sections in a lesson."""
-    lines = text.splitlines()
+    view = get_parsed_markdown_view_for_text(text)
     ranges: List[Tuple[int, int]] = []
     start: Optional[int] = None
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-            if _CHALLENGE_HEADING_RE.match(line):
-                if start is not None:
-                    ranges.append((start, line_no))
-                start = line_no
-            elif start is not None and _CHALLENGE_NEXT_SECTION_RE.match(line):
+    for line_no, line in view.non_fenced_lines:
+        if _CHALLENGE_HEADING_RE.match(line):
+            if start is not None:
                 ranges.append((start, line_no))
-                start = None
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
+            start = line_no
+        elif start is not None and _CHALLENGE_NEXT_SECTION_RE.match(line):
+            ranges.append((start, line_no))
+            start = None
     if start is not None:
-        ranges.append((start, len(lines) + 1))
+        ranges.append((start, len(view.lines) + 1))
     return ranges
 
 
@@ -389,25 +377,14 @@ def _split_balanced_parens(span: str, open_idx: int) -> Optional[Tuple[str, str]
 
 def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
     """Locate `## تحدي` outside fenced code blocks and return `(line_no, prompt_before_details)`."""
+    view = get_parsed_markdown_view_for_text(text)
+    non_fenced_set = {ln for ln, _ in view.non_fenced_lines}
     lines = text.splitlines(keepends=True)
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     challenge_line: Optional[int] = None
     prompt_lines: List[str] = []
 
     for idx, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                if challenge_line is not None:
-                    prompt_lines.append(line)
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
+        if idx not in non_fenced_set:
             if challenge_line is not None:
                 prompt_lines.append(line)
             continue

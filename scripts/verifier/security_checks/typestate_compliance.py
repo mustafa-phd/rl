@@ -39,15 +39,9 @@ from verifier.core import (
 )
 from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
-    RustLexResult,
-    audit_ast_checks_via_audit,
-    crate_id_for_rs_path,
-    extract_brace_body,
-    extract_fn_body_spans,
-    extract_fn_decl_and_body_spans,
-    lex_rust2024_via_audit,
-    mask_rust_literals,
-    strip_line_comments,
+    RustLexResult, audit_ast_checks_via_audit, cache_line_masked_lex, crate_id_for_rs_path,
+    extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
+    lex_rust2024_via_audit, mask_rust_literals, strip_line_comments,
 )
 from verifier.snapshot import (
     get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -334,7 +328,9 @@ def _mask_lines_preserve_newlines(text: str, exempt_lines: Set[int]) -> str:
             nl = 2 if line.endswith("\r\n") else (1 if line.endswith(("\n", "\r")) else 0)
             body_len = len(line) - nl
             lines[ln - 1] = (" " * body_len) + line[body_len:]
-    return "".join(lines)
+    masked = "".join(lines)
+    cache_line_masked_lex(text, masked, tuple(exempt_lines))
+    return masked
 
 
 def verify_rust_file_typestate_compliance(

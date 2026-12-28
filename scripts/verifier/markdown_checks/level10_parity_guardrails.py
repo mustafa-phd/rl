@@ -12,15 +12,17 @@ from verifier.core import (
     LESSON_INCIDENTAL_MACHO_RE,
     LESSON_MACHO_TERM_RE,
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
-    is_fence_close,
-    parse_fence_open,
     extract_braced_span, extract_fenced_blocks,
     strip_fenced_blocks_for_links,
     NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    get_parsed_markdown_view_for_text,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
@@ -467,19 +469,17 @@ def verify_excluded_platform_domains(
     rel_posix = rel.as_posix()
     is_root_readme = rel == pathlib.Path("README.md")
 
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-        elif is_fence_close(line, fence_char, fence_len):
-            in_fence = False
+    view = get_parsed_markdown_view_for_text(text)
+    non_fenced_lines = {ln for ln, _ in view.non_fenced_lines}
+    fence_delim_lines = {
+        ln for start_ln, _, _, _, end_ln in view.raw_fenced_blocks for ln in (start_ln, end_ln)
+    }
+    if view.unclosed_fence_start is not None:
+        fence_delim_lines.add(view.unclosed_fence_start)
+    for line_no, line in enumerate(view.lines, 1):
+        if line_no in fence_delim_lines:
             continue
+        in_fence = line_no not in non_fenced_lines
 
         line_low = line.lower()
         if not any(any(tok in line_low for tok in toks) for toks, _ in _EXCLUDED_PLATFORM_GROUPS):

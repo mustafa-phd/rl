@@ -66,6 +66,23 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     return "\n".join(parts)
 
 
+def _lex_rs_tree_parts(dir_path: pathlib.Path) -> Optional[tuple[str, List[str]]]:
+    """Lex each `.rs` file under `dir_path` individually to reuse the snapshot lex cache."""
+    if not dir_path.is_dir():
+        return None
+    rs_files = snapshot_iter_rs_files(dir_path)
+    if not rs_files:
+        return None
+    masked_parts: List[str] = []
+    literals: List[str] = []
+    for rs_file in rs_files:
+        text = snapshot_read_text(rs_file)
+        lx = lex_rust2024_via_audit(text)
+        masked_parts.append(lx.masked_code)
+        literals.extend(text[s:e] for s, e in lx.literal_spans)
+    return "\n".join(masked_parts), literals
+
+
 def _verify_ex09_token_lifetime_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -73,14 +90,14 @@ def _verify_ex09_token_lifetime_parity(
     """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
     ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
     ex09_rel = snapshot_rel_posix(ex09_src, repo_root)
-    ex09_text = _read_rs_tree_text(ex09_src)
-    if ex09_text is None:
+    ex09_lexed = _lex_rs_tree_parts(ex09_src)
+    if ex09_lexed is None:
         errors.append(
             f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
             "or contains no `.rs` files"
         )
     else:
-        ex09_code = lex_rust2024_via_audit(ex09_text).masked_code
+        ex09_code = ex09_lexed[0]
         missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_code]
         if missing_lifetime:
             joined = ", ".join(missing_lifetime)
@@ -91,14 +108,14 @@ def _verify_ex09_token_lifetime_parity(
 
     ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
     ex09_tests_rel = snapshot_rel_posix(ex09_tests, repo_root)
-    ex09_tests_text = _read_rs_tree_text(ex09_tests)
-    if ex09_tests_text is None:
+    ex09_tests_lexed = _lex_rs_tree_parts(ex09_tests)
+    if ex09_tests_lexed is None:
         errors.append(
             f"{ex09_tests_rel}: security-parity lint: required exercise tests directory "
             "is missing or contains no `.rs` files"
         )
     else:
-        ex09_tests_code = lex_rust2024_via_audit(ex09_tests_text).masked_code
+        ex09_tests_code = ex09_tests_lexed[0]
         missing_test_lifetime = [
             vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_code
         ]
@@ -125,15 +142,14 @@ def verify_exercise_security_parity(
     if scoped_crates is None or "ex-06-web-security" in scoped_crates:
         ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
         ex06_rel = snapshot_rel_posix(ex06_src, repo_root)
-        ex06_text = _read_rs_tree_text(ex06_src)
-        if ex06_text is None:
+        ex06_lexed = _lex_rs_tree_parts(ex06_src)
+        if ex06_lexed is None:
             errors.append(
                 f"{ex06_rel}: security-parity lint: required exercise source directory is missing "
                 "or contains no `.rs` files"
             )
         else:
-            ex06_lex = lex_rust2024_via_audit(ex06_text)
-            ex06_literals = [ex06_text[s:e] for s, e in ex06_lex.literal_spans]
+            ex06_literals = ex06_lexed[1]
             missing = [
                 vec
                 for vec in CANONICAL_PORT_REJECTION_VECTORS
@@ -184,16 +200,15 @@ def verify_exercise_security_parity(
     if scoped_crates is None or "ex-10-nostd-mmio" in scoped_crates:
         ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
         ex10_rel = snapshot_rel_posix(ex10_src, repo_root)
-        ex10_text = _read_rs_tree_text(ex10_src)
-        if ex10_text is None:
+        ex10_lexed = _lex_rs_tree_parts(ex10_src)
+        if ex10_lexed is None:
             errors.append(
                 f"{ex10_rel}: security-parity lint: required exercise source directory is missing "
                 "or contains no `.rs` files"
             )
         else:
-            ex10_lex = lex_rust2024_via_audit(ex10_text)
-            ex10_code = ex10_lex.masked_code
-            ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
+            ex10_code, ex10_lits_list = ex10_lexed
+            ex10_literals = set(ex10_lits_list)
             required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
             missing_ex10: List[str] = []
             for vec in required_ex10:

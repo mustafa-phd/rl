@@ -47,34 +47,18 @@ def is_course_track_dir(dir_name: str) -> bool:
 
 
 def is_course_lesson_path(rel: pathlib.PurePath) -> bool:
-    """Return True for two-part course lesson Markdown paths (`<track>/<lesson>.md`, excluding `README.md`).
-
-    Keeps nested open-ended exercises such as `principal-judgment/exercises/*.md` separate
-    because they have three path parts (`len(rel.parts) == 3`).
-    """
-    return (
-        len(rel.parts) == 2
-        and is_course_track_dir(rel.parts[0])
-        and rel.suffix == ".md"
-        and rel.name != "README.md"
-    )
+    """Return True for two-part course lesson Markdown paths (`<track>/<lesson>.md`, excluding `README.md`)."""
+    return len(rel.parts) == 2 and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md" and rel.name != "README.md"
 
 
 def is_course_track_readme(rel: pathlib.PurePath) -> bool:
     """Return True for a course track README (`<track>/README.md`)."""
-    return (
-        len(rel.parts) == 2
-        and is_course_track_dir(rel.parts[0])
-        and rel.name == "README.md"
-    )
+    return len(rel.parts) == 2 and is_course_track_dir(rel.parts[0]) and rel.name == "README.md"
 
 
 def is_numbered_level_lesson_path(rel: pathlib.PurePath) -> bool:
     """Return True for numbered linear-chain lesson paths (`level-*/*.md`, excluding `README.md`)."""
-    return (
-        is_course_lesson_path(rel)
-        and rel.parts[0] not in _NON_NUMBERED_COURSE_TRACKS
-    )
+    return is_course_lesson_path(rel) and rel.parts[0] not in _NON_NUMBERED_COURSE_TRACKS
 
 
 def _is_cached_file(name: str) -> bool:
@@ -133,26 +117,17 @@ def _parse_markdown_view(rel_posix: str, text: str) -> ParsedMarkdownView:
     raw_blocks: List[Tuple[int, int, str, str, int]] = []
     non_fenced: List[Tuple[int, str]] = []
     headings: List[Tuple[int, int, str]] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    info = ""
-    start_line = 0
+    in_fence, fence_char, fence_len, info, start_line = False, "", 0, "", 0
     body_lines: List[str] = []
-
     for idx, raw_line in enumerate(raw_lines, 1):
         line = raw_line.rstrip("\r\n")
         plain_lines.append(line)
         if not in_fence:
             m = _SNAPSHOT_FENCE_OPEN_RE.match(line)
-            if m is not None:
-                seq, rest = m.group(1), m.group(2)
-                if not (seq[0] == "`" and "`" in rest):
-                    fence_char, fence_len, info = seq[0], len(seq), rest.strip()
-                    in_fence = True
-                    start_line = idx
-                    body_lines = []
-                    continue
+            if m is not None and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence_char, fence_len, info = m.group(1)[0], len(m.group(1)), m.group(2).strip()
+                in_fence, start_line, body_lines = True, idx, []
+                continue
             non_fenced.append((idx, line))
             hm = _SNAPSHOT_HEADING_RE.match(line.strip())
             if hm is not None:
@@ -164,15 +139,11 @@ def _parse_markdown_view(rel_posix: str, text: str) -> ParsedMarkdownView:
                 in_fence = False
             else:
                 body_lines.append(raw_line)
-
     return ParsedMarkdownView(
-        rel_posix=rel_posix,
-        text=text,
-        lines=tuple(plain_lines),
+        rel_posix=rel_posix, text=text, lines=tuple(plain_lines),
         raw_fenced_blocks=tuple(raw_blocks),
         unclosed_fence_start=start_line if in_fence else None,
-        non_fenced_lines=tuple(non_fenced),
-        headings=tuple(headings),
+        non_fenced_lines=tuple(non_fenced), headings=tuple(headings),
     )
 
 
@@ -201,6 +172,9 @@ class RepoSnapshot:
     _root_prefix: str = dataclasses.field(repr=False)
     _all_files_set: frozenset[str] = dataclasses.field(repr=False)
     _runtime_caches: Dict[str, Any] = dataclasses.field(
+        default_factory=dict, repr=False, init=False
+    )
+    _rel_posix_cache: Dict[pathlib.Path, str] = dataclasses.field(
         default_factory=dict, repr=False, init=False
     )
 
@@ -506,25 +480,43 @@ def snapshot_resolved_root(repo_root: pathlib.Path) -> pathlib.Path:
 
 def snapshot_rel_posix(path: pathlib.Path, repo_root: pathlib.Path) -> str:
     """Return POSIX path of `path` relative to `repo_root`, reusing `RepoSnapshot.path_to_rel`."""
-    snap = get_active_snapshot(repo_root)
-    if snap is not None:
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and (
+        repo_root == snap.resolved_root
+        or snap.get_cache("root_matches").get(repo_root) is True
+        or get_active_snapshot(repo_root) is snap
+    ):
+        cached = snap.path_to_rel.get(path)
+        if cached is not None:
+            return cached
+        cached = snap._rel_posix_cache.get(path)
+        if cached is not None:
+            return cached
         rel = snap._rel_posix(path)
         if rel is not None:
+            snap._rel_posix_cache[path] = rel
             return rel
     return path.relative_to(repo_root).as_posix()
 
 
-def snapshot_read_text(
-    path: pathlib.Path,
-    *,
-    encoding: str = "utf-8",
-    errors: str = "strict",
-) -> str:
-    """Read text from the active `RepoSnapshot` if cached, falling back to disk for temp dirs."""
+def get_parsed_markdown_view(path: pathlib.Path, text: Optional[str] = None) -> ParsedMarkdownView:
+    """Return cached `ParsedMarkdownView` from the active snapshot, or parse once if standalone."""
     snap = _ACTIVE_SNAPSHOT.get()
     if snap is not None:
-        return snap.read_text(path, encoding=encoding, errors=errors)
-    return path.read_text(encoding=encoding, errors=errors)
+        return snap.get_parsed_markdown(path, text)
+    return _parse_markdown_view(path.as_posix(), path.read_text(encoding="utf-8") if text is None else text)
+
+
+def get_parsed_markdown_view_for_text(text: str) -> ParsedMarkdownView:
+    """Return cached `ParsedMarkdownView` for raw Markdown `text` from the active snapshot."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    return snap.get_parsed_markdown_for_text(text) if snap is not None else _parse_markdown_view("", text)
+
+
+def snapshot_read_text(path: pathlib.Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """Read text from the active `RepoSnapshot` if cached, falling back to disk for temp dirs."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    return snap.read_text(path, encoding=encoding, errors=errors) if snap is not None else path.read_text(encoding=encoding, errors=errors)
 
 
 def _walk_dir_filtered(dir_path: pathlib.Path, *, suffix: Optional[str] = None, name: Optional[str] = None) -> List[pathlib.Path]:

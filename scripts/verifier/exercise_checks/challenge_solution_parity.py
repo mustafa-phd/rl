@@ -10,13 +10,11 @@ from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
 from verifier.core import (
     ANTI_SPOILER_LEVEL_DIR_RE,
     WALKTHROUGH_MARKER_RE,
-    is_fence_close,
-    parse_fence_open,
     extract_fenced_blocks,
     DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, snapshot_rel_posix
 
 from .extract_challenge_requested import (
     _extract_lesson_challenge_spans,
@@ -260,27 +258,16 @@ def _extract_details_spans_in_range(
 ) -> Tuple[List[Tuple[int, int]], str]:
     """Return `[(details_start, details_end_inclusive)]` and combined `<details>` prose
     inside `[start_line, end_line)`."""
-    lines = text.splitlines()
+    view = get_parsed_markdown_view_for_text(text)
     spans: List[Tuple[int, int]] = []
     prose_chunks: List[str] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     det_start: Optional[int] = None
 
-    for idx in range(start_line, min(end_line, len(lines) + 1)):
-        line = lines[idx - 1]
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
+    for idx, line in view.non_fenced_lines:
+        if idx < start_line:
             continue
-
+        if idx >= end_line:
+            break
         if det_start is None:
             if _CHALLENGE_DETAILS_OPEN_RE.search(line):
                 det_start = idx
@@ -295,31 +282,17 @@ def _extract_details_spans_in_range(
                 det_start = None
 
     if det_start is not None:
-        spans.append((det_start, min(end_line - 1, len(lines))))
+        spans.append((det_start, min(end_line - 1, len(view.lines))))
     return spans, "\n".join(prose_chunks)
 
 
 def _extract_appendix_spans(text: str) -> List[Tuple[int, int]]:
     """Return `[start_line, end_line_exclusive)` spans for `## ملحق` sections."""
-    lines = text.splitlines()
+    view = get_parsed_markdown_view_for_text(text)
     spans: List[Tuple[int, int]] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     cur_start: Optional[int] = None
 
-    for idx, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-            continue
-
+    for idx, line in view.non_fenced_lines:
         if cur_start is None:
             if _APPENDIX_HEADING_RE.match(line):
                 cur_start = idx
@@ -328,7 +301,7 @@ def _extract_appendix_spans(text: str) -> List[Tuple[int, int]]:
             cur_start = idx if _APPENDIX_HEADING_RE.match(line) else None
 
     if cur_start is not None:
-        spans.append((cur_start, len(lines) + 1))
+        spans.append((cur_start, len(view.lines) + 1))
     return spans
 
 
@@ -454,27 +427,16 @@ def verify_lesson_challenge_solution_parity(
 
 def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
     """Return `(walkthrough_line_nos, all_non_fence_lines)` for walkthrough and `## خطأ شائع` sections."""
-    lines = text.splitlines()
+    view = get_parsed_markdown_view_for_text(text)
     walkthrough_lines: Set[int] = set()
     non_fence_lines: Dict[int, str] = {}
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     in_walkthrough = False
+    prev_idx = 0
 
-    for idx, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                in_walkthrough = False
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-            continue
-
+    for idx, line in view.non_fenced_lines:
+        if prev_idx and idx > prev_idx + 1:
+            in_walkthrough = False
+        prev_idx = idx
         non_fence_lines[idx] = line
         stripped = line.strip()
         if _WALKTHROUGH_HEADING_RE.match(stripped):

@@ -159,6 +159,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'setup_miri_crate', 'verify_bincode_ban_manifests', 'verify_compile_fail_doctests',
     ),
     '.c_snippet': ('verify_fenced_c_blocks',),
+    '.capstone_parity': ('verify_mini_cms_starter_parity',),
     '.ffi_c_interop': ('verify_ffi_c_interop_crates',),
     '.toml_block_split': (
         '_COMPILE_FAIL_E0451_FENCE_RE', '_ENCAPSULATED_PROTOCOL_STRUCTS',

@@ -12,8 +12,6 @@ from verifier.core import (
     REBUILT_WORKING_OPENING_LEVELS,
     SKIP_COMMENT_PREFIXES,
     STRICT_MAX_NON_RUST_LINE_CHARS,
-    is_fence_close,
-    parse_fence_open,
     extract_fenced_blocks,
     DETAILS_CLOSE_TAG_RE,
 )
@@ -24,7 +22,11 @@ from verifier.rust_audit import (
     strip_line_comments,
     symbol_index_via_audit,
 )
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
+from verifier.snapshot import (
+    get_parsed_markdown_view_for_text,
+    is_course_lesson_path,
+    snapshot_rel_posix,
+)
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
 from .level01_02_pedagogy_tables import (
@@ -47,27 +49,16 @@ def resolve_opening_runnable_rust_block(
     tool blocks, non-binary/exempt fences, error blocks, blocks inside collapsed `<details>`,
     and blocks at or after optional appendix or closing Cargo headings.
     """
-    lines = text.splitlines()
-    in_details = _compute_details_line_flags(lines)
+    view = get_parsed_markdown_view_for_text(text)
+    in_details = _compute_details_line_flags(view.lines)
     boundary_line: Optional[int] = None
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-            if line.startswith("##") and (
-                _OPTIONAL_APPENDIX_HEADING_RE.match(line)
-                or _L1_1_CARGO_CLOSING_HEADING_RE.match(line)
-            ):
-                boundary_line = line_no
-                break
-        elif is_fence_close(line, fence_char, fence_len):
-            in_fence = False
+    for line_no, line in view.non_fenced_lines:
+        if line.startswith("##") and (
+            _OPTIONAL_APPENDIX_HEADING_RE.match(line)
+            or _L1_1_CARGO_CLOSING_HEADING_RE.match(line)
+        ):
+            boundary_line = line_no
+            break
 
     for block in extract_fenced_blocks(file_path, text):
         if boundary_line is not None and block.line_no >= boundary_line:
@@ -117,21 +108,10 @@ def verify_short_fn_main_wrappers(
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     cargo_closing_line: Optional[int] = None
     if is_l1_1:
-        in_fence = False
-        fence_char = ""
-        fence_len = 0
-        for line_no, line in enumerate(text.splitlines(), 1):
-            if not in_fence:
-                opened = parse_fence_open(line)
-                if opened is not None:
-                    fence_char, fence_len, _ = opened
-                    in_fence = True
-                    continue
-                if line.startswith("##") and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
-                    cargo_closing_line = line_no
-                    break
-            elif is_fence_close(line, fence_char, fence_len):
-                in_fence = False
+        for line_no, line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+            if line.startswith("##") and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
+                cargo_closing_line = line_no
+                break
 
     opening_block = resolve_opening_runnable_rust_block(file_path, text)
     opening_line = opening_block.line_no if opening_block is not None else None
@@ -464,25 +444,22 @@ def verify_level_quality_guardrails(
     if not rel.parts[0].startswith(_LEVEL_QUALITY_ENFORCED_PREFIXES):
         return
 
+    view = get_parsed_markdown_view_for_text(text)
+    predict_transitions = [
+        (line_no, bool(_PREDICT_SECTION_HEADING_RE.match(line)))
+        for line_no, line in view.non_fenced_lines
+        if line.startswith("##")
+    ]
     predict_lines: set[int] = set()
-    in_predict = False
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                if in_predict:
-                    predict_lines.add(line_no)
-                continue
-            if line.startswith("##"):
-                in_predict = bool(_PREDICT_SECTION_HEADING_RE.match(line))
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
+    for start_line, _fence_len, _info, _body, _end_line in view.raw_fenced_blocks:
+        in_predict = False
+        for t_line, t_state in predict_transitions:
+            if t_line < start_line:
+                in_predict = t_state
+            else:
+                break
+        if in_predict:
+            predict_lines.add(start_line)
 
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):

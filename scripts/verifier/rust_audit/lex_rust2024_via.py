@@ -290,7 +290,14 @@ def audit_ast_checks_via_audit(
                     or "safe_raw_ptr_write" in checks
                     or "discarded_audit_log" in checks
                 )
-                cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
+                insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap, {})
+                cached_insp = insp_cache.get(canon)
+                has_no_cfg_test = (
+                    "cfg" not in canon
+                    or ("test" not in canon and "kani" not in canon)
+                    or (isinstance(cached_insp, dict) and not cached_insp.get("cfg_test_spans"))
+                )
+                cfg_irrelevant = uses_cfg_opt and has_no_cfg_test
                 uses_crate_ctx = "typestate" in checks or "token_issuer_secret" in checks
                 if uses_crate_ctx:
                     if not uses_cfg_opt or cfg_irrelevant:
@@ -345,6 +352,57 @@ def audit_ast_checks_via_audit(
             tuple(crate_siblings) if crate_siblings else (),
         )
     )
+
+
+def cache_line_masked_lex(orig_text: str, masked_text: str, exempt_lines: Sequence[int]) -> None:
+    """Derive and cache a `RustLexResult` for space-blanked `exempt_lines` without extra IPC."""
+    if not exempt_lines or orig_text == masked_text:
+        return
+    snap = get_active_snapshot()
+    if snap is None:
+        return
+    lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
+    if lex_cache is None:
+        return
+    orig_lex = lex_cache.get(_canonical_cache_key(orig_text))
+    if orig_lex is None:
+        return
+    masked_canon = _canonical_cache_key(masked_text)
+    if masked_canon in lex_cache:
+        return
+    exempt_set = set(exempt_lines)
+    spans: List[Tuple[int, int]] = []
+    pos = 0
+    for idx, raw_ln in enumerate(orig_text.splitlines(keepends=True), 1):
+        nl = 2 if raw_ln.endswith("\r\n") else (1 if raw_ln.endswith(("\n", "\r")) else 0)
+        body_len = len(raw_ln) - nl
+        if idx in exempt_set and body_len > 0:
+            spans.append((pos, pos + body_len))
+        pos += len(raw_ln)
+    if not spans:
+        return
+    chars = list(orig_lex.masked_code)
+    for start, end in spans:
+        for i in range(start, min(end, len(chars))):
+            if chars[i] not in ("\n", "\r"):
+                chars[i] = " "
+    new_masked = "".join(chars)
+    derived = RustLexResult(
+        source=masked_text,
+        masked_code=new_masked,
+        comment_spans=tuple(
+            cs for cs in orig_lex.comment_spans if all(cs.end <= s or cs.start >= e for s, e in spans)
+        ),
+        literal_spans=tuple(
+            ls for ls in orig_lex.literal_spans if all(ls[1] <= s or ls[0] >= e for s, e in spans)
+        ),
+        attr_spans=tuple(
+            ats for ats in orig_lex.attr_spans if all(ats[1] <= s or ats[0] >= e for s, e in spans)
+        ),
+        _line_ranges=orig_lex._line_ranges,
+    )
+    lex_cache.setdefault(masked_canon, derived)
+    lex_cache.setdefault(_canonical_cache_key(new_masked), _make_masked_self_lex(derived))
 
 
 def get_cfg_test_spans_via_audit(code: str) -> Tuple[Tuple[int, int], ...]:

@@ -36,6 +36,10 @@ from verifier.security_checks.from_request_parts import (  # noqa: E402
 from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
     verify_ffi_foreign_mod_guardrails,
 )
+from verifier.rust_audit.crate_id_for import (  # noqa: E402
+    _SNAPSHOT_RS_BATCH_DONE,
+    prewarm_snapshot_snippets,
+)
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
 
 
@@ -45,7 +49,25 @@ _SHARED_REPO_SNAP: RepoSnapshot | None = None
 def _get_shared_repo_snap() -> RepoSnapshot:
     global _SHARED_REPO_SNAP
     if _SHARED_REPO_SNAP is None:
-        _SHARED_REPO_SNAP = RepoSnapshot.build(REPO_ROOT)
+        snap = RepoSnapshot.build(REPO_ROOT)
+        target_rels = {rel for rel, _fn in TEST_FN_SLOC_CEILINGS}
+        target_sources = [
+            snap.read_text(REPO_ROOT / rel)
+            for rel in sorted(target_rels)
+            if (REPO_ROOT / rel).is_file()
+        ]
+        ex10_dir = REPO_ROOT / "exercises" / "ex-10-nostd-mmio"
+        if ex10_dir.is_dir():
+            for rs_file in sorted(ex10_dir.rglob("*.rs")):
+                target_sources.append(snap.read_text(rs_file))
+        prewarm_snapshot_snippets(
+            snap,
+            target_sources,
+            include_security_checks=False,
+            include_rs_files=False,
+        )
+        _SNAPSHOT_RS_BATCH_DONE.add(snap)
+        _SHARED_REPO_SNAP = snap
     return _SHARED_REPO_SNAP
 
 
