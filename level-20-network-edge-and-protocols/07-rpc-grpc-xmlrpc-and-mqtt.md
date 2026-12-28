@@ -14,20 +14,18 @@
 
 ```rust
 fn main() {
-    let mut n = 300u64;
-    let mut out = [0u8; 2];
-    out[0] = ((n & 0x7F) as u8) | 0x80;
-    n >>= 7;
-    out[1] = (n & 0x7F) as u8;
-    println!("encoded=[0x{:02X}, 0x{:02X}]", out[0], out[1]);
+    let mut value = 300u64;
+    let mut encoded = [0u8; 2];
+    encoded[0] = ((value & 0x7F) as u8) | 0x80;
+    value >>= 7;
+    encoded[1] = (value & 0x7F) as u8;
+    println!("encoded=[0x{:02X}, 0x{:02X}]", encoded[0], encoded[1]);
     // encoded=[0xAC, 0x02]
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نأخذ البتات السبع الدنيا من `300` (`44` أي `0x2C`) ونضيء بت الاستمرار `0x80` فنحصل على `0xAC`.
-2. نُزيح الرقم 7 بتات لليمين (`300 >> 7 = 2`) ونضع `0x02` دون بت استمرار لأنها نهاية العدد.
-3. النتيجة `[0xAC, 0x02]` تضغط العدد في بايتين فقط بدل ثمانية وبصفر تخصيص.
+**لماذا يُضاء البت `0x80` في البايت الأول ويُطفأ في الثاني؟**
+تأخذ الدالة البتات السبع الدنيا من `300` (`0x2C`) وتضيء بت الاستمرار `0x80` لتنتج `0xAC` وتُخبر المفكّك أن العدد لم ينتهِ بعد، ثم تزيح `value` بمقدار 7 بتات فتضع `0x02` دون بت استمرار كعلامة نهاية — فيُضغط العدد في بايتين فقط بصفر تخصيص.
 
 ---
 
@@ -41,7 +39,7 @@ fn main() {
 
 ```rust
 fn should_retry_rpc(is_transient: bool, idempotency_key: Option<&str>, remaining_ms: u64) -> bool {
-    is_transient && idempotency_key.is_some_and(|k| !k.is_empty()) && remaining_ms > 0
+    is_transient && idempotency_key.is_some_and(|key| !key.is_empty()) && remaining_ms > 0
 }
 
 let safe = should_retry_rpc(true, Some("pay-req-901"), 450);
@@ -58,7 +56,7 @@ println!("safe={safe} no_key={unsafe_no_key} expired={expired}");
 
 ## 2. `XML-RPC` وصدّ هجمات `XXE` وتوسّع الكيانات (`Billion Laughs`)
 
-**المشكلة:** يغلّف `XML-RPC` الاستدعاءات داخل رسائل `XML` نصية مطوّلة فوق `HTTP`؛ فماذا يحدث إذا أرسل مهاجم **تعريف نوع المستند (`DTD`)** يستدعي ملفات محلية أو كيانات متداخلة؟
+**المشكلة:** يغلّف `XML-RPC` الاستدعاءات داخل رسائل **لغة الترميز الموسّعة (`XML`)** النصية المطوّلة فوق `HTTP`؛ فماذا يحدث إذا أرسل مهاجم **تعريف نوع المستند (`DTD`)** يستدعي ملفات محلية أو كيانات متداخلة؟
 
 **التشبيه:** السماح بالكيانات الخارجية في محلّل `XML` يشبه موظف أرشيف ينفّذ أي تعليمات «اطبع محتوى الخزنة الفلانية» يجدها مكتوبة في هامش استمارة واردة من غريب.
 
@@ -79,10 +77,10 @@ println!("ok={} deep={}", xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within
 // ok=true deep=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. يراقب الحارس عمق تداخل الوسوم (`+1` للفتح و`-1` للإغلاق) ويرفض فورًا تجاوز `max_depth`.
-2. مع تعطيل `<!DOCTYPE` و`<!ENTITY` وحدّ حجم الحمولة، يُغلق سطح هجمات `XXE` واستنزاف المكدس.
-3. ينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حدّ الحجم ورفض تعريفات المستند والكيانات واستخراج اسم الدالة بصفر تخصيص إضافي.
+**لماذا نقيّد عمق التداخل قبل فكّ محتوى `XML-RPC`؟**
+مراقبة `depth` عبر `max_depth` تمنع استنزاف المكدس برسائل متداخلة عمدًا، وبدمجها مع تعطيل `<!DOCTYPE` و`<!ENTITY` وفرض حدّ حجم الحمولة يُغلق سطح هجمات `XXE` و`Billion Laughs` بالكامل.
+
+وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt.rs) هذه الضوابط واستخراج اسم الدالة بصفر تخصيص إضافي.
 
 ---
 
@@ -102,10 +100,10 @@ println!("tag_hex=0x{tag:02x} field={} wire={}", tag >> 3, tag & 0x07);
 // tag_hex=0x12 field=2 wire=2
 ```
 
-**شرح خطوةً بخطوة:**
-1. يجمع وسم الحقل (`Tag`) في `Protobuf` بين رقم الحقل المزاح 3 بتات و**نوع الترميز السلكي (`Wire Type`)** في البتات الثلاث الدنيا.
-2. نوع الترميز السلكي `2` يعني بيانات محددة الطول (`Length-Delimited`) مثل النصوص والشرائح الثنائية.
-3. ينفّذ [`encode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`decode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) التأطير الثنائي بصفر نسخ للشرائح.
+**لماذا يجمع `Protobuf` رقم الحقل ونوع السلك في بايت واحد؟**
+إزاحة `field_number` بمقدار 3 بتات وحشر **نوع الترميز السلكي (`Wire Type`)** في البتات الثلاث الدنيا يتيح للمفكّك تخطّي أي حقل غير معروف بأمان (`wire == 2` يعني بيانات محددة الطول) دون كسر التوافق الخلفي بين الإصدارات.
+
+وينفّذ [`encode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`decode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) التأطير الثنائي بصفر نسخ للشرائح.
 
 ---
 
@@ -120,22 +118,23 @@ println!("tag_hex=0x{tag:02x} field={} wire={}", tag >> 3, tag & 0x07);
 ```rust
 fn match_single_level(filter: &[&str], topic: &[&str]) -> bool {
     filter.len() == topic.len()
-        && filter.iter().zip(topic).all(|(&f, &t)| f == "+" || f == t)
+        && filter
+            .iter()
+            .zip(topic)
+            .all(|(&filter_level, &topic_level)| filter_level == "+" || filter_level == topic_level)
 }
 
-let f = ["factory", "+", "temp"];
+let topic_filter = ["factory", "+", "temp"];
 println!(
     "ok={} mismatch={}",
-    match_single_level(&f, &["factory", "line1", "temp"]),
-    match_single_level(&f, &["factory", "line1", "pressure"])
+    match_single_level(&topic_filter, &["factory", "line1", "temp"]),
+    match_single_level(&topic_filter, &["factory", "line1", "pressure"])
 );
 // ok=true mismatch=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقق الدالة من تطابق عدد المستويات ثم تقارن كل مستوى على حدة (`f == "+" || f == t`).
-2. يطابق `factory/line1/temp` المرشّح (`true`) بينما يُرفض `factory/line1/pressure` رغم تساوي عدد المستويات (`false`).
-3. ينفّذ [`mqtt_topic_matches`](../examples/level-20-network-edge/src/rpc_mqtt.rs) المطابقة الكاملة لبديلي `+` و`#` مع عزل `$SYS/`.
+**لماذا يُطابق البديل `+` مستوىً واحدًا بالضبط؟**
+شرط `filter.len() == topic.len()` مع مقارنة كل زوج (`filter_level == "+" || filter_level == topic_level`) يضمن أن `+` يغطي شريحة واحدة فقط بين فاصلَي `/`، فيطابق `factory/line1/temp` ويرفض `factory/line1/pressure`. وينفّذ [`mqtt_topic_matches`](../examples/level-20-network-edge/src/rpc_mqtt.rs) المطابقة الكاملة لبديلي `+` و`#` مع عزل `$SYS/`.
 
 ---
 
@@ -159,17 +158,17 @@ fn mqtt_packets_per_publish(qos: u8) -> u8 {
         _ => 0,
     }
 }
-let q0 = mqtt_packets_per_publish(0);
-let q1 = mqtt_packets_per_publish(1);
-let q2 = mqtt_packets_per_publish(2);
-println!("qos0={q0} qos1={q1} qos2={q2}");
+let qos0_packets = mqtt_packets_per_publish(0);
+let qos1_packets = mqtt_packets_per_publish(1);
+let qos2_packets = mqtt_packets_per_publish(2);
+println!("qos0={qos0_packets} qos1={qos1_packets} qos2={qos2_packets}");
 // qos0=1 qos1=2 qos2=4
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتاج `QoS 0` إلى حزمة واحدة فقط (`PUBLISH`)، بينما يحتاج `QoS 1` إلى حزمتين (`PUBLISH` + `PUBACK`).
-2. يتضاعف التبادل في `QoS 2` إلى `4` حزم (`PUBLISH`/`PUBREC`/`PUBREL`/`PUBCOMP`)، لذا يُقصر على الأوامر الحساسة فقط.
-3. يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) لحماية ذاكرة الوسيط.
+**لماذا نُقصر `QoS 2` على الأوامر الحرجة فقط؟**
+يرتفع عدد الحزم من حزمة واحدة (`PUBLISH`) في `QoS 0` إلى حزمتين (`PUBLISH` + `PUBACK`) في `QoS 1` ثم إلى `4` حزم في `QoS 2` مع الاحتفاظ بحالة الجلسة حتى اكتمال `PUBCOMP`.
+
+ولذلك يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) لحماية ذاكرة الوسيط.
 
 ---
 
@@ -196,10 +195,8 @@ println!(
 // own=true other=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقصر الدالة حق النشر على البادئة `devices/<device_id>/` بفاصل `/` صريح وبصفر تخصيص.
-2. يُسمح للجهاز `dev-07` بالنشر على موضوعه (`true`) ويُمنع من النشر على موضوع `dev-08` (`false`).
-3. يُغلق هذا العزل هجمات التزوير الجانبي بين أجهزة إنترنت الأشياء المتصلة بالوسيط نفسه.
+**لماذا نشترط فاصل `/` صريحًا بعد `device_id`؟**
+بدون شرط `tail.starts_with('/')`، قد يستطيع جهاز معرّفه `dev-1` النشر على موضوع `devices/dev-10/temp` بمطابقة البادئة فقط! التحقق المتسلسل بـ `strip_prefix` يفرض عزلًا صارمًا بين أجهزة إنترنت الأشياء بصفر تخصيص على الكومة.
 
 ### مقارنات سريعة: بروتوكولات `RPC`/`MQTT` ومستويات `QoS`
 
@@ -239,10 +236,8 @@ println!("ok={ok:?} late={late:?}");
 // ok=Some(800) late=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. طرح الوقت الحالي من الموعد النهائي بـ `checked_sub` يمنع الطفح السفلي (`Underflow`).
-2. اشتراط `rem > 0` يضمن إيقاف الطلب فور انتهاء الموعد النهائي (`None`) بدل إضاعة موارد الخادم الخلفي.
-3. تُمرَّر القيمة المتبقية (`800` ملّي ثانية) في ترويسة `grpc-timeout` للخدمة التالية.
+**لماذا نستخدم `checked_sub` ونشترط `rem > 0` قبل تمرير الموعد النهائي؟**
+يمنع `checked_sub` الطفح السفلي (`Underflow`) عند تجاوز الموعد النهائي، ويوقف شرط `rem > 0` الطلب فور نفاد الميزانية (`None`) بدل إهدار موارد الخادم الخلفي؛ أمّا عند بقاء ميزانية موجبة (`Some(800)`) فتُمرَّر كمدة نسبية في `grpc-timeout`.
 
 ### خطأ قريب
 
@@ -264,7 +259,7 @@ assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دف
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-يمنحك `gRPC` أداءً عاليًا وعقودًا صارمة للخدمات الداخلية، ويمنحك `MQTT` كفاءة فائقة لأجهزة الحافة والشبكات المتقطعة؛ لكن كليهما يتوقف عن الأمان إذا أُهمل التشفير عبر `TLS` أو تُركت صلاحيات الموضوعات (`ACL`) مفتوحة أو غابت المواعيد النهائية فتراكمت الطلبات المعلّقة.
+يمنحك `gRPC` أداءً عاليًا وعقودًا صارمة للخدمات الداخلية، ويمنحك `MQTT` كفاءة فائقة لأجهزة الحافة والشبكات المتقطعة؛ لكن كليهما يتوقف عن الأمان إذا أُهمل التشفير عبر `TLS` أو تُركت **قوائم التحكم بالوصول (`ACL`)** مفتوحة أو غابت المواعيد النهائية فتراكمت الطلبات المعلّقة.
 
 ## خطأ شائع
 
@@ -272,23 +267,19 @@ assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دف
 
 ## توقّع النتيجة
 
-ما ناتج مطابقة مرشّح `MQTT` `sensors/+/temp` مع الموضوعَين `sensors/r1/temp` و`sensors/r1/a/temp`؟
+في ترميز `Protobuf` الثنائي، يجمع وسم الحقل (`Tag`) رقم الحقل في البتات العليا (`field_number << 3`) مع نوع السلك في البتات الثلاث الدنيا (`0` لـ `VarInt`). ماذا تطبع الشيفرة التالية عند ترميز الحقل رقم `3` من نوع `VarInt`؟
 
 ```rust
-fn match_plus(filter: &[&str], topic: &[&str]) -> bool {
-    filter.len() == topic.len()
-        && filter.iter().zip(topic).all(|(&f, &t)| f == "+" || f == t)
-}
-let filter = ["sensors", "+", "temp"];
-let one = match_plus(&filter, &["sensors", "r1", "temp"]);
-let two = match_plus(&filter, &["sensors", "r1", "a", "temp"]);
-println!("one={one} two={two}");
+let field_number = 3u64;
+let wire_type_varint = 0u64;
+let tag = (field_number << 3) | wire_type_varint;
+println!("tag_hex=0x{tag:02x} decoded_field={} wire_type={}", tag >> 3, tag & 0x07);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-النتيجة `one=true two=false`؛ لأن البديل `+` يطابق **مستوى واحدًا فقط** بين شرطتين مائلتين (فيطابق `r1` في الموضوع الأول)، ولا يطابق مستويين (`r1/a`) في الموضوع الثاني؛ بينما للمطابقة عبر عدة مستويات يُستخدم `#` في نهاية المرشّح فقط.
+النتيجة `tag_hex=0x18 decoded_field=3 wire_type=0`؛ لأن إزاحة `3` بمقدار 3 بتات يسارًا تعطي `24` (`0x18`)، ودمجها مع نوع السلك `0` يُبقي البتات الثلاث الدنيا أصفارًا، فيستطيع المفكّك استخراج رقم الحقل بالإزاحة يمينًا (`tag >> 3`) ونوع الترميز بالقناع (`tag & 0x07`) بصفر تخصيص.
 
 </details>
 

@@ -29,9 +29,8 @@ println!("nums={nums:?}, rejected_alias={same_idx}");
 // nums=[15, 20, 35], rejected_alias=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستعير `get_disjoint_mut([0, 2])` مرجعين حصريين غير متداخلين وتعدّلهما بأمان ليصبح `nums = [15, 20, 35]`.
-2. عند تمرير فهرسين متساويين `[1, 1]` ترفض الدالة الطلب بإرجاع `Err` (`rejected_alias=true`) بدل إنتاج سلوك غير معرَّف (`UB`).
+**لماذا تُغني `get_disjoint_mut` عن `unsafe`؟**
+تفحص `get_disjoint_mut([0, 2])` الحدود وتباين الفهارس معًا وتعدّل العنصرين بأمان ليصبح `nums = [15, 20, 35]`، بينما ترفض تمرير فهرسين متساويين `[1, 1]` بإرجاع `Err` (`rejected_alias=true`) بدل إنتاج سلوك غير معرَّف (`UB`).
 
 في المقابل، تأمّل طلب الدمج المعيب الذي قدّمه زميل ويجتاز اختبار `a = 0, b = 2`:
 
@@ -47,9 +46,8 @@ pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &m
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `get_two_mut` فقط حدود الفهرسين (`a >= slice.len() || b >= slice.len()`) دون التحقق من اختلافهما (`a != b`).
-2. تدخل كتلة `unsafe` وتنشئ مرجعين حصريين `&mut T` من `ptr.add(a)` و`ptr.add(b)`؛ وعند `a == b` يشير المرجعان إلى العنوان نفسه فيقع سلوك غير معرَّف (`UB`).
+**أين يكمن العيب القاتل في `get_two_mut`؟**
+اكتفى الفحص بحدود الشريحة (`a >= slice.len() || b >= slice.len()`) وأغفل شرط التباين `a != b`؛ وعند تمرير فهرسين متساويين تُنشئ كتلة `unsafe` مرجعين حصريين `&mut T` للعنوان نفسه، وهو سلوك غير معرَّف (`UB`) فوري.
 
 **المراجعة المرجعية (`PR #1`):**
 - **`[Blocker]` سلوك غير معرَّف (`UB`) عند `a == b`:** استدعاء `get_two_mut(s, 1, 1)` يُعيد مرجعين حصريين (`&mut T`) لنفس عنوان الذاكرة، وهو انتهاك مباشر لقواعد الترادف (`Aliasing`).
@@ -79,9 +77,8 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقفل `transfer` الحساب `from` أولًا ثم `to` دون رفض `from.id == to.id` أو ترتيب الأقفال حسب `id`، ما يفتح الباب للجمود المتقاطع والجمود الذاتي.
-2. بعد التحقق الصريح `if *src < amount`، تخصم الدالة `amount` من `*src` ثم تجمع مباشرةً على `*dst += amount` دون فحص للفيضان.
+**لماذا تنهار `transfer` تحت التزامن؟**
+إقفال `from` ثم `to` دون رفض `from.id == to.id` أو ترتيب الأقفال تصاعديًا حسب `id` يفتح باب الجمود المتقاطع والجمود الذاتي، كما أن الجمع المباشر `*dst += amount` يغفل فحص الفيضان العددي.
 
 **المراجعة المرجعية (`PR #2`):**
 - **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** استدعاء `transfer(A, B, 10)` و`transfer(B, A, 5)` متزامنين يجمّد الخيطين، وكذلك `transfer(A, A, 10)`. الحل: رفض `from.id == to.id` ثم القفل بترتيب حتمي (`min(id)` أولًا).
@@ -126,34 +123,51 @@ pub fn fetch_document<'a>(
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. **`[Blocker]` ثغرة المرجع المباشر غير الآمن للكائنات (`IDOR`) وكسر التفويض على مستوى الكائن (`BOLA`) بسبب الرمز المشترك:** تتحقق `fetch_document` من رمز مشترك واحد (`expected_token`) وتبحث بـ `d.id == doc_id` دون ربط الرمز بهوية مستأجر محدّدة. وحتى لو أضفت شرط `d.tenant_id == _actor_tenant_id` مع إبقاء الرمز المشترك أو الثقة بمعامل `_actor_tenant_id` القادم من المستدعي، فسيظل أي حامل للرمز قادرًا على قراءة مستندات أي مستأجر آخر.
-2. **`[Blocker]` كسر حدود الثقة بتمرير `expected_token` و`_actor_tenant_id` من المستدعي:** يجب ألا يمرّر المستدعي السر المرجعي ولا هوية المستأجر؛ بل يحتفظ الخادم بمخزن اعتمادات يربط كل رمز بمستأجر واحد (`Token -> Tenant`) ويشتق منه هوية مستأجر موثَّقة لا يمكن تزويرها.
-3. **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `actor_token == expected_token` تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات ثابتة الطول من رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) أو `SHA-256`.
+**المراجعة المرجعية (`PR #3`):**
+- **`[Blocker]` ثغرة المرجع المباشر غير الآمن للكائنات (`IDOR`) وكسر التفويض على مستوى الكائن (`BOLA`):** تتحقق `fetch_document` من رمز مشترك واحد (`expected_token`) وتبحث بـ `d.id == doc_id` دون ربط الرمز بمستأجر محدد؛ وحتى لو أضفت شرط `d.tenant_id == _actor_tenant_id` مع الثقة بمعامل المستدعي، فسيظل أي حامل للرمز قادرًا على قراءة مستندات مستأجر آخر.
+- **`[Blocker]` كسر حدود الثقة بتمرير `expected_token` و`_actor_tenant_id` من المستدعي:** يجب ألا يمرّر المستدعي السر المرجعي ولا هوية المستأجر؛ بل يحتفظ الخادم بمخزن اعتمادات يربط كل رمز بمستأجر واحد ويشتق منه هوية موثَّقة لا يمكن تزويرها.
+- **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `actor_token == expected_token` تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات ثابتة الطول من رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) أو `SHA-256`.
 
 تأمّل الإصلاح الجذري الذي يربط المصادقة بهوية المستأجر على الخادم عبر بصمات ثابتة الطول (`[u8; 32]`) ومقارنة ثابتة الزمن باستخدام حزمة `subtle` دون قصر دارة عبر `.find()`، ثم يقيّد الاستعلام بهوية المستأجر المشتقّة من الرمز وحده (دون قبول `tenant_id` من المستدعي):
 
 ```rust
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
-pub struct Doc {
+
+pub struct TenantDocument {
     pub id: u64,
-    pub tenant: u64,
+    pub tenant_id: u64,
     pub body: &'static str,
 }
-pub fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [Doc], id: u64)
--> Option<&'a str> {
-    let (ok, tenant) = creds.iter().fold((Choice::from(0u8), 0u64), |(ok, cur), &(o, ref m)| {
-        let eq = tok.ct_eq(m);
-        (ok | eq, u64::conditional_select(&cur, &o, eq))
-    });
-    bool::from(ok).then(|| d.iter().find(|x| x.id == id && x.tenant == tenant))?.map(|x| x.body)
+
+pub fn fetch_tenant_document<'a>(
+    credentials: &[(u64, [u8; 32])],
+    presented_token: &[u8; 32],
+    documents: &'a [TenantDocument],
+    doc_id: u64,
+) -> Option<&'a str> {
+    let (matched, authenticated_tenant) = credentials.iter().fold(
+        (Choice::from(0u8), 0u64),
+        |(found, current_tenant), &(owner_id, ref expected_token)| {
+            let is_match = presented_token.ct_eq(expected_token);
+            let next_tenant = u64::conditional_select(&current_tenant, &owner_id, is_match);
+            (found | is_match, next_tenant)
+        },
+    );
+    if !bool::from(matched) {
+        return None;
+    }
+    documents
+        .iter()
+        .find(|doc| doc.id == doc_id && doc.tenant_id == authenticated_tenant)
+        .map(|doc| doc.body)
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقارن الدالة `fetch` بصمة الرمز ثابتة الطول `tok` مقابل جميع اعتمادات الخادم `creds` عبر `subtle::ConstantTimeEq` (`tok.ct_eq(m)`) وتنتقي `tenant` عبر `u64::conditional_select` بلا خروج مبكر من `.find()`؛ لأن حلقات `XOR` اليدوية يفشل ثبات زمنها عندما يعيد محسّن `LLVM` تحويل القناع إلى تفرّع شرطي (**توليد التفرّع — `Branch Synthesis`**)، بينما يخفي `subtle::Choice` القيمة خلف حاجز تحسين حتى حد القرار النهائي `bool::from(ok)`.
-2. تقرن الدالة داخل الاستعلام نفسه بين `x.id == id` و`x.tenant == tenant`؛ لذلك يُرفض أي طلب من مستأجر لا يملك المستند بـ `None` دون تسريب وجود المعرّف، ولا يعيد `Some(x.body)` إلا للمالك الفعلي.
+**لماذا نمسح جميع الاعتمادات عبر `subtle` ونربط العزل داخل الاستعلام؟**
+تمسح `fetch_tenant_document` جميع `credentials` عبر `ct_eq` وتختار `authenticated_tenant` بـ `u64::conditional_select` بلا خروج مبكر، لأن حلقات **العملية البتّية الحصرية (`XOR`)** اليدوية قد يحوّلها محسّن `LLVM` إلى تفرّع شرطي (**توليد التفرّع — `Branch Synthesis`**) يكشف التوقيت.
+
+وبعد التحقق التشفيري، يقرن البحث داخل `documents` بين `doc.id == doc_id` و`doc.tenant_id == authenticated_tenant` معًا؛ فيُرفض أي طلب عابر للمستأجرين بـ `None` دون تسريب وجود المستند.
 
 ولمنع عودة الثغرة في أي تعديل لاحق، أضف اختبار ارتداد صريحًا لثغرة `IDOR` العابرة للمستأجرين يثبت رفض رمز المستأجر «أ» عند طلب مستند المستأجر «ب» وقبوله على مستنده فقط:
 
@@ -253,9 +267,8 @@ assert_eq!(lock_order(5, 5), None);
 assert_eq!(lock_order(9, 2), Some((2, 9)));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقارن `lock_order` المعرّفين عبر `a.cmp(&b)` فترفض التحويل للنفس (`Ordering::Equal => None`) لمنع الجمود الذاتي (`Self-Deadlock`).
-2. عند اختلاف المعرّفين، تعيد دائمًا الزوج مرتبًا تصاعديًا `(الأصغر، الأكبر)` حتى تلتزم كل الخيوط بترتيب قفل واحد وتمنع جمود `AB-BA`.
+**لماذا يمنع الترتيب الحتمي في `lock_order` الجمود رياضيًا؟**
+ترفض `a.cmp(&b)` التحويل للنفس (`Ordering::Equal => None`) لمنع الجمود الذاتي (`Self-Deadlock`)، وتعيد دائمًا الزوج مرتّبًا تصاعديًا حتى تلتزم كل الخيوط باتجاه قفل واحد فتستحيل دورة انتظار `AB-BA`.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج

@@ -10,28 +10,28 @@
 
 **التشبيه:** الأمر يشبه حارس بوابة يحمل دفتر زوّار: لا يسمح لأحد بالعودة إلى المبنى إلا إذا كان خروجه مسجّلًا بالفعل في الدفتر، أما أي زائر غير مسجّل فيُرفض افتراضيًا (**الرفض الافتراضي — `Default-Deny`**).
 
-**أين ينكسر التشبيه:** في **الجدار الناري ذي الحالة (`Stateful Firewall`)** يُخزَّن كل اتصال مسموح في **جدول تتبّع الاتصالات (`Conntrack`)** بخماسية العناوين والمنافذ والبروتوكول مع مهلة خمول؛ فتُمرَّر الحزم العائدة المطابقة تلقائيًا وتُسقط أي حزمة لا تبدأ مصافحة سليمة ولا تطابق جلسة قائمة.
+**أين ينكسر التشبيه:** في **الجدار الناري ذي الحالة (`Stateful Firewall`)** يُخزَّن كل اتصال مسموح في **جدول تتبّع الاتصالات (`Conntrack`)** بخماسية العناوين والمنافذ والبروتوكول مع آلة حالة صارمة لمصافحة **بروتوكول التحكم في النقل (`TCP`)** الثلاثية (`SynSent` ← `SynReceived` ← `Established`) ومهلة خمول؛ وعند وصول حزمة ردّ واردة تُعكس ثنائية المصدر والوجهة (`(reply_dst, reply_src)`) للتحقق من مطابقتها للجلسة الصادرة القائمة.
 
 ```rust
 fn main() {
-    let active_flows = [(50_100u16, 443u16), (50_200, 53)];
-    let reply_ports = (50_100u16, 443u16);
-    let matched = active_flows.contains(&reply_ports);
-    println!("conntrack_match={matched}");
-    // conntrack_match=true
+    let outbound_flows = [(50_100u16, 443u16), (50_200, 53)];
+    let reply_src_port = 443u16;
+    let reply_dst_port = 50_100u16;
+    let reversed_tuple = (reply_dst_port, reply_src_port);
+    let matched = outbound_flows.contains(&reversed_tuple);
+    println!("conntrack_reply_match={matched}");
+    // conntrack_reply_match=true
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ الجدول بأزواج المنافذ للجلسات الصادرة المسموحة (`50100 -> 443` و`50200 -> 53`).
-2. عند عودة حزمة ردّ مطابقة للزوج المسجّل، يعيد الفحص `conntrack_match=true` فتمرّ الحزمة فورًا.
-3. أي حزمة واردة لا تطابق سجلًا قائمًا تُرفض افتراضيًا دون فتح منافذ عشوائية.
+**لماذا نعكس المصدر والوجهة عند مطابقة حزمة الردّ؟**
+الجلسة الصادرة سُجِّلت من المنفذ المحلي إلى الخادم (`50100 -> 443`)، لذا تأتي حزمة الردّ معكوسة الاتجاه (`443 -> 50100`). عكس الزوج إلى `reversed_tuple` يربط الردّ بالجلسة الأصلية القائمة ويُسقط أي حزمة واردة غير مرتبطة باتصال مفتوح وفق مبدأ الرفض الافتراضي.
 
 ---
 
 ## 1. الجدار الناري عديم الحالة مقابل ذي الحالة (`Stateless` vs `Stateful`)
 
-**المشكلة:** إذا فتحت قواعد جدار ناري عديم الحالة (`Stateless`) للسماح بحزم الردّ على المنافذ المؤقتة (`1024–65535`)، فستفتح بالخطأ بابًا واسعًا للهجمات الواردة.
+**المشكلة:** إذا فتحت قواعد جدار ناري عديم الحالة (`Stateless`) للسماح بحزم الردّ على **المنافذ غير المميّزة (`Unprivileged Ports` — `1024–65535`)** (التي تقع ضمنها المنافذ المؤقتة للعملاء)، فستفتح بالخطأ بابًا واسعًا للهجمات الواردة.
 
 **التشبيه:** المرشّح عديم الحالة مثل حارس يقرأ بطاقة كل عابر دون تذكّر من دخل قبل ثانية؛ بينما ذو الحالة يربط الخروج بالعودة عبر دفتر `Conntrack` مؤقَّت بمهلة خمول.
 
@@ -45,10 +45,10 @@ println!("egress_port_{dst_port}_allowed={egress_ok}");
 // egress_port_22_allowed=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقصر سياسة الخروج (`Egress`) الاتصالات الصادرة على المنافذ الضرورية فقط (`443` و`53`).
-2. محاولة الخروج على المنفذ `22` (**بروتوكول القشرة الآمنة — `SSH`**) لا تطابق القائمة البيضاء فتُرفض تلقائيًا.
-3. ينفّذ [`StatefulFirewall`](../examples/level-20-network-edge/src/zero_trust_security.rs) جدول تتبّع الاتصالات المقيّد بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع تنظيف الجلسات المنتهية.
+**لماذا لا يكفي تصفية الدخول دون تقييد الخروج (`Egress`)؟**
+حصر المنافذ الصادرة على القائمة البيضاء (`443` و`53`) يمنع أي خدمة مخترقة من فتح نفق **بروتوكول القشرة الآمنة (`SSH`)** عكسي على المنفذ `22` أو تسريب البيانات عبر منافذ غير معتمدة.
+
+وينفّذ [`StatefulFirewall`](../examples/level-20-network-edge/src/zero_trust_security.rs) جدول تتبّع الاتصالات المقيّد بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع تنظيف الجلسات المنتهية.
 
 ---
 
@@ -62,7 +62,7 @@ println!("egress_port_{dst_port}_allowed={egress_ok}");
 
 ```rust
 fn double_encoding_detected(raw: &str) -> bool {
-    raw.as_bytes().windows(3).any(|w| w == b"%25")
+    raw.as_bytes().windows(3).any(|window| window == b"%25")
 }
 
 let probe = "/uploads/%252e%252e/config.toml";
@@ -71,10 +71,8 @@ println!("probe={} normal={}", double_encoding_detected(probe), double_encoding_
 // probe=true normal=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `windows(3)` وجود التسلسل `%25` (الذي يمثّل ترميز محرف `%` نفسه) بصفر تخصيص وبزمن خطي.
-2. يُكشف التمويه بالترميز المضاعف في `probe` (`true`) بينما يمرّ المسار السليم `normal` (`false`).
-3. يطبّق [`inspect_waf_request`](../examples/level-20-network-edge/src/zero_trust_security.rs) التطبيع التكراري المحدود ورفض بايت الصفر `%00` دون أي تعابير نمطية عرضة لاستنزاف المعالج بالتراجع الأسّي.
+**لماذا نكشف `%25` خطيًا بصفر تخصيص قبل التطبيع؟**
+يرمّز المهاجم النقطتين `..` إلى `%252e%252e` بحيث يمرّ النص من مرشّح يفكّ الترميز مرة واحدة ثم يفكّه الخادم الخلفي مرة ثانية. فحص `windows(3)` يلتقط الترميز المضاعف في `probe` بزمن خطي دون تعابير نمطية عرضة لاستنزاف المعالج، ويطبّق [`inspect_waf_request`](../examples/level-20-network-edge/src/zero_trust_security.rs) التطبيع التكراري المحدود ورفض بايت الصفر `%00`.
 
 ---
 
@@ -119,20 +117,26 @@ println!("unencrypted={unencrypted_laptop} compliant={compliant_laptop}");
 
 ```rust
 fn is_valid_egress_target(fqdn: &str, port: u16) -> bool {
-    let trimmed = fqdn.trim_end_matches('.');
+    let trimmed = fqdn.strip_suffix('.').unwrap_or(fqdn);
     let valid_host = !trimmed.is_empty()
-        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+        && trimmed.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
     valid_host && matches!(port, 443 | 853)
 }
 
 let https_ok = is_valid_egress_target("API.Corp.Internal.", 443);
+let multi_dot_denied = is_valid_egress_target("example.com...", 443);
 let raw_tcp_denied = is_valid_egress_target("API.Corp.Internal.", 4444);
-println!("https_ok={https_ok} raw_tcp_denied={raw_tcp_denied}");
-// https_ok=true raw_tcp_denied=false
+println!("https_ok={https_ok} multi_dot={multi_dot_denied} raw_tcp={raw_tcp_denied}");
+// https_ok=true multi_dot=false raw_tcp=false
 ```
 
-**لماذا نتحقّق من صيغة `FQDN` والمنفذ بصفر تخصيص؟**
-تُزيل `trim_end_matches('.')` النقطة الجذرية اللاحقة وتفحص المحارف المسموحة وقائمة المنافذ الصادرة (`443` لـ `HTTPS` و`853` لـ `DoT`) مباشرةً على الشريحة الأصلية دون أي `String` جديد، وعند مطابقة النطاقات المحظورة يجب التحقق من فاصل النقطة (`.`) قبل اللاحقة لمنع الحجب الخاطئ.
+**لماذا نستخدم `strip_suffix('.')` بدل `trim_end_matches('.')`؟**
+لا يُسمح في `FQDN` السليم إلا بنقطة جذرية واحدة فقط في النهاية؛ أمّا `trim_end_matches('.')` فكانت ستبتلع عدة نقاط متتالية مثل `"example.com..."` وتقبل نطاقًا مشوّهًا! إزالة نقطة واحدة بـ `strip_suffix('.')` ثم فحص كل تسمية (`!label.is_empty()`) يرفض النقاط المتتالية بصفر تخصيص، ويقصر الخروج على `443` (`HTTPS`) و`853` (**نظام أسماء النطاقات فوق أمان طبقة النقل (`DoT`)**).
 
 يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
 
@@ -158,20 +162,39 @@ println!("https_ok={https_ok} raw_tcp_denied={raw_tcp_denied}");
 **أين ينكسر التشبيه:** في النظام الإنتاجي يسبق فحص هذه الحقول دائمًا تحقق تشفيري ثابت الزمن لتوقيع `HMAC` أو شهادة `mTLS` بحيث لا يُوثق بأي حقل قبل إثبات أصالته.
 
 ```rust
-fn access_policy_ok(aud_ok: bool, role_ok: bool, now: u64, exp: u64, posture_ok: bool) -> bool {
-    aud_ok && role_ok && now < exp && posture_ok
+struct AccessClaim<'a> {
+    audience: &'a str,
+    role: &'a str,
+    expires_at_secs: u64,
+    disk_encrypted: bool,
+    mtls_verified: bool,
 }
 
-let ok = access_policy_ok(true, true, 1_000, 1_300, true);
-let expired = access_policy_ok(true, true, 1_300, 1_300, true);
-println!("ok={ok} expired={expired}");
-// ok=true expired=false
+fn access_policy_ok(claim: &AccessClaim<'_>, expected_audience: &str, now_secs: u64) -> bool {
+    claim.mtls_verified
+        && claim.audience == expected_audience
+        && claim.role == "sre"
+        && now_secs < claim.expires_at_secs
+        && claim.disk_encrypted
+}
+
+let valid_claim = AccessClaim {
+    audience: "admin.corp.internal",
+    role: "sre",
+    expires_at_secs: 1_300,
+    disk_encrypted: true,
+    mtls_verified: true,
+};
+let wrong_aud_claim = AccessClaim { audience: "billing.corp.internal", ..valid_claim };
+let ok = access_policy_ok(&valid_claim, "admin.corp.internal", 1_000);
+let cross_app = access_policy_ok(&wrong_aud_claim, "admin.corp.internal", 1_000);
+let expired = access_policy_ok(&valid_claim, "admin.corp.internal", 1_300);
+println!("ok={ok} cross_app={cross_app} expired={expired}");
+// ok=true cross_app=false expired=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تشترط الدالة اجتماع الأركان الأربعة معًا (`&&`) وتُغلق على الفشل فور اختلال أي ركن.
-2. استخدام `now < exp` يرفض التأكيد لحظة بلوغ وقت انتهاء صلاحيته (`1300 < 1300` خاطئة).
-3. يعمل القرار بأكمله على قيم بدائية بصفر تخصيص على الكومة.
+**لماذا نفحص `audience` و`mtls_verified` و`now_secs < expires_at_secs` معًا؟**
+بدون ربط التأكيد بجمهور محدد (`expected_audience`)، يمكن إعادة استخدام رمز صالح لتطبيق `billing.corp.internal` ضد لوحة `admin.corp.internal` (**هجوم الخلط بين التطبيقات**). كما أن `now_secs < claim.expires_at_secs` يرفض الرمز لحظة انتهاء عمره تمامًا (`1300 < 1300` خاطئة)، ويعمل القرار كاملًا على مراجع مقترضة بصفر تخصيص على الكومة.
 
 ### خطأ قريب
 
@@ -201,19 +224,25 @@ assert!(!granted, "لا يجوز منح الوصول بناءً على عنوا�
 
 ## توقّع النتيجة
 
-لدى بوابة `WAF` عتبة حظر قدرها `5` نقاط شذوذ؛ إذا حمل الطلب ترميزًا مضاعفًا (`+3` نقاط) ومحرفًا محظورًا (`+2` نقطتان)، ماذا تطبع الشيفرة التالية؟
+تريد بوابة الخروج حظر النطاق `evil.example` وجميع نطاقاته الفرعية دون حظر نطاق بريء مثل `not-evil.example`. ماذا تطبع الشيفرة التالية؟
 
 ```rust
-let anomaly_score = 3u32 + 2u32;
-let block_threshold = 5u32;
-let blocked = anomaly_score >= block_threshold;
-println!("blocked={blocked}");
+fn matches_blocked_domain(host: &str, blocked: &str) -> bool {
+    host.eq_ignore_ascii_case(blocked)
+        || (host.len() > blocked.len()
+            && host.as_bytes()[host.len() - blocked.len() - 1] == b'.'
+            && host[host.len() - blocked.len()..].eq_ignore_ascii_case(blocked))
+}
+
+let sub = matches_blocked_domain("c2.EVIL.example", "evil.example");
+let unrelated = matches_blocked_domain("not-evil.example", "evil.example");
+println!("sub={sub} unrelated={unrelated}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `blocked=true`؛ لأن مجموع درجات الشذوذ (`5`) بلغ عتبة الحظر (`>= 5`). تجمع بوابات `WAF` الحديثة درجات الشذوذ بدل الاعتماد على قاعدة واحدة منفردة، مما يقلل الإنذارات الكاذبة للطلبات السليمة ويوقف محاولات التمويه المركّبة فور بلوغ العتبة.
+تطبع `sub=true unrelated=false`؛ لأن المطابقة لا تكتفي بفحص اللاحقة النصية `ends_with("evil.example")` — التي كانت ستحجب `not-evil.example` بالخطأ — بل تشترط وجود حدّ نقطة صريح (`.`) قبل اللاحقة، وتستخدم `eq_ignore_ascii_case` لتوحيد حالة الأحرف بصفر تخصيص على الكومة.
 
 </details>
 

@@ -22,10 +22,8 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفحص المستهلك معرّف الرسالة الواردة (`msg-101`) في سجل المعرّفات المعالَجة قبل إحداث أي أثر جانبي.
-2. وجود المعرّف مسبقًا يُعيد `skip_duplicate=true` فيُقرّ المستهلك الرسالة ويتجاهلها بأمان.
-3. يحمي هذا الحارس النظام من التكرار عند انقطاع الشبكة أو انتهاء مهلة الظهور مبكرًا.
+**لماذا يُفحص معرّف الرسالة قبل أي أثر جانبي؟**
+التحقق من وجود `incoming_id` داخل `processed_ids` أولًا يحوّل التسليم المكرّر (`At-Least-Once`) إلى أثر منفّذ مرة واحدة فقط؛ فيقرّ المستهلك الرسالة المكرّرة ويتجاهلها بأمان عند انقطاع الشبكة أو انتهاء مهلة الظهور مبكرًا.
 
 ---
 
@@ -45,10 +43,8 @@ println!("backpressure={backpressure_triggered}");
 // backpressure=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. عند وصول طول الطابور إلى السعة القصوى (`100`) يرفض الطابور الإدخال الجديد بدل استهلاك الذاكرة بلا حد.
-2. يستجيب المنتج للضغط العكسي بالتراجع أو بإرجاع `503 Service Unavailable` للعميل.
-3. ينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والعزل التلقائي في `DLQ` مع التقييد عبر [`ttl-store`](../examples/ttl-store/).
+**لماذا نفضّل رفض الإدخال عند السعة القصوى على التوسّع غير المحدود؟**
+بلوغ `queued >= capacity` يُطلق إشارة الضغط العكسي فورًا ليبطئ المنتج أو يعيد `503 Service Unavailable` بدل استنزاف ذاكرة الخادم وانهياره بالكامل. وينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والعزل التلقائي في `DLQ` مع التقييد عبر [`ttl-store`](../examples/ttl-store/).
 
 ---
 
@@ -62,18 +58,21 @@ println!("backpressure={backpressure_triggered}");
 
 ```rust
 fn replay_or_run<'a>(history: &[(&'a str, &'a str)], step: &str) -> &'a str {
-    history.iter().find(|(k, _)| *k == step).map_or("execute", |(_, v)| *v)
+    history
+        .iter()
+        .find(|(recorded_step, _)| *recorded_step == step)
+        .map_or("execute", |(_, cached_result)| *cached_result)
 }
 
 let log = [("reserve_stock", "cached:ok"), ("charge_card", "cached:tx9")];
-println!("s1={} s3={}", replay_or_run(&log, "reserve_stock"), replay_or_run(&log, "ship"));
-// s1=cached:ok s3=execute
+let first_step = replay_or_run(&log, "reserve_stock");
+let third_step = replay_or_run(&log, "ship");
+println!("first={first_step} third={third_step}");
+// first=cached:ok third=execute
 ```
 
-**شرح خطوةً بخطوة:**
-1. يبحث المحرّك عن الخطوة في السجل الدائم `log` قبل استدعاء أي خدمة خارجية.
-2. الخطوة المكتملة `reserve_stock` تسترجع نتيجتها المحفوظة (`cached:ok`) فورًا دون تكرار الحجز.
-3. الخطوة الجديدة `ship` غير موجودة في السجل فتُنفَّذ فعليًا (`execute`) ثم تُسجَّل.
+**لماذا يسترجع المحرّك النتيجة من `log` بدل إعادة استدعاء الخدمة؟**
+الخطوة المكتملة `reserve_stock` تسترجع نتيجتها المحفوظة (`cached:ok`) فورًا فلا يتكرّر الحجز بعد إعادة التشغيل، بينما تُنفّذ الخطوة الجديدة `ship` فعليًا (`execute`) ثم تُدوَّن في السجل الدائم قبل الانتقال لما بعدها.
 
 ---
 
@@ -83,7 +82,7 @@ println!("s1={} s3={}", replay_or_run(&log, "reserve_stock"), replay_or_run(&log
 
 **التشبيه:** يشبه **نمط `Saga`** مسافرًا ألغى رحلته في اللحظة الأخيرة: لا يمكنه محو الماضي، لكنه يُلغي الحجوزات بترتيب عكسي (إلغاء السيارة ← إلغاء الفندق ← إلغاء التذكرة).
 
-**أين ينكسر التشبيه:** **إجراءات التعويض (`Compensating Actions`)** ليست تراجعًا فوريًا خفيًا مثل `ROLLBACK` في قاعدة البيانات؛ فقد يرى المستخدمون الحالة الوسيطة لحظيًا، ويجب أن يكون كل إجراء تعويض نفسه غير مكرّر الأثر (`Idempotent`) وقابلًا لإعادة المحاولة حتى ينجح.
+**أين ينكسر التشبيه:** **إجراءات التعويض (`Compensating Actions`)** ليست **تراجعًا فوريًا للمعاملة (`ROLLBACK`)** خفيًا في قاعدة البيانات؛ فقد يرى المستخدمون الحالة الوسيطة لحظيًا، ويجب أن يكون كل إجراء تعويض نفسه غير مكرّر الأثر (`Idempotent`) وقابلًا لإعادة المحاولة حتى ينجح.
 
 ```rust
 fn count_steps_to_rollback(outcomes: &[(&str, bool)]) -> usize {
@@ -126,10 +125,8 @@ println!("delay_ms={delay_with_jitter}");
 // delay_ms=237
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُضاف التشويش العشوائي المحدود (`37` ملّي ثانية) إلى التأخير الأساسي (`200` ملّي ثانية) لكسر تزامن العملاء.
-2. استخدام `saturating_add` يمنع الفيضان الحسابي عند ارتفاع رقم المحاولة.
-3. ينفّذ [`compute_backoff_ms`](../examples/level-20-network-edge/src/cloud_primitives.rs) التراجع الأسيّ مع السقف والتشويش الحتمي للاختبار.
+**لماذا نجمع التشويش العشوائي بـ `saturating_add`؟**
+إضافة `jitter_ms` المحدود تكسر تزامن آلاف العملاء فتمنع عاصفة القطيع، بينما يمنع `saturating_add` الفيضان الحسابي عند ارتفاع رقم المحاولة. وينفّذ [`compute_backoff_ms`](../examples/level-20-network-edge/src/cloud_primitives.rs) التراجع الأسيّ مع السقف والتشويش الحتمي للاختبار.
 
 ---
 
@@ -139,19 +136,17 @@ println!("delay_ms={delay_with_jitter}");
 
 **التشبيه:** مخزن `S3` يشبه خزانة أرشيف ضخمة مفهرسة برمز فريد لكل ملف (`logs/2026/app.log`): الشرطة المائلة `/` مجرد محرف فاصل لتجميع النتائج بالبادئة (**مساحة أسماء مسطّحة — `Flat Namespace`**) وليست مجلدًا حقيقيًا.
 
-**أين ينكسر التشبيه:** الكائنات في `S3` **غير قابلة للتعديل الموضعي (`Immutable`)**؛ فكل تعديل يُنشئ نسخة جديدة (**الإصدارات — `Versioning`**)، وللملفات الكبيرة يُستخدم **الرفع متعدد الأجزاء (`Multipart Upload`)** مع التحقق من سلامة المحتوى عبر بصمة **`SHA-256`** أو **وسم الكيان (`ETag`)**.
+**أين ينكسر التشبيه:** الكائنات في `S3` **غير قابلة للتعديل الموضعي (`Immutable`)**؛ فكل تعديل يُنشئ نسخة جديدة (**الإصدارات — `Versioning`**)، وللملفات الكبيرة يُستخدم **الرفع متعدد الأجزاء (`Multipart Upload`)** مع التحقق الصريح من سلامة الملف عبر ترويسات بصمة **`SHA-256`** (وانتبه إلى أن **وسم الكيان (`ETag`)** في الرفع متعدد الأجزاء هو تجزئة مركّبة من بصمات `MD5` للأجزاء بصيغة `MD5(MD5(part1) || ...)-N`، وليس بصمة `SHA-256` للملف الكامل).
 
 ```rust
 let keys = ["logs/a.txt", "logs/b.txt", "releases/v1.bin"];
-let count = keys.iter().filter(|k| k.starts_with("logs/")).count();
+let count = keys.iter().filter(|key| key.starts_with("logs/")).count();
 println!("logs_prefix_count={count}");
 // logs_prefix_count=2
 ```
 
-**شرح خطوةً بخطوة:**
-1. الاستعلام ببادئة `"logs/"` يرشّح المفاتيح في الفضاء المسطّح دون وجود بنية مجلدات فعلية.
-2. تتيح هذه البنية توزيع المفاتيح أفقيًا عبر آلاف الخوادم بسهولة عالية.
-3. ينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإصدارات والرفع متعدد الأجزاء وفحص `SHA-256` وحظر الوصول العام.
+**لماذا يسهّل الفضاء المسطّح التوسّع الأفقي في `S3`؟**
+عدم وجود شجرة مجلدات حقيقية يعني أن `starts_with("logs/")` مجرد تصفية على بادئة المفتاح، مما يسمح بتقسيم المفاتيح وتوزيعها أفقيًا عبر آلاف العقد دون أقفال مجلدات مركزية. وينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإصدارات والرفع متعدد الأجزاء وفحص `SHA-256` وحظر الوصول العام.
 
 ---
 
@@ -161,22 +156,31 @@ println!("logs_prefix_count={count}");
 
 **التشبيه:** **الرابط مسبق التوقيع (`Presigned URL`)** يشبه تذكرة دخول مؤقتة موقّعة بختم رسمي تسمح بدخول باب واحد فقط (`GET` لملف واحد محدد) لمدة خمس دقائق فقط، بدل تسليم الزائر مفتاح الخزنة الرئيسي.
 
-**أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`)؛ ويُفعل **حظر الوصول العام (`Public Access Block`)** على الدلو لمنع كشف البيانات بالخطأ.
+**أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`) وبسقف صلاحية لا يتجاوز `7` أيام (`604_800` ثانية)؛ ويُفعّل **حظر الوصول العام (`Public Access Block`)** على الدلو لمنع كشف البيانات بالخطأ.
 
 ```rust
-let date = "20261227";
-let region = "eu-central-1";
-let service = "s3";
-let scope = format!("{date}/{region}/{service}/aws4_request");
-let public_acl_allowed = false;
-println!("scope={scope} public_acl={public_acl_allowed}");
-// scope=20261227/eu-central-1/s3/aws4_request public_acl=false
+fn presigned_policy_allowed(
+    scope_service: &str,
+    expires_secs: u64,
+    public_access_blocked: bool,
+) -> bool {
+    const MAX_SIGV4_EXPIRY_SECS: u64 = 7 * 24 * 3_600;
+    scope_service == "s3"
+        && (1..=MAX_SIGV4_EXPIRY_SECS).contains(&expires_secs)
+        && public_access_blocked
+}
+
+let valid_link = presigned_policy_allowed("s3", 300, true);
+let too_long = presigned_policy_allowed("s3", 800_000, true);
+let public_bucket = presigned_policy_allowed("s3", 300, false);
+println!("valid={valid_link} too_long={too_long} public={public_bucket}");
+// valid=true too_long=false public=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. يقيّد نطاق الاعتماد (`scope`) مفتاح التوقيع المشتق بتاريخ ومنطقة وخدمة محددة فلا يصلح خارجها.
-2. إبقاء `public_acl_allowed = false` يمثّل سياسة حظر الوصول العام لحماية الدلو من الإعدادات الخاطئة.
-3. ينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء، بينما تتحقق اختبارات الأداء في [`perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) من خاصية `Copy` لـ `CloudPrimitivesError` عبر [`rl-test-utils`](../examples/rl-test-utils/).
+**لماذا نقرِن نطاق `SigV4` بسقف الصلاحية وحظر الوصول العام؟**
+تقييد الخدمة بـ `"s3"` يضمن عدم إعادة استخدام مفتاح التوقيع لخدمة أخرى، وحدّ `MAX_SIGV4_EXPIRY_SECS` (`604_800` ثانية) يمنع إصدار روابط طويلة الأجل تصعب إبطالها، بينما يغلق `public_access_blocked` باب الكشف العرضي للدلو.
+
+وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
 
 ### مقارنة سريعة بين البدائيات السحابية الثلاث
 
@@ -203,17 +207,15 @@ fn retry_delay_ms(attempt: u32, base_ms: u64, cap_ms: u64) -> u64 {
     let shift = attempt.min(16);
     base_ms.saturating_mul(1u64 << shift).min(cap_ms)
 }
-let b0 = retry_delay_ms(0, 100, 2_000);
-let b3 = retry_delay_ms(3, 100, 2_000);
-let b9 = retry_delay_ms(9, 100, 2_000);
-println!("b0={b0} b3={b3} b9={b9}");
-// b0=100 b3=800 b9=2000
+let attempt_0_ms = retry_delay_ms(0, 100, 2_000);
+let attempt_3_ms = retry_delay_ms(3, 100, 2_000);
+let attempt_9_ms = retry_delay_ms(9, 100, 2_000);
+println!("a0={attempt_0_ms} a3={attempt_3_ms} a9={attempt_9_ms}");
+// a0=100 a3=800 a9=2000
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقييد الإزاحة بـ `attempt.min(16)` يمنع خطأ الإزاحة المفرطة (`Shift Overflow`).
-2. استخدام `saturating_mul` ثم `.min(cap_ms)` يضمن بقاء التأخير ضمن السقف (`2000` ملّي ثانية).
-3. في الإنتاج يُضاف تشويش عشوائي (`Jitter`) لتفريق المحاولات المتزامنة.
+**لماذا نقيّد الإزاحة قبل الضرب المشبع؟**
+تقييد `shift` بـ `attempt.min(16)` يمنع هلع الإزاحة المفرطة (`Shift Overflow`) عند ارتفاع عدد المحاولات، كما يضمن `saturating_mul` ثم `.min(cap_ms)` بقاء التأخير ضمن السقف (`2000` ملّي ثانية) قبل إضافة التشويش العشوائي (`Jitter`) في الإنتاج.
 
 ### خطأ قريب
 
@@ -249,19 +251,26 @@ assert_eq!(err, "invalid_sig", "يجب التحقق من التوقيع التش
 
 ## توقّع النتيجة
 
-في طابور بحدّ أقصى `3` محاولات، وصلت رسالة إلى المحاولة الثالثة وانتهت مهلة ظهورها (`visible_at == now`). ما ناتج الطباعة التالية؟
+يفرض معيار `AWS SigV4` سقفًا أقصى لصلاحية الروابط مسبقة التوقيع قدره `7` أيام (`604_800` ثانية) ولا يقبل مدة صفرية. ماذا تطبع الشيفرة التالية عند طلب صلاحية `0` ثانية و`86_400` ثانية (يوم واحد) و`700_000` ثانية؟
 
 ```rust
-let attempts = 3u32;
-let max_attempts = 3u32;
-let to_dlq = attempts >= max_attempts;
-println!("move_to_dlq={to_dlq}");
+fn is_valid_presign_ttl(expires_secs: u64) -> bool {
+    const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3_600;
+    (1..=SEVEN_DAYS_SECS).contains(&expires_secs)
+}
+
+println!(
+    "zero={} one_day={} eight_days={}",
+    is_valid_presign_ttl(0),
+    is_valid_presign_ttl(86_400),
+    is_valid_presign_ttl(700_000)
+);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-النتيجة `move_to_dlq=true`؛ لأن الرسالة استنفدت جميع المحاولات المسموحة (`3/3`)، فتُعزل في طابور الرسائل الميتة (`DLQ`) حتى لا تستهلك موارد العمال في حلقة فشل لا نهائية.
+النتيجة `zero=false one_day=true eight_days=false`؛ لأن النطاق المغلق `1..=604_800` يرفض المدة الصفرية التي تنتهي فور إنشائها كما يرفض أي رابط يتجاوز سقف الأيام السبعة المحدد في `SigV4`، مع تفضيل مدد أقصر بكثير (دقائق معدودة) في الإنتاج وفق مبدأ أقل امتياز.
 
 </details>
 
@@ -269,7 +278,7 @@ println!("move_to_dlq={to_dlq}");
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) (مع أدوات قياس الميزانية المشتركة في [`examples/rl-test-utils/`](../examples/rl-test-utils/)).
 
 ---
 

@@ -22,10 +22,8 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يقرأ الموجّه قائمة `incoming_path` الواردة في إعلان `BGP`.
-2. يفحص عبر `.contains(&our_asn)` هل يظهر رقمه المحلي (`65100`) داخل المسار بالفعل.
-3. ظهور الرقم يعيد `as_path_loop=true` فيُسقط الإعلان فورًا دون إدخاله في جدول التوجيه.
+**لماذا يُعدّ فحص `AS-PATH` خط الدفاع الأول في `BGP`؟**
+ظهور رقم النظام المستقل المحلي (`our_asn`) داخل `incoming_path` يعني أن الإعلان دار عبر الشبكات المجاورة وعاد إلى مصدره؛ لذا يسقطه الموجّه فورًا قبل إدخاله في جدول التوجيه لوقف حلقات التوجيه اللانهائية بزمن خطي وصفر تخصيص.
 
 ---
 
@@ -46,18 +44,32 @@ enum Origin {
     Egp,
     Incomplete,
 }
-let ranks = [Origin::Igp, Origin::Egp, Origin::Incomplete];
-let r1 = (ranks[0], 64_512u32, 50u32);
-let r2 = (ranks[1], 64_513u32, 10u32);
-let win = if r1.0 != r2.0 { r1.0 < r2.0 } else { r1.1 == r2.1 && r1.2 < r2.2 };
-println!("r1_beats_r2={win} worst_is_incomplete={}", ranks[2] > ranks[1]);
-// r1_beats_r2=true worst_is_incomplete=true
+
+struct BgpCandidate {
+    origin: Origin,
+    neighbor_asn: u32,
+    med: u32,
+}
+
+fn prefers_first_route(first: &BgpCandidate, second: &BgpCandidate) -> bool {
+    if first.origin != second.origin {
+        first.origin < second.origin
+    } else {
+        first.neighbor_asn == second.neighbor_asn && first.med < second.med
+    }
+}
+
+let route_alpha = BgpCandidate { origin: Origin::Igp, neighbor_asn: 64_512, med: 50 };
+let route_beta = BgpCandidate { origin: Origin::Egp, neighbor_asn: 64_513, med: 10 };
+let alpha_wins = prefers_first_route(&route_alpha, &route_beta);
+println!("alpha_wins={alpha_wins} incomplete_worst={}", Origin::Incomplete > Origin::Egp);
+// alpha_wins=true incomplete_worst=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطابق تعداد `Origin` الترتيب المعياري في `RFC 4271` و[`BgpOrigin`](../examples/level-20-network-edge/src/routing_dns_edge.rs): `Igp < Egp < Incomplete`.
-2. يفوز المسار `r1` لأن مصدره `Igp` أفضل من `Egp` حتى لو كان `MED` الخاص بالمسار `r2` أقل.
-3. لا يُقارن `MED` (`r1.2` و`r2.2`) إلا عندما يتساوى النظام المستقل المجاور (`r1.1 == r2.1`) التزامًا بقاعدة النطاق نفسه في `RFC 4271`.
+**لماذا يفوز `route_alpha` رغم ارتفاع `MED` لديه؟**
+يلزم معيار `RFC 4271` بترتيب كواسر التعادل بصرامة: نوع المصدر (`Igp < Egp < Incomplete`) يُحسم أولًا، ولا يُقارن `med` أصلًا إلا بين مسارين قادمين من النظام المستقل المجاور نفسه (`neighbor_asn`) لأن كل شبكة تضبط مقياسها الداخلي وفق معاييرها الخاصة.
+
+ويطبّق التنفيذ المرجعي `BgpOrigin` في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) هذا الترتيب الكامل دون تسامح.
 
 ---
 
@@ -71,8 +83,8 @@ println!("r1_beats_r2={win} worst_is_incomplete={}", ranks[2] > ranks[1]);
 
 ```rust
 fn pick_pop<'a>(flow_id: u32, pops: &'a [&'a str]) -> &'a str {
-    let idx = (flow_id as usize) % pops.len();
-    pops[idx]
+    let pop_index = (flow_id as usize) % pops.len();
+    pops[pop_index]
 }
 
 let pops = ["fra-01", "ruh-01", "iad-01"];
@@ -80,10 +92,8 @@ println!("pop={}", pick_pop(42, &pops));
 // pop=fra-01
 ```
 
-**شرح خطوةً بخطوة:**
-1. نربط معرّف التدفق `flow_id` بحتمية بعقدة واحدة من قائمة نقاط الحضور `pops` ما دامت القائمة ثابتة.
-2. تضمن الإشارة المرجعية `'a` أن الاسم المُعاد مستعار مباشرةً من شريحة `pops` دون أي تخصيص على الكومة.
-3. في الإنتاج تُستبدل القسمة الباقية بالتجزئة المتسقة (`Rendezvous / Maglev`) لتقليل الجلسات المتأثرة عند خروج عقدة.
+**لماذا لا تكفي القسمة الباقية وحدها عند تغيّر عدد العقد؟**
+التعيين الحتمي بـ `flow_id` عبر مرجع مستعار `'a` يعمل بصفر تخصيص ما دامت قائمة `pops` ثابتة، لكن خروج عقدة واحدة يغيّر `pops.len()` فيعيد توزيع معظم التدفقات ويكسر جلسات `TCP` القائمة؛ ولذلك تستبدل الحواف الإنتاجية القسمة الباقية بالتجزئة المتسقة (`Rendezvous / Maglev`) لتقليص الجلسات المتأثرة إلى الحد الأدنى.
 
 ---
 
@@ -96,43 +106,36 @@ println!("pop={}", pick_pop(42, &pops));
 **أين ينكسر التشبيه:** في `RFC 1035` يبدأ مؤشر الضغط بالبتّين الأعلى `0xC0` ويستغرق بايتين، وتبدأ التسمية العادية بـ `0x00` بطول أقصى `63` بايتًا وطول إجمالي للاسم `<= 255` بايتًا، بينما البتّان `0x40` و`0x80` محجوزان ويجب رفضهما فورًا؛ كما يجب مواصلة الفحص بعد كل تسمية عادية حتى البايت الصفري `0`.
 
 ```rust
-fn check_dns_loop(
-    packet: &[u8],
-    offset: usize,
-    total_bytes: usize,
-    max_jumps: usize,
-) -> Result<(), &'static str> {
-    let label_len = usize::from(*packet.get(offset).ok_or("truncated")?);
-    match (label_len & 0xC0, packet.get(offset + 1).copied()) {
-        (0, _) if label_len == 0 => Ok(()),
-        // نتحقق من `total_bytes + label_len < 254` لإبقاء بايت الجذر (0x00) ضمن 255 بايتًا
-        (0, _) if total_bytes + label_len < 254 && offset + label_len < packet.len() => {
-            check_dns_loop(packet, offset + label_len + 1, total_bytes + label_len + 1, max_jumps)
-        }
-        (0, _) => Err("name_too_long_or_truncated"),
-        (0xC0, Some(low_byte)) if max_jumps > 0 => {
-            let target = ((label_len & 0x3F) << 8) | usize::from(low_byte);
-            check_dns_loop(packet, target, total_bytes, max_jumps - 1)
-        }
-        (0xC0, Some(_)) => Err("compression_loop"),
-        (0xC0, None) => Err("truncated"),
-        _ => Err("reserved_label_type"),
+#[derive(Debug, PartialEq, Eq)]
+enum DnsLabelPrefix {
+    RootTerminator,
+    NormalLabel(usize),
+    CompressionPointer,
+    ReservedInvalid,
+}
+
+fn classify_dns_label_byte(length_byte: u8) -> DnsLabelPrefix {
+    match length_byte & 0xC0 {
+        0x00 if length_byte == 0 => DnsLabelPrefix::RootTerminator,
+        0x00 => DnsLabelPrefix::NormalLabel(usize::from(length_byte)),
+        0xC0 => DnsLabelPrefix::CompressionPointer,
+        _ => DnsLabelPrefix::ReservedInvalid,
     }
 }
-let looped_pkt = [1u8, b'a', 0xC0, 0x00];
-let reserved_pkt = [0x40u8];
+
 println!(
-    "loop={:?} res={:?}",
-    check_dns_loop(&looped_pkt, 0, 0, 4),
-    check_dns_loop(&reserved_pkt, 0, 0, 4)
+    "normal={:?} ptr={:?} reserved={:?}",
+    classify_dns_label_byte(7),
+    classify_dns_label_byte(0xC0),
+    classify_dns_label_byte(0x40),
 );
-// loop=Err("compression_loop") res=Err("reserved_label_type")
+// normal=NormalLabel(7) ptr=CompressionPointer reserved=ReservedInvalid
 ```
 
-**لماذا يحمي هذا الفحص المحلّل من هجمات `DoS`؟**
-يميز `match` بين التسمية العادية (`0`) ومؤشر الضغط (`0xC0`) والبتّين المحجوزَين (`0x40` و`0x80`) اللذين يُرفضان فورًا بـ `Err("reserved_label_type")`.
+**لماذا يحمي تصنيف البتّين العلويين وسقف القفزات المحلّل من هجمات `DoS`؟**
+يفصل القناع `length_byte & 0xC0` بوضوح بين التسمية العادية (`0x00` بطول `1..=63` بايتًا)، ونهاية الاسم (`0`)، ومؤشر الضغط (`0xC0`)، بينما يرفض فورًا البتّين المحجوزين (`0x40` و`0x80`) كإدخال غير صالح وفق `RFC 1035` §4.1.4.
 
-وعند كل تسمية عادية نتحقّق من `total_bytes + label_len < 254` قبل احتساب بايت الطول وبايت الجذر الختامي `0x00`، فيُقبل الاسم ذو `255` بايتًا سلكيًا ويُرفض `256` بايتًا وفق `RFC 1035` §2.3.4، بينما يوقف `max_jumps` حلقات المؤشرات حتميًا.
+وعند اتّباع مؤشرات الضغط في المحلّل الكامل، يمنع عدّاد سقف القفزات مع التحقق من حدود الحزمة وسقف الطول الإجمالي (`<= 255` بايتًا سلكيًا) الحلقات اللانهائية وقراءة الذاكرة خارج الحدود.
 
 ---
 
@@ -157,10 +160,10 @@ println!("ok={ok} expired={expired}");
 // ok=true expired=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. نفحص نافذة صلاحية `RRSIG` بأزمنة نسبية قبل التحقق التشفيري لرفض التوقيعات المنتهية أو المعاد تشغيلها.
-2. يربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق القياسي من مفاتيح التوقيع عبر `CanonicalEd25519Key` في [`token-primitives`](../examples/token-primitives/).
-3. فشل أي حلقة في السلسلة يُعيد حالة فشل الخادم (`SERVFAIL`) بدل تسليم عنوان مزوّر.
+**لماذا يُفحص إطار صلاحية `RRSIG` قبل التحقق التشفيري؟**
+رفض التوقيعات المنتهية أو السابقة لأوانها مبكرًا يمنع هجمات إعادة تشغيل سجلات قديمة موقّعة، ويعيد فشل أي حلقة في السلسلة حالة فشل الخادم (`SERVFAIL`) بدل تسليم عنوان مزوّر.
+
+ويربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق القياسي من مفاتيح التوقيع عبر `CanonicalEd25519Key` في [`token-primitives`](../examples/token-primitives/).
 
 ---
 
@@ -170,24 +173,42 @@ println!("ok={ok} expired={expired}");
 
 **التشبيه:** تشبه عقدة `CDN` مكتبة فرعية في حيّك تعرض النسخة السابقة مؤقتًا بينما يُحضر مندوب واحد فقط الطبعة الجديدة من المطبعة المركزية.
 
-**أين ينكسر التشبيه:** لا يجوز للمكتبة الفرعية تخزين ملفات شخصية أبدًا؛ لذا يجب استثناء الاستجابات التي تحمل `Cache-Control: private` أو `no-store` فورًا، ومراعاة ترويسة `Vary` في مفتاح التخزين المؤقت لمنع تسميم النسخ المشتركة أو خلط استجابات مضغوطة بغير مضغوطة.
+**أين ينكسر التشبيه:** لا يجوز للمكتبة الفرعية تخزين ملفات شخصية أبدًا؛ لذا يجب استثناء الاستجابات التي تحمل `Cache-Control: private` أو `no-store` فورًا، والاستفادة من توجيه **تقديم النسخة القديمة أثناء التحديث الخلفي (`stale-while-revalidate`)** للمحتوى العام فقط، مع مراعاة ترويسة `Vary` وتفاوض `Accept-Encoding` وفق معيار `RFC 9110` (الذي يميّز بين الرموز الصريحة وقيم الجودة `q=0` التي تعني الرفض الصريح).
 
 ```rust
-fn cache_key_for_encoding(path: &str, accept_encoding: &str) -> String {
-    let enc = if accept_encoding.contains("br") { "br" } else { "identity" };
-    format!("{path}|enc={enc}")
+fn accepts_brotli(accept_encoding: &str) -> bool {
+    accept_encoding.split(',').any(|raw_item| {
+        let mut parts = raw_item.split(';');
+        let coding = parts.next().unwrap_or("").trim_matches([' ', '\t']);
+        if !coding.eq_ignore_ascii_case("br") {
+            return false;
+        }
+        let q_value = parts.find_map(|param| {
+            let (name, value) = param.split_once('=')?;
+            name.trim_matches([' ', '\t'])
+                .eq_ignore_ascii_case("q")
+                .then(|| value.trim_matches([' ', '\t']).parse::<f32>().ok())
+                .flatten()
+        });
+        q_value.is_none_or(|weight| weight > 0.0)
+    })
 }
 
-let k1 = cache_key_for_encoding("/assets/app.js", "gzip, br");
-let k2 = cache_key_for_encoding("/assets/app.js", "identity");
-println!("k1={k1} k2={k2}");
-// k1=/assets/app.js|enc=br k2=/assets/app.js|enc=identity
+fn cache_key_for_encoding(path: &str, accept_encoding: &str) -> String {
+    let encoding = if accepts_brotli(accept_encoding) { "br" } else { "identity" };
+    format!("{path}|enc={encoding}")
+}
+
+let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.8");
+let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0");
+println!("brotli={brotli_key} rejected={rejected_key}");
+// brotli=/assets/app.js|enc=br rejected=/assets/app.js|enc=identity
 ```
 
-**شرح خطوةً بخطوة:**
-1. نطبّع قيمة `Accept-Encoding` إلى مجموعة صغيرة ومحدودة (`br` أو `identity`) قبل إدراجها في المفتاح.
-2. يحمي ذلك ترويسة `Vary: Accept-Encoding` من تضخّم الذاكرة المؤقتة أو تسليم جسم مضغوط لعميل لا يدعمه.
-3. في التنفيذ المرجعي تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
+**لماذا تفشل المطابقة النصية البسيطة `contains("br")`؟**
+البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` (أو ترميزًا آخر يحتوي الحرفين نفسه مثل `x-br-custom`)، فيسلّمه الحافة جسمًا مضغوطًا يعجز عن فكّه.
+
+تحليل الرموز وفق `RFC 9110` مع احترام معامل الجودة `q > 0.0` يطبّع `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة؛ وفي التنفيذ المرجعي تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
 
 ---
 
@@ -202,36 +223,34 @@ println!("k1={k1} k2={k2}");
 ```rust
 fn has_poisoning_header(headers: &[(&str, &str)]) -> bool {
     const BLOCKED: [&str; 2] = ["x-forwarded-host", "x-original-url"];
-    headers.iter().any(|(k, _)| {
-        BLOCKED.iter().any(|b| k.eq_ignore_ascii_case(b))
+    headers.iter().any(|(header_name, _)| {
+        BLOCKED.iter().any(|blocked_name| header_name.eq_ignore_ascii_case(blocked_name))
     })
 }
 
-let req = [("Host", "example.com"), ("X-Forwarded-Host", "evil.test")];
-println!("poison_blocked={}", has_poisoning_header(&req));
+let incoming_headers = [("Host", "example.com"), ("X-Forwarded-Host", "evil.test")];
+println!("poison_blocked={}", has_poisoning_header(&incoming_headers));
 // poison_blocked=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. نُعرّف قائمة الترويسات الخطرة التي كثيرًا ما تُستخدم لتسميم الروابط داخل الصفحات المخزّنة.
-2. نطابق أسماء الترويسات دون حساسية لحالة الأحرف (`eq_ignore_ascii_case`) وبصفر تخصيص.
-3. النتيجة `poison_blocked=true` توقف الطلب المشبوه عند الحافة قبل أن يلوّث النسخة المخزّنة.
+**لماذا نرفض الترويسات غير المدرجة في المفتاح عند الحافة؟**
+لأن مطابقة أسماء الترويسات بـ `eq_ignore_ascii_case` (بصفر تخصيص) توقف ترويسات مثل `X-Forwarded-Host` قبل أن تصل إلى الأصل وتحقن روابط مزوّرة داخل استجابة ستُخزّن وتُقدَّم لجميع الزوار لاحقًا.
 
 ### خطأ قريب
 
-إهمال `is_private == true` يؤدي إلى تخزين بيانات مستخدم في الحافة وتسريبها لمستخدمين آخرين:
+إهمال توجيه `Cache-Control: no-store` أو علامة الخصوصية يؤدي إلى تخزين بيانات حساب مستخدم في الحافة المشتركة وتسريبها لمستخدمين آخرين:
 
 ```rust
-// ❌ [runtime] تجاهل علم الخصوصية يسمح بتخزين استجابة خاصة في الحافة المشتركة
-fn decide_cdn_buggy(age: u32, max_age: u32, _is_private: bool) -> &'static str {
-    if age < max_age { "fresh" } else { "origin" }
+// ❌ [runtime] تجاهل علامة no-store يسمح بتخزين استجابة حساسة في الحافة المشتركة
+fn should_store_in_cdn_buggy(status_code: u16, _no_store: bool) -> bool {
+    status_code == 200
 }
-let decision = decide_cdn_buggy(10, 60, true);
-assert_eq!(decision, "bypass", "تسريب استجابة خاصة عبر الحافة!");
+let stored = should_store_in_cdn_buggy(200, true);
+assert!(!stored, "لا يجوز تخزين استجابة تحمل Cache-Control: no-store في الحافة!");
 ```
 
 **لماذا فشل هذا الكود؟**
-تجاهلت الدالة علم الخصوصية `_is_private` وفحصت فقط `age < max_age`، فأعادت `"fresh"` لاستجابة شخصية (`Cache-Control: private`) بدل تجاوز التخزين المؤقت (`"bypass"`). في عقدة `CDN` مشتركة يعني ذلك تسليم بيانات مستخدم (مثل ترويسة جلسة أو رصيد حساب) لمستخدمين آخرين؛ لذا يجب فحص `is_private` قبل أي قرار صلاحية وإغلاق المسار على `"bypass"` فورًا.
+اكتفت الدالة بفحص رمز الاستجابة `200` وتجاهلت علم `_no_store`، فأذنت بتخزين استجابة حساسة داخل ذاكرة الحافة المشتركة. في عقدة `CDN` تخدم آلاف المستخدمين يعني ذلك تسريب بيانات شخصية (مثل تفاصيل الفواتير أو رموز الجلسة)؛ لذا يجب فحص `private` و`no-store` قبل أي قرار تخزين وإغلاق المسار على تجاوز التخزين فورًا.
 
 ---
 
@@ -245,20 +264,26 @@ assert_eq!(decision, "bypass", "تسريب استجابة خاصة عبر الح
 
 ## توقّع النتيجة
 
-عندما يكون `age == max_age` بالضبط (`60` ثانية) ونافذة `stale-while-revalidate` هي `120` ثانية، هل تقع الاستجابة داخل نافذة التحديث الخلفي؟
+أرسل متصفح قديم ترويسة `Accept-Encoding: gzip, br;q=0.000` إلى عقدة `CDN` تطبّق تفاوض `RFC 9110`. ما الترميز الذي ستختاره الشيفرة التالية، ولماذا؟
 
 ```rust
-let age = 60u32;
-let max_age = 60u32;
-let swr = 120u32;
-let is_swr = age >= max_age && age < max_age.saturating_add(swr);
-println!("swr={is_swr}");
+let header = "gzip, br;q=0.000";
+let brotli_allowed = header.split(',').any(|item| {
+    let mut parts = item.split(';');
+    let token = parts.next().unwrap_or("").trim();
+    let q_zero = parts.any(|param| {
+        let trimmed = param.trim();
+        trimmed.eq_ignore_ascii_case("q=0") || trimmed.eq_ignore_ascii_case("q=0.000")
+    });
+    token.eq_ignore_ascii_case("br") && !q_zero
+});
+println!("brotli_allowed={brotli_allowed}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `swr=true`؛ فعند `age == max_age` تصبح النسخة غير طازجة (`age < max_age` خاطئة)، لكنها تقع داخل نافذة `stale-while-revalidate` (`60 < 180`)، فتُقدَّم النسخة القديمة لحظيًا مع إطلاق تحديث خلفي واحد للأصل.
+تطبع `brotli_allowed=false`؛ لأن `q=0.000` وفق `RFC 9110` §12.4.2 يعني رفض العميل الصريح لترميز `br`، فتتراجع الحافة إلى `gzip` أو `identity` بدل إرسال جسم مضغوط بـ `br` لا يستطيع العميل فكّ ضغطه.
 
 </details>
 
