@@ -73,21 +73,21 @@ pub enum Role {
     Follower,
     Candidate,
 }
-pub struct Node {
-    pub term: u64,
-    pub role: Role,
-    pub deadline: u64,
-}
-pub fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bool {
-    let true = req_term >= n.term else { return false };
-    (n.term, n.role, n.deadline) = (req_term, Role::Follower, now + 15);
+pub fn on_append_req(
+    term: &mut u64, role: &mut Role, deadline: &mut u64,
+    req_term: u64, prev_ok: bool, now: u64,
+) -> bool {
+    if req_term < *term {
+        return false;
+    }
+    (*term, *role, *deadline) = (req_term, Role::Follower, now + 15);
     prev_ok
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. إذا وصلت رسالة تحمل `req_term < n.term` يفشل الشرط `let true = req_term >= n.term else { return false };` وتُرفض الرسالة فورًا دون المساس بدور العقدة أو مهلتها.
-2. إذا كان `req_term >= n.term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `n.term` ومهلة الانتخاب `n.deadline = now + 15`، ثم تعيد الدالة `prev_ok`.
+1. إذا وصلت رسالة تحمل `req_term < *term` يتحقق الشرط `if req_term < *term` وتُرفض الرسالة فورًا بإعادة `false` دون المساس بدور العقدة أو مهلتها.
+2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تعيد الدالة `prev_ok`.
 
 ---
 

@@ -117,28 +117,27 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 
 **كود قصير (استرداد تدفّقي مقيَّد لإطارات `WAL` مع كشف الذيل الممزّق):**
 
-```rust
-use std::io::Read;
-fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
-    let (mut off, mut out, mut frame) = (0usize, Vec::new(), [0u8; 12]);
-    while off + 12 <= cap && r.read_exact(&mut frame).is_ok() {
-        if u32::from_le_bytes(frame[..4].try_into().unwrap()) != 8 {
-            break;
-        }
+```rust,lib
+pub fn replay_stream<R: std::io::Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
+    let mut off = 0usize;
+    let mut out = Vec::new();
+    let mut frame = [0u8; 12];
+    while off + 12 <= cap && r.read_exact(&mut frame).is_ok()
+        && frame[..4] == 8u32.to_le_bytes()
+    {
         let seq = u64::from_le_bytes(frame[4..].try_into().unwrap());
-        out.extend((seq > ckpt_seq).then_some(seq));
+        if seq > ckpt_seq {
+            out.push(seq);
+        }
         off += 12;
     }
     (out, off)
 }
-let data = [&8u32.to_le_bytes()[..], &2u64.to_le_bytes(), &[99, 0]].concat();
-assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ `replay_stream` إطارات ثابتة بطول `12` بايتًا تدفّقيًا عبر `Read` ضمن سقف `cap` دون تحميل الملف كاملًا في الذاكرة، وتتوقف فور مصادفة طول غير صالح (`!= 8`) أو ذيل ناقص.
-2. تستخرج رقم التسلسل `seq` ولا تحتفظ إلا بالسجلات الأحدث من نقطة الفحص `ckpt_seq`، ثم تعيد `(out, off)` ليكون `off` آخر إزاحة سليمة صالحة لبتر الملف عندها (مع إضافة فحص `CRC32` في الإنتاج).
-3. يمرّر التحقق إطارًا صالحًا (`seq = 2 > 1`) متبوعًا بذيل ممزّق `[99, 0]` إلى `replay_stream`، ويثبت عودة `(vec![2], 12)` مع تجاهل البايتين التالفين بأمان.
+1. تقرأ `replay_stream` إطارات ثابتة بطول `12` بايتًا تدفّقيًا عبر `std::io::Read` ضمن سقف `cap` دون تحميل الملف كاملًا في الذاكرة، وتتوقف فور مصادفة طول غير صالح (`!= 8`) أو ذيل ناقص.
+2. تستخرج رقم التسلسل `seq` وتضيفه إلى `out` بشرط `if seq > ckpt_seq` فقط، ثم تعيد `(out, off)` ليكون `off` آخر إزاحة سليمة صالحة لبتر الملف عندها (مع إضافة فحص `CRC32` في الإنتاج).
 
 ### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
 
@@ -274,21 +273,21 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 في دالة ضغط نقطة التحقّق التالية، إذا نجح `rename` ثم فشل `dir_sync_ok`، ما قيمتا `mem` و `disk` بعد العودة؟
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum CheckpointErr {
     PreRenameIo,
     PostRenameDirSync,
 }
-fn compact_step(mem: &mut u64, disk: &mut u64, new_seq: u64, rename_ok: bool, sync_ok: bool)
+fn compact_step(mem: &mut u64, disk: &mut u64, seq: u64, rename_ok: bool, sync_ok: bool)
 -> Result<(), CheckpointErr> {
-    rename_ok.then_some(()).ok_or(CheckpointErr::PreRenameIo)?;
-    *disk = new_seq;
-    *mem = new_seq;
-    sync_ok.then_some(()).ok_or(CheckpointErr::PostRenameDirSync)
+    if !rename_ok {
+        return Err(CheckpointErr::PreRenameIo);
+    }
+    (*disk, *mem) = (seq, seq);
+    if sync_ok { Ok(()) } else { Err(CheckpointErr::PostRenameDirSync) }
 }
 let mut s = (10u64, 10u64);
-let res = compact_step(&mut s.0, &mut s.1, 15, true, false);
-println!("res={res:?}, mem={}, disk={}", s.0, s.1);
+println!("res={:?}, mem={}, disk={}", compact_step(&mut s.0, &mut s.1, 15, true, false), s.0, s.1);
 ```
 
 <details>

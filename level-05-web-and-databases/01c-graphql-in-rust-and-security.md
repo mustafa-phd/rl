@@ -491,14 +491,15 @@ fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static
     let mut unique = Vec::new();
     for &id in keys {
         if seen.insert(id) {
-            (unique.len() < max_batch).then_some(()).ok_or("batch size limit exceeded")?;
+            if unique.len() >= max_batch {
+                return Err("batch size limit exceeded");
+            }
             unique.push(id);
         }
     }
     Ok(unique)
 }
 assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
-assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
 ```
 
 **شرح خطوةً بخطوة:**

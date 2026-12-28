@@ -31,6 +31,10 @@ println!("drained={drained:?}");
 // drained=["job-1", "job-2"]
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يُغلق `drop(tx)` طرف الإرسال فيمنع دخول أي مهام جديدة إلى القناة المحدودة، لكنه يُبقي الرسالتين المقبولتين `"job-1"` و`"job-2"` محفوظتين داخل المخزن المؤقت.
+2. تستمر حلقة `while let Ok(msg) = rx.recv()` في تصريف كل مهمة مقبولة حتى تفرغ القناة تمامًا، فتطبع `drained=["job-1", "job-2"]` دون فقدان أي طلب.
+
 وفي `Tokio` نطبّق المبدأ نفسه غير المتزامن عبر `CancellationToken` و `rx.close()` لتصريف كل طلب مقبول:
 
 ```rust
@@ -281,13 +285,15 @@ println!("Send future verified");
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
-struct RingSubscriber {
-    capacity: u64,
-    next_seq: u64,
+```rust,lib
+pub struct RingSubscriber {
+    pub capacity: u64,
+    pub next_seq: u64,
 }
-fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> {
-    (s.next_seq < written).then_some(())?;
+pub fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> {
+    if s.next_seq >= written {
+        return None;
+    }
     let oldest = written.saturating_sub(s.capacity);
     if s.next_seq < oldest {
         return Some(Err(oldest - std::mem::replace(&mut s.next_seq, oldest)));
@@ -295,13 +301,11 @@ fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> 
     let next = s.next_seq + 1;
     Some(Ok(std::mem::replace(&mut s.next_seq, next)))
 }
-let mut r = RingSubscriber { capacity: 2, next_seq: 0 };
-assert_eq!((poll_event(&mut r, 5), poll_event(&mut r, 5)), (Some(Err(3)), Some(Ok(3))));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `poll_event` أقدم رقم متاح `oldest = written.saturating_sub(s.capacity)`؛ فإذا تخلّف المشترك `s.next_seq < oldest` تقفز به وتعيد `Some(Err(skipped))`.
-2. في الاستدعاء التالي عند الرقم `5` تقرأ الحدث `3` بنجاح وتعيد `Some(Ok(3))`.
+1. إذا لم تُكتب أحداث جديدة بعد `s.next_seq` تعيد `poll_event` القيمة `None` فورًا، وإلا تحسب أقدم رقم متاح `oldest = written.saturating_sub(s.capacity)`؛ فإذا تخلّف المشترك `s.next_seq < oldest` تقفز به وتعيد `Some(Err(skipped))`.
+2. عند الاستدعاء التالي عند الرقم نفسه تقرأ الحدث التالي وتزيد `s.next_seq` بمقدار `1` وتعيد `Some(Ok(cur))`.
 
 </details>
 

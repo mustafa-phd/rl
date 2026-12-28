@@ -255,19 +255,19 @@ impl Parse for RouteTable {
 
 ```rust
 // [خارجي: proc-macro = true مع syn و quote]
-pub struct RouteEntry {
-    pub method: syn::Ident,
-    pub path: syn::LitStr,
-    pub handler: syn::Ident,
-}
-pub fn build_route_arm(e: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> {
-    let (m, p, h) = (e.method.to_string(), &e.path, &e.handler);
+pub fn build_route_arm(
+    method: &syn::Ident,
+    path: &syn::LitStr,
+    handler: &syn::Ident,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let m = method.to_string();
     if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-        return Err(syn::Error::new_spanned(&e.method, "طريقة غير مدعومة"));
+        return Err(syn::Error::new_spanned(method, "طريقة غير مدعومة"));
     }
-    e.path.value().starts_with('/').then_some(())
-        .ok_or_else(|| syn::Error::new_spanned(&e.path, "bad /"))?;
-    Ok(quote::quote! { (#m, #p) => ::core::option::Option::Some(#h), })
+    if !path.value().starts_with('/') {
+        return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
+    }
+    Ok(quote::quote! { (#m, #path) => ::core::option::Option::Some(#handler), })
 }
 ```
 

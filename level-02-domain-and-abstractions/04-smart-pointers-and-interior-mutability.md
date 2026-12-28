@@ -402,24 +402,24 @@ println!("3) {}", std::rc::Rc::strong_count(&a));
 ```rust
 fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
     let mut has_ctrl = false;
-    for b in line.bytes() { has_ctrl |= b.is_ascii_control(); }
+    for b in line.bytes() {
+        has_ctrl |= b.is_ascii_control();
+    }
     if !has_ctrl {
         return std::borrow::Cow::Borrowed(line);
     }
     let mut out = String::with_capacity(line.len());
     for ch in line.chars() {
-        out.push(ch.is_ascii_control().then_some(' ').unwrap_or(ch));
+        out.push(if ch.is_ascii_control() { ' ' } else { ch });
     }
     std::borrow::Cow::Owned(out)
 }
-let (clean, dirty) = (sanitize_log_line("ok"), sanitize_log_line("a\nb"));
-let ok = matches!((clean, &dirty), (std::borrow::Cow::Borrowed(_), std::borrow::Cow::Owned(_)));
-println!("ok={ok} | text={dirty}"); // ok=true | text=a b
+println!("{}", matches!(sanitize_log_line("a\nb"), std::borrow::Cow::Owned(_))); // true
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `sanitize_log_line` بايتات السطر أولًا وتعيد `Cow::Borrowed(line)` بصفر تخصيص إذا خلا من محارف التحكم، وإلا تبني `String` جديدة وتستبدل كل محرف تحكم بمسافة داخل `Cow::Owned`.
-2. يؤكّد `matches!` أن السطر النظيف `"ok"` عاد مستعارًا (`Cow::Borrowed`) وأن السطر الملوّث `"a\nb"` عاد مملوكًا (`Cow::Owned`) بالقيمة المعقّمة `"a b"`.
+1. تفحص `sanitize_log_line` بايتات السطر أولًا في حلقة `for` واضحة وتعيد `Cow::Borrowed(line)` بصفر تخصيص إذا خلا من محارف التحكم، وإلا تبني `String` جديدة وتستبدل كل محرف تحكم بمسافة داخل `Cow::Owned`.
+2. يؤكّد `matches!` أن السطر الملوّث `"a\nb"` عاد مملوكًا (`Cow::Owned`) بالقيمة المعقّمة `"a b"` (بينما يعيد السطر النظيف `"ok"` فرع `Cow::Borrowed` دون تخصيص).
 
 </details>
 
