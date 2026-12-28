@@ -28,10 +28,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمرّر `black_box(&data)` المدخل عبر حاجز تحسين مبهم، وتستخدم الحلقة `wrapping_mul` و`wrapping_add` لتفادي `panic!` الفيضان في وضع `debug`.
-2. يمنع `black_box(total)` المحسّن من إسقاط الناتج باعتباره غير مستخدم، ثم يحسب `start.elapsed()` الزمن الفعلي ويطبع النتيجة `333383335000`.
-3. بعد ضمان قياس صادق، ننتقل إلى منهجية `TMA` لنعرف *لماذا* تبطؤ الحلقة على المعالج الفعلي.
+يحجب `black_box(&data)` المدخل ويحجب `black_box(total)` الناتج عن محسّن LLVM، فيمنع طيّ الثوابت وحذف الشيفرة الميتة بينما تمنع `wrapping_mul` و`wrapping_add` ذعر الفيضان في وضع `debug`. وبعد ضمان قياس صادق، ننتقل إلى منهجية `TMA` لنعرف *لماذا* تبطؤ الحلقة على المعالج الفعلي.
 
 ## 1. منهجية التحليل من الأعلى للأسفل (Top-Down — `TMA`): كيف يضيع وقت المعالج؟
 
@@ -93,25 +90,28 @@ fn main() {
 ```rust
 #![forbid(unsafe_code)]
 use std::{hint::black_box, time::Instant};
-fn median_ns<R, F: FnMut() -> R>(warmup: u32, samples: usize, mut f: F) -> u128 {
-    (0..warmup).for_each(|_| drop(f()));
-    let mut times: Vec<u128> = (0..samples).map(|_| {
-        let t0 = Instant::now();
-        let _ = f();
-        t0.elapsed().as_nanos()
-    }).collect();
+
+fn median_ns<R, F: FnMut() -> R>(warmup: u32, samples: usize, mut op: F) -> u128 {
+    for _ in 0..warmup {
+        let _ = op();
+    }
+    let mut times: Vec<u128> = (0..samples)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = op();
+            start.elapsed().as_nanos()
+        })
+        .collect();
     times.sort_unstable();
     times[times.len() / 2]
 }
+
 let data: Vec<u64> = (1..=4_096).collect();
-let med = median_ns(5, 15, || black_box(black_box(&data).iter().sum::<u64>()));
-assert!(med < 10_000_000);
+let median = median_ns(5, 15, || black_box(black_box(&data).iter().sum::<u64>()));
+assert!(median < 10_000_000);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقبل `median_ns<F: FnMut()>` الإغلاق بتعميم ساكن (دون `vtable`) وتنفّذه `warmup` مرة لتسخين الذاكرة المخبأة ومتنبّئ التفرّعات.
-2. تجمع `samples` عينة زمنية بالنانوثانية وتفرزها بـ `sort_unstable()` ثم تعيد الوسيط `times[times.len() / 2]`.
-3. يحمي `black_box` كلًا من المدخل `&data` والمجموع الناتج من الحذف أو التبسيط وقت الترجمة.
+تستخدم `median_ns<R, F: FnMut() -> R>` التعميم الساكن ليُضمّن الإغلاق بلا قفزة `vtable`، وتسخّن الذاكرة المخبأة ومتنبّئ التفرعات قبل أخذ العينات، ثم تختار الوسيط بعد `sort_unstable()` حتى لا تُشوّه مقاطعة نظام عابرة النتيجة، فيما يمنع `black_box` طيّ المدخل أو حذف المجموع.
 
 ### قياس إحصائي احترافي بـ `criterion` وأدوات التحليل على Linux
 
@@ -136,10 +136,7 @@ criterion_group!(benches, bench_sum);
 criterion_main!(benches);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحضّر `bench_sum` مصفوفة الاختبار `data` مرة واحدة خارج حلقة `b.iter(...)` حتى لا يدخل زمن التهيئة في القياس.
-2. يمرّر `black_box(&data)` المدخل عبر حاجز تحسين مبهم في كل دورة قياس.
-3. يربط ماكرو `criterion_group!` و`criterion_main!` الدالة بـ `cargo bench` لإصدار تقرير إحصائي كامل.
+تُجهّز `bench_sum` مصفوفة الاختبار `data` مرة واحدة خارج `b.iter(...)` كي لا يختلط زمن التهيئة بزمن الحساب، ويحمي `black_box(&data)` المدخل من الطيّ في كل دورة بينما يتولى `criterion_group!` و`criterion_main!` تشغيل التقرير الإحصائي عبر `cargo bench`.
 
 وبعد تثبيت القياس الميكروي عبر `criterion`، ابدأ في Linux بأمرين أساسيين لتحديد الدالة الأثقل وقياس عدّادات العتاد (`cargo flamegraph` و`perf stat`) بعد تفعيل رموز التصحيح في ملف `profiling` (أما أوامر التحليل المتقدمة مثل `TopdownL1` و`force-frame-pointers` و`cargo asm` و`llvm-mca` و`samply` و`cachegrind` فستجدها مفصّلةً في الملحق أدناه):
 
@@ -254,8 +251,10 @@ fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
         return None;
     }
     samples.sort_unstable();
-    Some(samples[(samples.len() * 99).div_ceil(100).saturating_sub(1)])
+    let idx = (samples.len() * 99).div_ceil(100).saturating_sub(1);
+    Some(samples[idx])
 }
+
 assert_eq!(p99_latency_ns(&mut []), None);
 let mut samples = vec![1_000u64; 98];
 samples.extend([500_000, 600_000]); // 2% عينات ذيل مرتفعة
@@ -266,9 +265,7 @@ println!("mean={mean} ns, p99={p99} ns");
 // mean=11980 ns, p99=500000 ns
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `p99_latency_ns` الشريحة الفارغة بـ `None`، ثم تفرز العيّنات بـ `sort_unstable()` وتحسب فهرس المئين 99 عبر `(samples.len() * 99).div_ceil(100).saturating_sub(1)`.
-2. تُثبت `assert!` أن `p99` (`500000 ns`) يكشف ذيل الكمون المرتفع الذي يُخفيه المتوسط الحسابي (`11980 ns`).
+تحمي القاعدة المبكرة الشريحة الفارغة بـ `None`، ثم يحسب `div_ceil(100).saturating_sub(1)` رتبة المئين 99 دون تجاوز الحدود بعد `sort_unstable()`؛ وبذلك يكشف `p99` (`500000 ns`) قفزة الذيل التي يُخفيها المتوسط الحسابي (`11980 ns`).
 
 </details>
 
@@ -352,10 +349,7 @@ fn profile_heap_allocations() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفعّل `#[cfg(feature = "dhat-heap")]` المخصّص `dhat::Alloc` وحارس `Profiler::new_heap()` أثناء جلسات التنميط فقط بلا أي عبء على ثنائي الإنتاج.
-2. يسجّل `dhat` كل تخصيص ناتج عن `format!("req-{i}")` مع مكدّس الاستدعاء وذروة الذاكرة اللحظية، ثم يحفظ التقرير في `dhat-heap.json` تلقائيًا عند `Drop`.
-3. يمنع `black_box(&out)` المحسّن من حذف المتجه قبل انتهاء الدالة.
+يعزل `#[cfg(feature = "dhat-heap")]` مخصّص `dhat::Alloc` وحارس `Profiler::new_heap()` في جلسات التنميط فقط بلا أي عبء على ثنائي الإنتاج، فيلتقط كل تخصيص ناتج عن `format!("req-{i}")` وذروة الذاكرة ثم يكتب `dhat-heap.json` عند `Drop`، بينما يمنع `black_box(&out)` حذف المتجه قبل القياس.
 
 ### 5. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
 

@@ -29,10 +29,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحجز `String::with_capacity(32)` المخزن مرة واحدة خارج الحلقة، وتُصفّر `scratch.clear()` الطول (`len = 0`) مع إبقاء السعة كما هي.
-2. يكتب ماكرو `write!` (عبر سمة `std::fmt::Write`) النص مباشرةً في المخزن نفسه دون أي تخصيص جديد، ويؤكد `assert_eq!` ثبات السعة `32`.
-3. الآن نضيف الأداة الثانية لتصفير التخصيصات: الاستعارة المشروطة عبر `Cow<'_, str>`.
+يحجز `String::with_capacity(32)` المخزن مرة واحدة قبل الحلقة، وتُصفّر `scratch.clear()` الطول مع الإبقاء على السعة المحجوزة ليكتب `write!` مباشرةً في الذاكرة نفسها دون أي تخصيص جديد (`cap == 32`). الآن نضيف الأداة الثانية لتصفير التخصيصات: الاستعارة المشروطة عبر `Cow<'_, str>`.
 
 ## 1. الاستعارة المشروطة عبر `Cow<'_, str>` وسمة `ToOwned`
 
@@ -74,10 +71,9 @@ pub fn normalize_path(path: &str) -> Cow<'_, str> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفحص `path.contains("//")` المسار الشائع ويعيد `Cow::Borrowed(path)` بصفر تخصيص ونسخ (بما في ذلك `"/"` و `"/api/v1/health"`).
-2. عند وجود `//` يدمج العلم `prev_slash` كل الشرطات المتتالية في شرطة واحدة داخل `String::with_capacity(path.len())`، فيُعيد `"/"` للمسار `"//"` بدل الخطأ الشائع الذي يُفرغ المسار إلى `""` عند استخدام `split('/').filter(...)`.
-3. يتعامل المستدعي مع الحالتين كـ `&str` موحّد عبر `Deref<Target = str>` (راجع التنفيذ المرجعي واختباراته في [`examples/level-08-performance/src/lib.rs`](../examples/level-08-performance/src/lib.rs)).
+يختصر الشرط `path.contains("//")` المسار الشائع إلى `Cow::Borrowed(path)` بصفر تخصيص ونسخ (بما في ذلك `"/"` و `"/api/v1/health"`).
+
+وعند وجود شرطات مكررة يدمجها العلم `prev_slash` داخل `String::with_capacity(path.len())` فيُبقي `"//"` مسارًا جذريًا `"/"` بدل إفراغه إلى `""` كما يحدث مع `split('/').filter(...)`؛ ويتعامل المستدعي مع الحالتين كـ `&str` واحد عبر `Deref<Target = str>` (راجع التنفيذ المرجعي واختباراته في [`examples/level-08-performance/src/lib.rs`](../examples/level-08-performance/src/lib.rs)).
 
 ### ب. إعادة استخدام مخزن `String` واحد عبر `clear()` و`std::fmt::Write`
 
@@ -103,10 +99,7 @@ println!("zero-alloc hot path verified");
 // zero-alloc hot path verified
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحجز `String::with_capacity(64)` مرة واحدة قبل دخول الحلقة.
-2. يُصفّر `scratch.clear()` الطول فقط ويبقي السعة المحجوزة، ثم يكتب `write!` المعرّف مباشرةً فيها.
-3. نجمع الأطوال بصفر تخصيصات داخل الحلقة فيطبع `zero-alloc hot path verified`.
+تُبقي `scratch.clear()` سعة `String::with_capacity(64)` محجوزة عبر جميع دورات الحلقة بينما يكتب `write!` كل معرّف مباشرةً فيها، فتُنجَز الدفعة كاملةً بصفر تخصيصات كومة داخل المسار الساخن.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs):
 > ```bash
@@ -163,49 +156,41 @@ for i in 0..3 {
 
 **التشبيه:** **`StackBuf<const N>`** يشبه **مفكرة جيب بحجم ثابت `N` ورقة**: سريعة جدًا لأنها في يدك مباشرةً (المكدّس) ولا تحتاج الذهاب للمستودع (الكومة)، وتعيد خطأ فوريًا عند الامتلاء؛ ويتوقف التشبيه عند الأحجام الكبيرة (عشرات الكيلوبايت) حيث يهدّد المكدّس بـ `Stack Overflow`.
 
-```rust,lib
-pub struct StackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-impl<const N: usize> StackBuf<N> {
-    pub fn push_str(&mut self, s: &str) -> bool {
-        let b = s.as_bytes();
-        if self.len + b.len() > N {
-            return false;
-        }
-        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
-        self.len += b.len();
-        true
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يثبّت الثابت المعمّم `const N: usize` حجم المصفوفة `[u8; N]` على المكدّس وقت الترجمة.
-2. تفحص `push_str` السعة ثم تنسخ البايتات وتزيد `self.len` بصفر تخصيصات Heap.
-
-ولقراءة الجزء المكتوب فقط كشريحة نصية `&str` نضيف الدالة **`as_str(&self) -> &str`** *(التنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه)*:
-
 ```rust
+#![forbid(unsafe_code)]
+
 struct StackBuf<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
+
 impl<const N: usize> StackBuf<N> {
+    const fn new() -> Self {
+        Self { buf: [0u8; N], len: 0 }
+    }
+
+    fn push_str(&mut self, text: &str) -> bool {
+        let bytes = text.as_bytes();
+        if self.len + bytes.len() > N {
+            return false;
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        true
+    }
+
     fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len]).unwrap()
+        std::str::from_utf8(&self.buf[..self.len]).expect("push_str only writes valid UTF-8")
     }
 }
-let mut buf = [0u8; 32];
-buf[..9].copy_from_slice(b"req:42:ok");
-let key = StackBuf { buf, len: 9 };
+
+let mut key = StackBuf::<32>::new();
+assert!(key.push_str("req:42:"));
+assert!(key.push_str("ok"));
 assert_eq!(key.as_str(), "req:42:ok");
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `std::str::from_utf8(&self.buf[..self.len])` صلاحية البايتات المكتوبة فقط على المكدّس.
-2. تُعيد `as_str()` شريحة `&str` للجزء المكتوب فقط `..self.len` بصفر تخصيصات كومة.
+يثبّت الثابت المعمّم `const N: usize` مصفوفة `[u8; N]` على المكدّس وقت الترجمة، فتنسخ `push_str` البايتات داخل السعة المتاحة بصفر تخصيصات كومة، بينما تقرأ `as_str()` الشريحة المكتوبة فقط `&self.buf[..self.len]` كـ `&str` صالح *(والتنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه)*.
 
 ### ب. مخصّص الساحة (`BumpArena`): تخصيص متزامن عبر `&self` وإعادة ضبط عبر `&mut self`
 
@@ -231,10 +216,10 @@ fn demo_bump_arena() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. **`&self` في `alloc` و`alloc_bytes`:** يسمح بوجود مراجع حصرية متزامنة (`a` و`b` و`raw`) من نفس الساحة؛ لأن كل تخصيص يقتطع نطاقًا منفصلًا عبر `NonNull<u8>` و`Cell<usize>` دون إعادة وسم المخزن الكامل (`Stacked Borrows` / `Tree Borrows`)، كما يُبقي `Cell` الساحة `!Sync` لمنع سباق البيانات.
-2. **محاذاة العنوان الفعلي وحماية الفيضان:** تحسب الساحة حشو المحاذاة عبر `align_offset` على عنوان الذاكرة الحقيقي مع `checked_add` وفحص `is_power_of_two()`، وتتعامل مع الأنواع عديمة الحجم دون استهلاك أي بايت.
-3. **منع تسريب الهدّامات و`Use-After-Reset`:** يقيّد `T: Copy` التخصيص بأنواع لا تملك `Drop`، بينما يشترط `reset(&mut self)` مرجعًا حصريًا فيرفض المترجم استدعاءه ما دام أي مرجع مخصّص حيًّا (`E0502`). *(التنفيذ الذاتي الكامل موجود في الملحق أدناه).*
+تعمل سلامة `BumpArena` على ثلاثة ثوابت متكاملة:
+- **`&self` في `alloc` و`alloc_bytes`:** يسمح بوجود مراجع حصرية متزامنة (`a` و`b` و`raw`) من الساحة نفسها لأن كل تخصيص يقتطع نطاقًا منفصلًا عبر `NonNull<u8>` و`Cell<usize>` دون إعادة وسم المخزن الكامل (`Stacked Borrows` / `Tree Borrows`)، كما يُبقي `Cell` الساحة `!Sync` لمنع سباق البيانات.
+- **محاذاة العنوان الفعلي وحماية الفيضان:** تحسب الساحة حشو المحاذاة عبر `align_offset` على عنوان الذاكرة الحقيقي مع `checked_add` وفحص `is_power_of_two()`، وتتعامل مع الأنواع عديمة الحجم دون استهلاك أي بايت.
+- **منع تسريب الهدّامات و`Use-After-Reset`:** يقيّد `T: Copy` التخصيص بأنواع بلا `Drop`، بينما يشترط `reset(&mut self)` مرجعًا حصريًا فيرفض المترجم استدعاءه ما دام أي مرجع مخصّص حيًّا (`E0502`). *(التنفيذ الذاتي الكامل موجود في الملحق أدناه).*
 
 > **تطبيق مرجعي كامل:** راجع تنفيذ `BumpArena` و`alloc` و`alloc_bytes` و`reset` واختباراته في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs).
 
@@ -264,10 +249,7 @@ println!("kind={:?}", err.kind());
 // kind=InvalidData
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُعيد الشرط الأول `io::Error::from(ErrorKind::InvalidInput)` بصفر تخصيصات كومة عند تمرير حدّ صفري غير صالح.
-2. يُعيد الشرط الثاني `io::Error::from(ErrorKind::InvalidData)` فور تجاوز الطول دون استدعاء `format!` أو تغليف نص خطأ داخل `Box`.
-3. يحافظ هذا النمط على دقة `ErrorKind` مع صفر تخصيصات في مسارات الرفض (كما في [`examples/bounded-io-primitives/src/lib.rs`](../examples/bounded-io-primitives/src/lib.rs) و [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs)).
+تُعيد `io::Error::from(ErrorKind::...)` نوع الخطأ الدقيق (`InvalidInput` أو `InvalidData`) مضمّنًا دون أي `format!` أو `Box` على الكومة، فيبقى مسار الرفض حصينًا ضد تضخيم الذاكرة تحت الإغراق (كما في [`examples/bounded-io-primitives/src/lib.rs`](../examples/bounded-io-primitives/src/lib.rs) و [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs)).
 
 ### د. حراسة ميزانية التخصيص الحتمية (`Allocation Budgets`) عبر `CountingAllocator`
 
@@ -291,10 +273,9 @@ println!("len={} cap={} reallocs=0", page.len(), page.capacity());
 // len=5 cap=5 reallocs=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحسب `build_exact_page` الطول الفعلي `take` ويحجز `Vec::with_capacity(take)` مرّةً واحدةً؛ فتتطابق السعة مع الطول دون أي توسعة أو نسخ إضافي (`reallocs = 0`).
-2. توفّر حزمة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` ودوال `assert_zero_allocs` و`assert_max_allocs` مع فرق `AllocDelta` لفرض سقوف تخصيص حتمية عبر كل حزمة في `examples/`، بينما تولّد [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) مدخلات قياس حتمية قابلة للتكرار في `level-08-performance`.
-3. عزل اختبارات الميزانية في ملف تكامل مستقل (`tests/allocation_budgets.rs`) يبقي حزم `#![no_std]` (مثل `level-10-nostd`) نقيةً وقت الترجمة ويمنع تعارض `#[global_allocator]` مع اختبارات التزامن تحت `loom` في `level-04-loom`.
+تُطابق `Vec::with_capacity(take)` الطول النهائي بدقة فتُلغي أي إعادة تخصيص (`reallocs = 0`).
+
+في مساحة العمل، توفّر [`rl-alloc-counter`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` و`assert_zero_allocs` و`assert_max_allocs` و`AllocDelta`، وتولّد [`rl-test-utils`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) مدخلات قياس حتمية؛ وعزلها في `tests/allocation_budgets.rs` يُبقي حزم `#![no_std]` نقية ويمنع تعارض `#[global_allocator]` مع `loom`.
 
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
 
@@ -326,9 +307,7 @@ fn demo_zero_copy_ecosystem() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يخزّن `CompactString::new("user:42")` النص القصير (`<= 24` بايت) مضمّنًا على المكدّس بصفر تخصيص كومة.
-2. يقصّ `frame.slice(4..)` الحمولة `payload-body` من `Bytes` بتكلفة `O(1)` عبر زيادة العدّاد المرجعي فقط دون نسخ أي بايت، ويلخّص الجدول التالي متى تختار كل تقنية في المسار الساخن:
+يُخزَّن `"user:42"` داخل `CompactString` مضمّنًا على المكدّس (`<= 24` بايت، صفر تخصيص)، ويقصّ `frame.slice(4..)` الحمولة بزمن `O(1)` عبر زيادة العدّاد المرجعي فقط دون نسخ أي بايت؛ ويلخّص الجدول التالي متى تختار كل تقنية في المسار الساخن:
 
 | التقنية | ماذا توفر؟ | البديل البطيء الذي تستبدله |
 | --- | --- | --- |
@@ -394,9 +373,7 @@ append_csv(&mut buf, &[10, 20, 30]);
 assert_eq!((buf.as_str(), buf.capacity()), ("10,20,30", initial_cap));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تصفّر `buf.clear()` طول السلسلة مع الحفاظ على سعتها المحجوزة (`initial_cap`)، ثم تكتب العناصر مفصولةً بفاصلة عبر `write!(buf, "{n}")`.
-2. تؤكّد `assert_eq!` أن النتيجة `"10,20,30"` كُتبت دون أي إعادة تخصيص (`buf.capacity() == initial_cap`).
+تُصفّر `buf.clear()` الطول مع الإبقاء على `initial_cap` محجوزًا، وتكتب `write!(buf, "{n}")` العناصر مباشرةً في المخزن نفسه فتثبت `assert_eq!` إنتاج `"10,20,30"` دون أي إعادة تخصيص.
 
 </details>
 
@@ -429,10 +406,7 @@ println!("zeroized {} bytes safely", secret_buf.len());
 // zeroized 24 bytes safely
 ```
 
-**شرح خطوةً بخطوة:**
-1. تكتب `write_volatile(slot, 0)` الصفر في كل بايت من `buf` بشكل إلزامي لا يستطيع محسّن `LLVM DSE` حذفه.
-2. يمنع حاجز `compiler_fence(Ordering::SeqCst)` إعادة ترتيب التصفير مع بقية التعليمات المحيطة.
-3. تثبت `assert!` تصفير البايتات الـ `24` بالكامل بأمان وتحت فحص مُفسّر Rust الرسمي لكشف السلوك غير المعرّف (`Miri`).
+تفرض `write_volatile` كتابة الصفر في كل بايت بحيث يعجز `LLVM DSE` عن حذفها، ويمنع `compiler_fence(Ordering::SeqCst)` إعادة ترتيب التصفير مع التعليمات المحيطة — مع بقاء الكود سليمًا تمامًا تحت مُفسّر Rust الرسمي لكشف السلوك غير المعرّف (`Miri`).
 
 وفي شيفرة الإنتاج، تختصر حزمة `zeroize` هذا النمط تلقائيًا عند إسقاط المفتاح دون كتابة أي `unsafe` يدوي:
 
@@ -444,9 +418,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 struct SessionKey([u8; 32]);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يولّد الاشتقاق `#[derive(Zeroize, ZeroizeOnDrop)]` دالة `Drop` تصفّر مصفوفة `[u8; 32]` حتميًا عند خروج `SessionKey` من النطاق.
-2. يزيل هذا الاشتقاق الحاجة لكتابة أي شيفرة `unsafe` يدوية في مشروعك مع الحفاظ على ضمانات التصفير.
+يولّد الاشتقاق `#[derive(Zeroize, ZeroizeOnDrop)]` دالة `Drop` تصفّر `[u8; 32]` حتميًا عند خروج `SessionKey` من النطاق دون الحاجة لكتابة أي `unsafe` يدوي.
 
 ### 2. داخل مخصّص الذاكرة: الذاكرة المخبأة المحلية للخيوط (`tcache`) والتجزئة والتحرير العابر للخيوط
 
@@ -478,10 +450,7 @@ let data: Vec<u64> = (1..=100).collect();
 assert_eq!(sum_u64_ilp4(&data), 5050);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسّم `xs.as_chunks::<4>()` الشريحة إلى كتل من `4` عناصر وذيل متبقٍ دون أي فحص حدود داخل الحلقة.
-2. تجمع المجمّعات الأربعة المستقلة (`acc[0]` حتى `acc[3]`) بالتوازي داخل خط أنابيب المعالج (`ILP` — *Instruction-Level Parallelism*) بدل انتظار سلسلة تبعية واحدة.
-3. نجمع الذيل `tail` والمجمّعات الأربعة في النهاية لنحصل على المجموع الدقيق `5050`.
+تُزيل `xs.as_chunks::<4>()` فحوصات الحدود داخل الحلقة، وتكسر المجمّعات الأربعة المستقلة (`acc[0..4]`) سلسلة التبعية المتسلسلة ليُشبع المعالج وحدات الحساب بالتوازي (**`ILP`** — *Instruction-Level Parallelism*) قبل دمجها مع الذيل في النهاية.
 
 - **فكّ الحلقات (`Loop Unrolling`):** يقلّل عبء العدّاد والقفزات، لكن المبالغة فيه (`16×`/`32×`) تُغرق السجلات (`Register Spilling`) وتُخرج الحلقة من `uOp Cache` / `L1 I-Cache` فتحوّلها إلى `Frontend Bound`.
 - **توقّفات تمرير الكتابة إلى القراءة (`Store-to-Load Forwarding Stalls`):** عند قراءة عنوان كُتب لتوّه، يمرّره المعالج من `Store Buffer` خلال ~4–5 دورات؛ لكن القراءة الأعرض من الكتابة السابقة أو المتداخلة جزئيًا (كتابة أربعة `u8` ثم قراءتها كـ `u64`) تُفشل التمرير وتوقف خط الأنابيب **`~10–15+` دورة**. طابق عرض الكتابة مع عرض القراءة دائمًا.
@@ -508,10 +477,7 @@ impl<const N: usize> Write for StackBuf<N> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `write_str` ألا يتجاوز `self.len + s.len()` السعة الثابتة `N` فترجع `Err(fmt::Error)` بأمان عند الامتلاء.
-2. تنسخ البايتات إلى المصفوفة الداخلية `self.buf` على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
-3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!` مباشرةً فوق المخزن المكدّسي بصفر تخصيصات.
+تتحقق `write_str` من السعة الثابتة `N` فتُرجع `Err(fmt::Error)` عند الامتلاء بدل تجاوز الحدود، وتنسخ البايتات إلى المصفوفة المكدّسية لتُتيح استخدام `write!` مباشرةً فوق `StackBuf` بصفر تخصيصات كومة.
 
 ### 5. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة
 
@@ -523,23 +489,23 @@ impl<const N: usize> Write for StackBuf<N> {
 
 ```rust
 #![forbid(unsafe_code)]
-fn next_aligned_range<T>(buf: &[u8], cur: usize) -> Option<(usize, usize)> {
-    let pad = buf.get(cur..)?.as_ptr().align_offset(align_of::<T>());
-    let start = cur.checked_add(pad)?;
+
+fn next_aligned_range<T>(buf: &[u8], cursor: usize) -> Option<(usize, usize)> {
+    let pad = buf.get(cursor..)?.as_ptr().align_offset(align_of::<T>());
+    let start = cursor.checked_add(pad)?;
     let end = start.checked_add(size_of::<T>())?;
     (end <= buf.len()).then_some((start, end))
 }
+
 let buf = [0u8; 64];
-let (s1, e1) = next_aligned_range::<u64>(&buf, 0).unwrap();
-let (s2, e2) = next_aligned_range::<u32>(&buf, e1).unwrap();
-assert_eq!((e1 - s1, e2 - s2), (8, 4));
-println!("ranges=({s1}..{e1}), ({s2}..{e2})");
+let (start1, end1) = next_aligned_range::<u64>(&buf, 0).unwrap();
+let (start2, end2) = next_aligned_range::<u32>(&buf, end1).unwrap();
+assert_eq!((end1 - start1, end2 - start2), (8, 4));
+println!("ranges=({start1}..{end1}), ({start2}..{end2})");
 // ranges=(0..8), (8..12)
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقّق `buf.get(cur..)?` من بقاء الإزاحة ضمن حدود الشريحة بصفر `unsafe`، ثم تحسب `align_offset` حشو المحاذاة الحقيقي مع حماية الفيضان عبر `checked_add`.
-2. تُعيد الدالة نطاقَين منفصلين محاذيَين لـ `u64` ثم `u32` داخل المخزن نفسه دون أي تخصيص.
+تضمن `buf.get(cursor..)?` بقاء الإزاحة داخل الشريحة بصفر `unsafe`، وتحسب `align_offset` الحشو الحقيقي لعنوان الذاكرة مع حماية الفيضان عبر `checked_add`؛ فتنتج نطاقَين محاذيَين ومنفصلَين لـ `u64` ثم `u32`.
 
 والآن نطبّق **`alloc_from`** بواجهة آمنة تقبل `&mut [MaybeUninit<u8>]` فقط وتعيد المرجع الحصري `&mut T` مع بقية الشريحة `rest` لتخصيصات متزامنة سليمة تحت `Miri`:
 
@@ -561,54 +527,50 @@ println!("a={a}, b={b}");
 // a=42, b=7
 ```
 
-**شرح خطوةً بخطوة:**
-1. يقبل التوقيع `&mut [MaybeUninit<u8>]` فقط، فيرفض المترجم (`E0308`) تمرير أي مؤشر خام مثل `NonNull::dangling()`، وترتبط مدة حياة `&mut T` و `rest` تلقائيًا بعمر `buf`.
-2. تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل، فتظل `a` و `b` حيّتين معًا بسلامة كاملة تحت `Stacked/Tree Borrows` في `Miri`، بينما يمنع `T: Copy` تسريب الهدّامات (`Drop`).
+قبول `&mut [MaybeUninit<u8>]` فقط يرفض تمرير أي مؤشر خام مثل `NonNull::dangling()` وقت الترجمة (`E0308`) ويربط عمر `&mut T` و`rest` بعمر `buf`، بينما تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل فتظل `a` و`b` حيّتين معًا بسلامة تامة تحت `Miri`، ويمنع `T: Copy` تسريب الهدّامات.
 
 وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
 
 ```rust
-use std::{alloc::{Layout, alloc, dealloc}, ptr::NonNull};
+use std::{
+    alloc::{Layout, alloc, dealloc},
+    cell::Cell,
+    ptr::NonNull,
+};
+
 struct OwnedArena {
     ptr: NonNull<u8>,
     layout: Layout,
-}
-impl Drop for OwnedArena {
-    fn drop(&mut self) {
-        // SAFETY: نفس المؤشر و`layout` بعد انتهاء كل المراجع.
-        unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
-    }
-}
-let layout = Layout::array::<u8>(64).unwrap();
-// SAFETY: الحجم 64 > 0 ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
-let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
-let _arena = OwnedArena { ptr, layout };
-```
-
-**شرح خطوةً بخطوة:**
-1. يحسب `Layout::array::<u8>(64)` الحجم والمحاذاة بدقة، ثم يحجز `alloc(layout)` الكتلة على الكومة ويثبتها `NonNull::new` ضد المؤشر الصفري داخل `OwnedArena`.
-2. عند خروج `_arena` من النطاق، يستدعي `impl Drop for OwnedArena` دالة `dealloc` بنفس `self.ptr` و`self.layout` تلقائيًا فيغلق أي تسريب للذاكرة.
-
-وعند إضافة مؤشّر موضع `cursor: Cell<usize>`، تضمن دالة `reset(&mut self)` بمرجعها الحصري انتهاء أي استعارة سابقة قبل تصفير المؤشّر:
-
-```rust
-use std::cell::Cell;
-struct ArenaCursor {
     cursor: Cell<usize>,
 }
-impl ArenaCursor {
+
+impl OwnedArena {
+    fn with_capacity(bytes: usize) -> Self {
+        let layout = Layout::array::<u8>(bytes).expect("valid arena layout");
+        // SAFETY: `bytes > 0` ومحاذاة `u8` (`1`) صالحة لـ `std::alloc::alloc`.
+        let ptr = NonNull::new(unsafe { alloc(layout) }).expect("arena allocation failed");
+        Self { ptr, layout, cursor: Cell::new(0) }
+    }
+
     fn reset(&mut self) {
         *self.cursor.get_mut() = 0;
     }
 }
-let mut c = ArenaCursor { cursor: Cell::new(24) };
-c.reset();
-assert_eq!(c.cursor.get(), 0);
+
+impl Drop for OwnedArena {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` حُجز بنفس `self.layout` ولا توجد أي مراجع حيّة بعد `&mut self`.
+        unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
+    }
+}
+
+let mut arena = OwnedArena::with_capacity(64);
+arena.cursor.set(24);
+arena.reset();
+assert_eq!(arena.cursor.get(), 0);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطلب `reset(&mut self)` مرجعًا حصريًا فيمنع مدقّق الاستعارة أي إعادة تعيين ما دامت هناك مراجع حيّة من الساحة.
-2. يصل `self.cursor.get_mut()` إلى القيمة الداخلية مباشرةً لإعادتها إلى `0`، فيثبت `assert_eq!(c.cursor.get(), 0)` تصفير المؤشّر بنجاح.
+تجمع `OwnedArena` ضمانَي السلامة معًا: يشترط `reset(&mut self)` مرجعًا حصريًا فيمنع مدقّق الاستعارة تصفير `cursor` ما دامت أي مراجع مخصّصة حيّة، وعند خروج `arena` من النطاق يُحرر `Drop` الكتلة عبر `dealloc` بنفس `ptr` و`layout` تلقائيًا دون تسريب.
 
 ---
 

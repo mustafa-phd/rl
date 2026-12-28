@@ -30,10 +30,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يجمّد `#[repr(C)]` الحقول الثلاثة (`2 + 8 + 4 = 14` بايتًا) بترتيبها المكتوب، فيضيف المترجم `10` بايتات حشو ليصبح حجم `PaddedHeader` هو `24` بايتًا.
-2. يعيد Rust افتراضيًا ترتيب حقول `CompactHeader` ليصبح حجمه `16` بايتًا فقط عبر `size_of::<T>()` — أي **50% عناصر أكثر داخل سطر الذاكرة المخبأة الواحد**.
-3. الآن نفهم لماذا يغيّر سطر الذاكرة المخبأة الأداء بعشرات الأضعاف عبر سُلّم الذاكرة وتنظيم المصفوفات.
+يجمّد `#[repr(C)]` الحقول الثلاثة (`2 + 8 + 4 = 14` بايتًا) بترتيبها المكتوب، فيُدرج المترجم `10` بايتات حشو ليبلغ `PaddedHeader` حجم `24` بايتًا؛ بينما يعيد Rust افتراضيًا ترتيب حقول `CompactHeader` ليُقلّصه إلى `16` بايتًا — أي **50% عناصر أكثر داخل سطر الذاكرة المخبأة الواحد**. الآن نفهم لماذا يغيّر سطر الذاكرة المخبأة الأداء بعشرات الأضعاف عبر سُلّم الذاكرة وتنظيم المصفوفات.
 
 ## 1. ميكانيكا العتاد: سُلّم الذاكرة، `AoS` مقابل `SoA`، والتشارك الزائف
 
@@ -113,42 +110,39 @@ fn main() {
 ```rust
 #![forbid(unsafe_code)]
 use std::mem::size_of;
+
 #[repr(C)]
 struct LooseRingDesc {
     _flags: u16,
     _dma_addr: u64,
     _len: u32,
 }
+
 struct AutoRingDesc {
     _flags: u16,
     _dma_addr: u64,
     _len: u32,
 }
-println!("Loose={}B, Auto={}B", size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>());
-// Loose=24B, Auto=16B
-```
 
-**شرح خطوةً بخطوة:**
-1. يحافظ `#[repr(C)]` على ترتيب الحقول في `LooseRingDesc` (`u16` ← `u64` ← `u32`) فيضيف بايتات حشو ترفع الحجم إلى `24B`.
-2. يُعيد مترجم Rust ترتيب حقول `AutoRingDesc` تلقائيًا حسب المحاذاة فيقلّص الحجم إلى `16B` دون تغيير البيانات.
-
-أما النوع الجديد المغلّف بـ **`#[repr(transparent)]`** وتحسين الموضع الصفري (`Niche Optimization`) لـ `Option<&u64>` فيحافظان على الحجم الدقيق بلا أي بايت إضافي:
-
-```rust
-#![forbid(unsafe_code)]
-use std::mem::size_of;
 #[repr(transparent)]
 struct QueueId(u32);
-let qid = QueueId(7);
+
+let queue_id = QueueId(7);
+assert_eq!(size_of::<LooseRingDesc>(), 24);
+assert_eq!(size_of::<AutoRingDesc>(), 16);
 assert_eq!(size_of::<QueueId>(), size_of::<u32>());
 assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-println!("QueueId={}B, qid={}", size_of::<QueueId>(), qid.0);
-// QueueId=4B, qid=7
+println!(
+    "Loose={}B, Auto={}B, QueueId={}B (id={})",
+    size_of::<LooseRingDesc>(),
+    size_of::<AutoRingDesc>(),
+    size_of::<QueueId>(),
+    queue_id.0,
+);
+// Loose=24B, Auto=16B, QueueId=4B (id=7)
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطابق `QueueId` (`#[repr(transparent)]`) حجم `u32` تمامًا (`4B`) دون أي كلفة غلاف إضافية.
-2. يحتفظ `Option<&u64>` بحجم مرجع واحد (`8B`) بفضل تحسين الفراغ (`Niche Optimization`) لأن المرجع لا يكون صفريًا أبدًا.
+يثبّت `#[repr(C)]` ترتيب `LooseRingDesc` (`u16 ← u64 ← u32`) فيضيف بايتات حشو ترفعه إلى `24B`، بينما يُعيد التمثيل الافتراضي رصّ `AutoRingDesc` إلى `16B` دون تغيير البيانات. وفي المقابل يضمن `#[repr(transparent)]` مطابقة `QueueId` لحجم `u32` (`4B`) بلا غلاف إضافي، ويستغل تحسين الفراغ (`Niche Optimization`) استحالة صفرية المرجع ليحتفظ `Option<&u64>` بحجم مرجع واحد (`8B`).
 
 ### ب. عزل سطر الذاكرة المخبأة بـ `#[repr(C, align(64))]`
 
@@ -174,10 +168,7 @@ println!("AlignedRingDesc: size=64B, align=64B");
 // AlignedRingDesc: size=64B, align=64B
 ```
 
-**شرح خطوةً بخطوة:**
-1. نرتّب الحقول تنازليًا حسب المحاذاة (`u64` ثم `u32` ثم `u16`) مع السمة `#[repr(C, align(64))]`.
-2. يرفع المترجم المحاذاة والحجم إلى `64` بايتًا بالضبط كي لا ينقسم أي عنصر عبر سطرَي ذاكرة مخبأة.
-3. نتحقق من ذلك وقت التشغيل بـ `align_of` و`size_of` تحت `#![forbid(unsafe_code)]`.
+ترفع السمة `#[repr(C, align(64))]` محاذاة `AlignedRingDesc` وحجمه إلى `64` بايتًا بالضبط مع ترتيب الحقول تنازليًا (`u64` ثم `u32` ثم `u16`)، فلا ينقسم أي موصّف عبر سطرَي ذاكرة مخبأة؛ ويثبت `align_of` و`size_of` هذا الثابت تحت `#![forbid(unsafe_code)]`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -225,10 +216,7 @@ println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)"
 // stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحسب فهرس المجموعة بـ `((step * stride_bytes) >> 6) & 63` (حيث `6 = 64usize.trailing_zeros()`).
-2. عند الخطوة `4096B` تصيب جميع الخطوات الـ 64 المجموعة `0` فقط (`1 set`) فتحدث تصادمات حادة.
-3. عند إضافة حشو سطر واحد (`4160B`) تتوزع الوصولات على جميع المجموعات الـ 64 (`gcd(65, 64) = 1`).
+يستخرج `((step * stride_bytes) >> 6) & 63` فهرس المجموعة لسطر `64B` (`6 = 64usize.trailing_zeros()`) و`64` مجموعة؛ فعند الخطوة `4096B` تسقط جميع الخطوات الـ 64 في المجموعة `0` وحدها فتتصادم بشدة، بينما يوزّع حشو سطر واحد (`4160B`) الوصولات بالتساوي على المجموعات الـ 64 كلها لأن `gcd(65, 64) = 1`.
 
 ## 4. فصل الحقول الساخنة والباردة وتقطيع الذاكرة المخبأة (`Cache Tiling`)
 
@@ -240,27 +228,26 @@ println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)"
 
 ```rust
 #![forbid(unsafe_code)]
-fn transpose_tiled(src: &[u32], dst: &mut [u32], n: usize, tile: usize) {
-    for rr in (0..n).step_by(tile) {
-        for cc in (0..n).step_by(tile) {
-            for r in rr..(rr + tile).min(n) {
-                for c in cc..(cc + tile).min(n) {
-                    dst[c * n + r] = src[r * n + c];
+
+fn transpose_tiled(src: &[u32], dst: &mut [u32], dim: usize, tile: usize) {
+    for tile_row in (0..dim).step_by(tile) {
+        for tile_col in (0..dim).step_by(tile) {
+            for row in tile_row..(tile_row + tile).min(dim) {
+                for col in tile_col..(tile_col + tile).min(dim) {
+                    dst[col * dim + row] = src[row * dim + col];
                 }
             }
         }
     }
 }
+
 let src: Vec<u32> = (0..256).collect();
 let mut dst = vec![0u32; 256];
 transpose_tiled(&src, &mut dst, 16, 8);
 assert_eq!((dst[18], dst[33]), (src[33], src[18]));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسّم الحلقتان الخارجيتان المصفوفة إلى بلاطات `tile × tile` (`step_by(tile)`).
-2. تعالج الحلقتان الداخليتان عناصر البلاطة الحالية فقط فتبقى سطور `src` و`dst` ساخنة داخل `L1d`.
-3. نتحقق من انعكاس الموضعين `(1, 2)` و`(2, 1)` بدقة عبر `transpose_tiled` على مصفوفة `16×16` ببلاطات `8×8`.
+تُقيّد الحلقتان الخارجيتان (`step_by(tile)`) العمل داخل بلاطة `tile × tile` واحدة، فتبقى سطور `src` و`dst` ساخنة في `L1d` بدل طردها قبل إعادة الاستخدام؛ ويؤكد التحقق انعكاس الموضعين `(1, 2)` و`(2, 1)` بدقة.
 
 > **ربط حاسم مع تصادم المجموعات:** عند تشغيل `transpose_tiled` على مصفوفة `n = 1024` من `u32` (خطوة صف `4096B`)، تسقط صفوف البلاطة الـ 16 كلها في **المجموعة 0** داخل L1d ذي 8 طرق. أضف حشو صف (`stride = n + 16`) أو خزّن المصفوفة بترتيب منحنى **`Z-order` / `Morton`** لتفادي التصادم.
 
@@ -300,10 +287,7 @@ let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرج�
 assert_eq!((footer.version, crc, std::mem::size_of::<AuditFooter>()), (1, 0xCAFE_BABE, 5));
 ```
 
-**شرح خطوةً بخطوة:**
-1. يضغط `#[repr(C, packed)]` الهيكل `AuditFooter` إلى 5 بايتات فقط دون حشو بين `u8` و`u32`.
-2. يستخرج `&raw mut footer.crc32` مؤشرًا خامًا دون إنشاء مرجع `&mut u32` غير محاذٍ، ثم تكتب `write_unaligned` القيمة بأمان.
-3. ينسخ السطر `let crc = footer.crc32;` القيمة لأنها `Copy`، ثم تتحقق `assert_eq!` من الحجم والقيم بدقة.
+يضغط `#[repr(C, packed)]` الهيكل `AuditFooter` إلى `5` بايتات بلا حشو بين `u8` و`u32`؛ لذلك يستخرج `&raw mut footer.crc32` مؤشرًا خامًا دون إنشاء مرجع `&mut u32` غير محاذٍ، ثم تكتب `write_unaligned` القيمة بأمان، ويُسمح بنسخ `footer.crc32` مباشرةً لأن `u32` ينفّذ `Copy`.
 
 ## خطأ شائع
 
@@ -340,6 +324,7 @@ println!("Option<u32>={}, Option<NonZeroU32>={}",
 ```rust
 #![forbid(unsafe_code)]
 use std::mem::size_of;
+
 #[repr(C)]
 struct DmaDescRaw {
     flags: u16,
@@ -347,22 +332,7 @@ struct DmaDescRaw {
     byte_len: u32,
     ring_slot: u16,
 }
-let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
-assert_eq!((raw.dma_addr, raw.byte_len, raw.flags + raw.ring_slot), (0x8000, 1500, 4));
-assert_eq!(size_of::<DmaDescRaw>(), 24);
-println!("DmaDescRaw={}B", size_of::<DmaDescRaw>());
-// DmaDescRaw=24B
-```
 
-**شرح خطوةً بخطوة:**
-1. يثبّت `#[repr(C)]` في `DmaDescRaw` ترتيب الحقول (`u16` ← `u64` ← `u32` ← `u16`) فيضطر المترجم لإضافة حشو قبل `dma_addr` وفي نهاية الهيكل ليبلغ `24B`.
-2. تؤكّد `assert_eq!(size_of::<DmaDescRaw>(), 24)` وجود `8` بايتات حشو مهدرة مقارنةً بمجموع الحقول الفعلي (`16B`).
-
-والآن عند إعادة ترتيب الحقول تنازليًا حسب المحاذاة (`u64` ثم `u32` ثم `u16` ثم `u16`) يختفي الحشو بالكامل:
-
-```rust
-#![forbid(unsafe_code)]
-use std::mem::size_of;
 #[repr(C)]
 struct DmaDescCompact {
     dma_addr: u64,
@@ -370,16 +340,25 @@ struct DmaDescCompact {
     flags: u16,
     ring_slot: u16,
 }
-let c = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
-assert_eq!((c.dma_addr, c.byte_len, c.flags + c.ring_slot), (0x8000, 1500, 4));
+
+let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
+let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
+assert_eq!((raw.dma_addr, raw.byte_len, raw.flags + raw.ring_slot), (0x8000, 1500, 4));
+assert_eq!(
+    (compact.dma_addr, compact.byte_len, compact.flags + compact.ring_slot),
+    (0x8000, 1500, 4),
+);
+assert_eq!(size_of::<DmaDescRaw>(), 24);
 assert_eq!(size_of::<DmaDescCompact>(), 16);
-println!("DmaDescCompact={}B (0B padding)", size_of::<DmaDescCompact>());
-// DmaDescCompact=16B (0B padding)
+println!(
+    "DmaDescRaw={}B -> DmaDescCompact={}B (0B padding)",
+    size_of::<DmaDescRaw>(),
+    size_of::<DmaDescCompact>(),
+);
+// DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
 ```
 
-**شرح خطوةً بخطوة:**
-1. يضع `DmaDescCompact` الحقول تنازليًا بحسب المحاذاة (`u64` ثم `u32` ثم `u16` ثم `u16`) تحت `#[repr(C)]` فيلغي جميع فجوات الحشو.
-2. تثبت `assert_eq!(size_of::<DmaDescCompact>(), 16)` تقليص البصمة من `24B` إلى `16B` (`0B padding`) مع الحفاظ على القيم نفسها.
+في `DmaDescRaw` يجبر الترتيب المبعثر تحت `#[repr(C)]` المترجمَ على إدراج `8` بايتات حشو (قبل `dma_addr` وفي نهاية الهيكل) ليبلغ `24B`؛ أما ترتيب الحقول تنازليًا حسب المحاذاة (`u64` ثم `u32` ثم `u16` ثم `u16`) في `DmaDescCompact` فيُلغي فجوات الحشو تمامًا (`16B`، صفر بايت حشو) مع الحفاظ على توافق `#[repr(C)]`.
 
 </details>
 

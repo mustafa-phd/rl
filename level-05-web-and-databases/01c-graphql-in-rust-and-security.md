@@ -32,25 +32,30 @@
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+use async_graphql_axum::GraphQL;
+use axum::{routing::post_service, Router};
+
 struct QueryRoot;
+
 #[Object]
 impl QueryRoot {
     async fn ok(&self) -> bool {
         true
     }
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let gql = async_graphql_axum::GraphQL::new(Schema::new(QueryRoot, EM, ES));
-    let app = axum::Router::new().route("/graphql", axum::routing::post_service(gql));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:4000").await?, app).await
+    let schema = Schema::new(QueryRoot, EmptyMutation, EmptySubscription);
+    let graphql_service = GraphQL::new(schema);
+    let router = Router::new().route("/graphql", post_service(graphql_service));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:4000").await?;
+    axum::serve(listener, router).await
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُسجّل `#[Object]` دالة `ok(&self) -> bool` كمحلّل جذري جاهز للاستعلام.
-2. يربط `main` المخطط بخدمة `GraphQL::new` على المسار `/graphql` ويبدأ الاستماع على المنفذ `4000`.
+يُثبّت `Schema::new` عقد الاستعلامات كاملًا وقت البناء، ويربطه `post_service(graphql_service)` بمسار واحد `/graphql`؛ فلا يمرّ أي استعلام إلى `ok` قبل أن يتحقّق المحرّك من مطابقته للمخطط.
 
 ولإرجاع كائنات مركّبة بدل قيمة بدائية واحدة، نضيف السمة **`#[derive(SimpleObject)]`** على هيكل Rust عادي مثل `User` فيتحوّل تلقائيًا إلى نوع قابل لاختيار حقوله في `GraphQL`:
 
@@ -72,9 +77,7 @@ impl QueryRoot {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحوّل `#[derive(SimpleObject)]` هيكل `User` تلقائيًا إلى كائن `GraphQL` بحقلَي `id` و `name`.
-2. يُسجّل `#[Object]` دالة `user(&self, id)` كمحلّل جذري يعيد كائن `User` لكل استعلام صالح.
+يولّد `#[derive(SimpleObject)]` حقول `User` تلقائيًا في المخطط دون كتابة محلّلات يدوية لـ `id` و`name`، بينما يُسجّل `#[Object]` دالة `user(&self, id)` كمحلّل جذري يربط الاستعلام بكائن `User`.
 
 بعد تشغيل الخادم على المنفذ `4000`، يرسل العميل استعلام `GraphQL` نصيًا يحدّد فيه بالضبط الحقلين اللذين يريدهما (`id` و `name`) من المستخدم رقم `"1"`:
 
@@ -102,9 +105,7 @@ query {
 
 جرّب تخيّل لو حذف العميل السطر `id` وأرسل `{ user(id: "1") { name } }` فقط: دون أن تغيّر حرفًا واحدًا في شيفرة خادم Rust، سيعيد الخادم `{"data":{"user":{"name":"Nadia"}}}` فقط!
 
-**ما يحدث خطوة خطوة:**
-1. يستقبل الخادم الاستعلام على المسار `/graphql` ويتحقّق من صحة أسماء الحقول وأنواعها مقابل المخطط قبل التنفيذ.
-2. يُعيد الخادم استجابة `JSON` تحتوي تحت مفتاح `data` على حقلَي `id` و `name` المطلوبين فقط دون أي حقول زائدة.
+يتحقّق المحرّك من أسماء الحقول وأنواعها مقابل المخطط قبل تشغيل أي محلّل، ثم يُسقِط من استجابة `JSON` كل ما لم يطلبه العميل تحت `data`؛ وبذلك ينتفي الجلب الزائد دون تعديل الخادم.
 
 الآن بعد أن رأينا كيف يتحدث العميل مع خادم `GraphQL`، لنضع `GraphQL` بجانب `REST` و `gRPC` كي نعرف متى نختار كل أداة بوعي هندسي.
 
@@ -145,47 +146,39 @@ query {
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::SimpleObject;
+use async_graphql::{Object, SimpleObject};
 
 #[derive(SimpleObject)]
 struct Post {
     id: u64,
     title: String,
 }
+
 struct UserNode {
     id: String,
     name: String,
 }
-```
 
-**ما يحدث خطوة خطوة:**
-1. يعرّف `#[derive(SimpleObject)]` هيكل `Post` كنوع مخرج مباشر بحقلَي `id` و `title`.
-2. يحتفظ هيكل `UserNode` بالبيانات الأساسية (`id` و `name`) لربطها لاحقًا بمحلّلات `#[Object]`.
-
-ثم نطبّق `#[Object]` على `UserNode` لعرض حقوله وحقله المتداخل `posts`:
-
-```rust
-// [خارجي: يتطلب async-graphql = "7"]
-#[derive(async_graphql::SimpleObject)]
-struct Post {
-    title: String,
-}
-struct UserNode(String);
-#[async_graphql::Object]
+#[Object]
 impl UserNode {
-    async fn name(&self) -> &str {
-        &self.0
+    async fn id(&self) -> &str {
+        &self.id
     }
+
+    async fn name(&self) -> &str {
+        &self.name
+    }
+
     async fn posts(&self) -> Vec<Post> {
-        vec![Post { title: format!("Welcome, {}", self.0) }]
+        vec![Post {
+            id: 1,
+            title: format!("Welcome, {}", self.name),
+        }]
     }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحوّل `#[derive(SimpleObject)]` هيكل `Post` إلى كائن `GraphQL` جاهز للعرض بحقل `title`.
-2. يُعرّف `#[Object]` دالتَي `UserNode` كمحلّلين مستقلين (`name` و `posts`).
-3. لا ينفّذ المحرّك `posts(&self)` إلا إذا ظهر الحقل `posts { ... }` صراحةً في استعلام العميل.
+لأن `#[Object]` يفصل كل حقل في `UserNode` إلى محلّل مستقل، لا يستدعي المحرّك `posts(&self)` أصلًا ما لم يظهر `posts { ... }` في استعلام العميل؛ هذا التنفيذ الكسول يوفّر استعلامات قاعدة البيانات للحقول غير المطلوبة.
 
 لكننا حتى الآن نقرأ البيانات فقط (`Query`). ماذا عندما يريد العميل **إنشاء أو تعديل أو حذف** بيانات على الخادم؟ هنا ننتقل إلى **`Mutations`** و **`Variables`**.
 
@@ -197,47 +190,33 @@ impl UserNode {
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::{InputObject, SimpleObject};
+use async_graphql::{InputObject, Object, SimpleObject};
 
 #[derive(InputObject)]
 struct CreateUserInput {
     name: String,
 }
+
 #[derive(SimpleObject)]
 struct CreatedUser {
     id: String,
     name: String,
 }
-```
 
-**ما يحدث خطوة خطوة:**
-1. يحصر `#[derive(InputObject)]` مدخلات العميل في هيكل `CreateUserInput` بالنوع المحدّد `name: String`.
-2. يعرّف `#[derive(SimpleObject)]` شكل المخرج `CreatedUser` الذي يعيده الخادم بعد الإنشاء.
-
-ونربطهما بدالة التعديل داخل `MutationRoot` بحيث تعيد `CreatedUser` المطابق لحقول `{ id name }`:
-
-```rust
-// [خارجي: يتطلب async-graphql = "7"]
-#[derive(async_graphql::InputObject)]
-struct CreateUserInput { name: String }
-#[derive(async_graphql::SimpleObject)]
-struct CreatedUser {
-    id: String,
-    name: String,
-}
 struct MutationRoot;
-#[async_graphql::Object]
+
+#[Object]
 impl MutationRoot {
     async fn create_user(&self, input: CreateUserInput) -> CreatedUser {
-        CreatedUser { id: "42".into(), name: input.name }
+        CreatedUser {
+            id: "42".into(),
+            name: input.name,
+        }
     }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستقبل دالة `create_user` المدخل المقيّد `CreateUserInput` وتُعيد الهيكل الكائني `CreatedUser { id: "42".into(), name: input.name }` ليتطابق مع حقول الاستعلام `{ id name }`.
-2. تحوّل `async-graphql` اسم الدالة `create_user` تلقائيًا إلى `createUser` وفق عرف `camelCase`.
-3. يستقبل الخادم المتغير `$input` في كائن `JSON` منفصل ويفكّه إلى `CreateUserInput` قبل التنفيذ.
+يفصل `#[derive(InputObject)]` عقد المدخلات (`CreateUserInput`) عن شكل المخرجات (`CreatedUser`) حتى لا يتسلّل حقل إخراج إلى طلب التعديل، وتفكّ `async-graphql` المتغير `$input` من كائن `JSON` منفصل وتحوّل `create_user` إلى `createUser` تلقائيًا قبل التنفيذ.
 
 يرسل العميل نص التعديل (لاحظ أن `async-graphql` يحوّل `create_user` في Rust تلقائيًا إلى `createUser` وفق عرف `camelCase` في GraphQL):
 
@@ -304,26 +283,39 @@ fragment B on User {
 
 ```rust
 use std::collections::{HashMap, HashSet};
-type Graph<'a> = HashMap<&'a str, &'a [&'a str]>;
-type Set<'a> = HashSet<&'a str>;
-fn has_cycle<'a>(n: &'a str, g: &Graph<'a>, act: &mut Set<'a>, done: &mut Set<'a>) -> bool {
-    if !act.insert(n) {
+
+type FragmentGraph<'a> = HashMap<&'a str, &'a [&'a str]>;
+type FragmentSet<'a> = HashSet<&'a str>;
+
+fn has_cycle<'a>(
+    node: &'a str,
+    graph: &FragmentGraph<'a>,
+    visiting: &mut FragmentSet<'a>,
+    visited: &mut FragmentSet<'a>,
+) -> bool {
+    if !visiting.insert(node) {
         return true;
     }
-    let cyc = g.get(n).copied().unwrap_or(&[]).iter()
-        .any(|&next| !done.contains(next) && has_cycle(next, g, act, done));
-    act.remove(n);
-    done.insert(n);
-    cyc
+    let found_cycle = graph
+        .get(node)
+        .copied()
+        .unwrap_or(&[])
+        .iter()
+        .any(|&next| !visited.contains(next) && has_cycle(next, graph, visiting, visited));
+    visiting.remove(node);
+    visited.insert(node);
+    found_cycle
 }
-let g: Graph = HashMap::from([("A", &["B"][..]), ("B", &["A"][..])]);
-println!("cyclic={}", has_cycle("A", &g, &mut HashSet::new(), &mut HashSet::new())); // cyclic=true
+
+let graph: FragmentGraph = HashMap::from([("A", &["B"][..]), ("B", &["A"][..])]);
+println!(
+    "cyclic={}",
+    has_cycle("A", &graph, &mut HashSet::new(), &mut HashSet::new())
+);
+// cyclic=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُضيف `act.insert(n)` المقطع إلى المسار النشط؛ فإن كان موجودًا بالفعل فهذه دورة وتعيد الدالة `true` فورًا.
-2. تستكشف الحلقة كل مقطع فرعي غير مكتمل (`!done.contains(next)`) بالتعاود.
-3. بعد فحص كل الفروع بسلام، يُنقَل المقطع من `act` إلى `done` حتى لا يُعاد فحصه لاحقًا.
+يضمن التمييز بين `visiting` (العقد المفتوحة في المسار الحالي) و`visited` (العقد التي اكتمل فحصها بسلام) دقّة كشف الدورات: فإعادة ملامسة عقدة داخل `visiting` تعني حلقةً مغلقةً حتمًا، بينما تمنع `visited` إعادة فحص الفروع السليمة المشتركة.
 
 توقف دالة `has_cycle` الدورات الصريحة عند مستوى التحليل الأساسي؛ أما قنابل المقاطع الماسية المتوسّعة أسيًا (`Acyclic Fragment Bombs`) وحارس المكدس الصريح المقيّد بعدد العقد (`max_expanded_nodes`) فتجد تشريحها الهجومي الكامل في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
@@ -353,80 +345,81 @@ println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
 // missing=[1, 3]
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستخدم `collect_missing` مجموعة `seen` لتجاوز المعرّفات المخزّنة مسبقًا في `cached` ومنع تكرار أي مفتاح داخل الدفعة نفسها.
-2. عند تمرير `[1, 2, 1, 3, 2]` مع وجود `2` في `cached` تعيد الدالة `[1, 3]` فقط لاستعلام واحد.
+تمنع مجموعة `seen` إرسال المفتاح نفسه مرتين داخل عبارة `WHERE id IN (...)`، بينما تستبعد `cached` ما جُلب مسبقًا في الطلب نفسه؛ لذلك ينكمش `[1, 2, 1, 3, 2]` إلى `[1, 3]` فقط.
 
 ثانيًا، **ذاكرة التخزين المؤقت لعمر الطلب (`Per-Request Cache`)** التي تهبط بالاستعلامات المتكررة إلى استعلام واحد فقط:
 
 ```rust
 use std::collections::HashMap;
-type Store = HashMap<u64, &'static str>;
-fn load_batch(db: &Store, cache: &mut Store, keys: &[u64], queries: &mut usize) {
-    let miss: Vec<u64> = keys.iter().copied().filter(|k| !cache.contains_key(k)).collect();
-    if !miss.is_empty() {
-        *queries += 1;
+
+type UserStore = HashMap<u64, &'static str>;
+
+fn load_batch(
+    db: &UserStore,
+    cache: &mut UserStore,
+    keys: &[u64],
+    query_count: &mut usize,
+) {
+    let missing: Vec<u64> = keys
+        .iter()
+        .copied()
+        .filter(|id| !cache.contains_key(id))
+        .collect();
+    if !missing.is_empty() {
+        *query_count += 1;
     }
-    for k in miss {
-        cache.extend(db.get(&k).map(|&v| (k, v)));
+    for id in missing {
+        if let Some(&name) = db.get(&id) {
+            cache.insert(id, name);
+        }
     }
 }
-let db = Store::from([(1, "Nadia"), (2, "Tariq")]);
-let mut cache = Store::new();
-let mut q = 0;
-load_batch(&db, &mut cache, &[1, 2, 1], &mut q);
+
+let db = UserStore::from([(1, "Nadia"), (2, "Tariq")]);
+let mut cache = UserStore::new();
+let mut query_count = 0;
+load_batch(&db, &mut cache, &[1, 2, 1], &mut query_count);
+load_batch(&db, &mut cache, &[1, 2], &mut query_count);
+println!("queries={query_count}, cached={}", cache.len());
+// queries=1, cached=2
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `load_batch` المعرّفات الغائبة في `miss` عبر ترشيح `keys` باستبعاد ما هو موجود بالفعل في `cache`، ولا تزيد `queries` إلا إذا كانت `miss` غير فارغة.
-2. تنسخ الحلقة القيم المطلوبة من `db` إلى `cache` عبر `cache.extend(...)`، فيخدم أي نداء لاحق للمفتاح `1` مباشرةً من `cache` دون زيادة `q`.
+لأن `load_batch` لا تزيد `query_count` إلا عند وجود معرّفات غائبة في `missing` وتنسخ النتائج إلى `cache`، فإن الدفعة الثانية للمعرّفين `[1, 2]` تُخدَم بالكامل من ذاكرة الطلب دون إطلاق استعلام ثانٍ.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
 1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا؛ فتُزيل التكرار داخل الدفعة الواحدة وتُعيد النتائج دون تخزين مؤقت عبر النداءات ودون استنساخ مهدر، لكن تكرار المفتاح لاحقًا يُعيد الاستعلام. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** بقراءات مستعارة (`get_ref`) في تمريرة واحدة فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
 2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
-
-struct QueryRoot;
-#[Object]
-impl QueryRoot {
-    async fn ping(&self) -> bool {
-        true
-    }
-}
-type AppSchema = Schema<QueryRoot, EM, ES>;
-```
-
-**شرح خطوةً بخطوة:**
-1. يعرّف `#[Object]` جذر الاستعلام `QueryRoot` بدالة `ping` غير متزامنة تعيد `true`.
-2. يربط الاسم المستعار `AppSchema` المخطط بجذر الاستعلام مع `EmptyMutation` و`EmptySubscription`.
-
-ثم ننشئ `DataLoader` جديدًا لكل طلب داخل معالج Axum حتى لا تتسرب البيانات بين المستخدمين:
-
-```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{dataloader as dl, EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
-use async_graphql_axum::{GraphQLRequest as Req, GraphQLResponse as Res};
+use async_graphql::{
+    dataloader::{DataLoader, HashMapCache},
+    EmptyMutation, EmptySubscription, Object, Schema,
+};
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use axum::extract::State;
+
 struct QueryRoot;
+
 #[Object]
 impl QueryRoot {
     async fn ping(&self) -> bool {
         true
     }
 }
-type AppSchema = Schema<QueryRoot, EM, ES>;
-async fn graphql_handler(s: axum::extract::State<AppSchema>, req: Req) -> Res {
-    let loader = dl::DataLoader::with_cache((), tokio::spawn, dl::HashMapCache::default());
-    s.0.execute(req.into_inner().data(loader)).await.into()
+
+type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
+
+async fn graphql_handler(
+    State(schema): State<AppSchema>,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    let loader = DataLoader::with_cache((), tokio::spawn, HashMapCache::default());
+    schema.execute(request.into_inner().data(loader)).await.into()
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستخرج `graphql_handler` المخطط المشترك عبر `s: axum::extract::State<AppSchema>` ويستقبل طلب العميل في `req`.
-2. يُنشئ المعالج مثيلًا جديدًا بـ `dl::DataLoader::with_cache((), tokio::spawn, dl::HashMapCache::default())` لتفعيل التخزين المؤقت على نطاق هذا الطلب وحده.
-3. يحقن المثيل في سياق التنفيذ عبر `req.into_inner().data(loader)` ثم ينفّذ `s.0.execute(...).await` فيُسقط التخزين المؤقت تلقائيًا فور إرجاع الاستجابة.
+يبقى `AppSchema` مشتركًا عبر `State(schema)` لأنه ثابت للقراءة فقط، بينما يُنشأ `DataLoader::with_cache(..., HashMapCache::default())` داخل `graphql_handler` لكل طلب على حدة ويُحقَن في سياق ذلك الطلب وحده؛ فيُسقط التخزين المؤقت تلقائيًا فور انتهاء الاستجابة دون أي تسرّب بين المستأجرين.
 
 ### خطأ قريب (Near-Miss): مشاركة ذاكرة التخزين المؤقت لـ `DataLoader` عبر جميع الطلبات (تسريب بين المستأجرين!)
 
@@ -506,9 +499,7 @@ assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
 assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتتبع `plan_batch_fetch` المفاتيح الفريدة عبر `seen.insert(id)` وتفحص السقف `unique.len() >= max_batch` قبل إضافة كل عنصر جديد إلى `unique`.
-2. يؤكد الاختبار الأول إزالة التكرار مع الحفاظ على ترتيب الظهور الأول (`[3, 1, 2]`)، ويؤكد الاختبار الثاني رفض الدفعة المتجاوزة للسقف (`4` مفاتيح فريدة مع سقف `3`) بخطأ `Err("batch size limit exceeded")`.
+يفحص `plan_batch_fetch` السقف `unique.len() >= max_batch` قبل إضافة كل مفتاح جديد فقط (بعد تمريره عبر `seen.insert(id)`)؛ فلا تُحسب المفاتيح المكرّرة ضد السقف، وتُرفض الدفعة فور محاولة تجاوز `max_batch` بـ `Err("batch size limit exceeded")`.
 
 </details>
 

@@ -16,11 +16,13 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] } و ammonia = "4"]
 use axum::{Router, extract::Query, response::Html, routing::get};
 use std::collections::HashMap;
-async fn greet(Query(q): Query<HashMap<String, String>>) -> Html<String> {
-    let raw = q.get("name").map_or("ضيف", String::as_str);
-    let safe_name = ammonia::clean_text(raw);
+
+async fn greet(Query(params): Query<HashMap<String, String>>) -> Html<String> {
+    let raw_name = params.get("name").map_or("ضيف", String::as_str);
+    let safe_name = ammonia::clean_text(raw_name);
     Html(format!("<h1>مرحبًا {safe_name}</h1>"))
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/greet", get(greet));
@@ -35,10 +37,7 @@ curl -sG --data-urlencode 'name=<script>alert(1)</script>' http://127.0.0.1:3000
 # <h1>مرحبًا &lt;script&gt;alert(1)&lt;&#47;script&gt;</h1>
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستخرج المعالج `greet` معامل `name` من سلسلة الاستعلام عبر `Query<HashMap<String, String>>` ويوفّر قيمة افتراضية `"ضيف"`.
-2. تحوّل `ammonia::clean_text` محارف `HTML` الحساسة (`&`, `<`, `>`, `"`, `'`, `/`) إلى كيانات نصية آمنة دون تنفيذ أي وسم (وللمقارنة مع بدائية الترميز الصفر-تخصيص `Cow<'a, str>` في الحزمة المرجعية راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)).
-3. يضبط النوع `Html<String>` ترويسة `Content-Type: text/html; charset=utf-8` ويعرض الصفحة بأمان ضد `XSS`.
+تمرير مدخل الاستعلام عبر `ammonia::clean_text` قبل تنسيق `Html<String>` يثبّت حدًّا حتميًا ضد `XSS`: تتحوّل المحارف الحساسة (`&`, `<`, `>`, `"`, `'`, `/`) إلى كيانات نصية بينما يضبط الغلاف `Html` ترويسة `text/html; charset=utf-8` (وللمقارنة مع بدائية الترميز الصفر-تخصيص `Cow<'a, str>` راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)).
 
 ---
 
@@ -60,10 +59,7 @@ pub fn sanitize_demo() -> String {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستقبل `ammonia::clean` نصًا يمزج وسومًا مسموحة (`<p>` و`<b>`) مع وسم `<script>` ورابط `javascript:` خبيث.
-2. يحذف المُعقِّم وسم `<script>` بالكامل ويجرّد الرابط من مخطط `javascript:` ويضيف `rel="noopener noreferrer"`.
-3. تُنتج الدالة نص `HTML` آمنًا يمكن إدراجه مباشرةً داخل الصفحة دون تنفيذ شيفرة المهاجم.
+يعتمد `ammonia::clean` قائمة بيضاء صارمة بدل حظر أنماط فردية؛ فيُبقي الوسوم الآمنة (`<p>` و`<b>`) ويحذف `<script>` ومخطط `javascript:` تلقائيًا مع إضافة `rel="noopener noreferrer"` للروابط.
 
 ---
 
@@ -73,7 +69,7 @@ pub fn sanitize_demo() -> String {
 
 **التشبيه:** استقبال ملف مرفوع من الإنترنت يشبه **فحص طرد دولي عند الجمارك**: تزن الطرد أولًا قبل إدخاله المستودع (سقف الحجم عبر التدفق)، وتفتحه بالأشعة للتأكد من محتواه الحقيقي لا الملصق الخارجي (**البايتات السحرية `Magic Bytes`**)، ثم تضع عليه رقم تتبّع داخليًا جديدًا بدل الاسم المكتوب بخط المرسل.
 
-*(حدود التشبيه: يجب أيضًا خدمة الملفات المرفوعة لاحقًا من نطاق معزول أو بترويسة `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`).*
+*(حدود التشبيه: فحص البايتات السحرية في بداية الملف وحده **لا يمنع الملفات متعددة الأوجه (`Polyglot Files`)** — مثل ملف يبدأ بترويسة `PNG` أو `GIF` صالحة ويخفي داخل حاويته أو تعليقاته شيفرة `HTML`/`JavaScript` أو بنية حاوية أخرى؛ لذلك يتكامل الفحص مع التحقّق من تأطير الحاوية (`Container Framing`) أو إعادة ترميز الصور (`Re-encoding`)، مع خدمة الملفات من نطاق معزول وترويستَي `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`).*
 
 عند استقبال ملف عبر مستخرج **`Multipart`** المتدفق في `Axum` (يقرأ القطع بالتدفق دون تحميل ملفات ضخمة في الذاكرة دفعة واحدة)، نفرض أربع بوابات متتالية:
 1. **سقف الحجم الصارم (`MAX_UPLOAD_BYTES`):** رفض أي ملف يتجاوز السقف فورًا أثناء التدفق بـ `413 Payload Too Large`.
@@ -99,10 +95,7 @@ assert_eq!(validate_upload("image/png", png, "9f8e7d6c"), Ok("uploads/9f8e7d6c.p
 assert_eq!(validate_upload("image/png", b"<svg>", "11aa"), Err("unknown magic bytes"));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` الشريحة الفارغة أو التي تتجاوز السقف `MAX_UPLOAD_BYTES` بخطأ `"invalid size"` قبل فحص محتوى البايتات.
-2. تطابق البايتات السحرية الفعلية لصورة `PNG` أو `JPEG` مع ترويسة `ct` (`Content-Type`)، فيُرفض ملف `<svg>` المتنكّر بهيئة `image/png` بخطأ `"unknown magic bytes"`.
-3. تبني المسار الآمن `uploads/9f8e7d6c.png` من المعرّف العشوائي `id` وامتداد مُثبَّت يحدّده الخادم دون لمس اسم الملف القادم من العميل، وتؤكد جملتا `assert_eq!` كلتا الحالتين.
+فحص الحجم (`MAX_UPLOAD_BYTES`) أولًا يوقف تضخيم الذاكرة قبل فحص البايتات، ومطابقة البايتات السحرية مع `ct` (`Content-Type`) ترفض ملفات `<svg>` المتنكّرة، بينما يغلق توليد المسار من المعرّف العشوائي `id` وامتداد مثبَّت باب تجاوز المسار (`Path Traversal`). ولا يكتفي الإنتاج بالبادئة السحرية وحدها ضد ملفات `Polyglot`، بل يتحقّق من بنية الحاوية الكاملة أو يعيد ترميز الصورة قبل التخزين.
 
 ---
 
@@ -123,23 +116,33 @@ assert_eq!(validate_upload("image/png", b"<svg>", "11aa"), Err("unknown magic by
 
 ```rust
 use std::collections::HashMap;
-fn rotate_on_login(s: &mut HashMap<String, String>, old: &str, new: &str, user: &str) {
-    s.remove(old);
-    s.insert(new.into(), user.into());
+
+fn rotate_on_login(
+    sessions: &mut HashMap<String, String>,
+    old_sid: &str,
+    new_sid: &str,
+    user: &str,
+) {
+    sessions.remove(old_sid);
+    sessions.insert(new_sid.into(), user.into());
 }
+
 fn cookie_header(sid: &str) -> String {
     format!("sid={sid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600")
 }
-let mut s = HashMap::from([("pre_a1".into(), "guest".into())]);
-rotate_on_login(&mut s, "pre_a1", "post_b9", "sara");
-println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_header("post_b9"));
+
+let mut sessions = HashMap::from([("pre_a1".into(), "guest".into())]);
+rotate_on_login(&mut sessions, "pre_a1", "post_b9", "sara");
+println!(
+    "old={:?} new={:?} | {}",
+    sessions.get("pre_a1"),
+    sessions.get("post_b9"),
+    cookie_header("post_b9")
+);
 // old=None new=Some("sara") | sid=post_b9; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تبدأ الجلسة بمعرّف زائر `"pre_a1"` قبل تسجيل الدخول.
-2. عند تسجيل دخول `"sara"`، تحذف `rotate_on_login` المعرّف القديم فورًا وتُسجّل المعرّف الجديد `"post_b9"`، فيعود البحث عن المعرّف القديم بـ `None` وتُسقَط محاولة تثبيت الجلسة.
-3. تُولّد `cookie_header` ترويسة `Set-Cookie` كاملة بالسمات `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`.
+حذف `old_sid` قبل إدراج `new_sid` داخل `rotate_on_login` يضمن أن أي معرّف زرعه مهاجم قبل الدخول يموت لحظيًا (`old=None`)، وتُغلق ترويسة `cookie_header` سرقة الجلسة بسمات `HttpOnly; Secure; SameSite=Lax`.
 
 ---
 
@@ -152,16 +155,26 @@ println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_hea
 لنجمع المسارات الثلاثة معًا في دالة متماسكة تفحص الجلسة ثم البايتات السحرية ثم تُصيّر بطاقة `HTML` مُهرَّبة بالكامل:
 
 ```rust
-fn escape_markup(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
-fn save_avatar(user: Option<&str>, b: &[u8], id: &str) -> Result<String, &'static str> {
-    let who = user.ok_or("401 unauthenticated")?;
-    if !b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("415");
+
+fn save_avatar(
+    user: Option<&str>,
+    bytes: &[u8],
+    upload_id: &str,
+) -> Result<String, &'static str> {
+    let authenticated_user = user.ok_or("401 unauthenticated")?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("415 unsupported media type");
     }
-    Ok(format!("<p>{} -> uploads/{}.png</p>", escape_markup(who), escape_markup(id)))
+    Ok(format!(
+        "<p>{} -> uploads/{}.png</p>",
+        escape_markup(authenticated_user),
+        escape_markup(upload_id)
+    ))
 }
+
 let png = b"\x89PNG\r\n\x1a\npx";
 let ok = save_avatar(Some("سارة <admin>"), png, "c7").unwrap();
 let err = save_avatar(None, png, "c7");
@@ -169,10 +182,7 @@ println!("{ok} | {err:?}");
 // <p>سارة &lt;admin&gt; -> uploads/c7.png</p> | Err("401 unauthenticated")
 ```
 
-**ما يحدث خطوة خطوة:**
-1. ترفض `save_avatar` أي طلب بلا جلسة مصادَقة (`None`) بخطأ `"401 unauthenticated"`.
-2. تتحقّق من البايتات السحرية لصورة `PNG` قبل توليد المسار `uploads/c7.png`.
-3. تمرّر اسم المستخدم والمعرّف عبر `escape_markup` قبل بناء وسم `<p>`، فتتحوّل `<admin>` إلى `&lt;admin&gt;` بأمان.
+تفرض `save_avatar` ترتيبًا أمنيًا غير قابل للتجاوز: المصادقة أولًا (`401 unauthenticated`)، ثم التحقّق من البايتات السحرية لصورة `PNG` (`415 unsupported media type`)، وأخيرًا تمرير كل نص ديناميكي عبر `escape_markup` بحيث يتحوّل `<admin>` إلى `&lt;admin&gt;` قبل العرض.
 
 ### خطأ قريب (Near-Miss): بناء مسار التخزين من اسم الملف القادم من العميل
 
@@ -243,9 +253,7 @@ assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4), Err("size"));
 assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("magic"));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقق `is_safe_pdf_upload` بالترتيب من صلاحية الحجم، ثم من توقيع بايتات `PDF` السحرية `%PDF-`، وأخيرًا من تطابق `application/pdf`.
-2. تؤكد الاختبارات قبول الملف الصحيح ورفض الملف المتجاوز للسقف أو المزوّر بوسوم `HTML`.
+فحص الحجم قبل البايتات السحرية `%PDF-` ثم مطابقة `application/pdf` يضمن رفض الملفات الضخمة أو المزوّرة بوسوم `HTML` في أرخص مرحلة ممكنة.
 
 </details>
 
