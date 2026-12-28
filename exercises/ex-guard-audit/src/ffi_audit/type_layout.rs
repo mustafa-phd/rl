@@ -54,7 +54,7 @@ fn is_ffi_safe_type_inner(
         Type::Group(g) => is_ffi_safe_type_inner(&g.elem, ctx, visiting, d + 1),
         Type::Reference(r) => is_sized_ffi_pointee(&r.elem, ctx, visiting, d + 1),
         Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, visiting, d),
-        Type::Path(tp) => is_ffi_safe_type_path(tp, ctx, visiting, d),
+        Type::Path(tp) => is_ffi_safe_type_path(ty, tp, ctx, visiting, d),
         _ => false,
     }
 }
@@ -97,17 +97,19 @@ fn single_type_arg(args: &PathArguments) -> Option<&Type> {
 fn with_visit_guard(
     visiting: &mut HashSet<String>,
     id: String,
+    key: &str,
     f: impl FnOnce(&mut HashSet<String>) -> bool,
 ) -> bool {
-    if !visiting.insert(id.clone()) {
+    if !visiting.insert(id) {
         return false;
     }
     let ok = f(visiting);
-    visiting.remove(&id);
+    visiting.remove(key);
     ok
 }
 
 fn is_ffi_safe_type_path(
+    ty: &Type,
     tp: &syn::TypePath,
     ctx: &FileFfiContext<'_>,
     visiting: &mut HashSet<String>,
@@ -123,18 +125,17 @@ fn is_ffi_safe_type_path(
     let resolver = ctx.parsed.map(|p| p.local_type_resolver());
     if tp.path.segments.len() == 1 {
         if let Some(res) = resolver
-            && let Some((alias, expanded)) =
-                res.resolve_alias_type(&Type::Path(tp.clone()), visiting)
+            && let Some((alias, expanded)) = res.resolve_alias_type(ty, visiting)
         {
             let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, visiting, d + 1);
             visiting.remove(&alias);
             return ok;
         }
-        if let Some((is_repr_c, fields)) = ctx.local_types.get(&id) {
+        if let Some((key, (is_repr_c, fields))) = ctx.local_types.get_key_value(&id) {
             if !*is_repr_c {
                 return false;
             }
-            return with_visit_guard(visiting, id, |v| {
+            return with_visit_guard(visiting, id, key, |v| {
                 fields
                     .iter()
                     .all(|f| is_ffi_safe_type_inner(f, ctx, v, d + 1))
@@ -158,15 +159,14 @@ fn is_ffi_safe_type_path(
         return true;
     }
     if let Some(res) = resolver
-        && let Some((alias, expanded)) =
-            res.resolve_alias_last_segment(&Type::Path(tp.clone()), visiting)
+        && let Some((alias, expanded)) = res.resolve_alias_last_segment(ty, visiting)
     {
         let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, visiting, d + 1);
         visiting.remove(&alias);
         return ok;
     }
-    if let Some((true, fields)) = ctx.local_types.get(&id) {
-        return with_visit_guard(visiting, id, |v| {
+    if let Some((key, (true, fields))) = ctx.local_types.get_key_value(&id) {
+        return with_visit_guard(visiting, id, key, |v| {
             fields
                 .iter()
                 .all(|f| is_ffi_safe_type_inner(f, ctx, v, d + 1))
@@ -274,7 +274,7 @@ fn is_sized_ffi_pointee(
                 visiting.remove(&alias);
                 return ok;
             }
-            is_ffi_safe_type_path(tp, ctx, visiting, d + 1)
+            is_ffi_safe_type_path(ty, tp, ctx, visiting, d + 1)
         }
         _ => is_ffi_safe_type_inner(ty, ctx, visiting, d + 1),
     }

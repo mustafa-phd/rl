@@ -11,19 +11,34 @@ use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
 fn macro_is_format(
     mac: &syn::Macro,
     aliases: &std::collections::HashMap<String, Vec<String>>,
+    local_aliases: Option<&std::collections::HashMap<String, Vec<String>>>,
 ) -> bool {
     let Some(last) = mac.path.segments.last() else {
         return false;
     };
     let name = strip_raw_ident(&last.ident);
-    name == "format"
-        || (mac.path.segments.len() == 1 && alias_resolves_to(&name, "format", aliases))
+    if name == "format" {
+        return true;
+    }
+    if mac.path.segments.len() != 1 {
+        return false;
+    }
+    if alias_resolves_to(&name, "format", aliases) {
+        return true;
+    }
+    let Some(local) = local_aliases else {
+        return false;
+    };
+    alias_resolves_to(&name, "format", local)
+        || collect_alias_candidates(&name, local)
+            .into_iter()
+            .any(|cand| cand != name.as_str() && alias_resolves_to(cand, "format", aliases))
 }
 
 fn collect_local_use_aliases_from_tree(
     tree: &syn::UseTree,
     prefix: &mut Vec<String>,
-    out: &mut std::collections::HashMap<String, Vec<String>>,
+    out: &mut Option<std::collections::HashMap<String, Vec<String>>>,
 ) {
     match tree {
         syn::UseTree::Path(p) => {
@@ -37,11 +52,13 @@ fn collect_local_use_aliases_from_tree(
             }
         }
         syn::UseTree::Rename(r) if r.rename != "_" => {
-            let mut full = prefix.clone();
-            full.push(strip_raw_ident(&r.ident));
-            out.entry(strip_raw_ident(&r.rename))
+            prefix.push(strip_raw_ident(&r.ident));
+            let full = prefix.join("::");
+            prefix.pop();
+            out.get_or_insert_with(std::collections::HashMap::new)
+                .entry(strip_raw_ident(&r.rename))
                 .or_default()
-                .push(full.join("::"));
+                .push(full);
         }
         _ => {}
     }
@@ -105,8 +122,11 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                             Item::Use(u),
                         )) = ev
                         {
-                            let map = local_aliases.get_or_insert_with(|| ctx.aliases.clone());
-                            collect_local_use_aliases_from_tree(&u.tree, &mut Vec::new(), map);
+                            collect_local_use_aliases_from_tree(
+                                &u.tree,
+                                &mut Vec::new(),
+                                &mut local_aliases,
+                            );
                         }
                         ex_ast_core::ast::walker::WalkAction::Continue
                     });
@@ -131,10 +151,9 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                     }
                     _ => {}
                 }
-                let active = local_aliases.as_ref().unwrap_or(ctx.aliases);
                 walk_prod_nodes(std::slice::from_ref(item), &mut |node| {
                     if let WalkNode::Macro(mac) = node
-                        && macro_is_format(mac, active)
+                        && macro_is_format(mac, ctx.aliases, local_aliases.as_ref())
                     {
                         let tokens = mac.tokens.to_string();
                         let upper = tokens.to_ascii_uppercase();
@@ -173,9 +192,9 @@ fn audit_policy_enum_item(
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let name = strip_raw_ident(&node.ident);
-    if !POLICY_ENUMS.contains(&name.as_str()) {
+    let Some(&policy_name) = POLICY_ENUMS.iter().find(|&&p| p == name.as_str()) else {
         return;
-    }
+    };
     let missing_ne = !node
         .attrs
         .iter()
@@ -183,16 +202,30 @@ fn audit_policy_enum_item(
     let derives_de =
         ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Deserialize", aliases);
     let line = line_of(node.ident.span());
-    if missing_ne {
+    if missing_ne && derives_de {
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_missing_non_exhaustive",
-            item_name: name.clone(),
-            detail: format!("policy enum `{name}` missing `#[non_exhaustive]`"),
+            item_name: policy_name.to_owned(),
+            detail: format!("policy enum `{policy_name}` missing `#[non_exhaustive]`"),
             audit: "primitive_policy_enums",
         });
-    }
-    if derives_de {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "policy_enum_derives_deserialize",
+            item_name: name,
+            detail: "policy enum derives `Deserialize`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    } else if missing_ne {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "policy_enum_missing_non_exhaustive",
+            detail: format!("policy enum `{policy_name}` missing `#[non_exhaustive]`"),
+            item_name: name,
+            audit: "primitive_policy_enums",
+        });
+    } else if derives_de {
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_derives_deserialize",
@@ -217,16 +250,30 @@ fn audit_issuer_struct_item(
     let derives_clone =
         ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Clone", aliases);
     let line = line_of(node.ident.span());
-    if derives_debug {
+    if derives_debug && derives_clone {
         findings.push(SecurityAuditFinding {
             line,
             kind: "issuer_derives_debug",
-            item_name: name.clone(),
+            item_name: name.to_owned(),
             detail: "Issuer struct derives `Debug`".to_owned(),
             audit: "primitive_policy_enums",
         });
-    }
-    if derives_clone {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "issuer_derives_clone",
+            item_name: name,
+            detail: "Issuer struct derives `Clone`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    } else if derives_debug {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "issuer_derives_debug",
+            item_name: name,
+            detail: "Issuer struct derives `Debug`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    } else if derives_clone {
         findings.push(SecurityAuditFinding {
             line,
             kind: "issuer_derives_clone",
@@ -278,25 +325,28 @@ fn audit_policy_or_issuer_impl(
     if !is_deserialize && !is_clone {
         return;
     }
-    let targets = resolve_impl_target_names(&imp.self_ty, resolver, aliases);
+    let mut targets = resolve_impl_target_names(&imp.self_ty, resolver, aliases);
     let line = line_of(imp.impl_token.span);
     if is_deserialize
-        && let Some(policy) = targets.iter().find(|t| POLICY_ENUMS.contains(&t.as_str()))
+        && let Some(pos) = targets
+            .iter()
+            .position(|t| POLICY_ENUMS.contains(&t.as_str()))
     {
+        let policy = targets.swap_remove(pos);
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_impls_deserialize",
-            item_name: policy.clone(),
             detail: format!("policy enum `{policy}` manually implements `Deserialize`"),
+            item_name: policy,
             audit: "primitive_policy_enums",
         });
     }
-    if is_clone && let Some(issuer) = targets.iter().find(|t| t.ends_with("Issuer")) {
+    if is_clone && let Some(issuer) = targets.into_iter().find(|t| t.ends_with("Issuer")) {
         findings.push(SecurityAuditFinding {
             line,
             kind: "issuer_impls_clone",
-            item_name: issuer.clone(),
             detail: format!("Issuer struct `{issuer}` manually implements `Clone`"),
+            item_name: issuer,
             audit: "primitive_policy_enums",
         });
     }

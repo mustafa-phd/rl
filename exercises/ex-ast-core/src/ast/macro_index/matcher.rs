@@ -36,9 +36,9 @@ pub(super) fn token_stream_to_vec(stream: &TokenStream) -> Vec<TokenTree> {
 }
 
 /// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.
-pub(super) fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
+pub(super) fn parse_matcher_elems(matcher: TokenStream) -> Option<Vec<MatcherElem>> {
     let mut elems = Vec::new();
-    let mut iter = token_stream_to_vec(matcher).into_iter().peekable();
+    let mut iter = matcher.into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(p) if p.as_char() == '$' => {
@@ -175,24 +175,24 @@ fn match_arm_tokens<'a, 'b>(
     Some(bindings)
 }
 
-pub(super) fn substitute_indexed_arm(
+pub(super) fn substitute_indexed_arm_trees(
     elems: Option<&[MatcherElem]>,
     transcriber: &TokenStream,
     call_vec: &[TokenTree],
-) -> Option<TokenStream> {
-    let Some(elems) = elems else {
-        return Some(transcriber.clone());
+) -> Option<Vec<TokenTree>> {
+    let bindings = match elems {
+        Some(elems) => match_arm_tokens(elems, call_vec)?,
+        None => Vec::new(),
     };
-    let bindings = match_arm_tokens(elems, call_vec)?;
     let owned = transcriber.clone();
     if bindings.is_empty() {
-        Some(owned)
+        Some(owned.into_iter().collect())
     } else {
-        Some(replace_metavars_in_stream(owned, &bindings))
+        Some(replace_metavars_to_trees(owned, &bindings))
     }
 }
 
-fn replace_metavars_in_stream(stream: TokenStream, map: &[(&str, &[TokenTree])]) -> TokenStream {
+fn replace_metavars_to_trees(stream: TokenStream, map: &[(&str, &[TokenTree])]) -> Vec<TokenTree> {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut iter = stream.into_iter().peekable();
     while let Some(tt) = iter.next() {
@@ -208,7 +208,9 @@ fn replace_metavars_in_stream(stream: TokenStream, map: &[(&str, &[TokenTree])])
                 out.push(tt);
             }
             TokenTree::Group(g) => {
-                let inner = replace_metavars_in_stream(g.stream(), map);
+                let inner: TokenStream = replace_metavars_to_trees(g.stream(), map)
+                    .into_iter()
+                    .collect();
                 let mut rebuilt = Group::new(g.delimiter(), inner);
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
@@ -216,13 +218,34 @@ fn replace_metavars_in_stream(stream: TokenStream, map: &[(&str, &[TokenTree])])
             other => out.push(other),
         }
     }
-    out.into_iter().collect()
+    out
 }
 
-/// يستخرج استدعاءات الماكرو البسيطة (`ident!(...)`) من تيار رموز مُوسَّع لدعم التوسيع المتداخل.
-pub(super) fn collect_nested_macro_calls(stream: &TokenStream) -> Vec<(String, TokenStream)> {
+/// يستخرج استدعاءات الماكرو البسيطة (`ident!(...)`) من شريحة رموز مُوسَّعة لدعم التوسيع المتداخل دون استنساخ التيار.
+pub(super) fn collect_nested_macro_calls_from_trees(
+    trees: &[TokenTree],
+) -> Vec<(String, TokenStream)> {
     let mut out = Vec::new();
-    collect_nested_macro_calls_inner(stream.clone(), &mut out);
+    let mut idx = 0;
+    while idx < trees.len() {
+        match &trees[idx] {
+            TokenTree::Ident(id) => {
+                if let Some(TokenTree::Punct(p)) = trees.get(idx + 1)
+                    && p.as_char() == '!'
+                {
+                    idx += 1;
+                    if let Some(TokenTree::Group(g)) = trees.get(idx + 1) {
+                        out.push((id.to_string(), g.stream()));
+                    }
+                }
+            }
+            TokenTree::Group(g) => {
+                collect_nested_macro_calls_inner(g.stream(), &mut out);
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
     out
 }
 
