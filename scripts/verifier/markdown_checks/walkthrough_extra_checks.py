@@ -6,12 +6,30 @@ import pathlib
 import re
 from typing import List, Sequence, Set, Tuple
 
-from verifier.core import CodeBlock, extract_fenced_blocks
+from verifier.core import CodeBlock, INLINE_CODE_RE, RUST_IDENT_CAPTURE_RE, extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_rel_posix
 
 _LHS_BINDING_SPAN_RE = re.compile(r"^(?:let\s+(?:mut\s+)?)?([a-z][a-z0-9_]{1,})\s*=\s*(?!=)")
+_BORROWED_IDENT_SPAN_RE = re.compile(r"^&(?:mut\s+)?([a-z][a-z0-9_]{1,})$")
+_HTML_TAG_INPUT_SPAN_RE = re.compile(r"^<(svg|script|img|iframe|object|embed|body|style)>$", re.I)
+_UPLOAD_PATH_LIT_RE = re.compile(
+    r"^(?!examples/|exercises/|level-|capstones/|src/|https?://|application/|image/|text/|audio/|video/)"
+    r"([a-z][a-z0-9_-]+/[a-z0-9_.-]+\.[a-z0-9]{2,5})$"
+)
+_SHORT_KEY_TOKEN_LIT_RE = re.compile(r'^"?([a-z]\d{2,}[a-z0-9_-]*)"?$')
+_IGNORED_SHORT_KEY_TOKENS: frozenset[str] = frozenset({"p99", "p95", "p50", "x86_64"})
+_DUAL_ASSERT_CLAIM_RE = re.compile(
+    r"(?:جملتا\s+`?assert|الاختبار\s+الثاني|تؤكّ?د\s+[^\n]{0,30}كلتا\s+الحالتين)"
+)
+_CHALLENGE_H2_RE = re.compile(r"^##\s+(?:تحد[ّي]|التحد[ّي])\b")
+_CHALLENGE_DETAILS_RE = re.compile(
+    r"<details(?:\s+open)?>\s*<summary>\s*الحل\s+المقترح\s*</summary>(.*?)</details>",
+    re.S,
+)
+_CHALLENGE_PASCAL_REQ_RE = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*(?:<[^>]*>|\([^)]*\))?$")
+_EMPTY_SLICE_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(\s*&\s*\[\s*\]")
 _ASSERT_CLAIM_RE = re.compile(
     r"(?:`assert(?:_eq|_ne)?!`|تؤكّ?د\s+`?assert|يتحقّ?ق\s+عبر\s+`?assert|باستخدام\s+`?assert(?:_eq|_ne)?!?`?)"
 )
@@ -59,8 +77,10 @@ def check_walkthrough_binding_and_assertion_parity(
     wt_has_comp_ref: bool,
     example_prefix_re: re.Pattern[str],
     errors: List[str],
+    ignored_idents: frozenset[str] = frozenset(),
 ) -> None:
-    """Flag backticked `lhs = expr` bindings whose `lhs` is absent from preceding Rust code."""
+    """Flag backticked `lhs = expr` bindings, borrowed `&ident` references, and concrete
+    test inputs (`<svg>`, path literals, key IDs) absent from the preceding Rust snippet."""
     if has_comp_ref or wt_has_comp_ref:
         return
     if example_prefix_re.search(raw[:match_start]):
@@ -80,6 +100,68 @@ def check_walkthrough_binding_and_assertion_parity(
                 f"walkthrough cites binding `{s}` whose variable `{lhs}` is absent from the "
                 "immediately preceding Rust snippet"
             )
+        return
+
+    m_borrow = _BORROWED_IDENT_SPAN_RE.match(s)
+    if m_borrow:
+        ident = m_borrow.group(1)
+        if (
+            ident not in ignored_idents
+            and ident not in last_rust_idents
+            and ident not in preceding_idents
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough references borrowed `{s}` whose binding `{ident}` is absent from "
+                "the immediately preceding Rust snippet"
+            )
+        return
+
+    m_tag = _HTML_TAG_INPUT_SPAN_RE.match(s)
+    if m_tag:
+        tag_name = m_tag.group(1).lower()
+        if (
+            _RUST_ASSERT_MACRO_RE.search(preceding_body)
+            and f"<{tag_name}" not in preceding_body.lower()
+            and f"</{tag_name}" not in preceding_body.lower()
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-test-input-parity lint: "
+                f"walkthrough cites test input `{s}` which is absent from the immediately "
+                "preceding Rust snippet"
+            )
+        return
+
+    m_path = _UPLOAD_PATH_LIT_RE.match(s)
+    if m_path:
+        path_lit = m_path.group(1)
+        stem = path_lit.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if (
+            _RUST_ASSERT_MACRO_RE.search(preceding_body)
+            and path_lit not in preceding_body
+            and stem not in preceding_body
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-test-input-parity lint: "
+                f"walkthrough cites test path `{path_lit}` which is absent from the immediately "
+                "preceding Rust snippet"
+            )
+        return
+
+    m_key = _SHORT_KEY_TOKEN_LIT_RE.match(s)
+    if m_key:
+        tok = m_key.group(1)
+        if (
+            tok not in ignored_idents
+            and tok not in _IGNORED_SHORT_KEY_TOKENS
+            and f'"{tok}"' not in preceding_body
+            and tok not in preceding_idents
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-test-input-parity lint: "
+                f"walkthrough cites test key/input `{s}` which is absent from the immediately "
+                "preceding Rust snippet"
+            )
 
 
 def check_walkthrough_assertion_claim_parity(
@@ -92,17 +174,92 @@ def check_walkthrough_assertion_claim_parity(
     wt_has_comp_ref: bool,
     errors: List[str],
 ) -> None:
-    """Flag walkthrough steps claiming an `assert` macro ran when preceding code has none."""
+    """Flag walkthrough steps claiming `assert` checks ran when preceding code lacks them."""
     if has_comp_ref or wt_has_comp_ref:
         return
-    if not _ASSERT_CLAIM_RE.search(raw):
-        return
-    if not _RUST_ASSERT_MACRO_RE.search(last_rust_body) and not _RUST_ASSERT_MACRO_RE.search(preceding_body):
+    assert_count = len(_RUST_ASSERT_MACRO_RE.findall(preceding_body))
+    if _ASSERT_CLAIM_RE.search(raw) and assert_count == 0:
         errors.append(
             f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
             "walkthrough claims an `assert` check ran, but the immediately preceding Rust "
             "snippet contains no `assert!`/`assert_eq!`/`assert_ne!` macro"
         )
+        return
+    if _DUAL_ASSERT_CLAIM_RE.search(raw) and assert_count < 2:
+        errors.append(
+            f"{rel_posix}:{ln_no}: walkthrough-test-input-parity lint: "
+            f"walkthrough claims multiple test assertions, but the preceding Rust snippet "
+            f"contains only {assert_count} `assert*!` macro(s)"
+        )
+
+
+def verify_challenge_solution_parity(
+    file_path: pathlib.Path,
+    rel_posix: str,
+    lines: Sequence[str],
+    std_or_external_roots: frozenset[str],
+    ignored_walkthrough_idents: frozenset[str],
+    ignored_pascal_terms: frozenset[str],
+    explicit_companion_ref_re: re.Pattern[str],
+    errors: List[str],
+) -> None:
+    """Validate `## تحدي` `<details>` solutions against prompt-required types and reject
+    tautological empty-slice-only tests (e.g. `any_allows(&[], ...)`)."""
+    for idx, line in enumerate(lines):
+        if not _CHALLENGE_H2_RE.match(line.strip()):
+            continue
+        end_idx = len(lines)
+        for j in range(idx + 1, len(lines)):
+            if lines[j].lstrip().startswith("## "):
+                end_idx = j
+                break
+        sec_text = "\n".join(lines[idx + 1 : end_idx])
+        dm = _CHALLENGE_DETAILS_RE.search(sec_text)
+        if dm is None:
+            continue
+        prompt_text = sec_text[: dm.start()]
+        sol_blocks = [
+            b
+            for b in extract_fenced_blocks(file_path, dm.group(1))
+            if is_rust_fence_info(b.info) and classify_block(b)[0] != "compile_fail"
+        ]
+        if not sol_blocks:
+            continue
+        sol_code = "\n".join(b.body for b in sol_blocks)
+        sol_masked = "\n".join(lex_rust2024_via_audit(b.body).masked_code for b in sol_blocks)
+        sol_idents = set(RUST_IDENT_CAPTURE_RE.findall(sol_code))
+
+        # 1. Prompt-required PascalCase types/traits must appear in the challenge solution
+        for p_line in prompt_text.splitlines():
+            if explicit_companion_ref_re.search(p_line):
+                continue
+            for m in INLINE_CODE_RE.finditer(p_line):
+                span = m.group(0).strip("`").strip()
+                if not _CHALLENGE_PASCAL_REQ_RE.match(span):
+                    continue
+                base = re.split(r"[<(]", span, 1)[0]
+                if (
+                    base not in std_or_external_roots
+                    and base not in ignored_walkthrough_idents
+                    and base not in ignored_pascal_terms
+                    and base not in sol_idents
+                ):
+                    errors.append(
+                        f"{rel_posix}:{idx + 1}: challenge-solution-parity lint: challenge prompt "
+                        f"requires `{base}` but `<details>` solution omits it"
+                    )
+
+        # 2. Reject tautological empty-slice-only tests (e.g. `any_allows(&[], ...)`)
+        for m_empty in _EMPTY_SLICE_CALL_RE.finditer(sol_masked):
+            fn_name = m_empty.group(1)
+            has_non_empty = bool(
+                re.search(rf"\b{re.escape(fn_name)}\s*\(\s*&\s*(?:\[\s*[^\s\]]|[a-zA-Z_])", sol_masked)
+            )
+            if not has_non_empty:
+                errors.append(
+                    f"{rel_posix}:{idx + 1}: challenge-solution-parity lint: tautological "
+                    f"empty-slice test `{fn_name}(&[], ...)` without a non-empty slice test"
+                )
 
 
 def check_walkthrough_print_claim_parity(

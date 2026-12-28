@@ -23,8 +23,13 @@ _UNSEALED_CAN_RW_TRAIT_RE = re.compile(
 )
 _SEALED_SUPERTRAIT_RE = re.compile(r":\s*(?:[A-Za-z_]\w*::)*Sealed\b")
 _UNSEALED_ORDER_TUPLE_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)\s*>\s*\(\s*(?:pub(?:\s*\([^)]*\))?\s+)?\1\s*\)\s*;"
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)\s*>\s*\(([^)]*)\)\s*;",
+    re.S,
 )
+_UNSEALED_ORDER_BRACE_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)(?:[^>]*)>\s*\{"
+)
+_PUB_FIELD_IN_BRACE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[A-Za-z_]\w*\s*:")
 
 
 def verify_sealed_typestate_extra_rules(
@@ -69,9 +74,19 @@ def verify_sealed_typestate_extra_rules(
         )
 
     for ord_m in _UNSEALED_ORDER_TUPLE_RE.finditer(masked):
-        state_param = ord_m.group(1)
-        errors.append(
-            f"{loc}: sealed-typestate lint: `struct Order<{state_param}>({state_param})` exposes "
-            "an unsealed state parameter; seal the state trait via `mod sealed` and store "
-            "`PhantomData<S>` with private fields"
-        )
+        state_param, inner = ord_m.group(1), ord_m.group(2)
+        if "PhantomData" not in inner or re.search(r"\bpub\b", inner):
+            errors.append(
+                f"{loc}: sealed-typestate lint: `struct Order<{state_param}>({inner.strip()})` exposes "
+                "an unsealed or public-field state handle; seal the state trait via `mod sealed` and store "
+                "`PhantomData<S>` with private fields"
+            )
+
+    for ord_bm in _UNSEALED_ORDER_BRACE_RE.finditer(masked):
+        state_param = ord_bm.group(1)
+        body = extract_brace_body(masked, ord_bm.end() - 1)
+        if body is not None and (_PUB_FIELD_IN_BRACE_RE.search(body) or "PhantomData" not in body):
+            errors.append(
+                f"{loc}: sealed-typestate lint: `struct Order<{state_param}>` must keep all fields "
+                "private and include `PhantomData` to enforce sealed typestate invariants"
+            )

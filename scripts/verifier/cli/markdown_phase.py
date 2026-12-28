@@ -42,6 +42,7 @@ from verifier.markdown_checks import (
     verify_consecutive_rust_block_walls,
     verify_core_snippet_line_cap,
     verify_course_exclusions,
+    verify_cross_block_signature_arity,
     verify_curriculum_pedagogy,
     verify_dataloader_new_caching_myth,
     verify_deny_toml_blocks,
@@ -62,6 +63,7 @@ from verifier.markdown_checks import (
     verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
     verify_let_underscore_drop_myth,
+    verify_level05_03_refresh_token_rotation_guard,
     verify_level06_snippet_security_guards,
     verify_level07_regression_guards,
     verify_level08_level12_markdown_regression_guards,
@@ -216,6 +218,7 @@ def _run_lesson_or_readme_checks(
             exercise_symbols_cache=exercise_symbol_cache,
         )
         verify_level06_snippet_security_guards(md_file, text, repo_root, errors)
+        verify_level05_03_refresh_token_rotation_guard(md_file, text, repo_root, errors)
         verify_level07_regression_guards(md_file, text, repo_root, errors)
         verify_level08_level12_markdown_regression_guards(md_file, text, repo_root, errors)
         verify_level09_crate_symbol_parity(
@@ -225,6 +228,7 @@ def _run_lesson_or_readme_checks(
         verify_level09_pedagogy_and_parity_guards(md_file, text, repo_root, errors)
         verify_level09_quic_varint_and_vm_guards(md_file, text, repo_root, errors)
         verify_level09_security_helper_and_vm_invariants(md_file, text, repo_root, errors)
+        verify_cross_block_signature_arity(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
         verify_walkthrough_identifier_parity(md_file, text, repo_root, errors)
         verify_no_lines_map_while_result_ok(md_file, text, repo_root, errors)

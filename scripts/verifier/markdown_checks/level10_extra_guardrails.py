@@ -46,6 +46,11 @@ _STALE_SINGLE_UNSAFE_RE = re.compile(r"بحدّ\s*`?unsafe`?\s*واحد")
 _EXACT_FIVE_UNSAFE_RE = re.compile(r"\b5\s+كتل\s+`?unsafe`?")
 _IMPL_SPIDEVICE_MOCKSPI_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+MockSpi\b")
 _IMPL_OUTPUTPIN_MOCKVALVE_RE = re.compile(r"\bimpl\s+OutputPin\s+for\s+MockValve\b")
+_CONCRETE_PRESSURE_GAUGE_STRUCT_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+PressureGauge\s*(?:\(|\{)"
+)
+_CONCRETE_PRESSURE_GAUGE_IMPL_RE = re.compile(r"\bimpl\s+PressureGauge\s*\{")
+_HARDCODED_GAUGE_ERR_PIN_RE = re.compile(r"\bErr\s*\(\s*GaugeError::(?:Pin|Spi)\s*\(\s*\d+\s*\)\s*\)")
 _DELAY_METHOD_DEF_RE = re.compile(r"\bfn\s+(delay_us|delay_ms)\s*\(")
 _DELAY_MS_10K_CALL_RE = re.compile(r"\.delay_ms\s*\(\s*10_000\s*\)")
 _EX10_HAL_10K_TEST_RE = re.compile(
@@ -219,6 +224,20 @@ def verify_level10_02b_real_hal_mocks(
                     )
     for block in rust_blocks:
         code = strip_line_comments(block.body)
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        if _CONCRETE_PRESSURE_GAUGE_STRUCT_RE.search(masked) or _CONCRETE_PRESSURE_GAUGE_IMPL_RE.search(masked):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-hal-mock-trait lint: `PressureGauge` must remain generic `PressureGauge<S: SpiDevice, P: OutputPin>` instead of a concrete non-generic `PressureGauge(MockSpi, MockValve)` driver"
+            )
+        for sf_body in extract_all_fn_bodies(masked, "sample_and_flag"):
+            if (
+                _HARDCODED_GAUGE_ERR_PIN_RE.search(sf_body)
+                and ".transfer(" not in sf_body
+                and ".set_high(" not in sf_body
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-mock-trait lint: `sample_and_flag` must invoke real `SpiDevice::transfer` and `OutputPin::set_high` trait methods instead of returning a hardcoded `GaugeError`"
+                )
         if re.search(r"\bfn\s+strobe_latch\b", code):
             if not _has_function_call(code, "strobe_latch") or "[true, false, true]" not in code:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: `strobe_latch` challenge must invoke `strobe_latch(...)` and assert `[true, false, true]`")

@@ -228,6 +228,193 @@ class WalkthroughIdentifierParityTests(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def test_detects_max_upload_bytes_constant_rename(self) -> None:
+        bad = (
+            "## رفع الملفات\n\n"
+            "```rust\n"
+            "const MAX_UPLOAD: usize = 2 * 1024 * 1024;\n"
+            "fn check(b: &[u8]) -> bool { b.len() <= MAX_UPLOAD }\n"
+            "```\n\n"
+            "**ما يحدث خطوة خطوة:**\n"
+            "1. تفحص `check` تجاوز السقف `MAX_UPLOAD_BYTES` قبل القبول.\n"
+        )
+        errors = self._check(bad)
+        self.assertTrue(any("MAX_UPLOAD_BYTES" in e for e in errors), errors)
+
+        good = bad.replace("const MAX_UPLOAD:", "const MAX_UPLOAD_BYTES:").replace("<= MAX_UPLOAD", "<= MAX_UPLOAD_BYTES")
+        self.assertEqual(self._check(good), [])
+
+    def test_detects_missing_borrowed_ident_reference(self) -> None:
+        bad = (
+            "## قفل TTAS\n\n"
+            "```rust\n"
+            "let sh = (false, 0u64);\n"
+            "let _ = (sh.0, sh.1);\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يستعير النطاق المرجعين `&flag` و`&total` مباشرةً من المكدّس.\n"
+        )
+        errors = self._check(bad)
+        self.assertTrue(any("&flag" in e for e in errors), errors)
+        self.assertTrue(any("&total" in e for e in errors), errors)
+
+        good = (
+            "## قفل TTAS\n\n"
+            "```rust\n"
+            "let flag = false;\n"
+            "let total = 0u64;\n"
+            "let _ = (&flag, &total);\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يستعير النطاق المرجعين `&flag` و`&total` مباشرةً من المكدّس.\n"
+        )
+        self.assertEqual(self._check(good), [])
+
+    def test_detects_missing_test_inputs_and_dual_assertions(self) -> None:
+        bad_inputs = (
+            "## فحص الرفع\n\n"
+            "```rust\n"
+            "fn validate_upload(bytes: &[u8]) -> Result<String, &'static str> {\n"
+            "    if bytes.is_empty() { Err(\"empty\") } else { Ok(\"ok\".into()) }\n"
+            "}\n"
+            "assert!(validate_upload(b\"png\").is_ok());\n"
+            "```\n\n"
+            "**ما يحدث خطوة خطوة:**\n"
+            "1. يُرفض ملف `<svg>` وتبني الدالة المسار `uploads/9f8e7d6c.png` وتؤكد جملتا `assert_eq!` كلتا الحالتين.\n"
+        )
+        errors = self._check(bad_inputs)
+        self.assertTrue(any("<svg>" in e for e in errors), errors)
+        self.assertTrue(any("uploads/9f8e7d6c.png" in e for e in errors), errors)
+        self.assertTrue(any("multiple test assertions" in e for e in errors), errors)
+
+        bad_key = (
+            "## خزنة المفاتيح\n\n"
+            "```rust,lib\n"
+            "pub struct MiniVault { max: usize }\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. تقبل الدالة المفتاح الأول `k01` وترفض الثاني عند السقف.\n"
+        )
+        errors_key = self._check(bad_key)
+        self.assertTrue(any("k01" in e for e in errors_key), errors_key)
+
+    def test_detects_challenge_missing_prompt_type_and_empty_slice_tautology(self) -> None:
+        bad = (
+            "## تحدي\n\n"
+            "عرّف سمة `AccessRule` وطبّقها على `PrefixRule(&'static str)` و`ExactRule(&'static str)`.\n\n"
+            "<details><summary>الحل المقترح</summary>\n\n"
+            "```rust\n"
+            "trait AccessRule { fn allows(&self, p: &str) -> bool; }\n"
+            "struct PrefixRule(&'static str);\n"
+            "impl AccessRule for PrefixRule { fn allows(&self, p: &str) -> bool { p.starts_with(self.0) } }\n"
+            "fn any_allows(rules: &[&dyn AccessRule], p: &str) -> bool { rules.iter().any(|r| r.allows(p)) }\n"
+            "assert!(!any_allows(&[], \"/ok\"));\n"
+            "```\n\n"
+            "</details>\n"
+        )
+        errors = self._check(bad)
+        self.assertTrue(any("ExactRule" in e for e in errors), errors)
+        self.assertTrue(any("tautological empty-slice test" in e for e in errors), errors)
+
+        good = (
+            "## تحدي\n\n"
+            "عرّف سمة `AccessRule` وطبّقها على `PrefixRule(&'static str)` و`ExactRule(&'static str)`.\n\n"
+            "<details><summary>الحل المقترح</summary>\n\n"
+            "```rust\n"
+            "trait AccessRule { fn allows(&self, p: &str) -> bool; }\n"
+            "struct PrefixRule(&'static str);\n"
+            "struct ExactRule(&'static str);\n"
+            "impl AccessRule for PrefixRule { fn allows(&self, p: &str) -> bool { p.starts_with(self.0) } }\n"
+            "impl AccessRule for ExactRule { fn allows(&self, p: &str) -> bool { p == self.0 } }\n"
+            "fn any_allows(rules: &[&dyn AccessRule], p: &str) -> bool { rules.iter().any(|r| r.allows(p)) }\n"
+            "let r = ExactRule(\"/ok\");\n"
+            "assert!(any_allows(&[&r], \"/ok\"));\n"
+            "```\n\n"
+            "</details>\n"
+        )
+        self.assertEqual(self._check(good), [])
+
+    def test_detects_intro_paragraph_symbol_drifts_and_nonexistent_enum_variants(self) -> None:
+        bad_variant = (
+            "## تأطير ثنائي\n\n"
+            "تفشل الاستدعاءات اللاحقة بالخطأ `DecodeErr::Poisoned` بعد تسميم المحلّل.\n\n"
+            "```rust\n"
+            "fn finish(poisoned: bool) -> Result<(), &'static str> {\n"
+            "    if poisoned { Err(\"poisoned\") } else { Ok(()) }\n"
+            "}\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. تعيد `finish` خطأ `Err(\"poisoned\")` عند التسميم.\n"
+        )
+        errors_v = self._check(bad_variant)
+        self.assertTrue(any("DecodeErr::Poisoned" in e for e in errors_v), errors_v)
+
+        bad_sized = (
+            "## تغليف هجين\n\n"
+            "تُجمع `Zeroizing<[u8; 64]>` مباشرةً من ناتج المقطع التالي:\n\n"
+            "```rust\n"
+            "struct Zeroizing<T>(T);\n"
+            "fn run_mlkem768_round() -> Zeroizing<[u8; 32]> { Zeroizing([0u8; 32]) }\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. تعيد `run_mlkem768_round` مصفوفة سرية.\n"
+        )
+        errors_s = self._check(bad_sized)
+        self.assertTrue(any("Zeroizing<[u8; 64]>" in e for e in errors_s), errors_s)
+
+        bad_def = (
+            "## محلّل الشيفرة\n\n"
+            "تعرّف الدالة الموحّدة `decode` تفكيك جميع التعليمات:\n\n"
+            "```rust\n"
+            "fn decode_basic(op: u8) -> u8 { op }\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. تفكّك `decode_basic` التعليمة الأساسية.\n"
+        )
+        errors_d = self._check(bad_def)
+        self.assertTrue(any("introduces `decode`" in e for e in errors_d), errors_d)
+
+        bad_val = (
+            "## التحقق من EdDSA\n\n"
+            "تثبّت الخوارزمية عبر `Validation::new(Algorithm::EdDSA)` قبل فك التوقيع:\n\n"
+            "```rust\n"
+            "pub struct Claims { iat: u64, exp: u64 }\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يصرّح `Claims` بالحقول الزمنية.\n"
+        )
+        errors_val = self._check(bad_val)
+        self.assertTrue(any("Validation::new(Algorithm::EdDSA)" in e for e in errors_val), errors_val)
+
+    def test_detects_stale_single_word_walkthrough_identifiers(self) -> None:
+        bad = (
+            "## اشتقاق HKDF\n\n"
+            "```rust\n"
+            "fn hkdf_expand(ctx: &[u8], off: usize, fsz: usize) -> Option<usize> {\n"
+            "    let _ = ctx;\n"
+            "    off.checked_add(fsz)\n"
+            "}\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يربط المعامل `context` المفتاح بسياق البروتوكول، ويحسب المتغيّر `end` الحدّ الأعلى.\n"
+        )
+        errors = self._check(bad)
+        self.assertTrue(any("`context`" in e for e in errors), errors)
+        self.assertTrue(any("`end`" in e for e in errors), errors)
+
+        good = (
+            "## اشتقاق HKDF\n\n"
+            "```rust\n"
+            "fn hkdf_expand(ctx: &[u8], off: usize, fsz: usize) -> Option<usize> {\n"
+            "    let _ = ctx;\n"
+            "    off.checked_add(fsz)\n"
+            "}\n"
+            "```\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يربط المعامل `ctx` المفتاح بسياق البروتوكول، ويحسب `off.checked_add(fsz)` الحدّ الأعلى مع `rustc`.\n"
+        )
+        self.assertEqual(self._check(good), [])
+
 
 class InlineConstSpscRingCompileFailTests(unittest.TestCase):
     def test_spsc_ring_non_power_of_two_fails_at_compile_time_in_rust_2024(self) -> None:

@@ -62,6 +62,45 @@ _DATALOADER_NOCACHE_CLARIFICATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_L05_03_REL = "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
+_ROTATE_USED_CONTAINS_RE = re.compile(r"\bused\s*\.\s*contains\s*\(")
+_ROTATE_CURRENT_CHECK_RE = re.compile(
+    r"(?:\b[a-z_]\w*\s*!=\s*cur\b|\bcur\s*!=\s*[a-z_]\w*\b|\b[a-z_]\w*\s*==\s*cur\b)"
+)
+_INVALID_TOKEN_LIT_RE = re.compile(r'"invalid_token"')
+
+
+def verify_level05_03_refresh_token_rotation_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject refresh-token rotation snippets that accept forged tokens without checking
+    `p != cur` and returning `\"invalid_token\"`."""
+    if "used.contains" not in text and "rotate" not in text:
+        return
+    rel = snapshot_rel_posix(file_path, repo_root)
+    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+        if not is_rust_fence_info(block.info):
+            continue
+        if is_vulnerable_demo_block(block):
+            continue
+        code = strip_line_comments(block.body)
+        if not (
+            _ROTATE_USED_CONTAINS_RE.search(code)
+            and '"rotated"' in code
+            and ("cur" in code or rel == _L05_03_REL)
+        ):
+            continue
+        if not (_ROTATE_CURRENT_CHECK_RE.search(code) and _INVALID_TOKEN_LIT_RE.search(code)):
+            errors.append(
+                f"{rel}:{block.line_no}: level05-refresh-rotation lint: refresh-token rotation "
+                "must reject forged tokens with an explicit `p != cur` guard returning "
+                '`"invalid_token"` before rotating `cur`'
+            )
+
+
 
 def verify_256bit_atoms_myth(
     file_path: pathlib.Path,
