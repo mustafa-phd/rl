@@ -245,7 +245,9 @@ pub fn validate_and_prepare_media(
     let detected = AllowedImageMime::from_media_format(validated.format()).ok_or(
         CmsError::UnsupportedMediaType(Cow::Borrowed("unsupported non-image media format")),
     )?;
-    let cleaned_bytes = strip_image_metadata(detected, validated.bytes())?;
+    let cleaned_bytes = validated
+        .strip_metadata()
+        .map_err(map_media_validation_error)?;
     let storage_key = generate_storage_key(detected)?;
     let sha256_hex = sha256_hex(&cleaned_bytes);
 

@@ -8,7 +8,7 @@
 
 ينقسم مشروع الجسر إلى حزمتين مستقلتين من Rust 2024:
 
-- **حزمة البداية التعليمية (`capstones/mini-cms/`):** هذا المجلد نفسه؛ يحتوي على الأنواع والتواقيع المحصّنة وترحيلات `SQL` وقوالب `Askama` واختبارات التكامل الخمسة، بينما تحوي الدوال الأساسية علامات `todo!("Stage N: ...")` لتبنيها تدريجيًا وتفشل الاختبارات حتى تنجز كل مرحلة.
+- **حزمة البداية التعليمية (`capstones/mini-cms/`):** هذا المجلد نفسه؛ يحتوي على الأنواع والتواقيع المحصّنة وترحيلات `SQL` وقوالب `Askama` وملفات اختبارات التكامل السبعة، بينما تحوي الدوال الأساسية علامات `todo!("Stage N: ...")` لتبنيها تدريجيًا وتفشل الاختبارات حتى تنجز كل مرحلة.
 - **الحل المرجعي الكامل (`capstones/mini-cms-reference/`):** [`capstones/mini-cms-reference/README.md`](../mini-cms-reference/README.md) يضم التنفيذ الكامل والمحصّن الذي ينجح في جميع اختبارات المراحل الخمس للمقارنة والمراجعة بعد المحاولة.
 
 | المسار | المرحلة | المسؤولية الأساسية |
@@ -17,8 +17,8 @@
 | [`src/db/mod.rs`](src/db/mod.rs)، [`src/db/models.rs`](src/db/models.rs)، [`src/db/content.rs`](src/db/content.rs)، [`src/db/users_media.rs`](src/db/users_media.rs) | 1 | مخزن `libsql` غير المتزامن (كاتب تسلسلي + مسبح قراء سجل الكتابة المسبقة (`WAL`) محدود)، نوع `Slug` المُتحقَّق منه، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، ولقطة النشر الذرية |
 | [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`DomainHmacVerifier` + `KeyedTtlStore` بمفاتيح معمّاة على المكدس + `SecretString`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` مع دعم ترويسات `Cookie` المقسّمة في HTTP/2 |
 | [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) برقم عشوائي وحيد الاستخدام (`nonce`) لكل طلب عبر `token-primitives` |
-| [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP`/`iCCP` من `JPEG`/`PNG`/`WebP`، والتحقق من مقطعي `IHDR` و`IEND`، والتخزين المعزول بحارس `TempFileGuard` |
-| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول حسب عنوان بروتوكول الإنترنت (`IP`) للعميل ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `BoundedTtlStore` و`KeyBlinder` خارج القفل، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
+| [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP`/`iCCP` من `JPEG`/`PNG`/`WebP` عبر `ValidatedMedia::strip_metadata()`، والتحقق من مقطعي `IHDR` و`IEND`، والتخزين المعزول بحارس `FileCleanupGuard` |
+| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول حسب عنوان بروتوكول الإنترنت (`IP`) للعميل ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) ومخزن التكرارية (`Idempotency-Key` + `ETag`) عبر `ttl_store::keyed::IdempotencyStore` و`KeyBlinder` خارج القفل، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
 | [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` مع ربط معلومات اتصال النظير (`into_make_service_with_connect_info::<SocketAddr>()`) وإيقاف سلس يحمي الخادم عند فشل تسجيل `SIGINT` |
 | [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs)، [`tests/stage_05_hardening.rs`](tests/stage_05_hardening.rs)، [`tests/allocation_budgets.rs`](tests/allocation_budgets.rs) | 1–5 | اختبارات تكامل مرحلية، واختبارات التحصين الإنتاجي، واختبارات ميزانيات التخصيص الصفري على المسارات الساخنة |
 
@@ -184,12 +184,13 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool
 
 | السطح | المصادقة والتفويض | التخزين المؤقت والحدود | الحماية الإلزامية |
 | --- | --- | --- | --- |
-| **الواجهة العامة (`GET`)** | غير مطلوبة (محتوى منشور فقط) | `ETag` + `Cache-Control: public, max-age=60` + سقف ثابت حتى `50` سجلًا في القوائم (`LIMIT 50`) | منع تسريب المسودات + حد معدل محصور حسب نطاق المسار (`RateLimiter` عبر `KeyedTtlStore`) |
+| **صفحات `HTML` العامة الحاملة لـ `CSP nonce` (`GET /posts`، `GET /posts/{slug}`)** | غير مطلوبة (محتوى منشور فقط) | **`Cache-Control: no-store`** إلزاميًا (لمنع أي وسيط أو متصفح من تخزين وإعادة بث `nonce` الخاص بالطلب) + `ETag` اختياري على المقال المفرد دون تفعيل التخزين المشترك + `LIMIT 50` في القوائم | منع تسريب المسودات + `CSP` برقم عشوائي فريد (128 بت) لكل طلب + حد معدل محصور حسب المسار (`RateLimiter`) |
+| **واجهة `JSON` العامة والوسائط (`GET /api/v1/...`، `GET /media/{id}`)** | غير مطلوبة (محتوى منشور فقط) | `ETag` + `Cache-Control: public, max-age=60` لمسارات `JSON` (`LIMIT 50`)، و`Cache-Control: public, max-age=31536000, immutable` للوسائط المحصَّنة | منع تسريب المسودات + `nosniff` و`CSP sandbox` للوسائط + حد معدل محصور حسب المسار (`RateLimiter`) |
 | **لوحة الإدارة (متصفح)** | ملف تعريف ارتباط للجلسة (`HttpOnly; Secure; SameSite=Lax`) + `RBAC`/`ABAC` | `Cache-Control: no-store` + حد معدل معزول لتسجيل الدخول وحصة رفع لكل مستخدم (`actor.user_id`) | رمز تزوير الطلبات عبر المواقع (`CSRF`) مربوط بالجلسة + قفل تفاؤلي (`If-Match`) |
 | **التكامل الآلي بين الآلات (`M2M`)** | مفتاح واجهة برمجة (`API`) محدود الصلاحية (تحقق من رمز مصادقة الرسالة أولًا `MAC-First` بزمن ثابت) | `Idempotency-Key` على عمليات النشر والرفع | حد معدل لكل مفتاح + تدوير بلا توقف |
 
 - **سجل التدقيق (`audit_logs`):** كل عملية حساسة (نشر مقال، تغيير دور مستخدم، حذف وسائط، فشل مصادقة متكرر) تُكتب في جدول إضافي فقط يتضمّن `actor_id` و`action` و`target_id` و`request_id` و`created_at` دون تسجيل الأسرار أو رموز الجلسات.
-- **الحدود الوقائية (`tower`):** ركّب `TimeoutLayer` و`ConcurrencyLimitLayer` و`RequestBodyLimitLayer` قبل المعالجات حتى لا يُسقط طلب بطيء واحد الخدمة بأكملها.
+- **الحدود الوقائية (`Axum` + `tower`):** ركّب `TimeoutLayer` و`ConcurrencyLimitLayer` و`DefaultBodyLimit` قبل المعالجات حتى لا يُسقط طلب بطيء أو جسم ضخم الخدمة بأكملها.
 
 ---
 

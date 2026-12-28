@@ -149,7 +149,7 @@ pub struct Http2ResetGuard {
     active_streams: u32,
     max_resets_per_window: u32,
     window_secs: u64,
-    window_start_sec: u64,
+    window_start_sec: Option<u64>,
     resets_in_window: u32,
 }
 
@@ -164,7 +164,7 @@ impl Http2ResetGuard {
             active_streams: 0,
             max_resets_per_window,
             window_secs: if window_secs == 0 { 1 } else { window_secs },
-            window_start_sec: 0,
+            window_start_sec: None,
             resets_in_window: 0,
         }
     }
@@ -192,9 +192,16 @@ impl Http2ResetGuard {
     /// يعالج إطار `RST_STREAM` ويرفض الاتصال بـ `GOAWAY` عند تجاوز سقف الإلغاءات السريعة.
     pub fn on_rst_stream(&mut self, now_sec: u64) -> Result<(), HttpEdgeError> {
         self.active_streams = self.active_streams.saturating_sub(1);
-        if now_sec.saturating_sub(self.window_start_sec) >= self.window_secs {
-            self.window_start_sec = now_sec;
-            self.resets_in_window = 0;
+        match self.window_start_sec {
+            None => {
+                self.window_start_sec = Some(now_sec);
+                self.resets_in_window = 0;
+            }
+            Some(start) if now_sec.saturating_sub(start) >= self.window_secs => {
+                self.window_start_sec = Some(now_sec);
+                self.resets_in_window = 0;
+            }
+            Some(_) => {}
         }
         self.resets_in_window = self.resets_in_window.saturating_add(1);
         if self.resets_in_window > self.max_resets_per_window {

@@ -341,3 +341,129 @@ fn dnssec_bounds_and_s3_complete_multipart_atomicity() {
     // Upload is STILL intact after failed put_object, allowing further part uploads
     s3.upload_part(uid, 2, b"-part-two".to_vec()).unwrap();
 }
+
+#[test]
+fn s3_rejected_put_object_preserves_next_version_and_caps_multipart() {
+    let mut s3 = S3BucketStore::with_limits("artifacts", true, 1, 4, 1, 16);
+    let v1 = s3
+        .put_object("releases/v1.bin", b"v1".to_vec(), None, false)
+        .unwrap();
+    assert_eq!(v1.version_id, 1);
+
+    // Rejected put_object for a new key on a full bucket must not burn version IDs.
+    assert_eq!(
+        s3.put_object("releases/v2.bin", b"v2".to_vec(), None, false),
+        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
+    );
+    // Updating an existing key still succeeds with the very next version ID (2, not 3).
+    let v2 = s3
+        .put_object("releases/v1.bin", b"v1-updated".to_vec(), None, false)
+        .unwrap();
+    assert_eq!(v2.version_id, 2);
+
+    // begin_multipart rejects when multipart table is full.
+    let _u1 = s3.begin_multipart("releases/v1.bin").unwrap();
+    assert_eq!(
+        s3.begin_multipart("releases/v3.bin"),
+        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
+    );
+}
+
+#[test]
+fn workflow_engine_enforces_unified_payload_budget_before_action() {
+    use level_20_network_edge::cloud_primitives::{WorkflowEngine, WorkflowLimits};
+
+    let mut wf = WorkflowEngine::with_limits(WorkflowLimits::new(8, 8, 16));
+    let mut action_ran = false;
+
+    // Oversized step_key + compensation_action fails before invoking action.
+    let err = wf.run_step("very-long-step-key", "comp", || {
+        action_ran = true;
+        Ok("ok".to_string())
+    });
+    assert_eq!(
+        err,
+        Err(CloudPrimitivesError::WorkflowPayloadTooLarge {
+            size: "very-long-step-key".len() + "comp".len(),
+            max_bytes: 16,
+        })
+    );
+    assert!(
+        !action_ran,
+        "action closure must not run when metadata alone exceeds max_payload_bytes"
+    );
+
+    // Combined step_key + compensation_action + raw_output exceeding max_payload_bytes is rejected.
+    let err = wf.run_step("step-1", "undo-1", || Ok("12345".to_string()));
+    assert_eq!(
+        err,
+        Err(CloudPrimitivesError::WorkflowPayloadTooLarge {
+            size: "step-1".len() + "undo-1".len() + 5,
+            max_bytes: 16,
+        })
+    );
+
+    // Fits within combined 16-byte budget: 6 + 6 + 4 = 16.
+    let out = wf
+        .run_step("step-1", "undo-1", || Ok("1234".to_string()))
+        .unwrap();
+    assert_eq!(out.as_ref(), "1234");
+}
+
+#[test]
+fn quic_zero_rtt_expiry_recovers_via_watermark_and_explicit_prune() {
+    use level_20_network_edge::transport::{QuicConnection, TransportError};
+    use std::net::SocketAddr;
+
+    let peer: SocketAddr = "203.0.113.10:4433".parse().unwrap();
+    let mut quic =
+        QuicConnection::with_limits([1u8; 8], peer, [0x42u8; 32], true, 8, 4096, 4096, 8192, 2);
+
+    // Fill capacity (2) with TTL=10 at t=100.
+    quic.admit_zero_rtt_at(true, [0x01; 16], 100, 10).unwrap();
+    quic.admit_zero_rtt_at(true, [0x02; 16], 100, 10).unwrap();
+    assert_eq!(
+        quic.admit_zero_rtt(true, [0x03; 16]),
+        Err(TransportError::ZeroRttRejected)
+    );
+
+    // Advance watermark past expiry via explicit prune_expired_zero_rtt; untimed admit_zero_rtt recovers.
+    assert_eq!(quic.prune_expired_zero_rtt(120), 2);
+    assert_eq!(quic.zero_rtt_nonce_count(), 0);
+    quic.admit_zero_rtt(true, [0x03; 16]).unwrap();
+
+    // Also verify advancing clock via admit_zero_rtt_at updates the watermark for subsequent admit_zero_rtt.
+    let mut quic2 =
+        QuicConnection::with_limits([2u8; 8], peer, [0x42u8; 32], true, 8, 4096, 4096, 8192, 2);
+    quic2.admit_zero_rtt_at(true, [0x11; 16], 100, 10).unwrap();
+    quic2.admit_zero_rtt_at(true, [0x12; 16], 100, 10).unwrap();
+    // At t=120 both earlier entries expired, so admit_zero_rtt_at succeeds and advances watermark to 120.
+    quic2.admit_zero_rtt_at(true, [0x13; 16], 120, 10).unwrap();
+    // Untimed admit_zero_rtt now sees watermark=120 and has 1 free slot (cap 2).
+    quic2.admit_zero_rtt(true, [0x14; 16]).unwrap();
+    assert_eq!(quic2.zero_rtt_nonce_count(), 2);
+}
+
+#[test]
+fn http2_reset_guard_anchors_first_window_on_first_reset() {
+    use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
+
+    let window_secs = 10;
+    let max_resets = 3;
+    let mut guard = Http2ResetGuard::new(64, max_resets, window_secs);
+
+    // Send max_resets resets at t = window_secs - 1 (9s).
+    for _ in 0..max_resets {
+        guard.on_rst_stream(window_secs - 1).unwrap();
+    }
+    // One more reset 1 second later at t = window_secs (10s) is still within the anchored window
+    // [9, 19) and MUST trigger Http2RapidResetAbuse (no 2x burst doubling).
+    assert_eq!(
+        guard.on_rst_stream(window_secs),
+        Err(HttpEdgeError::Http2RapidResetAbuse {
+            resets: max_resets + 1,
+        })
+    );
+    // Once window_secs have elapsed since the first reset (9 + 10 = 19), a fresh window opens.
+    assert!(guard.on_rst_stream(window_secs * 2 - 1).is_ok());
+}

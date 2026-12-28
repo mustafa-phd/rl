@@ -294,6 +294,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "checksum-primitives"
+version = "0.1.0"
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1068,6 +1072,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 name = "media-primitives"
 version = "0.1.0"
 dependencies = [
+ "checksum-primitives",
  "thiserror 2.0.24",
 ]
 
@@ -1870,7 +1875,6 @@ dependencies = [
  "bytes",
  "http",
  "http-body",
- "http-body-util",
  "pin-project-lite",
  "tokio",
  "tower-layer",

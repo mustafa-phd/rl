@@ -779,6 +779,11 @@
           "display": "**`RLS`** (الأمان على مستوى الصف)",
           "definition_ar": "سياسة عزل داخل قاعدة البيانات (مثل PostgreSQL) تقيّد الصفوف التي يمكن لكل مستأجر أو جلسة قراءتها أو تعديلها تلقائيًا.",
           "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`HTTP`** (بروتوكول نقل النص الفائق)",
+          "definition_ar": "البروتوكول الأساسي لطلبات واستجابات الويب بين العميل والخادم (`HTTP/1.1` و`HTTP/2` و`HTTP/3`).",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
         }
       ]
     },
@@ -1220,6 +1225,11 @@
           "display": "**Fuzzing**",
           "definition_ar": "الاختبار العشوائي التلقائي بمدخلات مشوَّشة ومولَّدة آليًا لكشف الانهيارات وثغرات التحليل والذاكرة.",
           "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)"
+        },
+        {
+          "display": "**`ReBAC`** (التحكم بالوصول المبني على العلاقات)",
+          "definition_ar": "نموذج تفويض يحدّد الصلاحيات عبر ثلاثيات العلاقات (`subject#relation@object`) واجتياز الرسم البياني المقيَّد بعمق وسقف عقد (مثل Google Zanzibar).",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -1390,6 +1400,36 @@
         {
           "display": "**`ICMP`** (بروتوكول رسائل التحكم في الإنترنت)",
           "definition_ar": "بروتوكول تشخيص وإبلاغ أخطاء في طبقة الشبكة يُستخدم لرسائل عدم الوصول واكتشاف وحدة النقل القصوى (`PMTUD`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`PMTU`** (أقصى وحدة نقل للمسار)",
+          "definition_ar": "أكبر حجم حزمة يمكن عبوره عبر كامل المسار الشبكي بين الطرفين دون تجزئة، ويُكتشف تلقائيًا عبر `PMTUD`.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`GREASE`** (منع تحجّر البروتوكول)",
+          "definition_ar": "آلية معيارية (`RFC 8701`) تحقن قيمًا محجوزة غير معرّفة في `TLS` و`QUIC` لضمان تجاهل الوسطاء والمحلّلات للقيم المستقبلية دون تعطل.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`1-RTT`** (مصافحة بدورة ذهاب وإياب واحدة)",
+          "definition_ar": "وضع المصافحة القياسي في `TLS 1.3` و`QUIC` الذي يكتمل في رحلة ذهاب وإياب واحدة مع ضمان السرية الأمامية الكاملة ومقاومة الإعادة.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`SNI`** (مؤشّر اسم الخادم)",
+          "definition_ar": "امتداد في رسالة `TLS ClientHello` يحدّد اسم النطاق المطلوب لاختيار الشهادة المناسبة على خادم يستضيف عدة نطاقات (ويُخفى عبر `ECH`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`SAN`** (الاسم البديل للموضوع في الشهادة)",
+          "definition_ar": "حقل قياسي في شهادات `X.509` يسرد أسماء النطاقات وعناوين `IP` المصرَّح للشهادة بتمثيلها بدل الاعتماد على `CN` القديم.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`ALPN`** (تفاوض بروتوكول طبقة التطبيق)",
+          "definition_ar": "امتداد `TLS` يتيح للعميل والخادم الاتفاق على البروتوكول الأعلى (`h2` أو `http/1.1` أو `h3`) أثناء المصافحة دون دورة إضافية.",
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
         }
       ]
@@ -1567,6 +1607,16 @@
           "display": "**DBA** (*Database Administrator*)",
           "definition_ar": "مدير قواعد البيانات المسؤول عن التخطيط للسعة والنسخ الاحتياطي والترحيلات الآمنة.",
           "level_link": "[الحكم الهندسي](principal-judgment/README.md)"
+        },
+        {
+          "display": "**`PR`** (طلب الدمج / المراجعة)",
+          "definition_ar": "آلية اقتراح ومراجعة تغييرات الشيفرة (`Pull Request`) قبل دمجها في الفرع الرئيسي عبر اختبارات تلقائية ومراجعة الأقران.",
+          "level_link": "[المستوى 3](level-03-tooling-errors-testing-macros/README.md)"
+        },
+        {
+          "display": "**`CI`** (التكامل المستمر)",
+          "definition_ar": "تشغيل آلي لبوابات البناء والتنسيق (`rustfmt`) والتدقيق (`clippy`) والاختبارات عند كل تغيير لمنع تسلّل التراجعات إلى الفرع الرئيسي.",
+          "level_link": "[المستوى 3](level-03-tooling-errors-testing-macros/README.md)"
         }
       ]
     }
@@ -5019,6 +5069,121 @@
       ],
       "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)",
       "exclude_context": "src/service\\.rs.*src/fuzz\\.rs"
+    },
+    {
+      "term": "PMTU",
+      "section": "network_edge",
+      "pattern": "PMTU",
+      "definition_ar": "أكبر حجم حزمة يمكن عبوره عبر كامل المسار الشبكي بين الطرفين دون تجزئة، ويُكتشف تلقائيًا عبر `PMTUD`.",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "أقصى وحدة نقل للمسار (`PMTU`)",
+      "gloss_stems": [
+        "أقصى وحدة نقل",
+        "وحدة النقل القصوى",
+        "المسار",
+        "تجزئة",
+        "حزمة",
+        "الشبكة"
+      ]
+    },
+    {
+      "term": "GREASE",
+      "section": "network_edge",
+      "pattern": "GREASE",
+      "definition_ar": "آلية معيارية (`RFC 8701`) تحقن قيمًا محجوزة غير معرّفة في `TLS` و`QUIC` لضمان تجاهل الوسطاء والمحلّلات للقيم المستقبلية دون تعطل.",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "منع تحجّر البروتوكول (`GREASE`)",
+      "gloss_stems": [
+        "تحجّر",
+        "تحجر",
+        "البروتوكول",
+        "قيمًا محجوزة",
+        "امتدادات",
+        "TLS",
+        "QUIC"
+      ]
+    },
+    {
+      "term": "SNI",
+      "section": "network_edge",
+      "pattern": "SNI",
+      "definition_ar": "امتداد في رسالة `TLS ClientHello` يحدّد اسم النطاق المطلوب لاختيار الشهادة المناسبة على خادم يستضيف عدة نطاقات (ويُخفى عبر `ECH`).",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "مؤشّر اسم الخادم (`SNI`)",
+      "gloss_stems": [
+        "اسم الخادم",
+        "اسم النطاق",
+        "الشهادة",
+        "ClientHello",
+        "TLS",
+        "ECH"
+      ]
+    },
+    {
+      "term": "SAN",
+      "section": "network_edge",
+      "pattern": "SAN",
+      "definition_ar": "حقل قياسي في شهادات `X.509` يسرد أسماء النطاقات وعناوين `IP` المصرَّح للشهادة بتمثيلها بدل الاعتماد على `CN` القديم.",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "الاسم البديل للموضوع (`SAN`)",
+      "gloss_stems": [
+        "الاسم البديل",
+        "شهادة",
+        "شهادات",
+        "النطاقات",
+        "X.509"
+      ]
+    },
+    {
+      "term": "ALPN",
+      "section": "network_edge",
+      "pattern": "ALPN",
+      "definition_ar": "امتداد `TLS` يتيح للعميل والخادم الاتفاق على البروتوكول الأعلى (`h2` أو `http/1.1` أو `h3`) أثناء المصافحة دون دورة إضافية.",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "تفاوض بروتوكول طبقة التطبيق (`ALPN`)",
+      "gloss_stems": [
+        "بروتوكول طبقة التطبيق",
+        "التفاوض",
+        "المصافحة",
+        "TLS",
+        "h2",
+        "h3"
+      ]
+    },
+    {
+      "term": "PR",
+      "section": "principal_judgment",
+      "pattern": "PR",
+      "definition_ar": "آلية اقتراح ومراجعة تغييرات الشيفرة (`Pull Request`) قبل دمجها في الفرع الرئيسي عبر اختبارات تلقائية ومراجعة الأقران.",
+      "level_link": "[المستوى 3](level-03-tooling-errors-testing-macros/README.md)",
+      "canonical_gloss": "طلب الدمج (`PR`)",
+      "gloss_stems": [
+        "طلب الدمج",
+        "طلب سحب",
+        "مراجعة",
+        "الدمج",
+        "تغييرات",
+        "طلب دمج"
+      ]
+    },
+    {
+      "term": "CI",
+      "section": "principal_judgment",
+      "pattern": "CI",
+      "definition_ar": "تشغيل آلي لبوابات البناء والتنسيق (`rustfmt`) والتدقيق (`clippy`) والاختبارات عند كل تغيير لمنع تسلّل التراجعات إلى الفرع الرئيسي.",
+      "level_link": "[المستوى 3](level-03-tooling-errors-testing-macros/README.md)",
+      "canonical_gloss": "التكامل المستمر (`CI`)",
+      "gloss_stems": [
+        "التكامل المستمر",
+        "البناء",
+        "الاختبار",
+        "التحقق",
+        "بوابات",
+        "آلي",
+        "تكامل مستمر",
+        "خط",
+        "خادم"
+      ]
     }
   ]
 }

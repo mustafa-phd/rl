@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (13 مستوى)
 
-**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **90 درسًا** عبر 13 مستوى (المستويات 1–12 + المسار التخصّصي المستوى 20) على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` ومفسّر `Miri`).
+**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **91 درسًا** عبر 13 مستوى (المستويات 1–12 + المسار التخصّصي المستوى 20) على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` ومفسّر `Miri`).
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **مبتدئ في Rust أو تبني من الصفر** | [المستوى 1: الأساسيات (`1.1 ← 1.8`)](level-01-foundations/README.md) | اقرأ الدرس ← حلّ مختبر البداية في [`exercises/`](exercises/README.md) ← قارن مع [`examples/`](examples/README.md) |
 | **تطوير خلفي وأمن ويب (`Web & AppSec`)** | [المستوى 5](level-05-web-and-databases/README.md) ← [المستوى 6](level-06-web-and-application-security/README.md) ← [مشروع `mini-cms`](capstones/mini-cms/README.md) | أتمم `ex-05-web-db` و`ex-06-web-security` ثم طبّق مخطط جسر `mini-cms` |
-| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-13-مستوى--90-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
+| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-13-مستوى--91-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
 | **مرجع سريع للمصطلحات** | [المسرد الهندسي الثنائي اللغة (`GLOSSARY.md`)](GLOSSARY.md) | تعريفات عربية موجزة + المصطلح الإنجليزي والمستوى الذي يقدّمه |
 | **تصميم الأنظمة والحكم الهندسي (`Principal`)** | [مسار تصميم الأنظمة والحكم (`principal-judgment/`)](principal-judgment/README.md) | دروس `SLOs` والموازنة وتخطيط السعة ومقياس `CMS` + تمارين `ADR` والدفاع المفتوح |
 
@@ -35,7 +35,7 @@
 | **3. الأدوات والأخطاء والاختبارات والماكروز** | 8 | 28–36 ساعة | 3 أسابيع |
 | **4. التزامن، الذرّيات، Tokio، والإجماع** | 7 | 36–46 ساعة | 3.5–4 أسابيع |
 | **5. واجهات الويب، الاستدعاء البعيد `gRPC`، وقواعد البيانات** | 8 | 34–46 ساعة | 3.5–4 أسابيع |
-| **6. أمن الويب والتطبيقات ومصفوفة OWASP** | 11 | 44–56 ساعة | 4–5 أسابيع |
+| **6. أمن الويب والتطبيقات ومصفوفة OWASP** | 12 | 48–60 ساعة | 4–5 أسابيع |
 | **7. `unsafe`، FFI، Miri، والمعقّمات** | 6 | 28–36 ساعة | 3 أسابيع |
 | **8. الأداء، التحليل (`Profiling`)، والمعالجة المتجهية `SIMD`** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **9. الشبكات الثنائية، والتشفير المقاوم للكم `PQC`** | 6 | 26–34 ساعة | 2.5–3 أسابيع |
@@ -43,7 +43,7 @@
 | **11. الهندسة العكسية، التحصين، وداخليات Linux** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **12. التحقق الصوري ومشروع التخرج** | 5 | 26–36 ساعة | 2.5–3 أسابيع |
 | **20. شبكات الحافة وبروتوكولات الإنترنت (مسار تخصّصي)** | 8 | 32–44 ساعة | 3–4 أسابيع |
-| **المجموع التقديري (المسار الكامل 1 ← 12 + التخصّصي 20)** | **90** | **~384–504 ساعات** | **~38.5–44 أسبوعًا (9.5–11 شهرًا)** |
+| **المجموع التقديري (المسار الكامل 1 ← 12 + التخصّصي 20)** | **91** | **~388–508 ساعات** | **~38.5–44 أسبوعًا (9.5–11 شهرًا)** |
 
 > يُضاف **25–40 ساعة** اختيارية لتنفيذ [مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بعد المستويين 5 و 6، و**20–30 ساعة** لمسار [تصميم الأنظمة والحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md).
 
@@ -56,7 +56,7 @@
 ## كيف تستخدم هذا المرجع؟
 
 > **معمارية «كل مستوى هو كورس بذاته» (`Standalone Course Per Level`):** يعمل المستودع بوضعَين متكاملين:
-> - **المسار المتسلسل الكامل (13 مستوى: 1 ← 12 + المسار التخصّصي 20):** دراسة المستويات الثلاثة عشر (90 درسًا) بالتتابع لبناء كفاءة شاملة في الأنظمة والأمن وشبكات الحافة.
+> - **المسار المتسلسل الكامل (13 مستوى: 1 ← 12 + المسار التخصّصي 20):** دراسة المستويات الثلاثة عشر (91 درسًا) بالتتابع لبناء كفاءة شاملة في الأنظمة والأمن وشبكات الحافة.
 > - **الدخول المباشر المستقل:** لكل مستوى دليل `README.md` يحدّد الكفاءات وشروط الدخول وجدول الدروس وأوامر المختبرات (`examples/` و`exercises/` و`Miri`/`Kani`/`Verus`/`Creusot`) ومشروع المرحلة.
 
 1. **اقرأ الدرس بتركيز عالي الإشارة** — ابدأ بالسطر الأول (القاعدة الجوهرية والآلية الداخلية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
@@ -77,7 +77,7 @@
 
 ---
 
-## خريطة المستويات (13 مستوى — 90 درسًا)
+## خريطة المستويات (13 مستوى — 91 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -149,22 +149,26 @@
 
 ### المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust ([`level-06-web-and-application-security/`](level-06-web-and-application-security/README.md))
 
-#### الهوية، التفويض، والدفاع عبر المتصفح (6.1 – 6.3)
+#### الهوية والمصادقة (6.1 – 6.1ج)
 
 1. [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](level-06-web-and-application-security/01-authentication-identity-and-ato.md) — تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT` وتأكيدات `SAML`/Okta متعدد المستأجرين، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، تثبيت الجلسة، وتجاوز المصادقة متعددة العوامل `MFA` مع `Typestate`
 2. [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA` (`WebAuthn`, `Argon2id` & `MFA Pitfalls`)](level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md) — `WebAuthn`/`FIDO2`/`Passkeys` (`webauthn-rs`)، خوارزمية تجزئة كلمات المرور `Argon2id`+`Pepper`+`HIBP k-Anonymity`، كشف تعداد المستخدمين و`Password Spraying`، ومزالق `MFA` و`RFC 8628`
 3. [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md) — استرداد الحساب وفصل نطاق الرموز (`ActionTicket<K>`)، الروابط السحرية (`POST`) و`CVE-2026-55075`، `Remember-Me`، وهوية `M2M`/المؤسسات (`API Keys`، `mTLS`/`DPoP`، `RFC 9207`، `SCIM`، `Login-As`، `Kerberos`/`LDAP`/`NTLM`، و`(iss, sub)`)
+
+#### التفويض والدفاع عبر المتصفح (6.2 – 6.3)
+
 4. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR`/`BOLA` وكسر تفويض الوظيفة `BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد البيانات الوصفية `EXIF`
-5. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
+5. [6.2ب نماذج التفويض المتقدّمة ومحرّكات السياسات (`RBAC`، `ABAC`، `ReBAC` & `Policy Engines`)](level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md) — إغلاق `BFLA` بالرفض الافتراضي، نماذج التحكم بالوصول المبني على الأدوار (`RBAC`) والسمات (`ABAC`) والعلاقات (`ReBAC`)، محرّكات السياسات (`Cedar`/`OPA`)، ومحاذاة الأمان على مستوى الصف (`PostgreSQL RLS`)
+6. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
 
 #### الحقن، هجمات البروتوكولات، البنية التحتية، ومصفوفة `OWASP` (6.4 – 6.7)
 
-6. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`، حقن القوالب `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، البرمجة النصية عبر المواقع `XSS` (`SVG`/سياسة أمان المحتوى `CSP`/جدار الويب `WAF`)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
-7. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — تزوير الطلبات من جهة الخادم `SSRF` (`IMDSv2` و`DNS Rebinding` بـ `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`H2.CL`/`HTTP/3` وصرامة `RFC 9112/9113`)
-8. [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Deception` وتدافع الذاكرة المخبأة (`Singleflight`)، وسباقات الحزمة الواحدة وفجوة زمن الفحص والاستخدام `TOCTOU` بـ `AtomicU64` CAS و`Idempotency`
-9. [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) — `Host Header Injection`، `Open Redirect` (`/%5cevil.com`)، `CSPT`، `HPP`/`SSPP`، `Webhooks` (`HMAC` على الجسم الخام + `nonce`)، والسطح الهجومي لـ `GraphQL`
-10. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
-11. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
+7. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`، حقن القوالب `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، البرمجة النصية عبر المواقع `XSS` (`SVG`/سياسة أمان المحتوى `CSP`/جدار الويب `WAF`)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
+8. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — تزوير الطلبات من جهة الخادم `SSRF` (`IMDSv2` و`DNS Rebinding` بـ `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`H2.CL`/`HTTP/3` وصرامة `RFC 9112/9113`)
+9. [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Deception` وتدافع الذاكرة المخبأة (`Singleflight`)، وسباقات الحزمة الواحدة وفجوة زمن الفحص والاستخدام `TOCTOU` بـ `AtomicU64` CAS و`Idempotency`
+10. [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) — `Host Header Injection`، `Open Redirect` (`/%5cevil.com`)، `CSPT`، `HPP`/`SSPP`، `Webhooks` (`HMAC` على الجسم الخام + `nonce`)، والسطح الهجومي لـ `GraphQL`
+11. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
+12. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرسين 6.1ب–6.1ج) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
@@ -260,7 +264,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 90 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 91 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
