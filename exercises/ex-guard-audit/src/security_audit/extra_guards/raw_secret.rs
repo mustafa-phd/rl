@@ -2,149 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
-use syn::{GenericArgument, Item, PathArguments, Type};
+use ex_ast_core::ast::{ParsedSource, alias_resolves_to};
+use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
+use syn::{GenericArgument, PathArguments, Type, TypeParamBound};
 
 fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
     ident == target || alias_resolves_to(ident, target, aliases)
-}
-
-pub(super) enum AliasShape {
-    U8,
-    RawSecret,
-    Ref(Box<AliasShape>),
-    ByteSeq(Box<AliasShape>),
-    Tuple(Vec<AliasShape>),
-    VecArgs(Vec<AliasShape>),
-    WrapperArgs(Vec<AliasShape>),
-    Named(String, Vec<AliasShape>),
-    Other,
-}
-
-#[derive(Default)]
-pub(super) struct RawSecretTypeIndex {
-    type_aliases: HashMap<String, AliasShape>,
-    struct_fields: HashMap<String, Vec<AliasShape>>,
-    enum_variants: HashMap<String, Vec<AliasShape>>,
-}
-
-impl RawSecretTypeIndex {
-    pub(super) fn from_parsed(parsed: &ParsedSource) -> Self {
-        let mut index = Self::default();
-        walk_expanded_items(
-            parsed,
-            ItemWalkOptions::default(),
-            &mut |item, ctx| match item {
-                Item::Type(ty_item) => {
-                    index.type_aliases.insert(
-                        ty_item.ident.to_string(),
-                        classify_type_shape(&ty_item.ty, ctx.aliases),
-                    );
-                }
-                Item::Struct(st) => {
-                    let shapes = st
-                        .fields
-                        .iter()
-                        .map(|f| classify_type_shape(&f.ty, ctx.aliases))
-                        .collect();
-                    index.struct_fields.insert(st.ident.to_string(), shapes);
-                }
-                Item::Enum(en) => {
-                    let shapes = en
-                        .variants
-                        .iter()
-                        .flat_map(|v| v.fields.iter())
-                        .map(|f| classify_type_shape(&f.ty, ctx.aliases))
-                        .collect();
-                    index.enum_variants.insert(en.ident.to_string(), shapes);
-                }
-                _ => {}
-            },
-        );
-        index
-    }
-
-    pub(super) fn type_contains_raw_secret(
-        &self,
-        ty: &Type,
-        aliases: &HashMap<String, Vec<String>>,
-    ) -> bool {
-        let shape = classify_type_shape(ty, aliases);
-        let mut visited = HashSet::new();
-        self.shape_is_raw_secret(&shape, &mut visited)
-    }
-
-    fn shape_is_u8<'a>(&'a self, shape: &AliasShape, visited: &mut HashSet<&'a str>) -> bool {
-        match shape {
-            AliasShape::U8 => true,
-            AliasShape::Named(name, args) if args.is_empty() => {
-                if let Some((key, aliased)) = self.type_aliases.get_key_value(name)
-                    && visited.insert(key.as_str())
-                {
-                    let hit = self.shape_is_u8(aliased, visited);
-                    visited.remove(key.as_str());
-                    return hit;
-                }
-                false
-            }
-            _ => false,
-        }
-    }
-
-    fn shape_is_raw_secret<'a>(
-        &'a self,
-        shape: &AliasShape,
-        visited: &mut HashSet<&'a str>,
-    ) -> bool {
-        match shape {
-            AliasShape::RawSecret => true,
-            AliasShape::Ref(inner) => self.shape_is_raw_secret(inner, visited),
-            AliasShape::ByteSeq(inner) => {
-                self.shape_is_u8(inner, visited) || self.shape_is_raw_secret(inner, visited)
-            }
-            AliasShape::Tuple(elems) => elems.iter().any(|e| self.shape_is_raw_secret(e, visited)),
-            AliasShape::VecArgs(args) => args
-                .iter()
-                .any(|a| self.shape_is_u8(a, visited) || self.shape_is_raw_secret(a, visited)),
-            AliasShape::WrapperArgs(args) => {
-                args.iter().any(|a| self.shape_is_raw_secret(a, visited))
-            }
-            AliasShape::Named(name, args) => {
-                if args.iter().any(|a| self.shape_is_raw_secret(a, visited)) {
-                    return true;
-                }
-                if let Some((key, aliased)) = self.type_aliases.get_key_value(name)
-                    && visited.insert(key.as_str())
-                {
-                    let hit = self.shape_is_raw_secret(aliased, visited);
-                    visited.remove(key.as_str());
-                    if hit {
-                        return true;
-                    }
-                }
-                if let Some((key, fields)) = self.struct_fields.get_key_value(name)
-                    && visited.insert(key.as_str())
-                {
-                    let hit = fields.iter().any(|f| self.shape_is_raw_secret(f, visited));
-                    visited.remove(key.as_str());
-                    if hit {
-                        return true;
-                    }
-                }
-                if let Some((key, fields)) = self.enum_variants.get_key_value(name)
-                    && visited.insert(key.as_str())
-                {
-                    let hit = fields.iter().any(|f| self.shape_is_raw_secret(f, visited));
-                    visited.remove(key.as_str());
-                    if hit {
-                        return true;
-                    }
-                }
-                false
-            }
-            AliasShape::U8 | AliasShape::Other => false,
-        }
-    }
 }
 
 const TRANSPARENT_CONTAINERS: &[&str] = &[
@@ -161,66 +24,176 @@ const SAFE_SECRET_WRAPPERS: &[&str] = &[
     "PhantomData",
 ];
 
-fn classify_type_shape(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> AliasShape {
-    match ty {
-        Type::Group(g) => classify_type_shape(&g.elem, aliases),
-        Type::Paren(p) => classify_type_shape(&p.elem, aliases),
-        Type::Reference(r) => AliasShape::Ref(Box::new(classify_type_shape(&r.elem, aliases))),
-        Type::Array(arr) => AliasShape::ByteSeq(Box::new(classify_type_shape(&arr.elem, aliases))),
-        Type::Slice(s) => AliasShape::ByteSeq(Box::new(classify_type_shape(&s.elem, aliases))),
-        Type::Tuple(t) => AliasShape::Tuple(
-            t.elems
-                .iter()
-                .map(|e| classify_type_shape(e, aliases))
-                .collect(),
-        ),
-        Type::Path(tp) => {
-            let Some(last) = tp.path.segments.last() else {
-                return AliasShape::Other;
+pub(super) struct RawSecretTypeIndex<'a> {
+    resolver: &'a LocalTypeResolver<'static>,
+}
+
+impl<'a> RawSecretTypeIndex<'a> {
+    pub(super) fn from_parsed(parsed: &'a ParsedSource) -> Self {
+        Self {
+            resolver: parsed.local_type_resolver(),
+        }
+    }
+
+    pub(super) fn type_contains_raw_secret(
+        &self,
+        ty: &Type,
+        aliases: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        let mut visited = HashSet::new();
+        self.check_type(ty, aliases, &mut visited)
+    }
+
+    fn type_is_u8(
+        &self,
+        ty: &Type,
+        aliases: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        let inner = unwrap_type_parens_groups(ty);
+        if let Some((alias, target)) = self.resolver.resolve_alias_type(inner, visited) {
+            let hit = self.type_is_u8(target.as_ref(), aliases, visited);
+            visited.remove(&alias);
+            return hit;
+        }
+        matches!(
+            inner,
+            Type::Path(tp)
+                if tp.qself.is_none()
+                    && tp.path.segments.last().is_some_and(|last| {
+                        ident_is_or_aliases(&strip_raw_ident(&last.ident), "u8", aliases)
+                    })
+        )
+    }
+
+    fn bound_contains_raw_secret(
+        &self,
+        bound: &TypeParamBound,
+        aliases: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        let TypeParamBound::Trait(tb) = bound else {
+            return false;
+        };
+        tb.path.segments.iter().any(|seg| {
+            let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+                return false;
             };
-            let ident = last.ident.to_string();
-            if ident_is_or_aliases(&ident, "u8", aliases) {
-                return AliasShape::U8;
+            ab.args.iter().any(|arg| match arg {
+                GenericArgument::Type(inner) => self.check_type(inner, aliases, visited),
+                GenericArgument::AssocType(at) => self.check_type(&at.ty, aliases, visited),
+                _ => false,
+            })
+        })
+    }
+
+    fn check_type(
+        &self,
+        ty: &Type,
+        aliases: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        let inner = unwrap_type_parens_groups(ty);
+        if let Some((alias, target)) = self.resolver.resolve_alias_type(inner, visited) {
+            let hit = self.check_type(target.as_ref(), aliases, visited);
+            visited.remove(&alias);
+            if hit {
+                return true;
             }
-            if ident_is_or_aliases(&ident, "String", aliases)
-                || ident_is_or_aliases(&ident, "str", aliases)
-            {
-                return AliasShape::RawSecret;
+        }
+        match inner {
+            Type::Reference(r) => self.check_type(&r.elem, aliases, visited),
+            Type::Array(arr) => {
+                self.type_is_u8(&arr.elem, aliases, visited)
+                    || self.check_type(&arr.elem, aliases, visited)
             }
-            let collect_type_args = || -> Vec<AliasShape> {
-                match &last.arguments {
-                    PathArguments::AngleBracketed(ab) => ab
-                        .args
-                        .iter()
-                        .filter_map(|arg| match arg {
-                            GenericArgument::Type(inner) => {
-                                Some(classify_type_shape(inner, aliases))
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
+            Type::Slice(s) => {
+                self.type_is_u8(&s.elem, aliases, visited)
+                    || self.check_type(&s.elem, aliases, visited)
+            }
+            Type::Tuple(t) => t.elems.iter().any(|e| self.check_type(e, aliases, visited)),
+            Type::ImplTrait(it) => it
+                .bounds
+                .iter()
+                .any(|b| self.bound_contains_raw_secret(b, aliases, visited)),
+            Type::TraitObject(to) => to
+                .bounds
+                .iter()
+                .any(|b| self.bound_contains_raw_secret(b, aliases, visited)),
+            Type::Path(tp) => self.check_path_type(tp, aliases, visited),
+            _ => false,
+        }
+    }
+
+    fn check_path_type(
+        &self,
+        tp: &syn::TypePath,
+        aliases: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        if let Some(qself) = &tp.qself
+            && self.check_type(&qself.ty, aliases, visited)
+        {
+            return true;
+        }
+        let Some(last) = tp.path.segments.last() else {
+            return false;
+        };
+        let ident = strip_raw_ident(&last.ident);
+        if ident_is_or_aliases(&ident, "String", aliases)
+            || ident_is_or_aliases(&ident, "str", aliases)
+        {
+            return true;
+        }
+        if SAFE_SECRET_WRAPPERS
+            .iter()
+            .any(|&w| ident_is_or_aliases(&ident, w, aliases))
+        {
+            return false;
+        }
+        let check_arg =
+            |arg: &GenericArgument, allow_u8: bool, visited: &mut HashSet<String>| -> bool {
+                match arg {
+                    GenericArgument::Type(inner) => {
+                        (allow_u8 && self.type_is_u8(inner, aliases, visited))
+                            || self.check_type(inner, aliases, visited)
+                    }
+                    GenericArgument::AssocType(at) => {
+                        (allow_u8 && self.type_is_u8(&at.ty, aliases, visited))
+                            || self.check_type(&at.ty, aliases, visited)
+                    }
+                    _ => false,
                 }
             };
-            if ident_is_or_aliases(&ident, "Vec", aliases)
-                || ident_is_or_aliases(&ident, "VecDeque", aliases)
-            {
-                return AliasShape::VecArgs(collect_type_args());
-            }
-            if TRANSPARENT_CONTAINERS
-                .iter()
-                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-            {
-                return AliasShape::WrapperArgs(collect_type_args());
-            }
-            if SAFE_SECRET_WRAPPERS
-                .iter()
-                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-            {
-                return AliasShape::Other;
-            }
-            AliasShape::Named(ident, collect_type_args())
+        if ident_is_or_aliases(&ident, "Vec", aliases)
+            || ident_is_or_aliases(&ident, "VecDeque", aliases)
+        {
+            return matches!(
+                &last.arguments,
+                PathArguments::AngleBracketed(ab)
+                    if ab.args.iter().any(|arg| check_arg(arg, true, visited))
+            );
         }
-        _ => AliasShape::Other,
+        if let PathArguments::AngleBracketed(ab) = &last.arguments
+            && ab.args.iter().any(|arg| check_arg(arg, false, visited))
+        {
+            return true;
+        }
+        if TRANSPARENT_CONTAINERS
+            .iter()
+            .any(|&w| ident_is_or_aliases(&ident, w, aliases))
+        {
+            return false;
+        }
+        if let Some(fields) = self.resolver.local_item_fields(&ident)
+            && visited.insert(ident.clone())
+        {
+            let hit = fields
+                .iter()
+                .any(|f| self.check_type(f.as_ref(), aliases, visited));
+            visited.remove(&ident);
+            return hit;
+        }
+        false
     }
 }

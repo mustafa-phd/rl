@@ -12,9 +12,9 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_e
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, walk_expanded_items,
 };
-use ex_ast_core::shared::{last_type_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{is_compound_assign_op, last_type_ident, unwrap_expr_parens_groups};
 use syn::spanned::Spanned;
-use syn::{BinOp, Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
+use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
 
@@ -55,22 +55,6 @@ fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
         Expr::Block(eb) => branch_is_compressed_if_else(&eb.block),
         _ => false,
     }
-}
-
-fn is_compound_assign_op(op: &BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::AddAssign(_)
-            | BinOp::SubAssign(_)
-            | BinOp::MulAssign(_)
-            | BinOp::DivAssign(_)
-            | BinOp::RemAssign(_)
-            | BinOp::BitXorAssign(_)
-            | BinOp::BitAndAssign(_)
-            | BinOp::BitOrAssign(_)
-            | BinOp::ShlAssign(_)
-            | BinOp::ShrAssign(_)
-    )
 }
 
 fn expr_is_assign_or_compound(expr: &Expr) -> bool {

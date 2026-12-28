@@ -2,6 +2,32 @@
 
 use super::*;
 
+macro_rules! forward_visit {
+    ($($fn_name:ident ($ty:ty) => $event:ident),* $(,)?) => {
+        $(
+            fn $fn_name(&mut self, node: &'ast $ty) {
+                if self.check(AstEvent::$event(node)) != WalkAction::Continue {
+                    return;
+                }
+                visit::$fn_name(self, node);
+            }
+        )*
+    };
+}
+
+macro_rules! forward_visit_unit {
+    ($($fn_name:ident ($ty:ty) => $event:ident),* $(,)?) => {
+        $(
+            fn $fn_name(&mut self, node: &'ast $ty) {
+                if self.check(AstEvent::$event) != WalkAction::Continue {
+                    return;
+                }
+                visit::$fn_name(self, node);
+            }
+        )*
+    };
+}
+
 impl<'ast> Visit<'ast> for AstWalker<'_> {
     fn visit_attribute(&mut self, node: &'ast Attribute) {
         if self.check(AstEvent::Attribute(node)) != WalkAction::Continue {
@@ -347,137 +373,32 @@ impl<'ast> Visit<'ast> for AstWalker<'_> {
         visit::visit_expr_try_block(self, node);
     }
 
-    fn visit_expr_const(&mut self, node: &'ast ExprConst) {
-        if self.check(AstEvent::ExprConst(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_const(self, node);
+    forward_visit! {
+        visit_expr_const(ExprConst) => ExprConst,
+        visit_expr_block(ExprBlock) => ExprBlock,
+        visit_expr_unary(ExprUnary) => ExprUnary,
+        visit_expr_path(ExprPath) => ExprPath,
+        visit_expr_field(ExprField) => ExprField,
+        visit_expr_lit(ExprLit) => ExprLit,
+        visit_expr_repeat(ExprRepeat) => ExprRepeat,
+        visit_expr_reference(ExprReference) => ExprReference,
+        visit_expr_cast(ExprCast) => ExprCast,
+        visit_expr_binary(ExprBinary) => ExprBinary,
+        visit_expr_index(ExprIndex) => ExprIndex,
+        visit_expr_range(ExprRange) => ExprRange,
+        visit_expr_call(ExprCall) => ExprCall,
+        visit_expr_method_call(ExprMethodCall) => ExprMethodCall,
+        visit_expr_raw_addr(ExprRawAddr) => ExprRawAddr,
+        visit_type_array(TypeArray) => TypeArray,
+        visit_type_param_bound(TypeParamBound) => TypeParamBound,
+        visit_type_ptr(TypePtr) => TypePtr,
     }
 
-    fn visit_expr_block(&mut self, node: &'ast ExprBlock) {
-        if self.check(AstEvent::ExprBlock(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_block(self, node);
-    }
-
-    fn visit_expr_unary(&mut self, node: &'ast ExprUnary) {
-        if self.check(AstEvent::ExprUnary(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_unary(self, node);
-    }
-
-    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
-        if self.check(AstEvent::ExprPath(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_path(self, node);
-    }
-
-    fn visit_expr_field(&mut self, node: &'ast ExprField) {
-        if self.check(AstEvent::ExprField(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_field(self, node);
-    }
-
-    fn visit_expr_try(&mut self, node: &'ast ExprTry) {
-        if self.check(AstEvent::ExprTry) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_try(self, node);
-    }
-
-    fn visit_expr_return(&mut self, node: &'ast ExprReturn) {
-        if self.check(AstEvent::ExprReturn) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_return(self, node);
-    }
-
-    fn visit_expr_break(&mut self, node: &'ast ExprBreak) {
-        if self.check(AstEvent::ExprBreak) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_break(self, node);
-    }
-
-    fn visit_expr_continue(&mut self, node: &'ast ExprContinue) {
-        if self.check(AstEvent::ExprContinue) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_continue(self, node);
-    }
-
-    fn visit_expr_lit(&mut self, node: &'ast ExprLit) {
-        if self.check(AstEvent::ExprLit(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_lit(self, node);
-    }
-
-    fn visit_expr_repeat(&mut self, node: &'ast ExprRepeat) {
-        if self.check(AstEvent::ExprRepeat(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_repeat(self, node);
-    }
-
-    fn visit_expr_reference(&mut self, node: &'ast ExprReference) {
-        if self.check(AstEvent::ExprReference(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_reference(self, node);
-    }
-
-    fn visit_expr_cast(&mut self, node: &'ast ExprCast) {
-        if self.check(AstEvent::ExprCast(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_cast(self, node);
-    }
-
-    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
-        if self.check(AstEvent::ExprBinary(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_binary(self, node);
-    }
-
-    fn visit_expr_index(&mut self, node: &'ast ExprIndex) {
-        if self.check(AstEvent::ExprIndex(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_index(self, node);
-    }
-
-    fn visit_expr_range(&mut self, node: &'ast ExprRange) {
-        if self.check(AstEvent::ExprRange(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_range(self, node);
-    }
-
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if self.check(AstEvent::ExprCall(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_call(self, node);
-    }
-
-    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        if self.check(AstEvent::ExprMethodCall(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_method_call(self, node);
-    }
-
-    fn visit_expr_raw_addr(&mut self, node: &'ast ExprRawAddr) {
-        if self.check(AstEvent::ExprRawAddr(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_expr_raw_addr(self, node);
+    forward_visit_unit! {
+        visit_expr_try(ExprTry) => ExprTry,
+        visit_expr_return(ExprReturn) => ExprReturn,
+        visit_expr_break(ExprBreak) => ExprBreak,
+        visit_expr_continue(ExprContinue) => ExprContinue,
     }
 
     fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
@@ -486,26 +407,5 @@ impl<'ast> Visit<'ast> for AstWalker<'_> {
 
     fn visit_lifetime(&mut self, node: &'ast Lifetime) {
         let _ = self.check(AstEvent::Lifetime(node));
-    }
-
-    fn visit_type_array(&mut self, node: &'ast TypeArray) {
-        if self.check(AstEvent::TypeArray(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_type_array(self, node);
-    }
-
-    fn visit_type_param_bound(&mut self, node: &'ast TypeParamBound) {
-        if self.check(AstEvent::TypeParamBound(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_type_param_bound(self, node);
-    }
-
-    fn visit_type_ptr(&mut self, node: &'ast TypePtr) {
-        if self.check(AstEvent::TypePtr(node)) != WalkAction::Continue {
-            return;
-        }
-        visit::visit_type_ptr(self, node);
     }
 }

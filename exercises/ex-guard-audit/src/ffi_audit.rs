@@ -1,23 +1,24 @@
 //! وضع فحص كتل FFI (`Item::ForeignMod`) ودوال التصدير (`extern "C" fn`) عبر `syn` 2 AST لـ Rust 2024.
 
 mod infallible;
+mod outbound;
 mod type_layout;
 mod unwind;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, pat_binds_ident,
-    walk_expanded_items,
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::strip_raw_ident;
+use outbound::{FFI_TYPE_HINT, attrs_match, audit_outbound_ffi_fn};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Block, Expr, FnArg, ForeignItem, ImplItem, Item, Lit, Meta, ReturnType, Signature,
-    Stmt, TraitItem, Type,
+    Block, FnArg, ForeignItem, ImplItem, Item, ReturnType, Signature, Stmt, TraitItem, Type,
 };
 use type_layout::is_ffi_safe_type;
 use unwind::{
@@ -90,7 +91,13 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
 pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut ctx = FileFfiContext {
         parsed: Some(parsed),
-        is_no_std: attrs_match(&parsed.file().attrs, "", &["no_std"], true),
+        is_no_std: attrs_match(
+            &parsed.file().attrs,
+            "",
+            &["no_std"],
+            true,
+            CfgPolarity::MustHoldInProd,
+        ),
         ..FileFfiContext::default()
     };
     ctx.collect_ffi_items(&parsed.file().items);
@@ -244,7 +251,6 @@ struct FileFfiContext<'a> {
     parsed: Option<&'a ParsedSource>,
     is_no_std: bool,
     local_types: HashMap<String, (bool, Vec<&'a Type>)>,
-    local_aliases: HashMap<String, &'a Type>,
     test_fn_lines: Vec<(usize, usize)>,
     shadowed_catch_unwind: bool,
     shadowed_panic: bool,
@@ -278,13 +284,25 @@ impl<'a> FileFfiContext<'a> {
             match item {
                 Item::Struct(st) => {
                     let name = strip_raw_ident(&st.ident);
-                    let repr_ok = attrs_match(&st.attrs, "repr", &["C", "transparent"], false);
+                    let repr_ok = attrs_match(
+                        &st.attrs,
+                        "repr",
+                        &["C", "transparent"],
+                        false,
+                        CfgPolarity::MustHoldInProd,
+                    );
                     let fields = st.fields.iter().map(|f| &f.ty).collect();
                     self.local_types.insert(name, (repr_ok, fields));
                 }
                 Item::Enum(en) => {
                     let name = strip_raw_ident(&en.ident);
-                    let repr_ok = attrs_match(&en.attrs, "repr", FFI_ENUM_REPRS, false);
+                    let repr_ok = attrs_match(
+                        &en.attrs,
+                        "repr",
+                        FFI_ENUM_REPRS,
+                        false,
+                        CfgPolarity::MustHoldInProd,
+                    );
                     let fields = en
                         .variants
                         .iter()
@@ -294,13 +312,17 @@ impl<'a> FileFfiContext<'a> {
                 }
                 Item::Union(un) => {
                     let name = strip_raw_ident(&un.ident);
-                    let repr_ok = attrs_match(&un.attrs, "repr", &["C", "transparent"], false);
+                    let repr_ok = attrs_match(
+                        &un.attrs,
+                        "repr",
+                        &["C", "transparent"],
+                        false,
+                        CfgPolarity::MustHoldInProd,
+                    );
                     let fields = un.fields.named.iter().map(|f| &f.ty).collect();
                     self.local_types.insert(name, (repr_ok, fields));
                 }
-                Item::Type(t) => {
-                    self.local_aliases.insert(strip_raw_ident(&t.ident), &t.ty);
-                }
+                Item::Type(_) => {}
                 Item::Fn(f)
                     if f.attrs
                         .iter()
@@ -395,122 +417,4 @@ impl<'a> FileFfiContext<'a> {
             }
         }
     }
-}
-
-const FFI_TYPE_HINT: &str = "(use FFI primitives, raw pointers, `Option<extern \"C\" fn(...)>`, or `#[repr(C)]`/`#[repr(transparent)]`)";
-
-fn audit_outbound_ffi_fn(
-    attrs: &[Attribute],
-    sig: &Signature,
-    block: Option<&Block>,
-    ctx: &FileFfiContext<'_>,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
-    let abi = sig
-        .abi
-        .as_ref()
-        .map(|a| a.name.as_ref().map_or_else(String::new, syn::LitStr::value));
-    let exp = attrs_match(attrs, "unsafe", &["no_mangle", "export_name"], true);
-    if !abi.as_deref().is_some_and(|n| n != "Rust") && !exp {
-        return;
-    }
-    let ln = sig.ident.span().start().line.max(1);
-    let is_test = attrs
-        .iter()
-        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
-    if is_test || ctx.test_fn_lines.iter().any(|&(s, e)| ln >= s && ln <= e) {
-        return;
-    }
-    let name = &sig.ident;
-    let is_unwind = abi.as_deref().is_some_and(|n| n.ends_with("-unwind"));
-    let is_div =
-        matches!(&sig.output, ReturnType::Type(_, t) if matches!(t.as_ref(), Type::Never(_)));
-    let param_sh = UnwindShadow {
-        catch_unwind: sig
-            .inputs
-            .iter()
-            .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind"))),
-        ..UnwindShadow::default()
-    };
-    let mut local_shadows = LexicalShadowScope::new();
-    local_shadows.push_sig_params(sig);
-    if let Some(block) = block
-        && !ctx.is_no_std
-        && !is_div
-        && !block_is_unwind_safe(block, ctx, param_sh, &mut local_shadows)
-    {
-        let d = if is_unwind {
-            (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
-                .then(|| format!("FFI lint: outbound `extern \"C-unwind\" fn {name}` with fallible body must document its unwind invariant (or wrap fallible logic in `catch_unwind`)"))
-        } else {
-            Some(format!(
-                "FFI lint: outbound `extern \"C\" fn {name}` lacks a `std::panic::catch_unwind` guard (panicking across `extern \"C\"` aborts or causes UB)"
-            ))
-        };
-        if let Some(d) = d {
-            push(out, "ffi_missing_catch_unwind", ln, name.to_string(), d);
-        }
-    }
-    check_ffi_sig_types(sig, ctx, "outbound", out);
-    if sig.unsafety.is_some() && !attrs_doc_matches(attrs, &["# safety", "safety:"]) {
-        let d = format!(
-            "FFI lint: `unsafe extern \"C\" fn {name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
-        );
-        push(
-            out,
-            "ffi_unsafe_fn_missing_safety_doc",
-            ln,
-            name.to_string(),
-            d,
-        );
-    }
-}
-
-fn parse_nested_keys(
-    m: &syn::meta::ParseNestedMeta<'_>,
-    keys: &[&str],
-    found: &mut bool,
-) -> syn::Result<()> {
-    if keys.iter().any(|k| m.path.is_ident(k)) {
-        *found = true;
-        if m.input.peek(syn::Token![=]) {
-            let _: Expr = m.value()?.parse()?;
-        }
-    }
-    Ok(())
-}
-
-fn attrs_match(attrs: &[Attribute], wrap: &str, keys: &[&str], direct: bool) -> bool {
-    attrs.iter().any(|a| {
-        if direct && keys.iter().any(|k| a.path().is_ident(k)) {
-            return true;
-        }
-        let mut found = false;
-        if !wrap.is_empty() && a.path().is_ident(wrap) {
-            let _ = a.parse_nested_meta(|m| parse_nested_keys(&m, keys, &mut found));
-        } else if a.path().is_ident("cfg_attr") {
-            let _ = a.parse_nested_meta(|m| {
-                if direct {
-                    parse_nested_keys(&m, keys, &mut found)?;
-                }
-                if !found && !wrap.is_empty() && m.path.is_ident(wrap) {
-                    let _ =
-                        m.parse_nested_meta(|inner| parse_nested_keys(&inner, keys, &mut found));
-                }
-                Ok(())
-            });
-        }
-        found
-    })
-}
-
-fn attrs_doc_matches(attrs: &[Attribute], needles: &[&str]) -> bool {
-    attrs.iter().any(|a| {
-        a.path().is_ident("doc")
-            && matches!(&a.meta, Meta::NameValue(nv) if matches!(&nv.value, Expr::Lit(el) if matches!(&el.lit, Lit::Str(s) if {
-                let v = s.value();
-                let low = v.to_ascii_lowercase();
-                needles.iter().any(|n| low.contains(n) || v.contains(n))
-            })))
-    })
 }

@@ -3,29 +3,14 @@
 
 use std::collections::HashSet;
 
-use syn::{BinOp, Block, Expr, Pat, Stmt};
+use syn::{Block, Expr, Pat, Stmt};
 
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{
     AstEvent, WalkAction, WalkContext, walk_block_prunable_with_ctx, walk_expr_prunable,
 };
 use super::expr_taint::collect_assign_lhs_idents;
-
-fn is_compound_assign_op(op: &BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::AddAssign(_)
-            | BinOp::SubAssign(_)
-            | BinOp::MulAssign(_)
-            | BinOp::DivAssign(_)
-            | BinOp::RemAssign(_)
-            | BinOp::BitXorAssign(_)
-            | BinOp::BitAndAssign(_)
-            | BinOp::BitOrAssign(_)
-            | BinOp::ShlAssign(_)
-            | BinOp::ShrAssign(_)
-    )
-}
+use crate::shared::is_compound_assign_op;
 
 fn record_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
     let mut names = Vec::new();

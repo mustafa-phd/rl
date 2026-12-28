@@ -8,9 +8,12 @@
 //!    المحجوبة (`Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `CtDigest32`).
 
 mod drop_audit;
+mod guarded;
 mod helpers;
-use drop_audit::{
-    DropScrubAudit, audit_drop_scrubbing, manual_secret_trait_detail, resolve_audited_secret_trait,
+use drop_audit::{audit_drop_scrubbing, manual_secret_trait_detail, resolve_audited_secret_trait};
+use guarded::{
+    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, RawSecretKind,
+    audit_guarded_item, file_publicly_reexports_sealed,
 };
 use helpers::*;
 
@@ -18,17 +21,13 @@ use std::collections::{HashMap, HashSet};
 
 use quote::ToTokens;
 use syn::{
-    Attribute, BinOp, Expr, Fields, GenericArgument, ImplItem, Item, ItemEnum, ItemImpl,
-    ItemStruct, ItemTrait, Member, Pat, Path, PathArguments, Type, UseName, UseRename, UseTree,
+    Expr, Fields, GenericArgument, Item, ItemTrait, Member, Pat, Path, PathArguments, Type,
     Visibility,
 };
 
-use crate::ast::walker::{
-    AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable, walk_file_prunable,
-};
+use crate::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
 use crate::ast::{
-    FilteredAstView, ParsedSource, attrs_is_false_in_prod, attrs_may_have_derive_with_aliases,
-    collect_pat_idents, ident_matches_with_aliases, visit_prod_items,
+    FilteredAstView, ParsedSource, attrs_is_false_in_prod, collect_pat_idents, visit_prod_items,
 };
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
@@ -199,7 +198,8 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                 return WalkAction::SkipChildren;
             }
             if let Some((None, trait_path, _)) = &node.trait_
-                && let Some(struct_name) = last_type_ident_str(&node.self_ty)
+                && let Some(struct_name) =
+                    crate::shared::last_type_ident(&node.self_ty).map(ToString::to_string)
                 && let Some(info) = guarded_structs.get(&struct_name)
                 && let Some(tr) = resolve_audited_secret_trait(trait_path, view.use_aliases())
             {
@@ -254,7 +254,8 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
             && last.ident.to_string().ends_with("Verifier")
-            && let Some(self_name) = last_type_ident_str(&node.self_ty)
+            && let Some(self_name) =
+                crate::shared::last_type_ident(&node.self_ty).map(ToString::to_string)
         {
             structs.insert(self_name);
         }
@@ -262,22 +263,11 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
     structs
 }
 
-fn unwrap_type(mut ty: &Type) -> &Type {
-    loop {
-        match ty {
-            Type::Group(g) => ty = &g.elem,
-            Type::Paren(p) => ty = &p.elem,
-            _ => return ty,
-        }
-    }
-}
-
-fn last_type_ident_str(ty: &Type) -> Option<String> {
-    crate::shared::last_type_ident(ty).map(ToString::to_string)
-}
-
 fn type_is_self(ty: &Type) -> bool {
-    matches!(unwrap_type(ty), Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("Self"))
+    matches!(
+        crate::shared::unwrap_type_parens_groups(ty),
+        Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("Self")
+    )
 }
 
 fn bare_sealed_is_valid(file: &syn::File) -> bool {
@@ -352,180 +342,4 @@ fn trait_has_private_sealed_supertrait(view: &FilteredAstView<'_>, node: &ItemTr
                     && pt.bounds.iter().any(|b| bound_is_private_sealed(view, b)))
             })
         })
-}
-
-fn use_tree_leaks_sealed(
-    tree: &UseTree,
-    target_mods: &[String],
-    trait_name: &str,
-    matched_mod: bool,
-) -> bool {
-    match tree {
-        UseTree::Path(p) => {
-            let matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
-            use_tree_leaks_sealed(&p.tree, target_mods, trait_name, matched)
-        }
-        UseTree::Name(UseName { ident }) | UseTree::Rename(UseRename { ident, .. }) => {
-            ident == trait_name
-                || target_mods.iter().any(|m| ident == m.as_str())
-                || (matched_mod && ident == "self")
-        }
-        UseTree::Glob(_) => matched_mod,
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|sub| use_tree_leaks_sealed(sub, target_mods, trait_name, matched_mod)),
-    }
-}
-
-fn file_publicly_reexports_sealed(
-    items: &[Item],
-    target_mods: &[String],
-    trait_name: &str,
-) -> bool {
-    items.iter().any(|item| match item {
-        Item::Use(u)
-            if !attrs_is_false_in_prod(&u.attrs) && !matches!(u.vis, Visibility::Inherited) =>
-        {
-            use_tree_leaks_sealed(&u.tree, target_mods, trait_name, false)
-        }
-        Item::Mod(m)
-            if !attrs_is_false_in_prod(&m.attrs) && !matches!(m.vis, Visibility::Inherited) =>
-        {
-            m.content.as_ref().is_some_and(|(_, sub)| {
-                file_publicly_reexports_sealed(sub, target_mods, trait_name)
-            })
-        }
-        _ => false,
-    })
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct RawSecretKind {
-    has_owned: bool,
-    has_borrowed: bool,
-}
-
-impl RawSecretKind {
-    const fn is_guarded(self) -> bool {
-        self.has_owned || self.has_borrowed
-    }
-    const fn record(&mut self, under_ref: bool) {
-        self.has_borrowed |= under_ref;
-        self.has_owned |= !under_ref;
-    }
-}
-
-const FIELD_SECRET: u8 = 1 << 0;
-const FIELD_UNWRAPPED_OWNED: u8 = 1 << 1;
-const FIELD_OPTION: u8 = 1 << 2;
-
-#[derive(Clone, Debug, Default)]
-struct GuardedStructInfo {
-    secret_kind: RawSecretKind,
-    /// هل يحتوي النوع مباشرةً على حقل سري خام مملوك غير مغلَّف بنوع محجوب من `secret-primitives`.
-    has_unwrapped_owned_secret: bool,
-    /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`) مع أعلامها.
-    secret_fields: HashMap<String, u8>,
-}
-
-impl GuardedStructInfo {
-    fn mark_field(&mut self, key: String, flags: u8) -> bool {
-        let entry = self.secret_fields.entry(key).or_insert(0);
-        let prev = *entry;
-        *entry |= flags;
-        *entry != prev
-    }
-
-    fn unwrapped_owned_fields(&self) -> impl Iterator<Item = &str> {
-        self.secret_fields
-            .iter()
-            .filter_map(|(k, &f)| (f & FIELD_UNWRAPPED_OWNED != 0).then_some(k.as_str()))
-    }
-}
-
-fn audit_guarded_item(
-    view: &FilteredAstView<'_>,
-    name: &str,
-    line: usize,
-    attrs: &[Attribute],
-    guarded_structs: &HashMap<String, GuardedStructInfo>,
-    drop_audit: &DropScrubAudit,
-    findings: &mut Vec<VerifierAuditFinding>,
-) {
-    let Some(info) = guarded_structs.get(name) else {
-        return;
-    };
-    let check_derives = if info.secret_kind.has_owned {
-        FORBIDDEN_SECRET_DERIVES
-    } else if info.secret_kind.has_borrowed {
-        BORROWED_SECRET_FORBIDDEN_DERIVES
-    } else {
-        &[]
-    };
-    let mut forbidden: Vec<String> = check_derives
-        .iter()
-        .filter(|&&tr| attrs_may_have_derive_with_aliases(attrs, tr, view.use_aliases()))
-        .map(|&tr| tr.to_owned())
-        .collect();
-
-    if !forbidden.is_empty() {
-        forbidden.sort();
-        forbidden.dedup();
-        let detail = format!(
-            "النوع الحامل للأسرار `{name}` يشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
-            forbidden.join(", ")
-        );
-        findings.push(VerifierAuditFinding {
-            kind: VerifierAuditKind::ForbiddenSecretDerive,
-            line,
-            item_name: name.to_owned(),
-            detail,
-            forbidden_derives: forbidden,
-        });
-    }
-
-    if info.has_unwrapped_owned_secret
-        && !drop_audit.scrubbed.contains(name)
-        && !attrs_have_prod_derive(attrs, "ZeroizeOnDrop", view.use_aliases())
-    {
-        let detail = if let Some(missing) = drop_audit.unscrubbed_by_type.get(name) {
-            format!(
-                "النوع الحامل للأسرار `{name}` ينفّذ `Drop` دون تصفير مقاوم لـ DSE للحقل/الحقول ({})؛ استخدم `zeroize()` أو `zeroize_slice()` أو `volatile_zeroize()` أو `write_volatile` مع `compiler_fence` دون شروط.",
-                missing.join(", ")
-            )
-        } else {
-            format!(
-                "النوع الحامل للأسرار `{name}` يخزّن حقل سرّ مملوكًا خامًا دون `Drop` أو `ZeroizeOnDrop`؛ غلّف الحقل بنوع من `secret-primitives` أو نفّذ تصفير الذاكرة عند الإسقاط."
-            )
-        };
-        findings.push(VerifierAuditFinding {
-            kind: VerifierAuditKind::MissingSecretDropScrubbing,
-            line,
-            item_name: name.to_owned(),
-            forbidden_derives: Vec::new(),
-            detail,
-        });
-    }
-}
-
-fn attrs_have_prod_derive(
-    attrs: &[Attribute],
-    target: &str,
-    aliases: &HashMap<String, Vec<String>>,
-) -> bool {
-    attrs.iter().any(|attr| {
-        let mut hit = false;
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_nested_meta(|n| {
-                hit |= n
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_matches_with_aliases(&s.ident, target, aliases));
-                Ok(())
-            });
-        }
-        hit
-    })
 }

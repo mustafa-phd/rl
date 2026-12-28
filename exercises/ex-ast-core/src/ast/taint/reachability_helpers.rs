@@ -1,18 +1,17 @@
 //! التحقّق من استدعاء معامل الإغلاق داخل الدوال المساعدة المحلية أو المعرَّفة في نفس الملف،
 //! مع حماية ضد الدورات وتقييد العمق بـ `MAX_HELPER_DEPTH`.
 
+mod closure_invoke;
+use closure_invoke::block_invokes_param_reachably;
+pub(super) use closure_invoke::call_invokes_closure_arg;
+
 use std::collections::HashSet;
 
 use syn::{Block, Expr, ExprCall, FnArg, Item, Signature, Stmt};
 
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
-use super::super::{
-    ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
-};
-use super::const_eval::{
-    ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
-    expr_const_bool_in, expr_is_unconditional_terminator_in,
-};
+use super::super::{ParsedSource, collect_pat_idents, unwrap_transparent_expr};
+use super::const_eval::{ConstBoolScope, binary_rhs_is_dead, expr_const_bool_in};
 use super::expr_taint::{
     MAX_HELPER_DEPTH, expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
 };
@@ -368,151 +367,4 @@ fn expr_invokes_param_reachably(
             _ => WalkAction::Continue,
         }),
     }
-}
-
-fn block_invokes_param_reachably(
-    block: &Block,
-    param_names: &[String],
-    tail_iter_consumed: bool,
-    parent_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    let block_fns = collect_block_local_fns(block);
-    let local_fns = if block_fns.is_empty() {
-        parent_fns
-    } else {
-        &LocalFnScope::Frame {
-            parent: parent_fns,
-            fns: &block_fns,
-        }
-    };
-
-    let bool_cp = ctx.const_bools.enter_scope();
-    let mut active_names: Vec<String> = param_names.to_vec();
-    let mut matched = false;
-    let len = block.stmts.len();
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        let is_last = idx + 1 == len;
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    if expr_invokes_param_reachably(
-                        &init.expr,
-                        &active_names,
-                        false,
-                        local_fns,
-                        ctx,
-                    ) {
-                        matched = true;
-                        break;
-                    }
-                    if let Some((_, diverge)) = &init.diverge
-                        && expr_invokes_param_reachably(
-                            diverge,
-                            &active_names,
-                            false,
-                            local_fns,
-                            ctx,
-                        )
-                    {
-                        matched = true;
-                        break;
-                    }
-                    let mut bound = Vec::new();
-                    collect_pat_idents(&local.pat, &mut bound);
-                    if expr_matches_param_ident(&init.expr, &active_names) {
-                        active_names.extend(bound);
-                    } else if !bound.is_empty() {
-                        active_names.retain(|name| !bound.iter().any(|b| b == name));
-                    }
-                }
-                bind_local_const_bool(
-                    &mut ctx.const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, semi) => {
-                let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
-                if expr_invokes_param_reachably(expr, &active_names, expr_consumed, local_fns, ctx)
-                {
-                    matched = true;
-                    break;
-                }
-                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
-                    break;
-                }
-            }
-            Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(&mut ctx.const_bools, ic);
-            }
-            Stmt::Item(_) | Stmt::Macro(_) => {}
-        }
-    }
-    ctx.const_bools.leave_scope(bool_cp);
-    matched
-}
-
-fn helper_body_invokes_param_at(
-    sig: &Signature,
-    block: &Block,
-    arg_idx: usize,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    if ctx.helper_depth >= MAX_HELPER_DEPTH {
-        return false;
-    }
-    let param_names = helper_sig_param_names_at(sig, arg_idx);
-    if param_names.is_empty() {
-        return false;
-    }
-    let block_id = std::ptr::from_ref(block) as usize;
-    if !ctx.visited.insert(block_id) {
-        return false;
-    }
-    ctx.helper_depth += 1;
-    let saved_bools = std::mem::replace(&mut ctx.const_bools, ConstBoolScope::for_block(block));
-    let invoked =
-        block_invokes_param_reachably(block, &param_names, false, &LocalFnScope::Empty, ctx);
-    ctx.const_bools = saved_bools;
-    ctx.helper_depth -= 1;
-    ctx.visited.remove(&block_id);
-    invoked
-}
-
-/// يحلّ أولًا الدالة المساعدة محليًا أو داخل نفس الملف:
-/// - `Some(true)`: وُجد تعريف محلي/في الملف وثبت استدعاؤه لمعامل الإغلاق.
-/// - `Some(false)`: وُجد تعريف محلي/في الملف ولم يثبت استدعاؤه (يُمنع الرجوع إلى قائمة السماح).
-/// - `None`: لم يوجد تعريف محلي/في الملف (يجوز الرجوع إلى قائمة السماح القياسية).
-pub(super) fn call_invokes_closure_arg(
-    ec: &ExprCall,
-    arg_idx: usize,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> Option<bool> {
-    let callee_ident = resolve_helper_callee_name(ec)?;
-
-    if let Some((sig, block)) = local_fns.find(callee_ident) {
-        return Some(helper_body_invokes_param_at(sig, block, arg_idx, ctx));
-    }
-
-    let parsed = ctx.file_source?;
-    let callee_name = callee_ident.to_string();
-    let candidates = collect_alias_candidates(&callee_name, parsed.use_aliases());
-    let mut matched_bodies = Vec::new();
-    for candidate in candidates {
-        for body in parsed.fn_bodies(candidate) {
-            if let Some(sig) = body.sig {
-                matched_bodies.push((sig, body.block));
-            }
-        }
-    }
-    if matched_bodies.is_empty() {
-        return None;
-    }
-    Some(
-        matched_bodies
-            .into_iter()
-            .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx)),
-    )
 }

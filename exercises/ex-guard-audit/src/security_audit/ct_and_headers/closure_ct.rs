@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::shared::{strip_raw_ident, unwrap_expr};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 use super::scan_helpers::CtImports;
-use super::{CtBodySignals, classify_ct_call_path, is_ct_equality_helper_name};
+use super::{
+    CtBodySignals, classify_ct_call, is_ct_equality_helper_name, signals_use_valid_black_box,
+};
 use crate::security_audit::SecurityAuditFinding;
 
 fn pat_bound_ident(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(pi.ident.to_string()),
+        Pat::Ident(pi) => Some(strip_raw_ident(&pi.ident)),
         Pat::Type(pt) => pat_bound_ident(&pt.pat),
         Pat::Paren(pp) => pat_bound_ident(&pp.pat),
         Pat::Reference(pr) => pat_bound_ident(&pr.pat),
@@ -49,13 +52,13 @@ fn scan_closure_ct_expr(
             WalkAction::Continue
         }
         AstEvent::Expr(Expr::Call(c)) => {
-            if let Expr::Path(ep) = c.func.as_ref() {
-                classify_ct_call_path(&ep.path, aliases, sig);
+            if let Expr::Path(ep) = unwrap_expr(&c.func) {
+                classify_ct_call(c, &ep.path, aliases, sig);
             }
             WalkAction::Continue
         }
         AstEvent::Expr(Expr::MethodCall(mc)) => {
-            let mname = mc.method.to_string();
+            let mname = strip_raw_ident(&mc.method);
             if mname == "ct_eq" {
                 sig.has_method_ct_eq = true;
             } else if matches!(mname.as_str(), "fold" | "try_fold" | "reduce") {
@@ -68,7 +71,7 @@ fn scan_closure_ct_expr(
                 .path
                 .segments
                 .iter()
-                .map(|s| s.ident.to_string())
+                .map(|s| strip_raw_ident(&s.ident))
                 .collect();
             if segs.len() >= 2 && segs[0] == "subtle" && segs[1] == "ConstantTimeEq" {
                 sig.has_subtle_ct_eq_path = true;
@@ -98,11 +101,7 @@ pub(super) fn check_ct_closures_in_block(
             let mut sig = CtBodySignals::default();
             let mut has_fold_or_bitor = false;
             scan_closure_ct_expr(&cl.body, aliases, &mut sig, &mut has_fold_or_bitor);
-            let uses_black_box = sig.has_std_hint_black_box
-                || (!sig.local_black_box_shadowed
-                    && !imports.black_box_shadowed
-                    && ((imports.hint_mod && sig.has_hint_black_box)
-                        || (imports.black_box && sig.has_bare_black_box)));
+            let uses_black_box = signals_use_valid_black_box(&sig, imports);
             let uses_subtle =
                 sig.has_subtle_ct_eq_path || (imports.subtle_ct_eq && sig.has_method_ct_eq);
             if !(uses_black_box || uses_subtle)

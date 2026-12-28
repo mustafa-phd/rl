@@ -1,0 +1,167 @@
+//! تصنيف حقول الأسرار الخام في البنى والتعدادات المستخرجة من `verifier_audit/helpers.rs`.
+
+use std::collections::HashSet;
+
+use syn::{Fields, GenericArgument, ItemEnum, ItemStruct, PathArguments, Type};
+
+use super::super::{
+    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
+    NON_SECRET_STRUCT_SUFFIXES, REDACTED_SECRET_WRAPPERS, RawSecretKind, SECRET_STRUCT_KEYWORDS,
+};
+use super::collect_field_type_refs;
+use crate::shared::{
+    LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident, type_is_option,
+};
+
+fn name_looks_secret(name: &str) -> bool {
+    SECRET_STRUCT_KEYWORDS
+        .iter()
+        .any(|kw| contains_ascii_case_insensitive(name, kw))
+        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+pub(super) fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
+    resolver.type_matches_any_wrapper(ty, REDACTED_SECRET_WRAPPERS, &mut HashSet::new())
+}
+
+fn scan_fields_raw_secrets(
+    fields: &Fields,
+    unnamed_looks_secret: bool,
+    resolver: &LocalTypeResolver<'_>,
+    info: &mut GuardedStructInfo,
+) {
+    let is_plain = |f: &syn::Field| !type_is_phantom_data(&f.ty) && !is_redacted(&f.ty, resolver);
+    for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
+        let check = field.ident.as_ref().map_or(unnamed_looks_secret, |id| {
+            let id_str = strip_raw_ident(id);
+            crate::secret_taxonomy::is_secret_field_name(&id_str)
+        });
+        let mut fk = RawSecretKind::default();
+        if check {
+            classify_raw_secret_type(&field.ty, false, resolver, &mut HashSet::new(), &mut fk);
+        }
+        if fk.is_guarded() {
+            info.secret_kind.has_owned |= fk.has_owned;
+            info.secret_kind.has_borrowed |= fk.has_borrowed;
+            info.has_unwrapped_owned_secret |= fk.has_owned;
+            let key = field
+                .ident
+                .as_ref()
+                .map_or_else(|| idx.to_string(), strip_raw_ident);
+            let mut flags = FIELD_SECRET;
+            if fk.has_owned {
+                flags |= FIELD_UNWRAPPED_OWNED;
+                if type_is_option(&field.ty, resolver) {
+                    flags |= FIELD_OPTION;
+                }
+            }
+            info.mark_field(key, flags);
+        }
+    }
+}
+
+pub(in crate::verifier_audit) fn struct_raw_secret_info(
+    node: &ItemStruct,
+    is_verifier_impl: bool,
+    resolver: &LocalTypeResolver<'_>,
+) -> GuardedStructInfo {
+    let looks_secret = name_looks_secret(&strip_raw_ident(&node.ident));
+    let mut info = GuardedStructInfo::default();
+    scan_fields_raw_secrets(&node.fields, looks_secret, resolver, &mut info);
+    if is_verifier_impl {
+        info.secret_kind.has_owned = true;
+        if info.secret_fields.is_empty() {
+            info.secret_fields.extend(
+                collect_field_type_refs(&node.fields, resolver)
+                    .into_iter()
+                    .map(|(k, _)| (k, FIELD_SECRET)),
+            );
+        }
+    }
+    info
+}
+
+pub(in crate::verifier_audit) fn enum_raw_secret_info(
+    node: &ItemEnum,
+    is_verifier_impl: bool,
+    resolver: &LocalTypeResolver<'_>,
+) -> GuardedStructInfo {
+    let enum_name = strip_raw_ident(&node.ident);
+    let is_non_secret = NON_SECRET_STRUCT_SUFFIXES
+        .iter()
+        .any(|s| enum_name.ends_with(s));
+    let enum_looks_secret = !is_non_secret && name_looks_secret(&enum_name);
+    let mut info = GuardedStructInfo::default();
+    for variant in &node.variants {
+        let variant_looks_secret = !is_non_secret
+            && (enum_looks_secret || name_looks_secret(&strip_raw_ident(&variant.ident)));
+        scan_fields_raw_secrets(&variant.fields, variant_looks_secret, resolver, &mut info);
+    }
+    if is_verifier_impl {
+        info.secret_kind.has_owned = true;
+        if info.secret_fields.is_empty() {
+            info.secret_fields.extend(
+                node.variants
+                    .iter()
+                    .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
+                    .map(|(k, _)| (k, FIELD_SECRET)),
+            );
+        }
+    }
+    info
+}
+
+pub(in crate::verifier_audit) fn classify_raw_secret_type(
+    ty: &Type,
+    under_ref: bool,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<String>,
+    out: &mut RawSecretKind,
+) {
+    let inner_ty = crate::shared::unwrap_type_parens_groups(ty);
+    if let Some((alias, target)) = resolver.resolve_alias_type(inner_ty, visiting) {
+        classify_raw_secret_type(target.as_ref(), under_ref, resolver, visiting, out);
+        visiting.remove(&alias);
+        return;
+    }
+    match inner_ty {
+        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, resolver, visiting, out),
+        Type::Tuple(tt) => tt
+            .elems
+            .iter()
+            .for_each(|e| classify_raw_secret_type(e, under_ref, resolver, visiting, out)),
+        Type::Slice(ts) if resolver.type_is_ident_resolved(&ts.elem, "u8", visiting) => {
+            out.record(under_ref);
+        }
+        Type::Array(ta) if resolver.type_is_ident_resolved(&ta.elem, "u8", visiting) => {
+            out.record(under_ref);
+        }
+        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+            let id = strip_raw_ident(&last.ident);
+            if matches!(id.as_str(), "str" | "String") {
+                out.record(under_ref);
+            } else if matches!(id.as_str(), "Vec" | "Option" | "Box" | "Arc" | "Rc")
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                for a in &ab.args {
+                    let GenericArgument::Type(i) = a else {
+                        continue;
+                    };
+                    if id == "Vec" && resolver.type_is_ident_resolved(i, "u8", visiting) {
+                        out.record(under_ref);
+                    } else {
+                        classify_raw_secret_type(i, under_ref, resolver, visiting, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(in crate::verifier_audit) fn type_is_phantom_data(ty: &Type) -> bool {
+    matches!(
+        crate::shared::unwrap_type_parens_groups(ty),
+        Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData")
+    )
+}

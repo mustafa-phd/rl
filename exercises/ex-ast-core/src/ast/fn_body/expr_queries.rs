@@ -1,0 +1,187 @@
+//! استعلامات التعبيرات والاستدعاءات والمصفوفات على `FnBody<'a>` المستخرجة من `ast/fn_body.rs`.
+
+use syn::{BinOp, Expr, ExprLit, GenericArgument, Lit, Type};
+
+use super::FnBody;
+use crate::ast::aliases::ident_eq;
+use crate::ast::pat_expr::{
+    expr_int_literal, pat_binds_ident, path_args_have_const_int, type_root_ident,
+    unwrap_parens_and_groups,
+};
+use crate::ast::walker::{AstEvent, any_in_block, count_calls_in_block};
+
+impl<'a> FnBody<'a> {
+    /// يتحقق من وجود تحويل `as <target>` (`usize`, `isize`, `*const`, `*mut`) داخل جسم الدالة.
+    pub fn has_as_cast_to(&self, target: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCast(node) = ev else {
+                return false;
+            };
+            match (target, node.ty.as_ref()) {
+                ("*const", Type::Ptr(p)) => p.const_token.is_some(),
+                ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
+                (name, Type::Path(tp)) => tp.path.is_ident(name),
+                _ => false,
+            }
+        })
+    }
+
+    /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي داخل جسم الدالة.
+    pub fn contains_call(&self, callee: &str) -> bool {
+        self.count_calls(callee) > 0
+    }
+
+    /// يتحقق من وجود استدعاء حقيقي لدالة بمسار (`callee(...)` أو `Mod::callee(...)`)
+    /// أو أسلوب (`.callee(...)`) داخل جسم الدالة، متجاهلًا جميع السلاسل النصية والتعليقات.
+    pub fn contains_method_or_path_call(&self, callee: &str) -> bool {
+        self.count_calls(callee) > 0
+    }
+
+    /// يتحقق من وجود استدعاء أسلوب حقيقي (`.method_name(...)`) داخل جسم الدالة.
+    pub fn contains_method_call(&self, method_name: &str) -> bool {
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::ExprMethodCall(mc) if ident_eq(&mc.method, method_name)),
+        )
+    }
+
+    /// يتحقق من وجود ربط متغير أو معامل محلي بالاسم `name` داخل الدالة.
+    pub fn has_local_binding(&self, name: &str) -> bool {
+        let normalized = name.strip_prefix("r#").unwrap_or(name);
+        if self.param_names().iter().any(|p| p == normalized) {
+            return true;
+        }
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::Local(local) if pat_binds_ident(&local.pat, normalized)),
+        )
+    }
+
+    /// يحسب عدد استدعاءات دالة أو أسلوب داخل جسم الدالة.
+    pub fn count_calls(&self, callee: &str) -> usize {
+        count_calls_in_block(self.block, callee)
+    }
+
+    /// يتحقق من وجود عامل التفريغ `?` (`Expr::Try`) حقيقي داخل جسم الدالة.
+    pub fn has_try_operator(&self) -> bool {
+        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprTry))
+    }
+
+    /// يتحقق من وجود قيمة عددية صحيحة حرفية تساوي `value` داخل جسم الدالة.
+    pub fn has_int_literal(&self, value: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprLit(ExprLit { lit: Lit::Int(li), .. })
+                    if li.base10_parse::<u128>().ok() == Some(value)
+            )
+        })
+    }
+
+    /// يتحقق من وجود عملية إزاحة بتّية (`<<`, `>>`, `<<=`, `>>=`) بمقدار ثابت حرفي `amount` داخل جسم الدالة.
+    pub fn has_shift_by_const(&self, op: &str, amount: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprBinary(node) = ev else {
+                return false;
+            };
+            let op_matches = matches!(
+                (op, &node.op),
+                ("<<", BinOp::Shl(_))
+                    | (">>", BinOp::Shr(_))
+                    | ("<<=", BinOp::ShlAssign(_))
+                    | (">>=", BinOp::ShrAssign(_))
+            );
+            op_matches && expr_int_literal(&node.right) == Some(amount)
+        })
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` يمرّر عددًا صحيحًا حرفيًا يساوي `value`.
+    pub fn has_call_with_int_arg(&self, callee: &str, value: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(call) => {
+                let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                    return false;
+                };
+                ep.path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| ident_eq(&seg.ident, callee))
+                    && call
+                        .args
+                        .iter()
+                        .any(|arg| expr_int_literal(arg) == Some(value))
+            }
+            AstEvent::ExprMethodCall(call) => {
+                ident_eq(&call.method, callee)
+                    && call
+                        .args
+                        .iter()
+                        .any(|arg| expr_int_literal(arg) == Some(value))
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` مع معامل `const` عددي يساوي `value`
+    /// عبر turbofish (مثل `.as_chunks::<8>()`).
+    pub fn has_call_with_const_int_generic(&self, callee: &str, value: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(call) => {
+                let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                    return false;
+                };
+                ep.path.segments.last().is_some_and(|seg| {
+                    ident_eq(&seg.ident, callee) && path_args_have_const_int(&seg.arguments, value)
+                })
+            }
+            AstEvent::ExprMethodCall(call) => {
+                call.method == callee
+                    && call.turbofish.as_ref().is_some_and(|tf| {
+                        tf.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            GenericArgument::Const(expr) if expr_int_literal(expr) == Some(value)
+                        )
+                    })
+                    })
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود نوع مصفوفة ثابت الطول `[elem_ty; len]` (مثل `[u8; 8]` أو `[f32; 8]`) داخل جسم الدالة.
+    pub fn has_array_type_len(&self, elem_ty: &str, len: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::TypeArray(arr) = ev else {
+                return false;
+            };
+            type_root_ident(&arr.elem).as_deref() == Some(elem_ty)
+                && expr_int_literal(&arr.len) == Some(len)
+        })
+    }
+
+    /// يتحقق من وجود مصفوفة ثابتة الطول `len` سواء في نوع `[T; len]` أو تعبير تكرار `[v; len]` داخل جسم الدالة.
+    pub fn has_array_len_const(&self, len: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::TypeArray(arr) => expr_int_literal(&arr.len) == Some(len),
+            AstEvent::ExprRepeat(rep) => expr_int_literal(&rep.len) == Some(len),
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود تعبير فهرسة `[...]` (`Expr::Index`) حقيقي داخل جسم الدالة.
+    pub fn has_index_expr(&self) -> bool {
+        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprIndex(_)))
+    }
+
+    /// يتحقق من وجود استدعاء ماكرو باسم `macro_name` (مثل `format` أو `println`) داخل جسم الدالة.
+    pub fn contains_macro_call(&self, macro_name: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::Macro(node)
+                    if node.path.segments.last().is_some_and(|seg| seg.ident == macro_name)
+            )
+        })
+    }
+}
