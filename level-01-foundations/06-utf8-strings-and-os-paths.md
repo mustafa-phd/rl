@@ -27,9 +27,7 @@ for (byte_idx, ch) in s.char_indices() {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. `'ع'` يشغل بايتين (`0..2`) و`'🦀'` يشغل 4 بايتات (`2..6`)، فالمجموع 6 بايتات وحرفان.
-2. تُعيد `char_indices()` الفهرس البايتي لبداية كل حرف فقط (`0` ثم `2`).
+يشغل `'ع'` بايتين (`0..2`) ويشغل `'🦀'` 4 بايتات (`2..6`) فالمجموع 6 بايتات وحرفان فقط، وتُعيد `char_indices()` الفهرس البايتي لبداية كل حرف سليم (`0` ثم `2`).
 
 ### خطأ قريب (Near-Miss): فهرسة `&str` برقم صحيح (`E0277`)
 
@@ -65,9 +63,7 @@ println!("path={} | absolute={}", path.display(), path.is_absolute());
 // path=/etc/app/config/settings.toml | absolute=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نكتب المسار المؤهّل كاملًا `std::path::Path` و`std::path::PathBuf` وتنضم المقاطع عبر `.join(...)` بالفاصل القياسي لنظام التشغيل.
-2. تفحص `.is_absolute()` هل المسار مطلق، وتعرض `.display()` المسار بأمان مع `{}` دون افتراض أن اسم الملف `UTF-8` صالح.
+نكتب المسار المؤهّل كاملًا `std::path::Path` و`std::path::PathBuf` فتضم `.join(...)` المقاطع بالفاصل القياسي لنظام التشغيل، وتفحص `.is_absolute()` هل المسار مطلق بينما تعرض `.display()` المسار بأمان مع `{}` دون افتراض أنه `UTF-8` صالح.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` و`safe_join` في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -107,10 +103,7 @@ println!("cut={cut}, prefix='{}', bad_overlong={bad_overlong}", &text[..cut]);
 // cut=3, prefix='Aع', bad_overlong=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نتحقّق أن البايت `2` بايت تكملة (`10xxxxxx` أي `0x80`) فتعطي `is_char_boundary(2)` القيمة `false` بزمن `O(1)`.
-2. تتراجع `floor_char_boundary(5)` إلى الفهرس `3` قبل منتصف `'€'` فيكون القطع `&text[..3]` آمنًا دائمًا (`"Aع"`).
-3. ترفض `std::str::from_utf8` البايتات الفاسدة مثل الترميز المفرط الطول `[0xC0, 0xAF]` وتعيد `.is_err() == true` (وسندرس نوع النتيجة المفصّل في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).
+البايت `2` هو بايت تكملة (`10xxxxxx` أي `0x80`) فتعطي `is_char_boundary(2)` القيمة `false` بزمن `O(1)`، وتتراجع `floor_char_boundary(5)` إلى الفهرس `3` قبل منتصف `'€'` فيكون القطع `&text[..3]` آمنًا دائمًا (`"Aع"`). وترفض `std::str::from_utf8` البايتات الفاسدة مثل `[0xC0, 0xAF]` وتعيد `.is_err() == true` (وسندرس نوع النتيجة المفصّل في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).
 
 ---
 
@@ -131,10 +124,7 @@ println!("len_with_nul={}, rejected_nul={rejected_nul}", raw.len());
 // len_with_nul=10, rejected_nul=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُنشئ الحرفي `c"hello-ffi"` مرجعًا `&'static std::ffi::CStr` منتهيًا ببايت صفري `\0` فيصبح طوله `10` بايتات.
-2. يفحص `std::ffi::CString::new("bad\0nul")` وجود `\0` في المنتصف ويرفضه (`is_err() == true`).
-3. *(وعندما تريد تجنّب تخصيص `String` على المدخلات النصية النظيفة إلا عند التعديل، سندرس مؤشّر النسخ عند الكتابة `Cow<'a, str>` بالتفصيل في [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md).)*
+يُنشئ الحرفي `c"hello-ffi"` مرجعًا `&'static std::ffi::CStr` منتهيًا ببايت صفري `\0` فيصبح طوله `10` بايتات، بينما يفحص `std::ffi::CString::new("bad\0nul")` وجود `\0` في المنتصف ويرفضه (`is_err() == true`). *(وعندما تريد تجنّب تخصيص `String` على المدخلات النصية النظيفة إلا عند التعديل، سندرس `Cow<'a, str>` في [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md).)*
 
 ---
 
@@ -153,9 +143,7 @@ println!("joined={}", escaped.display());
 // joined=/etc/passwd
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستقبل `root.join("/etc/passwd")` مسارًا أيمن مطلقًا يبدأ بـ `/`.
-2. بدلاً من إنتاج `/srv/etc/passwd`، تستبدل `join` المسار الأساسي `/srv` بالكامل بـ `/etc/passwd` صامتًا!
+لأن `"/etc/passwd"` مسار مطلق يبدأ بـ `/`، تستبدل `root.join(...)` المسار الأساسي `/srv` بالكامل بـ `/etc/passwd` صامتًا بدل إنتاج `/srv/etc/passwd`.
 
 **كود قصير (دالة الفحص الآمن `safe_path` بـ `Path::components()`):** يعيد كل تكرار قيمةً تمثّل نوع المقطع الحالي (`Component`)؛ فتطابق `match` الحالة العادية `Component::Normal(seg)` مع استخراج اسم المقطع داخل `seg`، وتتجاهل النقطة الحالية `Component::CurDir`، وترفض أي حالة أخرى عبر `_`:
 
@@ -177,9 +165,9 @@ println!("good=({ok_good}, {}), bad={ok_bad}", good_path.display());
 // good=(true, /srv/app.txt), bad=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `safe_path` كل مقطع في `untrusted.components()`: تقبل المقاطع العادية `Normal` وتتجاهل `.` (`CurDir`) وترفض `RootDir` و`Prefix` و`ParentDir` (`..`) بإرجاع `(false, ...)`.
-2. في الإنتاج ندمج هذا الفحص مع `Result<PathBuf, std::io::Error>` وعامل التمرير `?` وقراءة الملفات بـ `std::fs::read_to_string` — وهو ما سندرسه خطوةً بخطوة في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و[3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md) و[3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).
+تفحص `safe_path` كل مقطع في `untrusted.components()`: تقبل المقاطع العادية `Normal` وتتجاهل `.` (`CurDir`) وترفض `RootDir` و`Prefix` و`ParentDir` (`..`) بإرجاع `(false, ...)`.
+
+وفي الإنتاج ندمج هذا الفحص مع `Result<PathBuf, std::io::Error>` وعامل التمرير `?` وقراءة الملفات بـ `std::fs::read_to_string` — كما سندرس في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و[3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md) و[3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).
 
 ---
 
@@ -263,9 +251,7 @@ println!("ar={ar:?} | pair={pair:?} | matches_std={}", pair == std_pair);
 // ar=("س", "لام") | pair=("ع🦀", "!") | matches_std=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعيد `split_at_ceil_boundary` الزوج `(s, "")` فورًا إذا بلغ `min_bytes` طول السلسلة أو تجاوزه، ثم تتقدم بـ `cut` داخل حلقة `while` حتى تصادف حدّ حرف `UTF-8` صالحًا عبر `is_char_boundary`.
-2. نختبر الدالة على `"سلام"` و`"ع🦀!"` ونقارن النتيجة `pair` مع `std_pair` المبني عبر `ceil_char_boundary` للتأكد من التطابق الكامل.
+تعيد `split_at_ceil_boundary` الزوج `(s, "")` فورًا إذا بلغ `min_bytes` طول السلسلة أو تجاوزه، وإلا تتقدم بـ `cut` حتى تصادف حدّ حرف `UTF-8` صالحًا عبر `is_char_boundary` وتطابق نتيجة `ceil_char_boundary` القياسية.
 
 </details>
 

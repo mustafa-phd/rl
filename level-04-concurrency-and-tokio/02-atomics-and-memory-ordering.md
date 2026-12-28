@@ -25,10 +25,7 @@ println!("hits={}", hits.load(Ordering::Relaxed));
 // hits=3
 ```
 
-**ما يحدث خطوة خطوة:**
-1. لاحظ أن `hits` ليست `mut`: الأنواع الذرّية تتيح تعديلًا داخليًا آمنًا عبر مرجع مشترك `&self`.
-2. تنفّذ `fetch_add` القراءة والزيادة والكتابة كعملية عتادية واحدة لا تتداخل فيها الخيوط.
-3. يضمن `Ordering::Relaxed` ذرّية العدّاد وتماسُك قيمه (لا يتراجع للخلف أبدًا)، لكنه لا يفرض أي ترتيب مع متغيرات أخرى.
+لا يحتاج `hits` إلى `mut` لأن الأنواع الذرّية تتيح تعديلًا داخليًا آمنًا عبر `&self`، وتنفّذ `fetch_add` القراءة والزيادة والكتابة كعملية عتادية واحدة لا تتداخل فيها الخيوط. هنا يكفي `Ordering::Relaxed` لأننا نحتاج ذرّية العدّاد وتماسُك قيمه فحسب دون ربطه بمتغيرات أخرى.
 
 ---
 
@@ -58,11 +55,7 @@ thread::scope(|s| {
 });
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يكتب الخيط المنتِج القيمة `0xCAFE_BABE` في `DATA`.
-2. يضبط `READY` على `true` بترتيب `Release`، مما يمنع المعالج والمترجم من تأخير كتابة `DATA` لما بعده.
-3. يدور الخيط القارئ على `READY.load(Ordering::Acquire)` مستعينًا بـ `spin_loop()` لتخفيف استهلاك الطاقة.
-4. لحظة رؤية `true` تتكوّن علاقة **يحدث-قبل (`Happens-Before`)** بين الكتابة والقراءة، فيضمن القارئ رؤية `0xCAFE_BABE` حتى على معالجات ARM64 ضعيفة الترتيب.
+تنشأ علاقة **يحدث-قبل (`Happens-Before`)** هنا من اقتران `READY.store(true, Ordering::Release)` مع `READY.load(Ordering::Acquire)`: يمنع `Release` تأخير كتابة `DATA` لما بعده، ويمنع `Acquire` تقديم قراءة `DATA` لما قبله، فيضمن المستهلك رؤية `0xCAFE_BABE` حتى على معالجات `ARM64` ضعيفة الترتيب، بينما يقلل `std::hint::spin_loop()` استهلاك الطاقة أثناء الانتظار.
 
 ### خطأ قريب (Near-Miss): تمرير `Release` لعملية قراءة `load`
 
@@ -107,11 +100,7 @@ let budget = AtomicU64::new(40);
 assert_eq!((try_reserve(&budget, 15), try_reserve(&budget, 30)), (Some(25), None));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقرأ الدالة القيمة الحالية `cur` وتتحقق عبر `checked_sub` أن الرصيد يكفي دون التفاف سالب.
-2. تطلب `compare_exchange_weak` استبدال `cur` بـ `next` ذرّيًا: عند النجاح تستخدم `AcqRel` وتعيد `Some(next)`.
-3. إذا غيّر خيط آخر الرصيد في الأثناء (أو حدث فشل عارض على ARM64)، تعيد `Err(observed)` فنحدّث `cur` ونعيد الدورة فورًا.
-4. للمحاولة الوحيدة خارج حلقة (مثل حجز علم تهيئة مرة واحدة `false -> true`) استخدم `compare_exchange` القوي لتفادي الفشل العارض.
+تضمن حلقة `compare_exchange_weak` أن الخصم لا يثبت إلا إذا بقي الرصيد مطابقًا لـ `cur` الذي فحصناه بـ `checked_sub(cost)?`، فتختفي ثغرة سباق الفحص ثم التعديل دون قفل. وعند فشل المقارنة بسبب خيط آخر أو فشل عارض على `ARM64`، نحدّث `cur = observed` ونعيد الدورة فورًا؛ أمّا لمحاولة وحيدة خارج حلقة فنستخدم `compare_exchange` القوي.
 
 ### خطأ قريب في `compare_exchange_weak`: ترتيب فشل خاطئ
 
@@ -155,10 +144,7 @@ drop(tx);
 assert!(rx.recv().is_err());
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يضبط الخيط الفرعي القيمة داخل `OnceLock` مرة واحدة، وتنفّذ المكتبة القياسية داخليًا تزامن `Release`/`Acquire`.
-2. يقرأ الخيط الرئيسي القيمة بأمان دون قفل ودون أي `unsafe`.
-3. في الجزء الثاني، إسقاط المرسِل `drop(tx)` يغلق القناة فورًا فتعيد `rx.recv()` خطأً بدل الانتظار إلى الأبد.
+يخفي `OnceLock` حاجزَي `Release`/`Acquire` داخليًا، فيتيح نشر قيمة مملوكة مثل `String` من خيط لآخر بصفر `unsafe` وبقراءة خالية من الأقفال بعد التهيئة. وفي الجزء الثاني، إسقاط المرسِل `drop(tx)` يغلق القناة فورًا فتعيد `rx.recv()` خطأً صريحًا بدل تعليق المستقبِل إلى الأبد.
 
 ---
 
@@ -197,23 +183,26 @@ assert!(rx.recv().is_err());
 ```rust
 // [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
 #[cfg(loom)]
-use loom::{sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}}, thread};
+use loom::sync::Arc;
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+#[cfg(loom)]
+use loom::thread;
+
 #[cfg(loom)]
 fn run_relaxed_pub() {
     let state = Arc::new((AtomicU64::new(0), AtomicBool::new(false)));
-    let s = Arc::clone(&state);
+    let producer_state = Arc::clone(&state);
     let producer = thread::spawn(move || {
-        s.0.store(42, Relaxed);
-        s.1.store(true, Relaxed); // ❌ لا ينشئ Happens-Before
+        producer_state.0.store(42, Relaxed);
+        producer_state.1.store(true, Relaxed); // ❌ لا ينشئ Happens-Before
     });
     assert!(!state.1.load(Relaxed) || state.0.load(Relaxed) == 42);
     producer.join().unwrap();
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستورد السطور الأولى `Arc` والذرّيات و `thread` من `loom` تحت العلم الشرطي `#[cfg(loom)]` حتى تتتبّع الأداة كل قراءة وكتابة.
-2. يكتب الخيط المنتِج `42` ثم يرفع `ready = true` بترتيب `Relaxed`، فيفحص الخيط الرئيسي القيمة دون أي علاقة `Happens-Before`.
+استبدال أنواع `std::sync` بنظيرات `loom` تحت `#[cfg(loom)]` يمنح الأداة تحكمًا كاملًا بترتيب كل قراءة وكتابة ذرّية، فيكشف أن الكتابتين بترتيب `Relaxed` لا تنشئان علاقة `Happens-Before` بين القيمة والعلم.
 
 ثانيًا، نغلّف الدالة داخل `loom::model(...)` مع `#[should_panic]` حتى تستكشف الأداة التداخلات وتصطاد حالة `ready == true` مع `data == 0`:
 
@@ -227,9 +216,7 @@ fn loom_catches_relaxed_publication_bug() {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعيد `loom::model` تشغيل `run_relaxed_pub` على جميع التداخلات المحدودة الممكنة وتُعيد ترتيب قراءات `Relaxed` كما يفعل المعالج الضعيف.
-2. فور اكتشاف مسار يرى فيه المستهلك `ready == true` و `data == 0`، يفشل التحقق داخل `run_relaxed_pub` فينجح اختبار `#[should_panic]` ويثبت وجود الخلل.
+تُعيد `loom::model` استكشاف التداخلات المحدودة الممكنة وتُحاكي إعادة الترتيب الضعيف، ففور مصادفة مسار يرى فيه المستهلك العلم مرفوعًا قبل وصول `42` ينهار `assert!` فينجح اختبار `#[should_panic]` ويثبت الخلل حتميًا.
 
 > **حدود `loom` بدقة (لا تبالغ في الثقة به):** لا يستكشف `loom` *جميع* التداخلات الممكنة تحت مواصفة C++20/Rust؛ بل يفحص فضاء حالات محدودًا (لعدد صغير من الخيوط والخطوات)، كما **ينمذج `Ordering::SeqCst` بشكل أضعف من مواصفة C++20/Rust**، ما يعني أنه قد يرفض برامج `SeqCst` صحيحة وقد يفوّت عللًا في برامج `SeqCst` خاطئة. اعتمد عليه لاختبار تزامن `Acquire`/`Release` والأقفال والقنوات، لا كبرهان رياضي كامل على `SeqCst`.
 
@@ -274,26 +261,30 @@ println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::{sync::{atomic::{AtomicUsize, Ordering}, Arc}, thread};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
 let counter = Arc::new(AtomicUsize::new(0));
-let handles: Vec<_> = (0..4).map(|_| {
-    let c = Arc::clone(&counter);
-    thread::spawn(move || {
-        for _ in 0..1_000 {
-            c.fetch_add(1, Ordering::Relaxed);
-        }
+let handles: Vec<_> = (0..4)
+    .map(|_| {
+        let shared = Arc::clone(&counter);
+        thread::spawn(move || {
+            for _ in 0..1_000 {
+                shared.fetch_add(1, Ordering::Relaxed);
+            }
+        })
     })
-}).collect();
-for h in handles {
-    h.join().unwrap();
+    .collect();
+for handle in handles {
+    handle.join().unwrap();
 }
+assert_eq!(counter.load(Ordering::Relaxed), 4_000);
 println!("total={}", counter.load(Ordering::Relaxed));
 // total=4000
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشارك `Arc<AtomicUsize>` العداد بين أربعة خيوط، ويزيده كل خيط `1_000` مرة عبر `fetch_add(1, Ordering::Relaxed)`.
-2. ننتظر اكتمال جميع الخيوط عبر `h.join().unwrap()` ثم نقرأ المجموع النهائي `4000` بأمان.
+لأن كل خيط يعدّل العدّاد المستقل نفسه عبر `fetch_add(1, Ordering::Relaxed)`، تكفي ذرّية العملية وحدها دون حاجة لأقفال، ثم يضمن `handle.join().unwrap()` اكتمال الخيوط الأربعة قبل قراءة المجموع النهائي `4_000`.
 
 </details>
 

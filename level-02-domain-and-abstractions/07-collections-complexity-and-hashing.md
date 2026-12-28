@@ -21,10 +21,7 @@ println!("rust={}", freq["rust"]);
 // rust=3
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `freq.entry(word)` موقع المفتاح في الجدول مرة واحدة فقط.
-2. تعيد `.or_insert(0)` مرجعًا قابلًا للتعديل `&mut u32` إلى القيمة الحالية أو المُدرجة للتو.
-3. يفكّ `*` المرجع ليضيف `1` مباشرةً في المكان بزمن متوقّع `O(1)`.
+تحسب `freq.entry(word)` موقع المفتاح في الجدول مرة واحدة فقط، ثم تعيد `.or_insert(0)` مرجعًا حصريًا `&mut u32` إلى القيمة الحالية أو المُدرجة للتو، فيفكّ `*` المرجع ليضيف `1` مباشرةً في المكان بزمن متوقّع `O(1)`.
 
 ### خطأ قريب (Near-Miss): استخدام `f64` كمفتاح في `HashMap`
 
@@ -62,16 +59,18 @@ let mut queue = std::collections::VecDeque::from(["req1", "req2"]);
 queue.push_back("req3");
 let first = queue.pop_front();
 
-let mut alerts = std::collections::BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
+let mut alerts = std::collections::BinaryHeap::from([
+    (1u8, "info"),
+    (9, "critical"),
+    (5, "warn"),
+]);
 println!("well_known={well_known:?}");
 // well_known=[(22, "ssh"), (80, "http"), (443, "https")]
 println!("first={first:?} | top={:?}", alerts.pop());
 // first=Some("req1") | top=Some((9, "critical"))
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستخرج `ports.range(1..=1024)` المنافذ المحجوزة مرتّبةً تصاعديًا (`22`، `80`، `443`) دون مسح كامل الخريطة.
-2. يسحب `queue.pop_front()` الطلب الأول بزمن `O(1)`، وتُخرج `alerts.pop()` التنبيه الأعلى أولوية `(9, "critical")`.
+تستخرج `ports.range(1..=1024)` المنافذ المحجوزة مرتّبةً تصاعديًا (`22`، `80`، `443`) دون مسح كامل الخريطة، بينما يسحب `queue.pop_front()` الطلب الأول بزمن `O(1)`، وتُخرج `alerts.pop()` التنبيه الأعلى أولوية `(9, "critical")`.
 
 ---
 
@@ -98,10 +97,7 @@ println!("auth_port={:?}", ports.get("auth"));
 // auth_port=Some(8443)
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقبل `HashMap::get<Q: ?Sized>(&self, k: &Q)` أي نوع مستعار `Q` بشرط `K: Borrow<Q>` و `Q: Hash + Eq`.
-2. تشترط `Borrow<Q>` تطابق نتائج `Hash` و `Eq` و `Ord` بين الأصل والنسخة المستعارة (وإلا اختفت المفاتيح داخل الخريطة).
-3. دون تطبيق `Borrow<str>`، يرفض المترجم البحث بـ `&str` على المفتاح المخصص بـ **`E0277`**:
+تقبل `HashMap::get<Q: ?Sized>(&self, k: &Q)` أي نوع مستعار `Q` بشرط `K: Borrow<Q>` و `Q: Hash + Eq`، وتشترط `Borrow<Q>` تطابق نتائج `Hash` و `Eq` و `Ord` بين الأصل والنسخة المستعارة وإلا اختفت المفاتيح داخل الخريطة. ودون تطبيق `Borrow<str>`، يرفض المترجم البحث بـ `&str` على المفتاح المخصص بـ **`E0277`**:
 
 ```rust
 #[derive(Hash, PartialEq, Eq)]
@@ -157,16 +153,14 @@ impl std::hash::Hasher for IdHasher {
         self.0
     }
 }
-let mut m: std::collections::HashMap<u64, &str, std::hash::BuildHasherDefault<IdHasher>> =
+let mut workers: std::collections::HashMap<u64, &str, std::hash::BuildHasherDefault<IdHasher>> =
     Default::default();
-m.insert(101, "worker-a");
-println!("101 -> {:?}", m.get(&101));
+workers.insert(101, "worker-a");
+println!("101 -> {:?}", workers.get(&101));
 // 101 -> Some("worker-a")
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطبّق `IdHasher` دالتي `write` و`finish` لتجنّب كلفة `SipHash-1-3` مع مفاتيح `u64` داخلية موثوقة فقط.
-2. يُمرَّر `BuildHasherDefault<IdHasher>` كمعامل نوع ثالث لـ `HashMap`، فيعمل الإدراج والاستعلام بالواجهة القياسية نفسها.
+يطبّق `IdHasher` دالتي `write` و`finish` لتجنّب كلفة `SipHash-1-3` مع مفاتيح `u64` داخلية موثوقة فقط، ويُمرَّر `BuildHasherDefault<IdHasher>` كمعامل نوع ثالث لـ `HashMap` فتعمل عمليات الإدراج والاستعلام بالواجهة القياسية نفسها.
 
 ---
 
@@ -233,10 +227,7 @@ println!("ok={ok:?} | max={max_edge:?} | zero={zero:?} | over={over:?}");
 // ok=Some(19) | max=Some(4294967295) | zero=None | over=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعيد الحارس الأول `if k == 0 || k > nums.len() { return None; }` النتيجة `None` فورًا في زمن `O(1)` دون مسح الشريحة.
-2. نحسب المجموع في `u64` ونطرح أقدم عنصر قبل جمع العنصر الجديد، فلا يقع فيضان في `debug` حتى مع `&[u32::MAX, 1]` عند `k = 1`.
-3. يطبع الاختبار `Some(19)` للنافذة العادية و`Some(4294967295)` لحافة `u32::MAX` و`None` لحالتَي `k == 0` و`k > nums.len()`.
+يعيد الحارس الأول `None` فورًا في زمن `O(1)` دون مسح الشريحة إذا كانت `k == 0` أو `k > nums.len()`. ثم نجمع في `u64` ونطرح أقدم عنصر قبل جمع العنصر الجديد، فلا يقع فيضان في `debug` حتى مع حافة `&[u32::MAX, 1]` عند `k = 1`.
 
 </details>
 

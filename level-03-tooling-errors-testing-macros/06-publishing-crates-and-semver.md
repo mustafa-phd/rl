@@ -27,9 +27,7 @@ pub enum ApiError {
 assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تضيف السمة **`#[non_exhaustive]`** على `ApiError` حمايةً تتيح إضافة حالات خطأ جديدة في إصدار `1.3.0` دون كسر مطابقة `match` لدى مستهلكي المكتبة.
-2. يتحقق `assert_ne!` من أن حالتَي `Timeout` و`Unauthorized` متمايزتان بفضل اشتقاق `PartialEq` و`Eq`.
+تتيح السمة **`#[non_exhaustive]`** على `ApiError` إضافة حالات خطأ جديدة في إصدار `1.3.0` دون كسر مطابقة `match` لدى مستهلكي المكتبة خارج الحزمة، بينما يتيح اشتقاق `PartialEq` و`Eq` التحقق من تمايز الحالات بـ `assert_ne!`.
 
 ### فحص قواعد التوافق في `SemVer` برمجيًا
 
@@ -46,21 +44,21 @@ struct SemVer {
     minor: u32,
     patch: u32,
 }
-fn compatible(cur: SemVer, n: SemVer) -> bool {
-    match (cur.major, cur.minor) {
-        (1.., _) => n.major == cur.major && (n.minor, n.patch) >= (cur.minor, cur.patch),
-        (0, 1..) => n.major == 0 && n.minor == cur.minor && n.patch >= cur.patch,
-        (0, 0) => n == cur,
+fn compatible(current: SemVer, next: SemVer) -> bool {
+    match (current.major, current.minor) {
+        (1.., _) => {
+            next.major == current.major
+                && (next.minor, next.patch) >= (current.minor, current.patch)
+        }
+        (0, 1..) => next.major == 0 && next.minor == current.minor && next.patch >= current.patch,
+        (0, 0) => next == current,
     }
 }
-let a = SemVer { major: 1, minor: 2, patch: 0 };
-assert!(compatible(a, SemVer { major: 1, minor: 3, patch: 0 }));
+let current = SemVer { major: 1, minor: 2, patch: 0 };
+assert!(compatible(current, SemVer { major: 1, minor: 3, patch: 0 }));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يمثّل `SemVer` أجزاء الإصدار الثلاثة (`major`, `minor`, `patch`) بحقول مسمّاة واضحة بدل صفٍّ موضعي.
-2. في `compatible`: لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير.
-3. تقارن `(n.minor, n.patch) >= (cur.minor, cur.patch)` الصفَّين معجميًا (`minor` أولًا ثم `patch`) فتقبل الترقية من `1.2.0` إلى `1.3.0`.
+تعكس دالة `compatible` قواعد Cargo التدرّجية: لإصدارات `>=1.0.0` يُسمح بتقدم `(minor, patch)` معجميًا ضمن نفس `major`، وفي `0.x.y` يكسر تغيير `minor` التوافق، أما في `0.0.x` فيكسره أي تغيير؛ ولذلك تُقبل الترقية من `1.2.0` إلى `1.3.0`.
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 
@@ -143,9 +141,7 @@ println!("alg={}", crypto_api::HashAlg::alg_name(&crypto_api::Sha256));
 // alg=SHA-256
 ```
 
-**ما يحدث خطوة خطوة:**
-1. **`pub trait HashAlg: private::Sealed`** يشترط تطبيق `Sealed` كسمة عليا (Supertrait) قبل تطبيق `HashAlg`.
-2. لأن `mod private` خاص، يستحيل على أي حزمة خارجية تطبيق `HashAlg` (راجع [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md))؛ وإذا كانت السمة تُستخدم عبر `dyn HashAlg`، حافظ على توافق أي دالة جديدة مع `dyn` (أو قيّدها بـ `where Self: Sized`) وانتبه لاحتمال تعارض الأسماء (`E0034`) عند الاستدعاء.
+اشتراط السمة العليا `private::Sealed` المحجوبة داخل `mod private` يجعل تطبيق `HashAlg` مستحيلًا على أي حزمة خارجية (راجع [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md))؛ ومع استخدام `dyn HashAlg` حافظ على توافق أي دالة جديدة مع `dyn` (أو قيّدها بـ `where Self: Sized`) وانتبه لاحتمال تعارض الأسماء (`E0034`).
 
 في المقابل، يرفض المترجم محاولة تطبيق `HashAlg` من خارج الوحدة بالخطأ `E0277`:
 
@@ -192,9 +188,7 @@ println!("trait SemVer contract verified");
 // trait SemVer contract verified
 ```
 
-**ما يحدث خطوة خطوة:**
-1. الحارس `assert_copy_clone::<RequestId>()` صفري التكلفة ويُفحص بالكامل وقت الترجمة.
-2. إذا أضاف مطوّر حقل `String` لاحقًا فأسقط `Copy`، يوقف الحارس البناء فورًا بالخطأ `E0277`:
+الحارس `assert_copy_clone::<RequestId>()` صفري التكلفة ويُفحص بالكامل وقت الترجمة؛ فإذا أضاف مطوّر حقل `String` لاحقًا فأسقط `Copy`، يوقف الحارس البناء فورًا بالخطأ `E0277`:
 
 ```rust
 // ❌ خطأ قريب (كسر SemVer صامت عبر حقل خاص): استبدال u64 بـ String يُسقط Copy!
@@ -241,9 +235,7 @@ impl fmt::Display for PortList {
 assert_eq!(PortList(vec![8080, 8443]).to_string(), "8080,8443");
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يغلّف `PortList(Vec<u16>)` المتجه الأجنبي داخل نوع محلي فيسمح بتطبيق السمة الأجنبية `fmt::Display` دون انتهاك قاعدة اليتيم (`E0117`).
-2. تكتب الحلقة المنافذ مفصولةً بفاصلة وتُتيح استدعاء `.to_string()` مباشرةً لإنتاج `"8080,8443"`.
+تغليف المتجه الأجنبي داخل النوع المحلي `PortList(Vec<u16>)` يسمح بتطبيق السمة الأجنبية `fmt::Display` دون انتهاك قاعدة اليتيم (`E0117`)، فتطبع الحلقة المنافذ مفصولةً بفاصلة وتوفّر `.to_string()` مباشرةً لإنتاج `"8080,8443"`.
 
 بالمقابل، يرفض المترجم تطبيق سمة أجنبية مباشرةً على نوع أجنبي بالخطأ `E0117`:
 
@@ -332,9 +324,7 @@ pub fn describe(status: Status) -> &'static str {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تجبر السمة `#[non_exhaustive]` على `Status` كل **حزمة مستهلكة خارجية** (وليس مجرد وحدة `mod` أخرى داخل الحزمة نفسها) على تضمين ذراع `_` في `match`، بينما يبقى `match` داخل الحزمة المُعرِّفة شاملًا لينبّهك المترجم عند إضافة حالة جديدة.
-2. تطابق `describe` الحالتين المعروفَتين وتغطّي `Maintenance` وأي حالة مستقبلية عبر `_ => "other"`؛ وبذلك تبقى إضافة حالة جديدة في إصدار `1.x.0` تغييرًا متوافقًا دلاليًا (`SemVer MINOR`) — ويمكنك رؤية التحقق الفعلي عبر حدود الحزمة في اختبار التكامل [`exercises/ex-03-errors-and-macros/tests/semver_boundary.rs`](../exercises/ex-03-errors-and-macros/tests/semver_boundary.rs).
+تجبر `#[non_exhaustive]` على `Status` كل **حزمة مستهلكة خارجية** (وليس مجرد وحدة `mod` داخل الحزمة نفسها) على تضمين ذراع `_ => "other"` في `match`، بينما يبقى `match` داخل الحزمة المُعرِّفة شاملًا؛ وبذلك تظل إضافة حالة جديدة في إصدار `1.x.0` متوافقة دلاليًا (`SemVer MINOR`) كما يثبت اختبار [`semver_boundary.rs`](../exercises/ex-03-errors-and-macros/tests/semver_boundary.rs).
 
 </details>
 

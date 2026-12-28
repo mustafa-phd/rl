@@ -27,10 +27,9 @@ println!("panic={}", extract_panic_msg(err.as_ref()));
 // panic=فشل معالجة مدخل شاذ
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعزل `catch_unwind` الذعر عند حدود الطلبات أو الإضافات وتُرجع `Err(payload)`.
-2. **ليست `try`/`catch`:** لا تلتقط `panic = "abort"` ولا فيضان المكدّس، والذعر داخل `Drop` أثناء التفكيك يُجهض العملية فورًا (تحقّق من `std::thread::panicking()`).
-3. ستطبّقها لاحقًا عند عزل المهام في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) وحدود ربط لغة C عبر واجهة الدوال الأجنبية (`FFI`) في [المستوى 7](../level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md).
+تعزل `catch_unwind` الذعر عند حدود الطلبات أو الإضافات وتعيد `Err(payload)` بدل إسقاط العملية؛ لكنها ليست بديلًا عن `try`/`catch` لأنها لا تلتقط `panic = "abort"` ولا فيضان المكدّس، كما أن الذعر داخل `Drop` أثناء التفكيك يُجهض العملية فورًا (تحقّق من `std::thread::panicking()`).
+
+ستطبّقها لاحقًا عند عزل المهام في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) وحدود واجهة استدعاء الدوال الأجنبية (`FFI`) في [المستوى 7](../level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md).
 
 ---
 
@@ -60,10 +59,7 @@ println!("err={} | count={} | log={:?}", outer.is_err(), panic_count.get(), audi
 // err=true | count=1 | log=["panic-recorded"]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يلتقط الحاجز الداخلي الذعر ويحدّث `panic_count` و `audit_log` بأمان عبر `try_borrow_mut()`.
-2. يستأنف `panic::resume_unwind(payload)` تفكيك المكدّس دون إعادة تشغيل `panic_hook` مرة ثانية.
-3. يلتقط الحاجز الخارجي الذعر المستأنَف، فنؤكّد أن العداد ارتفع إلى `1` وسجل التدقيق حفظ الحدث.
+يلتقط الحاجز الداخلي الذعر ويحدّث `panic_count` و`audit_log` بأمان عبر `try_borrow_mut()` قبل أن يستأنف `panic::resume_unwind(payload)` التفكيك دون إعادة تشغيل `panic_hook` مرة ثانية، فيلتقطه الحاجز الخارجي وقد ارتفع العدّاد إلى `1` وسُجّل الحدث.
 
 ### خطأ قريب (1 — وقت الترجمة): تمرير `&mut T` مباشرةً إلى `catch_unwind`
 
@@ -117,32 +113,38 @@ if ledger.from_bal + ledger.to_bal != ledger.total {
 
 ```rust
 use std::{error::Error, fmt, io};
+
 #[derive(Debug)]
-struct ServiceError(&'static str, io::Error);
+struct ServiceError {
+    message: &'static str,
+    source: io::Error,
+}
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.message)
     }
 }
 impl Error for ServiceError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.1)
+        Some(&self.source)
     }
 }
-let err = ServiceError("فشل", io::Error::other("انقطع"));
+let err = ServiceError {
+    message: "فشل",
+    source: io::Error::other("انقطع"),
+};
 println!("source={}", err.source().unwrap()); // source=انقطع
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطبّق `ServiceError` سمة `fmt::Display` لطباعة رسالة الخطأ العليا وسمة `Error::source` لكشف السبب الداخلي `io::Error`.
-2. يقرأ `err.source()` السبب الأصلي `"انقطع"` دون فقدان السلسلة التشخيصية.
+تنفيذ `fmt::Display` مع `Error::source` يحفظ الرسالة العليا في طبقة الخدمة ويكشف السبب الجذري `io::Error` عبر `err.source()` دون ابتلاع السلسلة التشخيصية أو تحويلها لنص مسطّح.
 
 ولجمع السلسلة الكاملة تلقائيًا مهما طال عمقها، نستخدم `std::iter::successors`:
 
 ```rust
 use std::{error::Error, io};
+
 fn collect_chain(err: &(dyn Error + 'static)) -> Vec<String> {
-    std::iter::successors(Some(err), |&e| e.source())
+    std::iter::successors(Some(err), |&current| current.source())
         .map(ToString::to_string)
         .collect()
 }
@@ -151,9 +153,7 @@ println!("chain={:?}", collect_chain(&err));
 // chain=["انقطع"]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تبدأ `std::iter::successors(Some(err), |&e| e.source())` من الخطأ الأعلى وتتبع كل سبب داخلي عبر `e.source()` دون نسخ.
-2. تتوقف السلسلة تلقائيًا عند بلوغ `None` وتجمع رسائل كل مستوى عبر `ToString::to_string`، فتطبع `chain=["انقطع"]` لخطأ مفرد (وكل الطبقات المتداخلة عند تمرير خطأ مغلَّف مثل `ServiceError`).
+تتبع `std::iter::successors(Some(err), |&current| current.source())` سلسلة الأسباب من الخطأ الأعلى حتى `None` دون نسخ وسيطة، فتجمع رسالة كل طبقة وتطبع `chain=["انقطع"]` لخطأ مفرد (وكل الطبقات المتداخلة عند تمرير خطأ مغلَّف مثل `ServiceError`).
 
 أما **`Backtrace::capture()`** فيلتقط إطارات المكدّس فقط عند تفعيل `RUST_BACKTRACE` (تجنّب `force_capture()` في المسارات الساخنة لأنه يستهلك وقتًا عاليًا):
 
@@ -171,9 +171,7 @@ println!("backtrace={bt_state}");
 // backtrace=disabled
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `Backtrace::capture()` متغير البيئة `RUST_BACKTRACE`؛ وعند تعطيله تُعيد أثرًا فارغًا بتكلفة شبه صفرية.
-2. يطابق `bt.status()` الحالة الفعلية (`Disabled` افتراضيًا) ليتيح للتطبيق قرار التسجيل دون إبطاء المسار الساخن.
+تفحص `Backtrace::capture()` متغير البيئة `RUST_BACKTRACE` وتعيد أثرًا فارغًا بتكلفة شبه صفرية عند تعطيله، وبفحص `bt.status()` يقرّر التطبيق ما يسجّله دون إبطاء المسارات الساخنة.
 
 ولتسجيل موقع الذعر عالميًا قبل الخروج دون إلغاء السلوك الافتراضي، التقط الخطّاف السابق عبر **`panic::take_hook()`** ثم أعده بـ **`panic::set_hook(...)`** (وممنوع إطلاق `panic!` داخل الخطّاف):
 
@@ -182,8 +180,9 @@ use std::panic;
 
 let prev_hook = panic::take_hook();
 panic::set_hook(Box::new(|info| {
-    let loc = info.location()
-        .map(|l| format!("{}:{}", l.file(), l.line()))
+    let loc = info
+        .location()
+        .map(|location| format!("{}:{}", location.file(), location.line()))
         .unwrap_or_else(|| "<unknown>".into());
     let msg = info.payload().downcast_ref::<&str>().copied().unwrap_or("<non-str>");
     eprintln!("[crash] {loc} | {msg}");
@@ -194,10 +193,7 @@ println!("hook_restored={}", caught.is_err());
 // hook_restored=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تسحب `panic::take_hook()` الخطّاف السابق لتحتفظ به قبل تثبيت خطّاف التسجيل المخصّص.
-2. يسجّل الخطّاف الجديد الملف والسطر ونص الحمولة عبر `eprintln!` دون إطلاق `panic!` جديد.
-3. بعد التقاط الذعر، يعيد `panic::set_hook(prev_hook)` السلوك الافتراضي كما كان.
+الاحتفاظ بالخطّاف السابق عبر `panic::take_hook()` قبل تثبيت خطّاف التسجيل المخصّص يتيح استعادة السلوك الافتراضي بـ `panic::set_hook(prev_hook)` بعد التقاط الذعر، مع الالتزام بعدم إطلاق `panic!` جديد داخل الخطّاف أبدًا.
 
 ---
 
@@ -237,9 +233,7 @@ struct PolicyPortError {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يجمع `#[derive(Debug, Error, Diagnostic)]` بين رسالة الخطأ (`thiserror`) ورمز التشخيص `policy::invalid_port` ونصيحة الإصلاح `help(...)`.
-2. يربط `#[source_code]` النص المصدري ويؤشّر `#[label]` على النطاق `bad_span` ليطبع `miette` تقريرًا مرئيًا يحدد موضع المنفذ غير الصالح بدقة.
+يجمع `#[derive(Debug, Error, Diagnostic)]` بين رسالة الخطأ ورمز التشخيص `policy::invalid_port` ونصيحة الإصلاح، بينما يربط `#[source_code]` و`#[label]` النطاق `bad_span` بالنص المصدري ليطبع `miette` تقريرًا مرئيًا يحدد موضع الخطأ بدقة.
 
 وتجمع **`color-eyre`** لتطبيقات CLI بين سلسلة `Error::source()` و `Backtrace` ومقترحات الإصلاح (`.suggestion(...)`):
 
@@ -260,9 +254,7 @@ fn parse_policy_port(raw: &str) -> Result<u16> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يثبّت `color_eyre::install()?` خطّاف الذعر وتنسيق التقارير مرةً واحدةً عند بدء تشغيل التطبيق.
-2. تُرفق `wrap_err_with` سياق القيمة كسولًا عند الفشل فقط، وتُضيف `.suggestion(...)` خطوة معالجة عملية تظهر مباشرةً للمشغّل في الطرفية.
+يثبّت `color_eyre::install()?` خطّاف الذعر وتنسيق التقارير مرة واحدة عند بدء التطبيق، ثم تُرفق `wrap_err_with` سياق القيمة كسولًا عند الفشل فقط مع `.suggestion(...)` لتوجيه المشغّل مباشرةً في الطرفية.
 
 ---
 
@@ -306,24 +298,27 @@ println!("ok={:?}", result.ok());
 
 ```rust
 use std::panic;
+
 fn run_isolated<F, T>(task: F) -> Result<T, String>
-where F: FnOnce() -> T + panic::UnwindSafe {
-    panic::catch_unwind(task).map_err(|p| {
-        p.downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| p.downcast_ref::<String>().cloned())
+where
+    F: FnOnce() -> T + panic::UnwindSafe,
+{
+    panic::catch_unwind(task).map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|msg| (*msg).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unknown panic".to_string())
     })
 }
+
 println!("ok={:?}", run_isolated(|| 21 * 2));
 // ok=Ok(42)
 println!("err={:?}", run_isolated(|| -> u32 { panic!("boom") }));
 // err=Err("boom")
 ```
 
-**شرح خطوةً بخطوة:**
-1. تلتقط `panic::catch_unwind(task)` أي ذعر وتحوّل حمولته عبر `downcast_ref` إلى `String` سواء كانت `&str` أم `String` أم قيمة مجهولة.
-2. نختبرها بحالة ناجحة تعيد `Ok(42)` وحالة ذعر تعيد `Err("boom")` دون إنهاء العملية.
+تلتقط `panic::catch_unwind(task)` أي ذعر وتحوّل حمولته عبر `downcast_ref` إلى `String` سواء كانت `&str` أم `String` أم قيمة مجهولة، فتعيد الحالة السليمة `Ok(42)` وتعزل حالة الذعر كـ `Err("boom")` دون إنهاء العملية.
 
 </details>
 

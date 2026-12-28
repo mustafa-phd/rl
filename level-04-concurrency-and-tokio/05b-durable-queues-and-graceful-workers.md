@@ -2,7 +2,7 @@
 
 **قنوات `tokio::sync::mpsc` تعيش في الذاكرة المتطايرة فقط؛ إذا انقطع التيار أو قتل النظام العملية (`SIGKILL`) ضاعت كل المهام المنتظرة فيها إلى الأبد.** لبناء طابور مهام يصمد أمام الأعطال نحتاج إلى كتابة المهمة على القرص ذرّيًا مع البيانات، وحماية التنفيذ بعقد إيجار مسيَّج، وتصريف المهام الجارية بنظافة عند الإغلاق.
 
-**خريطة الدرس:** نبني خمسة مفاهيم أساسية بأسلوب الخطوات الأربع: مشكلة الكتابة المزدوجة وحل `Transactional Outbox`، عقد الإيجار ورقم التسييج `Fencing Token`، مجمّع العمّال المحدود والإغلاق الآمن عبر `JoinSet`، سجلّ الكتابة المسبقة `WAL`، ثم بدائية مجموع التدقيق المشتركة (`checksum-primitives`). ونختم بقسم متقدم اختياري لاستعلامات `PostgreSQL`/`libsql` وتحصين الإنتاج.
+**خريطة الدرس:** نغطي خمس ركائز أساسية لبناء طوابير مهام تصمد أمام الأعطال: مشكلة الكتابة المزدوجة وحل `Transactional Outbox`، وعقد الإيجار ورقم التسييج `Fencing Token`، ومجمّع العمّال المحدود والإغلاق الآمن عبر `JoinSet`، وسجلّ الكتابة المسبقة `WAL`، ثم بدائية مجموع التدقيق المشتركة (`checksum-primitives`). ونختم بقسم متقدم اختياري لاستعلامات `PostgreSQL`/`libsql` وتحصين الإنتاج.
 
 ---
 
@@ -44,10 +44,7 @@ println!("fenced_ack_ok token=2");
 // fenced_ack_ok token=2
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يمنح الطابور كل سحب رقم تسييج متزايدًا (`1` ثم `2`).
-2. عندما يحاول العامل الأول تأكيد المهمة برقم `1` بينما أصبحت المهمة مؤجّرة بالرقم `2`، تعيد `try_ack` القيمة `false` فورًا.
-3. وحده العامل صاحب أحدث رقم (`2`) يستطيع تثبيت الإكمال.
+تعمل المقارنة `current_token != worker_token` كبوابة تسييج حتمية: لأن الطابور يمنح كل سحب رقمًا متزايدًا (`1` ثم `2`)، يُرفض تأكيد العامل المتأخر صاحب الرقم `1` فورًا ولا يُسمح بتثبيت `completed = true` إلا للعامل الذي يحمل أحدث رقم إيجار (`2`).
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب يضيع المهام عند الانهيار
 
@@ -104,10 +101,9 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. في مطلع كل دورة نحصد نتائج المهام المكتملة فورًا عبر `while join_set.try_join_next().is_some() {}` كي لا تتراكم مقابض المهام المنتهية في الذاكرة بلا سقف داخل `JoinSet`.
-2. نحجز تصريح `Semaphore` **قبل** سحب أي مهمة وننقله بربط مسمّى `let _permit = permit;` داخل المهمة (وتذكّر من الدرس 4.5 أن `let _ = sem.acquire().await;` يُسقط المؤقت فورًا، بينما `drop(permit);` يحرّره صراحةً).
-3. عند وصول `accept_cancel.cancelled()` نخرج من حلقة السحب لإيقاف قبول مهام جديدة دون إلغاء الجارية، ثم ننتظر عبر `while join_set.join_next().await.is_some() {}` حتى تنهي جميع المهام المقبولة عملها بالكامل (مع إمكانية إضافة مهلة قصوى `timeout` في الإنتاج لحالات الطوارئ فقط).
+تحفظ هذه الحلقة ثلاث ثوابت معًا: حصد المهام المكتملة في مطلع كل دورة عبر `while join_set.try_join_next().is_some()` يمنع تراكم المقابض المنتهية في الذاكرة بلا سقف، وحجز `permit` قبل السحب ونقله عبر `let _permit = permit;` يربط السعة بعمر المهمة الفعلي (بعكس `let _ = sem.acquire().await;` الذي يُسقط المؤقت فورًا).
+
+وعند إشارة الإلغاء `accept_cancel.cancelled()` تخرج الحلقة إلى `while join_set.join_next().await.is_some()` لإيقاف قبول مهام جديدة وتصريف جميع المهام الجارية بنظافة قبل الإغلاق.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب المخزن المرجعي الدائم `DurableJobStore` وعمّال `JoinSet` في [`examples/level-04-tokio/`](../examples/level-04-tokio/) عبر `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking`.
 
@@ -122,26 +118,29 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 **كود قصير (استرداد تدفّقي مقيَّد لإطارات `WAL` مع كشف الذيل الممزّق):**
 
 ```rust,lib
-pub fn replay_stream<R: std::io::Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
-    let mut off = 0usize;
-    let mut out = Vec::new();
+pub fn replay_stream<R: std::io::Read>(
+    mut reader: R,
+    checkpoint_seq: u64,
+    max_bytes: usize,
+) -> (Vec<u64>, usize) {
+    let mut offset = 0usize;
+    let mut replayed = Vec::new();
     let mut frame = [0u8; 12];
-    while off + 12 <= cap && r.read_exact(&mut frame).is_ok()
+    while offset + 12 <= max_bytes
+        && reader.read_exact(&mut frame).is_ok()
         && frame[..4] == 8u32.to_le_bytes()
     {
         let seq = u64::from_le_bytes(frame[4..].try_into().unwrap());
-        if seq > ckpt_seq {
-            out.push(seq);
+        if seq > checkpoint_seq {
+            replayed.push(seq);
         }
-        off += 12;
+        offset += 12;
     }
-    (out, off)
+    (replayed, offset)
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقرأ `replay_stream` إطارات ثابتة بطول `12` بايتًا تدفّقيًا عبر `std::io::Read` ضمن سقف `cap` دون تحميل الملف كاملًا في الذاكرة، وتتوقف فور مصادفة طول غير صالح (`!= 8`) أو ذيل ناقص.
-2. تستخرج رقم التسلسل `seq` وتضيفه إلى `out` بشرط `if seq > ckpt_seq` فقط، ثم تعيد `(out, off)` ليكون `off` آخر إزاحة سليمة صالحة لبتر الملف عندها (مع إضافة فحص `CRC32` في الإنتاج).
+القراءة التدفّقية بإطار ثابت (`12` بايتًا) مع شرط السقف `offset + 12 <= max_bytes` تمنع استنزاف الذاكرة أمام ملفات تالفة أو ضخمة، وتضمن التوقف فور مصادفة ذيل ناقص أو طول غير صالح (`!= 8`). وبإرجاع `(replayed, offset)` يحصل المستردّ على السجلات الأحدث من `checkpoint_seq` فقط وعلى آخر إزاحة سليمة `offset` صالحة لبتر الملف عندها بأمان (مع إضافة فحص `CRC32` في الإنتاج).
 
 ### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
 
@@ -151,26 +150,33 @@ pub fn replay_stream<R: std::io::Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (
 
 ```rust
 mod policy {
-    pub struct CompactionPolicy(usize, u64);
+    pub struct CompactionPolicy {
+        max_entries: usize,
+        max_bytes: u64,
+    }
+
     impl CompactionPolicy {
-        pub const fn new(e: usize, b: u64) -> Result<Self, &'static str> {
-            if e == 0 || b == 0 { Err("wal threshold must be > 0") }
-            else if e > 1_000_000 || b > 128 << 20 { Err("limit too large") }
-            else { Ok(Self(e, b)) }
+        pub const fn new(max_entries: usize, max_bytes: u64) -> Result<Self, &'static str> {
+            if max_entries == 0 || max_bytes == 0 {
+                Err("wal compaction thresholds must be greater than zero")
+            } else if max_entries > 1_000_000 || max_bytes > (128 << 20) {
+                Err("wal compaction thresholds exceed safety cap")
+            } else {
+                Ok(Self { max_entries, max_bytes })
+            }
         }
+
         pub const fn limits(&self) -> (usize, u64) {
-            (self.0, self.1)
+            (self.max_entries, self.max_bytes)
         }
     }
 }
+
 assert_eq!(policy::CompactionPolicy::new(10, 1024).unwrap().limits(), (10, 1024));
 assert!(policy::CompactionPolicy::new(0, 1024).is_err());
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُبقي وحدة `mod policy` جميع حقول `CompactionPolicy` خاصة، فيمنع المترجم بناءها بقالب هيكل مباشر (`E0451`) ويجبر المستدعي على المرور عبر `new`.
-2. يرفض الباني `CompactionPolicy::new` القيم الصفرية لـ `WAL` والحدود الفلكية مثل `usize::MAX` بخطأ واضح دون أي `panic!`، ويعيد دوال وصول للقراءة فقط.
-3. راجع التنفيذ الإنتاجي الكامل مع نوع الخطأ المهيكل `CompactionPolicyError` في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
+إبقاء حقلي `max_entries` و`max_bytes` خاصّين داخل وحدة `mod policy` يجعل البناء المباشر مستحيلًا وقت الترجمة (خطأ حقل خاص)، فلا تدخل أي سياسة إلى المخزن إلا عبر بوابة `CompactionPolicy::new` التي ترفض القيم الصفرية والسقوف الفلكية بخطأ واضح بلا `panic!`. راجع التنفيذ الإنتاجي الكامل مع نوع الخطأ المهيكل `CompactionPolicyError` في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
 
 ---
 
@@ -197,9 +203,7 @@ fn checksum_primitives_demo() {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب **`crc32_ieee`** المجموع القياسي (`0xCBF4_3926` لمتجه الاختبار `b"123456789"`) باستخدام جدول بحث ثابت محسوب وقت الترجمة (`const fn`) داخل بيئة دون المكتبة القياسية (`#![no_std]`) وتحت `#![forbid(unsafe_code)]`.
-2. يتيح **`Crc32Ieee`** تغذية الإطار على شرائح متتابعة عبر `update` ثم `finalize` بالنتيجة المطابقة تمامًا، وهو مصدر الحقيقة الوحيد لتأطير `WAL` في `level-04-tokio` ومقاطع `PNG` في `level-06-web-security`.
+تجمع `checksum-primitives` مصدر الحقيقة الوحيد لتدقيق `IEEE 802.3` (`0xCBF4_3926` لمتجه الاختبار `b"123456789"`) في بيئة `#![no_std]` وتحت `#![forbid(unsafe_code)]`: تحسب `crc32_ieee` المجموع دفعةً واحدةً بجدول `const fn`، بينما يتيح `Crc32Ieee` التغذية التدفّقية عبر `update` ثم `finalize` بالنتيجة المطابقة تمامًا لإطارات `WAL` في `level-04-tokio` ومقاطع `PNG` في `level-06-web-security`.
 
 ---
 
@@ -337,9 +341,7 @@ println!("backoff_cap_verified={}", backoff_upper_bound_ms(100, 5_000, 100));
 // backoff_cap_verified=5000
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `backoff_upper_bound_ms` الإزاحة عبر `attempt.saturating_sub(1)` ثم تستخدم `checked_shl` و`saturating_mul` لمنع الفيضان حتى عند المحاولة `100`.
-2. تقصّ `.min(cap_ms)` الناتج عند السقف `5_000` وتتحقق التأكيدات من القيم `100` و`800` و`5_000`.
+جمع `attempt.saturating_sub(1)` مع `checked_shl` و`saturating_mul` يضمن خلو حساب التراجع الأُسّي من الفيضان حتى عند المحاولات الكبيرة مثل `100`، ثم تقصّ `.min(cap_ms)` الناتج عند السقف الأعلى `5_000` مللي ثانية.
 
 </details>
 

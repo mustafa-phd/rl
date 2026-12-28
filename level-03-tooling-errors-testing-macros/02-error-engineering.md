@@ -21,7 +21,7 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyInput => write!(f, "فارغ"),
-            Self::OutOfRange(p) => write!(f, "خارج النطاق: {p}"),
+            Self::OutOfRange(port) => write!(f, "خارج النطاق: {port}"),
         }
     }
 }
@@ -30,10 +30,7 @@ println!("{msg}/{}", ConfigError::OutOfRange(80));
 // فارغ/خارج النطاق: 80
 ```
 
-**ما يحدث خطوة خطوة:**
-1. عرّفنا تعدادًا (`enum`) يمثّل حالتَي فشل محددتَين بدل نص حرّ غامض.
-2. طبّقنا `fmt::Display` عبر `write!(f, ...)` دون تخصيص `String` مؤقت.
-3. تمنحك `Display` الدالة `.to_string()` والطباعة بـ `{err}` تلقائيًا.
+تمثيل الفشل عبر تعداد `enum` يتيح للمستدعي التمييز البرمجي الدقيق بين الحالات بدل تحليل نصوص عشوائية، وتنفيذ `fmt::Display` عبر `write!(f, ...)` يكتب الرسالة مباشرةً دون تخصيص `String` مؤقت ويمنحك `.to_string()` وتنسيق `{err}` تلقائيًا.
 
 ---
 
@@ -63,10 +60,7 @@ let err = TimeoutError("abc".parse::<u32>().unwrap_err());
 println!("ok={}", err.source().unwrap().downcast_ref::<ParseIntError>().is_some()); // ok=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يكتب `Display` وصف الطبقة الحالية فقط (قاعدة عدم تكرار رسالة السبب).
-2. تُعيد `Error::source()` السبب الداخلي كـ `&(dyn Error + 'static)`.
-3. نسترجع النوع الأصلي بأمان عند التشخيص عبر `downcast_ref::<ParseIntError>()`.
+يكتب `Display` وصف الطبقة الحالية فقط (منعًا لتكرار رسالة السبب عبر الطبقات)، بينما تُعيد `Error::source()` السبب الداخلي كـ `&(dyn Error + 'static)` ليتمكّن التشخيص من استرجاع `ParseIntError` بأمان عبر `downcast_ref::<ParseIntError>()`.
 
 ---
 
@@ -86,8 +80,8 @@ enum BindPortError {
     OutOfRange(u16),
 }
 impl From<std::num::ParseIntError> for BindPortError {
-    fn from(e: std::num::ParseIntError) -> Self {
-        Self::InvalidPort(e)
+    fn from(err: std::num::ParseIntError) -> Self {
+        Self::InvalidPort(err)
     }
 }
 let err: BindPortError = "abc".parse::<u16>().unwrap_err().into();
@@ -96,9 +90,7 @@ let out = BindPortError::OutOfRange(80);
 println!("{ok} | {out:?} | {:?}", BindPortError::EmptyInput); // true | OutOfRange(80) | EmptyInput
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعرّف التعداد `BindPortError` ثلاث حالات خطأ مميّزة ويطبّق `From<ParseIntError>` للتحويل التلقائي إلى `InvalidPort`.
-2. يحوّل `.into()` خطأ تحليل `"abc"` إلى `BindPortError::InvalidPort`، ثم نطبع تحقق المطابقة مع بقية الحالات.
+تنفيذ `From<ParseIntError>` يربط خطأ التحليل تلقائيًا بحالة `BindPortError::InvalidPort`، فيعمل التحويل عبر `.into()` (وعبر `?` تلقائيًا) دون تكرار `.map_err(...)` عند كل استدعاء.
 
 والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` للتحويل الرقمي وفحص نطاق المنفذ بوضوح:
 
@@ -109,8 +101,8 @@ enum PortErr {
     OutOfRange(u16),
 }
 impl From<std::num::ParseIntError> for PortErr {
-    fn from(e: std::num::ParseIntError) -> Self {
-        Self::InvalidPort(e)
+    fn from(err: std::num::ParseIntError) -> Self {
+        Self::InvalidPort(err)
     }
 }
 fn parse_port(raw: &str) -> Result<u16, PortErr> {
@@ -120,10 +112,7 @@ fn parse_port(raw: &str) -> Result<u16, PortErr> {
 println!("{:?} | {:?}", parse_port("8080"), parse_port("80")); // Ok(8080) | Err(OutOfRange(80))
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تنفيذ `From<ParseIntError>` يعلّم المترجم كيف يغلّف خطأ التحليل داخل `PortErr::InvalidPort`.
-2. عند فشل `raw.trim().parse()?` يستدعي `?` دالة `From::from` تلقائيًا ويعيد `Err` فورًا.
-3. عند النجاح نفحص النطاق (`port >= 1024`) ثم نعيد `Ok(port)` أو `Err(PortErr::OutOfRange(port))`.
+عند فشل `raw.trim().parse()?` يستدعي `?` دالة `From::from` تلقائيًا ليعيد `Err(PortErr::InvalidPort(...))` فورًا، وعند النجاح يفحص السطر التالي شرط النطاق `port >= 1024` ويعيد `Ok(port)` أو `Err(PortErr::OutOfRange(port))`.
 
 ---
 
@@ -152,9 +141,7 @@ impl Error for Wrapper<'_> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. اجعل أنواع الأخطاء دائمًا مالكة لبياناتها (`String` أو `Cow<'static, str>` أو أخطاء قياسية `'static`).
-2. يشترط `anyhow::Error` أيضًا `Send + Sync + 'static`؛ لذا أي خطأ يحتوي `Rc<T>` أو `RefCell<T>` لا يتحوّل إليه.
+**لماذا يفشل؟** لأن `self.0` يحمل عمرًا مستعارًا لا يفي بقيد `'static` في `Error::source()`. اجعل أنواع الأخطاء دائمًا مالكة لبياناتها (`String` أو `Cow<'static, str>` أو أخطاء قياسية `'static`)، وتذكّر أن `anyhow::Error` يشترط أيضًا `Send + Sync + 'static` فلا يقبل `Rc<T>` أو `RefCell<T>`.
 
 ---
 
@@ -181,9 +168,7 @@ pub enum ConfigError {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تولّد `#[derive(thiserror::Error)]` تطبيقات `Display` و `std::error::Error` تلقائيًا.
-2. تولّد `#[from]` تطبيق `From<InnerErr>` وتربط `Error::source()` دون تكرار `{0}` في رسالة `#[error]`، بينما تفوّض `#[error(transparent)]` العرض والسبب مباشرةً إلى الخطأ الداخلي.
+تولّد `#[derive(thiserror::Error)]` تطبيقات `Display` و`std::error::Error` تلقائيًا، وتربط `#[from]` كلًا من `From<InnerErr>` و`Error::source()` دون تكرار `{0}` في رسالة `#[error]`، بينما تفوّض `#[error(transparent)]` العرض والسبب مباشرةً إلى الخطأ الداخلي.
 
 والآن نستخدم `ConfigError` داخل دالة `parse_port` التي تفحص فراغ المدخل بشرط `if` صريح ثم تحوّل خطأ `parse()` تلقائيًا عبر `?`:
 
@@ -205,9 +190,7 @@ pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. إذا كان المدخل بعد `trim()` فارغًا، تعيد الدالة `Err(ConfigError::EmptyInput)` مباشرةً قبل محاولة التحويل.
-2. عند فشل `trimmed.parse()` يحوّل `?` خطأ `ParseIntError` تلقائيًا إلى `ConfigError::InvalidPort` بفضل `#[from]`.
+فحص `trimmed.is_empty()` أولًا يميّز المدخل الفارغ صراحةً بـ `ConfigError::EmptyInput` قبل استدعاء `trimmed.parse()?` الذي يحوّل `ParseIntError` تلقائيًا إلى `ConfigError::InvalidPort` بفضل سمة `#[from]`.
 
 ### ب) داخل التطبيق (`anyhow`): تجميع الأخطاء وإرفاق السياق
 
@@ -233,10 +216,9 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نستخدم `.with_context(|| format!(...))` بدل `.context(format!(...))` حتى لا يُخصَّص `String` إلا عند حدوث الخطأ فعلًا.
-2. يغلّف `?` خطأ `ParseIntError` مع السياق داخل `anyhow::Error`.
-3. راجع التطبيق العملي في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
+استخدام الإغلاق الكسول `.with_context(|| format!(...))` بدل `.context(format!(...))` يمنع تخصيص `String` في المسار الناجح ولا يبني السياق إلا عند حدوث الخطأ فعلًا، ثم يغلّف `?` خطأ `ParseIntError` داخل `anyhow::Error`.
+
+راجع التطبيق العملي في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
 ### خطأ قريب: استخدام `?` داخل دالة تُرجع `()`
 
@@ -313,7 +295,7 @@ println!("{:?}", divide_and_double(10, 0));
 
 ## تحدي
 
-عرّف `enum AuthError { EmptyToken, TooShort(usize) }` يطبّق `Display` و `std::error::Error`، ثم اكتب دالة `validate_token(t: &str) -> Result<&str, AuthError>` ترفض النص الفارغ بـ `EmptyToken` والنص الأقصر من 8 أحرف بـ `TooShort(len)`، وتُرجع `Ok(t)` خلاف ذلك.
+عرّف `enum AuthError { EmptyToken, TooShort(usize) }` يطبّق `Display` و `std::error::Error`، ثم اكتب دالة `validate_token(token: &str) -> Result<&str, AuthError>` ترفض النص الفارغ بـ `EmptyToken` والنص الأقصر من 8 أحرف بـ `TooShort(len)`، وتُرجع `Ok(token)` خلاف ذلك.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -355,9 +337,7 @@ println!(
 // empty=Err(EmptyToken) | short=Err(TooShort(6)) | ok=Ok("token-123456")
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعرّف `AuthError` حالتَي الفشل ويطبّق `Display` برسائل واضحة ثم `std::error::Error` ليتكامل مع المعامل `?` ومنظومة الأخطاء القياسية.
-2. تفحص `validate_token` طول النص فتُرجع `EmptyToken` عند الصفر و`TooShort(len)` عند أقل من `8`، وإلا تعيد `Ok(token)` كمرجعٍ مستعار دون أي تخصيص جديد.
+تنفيذ `Display` و`std::error::Error` لـ `AuthError` يدمجه مباشرةً مع `?` ومنظومة الأخطاء القياسية، بينما تميّز `validate_token` بين الفراغ والطول الناقص وتعيد `Ok(token)` كمرجع مستعار بلا أي تخصيص جديد على الكومة.
 
 </details>
 

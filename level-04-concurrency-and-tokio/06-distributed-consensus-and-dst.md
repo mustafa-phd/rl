@@ -2,7 +2,7 @@
 
 **لديك 5 خوادم تخزّن بيانات مهمة؛ كيف تتفق كلها على الترتيب نفسه لكل عملية كتابة حتى لو انقطعت الشبكة فجأةً أو تعطّل أحد الخوادم؟** هذه هي مشكلة **الإجماع الموزَّع** التي تحلّها خوارزميات مثل **`Raft`** (للأعطال العادية) وبروتوكولات **تحمّل الأعطال البيزنطية (`BFT`)** (للعقد الخبيثة). ولأن أعطال الشبكة نادرة ويصعب تكرارها، نختبرها بـ **المحاكاة الحتمية (`DST`)** داخل خيط واحد ببذرة ثابتة.
 
-**خريطة الدرس:** نبدأ من جذر المشكلة بتعريف ثلاث ركائز أساسية قبل أي قاعدة معقّدة: **القائد (`Leader`)**، **الدورة (`Term`)**، و **النصاب (`Quorum`)**. ثم نطبّق قواعد **خوارزمية الإجماع (Raft)** الأساسية، ثم نبني نواة المحاكاة الحتمية بأسلوب الخطوات الأربع. ونختم بقسم متقدم اختياري لـ `ReadIndex` و `Pre-Vote` و `InstallSnapshot` و `HotStuff BFT`.
+**خريطة الدرس:** نبدأ من جذر المشكلة بتعريف ثلاث ركائز أساسية قبل أي قاعدة معقّدة: **القائد (`Leader`)**، **الدورة (`Term`)**، و**النصاب (`Quorum`)**. ثم نطبّق قواعد **خوارزمية الإجماع (`Raft`)** الأساسية، ثم نبني نواة المحاكاة الحتمية (`DST`) القابلة لإعادة الإنتاج ببذرة واحدة. ونختم بقسم متقدم اختياري لـ `ReadIndex` و`Pre-Vote` و`InstallSnapshot` و`HotStuff BFT`.
 
 ---
 
@@ -33,10 +33,7 @@ println!("quorum_5={}", majority_size(5));
 // quorum_5=3
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `majority_size(nodes)` الأغلبية الصارمة `nodes / 2 + 1` لضمان تقاطع أي نصابين (`2 * quorum > nodes`).
-2. تسجّل `record_leader` أول قائد لكل دورة `term` داخل `BTreeMap` مرتّبة.
-3. أي محاولة لتسجيل قائد مختلف في الدورة نفسها تعيد `false`، وهو ما يكشف انتهاك **أمان الانتخاب (`Election Safety`)**.
+الضمان الرياضي هنا هو تقاطع الأغلبية الصارمة (`2 * majority_size(nodes) > nodes`) الذي يمنع وجود نصابين منفصلين في آنٍ واحد؛ لذلك تكشف `record_leader` فورًا أي انتهاك لـ **أمان الانتخاب (`Election Safety`)** برفض تسجيل قائد ثانٍ في الدورة `term` نفسها داخل `BTreeMap`.
 
 ### خطأ قريب (Near-Miss): تعريف النصاب بـ `n / 2` في عنقود زوجي
 
@@ -87,9 +84,7 @@ pub fn on_append_req(
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. إذا وصلت رسالة تحمل `req_term < *term` يتحقق الشرط `if req_term < *term` وتُرفض الرسالة فورًا بإعادة `false` دون المساس بدور العقدة أو مهلتها.
-2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تتحقق الدالة مباشرةً من تطابق السجل المحلي (`log_terms.get(prev_idx).copied() == Some(prev_term)`) بدل قبول `bool` خام من المستدعي.
+يحفظ فحص `if req_term < *term` رتابة الدورات برفض أي رسالة قديمة دون لمس حالة العقدة أو مهلتها؛ أمّا عند وصول `req_term >= *term` فتفرض قاعدة `Raft` تنحّي `Candidate` فورًا إلى `Role::Follower` وتجديد `*deadline = now + 15`، مع التحقق المباشر من اتساق السجل المحلي عبر `log_terms.get(prev_idx).copied() == Some(prev_term)` بدل الوثوق بقيمة `bool` خام.
 
 ---
 
@@ -102,27 +97,27 @@ pub fn on_append_req(
 **كود قصير (طابور أحداث زمني مرتّب + مولّد حتمي ببذرة ثابتة):**
 
 ```rust
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
-    let mut q = BinaryHeap::new();
+    let mut queue = BinaryHeap::new();
     let mut seq = 0u64;
     for tag in ["vote", "hb", "append", "ack"] {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let r = seed >> 32;
-        if r % 100 >= 20 {
+        let roll = seed >> 32;
+        if roll % 100 >= 20 {
             seq += 1;
-            q.push(Reverse((10 + r % 4, seq, tag)));
+            queue.push(Reverse((10 + roll % 4, seq, tag)));
         }
     }
-    std::iter::from_fn(|| q.pop().map(|Reverse(ev)| ev)).collect()
+    std::iter::from_fn(|| queue.pop().map(|Reverse(event)| event)).collect()
 }
+
 assert_eq!(run_schedule(42), run_schedule(42));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نستخدم `BinaryHeap<Reverse<(at, seq, tag)>>` لفرز الأحداث من الأقرب زمنيًا أولًا، مع `seq` لفكّ التعادل حتميًا.
-2. تحقن البذرة الثابتة `42` إسقاط حزم بنسبة 20% وتأخيرًا عشوائيًا مطابقًا تمامًا في كل تشغيل.
-3. نعزل الساعة والشبكة والعشوائية خلف سمات (`TickClock`/`Network`/`Rng`) ونستبدل `HashMap` بـ **`BTreeMap`** (لأن `HashMap` يغيّر بذرة `SipHash` في كل تشغيل)، فيعمل كود البروتوكول نفسه في الإنتاج والمحاكاة.
+تتحقّق الحتمية الكاملة في `run_schedule` بفضل ثلاث قرارات تصميمية: ترتيب الأحداث زمنيًا عبر `BinaryHeap<Reverse<(at, seq, tag)>>` مع `seq` لفك التعادل، وتوليد إسقاط الحزم والتأخير من بذرة واحدة `seed = 42`، واستبدال `HashMap` بـ **`BTreeMap`** وعزل الساعة والشبكة خلف سمات (`TickClock`/`Network`/`Rng`) حتى يعمل كود البروتوكول نفسه في الإنتاج والمحاكاة دون تغيّر ترتيب التكرار.
 
 > **مختبر عملي كامل:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) و [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) و [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
 
@@ -132,7 +127,7 @@ assert_eq!(run_schedule(42), run_schedule(42));
 
 يلخّص الجدول التالي الفروق الجوهرية بين بروتوكولات تحمّل أعطال التوقّف (**`CFT`** — *Crash Fault Tolerance* مثل `Raft`) وبروتوكولات تحمّل الأعطال البيزنطية (**`BFT`**) لمساعدتك على اختيار النموذج المناسب لبيئة الثقة:
 
-| المعيار | **Raft** (`etcd` / `TiKV`) | **BFT** (التسامح العملي `PBFT` / `HotStuff`) |
+| المعيار | **خوارزمية الإجماع (Raft)** (`etcd` / `TiKV`) | **BFT** (التسامح العملي `PBFT` / `HotStuff`) |
 | --- | --- | --- |
 | **نموذج الأعطال** | أعطال توقّف وانقطاع شبكة فقط (`CFT`) | عقد خبيثة قد تزوّر أو تناقض رسائلها |
 | **الحد الأدنى لتحمّل `f` عطلًا** | `2f + 1` (3 لتحمّل 1، و 5 لتحمّل 2) | `3f + 1` (4 لتحمّل عقدة خبيثة واحدة) |
@@ -216,9 +211,7 @@ println!("honest_overlap=(6,5,5,1)->{:?}", honest_overlap(6, 5, 5, 1));
 // honest_overlap=(6,5,5,1)->Some(3)
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `honest_overlap` حجم التقاطع الأدنى `(quorum_a + quorum_b) - nodes` ثم تطرح عدد العقد البيزنطية `byzantine` للتحقق من بقاء عقدة صادقة واحدة على الأقل.
-2. تؤكد الاختبارات رفض `(6, 3, 3, 1)` وإرجاع `Some(3)` للحالة `(6, 5, 5, 1)`.
+يتحقق ثابت الأمان البيزنطي فقط إذا بقي بعد طرح `byzantine` من التقاطع الأدنى `(quorum_a + quorum_b).saturating_sub(nodes)` عقدة صادقة واحدة على الأقل، ولذلك ترفض `honest_overlap` الحالة `(6, 3, 3, 1)` بـ `None` وتعيد `Some(3)` للحالة `(6, 5, 5, 1)`.
 
 </details>
 

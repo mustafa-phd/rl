@@ -27,10 +27,7 @@ println!("{tok}");
 // tok:admin
 ```
 
-**ما يحدث خطوة خطوة:**
-1. الدالة `normalize_user` مرئية داخل الحزمة الحالية فقط (`pub(crate)`) ولا تُسرَّب للخارج.
-2. الدالة `build_token` هي الواجهة العامة المستقرة (`pub`).
-3. لحصر دالة في الوحدة الأب المباشرة فقط نستخدم **`pub(super)`**.
+تُقيّد `pub(crate)` رؤية `normalize_user` بحدود الحزمة الحالية فقط فلا تتسرب تفاصيل التطبيع إلى الخارج، وتبقى `build_token` الواجهة العامة المستقرة (`pub`)؛ أما لحصر دالة في الوحدة الأب المباشرة فقط فنستخدم **`pub(super)`**.
 
 ### تحصين آلات الحالة بحدود الوحدة (`mod sealed` والحقول الخاصة)
 
@@ -48,16 +45,14 @@ mod release_gate {
     impl sealed::Sealed for Pending {}
     impl sealed::Sealed for Approved {}
     pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn approve(g: Gate<Pending>) -> Gate<Approved> {
-        Gate(g.0, Default::default())
+    pub fn approve(gate: Gate<Pending>) -> Gate<Approved> {
+        Gate(gate.0, Default::default())
     }
 }
 let _ = release_gate::approve;
 ```
 
-**ما يحدث خطوة خطوة:**
-1. لأن `mod sealed` خاصة داخل `release_gate`، يعجز أي كود خارجي عن تنفيذ `State` لنوع مزوّر (`E0277`).
-2. لأن حقول `Gate` وعلامتَي `Pending(())`/`Approved(())` خاصة، يُرفض البناء الحرفي من الخارج بـ `E0451` ويبقى `approve` المسار الشرعي الوحيد.
+إبقاء `mod sealed` وحقول `Gate` وعلامتَي `Pending(())` و`Approved(())` خاصة داخل `release_gate` يغلق الثغرتين معًا وقت الترجمة: يعجز أي كود خارجي عن تنفيذ `State` لنوع مزوّر (`E0277`) أو بناء `Gate<Approved>` حرفيًا (`E0451`)، فيبقى `approve` المسار الشرعي الوحيد.
 
 ## مثال عملي: تهيئة مساحة عمل حديثة (`Cargo.toml` الجذر + وراثة التبعيات + الميزات الإضافية)
 
@@ -105,10 +100,7 @@ json = ["dep:serde"]  # ميزة إضافية (Additive) تفعّل تبعية �
 serde = { workspace = true, optional = true }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يضبط `resolver = "3"` محلّل التبعيات ليراعي أدنى إصدار مدعوم من المترجم (**MSRV**، المحدَّد في `rust-version`).
-2. ترث الحزمة العضو `edition` و `rust-version` و `serde` من الجذر عبر `workspace = true` دون تكرار الأرقام.
-3. تربط صيغة `json = ["dep:serde"]` الميزة بالتبعية الاختيارية وحدها دون توليد ميزة إضافية باسم `serde`.
+يضبط `resolver = "3"` محلّل التبعيات ليراعي أدنى إصدار مدعوم للمترجم (**MSRV** المحدَّد في `rust-version`)، بينما تورّث الحزمة العضو `edition` و`rust-version` و`serde` من الجذر عبر `workspace = true` دون تكرار، وتمنع صيغة `json = ["dep:serde"]` توليد ميزة ضمنية إضافية باسم `serde`.
 
 > **تطبيق عملي قابل للتشغيل:** استعرض وراثة `[workspace.dependencies]` في [`examples/Cargo.toml`](../examples/Cargo.toml) والميزة الإضافية `serde` في [`level-03-core-lib`](../examples/level-03-core-lib/Cargo.toml)، وطبّق مختبر البداية في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
@@ -131,9 +123,7 @@ mod internal {
 let _k = internal::create_key();
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعرّف وحدة `internal` الهيكل الخاص `SecretKey` ثم تعيده من الدالة العامة `create_key()`، فيكشف المستدعي الخارجي قيمةً لا يمكنه تسمية نوعها.
-2. مع `#![deny(private_interfaces)]` يرفض المترجم هذه الواجهة فورًا؛ والحل جعل الدالة `pub(crate)` أو تغليف النتيجة في نوع عام ذي حقول خاصة.
+**لماذا يفشل؟** تُعيد الدالة العامة `create_key()` الهيكل الخاص `SecretKey` الذي لا يستطيع المستدعي الخارجي تسمية نوعه، فيوقف `#![deny(private_interfaces)]` الترجمة فورًا؛ والحل جعل الدالة `pub(crate)` أو تغليف النتيجة في نوع عام ذي حقول خاصة.
 
 ---
 
@@ -198,9 +188,7 @@ let tag = std::env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
 println!("len={}", emit_build_directives(&tag).unwrap().len()); // len=35
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُبلّغ توجيهات `cargo::rerun-if-changed` و `cargo::rerun-if-env-changed` أداة Cargo بألا تعيد تشغيل `build.rs` إلا عند تعديل الملف أو المتغيّر `BUILD_PROFILE_TAG`، بينما يسجّل `cargo::rustc-check-cfg` العلم الشرطي `cfg(strict_audit)` لمنع تحذيرات `unexpected_cfgs`.
-2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=BUILD_PROFILE_TAG is empty` ويعيد `Err("empty_tag")` لإيقاف البناء، وإلا يُنتج محتوى `build_info.rs` الجاهز للكتابة داخل `OUT_DIR` دون لمس شجرة المصدر.
+تمنع توجيهات `cargo::rerun-if-changed` و`cargo::rerun-if-env-changed` إعادة تشغيل `build.rs` دون داعٍ، ويسجّل `cargo::rustc-check-cfg` العلم الشرطي `cfg(strict_audit)` لمنع تحذيرات `unexpected_cfgs`؛ أما عند فراغ `BUILD_PROFILE_TAG` فيوقف `cargo::error=...` البناء صراحةً بدل إنتاج ملف ناقص داخل `OUT_DIR`.
 
 ---
 
@@ -261,9 +249,7 @@ println!("{}", storage::save(9));
 // ID-9
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقصر `pub(super) fn encode` رؤية الدالة على الوحدة الأب `storage` فقط فلا يمكن استدعاؤها من الخارج مباشرةً.
-2. تستدعي الواجهة العامة `storage::save(9)` الدالة الداخلية `codec::encode(9)` وتطبع `ID-9`.
+تقصر `pub(super) fn encode` رؤية الدالة على الوحدة الأب `storage` فقط فلا يمكن استدعاؤها من الخارج مباشرةً، فتتولى الواجهة العامة `storage::save(9)` تفويضها إلى `codec::encode(9)` وتطبع `ID-9`.
 
 </details>
 

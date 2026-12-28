@@ -27,9 +27,7 @@ println!("clean={}", clean_ident("r#type"));
 // clean=type
 ```
 
-**ما يحدث خطوة خطوة:**
-1. إذا عرّف المستدعي هيكلًا باسم محجوز مثل `struct r#type;`، يصل اسمه النصي إلى `clean_ident` كقيمة `raw` تساوي `"r#type"`.
-2. الدالة `strip_prefix("r#")` تُزيل البادئة عند وجودها وتُعيد الاسم الصافي `"type"` دون تخصيص ذاكرة جديد.
+عند تعريف هيكل باسم كلمة محجوزة مثل `struct r#type;` يصل اسمه إلى `clean_ident` مسبوقًا بـ `"r#"`، فتزيل `strip_prefix("r#")` البادئة وتعيد الاسم الصافي `"type"` دون أي تخصيص ذاكرة جديد.
 
 ---
 
@@ -48,9 +46,9 @@ println!("clean={}", clean_ident("r#type"));
 use syn::{Data, DeriveInput};
 
 fn reject_union(ast: &DeriveInput) -> syn::Result<()> {
-    if let Data::Union(u) = &ast.data {
+    if let Data::Union(union_data) = &ast.data {
         return Err(syn::Error::new_spanned(
-            u.union_token,
+            union_data.union_token,
             "TypeName لا يدعم union",
         ));
     }
@@ -58,9 +56,7 @@ fn reject_union(ast: &DeriveInput) -> syn::Result<()> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نحلّل تيار الرموز إلى `syn::DeriveInput` الذي يفكك الاسم والـ Generics ونوع البنية (`Struct` أو `Enum` أو `Union`).
-2. عند اكتشاف `Data::Union(u)` نُعيد `syn::Error::new_spanned(u.union_token, ...)` ليرسم `rustc` التسطير تحت كلمة `union` تحديدًا.
+فحص `ast.data` داخل `syn::DeriveInput` يلتقط حالة `Data::Union(union_data)` مبكرًا ويعيد `syn::Error::new_spanned(union_data.union_token, ...)` بدل `panic!`، فيضع المترجم التسطير الأحمر تحت كلمة `union` تحديدًا.
 
 ### ب) الخطوة 2: توليد `impl` للهياكل العامة عبر `split_for_impl()`
 
@@ -72,26 +68,34 @@ fn reject_union(ast: &DeriveInput) -> syn::Result<()> {
 
 ```rust
 // [خارجي: حزمة proc-macro = true مع syn و quote]
-use {proc_macro::TokenStream, quote::quote, syn::{parse_macro_input, Data, DeriveInput}};
+use proc_macro::TokenStream;
+use quote::quote;
+use syn::{parse_macro_input, Data, DeriveInput};
 
 #[proc_macro_derive(TypeName)]
 pub fn derive_type_name(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
-    if let Data::Union(u) = &ast.data {
-        return syn::Error::new_spanned(u.union_token, "لا يدعم union").to_compile_error().into();
+    if let Data::Union(union_data) = &ast.data {
+        return syn::Error::new_spanned(union_data.union_token, "لا يدعم union")
+            .to_compile_error()
+            .into();
     }
     let name = &ast.ident;
     let raw = ast.ident.to_string();
     let clean = raw.strip_prefix("r#").unwrap_or(&raw);
-    let (ig, tg, wc) = ast.generics.split_for_impl();
-    quote! { impl #ig #name #tg #wc { pub fn type_name() -> &'static str { #clean } } }.into()
+    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
+    quote! {
+        impl #impl_generics #name #ty_generics #where_clause {
+            pub fn type_name() -> &'static str {
+                #clean
+            }
+        }
+    }
+    .into()
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نستدعي `parse_macro_input!(input as DeriveInput)` ثم نفحص مباشرةً عبر `if let Data::Union(u) = &ast.data`، وعند التطابق نُعيد خطأ `syn::Error::new_spanned(u.union_token, ...)` محوَّلًا إلى `TokenStream` بـ `.to_compile_error().into()`.
-2. نجرّد البادئة `r#` من اسم الهيكل، ثم نفكك `ast.generics.split_for_impl()` إلى الأجزاء الثلاثة `(ig, tg, wc)`.
-3. نُركّب الكتلة المولَّدة داخل `quote! { ... }` (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)).
+استدعاء `ast.generics.split_for_impl()` يحفظ معاملات النوع ومدد الصلاحية وجمل `where` تلقائيًا في مواضعها الصحيحة داخل `quote!`، بينما يضمن تحويل خطأ `Data::Union` عبر `.to_compile_error().into()` وتجريد `r#` توليد كود نظيف يعمل للهياكل البسيطة والعامة معًا (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)).
 
 ### خطأ قريب: إسقاط معاملات الـ Generics عند التوليد
 
@@ -136,9 +140,7 @@ fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نفحص `tag.value().trim().is_empty()` ونربط الخطأ بموضع `tag` نفسه.
-2. نفحص `func.sig.constness`؛ إن كانت الدالة `const fn` نربط الخطأ بكلمة `const` تحديدًا.
+فصل التحقق المبكّر في `validate_audit_target` يربط كل رفض بالرمز المخالف بدقة: الوسم الفارغ بموضع `tag` نفسه، ووجود `func.sig.constness` بكلمة `const` تحديدًا قبل بدء أي توليد شيفرة.
 
 ### ب) الخطوة 2: توليد الدالة المرافقة وحقن سطر التدقيق
 
@@ -153,41 +155,42 @@ fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
 use quote::format_ident;
 use syn::ItemFn;
 
-fn build_audit_tag_ident(f: &ItemFn) -> syn::Ident {
-    let raw = f.sig.ident.to_string();
+fn build_audit_tag_ident(func: &ItemFn) -> syn::Ident {
+    let raw = func.sig.ident.to_string();
     let clean = raw.strip_prefix("r#").unwrap_or(&raw);
     format_ident!("{clean}_audit_tag")
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يستخرج `build_audit_tag_ident` اسم الدالة ويجرّده من البادئة `r#` قبل تكوين المعرّف الجديد عبر `format_ident!`.
-2. نفصل بناء المعرّف عن توليد الشيفرة ليبقى الماكرو الإجرائي قصيرًا وسهل الاختبار.
+فصل استخراج اسم الدالة وتجريد `r#` داخل `build_audit_tag_ident` يبقي دالة الماكرو نفسها مركّزة ويجعل منطق تسمية المعرّف سهل الاختبار بصورة مستقلة.
 
 ثم نولّد الدالة المرافقة ونحقن سجل التدقيق داخل `#[proc_macro_attribute]` بمسار مطلق `::std::eprintln!`:
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
-use {proc_macro::TokenStream as Ts, quote::{format_ident, quote}, syn::{ItemFn, LitStr}};
+use proc_macro::TokenStream;
+use quote::{format_ident, quote};
+use syn::{ItemFn, LitStr};
+
 #[proc_macro_attribute]
-pub fn audit_call(attr: Ts, item: Ts) -> Ts {
+pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let tag = syn::parse_macro_input!(attr as LitStr);
     let ItemFn { attrs, vis, sig, block } = syn::parse_macro_input!(item as ItemFn);
-    let cfgs: Vec<_> = attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
-    let t = format_ident!("{}_audit_tag", sig.ident.to_string().trim_start_matches("r#"));
+    let cfgs: Vec<_> = attrs.iter().filter(|attr| attr.path().is_ident("cfg")).collect();
+    let clean_name = sig.ident.to_string();
+    let tag_fn_ident = format_ident!("{}_audit_tag", clean_name.trim_start_matches("r#"));
     quote! {
-        #(#cfgs)* #vis const fn #t() -> &'static str { #tag }
+        #(#cfgs)* #vis const fn #tag_fn_ident() -> &'static str { #tag }
         #(#attrs)* #vis #sig {
             ::std::eprintln!("[audit:{}]", #tag);
             #block
         }
-    }.into()
+    }
+    .into()
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `#t` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة شرطية.
-2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `quote::format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#block`.
+تمرير سمات `#[cfg(...)]` إلى الدالة المرافقة `#tag_fn_ident` يمنع بقاء عناصر يتيمة عند تعطيل ميزة شرطية، كما يضمن المسار المطلق `::std::eprintln!` عدم تأثر الكود المولَّد بأي ماكرو محلّي يحمل الاسم نفسه.
 
 ---
 
@@ -220,9 +223,7 @@ impl Parse for RouteEntry {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقرأ دالة `Parse::parse` الرمز الأول `method` ثم المسار النصي `path` من تيار الرموز `ParseStream` بالترتيب.
-2. تتحقق من وجود الفاصل `Token![=>]` ثم تقرأ اسم المعالج `handler` وتعيد `RouteEntry` أو خطأ `syn::Error` محدد الموضع.
+تنفيذ `Parse::parse` يفرض ترتيب الرموز (`method` ثم `path` ثم الفاصل `Token![=>]` ثم `handler`) على تيار `ParseStream` مباشرةً، فتُرفض أي صياغة ناقصة بخطأ `syn::Error` محدد الموضع تلقائيًا.
 
 ثم نجمع عدة سطور `RouteEntry` مفصولة بفاصلة منقوطة داخل `RouteTable`:
 
@@ -230,23 +231,27 @@ impl Parse for RouteEntry {
 // [خارجي: يتبع المثال السابق مع syn::punctuated::Punctuated]
 use syn::{parse::{Parse, ParseStream}, punctuated::Punctuated, Ident, LitStr, Token};
 
-pub struct RouteEntry(pub Ident, pub LitStr);
+pub struct RouteEntry {
+    pub method: Ident,
+    pub path: LitStr,
+}
 impl Parse for RouteEntry {
-    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
-        Ok(Self(i.parse()?, i.parse()?))
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self {
+            method: input.parse()?,
+            path: input.parse()?,
+        })
     }
 }
 pub struct RouteTable(pub Punctuated<RouteEntry, Token![;]>);
 impl Parse for RouteTable {
-    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
-        Ok(Self(Punctuated::parse_terminated(i)?))
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self(Punctuated::parse_terminated(input)?))
     }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستهلك `RouteEntry::parse` الرموز بالتتابع عبر `i.parse()?`: معرّف الطريقة `Ident` ثم نص المسار `LitStr`.
-2. يستخدم `RouteTable` الدالة `Punctuated::parse_terminated` لقراءة قائمة من `RouteEntry` مفصولة بـ `Token![;]` مع دعم الفاصلة المنقوطة الختامية.
+تسمية حقلي `method` و`path` تزيل أي غموض في بنية `RouteEntry`، ويوفّر `Punctuated::parse_terminated` تحليل قائمة مفصولة بـ `Token![;]` مع دعم الفاصلة المنقوطة الختامية دون كتابة حلقة يدوية.
 
 ### ب) الخطوة 2: التحقق الدلالي وتوليد موجّه `match`
 
@@ -263,51 +268,56 @@ pub fn build_route_arm(
     path: &syn::LitStr,
     handler: &syn::Ident,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    let m = method.to_string();
-    if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
+    let method_name = method.to_string();
+    if !matches!(method_name.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
         return Err(syn::Error::new_spanned(method, "طريقة غير مدعومة"));
     }
     if !path.value().starts_with('/') {
         return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
     }
-    Ok(quote::quote! { (#m, #path) => ::core::option::Option::Some(#handler), })
+    Ok(quote::quote! { (#method_name, #path) => ::core::option::Option::Some(#handler), })
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `build_route_arm` اسم الطريقة (`GET` | `POST` | `PUT` | `DELETE`) وتتحقّق أن المسار يبدأ بـ `'/'`، وإلا تُعيد `syn::Error::new_spanned` مرتبطًا بالرمز المخالف بالضبط.
-2. عند نجاح الفحص، تُعيد ذراع `match` جاهزةً داخل `proc_macro2::TokenStream` لدمجها في التوجيه النهائي.
+تجمع `build_route_arm` التحقق الدلالي وبناء الذراع في بوابة واحدة: أي طريقة خارج القائمة المسموحة أو مسار لا يبدأ بـ `'/'` يُوقف الترجمة بخطأ مرتبط بالرمز المخالف بالضبط، ولا تُمرّر إلى `quote!` إلا المسارات السليمة.
 
 الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يقرأ `METHOD "/path" => handler` عبر `Punctuated::parse_terminated_with` ويولّد ذراع `match` لكل بند بـ `quote::quote!` (وللنسخة الكاملة متعددة الدوال مع التحقق الدلالي راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
 use syn::{parse::{ParseStream, Parser}, punctuated::Punctuated, Ident, LitStr, Token};
-fn parse_route(i: ParseStream<'_>) -> syn::Result<(String, LitStr, Ident)> {
-    let m = i.parse::<Ident>()?.to_string();
-    let p = i.parse()?;
-    i.parse::<Token![=>]>()?;
-    Ok((m, p, i.parse()?))
+
+fn parse_route(input: ParseStream<'_>) -> syn::Result<(String, LitStr, Ident)> {
+    let method = input.parse::<Ident>()?.to_string();
+    let path = input.parse()?;
+    input.parse::<Token![=>]>()?;
+    Ok((method, path, input.parse()?))
 }
+
 #[proc_macro]
 pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let f = |i: ParseStream<'_>| Punctuated::<_, Token![;]>::parse_terminated_with(i, parse_route);
-    f.parse(input).map(|es| {
-        let arms = es.iter().map(|(m, p, h)| quote::quote! { (#m, #p) => Some(#h), });
-        quote::quote! {
-            |m: &str, p: &str| match (m, p) {
-                #(#arms)*
-                _ => None,
+    let parser = |stream: ParseStream<'_>| {
+        Punctuated::<_, Token![;]>::parse_terminated_with(stream, parse_route)
+    };
+    parser
+        .parse(input)
+        .map(|entries| {
+            let arms = entries.iter().map(|(method, path, handler)| {
+                quote::quote! { (#method, #path) => Some(#handler), }
+            });
+            quote::quote! {
+                |method: &str, path: &str| match (method, path) {
+                    #(#arms)*
+                    _ => None,
+                }
             }
-        }
-    }).unwrap_or_else(syn::Error::into_compile_error).into()
+        })
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقرأ الدالة `parse_route` الطريقة والمسار والفاصل `=>` واسم المعالج، ثم يستخدم `route_table` الدالة `Punctuated::parse_terminated_with` مع `Parser::parse` لتحليل قائمة المسارات وإعادة `syn::Error::into_compile_error` فورًا عند أي خطأ نحوي بدل الذعر.
-2. يحوّل كل بند `(m, p, h)` عبر `quote::quote!` إلى ذراع مطابقة `(#m, #p) => Some(#h),` جاهزة للإدراج في التوجيه النهائي.
-3. يولّد `quote::quote!` إغلاق التوجيه `|m: &str, p: &str| match (m, p) { #(#arms)* _ => None }` ويكرّر جميع الأذرع عبر `#(#arms)*`.
+تمرير `parse_route` إلى `Punctuated::parse_terminated_with` مع `unwrap_or_else(syn::Error::into_compile_error)` يضمن تحويل أي خطأ نحوي إلى رسالة ترجمة واضحة بلا `panic!`، بينما يطوي `#(#arms)*` جميع الأذرع داخل إغلاق `match` واحد يوجّه الطلبات وقت التشغيل.
 
 ---
 
@@ -341,20 +351,18 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 // [خارجي: يتطلب trybuild تحت dev-dependencies وملفات tests/ui/*.rs + *.stderr]
 #[test]
 fn proc_macro_ui_diagnostics() {
-    let t = trybuild::TestCases::new();
-    t.pass("tests/ui/valid_macros.rs");
-    t.compile_fail("tests/ui/union_unsupported.rs");
-    t.compile_fail("tests/ui/empty_audit_tag.rs");
-    t.compile_fail("tests/ui/const_fn_audit_call.rs");
-    t.compile_fail("tests/ui/invalid_method.rs");
-    t.compile_fail("tests/ui/missing_leading_slash.rs");
-    t.compile_fail("tests/ui/duplicate_route.rs");
+    let cases = trybuild::TestCases::new();
+    cases.pass("tests/ui/valid_macros.rs");
+    cases.compile_fail("tests/ui/union_unsupported.rs");
+    cases.compile_fail("tests/ui/empty_audit_tag.rs");
+    cases.compile_fail("tests/ui/const_fn_audit_call.rs");
+    cases.compile_fail("tests/ui/invalid_method.rs");
+    cases.compile_fail("tests/ui/missing_leading_slash.rs");
+    cases.compile_fail("tests/ui/duplicate_route.rs");
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يتحقّق `t.pass(...)` من نجاح ترجمة الحالات السليمة، بينما يؤكّد `t.compile_fail(...)` فشل الحالات المرفوضة بمطابقة ملفات `.stderr` حرفيًا.
-2. عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
+يثبّت `cases.pass(...)` نجاح الحالات السليمة بينما يتحقّق `cases.compile_fail(...)` من مطابقة ملفات `.stderr` حرفيًا لتأكيد بقاء رسالة الخطأ وموضعها بلا تراجع؛ وعند تحديث إصدار `rustc` يمكن تجديد اللقطات عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ومراجعة الفروق قبل الاعتماد.
 
 > **مختبر بداية عملي (`Starter Lab`):** نفّذ الماكروز الإجرائية في [`ex-03-proc-macro/src/lib.rs`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs): أكمل **`#[derive(AuditFields)]`** لاستخراج أسماء الحقول وعددها، و **`#[trace_tag]`** للتحقق من الوسم النصي وتوليد الدالة المرافقة، ثم شغّل `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
@@ -440,9 +448,7 @@ println!("route_validation_ok=true");
 // route_validation_ok=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقق `validate_route` من انتماء طريقة HTTP إلى القائمة المسموحة عبر `matches!` ومن بدء المسار بشرطة مائلة `/`.
-2. تؤكد الاختبارات قبول `GET /health` ورفض الطريقة غير المدعومة والمسار الناقص قبل طباعة `route_validation_ok=true`.
+تطبّق `validate_route` نفس قواعد الفحص الدلالي التي ينفّذها الماكرو وقت الترجمة عبر `matches!` وفحص البداية بـ `'/'`، فتؤكّد الاختبارات قبول `GET /health` ورفض الطريقة غير المدعومة والمسار الناقص قبل طباعة `route_validation_ok=true`.
 
 </details>
 
