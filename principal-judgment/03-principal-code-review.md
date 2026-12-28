@@ -120,53 +120,53 @@ pub fn fetch_document<'a>(_actor_tenant_id: u64, actor_token: &str, expected_tok
 2. **`[Blocker]` كسر حدود الثقة بتمرير `expected_token` و`_actor_tenant_id` من المستدعي:** يجب ألا يمرّر المستدعي السر المرجعي ولا هوية المستأجر؛ بل يحتفظ الخادم بمخزن اعتمادات يربط كل رمز بمستأجر واحد (`Token -> Tenant`) ويشتق منه هوية مستأجر موثَّقة لا يمكن تزويرها.
 3. **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `actor_token == expected_token` تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات ثابتة الطول من رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) أو `SHA-256`.
 
-تأمّل الإصلاح الجذري الذي يربط المصادقة بهوية المستأجر على الخادم عبر مقارنة ثابتة الزمن، ثم يقيّد الاستعلام بهوية المستأجر المشتقّة من الرمز وحده (دون قبول `tenant_id` من المستدعي):
+تأمّل الإصلاح الجذري الذي يربط المصادقة بهوية المستأجر على الخادم عبر بصمات ثابتة الطول (`[u8; 32]`) ومقارنة ثابتة الزمن باستخدام حزمة `subtle` دون قصر دارة عبر `.find()`، ثم يقيّد الاستعلام بهوية المستأجر المشتقّة من الرمز وحده (دون قبول `tenant_id` من المستدعي):
 
 ```rust
-struct Doc {
-    id: u64,
-    tenant: u64,
-    body: &'static str,
+// [خارجي: يتطلب حزمة subtle]
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+pub struct Doc {
+    pub id: u64,
+    pub tenant: u64,
+    pub body: &'static str,
 }
-fn fetch<'a>(creds: &[(u64, &[u8])], tok: &[u8], docs: &'a [Doc], id: u64) -> Option<&'a str> {
-    let ct_eq = |a: &[u8], b: &[u8]| a.len() == b.len()
-        && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
-    let &(tenant, _) = creds.iter().find(|(_, s)| ct_eq(tok, s))?;
-    docs.iter().find(|d| d.id == id && d.tenant == tenant).map(|d| d.body)
+pub fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [Doc], id: u64)
+-> Option<&'a str> {
+    let (ok, tenant) = creds.iter().fold((Choice::from(0u8), 0u64), |(ok, cur), &(o, ref m)| {
+        let eq = tok.ct_eq(m);
+        (ok | eq, u64::conditional_select(&cur, &o, eq))
+    });
+    bool::from(ok).then(|| d.iter().find(|x| x.id == id && x.tenant == tenant))?.map(|x| x.body)
 }
-let creds: [(u64, &[u8]); 2] = [(1, b"tok-a"), (2, b"tok-b")];
-let docs = [Doc { id: 10, tenant: 2, body: "payroll" }];
-println!("a={:?}, b={:?}", fetch(&creds, b"tok-a", &docs, 10), fetch(&creds, b"tok-b", &docs, 10));
-// a=None, b=Some("payroll")
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقق الدالة `fetch` من رمز المتصل `tok` مقابل اعتمادات الخادم `creds` باستخدام مقارنة ثابتة الزمن `ct_eq`، وتشتق معرّف المستأجر `tenant` حصريًا من السجل المطابق على الخادم (وفي الإنتاج تُحفظ البصمات ثابتة الطول وتُغلّف الهوية في نوع جديد بحقل خاص مثل `VerifiedTenant`).
-2. تقرن الدالة داخل الاستعلام نفسه بين `d.id == id` و`d.tenant == tenant`؛ لذلك يُرفض طلب المستأجر `1` (`tok-a`) لمستند المستأجر `2` (`a=None`) دون تسريب وجود المعرّف، بينما ينجح المالك (`b=Some("payroll")`).
+1. تقارن الدالة `fetch` بصمة الرمز ثابتة الطول `tok` مقابل جميع اعتمادات الخادم `creds` عبر `subtle::ConstantTimeEq` (`tok.ct_eq(m)`) وتنتقي `tenant` عبر `u64::conditional_select` بلا خروج مبكر من `.find()`؛ لأن حلقات `XOR` اليدوية يفشل ثبات زمنها عندما يعيد محسّن `LLVM` تحويل القناع إلى تفرّع شرطي (**توليد التفرّع — `Branch Synthesis`**)، بينما يخفي `subtle::Choice` القيمة خلف حاجز تحسين حتى حد القرار النهائي `bool::from(ok)`.
+2. تقرن الدالة داخل الاستعلام نفسه بين `x.id == id` و`x.tenant == tenant`؛ لذلك يُرفض أي طلب من مستأجر لا يملك المستند بـ `None` دون تسريب وجود المعرّف، ولا يعيد `Some(x.body)` إلا للمالك الفعلي.
 
 ولمنع عودة الثغرة في أي تعديل لاحق، أضف اختبار ارتداد صريحًا لثغرة `IDOR` العابرة للمستأجرين يثبت رفض رمز المستأجر «أ» عند طلب مستند المستأجر «ب» وقبوله على مستنده فقط:
 
 ```rust
-fn fetch<'a>(creds: &[(u64, &[u8])], tok: &[u8], docs: &'a [(u64, u64, &str)], id: u64)
+// [خارجي: يتطلب حزمة subtle]
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [(u64, u64, &str)], id: u64)
 -> Result<&'a str, &'static str> {
-    let ct_eq = |a: &[u8], b: &[u8]| a.len() == b.len()
-        && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
-    let &(t, _) = creds.iter().find(|(_, s)| ct_eq(tok, s)).ok_or("invalid_token")?;
-    docs.iter().find(|&&(d, o, _)| d == id && o == t).map(|&(_, _, b)| b).ok_or("not_found")
+    let (ok, t) = creds.iter().fold((Choice::from(0u8), 0u64), |(ok, cur), &(o, ref m)|
+        (ok | tok.ct_eq(m), u64::conditional_select(&cur, &o, tok.ct_eq(m))));
+    bool::from(ok).then_some(()).ok_or("invalid_token")?;
+    d.iter().find(|&&(doc, o, _)| doc == id && o == t).map(|&(_, _, b)| b).ok_or("not_found")
 }
 #[test]
 fn rejects_cross_tenant_idor() {
-    let creds: [(u64, &[u8]); 2] = [(1, b"tok-a"), (2, b"tok-b")];
-    let docs = [(10, 1, "a-plan"), (20, 2, "b-payroll")];
-    assert_eq!(fetch(&creds, b"tok-a", &docs, 20), Err("not_found"));
-    assert_eq!(fetch(&creds, b"tok-a", &docs, 10), Ok("a-plan"));
-    assert_eq!(fetch(&creds, b"forged", &docs, 10), Err("invalid_token"));
+    let (c, d) = ([(1, [1; 32]), (2, [2; 32])], [(10, 1, "a-plan"), (20, 2, "b-payroll")]);
+    assert_eq!([20, 10].map(|id| fetch(&c, &[1; 32], &d, id)), [Err("not_found"), Ok("a-plan")]);
+    assert_eq!(fetch(&c, &[9; 32], &d, 10), Err("invalid_token"));
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبت الاختبار `rejects_cross_tenant_idor` أن الرمز الصالح للمستأجر `1` (`tok-a`) يُرفض بـ `Err("not_found")` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند.
-2. يتحقق الاختبار في الوقت نفسه من أن المستأجر `1` يصل إلى مستنده (`10` ← `Ok("a-plan")`) وأن أي رمز مزوّر (`forged`) يُرفض مبكرًا بـ `Err("invalid_token")`.
+1. يثبت الاختبار `rejects_cross_tenant_idor` أن بصمة المستأجر `1` (`[1; 32]`) تُرفض بـ `Err("not_found")` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند.
+2. يتحقق الاختبار في الوقت نفسه من أن المستأجر `1` يصل إلى مستنده (`10` ← `Ok("a-plan")`) وأن أي بصمة مزوّرة (`[9; 32]`) تُرفض بعد مسح كامل ثابت الزمن عبر `subtle::ConstantTimeEq` بـ `Err("invalid_token")`.
 
 ---
 
