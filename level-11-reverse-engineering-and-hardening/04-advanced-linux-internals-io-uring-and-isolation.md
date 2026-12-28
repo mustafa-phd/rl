@@ -144,19 +144,24 @@ fn read_with_uring() -> std::io::Result<()> {
 ولمنع الفيضان العددي وتعديل الحالة جزئيًا عند فحص الحصص في Rust، نركّب السلسلة الذرّية `checked_add` ← `filter` ← `ok_or`:
 
 ```rust
-fn check_quota(used: u64, delta: u64, limit: u64) -> Result<u64, &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuotaError {
+    MemoryLimitExceeded,
+}
+
+fn check_quota(used: u64, delta: u64, limit: u64) -> Result<u64, QuotaError> {
     used.checked_add(delta)
         .filter(|&total| total <= limit)
-        .ok_or("ENOMEM (memory.max)")
+        .ok_or(QuotaError::MemoryLimitExceeded)
 }
 
 let ok = check_quota(8192, 1024, 65_536);
 let overflow = check_quota(8192, u64::MAX, 65_536);
 println!("ok={ok:?} | overflow={overflow:?}");
-// ok=Ok(9216) | overflow=Err("ENOMEM (memory.max)")
+// ok=Ok(9216) | overflow=Err(MemoryLimitExceeded)
 ```
 
-**كيف تمنع `checked_add` و`filter` التجاوز والفيضان؟** يوقف `checked_add(delta)` التفاف `u64::MAX`، ويتحقّق `filter(|&total| total <= limit)` من السقف قبل تحويل الفشل بـ `ok_or(...)` إلى خطأ واضح دون تعديل الحالة.
+**كيف تمنع `checked_add` و`filter` التجاوز والفيضان؟** يوقف `checked_add(delta)` التفاف `u64::MAX`، ويتحقّق `filter(|&total| total <= limit)` من السقف قبل تحويل الفشل بـ `ok_or(QuotaError::MemoryLimitExceeded)` (المقابل لـ `ENOMEM`) إلى خطأ نطاق واضح دون تعديل الحالة.
 
 ---
 
@@ -171,18 +176,23 @@ println!("ok={ok:?} | overflow={overflow:?}");
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CqEntry(u32, i32);
+
 struct IoUringSim(Vec<(u32, u32)>, Vec<CqEntry>);
+
 impl IoUringSim {
     fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد للدفعة كاملة
-        let n = self.0.len();
+        let submitted = self.0.len();
         let entries = self.0.drain(..).map(|(id, len)| CqEntry(id, len as i32));
         self.1.extend(entries);
-        n
+        submitted
     }
 }
+
 let mut ring = IoUringSim(vec![(1, 4096), (2, 512)], Vec::new());
-assert_eq!((ring.submit_batch(), ring.1[0]), (2, CqEntry(1, 4096)));
-println!("submitted=2 | first={:?}", ring.1[0]);
+let submitted = ring.submit_batch();
+assert_eq!(submitted, 2);
+assert_eq!(ring.1[0], CqEntry(1, 4096));
+println!("submitted={submitted} | first={:?}", ring.1[0]);
 // submitted=2 | first=CqEntry(1, 4096)
 ```
 
@@ -191,23 +201,46 @@ println!("submitted=2 | first={:?}", ring.1[0]);
 ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuotaError {
+    MemoryLimitExceeded,
+    PidLimitExceeded,
+}
+
 struct ContainerQuota {
     mem_max: u64,
     pids_max: u32,
     mem_used: u64,
     pids_used: u32,
 }
-fn reserve(q: &mut ContainerQuota, kb: u64, tasks: u32) -> Result<(), &'static str> {
-    let m = q.mem_used.checked_add(kb).filter(|&t| t <= q.mem_max).ok_or("ENOMEM")?;
-    let p = q.pids_used.checked_add(tasks).filter(|&t| t <= q.pids_max).ok_or("EAGAIN")?;
-    (q.mem_used, q.pids_used) = (m, p);
+
+fn reserve(quota: &mut ContainerQuota, kb: u64, tasks: u32) -> Result<(), QuotaError> {
+    let next_mem = quota
+        .mem_used
+        .checked_add(kb)
+        .filter(|&total| total <= quota.mem_max)
+        .ok_or(QuotaError::MemoryLimitExceeded)?;
+    let next_pids = quota
+        .pids_used
+        .checked_add(tasks)
+        .filter(|&total| total <= quota.pids_max)
+        .ok_or(QuotaError::PidLimitExceeded)?;
+    quota.mem_used = next_mem;
+    quota.pids_used = next_pids;
     Ok(())
 }
-let mut q = ContainerQuota { mem_max: 10240, pids_max: 4, mem_used: 8192, pids_used: 1 };
-assert!(reserve(&mut q, 1024, u32::MAX).is_err() && q.mem_used == 8192);
+
+let mut quota = ContainerQuota {
+    mem_max: 10240,
+    pids_max: 4,
+    mem_used: 8192,
+    pids_used: 1,
+};
+assert_eq!(reserve(&mut quota, 1024, u32::MAX), Err(QuotaError::PidLimitExceeded));
+assert_eq!(quota.mem_used, 8192);
 ```
 
-**كيف يتحقّق التراجع الذرّي عند رفض أحد السقفين؟** تُحسب قيمتا `m` و`p` وتُفحصان عبر `?` قبل كتابة أي حقل في `q`؛ فعند فشل `u32::MAX` في سقف العمليات تبقى `q.mem_used == 8192` دون أي تعديل جزئي.
+**كيف يتحقّق التراجع الذرّي عند رفض أحد السقفين؟** تُحسب قيمتا `next_mem` و`next_pids` وتُفحصان عبر `?` قبل كتابة أي حقل في `quota`؛ فعند فشل `u32::MAX` في سقف العمليات (`QuotaError::PidLimitExceeded`) تبقى `quota.mem_used == 8192` دون أي تعديل جزئي.
 
 > **حزمة عملية ومختبر بداية:** جرّب `CgroupV2::try_admit` و`IsolationPolicy` في [`examples/level-11-security`](../examples/level-11-security)، وطبّقهما أولًا من اختبارات فاشلة في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -375,20 +408,28 @@ assert!(!is_valid_syscall_name("READ") && !is_valid_syscall_name(""));
 
 ```rust
 const MAX_ALLOWED_SYSCALLS: usize = 3;
-fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyscallListError {
+    TooManyEntries,
+    InvalidSyscallName,
+}
+
+fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, SyscallListError> {
     let mut out = Vec::with_capacity(raw.len().min(MAX_ALLOWED_SYSCALLS));
     for &name in raw {
         if out.len() >= MAX_ALLOWED_SYSCALLS {
-            return Err("allowlist exceeds max entries");
+            return Err(SyscallListError::TooManyEntries);
         }
-        if !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')) {
-            return Err("bad syscall");
+        if !name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'_')) {
+            return Err(SyscallListError::InvalidSyscallName);
         }
         out.push(name.to_owned());
     }
     Ok(out)
 }
-assert_eq!(collect_bounded_syscalls(&["READ"]), Err("bad syscall"));
+
+assert_eq!(collect_bounded_syscalls(&["READ"]), Err(SyscallListError::InvalidSyscallName));
 ```
 
 **كيف تغلق `collect_bounded_syscalls` استنزاف الذاكرة؟** تفحص `out.len() >= MAX_ALLOWED_SYSCALLS` وصحة الاسم قبل استدعاء `name.to_owned()` فتتوقف عند العنصر الزائد بلا تخصيص إضافي، وهو المبدأ نفسه الذي يطبّقه `BoundedSyscallSet` تدفّقيًا عبر `de::IgnoredAny`.

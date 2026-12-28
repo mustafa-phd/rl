@@ -76,24 +76,33 @@ fn main() {
 يحدّد كل طرف عتادي نوع خطئه داخل السمة عبر `type Error`، وتصل إليه الدالة العامة مباشرةً عبر **الوصول إلى النوع المرتبط (`P::Error`)**:
 
 ```rust,lib
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum PinError {
+    BusFault,
+}
+
 pub trait OutputPin {
     type Error;
     fn set_high(&mut self) -> Result<(), Self::Error>;
 }
+
 pub struct DummyPin(pub bool);
+
 impl OutputPin for DummyPin {
-    type Error = ();
-    fn set_high(&mut self) -> Result<(), ()> {
+    type Error = PinError;
+
+    fn set_high(&mut self) -> Result<(), PinError> {
         self.0 = true;
         Ok(())
     }
 }
+
 pub fn enable_pin<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
     pin.set_high()
 }
 ```
 
-**لماذا يحافظ `P::Error` على دقة الخطأ بلا `Heap`؟** يحدّد كل تنفيذ للسمة نوع خطئه عبر `type Error` (`()` في `DummyPin`)، فتعيد `enable_pin<P: OutputPin>` النوع `Result<(), P::Error>` بدقة وقت الترجمة دون تخصيص ديناميكي.
+**لماذا يحافظ `P::Error` على دقة الخطأ بلا `Heap`؟** يحدّد كل تنفيذ للسمة نوع خطئه عبر `type Error` (`PinError` في `DummyPin`)، فتعيد `enable_pin<P: OutputPin>` النوع `Result<(), P::Error>` بدقة وقت الترجمة دون تخصيص ديناميكي.
 
 ---
 
@@ -427,24 +436,41 @@ pub fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
 <summary>تطبيق `I2c` على `MockI2c` واستدعاء المشغّل الحقيقي `read_temp_raw`</summary>
 
 ```rust
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum I2cError {
+    Nack,
+}
+
 trait I2c {
-    fn write_read(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), &'static str>;
+    fn write_read(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), I2cError>;
 }
-fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, &'static str> {
+
+fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, I2cError> {
     let mut rx = [0u8; 2];
-    bus.write_read(0x48, &[0x00], &mut rx).map(|()| u16::from_be_bytes(rx))
+    bus.write_read(0x48, &[0x00], &mut rx)?;
+    Ok(u16::from_be_bytes(rx))
 }
-struct MockI2c(u8);
+
+struct MockI2c {
+    expected_addr: u8,
+}
+
 impl I2c for MockI2c {
-    fn write_read(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), &'static str> {
-        if addr == self.0 && tx == [0] { Ok(rx.copy_from_slice(&[1, 144])) } else { Err("nack") }
+    fn write_read(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), I2cError> {
+        if addr == self.expected_addr && tx == [0x00] {
+            rx.copy_from_slice(&[0x01, 0x90]);
+            Ok(())
+        } else {
+            Err(I2cError::Nack)
+        }
     }
 }
-assert_eq!(read_temp_raw(&mut MockI2c(0x48)), Ok(400));
-assert_eq!(read_temp_raw(&mut MockI2c(0x49)), Err("nack"));
+
+assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x48 }), Ok(400));
+assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x49 }), Err(I2cError::Nack));
 ```
 
-**ماذا يثبت اختبار `MockI2c`؟** يقبل المحاكي العنوان `0x48` مع السجل `[0x00]` ويعيد `[0x01, 0x90]` (`Ok(400)`)، ويرفض العنوان الخاطئ `0x49` بإشارة عدم الإقرار `Err("nack")` عند استدعاء `read_temp_raw`.
+**ماذا يثبت اختبار `MockI2c`؟** يقبل المحاكي العنوان `0x48` مع السجل `[0x00]` ويعيد `[0x01, 0x90]` (`Ok(400)`)، ويرفض العنوان الخاطئ `0x49` بمتغيّر الخطأ المعرَّف `Err(I2cError::Nack)` عند استدعاء `read_temp_raw`.
 
 </details>
 
@@ -552,26 +578,37 @@ println!("led_on={}", led.0);
 <summary>الحل المقترح</summary>
 
 ```rust
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum PinError {}
+
 trait OutputPin {
     type Error;
     fn write(&mut self, high: bool) -> Result<(), Self::Error>;
 }
+
 fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    pin.write(true).and_then(|()| pin.write(false)).and_then(|()| pin.write(true))
+    pin.write(true)?;
+    pin.write(false)?;
+    pin.write(true)
 }
+
 struct MockPin(Vec<bool>);
+
 impl OutputPin for MockPin {
-    type Error = ();
-    fn write(&mut self, high: bool) -> Result<(), ()> {
-        Ok(self.0.push(high))
+    type Error = PinError;
+
+    fn write(&mut self, high: bool) -> Result<(), PinError> {
+        self.0.push(high);
+        Ok(())
     }
 }
-let mut pin = MockPin(vec![]);
-assert!(strobe_latch(&mut pin).is_ok());
+
+let mut pin = MockPin(Vec::new());
+assert_eq!(strobe_latch(&mut pin), Ok(()));
 assert_eq!(pin.0, [true, false, true]);
 ```
 
-**لماذا نربط الخطوات بـ `and_then`؟** تصدر `strobe_latch` التسلسل `high → low → high` وتنشر أي عطل فورًا دون إكمال النبضة، بينما يثبت `MockPin` تطابق السجل `[true, false, true]` حتميًا.
+**لماذا نربط الخطوات بعامل الانتشار `?`؟** تصدر `strobe_latch` التسلسل `high → low → high` وتنشر أي عطل من نوع `P::Error` فورًا دون إكمال النبضة، بينما يثبت `MockPin` تطابق السجل `[true, false, true]` حتميًا.
 
 </details>
 

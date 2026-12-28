@@ -11,27 +11,31 @@
 **التشبيه:** فكّر في **فحص النماذج المحدود (`Kani`)** كـ **آلة أشعة سينية تفحص جميع الأزواج الرياضية دفعةً واحدة بدل سحب عيّنات عشوائية**: فتستخرج فورًا الزوج المضاد `(u32::MAX, 2)`، ويتوقف التشبيه عند الحلقات غير المحدودة حيث يحتاج Kani إلى سقف فكّ `unwind(N)`.
 
 ```rust
-fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
-    match (n, d) {
+fn ceil_div_u32(dividend: u32, divisor: u32) -> Option<u32> {
+    match (dividend, divisor) {
         (_, 0) => None,
         (0, _) => Some(0),
-        _ => Some(1 + (n - 1) / d),
+        _ => Some(1 + (dividend - 1) / divisor),
     }
 }
+
 fn main() {
-    let n = u32::MAX; // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
-    let d = 2u32;
-    let naive_overflow = n.checked_add(d - 1).is_none();
-    let safe_result = ceil_div_u32(n, d).expect("non-zero divisor");
+    let dividend = u32::MAX; // مثال مضاد يكتشفه Kani فورًا ضد (dividend + divisor - 1) / divisor
+    let divisor = 2u32;
+    let naive_overflow = dividend.checked_add(divisor - 1).is_none();
+    let safe_result = ceil_div_u32(dividend, divisor).expect("non-zero divisor");
     assert!(naive_overflow);
     assert!(ceil_div_u32(10, 0).is_none());
     assert_eq!(ceil_div_u32(0, 7), Some(0));
-    println!("counterexample=({n}, {d}): naive_overflow={naive_overflow}, safe={safe_result}");
+    println!(
+        "counterexample=({dividend}, {divisor}): \
+         naive_overflow={naive_overflow}, safe={safe_result}"
+    );
     // counterexample=(4294967295, 2): naive_overflow=true, safe=2147483648
 }
 ```
 
-**لماذا تسلم `ceil_div_u32` من المثال المضاد `(u32::MAX, 2)`؟** بينما تفيض الصيغة الساذجة `n + d - 1` فورًا عند `u32::MAX`، تعزل `ceil_div_u32` حالتي الصفر ثم تحسب `1 + (n - 1) / d` بلا أي جمع قد يفيض فتُعيد `2147483648` بأمان. والآن نرى كيف يبرهن **Kani** هذه الخواص على كامل فضاء المدخلات.
+**لماذا تسلم `ceil_div_u32` من المثال المضاد `(u32::MAX, 2)`؟** بينما تفيض الصيغة الساذجة `dividend + divisor - 1` فورًا عند `u32::MAX`، تعزل `ceil_div_u32` حالتي الصفر ثم تحسب `1 + (dividend - 1) / divisor` بلا أي جمع قد يفيض فتُعيد `2147483648` بأمان. والآن نرى كيف يبرهن **Kani** هذه الخواص على كامل فضاء المدخلات.
 
 ---
 
@@ -61,20 +65,20 @@ fn main() {
 #[cfg(kani)]
 #[kani::proof]
 fn prove_ceil_div_all_u32() {
-    let n: u32 = kani::any();
-    let d: u32 = kani::any();
-    match ceil_div_u32(n, d) {
-        None => assert_eq!(d, 0),
-        Some(q) => {
-            assert!(d > 0);
-            let exp = (u64::from(n) + u64::from(d) - 1) / u64::from(d);
-            assert_eq!(u64::from(q), exp);
+    let dividend: u32 = kani::any();
+    let divisor: u32 = kani::any();
+    match ceil_div_u32(dividend, divisor) {
+        None => assert_eq!(divisor, 0),
+        Some(quotient) => {
+            assert!(divisor > 0);
+            let expected = (u64::from(dividend) + u64::from(divisor) - 1) / u64::from(divisor);
+            assert_eq!(u64::from(quotient), expected);
         }
     }
 }
 ```
 
-**لماذا نقارن الناتج بحساب `u64`؟** لأن `kani::any()` يمثّل جميع أزواج `(n, d)` الممكنة ($2^{64}$ حالة)، فيثبت فرع `None` أن الفشل محصور في `d == 0` ويُطابق فرع `Some(q)` الصيغة الرياضية المرجعية في `u64` الآمن من الفيضان. والآن نطبّق ذلك على حلقة `for` بضبط `#[kani::unwind(9)]` ليشمل 8 لفّات زائد فحص خروج تاسع:
+**لماذا نقارن الناتج بحساب `u64`؟** لأن `kani::any()` يمثّل جميع أزواج `(dividend, divisor)` الممكنة ($2^{64}$ حالة)، فيثبت فرع `None` أن الفشل محصور في `divisor == 0` ويُطابق فرع `Some(quotient)` الصيغة الرياضية المرجعية في `u64` الآمن من الفيضان. والآن نطبّق ذلك على حلقة `for` بضبط `#[kani::unwind(9)]` ليشمل 8 لفّات زائد فحص خروج تاسع:
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
@@ -82,18 +86,18 @@ fn prove_ceil_div_all_u32() {
 #[kani::proof]
 #[kani::unwind(9)]
 fn prove_bounded_sum() {
-    let arr: [u8; 8] = kani::any();
-    let n: usize = kani::any();
-    kani::assume(n <= arr.len());
+    let bytes: [u8; 8] = kani::any();
+    let count: usize = kani::any();
+    kani::assume(count <= bytes.len());
     let mut sum: u16 = 0;
-    for i in 0..n {
-        sum += u16::from(arr[i]);
+    for idx in 0..count {
+        sum += u16::from(bytes[idx]);
     }
-    assert!(sum <= (n as u16) * 255);
+    assert!(sum <= (count as u16) * 255);
 }
 ```
 
-**لماذا `unwind(9)` لا `8`؟** لأن الحلقة تحتاج فحص خروج تاسعًا بعد اللفّة الثامنة؛ فلو كتبت `8` لتوقّف Kani برسالة `unwinding assertion failed` حمايةً من برهان ناقص، بينما يمنع `kani::assume(n <= arr.len())` الفهرسة خارج الحدود ويضمن التجميع في `u16` عدم الفيضان (`8 * 255 = 2040`).
+**لماذا `unwind(9)` لا `8`؟** لأن الحلقة تحتاج فحص خروج تاسعًا بعد اللفّة الثامنة؛ فلو كتبت `8` لتوقّف Kani برسالة `unwinding assertion failed` حمايةً من برهان ناقص، بينما يمنع `kani::assume(count <= bytes.len())` الفهرسة خارج الحدود ويضمن التجميع في `u16` عدم الفيضان (`8 * 255 = 2040`).
 
 - **حزمة مرجعية للمقارنة بعد الحل ([`level-12-verification`](../examples/level-12-verification/)):** دوال `safe_midpoint` و `clamp_u32` في [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، وآلة الحالة `VerifiedTx` في [`src/tx.rs`](../examples/level-12-verification/src/tx.rs) (مع إعادة التصدير في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)).
 - **براهين Kani المرجعية:** حزم `#[kani::proof]` وعقود الدوال في [`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs) و[`src/queue.rs`](../examples/level-12-verification/src/queue.rs).

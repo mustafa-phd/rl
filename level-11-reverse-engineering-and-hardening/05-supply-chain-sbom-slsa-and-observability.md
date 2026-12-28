@@ -11,45 +11,78 @@
 **التشبيه:** قاعدة `Verify-Before-Parse` تشبه **فحص وزن الظرف وختم الشمع الرسمي عند البوابة قبل فتحه وقراءة ما بداخله**: أي ظرف مكسور الختم يُرفض مغلقًا فورًا؛ ويتوقف التشبيه لأن التوقيع السليم يثبت هوية المُصدِر فقط ولا يغني عن فحص حدود الحقول بعد فكّ الترميز.
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
-use hmac::{digest::KeyInit, Hmac, Mac};
+// [خارجي: يتطلب حزمة ed25519-dalek]
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
-fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a str, &'static str> {
-    if body.len() > 64 * 1024 {
-        return Err("payload exceeds 64 KiB cap");
+const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_FIELD_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProvenanceError {
+    PayloadTooLarge,
+    InvalidSignature,
+    InvalidUtf8,
+    FieldTooLong,
+}
+
+fn encode_dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DSSEv1 ");
+    out.extend_from_slice(payload_type.len().to_string().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload_type.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload.len().to_string().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload);
+    out
+}
+
+fn verify_and_decode<'a>(
+    verifying_key: &VerifyingKey,
+    payload: &'a [u8],
+    signature: &Signature,
+) -> Result<&'a str, ProvenanceError> {
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(ProvenanceError::PayloadTooLarge);
     }
-    let mac = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "invalid hmac key")?;
-    mac.chain_update(body).verify_slice(tag).map_err(|_| "invalid DSSE sig")?;
-    let text = std::str::from_utf8(body).map_err(|_| "invalid utf-8 payload")?;
-    if text.len() > 256 {
-        return Err("canonical field exceeds 256-byte cap");
+    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
+    verifying_key
+        .verify_strict(&pae, signature)
+        .map_err(|_| ProvenanceError::InvalidSignature)?;
+    let text = std::str::from_utf8(payload).map_err(|_| ProvenanceError::InvalidUtf8)?;
+    if text.len() > MAX_FIELD_BYTES {
+        return Err(ProvenanceError::FieldTooLong);
     }
     Ok(text)
 }
 
 fn main() {
-    let key = b"root";
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let verifying_key = signing_key.verifying_key();
     let payload = b"artifact=edge-gw;slsa=v1";
-    let valid_tag = Hmac::<sha2::Sha256>::new_from_slice(key)
-        .unwrap()
-        .chain_update(payload)
-        .finalize()
-        .into_bytes();
+    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
+    let valid_sig = signing_key.sign(&pae);
 
-    let verified = verify_and_decode(key, payload, &valid_tag).unwrap();
+    let verified = verify_and_decode(&verifying_key, payload, &valid_sig).expect("valid sig");
     assert_eq!(verified, "artifact=edge-gw;slsa=v1");
     println!("verified: {verified}");
     // verified: artifact=edge-gw;slsa=v1
 
-    assert_eq!(verify_and_decode(key, &[0xff, 0xfe], &[0u8; 32]), Err("invalid DSSE sig"));
+    let forged_sig = Signature::from_bytes(&[0u8; 64]);
+    assert_eq!(
+        verify_and_decode(&verifying_key, &[0xff, 0xfe], &forged_sig),
+        Err(ProvenanceError::InvalidSignature),
+    );
 }
 ```
 
-**لماذا نرتّب الفحوصات بهذا التسلسل الصارم؟**
+**لماذا نرتّب الفحوصات بهذا التسلسل الصارم مع توقيع `Ed25519`؟**
 
-تفحص `verify_and_decode` أولًا سقف الحجم الكلي (`64 KiB`) ثم تتحقّق تشفيريًا من وسم **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) عبر `verify_slice(tag)` بزمن ثابت باستخدام المفتاح المثبَّت `key`؛ لذلك تُرفض البايتات الفاسدة `[0xff, 0xfe]` فورًا بخطأ `"invalid DSSE sig"` قبل وصولها إلى `from_utf8`.
+تفحص `verify_and_decode` أولًا سقف الحجم الكلي (`64 KiB`) ثم تبني **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بطول نوع الحمولة وطول الحمولة نفسها، وتتحقّق تشفيريًا عبر `verifying_key.verify_strict(&pae, signature)` باستخدام مفتاح التحقق العام `VerifyingKey` المحقون على الخادم (فلا يمتلك المدقّق مفتاح التوقيع الخاص أبدًا). لذلك تُرفض البايتات الفاسدة `[0xff, 0xfe]` فورًا بخطأ `ProvenanceError::InvalidSignature` قبل وصولها إلى `from_utf8`.
 
-وعند اجتياز التوقيع الصحيح فقط، تفكّ الدالة ترميز `UTF-8` بخطأ مستقل (`"invalid utf-8 payload"`) ثم تتحقّق من سقف طول الحقل بخطأ مستقل (`"canonical field exceeds 256-byte cap"`) قبل إعادة النص الموثَّق وطباعته.
+وعند اجتياز التوقيع الصحيح فقط، تفكّ الدالة ترميز `UTF-8` بخطأ مستقل (`ProvenanceError::InvalidUtf8`) ثم تتحقّق من سقف طول الحقل (`ProvenanceError::FieldTooLong`) قبل إعادة النص الموثَّق وطباعته.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -116,44 +149,81 @@ fn main() {
 
 *(تذكير سريع: شرحنا تأسيس `Typestate` و `mod sealed` في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)، وتطبيقه على الرموز في [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).*
 
-هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر عبر **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمفتاح مثبّت على الخادم مع **التأطير المسبوق بالطول (`PAE`)** بدل الفواصل النصية (`\0`) لأن سلاسل `&str` في Rust تسمح ببايتات `NUL` مضمّنة قد تصطدم حدودها؛ ثم نتحقّق من رفض الحزمة المزوّرة ومحاولات حقن `NUL` بزمن ثابت:
+هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر بتوقيع غير متماثل **`Ed25519`** فوق **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بالطول بدل الفواصل النصية (`\0`) لأن سلاسل `&str` في Rust تسمح ببايتات `NUL` مضمّنة قد تصطدم حدودها؛ ويحمل `SlsaVerifier` مفتاح التحقق العام `VerifyingKey` المحقون فقط (دون أي سرّ مضمّن) لرفض الحزمة المزوّرة ومحاولات حقن `NUL`:
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
-use hmac::{digest::KeyInit, Hmac, Mac};
+// [خارجي: يتطلب حزمة ed25519-dalek]
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProvenanceError {
+    InvalidSignature,
+}
+
+fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(fields.len() as u64).to_be_bytes());
+    for field in fields {
+        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
+    }
+    let mut pae = Vec::new();
+    pae.extend_from_slice(b"DSSEv1 ");
+    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.len().to_string().as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(payload.len().to_string().as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(&payload);
+    pae
+}
 
 struct SlsaVerifier {
-    signing_key: &'static [u8],
+    verifying_key: VerifyingKey,
 }
 
 impl SlsaVerifier {
-    fn pae_mac(&self, fields: &[&str]) -> Hmac<sha2::Sha256> {
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.signing_key)
-            .expect("valid HMAC signing key");
-        mac.update(b"SLSA-PAE-v1");
-        mac.update(&(fields.len() as u64).to_be_bytes());
-        for field in fields {
-            mac.update(&(field.len() as u64).to_be_bytes());
-            mac.update(field.as_bytes());
-        }
-        mac
+    fn new(verifying_key: VerifyingKey) -> Self {
+        Self { verifying_key }
+    }
+
+    fn verify_fields(&self, fields: &[&str], signature: &Signature) -> Result<(), ProvenanceError> {
+        let pae = encode_canonical_fields(fields);
+        self.verifying_key
+            .verify_strict(&pae, signature)
+            .map_err(|_| ProvenanceError::InvalidSignature)
     }
 }
 
 #[test]
 fn slsa_rejects_forged_and_nul_injected_fields() {
-    let verifier = SlsaVerifier { signing_key: b"root" };
-    let sig = verifier.pae_mac(&["edge-gw", "e3b0", "gha"]).finalize().into_bytes();
-    assert!(verifier.pae_mac(&["edge-gw", "e3b0", "gha"]).verify_slice(&sig).is_ok());
-    assert!(verifier.pae_mac(&["backdoor", "e3b0", "gha"]).verify_slice(&sig).is_err());
+    let signing_key = SigningKey::from_bytes(&[0x5Au8; 32]);
+    let verifier = SlsaVerifier::new(signing_key.verifying_key());
 
-    // منع تصادم حقن NUL: الحقول المختلفة لا تنتج الوسم نفسه أبدًا مع PAE
-    let sig_a = verifier.pae_mac(&["edge-gw\0e3b0", "gha", ""]).finalize().into_bytes();
-    assert!(verifier.pae_mac(&["edge-gw", "e3b0\0gha", ""]).verify_slice(&sig_a).is_err());
+    let valid_pae = encode_canonical_fields(&["edge-gw", "e3b0", "gha"]);
+    let valid_sig = signing_key.sign(&valid_pae);
+    assert_eq!(verifier.verify_fields(&["edge-gw", "e3b0", "gha"], &valid_sig), Ok(()));
+    assert_eq!(
+        verifier.verify_fields(&["backdoor", "e3b0", "gha"], &valid_sig),
+        Err(ProvenanceError::InvalidSignature),
+    );
+
+    // منع تصادم حقن NUL: الحقول المختلفة لا تنتج ترميز PAE نفسه أبدًا
+    let injected_pae = encode_canonical_fields(&["edge-gw\0e3b0", "gha", ""]);
+    let injected_sig = signing_key.sign(&injected_pae);
+    assert_eq!(
+        verifier.verify_fields(&["edge-gw", "e3b0\0gha", ""], &injected_sig),
+        Err(ProvenanceError::InvalidSignature),
+    );
 }
 ```
 
-**لماذا يتفوّق تأطير `PAE` المسبوق بالطول على فاصل `\0`؟** لأن `&str` في Rust قد يحتوي على `\0` داخليًا، فلو استخدمنا `format!("{n}\0{d}\0{i}")` لأنتج `("edge-gw\0e3b0", "gha", "")` و`("edge-gw", "e3b0\0gha", "")` البايتات نفسها والوسم نفسه! أما تسبيق كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) فيجعل الحدود غير قابلة للتزوير ويحفظ التحقق بزمن ثابت عبر `verify_slice`.
+**لماذا يتفوّق تأطير `DSSE PAE` مع `Ed25519` على فاصل `\0` والمفاتيح المشتركة؟** لأن `&str` في Rust قد يحتوي على `\0` داخليًا، فلو استخدمنا `format!("{name}\0{digest}\0{issuer}")` لأنتج `("edge-gw\0e3b0", "gha", "")` و`("edge-gw", "e3b0\0gha", "")` البايتات نفسها والتوقيع نفسه!
+
+أما تسبيق كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) داخل ظرف `DSSE PAE` والتحقق الصارم بمفتاح `VerifyingKey` المحقون فيفصل صلاحية التوقيع (في خط البناء) عن صلاحية التحقق (في بوابة النشر) ويمنع تزوير الحدود.
 
 *(وعند تغليف نتيجة التحقق داخل بوابة النشر الإنتاجية `ReleaseBundle<SignedBundle>`، لا نشتق `Deserialize` على النوع الموثَّق أبدًا حتى يستحيل إنشاؤه من الشبكة دون المرور بدالة التحقق).*
 
@@ -174,13 +244,22 @@ struct OtelSpan {
     parent_id: Option<u64>,
     op: &'static str,
 }
-fn child_span(op: &'static str, p: &OtelSpan) -> OtelSpan {
-    OtelSpan { trace_id: p.trace_id, span_id: p.span_id + 1, parent_id: Some(p.span_id), op }
+
+fn child_span(op: &'static str, parent: &OtelSpan) -> OtelSpan {
+    OtelSpan {
+        trace_id: parent.trace_id,
+        span_id: parent.span_id + 1,
+        parent_id: Some(parent.span_id),
+        op,
+    }
 }
+
 let trace_id = 0x4bf92f3577b34da6a3ce929d0e0e4736_u128;
 let root = OtelSpan { trace_id, span_id: 1, parent_id: None, op: "release" };
 let child = child_span("edge-gw", &root);
-assert_eq!((child.trace_id, child.parent_id, child.op), (trace_id, Some(1), "edge-gw"));
+assert_eq!(child.trace_id, trace_id);
+assert_eq!(child.parent_id, Some(1));
+assert_eq!(child.op, "edge-gw");
 println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 // OTLP child span=2 parent=Some(1)
 ```
@@ -208,31 +287,67 @@ fn deploy_release(name: &str, secret: &str) {
 
 ---
 
-## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` وتوقيع `HMAC-SHA256`
+## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` وتوقيع `Ed25519` فوق `DSSE PAE`
 
-**المشكلة:** نريد بوابة نشر داخل وحدة خاصة (`mod gate`) تستهلك `gate::Draft` وتعيد `gate::Signed` فقط بعد التحقق من توقيع تشفيري حقيقي بمفتاح مثبّت على الخادم، وترفض أي حزمة مزوّرة.
+**المشكلة:** نريد بوابة نشر داخل وحدة خاصة (`mod gate`) تستقبل مفتاح التحقق العام `VerifyingKey` المحقون من سياسة الخادم (بلا أي سرّ مضمّن في الكود)، وتستهلك `gate::Draft` لتعيد `gate::Signed` فقط بعد التحقق الصارم من توقيع `Ed25519` فوق `DSSE PAE`.
 
-**التشبيه:** تشبه **ختم عبور تشفيريًا أحادي الاتجاه**: بمجرد دخول مسودة الحزمة `gate::Draft` إلى `attest` تُستهلك بالقيمة (`self`) وتخرج حزمة موثّقة `gate::Signed` فقط إذا صحّ وسم `HMAC-SHA256` (أو توقيع `Ed25519` في الإنتاج).
+**التشبيه:** تشبه **ختم عبور تشفيريًا أحادي الاتجاه**: بمجرد دخول مسودة الحزمة `gate::Draft` إلى `attest` تُستهلك بالقيمة (`self`) وتخرج حزمة موثّقة `gate::Signed` فقط إذا صحّ توقيع `Ed25519` أمام مفتاح الجذر المحقون في `Verifier::new`.
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
+// [خارجي: يتطلب حزمة ed25519-dalek]
 pub mod gate {
-    use hmac::{digest::KeyInit, Hmac, Mac};
+    use ed25519_dalek::{Signature, VerifyingKey};
+
+    const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AttestationError {
+        InvalidSignature,
+    }
+
     pub struct Draft(pub &'static str);
-    #[derive(Debug)]
+
+    #[derive(Debug, PartialEq, Eq)]
     pub struct Signed(&'static str);
-    pub struct Verifier(&'static [u8]);
-    pub const SERVER: Verifier = Verifier(b"root");
+
+    pub struct Verifier {
+        verifying_key: VerifyingKey,
+    }
+
+    fn encode_dsse_pae(payload: &[u8]) -> Vec<u8> {
+        let mut pae = Vec::new();
+        pae.extend_from_slice(b"DSSEv1 ");
+        pae.extend_from_slice(DSSE_PAYLOAD_TYPE.len().to_string().as_bytes());
+        pae.push(b' ');
+        pae.extend_from_slice(DSSE_PAYLOAD_TYPE.as_bytes());
+        pae.push(b' ');
+        pae.extend_from_slice(payload.len().to_string().as_bytes());
+        pae.push(b' ');
+        pae.extend_from_slice(payload);
+        pae
+    }
+
     impl Verifier {
-        pub fn attest(&self, d: Draft, sig: &[u8]) -> Result<Signed, &'static str> {
-            let m = Hmac::<sha2::Sha256>::new_from_slice(self.0).map_err(|_| "bad key")?;
-            m.chain_update(d.0).verify_slice(sig).map(|()| Signed(d.0)).map_err(|_| "invalid sig")
+        pub fn new(verifying_key: VerifyingKey) -> Self {
+            Self { verifying_key }
+        }
+
+        pub fn attest(
+            &self,
+            draft: Draft,
+            signature: &Signature,
+        ) -> Result<Signed, AttestationError> {
+            let pae = encode_dsse_pae(draft.0.as_bytes());
+            self.verifying_key
+                .verify_strict(&pae, signature)
+                .map_err(|_| AttestationError::InvalidSignature)?;
+            Ok(Signed(draft.0))
         }
     }
 }
 ```
 
-**كيف تمنع وحدة `gate` تزوير `Signed` أو تسريب المفتاح؟** يحتفظ `gate::SERVER` بالمفتاح في حقل خاص وتستهلك `attest(&self, d, sig)` المسودة بالقيمة، ثم تتحقّق `verify_slice(sig)` من وسم `HMAC-SHA256` بزمن ثابت فلا تعيد `Ok(Signed(d.0))` (المغلق بناؤه خارج `gate`) إلا بعد نجاح المصادقة.
+**كيف تمنع وحدة `gate` تزوير `Signed` أو تثبيت مفتاح ضعيف؟** يُحقَن `VerifyingKey` عند الإنشاء عبر `Verifier::new` في حقل خاص دون أي ثابت مفتاح مضمّن في الكود، وتستهلك `attest(&self, draft, signature)` المسودة بالقيمة ثم تتحقّق `verify_strict` من توقيع `Ed25519` فوق `DSSE PAE`؛ فلا تعيد `Ok(Signed(draft.0))` (المغلق بناؤه خارج `gate`) إلا بعد نجاح المصادقة أو تعيد `Err(AttestationError::InvalidSignature)`.
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -297,23 +412,31 @@ println!("{parent}\n{child}");
 <details><summary>الحل المقترح</summary>
 
 ```rust,lib
-pub fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
-    let mut p = hdr.split(':');
-    let v = p.next()?;
-    let sid = p.next()?;
-    let sh = p.next()?;
-    let sm = p.next()?;
-    let is_hex = |s: &str, n| s.len() == n && s.bytes().any(|b| b != b'0')
-        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) {
+pub fn parse_span_link(header: &str) -> Option<(&str, &str, bool)> {
+    let mut parts = header.split(':');
+    let version = parts.next()?;
+    let span_id = parts.next()?;
+    let shard_id = parts.next()?;
+    let sampled_flag = parts.next()?;
+    if parts.next().is_some() || version != "v1" {
         return None;
     }
-    let sampled = match sm {
+    let is_valid_hex = |segment: &str, expected_len: usize| {
+        segment.len() == expected_len
+            && segment.bytes().any(|byte| byte != b'0')
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    };
+    if !is_valid_hex(span_id, 16) || !is_valid_hex(shard_id, 8) {
+        return None;
+    }
+    let sampled = match sampled_flag {
         "1" => true,
         "0" => false,
         _ => return None,
     };
-    Some((sid, sh, sampled))
+    Some((span_id, shard_id, sampled))
 }
 ```
 
@@ -399,61 +522,87 @@ pub mod rel {
 
 **لماذا نختم `BundleState` داخل `mod sealed`؟** يحصر الختم حالات الإصدار داخل الوحدة، ويحمل `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`) فتستحيل صناعتهما من الخارج قبل فحص `BuildPolicy` في الخطوة التالية.
 
-ثانيًا، ننفّذ التحقّق التشفيري في `BuildPolicy` ضد مفتاح مثبَّت لرفض أي حزمة مزوّرة مثل `"backdoor"` (والتنفيذ المختوم الكامل لـ `Artifact` بتوقيع Ed25519 في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) واختبار HMAC-SHA256 في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)):
+ثانيًا، ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق `DSSE PAE` لرفض أي حزمة مزوّرة مثل `"backdoor"` أو محاولة حقن `\0` بين الحقول (والتنفيذ المختوم الكامل لـ `Artifact` و`TrustedRootPolicy` بتوقيع Ed25519 في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) و[`verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs)):
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
-use hmac::{digest::KeyInit, Hmac, Mac};
+// [خارجي: يتطلب حزمة ed25519-dalek]
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
-struct BuildPolicy<'a> {
-    trusted_issuer: &'a str,
-    signing_key: &'a [u8],
+const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicyError {
+    UntrustedIssuer,
+    ForgedAttestation,
 }
 
-fn update_pae(mac: &mut Hmac<sha2::Sha256>, fields: &[&str]) {
-    mac.update(b"DSSEv1-POLICY");
-    mac.update(&(fields.len() as u64).to_be_bytes());
+struct TrustedRootPolicy<'a> {
+    trusted_issuer: &'a str,
+    verifying_key: VerifyingKey,
+}
+
+fn encode_policy_pae(fields: &[&str]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(fields.len() as u64).to_be_bytes());
     for field in fields {
-        mac.update(&(field.len() as u64).to_be_bytes());
-        mac.update(field.as_bytes());
+        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
     }
+    let mut pae = Vec::new();
+    pae.extend_from_slice(b"DSSEv1 ");
+    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.len().to_string().as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(payload.len().to_string().as_bytes());
+    pae.push(b' ');
+    pae.extend_from_slice(&payload);
+    pae
 }
 
 fn verify(
-    policy: &BuildPolicy<'_>,
+    policy: &TrustedRootPolicy<'_>,
     artifact_name: &str,
     issuer: &str,
-    signature: &[u8],
-) -> Result<(), &'static str> {
+    signature: &Signature,
+) -> Result<(), PolicyError> {
     if issuer != policy.trusted_issuer {
-        return Err("untrusted issuer");
+        return Err(PolicyError::UntrustedIssuer);
     }
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key)
-        .map_err(|_| "invalid hmac key length")?;
-    update_pae(&mut mac, &[artifact_name, issuer]);
-    mac.verify_slice(signature)
-        .map_err(|_| "forged SLSA attestation")
+    let pae = encode_policy_pae(&[artifact_name, issuer]);
+    policy
+        .verifying_key
+        .verify_strict(&pae, signature)
+        .map_err(|_| PolicyError::ForgedAttestation)
 }
 
 #[test]
 fn demo_policy() {
-    let policy = BuildPolicy { trusted_issuer: "gha", signing_key: b"root" };
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key).unwrap();
-    update_pae(&mut mac, &["edge-gw", "gha"]);
-    let signature = mac.finalize().into_bytes();
+    let signing_key = SigningKey::from_bytes(&[0x33u8; 32]);
+    let policy = TrustedRootPolicy {
+        trusted_issuer: "gha",
+        verifying_key: signing_key.verifying_key(),
+    };
+    let valid_pae = encode_policy_pae(&["edge-gw", "gha"]);
+    let signature = signing_key.sign(&valid_pae);
 
-    assert!(verify(&policy, "edge-gw", "gha", &signature).is_ok());
-    assert_eq!(verify(&policy, "backdoor", "gha", &signature), Err("forged SLSA attestation"));
+    assert_eq!(verify(&policy, "edge-gw", "gha", &signature), Ok(()));
+    assert_eq!(
+        verify(&policy, "backdoor", "gha", &signature),
+        Err(PolicyError::ForgedAttestation),
+    );
 
     // منع تصادم حقن NUL بين اسم الحزمة والمُصدِر
-    let mut nul_mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key).unwrap();
-    update_pae(&mut nul_mac, &["edge-gw\0gha", ""]);
-    let nul_sig = nul_mac.finalize().into_bytes();
-    assert_eq!(verify(&policy, "edge-gw", "gha", &nul_sig), Err("forged SLSA attestation"));
+    let nul_pae = encode_policy_pae(&["edge-gw\0gha", ""]);
+    let nul_sig = signing_key.sign(&nul_pae);
+    assert_eq!(
+        verify(&policy, "edge-gw", "gha", &nul_sig),
+        Err(PolicyError::ForgedAttestation),
+    );
 }
 ```
 
-**كيف تحمي `BuildPolicy` بوابة النشر؟** تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer`، ثم تؤطّر الحقول بـ `update_pae` (عدد الحقول + طول كل حقل بـ `u64` قبل بايتاته) وتفحص الوسم عبر `verify_slice` بزمن ثابت؛ فتُرفض الحزمة المزوّرة `"backdoor"` وكذلك أي محاولة حقن `\0` بين الحقول بخطأ `"forged SLSA attestation"`.
+**كيف تحمي `TrustedRootPolicy` بوابة النشر؟** تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer` (`PolicyError::UntrustedIssuer`)، ثم تؤطّر الحقول داخل `encode_policy_pae` (عدد الحقول + طول كل حقل بـ `u64` داخل ظرف `DSSE PAE`) وتفحص توقيع `Ed25519` عبر `verify_strict`؛ فتُرفض الحزمة المزوّرة `"backdoor"` وكذلك أي محاولة حقن `\0` بين الحقول بخطأ `PolicyError::ForgedAttestation`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
 - **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).

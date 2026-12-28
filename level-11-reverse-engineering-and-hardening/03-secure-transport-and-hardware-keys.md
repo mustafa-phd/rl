@@ -16,6 +16,12 @@
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VaultError {
+    UnknownSlot,
+    InvalidKeyLength,
+}
+
 struct VaultKeyRef {
     slot_id: u32,
     label: &'static str,
@@ -29,19 +35,19 @@ fn sign(
     vault: &HmacVault,
     key_ref: &VaultKeyRef,
     message: &[u8],
-) -> Result<[u8; 32], &'static str> {
+) -> Result<[u8; 32], VaultError> {
     if key_ref.slot_id != 1 || key_ref.label.is_empty() {
-        return Err("unknown slot");
+        return Err(VaultError::UnknownSlot);
     }
     let mac = Hmac::<sha2::Sha256>::new_from_slice(&vault.secret_key)
-        .map_err(|_| "bad key")?;
+        .map_err(|_| VaultError::InvalidKeyLength)?;
     Ok(mac.chain_update(message).finalize().into_bytes().into())
 }
 
 fn main() {
     let vault = HmacVault { secret_key: [0x42; 32] };
     let key_ref = VaultKeyRef { slot_id: 1, label: "tls" };
-    let tag = sign(&vault, &key_ref, b"msg").unwrap();
+    let tag = sign(&vault, &key_ref, b"msg").expect("valid slot and key");
     println!("len={}", tag.len());
     // len=32
 }
@@ -49,9 +55,11 @@ fn main() {
 
 **كيف يحقّق هذا الفصل ثابت عزل المفتاح العتادي؟** لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`، بل يقتصر على بيانات وصفية غير حساسة (`slot_id` و`label`) تشير إلى موضع المفتاح فقط.
 
-في المقابل يحتفظ `HmacVault` بحقل `secret_key` داخل حدوده ولا يوفّر أي مسار لتصديره؛ فعند استدعاء `sign(&vault, &key_ref, message)` تحسب الخزنة **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` وتعيد الناتج (`32` بايتًا) وحده دون أن يغادر المفتاح الخام الخزنة أبدًا.
+في المقابل يحتفظ `HmacVault` بحقل `secret_key` داخل حدوده ولا يوفّر أي مسار لتصديره؛ فعند استدعاء `sign(&vault, &key_ref, message)` تحسب الخزنة **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` وتعيد الناتج (`32` بايتًا) وحده أو خطأ النطاق `VaultError` دون أن يغادر المفتاح الخام الخزنة أبدًا.
 
 يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD`)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+
+**حدود الملكية مع المستوى 20:** يركّز هذا الدرس (`11.3`) على عزل المفاتيح العتادية (`HSM`/`TPM 2.0`/`PKCS#11`) ودمج `rustls`/`quinn`/`snow` معها، بينما يفصّل [الدرس 20.5: أمان طبقة النقل، التشفير ما بعد الكمّي، والأنفاق المشفّرة](../level-20-network-edge-and-protocols/05-tls-pqc-and-tunnels.md) تفاوض `TLS 1.3` عبر الشبكة والتشفير الهجين ما بعد الكمّي (`Hybrid PQC`) وأنفاق `WireGuard`/`OpenVPN`/`IPsec`/`WARP`.
 
 ---
 
@@ -157,6 +165,12 @@ fn main() {
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VaultError {
+    UnknownSlot,
+    InvalidKeyLength,
+}
+
 struct VaultKeyRef {
     slot_id: u32,
     label: &'static str,
@@ -171,13 +185,13 @@ impl HmacVault {
         &self,
         key_ref: &VaultKeyRef,
         message: &[u8],
-    ) -> Result<Hmac<sha2::Sha256>, &'static str> {
+    ) -> Result<Hmac<sha2::Sha256>, VaultError> {
         if key_ref.slot_id != 1 || key_ref.label.is_empty() {
-            return Err("unknown vault slot");
+            return Err(VaultError::UnknownSlot);
         }
         Hmac::<sha2::Sha256>::new_from_slice(&self.key)
             .map(|mac| mac.chain_update(message))
-            .map_err(|_| "invalid hmac key length")
+            .map_err(|_| VaultError::InvalidKeyLength)
     }
 
     fn verify(&self, key_ref: &VaultKeyRef, message: &[u8], tag: &[u8]) -> bool {
@@ -279,13 +293,19 @@ println!("{ok} | {bad}");
 
 ## تحدي
 
-أضف حدًا أقصى للتوقيعات (`max_ops: u32`) إلى وحدة توقيع تعتمد **`HMAC-SHA256`** لمنع استغلال الـ `HSM` كـ **Signing Oracle** بحيث تُرجع `Err("rate limit exceeded")` عند تجاوز السقف، وتحقّق من نجاح توقيعين وفشل الثالث.
+أضف حدًا أقصى للتوقيعات (`max_ops: u32`) إلى وحدة توقيع تعتمد **`HMAC-SHA256`** لمنع استغلال الـ `HSM` كـ **Signing Oracle** بحيث تُرجع `Err(HsmError::RateLimitExceeded)` عند تجاوز السقف، وتحقّق من نجاح توقيعين وفشل الثالث.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HsmError {
+    RateLimitExceeded,
+    InvalidKeyLength,
+}
 
 struct RateLimitedHsm {
     key: [u8; 32],
@@ -294,13 +314,13 @@ struct RateLimitedHsm {
 }
 
 impl RateLimitedHsm {
-    fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
+    fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], HsmError> {
         if self.ops >= self.max_ops {
-            return Err("rate limit exceeded");
+            return Err(HsmError::RateLimitExceeded);
         }
         self.ops += 1;
         let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
-            .map_err(|_| "invalid hmac key length")?;
+            .map_err(|_| HsmError::InvalidKeyLength)?;
         Ok(mac.chain_update(msg).finalize().into_bytes().into())
     }
 }
@@ -310,12 +330,12 @@ fn enforces_signing_rate_limit() {
     let mut hsm = RateLimitedHsm { key: [0x42; 32], ops: 0, max_ops: 2 };
     assert!(hsm.sign(b"tx-1").is_ok());
     assert!(hsm.sign(b"tx-2").is_ok());
-    assert_eq!(hsm.sign(b"tx-3"), Err("rate limit exceeded"));
+    assert_eq!(hsm.sign(b"tx-3"), Err(HsmError::RateLimitExceeded));
 }
 ```
 
 **لماذا يمنع هذا القيد هجوم Signing Oracle؟**
-تفحص `RateLimitedHsm::sign` السقف `self.ops >= self.max_ops` قبل أي عملية توقيع وتعيد `Err("rate limit exceeded")` فور تجاوزه، ثم ترفع العداد وتحسب وسم `HMAC-SHA256` دون كشف المفتاح. ويثبت اختبار الوحدة `enforces_signing_rate_limit` نجاح أول توقيعين ورفض التوقيع الثالث فور بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
+تفحص `RateLimitedHsm::sign` السقف `self.ops >= self.max_ops` قبل أي عملية توقيع وتعيد `Err(HsmError::RateLimitExceeded)` فور تجاوزه، ثم ترفع العداد وتحسب وسم `HMAC-SHA256` دون كشف المفتاح. ويثبت اختبار الوحدة `enforces_signing_rate_limit` نجاح أول توقيعين ورفض التوقيع الثالث فور بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 </details>
 

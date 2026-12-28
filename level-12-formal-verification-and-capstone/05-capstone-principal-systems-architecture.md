@@ -11,14 +11,21 @@
 **التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة وتطابق وزن الحقيبة تمامًا بلا بايتات زائدة (`split_at_checked(6)` و `rest.len() == payload_len`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if queue.len() >= capacity` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
 
 ```rust
-fn admit_frame(raw: &[u8], queue: &mut Vec<u16>, capacity: usize) -> Result<u16, &'static str> {
-    let (header, rest) = raw.split_at_checked(6).ok_or("truncated")?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdmitError {
+    TruncatedHeader,
+    InvalidFrame,
+    QueueFull,
+}
+
+fn admit_frame(raw: &[u8], queue: &mut Vec<u16>, capacity: usize) -> Result<u16, AdmitError> {
+    let (header, rest) = raw.split_at_checked(6).ok_or(AdmitError::TruncatedHeader)?;
     let payload_len = usize::from(u16::from_be_bytes([header[4], header[5]]));
     if header[0..2] != *b"RL" || rest.len() != payload_len {
-        return Err("invalid_frame");
+        return Err(AdmitError::InvalidFrame);
     }
     if queue.len() >= capacity {
-        return Err("full");
+        return Err(AdmitError::QueueFull);
     }
     let seq = u16::from_be_bytes([header[2], header[3]]);
     queue.push(seq);
@@ -28,13 +35,18 @@ fn admit_frame(raw: &[u8], queue: &mut Vec<u16>, capacity: usize) -> Result<u16,
 fn main() {
     let mut queue = Vec::new();
     // رفض أي بايتات لاحقة زائدة بعد الحمولة المعلنة (منع تهريب الإطارات)
-    assert_eq!(admit_frame(b"RL\x00\x07\x00\x00EXTRA", &mut queue, 1), Err("invalid_frame"));
+    assert_eq!(
+        admit_frame(b"RL\x00\x07\x00\x00EXTRA", &mut queue, 1),
+        Err(AdmitError::InvalidFrame),
+    );
     assert_eq!(admit_frame(b"RL\x00\x07\x00\x00", &mut queue, 1), Ok(7));
-    assert_eq!(admit_frame(b"RL\x00\x08\x00\x00", &mut queue, 1), Err("full"));
+    assert_eq!(admit_frame(b"RL\x00\x08\x00\x00", &mut queue, 1), Err(AdmitError::QueueFull));
 }
 ```
 
-**لماذا نرفض البايتات اللاحقة صراحةً بـ `rest.len() != payload_len`؟** التحقق بـ `rest.get(..payload_len).is_none()` وحده يقبل صمتًا أي بايتات زائدة بعد الحمولة المعلنة فيفتح باب تهريب الإطارات. أما مطابقة الطول التام فترفض البايتات الزائدة فورًا بـ `"invalid_frame"`، ثم يفرض شرط `queue.len() >= capacity` ضغطًا عكسيًا صريحًا (`Err("full")`) ويعيد `Ok(seq)` مباشرةً بعد الإدراج بلا مسار خطأ ميت. والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+**لماذا نرفض البايتات اللاحقة صراحةً بـ `rest.len() != payload_len`؟** التحقق بـ `rest.get(..payload_len).is_none()` وحده يقبل صمتًا أي بايتات زائدة بعد الحمولة المعلنة فيفتح باب تهريب الإطارات.
+
+أما مطابقة الطول التام فترفض البايتات الزائدة فورًا بـ `AdmitError::InvalidFrame`، ثم يفرض شرط `queue.len() >= capacity` ضغطًا عكسيًا صريحًا (`Err(AdmitError::QueueFull)`) ويعيد `Ok(seq)` مباشرةً بعد الإدراج بلا مسار خطأ ميت. والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 
@@ -155,20 +167,35 @@ println!("bounded stack backpressure verified");
 يمثّل المثال التالي نواة الحالة الموحّدة: قفل واحد يحرس قائمة الخانات الحرة والطابور معًا، ويرفض عند الامتلاء دون حجز أي خانة:
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnqueueError {
+    QueueFull,
+    NoFreeSlot,
+}
+
 struct UnifiedState {
     free_slots: Vec<u8>,
     queue: Vec<u8>,
-    cap: usize,
+    capacity: usize,
 }
-fn try_enqueue(state: &std::sync::Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
-    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    if g.queue.len() >= g.cap {
-        return Err("full");
+
+fn try_enqueue(state: &std::sync::Mutex<UnifiedState>, seq: u8) -> Result<(), EnqueueError> {
+    let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.queue.len() >= guard.capacity {
+        return Err(EnqueueError::QueueFull);
     }
-    g.free_slots.pop().ok_or("no_slot").map(|_| g.queue.push(seq))
+    let _slot = guard.free_slots.pop().ok_or(EnqueueError::NoFreeSlot)?;
+    guard.queue.push(seq);
+    Ok(())
 }
-let st = std::sync::Mutex::new(UnifiedState { free_slots: vec![1, 2], queue: vec![], cap: 1 });
-assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
+
+let state = std::sync::Mutex::new(UnifiedState {
+    free_slots: vec![1, 2],
+    queue: Vec::new(),
+    capacity: 1,
+});
+assert_eq!(try_enqueue(&state, 9), Ok(()));
+assert_eq!(try_enqueue(&state, 10), Err(EnqueueError::QueueFull));
 ```
 
 **كيف يمنع هذا الترتيب تجويع الخانات (`Slot Starvation`)؟** تفحص `try_enqueue` سعة الطابور **قبل** سحب أي خانة من `free_slots` داخل القفل الموحّد نفسه، فلا تُحجز أي خانة عند الرفض ويسقط `MutexGuard` فورًا قبل أي `.await`.
@@ -362,6 +389,19 @@ pub mod capstone_gate {
 
     pub const CAPSTONE_DOMAIN: &[u8] = b"capstone-order-v1";
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum GateError {
+        InvalidHmacKey,
+        InvalidOrderTag,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SettlementError {
+        ReplayDetected,
+        AuditLogFull,
+        QuotaExceeded,
+    }
+
     #[derive(ZeroizeOnDrop)]
     pub struct ServerGate {
         key: [u8; 32],
@@ -376,13 +416,13 @@ pub mod capstone_gate {
             &self,
             order: Order<Pending>,
             tag: &[u8],
-        ) -> Result<Order<Authorized>, &'static str> {
+        ) -> Result<Order<Authorized>, GateError> {
             let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
-                .map_err(|_| "invalid hmac key")?;
+                .map_err(|_| GateError::InvalidHmacKey)?;
             mac.update(CAPSTONE_DOMAIN);
             mac.update(&order.seq.to_be_bytes());
             mac.update(&order.amt.to_be_bytes());
-            mac.verify_slice(tag).map_err(|_| "invalid order tag")?;
+            mac.verify_slice(tag).map_err(|_| GateError::InvalidOrderTag)?;
             Ok(Order { seq: order.seq, amt: order.amt, _state: PhantomData })
         }
     }
@@ -400,20 +440,20 @@ pub mod capstone_gate {
             Self { used: 0, limit, last_seq: 0, audit_len: 0, audit_cap }
         }
 
-        pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, &'static str> {
+        pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, SettlementError> {
             let seq = order.seq();
             let amt = order.amt();
             if seq <= self.last_seq {
-                return Err("replay");
+                return Err(SettlementError::ReplayDetected);
             }
             if self.audit_len >= self.audit_cap {
-                return Err("audit_full");
+                return Err(SettlementError::AuditLogFull);
             }
             let next_used = self
                 .used
                 .checked_add(amt)
                 .filter(|&updated| updated <= self.limit)
-                .ok_or("quota")?;
+                .ok_or(SettlementError::QuotaExceeded)?;
             self.used = next_used;
             self.last_seq = seq;
             self.audit_len += 1;
@@ -422,7 +462,9 @@ pub mod capstone_gate {
     }
 }
 
-use capstone_gate::{CAPSTONE_DOMAIN, Order, ServerGate, SettlementCore};
+use capstone_gate::{
+    CAPSTONE_DOMAIN, GateError, Order, ServerGate, SettlementCore, SettlementError,
+};
 use hmac::{digest::KeyInit, Hmac, Mac};
 
 pub fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
@@ -439,29 +481,29 @@ fn verify_capstone_invariants() {
     let gate = ServerGate::new(key);
     let sig = sign_order(&key, 1, 60);
 
-    assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some("invalid order tag"));
-    assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some("invalid order tag"));
+    assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some(GateError::InvalidOrderTag));
+    assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some(GateError::InvalidOrderTag));
 
     let authorized = gate.verify(Order::new(1, 60), &sig).unwrap();
     let mut core = SettlementCore::new(100, 1);
     assert_eq!(core.settle(authorized), Ok(60));
 
     let replay = gate.verify(Order::new(1, 10), &sign_order(&key, 1, 10)).unwrap();
-    assert_eq!(core.settle(replay), Err("replay"));
+    assert_eq!(core.settle(replay), Err(SettlementError::ReplayDetected));
 
     let audit_overflow = gate.verify(Order::new(2, 10), &sign_order(&key, 2, 10)).unwrap();
-    assert_eq!(core.settle(audit_overflow), Err("audit_full"));
+    assert_eq!(core.settle(audit_overflow), Err(SettlementError::AuditLogFull));
 
     let mut tight_core = SettlementCore::new(50, 2);
     let over_quota = gate.verify(Order::new(1, 60), &sig).unwrap();
-    assert_eq!(tight_core.settle(over_quota), Err("quota"));
+    assert_eq!(tight_core.settle(over_quota), Err(SettlementError::QuotaExceeded));
 }
 ```
 
 **لماذا تغلق هذه الوحدة الثغرات المعمارية الأربع معًا؟**
 - **آلة حالة مختومة ومربوطة بالحمولة:** وجود `mod sealed` والحقول الخاصة داخل `pub mod capstone_gate` يجعل بناء `Order<Authorized>` أو تزوير حالة ثالثة مستحيلًا خارجيًا، ويُثبت التأكيد الثابت أن `PhantomData<fn() -> S>` صفري الكلفة.
-- **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` عند الخروج من النطاق، ويربط `HMAC-SHA256` تسمية `CAPSTONE_DOMAIN` مع بايتات `seq` و`amt` بترتيب Big-Endian لمنع تبديل المعاملات.
-- **ذرية التسوية وإغلاق التدقيق على الفشل:** تقرأ `SettlementCore::settle` القيم مباشرةً من `order: Order<Authorized>` وتفحص الرتابة (`"replay"`) وسعة التدقيق (`"audit_full"`) وسقف الحصة (`"quota"`) قبل أي تعديل للحالة، وهو ما يثبته الاختبار `verify_capstone_invariants`.
+- **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` عند الخروج من النطاق، ويربط `HMAC-SHA256` تسمية `CAPSTONE_DOMAIN` مع بايتات `seq` و`amt` بترتيب Big-Endian لمنع تبديل المعاملات (`GateError::InvalidOrderTag`).
+- **ذرية التسوية وإغلاق التدقيق على الفشل:** تقرأ `SettlementCore::settle` القيم مباشرةً من `order: Order<Authorized>` وتفحص الرتابة (`SettlementError::ReplayDetected`) وسعة التدقيق (`SettlementError::AuditLogFull`) وسقف الحصة (`SettlementError::QuotaExceeded`) قبل أي تعديل للحالة، وهو ما يثبته الاختبار `verify_capstone_invariants`.
 </details>
 
 ---

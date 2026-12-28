@@ -101,4 +101,5 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants \
 ## التنقّل
 
 - **المستوى السابق:** [المستوى 11: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد](../level-11-reverse-engineering-and-hardening/README.md)
+- **المستوى التالي:** [المستوى 20: شبكات الحافة وبروتوكولات الإنترنت (`Network Edge & Protocols`)](../level-20-network-edge-and-protocols/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
