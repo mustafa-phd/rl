@@ -521,10 +521,11 @@ class TestRealRepoSmoke(unittest.TestCase):
         from verifier.exercise_checks.starter_tests_fail import (
             verify_exercise_compile_fail_probe_parity,
         )
-        from verifier.exercise_checks.starter_guard_defaults import (
+        from verifier.exercise_checks.exercise_guard_anti import (
             _check_non_exhaustive_enum_guards,
             _check_starter_guard_default_features,
         )
+        from verifier.markdown_checks import verify_opening_fn_main_guard
 
         lessons = verify_course.discover_non_appendix_lessons(REPO_ROOT)
         self.assertGreaterEqual(len(lessons), 80)
@@ -542,7 +543,7 @@ class TestRealRepoSmoke(unittest.TestCase):
             if rel.startswith("level-"):
                 verify_course.verify_concept_first_opening(md_file, text, REPO_ROOT, errors)
                 if rel.split("/")[0] in verify_course.REBUILT_WORKING_OPENING_LEVELS:
-                    verify_course.verify_opening_fn_main_guard(md_file, text, REPO_ROOT, errors)
+                    verify_opening_fn_main_guard(md_file, text, REPO_ROOT, errors)
         self.assertEqual(errors, [])
 
 
