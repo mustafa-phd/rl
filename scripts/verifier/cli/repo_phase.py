@@ -216,6 +216,7 @@ from .scoped_level_phase import (
     _run_scoped_exercise_drills,
     _run_scoped_exercise_static_guards,
     _run_scoped_level06_parity_guards,
+    _run_scoped_lockfile_freshness,
 )
 
 
@@ -230,6 +231,7 @@ def run_scoped_level_phase(
     only_levels: Optional[Set[str]] = None,
 ) -> None:
     """Run level-scoped challenge parity, nav chain, walkthrough, duplicate-block, security, and exercise checks."""
+    _run_scoped_lockfile_freshness(repo_root, errors)
     verify_lesson_challenge_self_spoilers(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_challenge_solution_parity(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import shutil
 import subprocess
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_manifests, snapshot_rel_posix
 
@@ -93,11 +93,14 @@ def _check_single_lockfile_toml(
 def verify_offline_lockfile_drift(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    workspace_roots: Optional[Sequence[str]] = None,
 ) -> None:
     """Detect Cargo.toml vs Cargo.lock drift offline across workspace, capstone, and tool crates."""
     checked_roots: Set[pathlib.Path] = set()
     candidates: List[pathlib.Path] = []
-    for ws_name in RUST_POLICY_WORKSPACE_ROOTS:
+    roots = workspace_roots if workspace_roots is not None else RUST_POLICY_WORKSPACE_ROOTS
+    for ws_name in roots:
         ws_dir = repo_root / ws_name
         if not snapshot_is_dir(ws_dir):
             continue
@@ -130,9 +133,27 @@ def verify_offline_lockfile_drift(
             check=False,
             timeout=30,
         )
-        if proc.returncode != 0 and "needs to be updated" in (proc.stderr or ""):
+        if proc.returncode != 0:
             lock_rel = snapshot_rel_posix(lock_path, repo_root)
-            errors.append(
-                f"{lock_rel}: lockfile-drift lint: Cargo.lock is out of sync with "
-                f"`{snapshot_rel_posix(manifest, repo_root)}` (`cargo metadata --locked --offline`)"
-            )
+            stderr_text = proc.stderr or ""
+            stderr_lower = stderr_text.lower()
+            if (
+                "needs to be updated" in stderr_lower
+                or "cannot update the lock file" in stderr_lower
+            ):
+                errors.append(
+                    f"{lock_rel}: lockfile-drift lint: Cargo.lock is out of sync with "
+                    f"`{snapshot_rel_posix(manifest, repo_root)}` (`cargo metadata --locked --offline`)"
+                )
+            else:
+                first_line = next(
+                    (ln.strip() for ln in stderr_text.splitlines() if ln.strip()),
+                    "",
+                ) or next(
+                    (ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()),
+                    f"exit code {proc.returncode}",
+                )
+                errors.append(
+                    f"{lock_rel}: lockfile-drift lint: `cargo metadata --locked --offline` failed "
+                    f"for `{snapshot_rel_posix(manifest, repo_root)}` ({first_line})"
+                )

@@ -346,7 +346,14 @@ _COMPILE_FAIL_DOC_FENCE_RE = re.compile(
 )
 
 _README_COMPILE_FAIL_NUMERIC_RE = re.compile(
-    r"(?:(?<![\d.])`?(\d+)`?\s+(?:اختبار(?:ات|ًا)?\s+(?:توثيق(?:ية)?\s+)?|حالة\s+)?`?compile_fail`?|`?compile_fail`?\s*\(\s*`?(\d+)`?\s*\))"
+    r"(?:(?<![\d.])`?(\d+)`?\s+(?:اختبار(?:ات|ًا)?\s+(?:توثيق(?:ية)?\s+)?|حالة\s+)?`?compile_fail`?"
+    r"|`?compile_fail`?\s*\(\s*`?(\d+)`?\s*\)"
+    r"|`?compile_fail`?(?:\s+(?:التوثيقية|التوثيق))?\s+الـ\s*`?(\d+)`?(?!\d))"
+)
+
+_CRATE_README_FILE_SUBCOUNT_RE = re.compile(
+    r"`((?:src|tests)/[A-Za-z0-9_/-]+\.rs)`\s*[—–-]\s*(\d+)\s+"
+    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين)"
 )
 
 
@@ -369,16 +376,119 @@ def _check_level_readme_compile_fail_counts(
     lvl_text: str,
     errors: List[str],
 ) -> None:
-    """Validate explicit numeric `compile_fail` doctest counts in `level-NN-*/README.md`,
+    """Validate explicit numeric `compile_fail` doctest counts in `level-NN-*/README.md` or crate READMEs,
     ignoring prose mentions that do not state a numeric count."""
     for line_no, line in strip_fenced_blocks_for_links(lvl_text):
         if "compile_fail" not in line:
             continue
         for m in _README_COMPILE_FAIL_NUMERIC_RE.finditer(line):
-            claimed = int(m.group(1) or m.group(2))
+            claimed = int(m.group(1) or m.group(2) or m.group(3))
             if claimed != actual_cf_count:
                 errors.append(
                     f"{lvl_rel}:{line_no}: exercise-compile-fail-count lint: README claims "
                     f"{claimed} `compile_fail` doctest(s) for '{member}', but `src/` has "
                     f"{actual_cf_count}"
+                )
+
+
+def _check_crate_readme_exercise_counts(
+    member: str,
+    actual_count: int,
+    effective_file_counts: Dict[str, Set[int]],
+    readme_rel: str,
+    readme_text: str,
+    errors: List[str],
+) -> None:
+    """Validate declared total and per-file test counts in `exercises/ex-*/README.md`."""
+    for line_no, line in strip_fenced_blocks_for_links(readme_text):
+        is_heading = bool(re.match(r"^\s*#{1,6}\s+", line))
+        if is_heading and ".rs`" not in line:
+            for count_m in ARABIC_EXERCISE_COUNT_RE.finditer(line):
+                heading_declared = int(count_m.group(1))
+                if heading_declared != actual_count:
+                    errors.append(
+                        f"{readme_rel}:{line_no}: exercise-count lint: heading total for "
+                        f"'{member}' ({heading_declared}) does not match #[test] count on disk "
+                        f"({actual_count})"
+                    )
+
+        checklist_m = CHECKLIST_TOTAL_COUNT_RE.search(line)
+        if checklist_m:
+            checklist_declared = int(checklist_m.group(1))
+            if checklist_declared != actual_count:
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: checklist total for "
+                    f"'{member}' ({checklist_declared}) does not match #[test] count on disk "
+                    f"({actual_count})"
+                )
+
+        sum_m = INLINE_SUM_TOTAL_RE.search(line)
+        if sum_m:
+            sum_declared = int(sum_m.group(1))
+            if sum_declared != actual_count:
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: declared total for "
+                    f"'{member}' ({sum_declared}) does not match #[test] count on disk "
+                    f"({actual_count})"
+                )
+        else:
+            contains_m = INLINE_CONTAINS_TOTAL_RE.search(line)
+            if contains_m:
+                inline_declared = int(contains_m.group(1))
+                if inline_declared != actual_count:
+                    errors.append(
+                        f"{readme_rel}:{line_no}: exercise-count lint: declared body total for "
+                        f"'{member}' ({inline_declared}) does not match #[test] count on disk "
+                        f"({actual_count})"
+                    )
+
+        for unit_int_m in UNIT_INTEGRATION_SUBCOUNT_RE.finditer(line):
+            sub_total = int(unit_int_m.group(1)) + int(unit_int_m.group(2))
+            if sub_total != actual_count:
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                    f"for '{member}' ({unit_int_m.group(1)} + {unit_int_m.group(2)} = {sub_total}) "
+                    f"does not match #[test] count on disk ({actual_count})"
+                )
+
+        if is_heading or checklist_m or member in line:
+            for inner in _extract_parenthetical_groups(line):
+                sub_terms = _parse_plus_subcount_terms(inner)
+                if sub_terms is not None and sum(sub_terms) != actual_count:
+                    expr = " + ".join(str(v) for v in sub_terms)
+                    errors.append(
+                        f"{readme_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                        f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
+                        f"on disk ({actual_count})"
+                    )
+
+        for file_claim_m in FILE_TEST_SUBCOUNT_CLAIM_RE.finditer(line):
+            claimed_crate = file_claim_m.group(3)
+            if claimed_crate is not None and claimed_crate != member:
+                continue
+            rel_path = file_claim_m.group(4)
+            if rel_path not in effective_file_counts:
+                continue
+            claimed_count = int(file_claim_m.group(1) or file_claim_m.group(2))
+            allowed_counts = effective_file_counts[rel_path]
+            if claimed_count not in allowed_counts:
+                expected_display = max(allowed_counts)
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: declared per-file test count "
+                    f"for '{member}/{rel_path}' ({claimed_count}) does not match test count "
+                    f"on disk ({expected_display})"
+                )
+
+        for dash_m in _CRATE_README_FILE_SUBCOUNT_RE.finditer(line):
+            rel_path = dash_m.group(1)
+            if rel_path not in effective_file_counts:
+                continue
+            claimed_count = int(dash_m.group(2))
+            allowed_counts = effective_file_counts[rel_path]
+            if claimed_count not in allowed_counts:
+                expected_display = max(allowed_counts)
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: declared per-file test count "
+                    f"for '{member}/{rel_path}' ({claimed_count}) does not match test count "
+                    f"on disk ({expected_display})"
                 )

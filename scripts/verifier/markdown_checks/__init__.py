@@ -220,7 +220,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_excluded_platform_domains', 'verify_level05_03_regression_guards',
         'verify_level10_parity_guardrails',
     ),
-    '.level10_xdp_mmio_guardrails': ('verify_level10_mmio_bitmask_add_guard',),
+    '.level10_xdp_mmio_guardrails': (
+        'verify_ebpf_unchecked_ctx_data_add_guard',
+        'verify_level10_mmio_bitmask_add_guard',
+    ),
     '.level05_wave2_guards': (
         'verify_256bit_atoms_myth',
         'verify_dataloader_new_caching_myth',

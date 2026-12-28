@@ -15,9 +15,10 @@ from verifier.core import (
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .test_count_helpers import (
-    _check_exercises_readme_count_row, _check_level_readme_compile_fail_counts,
-    _check_level_readme_exercise_counts, _count_crate_compile_fail_doctests,
-    _count_crate_test_functions_by_file, _resolve_effective_file_test_counts,
+    _check_crate_readme_exercise_counts, _check_exercises_readme_count_row,
+    _check_level_readme_compile_fail_counts, _check_level_readme_exercise_counts,
+    _count_crate_compile_fail_doctests, _count_crate_test_functions_by_file,
+    _resolve_effective_file_test_counts,
 )
 
 
@@ -58,10 +59,31 @@ def verify_exercise_test_counts(
             crate_dir, per_file_counts
         )
         actual_count = sum(per_file_counts.values())
+        actual_cf_count = _count_crate_compile_fail_doctests(crate_dir)
 
         if exercises_readme_lines:
             _check_exercises_readme_count_row(
                 member, actual_count, exercises_readme_lines, errors
+            )
+
+        crate_readme = crate_dir / "README.md"
+        if snapshot_is_file(crate_readme):
+            crate_readme_rel = snapshot_rel_posix(crate_readme, repo_root)
+            crate_readme_text = snapshot_read_text(crate_readme)
+            _check_crate_readme_exercise_counts(
+                member,
+                actual_count,
+                effective_file_counts,
+                crate_readme_rel,
+                crate_readme_text,
+                errors,
+            )
+            _check_level_readme_compile_fail_counts(
+                member,
+                actual_cf_count,
+                crate_readme_rel,
+                crate_readme_text,
+                errors,
             )
 
         lvl_m = EX_CRATE_LEVEL_RE.match(member)
@@ -80,7 +102,6 @@ def verify_exercise_test_counts(
             lvl_text,
             errors,
         )
-        actual_cf_count = _count_crate_compile_fail_doctests(crate_dir)
         _check_level_readme_compile_fail_counts(
             member,
             actual_cf_count,
