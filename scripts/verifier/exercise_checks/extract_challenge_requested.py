@@ -8,12 +8,13 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ANTI_SPOILER_EXERCISE_DIR_RE,
     ANTI_SPOILER_LEVEL_DIR_RE,
-    is_fence_close,
-    parse_fence_open,
     extract_fenced_blocks,
 )
 from verifier.rust_audit import classify_block, inspect_exercise_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    get_parsed_markdown_view_for_text, snapshot_iter_rs_files, snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 from .drill_comment_spoilers import (
     extract_free_fn_definitions, extract_impl_method_definitions,
@@ -292,25 +293,11 @@ def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:
     the next `## ` heading, horizontal rule (`---`), or EOF, while ignoring lines inside
     fenced code blocks.
     """
-    lines = text.splitlines()
+    view = get_parsed_markdown_view_for_text(text)
     spans: List[Tuple[int, int]] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     current_start: Optional[int] = None
 
-    for idx, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                in_fence = False
-            continue
-
+    for idx, line in view.non_fenced_lines:
         if current_start is None:
             if _CHALLENGE_HEADING_RE.match(line):
                 current_start = idx
@@ -319,7 +306,7 @@ def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:
             current_start = idx if _CHALLENGE_HEADING_RE.match(line) else None
 
     if current_start is not None:
-        spans.append((current_start, len(lines) + 1))
+        spans.append((current_start, len(view.lines) + 1))
     return spans
 
 

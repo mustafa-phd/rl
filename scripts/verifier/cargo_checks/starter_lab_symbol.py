@@ -8,14 +8,14 @@ from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
     BLOCKQUOTE_PREFIX_RE, DETAILS_OPEN_TAG_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE,
     MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE,
-    is_fence_close, parse_fence_open, extract_fenced_blocks, strip_fenced_blocks_for_links,
+    extract_fenced_blocks, strip_fenced_blocks_for_links,
     DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import (
-    TOMLDecodeError, load_manifest,
+    TOMLDecodeError, get_parsed_markdown_view_for_text, load_manifest,
     get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files,
     snapshot_read_text, snapshot_resolved_root, snapshot_rel_posix
 )
@@ -155,30 +155,14 @@ def verify_exercise_readme_symbol_parity(
 def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
     """Collect Rust identifiers and macros defined inside a lesson's own fenced `rust` blocks."""
     symbols: Set[str] = set()
-    in_rust = False
-    fence_char = ""
-    fence_len = 0
-    buf: List[str] = []
-    for raw_line in text.splitlines():
-        if not in_rust:
-            opened = parse_fence_open(raw_line)
-            if opened is not None:
-                fc, fl, info = opened
-                tokens = info.strip().split()
-                if tokens and tokens[0] == "rust":
-                    in_rust = True
-                    fence_char, fence_len = fc, fl
-                    buf = []
-        else:
-            if is_fence_close(raw_line, fence_char, fence_len):
-                masked = lex_rust2024_via_audit("\n".join(buf)).masked_code
-                symbols.update(RUST_IDENT_WORD_RE.findall(masked))
-                for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
-                    symbols.add(f"{macro_name}!")
-                in_rust = False
-                buf = []
-            else:
-                buf.append(raw_line)
+    view = get_parsed_markdown_view_for_text(text)
+    for _start, _fl, info, body, _end in view.raw_fenced_blocks:
+        tokens = info.strip().split()
+        if tokens and tokens[0] == "rust":
+            masked = lex_rust2024_via_audit(body.rstrip("\r\n")).masked_code
+            symbols.update(RUST_IDENT_WORD_RE.findall(masked))
+            for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
+                symbols.add(f"{macro_name}!")
     return symbols
 
 
@@ -417,22 +401,13 @@ _DETAILS_OPEN_TAG_RE = DETAILS_OPEN_TAG_RE
 
 def _details_disclosure_lines(text: str) -> Set[int]:
     """Return 1-based line numbers inside `<details>...</details>` blocks (fence-aware, nested)."""
+    view = get_parsed_markdown_view_for_text(text)
+    non_fenced_map = dict(view.non_fenced_lines)
     lines_in_details: Set[int] = set()
     depth = 0
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        if in_fence:
-            if depth > 0:
-                lines_in_details.add(line_no)
-            if is_fence_close(raw_line, fence_char, fence_len):
-                in_fence = False
-            continue
-        opened = parse_fence_open(raw_line)
-        if opened is not None:
-            fence_char, fence_len, _ = opened
-            in_fence = True
+    for line_no in range(1, len(view.lines) + 1):
+        raw_line = non_fenced_map.get(line_no)
+        if raw_line is None:
             if depth > 0:
                 lines_in_details.add(line_no)
             continue

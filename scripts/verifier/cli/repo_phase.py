@@ -29,6 +29,7 @@ from verifier.cargo_checks import (
     verify_exercise_readme_symbol_parity,
     verify_ffi_c_interop_crates,
     verify_manifest_split_debuginfo,
+    verify_mini_cms_starter_parity,
     verify_protocol_struct_encapsulation,
     verify_rust_block,
     verify_workflow_policy,
@@ -508,9 +509,7 @@ def run_repo_wide_phase(
     verify_examples_readme_inventory(repo_root, errors)
     verify_examples_reverse_pub_mod_coverage(repo_root, errors)
     verify_examples_lesson_range_parity(repo_root, errors)
-    verify_examples_readme_symbol_parity(
-        repo_root, errors, example_symbols_cache=example_symbol_cache
-    )
+    verify_examples_readme_symbol_parity(repo_root, errors, example_symbols_cache=example_symbol_cache)
     verify_workspace_primitive_coverage(repo_root, errors)
     verify_authority_primitives_boundaries(repo_root, errors)
     verify_canonical_auth_ownership(repo_root, errors)
@@ -543,6 +542,7 @@ def run_repo_wide_phase(
     verify_level08_level12_repo_regression_guards(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
     verify_ci_capstone_parity(repo_root, errors)
+    verify_mini_cms_starter_parity(repo_root, errors)
     verify_ffi_c_interop_crates(repo_root, errors)
     verify_ci_exercise_loom_parity(repo_root, errors)
     verify_ci_shared_crate_parity(repo_root, errors)

@@ -13,6 +13,7 @@ from verifier.snapshot import RUST_WORKSPACE_ROOTS, RepoSnapshot, get_active_sna
 from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
 )
+from .check_profiles import mask_typestate_allow_lines, resolve_rs_batch_checks, resolve_snippet_batch_checks
 from .close_snapshot_audit import (
     _decode_item_symbols, _decode_lex_result, _decode_symbol_index,
     run_ex_guard_audit_batch,
@@ -370,7 +371,6 @@ def _build_rs_batch_requests(
 ) -> Tuple[List[Dict[str, object]], Dict[Tuple[str, Optional[str]], Tuple[str, str]]]:
     requests: List[Dict[str, object]] = []
     seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
-    rs_checks = list(_RS_BATCH_CHECKS)
     for rs_path in snap.rs_files:
         text = snap.read_text(rs_path)
         canon = _canonical_cache_key(text)
@@ -380,6 +380,7 @@ def _build_rs_batch_requests(
             continue
         req_id = f"rs:{len(requests)}"
         seen_entries[entry_key] = (req_id, text)
+        rs_checks = resolve_rs_batch_checks(snap.rel_posix(rs_path), cid, text, _RS_BATCH_CHECKS)
         req: Dict[str, object] = {
             "id": req_id,
             "source": text,
@@ -393,6 +394,18 @@ def _build_rs_batch_requests(
         if cid is not None:
             req["crate_id"] = cid
         requests.append(req)
+        if "typestate" in rs_checks and (masked_text := mask_typestate_allow_lines(text)) is not None:
+            masked_key = (_canonical_cache_key(masked_text), cid)
+            if masked_key not in seen_entries:
+                m_req_id = f"rs:{len(requests)}"
+                seen_entries[masked_key] = (m_req_id, masked_text)
+                m_req: Dict[str, object] = {
+                    "id": m_req_id, "source": masked_text, "checks": ["typestate"],
+                    "options": {"require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": True},
+                }
+                if cid is not None:
+                    m_req["crate_id"] = cid
+                requests.append(m_req)
     return requests, seen_entries
 
 
@@ -501,10 +514,6 @@ def prewarm_snapshot_snippets(
     sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
     sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
 
-    checks = ["lex", "exercise_inspect", "symbol_index"]
-    if include_security_checks:
-        checks.extend(_SNIPPET_SECURITY_CHECKS)
-
     snip_requests: List[Dict[str, object]] = []
     seen: Dict[str, Tuple[str, str]] = {}
     for snip in snippets:
@@ -522,11 +531,14 @@ def prewarm_snapshot_snippets(
             continue
         req_id = f"snip:{len(snip_requests)}"
         seen[canon] = (req_id, snip)
+        snip_checks = resolve_snippet_batch_checks(
+            snip, _SNIPPET_SECURITY_CHECKS, include_security_checks=include_security_checks
+        )
         snip_requests.append(
             {
                 "id": req_id,
                 "source": snip,
-                "checks": checks,
+                "checks": snip_checks,
                 "options": {
                     "require_inline_mod": True,
                     "check_sealed_unit_markers": True,
@@ -556,6 +568,7 @@ def prewarm_snapshot_snippets(
                 _canonical_cache_key(decoded_lex.masked_code),
                 _make_masked_self_lex(decoded_lex),
             )
+            _populate_comment_stripped_lex_cache(snip, decoded_lex, lex_cache)
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
             insp_cache[canon] = raw_insp

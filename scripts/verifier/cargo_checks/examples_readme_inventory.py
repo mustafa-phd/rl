@@ -6,12 +6,12 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    MARKDOWN_TABLE_SEP_RE, is_fence_close, parse_fence_open, parse_workspace_members,
+    MARKDOWN_TABLE_SEP_RE, parse_workspace_members,
     strip_fenced_blocks_for_links,
     BACKTICK_SLUG_RE,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text
 
 from .catalog_parity import (
     verify_examples_lesson_range_parity, verify_examples_reverse_pub_mod_coverage,
@@ -329,30 +329,12 @@ _LESSON_CONST_VAL_RE = re.compile(
 
 
 def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
-    blocks: List[Tuple[int, str]] = []
-    in_rust = False
-    fence_char = ""
-    fence_len = 0
-    start_line = 0
-    buf: List[str] = []
-    for idx, raw_line in enumerate(text.splitlines(), 1):
-        if not in_rust:
-            opened = parse_fence_open(raw_line)
-            if opened is not None:
-                fc, fl, info = opened
-                if is_rust_fence_info(info):
-                    in_rust = True
-                    fence_char, fence_len = fc, fl
-                    start_line = idx
-                    buf = []
-        else:
-            if is_fence_close(raw_line, fence_char, fence_len):
-                blocks.append((start_line, "\n".join(buf)))
-                in_rust = False
-                buf = []
-            else:
-                buf.append(raw_line)
-    return blocks
+    view = get_parsed_markdown_view_for_text(text)
+    return [
+        (start_line, body.rstrip("\r\n"))
+        for start_line, _fl, info, body, _end_line in view.raw_fenced_blocks
+        if is_rust_fence_info(info)
+    ]
 
 
 _JWT_ATTACK_ALG_NONE_RE = re.compile(r"\balg\s*:\s*none\b", re.IGNORECASE)

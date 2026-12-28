@@ -44,21 +44,32 @@ def _run_batch_stdin_shard(
     return out
 
 
+def _request_weight(req: Mapping[str, object]) -> int:
+    """Estimate audit CPU weight from source byte length and requested check count."""
+    src = req.get("source")
+    src_len = len(src) if isinstance(src, str) else 256
+    checks = req.get("checks")
+    check_count = len(checks) if isinstance(checks, (list, tuple)) else 1
+    return max(1, src_len) * max(1, check_count)
+
+
 def _shard_requests_by_crate(
     requests: Sequence[Mapping[str, object]],
     workers: int,
 ) -> List[List[Mapping[str, object]]]:
     groups: Dict[object, List[Mapping[str, object]]] = {}
+    group_weights: Dict[object, int] = {}
     for req in requests:
         cid = req.get("crate_id")
         key = cid if cid is not None else id(req)
         groups.setdefault(key, []).append(req)
+        group_weights[key] = group_weights.get(key, 0) + _request_weight(req)
     shards: List[List[Mapping[str, object]]] = [[] for _ in range(workers)]
     loads = [0] * workers
-    for grp in sorted(groups.values(), key=len, reverse=True):
+    for key in sorted(groups, key=lambda k: (group_weights[k], len(groups[k])), reverse=True):
         idx = min(range(workers), key=loads.__getitem__)
-        shards[idx].extend(grp)
-        loads[idx] += len(grp)
+        shards[idx].extend(groups[key])
+        loads[idx] += group_weights[key]
     return [s for s in shards if s]
 
 

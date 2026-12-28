@@ -9,8 +9,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import (
     ARABIC_CHAR_RE,
     REBUILT_WORKING_OPENING_LEVELS,
-    is_fence_close,
-    parse_fence_open,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
@@ -24,7 +22,7 @@ from .bincode_ban_markdown import (
 from .level01_02_pedagogy_tables import (
     OPENING_FN_MAIN_MAX_LINES, PEDAGOGY_TABLES,
 )
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 
 def _scan_pedagogical_document(
@@ -39,56 +37,39 @@ def _scan_pedagogical_document(
     """Scan a lesson into Rust code blocks, prose lines, heading line map, and println prose line."""
     heading_lines: Dict[str, Optional[int]] = {k: None for k in (spec.headings if spec else {})}
     println_prose_line: Optional[int] = None
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    fence_is_rust = False
-    fence_info = ""
-    fence_start_line = 0
-    fence_body: List[str] = []
     rust_blocks: List[Tuple[int, str, bool, str]] = []
     prose_lines: List[Tuple[int, str]] = []
-    in_predict_section = False
+    view = get_parsed_markdown_view_for_text("\n".join(lines))
+    predict_transitions: List[Tuple[int, bool]] = []
 
-    for line_no, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, info = opened
-                in_fence = True
-                fence_is_rust = is_rust_fence_info(info)
-                fence_info = info
-                fence_start_line = line_no
-                fence_body = []
-                continue
-            if spec is not None:
-                if line.startswith("##"):
-                    if _PREDICT_OUTPUT_HEADING_RE.match(line):
-                        in_predict_section = True
-                    elif line.startswith("## "):
-                        in_predict_section = False
-                if (
-                    spec.require_println_prose_before_code
-                    and println_prose_line is None
-                    and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
-                ):
-                    println_prose_line = line_no
-                for key, pattern in spec.headings.items():
-                    if heading_lines[key] is None and pattern.match(line):
-                        heading_lines[key] = line_no
-                prose_lines.append((line_no, line))
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                if fence_is_rust:
-                    rust_blocks.append(
-                        (fence_start_line, "\n".join(fence_body), in_predict_section, fence_info)
-                    )
-                in_fence = False
-                fence_is_rust = False
-                fence_info = ""
-                fence_body = []
-                continue
-            fence_body.append(line)
+    if spec is not None:
+        for line_no, line in view.non_fenced_lines:
+            if line.startswith("##"):
+                if _PREDICT_OUTPUT_HEADING_RE.match(line):
+                    predict_transitions.append((line_no, True))
+                elif line.startswith("## "):
+                    predict_transitions.append((line_no, False))
+            if (
+                spec.require_println_prose_before_code
+                and println_prose_line is None
+                and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
+            ):
+                println_prose_line = line_no
+            for key, pattern in spec.headings.items():
+                if heading_lines[key] is None and pattern.match(line):
+                    heading_lines[key] = line_no
+            prose_lines.append((line_no, line))
+
+    for start_line, _fence_len, info, body, _end_line in view.raw_fenced_blocks:
+        if not is_rust_fence_info(info):
+            continue
+        in_predict = False
+        for t_line, t_state in predict_transitions:
+            if t_line < start_line:
+                in_predict = t_state
+            else:
+                break
+        rust_blocks.append((start_line, "\n".join(body.splitlines()), in_predict, info))
 
     return rust_blocks, prose_lines, heading_lines, println_prose_line
 

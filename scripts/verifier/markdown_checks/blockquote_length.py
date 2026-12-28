@@ -14,11 +14,11 @@ from verifier.core import (
     DEFAULT_POST_TABLE_MIN_SHARED_TOKENS, DEFAULT_POST_TABLE_OVERLAP_THRESHOLD,
     HTML_WRAPPER_LINE_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
     MARKDOWN_TABLE_SEP_RE, OVERLAP_STOPWORDS, OVERLAP_TOKEN_RE, flush_block_buffer,
-    is_fence_close, parse_fence_open, strip_fenced_blocks_for_links,
+    strip_fenced_blocks_for_links,
 )
 
 from .adjacent_fenced_blocks import _course_doc_label, _is_lesson_file
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 
 def verify_blockquote_length(
@@ -39,99 +39,80 @@ def verify_blockquote_length(
         return
     rel_posix = rel.as_posix()
 
-    block_parts: List[str] = []
-    block_start_line: Optional[int] = None
-    block_end_line: Optional[int] = None
+    bq_groups: List[List[tuple[int, str, str]]] = []
+    cur_group: List[tuple[int, str, str]] = []
     prev_bq_line: Optional[int] = None
-    in_quoted_fence = False
-    q_fence_char = ""
-    q_fence_len = 0
 
-    def _emit_blockquote(parts: List[str]) -> None:
-        if max_block_chars <= 0 or block_start_line is None or block_end_line is None:
-            return
-        joined = " ".join(parts)
-        if len(joined) > max_block_chars:
-            loc = (
-                f"{rel_posix}:{block_start_line}"
-                if block_start_line == block_end_line
-                else f"{rel_posix}:{block_start_line}-{block_end_line}"
-            )
-            errors.append(
-                f"{loc}: {label} blockquote block has {len(joined)} chars "
-                f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
-                "callout or convert into structured bullets or a compact table"
-            )
-
-    def _reset_blockquote() -> None:
-        nonlocal block_start_line, block_end_line, in_quoted_fence, q_fence_char, q_fence_len
-        flush_block_buffer(block_parts, _emit_blockquote)
-        block_start_line = None
-        block_end_line = None
-        in_quoted_fence = False
-        q_fence_char = ""
-        q_fence_len = 0
-
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
         stripped = raw_line.strip()
         if not stripped.startswith(">"):
-            _reset_blockquote()
+            if cur_group:
+                bq_groups.append(cur_group)
+                cur_group = []
             prev_bq_line = None
             continue
-
-        if prev_bq_line is not None and line_no != prev_bq_line + 1:
-            _reset_blockquote()
+        if prev_bq_line is not None and line_no != prev_bq_line + 1 and cur_group:
+            bq_groups.append(cur_group)
+            cur_group = []
         prev_bq_line = line_no
+        cur_group.append((line_no, raw_line, BLOCKQUOTE_PREFIX_RE.sub("", raw_line)))
+    if cur_group:
+        bq_groups.append(cur_group)
 
-        inner = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
-        inner_stripped = inner.strip()
+    for group in bq_groups:
+        block_parts: List[str] = []
+        block_start_line: Optional[int] = None
+        block_end_line: Optional[int] = None
+        inner_view = get_parsed_markdown_view_for_text("\n".join(item[2] for item in group))
+        for inner_idx, inner in inner_view.non_fenced_lines:
+            line_no, raw_line, _ = group[inner_idx - 1]
+            inner_stripped = inner.strip()
+            if not inner_stripped:
+                continue
+            if (
+                "**المصادر:**" in raw_line
+                or inner_stripped.startswith("|")
+                or MARKDOWN_HEADING_RE.match(inner_stripped)
+                or MARKDOWN_HR_RE.match(inner_stripped)
+                or HTML_WRAPPER_LINE_RE.match(inner)
+            ):
+                continue
+            if MARKDOWN_LIST_ITEM_RE.match(inner):
+                if max_bullet_chars > 0 and len(raw_line) > max_bullet_chars:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: {label} quoted bullet has {len(raw_line)} chars "
+                        f"(exceeds len guardrail limit of {max_bullet_chars} chars); convert to "
+                        "unquoted structured bullets or split into concise items"
+                    )
+            else:
+                if max_line_chars > 0 and len(raw_line) > max_line_chars:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: {label} blockquote line has {len(raw_line)} chars "
+                        f"(exceeds len guardrail limit of {max_line_chars} chars); tighten callout "
+                        "or convert multi-point note to bullets or a table"
+                    )
+            if block_start_line is None:
+                block_start_line = line_no
+            block_end_line = line_no
+            block_parts.append(inner_stripped)
 
-        if in_quoted_fence:
-            if is_fence_close(inner, q_fence_char, q_fence_len):
-                in_quoted_fence = False
-                q_fence_char = ""
-                q_fence_len = 0
-            continue
-
-        opened = parse_fence_open(inner)
-        if opened is not None:
-            q_fence_char, q_fence_len, _ = opened
-            in_quoted_fence = True
-            continue
-
-        if not inner_stripped:
-            continue
-
-        if (
-            "**المصادر:**" in raw_line
-            or inner_stripped.startswith("|")
-            or MARKDOWN_HEADING_RE.match(inner_stripped)
-            or MARKDOWN_HR_RE.match(inner_stripped)
-            or HTML_WRAPPER_LINE_RE.match(inner)
-        ):
-            continue
-
-        if MARKDOWN_LIST_ITEM_RE.match(inner):
-            if max_bullet_chars > 0 and len(raw_line) > max_bullet_chars:
-                errors.append(
-                    f"{rel_posix}:{line_no}: {label} quoted bullet has {len(raw_line)} chars "
-                    f"(exceeds len guardrail limit of {max_bullet_chars} chars); convert to "
-                    "unquoted structured bullets or split into concise items"
+        def _emit_blockquote(parts: List[str]) -> None:
+            if max_block_chars <= 0 or block_start_line is None or block_end_line is None:
+                return
+            joined = " ".join(parts)
+            if len(joined) > max_block_chars:
+                loc = (
+                    f"{rel_posix}:{block_start_line}"
+                    if block_start_line == block_end_line
+                    else f"{rel_posix}:{block_start_line}-{block_end_line}"
                 )
-        else:
-            if max_line_chars > 0 and len(raw_line) > max_line_chars:
                 errors.append(
-                    f"{rel_posix}:{line_no}: {label} blockquote line has {len(raw_line)} chars "
-                    f"(exceeds len guardrail limit of {max_line_chars} chars); tighten callout "
-                    "or convert multi-point note to bullets or a table"
+                    f"{loc}: {label} blockquote block has {len(joined)} chars "
+                    f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
+                    "callout or convert into structured bullets or a compact table"
                 )
 
-        if block_start_line is None:
-            block_start_line = line_no
-        block_end_line = line_no
-        block_parts.append(inner_stripped)
-
-    _reset_blockquote()
+        flush_block_buffer(block_parts, _emit_blockquote)
 
 
 def verify_closing_takeaway_length(
@@ -261,26 +242,11 @@ def verify_heading_table_spacing(
 ) -> None:
     """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
     rel_posix = snapshot_rel_posix(file_path, repo_root)
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     prev_was_heading = False
     prev_line_no = 0
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        if not in_fence:
-            opened = parse_fence_open(raw_line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                prev_was_heading = False
-                continue
-        else:
-            if is_fence_close(raw_line, fence_char, fence_len):
-                in_fence = False
-                prev_was_heading = False
-            continue
+    for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
         stripped = raw_line.lstrip()
-        if prev_was_heading and stripped.startswith("|"):
+        if prev_was_heading and line_no == prev_line_no + 1 and stripped.startswith("|"):
             errors.append(
                 f"{rel_posix}:{prev_line_no}-{line_no}: Markdown heading is immediately followed "
                 "by a pipe-delimited table row with zero blank lines; insert a blank line between them"

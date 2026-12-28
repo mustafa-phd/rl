@@ -36,7 +36,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.lex_rust2024_via': (
         '_audit_ast_checks_standalone', '_filter_cached_findings',
         '_inspect_exercise_standalone', '_symbol_index_standalone', 'audit_ast_checks_via_audit',
-        'count_inline_cfg_test_lines_via_audit', 'get_cfg_test_spans_via_audit',
+        'cache_line_masked_lex', 'count_inline_cfg_test_lines_via_audit', 'get_cfg_test_spans_via_audit',
         'get_rust_crate_attrs', 'get_rust_symbol_index', 'inspect_exercise_via_audit',
         'lex_rust2024_via_audit', 'strip_cfg_test_via_audit', 'symbol_index_via_audit',
     ),
@@ -56,7 +56,7 @@ __all__ = [
     'RustCommentSpan', 'RustConstSymbol', 'RustCrateAttrs', 'RustEnumSymbol', 'RustFnSymbol',
     'RustImplSymbol', 'RustLexResult', 'RustMacroSymbol', 'RustModSymbol', 'RustStructField',
     'RustStructSymbol', 'RustSymbolIndex', 'RustTraitSymbol', 'RustTypeAliasSymbol',
-    'RustUseSymbol', 'audit_ast_checks_via_audit', 'classify_block', 'close_all_audit_workers',
+    'RustUseSymbol', 'audit_ast_checks_via_audit', 'cache_line_masked_lex', 'classify_block', 'close_all_audit_workers',
     'close_snapshot_audit_worker', 'collect_rust_literal_ranges', 'compute_line_ranges',
     'count_inline_cfg_test_lines_via_audit', 'crate_id_for_rs_path',
     'extract_block_expected_error_codes', 'extract_brace_body', 'extract_fn_body',

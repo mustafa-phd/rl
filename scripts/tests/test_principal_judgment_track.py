@@ -17,18 +17,26 @@ from verifier.cargo_checks.starter_lab_symbol import (
     verify_challenge_details_starter_fn_leaks,
     verify_starter_lab_symbol_parity,
 )
+from verifier.core import extract_fenced_blocks
 from verifier.markdown_checks import (
+    verify_bibliography_parity,
     verify_companion_crate_links,
     verify_concept_first_opening,
     verify_core_snippet_line_cap,
     verify_curriculum_pedagogy,
     verify_first_use_term_glossing,
+    verify_index_and_manifest_parity,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
     verify_main_body_table_lead_ins,
     verify_per_section_four_step_flow,
     verify_post_code_walkthroughs,
     verify_source_urls,
     verify_walkthrough_identifier_parity,
+)
+from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit.crate_id_for import (
+    _SNAPSHOT_RS_BATCH_DONE,
+    prewarm_snapshot_snippets,
 )
 from verifier.snapshot import (
     RepoSnapshot,
@@ -226,6 +234,19 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
                 md for md in snap.lesson_files if md.relative_to(REPO_ROOT).parts[0] == "principal-judgment"
             ]
             self.assertEqual(len(pj_lessons), 8)
+            pj_snippets = [
+                b.body
+                for md in pj_lessons
+                for b in extract_fenced_blocks(md, snap.read_text(md), repo_root=REPO_ROOT)
+                if is_rust_fence_info(b.info)
+            ]
+            prewarm_snapshot_snippets(
+                snap,
+                pj_snippets,
+                include_security_checks=True,
+                include_rs_files=False,
+            )
+            _SNAPSHOT_RS_BATCH_DONE.add(snap)
             for md in pj_lessons:
                 text = snap.read_text(md)
                 verify_curriculum_pedagogy(md, text, REPO_ROOT, errors)
@@ -240,9 +261,58 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
                 verify_source_urls(md, text, REPO_ROOT, errors)
                 verify_starter_lab_symbol_parity(md, text, REPO_ROOT, errors)
 
+            verify_index_and_manifest_parity(REPO_ROOT, errors)
+            verify_bibliography_parity(REPO_ROOT, errors)
             postmortem_text = snap.read_text(REPO_ROOT / "principal-judgment" / "04-incident-postmortem.md")
             self.assertNotIn("fn backoff_ms", postmortem_text)
         self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_bibliography_parity_rejects_missing_url_and_untrusted_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text("https://doc.rust-lang.org/book/\n", encoding="utf-8")
+            lvl_lesson = root / "level-01-foundations" / "01-intro.md"
+            lvl_lesson.parent.mkdir(parents=True)
+            lvl_lesson.write_text(
+                "# مقدمة\n\n**المصادر:** [Missing Spec](https://example.org/missing-spec)\n",
+                encoding="utf-8",
+            )
+            pj_lesson = root / "principal-judgment" / "01-adr.md"
+            pj_lesson.parent.mkdir(parents=True)
+            pj_lesson.write_text(
+                "# كتابة ADR\n\n**المصادر:** [Bad Mirror](https://practice-rust.beatai.org/ch01)\n",
+                encoding="utf-8",
+            )
+            errors: List[str] = []
+            verify_bibliography_parity(root, errors)
+            self.assertTrue(
+                any("https://example.org/missing-spec" in e and "missing from مصادر.txt" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("practice-rust.beatai.org" in e and "untrusted mirror domain" in e for e in errors),
+                errors,
+            )
+
+    def test_index_and_manifest_parity_rejects_mismatched_principal_judgment_link_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pj_dir = root / "principal-judgment"
+            pj_dir.mkdir(parents=True)
+            (pj_dir / "01-adr-writing.md").write_text(
+                "# كتابة سجلات القرارات المعمارية ADR\n",
+                encoding="utf-8",
+            )
+            (pj_dir / "README.md").write_text(
+                "# المسار\n\n- [عنوان مختلف تمامًا عن الدرس](01-adr-writing.md)\n",
+                encoding="utf-8",
+            )
+            errors: List[str] = []
+            verify_index_and_manifest_parity(root, errors)
+            self.assertTrue(
+                any("principal-judgment/README.md" in e and "01-adr-writing.md" in e for e in errors),
+                errors,
+            )
 
 
 if __name__ == "__main__":

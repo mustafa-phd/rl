@@ -10,13 +10,12 @@ from verifier.core import (
     BLOCKQUOTE_PREFIX_RE, INLINE_CODE_RE, MIN_LEVEL12_DOCKER_RUST_VERSION,
     REQUIRED_WORKSPACE_EDITION, REQUIRED_WORKSPACE_RESOLVER, REQUIRED_WORKSPACE_RUST_VERSION,
     RUST_BOOKWORM_IMAGE_RE, RUST_DOCKER_IMAGE_OVERRIDE_RE, ZEROIZE_REQUIRED_CRYPTO_CRATES,
-    is_fence_close, parse_fence_open,
 )
 from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_iter_manifests,
-    snapshot_read_text, snapshot_rel_posix,
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, load_manifest,
+    snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix,
 )
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
@@ -38,31 +37,20 @@ def verify_workspace_cargo_commands(
         return
 
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    lines = text.splitlines()
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    fence_is_shell = False
-    cwd_ws: Optional[str] = None
-    buf = ""
-    buf_start_line = 0
-
-    for line_no, raw_line in enumerate(lines, start=1):
-        bq_stripped = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
-        if in_fence:
-            if is_fence_close(bq_stripped, fence_char, fence_len):
-                if fence_is_shell and buf:
-                    _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
-                    buf = ""
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-                fence_is_shell = False
-                cwd_ws = None
-                continue
-            if not fence_is_shell:
-                continue
-            stripped = bq_stripped.rstrip()
+    view = get_parsed_markdown_view(file_path, text)
+    if any(line.lstrip().startswith(">") and ("```" in line or "~~~" in line) for _, line in view.non_fenced_lines):
+        bq_text = "\n".join(BLOCKQUOTE_PREFIX_RE.sub("", ln) for ln in view.lines)
+        view = get_parsed_markdown_view(pathlib.Path(f"{file_path}.bq"), bq_text)
+    for start_line, _fl, info, body, _end_line in view.raw_fenced_blocks:
+        lang = info.strip().split()[0].lower() if info.strip() else ""
+        if lang in NON_SHELL_FENCE_LANGS or "cargo" not in body:
+            continue
+        cwd_ws: Optional[str] = None
+        buf = ""
+        buf_start_line = 0
+        for offset, line in enumerate(body.splitlines(), start=1):
+            line_no = start_line + offset
+            stripped = line.rstrip()
             if not buf:
                 buf_start_line = line_no
             if stripped.endswith("\\"):
@@ -71,18 +59,11 @@ def verify_workspace_cargo_commands(
                 buf += stripped
                 cwd_ws = _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
                 buf = ""
+        if buf:
+            _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
+    for line_no, raw_line in view.non_fenced_lines:
+        if "cargo" not in raw_line:
             continue
-
-        opened = parse_fence_open(bq_stripped)
-        if opened is not None:
-            in_fence = True
-            fence_char, fence_len, info = opened
-            lang = info.strip().split()[0].lower() if info.strip() else ""
-            fence_is_shell = lang not in NON_SHELL_FENCE_LANGS
-            cwd_ws = None
-            buf = ""
-            continue
-
         for m in INLINE_CODE_RE.finditer(raw_line):
             span = m.group(0).strip("`")
             if "cargo" in span:

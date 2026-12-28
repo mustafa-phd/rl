@@ -10,10 +10,10 @@ from verifier.core import (
     DEFAULT_MAX_RUST_LINE_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES, HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE, MARKDOWN_TABLE_SEP_RE, REBUILT_STRICT_RUST_LINE_LEVELS,
-    STRICT_MAX_RUST_LINE_CHARS, is_fence_close, parse_fence_open, strip_leading_rust_attrs,
+    STRICT_MAX_RUST_LINE_CHARS, strip_leading_rust_attrs,
 )
 from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 
 def verify_rust_block_length(
@@ -501,21 +501,9 @@ def _count_substantive_prose_lines(
     """
     if next_start_line <= prev_end_line + 1:
         return 0
+    slice_text = "\n".join(lines[prev_end_line : next_start_line - 1])
     count = 0
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for raw_line in lines[prev_end_line : next_start_line - 1]:
-        if not in_fence:
-            opened = parse_fence_open(raw_line)
-            if opened is not None:
-                fence_char, fence_len, _ = opened
-                in_fence = True
-                continue
-        else:
-            if is_fence_close(raw_line, fence_char, fence_len):
-                in_fence = False
-            continue
+    for _, raw_line in get_parsed_markdown_view_for_text(slice_text).non_fenced_lines:
         stripped = raw_line.strip()
         if (
             not stripped

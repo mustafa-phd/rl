@@ -415,6 +415,79 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("relative_to(", joined)
             self.assertIn("wildcard import", joined)
 
+    def test_rejects_direct_parse_fence_open_outside_allowed_parsers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mc_dir = root / "scripts" / "verifier" / "markdown_checks"
+            mc_dir.mkdir(parents=True)
+            (mc_dir / "manual_fence.py").write_text(
+                "from verifier.core import parse_fence_open\n\n"
+                "def scan_md(line: str):\n"
+                "    return parse_fence_open(line)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.manual_fence import scan_md\n"
+                "scan_md('```rust')\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors, cache_path=root / "meta_cache.json")
+            joined = "\n".join(errors)
+            self.assertIn("direct `parse_fence_open` call", joined)
+            self.assertIn("get_parsed_markdown_view", joined)
+
+    def test_content_hash_cache_skips_ast_parse_on_unchanged_and_invalidates_on_edit(self) -> None:
+        import ast
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cache_file = root / "meta_cache.json"
+            vdir = root / "scripts" / "verifier" / "markdown_checks"
+            vdir.mkdir(parents=True)
+            mod_file = vdir / "clean_check.py"
+            mod_file.write_text(
+                "def check_ok(val: int) -> int:\n    return val + 1\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.clean_check import check_ok\n"
+                "check_ok(1)\n",
+                encoding="utf-8",
+            )
+
+            real_parse = ast.parse
+            parse_calls: list[str] = []
+
+            def counting_parse(source: str, *args, **kwargs):
+                parse_calls.append(str(kwargs.get("filename", "")))
+                return real_parse(source, *args, **kwargs)
+
+            with mock.patch("verifier.meta_lint.ast.parse", side_effect=counting_parse):
+                cold_errors: list[str] = []
+                verify_verifier_meta_lint(root, cold_errors, cache_path=cache_file)
+                self.assertEqual(cold_errors, [])
+                self.assertEqual(len(parse_calls), 2)
+
+                parse_calls.clear()
+                warm_errors: list[str] = []
+                verify_verifier_meta_lint(root, warm_errors, cache_path=cache_file)
+                self.assertEqual(warm_errors, [])
+                self.assertEqual(parse_calls, [])
+
+                mod_file.write_text(
+                    "import re\n"
+                    "_DEAD_RE = re.compile(r'dead')\n"
+                    "def check_ok(val: int) -> int:\n    return val + 2\n",
+                    encoding="utf-8",
+                )
+                parse_calls.clear()
+                edit_errors: list[str] = []
+                verify_verifier_meta_lint(root, edit_errors, cache_path=cache_file)
+                self.assertEqual(len(parse_calls), 1)
+                self.assertTrue(any("_DEAD_RE" in e for e in edit_errors), edit_errors)
+
 
 if __name__ == "__main__":
     unittest.main()
