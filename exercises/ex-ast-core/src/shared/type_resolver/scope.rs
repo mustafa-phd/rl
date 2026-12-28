@@ -24,6 +24,7 @@ impl ModId {
 
 #[derive(Clone, Default)]
 struct ModNode {
+    parent: Option<ModId>,
     path: Vec<String>,
     children: HashMap<String, ModId>,
 }
@@ -55,6 +56,7 @@ impl ModArena {
         child_path.push(name.to_owned());
         let child_id = ModId(self.nodes.len() as u32);
         self.nodes.push(ModNode {
+            parent: Some(parent),
             path: child_path,
             children: HashMap::new(),
         });
@@ -62,6 +64,75 @@ impl ModArena {
             .children
             .insert(name, child_id);
         child_id
+    }
+
+    pub(super) fn parent_of(&self, id: ModId) -> Option<ModId> {
+        self.nodes.get(id.0 as usize).and_then(|n| n.parent)
+    }
+
+    pub(super) fn child_of(&self, id: ModId, name: &str) -> Option<ModId> {
+        self.nodes
+            .get(id.0 as usize)
+            .and_then(|n| n.children.get(name).copied())
+    }
+
+    pub(super) fn deepest_mod_for_path(&self, mod_path: &[String]) -> ModId {
+        let mut cur = ModId::ROOT;
+        for seg in mod_path {
+            let Some(next) = self.child_of(cur, strip_raw_ident_str(seg)) else {
+                break;
+            };
+            cur = next;
+        }
+        cur
+    }
+
+    pub(super) fn resolve_path_prefix(
+        &self,
+        path: &syn::Path,
+        mod_path: &[String],
+    ) -> Option<ModId> {
+        if path.leading_colon.is_some() || path.segments.is_empty() {
+            return None;
+        }
+        let prefix_len = path.segments.len() - 1;
+        let starts_at_crate = prefix_len > 0 && path.segments[0].ident == "crate";
+        let mut cur = ModId::ROOT;
+        let mut extra_depth = 0usize;
+        if !starts_at_crate {
+            for seg in mod_path {
+                if extra_depth == 0
+                    && let Some(child) = self.child_of(cur, strip_raw_ident_str(seg))
+                {
+                    cur = child;
+                } else {
+                    extra_depth += 1;
+                }
+            }
+        }
+        for (idx, seg) in path.segments.iter().take(prefix_len).enumerate() {
+            if (idx == 0 && seg.ident == "crate") || seg.ident == "self" {
+                continue;
+            }
+            if seg.ident == "super" {
+                if extra_depth > 0 {
+                    extra_depth -= 1;
+                } else {
+                    cur = self.parent_of(cur)?;
+                }
+                continue;
+            }
+            if extra_depth > 0 {
+                extra_depth += 1;
+            } else if let Some(child) =
+                with_stripped_ident(&seg.ident, |name| self.child_of(cur, name))
+            {
+                cur = child;
+            } else {
+                extra_depth = 1;
+            }
+        }
+        (extra_depth == 0).then_some(cur)
     }
 
     pub(super) fn path_of(&self, id: ModId) -> &[String] {
@@ -93,23 +164,29 @@ pub(super) struct LocalItemEntry<'a> {
 }
 
 pub(super) fn own_local_items(
-    m: HashMap<String, LocalItemEntry<'_>>,
-) -> HashMap<String, LocalItemEntry<'static>> {
+    m: HashMap<ModId, HashMap<String, LocalItemEntry<'_>>>,
+) -> HashMap<ModId, HashMap<String, LocalItemEntry<'static>>> {
     m.into_iter()
-        .map(|(k, e)| {
-            (
-                k,
-                LocalItemEntry {
-                    id: e.id,
-                    mod_id: e.mod_id,
-                    derives_zeroize: e.derives_zeroize,
-                    fields: e
-                        .fields
-                        .into_iter()
-                        .map(|t| Cow::Owned(t.into_owned()))
-                        .collect(),
-                },
-            )
+        .map(|(mod_id, items)| {
+            let owned = items
+                .into_iter()
+                .map(|(k, e)| {
+                    (
+                        k,
+                        LocalItemEntry {
+                            id: e.id,
+                            mod_id: e.mod_id,
+                            derives_zeroize: e.derives_zeroize,
+                            fields: e
+                                .fields
+                                .into_iter()
+                                .map(|t| Cow::Owned(t.into_owned()))
+                                .collect(),
+                        },
+                    )
+                })
+                .collect();
+            (mod_id, owned)
         })
         .collect()
 }

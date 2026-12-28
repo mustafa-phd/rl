@@ -1,0 +1,430 @@
+//! Wave 33A regression tests for `ex-guard-audit` (Workstreams 1, 3, 4, and 5).
+
+use std::collections::HashSet;
+use std::process::Command;
+
+use ex_guard_audit::{
+    ParsedSource, audit_anti_golfing, audit_canonical_ed25519_key_with_cfg,
+    audit_contains_key_before_insert_with_cfg, audit_ebpf_unchecked_data_add,
+    audit_ebpf_unchecked_data_add_with_cfg, audit_extern_c_requires_catch_unwind,
+    audit_extern_c_requires_catch_unwind_with_cfg, audit_foreign_mod_ffi,
+    audit_newtype_privacy_with_cfg, audit_prod_panics_with_cfg, audit_safe_raw_ptr_write,
+    audit_ttl_store_hygiene_with_cfg,
+};
+
+// ---------------------------------------------------------------------------
+// Workstream 1: safe_raw_ptr_write with mod-scoped aliases & Self receivers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn safe_raw_ptr_write_resolves_mod_scoped_aliases_and_self_receivers() {
+    let mod_alias_src = r#"
+mod inner {
+    type RawBytePtr = *mut u8;
+    pub fn write_byte(ptr: RawBytePtr) {
+        unsafe { *ptr = 42; }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(mod_alias_src).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert_eq!(
+        findings.len(),
+        1,
+        "safe fn with mod-scoped raw-pointer alias must produce 1 finding, got: {findings:?}"
+    );
+    assert_eq!(findings[0].item_name, "write_byte");
+
+    let self_receiver_src = r#"
+pub struct RawBuf {
+    ptr: *mut u8,
+}
+impl RawBuf {
+    pub fn write_self(&mut self) {
+        unsafe { *self.ptr = 1; }
+    }
+    pub fn write_other(other: &Self) {
+        unsafe { *other.ptr = 2; }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(self_receiver_src).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert_eq!(
+        findings.len(),
+        2,
+        "safe &mut self and &Self methods on raw-ptr struct must produce 2 findings, got: {findings:?}"
+    );
+
+    let nested_impl_src = r#"
+pub fn host() {
+    struct LocalPtr(*mut u8);
+    impl LocalPtr {
+        pub fn poke(&mut self) {
+            unsafe { *self.0 = 9; }
+        }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(nested_impl_src).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert_eq!(
+        findings.len(),
+        1,
+        "nested impl method inside fn body must be flagged, got: {findings:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 3: const _: () = { ... } expression descent & macro FFI types
+// ---------------------------------------------------------------------------
+
+#[test]
+fn const_wrapper_and_macro_ffi_types_are_audited_via_expanded_index() {
+    let const_wrapped = r#"
+const _: () = {
+    pub fn bad_write(ptr: *mut u8) {
+        unsafe { *ptr = 7; }
+    }
+};
+"#;
+    let parsed = ParsedSource::parse(const_wrapped).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert_eq!(
+        findings.len(),
+        1,
+        "const _: () = {{ ... }} wrapper must not hide safe_raw_ptr_write, got: {findings:?}"
+    );
+
+    let macro_repr_c = r#"
+macro_rules! def_c_struct {
+    ($name:ident) => {
+        #[repr(C)]
+        pub struct $name {
+            pub len: usize,
+        }
+    };
+}
+def_c_struct!(PacketHeader);
+
+pub extern "C" fn read_header(hdr: *const PacketHeader) -> usize {
+    std::panic::catch_unwind(|| if hdr.is_null() { 0 } else { 1 }).unwrap_or(0)
+}
+"#;
+    let parsed = ParsedSource::parse(macro_repr_c).expect("parse");
+    let findings = audit_foreign_mod_ffi(&parsed);
+    assert!(
+        findings.is_empty(),
+        "macro-generated #[repr(C)] struct must be recognized by ffi_audit, got: {findings:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 4: --dump-registry CLI & skip_cfg_test parity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cli_dump_registry_outputs_sorted_json_with_option_sensitivity_flags() {
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let output = Command::new(bin)
+        .arg("--dump-registry")
+        .output()
+        .expect("run ex-guard-audit --dump-registry");
+    assert!(
+        output.status.success(),
+        "--dump-registry must succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    assert!(stdout.starts_with("{\"audits\":["), "got: {stdout}");
+    for expected in [
+        "\"name\":\"ebpf_unchecked_data_add\"",
+        "\"name\":\"extern_c_catch_unwind\"",
+        "\"skip_cfg_test_sensitive\":true",
+        "\"require_inline_mod_sensitive\":true",
+        "\"check_sealed_unit_markers_sensitive\":true",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "registry JSON missing `{expected}`: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn newly_wired_audits_honor_skip_cfg_test_flag() {
+    let ed25519_src = r#"
+#[cfg(test)]
+mod tests {
+    pub fn verify_ed25519_sig(vk: &VerifyingKey, msg: &[u8]) -> bool {
+        let _ = (vk, msg);
+        true
+    }
+}
+"#;
+    let p = ParsedSource::parse_preserving_tests(ed25519_src).expect("parse");
+    assert!(audit_canonical_ed25519_key_with_cfg(&p, true).is_empty());
+    assert!(!audit_canonical_ed25519_key_with_cfg(&p, false).is_empty());
+
+    let newtype_src = r#"
+#[cfg(test)]
+mod tests {
+    pub struct Email(pub String);
+}
+"#;
+    let p = ParsedSource::parse_preserving_tests(newtype_src).expect("parse");
+    assert!(audit_newtype_privacy_with_cfg(&p, true).is_empty());
+    assert!(!audit_newtype_privacy_with_cfg(&p, false).is_empty());
+
+    let map_src = r#"
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    pub fn probe(map: &mut HashMap<String, u32>, key: String) {
+        if !map.contains_key(&key) {
+            map.insert(key, 1);
+        }
+    }
+}
+"#;
+    let p = ParsedSource::parse_preserving_tests(map_src).expect("parse");
+    assert!(audit_contains_key_before_insert_with_cfg(&p, true).is_empty());
+    assert!(!audit_contains_key_before_insert_with_cfg(&p, false).is_empty());
+
+    let ttl_src = r#"
+#[cfg(test)]
+mod tests {
+    use ttl_store::KeyBlinder;
+    pub struct SessionStore {
+        blinder: KeyBlinder,
+    }
+}
+"#;
+    let p = ParsedSource::parse_preserving_tests(ttl_src).expect("parse");
+    assert!(audit_ttl_store_hygiene_with_cfg(&p, true).is_empty());
+    assert!(!audit_ttl_store_hygiene_with_cfg(&p, false).is_empty());
+
+    let panic_src = r#"
+#[cfg(test)]
+mod tests {
+    pub fn boom(opt: Option<u32>) -> u32 {
+        opt.unwrap()
+    }
+}
+"#;
+    let p = ParsedSource::parse_preserving_tests(panic_src).expect("parse");
+    assert!(audit_prod_panics_with_cfg(&p, true).is_empty());
+    assert!(!audit_prod_panics_with_cfg(&p, false).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 5A: ebpf_unchecked_data_add & extern_c_catch_unwind
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ebpf_unchecked_data_add_flags_raw_add_and_allows_checked_add() {
+    let bad = r#"
+pub fn ptr_at(ctx: &XdpContext, offset: usize, len: usize) -> Result<usize, ()> {
+    let start = ctx.data();
+    if start + offset > ctx.data_end() {
+        return Err(());
+    }
+    if ctx.data() + 14 + len > ctx.data_end() {
+        return Err(());
+    }
+    Ok(start)
+}
+"#;
+    let parsed = ParsedSource::parse(bad).expect("parse");
+    let findings = audit_ebpf_unchecked_data_add(&parsed);
+    assert_eq!(
+        findings.len(),
+        2,
+        "expected 2 unchecked ctx.data() addition findings, got: {findings:?}"
+    );
+    assert!(findings.iter().all(|f| f.kind == "ebpf_unchecked_data_add"));
+
+    let good = r#"
+pub fn ptr_at(ctx: &XdpContext, offset: usize, len: usize) -> Result<usize, ()> {
+    let start = ctx.data();
+    let end = start.checked_add(offset).and_then(|p| p.checked_add(len)).ok_or(())?;
+    if end > ctx.data_end() {
+        return Err(());
+    }
+    Ok(start)
+}
+"#;
+    let parsed = ParsedSource::parse(good).expect("parse");
+    assert!(audit_ebpf_unchecked_data_add(&parsed).is_empty());
+
+    let cfg_test_only = r#"
+#[cfg(test)]
+mod tests {
+    pub fn test_add(ctx: &XdpContext) -> usize {
+        ctx.data() + 14
+    }
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(cfg_test_only).expect("parse");
+    assert!(audit_ebpf_unchecked_data_add_with_cfg(&parsed, true).is_empty());
+    assert_eq!(
+        audit_ebpf_unchecked_data_add_with_cfg(&parsed, false).len(),
+        1
+    );
+}
+
+#[test]
+fn extern_c_catch_unwind_flags_infallible_std_exports_and_skips_no_std() {
+    let unguarded = r#"
+pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
+    value.swap_bytes().rotate_right(7)
+}
+"#;
+    let parsed = ParsedSource::parse(unguarded).expect("parse");
+    let findings = audit_extern_c_requires_catch_unwind(&parsed);
+    assert_eq!(
+        findings.len(),
+        1,
+        "std extern \"C\" fn without catch_unwind must be flagged even for infallible int ops, got: {findings:?}"
+    );
+    assert_eq!(findings[0].kind, "extern_c_missing_catch_unwind");
+
+    let guarded = r#"
+pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
+    std::panic::catch_unwind(|| value.swap_bytes().rotate_right(7)).unwrap_or(0)
+}
+"#;
+    let parsed = ParsedSource::parse(guarded).expect("parse");
+    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+
+    let no_std_src = r#"
+#![no_std]
+pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
+    value.swap_bytes().rotate_right(7)
+}
+"#;
+    let parsed = ParsedSource::parse(no_std_src).expect("parse");
+    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+
+    let c_unwind_src = r#"
+pub extern "C-unwind" fn may_unwind(value: u64) -> u64 {
+    value + 1
+}
+"#;
+    let parsed = ParsedSource::parse(c_unwind_src).expect("parse");
+    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+
+    let cfg_test_src = r#"
+#[cfg(test)]
+mod tests {
+    pub extern "C" fn helper(value: u64) -> u64 { value }
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(cfg_test_src).expect("parse");
+    assert!(audit_extern_c_requires_catch_unwind_with_cfg(&parsed, true).is_empty());
+    assert_eq!(
+        audit_extern_c_requires_catch_unwind_with_cfg(&parsed, false).len(),
+        1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 5B: Extended anti_golfing rules
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extended_anti_golfing_catches_all_new_compression_classes() {
+    let golfed = r#"
+pub type L3 = (u8, usize, usize, bool);
+
+pub struct TokenVault;
+impl TokenVault {
+    pub fn rotate_or_revoke(&mut self, token_id: u64) -> u64 {
+        token_id + 1
+    }
+    fn rot(&mut self, token_id: u64) -> u64 {
+        self.rotate_or_revoke(token_id)
+    }
+}
+
+pub fn attest(d: &[u8], m: &[u8]) -> Result<u32, &'static str> {
+    let mut left = 1u32;
+    let mut right = 2u32;
+    (left, right) = (3u32, 4u32);
+    let bad = d.is_empty() || m.is_empty() || left == 0 || right == 0;
+    if bad {
+        return Err("bad");
+    } else if left > 10 { return Err("too large"); } else {
+        let choice = if right > 0 { Ok(left.saturating_add(1)) } else { Err("zero") };
+        assert_eq!((left, right), (3u32, 4u32));
+        choice
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(golfed).expect("parse");
+    let findings = audit_anti_golfing(&parsed);
+    let kinds: HashSet<&str> = findings.iter().map(|f| f.kind).collect();
+    for expected in [
+        "anti_golfing_opaque_tuple_alias",
+        "anti_golfing_trivial_wrapper",
+        "anti_golfing_single_letter_bindings",
+        "anti_golfing_tuple_golf",
+        "anti_golfing_chained_bool_guard",
+        "anti_golfing_compressed_if_else",
+        "anti_golfing_packed_tuple_assert",
+    ] {
+        assert!(
+            kinds.contains(expected),
+            "expected `{expected}` in extended anti_golfing findings, got: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn extended_anti_golfing_allows_idiomatic_controls() {
+    let clean = r#"
+pub type RangePair = (usize, usize);
+
+pub trait Rotator {
+    fn rotate(&mut self, token_id: u64) -> u64;
+}
+
+pub struct TokenVault;
+impl TokenVault {
+    pub fn rotate_or_revoke(&mut self, token_id: u64) -> u64 {
+        token_id + 1
+    }
+}
+
+impl Rotator for TokenVault {
+    fn rotate(&mut self, token_id: u64) -> u64 {
+        self.rotate_or_revoke(token_id)
+    }
+}
+
+pub fn add_pair(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+pub fn loop_and_coords(n: usize, x: i32, y: i32) -> i32 {
+    let mut total = x + y;
+    for i in 0..n {
+        total += i as i32;
+    }
+    let mut first = 1;
+    let mut second = 2;
+    (first, second) = (second, first);
+    if first > 0 && second > 0 && total >= 0 {
+        assert_eq!(first, 2);
+        assert_eq!(second, 1);
+    }
+    total
+}
+"#;
+    let parsed = ParsedSource::parse(clean).expect("parse");
+    let findings = audit_anti_golfing(&parsed);
+    assert!(
+        findings.is_empty(),
+        "idiomatic controls must not trigger extended anti_golfing rules, got: {findings:?}"
+    );
+}

@@ -114,7 +114,9 @@ pub(super) fn analyze_for_loop<'a>(
     };
     let body_out = env.in_scope(|sub| {
         if let Some(field) = direct_field {
-            sub.bind_pat_to_field(&ef.pat, field);
+            sub.bind_pat_to_loop_elem(&ef.pat, field);
+        } else if let Some(field) = range_field {
+            sub.bind_pat_to_loop_index(&ef.pat, field);
         }
         analyze_block(&ef.body, sub)
     });

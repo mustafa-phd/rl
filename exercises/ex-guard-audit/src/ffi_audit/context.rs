@@ -64,6 +64,14 @@ impl<'a> FileFfiContext<'a> {
             .and_then(|node| node.children.get(name).copied())
     }
 
+    pub(super) fn intern_mod_path(&mut self, mod_path: &[String]) -> ModId {
+        let mut cur = ModId::ROOT;
+        for seg in mod_path {
+            cur = self.intern_child_mod(cur, seg.to_owned());
+        }
+        cur
+    }
+
     pub(super) fn intern_child_mod(&mut self, parent: ModId, name: String) -> ModId {
         if let Some(existing) = self.child_of(parent, &name) {
             return existing;

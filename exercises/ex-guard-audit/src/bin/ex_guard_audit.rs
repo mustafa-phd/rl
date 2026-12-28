@@ -57,29 +57,27 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let (mut batch_stdin, mut serve_ndjson) = (false, false);
+    let (mut batch_stdin, mut serve_ndjson, mut dump_registry) = (false, false, false);
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "--batch-stdin" => batch_stdin = true,
             "--serve-ndjson" => serve_ndjson = true,
+            "--dump-registry" => dump_registry = true,
             "--help" | "-h" => {
-                println!("Usage: ex-guard-audit [--batch-stdin | --serve-ndjson]");
+                println!(
+                    "Usage: ex-guard-audit [--batch-stdin | --serve-ndjson | --dump-registry]"
+                );
                 return Ok(());
             }
             other => {
                 return Err(format!(
-                    "unknown argument `{other}` (expected `--batch-stdin` or `--serve-ndjson`)"
+                    "unknown argument `{other}` (expected `--batch-stdin`, `--serve-ndjson`, or `--dump-registry`)"
                 ));
             }
         }
     }
-    match (batch_stdin, serve_ndjson) {
-        (true, true) => Err("cannot pass both `--batch-stdin` and `--serve-ndjson`".to_owned()),
-        (false, false) => {
-            Err("missing required `--batch-stdin` or `--serve-ndjson` flag".to_owned())
-        }
-        (false, true) => ndjson::serve_ndjson(),
-        (true, false) => {
+    match (batch_stdin, serve_ndjson, dump_registry) {
+        (true, false, false) => {
             let mut raw_manifest = String::new();
             io::stdin()
                 .read_to_string(&mut raw_manifest)
@@ -87,6 +85,18 @@ fn run() -> Result<(), String> {
             println!("{}", run_batch_manifest(&raw_manifest)?);
             Ok(())
         }
+        (false, true, false) => ndjson::serve_ndjson(),
+        (false, false, true) => {
+            println!("{}", registry::render_registry_json());
+            Ok(())
+        }
+        (false, false, false) => Err(
+            "missing required `--batch-stdin`, `--serve-ndjson`, or `--dump-registry` flag"
+                .to_owned(),
+        ),
+        _ => Err(
+            "cannot combine `--batch-stdin`, `--serve-ndjson`, and `--dump-registry`".to_owned(),
+        ),
     }
 }
 

@@ -35,6 +35,8 @@ pub use security_audit::{
     audit_canonical_ed25519_key, audit_canonical_ed25519_key_with_cfg, audit_constant_time_helpers,
     audit_constant_time_helpers_with_cfg, audit_contains_key_before_insert,
     audit_contains_key_before_insert_with_cfg, audit_discarded_audit_log,
+    audit_ebpf_unchecked_data_add, audit_ebpf_unchecked_data_add_with_cfg,
+    audit_extern_c_requires_catch_unwind, audit_extern_c_requires_catch_unwind_with_cfg,
     audit_from_request_parts_raw_headers, audit_from_request_parts_raw_headers_with_cfg,
     audit_invariant_zeroize_guard, audit_invariant_zeroize_guard_with_context, audit_jwt_claims,
     audit_jwt_claims_with_cfg, audit_level11_empty_signer, audit_level11_slsa_gate,

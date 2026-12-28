@@ -293,6 +293,10 @@ impl DrillContract {
             type_name: wrapper_struct,
             trait_name: "Clone",
         });
+        self.rules.push(ContractRule::ForbidTraitOnType {
+            type_name: wrapper_struct,
+            trait_name: "Default",
+        });
         if require_mod_encapsulation {
             self.rules.push(ContractRule::EncapsulatedInMod {
                 struct_name: wrapper_struct,

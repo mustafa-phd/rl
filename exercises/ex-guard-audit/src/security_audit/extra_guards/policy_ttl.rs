@@ -191,7 +191,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
                         let mname = m.sig.ident.to_string();
-                        walk_block_nodes(&m.block, &mut |node| {
+                        walk_block_nodes(&m.block, true, &mut |node| {
                             if let WalkNode::Expr(Expr::MethodCall(mc)) = node
                                 && matches!(
                                     mc.method.to_string().as_str(),

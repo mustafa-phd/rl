@@ -12,7 +12,7 @@ pub mod sealed;
 pub mod secret;
 
 pub use format_macro::{CANONICAL_FORMAT_MACROS, macro_is_format};
-pub use pointer::TypeCapabilityScanner;
+pub use pointer::{TypeCapabilityScanner, TypeResolutionCtx};
 pub use sealed::{
     ScopeSealedLeakCheck, SealedTraitGuard, file_publicly_reexports_sealed, use_tree_leaks_sealed,
 };

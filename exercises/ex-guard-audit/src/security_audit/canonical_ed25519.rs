@@ -15,8 +15,9 @@ use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Lit, PathArguments, Trai
 
 use crate::security_audit::SecurityAuditFinding;
 
-fn is_skipped_attrs(attrs: &[syn::Attribute]) -> bool {
-    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) || attrs_have_test_fn_attr(attrs)
+fn is_skipped_attrs(attrs: &[syn::Attribute], skip_cfg_test: bool) -> bool {
+    attrs_is_false_in_prod(attrs)
+        || (skip_cfg_test && (attrs_is_test_only(attrs) || attrs_have_test_fn_attr(attrs)))
 }
 
 fn type_contains_ident_resolved(
@@ -250,27 +251,27 @@ pub fn audit_canonical_ed25519_key(parsed: &ParsedSource) -> Vec<SecurityAuditFi
 #[must_use]
 pub fn audit_canonical_ed25519_key_with_cfg(
     parsed: &ParsedSource,
-    _skip_cfg_test: bool,
+    skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
-        Item::Fn(func) if !is_skipped_attrs(&func.attrs) => {
+        Item::Fn(func) if !is_skipped_attrs(&func.attrs, skip_cfg_test) => {
             check_fn_sig(&func.sig, ctx.aliases, &mut findings);
         }
-        Item::Impl(imp) if !is_skipped_attrs(&imp.attrs) => {
+        Item::Impl(imp) if !is_skipped_attrs(&imp.attrs, skip_cfg_test) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
-                    && !is_skipped_attrs(&m.attrs)
+                    && !is_skipped_attrs(&m.attrs, skip_cfg_test)
                 {
                     check_fn_sig(&m.sig, ctx.aliases, &mut findings);
                 }
             }
         }
-        Item::Trait(tr) if !is_skipped_attrs(&tr.attrs) => {
+        Item::Trait(tr) if !is_skipped_attrs(&tr.attrs, skip_cfg_test) => {
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
-                    && !is_skipped_attrs(&m.attrs)
+                    && !is_skipped_attrs(&m.attrs, skip_cfg_test)
                 {
                     check_fn_sig(&m.sig, ctx.aliases, &mut findings);
                 }

@@ -1,27 +1,16 @@
 //! المشّاء الموحّد لتوسيع العناصر (`Item::Macro`, `include!`, `#[path = "..."] mod`)
 //! وتمرير خرائط الأسماء المستعارة النطاقية (`UseTree::Rename`) عبر جميع المدقّقات
-//! (مدد الصلاحية، حالات الأنواع، والأمان) دون أي استدعاء لعملية `rustc` خارجية.
+//! عبر [`crate::index::ExpandedFileIndex`] دون أي استدعاء لعملية `rustc` خارجية.
 
-use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::collections::HashMap;
+use std::path::Path;
 
-use syn::{Ident, ImplItem, Item, TraitItem, UseTree};
+use syn::Item;
 
-use super::aliases::walk_use_aliases;
-use super::cfg::attrs_is_test_only;
-use super::item_walker_helpers::{
-    extract_path_attr, item_is_cfg_test, resolve_contained_external_file,
-};
 use super::source::ParsedSource;
 
 /// الحد الأقصى لعمق التوسيع العودي لملفات `include!` و`#[path = "..."] mod`.
 pub(crate) const MAX_FILE_EXPANSION_DEPTH: usize = 16;
-
-/// الحد الأقصى الإجمالي لعدد الملفات الخارجية الموسّعة في جولة تدقيق واحدة.
-const MAX_TOTAL_EXPANDED_FILES: usize = 128;
 
 /// خيارات التحكم في المشّاء الموحّد لتوسيع العناصر.
 #[derive(Clone, Copy, Debug)]
@@ -30,10 +19,6 @@ pub struct ItemWalkOptions {
     pub skip_cfg_test: bool,
     /// النزول إلى العناصر المعلنة داخل كتل الدوال والأساليب (`Stmt::Item` و`Stmt::Macro`).
     pub descend_into_fn_blocks: bool,
-    /// توسيع كتل `Item::Macro` و`macro_rules!` عبر [`super::macros`].
-    pub expand_macros: bool,
-    /// توسيع `include!("...")` ووحدات `#[path = "..."] mod` عند توفّر مسار الملف المصدري.
-    pub expand_includes_and_path_mods: bool,
 }
 
 impl Default for ItemWalkOptions {
@@ -41,8 +26,6 @@ impl Default for ItemWalkOptions {
         Self {
             skip_cfg_test: false,
             descend_into_fn_blocks: true,
-            expand_macros: true,
-            expand_includes_and_path_mods: true,
         }
     }
 }
@@ -83,314 +66,16 @@ pub struct ItemWalkContext<'a> {
     pub mod_path: &'a [String],
 }
 
-/// يجتاز جميع العناصر في [`ParsedSource`] مع توسيع `Item::Macro` و`include!` و`#[path = "..."] mod`
+/// يجتاز جميع العناصر في [`ParsedSource`] عبر [`crate::index::ExpandedFileIndex`]
+/// (توسيع `Item::Macro` و`include!` و`#[path = "..."] mod` وكتل التعابير مرة واحدة)
 /// وتمرير خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) إلى `visitor` دون نسخ `syn::File`.
 pub fn walk_expanded_items<F>(parsed: &ParsedSource, options: ItemWalkOptions, visitor: &mut F)
 where
     F: FnMut(&Item, &ItemWalkContext<'_>),
 {
-    if options.expand_macros && options.expand_includes_and_path_mods {
-        parsed.expanded_index(options.skip_cfg_test).visit(
-            parsed,
-            options.descend_into_fn_blocks,
-            visitor,
-        );
-        return;
-    }
-    let mut active_files: HashSet<Rc<Path>> = HashSet::new();
-    if let Some(f) = parsed.source_path() {
-        active_files.insert(Rc::from(f));
-    }
-    let crate_root = parsed.crate_root().map(Path::to_path_buf);
-
-    let mut state = ItemWalkerState {
-        options,
-        aliases: HashMap::new(),
-        crate_root,
-        active_files,
-        expanded_file_count: 0,
-        next_scope_id: 1,
-        mod_dir_stack: Vec::new(),
-    };
-
-    let root_scope = ScopeMeta {
-        scope_id: 0,
-        parent_scope_id: None,
-        in_non_sealed_mod: false,
-        in_sealed_mod: false,
-        sealed_mod_kind: None,
-    };
-
-    state.walk_items_slice(
-        &parsed.file().items,
-        root_scope,
-        parsed.source_path(),
-        0,
-        0,
+    parsed.expanded_index(options.skip_cfg_test).visit(
+        parsed,
+        options.descend_into_fn_blocks,
         visitor,
     );
 }
-
-#[derive(Clone, Copy)]
-struct ScopeMeta {
-    scope_id: usize,
-    parent_scope_id: Option<usize>,
-    in_non_sealed_mod: bool,
-    in_sealed_mod: bool,
-    sealed_mod_kind: Option<&'static str>,
-}
-
-struct ItemWalkerState {
-    options: ItemWalkOptions,
-    aliases: HashMap<String, Vec<String>>,
-    crate_root: Option<PathBuf>,
-    active_files: HashSet<Rc<Path>>,
-    expanded_file_count: usize,
-    next_scope_id: usize,
-    mod_dir_stack: Vec<String>,
-}
-
-enum AliasUndo<'a> {
-    Empty,
-    ClearAll,
-    Delta {
-        extended: Vec<(String, usize)>,
-        added: Vec<&'a Ident>,
-    },
-}
-
-fn collect_rename_idents<'a>(tree: &'a UseTree, out: &mut Vec<&'a Ident>) {
-    match tree {
-        UseTree::Path(p) => collect_rename_idents(&p.tree, out),
-        UseTree::Group(g) => g.items.iter().for_each(|i| collect_rename_idents(i, out)),
-        UseTree::Rename(r) => out.push(&r.rename),
-        UseTree::Name(_) | UseTree::Glob(_) => {}
-    }
-}
-
-fn ident_key<'a>(id: &Ident, buf: &'a mut String) -> &'a str {
-    buf.clear();
-    let _ = write!(buf, "{id}");
-    buf.strip_prefix("r#").unwrap_or(buf)
-}
-
-impl ItemWalkerState {
-    fn alloc_scope_id(&mut self) -> usize {
-        let id = self.next_scope_id;
-        self.next_scope_id += 1;
-        id
-    }
-
-    fn push_use_aliases<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) -> AliasUndo<'a> {
-        let mut local_map: HashMap<String, Vec<String>> = HashMap::new();
-        let mut rename_idents: Vec<&'a Ident> = Vec::new();
-        let track_new_idents = !self.aliases.is_empty();
-        for item in items {
-            if self.options.skip_cfg_test && item_is_cfg_test(item) {
-                continue;
-            }
-            if let Item::Use(u) = item {
-                walk_use_aliases(&u.tree, None, &mut local_map);
-                if track_new_idents {
-                    collect_rename_idents(&u.tree, &mut rename_idents);
-                }
-            }
-        }
-        if local_map.is_empty() {
-            return AliasUndo::Empty;
-        }
-        if !track_new_idents {
-            self.aliases = local_map;
-            return AliasUndo::ClearAll;
-        }
-        let mut key_buf = String::new();
-        rename_idents.retain(|id| !self.aliases.contains_key(ident_key(id, &mut key_buf)));
-        let mut extended = Vec::new();
-        for (alias, targets) in local_map {
-            if let Some(entry) = self.aliases.get_mut(&alias) {
-                let before = entry.len();
-                for target in targets {
-                    if !entry.contains(&target) {
-                        entry.push(target);
-                    }
-                }
-                if entry.len() > before {
-                    extended.push((alias, entry.len() - before));
-                }
-            } else {
-                self.aliases.insert(alias, targets);
-            }
-        }
-        AliasUndo::Delta {
-            extended,
-            added: rename_idents,
-        }
-    }
-
-    fn pop_use_aliases(&mut self, undo: AliasUndo<'_>) {
-        match undo {
-            AliasUndo::Empty => {}
-            AliasUndo::ClearAll => self.aliases.clear(),
-            AliasUndo::Delta { extended, added } => {
-                for (alias, count) in extended.into_iter().rev() {
-                    if let Some(targets) = self.aliases.get_mut(&alias) {
-                        debug_assert!(targets.len() >= count);
-                        targets.truncate(targets.len().saturating_sub(count));
-                        if targets.is_empty() {
-                            self.aliases.remove(&alias);
-                        }
-                    }
-                }
-                let mut key_buf = String::new();
-                for id in added {
-                    self.aliases.remove(ident_key(id, &mut key_buf));
-                }
-            }
-        }
-    }
-
-    fn walk_items_slice<F>(
-        &mut self,
-        items: &[Item],
-        scope: ScopeMeta,
-        current_file: Option<&Path>,
-        macro_depth: usize,
-        file_depth: usize,
-        visitor: &mut F,
-    ) where
-        F: FnMut(&Item, &ItemWalkContext<'_>),
-    {
-        let undo_log = self.push_use_aliases(items);
-
-        for item in items {
-            if self.options.skip_cfg_test && item_is_cfg_test(item) {
-                continue;
-            }
-
-            {
-                let ctx = ItemWalkContext {
-                    aliases: &self.aliases,
-                    scope_id: scope.scope_id,
-                    parent_scope_id: scope.parent_scope_id,
-                    in_non_sealed_mod: scope.in_non_sealed_mod,
-                    in_sealed_mod: scope.in_sealed_mod,
-                    sealed_mod_kind: scope.sealed_mod_kind,
-                    current_file,
-                    mod_path: &self.mod_dir_stack,
-                };
-                visitor(item, &ctx);
-            }
-
-            match item {
-                Item::Mod(m) => {
-                    let mod_name = m.ident.to_string();
-                    let clean_name = mod_name.strip_prefix("r#").unwrap_or(&mod_name);
-                    let is_non_public = !matches!(m.vis, syn::Visibility::Public(_));
-                    let sealed_kind = if is_non_public {
-                        match clean_name {
-                            "sealed" => Some("sealed"),
-                            "private" => Some("private"),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    let is_sealed = sealed_kind.is_some();
-                    let child_scope = ScopeMeta {
-                        scope_id: self.alloc_scope_id(),
-                        parent_scope_id: Some(scope.scope_id),
-                        in_non_sealed_mod: scope.in_non_sealed_mod || !is_sealed,
-                        in_sealed_mod: scope.in_sealed_mod || is_sealed,
-                        sealed_mod_kind: sealed_kind,
-                    };
-                    if let Some((_, inner)) = &m.content {
-                        self.mod_dir_stack.push(clean_name.to_owned());
-                        self.walk_items_slice(
-                            inner,
-                            child_scope,
-                            current_file,
-                            macro_depth,
-                            file_depth,
-                            visitor,
-                        );
-                        self.mod_dir_stack.pop();
-                    } else if self.options.expand_includes_and_path_mods
-                        && let Some(rel_path) = extract_path_attr(&m.attrs)
-                    {
-                        self.expand_external_file(
-                            &rel_path,
-                            true,
-                            child_scope,
-                            current_file,
-                            macro_depth,
-                            file_depth,
-                            visitor,
-                        );
-                    }
-                }
-                Item::Macro(im) => {
-                    self.expand_macro_invocation(
-                        &im.mac,
-                        scope,
-                        current_file,
-                        macro_depth,
-                        file_depth,
-                        visitor,
-                    );
-                }
-                Item::Fn(f) if self.options.descend_into_fn_blocks => {
-                    self.walk_block_items(
-                        &f.block,
-                        scope,
-                        current_file,
-                        macro_depth,
-                        file_depth,
-                        visitor,
-                    );
-                }
-                Item::Impl(imp) if self.options.descend_into_fn_blocks => {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            if self.options.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                                continue;
-                            }
-                            self.walk_block_items(
-                                &m.block,
-                                scope,
-                                current_file,
-                                macro_depth,
-                                file_depth,
-                                visitor,
-                            );
-                        }
-                    }
-                }
-                Item::Trait(tr) if self.options.descend_into_fn_blocks => {
-                    for ti in &tr.items {
-                        if let TraitItem::Fn(m) = ti {
-                            if self.options.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                                continue;
-                            }
-                            if let Some(blk) = &m.default {
-                                self.walk_block_items(
-                                    blk,
-                                    scope,
-                                    current_file,
-                                    macro_depth,
-                                    file_depth,
-                                    visitor,
-                                );
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        self.pop_use_aliases(undo_log);
-    }
-}
-
-mod block_and_macro;
-mod external;

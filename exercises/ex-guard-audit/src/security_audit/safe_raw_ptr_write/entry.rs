@@ -3,6 +3,7 @@
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
+use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{LocalTypeResolver, attrs_have_test_fn_attr};
 use syn::{Block, ImplItem, Item, TraitItem};
 
@@ -20,6 +21,7 @@ fn fn_is_skipped(attrs: &[syn::Attribute], skip_cfg_test: bool) -> bool {
 fn check_safe_fn(
     sig: &syn::Signature,
     enclosing: &[&syn::Generics],
+    type_ctx: TypeResolutionCtx<'_>,
     attrs: &[syn::Attribute],
     block: &Block,
     skip_cfg_test: bool,
@@ -30,12 +32,12 @@ fn check_safe_fn(
     if sig.unsafety.is_some() || fn_is_skipped(attrs, skip_cfg_test) {
         return;
     }
-    let raw_ptr_params = sig_raw_ptr_params(sig, enclosing, resolver);
+    let raw_ptr_params = sig_raw_ptr_params(sig, enclosing, type_ctx, resolver);
     if raw_ptr_params.is_empty() {
         return;
     }
     let mut scope = TaintScope::from_params(raw_ptr_params);
-    if block_uses_tainted_in_unsafe(block, false, &mut scope, parsed, resolver) {
+    if block_uses_tainted_in_unsafe(block, false, &mut scope, type_ctx, parsed, resolver) {
         let name = sig.ident.to_string();
         findings.push(SecurityAuditFinding {
             audit: "safe_raw_ptr_write",
@@ -58,10 +60,11 @@ pub fn audit_safe_raw_ptr_write(
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let mut findings = Vec::new();
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
+    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| match item {
         Item::Fn(f) => check_safe_fn(
             &f.sig,
             &[],
+            TypeResolutionCtx::with_mod_path(walk_ctx.mod_path),
             &f.attrs,
             &f.block,
             skip_cfg_test,
@@ -70,11 +73,13 @@ pub fn audit_safe_raw_ptr_write(
             &mut findings,
         ),
         Item::Impl(imp) => {
+            let impl_ctx = TypeResolutionCtx::new(walk_ctx.mod_path, Some(&imp.self_ty));
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
                     check_safe_fn(
                         &m.sig,
                         &[&imp.generics],
+                        impl_ctx,
                         &m.attrs,
                         &m.block,
                         skip_cfg_test,
@@ -86,6 +91,7 @@ pub fn audit_safe_raw_ptr_write(
             }
         }
         Item::Trait(tr) => {
+            let trait_ctx = TypeResolutionCtx::with_mod_path(walk_ctx.mod_path);
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
                     && let Some(block) = &m.default
@@ -93,6 +99,7 @@ pub fn audit_safe_raw_ptr_write(
                     check_safe_fn(
                         &m.sig,
                         &[&tr.generics],
+                        trait_ctx,
                         &m.attrs,
                         block,
                         skip_cfg_test,

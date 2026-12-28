@@ -7,6 +7,7 @@
 
 mod builder;
 mod builder_expand;
+mod builder_expr;
 mod use_aliases;
 
 pub use use_aliases::{
@@ -48,7 +49,10 @@ pub(super) enum ItemRef {
         owner: BlockOwner,
         stmt_idx: usize,
     },
-    Owned(usize),
+    Owned {
+        slab: usize,
+        idx: usize,
+    },
 }
 
 impl ItemRef {
@@ -56,17 +60,17 @@ impl ItemRef {
         self,
         file: &'a File,
         entries: &[ExpandedItemEntry],
-        owned_items: &'a [Item],
+        owned_slices: &'a [Rc<[Item]>],
     ) -> Option<&'a Item> {
         match self {
             Self::TopLevel(idx) => file.items.get(idx),
-            Self::Owned(idx) => owned_items.get(idx),
+            Self::Owned { slab, idx } => owned_slices.get(slab)?.get(idx),
             Self::InMod { parent_entry, idx } => {
                 let parent =
                     entries
                         .get(parent_entry)?
                         .item_ref
-                        .resolve(file, entries, owned_items)?;
+                        .resolve(file, entries, owned_slices)?;
                 let Item::Mod(m) = parent else {
                     return None;
                 };
@@ -81,7 +85,7 @@ impl ItemRef {
                     entries
                         .get(parent_entry)?
                         .item_ref
-                        .resolve(file, entries, owned_items)?;
+                        .resolve(file, entries, owned_slices)?;
                 let block = match (parent, owner) {
                     (Item::Fn(f), BlockOwner::Fn) => Some(&*f.block),
                     (Item::Impl(imp), BlockOwner::ImplFn(idx)) => match imp.items.get(idx)? {
@@ -131,7 +135,7 @@ pub(super) struct ExpandedItemEntry {
 pub struct ExpandedFileIndex {
     skip_cfg_test: bool,
     entries: Vec<ExpandedItemEntry>,
-    owned_items: Vec<Item>,
+    owned_slices: Vec<Rc<[Item]>>,
     alias_tables: Vec<UseAliasTable>,
     mod_paths: Vec<Vec<String>>,
     files: Vec<PathBuf>,
@@ -152,14 +156,16 @@ impl ExpandedFileIndex {
             None
         };
         let mut builder = IndexBuilder {
+            parsed,
             skip_cfg_test,
             crate_root: parsed.crate_root().map(Path::to_path_buf),
             active_files,
+            active_macros: Vec::new(),
             expanded_file_count: 0,
             next_scope_id: 1,
             mod_dir_stack: Vec::new(),
             entries: Vec::new(),
-            owned_items: Vec::new(),
+            owned_slices: Vec::new(),
             alias_tables: vec![UseAliasTable::new()],
             mod_paths: vec![Vec::new()],
             files,
@@ -176,7 +182,7 @@ impl ExpandedFileIndex {
         Self {
             skip_cfg_test,
             entries: builder.entries,
-            owned_items: builder.owned_items,
+            owned_slices: builder.owned_slices,
             alias_tables: builder.alias_tables,
             mod_paths: builder.mod_paths,
             files: builder.files,
@@ -234,7 +240,7 @@ impl ExpandedFileIndex {
             }
             let Some(item) = entry
                 .item_ref
-                .resolve(file, &self.entries, &self.owned_items)
+                .resolve(file, &self.entries, &self.owned_slices)
             else {
                 continue;
             };

@@ -21,6 +21,7 @@ mod api_guard_calls;
 mod async_blocking;
 mod canonical_ed25519;
 mod ct_and_headers;
+mod ebpf_and_ffi_guards;
 mod extra_guards;
 mod level11_guards;
 mod map_entry_lookup;
@@ -40,6 +41,10 @@ pub use ct_and_headers::{
     audit_from_request_parts_raw_headers, audit_from_request_parts_raw_headers_with_cfg,
     audit_mac_verifier_ct, audit_mac_verifier_ct_with_cfg, is_ct_equality_helper_name,
     is_ct_select_swap_helper_name,
+};
+pub use ebpf_and_ffi_guards::{
+    audit_ebpf_unchecked_data_add, audit_ebpf_unchecked_data_add_with_cfg,
+    audit_extern_c_requires_catch_unwind, audit_extern_c_requires_catch_unwind_with_cfg,
 };
 use ex_ast_core::ast::{ParsedSource, collect_alias_candidates};
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident};

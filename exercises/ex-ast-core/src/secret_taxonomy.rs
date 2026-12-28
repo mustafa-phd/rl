@@ -298,6 +298,59 @@ pub fn is_secret_field_name(name: &str) -> bool {
     false
 }
 
+const NON_SECRET_SINGLE_WORDS: &[&str] = &[
+    "id",
+    "kid",
+    "iss",
+    "sub",
+    "aud",
+    "jti",
+    "iat",
+    "nbf",
+    "email",
+    "username",
+    "role",
+    "roles",
+    "tenant",
+    "description",
+    "fingerprint",
+];
+
+/// يتحقق دون تخصيص مما إذا كان اسم الحقل يمثّل بيانات وصفية غير سرية أو مفتاحًا عامًا
+/// (مثل `key_id`, `public_key`, `issuer`, `alg`, `created_at`, `token_type`) ينبغي استبعاده
+/// عند وراثة سياق سرية البنية أو التعداد.
+#[must_use]
+pub fn is_non_secret_metadata_or_public_field(name: &str) -> bool {
+    let ident = strip_raw_ident_str(name);
+    let mut count = 0usize;
+    let mut prev: Option<&str> = None;
+    let mut last = "";
+    let mut has_public = false;
+    for seg in ident.split('_').filter(|s| !s.is_empty()) {
+        if count > 0 {
+            prev = Some(last);
+        }
+        has_public |= seg.eq_ignore_ascii_case("public")
+            || seg.eq_ignore_ascii_case("pub")
+            || seg.eq_ignore_ascii_case("verifying");
+        last = seg;
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
+    if has_public {
+        return true;
+    }
+    if eq_any_ascii_ci(last, NON_SECRET_METADATA_SUFFIXES) {
+        return true;
+    }
+    if last.eq_ignore_ascii_case("id") {
+        return !prev.is_some_and(|p| p.eq_ignore_ascii_case("session"));
+    }
+    count == 1 && eq_any_ascii_ci(last, NON_SECRET_SINGLE_WORDS)
+}
+
 /// أهداف التوقيع التي تُعدّ إصدارًا لبيانات اعتماد سرية عند اقترانها بـ `sign_*`.
 pub const SIGN_ISSUER_TARGETS: &[&str] =
     &["jws", "jwt", "paseto", "token", "cookie", "csrf", "session"];

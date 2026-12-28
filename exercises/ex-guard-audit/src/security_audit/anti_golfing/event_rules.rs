@@ -4,6 +4,7 @@ use ex_ast_core::ast::walker::AstEvent;
 use ex_ast_core::shared::unwrap_expr_parens_groups;
 use syn::{Expr, Stmt};
 
+use super::extended_rules::{count_bool_chain, is_packed_tuple_assert};
 use super::predicates::{
     chained_assert_condition_count, expr_is_assign_or_compound, is_bool_then_unit_call,
     is_compressed_if_else, is_destructuring_tuple_golf, is_semicolon_packed_closure,
@@ -35,15 +36,25 @@ pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, u
                 ),
             ))
         }
-        AstEvent::Macro(mac) => chained_assert_condition_count(mac).map(|count| {
-            (
-                "anti_golfing_chained_assert",
-                mac.bang_token.span.start().line,
-                format!(
-                    "anti-golfing lint: single-line assertion chains {count} conditions with `&&`; split into separate assertions or format across multiple lines"
-                ),
-            )
-        }),
+        AstEvent::Macro(mac) => {
+            if let Some(count) = chained_assert_condition_count(mac) {
+                Some((
+                    "anti_golfing_chained_assert",
+                    mac.bang_token.span.start().line,
+                    format!(
+                        "anti-golfing lint: single-line assertion chains {count} conditions with `&&`; split into separate assertions or format across multiple lines"
+                    ),
+                ))
+            } else if is_packed_tuple_assert(mac) {
+                Some((
+                    "anti_golfing_packed_tuple_assert",
+                    mac.bang_token.span.start().line,
+                    "anti-golfing lint: packed tuple assertion `assert_eq!((a, b), (c, d))` combines unrelated checks; split into separate assertions".to_owned(),
+                ))
+            } else {
+                None
+            }
+        }
         AstEvent::ExprClosure(ec) => is_semicolon_packed_closure(ec).map(|line| {
             (
                 "anti_golfing_semicolon_closure",
@@ -73,6 +84,18 @@ pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, u
             ei.if_token.span.start().line,
             "anti-golfing lint: single-line `if`/`else` statement or mutating branch is compressed onto one line; format across multiple lines".to_owned(),
         )),
+        AstEvent::ExprIf(ei) => {
+            let count = count_bool_chain(&ei.cond);
+            (count >= 4).then(|| {
+                (
+                    "anti_golfing_chained_bool_guard",
+                    ei.if_token.span.start().line,
+                    format!(
+                        "anti-golfing lint: `if` guard chains {count} boolean conditions together; split into separate guard clauses with clear errors"
+                    ),
+                )
+            })
+        }
         AstEvent::ExprField(ef)
             if matches!(unwrap_expr_parens_groups(&ef.base), Expr::Tuple(_)) =>
         {

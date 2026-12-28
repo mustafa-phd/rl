@@ -103,7 +103,7 @@ pub fn audit_foreign_mod_ffi_with_cfg(
         CfgPolarity::MustHoldInProd,
     );
     let mut ctx = FileFfiContext::new(parsed, is_no_std);
-    ctx.collect_ffi_items(&parsed.file().items, ModId::ROOT, skip_cfg_test);
+    ctx.collect_ffi_items(parsed, skip_cfg_test);
     let mut out = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |it, walk_ctx| match it {

@@ -9,6 +9,7 @@
 //! - `anti_golfing_chained_assert`: استدعاء `assert!` أو `debug_assert!` يدمج 3 شروط فأكثر عبر `&&` في سطر واحد.
 
 mod event_rules;
+mod extended_rules;
 mod predicates;
 mod then_guards;
 
@@ -20,6 +21,10 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::last_type_ident;
+use extended_rules::{
+    check_single_letter_bindings, count_bool_chain, find_trivial_impl_wrappers,
+    opaque_tuple_alias_arity,
+};
 use predicates::{
     ItemName, block_is_single_line, find_inline_outer_attr_line, is_discard_bool_then_local,
     is_single_char_err_method_call, is_single_line_bool_let_else, is_single_line_for_loop,
@@ -108,6 +113,9 @@ impl AntiGolfingCollector {
                 ),
             );
         }
+        if let Some((line, detail)) = check_single_letter_bindings(sig, block) {
+            self.push("anti_golfing_single_letter_bindings", line, mname, detail);
+        }
         self.scan_block(block, mname);
     }
 
@@ -140,14 +148,31 @@ impl AntiGolfingCollector {
                     self.scan_expr(&c.expr, cname);
                 }
                 ImplItem::Type(t) if !self.is_skipped(&t.attrs) => {
-                    self.check_inline_attrs(
-                        &t.attrs,
-                        t.type_token.span.start().line,
-                        ItemName::Ident(&t.ident),
-                    );
+                    let tname = ItemName::Ident(&t.ident);
+                    self.check_inline_attrs(&t.attrs, t.type_token.span.start().line, tname);
+                    if let Some(arity) = opaque_tuple_alias_arity(&t.ty) {
+                        self.push(
+                            "anti_golfing_opaque_tuple_alias",
+                            t.ident.span().start().line,
+                            tname,
+                            format!(
+                                "anti-golfing lint: associated type alias `{tname}` is an opaque {arity}-element tuple; use a named struct with descriptive fields"
+                            ),
+                        );
+                    }
                 }
                 _ => {}
             }
+        }
+        for (line, wrapper, target) in find_trivial_impl_wrappers(imp) {
+            self.push(
+                "anti_golfing_trivial_wrapper",
+                line,
+                name,
+                format!(
+                    "anti-golfing lint: method `{wrapper}` is a trivial forwarding wrapper around `{target}` in the same `impl`; call `{target}` directly"
+                ),
+            );
         }
     }
 
@@ -274,6 +299,19 @@ impl AntiGolfingCollector {
                     );
                 }
             }
+            Item::Type(t) => {
+                if let Some(arity) = opaque_tuple_alias_arity(&t.ty) {
+                    let tname = ItemName::Ident(&t.ident);
+                    self.push(
+                        "anti_golfing_opaque_tuple_alias",
+                        t.ident.span().start().line,
+                        tname,
+                        format!(
+                            "anti-golfing lint: type alias `{tname}` is an opaque {arity}-element tuple; use a named struct with descriptive fields"
+                        ),
+                    );
+                }
+            }
             Item::Const(c) => self.scan_expr(&c.expr, ItemName::Ident(&c.ident)),
             Item::Static(s) => self.scan_expr(&s.expr, ItemName::Ident(&s.ident)),
             _ => {}
@@ -315,6 +353,19 @@ impl AntiGolfingCollector {
                         item_name,
                         "anti-golfing lint: `let _ = cond.then(|| ...);` abuses option combinators for side effects; use an explicit `if` statement instead".to_owned(),
                     );
+                }
+                if let Some(init) = &local.init {
+                    let count = count_bool_chain(&init.expr);
+                    if count >= 4 {
+                        self.push(
+                            "anti_golfing_chained_bool_guard",
+                            local.let_token.span.start().line,
+                            item_name,
+                            format!(
+                                "anti-golfing lint: boolean binding chains {count} conditions together; split into separate guard clauses with clear errors"
+                            ),
+                        );
+                    }
                 }
             }
             AstEvent::ExprBlock(eb) => self.check_multi_stmt_block(&eb.block, item_name),
