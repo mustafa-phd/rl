@@ -8,7 +8,7 @@ import pathlib
 import re
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
 _ARTIFACT_HASH_RE = re.compile(r"-([0-9a-f]{16})(?:\.(?:rlib|rmeta|so|dylib))?$")
 
@@ -66,14 +66,14 @@ def _locate_fingerprint_dir(artifact_path: str, package_name: str) -> Optional[p
     # Cargo 1.95+/1.100+ layout: .../target/debug/build/<pkg>/<hash>/out/lib<crate>-<hash>.rlib
     if art.parent.name == "out":
         candidate = art.parent.parent / "fingerprint"
-        if candidate.is_dir():
+        if snapshot_is_dir(candidate):
             return candidate
     # Classic Cargo layout: .../target/debug/deps/lib<crate>-<hash>.rlib
     if art.parent.name == "deps":
         m = _ARTIFACT_HASH_RE.search(art.name)
         if m and package_name:
             candidate = art.parent.parent / ".fingerprint" / f"{package_name}-{m.group(1)}"
-            if candidate.is_dir():
+            if snapshot_is_dir(candidate):
                 return candidate
     return None
 
@@ -104,11 +104,11 @@ def read_cargo_fingerprint_metadata(
     for stem in stems:
         if fp_hash is None:
             fp_file = fp_dir / stem
-            if fp_file.is_file():
+            if snapshot_is_file(fp_file):
                 fp_hash = _parse_fingerprint_hex_u64(fp_file)
         if not deps:
             fp_json = fp_dir / f"{stem}.json"
-            if fp_json.is_file():
+            if snapshot_is_file(fp_json):
                 deps = _parse_fingerprint_deps(fp_json)
     return fp_hash, deps
 

@@ -10,7 +10,7 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Set, Tuple, Optional
 
 from verifier.concept_manifest import UNWRAP_CALL_RE
 from verifier.core.shared_patterns import FN_LOWER_NAME_RE
@@ -108,9 +108,11 @@ def verify_no_rustc_ubsan_recommendation(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Ban recommending UBSan (`-Z sanitizer=undefined`) as a rustc sanitizer across all levels."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     doc_clarifies_no_rustc_ubsan = bool(_DOC_RUSTC_NO_UBSAN_RE.search(text))
     view = get_parsed_markdown_view_for_text(text)
 
@@ -148,9 +150,11 @@ def verify_deny_toml_blocks(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Validate fenced `deny.toml` TOML blocks and reject removed `version = 2` key."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     for block in extract_fenced_blocks(md_file, text, repo_root=repo_root):
         if not block.info_tokens or block.info_tokens[0].lower() != "toml":
             continue
@@ -181,9 +185,11 @@ def verify_level09_quic_varint_and_vm_guards(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Guard RFC 9000 §16 QUIC varint accuracy in 9.1 and VerifiedProgram run_sandbox in 9.5."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     if rel == _L09_01_REL:
         if "0x4025" not in text and "[0x40, 0x25]" not in text:
             errors.append(
@@ -331,12 +337,14 @@ def verify_level09_security_helper_and_vm_invariants(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Guard against uncalled security helpers, unguarded bytecode loops, no-op verify stubs,
     Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, false `hkdf`/`ZeroizeOnDrop`
     claims, incomplete `validate_lease` gates, public `KekHandle` fields, and case-sensitive
     `application/` prefix stripping."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     _check_hkdf_zeroize_claims(rel, text, errors)
     _check_zeroize_on_drop_prose(rel, text, errors)
 
@@ -523,10 +531,12 @@ def verify_cross_block_signature_arity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify `fn name(...)` definitions match function-pointer parameters and direct free calls
     across consecutive Rust blocks within the same `###` section."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     view = get_parsed_markdown_view_for_text(text)
     h3_ranges: List[Tuple[int, int]] = []
     headings = [

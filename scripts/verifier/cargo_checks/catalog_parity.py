@@ -10,7 +10,7 @@ from verifier.core import (
     BACKTICK_SLUG_RE,
 )
 from verifier.rust_audit import symbol_index_via_audit
-from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .miri_block import (
     _EXERCISE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
@@ -30,7 +30,7 @@ _ARABIC_SUFFIX_MAP = {"b": "ب", "c": "ج", "d": "د"}
 
 def _extract_crate_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
     """Return exported `pub mod` names in `lib.rs` (excluding private, `pub(crate)`, and `#[cfg(test)]`)."""
-    if not lib_rs.is_file():
+    if not snapshot_is_file(lib_rs):
         return set()
     sym_idx = symbol_index_via_audit(snapshot_read_text(lib_rs))
     return {
@@ -45,8 +45,8 @@ def _extract_crate_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
 
 def _collect_level_dirs(repo_root: pathlib.Path) -> Dict[str, pathlib.Path]:
     out: Dict[str, pathlib.Path] = {}
-    for entry in sorted(repo_root.iterdir()):
-        if entry.is_dir():
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if snapshot_is_dir(entry):
             m = _LEVEL_PREFIX_RE.match(entry.name)
             if m is not None:
                 out[m.group(1)] = entry
@@ -83,7 +83,7 @@ def _extract_crate_doc_outside_fences(lib_rs_text: str) -> str:
 
 def _extract_crate_doc_required_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
     """Return unconditionally exported `pub mod` names in `lib.rs` (excluding `#[cfg(feature = ...)]`-gated shims)."""
-    if not lib_rs.is_file():
+    if not snapshot_is_file(lib_rs):
         return set()
     text = snapshot_read_text(lib_rs)
     lines = text.splitlines()
@@ -117,7 +117,7 @@ def verify_examples_reverse_pub_mod_coverage(
     and its matching `level-*/README.md`."""
     examples_dir = repo_root / "examples"
     readme_path = examples_dir / "README.md"
-    if not examples_dir.is_dir() or not readme_path.is_file():
+    if not snapshot_is_dir(examples_dir) or not snapshot_is_file(readme_path):
         return
 
     row_map: Dict[str, Tuple[int, str, str]] = {}
@@ -131,8 +131,8 @@ def verify_examples_reverse_pub_mod_coverage(
                     row_map[cm.group(1)] = (line_no, cells[1], cells[2])
 
     level_dirs = _collect_level_dirs(repo_root)
-    for crate_dir in sorted(examples_dir.iterdir()):
-        if not crate_dir.is_dir():
+    for crate_dir in sorted(snapshot_iterdir(examples_dir)):
+        if not snapshot_is_dir(crate_dir):
             continue
         lm = _LEVEL_PREFIX_RE.match(crate_dir.name)
         if lm is None:
@@ -167,7 +167,7 @@ def verify_examples_reverse_pub_mod_coverage(
 
         level_dir = level_dirs.get(level_num)
         lvl_readme = level_dir / "README.md" if level_dir is not None else None
-        if lvl_readme is not None and lvl_readme.is_file():
+        if lvl_readme is not None and snapshot_is_file(lvl_readme):
             lvl_text = snapshot_read_text(lvl_readme)
             lvl_rel = snapshot_rel_posix(lvl_readme, repo_root)
             for mod_name in sorted(pub_mods):
@@ -187,7 +187,7 @@ def verify_examples_lesson_range_parity(
     single-crate level spans, crate docstrings, and `proc-macro = true` attribution."""
     examples_dir = repo_root / "examples"
     readme_path = examples_dir / "README.md"
-    if not examples_dir.is_dir() or not readme_path.is_file():
+    if not snapshot_is_dir(examples_dir) or not snapshot_is_file(readme_path):
         return
 
     level_dirs = _collect_level_dirs(repo_root)
@@ -216,8 +216,8 @@ def verify_examples_lesson_range_parity(
         level_lessons[lvl_int] = lmap
 
     level_crates: Dict[str, List[str]] = {}
-    for entry in sorted(examples_dir.iterdir()):
-        if entry.is_dir():
+    for entry in sorted(snapshot_iterdir(examples_dir)):
+        if snapshot_is_dir(entry):
             lm = _LEVEL_PREFIX_RE.match(entry.name)
             if lm is not None:
                 level_crates.setdefault(lm.group(1), []).append(entry.name)
@@ -265,7 +265,7 @@ def verify_examples_lesson_range_parity(
 
         crate_dir = examples_dir / crate_name
         lib_rs = crate_dir / "src" / "lib.rs"
-        if lib_rs.is_file() and refs:
+        if snapshot_is_file(lib_rs) and refs:
             ref_bases = {int(r.split(".")[1].rstrip("بجد")) for r in refs}
             doc_lines = "\n".join(
                 ln for ln in snapshot_read_text(lib_rs).splitlines() if ln.lstrip().startswith("//!")
@@ -284,7 +284,7 @@ def verify_examples_lesson_range_parity(
                     )
 
         cargo_toml = crate_dir / "Cargo.toml"
-        if cargo_toml.is_file() and _PROC_MACRO_TRUE_RE.search(snapshot_read_text(cargo_toml)):
+        if snapshot_is_file(cargo_toml) and _PROC_MACRO_TRUE_RE.search(snapshot_read_text(cargo_toml)):
             proc_lids = {k for k, fn in lessons_map.items() if "procedural" in fn}
             if proc_lids and not (set(refs) & proc_lids):
                 expected = ", ".join(sorted(proc_lids))
@@ -304,7 +304,7 @@ def verify_exercises_catalog_subcrate_parity(
     exercises_dir = repo_root / "exercises"
     manifest_path = exercises_dir / "Cargo.toml"
     readme_path = exercises_dir / "README.md"
-    if not manifest_path.is_file() or not readme_path.is_file():
+    if not snapshot_is_file(manifest_path) or not snapshot_is_file(readme_path):
         return
 
     members = [m.strip().rstrip("/") for m in parse_workspace_members(manifest_path) if m.strip()]
@@ -330,7 +330,7 @@ def verify_exercises_catalog_subcrate_parity(
         elif member in rows:
             line_no, row_text = rows[member]
             for rel_core in ("src/mutation_lab.rs", "tests/ui_diagnostics.rs"):
-                if (exercises_dir / member / rel_core).is_file() and rel_core not in row_text:
+                if snapshot_is_file(exercises_dir / member / rel_core) and rel_core not in row_text:
                     errors.append(
                         f"exercises/README.md:{line_no}: exercise-subcrate-parity lint: "
                         f"core lab file `{rel_core}` in `exercises/{member}` is missing "

@@ -9,7 +9,7 @@ from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, get_rust_symbol_index,
     lex_rust2024_via_audit, run_ex_guard_audit_batch,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .exercise_guard_anti import (
     _EX03_MUTATION_LAB_REQUIRED_SYMBOLS, _EX03_REQUIRED_PATHS,
@@ -30,19 +30,19 @@ def verify_exercise_structural_and_level3_parity(
        `assert_non_exhaustive` / `assert_newtype_private` / `StreamingBudgetReader` guards.
     """
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
     masked_by_crate: Dict[str, str] = {}
     for crate_name, required_symbols in _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS:
         crate_dir = exercises_dir / crate_name
-        if not crate_dir.is_dir():
+        if not snapshot_is_dir(crate_dir):
             continue
         rs_files = [
             p
-            for p in snapshot_iter_rs_files(crate_dir)
-            if "target" not in pathlib.PurePosixPath(snapshot_rel_posix(p, crate_dir)).parts
-            and ".git" not in pathlib.PurePosixPath(snapshot_rel_posix(p, crate_dir)).parts
+            for rel_p, p in snapshot_iter_rs_entries(crate_dir, crate_dir)
+            if "target" not in pathlib.PurePosixPath(rel_p).parts
+            and ".git" not in pathlib.PurePosixPath(rel_p).parts
         ]
         combined_masked = "\n".join(
             lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in rs_files
@@ -56,16 +56,16 @@ def verify_exercise_structural_and_level3_parity(
                 )
 
     ex03_dir = exercises_dir / "ex-03-errors-and-macros"
-    if ex03_dir.is_dir():
+    if snapshot_is_dir(ex03_dir):
         for rel_sub, description in _EX03_REQUIRED_PATHS:
             target = ex03_dir / rel_sub
-            if not target.is_file():
+            if not snapshot_is_file(target):
                 errors.append(
                     f"exercises/ex-03-errors-and-macros/{rel_sub}: level3-parity lint: "
                     f"missing required {description}"
                 )
         mutation_lab = ex03_dir / "src" / "mutation_lab.rs"
-        if mutation_lab.is_file():
+        if snapshot_is_file(mutation_lab):
             mut_masked = lex_rust2024_via_audit(snapshot_read_text(mutation_lab)).masked_code
             for sym in _EX03_MUTATION_LAB_REQUIRED_SYMBOLS:
                 if not re.search(rf"\b{re.escape(sym)}\b", mut_masked):
@@ -74,7 +74,7 @@ def verify_exercise_structural_and_level3_parity(
                         f"mutation-testing lab must retain `{sym}`"
                     )
         ex03_lib = ex03_dir / "src" / "lib.rs"
-        if ex03_lib.is_file():
+        if snapshot_is_file(ex03_lib):
             lib_masked = lex_rust2024_via_audit(snapshot_read_text(ex03_lib)).masked_code
             if "assert_fault_catching_suite_kills_all_mutants" not in lib_masked:
                 errors.append(
@@ -90,30 +90,29 @@ def verify_exercise_structural_and_level3_parity(
 def verify_exercise_api_guard_coverage(repo_root: pathlib.Path, errors: List[str]) -> None:
     """Verify every public `#[non_exhaustive]` enum and non-unit single-field tuple struct in `exercises/ex-*/src/` is guarded."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
     req_ne: Dict[str, List[Tuple[str, str]]] = {}
     req_nt: Dict[str, List[Tuple[str, str]]] = {}
     guard_reqs: List[dict[str, object]] = []
     req_to_crate: Dict[str, str] = {}
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         cname = crate_dir.name
-        if not crate_dir.is_dir() or not cname.startswith("ex-") or cname.startswith("ex-guard-") or cname == "ex-ast-core":
+        if not snapshot_is_dir(crate_dir) or not cname.startswith("ex-") or cname.startswith("ex-guard-") or cname == "ex-ast-core":
             continue
-        if (src_dir := crate_dir / "src").is_dir():
-            for rs_path in snapshot_iter_rs_files(src_dir):
+        if snapshot_is_dir(src_dir := crate_dir / "src"):
+            for _rel_rs_path, rs_path in snapshot_iter_rs_entries(src_dir, repo_root):
                 if rs_path.name == "tests.rs" or rs_path.name.startswith("tests_") or rs_path.name.endswith("_tests.rs"):
                     continue
-                rel_posix = snapshot_rel_posix(rs_path, repo_root)
+                rel_posix = _rel_rs_path
                 sym = get_rust_symbol_index(rs_path)
                 req_ne.setdefault(cname, []).extend((rel_posix, e.name) for e in sym.enums if e.visibility == "pub" and e.is_non_exhaustive and not e.in_cfg_test and not e.in_fn_body)
                 req_nt.setdefault(cname, []).extend((rel_posix, s.name) for s in sym.structs if s.visibility == "pub" and s.kind == "tuple" and len(s.fields) == 1 and s.fields[0].ty != "()" and not s.in_cfg_test and not s.in_fn_body)
-        for rs_path in snapshot_iter_rs_files(crate_dir):
-            if "target" in (parts := pathlib.PurePosixPath(snapshot_rel_posix(rs_path, crate_dir)).parts) or ".git" in parts:
+        for rid, rs_path in snapshot_iter_rs_entries(crate_dir, repo_root):
+            if "target" in (parts := pathlib.PurePosixPath(rid).parts) or ".git" in parts:
                 continue
             text = snapshot_read_text(rs_path)
             if any(k in text for k in ("assert_non_exhaustive", "assert_newtype_private", "struct_all_fields_private")):
-                rid = snapshot_rel_posix(rs_path, repo_root)
                 guard_reqs.append({"id": rid, "source": text, "checks": ["api_guard_calls"]})
                 req_to_crate[rid] = cname
     guarded_ne: Dict[str, Set[str]] = {}
@@ -158,30 +157,30 @@ def verify_exercise_newtype_privacy(
     (`newtype_privacy`) so no public single-field tuple Newtype exposes its inner field."""
     crate_src_dirs: List[pathlib.Path] = []
     exercises_dir = repo_root / "exercises"
-    if exercises_dir.is_dir():
-        for crate_dir in sorted(exercises_dir.iterdir()):
-            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+    if snapshot_is_dir(exercises_dir):
+        for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+            if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
                 continue
             if crate_dir.name.startswith("ex-guard-") or crate_dir.name == "ex-ast-core":
                 continue
             src_dir = crate_dir / "src"
-            if src_dir.is_dir():
+            if snapshot_is_dir(src_dir):
                 crate_src_dirs.append(src_dir)
 
     examples_dir = repo_root / "examples"
-    if examples_dir.is_dir():
-        for crate_dir in sorted(examples_dir.iterdir()):
-            if not crate_dir.is_dir():
+    if snapshot_is_dir(examples_dir):
+        for crate_dir in sorted(snapshot_iterdir(examples_dir)):
+            if not snapshot_is_dir(crate_dir):
                 continue
             src_dir = crate_dir / "src"
-            if src_dir.is_dir():
+            if snapshot_is_dir(src_dir):
                 crate_src_dirs.append(src_dir)
 
     for src_dir in crate_src_dirs:
-        for rs_path in snapshot_iter_rs_files(src_dir):
-            if not rs_path.is_file():
+        for _rel_rs_path, rs_path in snapshot_iter_rs_entries(src_dir, repo_root):
+            if not snapshot_is_file(rs_path):
                 continue
-            rel_posix = snapshot_rel_posix(rs_path, repo_root)
+            rel_posix = _rel_rs_path
             raw = snapshot_read_text(rs_path)
             for finding in audit_ast_checks_via_audit(raw, ("newtype_privacy",)):
                 line_no = finding.get("line", 1)
@@ -402,7 +401,7 @@ def _resolve_ex10_cfg_test_modules(
     inline_test_masked = _extract_cfg_test_for_ex10(raw, masked)
     resolved: List[Tuple[pathlib.Path, str, str]] = [(rs_path, raw, masked)]
     test_masked_parts: List[str] = [inline_test_masked]
-    seen_paths: set[pathlib.Path] = {rs_path.resolve()}
+    seen_paths: set[pathlib.Path] = {snapshot_resolve(rs_path)}
 
     for span_start, span_end in spans:
         for pm in _EX10_PATH_ATTR_MOD_RE.finditer(raw, span_start, span_end):
@@ -410,13 +409,13 @@ def _resolve_ex10_cfg_test_modules(
                 continue
             rel_mod = pm.group(2)
             child_path = rs_path.parent / rel_mod
-            if not child_path.is_file():
+            if not snapshot_is_file(child_path):
                 errors.append(
                     f"{rel_label}: ex10-parity lint: missing out-of-line test module "
                     f"`{rel_mod}` referenced by `#[path = \"{rel_mod}\"]`"
                 )
                 continue
-            resolved_child = child_path.resolve()
+            resolved_child = snapshot_resolve(child_path)
             if resolved_child in seen_paths:
                 continue
             seen_paths.add(resolved_child)

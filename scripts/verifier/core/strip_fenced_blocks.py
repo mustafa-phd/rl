@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Callable, List, Optional, Tuple, TypeVar
-from verifier.snapshot import get_active_snapshot, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_is_file, snapshot_read_text
 
 from .basic_syntax_reteach_rule import CARGO_TOML_PACKAGE_NAME_RE
 from .code_block import is_fence_close, parse_fence_open
@@ -182,7 +182,7 @@ def split_top_level_commas(body: str) -> List[str]:
 def crate_package_name(crate_dir: pathlib.Path) -> str:
     """Return `[package] name` from `crate_dir/Cargo.toml`, falling back to `crate_dir.name`."""
     manifest = crate_dir / "Cargo.toml"
-    if manifest.is_file():
+    if snapshot_is_file(manifest):
         text = snapshot_read_text(manifest)
         pkg_section = re.search(r"(?ms)^\[package\]\s*(.*?)(?:^\[|\Z)", text)
         if pkg_section:
@@ -194,7 +194,7 @@ def crate_package_name(crate_dir: pathlib.Path) -> str:
 
 def parse_workspace_members(manifest_path: pathlib.Path) -> Optional[List[str]]:
     """Parse `[workspace] members = [...]` from a Cargo.toml manifest using stdlib regex."""
-    if not manifest_path.is_file():
+    if not snapshot_is_file(manifest_path):
         return None
     text = snapshot_read_text(manifest_path)
     ws_section = re.search(r"(?ms)^\[workspace\]\s*(.*?)(?:^\[|\Z)", text)
@@ -337,8 +337,12 @@ def _strip_fenced_blocks_raw(text: str) -> Tuple[Tuple[int, str], ...]:
     return tuple(result)
 
 
-def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
+def strip_fenced_blocks_for_links(text: str, *, is_markdown: bool = True) -> List[Tuple[int, str]]:
     """Return (line_no, line_text) pairs outside fenced code blocks."""
+    if not is_markdown:
+        return list(enumerate(text.splitlines(), 1))
+    if "```" not in text and "~~~" not in text:
+        return list(enumerate(text.splitlines(), 1))
     snap = get_active_snapshot()
     if snap is not None:
         return list(snap.get_parsed_markdown_for_text(text).non_fenced_lines)

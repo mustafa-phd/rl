@@ -14,7 +14,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,
@@ -49,13 +49,13 @@ def _collect_drill_target_symbols(
     """Collect top-level `pub fn` and `pub struct` names from `drills/*.rs`."""
     drill_fns: Dict[str, str] = {}
     drill_structs: Dict[str, str] = {}
-    if not drills_dir.is_dir():
+    if not snapshot_is_dir(drills_dir):
         return drill_fns, drill_structs
     for rs_file in snapshot_glob_files(drills_dir, "*.rs"):
-        if not rs_file.is_file():
+        if not snapshot_is_file(rs_file):
             continue
         rel = (
-            snapshot_rel_posix(rs_file, repo_root)
+            (_s.rel_posix(rs_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(rs_file, repo_root))
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -109,7 +109,7 @@ def _collect_cross_level_stubs(
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
         exercise_src_dir = repo_root / exercise_src_rel
-        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+        if not snapshot_is_dir(level_dir) or not snapshot_is_dir(exercise_src_dir):
             continue
         todo_free = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
         todo_impl = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
@@ -186,10 +186,10 @@ def verify_lesson_exercise_anti_spoilers(
         ):
             continue
         for md_file in snapshot_glob_files(level_dir, "*.md"):
-            if not md_file.is_file() or md_file.name == "README.md":
+            if not snapshot_is_file(md_file) or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = snapshot_rel_posix(md_file, repo_root)
+            rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
             challenge_ranges = _extract_challenge_line_ranges(text)
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens

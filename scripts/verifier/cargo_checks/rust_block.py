@@ -17,12 +17,12 @@ from verifier.rust_audit import (
     classify_block, extract_block_expected_error_codes, is_miri_compile_only_tool_block,
     prepare_rust_block_source, should_skip_block, strip_line_comments, symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_file, snapshot_read_text, snapshot_resolve
 
 from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
 
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
 
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -68,7 +68,7 @@ def has_nondeterministic_stdout_marker(block: CodeBlock) -> bool:
     for ln in block.body.splitlines():
         if _NONDETERMINISTIC_STDOUT_INLINE_RE.match(ln):
             return True
-    if block.file_path.is_file() and block.line_no >= 2:
+    if snapshot_is_file(block.file_path) and block.line_no >= 2:
         try:
             text_lines = snapshot_read_text(block.file_path).splitlines()
         except OSError:
@@ -572,15 +572,15 @@ def _collect_declared_examples_deps(repo_root: pathlib.Path) -> Set[str]:
     declared: Set[str] = set()
     examples_dir = repo_root / "examples"
     root_manifest = examples_dir / "Cargo.toml"
-    if not root_manifest.is_file():
+    if not snapshot_is_file(root_manifest):
         return declared
     manifests = [root_manifest]
     for member in parse_workspace_members(root_manifest):
         m_path = examples_dir / member / "Cargo.toml"
-        if m_path.is_file():
+        if snapshot_is_file(m_path):
             manifests.append(m_path)
     harness_manifest = repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml"
-    if harness_manifest.is_file():
+    if snapshot_is_file(harness_manifest):
         manifests.append(harness_manifest)
     for manifest in manifests:
         try:

@@ -12,7 +12,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     strip_line_comments,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _BLOCK_COMMENT_RE, _CONST_INCLUDE_STR_BINDING_RE, _DRILL_SUITE_SELF_CHECK_CALL_RE,
@@ -33,22 +33,21 @@ def _check_repeated_uncached_include_str_parses(
     Scans `exercises/ex-*/src/**` and `exercises/ex-*/tests/**` (excluding `ex-guard-kit`),
     allowing `ParsedSource::parse_cached*` and inline synthetic fixture parses.
     """
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
-            not crate_dir.is_dir()
+            not snapshot_is_dir(crate_dir)
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         for subdir_name in ("src", "tests"):
             subdir = crate_dir / subdir_name
-            if not subdir.is_dir():
+            if not snapshot_is_dir(subdir):
                 continue
-            for rs_path in snapshot_iter_rs_files(subdir):
-                rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
+            for rel, rs_path in snapshot_iter_rs_entries(subdir, repo_root):
+                rel_parts = pathlib.PurePosixPath(rel).parts
                 if "target" in rel_parts or ".git" in rel_parts:
                     continue
-                rel = snapshot_rel_posix(rs_path, repo_root)
                 try:
                     raw_text = snapshot_read_text(rs_path)
                 except OSError as exc:
@@ -142,19 +141,19 @@ def _check_guarded_crate_harness_isolation(
        + `tests/drill_harness.rs` for `ex-05-web-db`) to define `drills_compile_and_pass` and
        invoke `DrillSuite::assert_contract_self_checks`.
     """
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
-            not crate_dir.is_dir()
+            not snapshot_is_dir(crate_dir)
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         drills_dir = crate_dir / "drills"
-        has_drills = drills_dir.is_dir() and bool(snapshot_glob_files(drills_dir, "*.rs"))
+        has_drills = snapshot_is_dir(drills_dir) and bool(snapshot_glob_files(drills_dir, "*.rs"))
 
         # 1. Learner `src/lib.rs` must stay free of drill contracts and self-test harnesses.
         lib_rs = crate_dir / "src" / "lib.rs"
-        if lib_rs.is_file():
+        if snapshot_is_file(lib_rs):
             rel_lib = snapshot_rel_posix(lib_rs, repo_root)
             try:
                 masked_lib = lex_rust2024_via_audit(snapshot_read_text(lib_rs)).masked_code
@@ -186,7 +185,7 @@ def _check_guarded_crate_harness_isolation(
         else:
             expected_harness_files = [crate_dir / "tests" / "drills.rs"]
 
-        missing_harness_files = [p for p in expected_harness_files if not p.is_file()]
+        missing_harness_files = [p for p in expected_harness_files if not snapshot_is_file(p)]
         if missing_harness_files:
             missing_rels = ", ".join(
                 f"`{snapshot_rel_posix(p, repo_root)}`" for p in missing_harness_files
@@ -241,21 +240,20 @@ def _check_deprecated_fetch_update_guards(
     errors: List[str],
 ) -> None:
     """Reject drill guards under `exercises/ex-*/tests/` that check `fetch_update` without also accepting `try_update`."""
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
-            not crate_dir.is_dir()
+            not snapshot_is_dir(crate_dir)
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         tests_dir = crate_dir / "tests"
-        if not tests_dir.is_dir():
+        if not snapshot_is_dir(tests_dir):
             continue
-        for rs_path in snapshot_iter_rs_files(tests_dir):
-            rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
+        for rel, rs_path in snapshot_iter_rs_entries(tests_dir, repo_root):
+            rel_parts = pathlib.PurePosixPath(rel).parts
             if "target" in rel_parts or ".git" in rel_parts:
                 continue
-            rel = snapshot_rel_posix(rs_path, repo_root)
             try:
                 raw_text = snapshot_read_text(rs_path)
             except OSError as exc:
@@ -298,7 +296,7 @@ def _check_api_key_struct_encapsulation(
     """Block public secret/digest/revocation/status fields on Level 5 API key structs and unbounded example stores."""
     for rel_posix, is_example in _API_KEY_ENCAPSULATED_TARGETS:
         target = repo_root / rel_posix
-        if not target.is_file():
+        if not snapshot_is_file(target):
             continue
         try:
             sym_idx = get_rust_symbol_index(target)

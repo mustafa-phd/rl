@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import List
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_is_file, snapshot_read_text
 
 from .basic_syntax_reteach_rule import (
     DISALLOWED_BLOCK_EDITIONS,
@@ -23,7 +23,7 @@ def has_uncoded_compile_fail_marker(block: CodeBlock) -> bool:
     )
     if _INLINE_UNCODED_COMPILE_FAIL_RE.match(first_nonempty):
         return True
-    if block.file_path.is_file() and block.line_no >= 2:
+    if snapshot_is_file(block.file_path) and block.line_no >= 2:
         try:
             text_lines = snapshot_read_text(block.file_path).splitlines()
         except OSError:

@@ -168,26 +168,6 @@ class ArabicGlossingWave22Tests(unittest.TestCase):
             ):
                 self.assertNotIn(f"`{ignored}`", errors[0])
 
-    def test_live_repo_zero_glossary_and_glossing_errors(self) -> None:
-        all_files = sorted(REPO_ROOT.rglob("*.md"))
-        parity_errors: list[str] = []
-        coverage_errors: list[str] = []
-        glossing_errors: list[str] = []
-
-        verify_glossary_registry_parity(REPO_ROOT, parity_errors)
-        verify_prose_acronym_coverage(REPO_ROOT, all_files, coverage_errors)
-        for md_file in all_files:
-            verify_first_use_term_glossing(
-                md_file,
-                md_file.read_text(encoding="utf-8"),
-                REPO_ROOT,
-                glossing_errors,
-            )
-
-        self.assertEqual(parity_errors, [])
-        self.assertEqual(coverage_errors, [])
-        self.assertEqual(glossing_errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()

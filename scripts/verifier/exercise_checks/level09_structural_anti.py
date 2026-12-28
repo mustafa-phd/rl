@@ -17,7 +17,7 @@ from verifier.parsers import (
     expand_feature_activations, get_shared_workspace_resolver,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .embedded_drill_solutions import (
     _L09_ANTI_SPOILER_PATTERNS, _L09_DEBUG_IMPL_RE, _L09_SECRET_TUPLE_32_RE,
@@ -246,14 +246,14 @@ def verify_level09_structural_anti_spoilers(
     of `exercises/ex-09-constant-time/src/{framing,pqc,fuzzing,tokens,binary_vm,milestone}.rs`
     and `drills/*.rs`, even when functions or types are renamed."""
     level09_dir = repo_root / "level-09-networking-crypto-and-pqc"
-    if not level09_dir.is_dir():
+    if not snapshot_is_dir(level09_dir):
         return
 
     for md_file in snapshot_glob_files(level09_dir, "*.md"):
-        if not md_file.is_file() or md_file.name == "README.md":
+        if not snapshot_is_file(md_file) or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
-        rel_md = snapshot_rel_posix(md_file, repo_root)
+        rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
@@ -281,7 +281,7 @@ def verify_exercise_readme_inventory(
     exercises_dir = repo_root / "exercises"
     members = parse_workspace_members(exercises_dir / "Cargo.toml")
     readme_path = exercises_dir / "README.md"
-    if not members or not readme_path.is_file():
+    if not members or not snapshot_is_file(readme_path):
         return
 
     readme_text = snapshot_read_text(readme_path)
@@ -289,10 +289,10 @@ def verify_exercise_readme_inventory(
     # 1. Every integration test file under exercises/<member>/tests/*.rs must be documented
     for member in members:
         tests_dir = exercises_dir / member / "tests"
-        if not tests_dir.is_dir():
+        if not snapshot_is_dir(tests_dir):
             continue
         for test_file in snapshot_glob_files(tests_dir, "*.rs"):
-            if not test_file.is_file():
+            if not snapshot_is_file(test_file):
                 continue
             expected_rel = f"tests/{test_file.name}"
             expected_qualified = f"{member}/{expected_rel}"
@@ -309,7 +309,7 @@ def verify_exercise_readme_inventory(
     milestone_members = [
         member
         for member in members
-        if (exercises_dir / member / "src" / "milestone.rs").is_file()
+        if snapshot_is_file(exercises_dir / member / "src" / "milestone.rs")
     ]
     if not milestone_members:
         return
@@ -368,9 +368,9 @@ def _crate_external_dependency_names(
 ) -> Set[str]:
     """Return external dependency names declared in a Cargo.toml (including transitive
     local `path` and `.workspace = true` workspace dependencies with cycle detection)."""
-    if not manifest_path.is_file():
+    if not snapshot_is_file(manifest_path):
         return set()
-    resolved = manifest_path.resolve()
+    resolved = snapshot_resolve(manifest_path)
     visited = set() if _visited is None else _visited
     if resolved in visited:
         return set()
@@ -440,7 +440,7 @@ def _crate_external_dependency_names(
                     if not walk_workspace_members:
                         continue
                     if lookup_name in ws_ctx.member_manifests:
-                        dep_manifest = ws_ctx.member_manifests[lookup_name].resolve()
+                        dep_manifest = snapshot_resolve(ws_ctx.member_manifests[lookup_name])
                     else:
                         continue
                 else:
@@ -453,11 +453,11 @@ def _crate_external_dependency_names(
                     continue
                 if repo_root is not None:
                     try:
-                        pathlib.PurePosixPath(snapshot_rel_posix(dep_manifest, repo_root.resolve()))
+                        pathlib.PurePosixPath((_s.rel_posix(dep_manifest) if (_s := get_active_snapshot(snapshot_resolve(repo_root))) is not None else snapshot_rel_posix(dep_manifest, snapshot_resolve(repo_root))))
                     except ValueError:
                         ext.add(dep_name)
                         continue
-                if not dep_manifest.is_file():
+                if not snapshot_is_file(dep_manifest):
                     ext.add(dep_name)
                     continue
                 try:
@@ -491,7 +491,7 @@ def _lockfile_has_external_packages(
     workspace_pkgs: Set[str],
 ) -> bool:
     """Return True if a Cargo.lock contains any external (non-workspace) package entries."""
-    if not lock_path.is_file():
+    if not snapshot_is_file(lock_path):
         return False
     try:
         data = load_manifest(lock_path)

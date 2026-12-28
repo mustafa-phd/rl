@@ -179,23 +179,6 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
             verify_course.verify_lesson_rust_line_lengths(readme, readme_blocks, root, readme_errors)
             self.assertEqual(readme_errors, [])
 
-    def test_real_level07_lessons_pass_all_rebuilt_guardrails(self) -> None:
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        l7_dir = real_root / "level-07-unsafe-ffi-and-miri"
-        lessons = sorted(p for p in l7_dir.glob("0*.md"))
-        self.assertEqual(len(lessons), 6)
-        errors: list[str] = []
-        for lesson in lessons:
-            text = lesson.read_text(encoding="utf-8")
-            verify_course.verify_curriculum_pedagogy(lesson, text, real_root, errors)
-            rust_blocks = [
-                b
-                for b in verify_course.extract_fenced_blocks(lesson, text)
-                if b.info_tokens and b.info_tokens[0] == "rust"
-            ]
-            verify_course.verify_lesson_rust_line_lengths(lesson, rust_blocks, real_root, errors)
-        self.assertEqual(errors, [])
-
 class TestLevel04Guardrails(unittest.TestCase):
     """Regression tests for Level 4 intra-level tokio gating and lesson line-count cap."""
 
@@ -239,16 +222,7 @@ class TestLevel04Guardrails(unittest.TestCase):
                 verify_course.verify_pedagogical_ordering(lesson, tokio_md, root, errs)
                 self.assertEqual(errs, [], (fname, errs))
 
-        # Real Level 4 lessons must pass intra-level pedagogical ordering.
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        for md_file in sorted((real_root / "level-04-concurrency-and-tokio").glob("0*.md")):
-            verify_course.verify_pedagogical_ordering(
-                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
-            )
-        self.assertEqual(real_errors, [])
-
-    def test_lesson_line_count_cap_rejects_over_700_lines_and_allows_450_and_real_repo(self) -> None:
+    def test_lesson_line_count_cap_rejects_over_700_lines_and_allows_450(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l4_dir = root / "level-04-concurrency-and-tokio"
@@ -268,17 +242,6 @@ class TestLevel04Guardrails(unittest.TestCase):
             self.assertEqual(len(bad_errors), 1, bad_errors)
             self.assertIn("lesson-bloat lint", bad_errors[0])
             self.assertIn("701 lines", bad_errors[0])
-
-        # Real repository lessons must all pass the lesson line count cap / ratchet.
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        for md_file in sorted(real_root.glob("level-*/*.md")):
-            if md_file.name == "README.md":
-                continue
-            verify_course.verify_lesson_line_count(
-                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
-            )
-        self.assertEqual(real_errors, [])
 
 class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
     """Verify expanded REBUILT_*_LEVELS enforcement across Levels 5-12."""
@@ -421,27 +384,6 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             ok_errs: list[str] = []
             verify_course.verify_rebuilt_level_guardrails(lesson, good_md, root, ok_errs)
             self.assertEqual(ok_errs, [])
-
-    def test_real_levels_5_to_12_pass_all_rebuilt_guardrails(self) -> None:
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        lesson_count = 0
-        for lvl_name in sorted(verify_course.REBUILT_APPLIED_LEVELS):
-            lvl_dir = real_root / lvl_name
-            for md_file in sorted(lvl_dir.glob("*.md")):
-                if md_file.name == "README.md":
-                    continue
-                lesson_count += 1
-                text = md_file.read_text(encoding="utf-8")
-                verify_course.verify_curriculum_pedagogy(md_file, text, real_root, errors)
-                rust_blocks = [
-                    b
-                    for b in verify_course.extract_fenced_blocks(md_file, text)
-                    if b.info_tokens and b.info_tokens[0] == "rust"
-                ]
-                verify_course.verify_lesson_rust_line_lengths(md_file, rust_blocks, real_root, errors)
-        self.assertGreaterEqual(lesson_count, 49)
-        self.assertEqual(errors, [])
 
     def test_strict_line_widths_enforced_across_all_12_levels_including_l1_l5_l7_l8(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

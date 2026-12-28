@@ -89,6 +89,18 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file.parent.mkdir(parents=True, exist_ok=True)
+            ex20_file.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
+                encoding="utf-8",
+            )
 
             ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
             ex05_file.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +224,18 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file.parent.mkdir(parents=True, exist_ok=True)
+            ex20_file.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
+                encoding="utf-8",
+            )
             ok_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, ok_errors)
             self.assertEqual(ok_errors, [])
@@ -290,6 +314,18 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file.parent.mkdir(parents=True, exist_ok=True)
+            ex20_file.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
+                encoding="utf-8",
+            )
             ok_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, ok_errors)
             self.assertEqual(ok_errors, [])
@@ -342,6 +378,18 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
                 "pub fn spectre_safe_get_with_mask() {}\n"
                 'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file.parent.mkdir(parents=True, exist_ok=True)
+            ex20_file.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
                 encoding="utf-8",
             )
 

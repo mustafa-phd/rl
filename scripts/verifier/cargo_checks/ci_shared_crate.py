@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import CodeBlock, INLINE_ASM_RE, UNSAFE_CODE_RE
 from verifier.rust_audit import classify_block, should_skip_block, strip_line_comments
 from verifier.parsers import YamlParseError, parse_yaml_workflow
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
 from .ci_example_parity import _extract_workflow_step_runs
 from .discover_loom_exercise import (
@@ -39,8 +39,8 @@ def verify_ci_shared_crate_parity(
     featured_std_exercise_crates = discover_featured_std_exercise_crates(
         repo_root, nostd_crates=nostd_crates
     )
-    has_examples_workspace = (repo_root / "examples" / "Cargo.toml").is_file()
-    has_exercises_workspace = (repo_root / "exercises" / "Cargo.toml").is_file()
+    has_examples_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml")
+    has_exercises_workspace = snapshot_is_file(repo_root / "exercises" / "Cargo.toml")
 
     if not any((
         helper_crates, miri_crates, nostd_crates, featured_std_crates,
@@ -50,7 +50,7 @@ def verify_ci_shared_crate_parity(
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
     workflow_rel = ".github/workflows/verify-lessons.yml"
-    if not workflow_path.is_file():
+    if not snapshot_is_file(workflow_path):
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while workspace defines "
             f"{len(helper_crates)} helper crate(s), {len(miri_crates)} Miri-eligible unsafe "
@@ -97,7 +97,7 @@ def verify_ci_shared_crate_parity(
                 "`cargo fetch --locked --manifest-path exercises/Cargo.toml` before unit tests"
             )
 
-    if verify_course_runs and (repo_root / "exercises").is_dir():
+    if verify_course_runs and snapshot_is_dir(repo_root / "exercises"):
         if not any("--check-drill-stub-rejection" in cmd for cmd in verify_course_runs):
             errors.append(
                 f"{workflow_rel}: ci-parity lint: `scripts/verify_course.py` step must pass "
@@ -264,12 +264,12 @@ def verify_workflow_policy(
        draft PRs and external forks, and invokes `gh pr merge` with `--match-head-commit`.
     """
     workflows_dir = repo_root / ".github" / "workflows"
-    if not workflows_dir.is_dir():
+    if not snapshot_is_dir(workflows_dir):
         return
 
     verify_path = workflows_dir / "verify-lessons.yml"
     verify_rel = ".github/workflows/verify-lessons.yml"
-    if not verify_path.is_file():
+    if not snapshot_is_file(verify_path):
         errors.append(
             f"{verify_rel}: workflow-policy lint: required workflow file is missing"
         )
@@ -301,7 +301,7 @@ def verify_workflow_policy(
 
     merge_path = workflows_dir / "instant-merge.yml"
     merge_rel = ".github/workflows/instant-merge.yml"
-    if not merge_path.is_file():
+    if not snapshot_is_file(merge_path):
         errors.append(
             f"{merge_rel}: workflow-policy lint: required instant-merge workflow file is missing"
         )

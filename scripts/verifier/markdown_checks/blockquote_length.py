@@ -29,11 +29,13 @@ def verify_blockquote_length(
     max_line_chars: int = DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS,
     max_bullet_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
     max_block_chars: int = DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce len ceilings on blockquote lines, quoted bullets, and contiguous blocks."""
     if max_line_chars <= 0 and max_bullet_chars <= 0 and max_block_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -63,8 +65,12 @@ def verify_blockquote_length(
         block_parts: List[str] = []
         block_start_line: Optional[int] = None
         block_end_line: Optional[int] = None
-        inner_view = get_parsed_markdown_view_for_text("\n".join(item[2] for item in group))
-        for inner_idx, inner in inner_view.non_fenced_lines:
+        inner_text = "\n".join(item[2] for item in group)
+        if "```" in inner_text or "~~~" in inner_text:
+            inner_lines = get_parsed_markdown_view_for_text(inner_text).non_fenced_lines
+        else:
+            inner_lines = tuple(enumerate((item[2] for item in group), 1))
+        for inner_idx, inner in inner_lines:
             line_no, raw_line, _ = group[inner_idx - 1]
             inner_stripped = inner.strip()
             if not inner_stripped:
@@ -121,11 +127,13 @@ def verify_closing_takeaway_length(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce the len closing-takeaway ceiling on bullets between the final `---` and `**المصادر:**`."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
@@ -170,11 +178,13 @@ def verify_post_table_duplication(
     errors: List[str],
     enabled: bool = True,
     lookahead_lines: int = DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Flag bullets within `lookahead_lines` below a Markdown table that duplicate table rows."""
     if not enabled:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
@@ -239,9 +249,11 @@ def verify_heading_table_spacing(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     prev_was_heading = False
     prev_line_no = 0
     for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:

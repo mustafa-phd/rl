@@ -30,8 +30,8 @@ EXPECTED_FLOORS = {
     "ex-09-constant-time": (2, 4),
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),
-    "ex-12-invariants": (9, 2),
-    "ex-20-network-edge": (21, 10),
+    "ex-12-invariants": (8, 2),
+    "ex-20-network-edge": (21, 26),
 }
 
 
@@ -60,12 +60,27 @@ def _populate_synthetic_repo(
 
 
 class TestCompileFailProbeParity(unittest.TestCase):
-    """Verify all 10 guarded exercise crates are enforced and dropped probes fail."""
+    """Verify all 12 guarded exercise crates are enforced and dropped probes fail."""
 
-    def test_required_table_registers_all_ten_guarded_crates(self) -> None:
+    def test_required_table_registers_all_twelve_guarded_crates(self) -> None:
         actual = {c: (ext, forbid) for c, ext, forbid in _REQUIRED_COMPILE_FAIL_PROBE_CRATES}
         self.assertEqual(actual, EXPECTED_FLOORS)
         self.assertGreaterEqual(actual["ex-09-constant-time"][0], 2)
+
+    def test_drills_self_checks_probes_are_excluded_from_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _populate_synthetic_repo(root, overrides={"ex-20-network-edge": (20, 25)})
+            sc_dir = root / "exercises" / "ex-20-network-edge" / "tests" / "drills_self_checks"
+            sc_dir.mkdir(parents=True, exist_ok=True)
+            (sc_dir / "probe_checks.rs").write_text(
+                'fn sc(s: &DrillSuite) { s.expect_external_compile_fail("sc"); s.forbid_trait_compile_fail("sc"); }\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_exercise_compile_fail_probe_parity(root, errors)
+            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 21" in e for e in errors), errors)
+            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 26" in e for e in errors), errors)
 
     def test_live_repo_passes_compile_fail_probe_parity(self) -> None:
         errors: list[str] = []

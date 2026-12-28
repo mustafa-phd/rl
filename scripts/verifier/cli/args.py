@@ -23,6 +23,7 @@ from verifier.core import (
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
     DEFAULT_SOURCE_URL_LEVELS_STR,
 )
+from verifier.snapshot import snapshot_resolve
 
 
 def _add_formatting_limit_args(parser: argparse.ArgumentParser) -> None:
@@ -156,7 +157,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--root",
         type=pathlib.Path,
-        default=pathlib.Path(__file__).resolve().parents[3],
+        default=snapshot_resolve(pathlib.Path(__file__)).parents[3],
         help="Repository root directory (defaults to parent of scripts/).",
     )
     parser.add_argument(
@@ -231,7 +232,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=True,
         help=(
             "Bypass the per-lesson pedagogy ratchet and report every remaining "
-            "concept-first and short `fn main()` violation across all 12 levels "
+            "concept-first and short `fn main()` violation across all course levels "
             "(enabled by default; pass --no-strict-pedagogy-all to disable)."
         ),
     )

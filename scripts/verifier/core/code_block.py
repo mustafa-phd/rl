@@ -265,6 +265,7 @@ class CodeBlock:
     info: str
     body: str
     end_line: int = 0
+    rel_posix: str = ""
 
     @property
     def info_tokens(self) -> List[str]:
@@ -384,9 +385,11 @@ def extract_fenced_blocks(
 ) -> List[CodeBlock]:
     """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
     snap = get_active_snapshot()
+    block_rel = ""
     if snap is not None:
         view = snap.get_parsed_markdown(file_path, text)
         raw_blocks, unclosed_start = view.raw_fenced_blocks, view.unclosed_fence_start
+        block_rel = view.rel_posix
     else:
         raw_blocks, unclosed_start = _parse_fenced_blocks_raw(text)
 
@@ -398,6 +401,7 @@ def extract_fenced_blocks(
             info=info,
             body=body,
             end_line=end_line,
+            rel_posix=block_rel,
         )
         for start_line, fence_len, info, body, end_line in raw_blocks
     ]

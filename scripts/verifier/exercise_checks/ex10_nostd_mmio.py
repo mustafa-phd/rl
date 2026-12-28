@@ -7,7 +7,7 @@ import re
 from typing import Dict, List, Set, Tuple
 from verifier.core import extract_fenced_blocks
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text
 
 from .exercise_structural_and import (
     _EX10_CLEAR_ZEROIZE_CALL_RE, _EX10_INLINE_GUARD_BYPASS_TEST_RE,
@@ -110,14 +110,14 @@ def _collect_ex10_external_xdp_tests(xdp_path: pathlib.Path) -> Tuple[str, str]:
     Returns `(all_ext_masked, cases_masked)`.
     """
     ex10_tests_dir = xdp_path.parent.parent / "tests"
-    if not ex10_tests_dir.is_dir():
+    if not snapshot_is_dir(ex10_tests_dir):
         return "", ""
     helper_files: List[pathlib.Path] = []
     case_files: List[pathlib.Path] = []
-    for rs_file in snapshot_iter_rs_files(ex10_tests_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(ex10_tests_dir, ex10_tests_dir):
+        if not snapshot_is_file(rs_file):
             continue
-        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, ex10_tests_dir)).parts
+        rel_parts = pathlib.PurePosixPath(_rel_rs_file).parts
         if len(rel_parts) == 1 and rel_parts[0].startswith("xdp_") and rel_parts[0].endswith(".rs"):
             helper_files.append(rs_file)
         elif len(rel_parts) >= 2 and rel_parts[0] == "xdp_cases":
@@ -256,10 +256,10 @@ def _verify_ex10_src_enums_and_guards(
 ) -> Set[Tuple[str, str]]:
     """Verify `ex-10-nostd-mmio/src/` error enum attributes/traits and ban inline guard self-tests."""
     found_non_exhaustive: Set[Tuple[str, str]] = set()
-    for rs_file in snapshot_iter_rs_files(ex10_src):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(ex10_src, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
-        rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        rel_posix = _rel_rs_file
         raw = snapshot_read_text(rs_file)
         masked = lex_rust2024_via_audit(raw).masked_code
         sym_idx = get_rust_symbol_index(rs_file)
@@ -318,7 +318,7 @@ def _verify_ex10_src_enums_and_guards(
 def _verify_ex10_fixed_buf_and_sandbox(ex10_src: pathlib.Path, errors: List[str]) -> None:
     """Verify `fixed_buf.rs` (`clear_zeroize`) and `sandbox.rs` (`PathError::ControlChar`) parity."""
     fixed_buf_path = ex10_src / "fixed_buf.rs"
-    if not fixed_buf_path.is_file():
+    if not snapshot_is_file(fixed_buf_path):
         errors.append(
             "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing required "
             "`fixed_buf.rs` module with `clear_zeroize` parity"
@@ -344,7 +344,7 @@ def _verify_ex10_fixed_buf_and_sandbox(ex10_src: pathlib.Path, errors: List[str]
             )
 
     sandbox_path = ex10_src / "sandbox.rs"
-    if not sandbox_path.is_file():
+    if not snapshot_is_file(sandbox_path):
         errors.append(
             "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing required `sandbox.rs` module"
         )
@@ -380,14 +380,14 @@ def verify_ex10_nostd_mmio_parity(
     `fixed_buf.rs` retains `clear_zeroize` API and test parity, packet builders set
     non-zero L3 lengths, and starter `src/` modules contain no inline AST guard self-tests."""
     ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
-    if not ex10_src.is_dir():
+    if not snapshot_is_dir(ex10_src):
         return
 
     found_non_exhaustive = _verify_ex10_src_enums_and_guards(ex10_src, repo_root, errors)
 
     for fname, enum_name in _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS:
         target = ex10_src / fname
-        if not target.is_file():
+        if not snapshot_is_file(target):
             errors.append(
                 f"exercises/ex-10-nostd-mmio/src/{fname}: ex10-parity lint: missing required "
                 f"source file defining `#[non_exhaustive] pub enum {enum_name}`"
@@ -409,7 +409,7 @@ def verify_ex10_nostd_mmio_parity(
     _verify_ex10_fixed_buf_and_sandbox(ex10_src, errors)
 
     lib_path = ex10_src / "lib.rs"
-    if not lib_path.is_file():
+    if not snapshot_is_file(lib_path):
         errors.append(
             "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: missing required "
             "`lib.rs` crate root with XDP constant re-exports"
@@ -439,7 +439,7 @@ def verify_ex10_nostd_mmio_parity(
                 )
 
     milestone_path = ex10_src / "milestone.rs"
-    if not milestone_path.is_file():
+    if not snapshot_is_file(milestone_path):
         errors.append(
             "exercises/ex-10-nostd-mmio/src/milestone.rs: ex10-parity lint: missing required `milestone.rs` module"
         )
@@ -447,7 +447,7 @@ def verify_ex10_nostd_mmio_parity(
         _verify_ex10_milestone_builders(milestone_path, errors)
 
     xdp_path = ex10_src / "xdp.rs"
-    if not xdp_path.is_file():
+    if not snapshot_is_file(xdp_path):
         errors.append(
             "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing required `xdp.rs` module"
         )
@@ -455,7 +455,7 @@ def verify_ex10_nostd_mmio_parity(
         _verify_ex10_xdp_module(xdp_path, errors)
 
     example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
-    if example_lib_path.is_file():
+    if snapshot_is_file(example_lib_path):
         ex_lib_raw = snapshot_read_text(example_lib_path)
         doc_lines: List[str] = []
         for raw_ln in ex_lib_raw.splitlines():

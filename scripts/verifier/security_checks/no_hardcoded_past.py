@@ -7,7 +7,7 @@ import re
 from typing import List
 from verifier.core import (CodeBlock, FN_MAIN_RE, MOD_SEALED_RE, extract_fenced_blocks, has_leading_vulnerable_marker)
 from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .shared_primitive_deduplication import (
     _AUTH_TOKEN_CONTEXT_RE, _DETERMINISTIC_CLOCK_ALLOW_RE, _HARDCODED_2023_TIMESTAMP_RE,
@@ -23,7 +23,7 @@ def verify_no_hardcoded_past_clock_timestamps(
     """Flag hardcoded 2023/past-clock Unix timestamps (`1_700_000_...` / `1700000...`)
     as current time in `level-*/*.md` auth/token code blocks outside deterministic tests.
     """
-    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_posix = block.rel_posix or snapshot_rel_posix(block.file_path, repo_root)
     rel_parts = rel_posix.split("/")
     rel_name = rel_parts[-1]
     if not rel_parts or not is_course_track_dir(rel_parts[0]) or rel_name == "README.md":
@@ -92,7 +92,7 @@ def verify_concurrency_limit_per_route_guardrail(
     """Flag multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)`
     in non-near-miss lesson blocks unless explicitly contrasting per-route vs server-wide behavior.
     """
-    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_posix = block.rel_posix or snapshot_rel_posix(block.file_path, repo_root)
     rel_parts = rel_posix.split("/")
     if not rel_parts or not is_course_track_dir(rel_parts[0]) or rel_parts[-1] == "README.md":
         return
@@ -129,12 +129,14 @@ def verify_rust_file_concurrency_limit_per_route(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Flag multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)`
     in Rust source files under `examples/`, `exercises/`, and `capstones/`."""
     if file_path.suffix != ".rs":
         return
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
     rel_parts = rel_posix.split("/")
     if not rel_parts or rel_parts[0] not in RUST_WORKSPACE_ROOTS:
         return
@@ -223,12 +225,12 @@ def verify_level05_pedagogical_security_parity(
 ) -> None:
     """Verify Level 5 lessons maintain their rebuilt pedagogical and security foundations."""
     l5_dir = repo_root / "level-05-web-and-databases"
-    if not l5_dir.is_dir():
+    if not snapshot_is_dir(l5_dir):
         return
 
     # 5.1: complete fn main Axum server AND reqwest HTTP client call
     p51 = l5_dir / "01-web-apis-axum-hyper-reqwest.md"
-    if p51.is_file():
+    if snapshot_is_file(p51):
         text = snapshot_read_text(p51)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(p51, repo_root))
         rust_blocks = [
@@ -251,7 +253,7 @@ def verify_level05_pedagogical_security_parity(
 
     # 5.1b: proto3 definition, real tower::Layer / PrefixLayer, and server-wide ConcurrencyLimitLayer
     p51b = l5_dir / "01b-grpc-tonic-and-tower-middleware.md"
-    if p51b.is_file():
+    if snapshot_is_file(p51b):
         text = snapshot_read_text(p51b)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(p51b, repo_root))
         if not _L05_PROTO3_RE.search(text):
@@ -269,7 +271,7 @@ def verify_level05_pedagogical_security_parity(
 
     # 5.1c: GraphQL fragment syntax including circular fragments
     p51c = l5_dir / "01c-graphql-in-rust-and-security.md"
-    if p51c.is_file():
+    if snapshot_is_file(p51c):
         text = snapshot_read_text(p51c)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(p51c, repo_root))
         if not _L05_GRAPHQL_FRAGMENT_RE.search(text):
@@ -283,7 +285,7 @@ def verify_level05_pedagogical_security_parity(
 
     # 5.2: JOIN, EXPLAIN QUERY PLAN, and SQL isolation levels (Read Committed, Serializable)
     p52 = l5_dir / "02-databases-sqlx-libsql-diesel.md"
-    if p52.is_file():
+    if snapshot_is_file(p52):
         text = snapshot_read_text(p52)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(p52, repo_root))
         if not _L05_SQL_JOIN_RE.search(text):
@@ -299,7 +301,7 @@ def verify_level05_pedagogical_security_parity(
 
     # 5.3: SystemTime::now() (zero hardcoded 2023 clock) and bound full-claim typestate verification
     p53 = l5_dir / "03-auth-oauth2-oidc-jwt-paseto.md"
-    if p53.is_file():
+    if snapshot_is_file(p53):
         text = snapshot_read_text(p53)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(p53, repo_root))
         if not _L05_SYSTEM_TIME_NOW_RE.search(text):

@@ -42,6 +42,8 @@ def verify_bincode_ban_markdown(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Ban recommendations of archived/sunset `bincode` across repo READMEs, lessons,
     `مصادر.txt`, shell scripts (`*.sh`), and `.github/workflows/`.
@@ -50,7 +52,7 @@ def verify_bincode_ban_markdown(
     deprecated/abandoned, or `لا تستخدم`/`تجنّب`) or inside explicit anti-pattern blocks
     (`// ❌` / `# ❌`) are allowed.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
     if not _is_bincode_ban_target(rel):
         return
     if not _BINCODE_WORD_RE.search(text):
@@ -137,12 +139,14 @@ def verify_clippy_lint_group_accuracy(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Ensure `unwrap_used` and `module_name_repetitions` are never misclassified under `clippy::pedantic`.
 
     Both lints belong to `clippy::restriction`, not `clippy::pedantic`.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(md_file, repo_root)))
     if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
     if not _CLIPPY_RESTRICTION_LINTS_RE.search(text):

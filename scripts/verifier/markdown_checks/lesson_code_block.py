@@ -76,9 +76,11 @@ def verify_lesson_code_block_governance(
     rust_blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce lesson Rust code block governance across all lessons."""
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     text_lines = text.splitlines()
 
     for block in rust_blocks:
@@ -338,6 +340,8 @@ def verify_external_snippet_hygiene(
     rust_blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Validate structural hygiene of every `// [خارجي: ...]` fenced Rust block in `level-*/**/*.md`.
 
@@ -349,7 +353,7 @@ def verify_external_snippet_hygiene(
        (only matching/contiguous `الجزء N/M` chunk groups share sibling definitions, and
        `::prelude::*` imports contribute only explicitly allowlisted prelude helper symbols).
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(md_file, repo_root)))
     if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
 

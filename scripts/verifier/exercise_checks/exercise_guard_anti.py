@@ -13,7 +13,7 @@ from verifier.rust_audit import (
     get_rust_symbol_index,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
@@ -55,16 +55,16 @@ def verify_exercise_guard_anti_regression(
     verify_sloc_and_inline_test_guardrails(repo_root, errors, scoped_crates=scoped_crates)
 
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
-    for rs_path in snapshot_iter_rs_files(exercises_dir):
-        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
+    for rel, rs_path in snapshot_iter_rs_entries(exercises_dir, repo_root):
+        rel_sub = rel[len("exercises/"):] if rel.startswith("exercises/") else rel
+        rel_parts = pathlib.PurePosixPath(rel_sub).parts
         if "target" in rel_parts or ".git" in rel_parts:
             continue
         if scoped_crates is not None and (not rel_parts or rel_parts[0] not in scoped_crates):
             continue
-        rel = snapshot_rel_posix(rs_path, repo_root)
         try:
             raw_text = snapshot_read_text(rs_path)
         except OSError as exc:
@@ -127,7 +127,7 @@ def verify_exercise_guard_anti_regression(
                         )
 
     guard_kit_dir = exercises_dir / "ex-guard-kit"
-    if guard_kit_dir.is_dir() and (scoped_crates is None or "ex-guard-kit" in scoped_crates):
+    if snapshot_is_dir(guard_kit_dir) and (scoped_crates is None or "ex-guard-kit" in scoped_crates):
         required_wiring_files = [
             (
                 guard_kit_dir / "src" / "drills.rs",
@@ -140,7 +140,7 @@ def verify_exercise_guard_anti_regression(
         ]
         for target_path, reason in required_wiring_files:
             rel = snapshot_rel_posix(target_path, repo_root)
-            if not target_path.is_file():
+            if not snapshot_is_file(target_path):
                 errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
                 continue
             masked = lex_rust2024_via_audit(snapshot_read_text(target_path)).masked_code
@@ -195,15 +195,15 @@ def _check_starter_guard_default_features(
     errors: List[str],
 ) -> None:
     """Fail if any exercise crate declares optional `ex-guard-kit` but disables it in `default`."""
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
-            not crate_dir.is_dir()
+            not snapshot_is_dir(crate_dir)
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         manifest = crate_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
         rel = snapshot_rel_posix(manifest, repo_root)
         try:
@@ -236,20 +236,20 @@ def _check_non_exhaustive_enum_guards(
     errors: List[str],
 ) -> None:
     """Fail if any exercise crate leaves a production `#[non_exhaustive]` enum unguarded."""
-    for crate_dir in sorted(exercises_dir.iterdir()):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
-            not crate_dir.is_dir()
+            not snapshot_is_dir(crate_dir)
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         src_dir = crate_dir / "src"
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
 
         non_exhaustive_enums: List[Tuple[pathlib.Path, str]] = []
-        for rs_path in snapshot_iter_rs_files(src_dir):
-            rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
+        for _rel_rs_path, rs_path in snapshot_iter_rs_entries(src_dir, exercises_dir):
+            rel_parts = pathlib.PurePosixPath(_rel_rs_path).parts
             if "target" in rel_parts or ".git" in rel_parts:
                 continue
             sym_idx = get_rust_symbol_index(rs_path)
@@ -263,10 +263,10 @@ def _check_non_exhaustive_enum_guards(
         crate_sources: List[str] = []
         for sub_name in ("src", "tests"):
             sub_dir = crate_dir / sub_name
-            if not sub_dir.is_dir():
+            if not snapshot_is_dir(sub_dir):
                 continue
-            for rs_path in snapshot_iter_rs_files(sub_dir):
-                rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
+            for _rel_rs_path, rs_path in snapshot_iter_rs_entries(sub_dir, exercises_dir):
+                rel_parts = pathlib.PurePosixPath(_rel_rs_path).parts
                 if "target" in rel_parts or ".git" in rel_parts:
                     continue
                 try:
@@ -384,13 +384,13 @@ def verify_ex01_level1_syntax_only(
     closures, `RefCell`, and `Cell` outside `#[cfg(test)]`, comments, and string literals.
     """
     ex01_dir = repo_root / "exercises" / "ex-01-ownership"
-    if not ex01_dir.is_dir():
+    if not snapshot_is_dir(ex01_dir):
         return
 
     target_files: List[pathlib.Path] = []
     for sub in ("src", "drills"):
         sub_dir = ex01_dir / sub
-        if sub_dir.is_dir():
+        if snapshot_is_dir(sub_dir):
             target_files.extend(snapshot_iter_rs_files(sub_dir))
 
     for rs_path in target_files:

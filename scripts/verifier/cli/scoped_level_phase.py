@@ -44,7 +44,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
@@ -65,12 +65,12 @@ def _matching_exercise_crate_dirs(
 ) -> List[pathlib.Path]:
     """Return `exercises/ex-XX-*` directories matching `only_levels`."""
     exercises_dir = repo_root / "exercises"
-    if not only_levels or not exercises_dir.is_dir():
+    if not only_levels or not snapshot_is_dir(exercises_dir):
         return []
     norm_levels = normalize_level_prefixes(only_levels)
     matched: List[pathlib.Path] = []
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir():
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if not snapshot_is_dir(crate_dir):
             continue
         m = EX_CRATE_LEVEL_RE.match(crate_dir.name)
         if m and f"level-{int(m.group(1)):02d}" in norm_levels:
@@ -84,13 +84,13 @@ def _matching_example_crate_dirs(
 ) -> List[pathlib.Path]:
     """Return `examples/level-XX-*` directories matching `only_levels`."""
     examples_dir = repo_root / "examples"
-    if not only_levels or not examples_dir.is_dir():
+    if not only_levels or not snapshot_is_dir(examples_dir):
         return []
     norm_levels = normalize_level_prefixes(only_levels)
     matched: List[pathlib.Path] = []
     seen: Set[str] = set()
-    for crate_dir in sorted(examples_dir.iterdir()):
-        if not crate_dir.is_dir():
+    for crate_dir in sorted(snapshot_iterdir(examples_dir)):
+        if not snapshot_is_dir(crate_dir):
             continue
         m = LEVEL_DIR_NUM_RE.match(crate_dir.name)
         if m and f"level-{int(m.group(1)):02d}" in norm_levels:
@@ -99,7 +99,7 @@ def _matching_example_crate_dirs(
     if "level-06" in norm_levels:
         for hint in _LEVEL06_SHARED_CRATE_HINTS:
             companion_dir = examples_dir / hint
-            if hint not in seen and companion_dir.is_dir():
+            if hint not in seen and snapshot_is_dir(companion_dir):
                 matched.append(companion_dir)
                 seen.add(hint)
     return matched
@@ -112,9 +112,9 @@ def _run_scoped_exercise_static_guards(
 ) -> None:
     """Run static security, encapsulation, and hygiene guards on `.rs` files in matching crates."""
     for crate_dir in matching_crates:
-        for rs_file in snapshot_iter_rs_files(crate_dir):
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(crate_dir, repo_root):
             rs_text = snapshot_read_text(rs_file)
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            rel_posix = _rel_rs_file
             verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors)
             verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors)
             verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors)
@@ -181,7 +181,7 @@ def _run_scoped_exercise_drills(
     drill_files = sorted(
         p
         for crate_dir in matching_crates
-        if (crate_dir / "drills").is_dir()
+        if snapshot_is_dir(crate_dir / "drills")
         for p in snapshot_glob_files(crate_dir / "drills", "*.rs")
     )
     if not drill_files:
@@ -213,7 +213,7 @@ def _run_scoped_drill_stub_rejection(
 ) -> None:
     """Verify drill stub rejection strictly for matching `ex-XX-*` crates."""
     exercises_dir = repo_root / "exercises"
-    if not (exercises_dir / "Cargo.toml").is_file():
+    if not snapshot_is_file(exercises_dir / "Cargo.toml"):
         return
     selected_names = {c.name for c in matching_crates}
     with tempfile.TemporaryDirectory(prefix="verify_scoped_drill_stub_") as tmp:
@@ -222,20 +222,20 @@ def _run_scoped_drill_stub_rejection(
         shutil.copytree(exercises_dir, tmp_exercises, ignore=shutil.ignore_patterns("target"))
         shared_target_dir = tmp_root / "target"
         tmp_manifest = tmp_exercises / "Cargo.toml"
-        has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
+        has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
 
         crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
         for crate_name in sorted(selected_names):
             crate_dir = tmp_exercises / crate_name
             drills_dir = crate_dir / "drills"
-            if not drills_dir.is_dir():
+            if not snapshot_is_dir(drills_dir):
                 continue
             drill_files = snapshot_glob_files(drills_dir, "*.rs")
             if not drill_files:
                 continue
             pkg_name = crate_name
             crate_manifest = crate_dir / "Cargo.toml"
-            if crate_manifest.is_file():
+            if snapshot_is_file(crate_manifest):
                 m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
                 if m:
                     pkg_name = m.group(1)

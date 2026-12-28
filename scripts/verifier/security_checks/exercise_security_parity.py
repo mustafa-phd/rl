@@ -23,10 +23,7 @@ from verifier.rust_audit import (
     is_structural_only_rs_file, lex_rust2024_via_audit, run_ex_guard_audit_batch,
     should_skip_block, strip_line_comments,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files,
-    snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
@@ -43,8 +40,8 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     mmio_text = snapshot_read_text(ex10_mmio)
     mmio_masked = lex_rust2024_via_audit(mmio_text).masked_code
     parts: List[str] = [mmio_masked]
-    base_dir = ex10_mmio.parent.resolve()
-    seen: set[pathlib.Path] = {ex10_mmio.resolve()}
+    base_dir = snapshot_resolve(ex10_mmio.parent)
+    seen: set[pathlib.Path] = {snapshot_resolve(ex10_mmio)}
     candidates: List[pathlib.Path] = []
     for match in _RUST_PATH_ATTR_PREFIX_RE.finditer(mmio_masked):
         quoted = _RUST_QUOTED_PATH_RE.match(mmio_text[match.end() :])
@@ -52,9 +49,9 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
             candidates.append(ex10_mmio.parent / quoted.group(1))
     candidates.append(ex10_mmio.with_name("mmio_tests.rs"))
     for candidate in candidates:
-        if not candidate.is_file():
+        if not snapshot_is_file(candidate):
             continue
-        resolved = candidate.resolve()
+        resolved = snapshot_resolve(candidate)
         if resolved in seen or not resolved.is_relative_to(base_dir):
             continue
         seen.add(resolved)
@@ -64,7 +61,7 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
 
 def _lex_rs_tree_parts(dir_path: pathlib.Path) -> Optional[tuple[str, List[str]]]:
     """Lex each `.rs` file under `dir_path` individually to reuse the snapshot lex cache."""
-    if not dir_path.is_dir():
+    if not snapshot_is_dir(dir_path):
         return None
     rs_files = snapshot_iter_rs_files(dir_path)
     if not rs_files:
@@ -85,7 +82,7 @@ def _verify_ex09_token_lifetime_parity(
 ) -> None:
     """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
     ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
-    ex09_rel = snapshot_rel_posix(ex09_src, repo_root)
+    ex09_rel = (_s.rel_posix(ex09_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex09_src, repo_root))
     ex09_lexed = _lex_rs_tree_parts(ex09_src)
     if ex09_lexed is None:
         errors.append(
@@ -103,7 +100,7 @@ def _verify_ex09_token_lifetime_parity(
             )
 
     ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
-    ex09_tests_rel = snapshot_rel_posix(ex09_tests, repo_root)
+    ex09_tests_rel = (_s.rel_posix(ex09_tests) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex09_tests, repo_root))
     ex09_tests_lexed = _lex_rs_tree_parts(ex09_tests)
     if ex09_tests_lexed is None:
         errors.append(
@@ -137,7 +134,7 @@ def verify_exercise_security_parity(
     """
     if scoped_crates is None or "ex-06-web-security" in scoped_crates:
         ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
-        ex06_rel = snapshot_rel_posix(ex06_src, repo_root)
+        ex06_rel = (_s.rel_posix(ex06_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex06_src, repo_root))
         ex06_lexed = _lex_rs_tree_parts(ex06_src)
         if ex06_lexed is None:
             errors.append(
@@ -160,7 +157,7 @@ def verify_exercise_security_parity(
 
     if scoped_crates is None or "ex-05-web-db" in scoped_crates:
         ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
-        ex05_rel = snapshot_rel_posix(ex05_src, repo_root)
+        ex05_rel = (_s.rel_posix(ex05_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex05_src, repo_root))
         ex05_text = _read_rs_tree_text(ex05_src)
         if ex05_text is None:
             errors.append(
@@ -195,7 +192,7 @@ def verify_exercise_security_parity(
 
     if scoped_crates is None or "ex-10-nostd-mmio" in scoped_crates:
         ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
-        ex10_rel = snapshot_rel_posix(ex10_src, repo_root)
+        ex10_rel = (_s.rel_posix(ex10_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex10_src, repo_root))
         ex10_lexed = _lex_rs_tree_parts(ex10_src)
         if ex10_lexed is None:
             errors.append(
@@ -223,7 +220,7 @@ def verify_exercise_security_parity(
                     f"vector(s): {joined}"
                 )
             ex10_mmio = ex10_src / "mmio.rs"
-            if ex10_mmio.is_file():
+            if snapshot_is_file(ex10_mmio):
                 mmio_code = _read_ex10_mmio_masked_code(ex10_mmio)
                 missing_guards = [
                     guard
@@ -237,23 +234,28 @@ def verify_exercise_security_parity(
                         f"call(s): {joined}"
                     )
 
-    if scoped_crates is None or "ex-11-hardening" in scoped_crates:
-        ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
-        ex11_rel = snapshot_rel_posix(ex11_src, repo_root)
-        ex11_text = _read_rs_tree_text(ex11_src)
-        if ex11_text is None:
+    _ex20_vectors = (
+        "validate_http1_framing", "sanitize_forwarded_for",
+        "check_tls13_downgrade_sentinel", "lookup_wireguard_peer",
+        "evaluate_stateful_egress", "score_waf_anomaly", "allow_gateway_egress",
+    )
+    for crate_name, label, vectors in (
+        ("ex-11-hardening", "Level 11 hardening", EX11_HARDENING_PARITY_VECTORS),
+        ("ex-20-network-edge", "Level 20 network-edge", _ex20_vectors),
+    ):
+        if scoped_crates is not None and crate_name not in scoped_crates:
+            continue
+        ex_src = repo_root / "exercises" / crate_name / "src"
+        ex_rel = (_s.rel_posix(ex_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex_src, repo_root))
+        ex_text = _read_rs_tree_text(ex_src)
+        if ex_text is None:
             errors.append(
-                f"{ex11_rel}: security-parity lint: required exercise source directory is missing "
-                "or contains no `.rs` files"
+                f"{ex_rel}: security-parity lint: required exercise source directory is missing or contains no `.rs` files"
             )
-        else:
-            missing_ex11 = [vec for vec in EX11_HARDENING_PARITY_VECTORS if vec not in ex11_text]
-            if missing_ex11:
-                joined = ", ".join(missing_ex11)
-                errors.append(
-                    f"{ex11_rel}: security-parity lint: missing Level 11 hardening parity "
-                    f"vector(s): {joined}"
-                )
+            continue
+        missing = [vec for vec in vectors if vec not in ex_text]
+        if missing:
+            errors.append(f"{ex_rel}: security-parity lint: missing {label} parity vector(s): {', '.join(missing)}")
 
 
 _DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")
@@ -313,12 +315,12 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
     """
     for root_name in RUST_WORKSPACE_ROOTS:
         code_root = repo_root / root_name
-        if not code_root.is_dir():
+        if not snapshot_is_dir(code_root):
             continue
-        for rs_file in snapshot_iter_rs_files(code_root):
-            if not rs_file.is_file():
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(code_root, repo_root):
+            if not snapshot_is_file(rs_file):
                 continue
-            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+            rel = pathlib.PurePosixPath(_rel_rs_file)
             rel_posix = rel.as_posix()
             cid = crate_id_for_rs_path(rs_file, repo_root)
             if any(part in ("target", ".git") for part in rel.parts) or is_structural_only_rs_file(rel_posix, cid):
@@ -331,20 +333,20 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
 
     if lesson_files is None:
         md_files: List[pathlib.Path] = []
-        for track_dir in sorted(repo_root.iterdir()):
-            if not track_dir.is_dir() or not is_course_track_dir(track_dir.name):
+        for track_dir in sorted(snapshot_iterdir(repo_root)):
+            if not snapshot_is_dir(track_dir) or not is_course_track_dir(track_dir.name):
                 continue
             md_files.extend(snapshot_glob_files(track_dir, "*.md"))
-            for sub_dir in sorted(track_dir.iterdir()):
-                if sub_dir.is_dir():
+            for sub_dir in sorted(snapshot_iterdir(track_dir)):
+                if snapshot_is_dir(sub_dir):
                     md_files.extend(snapshot_glob_files(sub_dir, "*.md"))
     else:
         md_files = list(lesson_files)
 
     for md_file in md_files:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel = snapshot_rel_posix(md_file, repo_root)
+        rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens
@@ -369,11 +371,11 @@ def verify_examples_target_feature_safety(
 ) -> None:
     """Reject `#[target_feature(...)]` combined with `unsafe fn` and safe `unsafe fn` trampolines across `examples/`."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
     trampoline_reqs: List[dict[str, object]] = []
-    for rs_file in snapshot_iter_rs_files(examples_dir):
-        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(examples_dir, repo_root):
+        rel_path = pathlib.PurePosixPath(_rel_rs_file)
         if any(part in (".git", "target") for part in rel_path.parts):
             continue
         rel_posix = rel_path.as_posix()
@@ -459,10 +461,10 @@ def verify_no_contains_key_before_insert(
     reqs: List[dict[str, object]] = []
     for root_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / root_name
-        if not workspace_dir.is_dir():
+        if not snapshot_is_dir(workspace_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(workspace_dir):
-            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(workspace_dir, repo_root):
+            rel_path = pathlib.PurePosixPath(_rel_rs_file)
             if any(part in (".git", "target", "tests", "drills") for part in rel_path.parts):
                 continue
             rel_posix = rel_path.as_posix()
@@ -519,10 +521,10 @@ def verify_single_global_alloc_harness(
 
     for root_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / root_name
-        if not workspace_dir.is_dir():
+        if not snapshot_is_dir(workspace_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(workspace_dir):
-            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(workspace_dir, repo_root):
+            rel_path = pathlib.PurePosixPath(_rel_rs_file)
             if any(part in (".git", "target") for part in rel_path.parts):
                 continue
             rel_posix = rel_path.as_posix()
@@ -568,7 +570,7 @@ def verify_single_global_alloc_harness(
                         crates_with_alloc_budget_test.add((root_name, crate_name))
 
     examples_manifest = repo_root / "examples" / "Cargo.toml"
-    if examples_manifest.is_file():
+    if snapshot_is_file(examples_manifest):
         for member in parse_workspace_members(examples_manifest):
             if "/" in member or member == "rl-alloc-counter":
                 continue
@@ -579,7 +581,7 @@ def verify_single_global_alloc_harness(
                 )
 
     exercises_manifest = repo_root / "exercises" / "Cargo.toml"
-    if exercises_manifest.is_file():
+    if snapshot_is_file(exercises_manifest):
         exercise_members = set(parse_workspace_members(exercises_manifest))
         for member in REQUIRED_ALLOC_BUDGET_EXERCISES:
             if member not in exercise_members:

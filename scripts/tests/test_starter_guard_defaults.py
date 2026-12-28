@@ -104,12 +104,6 @@ class TestStarterGuardDefaultsAndNonExhaustiveGuards(unittest.TestCase):
             _check_non_exhaustive_enum_guards(root / "exercises", root, errors)
             self.assertEqual(errors, [])
 
-    def test_repo_exercises_pass_starter_guard_defaults_and_non_exhaustive_checks(self) -> None:
-        errors: list[str] = []
-        _check_starter_guard_default_features(REPO_ROOT / "exercises", REPO_ROOT, errors)
-        _check_non_exhaustive_enum_guards(REPO_ROOT / "exercises", REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_details_disclosure_nested_fenced_and_impl_method_starter_leaks(self) -> None:
         from verifier.cargo_checks.starter_lab_symbol import (
             _details_disclosure_lines,

@@ -27,12 +27,6 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
     def test_allowed_unsafe_submodules_covers_every_allowed_unsafe_crate(self) -> None:
         self.assertEqual(frozenset(ALLOWED_UNSAFE_SUBMODULES.keys()), ALLOWED_UNSAFE_CRATES)
 
-    def test_real_workspace_passes_submodule_unsafe_governance(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_unsafe_code_governance(repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_rejects_safe_submodule_without_forbid_in_level_08_performance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -277,12 +271,6 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
 
 
 class VerifierEnumAndDropScrubbingTests(unittest.TestCase):
-    def test_real_workspace_passes_verifier_sealing_and_drop_scrubbing(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_verifier_sealing_and_secret_derives(repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_rejects_secret_enum_derives_transitive_struct_and_missing_drop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

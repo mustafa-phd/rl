@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional
 from verifier.core import (
     COURSE_FORBIDDEN_WORDPRESS_RE,
     LESSON_FORBIDDEN_MACOS_DARWIN_RE,
@@ -18,12 +18,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import (
-    get_parsed_markdown_view_for_text,
-    snapshot_glob_files,
-    snapshot_read_text,
-    snapshot_rel_posix,
-)
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
@@ -358,18 +353,17 @@ def verify_level10_parity_guardrails(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
     """Enforce Level 10 Bidi list parity, XDP parity, lesson-specific anti-regression guards,
     and `level-10-os-nostd-and-ebpf/README.md` doc-test count parity."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_10_DIR_NAME or rel.suffix != ".md":
         return
 
     if rel.name == "README.md":
         ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
-        if ex10_src.is_dir():
+        if snapshot_is_dir(ex10_src):
             actual_doctests = 0
             for rs_file in snapshot_glob_files(ex10_src, "*.rs"):
                 actual_doctests += len(
@@ -457,8 +451,7 @@ def verify_excluded_platform_domains(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
     """Reject excluded Windows PE/COFF & MSVC, macOS/XNU/apple-darwin/Mach-O, and WordPress terms across lessons, READMEs, and مصادر.txt."""
     low = text.lower()
     if not any(
@@ -466,21 +459,28 @@ def verify_excluded_platform_domains(
         for toks, pat in _EXCLUDED_PLATFORM_GROUPS
     ):
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     rel_posix = rel.as_posix()
     is_root_readme = rel == pathlib.Path("README.md")
 
-    view = get_parsed_markdown_view_for_text(text)
-    non_fenced_lines = {ln for ln, _ in view.non_fenced_lines}
-    fence_delim_lines = {
-        ln for start_ln, _, _, _, end_ln in view.raw_fenced_blocks for ln in (start_ln, end_ln)
-    }
-    if view.unclosed_fence_start is not None:
-        fence_delim_lines.add(view.unclosed_fence_start)
-    for line_no, line in enumerate(view.lines, 1):
+    if file_path.suffix.lower() == ".md":
+        view = get_parsed_markdown_view_for_text(text)
+        non_fenced_lines = {ln for ln, _ in view.non_fenced_lines}
+        fence_delim_lines = {
+            ln for start_ln, _, _, _, end_ln in view.raw_fenced_blocks for ln in (start_ln, end_ln)
+        }
+        if view.unclosed_fence_start is not None:
+            fence_delim_lines.add(view.unclosed_fence_start)
+        iter_lines = enumerate(view.lines, 1)
+    else:
+        non_fenced_lines = set()
+        fence_delim_lines = set()
+        iter_lines = enumerate(text.splitlines(), 1)
+    is_md_file = file_path.suffix.lower() == ".md"
+    for line_no, line in iter_lines:
         if line_no in fence_delim_lines:
             continue
-        in_fence = line_no not in non_fenced_lines
+        in_fence = (line_no not in non_fenced_lines) if is_md_file else False
 
         line_low = line.lower()
         if not any(any(tok in line_low for tok in toks) for toks, _ in _EXCLUDED_PLATFORM_GROUPS):
@@ -543,7 +543,7 @@ def verify_level05_03_regression_guards(
     2. No hardcoded expired 2023/2024 Unix timestamps in non-test token examples.
     3. No tautological assertions or tautological SQLi string-containment assertions.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if rel_posix != _L05_03_REL_POSIX:
         return

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import crate_package_name, parse_workspace_members
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _cargo_command_matches_helper_test,
@@ -40,7 +40,7 @@ def discover_featured_std_example_crates(
 ) -> List[Tuple[str, pathlib.Path]]:
     """Discover non-`no_std` crates in `examples/` that declare a non-empty `[features]` table."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return []
     resolved_nostd = (
         discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
@@ -52,14 +52,14 @@ def discover_featured_std_example_crates(
         if members
         else [
             d
-            for d in sorted(examples_dir.iterdir())
-            if d.is_dir() and d.name not in ("target", ".git")
+            for d in sorted(snapshot_iterdir(examples_dir))
+            if snapshot_is_dir(d) and d.name not in ("target", ".git")
         ]
     )
     found: List[Tuple[str, pathlib.Path]] = []
     for crate_dir in candidate_dirs:
         manifest = crate_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
         pkg_name = crate_package_name(crate_dir)
         if pkg_name in nostd_example_pkgs:
@@ -118,7 +118,7 @@ def discover_featured_std_exercise_crates(
 ) -> List[Tuple[str, pathlib.Path]]:
     """Discover non-`no_std` crates in `exercises/` that declare a non-empty `[features]` table."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return []
     resolved_nostd = (
         discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
@@ -130,14 +130,14 @@ def discover_featured_std_exercise_crates(
         if members
         else [
             d
-            for d in sorted(exercises_dir.iterdir())
-            if d.is_dir() and d.name not in ("target", ".git")
+            for d in sorted(snapshot_iterdir(exercises_dir))
+            if snapshot_is_dir(d) and d.name not in ("target", ".git")
         ]
     )
     found: List[Tuple[str, pathlib.Path]] = []
     for crate_dir in candidate_dirs:
         manifest = crate_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
         pkg_name = crate_package_name(crate_dir)
         if pkg_name in nostd_exercise_pkgs:
@@ -361,7 +361,7 @@ def _verify_workspace_feature_matrix_ci_parity(
 ) -> None:
     """Verify `.github/workflows/verify-lessons.yml` covers default-features + `--all-features` matrix."""
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
-    if not workflow_path.is_file():
+    if not snapshot_is_file(workflow_path):
         return
     workflow_rel = ".github/workflows/verify-lessons.yml"
     cargo_cmds: List[List[str]] = []
@@ -376,7 +376,7 @@ def _verify_workspace_feature_matrix_ci_parity(
         for _env, args in _iter_step_cargo_commands_with_env({}, stripped):
             cargo_cmds.append(args)
 
-    if (repo_root / "examples" / "Cargo.toml").is_file():
+    if snapshot_is_file(repo_root / "examples" / "Cargo.toml"):
         checks = [
             (
                 _cargo_command_matches_examples_workspace_test,
@@ -403,7 +403,7 @@ def _verify_workspace_feature_matrix_ci_parity(
                     f"(`cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets{flag} -- -D warnings`)"
                 )
 
-    if (repo_root / "exercises" / "Cargo.toml").is_file():
+    if snapshot_is_file(repo_root / "exercises" / "Cargo.toml"):
         for all_feat, label in ((False, "default-features"), (True, "all-features")):
             flag = " --all-features" if all_feat else ""
             if not any(

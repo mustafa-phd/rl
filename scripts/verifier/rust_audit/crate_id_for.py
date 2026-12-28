@@ -7,9 +7,7 @@ import pathlib
 import sys
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
-from verifier.snapshot import (
-    RUST_POLICY_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot, snapshot_is_file, snapshot_rel_posix, snapshot_resolve
 
 from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
@@ -87,8 +85,8 @@ def crate_id_for_rs_path(
         return fallback
 
     try:
-        resolved_root = repo_root.resolve()
-        resolved_file = rs_path.resolve()
+        resolved_root = snapshot_resolve(repo_root)
+        resolved_file = snapshot_resolve(rs_path)
         rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved_file, resolved_root))
     except ValueError:
         return None
@@ -96,7 +94,7 @@ def crate_id_for_rs_path(
         return None
     cur = resolved_file.parent
     while cur != resolved_root and cur.parent != cur:
-        if (cur / "Cargo.toml").is_file():
+        if snapshot_is_file(cur / "Cargo.toml"):
             rel_dir = pathlib.PurePosixPath(snapshot_rel_posix(cur, resolved_root))
             if len(rel_dir.parts) >= 2:
                 return rel_dir.as_posix()

@@ -43,14 +43,12 @@ from verifier.rust_audit import (
     extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
     is_structural_only_rs_file, lex_rust2024_via_audit, mask_rust_literals, strip_line_comments,
 )
-from verifier.snapshot import (
-    get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .typestate_sealed_rules import verify_sealed_typestate_extra_rules
 
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
 
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -187,7 +185,7 @@ def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> N
 
 def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, errors: List[str]) -> None:
     """Enforce typestate hardening rules on non-skipped lesson Rust blocks (banning blanket `allow-file`)."""
-    loc = f"{pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))}:{block.line_no}"
+    loc = f"{block.rel_posix or snapshot_rel_posix(block.file_path, repo_root)}:{block.line_no}"
     if TYPESTATE_LINT_ALLOW_FILE_RE.search(block.body):
         errors.append(f"{loc}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; fix the typestate violation or use a narrow line-scoped `// typestate-lint: allow`")
     if TYPESTATE_LINT_ALLOW_RE.search(block.body) or "compile_fail" in {tok.lower() for tok in block.info_tokens}:
@@ -211,7 +209,7 @@ def _collect_crate_typestate_siblings(
         crate_entries = crate_cache.get(crate_id)
         if crate_entries is None:
             crate_src = snap.resolved_root / crate_id / "src"
-            crate_entries = () if not crate_src.is_dir() else tuple(
+            crate_entries = () if not snapshot_is_dir(crate_src) else tuple(
                 (snap.rel_posix(sib) or sib.name, snapshot_read_text(sib))
                 for sib in snap.rs_files_under(crate_src)
             )
@@ -222,15 +220,15 @@ def _collect_crate_typestate_siblings(
         return [(rel_sib, text) for rel_sib, text in crate_entries if rel_sib != target_rel]
 
     crate_src = repo_root / crate_id / "src"
-    if not crate_src.is_dir():
+    if not snapshot_is_dir(crate_src):
         return []
-    resolved_target = rs_file.resolve()
+    resolved_target = snapshot_resolve(rs_file)
     siblings: List[Tuple[str, str]] = []
-    for sib in snapshot_iter_rs_files(crate_src):
-        if sib.resolve() == resolved_target:
+    for _rel_sib, sib in snapshot_iter_rs_entries(crate_src, repo_root):
+        if snapshot_resolve(sib) == resolved_target:
             continue
         try:
-            rel_sib = snapshot_rel_posix(sib, repo_root)
+            rel_sib = _rel_sib
         except ValueError:
             rel_sib = sib.name
         siblings.append((rel_sib, snapshot_read_text(sib)))
@@ -337,9 +335,10 @@ def _mask_lines_preserve_newlines(text: str, exempt_lines: Set[int]) -> str:
 
 def verify_rust_file_typestate_compliance(
     rs_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`."""
-    rel_posix = snapshot_rel_posix(rs_file, repo_root)
+    rel_posix = rel_posix or snapshot_rel_posix(rs_file, repo_root)
     cid = crate_id_for_rs_path(rs_file, repo_root)
     if is_structural_only_rs_file(rel_posix, cid):
         return

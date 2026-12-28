@@ -6,7 +6,7 @@ import pathlib
 from typing import List, Tuple
 
 from verifier.rust_audit import audit_ast_checks_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
 
 from .constant_time_helper import _strip_rust_file_exemptions
 
@@ -54,14 +54,14 @@ def verify_canonical_ed25519_key_guardrails(
     `&CanonicalEd25519Key` rather than raw `&VerifyingKey` or `&[u8; 32]` via
     `ex-guard-audit` (`canonical_ed25519_key`)."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
-    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+    for crate_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p)):
         src_dir = crate_dir / "src"
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(src_dir):
-            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+            rel_path = pathlib.PurePosixPath(_rel_rs_file)
             if any(part in (".git", "target") for part in rel_path.parts):
                 continue
             if "tests" in rel_path.parts and "ui" in rel_path.parts:

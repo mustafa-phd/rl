@@ -124,14 +124,19 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             self.assertEqual(s_findings, f_findings, f"Findings mismatch on {rel}")
 
     def test_snapshot_rel_posix_caches_repeated_lookups(self) -> None:
-        snap = RepoSnapshot.build(REPO_ROOT)
-        target = REPO_ROOT / "scripts" / "synthetic_uncached_probe.py"
-        with use_snapshot(snap):
-            first = snapshot_rel_posix(target, REPO_ROOT)
-            second = snapshot_rel_posix(target, REPO_ROOT)
-            self.assertEqual(first, "scripts/synthetic_uncached_probe.py")
-            self.assertEqual(first, second)
-            self.assertIn(target, snap._rel_posix_cache)
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "scripts").mkdir()
+            snap = RepoSnapshot.build(root)
+            target = root / "scripts" / "synthetic_uncached_probe.py"
+            with use_snapshot(snap):
+                first = snapshot_rel_posix(target, root)
+                second = snapshot_rel_posix(target, root)
+                self.assertEqual(first, "scripts/synthetic_uncached_probe.py")
+                self.assertEqual(first, second)
+                self.assertIn(target, snap._rel_posix_cache)
 
     def test_is_structural_only_rs_file_and_zero_fallback_ipc_misses(self) -> None:
         import tempfile

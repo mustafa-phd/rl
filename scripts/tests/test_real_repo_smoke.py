@@ -335,6 +335,216 @@ class TestRealRepoSmoke(unittest.TestCase):
             f"Expected 0 extra ex-guard-audit batches after prewarm, got {extra_batches}",
         )
 
+    def test_real_repo_cross_level_duplicates_and_jammed_lines(self) -> None:
+        from verifier import rust_audit
+
+        self.assertFalse(
+            hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),
+            "JAMMED_RUST_LINE_RATCHET must be deleted once all lessons have zero jammed lines",
+        )
+        dup_errors: list[str] = []
+        verify_course.verify_no_cross_level_duplicate_rust_blocks(REPO_ROOT, dup_errors)
+        self.assertEqual(dup_errors, [])
+
+        jam_errors: list[str] = []
+        lesson_blocks: list[tuple[pathlib.Path, list[verify_course.CodeBlock]]] = []
+        all_bodies: list[str] = []
+        for md in self._snapshot.lesson_files:
+            rel_parts = self._snapshot.rel_posix(md).split("/")
+            if not rel_parts or not rel_parts[0].startswith("level-"):
+                continue
+            text = self._snapshot.read_text(md)
+            rust_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(md, text, repo_root=REPO_ROOT)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            lesson_blocks.append((md, rust_blocks))
+            all_bodies.extend(b.body for b in rust_blocks)
+        rust_audit.prewarm_snapshot_snippets(
+            self._snapshot, all_bodies, include_security_checks=True, include_rs_files=False
+        )
+        for md, rust_blocks in lesson_blocks:
+            verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, REPO_ROOT, jam_errors)
+        self.assertEqual(jam_errors, [])
+
+    def test_real_repo_strict_curriculum_pedagogy_and_rebuilt_levels(self) -> None:
+        self.assertFalse(hasattr(verify_course, "CURRICULUM_PEDAGOGY_RATCHET"))
+        self.assertFalse(hasattr(verify_course, "LEGACY_MAX_LESSON_LINES_RATCHET"))
+        from verifier.markdown_checks.wave8c_pedagogy_guards import (
+            verify_l5_l6_l11_analogy_and_walkthrough_guards,
+        )
+
+        lessons = [
+            p
+            for p in self._snapshot.lesson_files
+            if self._snapshot.rel_posix(p).startswith("level-")
+        ]
+        self.assertGreaterEqual(len(lessons), 90)
+        errors: list[str] = []
+        for lesson in lessons:
+            text = self._snapshot.read_text(lesson)
+            verify_course.verify_curriculum_pedagogy(
+                lesson, text, REPO_ROOT, errors, strict_all=True
+            )
+            verify_course.verify_lesson_line_count(lesson, text, REPO_ROOT, errors)
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(
+                lesson, text, REPO_ROOT, errors
+            )
+        self.assertEqual(errors, [])
+
+    def test_real_repo_passes_submodule_unsafe_governance(self) -> None:
+        from verifier.security_checks import verify_unsafe_code_governance
+
+        errors: list[str] = []
+        verify_unsafe_code_governance(REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+    def test_real_principal_judgment_track_passes_all_checks(self) -> None:
+        from verifier.cargo_checks.starter_lab_symbol import verify_starter_lab_symbol_parity
+        from verifier.markdown_checks import (
+            verify_bibliography_parity,
+            verify_companion_crate_links,
+            verify_core_snippet_line_cap,
+            verify_curriculum_pedagogy,
+            verify_first_use_term_glossing,
+            verify_index_and_manifest_parity,
+            verify_l5_l6_l11_analogy_and_walkthrough_guards,
+            verify_main_body_table_lead_ins,
+            verify_per_section_four_step_flow,
+            verify_post_code_walkthroughs,
+            verify_source_urls,
+            verify_walkthrough_identifier_parity,
+        )
+
+        errors: list[str] = []
+        readme = REPO_ROOT / "principal-judgment" / "README.md"
+        verify_first_use_term_glossing(readme, self._snapshot.read_text(readme), REPO_ROOT, errors)
+        pj_lessons = [
+            md
+            for md in self._snapshot.lesson_files
+            if self._snapshot.rel_posix(md).startswith("principal-judgment/")
+        ]
+        self.assertEqual(len(pj_lessons), 8)
+        for md in pj_lessons:
+            text = self._snapshot.read_text(md)
+            verify_curriculum_pedagogy(md, text, REPO_ROOT, errors)
+            verify_first_use_term_glossing(md, text, REPO_ROOT, errors)
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(md, text, REPO_ROOT, errors)
+            verify_core_snippet_line_cap(md, text, REPO_ROOT, errors)
+            verify_per_section_four_step_flow(md, text, REPO_ROOT, errors)
+            verify_post_code_walkthroughs(md, text, REPO_ROOT, errors)
+            verify_main_body_table_lead_ins(md, text, REPO_ROOT, errors)
+            verify_companion_crate_links(md, text, REPO_ROOT, errors)
+            verify_walkthrough_identifier_parity(md, text, REPO_ROOT, errors)
+            verify_source_urls(md, text, REPO_ROOT, errors)
+            verify_starter_lab_symbol_parity(md, text, REPO_ROOT, errors)
+        verify_index_and_manifest_parity(REPO_ROOT, errors)
+        verify_bibliography_parity(REPO_ROOT, errors)
+        postmortem_text = self._snapshot.read_text(
+            REPO_ROOT / "principal-judgment" / "04-incident-postmortem.md"
+        )
+        self.assertNotIn("fn backoff_ms", postmortem_text)
+        repo_doc_rels = {self._snapshot.rel_posix(p) for p in self._snapshot.doc_files}
+        repo_lesson_rels = {self._snapshot.rel_posix(p) for p in self._snapshot.lesson_files}
+        self.assertIn("GLOSSARY.md", repo_doc_rels)
+        self.assertIn("capstones/mini-cms/README.md", repo_doc_rels)
+        self.assertIn("principal-judgment/README.md", repo_doc_rels)
+        for pj_name in (
+            "principal-judgment/01-adr-writing.md",
+            "principal-judgment/02-tradeoff-analysis.md",
+            "principal-judgment/03-principal-code-review.md",
+            "principal-judgment/04-incident-postmortem.md",
+        ):
+            self.assertIn(pj_name, repo_lesson_rels)
+        self.assertNotIn("AGENTS.md", repo_doc_rels)
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_real_repo_level09_parity_and_semantic_guards(self) -> None:
+        from verifier.exercise_checks.level09_structural_anti import (
+            verify_level09_structural_anti_spoilers,
+        )
+        from verifier.markdown_checks.level09_and_toolchain_guards import (
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        from verifier.security_checks.exercise_security_parity import (
+            verify_exercise_security_parity,
+        )
+
+        errors: list[str] = []
+        cache: dict[str, object] = {}
+        l9_dir = REPO_ROOT / "level-09-networking-crypto-and-pqc"
+        for lesson in sorted(l9_dir.glob("*.md")):
+            text = self._snapshot.read_text(lesson)
+            if lesson.name.startswith("0"):
+                verify_course.verify_level09_crate_symbol_parity(
+                    lesson, text, REPO_ROOT, errors, example_symbols_cache=cache
+                )
+            verify_level09_security_helper_and_vm_invariants(lesson, text, REPO_ROOT, errors)
+        verify_level09_structural_anti_spoilers(REPO_ROOT, errors)
+        verify_exercise_security_parity(REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+    def test_real_repo_prose_symbol_drift_and_level08_abi(self) -> None:
+        import inspect
+
+        self.assertFalse(hasattr(verify_course, "PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS"))
+        self.assertNotIn(
+            "exempt_pairs",
+            inspect.signature(verify_course.verify_lesson_prose_symbol_drift).parameters,
+        )
+        errors: list[str] = []
+        verify_course.verify_lesson_prose_symbol_drift(REPO_ROOT, errors)
+        verify_course.verify_level08_abi_and_anti_spoilers(REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+    def test_real_repo_glossary_glossing_and_arabic_terminology(self) -> None:
+        from verifier.markdown_checks.arabic_prose_coverage import verify_prose_acronym_coverage
+        from verifier.markdown_checks.arabic_term_glossing import (
+            verify_first_use_term_glossing,
+            verify_glossary_registry_parity,
+        )
+
+        all_files = sorted(REPO_ROOT.rglob("*.md"))
+        errors: list[str] = []
+        verify_glossary_registry_parity(REPO_ROOT, errors)
+        verify_prose_acronym_coverage(REPO_ROOT, all_files, errors)
+        for md_file in all_files:
+            text = self._snapshot.read_text(md_file)
+            verify_first_use_term_glossing(md_file, text, REPO_ROOT, errors)
+            rel = self._snapshot.rel_posix(md_file)
+            if rel.startswith("level-"):
+                verify_course.verify_arabic_terminology_hygiene(md_file, text, REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+    def test_real_repo_lesson_coverage_starter_guards_and_topic_ownership(self) -> None:
+        from verifier.exercise_checks.starter_tests_fail import (
+            verify_exercise_compile_fail_probe_parity,
+        )
+        from verifier.exercise_checks.starter_guard_defaults import (
+            _check_non_exhaustive_enum_guards,
+            _check_starter_guard_default_features,
+        )
+
+        lessons = verify_course.discover_non_appendix_lessons(REPO_ROOT)
+        self.assertGreaterEqual(len(lessons), 80)
+        self.assertNotIn("level-05-web-and-databases/advanced-hardening.md", lessons)
+
+        errors: list[str] = []
+        verify_course.verify_lesson_exercise_coverage(REPO_ROOT, errors)
+        _check_starter_guard_default_features(REPO_ROOT / "exercises", REPO_ROOT, errors)
+        _check_non_exhaustive_enum_guards(REPO_ROOT / "exercises", REPO_ROOT, errors)
+        verify_course.verify_cross_level_topic_ownership(REPO_ROOT, errors)
+        verify_exercise_compile_fail_probe_parity(REPO_ROOT, errors)
+        for md_file in self._snapshot.lesson_files:
+            rel = self._snapshot.rel_posix(md_file)
+            text = self._snapshot.read_text(md_file)
+            if rel.startswith("level-"):
+                verify_course.verify_concept_first_opening(md_file, text, REPO_ROOT, errors)
+                if rel.split("/")[0] in verify_course.REBUILT_WORKING_OPENING_LEVELS:
+                    verify_course.verify_opening_fn_main_guard(md_file, text, REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

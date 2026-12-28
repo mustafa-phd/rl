@@ -8,7 +8,7 @@ import re
 from typing import Dict, List, Set
 
 from verifier.rust_audit import strip_line_comments
-from verifier.snapshot import snapshot_iter_files, snapshot_read_text
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_read_text
 
 _PUB_USE_STMT_RE = re.compile(r"\bpub\s+use\s+([^;]+);")
 _REQUIRED_ROUTE_REEXPORTS: frozenset[str] = frozenset({"UNKNOWN_LOGIN_ACTOR_ID"})
@@ -41,7 +41,7 @@ def _expand_pub_use_symbols(rust_source: str) -> Set[str]:
 def _collect_relative_files(base_dir: pathlib.Path) -> Dict[str, pathlib.Path]:
     """Return `{rel_posix: path}` for all regular files under `base_dir`."""
     files: Dict[str, pathlib.Path] = {}
-    if not base_dir.is_dir():
+    if not snapshot_is_dir(base_dir):
         return files
     for fp in snapshot_iter_files(base_dir, skip_hidden_dirs=True):
         rel = os.path.relpath(fp, base_dir).replace(os.sep, "/")
@@ -56,7 +56,7 @@ def verify_mini_cms_starter_parity(
     """Enforce `capstones/mini-cms` test-suite and `src/routes/mod.rs` re-export parity with reference."""
     starter_root = repo_root / "capstones" / "mini-cms"
     ref_root = repo_root / "capstones" / "mini-cms-reference"
-    if not starter_root.is_dir() or not ref_root.is_dir():
+    if not snapshot_is_dir(starter_root) or not snapshot_is_dir(ref_root):
         return
 
     starter_tests = _collect_relative_files(starter_root / "tests")
@@ -80,7 +80,7 @@ def verify_mini_cms_starter_parity(
 
     starter_routes = starter_root / "src" / "routes" / "mod.rs"
     ref_routes = ref_root / "src" / "routes" / "mod.rs"
-    if not starter_routes.is_file() or not ref_routes.is_file():
+    if not snapshot_is_file(starter_routes) or not snapshot_is_file(ref_routes):
         errors.append(
             "capstones/mini-cms/src/routes/mod.rs: mini-cms-starter-parity lint: "
             "missing `src/routes/mod.rs` in starter or reference capstone"

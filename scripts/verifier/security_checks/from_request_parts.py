@@ -16,9 +16,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
 
@@ -71,7 +69,7 @@ def _exercise_module_forbids_unsafe(
         return True
     if crate_dir not in lib_sym_cache:
         lib_rs = crate_dir / "src" / "lib.rs"
-        lib_sym_cache[crate_dir] = get_rust_symbol_index(lib_rs) if lib_rs.is_file() else None
+        lib_sym_cache[crate_dir] = get_rust_symbol_index(lib_rs) if snapshot_is_file(lib_rs) else None
     lib_idx = lib_sym_cache[crate_dir]
     if lib_idx is None:
         return False
@@ -107,14 +105,14 @@ def verify_stack_buf_and_zeroization_guardrails(
     lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]] = {}
     for workspace_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / workspace_name
-        if not workspace_dir.is_dir():
+        if not snapshot_is_dir(workspace_dir):
             continue
 
-        for crate_dir in sorted(p for p in workspace_dir.iterdir() if p.is_dir()):
-            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+        for crate_dir in sorted(p for p in snapshot_iterdir(workspace_dir) if snapshot_is_dir(p)):
+            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if snapshot_is_dir(d)]
             for scan_dir in scan_dirs:
-                for rs_file in snapshot_iter_rs_files(scan_dir):
-                    rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+                for _rel_rs_file, rs_file in snapshot_iter_rs_entries(scan_dir, repo_root):
+                    rel_path = pathlib.PurePosixPath(_rel_rs_file)
                     if any(part in (".git", "target", "tests") for part in rel_path.parts):
                         continue
                     rel_posix = rel_path.as_posix()
@@ -237,6 +235,7 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
 
 _CANONICAL_NO_PANIC_CRATE_SRC_DIRS: Tuple[str, ...] = (
     "examples/level-09-crypto-pqc/src",
+    "examples/level-20-network-edge/src",
     "examples/secret-primitives/src",
     "examples/token-primitives/src",
 )

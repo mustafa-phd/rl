@@ -8,7 +8,7 @@ from typing import List, Optional, Set, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
-from verifier.snapshot import iter_rust_workspace_roots, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import iter_rust_workspace_roots, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from . import sloc_ceilings
 
@@ -36,8 +36,8 @@ def _iter_workspace_crates(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.P
     """Yield `(rel_posix, crate_dir)` for all workspace and capstone crates."""
     crates: List[Tuple[str, pathlib.Path]] = []
     for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
-        for entry in sorted(ws_dir.iterdir()):
-            if entry.is_dir() and (entry / "src").is_dir():
+        for entry in sorted(snapshot_iterdir(ws_dir)):
+            if snapshot_is_dir(entry) and snapshot_is_dir(entry / "src"):
                 crates.append((f"{ws_name}/{entry.name}", entry))
     return crates
 
@@ -63,10 +63,10 @@ def verify_sloc_and_inline_test_guardrails(
         src_dir = crate_dir / "src"
         total_prod_sloc = 0
         inline_cfg_test_sloc = 0
-        for rs_file in snapshot_iter_rs_files(src_dir):
-            if not rs_file.is_file():
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+            if not snapshot_is_file(rs_file):
                 continue
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            rel_posix = _rel_rs_file
             raw = snapshot_read_text(rs_file)
             line_count = len(raw.splitlines())
             max_sloc = sloc_ceilings.SRC_FILE_SLOC_CEILINGS.get(
@@ -101,15 +101,13 @@ def verify_sloc_and_inline_test_guardrails(
                 )
 
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            if not rs_file.is_file():
-                continue
-            rel_ws = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, ws_dir))
+        ws_prefix = f"{_ws_name}/"
+        for rel_posix, rs_file in snapshot_iter_rs_entries(ws_dir, repo_root):
+            rel_ws = pathlib.PurePosixPath(rel_posix[len(ws_prefix):] if rel_posix.startswith(ws_prefix) else rel_posix)
             if scoped_crates is not None and (not rel_ws.parts or rel_ws.parts[0] not in scoped_crates):
                 continue
             in_tests_dir = "tests" in rel_ws.parts
             is_test_file = in_tests_dir or _is_dedicated_test_submodule_file(rs_file)
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             if in_tests_dir and "src" not in rel_ws.parts:
                 test_raw = snapshot_read_text(rs_file)
                 test_line_count = len(test_raw.splitlines())
@@ -176,12 +174,12 @@ def verify_ex04_concurrency_completeness(
     4. `src/tokio_patterns.rs` & `drills/06_borrowed_permit_across_spawn.rs`: Tokio cancellation/permit drills.
     """
     ex04_dir = repo_root / "exercises" / "ex-04-atomics"
-    if not ex04_dir.is_dir():
+    if not snapshot_is_dir(ex04_dir):
         return
 
     # 1. milestone.rs: loom check-then-act test
     milestone_rs = ex04_dir / "src" / "milestone.rs"
-    if not milestone_rs.is_file():
+    if not snapshot_is_file(milestone_rs):
         errors.append(
             "exercises/ex-04-atomics/src/milestone.rs: ex04-completeness lint: missing `src/milestone.rs`"
         )
@@ -196,7 +194,7 @@ def verify_ex04_concurrency_completeness(
 
     # 2. lock_free.rs: lock-free structure + loom::model
     lock_free_rs = ex04_dir / "src" / "lock_free.rs"
-    if not lock_free_rs.is_file():
+    if not snapshot_is_file(lock_free_rs):
         errors.append(
             "exercises/ex-04-atomics/src/lock_free.rs: ex04-completeness lint: missing `src/lock_free.rs` "
             "(lock-free data structure + loom coverage)"
@@ -212,7 +210,7 @@ def verify_ex04_concurrency_completeness(
 
     # 3. raft.rs: hands-on Raft with persistence + multi-seed fault-injection DST
     raft_rs = ex04_dir / "src" / "raft.rs"
-    if not raft_rs.is_file():
+    if not snapshot_is_file(raft_rs):
         errors.append(
             "exercises/ex-04-atomics/src/raft.rs: ex04-completeness lint: missing `src/raft.rs` "
             "(hands-on Raft with persistence + multi-seed DST)"
@@ -237,7 +235,7 @@ def verify_ex04_concurrency_completeness(
 
     # 4. tokio_patterns.rs + drills/06_borrowed_permit_across_spawn.rs
     tokio_rs = ex04_dir / "src" / "tokio_patterns.rs"
-    if not tokio_rs.is_file():
+    if not snapshot_is_file(tokio_rs):
         errors.append(
             "exercises/ex-04-atomics/src/tokio_patterns.rs: ex04-completeness lint: missing "
             "`src/tokio_patterns.rs` (Tokio cancellation/permit/shutdown drills)"
@@ -256,7 +254,7 @@ def verify_ex04_concurrency_completeness(
             )
 
     drill06 = ex04_dir / "drills" / "06_borrowed_permit_across_spawn.rs"
-    if not drill06.is_file():
+    if not snapshot_is_file(drill06):
         errors.append(
             "exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs: ex04-completeness lint: "
             "missing borrowed-permit-across-spawn drill"
@@ -283,13 +281,13 @@ def verify_level04_readme_parity(
     """Verify `level-04-concurrency-and-tokio/README.md` test counts and `src/durable_queue.rs`
     documentation stay in sync with `examples/level-04-tokio` and `exercises/ex-04-atomics`."""
     readme = repo_root / "level-04-concurrency-and-tokio" / "README.md"
-    if not readme.is_file():
+    if not snapshot_is_file(readme):
         return
     text = snapshot_read_text(readme)
     rel_readme = "level-04-concurrency-and-tokio/README.md"
 
     l4_examples_dir = repo_root / "examples" / "level-04-tokio"
-    if l4_examples_dir.is_dir():
+    if snapshot_is_dir(l4_examples_dir):
         rs_files = [
             p
             for p in snapshot_iter_rs_files(l4_examples_dir)
@@ -316,8 +314,8 @@ def verify_level04_readme_parity(
                     )
 
     ex04_src = repo_root / "exercises" / "ex-04-atomics" / "src"
-    if ex04_src.is_dir():
-        if (ex04_src / "durable_queue.rs").is_file() and "src/durable_queue.rs" not in text:
+    if snapshot_is_dir(ex04_src):
+        if snapshot_is_file(ex04_src / "durable_queue.rs") and "src/durable_queue.rs" not in text:
             errors.append(
                 f"{rel_readme}:1: level04-readme-parity lint: `exercises/ex-04-atomics/src/durable_queue.rs` "
                 "exists but is not documented in `level-04-concurrency-and-tokio/README.md`"

@@ -28,6 +28,8 @@ def verify_let_underscore_drop_myth(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject claims in `.md` lessons/READMEs or `.rs` comments that `let _ = <ident>;` drops `<ident>` immediately.
 
@@ -37,7 +39,7 @@ def verify_let_underscore_drop_myth(
     """
     if "let _" not in text:
         return
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
     suffix = file_path.suffix.lower()
     if suffix == ".md":
         for line_no, line in strip_fenced_blocks_for_links(text):
@@ -276,6 +278,8 @@ def verify_arabic_terminology_hygiene(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
     repo `.md` files (prose, fenced Rust comments, `text` diagrams, and `bash` comments)
@@ -284,7 +288,7 @@ def verify_arabic_terminology_hygiene(
         return
     if not _has_arabic_terminology_candidate(normalize_arabic_diacritics(text)):
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     suffix = rel.suffix.lower()
     if suffix == ".md":
@@ -383,6 +387,7 @@ def verify_level09_crate_symbol_parity(
     errors: List[str],
     *,
     example_symbols_cache: Optional[Dict[str, object]] = None,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify Rust symbols cited in Level 9 lessons alongside `level-09-crypto-pqc` or `token-primitives`.
 
@@ -393,7 +398,7 @@ def verify_level09_crate_symbol_parity(
        without letting external inline snippets mask stale crate claims (such as
        `VerifyingKey::verify_strict`).
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2
@@ -469,9 +474,11 @@ def verify_level09_structure_and_anti_stub_guardrails(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce Level 9 sequential `## N.` headings, 4-step section structure, and anti-stub guards."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2

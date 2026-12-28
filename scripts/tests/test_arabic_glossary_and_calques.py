@@ -487,13 +487,6 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             )
 
     def test_prose_acronym_coverage_scanner_and_exemptions(self) -> None:
-        all_mds = [
-            p for p in sorted(REPO_ROOT.rglob("*.md"))
-            if not any(part in p.parts for part in (".git", "target", "node_modules"))
-        ]
-        live_errors: list[str] = []
-        verify_prose_acronym_coverage(REPO_ROOT, all_mds, live_errors)
-        self.assertEqual(live_errors, [])
         self.assertIn("API", PROSE_ACRONYM_EXEMPTIONS)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -769,7 +762,7 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             _has_local_arabic_gloss,
             verify_prose_acronym_coverage,
         )
-        from verifier.markdown_checks.arabic_term_glossing import _build_combined_glossary_regex
+        from verifier.markdown_checks.arabic_prose_coverage import _build_combined_glossary_regex
 
         # 1. Tautology fix: cue alone ("وهو") with only 1 non-cue Arabic word is NOT a gloss
         tautology_line = "وهو `Foo` في."
@@ -826,6 +819,57 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             joined_cov = "\n".join(cov_errs)
             self.assertIn("`FOO`", joined_cov)
             self.assertIn("`BAR`", joined_cov)
+
+    def test_code_aware_backtick_classifier_and_mutex_calque_ban(self) -> None:
+        from verifier.markdown_checks.arabic_prose_coverage import (
+            is_code_backtick_span,
+            verify_prose_acronym_coverage,
+        )
+        from verifier.markdown_checks.let_underscore_drop import (
+            verify_arabic_terminology_hygiene,
+        )
+
+        # Code-aware backtick classifier distinguishes code tokens from prose acronyms
+        self.assertTrue(is_code_backtick_span("FOO_BAR"))
+        self.assertTrue(is_code_backtick_span("std::io::Error"))
+        self.assertTrue(is_code_backtick_span("TCP::bind"))
+        self.assertTrue(is_code_backtick_span("cargo test"))
+        self.assertTrue(is_code_backtick_span("0xFF"))
+        self.assertFalse(is_code_backtick_span("HTTP"))
+        self.assertFalse(is_code_backtick_span("TLS"))
+        self.assertFalse(is_code_backtick_span("JSON"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # 1) Backticked code identifiers are ignored; unbackticked unregistered prose acronym is flagged
+            md_prose = (
+                "# 1.1 اختبار\n\n"
+                "نستخدم الثابت (`FOO_BAR`) والدالة (`std::sync::Mutex`) في هذا المثال، "
+                "لكن نكتب اختصار بروتوكول غير مسجّل مثل ZXQ.\n"
+            )
+            lesson.write_text(md_prose, encoding="utf-8")
+            cov_errs: list[str] = []
+            verify_prose_acronym_coverage(root, [lesson], cov_errs)
+            self.assertTrue(any("ZXQ" in e for e in cov_errs), cov_errs)
+            self.assertFalse(any("FOO_BAR" in e for e in cov_errs), cov_errs)
+            self.assertFalse(any("std::sync::Mutex" in e for e in cov_errs), cov_errs)
+
+            # 2) Ban `قفل متبادل` in favor of `قفل استبعاد متبادل`
+            bad_calque = "# 1.1 اختبار\n\nنحمي الحالة المشتركة باستخدام قفل متبادل.\n"
+            calque_errs: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, bad_calque, root, calque_errs)
+            self.assertTrue(
+                any("قفل استبعاد متبادل" in e for e in calque_errs),
+                calque_errs,
+            )
+
+            good_calque = "# 1.1 اختبار\n\nنحمي الحالة المشتركة باستخدام قفل استبعاد متبادل.\n"
+            good_errs: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, good_calque, root, good_errs)
+            self.assertEqual(good_errs, [])
 
 
 if __name__ == "__main__":

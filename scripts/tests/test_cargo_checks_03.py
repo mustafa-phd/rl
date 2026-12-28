@@ -387,11 +387,15 @@ class TestSharedCrateMetadataDiscoveryAndCiParity(unittest.TestCase):
             with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_ok):
                 verify_course.verify_starter_tests_fail(root, stats_ok, errors_ok)
             self.assertEqual(errors_ok, [])
-            self.assertEqual(len(calls_ok), 2)
+            self.assertEqual(len(calls_ok), 3)
             self.assertIn("-p", calls_ok[0])
             self.assertIn("ex-helper", calls_ok[0])
-            self.assertIn("--exclude", calls_ok[1])
+            self.assertNotIn("--all-features", calls_ok[0])
+            self.assertIn("-p", calls_ok[1])
             self.assertIn("ex-helper", calls_ok[1])
+            self.assertIn("--all-features", calls_ok[1])
+            self.assertIn("--exclude", calls_ok[2])
+            self.assertIn("ex-helper", calls_ok[2])
 
             # 2. Panicking helper -> reported as hard error instead of being masked
             def fake_run_helper_panic(cmd, **kwargs):  # type: ignore[no-untyped-def]

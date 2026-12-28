@@ -8,9 +8,7 @@ import shlex
 from typing import Dict, List, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, crate_package_name, parse_workspace_members
 from verifier.rust_audit import get_rust_crate_attrs
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .ci_example_parity import _crate_has_cfg_loom_dev_deps, _extract_workflow_step_runs
 
@@ -209,7 +207,7 @@ def discover_loom_exercise_crates(
     """Discover all `exercises/*` crates declaring `[target.'cfg(loom)'.dev-dependencies]`
     (or `dependencies`), returning `[(package_name, manifest_path), ...]`."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return []
 
     members = parse_workspace_members(exercises_dir / "Cargo.toml")
@@ -218,8 +216,8 @@ def discover_loom_exercise_crates(
         if members
         else [
             d
-            for d in sorted(exercises_dir.iterdir())
-            if d.is_dir() and d.name not in ("target", ".git")
+            for d in sorted(snapshot_iterdir(exercises_dir))
+            if snapshot_is_dir(d) and d.name not in ("target", ".git")
         ]
     )
 
@@ -243,7 +241,7 @@ def verify_ci_exercise_loom_parity(
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
     workflow_rel = ".github/workflows/verify-lessons.yml"
-    if not workflow_path.is_file():
+    if not snapshot_is_file(workflow_path):
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while `exercises/` "
             f"declares cfg(loom) dev-dependencies in {', '.join(p for p, _ in loom_crates)}"
@@ -281,7 +279,7 @@ def verify_ci_exercise_loom_parity(
 
 def _load_crate_rl_metadata(manifest_path: pathlib.Path) -> Dict[str, object]:
     """Return `[package.metadata.rl]` from a crate `Cargo.toml`, or `{}` if absent."""
-    if not manifest_path.is_file():
+    if not snapshot_is_file(manifest_path):
         return {}
     try:
         data = load_manifest(manifest_path)
@@ -299,7 +297,7 @@ def _load_crate_rl_metadata(manifest_path: pathlib.Path) -> Dict[str, object]:
 
 def _crate_declares_features(manifest_path: pathlib.Path) -> bool:
     """Return True if a crate `Cargo.toml` declares a non-empty `[features]` table."""
-    if not manifest_path.is_file():
+    if not snapshot_is_file(manifest_path):
         return False
     try:
         data = load_manifest(manifest_path)
@@ -314,7 +312,7 @@ def discover_helper_exercise_crates(
 ) -> List[Tuple[str, pathlib.Path]]:
     """Discover all `exercises/*` crates declaring `[package.metadata.rl] role = "helper"`."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return []
     members = parse_workspace_members(exercises_dir / "Cargo.toml")
     candidate_dirs = (
@@ -322,8 +320,8 @@ def discover_helper_exercise_crates(
         if members
         else [
             d
-            for d in sorted(exercises_dir.iterdir())
-            if d.is_dir() and d.name not in ("target", ".git")
+            for d in sorted(snapshot_iterdir(exercises_dir))
+            if snapshot_is_dir(d) and d.name not in ("target", ".git")
         ]
     )
     helpers: List[Tuple[str, pathlib.Path]] = []
@@ -346,7 +344,7 @@ def discover_miri_eligible_unsafe_crates(
             continue
         crate_dir = repo_root / rel_crate
         manifest = crate_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
         meta = _load_crate_rl_metadata(manifest)
         if meta.get("miri") is False:
@@ -364,7 +362,7 @@ def discover_nostd_crates(
     found: List[Tuple[str, str, pathlib.Path, bool]] = []
     for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
+        if not snapshot_is_dir(ws_dir):
             continue
         members = parse_workspace_members(ws_dir / "Cargo.toml")
         candidate_dirs = (
@@ -372,14 +370,14 @@ def discover_nostd_crates(
             if members
             else [
                 d
-                for d in sorted(ws_dir.iterdir())
-                if d.is_dir() and d.name not in ("target", ".git")
+                for d in sorted(snapshot_iterdir(ws_dir))
+                if snapshot_is_dir(d) and d.name not in ("target", ".git")
             ]
         )
         for crate_dir in candidate_dirs:
             lib_rs = crate_dir / "src" / "lib.rs"
             manifest = crate_dir / "Cargo.toml"
-            if not lib_rs.is_file() or not manifest.is_file():
+            if not snapshot_is_file(lib_rs) or not snapshot_is_file(manifest):
                 continue
             crate_attrs = get_rust_crate_attrs(lib_rs)
             if crate_attrs.no_std or crate_attrs.cfg_attr_no_std:

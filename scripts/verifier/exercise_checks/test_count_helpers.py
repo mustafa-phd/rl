@@ -14,10 +14,10 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import mask_rust_literals, strip_line_comments
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
 
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -34,14 +34,14 @@ def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, in
     counts: Dict[str, int] = {}
     for subdir_name in ("src", "tests"):
         subdir = crate_dir / subdir_name
-        if not subdir.is_dir():
+        if not snapshot_is_dir(subdir):
             continue
-        for rs_file in snapshot_iter_rs_files(subdir):
-            if not rs_file.is_file():
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(subdir, crate_dir):
+            if not snapshot_is_file(rs_file):
                 continue
             rs_text = snapshot_read_text(rs_file)
             cleaned = mask_rust_literals(strip_line_comments(rs_text))
-            rel = snapshot_rel_posix(rs_file, crate_dir)
+            rel = _rel_rs_file
             counts[rel] = len(TEST_ATTR_LINE_RE.findall(cleaned))
     return counts
 
@@ -56,14 +56,14 @@ def _resolve_effective_file_test_counts(
     }
     for rel, direct_count in per_file_counts.items():
         rs_file = crate_dir / rel
-        if not rs_file.is_file():
+        if not snapshot_is_file(rs_file):
             continue
         rs_text = strip_line_comments(snapshot_read_text(rs_file))
         delegated_total = 0
         for m in CFG_TEST_PATH_MOD_RE.finditer(rs_text):
-            target_path = (rs_file.parent / m.group(1)).resolve()
+            target_path = snapshot_resolve(rs_file.parent / m.group(1))
             try:
-                target_rel = snapshot_rel_posix(target_path, crate_dir.resolve())
+                target_rel = (_s.rel_posix(target_path) if (_s := get_active_snapshot(snapshot_resolve(crate_dir))) is not None else snapshot_rel_posix(target_path, snapshot_resolve(crate_dir)))
             except ValueError:
                 continue
             delegated_total += per_file_counts.get(target_rel, 0)
@@ -353,11 +353,11 @@ _README_COMPILE_FAIL_NUMERIC_RE = re.compile(
 def _count_crate_compile_fail_doctests(crate_dir: pathlib.Path) -> int:
     """Count `///` and `//!` `compile_fail` doc-test fences across `src/**/*.rs`."""
     src_dir = crate_dir / "src"
-    if not src_dir.is_dir():
+    if not snapshot_is_dir(src_dir):
         return 0
     total = 0
     for rs_file in snapshot_iter_rs_files(src_dir):
-        if rs_file.is_file():
+        if snapshot_is_file(rs_file):
             total += len(_COMPILE_FAIL_DOC_FENCE_RE.findall(snapshot_read_text(rs_file)))
     return total
 

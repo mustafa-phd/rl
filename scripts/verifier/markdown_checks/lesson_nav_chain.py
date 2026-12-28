@@ -10,7 +10,7 @@ import pathlib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import LEVEL_DIR_NUM_RE, collect_markdown_files, strip_fenced_blocks_for_links
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .adjacent_fenced_blocks import _is_lesson_file
 
@@ -154,8 +154,8 @@ def _resolve_nav_target(
     if not path_part or "://" in path_part or path_part.startswith(("mailto:", "#")):
         return None
     try:
-        resolved = (lesson_path.parent / path_part).resolve()
-        return snapshot_rel_posix(resolved, resolved_root)
+        resolved = snapshot_resolve(lesson_path.parent / path_part)
+        return (_s.rel_posix(resolved) if (_s := get_active_snapshot(resolved_root)) is not None else snapshot_rel_posix(resolved, resolved_root))
     except ValueError:
         return None
 
@@ -271,7 +271,7 @@ def _is_valid_external_level_lesson(
         and bool(target_rel.parts)
         and bool(rel_path.parts)
         and target_rel.parts[0] != rel_path.parts[0]
-        and (resolved_root / target_rel).is_file()
+        and snapshot_is_file(resolved_root / target_rel)
     )
 
 
@@ -397,12 +397,12 @@ def verify_lesson_nav_chain(
     else:
         candidate_lessons = list(lesson_files)
 
-    resolved_root = repo_root.resolve()
+    resolved_root = snapshot_resolve(repo_root)
     lessons: List[Tuple[str, pathlib.Path]] = []
     for md_file in candidate_lessons:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        rel = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
         if not _is_lesson_file(rel):
             continue
         lessons.append((rel.as_posix(), md_file))

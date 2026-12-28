@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import MARKDOWN_HR_RE, strip_fenced_blocks_for_links
-from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .examples_readme_inventory import (
     _HSM_CANONICAL_REQUIRED_MARKERS, _HSM_INTERNALS_MARKERS, _JWKS_ROTATION_STAGE_RES,
@@ -102,7 +102,7 @@ def _verify_token_primitives_const_parity(
 ) -> None:
     """Verify `token-primitives` JWT constant parity across Lessons 5.3, 6.1, and 9.2b."""
     jwt_dir = repo_root / "examples" / "token-primitives" / "src" / "jwt"
-    if not jwt_dir.is_dir():
+    if not snapshot_is_dir(jwt_dir):
         errors.append(
             "examples/token-primitives/src/jwt: auth-ownership lint: missing directory "
             "required for `token-primitives` constant-parity checks"
@@ -148,7 +148,7 @@ def verify_canonical_auth_ownership(
         / "level-09-networking-crypto-and-pqc"
         / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
     )
-    if not (l53.is_file() and l61.is_file() and l92b.is_file()):
+    if not (snapshot_is_file(l53) and snapshot_is_file(l61) and snapshot_is_file(l92b)):
         return
 
     t53 = snapshot_read_text(l53)
@@ -288,7 +288,7 @@ def verify_canonical_transport_hsm_ownership(
         / "level-11-reverse-engineering-and-hardening"
         / "03-secure-transport-and-hardware-keys.md"
     )
-    if not (l91.is_file() and l92.is_file() and l113.is_file()):
+    if not (snapshot_is_file(l91) and snapshot_is_file(l92) and snapshot_is_file(l113)):
         return
 
     t91 = snapshot_read_text(l91)

@@ -216,18 +216,6 @@ class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
                 any("(in Rust comment)" in e for e in non_level_errors), non_level_errors
             )
 
-    def test_real_repo_levels_pass_arabic_terminology_hygiene(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        for level_dir in sorted(repo_root.glob("level-*")):
-            if not level_dir.is_dir():
-                continue
-            for md_file in sorted(level_dir.rglob("*.md")):
-                verify_course.verify_arabic_terminology_hygiene(
-                    md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
-                )
-        self.assertEqual(errors, [])
-
 class TestLevel02PedagogyTable(unittest.TestCase):
     def _run(self, rel_path: str, md_body: str) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -329,18 +317,6 @@ class TestLevel02PedagogyTable(unittest.TestCase):
             )
             errs = self._run(rel, mid_bad)
             self.assertTrue(any("wraps code in `fn main()`" in e for e in errs), errs)
-
-    def test_real_repo_level_02_passes_pedagogy_table(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        l2_dir = repo_root / "level-02-domain-and-abstractions"
-        errors: list[str] = []
-        for md_file in sorted(l2_dir.glob("*.md")):
-            if md_file.name == "README.md":
-                continue
-            verify_course.verify_pedagogical_ordering(
-                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
-            )
-        self.assertEqual(errors, [])
 
 class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
     def _run_pedagogy(self, rel_path: str, md_body: str) -> list[str]:

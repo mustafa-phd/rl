@@ -15,7 +15,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import H2_HEADING_PREFIX_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .extract_challenge_requested import (
     _extract_lesson_challenge_spans,
@@ -383,7 +383,7 @@ def verify_lesson_challenge_solution_parity(
 
         free_defs, impl_defs, trait_defs = _collect_solution_ast_signatures(solution_blocks)
         req_free_p, req_impl_p, req_trait_p = _extract_challenge_requested_params(prompt)
-        rel_md = snapshot_rel_posix(md_file, repo_root)
+        rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
 
         for fn_name, exp_ret in sorted(req_free.items()):
             actual_sigs = free_defs.get(fn_name) or [
@@ -464,7 +464,7 @@ def verify_lesson_walkthrough_consistency(
        `## خطأ شائع` sections and absent from all lesson code blocks and surrounding prose."""
     for md_file in _iter_lesson_files(repo_root, lesson_files):
         text = snapshot_read_text(md_file)
-        rel_md = snapshot_rel_posix(md_file, repo_root)
+        rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         blocks = extract_fenced_blocks(md_file, text)
 
         struct_has_copy: Dict[str, bool] = {}

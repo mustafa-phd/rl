@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Sequence
+from typing import List, Sequence, Optional
 
 from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
@@ -549,9 +549,11 @@ def verify_level06_snippet_security_guards(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce permanent anti-regression checks for all hardened Level 6 lesson snippet invariants."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if is_l05_black_box_target(rel):
         verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text), errors)
         return

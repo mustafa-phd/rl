@@ -8,7 +8,7 @@ import re
 from typing import List, Set
 
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 _CC_BUILD_CALL_RE = re.compile(r"\bcc\s*::\s*Build\s*::\s*new\s*\(")
 _WARNINGS_INTO_ERRORS_RE = re.compile(r"\.\s*warnings_into_errors\s*\(\s*true\s*\)")
@@ -43,10 +43,10 @@ def _extract_c_exported_functions(c_files: List[pathlib.Path]) -> Set[str]:
 
 def _collect_extern_c_fn_decls(src_dir: pathlib.Path) -> Set[str]:
     decls: Set[str] = set()
-    if not src_dir.is_dir():
+    if not snapshot_is_dir(src_dir):
         return decls
     for rs_file in snapshot_iter_rs_files(src_dir):
-        if not rs_file.is_file():
+        if not snapshot_is_file(rs_file):
             continue
         raw = snapshot_read_text(rs_file)
         # Keep string literals so `extern "C"` stays recognizable while comments are masked.
@@ -67,10 +67,10 @@ def _collect_extern_c_fn_decls(src_dir: pathlib.Path) -> Set[str]:
 def _verify_ex07_ffi_coverage(repo_root: pathlib.Path, errors: List[str]) -> None:
     """Verify `exercises/ex-07-unsafe-ffi/` retains real `#[repr(C)]` and `extern "C"` FFI coverage."""
     ex07_dir = repo_root / "exercises" / "ex-07-unsafe-ffi"
-    if not ex07_dir.is_dir():
+    if not snapshot_is_dir(ex07_dir):
         return
     ffi_rs = ex07_dir / "src" / "ffi.rs"
-    if not ffi_rs.is_file():
+    if not snapshot_is_file(ffi_rs):
         errors.append(
             "exercises/ex-07-unsafe-ffi/src/ffi.rs: ffi-c-interop lint: missing `src/ffi.rs` "
             "FFI exercise module"
@@ -86,9 +86,9 @@ def _verify_ex07_ffi_coverage(repo_root: pathlib.Path, errors: List[str]) -> Non
 
     drills_dir = ex07_dir / "drills"
     has_ffi_drill = False
-    if drills_dir.is_dir():
+    if snapshot_is_dir(drills_dir):
         for rs_file in snapshot_iter_rs_files(drills_dir):
-            if rs_file.is_file() and _EXTERN_C_ANY_RE.search(snapshot_read_text(rs_file)):
+            if snapshot_is_file(rs_file) and _EXTERN_C_ANY_RE.search(snapshot_read_text(rs_file)):
                 has_ffi_drill = True
                 break
     if not has_ffi_drill:
@@ -106,13 +106,13 @@ def verify_ffi_c_interop_crates(
     `.warnings_into_errors(true)` and matching `extern "C"` declarations, and verify
     `exercises/ex-07-unsafe-ffi/` FFI coverage."""
     examples_dir = repo_root / "examples"
-    if examples_dir.is_dir():
-        for entry in sorted(examples_dir.iterdir()):
-            if not entry.is_dir() or not (entry / "examples" / "c_ffi_boundary.rs").is_file():
+    if snapshot_is_dir(examples_dir):
+        for entry in sorted(snapshot_iterdir(examples_dir)):
+            if not snapshot_is_dir(entry) or not snapshot_is_file(entry / "examples" / "c_ffi_boundary.rs"):
                 continue
             rel_crate = snapshot_rel_posix(entry, repo_root)
             build_rs = entry / "build.rs"
-            if not build_rs.is_file():
+            if not snapshot_is_file(build_rs):
                 errors.append(
                     f"{rel_crate}: ffi-c-interop lint: crate exposes `examples/c_ffi_boundary.rs` "
                     "without a `build.rs` build script to compile and link real C code"

@@ -14,9 +14,7 @@ from verifier.rust_audit import (
     audit_ast_checks_via_audit, crate_id_for_rs_path, is_structural_only_rs_file,
     lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .typestate_compliance import (
     _compute_exempted_lines, _mask_lines_preserve_newlines, _verify_security_drift_code,
@@ -318,6 +316,8 @@ def verify_rust_file_security_drift_guardrails(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Run security-drift guardrails on `.rs` files under `examples/` and `exercises/`.
 
@@ -327,7 +327,7 @@ def verify_rust_file_security_drift_guardrails(
     Blanket `// security-drift-lint: allow-file` directives are forbidden and never
     skip lint checks.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(rs_file, repo_root))
     rel_posix = rel.as_posix()
     cid = crate_id_for_rs_path(rs_file, repo_root)
     if "tests" in rel.parts and "ui" in rel.parts:
@@ -461,12 +461,12 @@ def verify_jwt_claims_guardrails(
 
 def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:
     """Read and concatenate all `*.rs` files recursively under `src_dir`, or return None if missing/empty."""
-    if not src_dir.is_dir():
+    if not snapshot_is_dir(src_dir):
         return None
     rs_files = [
         p
         for p in snapshot_iter_rs_files(src_dir)
-        if p.is_file() and not any(part in ("target", ".git") for part in p.parts)
+        if snapshot_is_file(p) and not any(part in ("target", ".git") for part in p.parts)
     ]
     if not rs_files:
         return None

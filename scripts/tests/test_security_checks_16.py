@@ -212,6 +212,18 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file.parent.mkdir(parents=True, exist_ok=True)
+            ex20_file.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
+                encoding="utf-8",
+            )
 
             ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
             ex10_src.mkdir(parents=True, exist_ok=True)

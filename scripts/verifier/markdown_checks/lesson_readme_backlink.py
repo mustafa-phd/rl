@@ -22,7 +22,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import is_course_lesson_path, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 
 def verify_lesson_readme_backlink(
@@ -30,12 +30,14 @@ def verify_lesson_readme_backlink(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Require every course lesson (`level-*/*.md` and `principal-judgment/*.md`) to link to sibling `README.md`."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
-    if not (file_path.parent / "README.md").is_file():
+    if not snapshot_is_file(file_path.parent / "README.md"):
         return
 
     for _line_no, line in strip_fenced_blocks_for_links(text):
@@ -123,9 +125,9 @@ def verify_no_duplicate_compile_fail_blocks(
 
     seen: Dict[str, Tuple[str, int]] = {}
     for md_file in resolved_lessons:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel = snapshot_rel_posix(md_file, repo_root)
+        rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens
@@ -193,9 +195,9 @@ def verify_no_cross_level_duplicate_rust_blocks(
 
     entries: List[Tuple[str, str, int, int, str, Set[Tuple[str, ...]]]] = []
     for md_file in resolved_lessons:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        rel_path = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
         if not is_course_lesson_path(rel_path):
             continue
         level_dir = rel_path.parts[0]
@@ -268,9 +270,9 @@ def verify_no_near_duplicate_positive_blocks(
 
     indexed: List[Tuple[str, int, Set[Tuple[str, ...]]]] = []
     for md_file in resolved_lessons:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel = snapshot_rel_posix(md_file, repo_root)
+        rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens

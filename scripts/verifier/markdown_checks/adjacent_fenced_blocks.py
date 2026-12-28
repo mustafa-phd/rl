@@ -29,6 +29,8 @@ def verify_adjacent_fenced_blocks(
     all_blocks: List[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject any pair of adjacent fenced code blocks (any language) in lessons
     that have zero substantive prose or heading lines between them.
@@ -37,7 +39,7 @@ def verify_adjacent_fenced_blocks(
         return
 
     lines = text.splitlines()
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
 
     def _block_end(block: CodeBlock) -> int:
         if block.end_line > 0:
@@ -90,11 +92,13 @@ def verify_readme_table_row_length(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce the len table-row width ceiling on top-level/workspace and sub-crate README files."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_readme_table_row_target(rel):
         return
     _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README")
@@ -106,11 +110,13 @@ def verify_lesson_table_row_length(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_TABLE_ROW_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce the len table-row width ceiling on all level-* lessons and level-*/README.md."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     label = "level README" if rel.name == "README.md" else "lesson"
@@ -201,11 +207,13 @@ def verify_lesson_bullet_length(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce the len bullet-length ceiling on logical list items in lessons and READMEs."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -229,11 +237,13 @@ def verify_list_block_limits(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LIST_BLOCK_CHARS,
     max_items: int = DEFAULT_MAX_LIST_BLOCK_ITEMS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce len volume and item-count ceilings on uninterrupted list blocks."""
     if max_chars <= 0 and max_items <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -264,11 +274,13 @@ def verify_lesson_prose_length(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_PROSE_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce the len prose-length ceiling on logical prose paragraphs in lessons and READMEs."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     label = _course_doc_label(rel)
     if label is None:
         return

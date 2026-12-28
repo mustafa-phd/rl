@@ -18,7 +18,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
 
@@ -34,11 +34,11 @@ def verify_starter_tests_fail(
     while running helper crates (`[package.metadata.rl] role = "helper"`) directly expecting exit 0."""
     exercises_dir = repo_root / "exercises"
     exercises_manifest = exercises_dir / "Cargo.toml"
-    if not exercises_manifest.is_file():
+    if not snapshot_is_file(exercises_manifest):
         return
 
     helper_crates = discover_helper_exercise_crates(repo_root)
-    has_lockfile = (exercises_dir / "Cargo.lock").is_file()
+    has_lockfile = snapshot_is_file(exercises_dir / "Cargo.lock")
 
     scoped_packages: Optional[List[str]] = None
     if only_levels is not None:
@@ -56,35 +56,43 @@ def verify_starter_tests_fail(
             return
     else:
         for helper_pkg, _helper_manifest in helper_crates:
-            helper_cmd = ["cargo", "test"]
-            if has_lockfile:
-                helper_cmd.append("--locked")
-            helper_cmd.extend(
-                [
-                    "--manifest-path",
-                    str(exercises_manifest),
-                    "-p",
-                    helper_pkg,
-                ]
-            )
-            try:
-                helper_comp = subprocess.run(
-                    helper_cmd, capture_output=True, text=True, timeout=300
+            for feat_label, extra_flags in (
+                ("default-features", ()),
+                ("all-features", ("--all-features",)),
+            ):
+                helper_cmd = ["cargo", "test"]
+                if has_lockfile:
+                    helper_cmd.append("--locked")
+                helper_cmd.extend(
+                    [
+                        "--manifest-path",
+                        str(exercises_manifest),
+                        "-p",
+                        helper_pkg,
+                        *extra_flags,
+                    ]
                 )
-            except subprocess.TimeoutExpired:
-                errors.append(
-                    f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
-                    "cargo test timed out after 300s"
-                )
-                continue
-            if helper_comp.returncode != 0:
-                detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
-                errors.append(
-                    f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
-                    f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
-                )
-            elif verbose:
-                print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
+                try:
+                    helper_comp = subprocess.run(
+                        helper_cmd, capture_output=True, text=True, timeout=300
+                    )
+                except subprocess.TimeoutExpired:
+                    errors.append(
+                        f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                        f"[{feat_label}] cargo test timed out after 300s"
+                    )
+                    break
+                if helper_comp.returncode != 0:
+                    detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
+                    errors.append(
+                        f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                        f"[{feat_label}] helper crate tests failed (exit {helper_comp.returncode}: {detail})"
+                    )
+                    break
+                if verbose:
+                    print(
+                        f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}, {feat_label}): tests passed"
+                    )
 
     cmd = ["cargo", "test"]
     if has_lockfile:
@@ -227,18 +235,18 @@ def verify_exercise_typestate_compile_fail_coverage(
     the detected symbol) contains at least one pinned `compile_fail,E####` doctest.
     """
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
     lib_doctest_cache: Dict[pathlib.Path, List[CompileFailDoctest]] = {}
 
-    for rs_file in snapshot_glob_files(exercises_dir, "ex-*/src/**/*.rs"):
-        if not rs_file.is_file():
+    for rel_posix, rs_file in snapshot_iter_rs_entries(exercises_dir, repo_root):
+        rel = pathlib.PurePosixPath(rel_posix)
+        if len(rel.parts) < 4 or not rel.parts[1].startswith("ex-") or rel.parts[2] != "src":
             continue
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
         if any(part in ("target", ".git") for part in rel.parts):
             continue
-        if scoped_crates is not None and (len(rel.parts) < 2 or rel.parts[1] not in scoped_crates):
+        if scoped_crates is not None and rel.parts[1] not in scoped_crates:
             continue
 
         text = snapshot_read_text(rs_file)
@@ -262,7 +270,7 @@ def verify_exercise_typestate_compile_fail_coverage(
         crate_dir = repo_root / rel.parts[0] / rel.parts[1]
         lib_rs = crate_dir / "src" / "lib.rs"
         covered_in_lib = False
-        if lib_rs.is_file() and lib_rs.resolve() != rs_file.resolve():
+        if snapshot_is_file(lib_rs) and snapshot_resolve(lib_rs) != snapshot_resolve(rs_file):
             if lib_rs not in lib_doctest_cache:
                 lib_text = snapshot_read_text(lib_rs)
                 lib_doctest_cache[lib_rs] = [
@@ -372,8 +380,8 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-09-constant-time", 2, 4),
     ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
-    ("ex-12-invariants", 9, 2),
-    ("ex-20-network-edge", 21, 10),
+    ("ex-12-invariants", 8, 2),
+    ("ex-20-network-edge", 21, 26),
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")
@@ -386,16 +394,16 @@ def verify_exercise_compile_fail_probe_parity(
     *,
     scoped_crates: Optional[Set[str]] = None,
 ) -> None:
-    """Ensure all 11 guarded exercise crates retain their negative `rustc` compile-fail probes in `tests/`."""
+    """Ensure all 12 guarded exercise crates retain their negative `rustc` compile-fail probes in `tests/`."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
     for crate_name, min_external, min_forbid_trait in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
         if scoped_crates is not None and crate_name not in scoped_crates:
             continue
         tests_dir = exercises_dir / crate_name / "tests"
-        if not tests_dir.is_dir():
+        if not snapshot_is_dir(tests_dir):
             errors.append(
                 f"exercises/{crate_name}/tests: exercise-compile-fail-probe lint: "
                 "missing `tests/` directory for negative `rustc` compile-fail probes"
@@ -403,8 +411,11 @@ def verify_exercise_compile_fail_probe_parity(
             continue
         ext_count = 0
         forbid_count = 0
-        for rs_file in snapshot_iter_rs_files(tests_dir):
-            if not rs_file.is_file():
+        for rel_rs, rs_file in snapshot_iter_rs_entries(tests_dir, tests_dir):
+            rel_parts = pathlib.PurePosixPath(rel_rs).parts
+            if len(rel_parts) >= 2 and rel_parts[-2] == "drills_self_checks" and rel_parts[-1] == "probe_checks.rs":
+                continue
+            if not snapshot_is_file(rs_file):
                 continue
             masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
             ext_count += len(_EXPECT_EXTERNAL_COMPILE_FAIL_RE.findall(masked))

@@ -12,7 +12,7 @@ from .test_count_helpers import (
     _count_crate_test_functions_by_file,
     _resolve_effective_file_test_counts,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, get_active_snapshot, snapshot_rel_posix
 
 # Numbered core lessons match `NN-...md` or `NNx-...md` (e.g. `02b-...md`).
 # Appendices such as `advanced-hardening.md` and `README.md` are excluded.
@@ -319,14 +319,14 @@ LESSON_EXERCISE_COVERAGE: Dict[str, Tuple[str, ...]] = {
 def discover_non_appendix_lessons(repo_root: pathlib.Path) -> List[str]:
     """Return sorted repo-relative POSIX paths for all numbered core lessons across `level-NN-*`."""
     lessons: List[str] = []
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or not LEVEL_DIR_NUM_RE.match(entry.name):
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry) or not LEVEL_DIR_NUM_RE.match(entry.name):
             continue
         for md_path in snapshot_glob_files(entry, "*.md"):
-            if not md_path.is_file():
+            if not snapshot_is_file(md_path):
                 continue
             if _CORE_LESSON_FILE_RE.match(md_path.name):
-                lessons.append(snapshot_rel_posix(md_path, repo_root))
+                lessons.append((_s.rel_posix(md_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_path, repo_root)))
     return lessons
 
 
@@ -337,7 +337,7 @@ def _effective_tests_for_module(
 ) -> Tuple[bool, int]:
     """Return `(exists_on_disk, test_count)` for a starter module or test file."""
     target = repo_root / module_rel
-    if not target.is_file():
+    if not snapshot_is_file(target):
         return (False, 0)
 
     parts = pathlib.PurePosixPath(module_rel).parts
@@ -370,7 +370,7 @@ def verify_lesson_exercise_coverage(
     coverage_map: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> None:
     """Verify every non-appendix lesson across all levels maps to starter exercise module(s) with tests."""
-    if coverage_map is None and not (repo_root / "exercises").is_dir():
+    if coverage_map is None and not snapshot_is_dir(repo_root / "exercises"):
         return
     mapping = LESSON_EXERCISE_COVERAGE if coverage_map is None else coverage_map
     discovered = discover_non_appendix_lessons(repo_root)

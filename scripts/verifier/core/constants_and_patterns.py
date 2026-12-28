@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 from typing import List, Tuple
-from verifier.snapshot import get_active_snapshot, is_course_track_dir
+from verifier.snapshot import get_active_snapshot, is_course_track_dir, snapshot_is_dir, snapshot_resolve
 
 from .shared_patterns import (
     CRATE_FEATURE_ATTR_RE,
@@ -15,7 +15,7 @@ from .shared_patterns import (
 )
 
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
 
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -513,7 +513,7 @@ def iter_course_track_markdown_files(
 
     snap = get_active_snapshot(repo_root)
     if snap is None:
-        if not repo_root.is_dir():
+        if not snapshot_is_dir(repo_root):
             return []
         snap = RepoSnapshot.build(repo_root)
     out: List[pathlib.Path] = []

@@ -7,13 +7,7 @@ import shutil
 import subprocess
 from typing import Dict, List, Set, Tuple
 
-from verifier.snapshot import (
-    RUST_POLICY_WORKSPACE_ROOTS,
-    TOMLDecodeError,
-    load_manifest,
-    snapshot_iter_manifests,
-    snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_manifests, snapshot_rel_posix
 
 
 def _iter_manifest_dep_names(mdata: Dict[str, object]) -> Set[str]:
@@ -70,7 +64,7 @@ def _check_single_lockfile_toml(
         member_manifests = [manifest_path]
 
     for member_manifest in member_manifests:
-        if not member_manifest.is_file():
+        if not snapshot_is_file(member_manifest):
             continue
         try:
             mdata = load_manifest(member_manifest)
@@ -105,11 +99,11 @@ def verify_offline_lockfile_drift(
     candidates: List[pathlib.Path] = []
     for ws_name in RUST_POLICY_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
+        if not snapshot_is_dir(ws_dir):
             continue
         for manifest in snapshot_iter_manifests(ws_dir):
             lock_path = manifest.with_name("Cargo.lock")
-            if lock_path.is_file() and manifest.parent not in checked_roots:
+            if snapshot_is_file(lock_path) and manifest.parent not in checked_roots:
                 checked_roots.add(manifest.parent)
                 candidates.append(manifest)
 

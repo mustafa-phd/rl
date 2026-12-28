@@ -17,7 +17,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
 from .level10_xdp_mmio_guardrails import (  # noqa: F401
     _has_unsafe_get_ptr,
@@ -307,31 +307,31 @@ def verify_level10_02b_delay_ns_guards(
         errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Section 7 of Lesson 10.2b must include a `trait DelayNs` implementation with chunked `while` loops")
     if (has_sec7 or found_delay_block) and not found_10k_in_lesson:
         errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Lesson 10.2b must test `delay_ms(10_000)` to prove delays above `u32::MAX` ns are not truncated")
-    has_examples_dir = (repo_root / "examples").is_dir()
-    has_exercises_dir = (repo_root / "exercises").is_dir()
+    has_examples_dir = snapshot_is_dir(repo_root / "examples")
+    has_exercises_dir = snapshot_is_dir(repo_root / "exercises")
     for crate_rel, has_ws in (
         ("examples/level-10-nostd/src/hal.rs", has_examples_dir),
         ("exercises/ex-10-nostd-mmio/src/hal.rs", has_exercises_dir),
     ):
         rs_path = repo_root / crate_rel
-        if rs_path.is_file():
+        if snapshot_is_file(rs_path):
             _check_delay_ns_chunked_impl(lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code, crate_rel, 1, errors)
         elif has_ws:
             errors.append(f"{crate_rel}:1: level10-delay-ns-overflow lint: missing required HAL source file `{crate_rel}`")
     hal_tests_rel = "examples/level-10-nostd/tests/hal_tests.rs"
-    if (repo_root / hal_tests_rel).is_file():
+    if snapshot_is_file(repo_root / hal_tests_rel):
         if not _DELAY_MS_10K_CALL_RE.search(lex_rust2024_via_audit(snapshot_read_text(repo_root / hal_tests_rel)).masked_code):
             errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: `{hal_tests_rel}` must test `delay_ms(10_000)`")
     elif has_examples_dir:
         errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: missing required HAL test file `{hal_tests_rel}`")
-    ex10_cands = [repo_root / r for r in ("exercises/ex-10-nostd-mmio/tests/hal_tests.rs", "exercises/ex-10-nostd-mmio/src/hal_tests.rs") if (repo_root / r).is_file()]
+    ex10_cands = [repo_root / r for r in ("exercises/ex-10-nostd-mmio/tests/hal_tests.rs", "exercises/ex-10-nostd-mmio/src/hal_tests.rs") if snapshot_is_file(repo_root / r)]
     if ex10_cands:
         ex10_code = "\n".join(lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in ex10_cands)
         if not _EX10_HAL_10K_TEST_RE.search(ex10_code):
             errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: `ex-10-nostd-mmio` HAL tests must test a `10_000` ms delay (`delay_ms(10_000)` or `pulse_reset_with_delay(..., 10_000)`)")
     elif (
-        (repo_root / "exercises" / "ex-10-nostd-mmio" / "tests").is_dir()
-        or (repo_root / "exercises" / "ex-10-nostd-mmio" / "Cargo.toml").is_file()
+        snapshot_is_dir(repo_root / "exercises" / "ex-10-nostd-mmio" / "tests")
+        or snapshot_is_file(repo_root / "exercises" / "ex-10-nostd-mmio" / "Cargo.toml")
     ):
         errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: missing required `ex-10-nostd-mmio` HAL test file")
 

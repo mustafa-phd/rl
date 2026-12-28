@@ -8,13 +8,13 @@ import sys
 from typing import List, Tuple
 
 from verifier.core import crate_package_name, first_diagnostic_line, parse_workspace_members
-from verifier.snapshot import TOMLDecodeError, load_manifest
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir
 
 
 def _discover_ex_ast_core_features(exercises_dir: pathlib.Path) -> List[str]:
     """Return sorted non-`default` feature names declared in `exercises/ex-ast-core/Cargo.toml`."""
     manifest = exercises_dir / "ex-ast-core" / "Cargo.toml"
-    if not manifest.is_file():
+    if not snapshot_is_file(manifest):
         return []
     try:
         data = load_manifest(manifest)
@@ -35,7 +35,7 @@ def build_exercises_clippy_matrix_commands(
     """
     exercises_dir = repo_root / "exercises"
     ws_manifest = exercises_dir / "Cargo.toml"
-    if not ws_manifest.is_file():
+    if not snapshot_is_file(ws_manifest):
         return []
     target_dir = exercises_dir / "target"
     members = parse_workspace_members(ws_manifest)
@@ -44,15 +44,15 @@ def build_exercises_clippy_matrix_commands(
         if members
         else [
             d
-            for d in sorted(exercises_dir.iterdir())
-            if d.is_dir() and d.name not in ("target", ".git") and (d / "Cargo.toml").is_file()
+            for d in sorted(snapshot_iterdir(exercises_dir))
+            if snapshot_is_dir(d) and d.name not in ("target", ".git") and snapshot_is_file(d / "Cargo.toml")
         ]
     )
     pkg_names = sorted(
         {
             crate_package_name(d)
             for d in crate_dirs
-            if (d / "Cargo.toml").is_file()
+            if snapshot_is_file(d / "Cargo.toml")
         }
     )
 

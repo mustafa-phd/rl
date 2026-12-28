@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Set
+from typing import Dict, List, Set, Optional
 
 from verifier.core import (
     DETAILS_CLOSE_TAG_RE,
@@ -50,13 +50,15 @@ def verify_predict_section_no_comment_spoilers(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject inline `//` spoiler comments in prediction prompt Rust blocks before `<details>`.
 
     Uses `lex_rust2024_via_audit` so `"//"` inside string literals is never flagged,
     and explicitly allows `// SAFETY:` / `/// # Safety` safety comment blocks.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not is_extended_teaching_markdown_path(rel):
         return
     lines = text.splitlines()
@@ -122,9 +124,11 @@ def verify_no_duplicate_pub_mod_in_challenge_solution(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject duplicate `pub mod <name>` declarations inside the same challenge solution."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not is_extended_teaching_markdown_path(rel):
         return
     lines = text.splitlines()

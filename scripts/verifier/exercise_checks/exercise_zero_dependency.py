@@ -16,7 +16,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
-from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .level09_structural_anti import (
     _classify_exercise_external_deps, _lockfile_has_external_packages,
@@ -29,7 +29,7 @@ def verify_exercise_zero_dependency_claims(
 ) -> None:
     """Reject blanket zero-dependency claims about `exercises/` or crates with external dependencies."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
     members = parse_workspace_members(exercises_dir / "Cargo.toml")
@@ -54,7 +54,7 @@ def verify_exercise_zero_dependency_claims(
     doc_file_set = set(doc_files)
     for md_file in [*doc_files, *lesson_files]:
         is_readme = md_file in doc_file_set
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        rel = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
         text = snapshot_read_text(md_file)
         for line_no, line in strip_fenced_blocks_for_links(text):
             if not ZERO_DEPENDENCY_CLAIM_RE.search(line):
@@ -137,7 +137,7 @@ def extract_drill_header_error_codes(text: str) -> List[Tuple[int, str]]:
 def collect_exercise_drill_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted `exercises/*/drills/*.rs` paths under `repo_root`."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return []
     return sorted(
         path
@@ -212,7 +212,7 @@ def verify_drill_file(
     verbose: bool = False,
 ) -> None:
     """Compile a drill with `rustc --edition 2024 -D warnings` and verify claimed header codes."""
-    rel = snapshot_rel_posix(drill_path, repo_root)
+    rel = (_s.rel_posix(drill_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(drill_path, repo_root))
     text = snapshot_read_text(drill_path)
     header_hint_failed = _verify_drill_header_literal_hints(rel, text, errors)
     claimed = extract_drill_header_error_codes(text)

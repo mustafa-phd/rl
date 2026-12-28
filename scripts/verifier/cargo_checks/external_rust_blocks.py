@@ -9,17 +9,14 @@ import pathlib
 import sys
 import re
 import subprocess
-from typing import Dict, List, Sequence, Set, Tuple
+from typing import Dict, List, Sequence, Set, Tuple, Optional
 from verifier.core import (
     CARGO_PACKAGE_ARG_RE, CodeBlock, INLINE_CODE_RE, LEVEL_CD_INSTRUCTION_RE,
     MARKDOWN_LINK_TARGET_SUB_RE, PARENT_EXAMPLES_SCRIPT_RE, ROOT_MANIFEST_PARENT_RE, Stats,
     parse_workspace_members, rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, is_course_lesson_path,
-    is_course_track_readme, load_manifest, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, OPTIONAL_NON_WORKSPACE_CRATES,
@@ -99,7 +96,7 @@ def verify_external_rust_blocks(
 ) -> None:
     """Compile workspace-eligible external-crate Rust blocks as the reader sees them."""
     manifest = repo_root / "examples" / "Cargo.toml"
-    if not manifest.is_file():
+    if not snapshot_is_file(manifest):
         return
 
     verify_no_cross_block_local_mod_imports(
@@ -159,12 +156,12 @@ def verify_external_rust_blocks(
     if not eligible:
         return
 
-    harness_dir = (repo_root / "tools" / "rl-snippet-externs").resolve()
+    harness_dir = snapshot_resolve(repo_root / "tools" / "rl-snippet-externs")
     harness_manifest = harness_dir / "Cargo.toml"
     primary_extern_map = extern_map
     primary_dep_dirs = dep_dirs
     harness_ctx = None
-    if harness_manifest.is_file() and any(str(harness_dir) in d for d in dep_dirs):
+    if snapshot_is_file(harness_manifest) and any(str(harness_dir) in d for d in dep_dirs):
         primary_extern_map, primary_dep_dirs = _resolve_single_workspace_externs(
             manifest, need_rlib=has_runnable_blocks
         )
@@ -183,8 +180,8 @@ def verify_external_rust_blocks(
     base_env = dict(os.environ)
     base_env.setdefault("CARGO_PKG_VERSION", "0.1.0")
     base_env.setdefault("CARGO_PKG_NAME", "snippet")
-    base_env["CARGO_TARGET_DIR"] = str((tmp_dir / "cargo-target").resolve())
-    if (harness_dir / ".sqlx").is_dir():
+    base_env["CARGO_TARGET_DIR"] = str(snapshot_resolve(tmp_dir / "cargo-target"))
+    if snapshot_is_dir(harness_dir / ".sqlx"):
         base_env.setdefault("SQLX_OFFLINE", "true")
         base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))
 
@@ -212,9 +209,11 @@ def verify_root_manifest_paths(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject parent-relative `--manifest-path ../`, `../examples/*.sh`, and `cd level-NN-...` in level docs."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
 
@@ -265,7 +264,7 @@ def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
             continue
         for member in members:
             manifest = ws_dir / member / "Cargo.toml"
-            if not manifest.is_file():
+            if not snapshot_is_file(manifest):
                 continue
             try:
                 data = load_manifest(manifest)
@@ -313,11 +312,13 @@ def verify_all_features_flag_usage(
     repo_root: pathlib.Path,
     crate_features_map: Dict[str, bool],
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject `--all-features` on `-p <crate>` commands in Markdown when the crate defines no `[features]` section."""
     if not crate_features_map or "--all-features" not in text:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     view = get_parsed_markdown_view(file_path, text)
     for start_line, _fl, _info, body, _end_line in view.raw_fenced_blocks:
         if "--all-features" not in body:
@@ -425,7 +426,7 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
         for member in members:
             crate_dir = ws_dir / member
             crate_manifest = crate_dir / "Cargo.toml"
-            if not crate_manifest.is_file():
+            if not snapshot_is_file(crate_manifest):
                 continue
             try:
                 data = load_manifest(crate_manifest)
@@ -460,14 +461,14 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
                     if isinstance(entry, dict) and isinstance(entry.get("name"), str):
                         bins.add(entry["name"])
             if pkg_dict.get("autobins", True) is not False:
-                if (crate_dir / "src" / "main.rs").is_file():
+                if snapshot_is_file(crate_dir / "src" / "main.rs"):
                     bins.add(pkg_name)
                 src_bin_dir = crate_dir / "src" / "bin"
-                if src_bin_dir.is_dir():
-                    for child in src_bin_dir.iterdir():
-                        if child.is_file() and child.suffix == ".rs":
+                if snapshot_is_dir(src_bin_dir):
+                    for child in snapshot_iterdir(src_bin_dir):
+                        if snapshot_is_file(child) and child.suffix == ".rs":
                             bins.add(child.stem)
-                        elif child.is_dir() and (child / "main.rs").is_file():
+                        elif snapshot_is_dir(child) and snapshot_is_file(child / "main.rs"):
                             bins.add(child.name)
 
             examples: Set[str] = set()
@@ -478,11 +479,11 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
                         examples.add(entry["name"])
             if pkg_dict.get("autoexamples", True) is not False:
                 ex_dir = crate_dir / "examples"
-                if ex_dir.is_dir():
-                    for child in ex_dir.iterdir():
-                        if child.is_file() and child.suffix == ".rs":
+                if snapshot_is_dir(ex_dir):
+                    for child in snapshot_iterdir(ex_dir):
+                        if snapshot_is_file(child) and child.suffix == ".rs":
                             examples.add(child.stem)
-                        elif child.is_dir() and (child / "main.rs").is_file():
+                        elif snapshot_is_dir(child) and snapshot_is_file(child / "main.rs"):
                             examples.add(child.name)
 
             meta = WorkspaceCrateMeta(

@@ -14,13 +14,10 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.parsers import extract_markdown_http_link_urls
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_glob_files,
-    snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
 
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -40,7 +37,7 @@ def _verify_workspace_manifest_parity(repo_root: pathlib.Path, errors: List[str]
 
         for member in members:
             member_manifest = ws_dir / member / "Cargo.toml"
-            if not member_manifest.is_file():
+            if not snapshot_is_file(member_manifest):
                 errors.append(
                     f"{manifest_rel}: manifest-parity lint: workspace member '{member}' "
                     f"is missing '{ws_name}/{member}/Cargo.toml'"
@@ -48,10 +45,10 @@ def _verify_workspace_manifest_parity(repo_root: pathlib.Path, errors: List[str]
 
         disk_crates = [
             child.name
-            for child in sorted(ws_dir.iterdir())
-            if child.is_dir()
+            for child in sorted(snapshot_iterdir(ws_dir))
+            if snapshot_is_dir(child)
             and child.name not in ("target", ".git")
-            and (child / "Cargo.toml").is_file()
+            and snapshot_is_file(child / "Cargo.toml")
         ]
         for crate_name in disk_crates:
             if crate_name not in member_set:
@@ -61,7 +58,7 @@ def _verify_workspace_manifest_parity(repo_root: pathlib.Path, errors: List[str]
                 )
 
         ws_readme = ws_dir / "README.md"
-        if ws_readme.is_file():
+        if snapshot_is_file(ws_readme):
             ws_readme_rel = f"{ws_name}/README.md"
             ws_readme_text = snapshot_read_text(ws_readme)
             for member in members:
@@ -91,7 +88,7 @@ def _verify_sources_file_parity(
 ) -> None:
     """Verify مصادر.txt header counts and level headings against disk level-* dirs."""
     sources_file = repo_root / "مصادر.txt"
-    if not all_lessons or not sources_file.is_file():
+    if not all_lessons or not snapshot_is_file(sources_file):
         return
     sources_text = snapshot_read_text(sources_file)
     first_line = sources_text.splitlines()[0] if sources_text.splitlines() else ""
@@ -200,9 +197,9 @@ def _verify_readme_lesson_title_parity(
             target_raw = match.group(2).strip()
             if target_raw.startswith(("http://", "https://")):
                 continue
-            resolved = (readme_dir / target_raw).resolve()
+            resolved = snapshot_resolve(readme_dir / target_raw)
             try:
-                target_rel = snapshot_rel_posix(resolved, repo_root.resolve())
+                target_rel = (_s.rel_posix(resolved) if (_s := get_active_snapshot(snapshot_resolve(repo_root))) is not None else snapshot_rel_posix(resolved, snapshot_resolve(repo_root)))
             except ValueError:
                 continue
             if target_rel not in lesson_h1_tokens:
@@ -278,7 +275,7 @@ def verify_index_and_manifest_parity(
 ) -> None:
     """Verify disk lessons and workspace crates match README indexes and Cargo manifests."""
     track_dirs = [
-        d for d in sorted(repo_root.iterdir()) if d.is_dir() and is_course_track_dir(d.name)
+        d for d in sorted(snapshot_iterdir(repo_root)) if snapshot_is_dir(d) and is_course_track_dir(d.name)
     ]
     level_dirs = [d for d in track_dirs if is_numbered_level_lesson_path(pathlib.PurePosixPath(d.name, "01.md"))]
     all_lessons: List[pathlib.Path] = []
@@ -292,7 +289,7 @@ def verify_index_and_manifest_parity(
         if is_numbered_level_lesson_path(pathlib.PurePosixPath(tdir.name, "01.md")):
             all_lessons.extend(trk_lessons)
         for lesson in trk_lessons:
-            rel_posix = snapshot_rel_posix(lesson, repo_root)
+            rel_posix = (_s.rel_posix(lesson) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(lesson, repo_root))
             h1_raw = _extract_lesson_h1(lesson)
             lesson_h1_tokens[rel_posix] = (
                 h1_raw,
@@ -300,12 +297,12 @@ def verify_index_and_manifest_parity(
             )
 
     root_readme = repo_root / "README.md"
-    if root_readme.is_file():
+    if snapshot_is_file(root_readme):
         root_text = snapshot_read_text(root_readme)
         _verify_readme_study_week_sum(root_text, errors)
         if all_lessons:
             for lesson in all_lessons:
-                rel_posix = snapshot_rel_posix(lesson, repo_root)
+                rel_posix = (_s.rel_posix(lesson) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(lesson, repo_root))
                 if rel_posix not in root_text:
                     errors.append(
                         f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
@@ -324,9 +321,9 @@ def verify_index_and_manifest_parity(
 
     for ldir, lvl_lessons in lessons_by_track.items():
         level_readme = ldir / "README.md"
-        if not lvl_lessons or not level_readme.is_file():
+        if not lvl_lessons or not snapshot_is_file(level_readme):
             continue
-        lvl_rel = snapshot_rel_posix(level_readme, repo_root)
+        lvl_rel = (_s.rel_posix(level_readme) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(level_readme, repo_root))
         lvl_text = snapshot_read_text(level_readme)
         for lesson in lvl_lessons:
             if lesson.name not in lvl_text:
@@ -396,7 +393,7 @@ def verify_bibliography_parity(
 ) -> None:
     """Verify every lesson `**المصادر:**` URL appears in `مصادر.txt` and reject untrusted mirror domains."""
     sources_file = repo_root / "مصادر.txt"
-    has_sources_file = sources_file.is_file()
+    has_sources_file = snapshot_is_file(sources_file)
     bib_urls: Set[str] = set()
 
     if has_sources_file:
@@ -413,7 +410,7 @@ def verify_bibliography_parity(
                 bib_urls.add(normalize_source_url(raw_url))
 
     for md_file in iter_course_track_markdown_files(repo_root, include_readmes=False):
-        rel = snapshot_rel_posix(md_file, repo_root)
+        rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for line_no, line in strip_fenced_blocks_for_links(text):
             if "**المصادر:**" not in line:

@@ -186,7 +186,8 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.core_snippet_line': (
         'verify_appendix_snippet_guardrails', 'verify_core_snippet_line_cap',
-        'verify_main_body_table_lead_ins', 'verify_per_section_four_step_flow',
+        'verify_main_body_table_lead_ins', 'verify_no_mechanical_walkthrough_headings',
+        'verify_per_section_four_step_flow',
         'verify_post_code_walkthroughs', 'verify_rebuilt_level_guardrails',
     ),
     '.curriculum_pedagogy': (

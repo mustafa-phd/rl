@@ -17,7 +17,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_lesson_path, is_course_track_readme, snapshot_exists, snapshot_is_file, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .cross_level_topic import format_level_label
 
@@ -30,7 +30,7 @@ def verify_source_urls(
     strict_all: bool = False,
     enforced_levels: Optional[Set[str]] = None,
 ) -> None:
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     if not strict_all:
@@ -82,6 +82,8 @@ def verify_course_exclusions(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     low = text.lower()
     if not any(
@@ -89,7 +91,7 @@ def verify_course_exclusions(
         for toks, pat in _COURSE_EXCLUSION_GROUPS
     ):
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     scope_label = describe_exclusion_scope(rel)
     is_root_readme = rel == pathlib.Path("README.md")
 
@@ -140,9 +142,11 @@ def verify_standalone_framing(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject roadmap-only or non-standalone framing phrases in lessons and READMEs."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     scope_label = describe_exclusion_scope(rel)
     for line_no, line in strip_fenced_blocks_for_links(text):
         for m in COURSE_FORBIDDEN_ROADMAP_FRAMING_RE.finditer(line):
@@ -156,12 +160,14 @@ def verify_toolchain_policy_prose(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject stale pre-1.100.1 MSRV fallback advice, resolver = "2" baseline framing,
     stale rustc 1.8x+/1.9x+ toolchain pins, and leaked prompt-meta labels across
     Markdown prose and fenced code comments.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     scope_label = describe_exclusion_scope(rel)
     for line_no, line in enumerate(text.splitlines(), start=1):
         for pattern, reason in TOOLCHAIN_POLICY_PROSE_RULES:
@@ -176,16 +182,18 @@ def verify_companion_crate_links(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Require every lesson under level-*/*.md (excluding README.md) to contain
     at least one valid relative Markdown link outside fenced code blocks whose
     resolved path exists inside examples/ or exercises/.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
 
-    resolved_root = repo_root.resolve()
+    resolved_root = snapshot_resolve(repo_root)
     for _, line in strip_fenced_blocks_for_links(text):
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
@@ -199,11 +207,11 @@ def verify_companion_crate_links(
             target_path = urllib.parse.unquote(raw_path)
             if not target_path:
                 continue
-            resolved = (file_path.parent / target_path).resolve()
-            if not resolved.exists():
+            resolved = snapshot_resolve(file_path.parent / target_path)
+            if not snapshot_exists(resolved):
                 continue
             try:
-                resolved_rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root))
+                resolved_rel = pathlib.PurePosixPath((_s.rel_posix(resolved) if (_s := get_active_snapshot(resolved_root)) is not None else snapshot_rel_posix(resolved, resolved_root)))
             except ValueError:
                 continue
             if resolved_rel.parts and (
@@ -230,6 +238,8 @@ def verify_starter_lab_no_facade_links(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject Starter Lab links targeting zero-`todo!()` `exercises/.../src/*.rs` facades.
 
@@ -237,11 +247,11 @@ def verify_starter_lab_no_facade_links(
     bullet/blockquote continuations) across all 12 levels. Explicitly allows `drills/*.rs`
     and any `exercises/.../src/.../*.rs` file that contains at least one `todo!()` stub.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
 
-    resolved_root = repo_root.resolve()
+    resolved_root = snapshot_resolve(repo_root)
     lines = strip_fenced_blocks_for_links(text)
     n = len(lines)
     reported: Set[Tuple[int, str]] = set()
@@ -270,11 +280,11 @@ def verify_starter_lab_no_facade_links(
             target_path = urllib.parse.unquote(raw_path)
             if not target_path:
                 continue
-            resolved = (file_path.parent / target_path).resolve()
-            if not resolved.is_file():
+            resolved = snapshot_resolve(file_path.parent / target_path)
+            if not snapshot_is_file(resolved):
                 continue
             try:
-                resolved_rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root))
+                resolved_rel = pathlib.PurePosixPath((_s.rel_posix(resolved) if (_s := get_active_snapshot(resolved_root)) is not None else snapshot_rel_posix(resolved, resolved_root)))
             except ValueError:
                 continue
             parts = resolved_rel.parts

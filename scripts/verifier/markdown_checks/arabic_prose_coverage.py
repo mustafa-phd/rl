@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 import pathlib
 import re
-from typing import Dict, List, Sequence, Set
+from typing import Dict, List, Sequence, Set, Tuple
 
 from verifier.core import (
     HTTP_URL_STRIP_RE,
@@ -15,13 +15,15 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.core.shared_patterns import ARABIC_WORD_RE
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_file, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
+    GlossaryTermSpec,
     PROSE_ACRONYM_EXEMPTIONS,
     PROSE_MIXED_CASE_EXEMPTIONS,
     PROSE_SINGLE_WORD_EXEMPTIONS,
     TRACKED_GLOSSARY_TERMS,
+    load_tracked_glossary_terms,
     normalize_arabic_diacritics,
 )
 
@@ -46,6 +48,32 @@ _PROSE_SINGLE_WORD_TERM_RE = re.compile(
 )
 _ADJACENT_LATIN_BEFORE_RE = re.compile(r"[A-Za-z](?:\s+|\s*[&/]\s*)$")
 _ADJACENT_LATIN_AFTER_RE = re.compile(r"^(?:\s+|\s*[&/]\s*)[A-Za-z]")
+_CODE_SPAN_OPERATOR_RE = re.compile(
+    r"(?:::|->|=>|&&|\|\||==|!=|<=|>=|[(){}\[\]<>#;=@$*+~\\|`]|/\*|\*/|//)"
+)
+_CODE_SPAN_SNAKE_OR_PATH_RE = re.compile(r"(?:_|/|^\.|^--?[a-zA-Z])")
+_CODE_SPAN_ALL_LOWER_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_CODE_SPAN_NUMERIC_LITERAL_RE = re.compile(
+    r"^(?:0[xXbBoO][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[uif](?:8|16|32|64|128|size))?)$"
+)
+
+
+def is_code_backtick_span(span: str) -> bool:
+    """Return True if an inline backtick span looks like code/CLI/path rather than prose jargon."""
+    token = span.strip("`").strip()
+    if not token:
+        return True
+    if _CODE_SPAN_OPERATOR_RE.search(token) or _CODE_SPAN_SNAKE_OR_PATH_RE.search(token):
+        return True
+    if _CODE_SPAN_ALL_LOWER_RE.fullmatch(token) or _CODE_SPAN_NUMERIC_LITERAL_RE.fullmatch(token):
+        return True
+    if "." in token and not token.endswith("."):
+        return True
+    if " " in token:
+        parts = token.split()
+        if parts[0] in ("cargo", "rustc", "rustup", "git", "curl", "SELECT", "INSERT", "UPDATE", "DELETE", "let", "pub", "fn", "struct", "enum", "impl", "use", "async", "unsafe"):
+            return True
+    return False
 _EXPLICIT_ARABIC_DEFINITIONAL_CUE_RE = re.compile(
     r"(?:^|[^\u0621-\u064A])"
     r"(?:أي|يعني|تعني|بمعنى|يقصد\s+به|يقصد\s+بها|المقصود\s+بـ|"
@@ -259,6 +287,91 @@ def _emit_prose_coverage_errors(
                 )
 
 
+def _build_combined_glossary_regex(
+    terms: Sequence[GlossaryTermSpec] = TRACKED_GLOSSARY_TERMS,
+) -> re.Pattern[str]:
+    """Compile tracked glossary terms into a single prefix-grouped regex (longest-first per bucket)."""
+    prefix = r"(?<![A-Za-z0-9_-])(?:"
+    suffix = r")(?![A-Za-z0-9_-])"
+    by_first: Dict[str, List[Tuple[int, str]]] = {}
+    fallback: List[Tuple[int, str]] = []
+    for idx, spec in enumerate(terms):
+        pat = spec.pattern.pattern
+        if pat.startswith(prefix) and pat.endswith(suffix):
+            inner = pat[len(prefix) : -len(suffix)]
+            if inner and inner[0].isalnum() and not (len(inner) > 1 and inner[1] in "?*+{"):
+                by_first.setdefault(inner[0], []).append((idx, inner))
+                continue
+        fallback.append((idx, pat))
+    parts: List[str] = []
+    if by_first:
+        grouped = [
+            f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in sorted(items, key=lambda item: (-len(item[1]), item[0])))})"
+            for ch, items in sorted(by_first.items())
+        ]
+        parts.append(r"(?<![A-Za-z0-9_-])(?:" + "|".join(grouped) + r")(?![A-Za-z0-9_-])")
+    for idx, pat in sorted(fallback, key=lambda item: (-len(item[1]), item[0])):
+        parts.append(f"(?P<g{idx}>{pat})")
+    return re.compile("|".join(parts))
+
+
+def _compile_glossary_bundle(
+    terms: Tuple[GlossaryTermSpec, ...],
+) -> Tuple[
+    Tuple[GlossaryTermSpec, ...],
+    re.Pattern[str],
+    Dict[str, int],
+    Tuple[Tuple[int, ...], ...],
+]:
+    combined = _build_combined_glossary_regex(terms)
+    group_to_idx = {f"g{idx}": idx for idx in range(len(terms))}
+    candidates = tuple(
+        (idx,)
+        + tuple(
+            other_idx
+            for other_idx, other_spec in enumerate(terms)
+            if other_idx != idx and other_spec.pattern.search(spec.term)
+        )
+        for idx, spec in enumerate(terms)
+    )
+    return terms, combined, group_to_idx, candidates
+
+
+_DEFAULT_GLOSSARY_BUNDLE = _compile_glossary_bundle(TRACKED_GLOSSARY_TERMS)
+_TRACKED_GLOSSARY_COMBINED_RE = _DEFAULT_GLOSSARY_BUNDLE[1]
+_REPO_GLOSSARY_BUNDLE_CACHE: Dict[
+    str,
+    Tuple[
+        Tuple[GlossaryTermSpec, ...],
+        re.Pattern[str],
+        Dict[str, int],
+        Tuple[Tuple[int, ...], ...],
+    ],
+] = {}
+
+
+def _get_glossary_bundle_for_repo(
+    repo_root: pathlib.Path,
+) -> Tuple[
+    Tuple[GlossaryTermSpec, ...],
+    re.Pattern[str],
+    Dict[str, int],
+    Tuple[Tuple[int, ...], ...],
+]:
+    """Return the compiled glossary bundle bound to `repo_root / 'glossary.json'` (cached by content)."""
+    manifest_path = repo_root / "glossary.json"
+    if not snapshot_is_file(manifest_path):
+        return _DEFAULT_GLOSSARY_BUNDLE
+    raw = snapshot_read_text(manifest_path)
+    cached = _REPO_GLOSSARY_BUNDLE_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    terms = load_tracked_glossary_terms(manifest_path)
+    bundle = _compile_glossary_bundle(terms)
+    _REPO_GLOSSARY_BUNDLE_CACHE[raw] = bundle
+    return bundle
+
+
 def _scan_prose_coverage(
     repo_root: pathlib.Path,
     all_files: Sequence[pathlib.Path],
@@ -273,9 +386,13 @@ def _scan_prose_coverage(
     combined_tracked_re: re.Pattern[str] | None = None,
 ) -> None:
     """Single-pass prose scanner covering acronyms, mixed-case terms, and single-word jargon."""
-    tracked: Set[str] = (
-        tracked_terms if tracked_terms is not None else {spec.term for spec in TRACKED_GLOSSARY_TERMS}
-    )
+    if tracked_terms is None or combined_tracked_re is None:
+        bundle_terms, bundle_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
+        if tracked_terms is None:
+            tracked_terms = {spec.term for spec in bundle_terms}
+        if combined_tracked_re is None:
+            combined_tracked_re = bundle_re
+    tracked: Set[str] = tracked_terms
     acro_files: Dict[str, List[str]] = defaultdict(list)
     bt_files: Dict[str, List[str]] = defaultdict(list)
     bt_glossed: Dict[str, bool] = {}
@@ -285,7 +402,7 @@ def _scan_prose_coverage(
     sw_glossed: Dict[str, bool] = {}
 
     for md_file in all_files:
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        rel = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
         if not _is_glossing_target(rel):
             continue
         rel_posix = rel.as_posix()
@@ -309,7 +426,8 @@ def _scan_prose_coverage(
                 for match in _PAREN_BACKTICK_ACRONYM_RE.finditer(raw_line):
                     token = match.group(1)
                     if (
-                        token in tracked
+                        is_code_backtick_span(token)
+                        or token in tracked
                         or token in PROSE_ACRONYM_EXEMPTIONS
                         or token in _BACKTICK_ACRONYM_EXEMPTIONS
                     ):

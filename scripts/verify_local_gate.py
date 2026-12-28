@@ -351,6 +351,13 @@ def build_gate_steps(
                     ),
                 ),
                 GateStep(
+                    name="cargo-exercises-ex-ast-core-default-clippy",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-ast-core", "--all-targets", "--", "-D", "warnings",
+                    ),
+                ),
+                GateStep(
                     name="cargo-exercises-workspace-no-run",
                     cmd=(
                         "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",

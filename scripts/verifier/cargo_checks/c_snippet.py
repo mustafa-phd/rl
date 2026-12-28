@@ -6,10 +6,10 @@ import pathlib
 import re
 import subprocess
 import tempfile
-from typing import List, Sequence
+from typing import List, Sequence, Optional
 
 from verifier.core import CodeBlock, LINK_RE, first_diagnostic_line
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_rel_posix, snapshot_resolve
 
 _C_LINK_EXTS = (".c", ".h")
 
@@ -24,8 +24,8 @@ def _resolve_c_include_dirs(
     seen: set[pathlib.Path] = set()
 
     def _add_dir(candidate: pathlib.Path) -> None:
-        resolved = candidate.resolve()
-        if resolved.is_dir() and resolved not in seen:
+        resolved = snapshot_resolve(candidate)
+        if snapshot_is_dir(resolved) and resolved not in seen:
             seen.add(resolved)
             include_dirs.append(resolved)
 
@@ -36,12 +36,12 @@ def _resolve_c_include_dirs(
         target_path = raw_target.split("#", 1)[0].split("?", 1)[0]
         if not target_path.endswith(_C_LINK_EXTS):
             continue
-        candidate = (md_file.parent / target_path).resolve()
-        if candidate.is_file():
+        candidate = snapshot_resolve(md_file.parent / target_path)
+        if snapshot_is_file(candidate):
             _add_dir(candidate.parent)
 
     default_csrc = repo_root / "examples" / "level-07-unsafe-miri" / "csrc"
-    if default_csrc.is_dir():
+    if snapshot_is_dir(default_csrc):
         _add_dir(default_csrc)
 
     return include_dirs
@@ -55,6 +55,7 @@ def verify_fenced_c_blocks(
     errors: List[str],
     *,
     verbose: bool = False,
+    rel_posix: Optional[str] = None,
 ) -> int:
     """Syntax-check all fenced `c` blocks in a Markdown file using `cc`.
 
@@ -71,7 +72,7 @@ def verify_fenced_c_blocks(
         return 0
 
     include_dirs = _resolve_c_include_dirs(md_file, text, repo_root)
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     passed = 0
 
     with tempfile.TemporaryDirectory(prefix="rl_c_snippet_") as tmp:

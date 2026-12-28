@@ -112,7 +112,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             "}\n"
         )
         bad_errors: list[str] = []
-        verify_course._verify_typestate_code(
+        verify_course._security_checks._verify_typestate_code(
             bad_where_code,
             "level-02/demo.md:1",
             bad_errors,
@@ -145,7 +145,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             "}\n"
         )
         good_errors: list[str] = []
-        verify_course._verify_typestate_code(
+        verify_course._security_checks._verify_typestate_code(
             good_where_code,
             "level-02/demo.md:1",
             good_errors,
@@ -170,7 +170,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
                 "pub enum RealPublicEnum { A }\n",
                 encoding="utf-8",
             )
-            found = verify_course._collect_exercise_public_types(src_dir, repo_root=root)
+            found = verify_course._exercise_checks._collect_exercise_public_types(src_dir, repo_root=root)
             self.assertEqual(set(found.keys()), {"RealPublicStruct", "RealPublicEnum"})
 
     def test_comma_tagged_rust_fences_and_multi_column_tables_and_l61_walkthroughs(self) -> None:
@@ -182,7 +182,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             "fn ignored_block() {}\n"
             "```\n"
         )
-        blocks = verify_course._extract_rust_block_bodies_with_lines(md_with_tagged_fences)
+        blocks = verify_course._cargo_checks._extract_rust_block_bodies_with_lines(md_with_tagged_fences)
         self.assertEqual(len(blocks), 2)
         self.assertIn("pae_encode", blocks[0][1])
         self.assertIn("ignored_block", blocks[1][1])
@@ -194,7 +194,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             "| 2 | `kid` path traversal | Strict allowlist |\n"
             "| 3 | `jku` / `x5u` SSRF | Disable header URLs |\n"
         )
-        self.assertTrue(verify_course._has_jwt_attack_matrix_table(jwt_matrix_non_first_col))
+        self.assertTrue(verify_course._cargo_checks._has_jwt_attack_matrix_table(jwt_matrix_non_first_col))
 
         transport_non_first_col = (
             "| # | Protocol | Handshake |\n"
@@ -203,7 +203,7 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             "| 2 | QUIC | 0/1-RTT UDP |\n"
             "| 3 | Noise | XX / IK |\n"
         )
-        self.assertTrue(verify_course._has_transport_comparison_table(transport_non_first_col))
+        self.assertTrue(verify_course._cargo_checks._has_transport_comparison_table(transport_non_first_col))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -372,25 +372,25 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             )
 
             # 1. Member `default-features = true` + `dep/feat` (`serde/derive`) + cross-workspace resolution
-            ext_a = verify_course._crate_external_dependency_names(
+            ext_a = verify_course._exercise_checks._crate_external_dependency_names(
                 ex_a / "Cargo.toml", {"ex-default-override"}, root
             )
             self.assertEqual(ext_a, {"serde"})
 
             # 2. Transitive `dep/feat` forwarding (`leaf-opt/rt` -> `tokio/full`)
-            ext_b = verify_course._crate_external_dependency_names(
+            ext_b = verify_course._exercise_checks._crate_external_dependency_names(
                 ex_b / "Cargo.toml", {"ex-dep-feat"}, root
             )
             self.assertEqual(ext_b, {"tokio"})
 
             # 3. Weak `dep?/feat` does NOT activate unenabled optional dep
-            ext_c = verify_course._crate_external_dependency_names(
+            ext_c = verify_course._exercise_checks._crate_external_dependency_names(
                 ex_c / "Cargo.toml", {"ex-weak-only"}, root
             )
             self.assertEqual(ext_c, set())
 
             # 4. `_iter_local_workspace_path_deps` includes `workspace = true` sibling path deps
-            sibling_deps = verify_course._iter_local_workspace_path_deps(consumer_dir, root)
+            sibling_deps = verify_course._cargo_checks._iter_local_workspace_path_deps(consumer_dir, root)
             self.assertEqual(sibling_deps, [shared_dir.resolve()])
 
     def test_miri_test_matcher_rejects_no_run_and_doc_flags(self) -> None:
@@ -407,26 +407,26 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
         ]
         tb_env = {"MIRIFLAGS": "-Zmiri-tree-borrows -Zmiri-strict-provenance"}
         self.assertTrue(
-            verify_course._cargo_command_matches_miri_test({}, base_cmd, "level-07-unsafe-miri", False)
+            verify_course._cargo_checks._cargo_command_matches_miri_test({}, base_cmd, "level-07-unsafe-miri", False)
         )
         self.assertTrue(
-            verify_course._cargo_command_matches_miri_test(tb_env, base_cmd, "level-07-unsafe-miri", True)
+            verify_course._cargo_checks._cargo_command_matches_miri_test(tb_env, base_cmd, "level-07-unsafe-miri", True)
         )
         for bad_flag in ("--no-run", "--doc"):
             self.assertFalse(
-                verify_course._cargo_command_matches_miri_test(
+                verify_course._cargo_checks._cargo_command_matches_miri_test(
                     {}, [*base_cmd, bad_flag], "level-07-unsafe-miri", False
                 )
             )
             self.assertFalse(
-                verify_course._cargo_command_matches_miri_test(
+                verify_course._cargo_checks._cargo_command_matches_miri_test(
                     tb_env, [*base_cmd, bad_flag], "level-07-unsafe-miri", True
                 )
             )
 
     def test_commonmark_bibliography_links_fqdn_dots_and_post_pipe_citations(self) -> None:
         self.assertEqual(
-            verify_course._untrusted_mirror_domain("https://practice-rust.beatai.org./ch1.html"),
+            verify_course._markdown_checks._untrusted_mirror_domain("https://practice-rust.beatai.org./ch1.html"),
             "practice-rust.beatai.org",
         )
         self.assertEqual(

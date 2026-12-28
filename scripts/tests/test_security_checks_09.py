@@ -320,6 +320,19 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            ex20_nested = root / "exercises" / "ex-20-network-edge" / "src" / "edge" / "mod.rs"
+            ex20_nested.parent.mkdir(parents=True, exist_ok=True)
+            ex20_nested.write_text(
+                "pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {}\n"
+                "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {}\n"
+                "pub fn allow_gateway_egress() {}\n",
+                encoding="utf-8",
+            )
+
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
             self.assertEqual(errors, [])
@@ -329,13 +342,14 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             root = pathlib.Path(tmp)
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
-            self.assertEqual(len(errors), 6)
+            self.assertEqual(len(errors), 7)
             self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-09-constant-time/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-09-constant-time/tests" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-10-nostd-mmio/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-11-hardening/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-20-network-edge/src" in e and "missing" in e for e in errors))
 
             # Empty src dirs (no .rs files) also fail closed.
             (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
@@ -343,13 +357,15 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             (root / "exercises" / "ex-09-constant-time" / "tests").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-11-hardening" / "src").mkdir(parents=True, exist_ok=True)
+            (root / "exercises" / "ex-20-network-edge" / "src").mkdir(parents=True, exist_ok=True)
             empty_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, empty_errors)
-            self.assertEqual(len(empty_errors), 6)
+            self.assertEqual(len(empty_errors), 7)
             self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
             self.assertTrue(any("ex-09-constant-time/src" in e for e in empty_errors))
             self.assertTrue(any("ex-10-nostd-mmio/src" in e for e in empty_errors))
             self.assertTrue(any("ex-11-hardening/src" in e for e in empty_errors))
+            self.assertTrue(any("ex-20-network-edge/src" in e for e in empty_errors))
 
 class TestRustFileTypestateCompliance(unittest.TestCase):
     def test_compliant_crate_file_passes_without_inline_mod_wrapper(self) -> None:

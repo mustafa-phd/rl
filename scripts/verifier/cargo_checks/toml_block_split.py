@@ -7,7 +7,7 @@ import pathlib
 import re
 import subprocess
 import sys
-from typing import List, Sequence, Tuple
+from typing import List, Sequence, Tuple, Optional
 from verifier.core import (
     ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS,
     ALLOWED_UNSAFE_OP_LINT_LEVELS,
@@ -17,13 +17,7 @@ from verifier.core import (
     first_diagnostic_line,
 )
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import (
-    TOMLDecodeError,
-    iter_rust_workspace_roots,
-    load_manifest,
-    snapshot_iter_manifests,
-    snapshot_read_text, snapshot_rel_posix
-)
+from verifier.snapshot import TOMLDecodeError, iter_rust_workspace_roots, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_manifests, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .compile_fail_doctests import _check_profile_release_split_debuginfo
 
@@ -33,9 +27,11 @@ def verify_toml_block_split_debuginfo(
     all_blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Scan `toml` blocks in `level-*/**/*.md` for `[profile.release]` `split-debuginfo` without `debug`."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(md_file, repo_root)))
     if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
         return
     for block in all_blocks:
@@ -53,7 +49,7 @@ def verify_manifest_split_debuginfo(
     """Scan workspace `Cargo.toml` files for `[profile.release]` `split-debuginfo` without `debug`."""
     manifests: List[pathlib.Path] = []
     root_manifest = repo_root / "Cargo.toml"
-    if root_manifest.is_file():
+    if snapshot_is_file(root_manifest):
         manifests.append(root_manifest)
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         manifests.extend(snapshot_iter_manifests(ws_dir))
@@ -115,10 +111,10 @@ def verify_protocol_struct_encapsulation(
     for rel_posix, struct_name in _ENCAPSULATED_PROTOCOL_STRUCTS:
         rel_path = pathlib.Path(rel_posix)
         crate_dir = repo_root / rel_path.parts[0] / rel_path.parts[1]
-        if not crate_dir.is_dir():
+        if not snapshot_is_dir(crate_dir):
             continue
         target_file = repo_root / rel_path
-        if not target_file.is_file():
+        if not snapshot_is_file(target_file):
             errors.append(
                 f"{rel_posix}: protocol-encapsulation lint: missing required source file "
                 f"defining encapsulated struct `{struct_name}`"
@@ -195,14 +191,14 @@ def _collect_formatting_manifests(repo_root: pathlib.Path) -> List[Tuple[str, pa
     targets: List[Tuple[str, pathlib.Path]] = []
     for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         ws_manifest = ws_dir / "Cargo.toml"
-        if ws_manifest.is_file():
+        if snapshot_is_file(ws_manifest):
             targets.append((f"{ws_name}/Cargo.toml", ws_manifest))
         elif ws_name == "capstones":
-            for entry in sorted(ws_dir.iterdir()):
-                if entry.is_dir() and (entry / "Cargo.toml").is_file():
+            for entry in sorted(snapshot_iterdir(ws_dir)):
+                if snapshot_is_dir(entry) and snapshot_is_file(entry / "Cargo.toml"):
                     targets.append((f"{ws_name}/{entry.name}/Cargo.toml", entry / "Cargo.toml"))
     tools_manifest = repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml"
-    if tools_manifest.is_file():
+    if snapshot_is_file(tools_manifest):
         targets.append(("tools/rl-snippet-externs/Cargo.toml", tools_manifest))
     return targets
 
@@ -213,7 +209,7 @@ def verify_capstone_manifest_hygiene(
 ) -> None:
     """Enforce Rust 2024 edition, MSRV, and unsafe-lint hygiene on standalone `capstones/*` manifests."""
     capstones_dir = repo_root / "capstones"
-    if not capstones_dir.is_dir():
+    if not snapshot_is_dir(capstones_dir):
         return
     for manifest in snapshot_iter_manifests(capstones_dir):
         if any(part in (".git", "target") for part in manifest.parts):
@@ -264,7 +260,7 @@ def verify_workspace_formatting(
     errors: List[str],
 ) -> None:
     """Verify `examples/`, `exercises/`, and `capstones/` pass `cargo fmt -- --check`."""
-    root_prefix = str(repo_root.resolve()) + os.sep
+    root_prefix = str(snapshot_resolve(repo_root)) + os.sep
     for rel_manifest, manifest_path in _collect_formatting_manifests(repo_root):
 
         cmd = [

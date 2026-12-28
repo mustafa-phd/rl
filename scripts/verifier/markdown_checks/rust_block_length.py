@@ -385,7 +385,7 @@ def verify_rust_block_line_length(
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
 ) -> None:
     """Enforce jammed-line, multi-declaration, and unconditional AST/token anti-golfing rules."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
+    rel = pathlib.PurePosixPath(block.rel_posix or snapshot_rel_posix(block.file_path, repo_root))
     if max_chars <= 0:
         errors.append(f"{rel}:{block.line_no}: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
         max_chars = DEFAULT_MAX_RUST_LINE_CHARS
@@ -452,10 +452,12 @@ def verify_lesson_rust_line_lengths(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Run jammed-line and unconditional anti-golfing checks across a lesson's Rust blocks."""
     if max_chars <= 0:
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+        rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
         errors.append(f"{rel}:1: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
         max_chars = DEFAULT_MAX_RUST_LINE_CHARS
     for block in rust_blocks:
@@ -466,6 +468,7 @@ def _count_substantive_prose_lines(
     lines: List[str],
     prev_end_line: int,
     next_start_line: int,
+    non_fenced_line_nos: Optional[frozenset[int]] = None,
 ) -> int:
     """Count substantive non-empty prose lines strictly between two fenced blocks.
 
@@ -475,9 +478,22 @@ def _count_substantive_prose_lines(
     """
     if next_start_line <= prev_end_line + 1:
         return 0
-    slice_text = "\n".join(lines[prev_end_line : next_start_line - 1])
+    slice_lines = lines[prev_end_line : next_start_line - 1]
+    if non_fenced_line_nos is not None:
+        iter_lines = tuple(
+            (ln, raw)
+            for ln, raw in enumerate(slice_lines, prev_end_line + 1)
+            if ln in non_fenced_line_nos
+        )
+    else:
+        slice_text = "\n".join(slice_lines)
+        iter_lines = (
+            get_parsed_markdown_view_for_text(slice_text).non_fenced_lines
+            if ("```" in slice_text or "~~~" in slice_text)
+            else tuple(enumerate(slice_lines, 1))
+        )
     count = 0
-    for _, raw_line in get_parsed_markdown_view_for_text(slice_text).non_fenced_lines:
+    for _, raw_line in iter_lines:
         stripped = raw_line.strip()
         if (
             not stripped or MARKDOWN_HEADING_RE.match(stripped) or MARKDOWN_HR_RE.match(stripped)
@@ -496,6 +512,8 @@ def verify_consecutive_rust_block_walls(
     errors: List[str],
     max_lines: int = DEFAULT_MAX_CONSECUTIVE_RUST_LINES,
     min_prose_lines: int = DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject back-to-back fenced Rust blocks that form a stacked code wall.
 
@@ -507,7 +525,10 @@ def verify_consecutive_rust_block_walls(
         return
 
     lines = text.splitlines()
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    non_fenced_line_nos = frozenset(
+        ln for ln, _ in get_parsed_markdown_view_for_text(text).non_fenced_lines
+    )
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
 
     def _block_end(block: CodeBlock) -> int:
         return block.end_line if block.end_line > 0 else block.line_no + len(block.body.splitlines()) + 1
@@ -526,7 +547,12 @@ def verify_consecutive_rust_block_walls(
 
     current_run: List[CodeBlock] = [rust_blocks[0]]
     for block in rust_blocks[1:]:
-        if _count_substantive_prose_lines(lines, _block_end(current_run[-1]), block.line_no) < min_prose_lines:
+        if (
+            _count_substantive_prose_lines(
+                lines, _block_end(current_run[-1]), block.line_no, non_fenced_line_nos
+            )
+            < min_prose_lines
+        ):
             current_run.append(block)
         else:
             _flush_run(current_run)

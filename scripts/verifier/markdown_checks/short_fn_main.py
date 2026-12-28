@@ -26,7 +26,7 @@ from verifier.snapshot import (
     get_parsed_markdown_view_for_text,
     is_course_lesson_path,
     is_extended_teaching_markdown_path,
-    snapshot_rel_posix,
+    get_active_snapshot, snapshot_rel_posix,
 )
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
@@ -101,7 +101,7 @@ def verify_short_fn_main_wrappers(
       closing Cargo section in Lesson 1.1 and keeping all mid-lesson snippets unwrapped,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if not is_extended_teaching_markdown_path(rel):
         return
@@ -214,6 +214,7 @@ def verify_opening_fn_main_guard(
     errors: List[str],
     *,
     max_non_empty_lines: int = OPENING_FN_MAIN_MAX_LINES,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Require applied-level lessons (`REBUILT_WORKING_OPENING_LEVELS`) to open with a non-empty `fn main()`.
 
@@ -221,7 +222,7 @@ def verify_opening_fn_main_guard(
     Uses `resolve_opening_runnable_rust_block` to bound selection to the opening section, and
     rejects empty `fn main() {}` stubs via AST `is_empty_body` metadata.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
     if rel.parts[0] not in REBUILT_WORKING_OPENING_LEVELS:
@@ -449,7 +450,7 @@ def verify_level_quality_guardrails(
     2. Near-Miss Rust blocks must not contain an empty `fn main() {}` stub.
     3. Rust code blocks must not jam multiple statements or items onto a single line.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -526,7 +527,7 @@ def verify_rebuilt_non_rust_line_lengths(
     """Enforce strict `<= 110`-char line width on non-Rust fenced blocks across all 12 levels."""
     if max_chars <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
     if rel.parts[0] not in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
