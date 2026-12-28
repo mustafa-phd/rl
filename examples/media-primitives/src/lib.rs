@@ -204,7 +204,7 @@ impl Default for MediaLimits {
 ///
 /// The inner `&'a str` is private so callers can only construct a `SafeFilename` via [`Self::parse`].
 ///
-/// ```compile_fail,E0603
+/// ```compile_fail,E0423
 /// use media_primitives::SafeFilename;
 ///
 /// let _forged = SafeFilename("../etc/passwd");

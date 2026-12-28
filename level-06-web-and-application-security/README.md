@@ -54,8 +54,8 @@
 
 تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبارًا** عبر `cargo test`: **34 اختبار وحدة** (27 تمرينًا + العقود ومشروع المرحلة في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs))، واختبار التدريبات الـ 4 في `tests/drills.rs`، واختبار التخصيص في `tests/allocation_budgets.rs`:
 
-- [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الأربع.
-- [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، `MFA`، `WebAuthn`، `OAuth`، و`JWT`.
+- [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الخمس.
+- [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`policy.rs`](../exercises/ex-06-web-security/src/policy.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، سياسات التفويض (`RBAC`/`ABAC`/`ReBAC`)، `MFA`، `WebAuthn`، `OAuth`، و`JWT`.
 - [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs): الحقن، `CSRF`، `SSRF`، التخزين المؤقت، `GraphQL`، وتوافر الخدمة.
 
 ```bash
