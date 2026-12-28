@@ -318,252 +318,176 @@ println!("late={late_submit:?}, drained={buffered}");
 <details>
 <summary>الحل المقترح</summary>
 
-### الخطوة 1: ختم حالات الأمر داخل `mod capstone_states`
+نجمع النظام بأكمله داخل وحدة واحدة مختومة `pub mod capstone_gate` تحت `#![forbid(unsafe_code)]` و`#![cfg_attr(not(test), no_std)]` حتى لا تتسرب أي ثغرة عبر حدود الوحدات:
 
-نبدأ بتعريف وحدة `pub mod capstone_states` تحت `#![no_std]` و `#![forbid(unsafe_code)]` مع سمة مختومة عبر `mod sealed`، بحيث يستحيل على أي وحدة خارجية اختراع حالة ثالثة أو بناء `Pending(())` و `Authorized(())` من خارج البوابة:
+- **ختم الحالات وربط الحمولة:** تغلق `mod sealed` و`pub trait State: sealed::Sealed` دائرة الحالات على `Pending(())` و`Authorized(())` فقط، وتُبقي حقول `Order<S>` (`seq` و`amt` و`_state`) خاصةً تمامًا؛ فلا يمكن بناء `Order<Authorized>` إلا عبر `ServerGate::verify` بعد نجاح التحقق التشفيري، ويُثبت الفحص الثابت أن علامة الحالة لا تضيف أي بايت فوق الحمولة.
+- **المصادقة المملوكة للخادم وتصفير المفتاح:** يحتفظ `ServerGate` بمفتاحه السري داخل حقل خاص مشتق عليه `#[derive(ZeroizeOnDrop)]`، ويربط `CAPSTONE_DOMAIN` و`seq` و`amt` داخل `HMAC-SHA256` بزمن ثابت لمنع تبديل المبلغ أو إعادة استخدام الوسم عبر سياقات أخرى.
+- **التسوية الذرّية بلا معاملات منفصلة:** تقبل `SettlementCore::settle` الأمر المختوم `Order<Authorized>` وحده وتقرأ `order.seq()` و`order.amt()` مباشرةً، وتتحقق من رتابة التسلسل وسقف سجل التدقيق وسقف الحصة عبر `checked_add` قبل تعديل أي عدّاد.
 
 ```rust
-#![no_std]
+// [خارجي: يتطلب hmac و sha2 و zeroize]
 #![forbid(unsafe_code)]
-pub mod capstone_states {
+#![cfg_attr(not(test), no_std)]
+
+pub mod capstone_gate {
+    use core::marker::PhantomData;
+    use core::mem::size_of;
+    use hmac::{digest::KeyInit, Hmac, Mac};
+    use zeroize::ZeroizeOnDrop;
+
     mod sealed {
         pub trait Sealed {}
     }
+
     pub trait State: sealed::Sealed {}
     pub struct Pending(());
     pub struct Authorized(());
+
     impl sealed::Sealed for Pending {}
     impl sealed::Sealed for Authorized {}
     impl<T: sealed::Sealed> State for T {}
-}
-```
 
-**شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` والسمة `State` دائرة الحالات المسموحة على `Pending(())` و `Authorized(())` فقط داخل `pub mod capstone_states`.
-2. يمنع الحقل الخاص `()` في كل حالة أي كود خارجي من إنشاء قيمة حالة جديدة أو تمرير نوع مزيَّف.
-
-### الخطوة 2: ربط `(seq, amt)` داخل `Order<S>` وإثبات انعدام كلفة العلامة
-
-داخل وحدة `capstone_order` نعرّف `Order<S: State>` بحقلَين خاصَّين `seq: u64` و `amt: u32` إلى جانب علامة الحالة `PhantomData<fn() -> S>` المحمية بـ `mod sealed`:
-
-```rust
-// [خارجي: تمهيد لتعريف Order داخل وحدة capstone_gate الموحَّدة]
-pub mod capstone_order {
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub trait State: sealed::Sealed {}
     pub struct Order<S: State> {
         seq: u64,
         amt: u32,
-        _state: core::marker::PhantomData<fn() -> S>,
+        _state: PhantomData<fn() -> S>,
     }
-}
-```
 
-**شرح خطوةً بخطوة:**
-1. يربط `Order<S: State>` الحقلَين الخاصَّين `seq` و `amt` بعلامة الحالة `PhantomData<fn() -> S>` داخل الوحدة، فتُحفظ الحمولة المصادَق عليها داخل بطاقة التفويض نفسها.
-2. لأن الحقول خاصة داخل `mod capstone_order`، يستحيل خارجيًا بناء `Order<Authorized>` أو تعديل `seq` أو `amt`.
-
-ولأن `Order<Authorized>` يحمل الحمولة نفسها، لم يعد بحجم `0` بايت؛ بل نُثبت وقت الترجمة داخل `pub mod capstone_gate` المحمية بـ `mod sealed` أن علامة الحالة لا تضيف أي بايت إضافي مقارنةً بـ `Order<Pending>`:
-
-```rust,lib
-pub mod capstone_gate {
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    pub struct Pending(());
-    pub struct Authorized(());
-    impl sealed::Sealed for Pending {}
-    impl sealed::Sealed for Authorized {}
-    impl<T: sealed::Sealed> State for T {}
-    pub struct Order<S: State>((u64, u32), core::marker::PhantomData<fn() -> S>);
-    pub const fn parts<S: State>(o: &Order<S>) -> (u64, u32) {
-        o.0
-    }
     const _: () = assert!(size_of::<Order<Authorized>>() == size_of::<Order<Pending>>());
-}
-```
 
-**شرح خطوةً بخطوة:**
-1. يُثبت التحقّق الثابت `size_of::<Order<Authorized>>() == size_of::<Order<Pending>>()` أن `PhantomData<fn() -> S>` صفري الحجم ولا يضيف أي بايت فوق الحمولة `(seq, amt)`.
-2. تحصر الوحدة `capstone_gate` مع `mod sealed` الحالات في `Pending` و`Authorized` فقط دون أي طريق خارجي لبناء `Order<Authorized>` مباشرةً.
-
-ثم نكشف دوال قراءة فقط `seq()` و `amt()` حتى تقرأ نواة التسوية القيم المربوطة مباشرةً من الأمر دون السماح بتغييرها:
-
-```rust,lib
-pub struct Order<S> {
-    seq: u64,
-    amt: u32,
-    _state: core::marker::PhantomData<fn() -> S>,
-}
-impl<S> Order<S> {
-    pub const fn seq(&self) -> u64 {
-        self.seq
-    }
-    pub const fn amt(&self) -> u32 {
-        self.amt
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تتيح `seq(&self)` و `amt(&self)` قراءة رقم التسلسل والمبلغ في أي حالة (`Pending` أو `Authorized`) دون كشف حقول قابلة للتعديل.
-2. يضمن ذلك أن القيم التي تُفحص تشفيريًا في `ServerGate::verify` هي بعينها القيم التي تُسوّيها `SettlementCore::settle` لاحقًا.
-
-### الخطوة 3: بوابة `ServerGate` مع تصفير المفتاح ووسم `HMAC-SHA256` مفصول النطاق
-
-لحماية المفتاح السري من البقاء في الذاكرة بعد إسقاط البوابة، نشتق `ZeroizeOnDrop` على `ServerGate` (كما في `examples/level-12-verification/src/tx.rs`) ونعرّف تسمية النطاق `CAPSTONE_DOMAIN` لمنع إعادة استخدام الوسوم عبر سياقات أخرى:
-
-```rust
-// [خارجي: يتطلب zeroize داخل وحدة capstone_gate أعلاه]
-use zeroize::ZeroizeOnDrop;
-pub const CAPSTONE_DOMAIN: &[u8] = b"capstone-order-v1";
-#[derive(ZeroizeOnDrop)]
-pub struct ServerGate {
-    key: [u8; 32],
-}
-impl ServerGate {
-    pub const fn new(key: [u8; 32]) -> Self {
-        Self { key }
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يصفّر `#[derive(ZeroizeOnDrop)]` بايتات `key` تلقائيًا بكتابة متطايرة عند خروج `ServerGate` من النطاق.
-2. يحتفظ `ServerGate` بالمفتاح السري في حقل خاص، وتُفصل `CAPSTONE_DOMAIN` وسوم هذه البوابة تشفيريًا عن أي بروتوكول آخر يشارك المفتاح نفسه.
-
-بعد ذلك تستهلك `ServerGate::verify` الأمر المختوم `Order<Pending>` بالقيمة داخل `capstone_gate` (معتمدةً على `ServerGate` المشتق عليه `#[derive(ZeroizeOnDrop)]` أعلاه بحقله الخاص `key`)، وتُدخل `CAPSTONE_DOMAIN` ثم `order.seq.to_be_bytes()` ثم `order.amt.to_be_bytes()` في `HMAC-SHA256`، وتتحقّق من الوسم بزمن ثابت قبل ترقيته إلى `Order<Authorized>` بالحمولة ذاتها:
-
-```rust
-// [خارجي: يتطلب hmac و sha2 داخل وحدة capstone_gate أعلاه]
-use capstone_gate::{Authorized, CAPSTONE_DOMAIN, Order, Pending, ServerGate};
-use hmac::{digest::KeyInit, Hmac, Mac};
-impl ServerGate {
-    pub fn verify(
-        &self, order: Order<Pending>, tag: &[u8],
-    ) -> Result<Order<Authorized>, &'static str> {
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad_key")?;
-        mac.update(CAPSTONE_DOMAIN);
-        mac.update(&order.seq.to_be_bytes());
-        mac.update(&order.amt.to_be_bytes());
-        mac.verify_slice(tag).map_err(|_| "bad_tag")?;
-        Ok(Order { seq: order.seq, amt: order.amt, _state: core::marker::PhantomData })
-    }
-}
-```
-**شرح خطوةً بخطوة:**
-1. تقرأ `verify` المفتاح من الحقل الخاص `self.key` (المصفَّر تلقائيًا بـ `ZeroizeOnDrop`) وتربط `CAPSTONE_DOMAIN` و `order.seq.to_be_bytes()` و `order.amt.to_be_bytes()` بالوسم لمنع أي تبديل في المبلغ أو التسلسل.
-2. تفحص `verify_slice(tag)` الوسم بزمن ثابت وترفض الوسم الصفري أو المزوَّر بـ `"bad_tag"`، وعند النجاح فقط تُنتج `Order<Authorized>` حاملًا القيم المصادَق عليها ذاتها.
-
-### الخطوة 4: نواة التسوية الذرّية واختبار تبديل المعاملات والثوابت
-
-نعرّف `SettlementCore` بحقول خاصة بالكامل (`used` و `limit` و `last_seq` و `audit_len` و `audit_cap`) ومنشئ `new` يضبط سقفي الحصة وسجل التدقيق:
-
-```rust
-// [خارجي: تُستكمل بدالة settle في المقطع التالي]
-pub struct SettlementCore {
-    used: u32,
-    limit: u32,
-    last_seq: u64,
-    audit_len: usize,
-    audit_cap: usize,
-}
-impl SettlementCore {
-    pub fn new(limit: u32, audit_cap: usize) -> Self {
-        Self { used: 0, limit, last_seq: 0, audit_len: 0, audit_cap }
-    }
-}
-```
-**شرح خطوةً بخطوة:**
-1. تحمي الحقول الخاصة في `SettlementCore` جميع عدّادات الحصة والتسلسل وسجل التدقيق من أي تعديل خارجي.
-2. يبدأ المنشئ `SettlementCore::new` من حالة صفرية نظيفة ويحفظ سقفي `limit` و `audit_cap`.
-
-والآن تقبل `SettlementCore::settle` معاملًا واحدًا فقط بعد `&mut self` هو الأمر المختوم `order: Order<Authorized>` دون أي `seq` أو `amt` منفصلَين، فتقرأ `order.seq()` و `order.amt()` وتفحص كل الثوابت على الحقول المسمّاة قبل التحديث الذرّي:
-
-```rust
-// [خارجي: يتطلب Order و Authorized من capstone_gate و SettlementCore أعلاه]
-use capstone_gate::{Authorized, Order, SettlementCore};
-impl SettlementCore {
-    pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, &'static str> {
-        let (seq, amt) = (order.seq(), order.amt());
-        match (seq <= self.last_seq, self.audit_len >= self.audit_cap) {
-            (true, _) => return Err("replay"),
-            (_, true) => return Err("audit_full"),
-            (false, false) => {}
+    impl Order<Pending> {
+        pub const fn new(seq: u64, amt: u32) -> Self {
+            Self {
+                seq,
+                amt,
+                _state: PhantomData,
+            }
         }
-        let next = self.used.checked_add(amt).filter(|&u| u <= self.limit).ok_or("quota")?;
-        (self.used, self.last_seq, self.audit_len) = (next, seq, self.audit_len + 1);
-        Ok(next)
+    }
+
+    impl<S: State> Order<S> {
+        pub const fn seq(&self) -> u64 {
+            self.seq
+        }
+
+        pub const fn amt(&self) -> u32 {
+            self.amt
+        }
+    }
+
+    pub const CAPSTONE_DOMAIN: &[u8] = b"capstone-order-v1";
+
+    #[derive(ZeroizeOnDrop)]
+    pub struct ServerGate {
+        key: [u8; 32],
+    }
+
+    impl ServerGate {
+        pub const fn new(key: [u8; 32]) -> Self {
+            Self { key }
+        }
+
+        pub fn verify(
+            &self,
+            order: Order<Pending>,
+            tag: &[u8],
+        ) -> Result<Order<Authorized>, &'static str> {
+            let mut mac =
+                Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad_key")?;
+            mac.update(CAPSTONE_DOMAIN);
+            mac.update(&order.seq.to_be_bytes());
+            mac.update(&order.amt.to_be_bytes());
+            mac.verify_slice(tag).map_err(|_| "bad_tag")?;
+            Ok(Order {
+                seq: order.seq,
+                amt: order.amt,
+                _state: PhantomData,
+            })
+        }
+    }
+
+    pub struct SettlementCore {
+        used: u32,
+        limit: u32,
+        last_seq: u64,
+        audit_len: usize,
+        audit_cap: usize,
+    }
+
+    impl SettlementCore {
+        pub const fn new(limit: u32, audit_cap: usize) -> Self {
+            Self {
+                used: 0,
+                limit,
+                last_seq: 0,
+                audit_len: 0,
+                audit_cap,
+            }
+        }
+
+        pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, &'static str> {
+            let seq = order.seq();
+            let amt = order.amt();
+            if seq <= self.last_seq {
+                return Err("replay");
+            }
+            if self.audit_len >= self.audit_cap {
+                return Err("audit_full");
+            }
+            let next = self
+                .used
+                .checked_add(amt)
+                .filter(|&u| u <= self.limit)
+                .ok_or("quota")?;
+            self.used = next;
+            self.last_seq = seq;
+            self.audit_len += 1;
+            Ok(next)
+        }
     }
 }
-```
-**شرح خطوةً بخطوة:**
-1. إزالة معاملي `seq` و `amt` المنفصلَين من توقيع `settle` تغلق هجوم الوكيل المرتبك نهائيًا وقت الترجمة؛ إذ تقرأ الدالة القيم مباشرةً من `order: Order<Authorized>` عبر `order.seq()` و `order.amt()`.
-2. تفحص الدالة رتابة التسلسل (`"replay"`) وسعة سجل التدقيق (`"audit_full"`) وسقف الحصة (`"quota"` عبر `checked_add`) قبل تحديث `self.used` و `self.last_seq` و `self.audit_len` معًا بلا تعديل جزئي.
 
-أخيرًا نكتب دالة التوقيع الاختبارية `sign_order` لإنتاج وسم `HMAC-SHA256` مفصول النطاق لـ `(seq, amt)`، ثم نتحقّق في اختبارَي ثوابت حقيقيين يمرّان فعليًا عبر `Order::new` و `ServerGate::verify` و `SettlementCore::settle` من جميع متطلبات الأمن والفشل:
+#[cfg(test)]
+fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
+    use hmac::{digest::KeyInit, Hmac, Mac};
 
-```rust
-// [خارجي: يتطلب hmac و sha2 مع CAPSTONE_DOMAIN من capstone_gate]
-use hmac::{digest::KeyInit, Hmac, Mac};
-pub fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap();
-    mac.update(b"capstone-order-v1");
+    mac.update(capstone_gate::CAPSTONE_DOMAIN);
     mac.update(&seq.to_be_bytes());
     mac.update(&amt.to_be_bytes());
     mac.finalize().into_bytes().into()
 }
-```
-**شرح خطوةً بخطوة:**
-1. تُنشئ `sign_order` نسخة `HMAC-SHA256` بالمفتاح الاختباري `key` وتُمرّر تسمية النطاق `"capstone-order-v1"` متبوعةً ببايتات `seq` و `amt` بترتيب Big-Endian.
-2. تُعيد الدالة مصفوفة وسم ثابتة الطول `[u8; 32]` لاختبار بوابة `ServerGate::verify` ضد التزوير وتبديل المعاملات.
 
-نختبر الآن في `verify_capstone_invariants` رفض الوسم الصفري وتبديل المبلغ ثم نجاح التسوية الصالحة ورفض إعادة التشغيل عبر الأنواع الحقيقية `Order` و `ServerGate` و `SettlementCore`:
-
-```rust
-// [خارجي: يتطلب capstone_gate و sign_order أعلاه]
-use capstone_gate::{Order, ServerGate, SettlementCore, sign_order};
 #[test]
 fn verify_capstone_invariants() {
+    use capstone_gate::{Order, ServerGate, SettlementCore};
+
     let key = [7u8; 32];
     let gate = ServerGate::new(key);
     let sig = sign_order(&key, 1, 60);
+
+    // رفض الوسم الصفري وتبديل المبلغ (Cross-Parameter Tampering)
     assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some("bad_tag"));
     assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some("bad_tag"));
+
+    // نجاح التسوية الصالحة ورفض إعادة التشغيل
     let auth = gate.verify(Order::new(1, 60), &sig).unwrap();
     let mut core = SettlementCore::new(100, 1);
     assert_eq!(core.settle(auth), Ok(60));
     let replay = gate.verify(Order::new(1, 10), &sign_order(&key, 1, 10)).unwrap();
     assert_eq!(core.settle(replay), Err("replay"));
-}
-```
-**شرح خطوةً بخطوة:**
-1. يُثبت الاختبار رفض `gate.verify` للوسم الصفري `[0u8; 32]` ورفض تبديل المبلغ (`Order::new(1, 90)` بوسم `(1, 60)`) بالخطأ `"bad_tag"`.
-2. يمرّر الأمر المصادَق `auth` إلى `core.settle(auth)` فتنجح التسوية بـ `Ok(60)`، ثم يُرفض أمر الإعادة `replay` بالتسلسل `1` بالخطأ `Err("replay")`.
 
-ونُكمّل الاختبار بالتحقّق من فشل امتلاء سجل التدقيق (`"audit_full"`) وتجاوز سقف الحصة (`"quota"`) عبر المسار الحقيقي نفسه:
-
-```rust
-// [خارجي: يتطلب capstone_gate و sign_order أعلاه]
-use capstone_gate::{Order, ServerGate, SettlementCore, sign_order};
-#[test]
-fn verify_quota_and_audit_bounds() {
-    let key = [7u8; 32];
-    let gate = ServerGate::new(key);
-    let mut full = SettlementCore::new(100, 1);
-    let first = gate.verify(Order::new(1, 60), &sign_order(&key, 1, 60)).unwrap();
-    assert_eq!(full.settle(first), Ok(60));
+    // رفض امتلاء سجل التدقيق وتجاوز سقف الحصة دون تعديل جزئي
     let second = gate.verify(Order::new(2, 10), &sign_order(&key, 2, 10)).unwrap();
-    assert_eq!(full.settle(second), Err("audit_full"));
+    assert_eq!(core.settle(second), Err("audit_full"));
+
     let mut tight = SettlementCore::new(50, 2);
     let over = gate.verify(Order::new(1, 60), &sign_order(&key, 1, 60)).unwrap();
     assert_eq!(tight.settle(over), Err("quota"));
 }
 ```
-**شرح خطوةً بخطوة:**
-1. بعد تسوية الأمر الأول `first` في نواة بسعة تدقيق `1`، يرفض `full.settle(second)` الأمر الثاني ذي التسلسل `2` صراحةً بـ `Err("audit_full")`.
-2. في نواة ذات سقف حصة `50`، يرفض `tight.settle(over)` الأمر المصادَق بمبلغ `60` بـ `Err("quota")` دون أي تعديل جزئي في الحالة.
+
+يُثبت اختبار `verify_capstone_invariants` جميع شروط الفشل المغلق عبر المسار الحقيقي نفسه (`Order::new` ← `ServerGate::verify` ← `SettlementCore::settle`): رفض الوسم الصفري، ورفض تبديل المبلغ، ورفض إعادة التسلسل، ورفض تشبّع سجل التدقيق، ورفض تجاوز سقف الحصة دون أي تعديل جزئي في الحالة.
 </details>
 
 ---
