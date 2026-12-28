@@ -160,6 +160,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.c_snippet': ('verify_fenced_c_blocks',),
     '.capstone_parity': ('verify_mini_cms_starter_parity',),
+    '.exercise_clippy_matrix': (
+        'build_exercises_clippy_matrix_commands',
+        'verify_exercises_clippy_matrix',
+    ),
     '.ffi_c_interop': ('verify_ffi_c_interop_crates',),
     '.toml_block_split': (
         '_COMPILE_FAIL_E0451_FENCE_RE', '_ENCAPSULATED_PROTOCOL_STRUCTS',

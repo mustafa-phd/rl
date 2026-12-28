@@ -1,0 +1,128 @@
+"""Per-crate and `ex-ast-core` feature-matrix Clippy verification for `exercises/`."""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+from typing import List, Tuple
+
+from verifier.core import crate_package_name, first_diagnostic_line, parse_workspace_members
+from verifier.snapshot import TOMLDecodeError, load_manifest
+
+
+def _discover_ex_ast_core_features(exercises_dir: pathlib.Path) -> List[str]:
+    """Return sorted non-`default` feature names declared in `exercises/ex-ast-core/Cargo.toml`."""
+    manifest = exercises_dir / "ex-ast-core" / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    try:
+        data = load_manifest(manifest)
+    except (OSError, TOMLDecodeError):
+        return []
+    features = data.get("features")
+    if not isinstance(features, dict):
+        return []
+    return sorted(k for k in features if isinstance(k, str) and k != "default")
+
+
+def build_exercises_clippy_matrix_commands(
+    repo_root: pathlib.Path,
+) -> List[Tuple[str, List[str]]]:
+    """Build deterministic `--locked` per-crate and `ex-ast-core` feature-matrix Clippy commands.
+
+    All invocations share `exercises/target` via `--target-dir` to bound runtime and disk overhead.
+    """
+    exercises_dir = repo_root / "exercises"
+    ws_manifest = exercises_dir / "Cargo.toml"
+    if not ws_manifest.is_file():
+        return []
+    target_dir = exercises_dir / "target"
+    members = parse_workspace_members(ws_manifest)
+    crate_dirs = (
+        [exercises_dir / m for m in members]
+        if members
+        else [
+            d
+            for d in sorted(exercises_dir.iterdir())
+            if d.is_dir() and d.name not in ("target", ".git") and (d / "Cargo.toml").is_file()
+        ]
+    )
+    pkg_names = sorted(
+        {
+            crate_package_name(d)
+            for d in crate_dirs
+            if (d / "Cargo.toml").is_file()
+        }
+    )
+
+    def _clippy_cmd(pkg: str, extra_args: List[str]) -> List[str]:
+        return [
+            "cargo",
+            "clippy",
+            "--locked",
+            "--manifest-path",
+            str(ws_manifest),
+            "--target-dir",
+            str(target_dir),
+            "-p",
+            pkg,
+            *extra_args,
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]
+
+    commands: List[Tuple[str, List[str]]] = []
+    for pkg in pkg_names:
+        commands.append((f"{pkg} (default)", _clippy_cmd(pkg, [])))
+
+    if "ex-ast-core" in pkg_names:
+        commands.append(
+            ("ex-ast-core (--no-default-features)", _clippy_cmd("ex-ast-core", ["--no-default-features"]))
+        )
+        for feat in _discover_ex_ast_core_features(exercises_dir):
+            commands.append(
+                (
+                    f"ex-ast-core (--no-default-features --features {feat})",
+                    _clippy_cmd("ex-ast-core", ["--no-default-features", "--features", feat]),
+                )
+            )
+        commands.append(
+            ("ex-ast-core (--all-features)", _clippy_cmd("ex-ast-core", ["--all-features"]))
+        )
+
+    return commands
+
+
+def verify_exercises_clippy_matrix(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    verbose: bool = False,
+) -> int:
+    """Run per-crate and `ex-ast-core` feature-matrix `cargo clippy --locked` checks on `exercises/`."""
+    commands = build_exercises_clippy_matrix_commands(repo_root)
+    passed = 0
+    for label, cmd in commands:
+        try:
+            res = sys.modules["verifier.cargo_checks"].subprocess.run(
+                cmd, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: exercise-clippy-matrix lint ({label}): "
+                "cargo clippy timed out after 300s"
+            )
+            continue
+        if res.returncode != 0:
+            detail = first_diagnostic_line(res.stderr or res.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: exercise-clippy-matrix lint ({label}): {detail}"
+            )
+        else:
+            passed += 1
+            if verbose:
+                print(f"  [OK exercise-clippy-matrix] {label}")
+    return passed

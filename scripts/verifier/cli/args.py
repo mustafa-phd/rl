@@ -252,6 +252,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--check-exercises-clippy-matrix",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Run per-crate `--locked` Clippy across all exercises/ workspace members and "
+            "`ex-ast-core` feature-matrix combinations using shared exercises/target "
+            "(disabled by default)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",

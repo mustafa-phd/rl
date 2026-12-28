@@ -24,6 +24,9 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
 
+from .artifact_graph import (
+    _CargoArtifactCandidate, read_cargo_fingerprint_metadata, select_coherent_workspace_externs,
+)
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
@@ -196,7 +199,7 @@ def _collect_cargo_artifacts(
     need_rlib: bool,
     ws_priority: int,
     dep_dirs: Set[str],
-    candidates: Dict[str, List[Tuple[int, Tuple[int, int, int], bool, int, int, str]]],
+    candidates: Dict[str, List[_CargoArtifactCandidate]],
 ) -> None:
     """Run `cargo check/build --locked` on `manifest` and record compiler artifacts."""
     cargo_subcmd = "build" if need_rlib else "check"
@@ -249,7 +252,8 @@ def _collect_cargo_artifacts(
             rmetas = [fn for fn in raw_filenames if fn.endswith(".rmeta")]
             artifact_path = rmetas[0] if rmetas else raw_filenames[0]
         dep_dirs.add(str(pathlib.Path(artifact_path).parent))
-        ver_match = _EXT_PKG_VER_RE.search(str(msg.get("package_id") or ""))
+        pkg_id = str(msg.get("package_id") or "")
+        ver_match = _EXT_PKG_VER_RE.search(pkg_id)
         ver_tuple = (
             (int(ver_match.group(1)), int(ver_match.group(2)), int(ver_match.group(3)))
             if ver_match
@@ -263,8 +267,22 @@ def _collect_cargo_artifacts(
         profile = msg.get("profile") or {}
         has_debuginfo = 1 if profile.get("debuginfo") else 0
         feat_count = len(msg.get("features") or ())
+        fp_hash, dep_fps = read_cargo_fingerprint_metadata(
+            artifact_path, crate_name, raw_name, pkg_id
+        )
         candidates.setdefault(crate_name, []).append(
-            (ws_priority, ver_tuple, preferred_ext, has_debuginfo, feat_count, artifact_path)
+            _CargoArtifactCandidate(
+                ws_priority=ws_priority,
+                ver_tuple=ver_tuple,
+                preferred_ext=preferred_ext,
+                has_debuginfo=has_debuginfo,
+                feat_count=feat_count,
+                artifact_path=artifact_path,
+                crate_name=crate_name,
+                is_proc_macro=is_proc_macro,
+                fingerprint_hash=fp_hash,
+                dep_fingerprints=dep_fps,
+            )
         )
 
 
@@ -291,7 +309,7 @@ def _resolve_single_workspace_externs(
 
     ws_dep_versions = _collect_ws_dep_versions(resolved)
     dep_dirs: Set[str] = set()
-    candidates: Dict[str, List[Tuple[int, Tuple[int, int, int], bool, int, int, str]]] = {}
+    candidates: Dict[str, List[_CargoArtifactCandidate]] = {}
     _collect_cargo_artifacts(
         resolved,
         need_rlib=need_rlib,
@@ -300,21 +318,7 @@ def _resolve_single_workspace_externs(
         candidates=candidates,
     )
 
-    extern_map: Dict[str, str] = {}
-    for crate_name, cands in candidates.items():
-        pref = ws_dep_versions.get(crate_name)
-
-        def _sort_key(
-            item: Tuple[int, Tuple[int, int, int], bool, int, int, str],
-            _pref: Optional[Tuple[int, ...]] = pref,
-        ) -> Tuple[int, int, Tuple[int, int, int], int, int, int]:
-            ws_prio, vt, is_preferred_ext, has_debuginfo, feat_count, _ = item
-            matches_pref = 1 if (_pref is not None and vt[: len(_pref)] == _pref) else 0
-            return (matches_pref, ws_prio, vt, 1 if is_preferred_ext else 0, has_debuginfo, feat_count)
-
-        cands.sort(key=_sort_key, reverse=True)
-        extern_map[crate_name] = cands[0][5]
-
+    extern_map = select_coherent_workspace_externs(candidates, ws_dep_versions)
     result = (extern_map, tuple(sorted(dep_dirs)))
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         _WORKSPACE_EXTERNS_CACHE[cache_key] = result

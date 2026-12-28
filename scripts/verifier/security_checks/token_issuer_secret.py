@@ -263,10 +263,20 @@ def verify_invariant_secret_zeroize_guard(
                     raw = snapshot_read_text(rs_file)
                     if "Zeroize" not in raw:
                         continue
+                    cid = crate_id_for_rs_path(rs_file, repo_root)
+                    siblings = (
+                        _collect_crate_typestate_siblings(rs_file, cid, repo_root)
+                        if (get_active_snapshot(repo_root) is None and cid is not None)
+                        else None
+                    )
                     for finding in audit_ast_checks_via_audit(
                         raw,
                         ["invariant_zeroize_guard"],
+                        require_inline_mod=False,
                         skip_cfg_test=True,
+                        repo_root=repo_root,
+                        crate_id=cid,
+                        crate_siblings=siblings,
                     ):
                         detail = str(finding.get("detail", ""))
                         if detail:

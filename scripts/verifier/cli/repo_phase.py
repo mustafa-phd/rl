@@ -27,6 +27,7 @@ from verifier.cargo_checks import (
     verify_examples_readme_inventory,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
+    verify_exercises_clippy_matrix,
     verify_ffi_c_interop_crates,
     verify_manifest_split_debuginfo,
     verify_mini_cms_starter_parity,
@@ -199,6 +200,8 @@ def _run_exercises_phase(
         verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         if args.check_starter_fail:
             verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
+        if getattr(args, "check_exercises_clippy_matrix", False):
+            verify_exercises_clippy_matrix(repo_root, errors, verbose=args.verbose)
     if args.check_drill_stub_rejection:
         verify_drill_stub_rejection(repo_root, errors, verbose=args.verbose)
 
@@ -356,17 +359,10 @@ def _run_scoped_drill_stub_rejection(
             cmd = ["cargo", "test"]
             if has_lockfile:
                 cmd.append("--locked")
-            cmd.extend(
-                [
-                    "--manifest-path",
-                    str(tmp_manifest),
-                    "--target-dir",
-                    str(shared_target_dir),
-                    "-p",
-                    pkg_name,
-                    "drills_compile_and_pass",
-                ]
-            )
+            cmd.extend([
+                "--manifest-path", str(tmp_manifest), "--target-dir", str(shared_target_dir),
+                "-p", pkg_name, "drills_compile_and_pass",
+            ])
             for df in drill_files:
                 original = snapshot_read_text(df)
                 stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
