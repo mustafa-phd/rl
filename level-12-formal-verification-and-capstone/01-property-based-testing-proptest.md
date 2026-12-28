@@ -56,16 +56,22 @@ fn main() {
 بدل التفكير في كل حالة يدويًا، نُعرّف **خاصيتين جبريتين**: **الرحلة الكاملة (`Roundtrip`)** حيث `decode(encode(x)) == x`، و**عدم التغيّر بالتكرار (`Idempotence`)** حيث `f(f(x)) == f(x)` *(تذكير سريع: صياغة `::<T>` مثل `.collect::<Vec<_>>()` تمرّر النوع العام صراحةً؛ راجع [1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
 
 ```rust
-let enc = |v: u32| v.to_be_bytes();
-let dec = |b: [u8; 4]| u32::from_be_bytes(b);
-fn canonicalize_slug(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|p| !p.is_empty()).map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>().join("-")
+fn canonicalize_slug(input: &str) -> String {
+    input
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
 }
-[0u32, 1, 0xDEAD_BEEF, u32::MAX].into_iter().for_each(|x| assert_eq!(dec(enc(x)), x));
-for s in ["  Rust__2024!! ", "---Hello   World---", ""] {
-    let once = canonicalize_slug(s);
+
+let encode = |value: u32| value.to_be_bytes();
+let decode = |bytes: [u8; 4]| u32::from_be_bytes(bytes);
+for value in [0u32, 1, 0xDEAD_BEEF, u32::MAX] {
+    assert_eq!(decode(encode(value)), value);
+}
+for sample in ["  Rust__2024!! ", "---Hello   World---", ""] {
+    let once = canonicalize_slug(sample);
     assert_eq!(canonicalize_slug(&once), once);
 }
 println!("roundtrip & idempotence properties verified");
@@ -299,18 +305,34 @@ println!("valid={}", check_sort_properties(&orig, &s));
 <summary>الحل المقترح</summary>
 
 ```rust
-fn delta_encode(v: &[u16]) -> Vec<u16> {
-    let mut p = 0u16;
-    v.iter().map(|&x| x.wrapping_sub(std::mem::replace(&mut p, x))).collect()
+fn delta_encode(vals: &[u16]) -> Vec<u16> {
+    let mut prev = 0u16;
+    vals.iter()
+        .map(|&value| value.wrapping_sub(std::mem::replace(&mut prev, value)))
+        .collect()
 }
-fn delta_decode(d: &[u16]) -> Vec<u16> {
-    d.iter().scan(0u16, |a, &x| {
-        *a = a.wrapping_add(x);
-        Some(*a)
-    }).collect()
+
+fn delta_decode(deltas: &[u16]) -> Vec<u16> {
+    deltas
+        .iter()
+        .scan(0u16, |acc, &delta| {
+            *acc = acc.wrapping_add(delta);
+            Some(*acc)
+        })
+        .collect()
 }
-for s in [&[][..], &[42], &[10, 15, 20], &[u16::MAX, 0, 1], &[500, 60_000]] {
-    assert!(delta_encode(s).len() == s.len() && delta_decode(&delta_encode(s)) == s);
+
+let samples: [&[u16]; 5] = [
+    &[],
+    &[42],
+    &[10, 15, 20],
+    &[u16::MAX, 0, 1],
+    &[500, 60_000],
+];
+for sample in samples {
+    let encoded = delta_encode(sample);
+    assert_eq!(encoded.len(), sample.len());
+    assert_eq!(delta_decode(&encoded), sample);
 }
 println!("delta roundtrip & length invariants ok");
 // delta roundtrip & length invariants ok

@@ -101,27 +101,35 @@ println!("used={}", store.used);
 
 ### أ) هيكل `StackLog<N>` وإضافة البايتات بأمان
 
-**التشبيه:** يشبه `StackLog<N>` دفترًا بـ `N` سطرًا مرقّمًا مسبقًا؛ عند كل كتابة نتحقق من وجود سطر فارغ قبل تدوين البايت بدل الكتابة خارج الصفحة. وينكسر التشبيه في أن `#![forbid(unsafe_code)]` تمنع أي تجاوز للحدود وقت الترجمة وتجعل كل فشل امتلاء قيمة `Err(())` صريحة.
+**التشبيه:** يشبه `StackLog<N>` دفترًا بـ `N` سطرًا مرقّمًا مسبقًا؛ عند كل كتابة نتحقق من وجود سطر فارغ قبل تدوين البايت بدل الكتابة خارج الصفحة. وينكسر التشبيه في أن `#![forbid(unsafe_code)]` تمنع أي تجاوز للحدود وقت الترجمة وتجعل كل فشل امتلاء قيمة خطأ نطاق صريحة (`Err(StackLogError::BufferFull)`) بدل نوع وحدة مبهم.
 
-تمنع السمة **`#![no_std]`** ربط `std`، وتمنع **`#![forbid(unsafe_code)]`** أي كتلة `unsafe` في الحزمة. نبدأ بتعريف الهيكل ودالة الإضافة:
+تمنع السمة **`#![no_std]`** ربط `std`، وتمنع **`#![forbid(unsafe_code)]`** أي كتلة `unsafe` في الحزمة. نعرّف تعداد الخطأ `StackLogError` بسمة `Copy` بلا تخصيص كومة، ثم نبني الهيكل ودالة الإضافة:
 
 ```rust
 #![no_std]
 #![forbid(unsafe_code)]
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum StackLogError {
+    BufferFull,
+}
+
 pub struct StackLog<const N: usize> {
     buf: [u8; N],
     used: usize,
 }
+
 impl<const N: usize> StackLog<N> {
-    pub fn append_u8(&mut self, byte: u8) -> Result<(), ()> {
-        *self.buf.get_mut(self.used).ok_or(())? = byte;
+    pub fn append_u8(&mut self, byte: u8) -> Result<(), StackLogError> {
+        let slot = self.buf.get_mut(self.used).ok_or(StackLogError::BufferFull)?;
+        *slot = byte;
         self.used += 1;
         Ok(())
     }
 }
 ```
 
-**كيف تحفظ `StackLog` الثابت `self.used <= N` بلا `unsafe`؟** تفرض السمتان العلويتان بناء مكتبة `#![no_std]` صافية دون `#[panic_handler]`، وتفحص `append_u8` السعة عبر `self.buf.get_mut(self.used).ok_or(())?` لتعيد `Err(())` عند الامتلاء.
+**كيف تحفظ `StackLog` الثابت `self.used <= N` بلا `unsafe`؟** تفرض السمتان العلويتان بناء مكتبة `#![no_std]` صافية دون `#[panic_handler]`، وتفحص `append_u8` السعة عبر `self.buf.get_mut(self.used)` لتعيد `Err(StackLogError::BufferFull)` بوضوح عند الامتلاء دون أي تخصيص على الكومة.
 
 ### ب) فحص `UTF-8` والتنسيق عبر `core::fmt::Display` بلا كومة
 
@@ -530,26 +538,54 @@ pub fn next_aligned_slot(
 
 **كيف تلتزم `next_aligned_slot` بعقد `GlobalAlloc`؟** ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`)، ثم تحسب الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` لمنع أي فيضان حسابي.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ويوفر منشئًا ثابتًا `BumpAlloc::new()`، ثم يحسب المحاذاة عبر `checked_next_multiple_of` والنهاية عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(at)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ثم يفصل حساب المحاذاة عبر `checked_next_multiple_of` وحساب النهاية عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(aligned_offset)`:
 
 ```rust,lib
-use core::{alloc::*, cell::UnsafeCell, ptr::null_mut, sync::atomic::{AtomicUsize, Ordering::*}};
+use core::alloc::{GlobalAlloc, Layout};
+use core::cell::UnsafeCell;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+const ARENA_CAPACITY: usize = 512;
+const MAX_ALIGN: usize = 16;
+
 #[repr(C, align(16))]
-pub struct BumpAlloc(UnsafeCell<[u8; 512]>, AtomicUsize);
-// SAFETY: يعيد alloc شرائح محاذية (<= 16B) ضمن 512B أو null_mut.
+pub struct BumpAlloc(UnsafeCell<[u8; ARENA_CAPACITY]>, AtomicUsize);
+
+// SAFETY: يعيد `alloc` شرائح غير متداخلة محاذاة (<= 16B) ضمن 512B أو `null_mut()`.
 unsafe impl GlobalAlloc for BumpAlloc {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let up = |p: usize| p.checked_next_multiple_of(l.align()).filter(|_| l.align() <= 16);
-        self.1.try_update(AcqRel, Relaxed, |p| up(p)?.checked_add(l.size()).filter(|&n| n <= 512))
-            // SAFETY: الشريحة ضمن 512B ومحاذاة <= 16B مع repr(C) عند الإزاحة 0.
-            .ok().and_then(up).map_or(null_mut(), |at| unsafe { self.0.get().cast::<u8>().add(at) })
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let align = layout.align();
+        if align > MAX_ALIGN {
+            return null_mut();
+        }
+        let size = layout.size();
+        let reserved = self.1.try_update(Ordering::AcqRel, Ordering::Relaxed, |cursor| {
+            let aligned_offset = cursor.checked_next_multiple_of(align)?;
+            let next_cursor = aligned_offset.checked_add(size)?;
+            if next_cursor <= ARENA_CAPACITY {
+                Some(next_cursor)
+            } else {
+                None
+            }
+        });
+        let Ok(previous_cursor) = reserved else {
+            return null_mut();
+        };
+        let Some(aligned_offset) = previous_cursor.checked_next_multiple_of(align) else {
+            return null_mut();
+        };
+        // SAFETY: الشريحة ضمن `ARENA_CAPACITY` وبمحاذاة <= 16B مع `repr(C)` عند الإزاحة 0.
+        unsafe { self.0.get().cast::<u8>().add(aligned_offset) }
     }
-    unsafe fn dealloc(&self, _: *mut u8, _: Layout) {
+
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
+        // المخصّص الخطّي (Bump Allocator) لا يحرّر الكتل الفردية.
     }
 }
 ```
 
-**كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` المخزن عند الإزاحة `0` بمحاذاة `16` بايت، وتحجز `try_update` شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add`، ثم تشتق المؤشّر من `self.0.get().cast::<u8>().add(at)` أو تعيد `null_mut()` عند الامتلاء.
+**كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` المخزن عند الإزاحة `0` بمحاذاة `16` بايت، وترفض الدالة فورًا أي محاذاة تتجاوز `MAX_ALIGN` قبل الدخول في `try_update`، ثم تحجز شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add` وتشتق المؤشّر من `self.0.get().cast::<u8>().add(aligned_offset)` أو تعيد `null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نهيّئ `BumpAlloc::new()` (مع `unsafe impl Sync`) ونستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 

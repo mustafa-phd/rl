@@ -109,21 +109,39 @@ fn close_twice(fd: OwnedFd) {
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syscall {
-    Read, Write, Exit,
-    OpenAt, Execve, Socket,
+    Read,
+    Write,
+    Exit,
+    OpenAt,
+    Execve,
+    Socket,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxError {
+    SyscallDenied(Syscall),
+}
+
 pub struct SandboxPolicy {
-    pub ok: &'static [Syscall],
+    pub allowed: &'static [Syscall],
 }
+
 impl SandboxPolicy {
-    pub const WORKER_STRICT: Self = Self { ok: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
-    pub fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.ok.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
+    pub const WORKER_STRICT: Self = Self {
+        allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
+    };
+
+    pub fn check(&self, call: Syscall) -> Result<(), SandboxError> {
+        if self.allowed.contains(&call) {
+            Ok(())
+        } else {
+            Err(SandboxError::SyscallDenied(call))
+        }
     }
 }
 ```
 
-**كيف تفرض `WORKER_STRICT` سياسة المنع الافتراضي بصفر تخصيص؟** يُثبَّت الثابت `WORKER_STRICT` في `.rodata` بثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`)، فترفض `check` أي استدعاء خارجها برسالة الحظر `EPERM / SIGSYS`.
+**كيف تفرض `WORKER_STRICT` سياسة المنع الافتراضي بصفر تخصيص؟** يُثبَّت الثابت `WORKER_STRICT` في `.rodata` بثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`)، فترفض `check` أي استدعاء خارجها بخطأ النطاق `SandboxError::SyscallDenied(call)` (الذي يقابل `EPERM` أو `SIGSYS` في النواة).
 
 ### ب) اختبار حظر `OpenAt` و`Execve` و`Socket` عبر `SandboxPolicy::WORKER_STRICT`
 
@@ -134,22 +152,45 @@ impl SandboxPolicy {
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall {
-    Read, Write, Exit, OpenAt, Execve, Socket,
+    Read,
+    Write,
+    Exit,
+    OpenAt,
+    Execve,
+    Socket,
 }
-struct SandboxPolicy { ok: &'static [Syscall] }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SandboxError {
+    SyscallDenied(Syscall),
+}
+
+struct SandboxPolicy {
+    allowed: &'static [Syscall],
+}
+
 impl SandboxPolicy {
-    const WORKER_STRICT: Self = Self { ok: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
-    fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.ok.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
+    const WORKER_STRICT: Self = Self {
+        allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
+    };
+
+    fn check(&self, call: Syscall) -> Result<(), SandboxError> {
+        if self.allowed.contains(&call) {
+            Ok(())
+        } else {
+            Err(SandboxError::SyscallDenied(call))
+        }
     }
 }
+
 let policy = SandboxPolicy::WORKER_STRICT;
-assert!(policy.check(Syscall::OpenAt).is_err() && policy.check(Syscall::Socket).is_err());
+assert_eq!(policy.check(Syscall::OpenAt), Err(SandboxError::SyscallDenied(Syscall::OpenAt)));
+assert_eq!(policy.check(Syscall::Socket), Err(SandboxError::SyscallDenied(Syscall::Socket)));
 println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
-// Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
+// Read=Ok(()) | Execve=Err(SyscallDenied(Execve))
 ```
 
-**ماذا يثبت هذا الاختبار قبل تفعيل النواة؟** يؤكّد استدعاء `SandboxPolicy::WORKER_STRICT.check(...)` تمرير `Read` وحظر `OpenAt` و`Socket` و`Execve` برسالة `EPERM / SIGSYS`.
+**ماذا يثبت هذا الاختبار قبل تفعيل النواة؟** يؤكّد استدعاء `SandboxPolicy::WORKER_STRICT.check(...)` تمرير `Read` وحظر `OpenAt` و`Socket` و`Execve` بمتغيّر الخطأ `SandboxError::SyscallDenied(...)`.
 
 ---
 

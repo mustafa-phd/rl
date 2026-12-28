@@ -310,16 +310,17 @@ println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
 
 ## تحدي
 
-اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64` تعكس ترتيب بايتات `x` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `n` بت عبر `rotate_right(n)`، وتحقّق من أن `0x0102_0304_0506_0708` عند `n = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
+اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(value: u64, shift: u32) -> u64` تغلّف جسمها بـ `std::panic::catch_unwind` (مع قيمة تراجع آمنة `0`) وتعكس ترتيب بايتات `value` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `shift` بت عبر `rotate_right(shift)`، وتحقّق من أن `0x0102_0304_0506_0708` عند `shift = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-// SAFETY: اسم الرمز `bswap_and_rotr64` فريد ولا يتصادم مع رموز الرابط.
+// SAFETY: اسم الرمز `bswap_and_rotr64` فريد ولا يتصادم مع رموز الرابط،
+// ويمنع `catch_unwind` تسرّب أي `panic` عبر حدود `extern "C"`.
 #[unsafe(no_mangle)]
-pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64 {
-    x.swap_bytes().rotate_right(n)
+pub extern "C" fn bswap_and_rotr64(value: u64, shift: u32) -> u64 {
+    std::panic::catch_unwind(|| value.swap_bytes().rotate_right(shift)).unwrap_or(0)
 }
 
 assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 0), 0x0807_0605_0403_0201);
@@ -328,7 +329,7 @@ println!("bswap_and_rotr64 ABI verified");
 // bswap_and_rotr64 ABI verified
 ```
 
-**كيف يختبر هذا المقتطف واجهة C وعكس البايتات؟** تصدّر `#[unsafe(no_mangle)] pub extern "C"` الرمز بواجهة C القياسية، وتعكس `swap_bytes()` ترتيب البايتات قبل `rotate_right(n)`، بينما تتحقّق `assert_eq!` من العكس وحده (`n = 0`) ومن الجمع بين العكس والتدوير بـ `8` بتات.
+**كيف يختبر هذا المقتطف واجهة C وعكس البايتات بأمان؟** تصدّر `#[unsafe(no_mangle)] pub extern "C"` الرمز بواجهة C القياسية وتغلّف الجسم بـ `std::panic::catch_unwind(...).unwrap_or(0)` التزامًا بقاعدة منع فك المكدس عبر حدود FFI حتى عند تعديل الجسم مستقبلًا، ثم تعكس `swap_bytes()` ترتيب البايتات قبل `rotate_right(shift)` وتتحقّق `assert_eq!` من الحالتين `shift = 0` و`shift = 8`.
 
 </details>
 
@@ -343,7 +344,7 @@ println!("bswap_and_rotr64 ABI verified");
 - **تشويه الرموز (`Symbol Mangling`):** يضيف المترجم معلومات النوع والوحدة إلى اسم الدالة منعًا لتصادم الأسماء عند الربط:
   - **صيغة `v0`** (الافتراضية في **`rustc 1.97+`**، `-C symbol-mangling-version=v0`، RFC 2603) تبدأ بالبادئة **`_R`** متبوعةً بوسم المسار (`_RNv` للعناصر العادية، `_RINv` للدوال العامة، `_RNC` للإغلاقات) وتُرمّز المعاملات العامة بدقة بلا غموض، ويفكّ `objdump -dC` الحديث و`rustfilt` وGhidra تشويهها.
   - **صيغة `legacy`** (الافتراضية تاريخيًا حتى `rustc 1.96`) تنتج أسماء بصيغة `_ZN...17h<16-hex-hash>E`.
-  - **إيجابيات كاذبة في `classify_rust_symbol`:** فحص `symbol.starts_with("_R")` وحده يصنّف رموز C مثل `_READ` و`_RESET` خطأً كـ `v0`، لذا افحص وسوم جذر `v0` الصالحة بعد `_R` (`_RN`، `_RI`، `_RC`) قبل التفويض إلى `rustfilt` أو `rustc-demangle` (انظر مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)).
+  - **إيجابيات كاذبة في `classify_rust_symbol`:** فحص `symbol.starts_with("_R")` وحده يصنّف رموز C مثل `_READ` و`_RESET` خطأً كـ `v0`، لذا افحص وسوم جذر `v0` الصالحة بعد `_R` (`_RN`، `_RI`، `_RC`) قبل التفويض إلى `rustfilt` أو `rustc-demangle` (انظر مختبر [`ex-11-hardening` (`symbol_and_vtable.rs`)](../exercises/ex-11-hardening/src/symbol_and_vtable.rs)).
   - **التطبيق المرجعي في المستوى 11:** توفّر [`examples/level-11-security/src/abi.rs`](../examples/level-11-security/src/abi.rs) (المُصدَّرة عبر [`examples/level-11-security/src/lib.rs`](../examples/level-11-security/src/lib.rs)) تصنيف `ManglingScheme` (`classify_rust_symbol`) وفك ترويسة `VtableHeader` (`parse_vtable_header`).
 - **بصمة `core::panicking::panic_bounds_check`:** كل فهرسة `slice[i]` لم يثبت LLVM سلامتها تولّد مقارنة `cmp i, len; jae .Lpanic` تقفز لكتلة باردة تمرّر هيكل `core::panic::Location` (اسم الملف والسطر والعمود). البحث عنها في Ghidra يدلّك فورًا على حلقات معالجة المخازن.
 

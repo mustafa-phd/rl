@@ -72,24 +72,36 @@ assert_eq!(parse_slot(4, 4), None);
 | النمط | التوقيع | أين يُحفظ الإثبات؟ | النتيجة الهندسية |
 | --- | --- | --- | --- |
 | **التحقق فقط (`Validate`)** | `fn is_valid_token(raw: &str) -> bool` | يُرمى فورًا بعد `if`! | كل دالة لاحقة تستقبل `&str` خامًا |
-| **التحليل إلى نوع (`Parse`)** | `fn parse_token(raw: &str) -> Result<ApiToken, &str>` | مُدمج داخل النوع `ApiToken` | تستحيل تمرير بيانات غير محلَّلة إلى النواة |
+| **التحليل إلى نوع (`Parse`)** | `fn parse_token(raw: &str) -> Result<ApiToken, TokenError>` | مُدمج داخل النوع `ApiToken` | تستحيل تمرير بيانات غير محلَّلة إلى النواة |
 
 ```rust
 mod auth {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TokenError {
+        InvalidPrefix,
+        InvalidBody,
+    }
+
     pub struct ApiToken(String); // يضمن البادئة "tok_" وطول 12 محرفًا ASCII فقط
+
     impl ApiToken {
-        pub fn parse(raw: &str) -> Result<Self, &'static str> {
-            let b = raw.strip_prefix("tok_").ok_or("bad_prefix")?;
-            let ok = b.len() == 8 && b.bytes().all(|c| c.is_ascii_alphanumeric());
-            ok.then(|| Self(raw.to_owned())).ok_or("bad_body")
+        pub fn parse(raw: &str) -> Result<Self, TokenError> {
+            let body = raw.strip_prefix("tok_").ok_or(TokenError::InvalidPrefix)?;
+            let is_valid = body.len() == 8 && body.bytes().all(|byte| byte.is_ascii_alphanumeric());
+            if !is_valid {
+                return Err(TokenError::InvalidBody);
+            }
+            Ok(Self(raw.to_owned()))
         }
+
         pub fn key_id(&self) -> &str {
             &self.0[4..8]
         }
     }
 }
-assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some("bad_prefix"));
-assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").unwrap().key_id(), "9f2a");
+
+assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some(auth::TokenError::InvalidPrefix));
+assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").expect("valid token").key_id(), "9f2a");
 ```
 
 **لماذا تأمن `key_id()` من `panic!` عند التقطيع `&self.0[4..8]`؟** لأن إخفاء الحقل داخل `mod auth` يجعل `ApiToken::parse` البوابة الوحيدة للبناء، فتُثبت البادئة والطول وترميز ASCII مرةً واحدةً ويحمل النوع هذا الضمان لكل مستدعٍ لاحق.
@@ -415,14 +427,23 @@ pub mod handshake {
 // [خارجي: يتطلب حزمة level-12-verification (انظر examples/level-12-verification/src/handshake.rs)]
 use level_12_verification::handshake::{Authenticated, HandshakeVerifier, Session};
 
-fn main() -> Result<(), &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandshakeDemoError {
+    ZeroTagAccepted,
+    ValidTagRejected,
+}
+
+fn main() -> Result<(), HandshakeDemoError> {
     let verifier = HandshakeVerifier::new([0x42u8; 32]); // مفتاح سرّي خاص مملوك للخادم
-    let hs = Session::start(42, 9001);
-    let hs = hs.try_authenticate(&[0u8; 32], &verifier).err().ok_or("zero tag accepted")?;
+    let session = Session::start(42, 9001);
+    let session = session
+        .try_authenticate(&[0u8; 32], &verifier)
+        .err()
+        .ok_or(HandshakeDemoError::ZeroTagAccepted)?;
     let valid_tag = verifier.compute_tag(42, 9001);
-    let authed: Session<Authenticated> = hs
+    let authed: Session<Authenticated> = session
         .try_authenticate(valid_tag.as_slice(), &verifier)
-        .map_err(|_| "valid tag rejected")?;
+        .map_err(|_| HandshakeDemoError::ValidTagRejected)?;
     assert_eq!(authed.authenticated_ids(), (42, 9001));
     Ok(())
 }

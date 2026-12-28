@@ -67,30 +67,34 @@ assert!(lo <= mid && mid < hi);
 // [أداة: يتطلب مدقّق Verus (verus-lang) فوق محرك Z3]
 use vstd::prelude::*;
 verus! {
-    fn max_slice(s: &[u64]) -> (res: u64)
+    fn max_slice(slice: &[u64]) -> (res: u64)
         requires
-            s.len() > 0,                                     // شرط مسبق: ليست فارغة
+            slice.len() > 0,                                         // شرط مسبق: ليست فارغة
         ensures
-            forall|i: int| 0 <= i < s.len() ==> res >= s[i], // res >= كل عنصر
-            exists|i: int| 0 <= i < s.len() && res == s[i],  // الانتماء: res عنصر في s
+            forall|i: int| 0 <= i < slice.len() ==> res >= slice[i], // res >= كل عنصر
+            exists|i: int| 0 <= i < slice.len() && res == slice[i],  // الانتماء: res في الشريحة
     // ... جسم الحلقة المبرهَن في الشريحة التالية
 }
 ```
 
-**لماذا نحتاج `exists` بجانب `forall`؟** يضمن `requires s.len() > 0` أمان الوصول إلى `s[0]`، بينما يغلق `exists` ثغرة **العقد الناقص (`Underspecification`)** التي كانت ستسمح لدالة معطوبة بإرجاع `u64::MAX` دائمًا! والآن نكتب جسم الحلقة لـ `max_slice` نفسها مع ثابت الحلقة `invariant` ومقياس التوقف `decreases`:
+**لماذا نحتاج `exists` بجانب `forall`؟** يضمن `requires slice.len() > 0` أمان الوصول إلى `slice[0]`، بينما يغلق `exists` ثغرة **العقد الناقص (`Underspecification`)** التي كانت ستسمح لدالة معطوبة بإرجاع `u64::MAX` دائمًا! والآن نكتب جسم الحلقة لـ `max_slice` نفسها مع ثابت الحلقة `invariant` ومقياس التوقف `decreases`:
 
 ```rust
 // [أداة: يتطلب مدقّق Verus — تكملة جسم max_slice أعلاه]
 verus! {
-    fn max_slice(s: &[u64]) -> u64 {
-        let mut best = s[0];
+    fn max_slice(slice: &[u64]) -> u64 {
+        let mut best = slice[0];
         let mut idx = 1;
-        while idx < s.len()
-            invariant 1 <= idx <= s.len(), forall|j: int| 0 <= j < idx ==> best >= s[j],
-                exists|j: int| 0 <= j < idx && best == s[j], decreases s.len() - idx,
+        while idx < slice.len()
+            invariant
+                1 <= idx <= slice.len(),
+                forall|j: int| 0 <= j < idx ==> best >= slice[j],
+                exists|j: int| 0 <= j < idx && best == slice[j],
+            decreases
+                slice.len() - idx,
         {
-            if s[idx] > best {
-                best = s[idx];
+            if slice[idx] > best {
+                best = slice[idx];
             }
             idx += 1;
         }
@@ -99,7 +103,7 @@ verus! {
 }
 ```
 
-**كيف يُغلق الاستقراء البرهان لأي طول؟** عند الدخول (`idx == 1`) يتحقق `invariant` تلقائيًا على `s[0..1]` بفضل `s.len() > 0`، وتُحافظ كل دورة عليه مع تناقص `s.len() - idx` بصرامة؛ وعند الخروج (`idx == s.len()`) يتطابق الثابت تمامًا مع شرطي `ensures` أعلاه فيثبت Z3 الصحة إلى ما لا نهاية.
+**كيف يُغلق الاستقراء البرهان لأي طول؟** عند الدخول (`idx == 1`) يتحقق `invariant` تلقائيًا على `slice[0..1]` بفضل `slice.len() > 0`، وتُحافظ كل دورة عليه مع تناقص `slice.len() - idx` بصرامة؛ وعند الخروج (`idx == slice.len()`) يتطابق الثابت تمامًا مع شرطي `ensures` أعلاه فيثبت Z3 الصحة إلى ما لا نهاية.
 
 - **حزمة مرجعية جاهزة:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) اختبارات `proptest` وحزم Kani في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) و [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs) و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
 - **مواصفات استنتاجية وسكربت موحّد:** راجع [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ Verus و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ Creusot وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
@@ -194,25 +198,30 @@ println!("terminated in {steps} steps");
 
 ## تحدي
 
-اكتب دالة `linear_max(s: &[u64]) -> Option<u64>` مع تعليقات واضحة تحدد `requires` و `invariant` (الحد الأعلى والانتماء) و `ensures` (`forall` و `exists`)، وتحقق أن النتيجة `>=` كل عنصر وتنتمي فعلًا للشريحة.
+اكتب دالة `linear_max(slice: &[u64]) -> Option<u64>` مع تعليقات واضحة تحدد `requires` و `invariant` (الحد الأعلى والانتماء) و `ensures` (`forall` و `exists`)، وتحقق أن النتيجة `>=` كل عنصر وتنتمي فعلًا للشريحة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-// requires: لا شروط مسبقة | ensures: Some(m) ==> (exists i. s[i]==m) && (forall i. m>=s[i])
-fn linear_max(s: &[u64]) -> Option<u64> {
-    let (&first, rest) = s.split_first()?;
+// requires: لا شروط مسبقة
+// ensures: Some(v) ==> (exists i. slice[i] == v) && (forall i. v >= slice[i])
+fn linear_max(slice: &[u64]) -> Option<u64> {
+    let (&first, rest) = slice.split_first()?;
     let mut best = first;
-    // invariant: (forall j < idx. best >= s[j]) && (exists j < idx. best == s[j])
-    rest.iter().for_each(|&x| best = best.max(x));
+    // invariant: (forall j < idx. best >= slice[j]) && (exists j < idx. best == slice[j])
+    for &item in rest {
+        best = best.max(item);
+    }
     Some(best)
 }
+
 assert_eq!(linear_max(&[]), None);
 let data = [4, 99, 12, 99, 3];
-let m = linear_max(&data).unwrap();
-assert!(data.contains(&m) && data.iter().all(|&x| m >= x));
-println!("max={m} contract verified");
+let max_value = linear_max(&data).expect("non-empty slice");
+assert!(data.contains(&max_value));
+assert!(data.iter().all(|&item| max_value >= item));
+println!("max={max_value} contract verified");
 // max=99 contract verified
 ```
 
@@ -333,20 +342,41 @@ pub mod ring_buffer {
 ```rust
 // [أداة: يتطلب Verus — لمّة عدم التصادم في formal/verus_ring_buffer.rs]
 verus! {
-proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
-    requires self.well_formed(), self.len < self.cap, 0 <= i < self.len as int,
-    ensures self.slot_index(i) != self.slot_index(self.len as int), {
-    let a = self.head as int + i;
-    let b = self.head as int + self.len as int;
-    let c = self.cap as int;
-    assert(0 <= a < b < 2 * c && b - a < c);
-    assert(a % c != b % c) by (nonlinear_arith)
-        requires 0 <= a < b < 2 * c, b - a < c;
+proof fn lemma_tail_distinct_from_live_slots(&self, index: int)
+    requires
+        self.well_formed(),
+        self.len < self.cap,
+        0 <= index < self.len as int,
+    ensures
+        self.slot_index(index) != self.slot_index(self.len as int),
+{
+    let head = self.head as int;
+    let cap = self.cap as int;
+    let len = self.len as int;
+    assert(0 <= index < len < cap);
+    assert(0 < len - index < cap);
+    if head + index < cap && head + len < cap {
+        assert((head + index) % cap == head + index) by (nonlinear_arith)
+            requires 0 <= head + index < cap;
+        assert((head + len) % cap == head + len) by (nonlinear_arith)
+            requires 0 <= head + len < cap;
+    } else if head + index < cap && head + len >= cap {
+        assert((head + index) % cap == head + index) by (nonlinear_arith)
+            requires 0 <= head + index < cap;
+        assert((head + len) % cap == head + len - cap) by (nonlinear_arith)
+            requires cap <= head + len < 2 * cap;
+        assert(head + len - cap < head + index);
+    } else {
+        assert((head + index) % cap == head + index - cap) by (nonlinear_arith)
+            requires cap <= head + index < 2 * cap;
+        assert((head + len) % cap == head + len - cap) by (nonlinear_arith)
+            requires cap <= head + len < 2 * cap;
+    }
 }
 }
 ```
 
-**لماذا نستخدم `by (nonlinear_arith)`؟** لأن الحساب المعياري `% c` غير خطّي على محرّكات SMT؛ فتثبيت المتراجحة `0 <= a < b < 2 * c && b - a < c` أولًا ثم عزل القسمة المعيارية داخل `by (nonlinear_arith)` يُمكّن Z3 من إثبات عدم التصادم بسرعة وحتمية.
+**لماذا نفكّك الحساب المعياري إلى ثلاث حالات مع `by (nonlinear_arith)`؟** لأن المعامل `% cap` غير خطّي على محرّكات SMT؛ فعزل الحالات الثلاث (كلا الفهرسين قبل الالتفاف، أو الذيل فقط بعد الالتفاف، أو كلاهما بعد الالتفاف) يُحوّل كل باقي قسمة إلى طرح خطّي بسيط يثبته Z3 بسرعة وحتمية.
 
 بعد برهان عدم التصادم في اللمّة السابقة، ننتقل إلى الدالة التنفيذية `allocate_seq` التي تخصّص رقم تسلسل رتيبًا (`next_seq`).
 
