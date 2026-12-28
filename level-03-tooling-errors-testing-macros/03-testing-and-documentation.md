@@ -30,10 +30,7 @@ impl Clock for FakeClock {
 assert!(!is_expired(100, &FakeClock(99)) && is_expired(100, &FakeClock(100)));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقبل `is_expired` أي ساعة تحقق `Clock` عبر `&dyn Clock`.
-2. في الاختبار نمرّر `FakeClock(99)` ثم `FakeClock(100)` لاختبار الحد الدقيق في ميكروثانية.
-3. نضع اختبارات الوحدة داخل الملف نفسه تحت `#[cfg(test)]` لتختبر الدوال الخاصة ولا تدخل ثنائي الإنتاج.
+تمرير الساعة خلف `&dyn Clock` يفصل منطق الانتهاء عن وقت النظام الحقيقي، فتتمكن الاختبارات من فحص الحد الدقيق (`99` قبل الانتهاء و`100` لحظة الانتهاء) عبر `FakeClock` في ميكروثانية وبحتمية كاملة، وعند وضع اختبارات الوحدة تحت `#[cfg(test)]` فإنها ترى الدوال الخاصة دون أن تدخل ثنائي الإنتاج.
 
 ## مثال عملي: تسجيل اختبارات الوحدة (`#[test]` و `#[cfg(test)]`)
 
@@ -60,9 +57,7 @@ fn token_expires_at_boundary() {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يتحقق الاختبار الأول `token_valid_before_boundary` من استمرار صلاحية الرمز عند `99` قبل الحد `100`، ويتحقق الثاني `token_expires_at_boundary` من انتهائها فور بلوغ `100` (`>=`).
-2. عند وضع هذين الاختبارين داخل `#[cfg(test)] mod tests` لا يُترجمان أبدًا في بناء `--release`.
+تثبت حالتا الاختبار `token_valid_before_boundary` و`token_expires_at_boundary` صحة شرط الحد (`>=`) عند النقطتين الحرجتين `99` و`100` معًا، وبوضعهما داخل `#[cfg(test)] mod tests` يبنيهما Cargo أثناء الاختبار فقط ويُقصيهما تمامًا عن بناء `--release`.
 
 ### خطأ قريب (Near-Miss): نسيان `use super::*;` داخل `mod tests`
 
@@ -114,9 +109,9 @@ assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
 assert_eq!(percent(1, 0), None);
 ````
 
-**ما يحدث خطوة خطوة:**
-1. يستخرج `cargo test --doc` كتلة الكود داخل `///` ويشغّلها كاختبار حقيقي يثبت حساب النسبة بأمان عبر التوسيع إلى `u128` ومنع القسمة على صفر بـ `checked_div`.
-2. ننتقل الآن إلى مثال `compile_fail` لإثبات منع البناء الحرفي لنوع بحقل خاص (`SessionToken`):
+يستخرج `cargo test --doc` الكتلة داخل تعليقات `///` ويشغّلها كاختبار فعلي يضمن بقاء التوثيق متزامنًا مع الكود، ويؤكّد ثبات الحساب عبر التوسيع إلى `u128` ومنع القسمة على صفر بـ `checked_div`.
+
+ننتقل الآن إلى مثال `compile_fail` لإثبات منع البناء الحرفي لنوع بحقل خاص (`SessionToken`):
 
 ````rust
 /// # إثبات منع البناء المباشر
@@ -136,9 +131,7 @@ impl SessionToken {
 assert_eq!(SessionToken::new("sec-token-1").unwrap().as_str(), "sec-token-1");
 ````
 
-**ما يحدث خطوة خطوة:**
-1. الحقل الداخلي لـ `SessionToken` خاص، لذا يفشل البناء المباشر في مثال `compile_fail` وينجح اختبار التوثيق.
-2. يُنشئ المستدعي القيمة عبر `SessionToken::new(...)` فقط، فيُرفض أي رمز أقصر من 8 أحرف بـ `None`.
+إبقاء الحقل الداخلي لـ `SessionToken` خاصًا يغلق باب البناء المباشر فيفشل مثال `compile_fail` كما هو مقصود وينجح اختبار التوثيق، فلا يُبنى الرمز إلا عبر بوابة `SessionToken::new(...)` التي ترفض أي قيمة أقصر من 8 أحرف بـ `None`.
 
 ---
 
@@ -153,13 +146,13 @@ assert_eq!(SessionToken::new("sec-token-1").unwrap().as_str(), "sec-token-1");
 ```rust,lib
 // src/lib.rs داخل حزمة billing
 pub fn apply_discount(price: u64, percent: u64) -> u64 {
-    price - (price * percent.min(100)) / 100
+    let clamped_percent = u128::from(percent.min(100));
+    let discount = ((u128::from(price) * clamped_percent) / 100) as u64;
+    price - discount
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُصدّر `pub fn apply_discount` الدالة كجزء من الواجهة العامة للحزمة `billing` لتصبح مرئية لملفات `tests/*.rs`.
-2. يثبّت `percent.min(100)` سقف الخصم عند `100%` لمنع فيضان الطرح عندما يتجاوز الخصم السعر الأصلي.
+تصدير `pub fn apply_discount` يجعلها جزءًا من الواجهة العامة المرئية لملفات `tests/*.rs`. وتحمي الدالة نفسها من نوعين من الفيضان معًا: يثبّت `percent.min(100)` سقف الخصم عند `100%` فلا يتجاوز `discount` السعر الأصلي (منع فيضان الطرح)، ويوسّع `u128::from(...)` الضرب الوسيط إلى 128 بتًا فلا يفيض حاصل الضرب حتى عند `price = u64::MAX`.
 
 ثم يستدعيها ملف اختبار التكامل `tests/billing_test.rs` كحزمة خارجية مستقلة:
 
@@ -176,12 +169,13 @@ fn applies_valid_discount() {
 fn caps_discount() {
     assert_eq!(apply_discount(common::sample_price(), 150), 0);
 }
+#[test]
+fn handles_max_price_without_overflow() {
+    assert_eq!(apply_discount(u64::MAX, 100), 0);
+}
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستورد `tests/billing_test.rs` الدالة `billing::apply_discount` تمامًا كما يستوردها أي مشروع خارجي.
-2. يستدعي `common::sample_price()` من `tests/common/mod.rs` بدل `tests/common.rs` حتى لا يترجمه Cargo كملف اختبار فارغ.
-3. يتحقّق الاختباران من الخصم العادي وتثبيت الحد الأقصى عند `100%` دون تجاوز السعر.
+يستورد `tests/billing_test.rs` الدالة `billing::apply_discount` كمستخدم خارجي حقيقي لا يرى سوى `pub`، ويستدعي `common::sample_price()` من `tests/common/mod.rs` بدل `tests/common.rs` حتى لا يعامله Cargo كملف اختبار مستقل؛ كما تغطي الاختبارات الثلاثة الخصم العادي، وتثبيت السقف عند `100%`، وحالة الحد الأقصى `u64::MAX` بلا فيضان.
 
 > **تطبيق عملي:** راجع [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`core_integration.rs`](../examples/level-03-core-lib/tests/core_integration.rs)، ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) و [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs).
 
@@ -223,9 +217,7 @@ let total = (rng.next_u64() % 1000) + 1;
 assert!(normalize_percent(rng.next_u64() % (total + 1), total).unwrap() <= 100);
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `normalize_percent` النسبة المئوية داخل `u128` لتجنّب الفيض، وتستخدم `checked_div` لإرجاع `None` عند القسمة على صفر.
-2. يولّد `SplitMix64(0xCAFE_BABE)` أرقامًا شبه عشوائية حتمية وقابلة لإعادة الإنتاج، فنختبر الثابت `result <= 100` لكل `part <= total` بدل قيمة يدوية واحدة.
+تعتمد `normalize_percent` على التوسيع إلى `u128` لتجنّب فيضان الضرب وعلى `checked_div` لإرجاع `None` عند القسمة على صفر، بينما يولّد `SplitMix64(0xCAFE_BABE)` مدخلات حتمية قابلة لإعادة الإنتاج تتحقّق من الثابت `result <= 100` لكل `part <= total` بدل الاكتفاء بقيمة يدوية واحدة.
 
 - **اختبار الطفرات (`Mutation Testing`):** يحقن عطلًا صغيرًا متعمدًا (**طفرة `Mutant`** مثل قلب `>=` إلى `>`)؛ فإذا لم يفشل أي اختبار فقد نجت الطفرة (`Survived`) مما يكشف ضعف التأكيدات:
 
@@ -243,9 +235,7 @@ assert!(is_unprivileged_port(8080) && mutant_port(8080));
 assert!(is_unprivileged_port(1024) && !mutant_port(1024));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. عند المنفذ `8080` تعيد كل من الدالة الأصلية `is_unprivileged_port` والطفرة `mutant_port` القيمة `true` فتنجو الطفرة ويكشف الاختبار قصوره.
-2. عند القيمة الحدّية `1024` تعيد الأصلية `true` بينما تعيد الطفرة `false`، فتُقتل الطفرة فورًا ويُثبت الاختبار حساسية التأكيدات للحدود.
+عند المنفذ `8080` تتفق الدالة الأصلية `is_unprivileged_port` مع الطفرة `mutant_port` على `true` فتنجو الطفرة ويكشف ذلك سطحية الاختبار؛ أما فحص القيمة الحدّية `1024` فيفرّق بينهما فورًا (`true` مقابل `false`) ويقتل الطفرة ليثبت دقة التأكيدات عند الحدود.
 
 ---
 
@@ -287,33 +277,32 @@ fn rejects_zero() {
 
 ## تحدي
 
-عرّف سمة `trait Store { fn get(&self, k: &str) -> Option<u32>; }`، واكتب دالة `get_or_zero(s: &dyn Store, k: &str) -> u32`، ثم اكتب اختبار وحدة (`#[test]`) يتحقق من وجود المفتاح وغيابه باستخدام `struct MemStore`.
+عرّف سمة `trait Store { fn get(&self, key: &str) -> Option<u32>; }`، واكتب دالة `get_or_zero(store: &dyn Store, key: &str) -> u32`، ثم اكتب اختبار وحدة (`#[test]`) يتحقق من وجود المفتاح وغيابه باستخدام `struct MemStore`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 trait Store {
-    fn get(&self, k: &str) -> Option<u32>;
+    fn get(&self, key: &str) -> Option<u32>;
 }
-fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
-    s.get(k).unwrap_or(0)
+fn get_or_zero(store: &dyn Store, key: &str) -> u32 {
+    store.get(key).unwrap_or(0)
 }
 struct MemStore;
 impl Store for MemStore {
-    fn get(&self, k: &str) -> Option<u32> {
-        (k == "hits").then_some(42)
+    fn get(&self, key: &str) -> Option<u32> {
+        (key == "hits").then_some(42)
     }
 }
 #[test]
 fn get_or_zero_handles_hit_and_miss() {
-    assert!(get_or_zero(&MemStore, "hits") == 42 && get_or_zero(&MemStore, "miss") == 0);
+    assert_eq!(get_or_zero(&MemStore, "hits"), 42);
+    assert_eq!(get_or_zero(&MemStore, "miss"), 0);
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفصل السمة `Store` منطق الاستعلام `get_or_zero` عن التخزين الحقيقي فتسمح بحقن البديل الوهمي `MemStore` عبر `&dyn Store` بدل قاعدة بيانات فعلية.
-2. يختبر `get_or_zero_handles_hit_and_miss` الدالة `get_or_zero(&MemStore, ...)` مباشرةً في حالتي وجود المفتاح `"hits"` (`42`) وغياب المفتاح `"miss"` (`0`).
+فصل الاستعلام خلف `&dyn Store` يتيح حقن البديل الخفيف `MemStore` بدل قاعدة بيانات حقيقية، فيختبر `get_or_zero_handles_hit_and_miss` حالتي وجود المفتاح `"hits"` (`42`) وغيابه `"miss"` (`0`) بحتمية كاملة.
 
 </details>
 

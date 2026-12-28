@@ -16,26 +16,30 @@
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-fn filter_log<R: BufRead, W: Write>(r: R, mut w: W, pat: &str) -> io::Result<usize> {
-    let mut n = 0;
-    for line in r.lines() {
+
+fn filter_log<R: BufRead, W: Write>(
+    reader: R,
+    mut writer: W,
+    pattern: &str,
+) -> io::Result<usize> {
+    let mut matched = 0;
+    for line in reader.lines() {
         let line = line?;
-        if line.contains(pat) {
-            writeln!(w, "{line}")?;
-            n += 1;
+        if line.contains(pattern) {
+            writeln!(writer, "{line}")?;
+            matched += 1;
         }
     }
-    w.flush().map(|()| n)
+    writer.flush().map(|()| matched)
 }
-let r = BufReader::new(&b"INFO ok\nERR disk\nERR net\n"[..]);
-println!("n={}", filter_log(r, BufWriter::new(Vec::new()), "ERR").unwrap());
-// n=2
+
+let reader = BufReader::new(&b"INFO ok\nERR disk\nERR net\n"[..]);
+let matched = filter_log(reader, BufWriter::new(Vec::new()), "ERR").unwrap();
+println!("matched={matched}");
+// matched=2
 ```
 
-**ما يحدث خطوة خطوة:**
-1. **`io::Result<usize>`** هو اسم بديل لـ `Result<usize, io::Error>` يسمح بنشر أخطاء القراءة عبر `let line = line?;` وأخطاء الكتابة عبر `writeln!` دون إسقاط أي خطأ بصمت.
-2. **`&b"..."[..]`** يحوّل مرجع المصفوفة `&[u8; N]` إلى شريحة `&[u8]` تطبّق `Read`، فيغلّفها `BufReader::new`.
-3. **`w.flush().map(|()| n)`** يفرّغ مخزن `BufWriter` قبل الخروج ويلتقط أي خطأ كتابة بدل تجاهله الصامت في `Drop`.
+اعتماد `io::Result<usize>` ينشر أخطاء القراءة والكتابة عبر `?` دون إسقاط أي خطأ بصمت، بينما يحوّل `&b"..."[..]` المصفوفة الثابتة إلى شريحة `&[u8]` تقبلها `BufReader::new`. والأهم أن `writer.flush().map(|()| matched)` يفرّغ مخزن `BufWriter` صراحةً لالتقاط أي خطأ كتابة بدل تجاهله الصامت داخل `Drop`.
 
 ### خطأ قريب: تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
 
@@ -64,42 +68,45 @@ let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_byte
 
 ```rust,lib
 use std::io::{self, BufRead, Write};
-pub fn filter_zero_alloc<R: BufRead, W: Write>(mut r: R, mut w: W, q: &str) -> io::Result<usize> {
+
+pub fn filter_zero_alloc<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    query: &str,
+) -> io::Result<usize> {
     let mut buf = String::new();
     let mut count = 0;
-    while r.read_line(&mut buf)? > 0 {
+    while reader.read_line(&mut buf)? > 0 {
         let line = buf.strip_suffix('\n').unwrap_or(&buf);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.contains(q) {
-            writeln!(w, "{line}")?;
+        if line.contains(query) {
+            writeln!(writer, "{line}")?;
             count += 1;
         }
         buf.clear(); // يصفّر الطول ويحتفظ بالسعة (capacity) دون تخصيص جديد!
     }
-    w.flush().map(|()| count)
+    writer.flush().map(|()| count)
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. **`strip_suffix('\n')` ثم `strip_suffix('\r')`** يجرّد نهاية سطر واحدة بدقة (سواء كانت `\n` في Unix أو `\r\n` في Windows) دون ابتلاع فواصل إضافية تفتح باب `Log Injection`.
-2. **`buf.clear()`** يصفّر الطول مع إبقاء السعة محجوزة، فتتوقف التخصيصات تمامًا بعد أطول سطر.
+تجريد `'\n'` ثم `'\r'` بـ `strip_suffix` يزيل نهاية سطر واحدة بدقة (سواء كانت Unix أو Windows) دون ابتلاع فواصل إضافية، بينما يصفّر `buf.clear()` الطول مع إبقاء السعة محجوزة فتتوقف التخصيصات تمامًا بعد أطول سطر.
 
-وللسجلات الخام غير الموثوقة (لمنع هجمات حجب الخدمة باستنزاف الذاكرة `OOM DoS`)، قيّد القراءة بـ `(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf)` (الزيادة `+ 2` تسمح بـ `\r\n` في سطر بطول `max` بالضبط):
+وللسجلات الخام غير الموثوقة (لمنع هجمات حجب الخدمة باستنزاف الذاكرة `OOM DoS`)، قيّد القراءة بـ `(&mut reader).take((max_len + 2) as u64).read_until(b'\n', &mut buf)` (الزيادة `+ 2` تسمح بـ `\r\n` في سطر بطول `max_len` بالضبط):
 
 ```rust
 use std::io::{BufRead, BufReader, Read};
 
-let mut r = BufReader::new(&b"12345\r\n"[..]);
+let mut reader = BufReader::new(&b"12345\r\n"[..]);
 let mut buf = Vec::new();
-let max = 5;
-(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf).unwrap();
-let line = buf.strip_suffix(b"\n").map_or(buf.as_slice(), |s| s.strip_suffix(b"\r").unwrap_or(s));
-assert!(line.len() <= max && line == b"12345");
+let max_len = 5;
+(&mut reader).take((max_len + 2) as u64).read_until(b'\n', &mut buf).unwrap();
+let line = buf
+    .strip_suffix(b"\n")
+    .map_or(buf.as_slice(), |trimmed| trimmed.strip_suffix(b"\r").unwrap_or(trimmed));
+assert!(line.len() <= max_len && line == b"12345");
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يقيّد `(&mut r).take((max + 2) as u64)` القراءة بـ `7` بايتات كحد أقصى (5 بايتات للمحتوى + `\r\n`) لمنع استنزاف الذاكرة (`OOM DoS`) عند غياب السطر الجديد.
-2. يجرّد `strip_suffix(b"\n")` ثم `strip_suffix(b"\r")` نهاية السطر بدقة ويتحقق أن طول `line` لا يتجاوز `max`.
+تقييد القراءة عبر `(&mut reader).take((max_len + 2) as u64)` يفرض سقفًا صارمًا (`7` بايتات للمحتوى و`\r\n`) يمنع استنزاف الذاكرة (`OOM DoS`) إذا خلا التدفق من سطر جديد، ثم يؤكّد تجريد نهاية السطر أن طول `line` لا يتجاوز `max_len`.
 
 بالمقابل، انتبه لخطأ نسيان `buf.clear()` في حلقة `read_line`:
 
@@ -148,9 +155,7 @@ fn bounded_io_primitives_demo() {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقرأ **`for_each_bounded_line`** كل سطر بسقف `max_line_bytes` وتجرّد `\n` و `\r\n` فقط دون إسقاط `\r` العاري عند `EOF`.
-2. تقرأ **`read_to_end_bounded`** تدفق `Read` حتى `max_bytes + 1` بايت على الأكثر ثم تفشل بإغلاق آمن (`InvalidData`) فور تجاوز السقف، وتُعاد استخدامها عبر `level-03-core-lib` و `level-04-tokio`.
+تفرض **`for_each_bounded_line`** سقف `max_line_bytes` وتجرّد `\n` و`\r\n` فقط دون إسقاط `\r` العاري عند `EOF`، بينما تتوقف **`read_to_end_bounded`** عند `max_bytes + 1` بايت وتفشل بإغلاق آمن (`InvalidData`) فور تجاوز السقف، وتُعاد استخدامها عبر `level-03-core-lib` و`level-04-tokio`.
 
 ---
 
@@ -185,10 +190,7 @@ assert_eq!(file_buf, b"AUDIT: login_ok\n");
 assert!(stdout_buf.is_empty());
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقبل `write_audit` أي كاتب عبر `&mut dyn Write` دون تقييد النوع وقت الترجمة.
-2. يُقرّر المتغير `write_to_file` وقت التشغيل أي مخزن يُمرَّر كـ `target`.
-3. تُكتب رسالة التدقيق إلى `file_buf` وحده ويبقى `stdout_buf` فارغًا.
+قبول `&mut dyn Write` في `write_audit` يؤجّل اختيار الوجهة إلى وقت التشغيل، فيقرّر `write_to_file` توجيه رسالة التدقيق إلى `file_buf` وحده مع بقاء `stdout_buf` فارغًا دون تكرار الشيفرة.
 
 ---
 
@@ -218,10 +220,7 @@ println!("exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").i
 // exit_ok=true | env_set=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. **`Command::new("true")`** يستدعي نظام التشغيل مباشرةً دون `sh -c`؛ ومع مدخلات المستخدم مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي لمنع حقن الوسيطات (`Argument Injection`).
-2. **`stdout`** يحمل JSON صافيًا جاهزًا لـ `| jq`، بينما **`stderr`** يحمل التحذيرات فقط، وتعيد الدالة **`ExitCode::SUCCESS`** (`0`).
-3. اقرأ الأسرار من **`std::env::var_os`** بدل وسيطات سطر الأوامر المكشوفة في `ps`.
+استدعاء **`Command::new("true")`** يخاطب نظام التشغيل مباشرةً دون `sh -c` (ومع مدخلات المستخدم مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي لمنع حقن الوسيطات)، بينما يحافظ فصل `stdout` الصافي عن تحذيرات `stderr` مع **`ExitCode::SUCCESS`** على سلامة الأنابيب مثل `| jq`، وتُقرأ الأسرار من **`std::env::var_os`** بدل وسيطات السطر المكشوفة في `ps`.
 
 بالمقابل، يفسد خلط التحذيرات مع `stdout` أدوات الأنابيب فورًا:
 
@@ -266,9 +265,7 @@ struct Report {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يولّد `#[derive(Parser)]` محلّل الوسيطات ورسائل `--help` و `--version` من حقول `Cli` مباشرةً.
-2. يفصل `#[derive(Serialize, Deserialize)]` تعريف `Report` عن صيغة التبادل، فتبدّل بين JSON و TOML و `postcard` دون تعديل الهيكل.
+يولّد `#[derive(Parser)]` محلّل الوسيطات ورسائل `--help` و`--version` مباشرةً من حقول `Cli`، بينما يفصل `#[derive(Serialize, Deserialize)]` بنية `Report` عن صيغة التبادل فتبدّل بين JSON وTOML و`postcard` دون المساس بالهيكل.
 
 ويُبيّن الجدول التالي الأداة الأنسب لكل مهمة إدخال وإخراج أو تبادل بيانات:
 
@@ -330,9 +327,7 @@ let big = vec![b'x'; 256 * 1024]; // أكبر من أنبوب 64 KiB — بلا 
 assert_eq!(feed_cat_via_file(&big).unwrap().len(), big.len());
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تنشئ `create_unique_temp_file` ملفًا مؤقتًا جديدًا حصريًا عبر `create_new(true)` مع معرّف فريد (`pid` + طابع نانوثانية + عدّاد محاولات)، فتتجنّب الكتابة فوق ملف موجود أو سباق الروابط الرمزية في المجلد المؤقت.
-2. تكتب `feed_cat_via_file` الحمولة الكبيرة (`256 KiB`) وتعيد المؤشر إلى البداية بـ `seek(SeekFrom::Start(0))`، ثم تمرّر الملف إلى مدخل `cat` عبر `Stdio::from(file)` وتحذفه فورًا بعد التقاط المخرجات.
+إنشاء ملف مؤقت حصري بـ `create_new(true)` مع معرّف فريد (`pid` + طابع نانوثانية + عدّاد محاولات) يمنع التصادم وسباقات الروابط الرمزية في المجلد المؤقت؛ وبكتابة الحمولة الكبيرة (`256 KiB`) فيه وإرجاع المؤشر بـ `seek(SeekFrom::Start(0))` ثم تمريره عبر `Stdio::from(file)` نتجاوز سقف أنبوب النواة (`64 KiB`) بلا `Deadlock` ونحذف الملف فور التقاط المخرجات.
 
 - **معالجة `BrokenPipe` (إشارة انقطاع الأنبوب `SIGPIPE`):** عند تمرير مخرجاتك إلى `| head -n 5`، ينهار `println!` بـ `panic!`. اكتب عبر `writeln!(stdout.lock(), ...)` وعالج `io::ErrorKind::BrokenPipe` بالخروج النظيف بـ `ExitCode::SUCCESS`.
 - **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفًا حرجًا بـ `fs::write` مباشرةً؛ اكتب في ملف مؤقت في نفس المجلد، استدعِ `flush()` و `sync_all()`، بدّله بـ `fs::rename`، ثم استدعِ `sync_all()` على المجلد الأب.
@@ -392,14 +387,12 @@ fn count_non_empty<R: BufRead>(reader: R) -> io::Result<usize> {
     Ok(count)
 }
 let sample = b"a\n  \nb\n\nc\n";
-let n = count_non_empty(BufReader::new(&sample[..])).unwrap();
-println!("non_empty={n}");
+let non_empty = count_non_empty(BufReader::new(&sample[..])).unwrap();
+println!("non_empty={non_empty}");
 // non_empty=3
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقرأ `count_non_empty` التدفق سطرًا بسطر عبر `reader.lines()` دون تحميل الملف كاملًا في الذاكرة وتعدّ الأسطر غير الفارغة بعد `trim()`.
-2. نختبرها على عيّنة `BufReader` تحتوي أسطرًا فارغة ومسافات بيضاء فتعيد `3`.
+تقرأ `count_non_empty` التدفق سطرًا بسطر عبر `reader.lines()` دون تحميل الملف كاملًا في الذاكرة، وتتجاهل الأسطر الفارغة أو المحتوية على مسافات فقط بعد `trim()` لتعيد `3` على العيّنة المختبرة.
 
 </details>
 

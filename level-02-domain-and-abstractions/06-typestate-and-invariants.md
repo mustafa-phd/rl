@@ -29,10 +29,7 @@ println!("invalid={:?}, port={}", ValidPort::new(80), port.get());
 // invalid=None, port=8080
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعيد `(p >= 1024).then_some(Self(p))` قيمة `Some` عند تحقق الشرط و `None` عند فشله.
-2. ببقاء حقل `u16` خاصًا داخل الوحدة، لا يمكن إنشاء `ValidPort` إلا عبر `new` (*Parse, don't validate*).
-3. تضمن سمة **`#[repr(transparent)]`** أن حجم الغلاف وتخطيطه مطابقان تمامًا لـ `u16` دون أي بايت إضافي.
+تعيد `(p >= 1024).then_some(Self(p))` قيمة `Some` عند تحقق الشرط و `None` عند فشله. وببقاء حقل `u16` خاصًا داخل الوحدة، يستحيل إنشاء `ValidPort` إلا عبر `new` (*Parse, don't validate*)، وتضمن سمة **`#[repr(transparent)]`** أن حجم الغلاف وتخطيطه مطابقان تمامًا لـ `u16` دون أي بايت إضافي.
 
 ## 2. لبنات `Typestate` (علامات الحالة صفرية الحجم و `PhantomData<fn() -> State>`)
 
@@ -62,10 +59,7 @@ show_size::<deploy::Draft>();
 // size_of Draft = 0B
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُبقي `mod sealed` السمة الفائقة `sealed::Sealed` خاصةً داخل `mod deploy`؛ فتصبح `DeployState` مقفولةً على الحالات المعرّفة داخل الوحدة فقط.
-2. النوع الصفي ذو الحقل الخاص `pub struct Draft(());` حجمه `0` بايت ويمنع إنشاء `Draft(())` من خارج `mod deploy`.
-3. نربط معامل النوع `S` بهيكل الخطة عبر حقل صفري الحجم **`std::marker::PhantomData<fn() -> S>`** في المثال العملي التالي.
+تُبقي `mod sealed` السمة الفائقة `sealed::Sealed` خاصةً داخل `mod deploy`؛ فتصبح `DeployState` مقفولةً على الحالات المعرّفة داخل الوحدة وحدها. والنوع الصفي ذو الحقل الخاص `pub struct Draft(());` حجمه `0` بايت ويمنع إنشاء `Draft(())` من الخارج، وسنربط معامل النوع `S` بهيكل الخطة عبر **`std::marker::PhantomData<fn() -> S>`** في المثال التالي.
 
 ```text
   draft(svc)            approve(self)              archive(self)
@@ -84,7 +78,9 @@ show_size::<deploy::Draft>();
 
 ```rust
 mod release {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
@@ -93,17 +89,15 @@ mod release {
     pub fn approve(svc: &str) -> Plan<Approved> {
         Plan(svc.into(), std::marker::PhantomData)
     }
-    pub fn manifest(p: &Plan<Approved>) -> String {
-        format!("ok:{}", p.0)
+    pub fn manifest(plan: &Plan<Approved>) -> String {
+        format!("ok:{}", plan.0)
     }
 }
-println!("ready={}", release::manifest(&release::approve("edge-api"))); // ready=ok:edge-api
+println!("ready={}", release::manifest(&release::approve("edge-api")));
+// ready=ok:edge-api
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُغلق `mod release` و `mod sealed` السمة `State` وعلامة `Approved(())` بحيث يستحيل تزوير `Plan<Approved>` من خارج الوحدة.
-2. تُنشئ `approve` خطةً معتمدةً بحجم صفر بايت إضافي لعلامة الحالة `PhantomData<fn() -> S>`.
-3. تقبل `manifest` حصريًا `&Plan<Approved>` وتعيد `"ok:edge-api"`.
+تُغلق `mod release` و `mod sealed` السمة `State` وعلامة `Approved(())` بحيث يستحيل تزوير `Plan<Approved>` من خارج الوحدة؛ فتُنشئ `approve` خطةً معتمدةً بصفر بايت إضافي لعلامة الحالة `PhantomData<fn() -> S>`، ولا تقبل `manifest` إلا `&Plan<Approved>`.
 
 ### خطأ قريب (Near-Miss): استدعاء دالة حالة غير مفعّلة بعد
 
@@ -111,7 +105,9 @@ println!("ready={}", release::manifest(&release::approve("edge-api"))); // ready
 
 ```rust
 mod release {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Draft(());
     pub struct Approved(());
@@ -146,7 +142,9 @@ println!("{}", pending.manifest()); // ❌ E0599
 
 ```rust
 mod net {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Auth(());
     impl sealed::Sealed for Auth {}
@@ -155,16 +153,14 @@ mod net {
     pub fn connect() -> Conn<Auth> {
         Conn(std::marker::PhantomData)
     }
-    pub fn close(_: Conn<Auth>) {
+    pub fn close(_conn: Conn<Auth>) {
     }
 }
-let c = net::connect();
-let _ = (net::close(c), net::close(c)); // ❌ E0382
+let conn = net::connect();
+let _ = (net::close(conn), net::close(conn)); // ❌ E0382
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستهلك الاستدعاء الأول `net::close(c)` ملكية المقبض `c` بالكامل.
-2. يرفض المترجم الاستدعاء الثاني `net::close(c)` فورًا بالخطأ `E0382` لأن القيمة القديمة قد انتقلت ملكيتها.
+يستهلك الاستدعاء الأول `net::close(conn)` ملكية المقبض بالكامل، فيرفض المترجم الاستدعاء الثاني فورًا بالخطأ `E0382` لأن القيمة القديمة قد انتقلت ملكيتها ولا يمكن إعادة إغلاقها.
 
 ---
 
@@ -191,25 +187,26 @@ let _ = (net::close(c), net::close(c)); // ❌ E0382
 
 ```rust
 mod plan {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait Tag: sealed::Sealed {}
     impl sealed::Sealed for &str {}
     impl<T: sealed::Sealed> Tag for T {}
     pub struct CovariantPlan<T: Tag>(String, std::marker::PhantomData<fn() -> T>);
-    pub fn new<T: Tag>(s: &str) -> CovariantPlan<T> {
-        CovariantPlan(s.into(), Default::default())
+    pub fn new<T: Tag>(service: &str) -> CovariantPlan<T> {
+        CovariantPlan(service.into(), Default::default())
     }
-    pub fn label<'a>(p: CovariantPlan<&'a str>, loc: &'a str) -> String {
-        format!("{}@{loc}", p.0)
+    pub fn label<'a>(plan: CovariantPlan<&'a str>, loc: &'a str) -> String {
+        format!("{}@{loc}", plan.0)
     }
 }
 let local = String::from("staging");
-println!("plan={}", plan::label(plan::new::<&'static str>("edge"), &local)); // plan=edge@staging
+println!("plan={}", plan::label(plan::new::<&'static str>("edge"), &local));
+// plan=edge@staging
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُغلق القيد `T: Tag` (عبر `pub trait Tag: sealed::Sealed`) داخل `mod plan` مجموعة الوسوم المسموحة، ويجعل `PhantomData<fn() -> T>` الهيكل `CovariantPlan<T>` متغيرًا طرديًا دون ادّعاء ملكية قيمة منه.
-2. يسمح المترجم بتمرير `plan::new::<&'static str>("edge")` مكان `&'a str` إلى `plan::label` مع `&local` قصير العمر فتُطبع `plan=edge@staging`.
+يُغلق القيد `T: Tag` داخل `mod plan` مجموعة الوسوم المسموحة، ويجعل `PhantomData<fn() -> T>` الهيكل `CovariantPlan<T>` متغيرًا طرديًا دون ادّعاء ملكية قيمة منه؛ لذلك يسمح المترجم بتمرير `plan::new::<&'static str>("edge")` مكان `&'a str` مع `&local` قصير العمر.
 
 ### ب) ضمان التخطيط الثنائي عبر `#[repr(transparent)]`
 
@@ -217,7 +214,9 @@ println!("plan={}", plan::label(plan::new::<&'static str>("edge"), &local)); // 
 
 ```rust
 mod ports {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait Tag: sealed::Sealed {}
     pub struct Tls(());
     impl sealed::Sealed for Tls {}
@@ -225,17 +224,16 @@ mod ports {
     #[repr(transparent)]
     pub struct TaggedPort<T: Tag>(u16, std::marker::PhantomData<fn() -> T>);
     pub fn inspect(raw: u16) -> (u16, usize, usize) {
-        let p = TaggedPort::<Tls>(raw, Default::default());
-        (p.0, std::mem::size_of_val(&p), std::mem::align_of_val(&p))
+        let port = TaggedPort::<Tls>(raw, Default::default());
+        (port.0, std::mem::size_of_val(&port), std::mem::align_of_val(&port))
     }
 }
 let (port, sz, al) = ports::inspect(443);
-println!("tls_port={port} | size={sz}B | align={al}B"); // tls_port=443 | size=2B | align=2B
+println!("tls_port={port} | size={sz}B | align={al}B");
+// tls_port=443 | size=2B | align=2B
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تضمن السمة `#[repr(transparent)]` أن `TaggedPort<Tls>` يطابق `u16` تمامًا في الحجم (`2B`) والمحاذاة والـ ABI لأن `PhantomData` صفري الحجم.
-2. نجمع بذلك أمان الوسم النوعي `Tls` وقت الترجمة مع كلفة ذاكرة صفرية عند التمرير عبر حدود الواجهة الثنائية.
+تضمن السمة `#[repr(transparent)]` أن `TaggedPort<Tls>` يطابق `u16` تمامًا في الحجم (`2B`) والمحاذاة والـ ABI لأن `PhantomData` صفري الحجم؛ فنجمع بذلك أمان الوسم النوعي `Tls` وقت الترجمة مع كلفة ذاكرة صفرية عبر حدود الواجهة الثنائية.
 
 ### ج) فخ `#[derive(Debug)]` الزائف على هياكل `Typestate`
 
@@ -243,7 +241,9 @@ println!("tls_port={port} | size={sz}B | align={al}B"); // tls_port=443 | size=2
 
 ```rust
 mod pipe {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Live(());
     impl sealed::Sealed for Live {}
@@ -256,12 +256,11 @@ mod pipe {
         }
     }
 }
-println!("{:?}", pipe::LIVE); // Pipeline { svc: "api", .. }
+println!("{:?}", pipe::LIVE);
+// Pipeline { svc: "api", .. }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. لا تطبّق العلامة `Live` سمة `Debug` عمدًا؛ ومع ذلك ينجح تنسيق `{:?}` لأن `impl<S: State> fmt::Debug for Pipeline<S>` اليدوي لا يفرض قيد `S: Debug`.
-2. يُنتج `debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()` اسم الخدمة ويُخفي الحقول الداخلية بالعلامة `..`.
+لا تطبّق العلامة `Live` سمة `Debug` عمدًا؛ ومع ذلك ينجح تنسيق `{:?}` لأن التنفيذ اليدوي لا يفرض قيد `S: Debug`، بينما يعرض `finish_non_exhaustive()` اسم الخدمة ويُخفي الحقول الداخلية بالعلامة `..`.
 
 ---
 
@@ -290,7 +289,9 @@ println!("{:?}", pipe::LIVE); // Pipeline { svc: "api", .. }
 
 ```rust
 mod release {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
@@ -319,7 +320,9 @@ println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of
 
 ```rust
 pub mod fs_handle {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
 
@@ -375,10 +378,7 @@ println!("saved={}", closed_again.contents());
 // saved=hello
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقفل `mod sealed` السمة `State` وتُخفي `Closed(())` و`Open(())` بحقل خاص، فلا يستطيع أي مستهلك خارجي تزوير حالة جديدة أو إنشاء `FileHandle<Open>` مباشرةً.
-2. تستهلك `open(self)` المقبض المغلق لتنتج `FileHandle<Open>`، وتتاح `write(&mut self, msg)` حصريًا على الحالة المفتوحة.
-3. تستهلك `close(self)` المقبض المفتوح وتعيد `FileHandle<Closed>`، فتمنع أي كتابة لاحقة على `opened` وقت الترجمة (`E0382`).
+تقفل `mod sealed` السمة `State` وتُخفي `Closed(())` و`Open(())` بحقل خاص، فلا يستطيع أي مستهلك خارجي تزوير حالة جديدة أو إنشاء `FileHandle<Open>` مباشرةً. وتستهلك `open(self)` و`close(self)` المقبض بالملكية لفرض الانتقالات الحتمية ومنع أي كتابة بعد الإغلاق وقت الترجمة (`E0382`).
 
 </details>
 

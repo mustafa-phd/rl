@@ -28,9 +28,7 @@ fn takes_state<S: release::ReleaseState>() {
 takes_state::<release::Pending>();
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحجب `mod sealed` السمة الفائقة `sealed::Sealed` داخل `mod release`، فلا يمكن تنفيذ `ReleaseState` إلا للأنواع المعتمدة داخل الوحدة.
-2. العلامة `pub struct Pending(());` حجمها `0` بايت (`size=0B`) ويمنع حقلها الخاص إنشاءها من الخارج.
+تحجب `mod sealed` السمة الفائقة `sealed::Sealed` داخل `mod release` فلا يمكن تنفيذ `ReleaseState` إلا للأنواع المعتمدة داخليًا، بينما تشغل العلامة `pub struct Pending(());` حجم `0` بايت (`size=0B`) ويمنع حقلها الخاص إنشاءها من الخارج.
 
 ## مثال عملي: بوابة النشر المختومة بـ `mod sealed`
 
@@ -48,19 +46,17 @@ mod deploy {
     impl sealed::Sealed for Approved {}
     impl State for Approved {}
     pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn approve(s: &str) -> Gate<Approved> {
-        Gate(s.into(), std::marker::PhantomData)
+    pub fn approve(service: &str) -> Gate<Approved> {
+        Gate(service.into(), std::marker::PhantomData)
     }
-    pub fn manifest(g: &Gate<Approved>) -> String {
-        format!("rel:{}", g.0)
+    pub fn manifest(gate: &Gate<Approved>) -> String {
+        format!("rel:{}", gate.0)
     }
 }
 println!("ready={}", deploy::manifest(&deploy::approve("edge-api"))); // ready=rel:edge-api
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُغلق `mod deploy` و `mod sealed` السمة `State` وعلامة `Approved(())` ضد أي تزوير خارجي.
-2. تُنتج `approve` بوابة `Gate<Approved>`، فتقبلها `manifest` حصريًا وتعيد `"rel:edge-api"`.
+إغلاق `State` داخل `mod sealed` وإبقاء حقول `Approved(())` و`Gate` خاصة يمنعان أي تزوير خارجي، فتصبح `approve` المصدر الوحيد لإنشاء `Gate<Approved>` التي تقبلها `manifest` حصريًا لإنتاج `"rel:edge-api"`.
 
 ### خطأ قريب (Near-Miss): تمرير نوع غير معتمد لحالة البوابة (`E0277`)
 
@@ -103,20 +99,17 @@ mod cfg {
     impl<T> sealed::Sealed for Set<T> {}
     impl<T> Slot for Set<T> {}
     pub struct Builder<H: Slot>(H);
-    pub fn host(h: &str) -> Builder<Set<String>> {
-        Builder(Set(h.into()))
+    pub fn host(hostname: &str) -> Builder<Set<String>> {
+        Builder(Set(hostname.into()))
     }
-    pub fn build(b: Builder<Set<String>>) -> String {
-        b.0.0
+    pub fn build(builder: Builder<Set<String>>) -> String {
+        builder.0.0
     }
 }
 println!("host={}", cfg::build(cfg::host("api.internal"))); // host=api.internal
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقفل `mod cfg` و `mod sealed` السمة `Slot` على `Set<T>` مع إبقاء حقول `Builder` و `Set` خاصةً.
-2. تُنتج `host` بانيًا من النوع `Builder<Set<String>>` دون أي `Option` ثم تستخرج `build` القيمة النهائية.
-3. لا تتوفّر `build()` إلا بعد ضبط المضيف والمنفذ معًا، لذا فإن استدعاءها قبل ضبط المنفذ (`Unset(())`) يُرفض فورًا بـ **`E0599`**:
+إغلاق `Slot` عبر `mod sealed` وإبقاء حقول `Builder` و`Set` خاصةً يضمنان أن `host` وحدها تنتج `Builder<Set<String>>` دون أي `Option`، ثم تستخرج `build` القيمة النهائية. ولا تتوفّر `build()` إلا بعد ضبط المضيف والمنفذ معًا، لذا فإن استدعاءها قبل ضبط المنفذ (`Unset(())`) يُرفض فورًا بـ **`E0599`**:
 
 ```rust
 mod sealed { pub trait Sealed {} }
@@ -163,9 +156,7 @@ println!("ok={} bad={}", seal.matches_byte(0xA5), seal.matches_byte(0x5A));
 // ok=true bad=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحصر السمة `SecretGate` عملية التحقق خلف واجهة موحّدة فلا يتعامل المستدعي مع البايتات الخام عبر `==`.
-2. يوضّح `ByteSeal` الفكرة على بايت واحد (في الإنتاج تُفوَّض مقارنة الشرائح الكاملة إلى `subtle::ConstantTimeEq`).
+تحصر السمة `SecretGate` التحقق خلف واجهة موحّدة تمنع تسرب `==` إلى منطق الأعمال، ويوضّح `ByteSeal` الفكرة على بايت واحد بينما تُفوَّض مقارنة الشرائح الكاملة في الإنتاج إلى `subtle::ConstantTimeEq`.
 
 2. **تجنّب `Clone` / `Copy` / `Default` على المقابض الاستهلاكية لمرة واحدة (`Affine`):** استنساخ مقبض قبل الانتقال يسمح بتكرار العملية (`Replay`).
 3. **فرض ثوابت `Newtype` عند كل بوابة إدخال عبر `TryFrom` و `FromStr`:** إبقاء الحقل خاصًا وتمرير كل بناء عبر `TryFrom` و `FromStr` (ومع `#[serde(try_from = "...")]` عند استخدام `serde` في المستوى 3) يمنع تسرب قيم غير صالحة مثل `0` أو `80`:
@@ -175,22 +166,21 @@ println!("ok={} bad={}", seal.matches_byte(0xA5), seal.matches_byte(0x5A));
 struct ValidPort(u16);
 impl TryFrom<u16> for ValidPort {
     type Error = &'static str;
-    fn try_from(p: u16) -> Result<Self, Self::Error> {
-        (p >= 1024).then_some(Self(p)).ok_or("port must be >= 1024")
+    fn try_from(port: u16) -> Result<Self, Self::Error> {
+        (port >= 1024).then_some(Self(port)).ok_or("port must be >= 1024")
     }
 }
 impl std::str::FromStr for ValidPort {
     type Err = &'static str;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::try_from(s.parse::<u16>().map_err(|_| "bad")?)
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let port = raw.parse::<u16>().map_err(|_| "invalid port number")?;
+        Self::try_from(port)
     }
 }
 println!("parsed={:?}", "8443".parse::<ValidPort>()); // parsed=Ok(ValidPort(8443))
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يمرّر `FromStr` النص بعد تحليله إلى `TryFrom<u16>` لفرض القاعدة `p >= 1024` من بوابة واحدة.
-2. ينجح تحليل `"8443"` ويعيد `Ok(ValidPort(8443))` بينما تُرفض أي قيمة محجوزة دون استثناء.
+يمرّر `FromStr` النص بعد تحليله (مع رسالة خطأ صريحة `"invalid port number"` عند فشل التحليل الرقمي) إلى بوابة `TryFrom<u16>` الواحدة لفرض القاعدة `port >= 1024`، فينجح `"8443"` ويُنتج `Ok(ValidPort(8443))` بينما تُرفض المدخلات غير الرقمية والمنافذ المحجوزة دون استثناء.
 
 4. **فصل مصدر الحقيقة (`AuthStore`) وسجل التدقيق الخارجي (`AuditSink`):** انظر التطبيق الإنتاجي الكامل في [`examples/level-02-auth-fsm/src/lib.rs`](../examples/level-02-auth-fsm/src/lib.rs) و [`examples/level-02-auth-fsm/src/incident.rs`](../examples/level-02-auth-fsm/src/incident.rs).
 
@@ -253,20 +243,19 @@ mod cfg {
     impl<T> sealed::Sealed for Set<T> {}
     impl<T> Slot for Set<T> {}
     pub struct Builder<H: Slot>(H);
-    pub fn host(h: &str) -> Result<Builder<Set<String>>, Builder<Set<()>>> {
-        (!h.trim().is_empty()).then(|| Builder(Set(h.into()))).ok_or(Builder(Set(())))
+    pub fn host(hostname: &str) -> Result<Builder<Set<String>>, Builder<Set<()>>> {
+        (!hostname.trim().is_empty())
+            .then(|| Builder(Set(hostname.into())))
+            .ok_or(Builder(Set(())))
     }
-    pub fn build(b: Builder<Set<String>>) -> String {
-        b.0.0
+    pub fn build(builder: Builder<Set<String>>) -> String {
+        builder.0.0
     }
 }
 println!("host={}", cfg::host("api.local").map(cfg::build).unwrap_or_default()); // host=api.local
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقفل `mod cfg` و`mod sealed` السمة `Slot` على `Set<T>(T)` بحيث لا يمكن تزوير حالة خارج الوحدة.
-2. ترفض `host` المضيف الفارغ بإرجاع `Err(Builder<Set<()>>)` وتُعيد `Ok(Builder<Set<String>>)` عند صلاحيته.
-3. لا تقبل `build` إلا `Builder<Set<String>>` وتستخرج منه النص الداخلي `b.0.0`، فيرفض المترجم استدعاءها على `Builder<Set<()>>` وقت الترجمة، ويطبع المستدعي `host=api.local`.
+تقفل `mod cfg` و`mod sealed` السمة `Slot` على `Set<T>(T)` ضد أي تزوير خارجي، وترفض `host` المضيف الفارغ بإرجاع `Err(Builder<Set<()>>)`، فلا تقبل `build` سوى `Builder<Set<String>>` ويمنع المترجم استدعاءها على `Builder<Set<()>>` قبل التشغيل.
 
 </details>
 

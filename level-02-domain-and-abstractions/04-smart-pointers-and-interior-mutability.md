@@ -30,10 +30,9 @@ println!("eval={}", ast.eval());
 // eval=42
 ```
 
-**ما يحدث خطوة خطوة:**
-1. لو كتبنا `Add(Expr, Expr)` مباشرةً لرفضه المترجم بالخطأ **`E0072`** لأن حجمه لا نهائي.
-2. تغليف الأبناء بـ `Box<Expr>` يجعل حجم كل فرع مؤشرًا ثابتًا (`8` بايت) يحرّر ذاكرته تلقائيًا عند الخروج من النطاق.
-3. بالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
+لو كتبنا `Add(Expr, Expr)` مباشرةً لرفضه المترجم بالخطأ **`E0072`** لأن الحجم يصبح لا نهائيًا وقت الترجمة. تغليف الأبناء بـ `Box<Expr>` يجعل حجم كل فرع مؤشرًا ثابتًا (`8` بايت) على المكدس ويحرّر ذاكرته تلقائيًا عند الخروج من النطاق.
+
+وبالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
 
 ```rust
 enum FatEvent {
@@ -44,19 +43,25 @@ enum LeanEvent {
     Ping(u8),
     Payload(Box<[u8; 256]>),
 }
-let a = FatEvent::Ping(1);
-let b = LeanEvent::Ping(1);
-let c = FatEvent::Payload([0; 256]);
-let d = LeanEvent::Payload(Box::new([0; 256]));
-let _ = (matches!(a, FatEvent::Ping(1)), matches!(b, LeanEvent::Ping(1)));
-let _ = (matches!(c, FatEvent::Payload([0, ..])), matches!(d, LeanEvent::Payload(x) if x[0] == 0));
-println!("Fat={}B | Lean={}B", std::mem::size_of::<FatEvent>(), std::mem::size_of::<LeanEvent>());
+let fat_ping = FatEvent::Ping(1);
+let lean_ping = LeanEvent::Ping(1);
+let fat_payload = FatEvent::Payload([0; 256]);
+let lean_payload = LeanEvent::Payload(Box::new([0; 256]));
+let _ = (
+    matches!(fat_ping, FatEvent::Ping(1)),
+    matches!(lean_ping, LeanEvent::Ping(1)),
+    matches!(fat_payload, FatEvent::Payload([0, ..])),
+    matches!(lean_payload, LeanEvent::Payload(buf) if buf[0] == 0),
+);
+println!(
+    "Fat={}B | Lean={}B",
+    std::mem::size_of::<FatEvent>(),
+    std::mem::size_of::<LeanEvent>(),
+);
 // Fat=257B | Lean=16B
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحجز `FatEvent` على المكدس حجم أكبر حالة فيه (`[u8; 256]`) زائد بايت الوسم فيصل إلى `257` بايت حتى عند تمثيل `Ping(u8)` الصغيرة.
-2. ينقل `LeanEvent` المصفوفة الضخمة خلف مؤشر `Box<[u8; 256]>` (`8` بايت)، فينخفض حجم التعداد كله على المكدس إلى `16` بايت فقط.
+يحجز `FatEvent` على المكدس حجم أكبر حالة فيه (`[u8; 256]`) زائد بايت الوسم فيصل إلى `257` بايت حتى عند تمثيل `Ping(u8)` الصغيرة. أما `LeanEvent` فينقل المصفوفة الضخمة خلف مؤشر `Box<[u8; 256]>` (`8` بايت)، فينخفض حجم التعداد كله على المكدس إلى `16` بايت فقط.
 
 > **تنبيه للشجر العميقة جدًا:** إسقاط شجرة عميقة بعشرات الآلاف من العُقد يستدعي `Drop` عوديًا وقد يفيض مكدس التنفيذ؛ في المحلّلات الإنتاجية يُفضّل تنفيذ إسقاط تكراري بحلقة `while let`.
 
@@ -96,9 +101,7 @@ println!(
 // Box<i32>=8B | Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحوّل `into_boxed_slice()` المتجه إلى شريحة مملوكة ثابتة الطول بحجم `16` بايت على المكدّس بدل `24` بايت لـ `Vec`.
-2. يبقى الطول (`4`) محفوظًا داخل المؤشر العريض دون حقل سعة إضافي.
+يحوّل `into_boxed_slice()` المتجه إلى شريحة مملوكة ثابتة الطول بحجم `16` بايت على المكدّس بدل `24` بايت لـ `Vec`، لأن الطول (`4`) يبقى محفوظًا داخل المؤشر العريض دون حقل سعة إضافي للنمو.
 
 ولملكية كائنات سمات مختلفة داخل `Vec` واحد على الكومة، نستخدم **`Box<dyn Trait>`** (التي تُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، أي أن النوع المختبئ لا يحمل مراجع مؤقتة):
 
@@ -117,9 +120,7 @@ println!("rules={},{}", rules[0].name(), rules[1].name());
 // rules=allow,deny-root
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يغلف `Box::new(...)` قيم `Policy("allow")` و `Policy("deny-root")` خلف عقد السمة الموحّد `Box<dyn Rule>` داخل `Vec` واحد.
-2. يستدعي `rules[0].name()` و `rules[1].name()` التنفيذ المناسب لكل عنصر وقت التشغيل عبر جدول الدوال، فتطبع `rules=allow,deny-root`.
+يغلّف `Box::new(...)` القيمتين خلف عقد السمة الموحّد `Box<dyn Rule>` داخل `Vec` واحد على الكومة، فيتولى التوزيع الديناميكي عبر جدول الدوال استدعاء `name()` المناسبة لكل عنصر وقت التشغيل.
 
 ---
 
@@ -144,14 +145,13 @@ impl std::ops::DerefMut for Guard {
         &mut self.0
     }
 }
-let mut g = Guard(String::from("ok"));
-g.push('!');
-println!("len={}", g.len()); // len=3
+let mut guard = Guard(String::from("ok"));
+guard.push('!');
+println!("len={}", guard.len());
+// len=3
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يوفّر تنفيذ `Deref` و `DerefMut` على `Guard` تحويلًا تلقائيًا إلى `String` دون استدعاء `.0` يدويًا.
-2. بفضل هذا التحويل، يعمل `g.push('!')` ثم `g.len()` مباشرة على `Guard` فيطبع `len=3`.
+يوفّر تنفيذ `Deref` و `DerefMut` على `Guard` تحويلًا تلقائيًا إلى `String` دون كتابة `.0` يدويًا، لذلك تعمل `guard.push('!')` ثم `guard.len()` مباشرةً على الغلاف.
 
 أما سمة **`Drop`** فتُشغَّل تلقائيًا عند خروج القيمة من النطاق (أو مبكرًا عند استدعاء `drop(first)`):
 
@@ -169,9 +169,7 @@ drop(first);
 // drop second
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحرّر `drop(first)` القيمة `Guard("first")` مبكرًا قبل نهاية النطاق، فيُشغَّل `Drop::drop` ويطبع `drop first`.
-2. عند خروج `_second` من النطاق يُشغَّل `Drop::drop` تلقائيًا لـ `Guard("second")` فيطبع `drop second`.
+يحرّر `drop(first)` القيمة `Guard("first")` مبكرًا قبل نهاية النطاق فيُشغَّل `Drop::drop` فورًا، ثم يُسقط `_second` تلقائيًا عند خروج النطاق فتظهر `drop first` قبل `drop second`.
 
 ---
 
@@ -197,10 +195,7 @@ println!("upgraded_after_drop={}", observer.upgrade().is_some());
 // upgraded_after_drop=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نفضّل `Rc::clone(&root)` على `root.clone()` لتوضيح أن العملية زيادة رخيصة `O(1)` للعدّاد وليست نسخًا عميقًا.
-2. إذا حمل الأب `Rc<Child>` والابن `Rc<Parent>` تنشأ **حلقة مرجعية** تسرب الذاكرة؛ لذا نستخدم `Weak<Parent>` للاتجاه العكسي.
-3. عند وصول `strong_count == 0` تُسقط القيمة `T` فورًا، وتُحرَّر كتلة التحكم على الكومة عند وصول `weak_count == 0`.
+نفضّل `Rc::clone(&root)` على `root.clone()` لإبراز أن العملية زيادة رخيصة `O(1)` للعدّاد لا نسخ عميق. وإذا حمل الأب `Rc<Child>` والابن `Rc<Parent>` تنشأ **حلقة مرجعية** تسرّب الذاكرة؛ لذا نستخدم `Weak<Parent>` للاتجاه العكسي. وعند وصول `strong_count == 0` تُسقط القيمة `T` فورًا، وتُحرَّر كتلة التحكم على الكومة عند وصول `weak_count == 0`.
 
 ---
 
@@ -229,20 +224,21 @@ struct Node {
     parent: std::cell::RefCell<std::rc::Weak<Node>>,
     children: std::cell::RefCell<Vec<std::rc::Rc<Node>>>,
 }
-fn node(name: &'static str, p: std::rc::Weak<Node>) -> std::rc::Rc<Node> {
-    let parent = std::cell::RefCell::new(p);
-    let children = std::cell::RefCell::new(vec![]);
-    std::rc::Rc::new(Node { name, parent, children })
+fn make_node(name: &'static str, parent: std::rc::Weak<Node>) -> std::rc::Rc<Node> {
+    std::rc::Rc::new(Node {
+        name,
+        parent: std::cell::RefCell::new(parent),
+        children: std::cell::RefCell::new(vec![]),
+    })
 }
-let parent = node("root", std::rc::Weak::new());
-let child = node("leaf", std::rc::Rc::downgrade(&parent));
+let parent = make_node("root", std::rc::Weak::new());
+let child = make_node("leaf", std::rc::Rc::downgrade(&parent));
 parent.children.borrow_mut().push(std::rc::Rc::clone(&child));
-println!("up={}", child.parent.borrow().upgrade().unwrap().name); // up=root
+println!("up={}", child.parent.borrow().upgrade().unwrap().name);
+// up=root
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يشير `child.parent` إلى `parent` عبر `Rc::downgrade(&parent)` كمرجع ضعيف يكسر الحلقة المرجعية.
-2. يضيف `parent.children.borrow_mut().push(...)` الابن بملكية قوية عبر التعديل الداخلي، ثم يقرأ الابن اسم أبيه عبر `upgrade()`.
+يشير `child.parent` إلى `parent` عبر `Rc::downgrade(&parent)` كمرجع ضعيف يكسر الحلقة المرجعية، بينما يضيف `parent.children.borrow_mut().push(...)` الابن بملكية قوية عبر التعديل الداخلي، ثم يقرأ الابن اسم أبيه بأمان عبر `upgrade()`.
 
 ---
 
@@ -269,9 +265,7 @@ println!("same={} | once={v1} | lazy={}", v1 == v2, *banner);
 // same=true | once=computed-once | lazy=sys-v2
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني الدالة `build_banner` دون إعادة تقييم لتبقى `v1 == v2`.
-2. تُقيّم `LazyCell` الدالة `build_banner` تلقائيًا عند أول فكّ مرجع `*banner`.
+يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني الدالة `build_banner` دون إعادة تقييم لتبقى `v1 == v2`، بينما تُقيّم `LazyCell` الدالة `build_banner` تلقائيًا عند أول فكّ مرجع `*banner`.
 
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
 
@@ -288,9 +282,7 @@ println!("borrowed={}", matches!(clean, std::borrow::Cow::Borrowed(_)));
 // borrowed=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `strip_cr` وجود المحرف `\r` فتعيد `Cow::Borrowed(s)` بصفر نسخ إذا كان النص نظيفًا.
-2. لا تُخصِّص `String` جديدًا عبر `Cow::Owned` إلا عند الحاجة الفعلية إلى استبدال المحرف.
+تفحص `strip_cr` وجود المحرف `\r` فتعيد `Cow::Borrowed(s)` بصفر نسخ إذا كان النص نظيفًا، ولا تُخصِّص `String` جديدًا عبر `Cow::Owned` إلا عند الحاجة الفعلية إلى إزالة المحرف.
 
 وبالأسلوب نفسه نطبّق النسخ عند الكتابة على شرائح البايتات عبر `Cow<'a, [u8]>` ودالة `out.to_mut()`:
 
@@ -308,9 +300,7 @@ println!("clamped={:?}", clamp_bytes(&[1, 99, 3], 10));
 // clamped=[1, 10, 3]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يبدأ `out` بحالة `Cow::Borrowed(buf)` دون أي تخصيص مسبق في الكومة.
-2. عند مصادفة العنصر `99 > 10` تستدعي `out.to_mut()` النسخ مرةً واحدةً وتعدّل القيمة إلى `10`.
+يبدأ `out` بحالة `Cow::Borrowed(buf)` دون أي تخصيص مسبق في الكومة، وعند مصادفة العنصر `99 > 10` تستدعي `out.to_mut()` النسخ مرةً واحدةً فقط ثم تعدّل القيمة إلى `10`.
 
 ---
 
@@ -349,14 +339,15 @@ impl RetryBudget {
         next
     }
 }
-let rem = std::cell::Cell::new(3);
-let b = RetryBudget { remaining: rem, last_reason: std::cell::Cell::new(String::new()) };
-println!("{} | {}", b.record("timeout"), b.last_reason.take()); // 2 | timeout
+let budget = RetryBudget {
+    remaining: std::cell::Cell::new(3),
+    last_reason: std::cell::Cell::new(String::new()),
+};
+println!("{} | {}", budget.record("timeout"), budget.last_reason.take());
+// 2 | timeout
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستقبل `record(&self, ...)` مرجعًا مشتركًا فقط، لكنها تنقص `remaining` عبر `Cell::get`/`set` وتستبدل `last_reason` بقيمة `String` جديدة عبر `Cell::set` بلا حراس استعارة أو `panic!`.
-2. يستخرج `b.last_reason.take()` النص المخزّن ويترك `String::new()` مكانه، فيتحقق التطابق `(2, "timeout")`.
+تستقبل `record(&self, ...)` مرجعًا مشتركًا فقط، لكنها تنقص `remaining` عبر `Cell::get`/`set` وتستبدل `last_reason` بقيمة `String` جديدة بلا حراس استعارة أو `panic!`. ثم يستخرج `budget.last_reason.take()` النص المخزّن ويترك `String::new()` مكانه.
 
 ---
 
@@ -427,9 +418,7 @@ println!(
 // clean_borrowed=true (GET /health 200) | dirty_owned=true (a b)
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `sanitize_log_line` بايتات السطر أولًا في حلقة `for` واضحة وتعيد `Cow::Borrowed(line)` بصفر تخصيص إذا خلا من محارف التحكم، وإلا تبني `String` جديدة وتستبدل كل محرف تحكم بمسافة داخل `Cow::Owned`.
-2. نطبع الحالتين معًا: السطر النظيف `"GET /health 200"` يعود مستعارًا (`Cow::Borrowed`) كما هو، بينما يعود السطر الملوّث `"a\nb"` مملوكًا (`Cow::Owned`) بالقيمة المعقّمة `"a b"`.
+تفحص `sanitize_log_line` بايتات السطر أولًا وتعيد `Cow::Borrowed(line)` بصفر تخصيص إذا خلا من محارف التحكم؛ وإلا تبني `String` جديدة تستبدل كل محرف تحكم بمسافة داخل `Cow::Owned`. وهكذا يعود `"GET /health 200"` مستعارًا كما هو، بينما يعود `"a\nb"` مملوكًا ومعقّمًا كـ `"a b"`.
 
 </details>
 

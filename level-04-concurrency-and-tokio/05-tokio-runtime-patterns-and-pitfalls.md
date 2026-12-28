@@ -4,7 +4,7 @@
 
 > **حدود هذا الدرس:** نركّز هنا على أساسيات وقت تشغيل `Tokio` ومزالقه، بينما يغطّي [الدرس 4.5ب](05b-durable-queues-and-graceful-workers.md) طوابير المهام الدائمة وسجلّ الكتابة المسبقة (`WAL`).
 
-**خريطة الدرس:** نبني خمسة مفاهيم أساسية بأسلوب الخطوات الأربع: القنوات المحدودة والإغلاق الآمن الذي يصرّف جميع الطلبات المقبولة، قيد `Send` مع الأقفال عبر `.await`، الضغط العكسي بـ `Semaphore` (مع التمييز الدقيق لـ `let _ = permit;`)، سلامة الإلغاء في `select!`، ثم عزل المهام الحاجبة. ونختم بقسم متقدم اختياري.
+**خريطة الدرس:** نغطي خمس ركائز عملية لبناء خدمات `Tokio` مستقرة: القنوات المحدودة والإغلاق الآمن الذي يصرّف الطلبات المقبولة دون فقدان، وقيد `Send` مع الأقفال عبر `.await`، والضغط العكسي بـ `Semaphore` (مع التمييز الدقيق لـ `let _ = permit;`)، وسلامة الإلغاء في `select!`، ثم عزل المهام الحاجبة. ونختم بقسم متقدم اختياري لتفاصيل الجدولة والتشخيص.
 
 ---
 
@@ -31,9 +31,7 @@ println!("drained={drained:?}");
 // drained=["job-1", "job-2"]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُغلق `drop(tx)` طرف الإرسال فيمنع دخول أي مهام جديدة إلى القناة المحدودة، لكنه يُبقي الرسالتين المقبولتين `"job-1"` و`"job-2"` محفوظتين داخل المخزن المؤقت.
-2. تستمر حلقة `while let Ok(msg) = rx.recv()` في تصريف كل مهمة مقبولة حتى تفرغ القناة تمامًا، فتطبع `drained=["job-1", "job-2"]` دون فقدان أي طلب.
+إسقاط طرف الإرسال عبر `drop(tx)` يغلق بوابة القبول أمام المهام الجديدة دون إتلاف الرسائل الموجودة سلفًا في المخزن المؤقت، ولذلك تواصل حلقة `while let Ok(msg) = rx.recv()` تصريف `"job-1"` و`"job-2"` بالكامل حتى تفرغ القناة وتطبع `drained=["job-1", "job-2"]`.
 
 وفي `Tokio` نطبّق المبدأ نفسه غير المتزامن عبر `CancellationToken` و `rx.close()` لتصريف كل طلب مقبول:
 
@@ -55,10 +53,7 @@ async fn graceful_worker(mut rx: tokio::sync::mpsc::Receiver<String>,
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستقبل المهمة الطلبات من قناة محدودة `mpsc::Receiver` عبر `tokio::select!` بالتوازي مع مراقبة رمز الإلغاء `cancel`.
-2. لحظة استدعاء `cancel.cancel()`، تنفّذ المهمة `rx.close()` لإيقاف قبول أي رسائل جديدة مع **الإبقاء على كل الرسائل المقبولة سابقًا** داخل القناة.
-3. تخرج من `select!` إلى حلقة `while let Some(msg) = rx.recv().await` لتصريف كل طلب مقبول حتى تفرغ القناة تمامًا، فلا يسقط أي طلب في منتصف الطريق.
+المبدأ نفسه يحكم `graceful_worker` في `Tokio`: عند تفعيل `cancel.cancelled()` لا تُنهي المهمة عملها فورًا بل تستدعي `rx.close()` لإيقاف قبول رسائل جديدة مع الإبقاء على كل رسالة مقبولة في مخزن القناة، ثم تنتقل إلى `while let Some(msg) = rx.recv().await` لتصريفها حتى النهاية بلا طلبات مقطوعة.
 
 > **تطبيق عملي قابل للتشغيل:** شغّل أمثلة `Tokio` في [`examples/level-04-tokio/`](../examples/level-04-tokio/): `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
 
@@ -113,10 +108,7 @@ spawn_like(async move {
 });
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحفظ المترجم كل متغير محلي حيّ عبر `.await` داخل آلة حالات الـ `Future`.
-2. وجود `guard` بعد `.await` يعني أن آلة الحالات تخزّن `MutexGuard` غير المحقق لـ `Send`، فيرفض المترجم تمريرها إلى `tokio::spawn`.
-3. الحل القياسي هو حصر القفل داخل كتلة `{ ... }` قصيرة قبل `.await` (وبالتالي يبقى `std::sync::Mutex` أسرع بكثير)، ولا نلجأ إلى `tokio::sync::Mutex` إلا إذا احتجنا فعلًا إمساك القفل عبر `.await` (مثل مقبس شبكة مشترك).
+السبب الجذري للرفض هو أن المترجم يخزّن كل متغير محلي حيّ عبر `.await` داخل آلة حالات الـ `Future`؛ فما دام `guard` (`std::sync::MutexGuard` وهو `!Send`) حيًّا بعد `.await` تصبح آلة الحالات نفسها `!Send` ولا تقبلها `tokio::spawn`. الحل القياسي هو حصر القفل داخل كتلة `{ ... }` قصيرة قبل `.await` لإبقاء سرعة `std::sync::Mutex`، وعدم اللجوء إلى `tokio::sync::Mutex` إلا عند الحاجة الفعلية لإمساك القفل عبر عملية انتظار غير متزامنة.
 
 ---
 
@@ -144,11 +136,11 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), Acquir
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. **`let _permit = permit;`** (داخل `async move`): ينقل ملكية `permit` إلى داخل المهمة ويُبقيه حيًّا حتى تنتهي المهمة أو تُلغى أو تذعر.
-2. **`let _ = permit;`**: **لا يُسقط `permit` فورًا**! النمط `_` لا ينقل ولا يربط متغيرًا محليًا، بل يُبقي `permit` حيًّا في النطاق الحالي حتى نهاية الكتلة (وداخل `async move` لا ينقله من النطاق الخارجي أصلًا).
-3. **`let _ = sem.acquire().await;`**: هنا القيمة **مؤقتة غير مسمّاة**، فتُسقط فورًا عند الفاصلة المنقوطة `;` قبل تنفيذ أي عمل!
-4. **`drop(permit);`**: هي الطريقة الصريحة والموثوقة لتحرير `permit` فورًا في تلك اللحظة بالذات.
+ثابت السقف هنا يتوقف بالكامل على عمر `permit` داخل المهمة المُطلَقة:
+- **`let _permit = permit;`** (داخل `async move`): ينقل ملكية `permit` إلى داخل المهمة ويُبقيه حيًّا حتى تنتهي أو تُلغى أو تذعر.
+- **`let _ = permit;`**: **لا يُسقط `permit` فورًا**؛ النمط `_` لا ينقل ولا يربط متغيرًا محليًا، بل يُبقيه في النطاق الحالي حتى نهايته (وداخل `async move` لا يلتقطه من الخارج أصلًا).
+- **`let _ = sem.acquire().await;`**: هنا القيمة **مؤقتة غير مسمّاة**، فتُسقط فورًا عند الفاصلة المنقوطة `;` قبل تنفيذ أي عمل!
+- **`drop(permit);`**: الطريقة الصريحة لتحرير `permit` فورًا في تلك اللحظة بالذات.
 
 ---
 
@@ -162,15 +154,22 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), Acquir
 
 ```rust
 // [خارجي: يتطلب حزم tokio و bytes] قراءة إطار آمنة للإلغاء
-async fn read_frame<R: tokio::io::AsyncRead + Unpin>(r: &mut R, buf: &mut bytes::BytesMut,
-    len: usize) -> std::io::Result<Option<bytes::Bytes>> {
-    let mut deadline = std::pin::pin!(tokio::time::sleep(std::time::Duration::from_secs(2)));
+use bytes::{Bytes, BytesMut};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+async fn read_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut BytesMut,
+    len: usize,
+) -> std::io::Result<Option<Bytes>> {
+    let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_secs(2)));
     while buf.len() < len {
-        let got = tokio::select! {
-            res = tokio::io::AsyncReadExt::read_buf(r, buf) => res?,
+        let bytes_read = tokio::select! {
+            res = reader.read_buf(buf) => res?,
             _ = &mut deadline => 0,
         };
-        if got == 0 {
+        if bytes_read == 0 {
             return Ok(None);
         }
     }
@@ -178,11 +177,9 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(r: &mut R, buf: &mut bytes:
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نحتفظ بالمخزن `buf: &mut BytesMut` وبالمهلة `deadline` المثبّتة بـ `tokio::pin!` **خارج** الحلقة حتى لا تُعاد المهلة من الصفر في كل دورة.
-2. تقرأ `r.read_buf(buf)` ما وصل مباشرةً إلى المخزن الخارجي؛ فإذا فاز فرع آخر لا يضيع بايت واحد.
-3. فور اكتمال `len` بايتًا نفصل الإطار بصفر نسخ عبر `buf.split_to(len).freeze()`.
-4. افتراضيًا **يختار `select!` عشوائيًا** ترتيب استطلاع الفروع؛ وإضافة `biased;` تفحصها من الأعلى للأسفل (مفيدة لإعطاء أولوية للإلغاء، مع الحذر من تجويع الفروع السفلى).
+سلامة الإلغاء هنا تتحقّق لأن الحالة المتراكمة تعيش **خارج** `tokio::select!`: يبقى `buf: &mut BytesMut` والمهلة `deadline` المثبّتة بـ `std::pin::pin!` خارج الحلقة فلا تُعاد المهلة من الصفر في كل دورة، وتُلحق `reader.read_buf(buf)` ما وصل مباشرةً داخل `buf` فلا يضيع بايت واحد إذا فاز فرع آخر.
+
+وفور اكتمال `len` بايتًا يفصل `buf.split_to(len).freeze()` الإطار بصفر نسخ؛ وتذكّر أن `select!` يختار ترتيب استطلاع الفروع عشوائيًا افتراضيًا، بينما تفرض `biased;` الترتيب من الأعلى للأسفل (مع الانتباه لخطر تجويع الفروع السفلى).
 
 ---
 
@@ -211,11 +208,9 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نحجز تصريحًا مملوكًا `permit` قبل تشغيل خيط نظام التشغيل لمنع انفجار مجمّع `spawn_blocking` (الذي يصل افتراضيًا إلى `512` خيطًا).
-2. ننقل `permit` إلى داخل إغلاق `spawn_blocking` بربط مسمّى `let _permit = permit;` حتى لا يتحرّر المقعد لو أُلغي المستدعي بـ `timeout` بينما خيط النظام ما زال يعمل.
-3. لحسابات المعالج الكثيفة (مثل ضغط البيانات أو `Argon2`) ننقل العمل إلى مجمّع خيوط معالج مخصّص مثل `rayon::ThreadPool` ونعيد النتيجة عبر قناة `tokio::sync::oneshot`.
-4. في التطبيق المرجعي `DedicatedCpuPool::try_compute` ضمن [`blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs)، نحجز السعة تحت قفل قصير بلا تخصيص، ثم ننشئ `oneshot::channel` و `Box::new` **خارج القفل** قبل الإدراج في الطابور، فتبقى حالات الرفض (`Overloaded`/`Closed`) بصفر تخصيصات ويقصر زمن القفل.
+حجز `permit` قبل `spawn_blocking` ونقله إلى داخل الإغلاق عبر `let _permit = permit;` يفرض سقفًا صارمًا على عدد خيوط النظام النشطة (فلا ينفجر المجمّع نحو حده الافتراضي `512` خيطًا) ويمنع تحرير المقعد إذا أُلغي المستدعي بـ `timeout` بينما خيط النظام ما زال يعمل.
+
+أمّا حسابات المعالج الكثيفة (مثل الضغط أو تشفير كلمات المرور) فتُعزل في مجمّع خيوط مخصّص للمعالج وتعود نتيجتها عبر `tokio::sync::oneshot`؛ وفي التطبيق المرجعي `DedicatedCpuPool::try_compute` ضمن [`blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs) تُحجز السعة تحت قفل قصير بلا تخصيص ثم تُنشأ القناة **خارج القفل** كي تبقى حالات الرفض (`Overloaded`/`Closed`) بصفر تخصيصات.
 
 ---
 
@@ -290,22 +285,27 @@ pub struct RingSubscriber {
     pub capacity: u64,
     pub next_seq: u64,
 }
-pub fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> {
-    if s.next_seq >= written {
+
+pub fn poll_event(
+    subscriber: &mut RingSubscriber,
+    written_total: u64,
+) -> Option<Result<u64, u64>> {
+    if subscriber.next_seq >= written_total {
         return None;
     }
-    let oldest = written.saturating_sub(s.capacity);
-    if s.next_seq < oldest {
-        return Some(Err(oldest - std::mem::replace(&mut s.next_seq, oldest)));
+    let oldest = written_total.saturating_sub(subscriber.capacity);
+    if subscriber.next_seq < oldest {
+        let skipped = oldest - subscriber.next_seq;
+        subscriber.next_seq = oldest;
+        return Some(Err(skipped));
     }
-    let next = s.next_seq + 1;
-    Some(Ok(std::mem::replace(&mut s.next_seq, next)))
+    let current = subscriber.next_seq;
+    subscriber.next_seq += 1;
+    Some(Ok(current))
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. إذا لم تُكتب أحداث جديدة بعد `s.next_seq` تعيد `poll_event` القيمة `None` فورًا، وإلا تحسب أقدم رقم متاح `oldest = written.saturating_sub(s.capacity)`؛ فإذا تخلّف المشترك `s.next_seq < oldest` تقفز به وتعيد `Some(Err(skipped))`.
-2. عند الاستدعاء التالي عند الرقم نفسه تقرأ الحدث التالي وتزيد `s.next_seq` بمقدار `1` وتعيد `Some(Ok(cur))`.
+يحافظ `poll_event` على ثابت الاتساق في المخزن الحلقي: إذا لم تصل أحداث جديدة بعد `subscriber.next_seq` يعيد `None` فورًا، وإن سُحقت رسائل قديمة قبل `oldest` يقفز `subscriber.next_seq` إلى `oldest` ويعيد `Some(Err(skipped))` لإبلاغ المشترك بعدد الرسائل الفائتة بدقة؛ وبذلك يلتقط الاستدعاء التالي أقدم حدث متاح في `current` ويعيد `Some(Ok(current))`.
 
 </details>
 

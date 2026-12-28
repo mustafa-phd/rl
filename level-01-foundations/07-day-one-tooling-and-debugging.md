@@ -26,9 +26,7 @@ println!("final_score={score}");
 // final_score=100
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطبع `dbg!(raw + bonus)` القيمة `105` مع موقع السطر ثم يُعيد `105` إلى `total`.
-2. يتحقّق `debug_assert!` من الشرط في وضع التطوير فقط، ثم تحصر `.clamp(0, 100)` النتيجة في `[0, 100]`.
+يطبع `dbg!(raw + bonus)` القيمة `105` مع موقع السطر على `stderr` ثم يُعيد `105` إلى `total`، بينما يتحقّق `debug_assert!` من الشرط في وضع التطوير فقط وتحصر `.clamp(0, 100)` النتيجة داخل `[0, 100]`.
 
 ### أوامر اليوم الأول الأساسية في الطرفية
 
@@ -79,9 +77,7 @@ println!("low={low}, high={high}");
 // low=1024, high=8080
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقترح `clippy` استبدال `if port < 1024 { 1024 } else { port }` بالدالة القياسية الأوضح `port.max(1024)`.
-2. يمكنك التحقق من أي تحذير فورًا عبر `cargo clippy --all-targets -- -D warnings` ومن شرح أي رمز خطأ عبر `rustc --explain E0382`.
+تقترح `clippy` استبدال `if port < 1024 { 1024 } else { port }` بالدالة القياسية الأوضح `port.max(1024)`؛ ويمكنك التحقق من أي تحذير فورًا عبر `cargo clippy --all-targets -- -D warnings` ومن شرح أي رمز خطأ عبر `rustc --explain E0382`.
 
 ---
 
@@ -104,9 +100,7 @@ println!("dispatched={dispatched}");
 // dispatched=42
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تكتم `#[expect]` تحذير `unused_variables` ما دام `trace_id` غير مستخدم مع توثيق السبب.
-2. لحظة استخدام `trace_id` لاحقًا، يُنبّهك المترجم فورًا لحذف `#[expect]`.
+تكتم `#[expect]` تحذير `unused_variables` ما دام `trace_id` غير مستخدم مع توثيق السبب، وبمجرد استخدام `trace_id` لاحقًا يُنبّهك المترجم فورًا لحذف `#[expect]`.
 
 ### خطأ قريب (Near-Miss): بقاء `#[expect]` قديمة بعد إصلاح الكود
 
@@ -151,9 +145,7 @@ println!("port_ok={ok}");
 // port_ok=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. عند تمرير منفذ غير صالح، تكتب `eprintln!` التحذير على `stderr` دون تلويث `stdout` وتُعيد `false`.
-2. عند نجاح الفحص (`8080`)، تُعيد `true` وتطبع `println!` النتيجة النظيفة `port_ok=true` على `stdout`. *(أما التحكم برموز خروج العملية عبر `std::process::ExitCode` ومقارنتها بـ `std::process::exit` فندرسه بالتفصيل في [3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).)*
+عند تمرير منفذ محجوز تكتب `eprintln!` التحذير على `stderr` دون تلويث `stdout` وتُعيد `false`، وعند نجاح الفحص (`8080`) تطبع `println!` النتيجة النظيفة `port_ok=true` على `stdout`. *(أما التحكم برموز خروج العملية عبر `std::process::ExitCode` فندرسه في [3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).)*
 
 ---
 
@@ -250,9 +242,7 @@ println!("first={first:?}, second={second:?}, task={task_name}");
 // first=(true, 3), second=(false, 3), task=sync-job
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقق `next_retry` من بلوغ `*retries >= 3` فتُعيد `(false, *retries)` فورًا دون تعديل.
-2. عند السماح بالمحاولة تزيد `*retries` وتفحص `(task_name, &*retries)` عبر `dbg!` دون نقل الملكية، ثم نطبع نتيجتي الاستدعاءين `first` و`second`.
+تتحقق `next_retry` من بلوغ `*retries >= 3` فتُعيد `(false, *retries)` فورًا دون تعديل؛ وعند السماح بالمحاولة تزيد `*retries` وتفحص `(task_name, &*retries)` عبر `dbg!` بالاستعارة دون نقل الملكية.
 
 </details>
 

@@ -25,10 +25,7 @@ println!("{}:{} | port={}", ep.host, ep.port, https.0);
 // 127.0.0.1:443 | port=443
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يجمع `Endpoint` حقلين (`host` و `port`) في نوع واحد؛ فيُعرف هذا النمط بالأنواع التركيبية (`Product Types` — الحقل الأول **و** الثاني معًا).
-2. نقرأ حقول الهيكل المسمّى بالنقطة (`ep.host` و `ep.port`).
-3. يعطي الهيكل الصفي (`Tuple Struct`) مثل `struct Port(u16);` اسم نوع مستقلًا يمنع خلط المنفذ بأي `u16` عادي، وتُقرأ قيمته بـ **`.0`** تمامًا مثل الصفوف (`Tuples`).
+يجمع الهيكل `Endpoint` الحقلين معًا (`Product Type` — الحقل الأول **و** الثاني) وتُقرأ حقوله بالنقطة (`ep.host` و`ep.port`)، بينما يمنح الهيكل الصفي `Port(u16)` رقم المنفذ نوعًا مستقلًا يمنع خلطه بأي `u16` عادي وتُقرأ قيمته بـ **`.0`**.
 
 ## 2. بناء النصوص المملوكة عبر ماكرو `format!`
 
@@ -44,9 +41,7 @@ println!("addr={addr}");
 // addr=127.0.0.1:443
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يدمج `format!("{host}:{port}")` النص والرقم في قيمة `String` جديدة مملوكة دون استهلاك `host` أو `port`.
-2. نطبع `addr` لاحقًا أو نعيدها من أي دالة تحتاج نصًا مملوكًا.
+يدمج `format!("{host}:{port}")` النص والرقم داخل `String` جديدة مملوكة دون استهلاك `host` أو `port`، فتستطيع تخزين `addr` أو طباعتها أو إرجاعها من أي دالة لاحقًا.
 
 ## 3. بناء الدوال داخل `impl` (`Self`، `&self`، و `self`)
 
@@ -74,9 +69,7 @@ println!("{}", ep.describe());
 // 127.0.0.1:443
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تبني الدالة المرتبطة `Endpoint::new` كائنًا جديدًا بتحويل `host` إلى `String` مملوكة.
-2. تقرأ `describe(&self)` الحقول بالاستعارة المشتركة دون استهلاك الكائن وتعيد النص المنسّق.
+تبني الدالة المرتبطة `Endpoint::new` قيمةً جديدةً بتحويل `host` إلى `String` مملوكة، بينما تستعير `describe(&self)` الحقول للقراءة فقط دون استهلاك الكائن وتعيد النص المنسّق.
 
 أما إذا أردتَ نقل ملكية حقل من الكائن وإغلاقه نهائيًا، فاستخدم `self` بالقيمة كما في `into_host`:
 
@@ -98,9 +91,7 @@ println!("host={}", ep.into_host());
 // host=127.0.0.1
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستهلك الدالة `into_host(self)` ملكية `Endpoint` بالقيمة لتُخرج `self.host` دون نسخ، مع تجاهل `self.port` صراحةً.
-2. بعد استدعاء `ep.into_host()` يُبطَل المتغير `ep` نهائيًا وتُطبع النتيجة `host=127.0.0.1`.
+تستهلك `into_host(self)` ملكية `Endpoint` بالقيمة لتُخرج `self.host` دون نسخ مع تجاهل `self.port` صراحةً، وبعد الاستدعاء يُبطَل `ep` نهائيًا وتُطبع النتيجة `host=127.0.0.1`.
 
 ## 4. التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
 
@@ -128,10 +119,7 @@ let _ = (audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
 println!("{}", audit(&AuthEvent::Token { user_id: 7, scope: "admin" })); // مشرف #7
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحمل كل متغيّر في `AuthEvent` شكله الخاص: بلا بيانات (`Anonymous`)، أو بحقول مسمّاة (`Token`), أو صفيًا (`Revoked(u64)`).
-2. يختبر `match` الأذرع بالترتيب؛ وإذا فشل شرط الحارس `if *scope == "admin"` ينتقل للذراع التالي.
-3. يجبرك المترجم على تغطية جميع الحالات دون نسيان أي متغيّر.
+يحمل كل متغيّر في `AuthEvent` شكله الخاص (بلا بيانات، أو بحقول مسمّاة، أو صفيًا)، ويختبر `match` الأذرع بالترتيب مع الانتقال للذراع التالي عند فشل حارس `if *scope == "admin"`، بينما يجبرك المترجم على تغطية جميع الحالات دون نسيان.
 
 ### خطأ قريب (Near-Miss): نسيان حالة في `match`
 
@@ -181,9 +169,7 @@ let label = match &evs[1] {
 println!("{}:{} -> {label}", ep.0, ep.1); // 127.0.0.1:443 -> مشرف #7
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يجمع `Endpoint("127.0.0.1", 443)` العنوان والمنفذ في هيكل صفي وتخزّن `evs` الحالات الثلاث لـ `AuthEvent`.
-2. يطابق `match` الحدث `Token { id: 7, admin: true }` عبر حارس `if *admin` أولًا فيُنتج `"مشرف #7"` ويطبع `127.0.0.1:443 -> مشرف #7` مع تغطية شاملة لكل حالات `AuthEvent`.
+يجمع `Endpoint("127.0.0.1", 443)` العنوان والمنفذ في هيكل صفي وتخزّن `evs` الحالات الثلاث، فيطابق `match` الحدث `Token { id: 7, admin: true }` عبر حارس `if *admin` أولًا ويطبع `127.0.0.1:443 -> مشرف #7` مع تغطية شاملة لكل حالات `AuthEvent`.
 
 ---
 
@@ -215,9 +201,7 @@ println!("updated={}", pkt.payload);
 // updated=not-found!
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطابق `code @ 400..=499` رمز الخطأ `404` ويربطه بالمتغير `code`، بينما تستعير `ref payload` النص دون نقله خارج `pkt`.
-2. لأن `pkt` بقيت صالحة بعد `match` الأولى، يأخذ `match` الثاني مرجعًا قابلًا للتعديل عبر `ref mut payload` عند مطابقة `id: 404` ويضيف `"!"` في مكانها.
+يربط `code @ 400..=499` رمز الخطأ المطابق بـ `code` بينما تستعير `ref payload` النص دون نقله خارج `pkt`؛ وبفضل بقاء ملكية `pkt` سليمة بعد `match` الأولى، يتمكّن `match` الثاني من تعديلها في مكانها عبر `ref mut payload`.
 
 وتتيح **أنماط الشرائح (`Slice Patterns`)** تفكيك الشرائح بلا فهرسة يدوية (`[]`، `[only]`، `[first, .., last]`)، بينما يبني **تحديث الهياكل (`..base`)** نسخة معدّلة بنقل بقية الحقول:
 
@@ -239,9 +223,7 @@ println!("{} ({}) | {}", redirected.id, redirected.payload, summarize(&[10, 20, 
 // 301 (not-found!) | range=10..30
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفكّك `summarize` الشريحة عبر أنماط الشرائح (`[]`، `[only]`، `[first, .., last]`) دون فهرسة يدوية قد تذعر.
-2. ينقل التعبير `..base` حقل `payload` من `base` إلى `redirected` مع استبدال `id` بالقيمة `301`.
+تفكّك `summarize` الشريحة عبر أنماط الشرائح (`[]`، `[only]`، `[first, .., last]`) بلا فهرسة يدوية قد تذعر، بينما ينقل `..base` حقل `payload` من `base` إلى `redirected` مع استبدال `id` بالقيمة `301`.
 
 ### خطأ قريب: نقل جزئي (`Partial Move`) عند إهمال `ref`
 
@@ -285,19 +267,23 @@ enum ApiError {
 fn handle(err: &ApiError) -> String {
     match err {
         ApiError::Timeout => String::from("أعد المحاولة"),
-        ApiError::RateLimited(s) => format!("انتظر {s}ث"),
+        ApiError::RateLimited(retry_secs) => format!("انتظر {retry_secs}ث"),
         _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-let t = ApiError::Timeout;
-let r = ApiError::RateLimited(30);
-let i = ApiError::Internal;
-println!("{} | {} | {}", handle(&t), handle(&r), handle(&i)); // أعد المحاولة | انتظر 30ث | خطأ جديد
+let timeout_err = ApiError::Timeout;
+let rate_limit_err = ApiError::RateLimited(30);
+let internal_err = ApiError::Internal;
+println!(
+    "{} | {} | {}",
+    handle(&timeout_err),
+    handle(&rate_limit_err),
+    handle(&internal_err),
+);
+// أعد المحاولة | انتظر 30ث | خطأ جديد
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يوسم التعداد `ApiError` بـ `#[non_exhaustive]` لتهيئة الواجهة لإضافة حالات مستقبلية دون كسر مستهلكي الحزمة.
-2. تطابق `handle` حالتَي `Timeout` و`RateLimited(30)`، وتلتقط الذراع الافتراضية `_` الحالة الجديدة `Internal` بأمان.
+وسم `ApiError` بـ `#[non_exhaustive]` يُهيّئ الواجهة لإضافة حالات مستقبلية دون كسر مستهلكي الحزمة، فتطابق `handle` حالتَي `Timeout` و`RateLimited(30)` وتلتقط الذراع الافتراضية `_` الحالة الجديدة `Internal` بأمان.
 
 ---
 
@@ -321,19 +307,17 @@ enum ConfigError {
 fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
     let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingColon)?;
     let port = match port_str.parse::<u16>() {
-        Ok(p) => p,
+        Ok(port) => port,
         Err(_) => return Err(ConfigError::BadPort),
     };
     Ok((String::from(host), port))
 }
-if let Ok((h, p)) = parse_bind_addr("localhost:8080") {
-    println!("parsed={h}:{p}"); // parsed=localhost:8080
+if let Ok((host, port)) = parse_bind_addr("localhost:8080") {
+    println!("parsed={host}:{port}"); // parsed=localhost:8080
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقسم `split_once(':')` النص وتُحوّل `None` إلى `ConfigError::MissingColon`، ثم يخرج `?` فورًا عند غياب النقطتين.
-2. تُحوّل `port_str.parse::<u16>()` المنفذ وتُرجع `Ok((host, port))` عند النجاح، ويلتقط `if let Ok(...)` النتيجة للطباعة (وسيتولّى `?` تحويل الخطأ تلقائيًا عبر سمة `From` في [الدرس 2.2](02-generics-and-trait-bounds.md)).
+تحوّل `split_once(':').ok_or(ConfigError::MissingColon)?` غياب الفاصل إلى خطأ يخرج فورًا دون تداخل، ثم يحوّل `port_str.parse::<u16>()` المنفذ ويعيد `Ok((host, port))` ليلتقطها `if let Ok(...)` (وسيتولّى `?` تحويل الخطأ تلقائيًا عبر سمة `From` في [الدرس 2.2](02-generics-and-trait-bounds.md)).
 
 **كود قصير (أنماط الفكّ المختصرة `let ... else` و`while let` مع `Option`):**
 
@@ -355,9 +339,7 @@ println!("port={}, total={total}", port_or_default("PORT=443"));
 // port=443, total=30
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفكّ `let Some(raw) = ... else { return 8080; };` البادئة مباشرةً أو تغادر الدالة بالقيمة الافتراضية دون تداخل `match`، ثم تفكّ `.unwrap_or(8080)` نتيجة `.parse()` بأمان.
-2. تستدعي `while let Some(&v) = weights.get(idx)` الفهرسة الآمنة في كل دورة لتجميع `10 + 20 = 30` وتتوقف تلقائيًا فور عودة `None`.
+تفكّ `let Some(raw) = ... else { return 8080; };` البادئة على مستوى واحد دون تداخل `match` مع تفادي الذعر عبر `.unwrap_or(8080)`، بينما تكرّر `while let Some(&v) = weights.get(idx)` الفهرسة الآمنة وتجمع `10 + 20 = 30` حتى تتوقف تلقائيًا عند `None`.
 
 ---
 
@@ -396,9 +378,7 @@ println!(
 // u64=16B, nz64=8B, nzusize=8B, ref=8B, opt_bool=1B
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحتاج `Option<u64>` إلى `16` بايتًا لعدم وجود فجوة بتّية غير مستخدمة في `u64`، بينما يستغل `Option<NonZeroU64>` و `Option<&u64>` قيمة الصفر لتخزين `None` في `8` بايتات فقط.
-2. حتى التداخل المزدوج `Option<Option<bool>>` يظل `1` بايت لأن القيم `2..=255` في `bool` تكفي لتمثيل حالتَي `None` الداخلي والخارجي.
+يحتاج `Option<u64>` إلى `16` بايتًا لعدم وجود نمط بتات محجوز في `u64`، بينما تستغل `Option<NonZeroU64>` و`Option<&u64>` قيمة الصفر لتخزين `None` في `8` بايتات فقط، ويكفي فائض القيم `2..=255` في `bool` لاحتواء التداخل المزدوج `Option<Option<bool>>` في بايت واحد.
 
 ### 2. حشو الهياكل (`#[repr(Rust)]` مقابل `#[repr(C)]`) و `#[repr(u8)]`
 
@@ -421,9 +401,7 @@ println!("Rust={}B vs C={}B", std::mem::size_of::<RustLayout>(), std::mem::size_
 // Rust=16B vs C=24B
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يعيد المترجم ترتيب حقول `RustLayout` تلقائيًا فيقلّص حجمه إلى `16` بايت فقط.
-2. يلتزم `#[repr(C)]` بترتيب الحقول النصّي مع الحشو فيصبح حجم `CLayout` مساويًا لـ `24` بايت.
+يعيد المترجم ترتيب حقول `RustLayout` تلقائيًا لتقليص الحشو إلى `16` بايتًا، بينما يلتزم `#[repr(C)]` بترتيب الحقول النصّي لأغراض التوافق مع C فيرتفع حجم `CLayout` إلى `24` بايتًا.
 
 وبالمثل، يثبّت `#[repr(u8)]` عرض التعداد بحجم بايت واحد مطابق تمامًا لبروتوكولات الشبكة:
 
@@ -443,9 +421,7 @@ println!(
 // wire=1B, ok=0, denied=1
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُثبّت `#[repr(u8)]` حجم التعداد `WireStatus` عند `1` بايت تمامًا (`size_of::<WireStatus>() == 1`).
-2. يربط التعداد قيمًا رقمية صريحة (`Ok = 0` و `Denied = 1`) يمكن تحويلها مباشرةً بـ `as u8` للتبادل الثنائي عبر الشبكة.
+يُثبّت `#[repr(u8)]` عرض `WireStatus` عند بايت واحد تمامًا (`size_of::<WireStatus>() == 1`) ويربط القيم الصريحة `Ok = 0` و`Denied = 1` الجاهزة للتحويل المباشر بـ `as u8` عبر الشبكة.
 
 ### 3. التعداد التكراري المباشر (`E0072`) والحالات الضخمة
 
@@ -523,9 +499,7 @@ let Command::Set { value, .. } = &cmd else { return; };
 println!("{}|{value}|{}", execute(&Command::Ping), execute(&Command::Quit)); // PONG|60|BYE
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعرّف التعداد `Command` ثلاث حالات متنافية وتفكّك `execute` المرجع `&Command` عبر `match` الشامل دون نقل الملكية.
-2. يستخرج `let Command::Set { value, .. } = &cmd else { return; };` الحقل `value` مباشرةً ويطبعه مع نتيجة `Ping` و`Quit` (`PONG|60|BYE`) أو يخرج مبكرًا عند أي أمر آخر.
+تفكّك `execute` المرجع `&Command` عبر `match` الشامل دون نقل الملكية، ويستخرج `let Command::Set { value, .. } = &cmd else { return; };` الحقل `value` مباشرةً لطباعة `PONG|60|BYE` أو الخروج مبكرًا لأي أمر آخر.
 
 </details>
 

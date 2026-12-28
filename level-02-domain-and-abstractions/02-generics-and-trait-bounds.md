@@ -29,10 +29,7 @@ println!("{}", Alert("disk_full").badge());
 // [disk_full]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعرّف `Summarize` عقدًا سلوكيًا: أي نوع يطبّق `title(&self)` يحصل تلقائيًا على `badge(&self)`.
-2. يلتزم `Alert` بالعقد عبر `impl Summarize for Alert`.
-3. يتحقق المترجم من القيد `<T: Summarize>` **عند تعريف الدالة نفسها** وفق السمات المعلنة فقط، لا عند استدعائها كما في قوالب C++.
+تعرّف `Summarize` عقدًا سلوكيًا يمنح `badge(&self)` تلقائيًا لكل نوع يطبّق `title(&self)` مثل `Alert`، ويتحقق المترجم من القيود مثل `<T: Summarize>` **عند تعريف الدالة نفسها** وفق السمات المعلنة فقط لا عند استدعائها كما في قوالب C++.
 
 ### خطأ قريب (Near-Miss): استخدام `{:?}` دون تقييد `T: Debug`
 
@@ -78,9 +75,7 @@ println!("{} | raw={}", alert.log_line(), alert.0);
 // audit :: Alert("disk_full") | raw=disk_full
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطبّق التنفيذ الشامل `impl<T: Debug> AuditLog for T` السمة تلقائيًا لكل نوع يحقق `Debug` دون تكرار كود.
-2. يستدعي `Alert("disk_full").log_line()` هذا التنفيذ مباشرة فيطبع `audit :: Alert("disk_full")`.
+يمنح التنفيذ الشامل `impl<T: Debug> AuditLog for T` دالة `log_line()` تلقائيًا لكل نوع يحقق `Debug` دون تكرار كود، فيستدعيها `Alert("disk_full")` مباشرةً ويطبع `audit :: Alert("disk_full")`.
 
 وعندما نحتاج تقييدًا مركّبًا (`Summarize + Debug`)، نحصل على مخرجات تجمع النص المنسّق مع تفاصيل التنقيح:
 
@@ -95,16 +90,14 @@ impl Summarize for Alert {
         self.0
     }
 }
-fn print_audit<T: Summarize + std::fmt::Debug>(x: &T) {
-    println!("[{}] :: {x:?}", x.title());
+fn print_audit<T: Summarize + std::fmt::Debug>(item: &T) {
+    println!("[{}] :: {item:?}", item.title());
 }
 print_audit(&Alert("disk_full"));
 // [disk_full] :: Alert("disk_full")
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يشتق `Alert` سمة `Debug` ويطبّق `Summarize`، فيستوفي شرطَي القيد المركّب `T: Summarize + std::fmt::Debug`.
-2. تستدعي `print_audit` الدالة `x.title()` وتنسّق القيمة عبر `{x:?}` فتطبع `[disk_full] :: Alert("disk_full")`.
+اشتقاق `Debug` مع تطبيق `Summarize` على `Alert` يستوفي القيد المركّب `T: Summarize + std::fmt::Debug`، فتجمع `print_audit` عنوان التنبيه مع تنسيق `{item:?}` لتطبع `[disk_full] :: Alert("disk_full")`.
 
 ---
 
@@ -134,10 +127,7 @@ println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يثبّت `VecN<const N: usize>` طول المصفوفة داخل النوع نفسه، وبصفر تكلفة وقت التشغيل.
-2. تشترط `add(self, rhs: Self)` أن يملك الطرفان نفس `N` بالضبط.
-3. قيد Rust المستقرة: التعبيرات الحسابية الاعتباطية على المعاملات الثابتة مثل `[f64; N + 1]` ما تزال غير مستقرة (`generic_const_exprs` في `nightly` فقط).
+يثبّت `VecN<const N: usize>` طول المصفوفة داخل هوية النوع بصفر تكلفة وقت التشغيل، وتشترط `add(self, rhs: Self)` تطابق `N` في الطرفين؛ وتذكّر أن التعبيرات الحسابية الاعتباطية على المعاملات الثابتة مثل `[f64; N + 1]` ما تزال غير مستقرة في Rust المستقرة (`nightly` فقط).
 
 ### خطأ قريب: جمع متجهين ببُعدين مختلفين (`E0308`)
 
@@ -184,9 +174,7 @@ log_if_present(&"node-1", Some(404u16));
 // first=node-1 | second=Some(404)
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تشترط `where` تحقيق `T` لسمتَي `Display + Clone`، وتحقيق `Option<U>` لسمة `Debug`.
-2. يستنتج المترجم `T = &str` و`U = u16` تلقائيًا عند الاستدعاء ويطبع القيمتين.
+تفرض جملة `where` تحقيق `T: Display + Clone` وتحقيق القيد المركّب `Option<U>: Debug` دون إثقال رأس الدالة، فيستنتج المترجم `T = &str` و`U = u16` تلقائيًا عند الاستدعاء.
 
 أما عامل **`Turbofish` (`::<T>`)** فيُستخدم حين يظهر النوع العام في القيمة المعادة فقط ولا يستطيع المترجم استنتاجه من المعاملات:
 
@@ -197,9 +185,7 @@ println!("port={port} | empty_len={}", empty.len());
 // port=8080 | empty_len=0
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحدّد `parse::<u16>()` النوع المستهدف لتحليل النص `"8080"` إلى `u16`.
-2. يحدّد `Vec::<u16>::default()` نوع عناصر المتجه الفارغ ثم تُطبع النتيجتان.
+يُزيل عامل `Turbofish` الغموض حين يظهر النوع في النتيجة فقط: يحدّد `parse::<u16>()` نوع التحليل المستهدف من `"8080"`، ويحدّد `Vec::<u16>::default()` نوع عناصر المتجه الفارغ.
 
 ---
 
@@ -249,9 +235,7 @@ println!("{ctx} -> {label}");
 // request-1-done -> 8080
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يصرّح `+ use<T>` بأن النوع المعتم المعاد يعتمد على `T` فقط ولا يحتفظ بعمر المرجع `_ctx`.
-2. بفضل ذلك يتحرّر استعارة `&ctx` فور عودة الدالة، فيسمح المترجم بتعديل `ctx.push_str("-done")` ثم طباعة القيمتين.
+يصرّح `+ use<T>` بأن النوع المعتم المُعاد يعتمد على `T` فقط ولا يلتقط عمر المرجع `_ctx`، فيتحرّر استعارة `&ctx` فور عودة الدالة ويسمح المترجم بتعديل `ctx.push_str("-done")`.
 
 ---
 
@@ -282,16 +266,17 @@ impl From<std::num::ParseIntError> for ConfigError {
     }
 }
 fn parse_bind_addr(raw: &str) -> Result<(&str, u16), ConfigError> {
-    let (h, p) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
-    Ok((h, p.parse()?))
+    let (host, port) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
+    Ok((host, port.parse()?))
 }
 println!("{:?}", parse_bind_addr("localhost:8080").ok()); // Some(("localhost", 8080))
-let _ = matches!(parse_bind_addr("a:x"), Err(ConfigError::BadPort(e)) if e.kind() == e.kind());
+let _ = matches!(
+    parse_bind_addr("a:x"),
+    Err(ConfigError::BadPort(err)) if err.kind() == err.kind()
+);
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يعلّم `impl From<ParseIntError> for ConfigError` المترجم كيف يغلّف خطأ التحليل داخل `ConfigError::BadPort`.
-2. يستدعي `p.parse()?` هذا التحويل تلقائيًا عند الفشل، ويعيد `("localhost", 8080)` عند النجاح.
+تنفيذ `From<ParseIntError> for ConfigError` يُتيح للمعامل `?` في `port.parse()?` تغليف خطأ التحليل تلقائيًا داخل `ConfigError::BadPort` عند الفشل، وإعادة `("localhost", 8080)` عند النجاح.
 
 **النموذج الذهني لحصص الذاكرة (`Quota`):** عندما تبني نوعًا نطاقيًا مثل `Quota(u64)`، يمنحك تنفيذ `Default` قيمةً افتراضيةً موثوقة (`4096`)، ويسمح `From<u64>` بقبول أرقام خام تلقائيًا عبر `impl Into<Quota>`:
 
@@ -304,8 +289,8 @@ impl Default for Quota {
     }
 }
 impl From<u64> for Quota {
-    fn from(b: u64) -> Self {
-        Self(b)
+    fn from(bytes: u64) -> Self {
+        Self(bytes)
     }
 }
 let total = Quota::default().0.saturating_add(Quota::from(2048u64).0);
@@ -313,9 +298,7 @@ println!("Quota({total})");
 // Quota(6144)
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يوفّر `Quota::default()` قيمة الأساس `4096`، بينما يحوّل `From<u64>` أي `u64` إلى `Quota` تلقائيًا.
-2. نجمع القيمة الافتراضية مع `Quota::from(2048u64)` بـ `saturating_add` فتنتج `Quota(6144)`.
+يوفّر `Quota::default()` قيمة الأساس `4096` بينما يحوّل `From<u64>` أي رقم خام إلى `Quota` تلقائيًا، وبجمعهما عبر `saturating_add` نحصل على `Quota(6144)` دون خطر الفيضان.
 
 ثانيًا، لإتاحة الترتيب عبر `sort()` والمقارنة، نطبّق سمتي **`Ord`** و **`PartialOrd`** بحيث تقارن `Quota` القيم الداخلية تصاعديًا:
 
@@ -323,13 +306,13 @@ println!("Quota({total})");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Quota(u64);
 impl Ord for Quota {
-    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.0.cmp(&o.0)
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
     }
 }
 impl PartialOrd for Quota {
-    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(o))
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 let min_q = Quota(6144).min(Quota(1024));
@@ -337,9 +320,7 @@ println!("min={min_q:?}");
 // min=Quota(1024)
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفوّض `partial_cmp` إلى `self.cmp(o)` لضمان اتساق الترتيب الجزئي والكلي على `Quota`.
-2. تعيد `Quota(6144).min(Quota(1024))` الحصة الأصغر `Quota(1024)` اعتمادًا على `Ord`.
+تفويض `partial_cmp` إلى `Some(self.cmp(other))` يضمن اتساق الترتيب الجزئي والكلي دون تناقض، فيتيح استدعاء `.min(...)` و`.sort()` مباشرةً وإعادة الحصة الأصغر `Quota(1024)`.
 
 ---
 
@@ -383,9 +364,7 @@ println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 
 // str=4 | vec=2
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُترجم الدالة الداخلية غير العامة `count_nonzero_inner(&[u8])` مرةً واحدةً فقط في الملف التنفيذي مهما تعددت أنواع المدخلات.
-2. تكتفي الدالة العامة `count_nonzero<T: AsRef<[u8]>>` بتحويل `&str` أو `Vec<u8>` إلى `&[u8]` عبر `.as_ref()` ثم تفوّض العمل للدالة الداخلية.
+تُترجم الدالة الداخلية غير العامة `count_nonzero_inner(&[u8])` مرةً واحدةً فقط مهما تعددت أنواع المدخلات، وتكتفي القشرة العامة `count_nonzero<T: AsRef<[u8]>>` بالتحويل عبر `.as_ref()` والتفويض لمنع تضخم الثنائي.
 
 ### ب) قاعدة اليتيم (`Orphan Rule`) ونمط `Newtype`
 
@@ -404,9 +383,7 @@ println!("tags={tags}");
 // tags=[auth, tls]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يغلّف الهيكل المحلي `DisplayList(Vec<String>)` النوع الأجنبي `Vec<String>` فيسمح المترجم بتطبيق السمة الخارجية `fmt::Display` عليه دون كسر قاعدة اليتيم.
-2. يدمج `self.0.join(", ")` العناصر داخل قوسين مربعين فيطبع `[auth, tls]` بصفر كلفة حجمية إضافية.
+تغليف النوع الأجنبي `Vec<String>` داخل الهيكل المحلي `DisplayList` يتيح تطبيق السمة الخارجية `fmt::Display` دون انتهاك قاعدة اليتيم، فيطبع `[auth, tls]` بصفر كلفة حجمية إضافية.
 
 ### ج) السمات الفائقة (`Supertraits`) والثوابت المرتبطة و `?Sized`
 
@@ -429,9 +406,7 @@ println!("id={} max={}", FastProto.id(), FastProto::MAX_FRAME);
 // id=1 max=4096
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعرّف السمة `Protocol` ثابتًا مرتبطًا `MAX_FRAME` بقيمة افتراضية `1024` ودالة `id(&self)` لكل بروتوكول.
-2. يتجاوز التنفيذ `impl Protocol for FastProto` قيمة `MAX_FRAME` إلى `4096`، فنقرأها مباشرةً عبر `FastProto::MAX_FRAME` دون تخصيص أي كائن إضافي.
+يربط الثابت `MAX_FRAME` قيمةً افتراضيةً (`1024`) بسمة `Protocol`، ويتجاوزها `FastProto` إلى `4096` فتُقرأ مباشرةً عبر `FastProto::MAX_FRAME` دون تخصيص أي كائن إضافي.
 
 أما القيد **`T: ?Sized`** فيسمح بقبول أنواع غير معلومة الحجم وقت الترجمة (مثل `str` و `[u8]`) خلف مرجع `&T`:
 
@@ -443,9 +418,7 @@ println!("bytes={}", byte_size_of_val("rust"));
 // bytes=4
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يفتح القيد `T: ?Sized` في `byte_size_of_val` قبول أنواع غير معلومة الحجم وقت الترجمة (مثل `str`) خلف مرجع `&T`.
-2. تحسب `std::mem::size_of_val(val)` حجم الشريحة النصية `"rust"` وقت التشغيل وتطبع `bytes=4`.
+يفتح القيد `T: ?Sized` في `byte_size_of_val` قبول أنواع غير معلومة الحجم وقت الترجمة مثل `str` خلف مرجع `&T`، فتحسب `std::mem::size_of_val(val)` حجم `"rust"` وقت التشغيل وتطبع `bytes=4`.
 
 ---
 
@@ -533,10 +506,7 @@ print_report(&exam);
 // score=75 pass=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطبّق `Exam` الدالة المطلوبة `raw(&self)` فقط من `Scorable` ويرث `passed(&self)` افتراضيًا.
-2. يمنح التنفيذ الشامل `impl<T: Scorable> Report for T` دالة `summary()` لكل نوع يطبّق `Scorable` تلقائيًا، بما في ذلك `Exam`.
-3. عند تمرير `&exam` إلى `print_report<T>(item: &T) where T: Report`، يستدعي المترجم `summary()` عبر التنفيذ الشامل ويطبع `score=75 pass=true`.
+يكتفي `Exam` بتطبيق `raw(&self)` ليرث `passed(&self)` افتراضيًا، ويمنحه التنفيذ الشامل `impl<T: Scorable> Report for T` دالة `summary()` تلقائيًا، فيطبع `print_report(&exam)` النتيجة `score=75 pass=true`.
 
 </details>
 

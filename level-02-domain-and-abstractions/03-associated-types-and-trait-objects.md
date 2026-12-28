@@ -28,10 +28,7 @@ println!("len={}", LenParser.parse(b"rust"));
 // len=4
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعلن السمة `Parser` عن نوع مرتبط `type Item;` يختاره كل نوع يطبّق السمة مرة واحدة فقط.
-2. تبقى دالة `run<P: Parser>` نظيفة بمعامل واحد `P` بدل `run<T, P: Parser<T>>`.
-3. يمكنك تثبيت النوع في القيد عند الحاجة بكتابة `P: Parser<Item = usize>`.
+إعلان `type Item;` داخل `Parser` يسمح لكل مُطبِّق بتحديد نوع الإخراج مرة واحدة فقط، فتبقى توقيعات الدوال مثل `run<P: Parser>` نظيفة بمعامل واحد مع إمكانية التثبيت عبر `P: Parser<Item = usize>` عند الحاجة.
 
 ### مصفوفة القرار السريع
 
@@ -66,9 +63,7 @@ println!("bad={:?}", ValidPort::try_from(80));
 // bad=Err("port must be >= 1024")
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقبل `TryFrom<u16>` رقم المنفذ وتحدّد نوع الخطأ المرتبط `type Error = &'static str`.
-2. ينجح التحويل للقيمة `8080` ويرفض القيمة `80` برسالة خطأ واضحة دون `panic!`.
+تجمع `TryFrom<u16>` بين معامل الإدخال العام ونوع الخطأ المرتبط `type Error = &'static str`، فتقبل المنفذ `8080` وترفض `80` برسالة واضحة دون `panic!`.
 
 ### إسقاط الأنواع المرتبطة (`T::Item`) والصيغة المؤهلة بالكامل (`<T as Trait>::Item`)
 
@@ -90,9 +85,7 @@ println!("raw={}", <Token as RawCodec>::encode(&Token(7)));
 // raw=7
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نعرّف السمة `RawCodec` بدالة `encode` ثم نطبّقها على `Token` لإرجاع القيمة العددية `self.0`.
-2. نستخدم الصيغة المؤهلة بالكامل `<Token as RawCodec>::encode(&Token(7))` لتحديد تنفيذ السمة صراحةً.
+تحدّد الصيغة المؤهلة بالكامل `<Token as RawCodec>::encode(&Token(7))` تنفيذ سمة `RawCodec` صراحةً لإرجاع `self.0` دون أي التباس مع دوال أخرى.
 
 ثم نطبّق `TextCodec` على `Token` نفسه ونفصل بين الاستدعاءين بصيغة التحديد الكامل **`<Token as Trait>::encode`**:
 
@@ -114,9 +107,7 @@ impl TextCodec for Token {
 println!("{} | {}", Token(7).encode(), <Token as TextCodec>::encode(&Token(7))); // 7 | T7
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يملك `Token` دالةً ملازمة `Token::encode(&self) -> u16` ويطبّق في الوقت نفسه سمة `TextCodec` بدالة تحمل الاسم نفسه `encode`.
-2. يستدعي `Token(7).encode()` الدالة الملازمة (`7`)، بينما تفصل صيغة التحديد الكامل `<Token as TextCodec>::encode(&Token(7))` استدعاء السمة (`T7`) بلا التباس.
+عندما يملك `Token` دالةً ملازمة `encode` ويطبّق في الوقت نفسه سمة `TextCodec::encode`، يُستدعى `Token(7).encode()` للدالة الملازمة (`7`) بينما تفصل صيغة التحديد الكامل `<Token as TextCodec>::encode(&Token(7))` استدعاء السمة (`T7`) بلا التباس.
 
 ---
 
@@ -138,16 +129,13 @@ impl Meter for StepMeter {
         self.0 += 1;
     }
 }
-let mut m = StepMeter(0);
-(&mut m as &mut dyn Meter).bump();
-println!("total={}", m.0);
+let mut meter = StepMeter(0);
+(&mut meter as &mut dyn Meter).bump();
+println!("total={}", meter.0);
 // total=1
 ```
 
-**ما يحدث خطوة خطوة:**
-1. نوع `dyn Meter` غير معلوم الحجم وقت الترجمة، لذا نمرّره دائمًا خلف مرجع (`&dyn` / `&mut dyn`) أو خلف مؤشر مالك (`Box<dyn>` في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)).
-2. يُفهم `&'a dyn Trait` تلقائيًا كـ `&'a (dyn Trait + 'a)` — أي أن الكائن المختبئ مضمون البقاء حيًا طوال `'a`.
-3. تتيح `&mut dyn Meter` تعديل الكائن في مكانه عبر التوزيع الديناميكي دون حجز ذاكرة إضافي.
+لأن `dyn Meter` غير معلوم الحجم وقت الترجمة نمرّره دائمًا خلف مرجع (`&dyn` / `&mut dyn`) أو مؤشر مالك (`Box<dyn>` في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md))؛ ويُفهم `&'a dyn Trait` تلقائيًا كـ `&'a (dyn Trait + 'a)`، فتتيح `&mut dyn Meter` التعديل في مكانه دون تخصيص على الكومة.
 
 ## مثال عملي: دمج التوزيع الساكن (`<H: Hasher>`) والديناميكي (`&[&dyn Hasher]`)
 
@@ -174,9 +162,7 @@ impl Hasher for XorHash {
 println!("xor={}", XorHash.digest(b"aa")); // xor=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطبّق `XorHash` السمة `Hasher` عبر حلقة `for` متعددة الأسطر تجمع عملية `XOR` لكل بايت في الشريحة `data`.
-2. لأن `b"aa"` تحتوي بايتين متطابقين، تلغي عملية `XOR` قيمتهما وتعيد `0`.
+تجمع حلقة `for` في `XorHash` عملية `XOR` لكل بايت في `data`، وبما أن `b"aa"` تحتوي بايتين متطابقين تلغي عملية `XOR` قيمتهما وتعيد `0`.
 
 والآن نمرّر نوعًا معروفًا وقت الترجمة إلى دالة عامة `hash_static<H: Hasher>` تعمل بالتوزيع الساكن (`Monomorphization`):
 
@@ -190,21 +176,19 @@ impl Hasher for LenHash {
         data.len() as u64
     }
 }
-fn hash_static<H: Hasher>(h: &H, data: &[u8]) -> u64 {
-    h.digest(data)
+fn hash_static<H: Hasher>(hasher: &H, data: &[u8]) -> u64 {
+    hasher.digest(data)
 }
 println!("len={}", hash_static(&LenHash, b"rust")); // len=4
 ```
 
-**شرح خطوةً بخطوة:**
-1. يستقبل `hash_static<H: Hasher>` مرجعًا من نوع معروف وقت الترجمة (`&LenHash`) فيستدعي `h.digest(data)` مباشرةً بلا قفزة غير مباشرة.
-2. يعيد الاستدعاء طول الشريحة `b"rust"` وهو `4` بتكلفة صفرية في وقت التشغيل.
+معرفة النوع الملموس `&LenHash` وقت الترجمة تتيح لـ `hash_static` استدعاء `hasher.digest(data)` مباشرةً دون جدول دوال، فتعيد طول `b"rust"` (`4`) بصفر تكلفة تشغيلية.
 
 ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` تضم نوعين ملموسين (`ZeroHash` و`LenHash`) لتجميع النتائج ديناميكيًا عبر جدول الدوال:
 
 ```rust
 trait Hasher {
-    fn digest(&self, _d: &[u8]) -> u64 {
+    fn digest(&self, _data: &[u8]) -> u64 {
         0
     }
 }
@@ -212,17 +196,15 @@ struct ZeroHash;
 struct LenHash;
 impl Hasher for ZeroHash {}
 impl Hasher for LenHash {
-    fn digest(&self, d: &[u8]) -> u64 {
-        d.len() as u64
+    fn digest(&self, data: &[u8]) -> u64 {
+        data.len() as u64
     }
 }
 let list: &[&dyn Hasher] = &[&ZeroHash, &LenHash];
 println!("hashes=[{}, {}]", list[0].digest(b"aa"), list[1].digest(b"aa")); // hashes=[0, 2]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يرث `ZeroHash` التنفيذ الافتراضي `0` للسمة `Hasher` بينما يعيد `LenHash` طول الشريحة، فيجتمع النوعان المختلفان داخل شريحة `&[&dyn Hasher]`.
-2. يستدعي كل عنصر في `list` دالة `.digest(b"aa")` عبر جدول الدوال الديناميكي فتُطبع `hashes=[0, 2]`.
+تجمع الشريحة `&[&dyn Hasher]` نوعين ملموسين مختلفين (`ZeroHash` بالتنفيذ الافتراضي `0` و`LenHash` بطول الشريحة)، ويستدعي كل عنصر `.digest(b"aa")` عبر جدول الدوال الديناميكي ليطبع `hashes=[0, 2]`.
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 
@@ -289,14 +271,12 @@ impl Plugin for AuthPlugin {
         "auth"
     }
 }
-let p = AuthPlugin;
-println!("dyn={} | static={}", (&p as &dyn Plugin).name(), p.tag_with(2026));
+let plugin = AuthPlugin;
+println!("dyn={} | static={}", (&plugin as &dyn Plugin).name(), plugin.tag_with(2026));
 // dyn=auth | static=auth:2026
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستثني القيد `where Self: Sized` الدالة العامة `tag_with` من جدول `vtable` فتبقى السمة `Plugin` متوافقةً مع `&dyn Plugin`.
-2. نستدعي `(&p as &dyn Plugin).name()` ديناميكيًا عبر كائن السمة بينما نستدعي `p.tag_with(2026)` ساكنًا على النوع الملموس `AuthPlugin`.
+يستثني القيد `where Self: Sized` الدالة العامة `tag_with` من جدول `vtable` فتبقى `Plugin` متوافقةً مع `&dyn Plugin` لاستدعاء `name()` ديناميكيًا، بينما يظل `plugin.tag_with(2026)` متاحًا ساكنًا على `AuthPlugin`.
 
 ### ج) ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
 
@@ -319,9 +299,7 @@ println!("metric={base:?} val={}", detailed.value());
 // metric=CpuLoad(85) val=85
 ```
 
-**ما يحدث خطوة خطوة:**
-1. ترث `DetailedMetric` من السمة الفائقة `std::fmt::Debug`، فينشئ المترجم في جدول `vtable` الخاص بها مؤشرًا للترقية المباشرة.
-2. يسمح السطر `let base: &dyn std::fmt::Debug = detailed;` بالترقية دون أي دالة مساعدة يدوية فيطبع `metric=CpuLoad(85) val=85`.
+لأن `DetailedMetric` ترث من السمة الفائقة `std::fmt::Debug`، يضمّن المترجم مؤشر الترقية داخل `vtable`، فيقبل السطر `let base: &dyn std::fmt::Debug = detailed;` التحويل المباشر دون أي دالة مساعدة يدوية.
 
 ---
 
@@ -425,10 +403,7 @@ println!("{} | {}", api_rule.labeled(1), health_rule.labeled("ok"));
 // rule:1 | rule:ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقيّد `AccessRule` الدالة العامة `labeled` بشرط `where Self: Sized` كي تبقى السمة متوافقة مع `dyn AccessRule` دون حذف `labeled` عن الأنواع الملموسة.
-2. تجمع المصفوفة `rules: [&dyn AccessRule; 2]` مرجعَين ديناميكيَّين إلى `PrefixRule` و`ExactRule` معًا في شريحة واحدة `&[&dyn AccessRule]`.
-3. تفحص `any_allows` المسارين المقبولَين (`"/api/v1"` عبر `PrefixRule` و`"/health"` عبر `ExactRule`) والمسار المرفوض (`"/admin"` فتعيد `false`)، بينما تُستدعى `labeled` مباشرةً على النوعَين الملموسَين.
+تقييد `labeled` بـ `where Self: Sized` يُبقي `AccessRule` متوافقةً مع `dyn AccessRule` دون حذفها عن الأنواع الملموسة؛ فتجمع `rules` مرجعَين ديناميكيَّين إلى `PrefixRule` و`ExactRule` وتتحقّق `any_allows` من المسارين المقبولَين والمسار المرفوض `"/admin"` بينما تُستدعى `labeled` ساكنًا.
 
 </details>
 
