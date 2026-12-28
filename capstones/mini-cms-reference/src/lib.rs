@@ -47,6 +47,9 @@ pub use routes::{build_router, build_service};
 /// Maximum concurrent Argon2id password verifications permitted on the blocking pool.
 pub const MAX_CONCURRENT_PASSWORD_VERIFICATIONS: usize = 4;
 
+/// Maximum concurrent CPU/blocking media validation & metadata-stripping tasks on the blocking pool.
+pub const MAX_CONCURRENT_MEDIA_PREPARATIONS: usize = 4;
+
 #[derive(Clone)]
 struct CmsAppStateInner {
     store: Arc<CmsStore>,
@@ -59,6 +62,7 @@ struct CmsAppStateInner {
     media_storage: MediaStorage,
     hooks: HookRegistry,
     password_verify_semaphore: Arc<Semaphore>,
+    media_prepare_semaphore: Arc<Semaphore>,
 }
 
 /// Shared application state wired into the Axum router behind a single [`Arc`].
@@ -98,6 +102,9 @@ impl CmsAppState {
                 hooks,
                 password_verify_semaphore: Arc::new(Semaphore::new(
                     MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
+                )),
+                media_prepare_semaphore: Arc::new(Semaphore::new(
+                    MAX_CONCURRENT_MEDIA_PREPARATIONS,
                 )),
             }),
         })
@@ -159,6 +166,10 @@ impl CmsAppState {
 
     pub(crate) fn password_verify_semaphore(&self) -> &Arc<Semaphore> {
         &self.inner.password_verify_semaphore
+    }
+
+    pub(crate) fn media_prepare_semaphore(&self) -> &Arc<Semaphore> {
+        &self.inner.media_prepare_semaphore
     }
 }
 

@@ -1,5 +1,7 @@
 //! Content, revision, optimistic publish, and slug redirect queries for [`CmsStore`].
 
+use std::borrow::Cow;
+
 use libsql::{TransactionBehavior, params};
 
 use crate::db::models::{
@@ -21,12 +23,14 @@ impl CmsStore {
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
         let validated_slug = Slug::try_new(slug)?;
         if title.trim().is_empty() {
-            return Err(CmsError::BadRequest("title must not be empty".to_string()));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "title must not be empty",
+            )));
         }
 
         let content_id = generate_random_id("cnt")?;
         let revision_id = generate_random_id("rev")?;
-        let now = current_unix_secs();
+        let now = current_unix_secs()?;
 
         let conn = self.lock_writer().await;
         let tx = conn
@@ -111,7 +115,9 @@ impl CmsStore {
         require_author_id: Option<&str>,
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
         if title.trim().is_empty() {
-            return Err(CmsError::BadRequest("title must not be empty".to_string()));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "title must not be empty",
+            )));
         }
 
         let conn = self.lock_writer().await;
@@ -163,7 +169,13 @@ impl CmsStore {
         }
 
         let revision_id = generate_random_id("rev")?;
-        let now = current_unix_secs();
+        let now = match current_unix_secs() {
+            Ok(ts) => ts,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
         let new_version = content.version + 1;
 
         let affected = tx
@@ -338,7 +350,13 @@ impl CmsStore {
             }
         };
 
-        let now = current_unix_secs();
+        let now = match current_unix_secs() {
+            Ok(ts) => ts,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
         let new_version = content.version + 1;
 
         let affected = tx
@@ -408,7 +426,13 @@ impl CmsStore {
         }
 
         let old_slug = content.slug.as_str().to_string();
-        let now = current_unix_secs();
+        let now = match current_unix_secs() {
+            Ok(ts) => ts,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
         let new_version = content.version + 1;
 
         if let Err(err) = tx

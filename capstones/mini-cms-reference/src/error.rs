@@ -1,5 +1,7 @@
 //! Unified typed error hierarchy for Mini-CMS and HTTP status mapping.
 
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -19,13 +21,13 @@ pub enum CmsError {
     NotFound,
 
     #[error("conflict: {0}")]
-    Conflict(String),
+    Conflict(Cow<'static, str>),
 
     #[error("precondition failed: expected version {expected}, found {actual}")]
     VersionConflict { expected: i64, actual: i64 },
 
     #[error("bad request: {0}")]
-    BadRequest(String),
+    BadRequest(Cow<'static, str>),
 
     #[error("unauthorized")]
     Unauthorized,
@@ -40,13 +42,16 @@ pub enum CmsError {
     PayloadTooLarge { actual: usize, max: usize },
 
     #[error("unsupported media type: {0}")]
-    UnsupportedMediaType(String),
+    UnsupportedMediaType(Cow<'static, str>),
 
     #[error("extension hook rejected operation: {0}")]
-    HookRejected(String),
+    HookRejected(Cow<'static, str>),
+
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(Cow<'static, str>),
 
     #[error("internal server error")]
-    Internal(String),
+    Internal(Cow<'static, str>),
 }
 
 #[derive(Debug, Serialize)]
@@ -60,18 +65,19 @@ impl CmsError {
     pub fn status_and_message(&self) -> (StatusCode, &str) {
         match self {
             Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
-            Self::Conflict(msg) => (StatusCode::CONFLICT, msg.as_str()),
+            Self::Conflict(msg) => (StatusCode::CONFLICT, msg.as_ref()),
             Self::VersionConflict { .. } => (
                 StatusCode::PRECONDITION_FAILED,
                 "version conflict (ETag mismatch)",
             ),
-            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.as_str()),
+            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.as_ref()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded"),
             Self::PayloadTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "payload too large"),
-            Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.as_str()),
-            Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.as_str()),
+            Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.as_ref()),
+            Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.as_ref()),
+            Self::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.as_ref()),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
             }

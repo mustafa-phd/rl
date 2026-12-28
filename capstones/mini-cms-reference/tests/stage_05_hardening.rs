@@ -414,3 +414,100 @@ async fn serve_media_asset_enforces_rate_limit_and_bounded_max_bytes() {
         .unwrap();
     assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn media_upload_offload_does_not_starve_healthz_and_cleans_up_on_cancel() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let hash = hash_password(TEST_PW).unwrap();
+    store
+        .insert_user("alice", &hash, Role::Author.as_str())
+        .await
+        .unwrap();
+
+    let state = CmsAppState::try_new(store, dir.path(), HookRegistry::new()).unwrap();
+    let app = build_router(state);
+    let (cookie, login_resp) = login(&app, "alice", TEST_PW).await;
+
+    // Build a valid 512 KiB PNG so CPU-bound metadata stripping + SHA-256 + disk save take work.
+    let mut large_png = Vec::with_capacity(512 * 1024 + 128);
+    large_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    large_png.extend_from_slice(&13u32.to_be_bytes());
+    large_png.extend_from_slice(b"IHDR");
+    large_png.extend_from_slice(&[0u8; 13]);
+    large_png.extend_from_slice(&[0u8; 4]);
+    let idat = vec![0x5Au8; 512 * 1024];
+    large_png.extend_from_slice(&(idat.len() as u32).to_be_bytes());
+    large_png.extend_from_slice(b"IDAT");
+    large_png.extend_from_slice(&idat);
+    large_png.extend_from_slice(&[0u8; 4]);
+    large_png.extend_from_slice(&0u32.to_be_bytes());
+    large_png.extend_from_slice(b"IEND");
+    large_png.extend_from_slice(&[0u8; 4]);
+
+    let mut upload_tasks = Vec::new();
+    for i in 0..4 {
+        let app = app.clone();
+        let cookie = cookie.clone();
+        let csrf = login_resp.csrf_token.clone();
+        let payload = large_png.clone();
+        upload_tasks.push(tokio::spawn(async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/v1/media")
+                .header(COOKIE, cookie)
+                .header(CSRF_HEADER_NAME, csrf)
+                .header("x-filename", format!("large-{i}.png"))
+                .header(CONTENT_TYPE, "image/png")
+                .body(Body::from(payload))
+                .unwrap();
+            app.oneshot(req).await.unwrap().status()
+        }));
+    }
+
+    // Yield once so uploads enter offloaded preparation, then verify /healthz stays responsive.
+    tokio::task::yield_now().await;
+    let health = tokio::time::timeout(
+        Duration::from_millis(250),
+        app.clone().oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("/healthz must not be starved by offloaded media preparation")
+    .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    // Cancel half of the in-flight upload tasks mid-flight and let the rest complete.
+    for (idx, task) in upload_tasks.into_iter().enumerate() {
+        if idx % 2 == 0 {
+            task.abort();
+            let _ = task.await;
+        } else {
+            assert_eq!(task.await.unwrap(), StatusCode::CREATED);
+        }
+    }
+
+    // Poll up to 2 seconds for async RAII file cleanup to finish leaving zero stray .tmp files.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let stray_tmps = loop {
+        let mut found = Vec::new();
+        let mut rd = tokio::fs::read_dir(dir.path()).await.unwrap();
+        while let Some(entry) = rd.next_entry().await.unwrap() {
+            if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                found.push(entry.path());
+            }
+        }
+        if found.is_empty() || tokio::time::Instant::now() >= deadline {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(
+        stray_tmps.is_empty(),
+        "cancelled media uploads must leave zero stray .tmp files: {stray_tmps:?}"
+    );
+}

@@ -4,6 +4,7 @@
 
 mod metadata;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -73,14 +74,14 @@ impl MediaPolicy {
         allowed_mimes: Vec<AllowedImageMime>,
     ) -> Result<Self, CmsError> {
         if max_bytes == 0 {
-            return Err(CmsError::BadRequest(
-                "media max_bytes must be greater than zero".to_string(),
-            ));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "media max_bytes must be greater than zero",
+            )));
         }
         if allowed_mimes.is_empty() {
-            return Err(CmsError::BadRequest(
-                "media allowed_mimes must not be empty".to_string(),
-            ));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "media allowed_mimes must not be empty",
+            )));
         }
         Ok(Self {
             max_bytes,
@@ -155,17 +156,17 @@ pub fn validate_filename(filename: &str) -> Result<&str, CmsError> {
         || filename.contains('/')
         || filename.contains('\\')
     {
-        return Err(CmsError::BadRequest(
-            "invalid or unsafe filename".to_string(),
-        ));
+        return Err(CmsError::BadRequest(Cow::Borrowed(
+            "invalid or unsafe filename",
+        )));
     }
     let valid_chars = filename
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     if !valid_chars {
-        return Err(CmsError::BadRequest(
-            "filename contains disallowed characters".to_string(),
-        ));
+        return Err(CmsError::BadRequest(Cow::Borrowed(
+            "filename contains disallowed characters",
+        )));
     }
     Ok(filename)
 }
@@ -183,9 +184,9 @@ pub fn validate_and_prepare_media(
     policy: &MediaPolicy,
 ) -> Result<PreparedMedia, CmsError> {
     if raw_bytes.is_empty() {
-        return Err(CmsError::BadRequest(
-            "uploaded file must not be empty".to_string(),
-        ));
+        return Err(CmsError::BadRequest(Cow::Borrowed(
+            "uploaded file must not be empty",
+        )));
     }
     if raw_bytes.len() > policy.max_bytes() {
         return Err(CmsError::PayloadTooLarge {
@@ -195,26 +196,33 @@ pub fn validate_and_prepare_media(
     }
 
     let safe_filename = validate_filename(original_filename)?;
-    let detected = AllowedImageMime::sniff_magic_bytes(raw_bytes).ok_or_else(|| {
-        CmsError::UnsupportedMediaType(
-            "unrecognized or disallowed file format (magic bytes mismatch)".to_string(),
-        )
-    })?;
+    let detected =
+        AllowedImageMime::sniff_magic_bytes(raw_bytes).ok_or(CmsError::UnsupportedMediaType(
+            Cow::Borrowed("unrecognized or disallowed file format (magic bytes mismatch)"),
+        ))?;
 
     if !policy.allowed_mimes().contains(&detected) {
-        return Err(CmsError::UnsupportedMediaType(format!(
-            "MIME type '{}' is not allowed",
-            detected.as_str()
-        )));
+        let msg = match detected {
+            AllowedImageMime::Png => "MIME type 'image/png' is not allowed",
+            AllowedImageMime::Jpeg => "MIME type 'image/jpeg' is not allowed",
+            AllowedImageMime::Webp => "MIME type 'image/webp' is not allowed",
+        };
+        return Err(CmsError::UnsupportedMediaType(Cow::Borrowed(msg)));
     }
 
     if let Some(declared) = declared_content_type {
         let base_mime = declared.split(';').next().map(str::trim).unwrap_or("");
         if !base_mime.eq_ignore_ascii_case(detected.as_str()) {
-            return Err(CmsError::UnsupportedMediaType(format!(
-                "declared Content-Type does not match sniffed '{}'",
-                detected.as_str()
-            )));
+            let msg = match detected {
+                AllowedImageMime::Png => "declared Content-Type does not match sniffed 'image/png'",
+                AllowedImageMime::Jpeg => {
+                    "declared Content-Type does not match sniffed 'image/jpeg'"
+                }
+                AllowedImageMime::Webp => {
+                    "declared Content-Type does not match sniffed 'image/webp'"
+                }
+            };
+            return Err(CmsError::UnsupportedMediaType(Cow::Borrowed(msg)));
         }
     }
 
@@ -234,7 +242,7 @@ pub fn validate_and_prepare_media(
 fn generate_storage_key(mime: AllowedImageMime) -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
     let mut out = String::with_capacity(32 + 1 + mime.extension().len());
     for b in bytes {
         use std::fmt::Write;
@@ -255,6 +263,18 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// Schedules asynchronous file removal on the active Tokio runtime when called inside
+/// an async context, falling back to synchronous removal only when no runtime is active.
+pub(crate) fn remove_file_best_effort(path: PathBuf) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = tokio::fs::remove_file(path).await;
+        });
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// RAII cleanup guard that removes an uncommitted temporary file on `Drop`
 /// (including async task cancellation) unless disarmed after atomic rename.
 struct TempFileGuard {
@@ -266,6 +286,10 @@ impl TempFileGuard {
         Self { path: Some(path) }
     }
 
+    fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     fn disarm(&mut self) {
         self.path = None;
     }
@@ -274,7 +298,7 @@ impl TempFileGuard {
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
+            remove_file_best_effort(path);
         }
     }
 }
@@ -308,25 +332,32 @@ impl MediaStorage {
         let path = self.resolve_safe_path(prepared.storage_key())?;
         let tmp_path = self.unique_temp_path(prepared.storage_key())?;
 
-        let open_path = tmp_path.clone();
         let (mut file, mut tmp_guard) = tokio::spawn(async move {
-            let guard = TempFileGuard::new(open_path.clone());
+            let guard = TempFileGuard::new(tmp_path);
+            let open_path = guard
+                .path()
+                .ok_or_else(|| std::io::Error::other("temp file guard missing path before open"))?;
             let file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&open_path)
+                .open(open_path)
                 .await?;
             Ok::<_, std::io::Error>((file, guard))
         })
         .await
-        .map_err(|err| CmsError::Internal(format!("temp file open task failed: {err}")))??;
+        .map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("temp file open task failed: {err}")))
+        })??;
 
         file.write_all(prepared.cleaned_bytes()).await?;
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
 
-        tokio::fs::rename(&tmp_path, &path).await?;
+        let tmp_path = tmp_guard.path().ok_or(CmsError::Internal(Cow::Borrowed(
+            "temp file guard disarmed before rename",
+        )))?;
+        tokio::fs::rename(tmp_path, &path).await?;
         tmp_guard.disarm();
 
         sync_parent_dir(&self.root_dir).await?;
@@ -335,8 +366,9 @@ impl MediaStorage {
 
     fn unique_temp_path(&self, storage_key: &str) -> Result<PathBuf, CmsError> {
         let mut nonce = [0u8; 8];
-        getrandom::fill(&mut nonce)
-            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        getrandom::fill(&mut nonce).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
+        })?;
         let mut name = String::with_capacity(1 + storage_key.len() + 1 + 16 + 4);
         name.push('.');
         name.push_str(storage_key);
@@ -403,9 +435,9 @@ impl MediaStorage {
         validate_filename(storage_key)?;
         let candidate = self.root_dir.join(storage_key);
         if candidate.parent() != Some(self.root_dir.as_path()) {
-            return Err(CmsError::BadRequest(
-                "storage key escaped media root".to_string(),
-            ));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "storage key escaped media root",
+            )));
         }
         Ok(candidate)
     }

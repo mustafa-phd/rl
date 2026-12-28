@@ -78,7 +78,9 @@ pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
     todo!("Stage 1: generate 16 random bytes via getrandom and format as '<prefix>_<hex>'")
 }
 
-/// Returns current Unix timestamp in seconds.
-pub fn current_unix_secs() -> i64 {
-    todo!("Stage 1: return SystemTime::now() duration since UNIX_EPOCH in seconds")
+/// Returns current Unix timestamp in seconds, failing closed if the system clock is invalid.
+pub fn current_unix_secs() -> Result<i64, CmsError> {
+    todo!(
+        "Stage 1: read current Unix timestamp via ttl_store::SystemClock and fail closed on error"
+    )
 }

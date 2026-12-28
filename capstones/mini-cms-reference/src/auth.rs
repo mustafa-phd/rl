@@ -2,6 +2,7 @@
 //! backed by `secret-primitives`, `token-primitives`, and `ttl-store`, pure RBAC + ABAC
 //! authorization policy, and verified Axum [`AuthenticatedActor`] extractor.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
@@ -64,7 +65,9 @@ impl Role {
             "author" => Ok(Self::Author),
             "editor" => Ok(Self::Editor),
             "admin" => Ok(Self::Admin),
-            _ => Err(CmsError::Internal(format!("unknown role: {raw}"))),
+            _ => Err(CmsError::Internal(Cow::Owned(format!(
+                "unknown role: {raw}"
+            )))),
         }
     }
 }
@@ -108,33 +111,33 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 /// Hashes a password with **Argon2id** using a fresh 128-bit OS CSPRNG salt.
 pub fn hash_password(password: &str) -> Result<String, CmsError> {
     if password.len() < MIN_PASSWORD_LEN {
-        return Err(CmsError::BadRequest(format!(
-            "password must be at least {MIN_PASSWORD_LEN} characters"
+        return Err(CmsError::BadRequest(Cow::Borrowed(
+            "password must be at least 10 characters",
         )));
     }
     let mut salt_bytes = Zeroizing::new([0u8; 16]);
     getrandom::fill(&mut *salt_bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
     let salt = SaltString::encode_b64(&*salt_bytes)
-        .map_err(|err| CmsError::Internal(format!("salt encoding failed: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("salt encoding failed: {err}"))))?;
     let argon2 = build_argon2()?;
     let hash = argon2
         .hash_password(password.as_bytes(), &salt)
-        .map_err(|err| CmsError::Internal(format!("password hashing failed: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("password hashing failed: {err}"))))?;
     Ok(hash.to_string())
 }
 
 /// Verifies a plaintext password against a stored Argon2id PHC hash string.
 pub fn verify_password(password: &str, stored_phc_hash: &str) -> Result<bool, CmsError> {
     let parsed = PasswordHash::new(stored_phc_hash)
-        .map_err(|_| CmsError::Internal("corrupted password hash".to_string()))?;
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("corrupted password hash")))?;
     let argon2 = build_argon2()?;
     Ok(argon2.verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
 fn build_argon2() -> Result<Argon2<'static>, CmsError> {
     let params = Params::new(19 * 1024, 2, 1, None)
-        .map_err(|err| CmsError::Internal(format!("invalid Argon2 params: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("invalid Argon2 params: {err}"))))?;
     Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
 }
 
@@ -190,16 +193,18 @@ impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
         if ttl_secs <= 0 {
-            return Err(CmsError::BadRequest(
-                "session TTL must be positive".to_string(),
-            ));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "session TTL must be positive",
+            )));
         }
         let mut key = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *key)
-            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-        let sessions =
-            KeyedTtlStore::try_new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull)
-                .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        getrandom::fill(&mut *key).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
+        })?;
+        let sessions = KeyedTtlStore::try_new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull)
+            .map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
+        })?;
         Ok(Self {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
             ttl_secs: ttl_secs as u64,
@@ -210,13 +215,15 @@ impl SessionManager {
     /// Issues a brand-new server-side session and returns `(session_id, signed_cookie_value)`.
     pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
         let mut id_bytes = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *id_bytes)
-            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        getrandom::fill(&mut *id_bytes).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
+        })?;
         let session_id = SecretString::new(base64url_encode(&*id_bytes));
         let signed = self.sign_session_id(session_id.as_str());
 
-        let now = current_unix_secs()
-            .map_err(|err| CmsError::Internal(format!("system clock unavailable: {err}")))?;
+        let now = current_unix_secs().map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
+        })?;
         let expires_at_u64 = now.saturating_add(self.ttl_secs);
         let expires_at = i64::try_from(expires_at_u64).unwrap_or(i64::MAX);
 
@@ -234,7 +241,7 @@ impl SessionManager {
                 expires_at_u64,
                 now,
             )
-            .map_err(|_| CmsError::Internal("session capacity exceeded".to_string()))?;
+            .map_err(|_| CmsError::Internal(Cow::Borrowed("session capacity exceeded")))?;
         drop(guard);
 
         Ok((session_id, signed))
@@ -259,8 +266,9 @@ impl SessionManager {
     /// the server-side session record + expiration.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let session_id = self.verify_cookie_signature(signed_value)?;
-        let now = current_unix_secs()
-            .map_err(|err| CmsError::Internal(format!("system clock unavailable: {err}")))?;
+        let now = current_unix_secs().map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
+        })?;
         let guard = self
             .sessions
             .read()

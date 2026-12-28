@@ -10,6 +10,7 @@
 //! - `CmsError::status_and_message`
 //! - `validate_filename` & `AllowedImageMime::sniff_magic_bytes`
 
+use std::borrow::Cow;
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use mini_cms::auth::{Action, Role, can_perform};
 use mini_cms::db::CmsStore;
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
-use mini_cms::media::{AllowedImageMime, validate_filename};
+use mini_cms::media::{AllowedImageMime, strip_webp_metadata, validate_filename};
 use mini_cms::routes::parse_if_match_version;
 use mini_cms::security::{
     CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore, RateLimiter,
@@ -71,6 +72,47 @@ fn assert_auth_and_error_zero_allocs() {
         let (code, msg) = err.status_and_message();
         assert_eq!(black_box(code.as_u16()), 429);
         assert!(!black_box(msg).is_empty());
+    });
+
+    ALLOC.assert_zero_allocs("static CmsError rejection construction", || {
+        let errors = [
+            CmsError::BadRequest(Cow::Borrowed("invalid filename")),
+            CmsError::Conflict(Cow::Borrowed("idempotency conflict")),
+            CmsError::UnsupportedMediaType(Cow::Borrowed("unsupported format")),
+            CmsError::HookRejected(Cow::Borrowed("hook rejected")),
+            CmsError::ServiceUnavailable(Cow::Borrowed("idempotency store full")),
+            CmsError::Internal(Cow::Borrowed("internal failure")),
+        ];
+        for err in &errors {
+            let (code, msg) = err.status_and_message();
+            assert!(black_box(code.as_u16()) >= 400);
+            assert!(!black_box(msg).is_empty());
+        }
+    });
+
+    let empty_headers = HeaderMap::new();
+    let mut bad_etag_headers = HeaderMap::new();
+    bad_etag_headers.insert(
+        IF_MATCH,
+        HeaderValue::from_static("\"cms-cnt_42-vnotanint\""),
+    );
+    ALLOC.assert_zero_allocs("static rejection paths (filename, if-match, webp)", || {
+        assert!(matches!(
+            black_box(validate_filename("../etc/passwd")),
+            Err(CmsError::BadRequest(Cow::Borrowed(_)))
+        ));
+        assert!(matches!(
+            black_box(parse_if_match_version(&empty_headers, "cnt_42")),
+            Err(CmsError::BadRequest(Cow::Borrowed(_)))
+        ));
+        assert!(matches!(
+            black_box(parse_if_match_version(&bad_etag_headers, "cnt_42")),
+            Err(CmsError::BadRequest(Cow::Borrowed(_)))
+        ));
+        assert!(matches!(
+            black_box(strip_webp_metadata(b"not-a-webp")),
+            Err(CmsError::UnsupportedMediaType(Cow::Borrowed(_)))
+        ));
     });
 }
 
