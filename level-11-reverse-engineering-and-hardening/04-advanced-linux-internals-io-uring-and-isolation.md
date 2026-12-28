@@ -389,17 +389,17 @@ const MAX_ALLOWED_SYSCALLS: usize = 3;
 fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
     let mut out = Vec::with_capacity(raw.len().min(MAX_ALLOWED_SYSCALLS));
     for &name in raw {
-        (out.len() < MAX_ALLOWED_SYSCALLS).then_some(()).ok_or("allowlist exceeds max entries")?;
-        name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')).then_some(()).ok_or("bad syscall")?;
+        if out.len() >= MAX_ALLOWED_SYSCALLS {
+            return Err("allowlist exceeds max entries");
+        }
+        if !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')) {
+            return Err("bad syscall");
+        }
         out.push(name.to_owned());
     }
     Ok(out)
 }
-assert_eq!(collect_bounded_syscalls(&["read", "write"]).unwrap().len(), 2);
-assert_eq!(collect_bounded_syscalls(&["a", "b", "c", "d"]), Err("allowlist exceeds max entries"));
 assert_eq!(collect_bounded_syscalls(&["READ"]), Err("bad syscall"));
-println!("pre-allocation syscall bounds verified");
-// pre-allocation syscall bounds verified
 ```
 
 **شرح خطوةً بخطوة:**

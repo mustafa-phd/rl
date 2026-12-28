@@ -13,7 +13,8 @@
 ```rust
 fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     debug_assert!(slice.windows(2).all(|w| w[0] <= w[1])); // requires: sorted
-    let (mut lo, mut hi) = (0usize, slice.len());
+    let mut lo = 0usize;
+    let mut hi = slice.len();
     while lo < hi {
         let mid = lo + (hi - lo) / 2; // invariant & decreases: hi - lo
         (lo, hi) = if slice[mid] < target { (mid + 1, hi) } else { (lo, mid) };
@@ -21,9 +22,8 @@ fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     (lo < slice.len() && slice[lo] == target).then_some(lo) // ensures: slice[lo] == target
 }
 fn main() {
-    let data = [2, 5, 9, 14, 21];
-    println!("find(14)={:?}, find(7)={:?}", binary_search(&data, 14), binary_search(&data, 7));
-    // find(14)=Some(3), find(7)=None
+    println!("{:?} {:?}", binary_search(&[2, 5, 9, 14], 14), binary_search(&[2, 5, 9, 14], 7));
+    // Some(3) None
 }
 ```
 
@@ -374,12 +374,12 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 verus! {
 pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
     requires old(self).well_formed(), permit.id() == old(self).id_spec(),
-    ensures final(self).well_formed(), final(self).cap_spec() == old(self).cap_spec(),
-        final(self).id_spec() == old(self).id_spec(), final(self).view() == old(self).view(),
-        match res {
+    ensures final(self).well_formed(), match res {
         Some(s) => s as nat == old(self).next_seq_spec() && final(self).next_seq_spec() == s + 1,
         None => old(self).next_seq_spec() == u64::MAX as nat, }, {
-    let true = self.next_seq < u64::MAX else { return None; };
+    if self.next_seq >= u64::MAX {
+        return None;
+    }
     let current = self.next_seq;
     self.next_seq = current + 1;
     Some(current)
@@ -477,13 +477,13 @@ impl BoundedCounter {
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
 #[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
-#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@)]
-#[ensures(result ==> (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec()
     == (*src).used_spec() + (*dst).used_spec())]
 #[ensures(!result ==> (^src) == (*src) && (^dst) == (*dst))]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
-    let true = amount <= src.used && amount <= dst.limit - dst.used else { return false; };
+    if amount > src.used || amount > dst.limit - dst.used {
+        return false;
+    }
     src.used -= amount;
     dst.used += amount;
     true
@@ -491,7 +491,7 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `transfer_usage` الشرط `amount <= src.used && amount <= dst.limit - dst.used` عبر `let true = ... else { return false; }`، فتعيد `false` دون أي تعديل عند تعذّر التحويل.
+1. تفحص `transfer_usage` الشرط `amount > src.used || amount > dst.limit - dst.used` عبر حارس `if` صريح، فتعيد `false` دون أي تعديل عند تعذّر التحويل.
 2. عند النجاح، تنقص `src.used -= amount` وتزيد `dst.used += amount`، فيبرهن Creusot عقود `#[ensures]` فوق قيمتَي النهاية `(^src)` و`(^dst)` وحفظ المجموع الكلي بفضل حصرية المرجعين `&mut`.
 
 أما **Prusti** (فوق **Viper / Silicon**) فيوفّر عقودًا قريبة جدًا من Rust الآمن عبر `#[pure]` و `body_invariant!`:

@@ -203,13 +203,12 @@ pub fn log_if_blocked(dst_port: u16, proto: u8) -> u32 {
 </details>
 
 ### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
+**التشبيه:** محمّل فضاء المستخدم كمدير محطة يثبّت الحارس عند البوابة الرئيسية (`DRV_MODE`) ويسلّمه قائمة الممنوعات (`BLOCKED_PORTS`) ثم يسحبه تلقائيًا عند المغادرة؛ وينكسر التشبيه في أن فشل `DRV_MODE` يوقف التحميل صراحةً بدل التراجع البطيء.
 
-يحمّل فضاء المستخدم كائن الملف التنفيذي (`ELF`) عبر `Ebpf::load_file`، ويفرض **`XdpFlags::DRV_MODE`** ليفشل التشغيل صراحةً بدل التراجع الصامت إلى `SKB` البطيء، ويعيد ملكية **`Ebpf`** ليُفكّ الربط تلقائيًا عند الخروج (`RAII`) (وتجد حلقة `tokio::select!` غير المتزامنة لقراءة `RingBuf` عبر `AsyncFd` في ملحق التحصين):
-
+يحمّل فضاء المستخدم كائن الملف التنفيذي (`ELF`) عبر `Ebpf::load_file`، ويفرض **`XdpFlags::DRV_MODE`** ليفشل التشغيل صراحةً بدل التراجع الصامت إلى `SKB` البطيء، ويعيد ملكية **`Ebpf`** ليُفكّ الربط تلقائيًا عبر تخصيص الموارد المرتبط بعمر الكائن (`RAII`) (وتجد حلقة `tokio::select!` لقراءة `RingBuf` في الملحق):
 ```rust
 // [خارجي: يتطلب Linux + حزمة aya في فضاء المستخدم]
 use aya::{maps::HashMap, programs::{Xdp, XdpFlags}, Ebpf};
-
 pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Error>> {
     let mut ebpf = Ebpf::load_file("/usr/lib/ebpf/xdp-fw.o")?;
     let prog: &mut Xdp = ebpf.program_mut("xdp_firewall").ok_or("missing")?.try_into()?;
@@ -296,8 +295,7 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 | **`LSM`** (`BPF_LSM`) | خطّافات أمن Linux (`lsm/bprm_check_security`) | فرض سياسات منع نشطة داخل النواة (إرجاع `-EPERM` لحظر `execve` من `/tmp`) |
 
 ### أ) برنامج النواة لرصد `sched/sched_process_exec`
-
-يرسل الخطّاف معرّف العملية والخيط (`tgid()` = PID و`pid()` = TID عبر `bpf_get_current_pid_tgid`) إلى `EXEC_EVENTS`:
+**التشبيه:** خريطة `EXEC_EVENTS` كحزام نقل أحادي الاتجاه يرمي فيه حساس النواة بطاقة ثابتة المقاس (`ExecEvent`) لكل عملية جديدة دون إيقاف التنفيذ؛ وينكسر التشبيه في أن امتلاء الحزام يسقط الحدث بدل حجب النواة. يرسل الخطّاف معرّف العملية والخيط (`tgid()` = PID و`pid()` = TID عبر `bpf_get_current_pid_tgid`) إلى `EXEC_EVENTS`:
 
 ```rust
 // [خارجي: #![no_std] + هدف bpfel-unknown-none + aya-ebpf لرصد sched/sched_process_exec]
@@ -340,8 +338,7 @@ pub struct ExecEvent {
 2. يرسل `ExecEvent` عبر `RingBuf` (`EXEC_EVENTS`) بلا تخصيص كومة وبلا `panic!`.
 
 ### ب) استهلاك أحداث `ExecEvent` في محمّل `aya`
-
-يربط محمّل فضاء المستخدم نقطة التتبع ثم يقرأ الأحداث المتسلسلة من `EXEC_EVENTS` عبر المكرّر المُقرض `ring.next()`:
+**التشبيه:** استهلاك `EXEC_EVENTS` عبر `ring.next()` كقراءة الشريط المسجَّل من كاميرا المراقبة بطاقةً تلو الأخرى والتحقق من سلامة طولها (`>= 8`) قبل فكّها؛ وينكسر التشبيه في أن التحويل بـ `from_ne_bytes` يعتمد على تطابق ترتيب بايتات المضيف مع النواة. يربط محمّل فضاء المستخدم نقطة التتبع ثم يقرأ الأحداث المتسلسلة من `EXEC_EVENTS` عبر المكرّر المُقرض `ring.next()`:
 
 ```rust
 // [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم]
@@ -351,7 +348,8 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
     tp.load()?;
     tp.attach("sched", "sched_process_exec")?;
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("missing")?)?;
-    for item in std::iter::from_fn(|| ring.next()).filter(|i| i.len() >= 8) {
+    while let Some(item) = ring.next() {
+        if item.len() < 8 { continue; }
         let pid = u32::from_ne_bytes(item[0..4].try_into()?);
         let tid = u32::from_ne_bytes(item[4..8].try_into()?);
         eprintln!("EXEC pid={pid} tid={tid}");
@@ -447,14 +445,14 @@ use aya_ebpf::programs::XdpContext;
 pub type L3 = (u8, usize, usize, bool);
 pub fn parse_l2_l3(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, ()>,
     rd_ip: fn(&XdpContext, usize) -> Result<[u8; 20], ()>) -> Result<Option<L3>, ()> {
-    let ip = if rd(ctx, 12)? != 0x0800
-        { return Ok(None); } else { rd_ip(ctx, 14)? };
+    if rd(ctx, 12)? != 0x0800 {
+        return Ok(None);
+    }
+    let ip = rd_ip(ctx, 14)?;
     let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
-    let mf = (ip[6] & 0x20) != 0;
-    let true = ctx.data() + 14 + tot <= ctx.data_end() else { return Err(()); };
-    let rem = tot.checked_sub(hl).ok_or(())?;
-    let bad = ip[0] >> 4 != 4 || hl < 20 || (ip[6] & 0x1F) | ip[7] != 0
-        || (mf && (rem < 1 || rem % 8 != 0));
+    let (mf, rem) = ((ip[6] & 0x20) != 0, tot.checked_sub(hl).ok_or(())?);
+    let bad = ctx.data() + 14 + tot > ctx.data_end() || ip[0] >> 4 != 4 || hl < 20
+        || (ip[6] & 0x1F) | ip[7] != 0 || (mf && (rem < 1 || rem % 8 != 0));
     if bad { Err(()) } else { Ok(Some((ip[9], 14 + hl, rem, mf))) }
 }
 ```
@@ -468,13 +466,17 @@ pub fn parse_l2_l3(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, (
 ```rust
 // [خارجي: تنفيذ parse_udp_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
-pub fn parse_udp_port(ctx: &XdpContext, offset: usize, rem: usize, mf: bool) -> Result<u16, ()> {
-    let true = (rem >= 8 && ctx.data() + offset + 8 <= ctx.data_end()) else { return Err(()); };
+pub fn parse_udp_port(
+    ctx: &XdpContext, offset: usize, rem: usize, is_more_fragments: bool,
+) -> Result<u16, ()> {
+    if rem < 8 || ctx.data() + offset + 8 > ctx.data_end() {
+        return Err(());
+    }
     // SAFETY: تحققنا من `offset + 8 <= data_end` ومحاذاة `[u8; 8]` هي `1`.
     let udp = unsafe { &*((ctx.data() + offset) as *const [u8; 8]) };
     let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
-    let valid = if mf { ulen > rem } else { (8..=rem).contains(&ulen) };
-    valid.then_some(u16::from_be_bytes([udp[2], udp[3]])).ok_or(())
+    let valid = if is_more_fragments { ulen > rem } else { (8..=rem).contains(&ulen) };
+    if valid { Ok(u16::from_be_bytes([udp[2], udp[3]])) } else { Err(()) }
 }
 ```
 
@@ -488,7 +490,7 @@ pub fn parse_udp_port(ctx: &XdpContext, offset: usize, rem: usize, mf: bool) -> 
 // [خارجي: تنفيذ parse_l4_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext as Ctx;
 fn ptr_at<T>(c: &Ctx, o: usize) -> Result<*const T, ()> {
-    (c.data() + o + size_of::<T>() <= c.data_end()).then_some((c.data() + o) as *const T).ok_or(())
+    if c.data() + o + size_of::<T>() > c.data_end() { Err(()) } else { Ok((c.data() + o) as _) }
 }
 pub fn parse_l4_port(c: &Ctx, p: u8, o: usize, rem: usize) -> Result<Option<u16>, ()> {
     let tcp = match p {
@@ -553,17 +555,17 @@ ctx.data() ──► [ Ethernet 14B ] [ 0..2 VLAN (4B) ] [ IPv4 20..60B / IPv6 4
 #![no_std]
 pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
     let hdr = pkt.get(off..off.checked_add(20)?)?;
-    let version = hdr[0] >> 4;
     let hdr_len = usize::from(hdr[0] & 0x0F) * 4;
     let total_len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
-    (!(version != 4 || hdr_len < 20 || total_len < hdr_len)).then_some(())?;
+    if hdr[0] >> 4 != 4 || hdr_len < 20 || total_len < hdr_len {
+        return None;
+    }
     let ip_slice = pkt.get(off..off.checked_add(total_len)?)?;
-    let frag_field = u16::from_be_bytes([hdr[6], hdr[7]]);
-    let is_more_fragments = (frag_field & 0x2000) != 0;
+    let frag = u16::from_be_bytes([hdr[6], hdr[7]]);
+    let mf = (frag & 0x2000) != 0;
     let remaining = ip_slice.len().checked_sub(hdr_len)?;
-    let bad_frag = (frag_field & 0x1FFF) != 0
-        || (is_more_fragments && (remaining == 0 || !remaining.is_multiple_of(8)));
-    (!bad_frag).then_some((ip_slice.get(hdr_len..)?, hdr[9], is_more_fragments))
+    let bad = (frag & 0x1FFF) != 0 || (mf && (remaining == 0 || !remaining.is_multiple_of(8)));
+    if bad { None } else { Some((ip_slice.get(hdr_len..)?, hdr[9], mf)) }
 }
 ```
 
@@ -576,17 +578,18 @@ pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
 ```rust
 #![no_std]
 pub fn parse_ipv6_ext(body: &[u8], cur: usize, nh: u8, idx: usize) -> Option<(u8, usize)> {
-    (!(nh == 0 && idx != 0)).then_some(())?;
-    let hdr = body.get(cur..cur.checked_add(2)?)?;
-    let next_cur = cur.checked_add((usize::from(hdr[1]) + 1) * 8)?;
-    let ext = body.get(cur..next_cur)?;
-    (!(nh == 43 && ext[3] > 0)).then_some(())?;
-    Some((hdr[0], next_cur))
+    let next = cur.checked_add((usize::from(*body.get(cur.checked_add(1)?)?) + 1) * 8)?;
+    let ext = body.get(cur..next)?;
+    if (nh == 0 && idx != 0) || (nh == 43 && ext[3] > 0) { None } else { Some((ext[0], next)) }
 }
 pub fn parse_ipv6_frag(body: &[u8], cur: usize, seen: &mut bool) -> Option<(u8, usize, bool)> {
-    let fh = (!core::mem::replace(seen, true)).then(|| body.get(cur..cur.checked_add(8)?))??;
+    if core::mem::replace(seen, true) {
+        return None;
+    }
+    let fh = body.get(cur..cur.checked_add(8)?)?;
     let (f, rem, m) = (u16::from_be_bytes([fh[2], fh[3]]), body.len() - cur - 8, (fh[3] & 1) != 0);
-    ((f & 0xFFF8) == 0 && (!m || (rem > 0 && rem.is_multiple_of(8)))).then_some((fh[0], cur + 8, m))
+    let ok = (f & 0xFFF8) == 0 && (!m || (rem > 0 && rem.is_multiple_of(8)));
+    if ok { Some((fh[0], cur + 8, m)) } else { None }
 }
 ```
 
@@ -667,15 +670,15 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 use level_10_nostd::xdp::XdpAction::{self, Drop, Pass};
 pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> XdpAction {
     let be16 = |o| pkt.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
-    let (Some(mut et), mut off) = (be16(12), 14usize) else { return Drop };
+    let Some(mut et) = be16(12) else { return Drop };
+    let mut off = 14usize;
     for _ in 0..2 {
-        let true = matches!(et, 0x8100 | 0x88A8 | 0x9100) else { break; };
-        let Some(n) = be16(off + 2) else { return Drop };
-        (et, off) = (n, off + 4);
+        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+        (et, off) = (be16(off + 2).unwrap_or(0x8100), off + 4);
     }
-    let false = matches!(et, 0x8100 | 0x88A8 | 0x9100) else { return Drop };
-    let true = et == 0x0806 else { return next(pkt, off, et) };
-    if off.checked_add(28).is_some_and(|e| e <= pkt.len()) { Pass } else { Drop }
+    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { Drop }
+    else if et == 0x0806 { if pkt.len().saturating_sub(off) >= 28 { Pass } else { Drop } }
+    else { next(pkt, off, et) }
 }
 ```
 
@@ -689,7 +692,6 @@ pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> Xd
 - **لماذا `sched/sched_process_exec` بدل `syscalls/sys_enter_execve`؟** قراءة `filename` من مؤشّر فضاء المستخدم داخل خطّاف `syscalls/sys_enter_execve` عرضة لثغرة **`TOCTOU`** (إذ يبدّل خيط ثانٍ المسار قبل نسخه للنواة)، بينما يعمل `sched/sched_process_exec` **بعد** تثبيت المسار داخل بنية `linux_binprm` المملوكة للنواة؛ وعند الحاجة إلى المنع النشط (إرجاع `-EPERM`) استخدم **`lsm/bprm_check_security`** (`BPF_LSM`).
 - **فصل امتيازات المحمّل (`CAP_BPF` / `CAP_NET_ADMIN` / `CAP_PERFMON`):** لا تشغّل محمّل `aya` كـ `root` كامل؛ امنح الخدمة `AmbientCapabilities=CAP_BPF CAP_NET_ADMIN` فقط، أو افصل عملية التحميل التي تثبّت الخرائط في `/sys/fs/bpf` وتنهي عملها عن عملية المستهلِك غير المميزة التي تقرأ `RingBuf` فقط.
 - **إغلاق `eBPF` غير المميز (`kernel.unprivileged_bpf_disabled = 1`):** تاريخيًا استُغلت ثغرات منطقية في المدقّق وثغرات القنوات الجانبية لرفع الامتيازات محليًا عبر `eBPF` غير المميز؛ لذا تفرض الخوادم الحديثة `sysctl kernel.unprivileged_bpf_disabled=1` أو `2`.
-
 ---
 - استخدم `eBPF` + `aya` في `#![no_std]` لتنفيذ جدران الحماية بسرعة خط الشبكة (`Wire Speed`) (`XDP` قبل `sk_buff` و`TC`) وتتبع النظام وكشف/منع الاختراق (`Tracepoints` / `BPF_LSM`) مع `BTF` / `CO-RE` للعمل عبر إصدارات Linux بلا ترويسات نواة.
 - احترم قيود **مدقّق `eBPF`**: 11 سجلًا (`r10` للقراءة فقط)، مكدس ≤ 512 بايت، إثبات حدود صريح (`ptr + len <= data_end`) على سجل `PTR_TO_PACKET` نفسه، وحلقات محدودة (أو `bpf_loop` والقفز المتسلسل `Tail Calls`) بلا `panic!`.

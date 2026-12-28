@@ -111,6 +111,8 @@ pub fn enable_pin<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
 
 ### أ) تعريف المشغّل `PressureGauge<S, P>` وتعداد الخطأ `GaugeError<S, P>`
 
+**التشبيه:** `GaugeError<S, P>` كلوحة أعطال تفصل بين مصباح عطل المستشعر (`Spi`) ومصباح عطل الصمّام (`Pin`) بدل إشعال مصباح عام واحد؛ وينكسر التشبيه في أن التعداد يحمل نوع الخطأ الأصلي لكل طرفية بلا أي تخصيص ديناميكي.
+
 نُبقي الهيكل `PressureGauge<S, P>(pub S, pub P)` خاليًا من القيود ونضعها على `impl` فقط، ونغلّف خطأ كل طرفية في `GaugeError<S, P>` كي لا تضيع معلومة العطل:
 
 ```rust,lib
@@ -149,6 +151,8 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`self.1.set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
 
 ### ب) تعريف المحاكيَين `MockSpi` و `MockValve` لـ `PressureGauge<S, P>`
+
+**التشبيه:** `MockSpi` و`MockValve` كقابسَي اختبار مخبريين يُركَّبان مكان المستشعر والصمّام الحقيقيين ليعيدا قراءات مضبوطة ويسجّلا استجابة المشغّل؛ وينكسر التشبيه في أن المحاكي لا يكشف أخطاء التوقيت الكهربائي الفيزيائي على اللوحة.
 
 نطبّق الآن سمتَي `SpiDevice` (بالتحقّق الصريح من بايتات الأمر `[4, 0]` في `tx: &[u8]`) و `OutputPin` على المحاكيَين **`MockSpi`** و **`MockValve`** لاختبار `PressureGauge::sample_and_flag` مباشرةً على الحاسوب المضيف (وتجد التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
 
@@ -221,6 +225,8 @@ impl PressureGauge {
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
+**التشبيه:** حقن الأعطال عبر `Err(1)` و`Err(2)` يشبه فصل حساس الضغط أو تعليق صمّام الأمان عمدًا في مختبر الفحص للتأكد أن لوحة التحكم تبلغ بالعطل الصحيح فورًا؛ وينكسر التشبيه في أن الاختبار هنا يتكرر حتميًا في أجزاء من المللي ثانية داخل `cargo test`.
+
 نحقن الآن عطل الناقل `GaugeError::Spi(1)` وعطل الصمّام `GaugeError::Pin(2)` عبر المحاكيَين الحقيقيين `MockSpi` (`impl SpiDevice`) و`MockValve` (`impl OutputPin`) ونختبر `PressureGauge::sample_and_flag` بالتعريف الموحّد نفسه للتحقّق من توجيه كل خطأ إلى فرعه الصحيح في `GaugeError`:
 
 ```rust
@@ -271,7 +277,7 @@ struct PressureGauge(MockSpi, MockValve);
 impl PressureGauge {
     fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
         let (v, _) = (self.0.0.map_err(GaugeError::Spi)?, &self.1);
-        (v <= max).then_some(v).ok_or(GaugeError::Pin(2))
+        if v <= max { Ok(v) } else { Err(GaugeError::Pin(2)) }
     }
 }
 #[test] fn isolates_spi_and_pin_faults() {
@@ -354,6 +360,8 @@ fn activate<P>(pin: &mut P) {
 
 ### أ) تعريف معاملة `SpiDeviceTx` ودالة `read_sensor_reg`
 
+**التشبيه:** تمرير شريحة `ops` إلى `transaction` يشبه تسليم قائمة مهام متصلة لموظف واحد لا يترك الشباك (`CS`) حتى يُنهي الكتابة والانتظار والقراءة؛ وينكسر التشبيه في أن خطأ أي خطوة يُلغي بقية السلسلة ويرفع `CS` تلقائيًا.
+
 تجمع `read_sensor_reg` إرسال عنوان السجل والانتظار والقراءة في مصفوفة عمليات واحدة:
 
 ```rust
@@ -418,6 +426,8 @@ assert_eq!(read_sensor_reg(&mut MockSpiTx(vec![]), 0x0F).0, ["cs_low", "w", "d",
 **تشبيه ملموس وحدوده:** تخيّل طلب رقم ملف من أمين الأرشيف ثم انتظار تسليمه دون مغادرة الشباك؛ إغلاق النافذة (`STOP`) يسمح لعميل آخر بأخذ الدور. **أين ينكسر التشبيه؟** في `I2C` يرفض المستشعر العنوان الخطأ بإشارة عدم إقرار (**`NACK`** — Not Acknowledge)، بينما تحافظ **`write_read`** على الناقل بإشارة **بدء متكرر (`Repeated Start`)**.
 
 ### أ) سمة `I2c` ودالة `read_temp_raw`
+
+**التشبيه:** `write_read` تشبه تسليم رقم السجل لأمين الأرشيف والبقاء على الشباك لاستلام الورقة فورًا قبل مغادرة الدور؛ وينكسر التشبيه في أن فشل العنوان يعيد إشارة `NACK` عتادية فورية بدل الانتظار.
 
 تستخدم `read_temp_raw` عنوان 7-بت (`0x48`) وتقرأ بايتين بترتيب `Big-Endian` في معاملة `write_read` واحدة:
 
@@ -592,7 +602,7 @@ impl OutputPin for MockPin {
         Ok(self.0.push(high))
     }
 }
-assert!([MockPin(vec![])].iter_mut().all(|p| strobe_latch(p).is_ok() && p.0==[true, false, true]));
+match &mut MockPin(vec![]) { p => assert!(strobe_latch(p).is_ok() && p.0 == [true, false, true]) }
 ```
 
 **شرح خطوةً بخطوة:**

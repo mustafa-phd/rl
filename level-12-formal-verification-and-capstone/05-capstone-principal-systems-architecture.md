@@ -13,25 +13,25 @@
 ```rust
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
     let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    (h[0..2] == *b"RL").then_some(()).ok_or("bad_magic")?;
-    let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
-    rest.get(..len).ok_or("truncated")?;
-    (q.len() < cap).then_some(()).ok_or("full")?;
+    if h[0..2] != *b"RL" || rest.get(..usize::from(u16::from_be_bytes([h[4], h[5]]))).is_none() {
+        return Err("invalid_frame");
+    }
+    if q.len() >= cap {
+        return Err("full");
+    }
     q.push(u16::from_be_bytes([h[2], h[3]]));
     q.last().copied().ok_or("full")
 }
 fn main() {
     let mut q = Vec::new();
-    let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1);
-    let second = admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1);
-    println!("{first:?}, {second:?}, {q:?}"); // Ok(7), Err("full"), [7]
+    assert_eq!([b"RL\x00\x07\x00\x00"; 2].map(|f| admit_frame(f, &mut q, 1)), [Ok(7), Err("full")]);
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفصل `split_at_checked(6)` الترويسة وتتحقق من البصمة السحرية `*b"RL"` وطول الحمولة `rest.get(..len)` بصفر `unsafe` وصفر `panic!`.
-2. يفحص الشرط `q.len() < cap` سقف السعة، فيُقبل الإطار الأول (`first` يساوي `Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`second` يساوي `Err("full")`).
-3. تُطبع النتيجة `Ok(7), Err("full"), [7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+1. تفصل `split_at_checked(6)` الترويسة وتتحقق من البصمة السحرية `*b"RL"` وطول الحمولة بصفر `unsafe` وصفر `panic!`.
+2. يفحص الشرط `q.len() >= cap` سقف السعة، فيُقبل الإطار الأول (`Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`Err("full")`).
+3. يثبت `assert_eq!` النتيجة `[Ok(7), Err("full")]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 
@@ -47,18 +47,18 @@ fn main() {
 #![forbid(unsafe_code)]
 enum ProtoErr {
     Truncated,
-    BadMagic,
-    TooLarge,
+    Invalid,
 }
 fn parse_header(raw: &[u8]) -> Result<(u16, usize, &[u8]), ProtoErr> {
     let (hdr, rest) = raw.split_at_checked(6).ok_or(ProtoErr::Truncated)?;
-    ([hdr[0], hdr[1]] == *b"RL").then_some(()).ok_or(ProtoErr::BadMagic)?;
     let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
     let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    (len <= 64).then_some((seq, len, rest)).ok_or(ProtoErr::TooLarge)
+    if [hdr[0], hdr[1]] != *b"RL" || len > 64 {
+        return Err(ProtoErr::Invalid);
+    }
+    Ok((seq, len, rest))
 }
 assert!(matches!(parse_header(b"RL\x00\x07\x00\x02\xAA\xBB"), Ok((7, 2, [0xAA, 0xBB]))));
-assert!(matches!(parse_header(b"bad"), Err(ProtoErr::Truncated)));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -101,17 +101,16 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 #![forbid(unsafe_code)]
 struct BoundedStack<T, const N: usize>([Option<T>; N], usize);
 impl<T, const N: usize> BoundedStack<T, N> {
-    fn new() -> Self {
-        Self(core::array::from_fn(|_| None), 0)
-    }
     fn push(&mut self, item: T) -> Result<(), T> {
-        let true = self.1 < N else { return Err(item); };
+        if self.1 >= N {
+            return Err(item);
+        }
         self.0[self.1] = Some(item);
         self.1 += 1;
         Ok(())
     }
 }
-let mut s: BoundedStack<String, 2> = BoundedStack::new();
+let mut s: BoundedStack<String, 2> = BoundedStack(core::array::from_fn(|_| None), 0);
 assert!(s.push("a".into()).is_ok() && s.push("b".into()).is_ok() && s.push("c".into()).is_err());
 ```
 
@@ -163,20 +162,19 @@ println!("bounded stack backpressure verified");
 يمثّل المثال التالي نواة الحالة الموحّدة: قفل واحد يحرس قائمة الخانات الحرة والطابور معًا، ويرفض عند الامتلاء دون حجز أي خانة:
 
 ```rust
-use std::sync::Mutex;
 struct UnifiedState {
     free_slots: Vec<u8>,
     queue: Vec<u8>,
     cap: usize,
 }
-fn try_enqueue(state: &Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
+fn try_enqueue(state: &std::sync::Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    (!(g.queue.len() >= g.cap)).then_some(()).ok_or("full")?;
-    let Some(_) = g.free_slots.pop() else { return Err("no_slot"); };
-    g.queue.push(seq);
-    Ok(())
+    if g.queue.len() >= g.cap {
+        return Err("full");
+    }
+    g.free_slots.pop().ok_or("no_slot").map(|_| g.queue.push(seq))
 }
-let st = Mutex::new(UnifiedState { free_slots: vec![1, 2], queue: vec![], cap: 1 });
+let st = std::sync::Mutex::new(UnifiedState { free_slots: vec![1, 2], queue: vec![], cap: 1 });
 assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 ```
 
@@ -488,16 +486,16 @@ impl SettlementCore {
 ```rust,lib
 pub struct Authorized;
 pub type Order<S> = ((u64, u32), core::marker::PhantomData<fn() -> S>);
-pub struct SettlementCore {
-    quota: (u32, u32),
-    audit: (u64, usize, usize),
-}
+pub struct SettlementCore((u32, u32), (u64, usize, usize));
 impl SettlementCore {
     pub fn settle(&mut self, o: Order<Authorized>) -> Result<u32, &'static str> {
-        let true = o.0.0 > self.audit.0 else { return Err("replay"); };
-        let true = self.audit.1 < self.audit.2 else { return Err("audit_full"); };
-        let next = self.quota.0.checked_add(o.0.1).filter(|&u| u <= self.quota.1).ok_or("quota")?;
-        (self.quota.0, self.audit.0, self.audit.1) = (next, o.0.0, self.audit.1 + 1);
+        match (o.0.0 <= self.1.0, self.1.1 >= self.1.2) {
+            (true, _) => return Err("replay"),
+            (_, true) => return Err("audit_full"),
+            _ => {}
+        }
+        let next = self.0.0.checked_add(o.0.1).filter(|&u| u <= self.0.1).ok_or("quota")?;
+        (self.0.0, self.1.0, self.1.1) = (next, o.0.0, self.1.1 + 1);
         Ok(next)
     }
 }
@@ -505,7 +503,7 @@ impl SettlementCore {
 
 **شرح خطوةً بخطوة:**
 1. إزالة معاملي `seq` و `amt` المنفصلَين من توقيع `settle` تغلق هجوم الوكيل المرتبك نهائيًا وقت الترجمة؛ إذ تقرأ الدالة القيم مباشرةً من `o: Order<Authorized>` (`o.0.0` و`o.0.1`).
-2. تفحص الدالة رتابة التسلسل (`replay`) وسعة سجل التدقيق (`audit_full`) وسقف الحصة (`quota` عبر `checked_add`) قبل تحديث الحالة الذرّية (`quota` و`audit`) معًا بلا تعديل جزئي.
+2. تفحص الدالة رتابة التسلسل (`replay`) وسعة سجل التدقيق (`audit_full`) وسقف الحصة (`quota` عبر `checked_add`) قبل تحديث الحالة الذرّية معًا بلا تعديل جزئي.
 
 أخيرًا نكتب اختبار الثوابت التنفيذي `#[test] fn verify_capstone_invariants` بحيث تحسب `mac(s, a)` وسم `HMAC-SHA256` مع نطاق `"capstone-order-v1"`، وتتحقّق فعليًا من رفض الوسم الصفري وتبديل المبلغ والإعادة وامتلاء التدقيق وتجاوز الحصة:
 

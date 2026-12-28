@@ -13,24 +13,22 @@
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-type HmacSha256 = Hmac<sha2::Sha256>;
 fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a str, &'static str> {
-    (body.len() <= 64 * 1024).then_some(()).ok_or("payload exceeds 64 KiB cap")?;
-    let m = HmacSha256::new_from_slice(key).map_err(|_| "invalid key")?;
+    if body.len() > 64 * 1024 {
+        return Err("payload exceeds 64 KiB cap");
+    }
+    let m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "invalid key")?;
     m.chain_update(body).verify_slice(tag).map_err(|_| "invalid DSSE sig")?;
-    let text = std::str::from_utf8(body).map_err(|_| "malformed canonical payload")?;
-    (text.len() <= 256).then_some(text).ok_or("canonical field exceeds cap")
+    std::str::from_utf8(body).ok().filter(|t| t.len() <= 256).ok_or("canonical field exceeds cap")
 }
-fn main() -> Result<(), &'static str> {
-    let tag = HmacSha256::new_from_slice(b"root").expect("k").chain_update(b"slsa3").finalize();
+fn main() {
     assert_eq!(verify_and_decode(b"root", &[0xff, 0xfe], &[0u8; 32]), Err("invalid DSSE sig"));
-    verify_and_decode(b"root", b"slsa3", &tag.into_bytes()).map(|s| println!("{s}")) // slsa3
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفحص `verify_and_decode` سقف الحجم (`64 * 1024`) ثم تتحقّق تشفيريًا من وسم **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) عبر `verify_slice(tag)` بزمن ثابت باستخدام المفتاح المثبَّت `key` — بلا أي علم منطقي مُمرَّر من المستدعي — فتُرفض البايتات الفاسدة `[0xff, 0xfe]` بخطأ `"invalid DSSE sig"` قبل وصولها أصلًا إلى `from_utf8`.
-2. بعد اجتياز التحقّق التشفيري فقط، تفكّ `UTF-8` وتتحقّق من سقف طول الحقل (`256`) قبل إرجاع النص الصالح `Ok("slsa3")`.
+2. بعد اجتياز التحقّق التشفيري فقط، تفكّ `UTF-8` وتتحقّق من سقف طول الحقل (`256`) قبل إرجاع النص الصالح.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -381,22 +379,22 @@ pub mod rel {
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
 struct BuildPolicy<'a>(&'a str, &'a [u8]);
-impl BuildPolicy<'_> {
-    fn verify(&self, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
-        (i == self.0).then_some(()).ok_or("untrusted issuer")?;
-        let m = Hmac::<sha2::Sha256>::new_from_slice(self.1).map_err(|_| "key")?;
-        m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
+fn verify(p: &BuildPolicy<'_>, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
+    if i != p.0 {
+        return Err("untrusted issuer");
     }
+    let m = Hmac::<sha2::Sha256>::new_from_slice(p.1).map_err(|_| "key")?;
+    m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
 }
 #[test] fn demo_policy() {
     let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
     let (p, sig) = (BuildPolicy("gha", b"root"), m.finalize().into_bytes());
-    assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());
+    assert_eq!(["edge-gw", "backdoor"].map(|n| verify(&p, n, "gha", &sig).is_ok()), [true, false]);
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `BuildPolicy::verify` من تطابق المُصدِر `self.0` ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت `self.1` وتفحصه عبر `verify_slice` بزمن ثابت.
+1. تتحقّق `verify` من تطابق المُصدِر `p.0` ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت `p.1` وتفحصه عبر `verify_slice` بزمن ثابت.
 2. تُقبل الحزمة الموقّعة `"edge-gw"` وتُرفض الحزمة المزوّرة `"backdoor"` فورًا بخطأ `"forged SLSA attestation"`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).

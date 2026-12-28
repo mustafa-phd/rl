@@ -17,15 +17,15 @@
 use hmac::{digest::KeyInit, Hmac, Mac};
 struct VaultKeyRef(u32, &'static str);
 struct HmacVault([u8; 32]);
-impl HmacVault {
-    fn sign(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        (!(h.0 != 1 || h.1.is_empty())).then_some(()).ok_or("unknown slot")?;
-        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.0).map_err(|_| "bad key")?;
-        Ok(m.chain_update(msg).finalize().into_bytes().into())
+fn sign(v: &HmacVault, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
+    if h.0 != 1 || h.1.is_empty() {
+        return Err("unknown slot");
     }
+    let m = Hmac::<sha2::Sha256>::new_from_slice(&v.0).map_err(|_| "bad key")?;
+    Ok(m.chain_update(msg).finalize().into_bytes().into())
 }
-fn main() -> Result<(), &'static str> {
-    HmacVault([0x42; 32]).sign(&VaultKeyRef(1, "tls"), b"msg").map(|s| println!("len={}", s.len()))
+fn main() {
+    println!("len={}", sign(&HmacVault([0x42; 32]), &VaultKeyRef(1, "tls"), b"msg").unwrap().len());
     // len=32
 }
 ```
@@ -143,13 +143,13 @@ fn main() -> Result<(), &'static str> {
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
 struct VaultKeyRef(u32, &'static str);
-struct HmacVault { key: [u8; 32] }
+struct HmacVault([u8; 32]);
 impl HmacVault {
     fn mac(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<Hmac<sha2::Sha256>, &'static str> {
-        (!(h.0 != 1 || h.1.is_empty())).then_some(()).ok_or("unknown vault slot")?;
-        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
-        m.update(msg);
-        Ok(m)
+        if h.0 != 1 || h.1.is_empty() {
+            return Err("unknown vault slot");
+        }
+        Hmac::<sha2::Sha256>::new_from_slice(&self.0).map(|m| m.chain_update(msg)).map_err(|_| "e")
     }
     fn verify(&self, h: &VaultKeyRef, msg: &[u8], tag: &[u8]) -> bool {
         self.mac(h, msg).is_ok_and(|m| m.verify_slice(tag).is_ok())
@@ -251,13 +251,13 @@ struct RateLimitedHsm {
     ops: u32,
     max_ops: u32,
 }
-impl RateLimitedHsm {
-    fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        (!(self.ops >= self.max_ops)).then_some(()).ok_or("rate limit exceeded")?;
-        self.ops += 1;
-        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
-        Ok(m.chain_update(msg).finalize().into_bytes().into())
+fn sign(h: &mut RateLimitedHsm, msg: &[u8]) -> Result<[u8; 32], &'static str> {
+    if h.ops >= h.max_ops {
+        return Err("rate limit exceeded");
     }
+    h.ops += 1;
+    let m = Hmac::<sha2::Sha256>::new_from_slice(&h.key).map_err(|_| "bad key")?;
+    Ok(m.chain_update(msg).finalize().into_bytes().into())
 }
 ```
 

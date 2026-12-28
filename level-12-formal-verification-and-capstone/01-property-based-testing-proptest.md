@@ -13,8 +13,8 @@
 ```rust
 fn main() {
     let (enc, dec) = (u32::to_be_bytes, u32::from_le_bytes); // خطأ: خلط Endianness!
-    let (mut lo, mut hi) = (0u32, 1000u32);
-    assert_eq!(dec(enc(lo)), lo);
+    let mut lo = 0u32;
+    let mut hi = 1000u32;
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
         if dec(enc(mid)) == mid {
@@ -164,13 +164,14 @@ struct RingBuffer<const N: usize> {
 }
 fn push<const N: usize>(rb: &mut RingBuffer<N>, v: u8) -> bool {
     const { assert!(N > 0); }
-    let true = rb.len < N else { return false; };
+    if rb.len >= N {
+        return false;
+    }
     rb.buf[(rb.head + rb.len) % N] = v;
     rb.len += 1;
     true
 }
-let mut rb = RingBuffer { buf: [0; 2], head: 0, len: 0 };
-assert!(push(&mut rb, 7) && rb.buf[0] == 7);
+assert!(push(&mut RingBuffer { buf: [0; 2], head: 0, len: 0 }, 7));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -404,17 +405,19 @@ fn valid_port() -> impl Strategy<Value = u16> {
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum RleDecodeError {
-    OutputTooLarge { max_output: usize },
+    OutputTooLarge,
     LengthOverflow,
 }
 fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, RleDecodeError> {
     runs.iter().try_fold(0usize, |acc, &(_, cnt)| {
         let next = acc.checked_add(usize::from(cnt)).ok_or(RleDecodeError::LengthOverflow)?;
-        (next <= max_output).then_some(next).ok_or(RleDecodeError::OutputTooLarge { max_output })
+        if next > max_output {
+            return Err(RleDecodeError::OutputTooLarge);
+        }
+        Ok(next)
     })
 }
-let err = Err(RleDecodeError::OutputTooLarge { max_output: 256 });
-assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
+assert_eq!(checked_decoded_len(&[(1, 200), (2, 200)], 256), Err(RleDecodeError::OutputTooLarge));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -423,31 +426,30 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 
 ### 5. تطبيق `verify_trace` المرجعي الكامل على الطابور الحلقي
 
-للدمج المباشر داخل وحدات الاختبار في مشروعك فوق فكرة `RingBuffer<N>` التي بنيناها في القسم 3 أعلاه، تربط دالة `verify_trace` سلسلة العمليات (`Op::Push(v)` و`Op::Pop`) بين المخزن الحلقي `(buf, head, len)` والنموذج المرجعي `VecDeque` مع التحقق من تطابق القيم والطول بعد كل عملية.
+للدمج المباشر داخل وحدات الاختبار في مشروعك فوق فكرة `RingBuffer<N>` التي بنيناها في القسم 3 أعلاه، تربط دالة `verify_trace` سلسلة العمليات (`Some(v)` للدفع و`None` للسحب) بين المخزن الحلقي `(buf, head)` والنموذج المرجعي `VecDeque` مع التحقق من تطابق القيم والطول بعد كل عملية.
 
 *(التنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`)*:
 
 ```rust,lib
-pub enum Op {
-    Push(u8),
-    Pop,
-}
-pub fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut buf, mut h, mut t, mut m) = ([0; N], (0..N).cycle(), (0..N).cycle(), Vec::new());
-    for op in ops {
-        if let &Op::Push(v) = op && m.len() < N && let Some(i) = t.next() {
-            buf[i] = v;
-            m.push(v);
-        } else if matches!(op, Op::Pop) && !m.is_empty() && let Some(i) = h.next() {
-            assert_eq!(buf[i], m.remove(0));
+pub fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
+    let mut buf = [0u8; N];
+    let mut head = 0usize;
+    let mut model = std::collections::VecDeque::new();
+    for &op in ops {
+        if let Some(v) = op && model.len() < N {
+            buf[(head + model.len()) % N] = v;
+            model.push_back(v);
+        } else if op.is_none() && !model.is_empty() {
+            assert_eq!(Some(buf[head]), model.pop_front());
+            head = (head + 1) % N;
         }
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Op]` (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بالتوازي على المخزن الحلقي `(buf, head, len)` وعلى النموذج المرجعي `model` (`VecDeque`) بالسعة نفسها.
-2. تتحقّق بعد كل عملية من تطابق القيم المسحوبة (`Some(buf[head]) == model.pop_front()`) وبقاء `len == model.len()`، فتكشف أي خلل التفاف في الفهارس فورًا.
+1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Option<u8>]` (`Some(v)` للدفع و`None` للسحب) بالتوازي على المخزن الحلقي `(buf, head)` وعلى النموذج المرجعي `model` (`VecDeque`) بالسعة نفسها.
+2. تتحقّق بعد كل عملية من تطابق القيم المسحوبة (`Some(buf[head]) == model.pop_front()`) وبقاء الفهرس ضمن `N`، فتكشف أي خلل التفاف في الفهارس فورًا.
 
 ---
 

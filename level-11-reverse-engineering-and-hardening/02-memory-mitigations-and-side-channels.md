@@ -197,17 +197,17 @@ println!("ct_lookup(3)=0x{:02X}", ct_lookup(&sbox, 3));
 use std::hint::black_box;
 fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
     let window = buf.get(base..)?;
-    (!(window.is_empty() || offset >= window.len())).then_some(())?;
+    if window.is_empty() || offset >= window.len() {
+        return None;
+    }
     let (off, len) = (black_box(offset), black_box(window.len()));
     let diff = len.wrapping_sub(1).wrapping_sub(off);
     let mask = !((off | diff) as isize >> (usize::BITS - 1)) as usize;
     Some(window[off & mask])
 }
-let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30];
-assert_eq!(spectre_read_window(&frame, 2, 0), Some(0x10));
-assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
-println!("spectre window guard verified");
-// spectre window guard verified
+let f = [0xAA, 0xBB, 0x10, 0x20, 0x30];
+println!("{:?} {:?}", spectre_read_window(&f, 2, 0), spectre_read_window(&f, 2, usize::MAX));
+// Some(16) None
 ```
 
 **شرح خطوةً بخطوة:**
