@@ -116,27 +116,26 @@ pub(super) fn is_genuine_catch_unwind(
 }
 
 pub(super) fn stmt_shadow_update(s: &Stmt, sh: &mut UnwindShadow) -> bool {
+    use ex_ast_core::shared::ident_eq_raw;
     let before = (sh.catch_unwind, sh.panic, sh.std_mod);
     match s {
-        Stmt::Item(Item::Fn(f)) if strip_raw_ident(&f.sig.ident) == "catch_unwind" => {
+        Stmt::Item(Item::Fn(f)) if ident_eq_raw(&f.sig.ident, "catch_unwind") => {
             sh.catch_unwind = true;
         }
-        Stmt::Item(Item::Const(c)) if strip_raw_ident(&c.ident) == "catch_unwind" => {
+        Stmt::Item(Item::Const(c)) if ident_eq_raw(&c.ident, "catch_unwind") => {
             sh.catch_unwind = true;
         }
-        Stmt::Item(Item::Static(st)) if strip_raw_ident(&st.ident) == "catch_unwind" => {
+        Stmt::Item(Item::Static(st)) if ident_eq_raw(&st.ident, "catch_unwind") => {
             sh.catch_unwind = true;
         }
         Stmt::Item(Item::Mod(m)) => {
-            let mn = strip_raw_ident(&m.ident);
-            sh.panic |= mn == "panic";
-            sh.std_mod |= mn == "std";
+            sh.panic |= ident_eq_raw(&m.ident, "panic");
+            sh.std_mod |= ident_eq_raw(&m.ident, "std");
         }
         Stmt::Item(Item::ExternCrate(ec)) => {
             if let Some((_, alias)) = &ec.rename {
-                let a = strip_raw_ident(alias);
-                sh.panic |= a == "panic";
-                sh.std_mod |= a == "std";
+                sh.panic |= ident_eq_raw(alias, "panic");
+                sh.std_mod |= ident_eq_raw(alias, "std");
             }
         }
         Stmt::Item(Item::Use(u)) => {

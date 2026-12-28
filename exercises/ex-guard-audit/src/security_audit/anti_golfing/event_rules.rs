@@ -2,13 +2,12 @@
 
 use ex_ast_core::ast::walker::AstEvent;
 use ex_ast_core::shared::unwrap_expr_parens_groups;
-use syn::spanned::Spanned;
 use syn::{Expr, Stmt};
 
 use super::predicates::{
     chained_assert_condition_count, expr_is_assign_or_compound, is_compressed_if_else,
     is_destructuring_tuple_golf, is_semicolon_packed_closure, is_single_char_err_call,
-    is_single_line, is_statement_bool_then,
+    is_statement_bool_then, lines_are_single_line,
 };
 
 pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, usize, String)> {
@@ -20,14 +19,22 @@ pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, u
                 "anti-golfing lint: statement-position `bool::then(|| ...);` abuses option combinators for side effects; use an explicit `if` statement instead".to_owned(),
             )
         }),
-        AstEvent::ExprMatch(m) if !m.arms.is_empty() && is_single_line(m.span()) => Some((
-            "anti_golfing_single_line_match",
-            m.match_token.span.start().line,
-            format!(
-                "anti-golfing lint: `match` expression with {} arm(s) is compressed onto a single line; put each arm on its own line",
-                m.arms.len()
-            ),
-        )),
+        AstEvent::ExprMatch(m)
+            if !m.arms.is_empty()
+                && lines_are_single_line(
+                    m.match_token.span.start().line,
+                    m.brace_token.span.close().end().line,
+                ) =>
+        {
+            Some((
+                "anti_golfing_single_line_match",
+                m.match_token.span.start().line,
+                format!(
+                    "anti-golfing lint: `match` expression with {} arm(s) is compressed onto a single line; put each arm on its own line",
+                    m.arms.len()
+                ),
+            ))
+        }
         AstEvent::Macro(mac) => chained_assert_condition_count(mac).map(|count| {
             (
                 "anti_golfing_chained_assert",

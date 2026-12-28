@@ -34,15 +34,17 @@ pub(super) fn analyze_match<'a>(em: &syn::ExprMatch, env: &mut DropEnv<'a>) -> D
         let mut combined = DropOutcome::default();
         let mut all_arms_fence = true;
         for arm in &em.arms {
-            let binding_mark = env.field_bindings.len();
+            let binding_mark = env.bindings.len();
             env.in_scope(|arm_env| {
                 arm_env.bind_destructured_pat(&arm.pat);
                 let arm_out = analyze_expr(&arm.body, arm_env);
                 if arm.guard.is_none() {
-                    let (prev_bindings, new_bindings) =
-                        arm_env.field_bindings.entries().split_at(binding_mark);
-                    for &(_, f) in new_bindings {
-                        if prev_bindings.iter().any(|&(_, old)| old == f) {
+                    let (prev_vals, new_vals) = arm_env.bindings.values().split_at(binding_mark);
+                    for val in new_vals {
+                        let DropBinding::Field(f) = *val else {
+                            continue;
+                        };
+                        if prev_vals.contains(&DropBinding::Field(f)) {
                             continue;
                         }
                         combined.set_state(f, arm_out.state(f));
@@ -143,7 +145,7 @@ pub(super) fn expr_is_proven_zero(expr: &Expr) -> bool {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| strip_raw_ident(&s.ident) == "default"),
+                .is_some_and(|s| crate::shared::ident_eq_raw(&s.ident, "default")),
             _ => false,
         },
         _ => false,

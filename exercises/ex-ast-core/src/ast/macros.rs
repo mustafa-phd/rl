@@ -32,7 +32,7 @@ pub(super) const NON_EXECUTING_BUILTIN_MACROS: &[&str] = &[
 ];
 
 /// يعيد `true` إذا كان مسار الماكرو ينتهي بأحد الماكروات المدمجة غير المنفِّذة.
-pub(super) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
+pub(crate) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
     path.segments.last().is_some_and(|seg| {
         NON_EXECUTING_BUILTIN_MACROS
             .iter()
@@ -126,7 +126,7 @@ pub(crate) fn walk_macro_tokens_from_depth(
     flow
 }
 
-pub(super) fn walk_macro_tokens_owned(
+pub(crate) fn walk_macro_tokens_owned(
     tokens: TokenStream,
     options: MacroWalkOptions,
     depth: usize,

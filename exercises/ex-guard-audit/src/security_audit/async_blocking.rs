@@ -11,7 +11,7 @@ pub use entry::audit_blocking_in_async;
 use syn::{Attribute, Block, Expr, Item, Path, Stmt, UseTree};
 
 use super::SecurityAuditFinding;
-use ex_ast_core::ast::ScopeStack;
+use ex_ast_core::ast::LexicalScopeStack;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 
 // ---------------------------------------------------------------------------
@@ -70,52 +70,57 @@ const GLOB_STD_THREAD: u8 = 1 << 1;
 const GLOB_STD_NET: u8 = 1 << 2;
 const GLOB_TOKIO_TASK: u8 = 1 << 3;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct AsyncNameFlags {
+    mod_target: Option<BlockingModTarget>,
+    leaf_target: Option<BlockingLeafTarget>,
+    tokio_root: Option<bool>,
+    tokio_task: Option<bool>,
+    spawn_blocking: Option<bool>,
+}
+
 #[derive(Default)]
 struct AsyncBlockingScope {
-    mod_bindings: ScopeStack<BlockingModTarget>,
-    leaf_bindings: ScopeStack<BlockingLeafTarget>,
-    tokio_root_aliases: ScopeStack<bool>,
-    tokio_task_aliases: ScopeStack<bool>,
-    spawn_blocking_aliases: ScopeStack<bool>,
+    bindings: LexicalScopeStack<AsyncNameFlags>,
     glob_flags: u8,
 }
 
 impl AsyncBlockingScope {
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mod_mark = self.mod_bindings.enter_scope();
-        let leaf_mark = self.leaf_bindings.enter_scope();
-        let root_mark = self.tokio_root_aliases.enter_scope();
-        let task_mark = self.tokio_task_aliases.enter_scope();
-        let spawn_mark = self.spawn_blocking_aliases.enter_scope();
+        let mark = self.bindings.enter_scope();
         let prev_globs = self.glob_flags;
         let out = f(self);
-        self.mod_bindings.leave_scope(mod_mark);
-        self.leaf_bindings.leave_scope(leaf_mark);
-        self.tokio_root_aliases.leave_scope(root_mark);
-        self.tokio_task_aliases.leave_scope(task_mark);
-        self.spawn_blocking_aliases.leave_scope(spawn_mark);
+        self.bindings.leave_scope(mark);
         self.glob_flags = prev_globs;
         out
     }
 
+    fn update_binding(&mut self, alias: &str, f: impl FnOnce(&mut AsyncNameFlags)) {
+        let mut flags = self.bindings.lookup_str(alias).unwrap_or_default();
+        f(&mut flags);
+        self.bindings.bind(alias.to_owned(), flags);
+    }
+
     fn lookup_mod(&self, name: &str) -> Option<BlockingModTarget> {
-        self.mod_bindings.lookup_str(name)
+        self.bindings.lookup_str(name).and_then(|f| f.mod_target)
     }
 
     fn lookup_leaf(&self, name: &str) -> Option<BlockingLeafTarget> {
-        self.leaf_bindings.lookup_str(name)
+        self.bindings.lookup_str(name).and_then(|f| f.leaf_target)
     }
 
     fn lookup_tokio_root(&self, name: &str) -> Option<bool> {
-        self.tokio_root_aliases.lookup_str(name)
+        self.bindings.lookup_str(name).and_then(|f| f.tokio_root)
     }
 
     fn lookup_tokio_task(&self, name: &str) -> Option<bool> {
-        self.tokio_task_aliases.lookup_str(name)
+        self.bindings.lookup_str(name).and_then(|f| f.tokio_task)
     }
 
     fn lookup_spawn_blocking(&self, name: &str) -> Option<bool> {
-        self.spawn_blocking_aliases.lookup_str(name)
+        self.bindings
+            .lookup_str(name)
+            .and_then(|f| f.spawn_blocking)
     }
 
     fn has_glob(&self, flag: u8) -> bool {
@@ -162,58 +167,72 @@ fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut Async
         && full_path[2] == "spawn_blocking")
         || (full_path.len() == 2 && full_path[0] == "tokio" && full_path[1] == "spawn_blocking");
 
+    let mut flags = out.bindings.lookup_str(alias).unwrap_or_default();
+    let mut changed = false;
     if is_tokio_root {
-        out.tokio_root_aliases.bind(alias.to_owned(), true);
+        flags.tokio_root = Some(true);
+        changed = true;
     } else if alias == "tokio" {
-        out.tokio_root_aliases.bind(alias.to_owned(), false);
+        flags.tokio_root = Some(false);
+        changed = true;
     }
     if is_tokio_task {
-        out.tokio_task_aliases.bind(alias.to_owned(), true);
+        flags.tokio_task = Some(true);
+        changed = true;
     } else if alias == "task" {
-        out.tokio_task_aliases.bind(alias.to_owned(), false);
+        flags.tokio_task = Some(false);
+        changed = true;
     }
     if is_tokio_spawn_blocking {
-        out.spawn_blocking_aliases.bind(alias.to_owned(), true);
+        flags.spawn_blocking = Some(true);
+        changed = true;
     } else if alias == "spawn_blocking" {
-        out.spawn_blocking_aliases.bind(alias.to_owned(), false);
+        flags.spawn_blocking = Some(false);
+        changed = true;
     }
 
     if full_path.len() == 2 {
         if full_path[0] == "std" {
             match full_path[1].as_str() {
-                "fs" => out
-                    .mod_bindings
-                    .bind(alias.to_owned(), BlockingModTarget::StdFs),
-                "thread" => out
-                    .mod_bindings
-                    .bind(alias.to_owned(), BlockingModTarget::StdThread),
-                "net" => out
-                    .mod_bindings
-                    .bind(alias.to_owned(), BlockingModTarget::StdNet),
+                "fs" => {
+                    flags.mod_target = Some(BlockingModTarget::StdFs);
+                    changed = true;
+                }
+                "thread" => {
+                    flags.mod_target = Some(BlockingModTarget::StdThread);
+                    changed = true;
+                }
+                "net" => {
+                    flags.mod_target = Some(BlockingModTarget::StdNet);
+                    changed = true;
+                }
                 _ => {}
             }
         } else if full_path[0] == "tokio"
             && matches!(full_path[1].as_str(), "fs" | "net" | "time" | "task")
         {
-            out.mod_bindings
-                .bind(alias.to_owned(), BlockingModTarget::NonBlocking);
+            flags.mod_target = Some(BlockingModTarget::NonBlocking);
+            changed = true;
         }
     } else if full_path.len() == 3 {
         if full_path[0] == "std" {
             if full_path[1] == "fs" {
-                out.leaf_bindings
-                    .bind(alias.to_owned(), BlockingLeafTarget::StdFs);
+                flags.leaf_target = Some(BlockingLeafTarget::StdFs);
+                changed = true;
             } else if full_path[1] == "thread" && full_path[2] == "sleep" {
-                out.leaf_bindings
-                    .bind(alias.to_owned(), BlockingLeafTarget::StdThreadSleep);
+                flags.leaf_target = Some(BlockingLeafTarget::StdThreadSleep);
+                changed = true;
             } else if full_path[1] == "net" && full_path[2].starts_with("Tcp") {
-                out.leaf_bindings
-                    .bind(alias.to_owned(), BlockingLeafTarget::StdNetTcp);
+                flags.leaf_target = Some(BlockingLeafTarget::StdNetTcp);
+                changed = true;
             }
         } else if full_path[0] == "tokio" {
-            out.leaf_bindings
-                .bind(alias.to_owned(), BlockingLeafTarget::NonBlocking);
+            flags.leaf_target = Some(BlockingLeafTarget::NonBlocking);
+            changed = true;
         }
+    }
+    if changed {
+        out.bindings.bind(alias.to_owned(), flags);
     }
 }
 
@@ -283,7 +302,7 @@ fn populate_scope_for_items(items: &[Item], skip_cfg_test: bool, scope: &mut Asy
             Item::Fn(f) => {
                 let name = f.sig.ident.to_string();
                 if name == "spawn_blocking" || scope.lookup_spawn_blocking(&name) == Some(true) {
-                    scope.spawn_blocking_aliases.bind(name, false);
+                    scope.update_binding(&name, |flags| flags.spawn_blocking = Some(false));
                 }
             }
             _ => {}
@@ -299,7 +318,7 @@ fn populate_scope_for_block(block: &Block, local: &mut AsyncBlockingScope) {
             Stmt::Item(Item::Fn(f)) => {
                 let name = f.sig.ident.to_string();
                 if name == "spawn_blocking" || local.lookup_spawn_blocking(&name) == Some(true) {
-                    local.spawn_blocking_aliases.bind(name, false);
+                    local.update_binding(&name, |flags| flags.spawn_blocking = Some(false));
                 }
             }
             _ => {}

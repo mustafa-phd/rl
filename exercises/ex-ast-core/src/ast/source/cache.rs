@@ -96,6 +96,12 @@ pub(super) fn hash_source(raw_src: &str) -> u64 {
     hasher.finish()
 }
 
+#[derive(Default)]
+pub(super) struct ExpandedIndexCache {
+    pub(super) all: OnceLock<crate::index::ExpandedFileIndex>,
+    pub(super) skip_cfg_test: OnceLock<crate::index::ExpandedFileIndex>,
+}
+
 pub(super) struct ParsedAst {
     pub(super) file: File,
     pub(super) use_aliases: HashMap<String, Vec<String>>,

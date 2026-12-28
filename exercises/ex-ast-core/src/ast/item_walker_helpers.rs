@@ -9,7 +9,7 @@ use super::aliases::alias_resolves_to;
 use super::cfg::attrs_is_test_only;
 use super::macros::MacroTokenItem;
 
-pub(super) fn collect_items_from_macro_token(tok: MacroTokenItem<'_>, out: &mut Vec<Item>) {
+pub(crate) fn collect_items_from_macro_token(tok: MacroTokenItem<'_>, out: &mut Vec<Item>) {
     let push_stmt = |stmt: Stmt, out: &mut Vec<Item>| match stmt {
         Stmt::Item(item) => out.push(item),
         Stmt::Macro(sm) => out.push(Item::Macro(syn::ItemMacro {
@@ -32,7 +32,7 @@ pub(super) fn collect_items_from_macro_token(tok: MacroTokenItem<'_>, out: &mut 
     }
 }
 
-pub(super) fn is_include_macro_path(
+pub(crate) fn is_include_macro_path(
     path: &syn::Path,
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
@@ -48,7 +48,7 @@ pub(super) fn is_include_macro_path(
     path.segments.len() == 1 && alias_resolves_to(&name, "include", aliases)
 }
 
-pub(super) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
+pub(crate) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
     for attr in attrs {
         if let Meta::NameValue(nv) = &attr.meta
             && nv.path.is_ident("path")
@@ -63,7 +63,7 @@ pub(super) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
     None
 }
 
-pub(super) fn resolve_contained_external_file(
+pub(crate) fn resolve_contained_external_file(
     rel_path: &str,
     is_path_mod: bool,
     cur_file: &Path,
@@ -96,6 +96,6 @@ pub(super) fn resolve_contained_external_file(
 
 pub(super) use crate::shared::item_attrs;
 
-pub(super) fn item_is_cfg_test(item: &Item) -> bool {
+pub(crate) fn item_is_cfg_test(item: &Item) -> bool {
     attrs_is_test_only(item_attrs(item))
 }

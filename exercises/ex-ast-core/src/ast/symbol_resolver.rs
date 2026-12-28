@@ -208,35 +208,45 @@ pub fn path_is_convert_identity(
     )
 }
 
-/// مكدس نطاقات معجمي صفري الاستنساخ لتتبع المعرّفات المظلَّلة محليًا (مع إزالة بادئة `r#`).
+/// مكدس نطاقات معجمي صفري الاستنساخ لتتبع المعرّفات المظلَّلة محليًا (مبني على [`super::LexicalScopeStack`]).
 #[derive(Default)]
 pub struct LexicalShadowScope {
-    names: Vec<String>,
+    stack: super::LexicalScopeStack<()>,
 }
 
 impl LexicalShadowScope {
     #[must_use]
     pub fn new() -> Self {
-        Self { names: Vec::new() }
+        Self {
+            stack: super::LexicalScopeStack::new(),
+        }
     }
 
     #[must_use]
     pub fn as_slice(&self) -> &[String] {
-        &self.names
+        self.stack.names()
     }
 
     #[must_use]
     pub fn contains(&self, name: &str) -> bool {
-        self.names.iter().any(|n| n == name)
+        self.stack.lookup_str_ref(name).is_some()
+    }
+
+    pub(super) fn enter_scope(&mut self) -> usize {
+        self.stack.enter_scope()
+    }
+
+    pub(super) fn leave_scope(&mut self, checkpoint: usize) {
+        self.stack.leave_scope(checkpoint);
     }
 
     pub fn push_name(&mut self, name: String) {
         let clean = crate::shared::strip_raw_ident_str(&name);
         if !clean.is_empty() && clean != "_" {
             if clean.len() == name.len() {
-                self.names.push(name);
+                self.stack.bind(name, ());
             } else {
-                self.names.push(clean.to_owned());
+                self.stack.bind(clean.to_owned(), ());
             }
         }
     }
@@ -307,9 +317,9 @@ impl LexicalShadowScope {
     }
 
     pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.names.len();
+        let mark = self.stack.enter_scope();
         let out = f(self);
-        self.names.truncate(mark);
+        self.stack.leave_scope(mark);
         out
     }
 }

@@ -89,6 +89,14 @@ pub fn walk_expanded_items<F>(parsed: &ParsedSource, options: ItemWalkOptions, v
 where
     F: FnMut(&Item, &ItemWalkContext<'_>),
 {
+    if options.expand_macros && options.expand_includes_and_path_mods {
+        parsed.expanded_index(options.skip_cfg_test).visit(
+            parsed,
+            options.descend_into_fn_blocks,
+            visitor,
+        );
+        return;
+    }
     let mut active_files: HashSet<Rc<Path>> = HashSet::new();
     if let Some(f) = parsed.source_path() {
         active_files.insert(Rc::from(f));

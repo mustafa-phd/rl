@@ -40,6 +40,10 @@ required-features = ["taint"]
 name = "hardening_glob_shadow"
 required-features = ["taint"]
 
+[[test]]
+name = "mmio_dedup"
+required-features = ["mmio-guard"]
+
 [features]
 default = []
 mmio-guard = ["taint", "safety"]

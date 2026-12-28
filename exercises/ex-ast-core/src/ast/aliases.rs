@@ -16,10 +16,9 @@ pub fn ident_name(ident: &proc_macro2::Ident) -> String {
     }
 }
 
-/// يقارن معرّفًا (`proc_macro2::Ident`) باسم متوقّع بعد تجريد بادئة المعرّف الخام (`r#`).
+/// يقارن معرّفًا (`proc_macro2::Ident`) باسم متوقّع بعد تجريد بادئة المعرّف الخام (`r#`) دون تخصيص.
 pub fn ident_eq(ident: &proc_macro2::Ident, expected: &str) -> bool {
-    let expected = expected.strip_prefix("r#").unwrap_or(expected);
-    ident == expected || ident.to_string().strip_prefix("r#") == Some(expected)
+    crate::shared::ident_eq_raw(ident, expected)
 }
 
 pub(super) fn walk_use_aliases(

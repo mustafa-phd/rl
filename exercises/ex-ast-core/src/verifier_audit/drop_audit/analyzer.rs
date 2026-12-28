@@ -3,7 +3,7 @@
 use syn::{Block, Expr, Member, Stmt};
 
 use super::branches::{analyze_for_loop, analyze_if, analyze_match, expr_is_proven_zero};
-use super::{DropEnv, DropOutcome};
+use super::{DropBinding, DropEnv, DropOutcome};
 use crate::ast::ident_matches_with_aliases;
 use crate::shared::strip_raw_ident;
 use crate::verifier_audit::{expr_root_ident, unwrap_expr};
@@ -24,9 +24,7 @@ impl<'a> DropEnv<'a> {
                 };
                 self.owned_secret_field(&key)
             }
-            Expr::Path(ep) if ep.qself.is_none() => {
-                self.field_bindings.lookup(ep.path.get_ident()?)
-            }
+            Expr::Path(ep) if ep.qself.is_none() => self.lookup_field_binding(ep.path.get_ident()?),
             Expr::MethodCall(mc) => {
                 let m = mc.method.to_string();
                 if matches!(
@@ -89,14 +87,14 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
                 if let Some(init) = &local.init {
                     init_out = analyze_expr(&init.expr, env);
                     if env.expr_is_self(&init.expr) {
-                        env.self_aliases.bind_pat(&local.pat, ());
+                        env.bindings.bind_pat(&local.pat, DropBinding::SelfAlias);
                         env.bind_destructured_pat(&local.pat);
                     } else if let Some(field) = env.expr_secret_field(&init.expr) {
                         env.bind_pat_to_field(&local.pat, field);
                     } else if let Some(field) = env.expr_is_field_len(&init.expr) {
                         env.bind_pat_to_len(&local.pat, field);
                     } else if expr_is_proven_zero(&init.expr) {
-                        env.zero_init_locals.bind_pat(&local.pat, ());
+                        env.bindings.bind_pat(&local.pat, DropBinding::ZeroInit);
                     }
                     if let Some((_, div)) = &init.diverge {
                         let _ = analyze_expr(div, env);

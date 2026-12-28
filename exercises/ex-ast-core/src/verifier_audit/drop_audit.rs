@@ -227,43 +227,36 @@ impl<'a> DropOutcome<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropBinding<'a> {
+    SelfAlias,
+    Field(&'a str),
+    FieldLen(&'a str),
+    ZeroInit,
+}
+
 struct DropEnv<'a> {
     info: &'a GuardedStructInfo,
     aliases: &'a HashMap<String, Vec<String>>,
-    /// أسماء متغيرات تشير إلى `self` (مكدس نطاقات يُقتطع عند الخروج).
-    self_aliases: crate::ast::ScopeStack<()>,
-    /// ربط اسم متغير محلي بحقل سري مملوك (عبر `let p = &mut self.secret` أو التفكيك).
-    field_bindings: crate::ast::ScopeStack<&'a str>,
-    /// ربط اسم متغير محلي بطول حقل سري (`let len = self.secret.len()`).
-    len_bindings: crate::ast::ScopeStack<&'a str>,
-    /// أسماء متغيرات محلية مهيَّأة بالقيمة `0` (`let mut i = 0;`).
-    zero_init_locals: crate::ast::ScopeStack<()>,
+    /// مكدس نطاقات معجمي موحّد لتتبّع أسماء `self` والحقول السرية وأطوالها والمتغيرات الصفرية.
+    bindings: crate::ast::LexicalScopeStack<DropBinding<'a>>,
 }
 
 impl<'a> DropEnv<'a> {
     fn new(info: &'a GuardedStructInfo, aliases: &'a HashMap<String, Vec<String>>) -> Self {
-        let mut self_aliases = crate::ast::ScopeStack::new();
-        self_aliases.bind("self".to_owned(), ());
+        let mut bindings = crate::ast::LexicalScopeStack::new();
+        bindings.bind("self".to_owned(), DropBinding::SelfAlias);
         Self {
             info,
             aliases,
-            self_aliases,
-            field_bindings: crate::ast::ScopeStack::new(),
-            len_bindings: crate::ast::ScopeStack::new(),
-            zero_init_locals: crate::ast::ScopeStack::new(),
+            bindings,
         }
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let alias_mark = self.self_aliases.enter_scope();
-        let binding_mark = self.field_bindings.enter_scope();
-        let len_mark = self.len_bindings.enter_scope();
-        let zero_mark = self.zero_init_locals.enter_scope();
+        let mark = self.bindings.enter_scope();
         let out = f(self);
-        self.self_aliases.leave_scope(alias_mark);
-        self.field_bindings.leave_scope(binding_mark);
-        self.len_bindings.leave_scope(len_mark);
-        self.zero_init_locals.leave_scope(zero_mark);
+        self.bindings.leave_scope(mark);
         out
     }
 
@@ -282,19 +275,33 @@ impl<'a> DropEnv<'a> {
     }
 
     fn is_self_alias(&self, id: &str) -> bool {
-        self.self_aliases.lookup_str(id).is_some()
+        self.bindings.lookup_str(id) == Some(DropBinding::SelfAlias)
     }
 
     fn is_zero_init_local(&self, id: &str) -> bool {
-        self.zero_init_locals.lookup_str(id).is_some()
+        self.bindings.lookup_str(id) == Some(DropBinding::ZeroInit)
+    }
+
+    fn lookup_field_binding(&self, ident: &proc_macro2::Ident) -> Option<&'a str> {
+        match self.bindings.lookup(ident) {
+            Some(DropBinding::Field(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn lookup_len_binding(&self, ident: &proc_macro2::Ident) -> Option<&'a str> {
+        match self.bindings.lookup(ident) {
+            Some(DropBinding::FieldLen(f)) => Some(f),
+            _ => None,
+        }
     }
 
     fn bind_pat_to_field(&mut self, pat: &Pat, field: &'a str) {
-        self.field_bindings.bind_pat(pat, field);
+        self.bindings.bind_pat(pat, DropBinding::Field(field));
     }
 
     fn bind_pat_to_len(&mut self, pat: &Pat, field: &'a str) {
-        self.len_bindings.bind_pat(pat, field);
+        self.bindings.bind_pat(pat, DropBinding::FieldLen(field));
     }
 
     fn expr_is_field_len(&self, expr: &Expr) -> Option<&'a str> {
@@ -302,7 +309,7 @@ impl<'a> DropEnv<'a> {
             Expr::MethodCall(mc) if mc.args.is_empty() && mc.method == "len" => {
                 self.expr_secret_field(&mc.receiver)
             }
-            Expr::Path(ep) if ep.qself.is_none() => self.len_bindings.lookup(ep.path.get_ident()?),
+            Expr::Path(ep) if ep.qself.is_none() => self.lookup_len_binding(ep.path.get_ident()?),
             _ => None,
         }
     }

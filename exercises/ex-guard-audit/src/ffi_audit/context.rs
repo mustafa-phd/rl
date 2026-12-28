@@ -339,18 +339,17 @@ impl<'a> FileFfiContext<'a> {
                         }
                     }
                 }
-                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => {
+                Item::Const(c) if ex_ast_core::shared::ident_eq_raw(&c.ident, "catch_unwind") => {
                     self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
                 }
-                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => {
+                Item::Static(s) if ex_ast_core::shared::ident_eq_raw(&s.ident, "catch_unwind") => {
                     self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
                 }
                 Item::ExternCrate(ec) => {
                     if let Some((_, alias)) = &ec.rename {
-                        let a = strip_raw_ident(alias);
                         let node = &mut self.mods[current_mod.0 as usize];
-                        node.shadowed_panic |= a == "panic";
-                        if a == "std" {
+                        node.shadowed_panic |= ex_ast_core::shared::ident_eq_raw(alias, "panic");
+                        if ex_ast_core::shared::ident_eq_raw(alias, "std") {
                             node.shadowed_std = true;
                             node.extern_std_shadowed = true;
                         }

@@ -305,6 +305,7 @@ pub(super) fn eval_security_and_custom_rule(
             fn_name,
             intrinsic,
             *required_tainted_params,
+            false,
         ),
         #[cfg(feature = "taint")]
         ContractRule::RequireCtEqFn { fn_name } => {

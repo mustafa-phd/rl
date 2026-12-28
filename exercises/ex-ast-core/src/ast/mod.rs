@@ -10,7 +10,7 @@ mod fn_body;
 mod generics;
 mod impl_query;
 pub mod item_walker;
-mod item_walker_helpers;
+pub(crate) mod item_walker_helpers;
 mod macro_index;
 pub mod macros;
 mod pat_expr;
@@ -41,7 +41,7 @@ pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_cursor_
 use pat_expr::path_ends_with;
 pub use pat_expr::{collect_pat_idents, pat_binds_ident};
 use pat_expr::{type_root_ident, unwrap_transparent_expr};
-pub use scope::{ScopeGuard, ScopeStack};
+pub use scope::{LexicalScopeStack, ScopeGuard, ScopeStack};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[cfg(feature = "taint")]
 pub use taint::{

@@ -1,7 +1,7 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
 use super::order_by::{
-    collect_local_use_aliases_from_tree, format_macro_has_order_by_interpolation, macro_is_format,
+    collect_full_path_use_aliases, format_macro_has_order_by_interpolation, macro_is_format,
 };
 use super::policy_ttl::audit_policy_bool_and_issuer_expect;
 use super::raw_secret::RawSecretTypeIndex;
@@ -82,11 +82,7 @@ pub fn audit_app_state_and_order_by_with_cfg(
                             Item::Use(u),
                         )) = ev
                         {
-                            collect_local_use_aliases_from_tree(
-                                &u.tree,
-                                &mut Vec::new(),
-                                &mut local_aliases,
-                            );
+                            collect_full_path_use_aliases(&u.tree, &mut local_aliases);
                         }
                         ex_ast_core::ast::walker::WalkAction::Continue
                     });

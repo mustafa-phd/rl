@@ -82,8 +82,7 @@ impl<'a> TypeCapabilityScanner<'a> {
         check_local_item: bool,
     ) -> bool {
         let seg_hit = path.segments.iter().any(|seg| {
-            let ident = strip_raw_ident(&seg.ident);
-            matches!(ident.as_str(), "NonNull" | "AtomicPtr")
+            crate::shared::ident_in_raw(&seg.ident, &["NonNull", "AtomicPtr"])
                 || match &seg.arguments {
                     PathArguments::None => false,
                     PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {

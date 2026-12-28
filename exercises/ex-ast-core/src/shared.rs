@@ -1,7 +1,11 @@
 //! دوال مساعدة مشتركة موحّدة تُستخدم عبر `ex-guard-kit` و`ex-guard-audit`
 //! لمنع التكرار الحرفي بين وحدات التدقيق البنيوي.
 
+mod ident;
 mod type_resolver;
+#[cfg(feature = "safety")]
+pub(crate) use ident::StackIdentBuf;
+pub use ident::{ident_eq_raw, ident_in_raw};
 pub use type_resolver::LocalTypeResolver;
 
 use std::collections::{HashMap, HashSet};
@@ -313,10 +317,14 @@ pub fn type_is_option(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
 pub fn type_is_option_with_aliases(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
     match unwrap_type_parens_groups(ty) {
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let ident = strip_raw_ident(&seg.ident);
-            let is_opt = ident == "Option"
+            let is_opt = ident_eq_raw(&seg.ident, "Option")
                 || (tp.path.segments.len() == 1
-                    && crate::ast::alias_resolves_to(&ident, "Option", aliases));
+                    && !aliases.is_empty()
+                    && crate::ast::alias_resolves_to(
+                        &strip_raw_ident(&seg.ident),
+                        "Option",
+                        aliases,
+                    ));
             is_opt && matches!(seg.arguments, syn::PathArguments::AngleBracketed(_))
         }),
         _ => false,
@@ -361,10 +369,10 @@ pub fn type_is_ident_with_aliases(
 ) -> bool {
     match unwrap_type_parens_groups(ty) {
         Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last().is_some_and(|seg| {
-            let name = strip_raw_ident(&seg.ident);
-            name == target
+            ident_eq_raw(&seg.ident, target)
                 || (tp.path.segments.len() == 1
-                    && crate::ast::alias_resolves_to(&name, target, aliases))
+                    && !aliases.is_empty()
+                    && crate::ast::alias_resolves_to(&strip_raw_ident(&seg.ident), target, aliases))
         }),
         _ => false,
     }

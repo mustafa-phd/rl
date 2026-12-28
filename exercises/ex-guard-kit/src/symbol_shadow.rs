@@ -4,14 +4,15 @@
 use std::ops::ControlFlow;
 
 use proc_macro2::TokenStream;
+use syn::Item;
 use syn::buffer::Cursor;
-use syn::{Item, UseTree};
 
 use crate::ParsedSource;
 use ex_ast_core::ast::{
-    FnBody, attrs_is_false_in_prod, ident_eq, ident_name, visit_prod_items,
-    walk_macro_cursor_tokens, walk_token_stream_cursor,
+    FnBody, attrs_is_false_in_prod, ident_eq, visit_prod_items, walk_macro_cursor_tokens,
+    walk_token_stream_cursor,
 };
+use ex_ast_core::index::{GlobAllowPolicy, use_tree_shadows_ident};
 
 fn is_item_decl_kw(ident: &proc_macro2::Ident) -> bool {
     ident == "fn" || ident == "struct" || ident == "const" || ident == "static" || ident == "type"
@@ -109,65 +110,7 @@ fn count_top_level_prod_fn_defs(parsed: &ParsedSource, sym: &str) -> usize {
         .count()
 }
 
-fn use_tree_shadows_std_ident(
-    tree: &UseTree,
-    target_ident: &str,
-    allowed_std_paths: &[&[&str]],
-    prefix: &mut Vec<String>,
-) -> bool {
-    let path_is_allowed = |segs: &[String]| {
-        allowed_std_paths.iter().any(|allowed| {
-            segs.len() == allowed.len()
-                && segs
-                    .iter()
-                    .zip(allowed.iter())
-                    .all(|(seg, want)| seg == want)
-        })
-    };
-
-    match tree {
-        UseTree::Path(p) => {
-            prefix.push(ident_name(&p.ident));
-            let shadowed =
-                use_tree_shadows_std_ident(&p.tree, target_ident, allowed_std_paths, prefix);
-            prefix.pop();
-            shadowed
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|item| use_tree_shadows_std_ident(item, target_ident, allowed_std_paths, prefix)),
-        UseTree::Name(n) => {
-            if n.ident == "self" {
-                prefix.last().is_some_and(|last| last == target_ident) && !path_is_allowed(prefix)
-            } else if ident_eq(&n.ident, target_ident) {
-                prefix.push(ident_name(&n.ident));
-                let shadowed = !path_is_allowed(prefix);
-                prefix.pop();
-                shadowed
-            } else {
-                false
-            }
-        }
-        UseTree::Rename(r) => {
-            if !ident_eq(&r.rename, target_ident) {
-                return false;
-            }
-            if r.ident == "self" {
-                !path_is_allowed(prefix)
-            } else {
-                prefix.push(ident_name(&r.ident));
-                let shadowed = !path_is_allowed(prefix);
-                prefix.pop();
-                shadowed
-            }
-        }
-        UseTree::Glob(_) => !matches!(
-            prefix.first().map(String::as_str),
-            Some("std" | "core" | "alloc")
-        ),
-    }
-}
+const STD_GLOB_ROOTS: &[&str] = &["std", "core", "alloc"];
 
 pub(crate) fn check_std_use_shadowing(
     parsed: &ParsedSource,
@@ -181,11 +124,15 @@ pub(crate) fn check_std_use_shadowing(
         if shadowed {
             return;
         }
-        if let Item::Use(u) = item {
-            let mut prefix = Vec::new();
-            if use_tree_shadows_std_ident(&u.tree, target_ident, allowed_std_paths, &mut prefix) {
-                shadowed = true;
-            }
+        if let Item::Use(u) = item
+            && use_tree_shadows_ident(
+                &u.tree,
+                target_ident,
+                allowed_std_paths,
+                GlobAllowPolicy::StartsWith(STD_GLOB_ROOTS),
+            )
+        {
+            shadowed = true;
         }
     });
     if shadowed {

@@ -11,12 +11,15 @@ mod batch;
 mod ndjson;
 #[path = "ex_guard_audit/prepare.rs"]
 mod prepare;
+#[path = "ex_guard_audit/registry.rs"]
+mod registry;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
 #[path = "ex_guard_audit/render_symbol_index.rs"]
 mod render_symbol_index;
 use batch::{push_batch_parse_errors, run_parsed_batch_checks};
 use prepare::{PreparedRequest, prepare_batch_requests};
+use registry::{CrateContextKind, find_audit};
 use render::*;
 
 use std::borrow::Cow;
@@ -29,19 +32,7 @@ use std::rc::Rc;
 use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_audit::{
     CrateStringAliasContext, CrateTypestateContext, ExerciseInspection, ParsedSource,
-    RustLexExport, SecurityAuditFinding, SymbolIndex, audit_anti_golfing_with_cfg,
-    audit_api_guard_calls_with_cfg, audit_app_state_and_order_by_with_cfg,
-    audit_auth_extractor_encapsulation_with_cfg, audit_blocking_in_async,
-    audit_canonical_ed25519_key_with_cfg, audit_constant_time_helpers_with_cfg,
-    audit_contains_key_before_insert_with_cfg, audit_discarded_audit_log,
-    audit_foreign_mod_ffi_with_cfg, audit_from_request_parts_raw_headers_with_cfg,
-    audit_jwt_claims_with_cfg, audit_level11_empty_signer, audit_level11_slsa_gate,
-    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct_with_cfg,
-    audit_newtype_privacy_with_cfg, audit_primitive_policy_enums_with_cfg,
-    audit_prod_panics_with_cfg, audit_provenance_structs_with_cfg, audit_safe_raw_ptr_write,
-    audit_safe_unsafe_fn_trampoline_with_cfg, audit_session_auth_drift_with_cfg,
-    audit_stack_buf_zeroize_with_cfg, audit_ttl_store_hygiene_with_cfg,
-    audit_typestate_builder_option_with_cfg,
+    RustLexExport, SecurityAuditFinding, SymbolIndex,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,103 +132,6 @@ struct BatchItemOutput<'a> {
     symbol_index: Option<SymbolIndex>,
 }
 
-type CfgAuditFn = fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>;
-
-const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
-    ("blocking_in_async", audit_blocking_in_async),
-    ("level11_traceparent", audit_level11_traceparent),
-    ("level11_empty_signer", audit_level11_empty_signer),
-    ("level11_vault_xor", audit_level11_vault_xor),
-    ("level11_slsa_gate", audit_level11_slsa_gate),
-    ("safe_raw_ptr_write", audit_safe_raw_ptr_write),
-    ("discarded_audit_log", audit_discarded_audit_log),
-];
-
-const SIMPLE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
-    ("jwt", audit_jwt_claims_with_cfg),
-    ("ct_helpers", audit_constant_time_helpers_with_cfg),
-    ("mac_verifier_ct", audit_mac_verifier_ct_with_cfg),
-    ("ffi_audit", audit_foreign_mod_ffi_with_cfg),
-    (
-        "auth_extractor",
-        audit_auth_extractor_encapsulation_with_cfg,
-    ),
-    ("session_auth", audit_session_auth_drift_with_cfg),
-    ("provenance", audit_provenance_structs_with_cfg),
-    (
-        "from_request_parts",
-        audit_from_request_parts_raw_headers_with_cfg,
-    ),
-    (
-        "typestate_builder_option",
-        audit_typestate_builder_option_with_cfg,
-    ),
-    (
-        "app_state_and_order_by",
-        audit_app_state_and_order_by_with_cfg,
-    ),
-    (
-        "primitive_policy_enums",
-        audit_primitive_policy_enums_with_cfg,
-    ),
-    ("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
-    ("prod_panics", audit_prod_panics_with_cfg),
-    ("stack_buf_zeroize", audit_stack_buf_zeroize_with_cfg),
-    ("newtype_privacy", audit_newtype_privacy_with_cfg),
-    (
-        "canonical_ed25519_key",
-        audit_canonical_ed25519_key_with_cfg,
-    ),
-    (
-        "safe_unsafe_fn_trampoline",
-        audit_safe_unsafe_fn_trampoline_with_cfg,
-    ),
-    (
-        "contains_key_before_insert",
-        audit_contains_key_before_insert_with_cfg,
-    ),
-    ("api_guard_calls", audit_api_guard_calls_with_cfg),
-    ("anti_golfing", audit_anti_golfing_with_cfg),
-];
-
-const AST_CHECKS: &[&str] = &[
-    "typestate",
-    "typestate_context",
-    "jwt",
-    "ct_helpers",
-    "mac_verifier_ct",
-    "ffi_audit",
-    "auth_extractor",
-    "session_auth",
-    "provenance",
-    "from_request_parts",
-    "blocking_in_async",
-    "typestate_builder_option",
-    "token_issuer_secret",
-    "invariant_zeroize_guard",
-    "app_state_and_order_by",
-    "primitive_policy_enums",
-    "ttl_store_hygiene",
-    "prod_panics",
-    "stack_buf_zeroize",
-    "newtype_privacy",
-    "canonical_ed25519_key",
-    "level11_traceparent",
-    "level11_empty_signer",
-    "level11_vault_xor",
-    "level11_slsa_gate",
-    "safe_raw_ptr_write",
-    "discarded_audit_log",
-    "safe_unsafe_fn_trampoline",
-    "contains_key_before_insert",
-    "api_guard_calls",
-    "anti_golfing",
-    "exercise_inspect",
-    "symbol_index",
-    "safety",
-    "verifier",
-];
-
 struct CrateAuditContexts<'a> {
     typestate: HashMap<&'a str, CrateTypestateContext>,
     string_aliases: HashMap<&'a str, CrateStringAliasContext<'a>>,
@@ -271,18 +165,20 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         if let Some(cid) = crate_id
             && let Some(arr) = req.get("checks").and_then(JsonValue::as_array)
         {
-            if arr.iter().any(|v| v.as_str() == Some("typestate")) {
-                crates_needing_typestate.insert(cid);
-                crates_needing_ctx.insert(cid);
-            }
-            if arr.iter().any(|v| {
-                matches!(
-                    v.as_str(),
-                    Some("token_issuer_secret" | "invariant_zeroize_guard")
-                )
-            }) {
-                crates_needing_aliases.insert(cid);
-                crates_needing_ctx.insert(cid);
+            for check_name in arr.iter().filter_map(JsonValue::as_str) {
+                if let Some(desc) = find_audit(check_name) {
+                    match desc.crate_context {
+                        CrateContextKind::Typestate => {
+                            crates_needing_typestate.insert(cid);
+                            crates_needing_ctx.insert(cid);
+                        }
+                        CrateContextKind::StringAliases => {
+                            crates_needing_aliases.insert(cid);
+                            crates_needing_ctx.insert(cid);
+                        }
+                        CrateContextKind::None => {}
+                    }
+                }
             }
         }
     }

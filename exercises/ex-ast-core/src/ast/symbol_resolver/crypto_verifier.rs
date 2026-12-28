@@ -192,7 +192,7 @@ impl<'a> VerifierUseScan<'a> {
             .path
             .segments
             .last()
-            .is_some_and(|s| ASSERT_MACROS.contains(&strip_raw_ident(&s.ident).as_str()));
+            .is_some_and(|s| crate::shared::ident_in_raw(&s.ident, ASSERT_MACROS));
         let child_used = in_used || is_assert;
         if !child_used {
             return;
@@ -208,7 +208,7 @@ impl<'a> VerifierUseScan<'a> {
     }
 
     fn scan_block(&mut self, block: &Block, tail_is_used: bool) {
-        let shadow_mark = self.shadows.names.len();
+        let shadow_mark = self.shadows.enter_scope();
         let var_mark = self.verifier_vars.len();
         for stmt in &block.stmts {
             if let Stmt::Item(item) = stmt
@@ -251,7 +251,7 @@ impl<'a> VerifierUseScan<'a> {
             }
         }
         self.verifier_vars.truncate(var_mark);
-        self.shadows.names.truncate(shadow_mark);
+        self.shadows.leave_scope(shadow_mark);
     }
 
     fn scan_expr(&mut self, expr: &Expr, in_used: bool) {

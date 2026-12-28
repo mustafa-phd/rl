@@ -1,38 +1,7 @@
 //! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
 
-use std::collections::HashMap;
-
+pub(super) use ex_ast_core::index::collect_full_path_use_aliases;
 pub(super) use ex_ast_core::security::format_macro::macro_is_format;
-use ex_ast_core::shared::strip_raw_ident;
-
-pub(super) fn collect_local_use_aliases_from_tree(
-    tree: &syn::UseTree,
-    prefix: &mut Vec<String>,
-    out: &mut Option<HashMap<String, Vec<String>>>,
-) {
-    match tree {
-        syn::UseTree::Path(p) => {
-            prefix.push(strip_raw_ident(&p.ident));
-            collect_local_use_aliases_from_tree(&p.tree, prefix, out);
-            prefix.pop();
-        }
-        syn::UseTree::Group(g) => {
-            for item in &g.items {
-                collect_local_use_aliases_from_tree(item, prefix, out);
-            }
-        }
-        syn::UseTree::Rename(r) if r.rename != "_" => {
-            prefix.push(strip_raw_ident(&r.ident));
-            let full = prefix.join("::");
-            prefix.pop();
-            out.get_or_insert_with(HashMap::new)
-                .entry(strip_raw_ident(&r.rename))
-                .or_default()
-                .push(full);
-        }
-        _ => {}
-    }
-}
 
 fn skip_sql_ws_and_comments(mut s: &str) -> &str {
     loop {

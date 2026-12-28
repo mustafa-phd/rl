@@ -4,10 +4,11 @@
 mod cache;
 mod queries;
 
-pub use cache::{FilteredAstView, MAX_CACHED_SOURCES};
 use cache::{
-    PARSED_SOURCE_CACHE, ParsedAst, SourceCacheKey, hash_source, infer_crate_root_from_canonical,
+    ExpandedIndexCache, PARSED_SOURCE_CACHE, ParsedAst, SourceCacheKey, hash_source,
+    infer_crate_root_from_canonical,
 };
+pub use cache::{FilteredAstView, MAX_CACHED_SOURCES};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -53,6 +54,7 @@ pub struct ParsedSource {
     ast: Rc<ParsedAst>,
     source_path: Option<PathBuf>,
     crate_root: Option<PathBuf>,
+    expanded_index: Rc<ExpandedIndexCache>,
 }
 
 pub(crate) use queries::item_use_reexports_sealed;
@@ -132,6 +134,7 @@ impl ParsedSource {
             ast: Rc::clone(&cached.ast),
             source_path: None,
             crate_root: None,
+            expanded_index: Rc::clone(&cached.expanded_index),
         })
     }
 
@@ -151,6 +154,7 @@ impl ParsedSource {
             ast: Rc::new(ParsedAst::new(raw_src, file, use_aliases)),
             source_path: None,
             crate_root: None,
+            expanded_index: Rc::new(ExpandedIndexCache::default()),
         })
     }
 
@@ -177,6 +181,7 @@ impl ParsedSource {
         let crate_root = infer_crate_root_from_canonical(&canonical_source);
         self.source_path = Some(canonical_source);
         self.crate_root = crate_root;
+        self.expanded_index = Rc::new(ExpandedIndexCache::default());
         self
     }
 
@@ -192,6 +197,7 @@ impl ParsedSource {
         let canonical_root = crate_root.map(|r| r.canonicalize().unwrap_or(r));
         self.source_path = Some(canonical_source);
         self.crate_root = canonical_root;
+        self.expanded_index = Rc::new(ExpandedIndexCache::default());
         self
     }
 
@@ -217,6 +223,7 @@ impl ParsedSource {
             ast: Rc::new(ParsedAst::new(raw_src, file, use_aliases)),
             source_path: None,
             crate_root: None,
+            expanded_index: Rc::new(ExpandedIndexCache::default()),
         })
     }
 
@@ -271,6 +278,17 @@ impl ParsedSource {
         self.ast.local_type_resolver.get_or_init(|| {
             crate::shared::LocalTypeResolver::from_file(&self.ast.file).into_owned()
         })
+    }
+
+    /// يعيد الفهرس الموسّع أحادي التمريرة المبني كسولًا لمرة واحدة لكل `(ParsedSource, skip_cfg_test)`.
+    #[must_use]
+    pub fn expanded_index(&self, skip_cfg_test: bool) -> &crate::index::ExpandedFileIndex {
+        let slot = if skip_cfg_test {
+            &self.expanded_index.skip_cfg_test
+        } else {
+            &self.expanded_index.all
+        };
+        slot.get_or_init(|| crate::index::ExpandedFileIndex::build(self, skip_cfg_test))
     }
 
     #[cfg(feature = "verifier-audit")]

@@ -9,7 +9,7 @@ use syn::{
 };
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
-use ex_ast_core::shared::LocalTypeResolver;
+use ex_ast_core::shared::{LocalTypeResolver, ident_eq_raw, strip_raw_ident};
 
 use super::{CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, simple_type_ident};
 
@@ -17,23 +17,24 @@ fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> 
     let Some(last) = path.segments.last() else {
         return false;
     };
-    last.ident == "PhantomData"
-        || (path.segments.len() == 1
-            && alias_resolves_to(&last.ident.to_string(), "PhantomData", aliases))
+    ident_eq_raw(&last.ident, "PhantomData")
+        || (!aliases.is_empty()
+            && path.segments.len() == 1
+            && alias_resolves_to(&strip_raw_ident(&last.ident), "PhantomData", aliases))
 }
 
 const MAX_PHANTOM_DEPTH: usize = 16;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn collect_phantom_data_inners(
-    ty: &Type,
-    resolver: &LocalTypeResolver<'static>,
+pub(super) fn collect_phantom_data_inners<'a>(
+    ty: &'a Type,
+    resolver: &'a LocalTypeResolver<'static>,
     mod_path: &[String],
     aliases: &HashMap<String, Vec<String>>,
     fallback_line: usize,
     visiting: &mut HashSet<usize>,
     depth: usize,
-    out: &mut Vec<(Cow<'_, Type>, usize)>,
+    out: &mut Vec<(Cow<'a, Type>, usize)>,
 ) {
     if depth >= MAX_PHANTOM_DEPTH {
         return;
@@ -95,7 +96,7 @@ pub(super) fn collect_phantom_data_inners(
                         } else {
                             fallback_line
                         };
-                        out.push((Cow::Owned(inner.clone()), line));
+                        out.push((Cow::Borrowed(inner), line));
                     }
                 }
             }
@@ -107,16 +108,38 @@ pub(super) fn collect_phantom_data_inners(
                     resolver.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
                 });
             if let Some((alias_key, def_mod, target)) = expanded {
-                collect_phantom_data_inners(
-                    target.as_ref(),
-                    resolver,
-                    def_mod,
-                    aliases,
-                    fallback_line,
-                    visiting,
-                    depth + 1,
-                    out,
-                );
+                match target {
+                    Cow::Borrowed(borrowed_target) => {
+                        collect_phantom_data_inners(
+                            borrowed_target,
+                            resolver,
+                            def_mod,
+                            aliases,
+                            fallback_line,
+                            visiting,
+                            depth + 1,
+                            out,
+                        );
+                    }
+                    Cow::Owned(owned_target) => {
+                        let mut nested = Vec::new();
+                        collect_phantom_data_inners(
+                            &owned_target,
+                            resolver,
+                            def_mod,
+                            aliases,
+                            fallback_line,
+                            visiting,
+                            depth + 1,
+                            &mut nested,
+                        );
+                        out.extend(
+                            nested
+                                .into_iter()
+                                .map(|(c, line)| (Cow::Owned(c.into_owned()), line)),
+                        );
+                    }
+                }
                 visiting.remove(&alias_key);
             }
         }
