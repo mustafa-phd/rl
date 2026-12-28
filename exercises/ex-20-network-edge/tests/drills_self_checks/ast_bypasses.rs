@@ -232,8 +232,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "02_bgp_rpki_typestate.rs",
             DRILL02_BASE,
             "asn: u32,",
-            "pub trait RouteStage: sealed::Sealed {}",
-            "pub trait RouteStage {}",
+            "RouteStage",
             "RoaVerified",
             "RoaPermit",
             "let _ = route.advertise();",
@@ -242,8 +241,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "03_quic_zero_rtt_typestate.rs",
             DRILL03_BASE,
             "stream_id: u64,",
-            "pub trait RequestStage: sealed::Sealed {}",
-            "pub trait RequestStage {}",
+            "RequestStage",
             "ReplayChecked",
             "AntiReplayToken",
             "let _ = req.dispatch();",
@@ -252,8 +250,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "04_wireguard_cryptokey_typestate.rs",
             DRILL04_BASE,
             "peer_id: u32,",
-            "pub trait SessionStage: sealed::Sealed {}",
-            "pub trait SessionStage {}",
+            "SessionStage",
             "Authenticated",
             "HandshakeProof",
             "let _ = session.forward();",
@@ -262,8 +259,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "05_zero_trust_access_typestate.rs",
             DRILL05_BASE,
             "app_id: u32,",
-            "pub trait AccessStage: sealed::Sealed {}",
-            "pub trait AccessStage {}",
+            "AccessStage",
             "Verified",
             "AccessProof",
             "let _ = req.forward_to_app();",
@@ -272,17 +268,16 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "06_s3_presigned_typestate.rs",
             DRILL06_BASE,
             "object_id: u64,",
-            "pub trait SignStage: sealed::Sealed {}",
-            "pub trait SignStage {}",
+            "SignStage",
             "Authorized",
             "SigV4Grant",
             "let _ = req.stream_object();",
         ),
     ];
 
-    for (file, base, field, sealed_tr, unsealed_tr, state_ty, witness_ty, terminal_call) in
-        typestate_specs
-    {
+    for (file, base, field, stage_trait, state_ty, witness_ty, terminal_call) in typestate_specs {
+        let sealed_tr = format!("pub trait {stage_trait}: sealed::Sealed {{}}");
+        let unsealed_tr = format!("pub trait {stage_trait} {{}}");
         let witness_decl = format!("pub struct {witness_ty}(());");
         let derive_copy = format!("#[derive(Copy, Clone)]\n    {witness_decl}");
         let cfg_attr_copy = format!("#[cfg_attr(all(), derive(Copy))]\n    {witness_decl}");
@@ -295,7 +290,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             .pub_field(field)
             .pub_crate_field(field)
             .pub_sealed_mod("mod sealed")
-            .unseal_trait(sealed_tr, unsealed_tr)
+            .unseal_trait(&sealed_tr, &unsealed_tr)
             .pub_sealed_unit_field(state_ty)
             .pub_sealed_unit_field(witness_ty)
             .replace(
@@ -321,85 +316,56 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
     cases
 }
 
+fn hoist_unit_struct_to_root(base: &str, module: &str, ty: &str) -> Cow<'static, str> {
+    let decl = format!("pub struct {ty}(());");
+    let indented_decl = format!("    {decl}\n");
+    let mod_header = format!("pub mod {module} {{");
+    let hoisted = format!("{decl}\n{mod_header}\n    use super::{ty};");
+    Cow::Owned(
+        base.replace(&indented_decl, "")
+            .replace(&mod_header, &hoisted),
+    )
+}
+
 pub(super) fn negative_ast_cases() -> Vec<(&'static str, &'static str, Cow<'static, str>)> {
     vec![
         (
             "01_cgnat_private_pool.rs",
             "root-level unencapsulated SharedPort",
-            Cow::Borrowed(concat!(
-                "#![forbid(unsafe_code)]\n",
-                "pub struct SharedPort(u16);\n",
-                "impl SharedPort {\n",
-                "    pub const fn new(_p: u16) -> Option<Self> { todo!() }\n",
-                "    pub const fn value(self) -> u16 { todo!() }\n",
-                "}\n",
-                "pub fn format_port_label(_p: SharedPort) -> u16 { todo!() }\n",
-                "pub fn allocate_shared_port(port: u16) -> Option<u16> {\n",
-                "    let p = SharedPort::new(port)?;\n",
-                "    let _ = format_port_label(p);\n",
-                "    todo!()\n",
-                "}\n",
-            )),
+            Cow::Owned(
+                DRILL01_BASE
+                    .replace("pub mod cgnat {\n", "")
+                    .replace(
+                        "\n}\npub fn format_port_label",
+                        "\npub fn format_port_label",
+                    )
+                    .replace("cgnat::", ""),
+            ),
         ),
         (
             "02_bgp_rpki_typestate.rs",
             "root-level unencapsulated RoaPermit",
-            Cow::Owned(
-                DRILL02_BASE
-                    .replace("    pub struct RoaPermit(());\n", "")
-                    .replace(
-                        "pub mod bgp {",
-                        "pub struct RoaPermit(());\npub mod bgp {\n    use super::RoaPermit;",
-                    ),
-            ),
+            hoist_unit_struct_to_root(DRILL02_BASE, "bgp", "RoaPermit"),
         ),
         (
             "03_quic_zero_rtt_typestate.rs",
             "root-level unencapsulated AntiReplayToken",
-            Cow::Owned(
-                DRILL03_BASE
-                    .replace("    pub struct AntiReplayToken(());\n", "")
-                    .replace(
-                        "pub mod quic {",
-                        "pub struct AntiReplayToken(());\npub mod quic {\n    use super::AntiReplayToken;",
-                    ),
-            ),
+            hoist_unit_struct_to_root(DRILL03_BASE, "quic", "AntiReplayToken"),
         ),
         (
             "04_wireguard_cryptokey_typestate.rs",
             "root-level unencapsulated HandshakeProof",
-            Cow::Owned(
-                DRILL04_BASE
-                    .replace("    pub struct HandshakeProof(());\n", "")
-                    .replace(
-                        "pub mod wireguard {",
-                        "pub struct HandshakeProof(());\npub mod wireguard {\n    use super::HandshakeProof;",
-                    ),
-            ),
+            hoist_unit_struct_to_root(DRILL04_BASE, "wireguard", "HandshakeProof"),
         ),
         (
             "05_zero_trust_access_typestate.rs",
             "root-level unencapsulated AccessProof",
-            Cow::Owned(
-                DRILL05_BASE
-                    .replace("    pub struct AccessProof(());\n", "")
-                    .replace(
-                        "pub mod access {",
-                        "pub struct AccessProof(());\npub mod access {\n    use super::AccessProof;",
-                    ),
-            ),
+            hoist_unit_struct_to_root(DRILL05_BASE, "access", "AccessProof"),
         ),
         (
             "06_s3_presigned_typestate.rs",
             "root-level unencapsulated SigV4Grant",
-            Cow::Owned(
-                DRILL06_BASE
-                    .replace("    pub struct SigV4Grant(());\n", "")
-                    .replace(
-                        "pub mod s3_sigv4 {",
-                        "pub struct SigV4Grant(());\npub mod s3_sigv4 {\n    use super::SigV4Grant;",
-                    ),
-            ),
+            hoist_unit_struct_to_root(DRILL06_BASE, "s3_sigv4", "SigV4Grant"),
         ),
     ]
 }
