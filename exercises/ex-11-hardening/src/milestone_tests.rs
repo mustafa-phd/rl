@@ -34,6 +34,18 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
         .expect("milestone.rs must parse cleanly");
     ast.assert_non_exhaustive("src/milestone.rs", &["GateError"])
         .expect("حارس #[non_exhaustive] على GateError");
+    assert!(
+        ast.struct_all_fields_private(
+            "DispatchReceipt",
+            &[
+                "artifact_name",
+                "child_traceparent",
+                "vtable_align",
+                "policy_flag",
+            ],
+        ),
+        "حارس خصوصية حقول DispatchReceipt (artifact_name, child_traceparent, vtable_align, policy_flag)"
+    );
 
     use rl_test_utils::assert_send_sync;
     assert_send_sync::<HardenedReleaseGate<Pending>>();
@@ -78,13 +90,25 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
         token, [0u8; 14],
         "يجب تصفير الرمز العابر تلقائيًا بعد الإرسال"
     );
-    assert_eq!(receipt.artifact_name, "edge-gw");
+    assert_eq!(receipt.artifact_name(), "edge-gw");
     assert_eq!(
-        receipt.child_traceparent,
+        receipt.child_traceparent(),
         "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
     );
-    assert_eq!(receipt.vtable_align, 8);
-    assert_eq!(receipt.policy_flag, 0x44);
+    assert_eq!(receipt.vtable_align(), 8);
+    assert_eq!(receipt.policy_flag(), 0x44);
+
+    assert_eq!(
+        DispatchReceipt::new("", receipt.child_traceparent(), 8, 0x44),
+        Err(GateError::InvalidVtableHeader)
+    );
+    assert_eq!(
+        DispatchReceipt::new("edge-gw", receipt.child_traceparent(), 6, 0x44),
+        Err(GateError::InvalidVtableHeader)
+    );
+    let validated = DispatchReceipt::new("edge-gw", receipt.child_traceparent(), 8, 0x44)
+        .expect("يجب أن يقبل DispatchReceipt::new مدخلات سليمة");
+    assert_eq!(validated, receipt);
 }
 
 #[test]
@@ -291,5 +315,5 @@ fn milestone_spectre_lookup_and_rejected_token_still_zeroizes_buffer() {
         .dispatch_with_secret(b"real-token-123", &mut ok_token, &odd_table, usize::MAX)
         .unwrap();
     assert_eq!(ok_token, [0u8; 14]);
-    assert_eq!(receipt.policy_flag, 0);
+    assert_eq!(receipt.policy_flag(), 0);
 }

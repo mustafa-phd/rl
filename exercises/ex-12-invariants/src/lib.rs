@@ -23,8 +23,13 @@
 use core::marker::PhantomData;
 use secret_primitives::{CtDigest32, ZeroizeOnDrop, hmac_framing::DomainHmacVerifier};
 
+pub mod frame;
 pub mod handshake;
 pub mod milestone;
+
+pub use frame::{
+    FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, MAX_FRAME_PAYLOAD, parse_frame_header,
+};
 
 // ============================================================================
 // التمرين 1 (درس 12.1): خصائص `Roundtrip` و `Idempotence` (`rle_encode`/`rle_decode` و `normalize_spaces`)
@@ -322,49 +327,8 @@ impl<T, const N: usize> Default for RingQueue<T, N> {
 }
 
 // ============================================================================
-// التمرين 8 (مشروع التخرج — درس 12.5): محلّل ترويسة إطار Big-Endian بلا `panic!`
+// التمرين 8 (مشروع التخرج — درس 12.5): محلّل ترويسة إطار Big-Endian بلا `panic!` (في `src/frame.rs`)
 // ============================================================================
-
-/// الرقم السحري المعتمد لترويسة الإطار (`"RL"`).
-pub const FRAME_MAGIC: [u8; 2] = *b"RL";
-/// طول الترويسة الثابت بالبايتات: `magic(2) + version(1) + kind(1) + seq(4) + payload_len(2) = 10`.
-pub const FRAME_HEADER_LEN: usize = 10;
-/// الحد الأقصى المسموح به لطول الحمولة.
-pub const MAX_FRAME_PAYLOAD: usize = 1024;
-
-/// ترويسة إطار صالحة مفكوكة من بايتات Big-Endian.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameHeader {
-    pub version: u8,
-    pub kind: u8,
-    pub seq: u32,
-    pub payload_len: u16,
-}
-
-/// أخطاء فك ترويسة الإطار الصريحة.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameError {
-    Truncated,
-    InvalidMagic,
-    UnsupportedVersion(u8),
-    PayloadTooLarge(usize),
-}
-
-/// حلّل ترويسة إطار ثنائي Big-Endian بطول `FRAME_HEADER_LEN` (10 بايت) دون أي `panic!`.
-///
-/// القواعد المطلوبة بالترتيب:
-/// 1. إذا كان `raw.len() < FRAME_HEADER_LEN` أعد `Err(FrameError::Truncated)`.
-/// 2. إذا لم يطابق `[raw[0], raw[1]]` القيمة `FRAME_MAGIC` أعد `Err(FrameError::InvalidMagic)`.
-/// 3. إذا كان `version != 1` أعد `Err(FrameError::UnsupportedVersion(version))`.
-/// 4. اقرأ `kind = raw[3]` و `seq` (Big-Endian `u32` من `raw[4..8]`) و `payload_len` (Big-Endian `u16` من `raw[8..10]`).
-/// 5. إذا كان `usize::from(payload_len) > MAX_FRAME_PAYLOAD` أعد `Err(FrameError::PayloadTooLarge(usize::from(payload_len)))`.
-/// 6. وإلا أعد `Ok(FrameHeader { version, kind, seq, payload_len })`.
-pub fn parse_frame_header(_raw: &[u8]) -> Result<FrameHeader, FrameError> {
-    todo!(
-        "حلّل ترويسة الإطار Big-Endian مع التحقق من الطول والرقم السحري والإصدار وحد الحمولة بلا panic!"
-    )
-}
 
 // ============================================================================
 // التمرين 9 (درس 12.4): آلة الحالة المختومة (`Sealed Typestate` — `SealedTx<S>`)

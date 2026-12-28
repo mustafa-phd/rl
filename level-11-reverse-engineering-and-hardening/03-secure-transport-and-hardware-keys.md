@@ -149,7 +149,9 @@ impl HmacVault {
         if h.0 != 1 || h.1.is_empty() {
             return Err("unknown vault slot");
         }
-        Hmac::<sha2::Sha256>::new_from_slice(&self.0).map(|m| m.chain_update(msg)).map_err(|_| "e")
+        Hmac::<sha2::Sha256>::new_from_slice(&self.0)
+            .map(|mac| mac.chain_update(msg))
+            .map_err(|_| "invalid hmac key length")
     }
     fn verify(&self, h: &VaultKeyRef, msg: &[u8], tag: &[u8]) -> bool {
         self.mac(h, msg).is_ok_and(|m| m.verify_slice(tag).is_ok())
@@ -246,24 +248,36 @@ println!("{ok} | {bad}");
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
+
 struct RateLimitedHsm {
     key: [u8; 32],
     ops: u32,
     max_ops: u32,
 }
-fn sign(h: &mut RateLimitedHsm, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-    if h.ops >= h.max_ops {
-        return Err("rate limit exceeded");
+
+impl RateLimitedHsm {
+    fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
+        if self.ops >= self.max_ops {
+            return Err("rate limit exceeded");
+        }
+        self.ops += 1;
+        let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
+            .map_err(|_| "invalid hmac key length")?;
+        Ok(mac.chain_update(msg).finalize().into_bytes().into())
     }
-    h.ops += 1;
-    let m = Hmac::<sha2::Sha256>::new_from_slice(&h.key).map_err(|_| "bad key")?;
-    Ok(m.chain_update(msg).finalize().into_bytes().into())
+}
+
+#[test]
+fn enforces_signing_rate_limit() {
+    let mut hsm = RateLimitedHsm { key: [0x42; 32], ops: 0, max_ops: 2 };
+    assert!(hsm.sign(b"tx-1").is_ok());
+    assert!(hsm.sign(b"tx-2").is_ok());
+    assert_eq!(hsm.sign(b"tx-3"), Err("rate limit exceeded"));
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `sign` أي عملية بعد بلوغ `max_ops` بإرجاع `Err("rate limit exceeded")`، ثم تحسب وسم `HMAC-SHA256` حقيقيًا دون تسريب المفتاح.
-2. تُثبت الاختبارات نجاح أول عمليتَي توقيع على `RateLimitedHsm` ثم رفض العملية الثالثة عند بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
+**لماذا يمنع هذا القيد هجوم Signing Oracle؟**
+تفحص `RateLimitedHsm::sign` السقف `self.ops >= self.max_ops` قبل أي عملية توقيع وتعيد `Err("rate limit exceeded")` فور تجاوزه، ثم ترفع العداد وتحسب وسم `HMAC-SHA256` دون كشف المفتاح. ويثبت اختبار الوحدة `enforces_signing_rate_limit` نجاح أول توقيعين ورفض التوقيع الثالث فور بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 </details>
 
