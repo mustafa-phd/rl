@@ -13,6 +13,7 @@ from typing import AbstractSet, Dict, Iterator, List, Optional, Sequence, Tuple
 
 FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
 _SNAPSHOT_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+HEADING_LINE_RE = _SNAPSHOT_HEADING_RE
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

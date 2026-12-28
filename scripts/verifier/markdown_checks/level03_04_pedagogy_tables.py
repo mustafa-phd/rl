@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import pathlib
 import re
-from typing import Dict
+from typing import Dict, List, Optional
+
+from verifier.core import extract_fenced_blocks
+from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.security_checks import is_vulnerable_demo_block
+from verifier.snapshot import snapshot_rel_posix
 
 from .bincode_ban_markdown import _LessonPedagogySpec, _PedagogyConstructRule
 
@@ -162,3 +169,58 @@ LEVEL_04_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     _L4_05B_REL: _LessonPedagogySpec(headings={}),
     _L4_06_REL: _LessonPedagogySpec(headings={}),
 }
+
+
+_KV_SPEC_DEF_RE = re.compile(r"\bmacro_rules!\s+kv_spec\b")
+_BARE_KV_SPEC_MUNCH_RE = re.compile(r"(?<!\$crate::)\bkv_spec!\s*\(\s*@munch\b")
+_DOLLAR_CRATE_KV_SPEC_RE = re.compile(r"\$crate::kv_spec!\s*\(\s*@munch\b")
+_QUALIFIED_STD_CORE_PATH_RE = re.compile(r"::(?:core|std)::")
+_ROUTE_TABLE_FN_RE = re.compile(r"\bpub\s+fn\s+route_table\b")
+_ROUTE_TABLE_QUALIFIED_SOME_CALL_RE = re.compile(
+    r"::core::option::Option::Some\s*\(\s*#handler\s*\(\s*\)\s*\)"
+)
+_ROUTE_TABLE_QUALIFIED_NONE_RE = re.compile(r"::core::option::Option::None\b")
+
+
+def verify_level03_macro_hygiene_and_route_table_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Guard Level 3.4 `kv_spec!` macro hygiene (`$crate::` + `::core::`/`::std::`) and
+    Level 3.4b `route_table!` `::core::option::Option::Some(#handler())` parity."""
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    if rel not in (_L3_04_REL, _L3_04B_REL):
+        return
+
+    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+        if not is_rust_fence_info(block.info) or is_vulnerable_demo_block(block):
+            continue
+        if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
+            continue
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        if rel == _L3_04_REL and _KV_SPEC_DEF_RE.search(masked):
+            if _BARE_KV_SPEC_MUNCH_RE.search(masked) or not _DOLLAR_CRATE_KV_SPEC_RE.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: level03-macro-hygiene lint: `kv_spec!` recursive "
+                    "`@munch` arms must invoke `$crate::kv_spec!(@munch ...)` for cross-crate hygiene"
+                )
+            if not _QUALIFIED_STD_CORE_PATH_RE.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: level03-macro-hygiene lint: `kv_spec!` must use "
+                    "fully qualified `::core::`/`::std::` paths for `#![no_implicit_prelude]` safety"
+                )
+        elif rel == _L3_04B_REL and _ROUTE_TABLE_FN_RE.search(masked):
+            if not _ROUTE_TABLE_QUALIFIED_SOME_CALL_RE.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: level03-route-table-parity lint: `route_table!` must "
+                    "emit `::core::option::Option::Some(#handler())` (matching `examples/level-03-derive`)"
+                )
+            if not _ROUTE_TABLE_QUALIFIED_NONE_RE.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: level03-route-table-parity lint: `route_table!` must "
+                    "emit `::core::option::Option::None` for unmatched routes"
+                )

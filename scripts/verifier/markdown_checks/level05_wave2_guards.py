@@ -166,3 +166,72 @@ def verify_dataloader_new_caching_myth(
                 "snippet calls `DataLoader::new(...)` without clarifying `NoCache`; use "
                 "`DataLoader::with_cache(..., HashMapCache::default())` for per-request caching"
             )
+
+
+_L05_TOWER_LESSONS = frozenset(
+    {
+        "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
+        "level-05-web-and-databases/advanced-hardening.md",
+    }
+)
+_L05_DIR_PREFIX = "level-05-web-and-databases/"
+_TIMEOUT_BUFFER_CONCURRENCY_PROSE_RE = re.compile(
+    r"TimeoutLayer[^\n]{0,30}BufferLayer[^\n]{0,30}ConcurrencyLimitLayer"
+)
+_LOADSHED_CONCURRENCY_TIMEOUT_PROSE_RE = re.compile(
+    r"LoadShedLayer[^\n]{0,30}ConcurrencyLimitLayer[^\n]{0,30}TimeoutLayer"
+)
+_UNBUFFERED_TIMEOUT_CONCURRENCY_CHAIN_RE = re.compile(
+    r"\.\s*layer\s*\(\s*TimeoutLayer\s*::\s*new\s*\([^)]*\)\s*\)\s*\.\s*layer\s*\(\s*ConcurrencyLimitLayer\s*::\s*new\b",
+    re.S,
+)
+_INNER_TIMEOUT_ALWAYS_BUG_RE = re.compile(
+    r"(?:TimeoutLayer[^\n]{0,40}ConcurrencyLimitLayer[^\n]{0,40}(?:دائمًا\s+خطأ|خطأ\s+دائمًا|always\s+a\s+bug))",
+    re.IGNORECASE,
+)
+
+
+def verify_level05_tower_middleware_ordering(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Guard Level 5 Tower middleware ordering (`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`
+    and `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`)."""
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    if not rel.startswith(_L05_DIR_PREFIX):
+        return
+
+    if rel in _L05_TOWER_LESSONS:
+        if not _TIMEOUT_BUFFER_CONCURRENCY_PROSE_RE.search(text):
+            errors.append(
+                f"{rel}:1: level05-tower-middleware lint: missing canonical bounded-queue "
+                "pattern `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`"
+            )
+        if not _LOADSHED_CONCURRENCY_TIMEOUT_PROSE_RE.search(text):
+            errors.append(
+                f"{rel}:1: level05-tower-middleware lint: missing canonical load-shedding "
+                "pattern `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`"
+            )
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if _INNER_TIMEOUT_ALWAYS_BUG_RE.search(line) and "LoadShedLayer" not in line:
+            errors.append(
+                f"{rel}:{line_no}: level05-tower-middleware lint: inner `TimeoutLayer` is valid "
+                "under `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`; do not claim it "
+                "is always a bug"
+            )
+
+    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+        if not is_rust_fence_info(block.info) or is_vulnerable_demo_block(block):
+            continue
+        code = strip_line_comments(block.body)
+        if _UNBUFFERED_TIMEOUT_CONCURRENCY_CHAIN_RE.search(code):
+            errors.append(
+                f"{rel}:{block.line_no}: level05-tower-middleware lint: direct "
+                "`.layer(TimeoutLayer::new(...)).layer(ConcurrencyLimitLayer::new(...))` without "
+                "an intervening `BufferLayer` leaves permit waiting untimed"
+            )

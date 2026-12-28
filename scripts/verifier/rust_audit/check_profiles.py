@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
+from .rust_exemption_index import mask_typestate_allow_lines_unified
+
 STRUCTURAL_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index")
 
 INTERNAL_TOOLING_CRATES: frozenset[str] = frozenset(
@@ -144,39 +146,7 @@ def resolve_rs_batch_checks(
 
 def mask_typestate_allow_lines(source: str) -> Optional[str]:
     """Space-blank `typestate-lint: allow` lines and `compile_fail` doc blocks, preserving newlines."""
-    if "typestate-lint: allow" not in source:
-        return None
-    out: List[str] = []
-    in_cf = False
-    f_ch = ""
-    f_len = 0
-    for ln in source.splitlines(keepends=True):
-        nl = 2 if ln.endswith("\r\n") else (1 if ln.endswith(("\n", "\r")) else 0)
-        body = ln[: len(ln) - nl]
-        stripped = body.lstrip()
-        is_doc = stripped.startswith(("///", "//!"))
-        doc_body = stripped[3:] if is_doc else ""
-        blank = False
-        if in_cf:
-            if is_doc:
-                blank = True
-                b = doc_body.lstrip()
-                if b.startswith(f_ch * f_len) and b.lstrip(f_ch).strip() == "":
-                    in_cf = False
-            else:
-                in_cf = False
-        if not blank and is_doc:
-            b = doc_body.lstrip()
-            if b.startswith(("```", "~~~")):
-                ch = b[0]
-                n = len(b) - len(b.lstrip(ch))
-                if n >= 3 and "compile_fail" in b[n:].lower():
-                    in_cf, f_ch, f_len = True, ch, n
-                    blank = True
-        if not blank and ("typestate-lint: allow" in body or "// ❌" in body):
-            blank = True
-        out.append(((" " * len(body)) + ln[len(body) :]) if blank else ln)
-    return "".join(out)
+    return mask_typestate_allow_lines_unified(source)
 
 
 def resolve_snippet_batch_checks(

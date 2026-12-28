@@ -90,7 +90,7 @@ class RepoSnapshot:
     _all_dirs_set: frozenset[str] = dataclasses.field(repr=False)
     _dir_children: Mapping[str, Tuple[pathlib.Path, ...]] = dataclasses.field(repr=False)
     _runtime_caches: Dict[str, Any] = dataclasses.field(default_factory=dict, repr=False, init=False)
-    _rel_posix_cache: Dict[pathlib.Path, str] = dataclasses.field(default_factory=dict, repr=False, init=False)
+    _rel_posix_cache: Dict[pathlib.Path, Optional[str]] = dataclasses.field(default_factory=dict, repr=False, init=False)
 
     def get_cache(self, name: str) -> Dict[Any, Any]:
         """Return a snapshot-scoped mutable dictionary for derived parse caches."""
@@ -221,6 +221,13 @@ class RepoSnapshot:
         cached = self.path_to_rel.get(path)
         if cached is not None:
             return cached
+        if path in self._rel_posix_cache:
+            return self._rel_posix_cache[path]
+        result = self._compute_rel_posix(path)
+        self._rel_posix_cache[path] = result
+        return result
+
+    def _compute_rel_posix(self, path: pathlib.Path) -> Optional[str]:
         if path.is_absolute():
             path_str = str(path)
             if path_str == self._root_str:
@@ -265,22 +272,28 @@ class RepoSnapshot:
 
     def has_file(self, path: pathlib.Path) -> bool:
         rel = self._rel_posix(path)
-        return (rel in self._all_files_set) if rel is not None else path.is_file()
+        if rel in self._all_files_set:
+            return True
+        return path.is_file() if (rel is None or any(p in SKIP_DIR_NAMES for p in rel.split("/"))) else False
 
     def is_file(self, path: pathlib.Path) -> bool:
         return self.has_file(path)
 
     def is_dir(self, path: pathlib.Path) -> bool:
         rel = self._rel_posix(path)
-        return (rel in self._all_dirs_set) if rel is not None else path.is_dir()
+        if rel in self._all_dirs_set:
+            return True
+        return path.is_dir() if (rel is None or any(p in SKIP_DIR_NAMES for p in rel.split("/"))) else False
 
     def exists(self, path: pathlib.Path) -> bool:
         rel = self._rel_posix(path)
-        return (rel in self._all_files_set or rel in self._all_dirs_set) if rel is not None else path.exists()
+        if rel in self._all_files_set or rel in self._all_dirs_set:
+            return True
+        return path.exists() if (rel is None or any(p in SKIP_DIR_NAMES for p in rel.split("/"))) else False
 
     def iterdir(self, path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(path)
-        if rel is not None:
+        if rel is not None and not any(p in SKIP_DIR_NAMES for p in rel.split("/")):
             return self._dir_children.get(rel, ())
         return tuple(sorted(path.iterdir())) if path.is_dir() else ()
 
@@ -437,15 +450,8 @@ def snapshot_rel_posix(path: pathlib.Path, repo_root: pathlib.Path) -> str:
         or snap.get_cache("root_matches").get(repo_root) is True
         or get_active_snapshot(repo_root) is snap
     ):
-        cached = snap.path_to_rel.get(path)
-        if cached is not None:
-            return cached
-        cached = snap._rel_posix_cache.get(path)
-        if cached is not None:
-            return cached
         rel = snap._rel_posix(path)
         if rel is not None:
-            snap._rel_posix_cache[path] = rel
             return rel
     return path.relative_to(repo_root).as_posix()
 
@@ -475,18 +481,15 @@ def snapshot_is_file(path: pathlib.Path) -> bool:
     snap = _ACTIVE_SNAPSHOT.get()
     return snap.is_file(path) if snap is not None else path.is_file()
 
-
 def snapshot_is_dir(path: pathlib.Path) -> bool:
     """Return True if `path` is a directory, using the active `RepoSnapshot` index when available."""
     snap = _ACTIVE_SNAPSHOT.get()
     return snap.is_dir(path) if snap is not None else path.is_dir()
 
-
 def snapshot_exists(path: pathlib.Path) -> bool:
     """Return True if `path` exists, using the active `RepoSnapshot` index when available."""
     snap = _ACTIVE_SNAPSHOT.get()
     return snap.exists(path) if snap is not None else path.exists()
-
 
 def snapshot_iterdir(path: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted direct children of `path`, using the active `RepoSnapshot` index when available."""
@@ -495,12 +498,10 @@ def snapshot_iterdir(path: pathlib.Path) -> List[pathlib.Path]:
         return list(snap.iterdir(path))
     return sorted(path.iterdir()) if path.is_dir() else []
 
-
 def snapshot_resolve(path: pathlib.Path) -> pathlib.Path:
     """Resolve `path` against the active `RepoSnapshot` without stat syscalls when inside snapshot."""
     snap = _ACTIVE_SNAPSHOT.get()
     return snap.resolve(path) if snap is not None else path.resolve()
-
 
 def snapshot_glob_files(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
     """Return sorted files under `dir_path` matching `pattern`, using the active snapshot when available."""
@@ -508,7 +509,6 @@ def snapshot_glob_files(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Pa
     if snap is not None and snap._rel_posix(dir_path) is not None:
         return snap.glob_files(dir_path, pattern)
     return [p for p in _walk_dir_filtered(dir_path) if match_glob_rel(p.relative_to(dir_path).as_posix(), pattern)]
-
 
 def snapshot_glob_dirs(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
     """Return sorted subdirectories under `dir_path` matching `pattern`, using the active snapshot when available."""

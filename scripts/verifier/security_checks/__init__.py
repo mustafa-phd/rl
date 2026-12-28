@@ -147,8 +147,12 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.plaintext_secret_guard': ('verify_plaintext_secret_and_forgeable_fingerprint_guardrails',),
     '.wave8c_guardrails': ('verify_canonical_ed25519_key_guardrails', 'verify_ffi_foreign_mod_guardrails'),
     '.level11_security_guards': (
-        'verify_empty_rustls_signer_stub_guard', 'verify_level11_security_code_guardrails',
-        'verify_reversible_vault_xor_and_slsa_gate_guard', 'verify_traceparent_rust_code_guard',
+        'verify_ebpf_unchecked_data_add_ast',
+        'verify_empty_rustls_signer_stub_guard',
+        'verify_extern_c_catch_unwind_ast',
+        'verify_level11_security_code_guardrails',
+        'verify_reversible_vault_xor_and_slsa_gate_guard',
+        'verify_traceparent_rust_code_guard',
     ),
     '.safe_raw_ptr_write_guard': ('verify_safe_raw_ptr_write_code', 'verify_safe_raw_ptr_write_markdown_guard', 'verify_safe_raw_ptr_write_repo_guard'),
 }

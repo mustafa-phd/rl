@@ -45,7 +45,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
@@ -79,11 +79,40 @@ def _matching_exercise_crate_dirs(
     return matched
 
 
+def _discover_companion_crates(
+    examples_dir: pathlib.Path,
+    crate_dir: pathlib.Path,
+) -> List[str]:
+    """Discover non-level companion crates referenced by `crate_dir/Cargo.toml`."""
+    manifest_path = crate_dir / "Cargo.toml"
+    if not snapshot_is_file(manifest_path):
+        return []
+    try:
+        data = load_manifest(manifest_path)
+    except (TOMLDecodeError, OSError):
+        return []
+    found: List[str] = []
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        deps = data.get(section)
+        if not isinstance(deps, dict):
+            continue
+        for dep_name, spec in deps.items():
+            if not isinstance(dep_name, str) or LEVEL_DIR_NUM_RE.match(dep_name):
+                continue
+            is_local = (
+                isinstance(spec, dict)
+                and (spec.get("workspace") is True or isinstance(spec.get("path"), str))
+            )
+            if is_local and snapshot_is_dir(examples_dir / dep_name):
+                found.append(dep_name)
+    return found
+
+
 def _matching_example_crate_dirs(
     repo_root: pathlib.Path,
     only_levels: Optional[Set[str]],
 ) -> List[pathlib.Path]:
-    """Return `examples/level-XX-*` directories matching `only_levels`."""
+    """Return `examples/level-XX-*` directories matching `only_levels` and their companion crates."""
     examples_dir = repo_root / "examples"
     if not only_levels or not snapshot_is_dir(examples_dir):
         return []
@@ -97,6 +126,15 @@ def _matching_example_crate_dirs(
         if m and f"level-{int(m.group(1)):02d}" in norm_levels:
             matched.append(crate_dir)
             seen.add(crate_dir.name)
+    queue = list(matched)
+    while queue:
+        cur = queue.pop(0)
+        for comp_name in _discover_companion_crates(examples_dir, cur):
+            if comp_name not in seen:
+                comp_dir = examples_dir / comp_name
+                matched.append(comp_dir)
+                seen.add(comp_name)
+                queue.append(comp_dir)
     if "level-06" in norm_levels:
         for hint in _LEVEL06_SHARED_CRATE_HINTS:
             companion_dir = examples_dir / hint

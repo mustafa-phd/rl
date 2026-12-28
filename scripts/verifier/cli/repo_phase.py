@@ -19,6 +19,7 @@ from verifier.cargo_checks import (
     verify_canonical_auth_ownership,
     verify_canonical_transport_hsm_ownership,
     verify_capstone_manifest_hygiene,
+    verify_capstone_readme_security,
     verify_ci_capstone_parity,
     verify_ci_example_parity,
     verify_ci_exercise_loom_parity,
@@ -85,6 +86,7 @@ from verifier.exercise_checks import (
     verify_level09_structural_anti_spoilers,
     verify_no_exercise_test_fallback_engines,
     verify_starter_tests_fail,
+    verify_untested_public_todo_starter_apis,
 )
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
@@ -191,6 +193,7 @@ def _run_exercises_phase(
     verify_drill_comment_spoilers(repo_root, errors)
     verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
     verify_exercise_compile_fail_probe_parity(repo_root, errors)
+    verify_untested_public_todo_starter_apis(repo_root, errors)
     verify_no_exercise_test_fallback_engines(repo_root, errors)
     verify_embedded_drill_solutions_and_l05_anti_spoilers(
         repo_root, errors, tmp_dir=tmp_dir, skip_compile=args.skip_compile
@@ -251,8 +254,11 @@ def run_scoped_level_phase(
         verify_drill_harness_guard_coverage(repo_root, errors, scoped_crates=scoped_crates)
         verify_exercise_typestate_compile_fail_coverage(repo_root, errors, scoped_crates=scoped_crates)
         verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
+        verify_untested_public_todo_starter_apis(repo_root, errors, scoped_crates=scoped_crates)
         verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
     _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)
+    if "level-09" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
+        verify_level09_structural_anti_spoilers(repo_root, errors)
     if "level-10" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
         verify_ex10_nostd_mmio_parity(repo_root, errors)
 
@@ -348,6 +354,7 @@ def run_repo_wide_phase(
     verify_workspace_manifest_hygiene(repo_root, errors)
     verify_offline_lockfile_drift(repo_root, errors)
     verify_capstone_manifest_hygiene(repo_root, errors)
+    verify_capstone_readme_security(repo_root, errors)
     verify_bincode_ban_manifests(repo_root, errors)
     verify_manifest_split_debuginfo(repo_root, errors)
     verify_unsafe_code_governance(repo_root, errors)

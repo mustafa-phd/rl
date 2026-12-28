@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import json
+import pathlib
+import subprocess
 from typing import Dict, Iterable, List, MutableMapping, Optional, Sequence, Tuple
+
+from .rust_comment_span import _REAL_SUBPROCESS_RUN, resolve_ex_guard_audit_bin
 
 # Single shared registry of AST checks whose results depend on crate-level sibling context
 # (matches `exercises/ex-guard-audit/src/bin/ex_guard_audit/batch.rs`).
@@ -28,8 +33,48 @@ _SKIP_CFG_TEST_SENSITIVE_CHECKS: frozenset[str] = frozenset(
         "level11_slsa_gate",
         "safe_raw_ptr_write",
         "discarded_audit_log",
+        "ebpf_unchecked_data_add",
+        "extern_c_catch_unwind",
     }
 )
+
+_AUDIT_REGISTRY_CACHE: Dict[str, Dict[str, Dict[str, object]]] = {}
+
+
+def dump_audit_registry(
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, Dict[str, object]]:
+    """Query `ex-guard-audit --dump-registry` once per repo root and return `{name: entry}`."""
+    bin_path = resolve_ex_guard_audit_bin(repo_root)
+    cache_key = str(bin_path)
+    cached = _AUDIT_REGISTRY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        proc = _REAL_SUBPROCESS_RUN(
+            [str(bin_path), "--dump-registry"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return {}
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {}
+    raw_audits = payload.get("audits") if isinstance(payload, dict) else None
+    if not isinstance(raw_audits, list):
+        return {}
+    registry: Dict[str, Dict[str, object]] = {}
+    for entry in raw_audits:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            registry[entry["name"]] = entry
+    _AUDIT_REGISTRY_CACHE[cache_key] = registry
+    return registry
 
 _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
 _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})

@@ -51,6 +51,7 @@ from verifier.markdown_checks import (
     verify_first_use_term_glossing,
     verify_glossary_registry_parity,
     verify_prose_acronym_coverage,
+    verify_gfm_table_columns,
     verify_heading_table_spacing,
     verify_l10_l12_no_typestate_allow_pragmas,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -62,7 +63,9 @@ from verifier.markdown_checks import (
     verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
     verify_let_underscore_drop_myth,
+    verify_level03_macro_hygiene_and_route_table_parity,
     verify_level05_03_refresh_token_rotation_guard,
+    verify_level05_tower_middleware_ordering,
     verify_level06_snippet_security_guards,
     verify_level07_regression_guards,
     verify_level08_level12_markdown_regression_guards,
@@ -75,7 +78,9 @@ from verifier.markdown_checks import (
     verify_level10_mmio_bitmask_add_guard,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
+    verify_level11_05_slsa_ed25519_dsse_pae_guard,
     verify_level11_re_lab_regression_guard,
+    verify_level20_readme_and_snippet_harness_parity,
     verify_list_block_limits,
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
@@ -153,6 +158,8 @@ def _run_common_markdown_checks(
     verify_deny_toml_blocks(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_markdown_bold_delimiters(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_heading_table_spacing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+    verify_gfm_table_columns(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+    verify_level20_readme_and_snippet_harness_parity(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_root_manifest_paths(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_workspace_cargo_commands(
         md_file, text, repo_root, ws_cargo_catalog, errors
@@ -226,8 +233,10 @@ def _run_lesson_or_readme_checks(
             example_symbols_cache=example_symbol_cache,
             exercise_symbols_cache=exercise_symbol_cache,
          rel_posix=rel_md_posix)
+        verify_level03_macro_hygiene_and_route_table_parity(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level06_snippet_security_guards(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level05_03_refresh_token_rotation_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_level05_tower_middleware_ordering(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level07_regression_guards(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level08_level12_markdown_regression_guards(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level09_crate_symbol_parity(
@@ -249,6 +258,7 @@ def _run_lesson_or_readme_checks(
         verify_level10_mmio_bitmask_add_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level11_re_lab_regression_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_level11_05_slsa_ed25519_dsse_pae_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_lesson_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
         , rel_posix=rel_md_posix)

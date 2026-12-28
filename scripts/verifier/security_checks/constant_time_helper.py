@@ -12,20 +12,17 @@ from verifier.core import (
     SECURITY_DRIFT_LINT_ALLOW_RE,
     has_leading_vulnerable_marker,
     has_test_attribute,
-    is_fence_close,
     mask_spans,
-    parse_fence_open,
 )
-from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     collect_rust_literal_ranges,
     extract_fn_decl_and_body_spans,
     get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
-    register_doc_exemption_variant,
     strip_cfg_test_via_audit,
     strip_line_comments,
+    strip_rust_exemptions,
 )
 from verifier.snapshot import snapshot_rel_posix
 
@@ -424,144 +421,21 @@ def verify_security_drift_guardrails(
             )
 
 
-def _parse_allow_rules_on_line(line: str) -> Optional[Set[str]]:
-    """Return the set of rule names from `// security-drift-lint: allow(<r1>, <r2>)` on `line`,
-    or None if no rule-scoped `allow(...)` directive appears on `line`."""
-    match = SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(line)
-    if match is None:
-        return None
-    rules = {tok.strip() for tok in match.group(1).split(",") if tok.strip()}
-    return rules or None
-
-
 def _strip_rust_file_exemptions(
     text: str,
     *,
     allow_re: re.Pattern[str] = SECURITY_DRIFT_LINT_ALLOW_RE,
     rule: Optional[str] = None,
 ) -> str:
-    """Remove intentional negative-test and scoped exemptions from a `.rs` file before lint scanning.
-
-    Strips:
-    - Fenced `compile_fail` doctest blocks inside `///` or `//!` doc comments.
-    - Individual lines tagged with `// ❌` or unscoped `allow_re`.
-    - When `rule` is provided, lines or immediately following items tagged with
-      `// security-drift-lint: allow(<rule>)` (leaving other rules intact).
-    """
+    """Remove intentional negative-test and scoped exemptions from a `.rs` file before lint scanning."""
     if (
         "compile_fail" not in text
         and "// ❌" not in text
+        and "security-drift-lint" not in text
         and not allow_re.search(text)
     ):
         return text
-
-    raw_lines = text.splitlines()
-    masked_lines = lex_rust2024_via_audit(text).masked_code.splitlines()
-    out_lines: List[str] = []
-    stripped_any = False
-    doc_only = True
-    in_compile_fail_doc = False
-    doc_fence_char = ""
-    doc_fence_len = 0
-    skip_brace_depth = 0
-    pending_item_skip = False
-    pending_paren_depth = 0
-    pending_bracket_depth = 0
-
-    for idx, line in enumerate(raw_lines):
-        masked_line = masked_lines[idx] if idx < len(masked_lines) else line
-        if skip_brace_depth > 0:
-            stripped_any = True
-            skip_brace_depth += masked_line.count("{") - masked_line.count("}")
-            if skip_brace_depth < 0:
-                skip_brace_depth = 0
-            out_lines.append("")
-            continue
-
-        stripped = line.lstrip()
-        if pending_item_skip:
-            stripped_any = True
-            out_lines.append("")
-            if masked_line.strip() == "" or stripped.startswith("#["):
-                continue
-            pending_paren_depth += masked_line.count("(") - masked_line.count(")")
-            pending_bracket_depth += masked_line.count("[") - masked_line.count("]")
-            open_b = masked_line.count("{")
-            close_b = masked_line.count("}")
-            if open_b > close_b:
-                pending_item_skip = False
-                skip_brace_depth = open_b - close_b
-            elif open_b > 0 and open_b == close_b:
-                pending_item_skip = False
-            elif pending_paren_depth <= 0 and pending_bracket_depth <= 0 and ";" in masked_line:
-                pending_item_skip = False
-            continue
-
-        doc_match = re.match(r"^(///|//!)(.*)$", stripped)
-        if in_compile_fail_doc:
-            stripped_any = True
-            if doc_match:
-                doc_body = doc_match.group(2)
-                if is_fence_close(doc_body, doc_fence_char, doc_fence_len):
-                    in_compile_fail_doc = False
-                out_lines.append("")
-                continue
-            in_compile_fail_doc = False
-
-        if doc_match:
-            doc_body = doc_match.group(2)
-            opened = parse_fence_open(doc_body)
-            if opened is not None:
-                f_char, f_len, f_info = opened
-                tokens = [
-                    tok.strip().lower()
-                    for tok in re.split(r"[,\s]+", f_info)
-                    if tok.strip()
-                ]
-                if "compile_fail" in tokens:
-                    in_compile_fail_doc = True
-                    doc_fence_char = f_char
-                    doc_fence_len = f_len
-                    stripped_any = True
-                    out_lines.append("")
-                    continue
-
-        scoped_rules = _parse_allow_rules_on_line(line)
-        if scoped_rules is not None:
-            if rule is not None and rule in scoped_rules:
-                stripped_any = True
-                doc_only = False
-                if masked_line.strip() == "":
-                    pending_item_skip = True
-                    pending_paren_depth = 0
-                    pending_bracket_depth = 0
-                else:
-                    brace_delta = masked_line.count("{") - masked_line.count("}")
-                    if brace_delta > 0:
-                        skip_brace_depth = brace_delta
-                out_lines.append("")
-                continue
-            out_lines.append(line)
-            continue
-
-        if "// ❌" in line or allow_re.search(line):
-            stripped_any = True
-            if masked_line.strip() != "" or allow_re.search(line):
-                doc_only = False
-            brace_delta = masked_line.count("{") - masked_line.count("}")
-            if brace_delta > 0:
-                skip_brace_depth = brace_delta
-            out_lines.append("")
-            continue
-
-        out_lines.append(line)
-
-    if not stripped_any:
-        return text
-    result = "\n".join(out_lines)
-    if doc_only:
-        register_doc_exemption_variant(text, result)
-    return result
+    return strip_rust_exemptions(text, lex_rust2024_via_audit(text), allow_re=allow_re, rule=rule)
 
 
 _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(

@@ -133,7 +133,7 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
             "## ملحق\n\n```rust\n"
             "fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
             "    if matches!(m, 0x00 | 0xD8) { return Err(\"bad\"); }\n"
-            "    if sof { return if len < 7 { Err(\"bad SOF\") } else { Ok((1, 1)) }; }\n"
+            "    if sof { return if len < 8 { Err(\"bad SOF\") } else { Ok((1, 1)) }; }\n"
             "    Ok((1, 1))\n"
             "}\n"
             "fn validate_upload(_n: &str, b: &[u8]) -> Result<(u32, u32), &'static str> { parse_jpeg_sof(b) }\n"

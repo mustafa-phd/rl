@@ -323,9 +323,10 @@ def extract_brace_body(code: str, open_brace_idx: int, *, already_masked: bool =
 @functools.lru_cache(maxsize=2048)
 def _extract_fn_decl_and_body_spans_cached(
     code: str,
+    already_masked: bool = False,
 ) -> Tuple[Tuple[str, int, int, int], ...]:
     """Cached immutable implementation of `extract_fn_decl_and_body_spans`."""
-    masked = lex_rust2024_via_audit(code).masked_code
+    masked = code if already_masked else lex_rust2024_via_audit(code).masked_code
     n = len(masked)
     sig_search = _FN_SIG_DELIM_RE.search
 
@@ -387,9 +388,11 @@ def _extract_fn_decl_and_body_spans_cached(
     return tuple(spans)
 
 
-def extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]]:
+def extract_fn_decl_and_body_spans(
+    code: str, *, already_masked: bool = False
+) -> List[Tuple[str, int, int, int]]:
     """Extract `(fn_name, decl_start, body_start, body_end)` spans for Rust function definitions."""
-    return list(_extract_fn_decl_and_body_spans_cached(code))
+    return list(_extract_fn_decl_and_body_spans_cached(code, already_masked))
 
 
 def extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:

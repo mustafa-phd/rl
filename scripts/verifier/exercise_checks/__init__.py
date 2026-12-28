@@ -65,6 +65,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_WAVE2_SEALED_TRAIT_RE', '_extract_typestate_symbols_in_source', '_normalize_rust_attr',
         'verify_exercise_compile_fail_probe_parity',
         'verify_exercise_typestate_compile_fail_coverage', 'verify_starter_tests_fail',
+        'verify_untested_public_todo_starter_apis',
     ),
     '.drill_comment_spoilers': (
         '_GENERIC_IMPL_METHOD_NAMES', '_STRUCT_DEF_RE', 'collect_exercise_todo_free_fns',

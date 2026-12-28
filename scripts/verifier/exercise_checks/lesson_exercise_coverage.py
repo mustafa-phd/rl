@@ -162,6 +162,9 @@ LESSON_EXERCISE_COVERAGE: Dict[str, Tuple[str, ...]] = {
     "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": (
         "exercises/ex-06-web-security/src/auth_access.rs",
     ),
+    "level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md": (
+        "exercises/ex-06-web-security/src/policy.rs",
+    ),
     "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md": (
         "exercises/ex-06-web-security/src/injection_csrf.rs",
     ),

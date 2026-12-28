@@ -359,6 +359,9 @@ def _is_contextual_one_line_reminder(line: str, owners: Sequence[str]) -> bool:
     return _line_links_to_any_owner(stripped, owners)
 
 
+from verifier.snapshot_helpers import HEADING_LINE_RE as _HEADING_LINE_RE
+
+
 def _split_non_fenced_sections(
     non_fenced: Sequence[Tuple[int, str]],
 ) -> List[Tuple[int, int, str, List[Tuple[int, str]]]]:
@@ -372,7 +375,7 @@ def _split_non_fenced_sections(
         if MARKDOWN_HR_RE.match(stripped):
             sections.append((line_no, 0, "", []))
             continue
-        hm = re.match(r"^(#{1,6})\s+(.+?)\s*$", stripped)
+        hm = _HEADING_LINE_RE.match(stripped)
         if hm:
             sections.append((line_no, len(hm.group(1)), hm.group(2), []))
             continue

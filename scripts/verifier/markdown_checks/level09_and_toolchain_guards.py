@@ -264,11 +264,24 @@ def _check_hkdf_zeroize_claims(rel: str, text: str, errors: List[str]) -> None:
             )
 
 
+_RETIRED_FOUR_STEP_PHRASING_RE = re.compile(
+    r"(?:القالب\s+الرباعي\s+الصارم|النموذج\s+التعليمي\s+ذو\s+الأربع\s+خطوات|"
+    r"rigid\s+4-step\s+template|mandatory\s+4-step\s+walkthrough)",
+    re.IGNORECASE,
+)
+
+
 def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None:
-    """Reject Level 9 prose claiming manual `impl ZeroizeOnDrop` wipes memory on drop."""
+    """Reject Level 9 prose claiming manual `impl ZeroizeOnDrop` wipes memory on drop
+    or reintroducing retired rigid 4-step template phrasing."""
     if not rel.startswith(_L09_DIR_PREFIX):
         return
     for line_no, line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+        if _RETIRED_FOUR_STEP_PHRASING_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: level09-retired-4step lint: retired rigid 4-step template "
+                "phrasing is disallowed; explain concepts naturally"
+            )
         if (
             _ZEROIZE_ON_DROP_IMPL_PROSE_RE.search(line)
             and _ZEROIZE_WIPING_CLAIM_RE.search(line)

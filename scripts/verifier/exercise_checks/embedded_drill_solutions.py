@@ -22,7 +22,7 @@ from .lesson_prose_symbol import (
     _DRILL_SYMBOL_IGNORED_NAMES, _EMBEDDED_DRILL_SOLUTION_RE, _L05_ANTI_SPOILER_PATTERNS,
     _NEGATIVE_FIXTURE_BINDING_RE, _RAW_DRILL_FN_MAIN_RE, _collect_crate_drill_functions,
     _collect_crate_drill_metadata, _collect_crate_src_todo_functions,
-    _extract_drill_string_candidates, _extract_prewarm_rust_literals,
+    _extract_drill_string_candidates,
 )
 
 
@@ -341,8 +341,8 @@ def collect_exercise_drill_prewarm_literals(
     *,
     skip_compile: bool = False,
 ) -> List[str]:
-    """Collect candidate exercise string literals for upfront single-batch snapshot prewarming
-    without invoking `ex-guard-audit` ahead of the unified batch."""
+    """Collect candidate exercise string literals from cached Stage-1 AST inspection for Stage-2
+    structural-only prewarming (zero divergence from `_extract_drill_string_candidates`)."""
     exercises_dir = repo_root / "exercises"
     if not snapshot_is_dir(exercises_dir):
         return []
@@ -351,16 +351,23 @@ def collect_exercise_drill_prewarm_literals(
     for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
             continue
-        if not snapshot_is_dir(crate_dir / "drills"):
+        has_drills = snapshot_is_dir(crate_dir / "drills")
+        if not has_drills and skip_compile:
             continue
         for subdir_name in subdirs:
+            if not has_drills and subdir_name != "tests":
+                continue
             subdir = crate_dir / subdir_name
             if not snapshot_is_dir(subdir):
                 continue
             for rs_file in snapshot_iter_rs_files(subdir):
                 if not snapshot_is_file(rs_file):
                     continue
-                literals.extend(_extract_prewarm_rust_literals(snapshot_read_text(rs_file)))
+                for _line_no, _kind, lit_body, _binding in _extract_drill_string_candidates(
+                    snapshot_read_text(rs_file)
+                ):
+                    if _DRILL_RUST_HINT_RE.search(lit_body):
+                        literals.append(lit_body)
     ex10_lib = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
     if snapshot_is_file(ex10_lib):
         doc_lines = [

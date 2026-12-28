@@ -227,6 +227,9 @@ def extract_level_number(rel_posix: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+_LINE_COMMENT_STRIP_RE = re.compile(r"//.*$")
+
+
 def _lesson_order_key(filename: str) -> Optional[Tuple[int, str]]:
     """Return a sortable `(number, suffix)` key for a lesson filename like `05b-...md`."""
     m = _LESSON_FILE_ORDER_RE.match(filename)
@@ -285,7 +288,7 @@ def verify_cross_level_concepts(
         for offset, code_line in enumerate(masked.splitlines(), 1):
             abs_line = block_start + offset
             raw_line = raw_lines[offset - 1] if offset - 1 < len(raw_lines) else ""
-            raw_no_comment = re.sub(r"//.*$", "", raw_line)
+            raw_no_comment = _LINE_COMMENT_STRIP_RE.sub("", raw_line)
             for rule in applicable_rules:
                 for m in rule.pattern.finditer(code_line):
                     desc = rule.description.format(match=m.group(0).strip())

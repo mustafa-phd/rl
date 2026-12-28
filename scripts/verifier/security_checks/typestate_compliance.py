@@ -31,17 +31,14 @@ from verifier.core import (
     WEBHOOK_MAC_UPDATE_CALL_RE,
     WEBHOOK_NONCE_IDENT_RE,
     WEBHOOK_NONCE_PARAM_RE,
-    is_fence_close,
     mask_spans,
-    parse_fence_open,
     split_top_level_commas,
     MOD_SEALED_OR_PRIVATE_RE,
 )
-from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
-    RustLexResult, audit_ast_checks_via_audit, cache_line_masked_lex, crate_id_for_rs_path,
-    extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
-    is_structural_only_rs_file, lex_rust2024_via_audit, mask_rust_literals, strip_line_comments,
+    RustLexResult, audit_ast_checks_via_audit, cache_line_masked_lex, compute_rust_exempted_lines,
+    crate_id_for_rs_path, extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
+    is_structural_only_rs_file, lex_rust2024_via_audit, strip_line_comments,
 )
 from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
@@ -243,78 +240,7 @@ def _compute_exempted_lines(
     rule: Optional[str] = None,
 ) -> Tuple[Set[int], bool]:
     """Return `(exempt_lines_1based, code_lines_exempted)` from raw `text` + cached `lex`."""
-    if "compile_fail" not in text and "// ❌" not in text and not allow_re.search(text):
-        if rule is None or not SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(text):
-            return set(), False
-    raw_lines = text.splitlines()
-    masked_lines = lex.masked_code.splitlines()
-    exempt_lines: Set[int] = set()
-    code_lines_exempted = False
-    in_compile_fail_doc = False
-    doc_fence_char, doc_fence_len = "", 0
-    skip_brace_depth = 0
-    pending_item_skip = False
-    pending_paren_depth = pending_bracket_depth = 0
-
-    for idx, line in enumerate(raw_lines):
-        line_no = idx + 1
-        masked_line = masked_lines[idx] if idx < len(masked_lines) else line
-        if skip_brace_depth > 0:
-            exempt_lines.add(line_no)
-            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
-            skip_brace_depth = max(0, skip_brace_depth + masked_line.count("{") - masked_line.count("}"))
-            continue
-        stripped = line.lstrip()
-        if pending_item_skip:
-            exempt_lines.add(line_no)
-            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
-            if masked_line.strip() == "" or stripped.startswith("#["):
-                continue
-            pending_paren_depth += masked_line.count("(") - masked_line.count(")")
-            pending_bracket_depth += masked_line.count("[") - masked_line.count("]")
-            open_b, close_b = masked_line.count("{"), masked_line.count("}")
-            if open_b > close_b:
-                pending_item_skip, skip_brace_depth = False, open_b - close_b
-            elif (open_b > 0 and open_b == close_b) or (
-                pending_paren_depth <= 0 and pending_bracket_depth <= 0 and ";" in masked_line
-            ):
-                pending_item_skip = False
-            continue
-        doc_match = re.match(r"^(///|//!)(.*)$", stripped)
-        if in_compile_fail_doc:
-            if doc_match:
-                exempt_lines.add(line_no)
-                if is_fence_close(doc_match.group(2), doc_fence_char, doc_fence_len):
-                    in_compile_fail_doc = False
-                continue
-            in_compile_fail_doc = False
-        if doc_match:
-            opened = parse_fence_open(doc_match.group(2))
-            if opened is not None and "compile_fail" in {
-                t.lower() for t in re.split(r"[,\s]+", opened[2]) if t
-            }:
-                in_compile_fail_doc = True
-                doc_fence_char, doc_fence_len = opened[0], opened[1]
-                exempt_lines.add(line_no)
-                continue
-        rule_match = SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(line)
-        if rule_match is not None:
-            scoped_rules = {tok.strip() for tok in rule_match.group(1).split(",") if tok.strip()}
-            if scoped_rules:
-                if rule is not None and rule in scoped_rules:
-                    exempt_lines.add(line_no)
-                    if masked_line.strip() == "":
-                        pending_item_skip = True
-                        pending_paren_depth = pending_bracket_depth = 0
-                    else:
-                        code_lines_exempted = True
-                        skip_brace_depth = max(0, masked_line.count("{") - masked_line.count("}"))
-                continue
-        if "// ❌" in line or allow_re.search(line):
-            exempt_lines.add(line_no)
-            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
-            skip_brace_depth = max(0, masked_line.count("{") - masked_line.count("}"))
-    return exempt_lines, code_lines_exempted
+    return compute_rust_exempted_lines(text, lex, allow_re=allow_re, rule=rule)
 
 
 def _mask_lines_preserve_newlines(text: str, exempt_lines: Set[int]) -> str:
@@ -418,9 +344,9 @@ def _extract_paren_args(code: str, open_paren_idx: int) -> Optional[str]:
     return None
 
 
-def _find_fn_params_open_paren(sig: str) -> int:
+def _find_fn_params_open_paren(sig: str, *, already_masked: bool = False) -> int:
     """Locate the `(` starting a function's parameter list, skipping balanced `<...>` generics."""
-    masked = lex_rust2024_via_audit(sig).masked_code
+    masked = sig if already_masked else lex_rust2024_via_audit(sig).masked_code
     n = len(masked)
     scan = 0
     angle_depth = 0
@@ -474,18 +400,21 @@ def _verify_webhook_nonce_mac_binding(
                 )
     if "verify_webhook" not in code:
         return
-    for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(code):
+    masked_code = lex_rust2024_via_audit(code).masked_code
+    for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(
+        masked_code, already_masked=True
+    ):
         if fn_name != "verify_webhook":
             continue
-        sig = code[decl_start:body_start]
-        open_paren = _find_fn_params_open_paren(sig)
+        sig = masked_code[decl_start:body_start]
+        open_paren = _find_fn_params_open_paren(sig, already_masked=True)
         if open_paren == -1:
             continue
         params = _extract_paren_args(sig, open_paren)
         if not params or not WEBHOOK_NONCE_PARAM_RE.search(params):
             continue
 
-        fn_body = mask_rust_literals(code[body_start:body_end])
+        fn_body = masked_code[body_start:body_end]
         mac_calls = list(WEBHOOK_MAC_CALL_RE.finditer(fn_body))
         if mac_calls:
             for cm in mac_calls:

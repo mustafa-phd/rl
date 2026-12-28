@@ -372,21 +372,22 @@ def _predicate_excludes_forbidden_cookie_octets(predicate: str) -> bool:
 def verify_l06_01c_cookie_octet(
     rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
-    """Enforce RFC 6265 `cookie-octet` allowlist (excluding `:`) in Lesson 6.1c `rot`."""
+    """Enforce RFC 6265 `cookie-octet` allowlist (excluding `:`) in Lesson 6.1c `rot`/`rotate_or_revoke`."""
     found_rot = False
     for block in rust_blocks:
         lex = lex_rust2024_via_audit(block.body)
-        if not re.search(r"\bfn\s+rot\b", lex.masked_code):
+        rot_m = re.search(r"\bfn\s+(rot|rotate_or_revoke)\b", lex.masked_code)
+        if not rot_m:
             continue
         found_rot = True
         if not _has_strict_cookie_octet_guard(lex.masked_code, _mask_comment_spans(block.body, lex.comment_spans)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, "
+                f"`{rot_m.group(1)}` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, "
                 "excluding `:`, `\"`, `,`, `;`, `\\`)"
             )
     if has_headings and not found_rot:
-        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rot(` snippet")
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rotate_or_revoke(`/`fn rot(` snippet")
 
 
 def verify_l06_02_tsv_breakout(
@@ -485,10 +486,10 @@ def verify_l06_01c_rotate_ok_part(
         if not re.search(r"\bfn\s+rotate_or_revoke\b", code):
             continue
         found_rotate = True
-        if "ok_part(" not in code or not _has_strict_cookie_octet_guard(code, _mask_comment_spans(block.body, lex.comment_spans)):
+        if ("ok_part(" not in code and "is_valid_cookie_part(" not in code) or not _has_strict_cookie_octet_guard(code, _mask_comment_spans(block.body, lex.comment_spans)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rotate_or_revoke` must validate inputs with RFC 6265 `ok_part` cookie-octet allowlist "
+                "`rotate_or_revoke` must validate inputs with RFC 6265 `is_valid_cookie_part`/`ok_part` cookie-octet allowlist "
                 "(excluding `:`, `\"`, `,`, `;`, `\\`)"
             )
         if "digest(" not in code:

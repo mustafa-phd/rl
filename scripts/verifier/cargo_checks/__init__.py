@@ -171,6 +171,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.toml_block_split': (
         '_COMPILE_FAIL_E0451_FENCE_RE', '_ENCAPSULATED_PROTOCOL_STRUCTS',
         '_extract_preceding_doc_block', 'verify_capstone_manifest_hygiene',
+        'verify_capstone_readme_security',
         'verify_manifest_split_debuginfo', 'verify_protocol_struct_encapsulation',
         'verify_toml_block_split_debuginfo', 'verify_workspace_formatting',
     ),

@@ -104,7 +104,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.blockquote_length': (
         '_is_commonmark_punctuation', '_is_commonmark_whitespace', '_tokenize_for_overlap',
         'verify_blockquote_length', 'verify_closing_takeaway_length',
-        'verify_heading_table_spacing', 'verify_post_table_duplication',
+        'verify_gfm_table_columns', 'verify_heading_table_spacing', 'verify_post_table_duplication',
     ),
     '.markdown_bold_delimiters': (
         'DEFAULT_MAX_LESSON_LINES',
@@ -228,6 +228,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_256bit_atoms_myth',
         'verify_dataloader_new_caching_myth',
         'verify_level05_03_refresh_token_rotation_guard',
+        'verify_level05_tower_middleware_ordering',
     ),
     '.level06_snippet_security': ('verify_level06_snippet_security_guards',),
     '.level07_regression_guards': ('verify_level07_regression_guards',),
@@ -260,7 +261,16 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_no_duplicate_pub_mod_in_challenge_solution',
         'verify_predict_section_no_comment_spoilers',
     ),
-    '.level11_regression_guards': ('verify_double_negation_sync_send_guard', 'verify_level11_re_lab_regression_guard', 'verify_w3c_traceparent_spec_guard'),
+    '.level03_04_pedagogy_tables': (
+        'verify_level03_macro_hygiene_and_route_table_parity',
+    ),
+    '.level11_regression_guards': (
+        'verify_double_negation_sync_send_guard',
+        'verify_level11_05_slsa_ed25519_dsse_pae_guard',
+        'verify_level11_re_lab_regression_guard',
+        'verify_level20_readme_and_snippet_harness_parity',
+        'verify_w3c_traceparent_spec_guard',
+    ),
     '.level08_level12_regression_guards': (
         'verify_level08_level12_markdown_regression_guards',
         'verify_level08_level12_repo_regression_guards',

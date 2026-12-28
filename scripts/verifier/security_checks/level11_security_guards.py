@@ -115,3 +115,39 @@ def verify_level11_security_code_guardrails(
         skip_cfg_test=skip_cfg_test,
     )
     _append_level11_findings(findings, loc, errors)
+
+
+def verify_ebpf_unchecked_data_add_ast(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
+) -> None:
+    """Delegate unchecked eBPF `ctx.data() + offset` arithmetic detection to `ex-guard-audit`."""
+    if not raw_code or not raw_code.strip():
+        return
+    findings = audit_ast_checks_via_audit(
+        raw_code,
+        ["ebpf_unchecked_data_add"],
+        skip_cfg_test=skip_cfg_test,
+    )
+    _append_level11_findings(findings, loc, errors)
+
+
+def verify_extern_c_catch_unwind_ast(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
+) -> None:
+    """Delegate `extern \"C\"` missing `catch_unwind` detection to `ex-guard-audit`."""
+    if not raw_code or not raw_code.strip():
+        return
+    findings = audit_ast_checks_via_audit(
+        raw_code,
+        ["extern_c_catch_unwind"],
+        skip_cfg_test=skip_cfg_test,
+    )
+    _append_level11_findings(findings, loc, errors)

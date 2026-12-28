@@ -267,6 +267,83 @@ def verify_heading_table_spacing(
         prev_line_no = line_no
 
 
+def _count_gfm_table_cells(row: str) -> int:
+    """Count GFM table cells in `row`, treating `\\|` as escaped and unescaped `|` (even inside backticks) as separators."""
+    s = row.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        # Strip trailing unescaped `|` (odd backslashes before `|` means escaped `\|`).
+        bs = 0
+        idx = len(s) - 2
+        while idx >= 0 and s[idx] == "\\":
+            bs += 1
+            idx -= 1
+        if bs % 2 == 0:
+            s = s[:-1]
+    cells = 1
+    bs = 0
+    for ch in s:
+        if ch == "\\":
+            bs += 1
+        elif ch == "|":
+            if bs % 2 == 0:
+                cells += 1
+            bs = 0
+        else:
+            bs = 0
+    return cells
+
+
+def verify_gfm_table_columns(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Verify every GFM pipe table row matches its header column count (catching unescaped `|` inside backticks)."""
+    rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    non_fenced = get_parsed_markdown_view_for_text(text).non_fenced_lines
+    n = len(non_fenced)
+    i = 0
+    while i + 1 < n:
+        hdr_line_no, hdr_raw = non_fenced[i]
+        sep_line_no, sep_raw = non_fenced[i + 1]
+        if (
+            sep_line_no == hdr_line_no + 1
+            and "|" in hdr_raw
+            and MARKDOWN_TABLE_SEP_RE.match(sep_raw.strip())
+        ):
+            hdr_cols = _count_gfm_table_cells(hdr_raw)
+            sep_cols = _count_gfm_table_cells(sep_raw)
+            if sep_cols != hdr_cols:
+                errors.append(
+                    f"{rel_posix}:{sep_line_no}: gfm-table-columns lint: table delimiter row has "
+                    f"{sep_cols} column(s) but header has {hdr_cols}"
+                )
+            j = i + 2
+            prev_ln = sep_line_no
+            while j < n:
+                row_ln, row_raw = non_fenced[j]
+                stripped = row_raw.strip()
+                if row_ln != prev_ln + 1 or not stripped or not stripped.startswith("|"):
+                    break
+                row_cols = _count_gfm_table_cells(row_raw)
+                if row_cols != hdr_cols:
+                    errors.append(
+                        f"{rel_posix}:{row_ln}: gfm-table-columns lint: table row has {row_cols} "
+                        f"column(s) but header defines {hdr_cols} (escape literal `|` inside "
+                        "backticks as `\\|` in GFM tables)"
+                    )
+                prev_ln = row_ln
+                j += 1
+            i = j
+            continue
+        i += 1
+
+
 def _is_commonmark_whitespace(ch: Optional[str]) -> bool:
     """Return True if ch is None (line boundary) or CommonMark 0.31.2 Unicode whitespace."""
     if ch is None:
