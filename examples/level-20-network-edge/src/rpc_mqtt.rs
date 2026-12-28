@@ -281,6 +281,7 @@ pub enum MqttQosStage {
 #[derive(Debug, Clone)]
 pub struct MqttQosTracker {
     inflight: BoundedTtlStore<u16, MqttQosStage>,
+    last_now_secs: u64,
 }
 
 impl Default for MqttQosTracker {
@@ -297,6 +298,7 @@ impl MqttQosTracker {
     pub fn with_capacity(max_inflight: usize) -> Self {
         Self {
             inflight: BoundedTtlStore::new(max_inflight, OverflowPolicy::RejectOnFull),
+            last_now_secs: 0,
         }
     }
 
@@ -310,7 +312,13 @@ impl MqttQosTracker {
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
-        if packet_id == 0 || self.inflight.get(&packet_id).is_some() {
+        self.inflight.prune_expired(self.last_now_secs);
+        if packet_id == 0
+            || self
+                .inflight
+                .get_live(&packet_id, self.last_now_secs)
+                .is_some()
+        {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
         self.inflight
@@ -328,6 +336,7 @@ impl MqttQosTracker {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
+        self.last_now_secs = self.last_now_secs.max(now_secs);
         let stage = match qos {
             MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
@@ -350,6 +359,7 @@ impl MqttQosTracker {
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {
+        self.last_now_secs = self.last_now_secs.max(now_secs);
         self.inflight.prune_expired(now_secs)
     }
 
@@ -358,6 +368,7 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
+        self.last_now_secs = self.last_now_secs.max(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
@@ -375,6 +386,7 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
+        self.last_now_secs = self.last_now_secs.max(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
@@ -392,6 +404,7 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
+        self.last_now_secs = self.last_now_secs.max(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }

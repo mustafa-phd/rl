@@ -205,8 +205,11 @@ impl EdgeQueue {
         let ok = self.messages.get(&msg_id).is_some_and(|m| {
             m.attempts > 0 && tok != 0 && m.lease_token == tok && now < m.visible_at
         });
-        ok.then_some(())
-            .ok_or(CloudPrimitivesError::InvalidLease { msg_id })
+        if ok {
+            Ok(())
+        } else {
+            Err(CloudPrimitivesError::InvalidLease { msg_id })
+        }
     }
 
     /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
@@ -565,10 +568,6 @@ impl S3BucketStore {
                 OverflowPolicy::RejectOnFull,
             ),
         }
-    }
-
-    pub fn object_count(&self) -> usize {
-        self.objects.len()
     }
 
     pub fn multipart_count(&self) -> usize {

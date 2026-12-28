@@ -86,6 +86,14 @@ fn mqtt_topic_matcher_enforces_wildcards_and_sys_isolation() {
         mqtt_topic_matches("sensors/r1/temp", "sensors/r2/temp"),
         Ok(false)
     );
+    // Strict-prefix and level-count mismatches (catches naive .zip() loops)
+    assert_eq!(mqtt_topic_matches("sensors", "sensors/r1/temp"), Ok(false));
+    assert_eq!(mqtt_topic_matches("sensors/r1/temp", "sensors"), Ok(false));
+    assert_eq!(mqtt_topic_matches("sensors/+", "sensors"), Ok(false));
+    assert_eq!(
+        mqtt_topic_matches("sensors/+", "sensors/r1/temp"),
+        Ok(false)
+    );
     assert_eq!(
         mqtt_topic_matches("sensors/+/temp", "sensors/r1/temp"),
         Ok(true)

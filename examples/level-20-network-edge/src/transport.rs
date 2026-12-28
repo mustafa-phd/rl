@@ -437,7 +437,8 @@ mod quic_stream {
 
             let mut merged_start = eff_offset;
             let mut merged_end = eff_end;
-            let mut overlapping_keys: Vec<u64> = Vec::new();
+            let mut first_overlap_key: Option<u64> = None;
+            let mut overlap_count = 0usize;
             let mut removed_bytes = 0usize;
 
             if let Some((&k, v)) = self.pending.range(..=eff_offset).next_back() {
@@ -446,18 +447,19 @@ mod quic_stream {
                     Self::verify_overlap(stream_id, k, v, eff_offset, eff_data)?;
                     merged_start = merged_start.min(k);
                     merged_end = merged_end.max(v_end);
-                    overlapping_keys.push(k);
+                    first_overlap_key = Some(k);
+                    overlap_count += 1;
                     removed_bytes += v.len();
                 }
             }
             for (&k, v) in self.pending.range(eff_offset..eff_end) {
-                if overlapping_keys.last().copied() == Some(k) {
+                if first_overlap_key == Some(k) {
                     continue;
                 }
                 Self::verify_overlap(stream_id, k, v, eff_offset, eff_data)?;
                 let v_end = k.saturating_add(v.len() as u64);
                 merged_end = merged_end.max(v_end);
-                overlapping_keys.push(k);
+                overlap_count += 1;
                 removed_bytes += v.len();
             }
 
@@ -487,7 +489,7 @@ mod quic_stream {
                 let next_pending_frames = self
                     .pending
                     .len()
-                    .saturating_sub(overlapping_keys.len())
+                    .saturating_sub(overlap_count)
                     .saturating_add(1);
                 if next_pending_frames > self.max_pending_frames {
                     return Err(TransportError::StreamFrameLimitExceeded {
@@ -508,7 +510,7 @@ mod quic_stream {
             }
 
             let mut merged = vec![0u8; merged_len];
-            for k in overlapping_keys {
+            while let Some((&k, _)) = self.pending.range(merged_start..eff_end).next() {
                 if let Some(old) = self.pending.remove(&k) {
                     self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
                     let dst_off = (k - merged_start) as usize;

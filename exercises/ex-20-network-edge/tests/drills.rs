@@ -39,6 +39,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("RoaPermit", "Default")
             .forbid_trait_on_type("BgpRoute", "Copy")
             .forbid_trait_on_type("BgpRoute", "Clone")
+            .forbid_trait_on_type("BgpRoute", "Default")
             .require_fn_calls(
                 "announce_prefix",
                 &["issue_roa_permit", "draft", "verify_rpki", "advertise"],
@@ -59,6 +60,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("AntiReplayToken", "Default")
             .forbid_trait_on_type("ZeroRttRequest", "Copy")
             .forbid_trait_on_type("ZeroRttRequest", "Clone")
+            .forbid_trait_on_type("ZeroRttRequest", "Default")
             .require_fn_calls(
                 "dispatch_zero_rtt",
                 &[
@@ -85,6 +87,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .forbid_trait_on_type("HandshakeProof", "Default")
                 .forbid_trait_on_type("WgSession", "Copy")
                 .forbid_trait_on_type("WgSession", "Clone")
+                .forbid_trait_on_type("WgSession", "Default")
                 .require_fn_calls(
                     "forward_tunnel_packet",
                     &[
@@ -112,6 +115,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .forbid_trait_on_type("AccessProof", "Default")
                 .forbid_trait_on_type("AccessRequest", "Copy")
                 .forbid_trait_on_type("AccessRequest", "Clone")
+                .forbid_trait_on_type("AccessRequest", "Default")
                 .require_fn_calls(
                     "proxy_private_app",
                     &[
@@ -138,6 +142,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("SigV4Grant", "Default")
             .forbid_trait_on_type("S3ObjectReq", "Copy")
             .forbid_trait_on_type("S3ObjectReq", "Clone")
+            .forbid_trait_on_type("S3ObjectReq", "Default")
             .require_fn_calls(
                 "serve_presigned_object",
                 &["verify_sigv4", "open", "authorize", "stream_object"],
@@ -207,6 +212,11 @@ fn add_wave1_probes(suite: DrillSuite) -> DrillSuite {
             "bgp::BgpRoute<bgp::RoaVerified>",
             "Clone",
         )
+        .forbid_trait_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "bgp::BgpRoute<bgp::RoaVerified>",
+            DEFAULT_TRAIT,
+        )
 }
 
 fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
@@ -260,6 +270,11 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "quic::ZeroRttRequest<quic::ReplayChecked>",
             "Clone",
         )
+        .forbid_trait_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "quic::ZeroRttRequest<quic::ReplayChecked>",
+            DEFAULT_TRAIT,
+        )
         .expect_external_compile_fail(
             "04_wireguard_cryptokey_typestate.rs",
             "E0599",
@@ -312,6 +327,11 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "04_wireguard_cryptokey_typestate.rs",
             "wireguard::WgSession<wireguard::Authenticated>",
             "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::WgSession<wireguard::Authenticated>",
+            DEFAULT_TRAIT,
         )
 }
 
@@ -370,6 +390,11 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             "access::AccessRequest<access::Verified>",
             "Clone",
         )
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessRequest<access::Verified>",
+            DEFAULT_TRAIT,
+        )
         .expect_external_compile_fail(
             "06_s3_presigned_typestate.rs",
             "E0599",
@@ -422,6 +447,11 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             "06_s3_presigned_typestate.rs",
             "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
             "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
+            DEFAULT_TRAIT,
         )
 }
 

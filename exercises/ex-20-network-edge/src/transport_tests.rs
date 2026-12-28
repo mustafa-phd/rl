@@ -54,6 +54,11 @@ fn udp_amplification_guard_enforces_mtu_and_three_x_cap() {
         check_udp_amplification(500, 1400, 1200, 3, true),
         Err(TransportDrillError::MtuExceeded)
     );
+    // Combined MTU + amplification failure on unvalidated peer: MtuExceeded takes precedence
+    assert_eq!(
+        check_udp_amplification(100, 1400, 1200, 3, false),
+        Err(TransportDrillError::MtuExceeded)
+    );
     assert_eq!(
         check_udp_amplification(usize::MAX, 1200, 1200, 3, false),
         Ok(())

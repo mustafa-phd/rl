@@ -66,6 +66,13 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
     );
     assert_eq!(score_waf_anomaly("/files/%2E%2E/etc/passwd", 256), Ok(5));
     assert_eq!(score_waf_anomaly("/files/../etc/passwd", 256), Ok(5));
+    // Within-category deduplication: both "../" and "%2e%2e" count once for path traversal (+5)
+    assert_eq!(score_waf_anomaly("/files/../%2e%2e/etc/passwd", 256), Ok(5));
+    // 3-category sum: traversal (+5) + SQLi (+5) + XSS (+5) = 15
+    assert_eq!(
+        score_waf_anomaly("/files/../q=1 UNION SELECT <script>", 256),
+        Ok(15)
+    );
     assert_eq!(score_waf_anomaly("/search?q=1 UNION SELECT 1", 256), Ok(5));
     assert_eq!(
         score_waf_anomaly("/comment?x=<SCRIPT>alert(1)</SCRIPT>", 256),
@@ -105,6 +112,9 @@ fn outbound_gateway_blocks_suffixes_and_non_https_ports() {
     assert!(!allow_gateway_egress("api.corp.example..", 443, &blocked));
     assert!(!allow_gateway_egress("", 443, &blocked));
     assert!(!allow_gateway_egress(".", 443, &blocked));
+    // Non-empty leading-dot domains must be rejected
+    assert!(!allow_gateway_egress(".api.corp.example", 443, &blocked));
+    assert!(!allow_gateway_egress(".evil.example", 443, &blocked));
     // Unnormalized blocklist entries (uppercase / trailing dot) must still block
     let unnormalized = ["EVIL.EXAMPLE.", ".C2.TEST."];
     assert!(!allow_gateway_egress(

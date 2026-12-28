@@ -49,6 +49,7 @@ pub mod auth_access;
 pub mod injection_csrf;
 pub mod milestone;
 pub mod modern_auth;
+pub mod policy;
 pub mod protocol_dos;
 
 pub use auth_access::{
@@ -66,6 +67,11 @@ pub use modern_auth::{
     ModernAuthError, OAuthMixUpGuard, PasskeyStatus, PasskeySyncMode, PasswordResetScope,
     RecoveryService, RememberMeStore, ScopedToken, StoredPasskey, TokenScope, TotpReplayGuard,
     UserVerificationPolicy, WebAuthnVerifier,
+};
+pub use policy::{
+    Capability, ClearanceLevel, DenyReason, EnvAttrs, PolicyAction, PolicyDecision, PolicyRole,
+    Relation, RelationTuple, ResourceAttrs, SubjectAttrs, evaluate_abac_policy,
+    rbac_has_capability, rebac_check_access,
 };
 pub use protocol_dos::{
     CacheKeyPolicy, CacheKeyRequest, DosError, GraphQlLimits, GraphQlStats,
