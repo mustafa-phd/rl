@@ -2,11 +2,13 @@
 //! (`app_state_and_order_by`, `primitive_policy_enums`, `ttl_store_hygiene`,
 //! `prod_panics`, `stack_buf_zeroize`) عبر `syn::visit::Visit` و`AstWalker`.
 
+mod audit_log_rule;
 mod policy_ttl;
 mod raw_secret;
 mod rules;
 mod ttl_try_new;
 mod zeroize_rule;
+pub use audit_log_rule::audit_discarded_audit_log;
 pub use rules::*;
 pub use zeroize_rule::audit_stack_buf_zeroize;
 

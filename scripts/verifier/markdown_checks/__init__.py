@@ -241,7 +241,14 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.arabic_term_glossing': ('verify_first_use_term_glossing', 'verify_glossary_registry_parity', 'verify_prose_acronym_coverage'),
     '.walkthrough_identifiers': ('verify_walkthrough_identifier_parity',),
-    '.walkthrough_extra_checks': ('verify_no_lines_map_while_result_ok',),
+    '.walkthrough_extra_checks': (
+        'check_walkthrough_print_claim_parity',
+        'verify_no_lines_map_while_result_ok',
+    ),
+    '.predict_spoiler_guard': (
+        'verify_no_duplicate_pub_mod_in_challenge_solution',
+        'verify_predict_section_no_comment_spoilers',
+    ),
     '.level11_regression_guards': ('verify_double_negation_sync_send_guard', 'verify_level11_re_lab_regression_guard', 'verify_w3c_traceparent_spec_guard'),
     '.level08_level12_regression_guards': (
         'verify_level08_level12_markdown_regression_guards',

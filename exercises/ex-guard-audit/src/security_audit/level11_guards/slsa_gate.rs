@@ -121,6 +121,107 @@ const EXPLICIT_SIG_BYPASS_BOOL_PARAMS: &[&str] = &[
     "dsse_ok",
 ];
 
+const CALLER_SLSA_KEY_PARAM_NAMES: &[&str] = &[
+    "key",
+    "signing_key",
+    "hmac_key",
+    "secret_key",
+    "secret",
+    "mac_key",
+    "shared_key",
+    "verify_key",
+    "trust_key",
+];
+
+fn type_is_u8_slice_ref(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_u8_slice_ref(&g.elem),
+        Type::Paren(p) => type_is_u8_slice_ref(&p.elem),
+        Type::Reference(r) => match r.elem.as_ref() {
+            Type::Slice(sl) => last_type_ident(&sl.elem).is_some_and(|i| i == "u8"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_public_slsa_verify_entrypoint_name(name: &str) -> bool {
+    if name == "sign_artifact" || name == "attest" {
+        return false;
+    }
+    if SLSA_GATE_FN_NAMES.contains(&name) {
+        return true;
+    }
+    let has_verify_verb = contains_ascii_case_insensitive(name, "verify")
+        || contains_ascii_case_insensitive(name, "validate")
+        || contains_ascii_case_insensitive(name, "check")
+        || contains_ascii_case_insensitive(name, "admit")
+        || contains_ascii_case_insensitive(name, "promote")
+        || contains_ascii_case_insensitive(name, "decode");
+    has_verify_verb && str_has_slsa_ctx(name)
+}
+
+fn caller_supplied_slsa_key_param(sig: &syn::Signature) -> Option<(String, usize)> {
+    let fn_name = strip_raw_ident(&sig.ident);
+    if !is_public_slsa_verify_entrypoint_name(&fn_name) {
+        return None;
+    }
+    for arg in &sig.inputs {
+        if let syn::FnArg::Typed(pt) = arg
+            && let Some(raw_ident) = pat_ident(&pt.pat)
+        {
+            let ident = strip_raw_ident_str(&raw_ident);
+            if CALLER_SLSA_KEY_PARAM_NAMES.contains(&ident) && type_is_u8_slice_ref(&pt.ty) {
+                return Some((ident.to_owned(), line_of(pt.span())));
+            }
+        }
+    }
+    None
+}
+
+fn collect_public_slsa_key_findings(
+    items: &[Item],
+    skip_cfg_test: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    walk_items_cfg(items, skip_cfg_test, &mut |item| match item {
+        Item::Fn(func) if matches!(func.vis, syn::Visibility::Public(_)) => {
+            if let Some((param, line)) = caller_supplied_slsa_key_param(&func.sig) {
+                let fn_name = strip_raw_ident(&func.sig.ident);
+                findings.push(SecurityAuditFinding {
+                    audit: "level11_slsa_gate",
+                    kind: "slsa_caller_key",
+                    line,
+                    item_name: fn_name.clone(),
+                    detail: format!(
+                        "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
+                    ),
+                });
+            }
+        }
+        Item::Impl(imp) if imp.trait_.is_none() => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && matches!(m.vis, syn::Visibility::Public(_))
+                    && let Some((param, line)) = caller_supplied_slsa_key_param(&m.sig)
+                {
+                    let fn_name = strip_raw_ident(&m.sig.ident);
+                    findings.push(SecurityAuditFinding {
+                        audit: "level11_slsa_gate",
+                        kind: "slsa_caller_key",
+                        line,
+                        item_name: fn_name.clone(),
+                        detail: format!(
+                            "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
+                        ),
+                    });
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
 fn explicit_sig_bypass_bool_param(
     sig: &syn::Signature,
     parsed: &ParsedSource,
@@ -357,6 +458,7 @@ pub fn audit_level11_slsa_gate(
 ) -> Vec<SecurityAuditFinding> {
     let slsa_ctx = has_slsa_context(parsed, skip_cfg_test);
     let mut findings = Vec::new();
+    collect_public_slsa_key_findings(&parsed.file().items, skip_cfg_test, &mut findings);
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
         let fn_name = strip_raw_ident(&sig.ident);
         if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig, parsed) {

@@ -14,9 +14,8 @@ from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .walkthrough_extra_checks import (
-    check_walkthrough_assertion_claim_parity,
-    check_walkthrough_binding_and_assertion_parity,
-    verify_no_duplicate_walkthrough_headings,
+    check_walkthrough_assertion_claim_parity, check_walkthrough_binding_and_assertion_parity,
+    check_walkthrough_print_claim_parity, verify_no_duplicate_walkthrough_headings,
 )
 
 
@@ -540,8 +539,10 @@ def verify_walkthrough_identifier_parity(
                 continue
             has_comp_ref = bool(_EXPLICIT_COMPANION_REF_RE.search(raw))
             check_walkthrough_assertion_claim_parity(
-                rel_posix, ln_no, raw, last_rust_body, preceding_body,
-                has_comp_ref, wt_has_comp_ref, errors,
+                rel_posix, ln_no, raw, last_rust_body, preceding_body, has_comp_ref, wt_has_comp_ref, errors,
+            )
+            check_walkthrough_print_claim_parity(
+                rel_posix, ln_no, raw, last_rust_body, preceding_body, has_comp_ref, wt_has_comp_ref, errors,
             )
             for m in INLINE_CODE_RE.finditer(raw):
                 span = m.group(0).strip("`")

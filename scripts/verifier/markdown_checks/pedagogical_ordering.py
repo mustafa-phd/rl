@@ -6,7 +6,12 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import (ARABIC_CHAR_RE, is_fence_close, parse_fence_open)
+from verifier.core import (
+    ARABIC_CHAR_RE,
+    REBUILT_WORKING_OPENING_LEVELS,
+    is_fence_close,
+    parse_fence_open,
+)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 
@@ -106,6 +111,7 @@ def _check_pedagogical_rust_blocks(
         non_empty_count = sum(1 for ln in body.splitlines() if ln.strip())
         is_exempt_opening = (
             rel_posix != _LESSON_01_TARGET_REL
+            and rel_posix.split("/", 1)[0] in REBUILT_WORKING_OPENING_LEVELS
             and opening_block_line is not None
             and block_start == opening_block_line
             and non_empty_count <= OPENING_FN_MAIN_MAX_LINES

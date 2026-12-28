@@ -54,16 +54,21 @@ def verify_core_snippet_line_cap(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
-    rust_blocks = [
-        b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
+    capped_blocks = [
+        b
+        for b in extract_fenced_blocks(file_path, text)
+        if is_rust_fence_info(b.info)
+        or (bool(b.info_tokens) and b.info_tokens[0].lower() == "toml")
     ]
-    for block in rust_blocks:
-        if appendix_line_no is not None and block.line_no >= appendix_line_no:
+    for block in capped_blocks:
+        is_toml = bool(block.info_tokens) and block.info_tokens[0].lower() == "toml"
+        if not is_toml and appendix_line_no is not None and block.line_no >= appendix_line_no:
             continue
         total_lines = len(block.body.splitlines())
         if total_lines > effective_max:
+            kind = "TOML" if is_toml else "non-appendix Rust"
             errors.append(
-                f"{rel_posix}:{block.line_no}: core-snippet-cap lint: non-appendix Rust block "
+                f"{rel_posix}:{block.line_no}: core-snippet-cap lint: {kind} block "
                 f"has {total_lines} lines (max <= {effective_max}); "
                 "split into concise progressive snippets"
             )

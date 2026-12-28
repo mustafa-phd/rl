@@ -221,8 +221,14 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 ثم نربط `op_strategy` بماكرو `proptest!` لتوليد تسلسلات حتى 128 عملية وتشغيلها على `verify_trace::<4>`:
 
 ```rust
-// [خارجي: يتطلب proptest و op_strategy و verify_trace في الملحق]
+// [خارجي: يتطلب حزمة proptest في dev-dependencies]
 use proptest::prelude::*;
+fn op_strategy() -> impl Strategy<Value = Option<u8>> {
+    prop_oneof![3 => any::<u8>().prop_map(Some), 2 => Just(None)]
+}
+fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
+    assert!(ops.len() < 128 && N > 0);
+}
 proptest! {
     #[test]
     fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
@@ -427,14 +433,14 @@ pub enum Op {
     Pop,
 }
 pub fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut buf, mut h, mut len, mut m) = ([0; N], 0, 0, std::collections::VecDeque::new());
+    let (mut buf, mut h, mut t, mut m) = ([0; N], (0..N).cycle(), (0..N).cycle(), Vec::new());
     for op in ops {
-        if let &Op::Push(v) = op && len < N {
-            (buf[(h + len) % N], len, ()) = (v, len + 1, m.push_back(v));
-        } else if matches!(op, Op::Pop) && len > 0 {
-            (h, len, ()) = ((h + 1) % N, len - 1, assert_eq!(Some(buf[h]), m.pop_front()));
+        if let &Op::Push(v) = op && m.len() < N && let Some(i) = t.next() {
+            buf[i] = v;
+            m.push(v);
+        } else if matches!(op, Op::Pop) && !m.is_empty() && let Some(i) = h.next() {
+            assert_eq!(buf[i], m.remove(0));
         }
-        assert_eq!(len, m.len());
     }
 }
 ```

@@ -1,5 +1,6 @@
 //! مدقّق دوال الزمن الثابت (`ct_eq*`, `ct_select*`, `ct_swap*`) وترويسات الهوية الخام في `FromRequestParts`.
 
+mod closure_ct;
 mod mac_verifier;
 mod scan_helpers;
 pub use mac_verifier::audit_mac_verifier_ct;
@@ -272,6 +273,34 @@ fn check_ct_fn(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_ct_item_fn(
+    ident: &syn::Ident,
+    attrs: &[Attribute],
+    block: &Block,
+    aliases: &HashMap<String, Vec<String>>,
+    imports: &CtImports,
+    ct_eq_count: usize,
+    constant_time_eq_count: usize,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let is_test = attrs_have_test_fn_attr(attrs);
+    check_ct_fn(
+        ident.to_string(),
+        ident.span().start().line,
+        is_test,
+        block,
+        aliases,
+        imports,
+        ct_eq_count,
+        constant_time_eq_count,
+        findings,
+    );
+    if !is_test {
+        closure_ct::check_ct_closures_in_block(block, aliases, imports, findings);
+    }
+}
+
 /// يدقّق دوال الزمن الثابت (`ct_eq*`, `constant_time_eq`, `ct_select*`, `ct_swap*`, `ct_lookup*`).
 #[must_use]
 pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
@@ -346,10 +375,9 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
         parsed,
         ItemWalkOptions::default(),
         &mut |item, ctx| match item {
-            Item::Fn(f) => check_ct_fn(
-                f.sig.ident.to_string(),
-                f.sig.ident.span().start().line,
-                attrs_have_test_fn_attr(&f.attrs),
+            Item::Fn(f) => check_ct_item_fn(
+                &f.sig.ident,
+                &f.attrs,
                 &f.block,
                 ctx.aliases,
                 &imports,
@@ -360,10 +388,9 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
             Item::Impl(imp) => {
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
-                        check_ct_fn(
-                            m.sig.ident.to_string(),
-                            m.sig.ident.span().start().line,
-                            attrs_have_test_fn_attr(&m.attrs),
+                        check_ct_item_fn(
+                            &m.sig.ident,
+                            &m.attrs,
                             &m.block,
                             ctx.aliases,
                             &imports,
@@ -379,10 +406,9 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                     if let TraitItem::Fn(m) = ti
                         && let Some(blk) = &m.default
                     {
-                        check_ct_fn(
-                            m.sig.ident.to_string(),
-                            m.sig.ident.span().start().line,
-                            attrs_have_test_fn_attr(&m.attrs),
+                        check_ct_item_fn(
+                            &m.sig.ident,
+                            &m.attrs,
                             blk,
                             ctx.aliases,
                             &imports,

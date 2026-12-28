@@ -5,8 +5,9 @@
 mod wave24_soundness;
 
 use ex_guard_audit::{
-    ParsedSource, audit_foreign_mod_ffi, audit_primitive_policy_enums, audit_safe_raw_ptr_write,
-    audit_ttl_store_hygiene, extract_symbol_index,
+    ParsedSource, audit_blocking_in_async, audit_constant_time_helpers, audit_discarded_audit_log,
+    audit_foreign_mod_ffi, audit_level11_slsa_gate, audit_primitive_policy_enums,
+    audit_safe_raw_ptr_write, audit_ttl_store_hygiene, extract_symbol_index,
 };
 
 #[test]
@@ -362,4 +363,141 @@ fn safe_raw_ptr_write_catches_aliases_imports_paren_deref_and_replace_swap() {
     "#;
     let parsed_ok = ParsedSource::parse(ok_src).expect("parse");
     assert!(audit_safe_raw_ptr_write(&parsed_ok, true).is_empty());
+}
+
+#[test]
+fn closure_bound_naive_xor_fold_ct_eq_is_flagged() {
+    let src = r#"
+fn verify_token(a: &[u8], b: &[u8]) -> bool {
+    let ct_eq = |x: &[u8], y: &[u8]| -> bool {
+        x.len() == y.len()
+            && x.iter().zip(y).fold(0u8, |acc, (l, r)| acc | (l ^ r)) == 0
+    };
+    ct_eq(a, b)
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_constant_time_helpers(&parsed);
+    assert!(
+        findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
+        "expected closure-bound ct_eq to be flagged, got: {findings:?}"
+    );
+}
+
+#[test]
+fn closure_bound_ct_eq_with_black_box_passes() {
+    let src = r#"
+use std::hint::black_box;
+fn verify_token(a: &[u8], b: &[u8]) -> bool {
+    let ct_eq = |x: &[u8], y: &[u8]| -> bool {
+        x.len() == y.len()
+            && black_box(x.iter().zip(y).fold(0u8, |acc, (l, r)| acc | black_box(l ^ r))) == 0
+    };
+    ct_eq(a, b)
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_constant_time_helpers(&parsed);
+    assert!(
+        findings.is_empty(),
+        "hardened closure ct_eq should pass, got: {findings:?}"
+    );
+}
+
+#[test]
+fn public_slsa_verify_with_caller_key_slice_is_flagged() {
+    let src = r#"
+pub fn verify_slsa(digest: &str, sig: &[u8], key: &[u8]) -> bool {
+    let _ = (digest, sig, key);
+    true
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_level11_slsa_gate(&parsed, true);
+    assert!(
+        findings.iter().any(|f| f.kind == "slsa_caller_key"),
+        "expected public SLSA verify with caller key: &[u8] to be flagged, got: {findings:?}"
+    );
+}
+
+#[test]
+fn private_slsa_helper_with_key_slice_is_allowed() {
+    let src = r#"
+fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a str, &'static str> {
+    let _ = (key, body, tag);
+    Ok("ok")
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_level11_slsa_gate(&parsed, true);
+    assert!(
+        !findings.iter().any(|f| f.kind == "slsa_caller_key"),
+        "private helper should not trigger slsa_caller_key, got: {findings:?}"
+    );
+}
+
+#[test]
+fn blocking_std_fs_open_options_in_async_fn_is_flagged() {
+    let cases = [
+        r#"
+async fn write_log() {
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open("audit.log");
+}
+"#,
+        r#"
+use std::fs::OpenOptions;
+async fn write_log() {
+    let _ = OpenOptions::new().create(true).write(true).open("audit.log");
+}
+"#,
+        r#"
+use std::fs::OpenOptions;
+async fn write_log() {
+    let mut opts: OpenOptions = Default::default();
+    let _ = opts.create(true).open("audit.log");
+}
+"#,
+        r#"
+async fn write_log() {
+    let _ = <std::fs::OpenOptions as Default>::default().open("audit.log");
+}
+"#,
+    ];
+    for (idx, src) in cases.iter().enumerate() {
+        let parsed = ParsedSource::parse(src).expect("valid rust");
+        let findings = audit_blocking_in_async(&parsed, true);
+        assert!(
+            findings.iter().any(|f| f.kind == "blocking_in_async"),
+            "case {idx} should flag std::fs::OpenOptions in async fn, got: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn discarded_append_audit_log_in_prod_is_flagged_and_propagated_passes() {
+    let bad = r#"
+async fn delete_user(state: &AppState) -> Result<(), Error> {
+    let _ = state.append_audit_log("delete_user").await;
+    Ok(())
+}
+"#;
+    let parsed_bad = ParsedSource::parse(bad).expect("valid rust");
+    let findings_bad = audit_discarded_audit_log(&parsed_bad, true);
+    assert!(
+        findings_bad.iter().any(|f| f.kind == "discarded_audit_log"),
+        "expected let _ = ...append_audit_log(...) to be flagged, got: {findings_bad:?}"
+    );
+
+    let good = r#"
+async fn delete_user(state: &AppState) -> Result<(), Error> {
+    state.append_audit_log("delete_user").await?;
+    Ok(())
+}
+"#;
+    let parsed_good = ParsedSource::parse(good).expect("valid rust");
+    let findings_good = audit_discarded_audit_log(&parsed_good, true);
+    assert!(
+        findings_good.is_empty(),
+        "propagated append_audit_log should pass, got: {findings_good:?}"
+    );
 }

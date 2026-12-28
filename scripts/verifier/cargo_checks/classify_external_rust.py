@@ -129,6 +129,8 @@ def classify_external_rust_block(
     if sym_idx.parse_ok:
         if any(fn.is_test for fn in sym_idx.functions):
             return "test"
+        if re.search(r"\bproptest!\s*\{", masked) and re.search(r"#\s*\[\s*test\s*\]", masked):
+            return "test"
         if any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
             return "bin"
         if any(fn.is_proc_macro for fn in sym_idx.functions):

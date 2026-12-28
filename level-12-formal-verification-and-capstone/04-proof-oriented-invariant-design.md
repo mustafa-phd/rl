@@ -256,7 +256,7 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 ```rust
 mod quota {
     #[derive(Debug, PartialEq)]
-    pub struct NonZeroQuota(u64); // القيمة > 0
+    pub struct NonZeroQuota(u64);
     impl NonZeroQuota {
         pub fn new(v: u64) -> Option<Self> {
             (v > 0).then_some(Self(v))

@@ -351,8 +351,7 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
     tp.load()?;
     tp.attach("sched", "sched_process_exec")?;
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("missing")?)?;
-    while let Some(item) = ring.next() {
-        if item.len() < 8 { continue; }
+    for item in std::iter::from_fn(|| ring.next()).filter(|i| i.len() >= 8) {
         let pid = u32::from_ne_bytes(item[0..4].try_into()?);
         let tid = u32::from_ne_bytes(item[4..8].try_into()?);
         eprintln!("EXEC pid={pid} tid={tid}");

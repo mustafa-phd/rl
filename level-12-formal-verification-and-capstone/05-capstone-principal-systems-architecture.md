@@ -320,14 +320,14 @@ println!("late={late_submit:?}, drained={buffered}");
 <details>
 <summary>الحل المقترح</summary>
 
-### الخطوة 1: ختم حالات الأمر داخل `mod capstone_gate`
+### الخطوة 1: ختم حالات الأمر داخل `mod capstone_states`
 
-نبدأ بتعريف وحدة `pub mod capstone_gate` تحت `#![no_std]` و `#![forbid(unsafe_code)]` مع سمة مختومة عبر `mod sealed`، بحيث يستحيل على أي وحدة خارجية اختراع حالة ثالثة أو بناء `Pending(())` و `Authorized(())` من خارج البوابة:
+نبدأ بتعريف وحدة `pub mod capstone_states` تحت `#![no_std]` و `#![forbid(unsafe_code)]` مع سمة مختومة عبر `mod sealed`، بحيث يستحيل على أي وحدة خارجية اختراع حالة ثالثة أو بناء `Pending(())` و `Authorized(())` من خارج البوابة:
 
 ```rust
 #![no_std]
 #![forbid(unsafe_code)]
-pub mod capstone_gate {
+pub mod capstone_states {
     mod sealed {
         pub trait Sealed {}
     }
@@ -341,16 +341,16 @@ pub mod capstone_gate {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` والسمة `State` دائرة الحالات المسموحة على `Pending(())` و `Authorized(())` فقط داخل `pub mod capstone_gate`.
+1. تُغلق `mod sealed` والسمة `State` دائرة الحالات المسموحة على `Pending(())` و `Authorized(())` فقط داخل `pub mod capstone_states`.
 2. يمنع الحقل الخاص `()` في كل حالة أي كود خارجي من إنشاء قيمة حالة جديدة أو تمرير نوع مزيَّف.
 
 ### الخطوة 2: ربط `(seq, amt)` داخل `Order<S>` وإثبات انعدام كلفة العلامة
 
-داخل الوحدة `capstone_gate` نفسها نعرّف `Order<S: State>` بحقلَين خاصَّين `seq: u64` و `amt: u32` إلى جانب علامة الحالة `PhantomData<fn() -> S>` المحمية بـ `mod sealed`:
+داخل وحدة `capstone_order` نعرّف `Order<S: State>` بحقلَين خاصَّين `seq: u64` و `amt: u32` إلى جانب علامة الحالة `PhantomData<fn() -> S>` المحمية بـ `mod sealed`:
 
 ```rust
-// [خارجي: يُضاف داخل وحدة capstone_gate أعلاه]
-pub mod capstone_gate {
+// [خارجي: تمهيد لتعريف Order داخل وحدة capstone_gate الموحَّدة]
+pub mod capstone_order {
     mod sealed {
         pub trait Sealed {}
     }
@@ -365,7 +365,7 @@ pub mod capstone_gate {
 
 **شرح خطوةً بخطوة:**
 1. يربط `Order<S: State>` الحقلَين الخاصَّين `seq` و `amt` بعلامة الحالة `PhantomData<fn() -> S>` داخل الوحدة، فتُحفظ الحمولة المصادَق عليها داخل بطاقة التفويض نفسها.
-2. لأن الحقول خاصة داخل `mod capstone_gate`، يستحيل خارجيًا بناء `Order<Authorized>` أو تعديل `seq` أو `amt`.
+2. لأن الحقول خاصة داخل `mod capstone_order`، يستحيل خارجيًا بناء `Order<Authorized>` أو تعديل `seq` أو `amt`.
 
 ولأن `Order<Authorized>` يحمل الحمولة نفسها، لم يعد بحجم `0` بايت؛ بل نُثبت وقت الترجمة داخل `pub mod capstone_gate` المحمية بـ `mod sealed` أن علامة الحالة لا تضيف أي بايت إضافي مقارنةً بـ `Order<Pending>`:
 

@@ -316,13 +316,14 @@ class TestLevel02PedagogyTable(unittest.TestCase):
             "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
             "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
         ):
-            opening_ok = (
+            opening_bad = (
                 "# L2\n\n```rust\nfn main() {\n    let a = 1;\n    let b = 2;\n"
                 "    let c = a + b;\n    println!(\"{c}\");\n}\n```\n"
             )
-            self.assertEqual(self._run(rel, opening_ok), [])
+            opening_errs = self._run(rel, opening_bad)
+            self.assertTrue(any("wraps code in `fn main()`" in e for e in opening_errs), opening_errs)
             mid_bad = (
-                opening_ok
+                "# L2\n\n```rust\nlet a = 1;\nprintln!(\"{a}\");\n```\n"
                 + "\n## مفهوم\n\n```rust\nfn main() {\n    let x = 1;\n"
                 + "    let y = x + 1;\n    println!(\"{y}\");\n}\n```\n"
             )

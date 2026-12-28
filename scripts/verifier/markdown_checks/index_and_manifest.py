@@ -376,7 +376,11 @@ def verify_bibliography_parity(
                             f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
                         )
                     norm_url = normalize_source_url(raw_url)
-                    if has_sources_file and norm_url not in bib_urls:
+                    if (
+                        has_sources_file
+                        and is_numbered_level_lesson_path(pathlib.Path(rel))
+                        and norm_url not in bib_urls
+                    ):
                         errors.append(
                             f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
                             f"'{raw_url}' is missing from مصادر.txt"

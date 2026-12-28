@@ -26,6 +26,49 @@ from .markdown_bold_delimiters import (
 )
 
 
+_E0599_METHOD_CALL_RE = re.compile(r"\.\s*([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(")
+_E0599_STDLIB_METHODS: frozenset[str] = frozenset(
+    {
+        "insert", "poll", "as_mut", "as_ref", "clone", "unwrap", "expect", "len", "is_empty",
+        "push", "pop", "get", "get_mut", "iter", "iter_mut", "into_iter", "read", "write",
+        "send", "recv", "lock", "try_lock", "borrow", "borrow_mut", "to_string", "parse",
+        "sort", "dedup", "contains", "remove", "clear", "drain", "extend", "collect", "map",
+        "filter", "fold", "find", "any", "all", "count", "sum", "next", "peek", "into", "from",
+        "as_bytes", "as_str", "as_slice", "as_ptr", "as_mut_ptr", "to_owned", "to_vec",
+        "chars", "bytes", "lines", "split", "trim", "starts_with", "ends_with", "replace",
+        "is_some", "is_none", "is_ok", "is_err", "ok", "err", "unwrap_or", "unwrap_or_default",
+    }
+)
+
+
+def _check_non_tautological_e0599_block(
+    rel: str,
+    block: CodeBlock,
+    errors: List[str],
+) -> None:
+    """Ensure `E0599` Near-Miss blocks calling a custom method actually define that method
+    on another type/state or trait in the snippet rather than failing tautologically."""
+    masked = lex_rust2024_via_audit(block.body).masked_code
+    raw_lines = block.body.splitlines()
+    masked_lines = masked.splitlines()
+    target_methods: List[str] = []
+    for raw_ln, masked_ln in zip(raw_lines, masked_lines):
+        if "E0599" in raw_ln or "❌" in raw_ln:
+            target_methods.extend(_E0599_METHOD_CALL_RE.findall(masked_ln))
+    if not target_methods:
+        target_methods = _E0599_METHOD_CALL_RE.findall(masked)
+    custom_methods = [m for m in target_methods if m not in _E0599_STDLIB_METHODS]
+    if not custom_methods:
+        return
+    defined_fns = set(re.findall(r"\bfn\s+([a-z_][a-z0-9_]*)\b", masked))
+    if not any(m in defined_fns for m in custom_methods):
+        errors.append(
+            f"{rel}:{block.line_no}: lesson-governance lint: `E0599` Near-Miss block calls "
+            f"custom method(s) {sorted(set(custom_methods))} that are not defined on any "
+            "type, state, or trait in the snippet (tautological E0599)"
+        )
+
+
 def verify_lesson_code_block_governance(
     md_file: pathlib.Path,
     text: str,
@@ -97,6 +140,8 @@ def verify_lesson_code_block_governance(
                     "must pin an explicit E#### error code (e.g. ```rust,compile_fail,E0308) "
                     "or declare `<!-- verify: uncoded-compile-fail -->` immediately above the fence"
                 )
+            elif "E0599" in expected_codes:
+                _check_non_tautological_e0599_block(rel, block, errors)
 
 
 _EXTERNAL_RUST_KEYWORDS: frozenset[str] = frozenset(

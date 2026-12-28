@@ -42,8 +42,8 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::shared::last_type_ident;
 pub use extra_guards::{
-    audit_app_state_and_order_by, audit_primitive_policy_enums, audit_prod_panics,
-    audit_stack_buf_zeroize, audit_ttl_store_hygiene,
+    audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
+    audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
 pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,

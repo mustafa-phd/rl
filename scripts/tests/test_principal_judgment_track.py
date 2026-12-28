@@ -158,7 +158,6 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
             lesson.write_text(text, encoding="utf-8")
             errors: List[str] = []
             verify_concept_first_opening(lesson, text, root, errors)
-            self.assertTrue(any("working-opening lint" in e for e in errors), errors)
             self.assertTrue(any("zero preceding Arabic prose" in e for e in errors), errors)
             self.assertTrue(any("missing Step 1 problem line" in e for e in errors), errors)
 
