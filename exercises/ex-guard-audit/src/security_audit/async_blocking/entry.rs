@@ -6,7 +6,7 @@ use syn::{Block, ImplItem, Item};
 use super::scanner::scan_block_stmts_blocking;
 use super::{
     AsyncBlockingScope, BlockingSignals, attrs_have_cfg_test, block_has_local_use,
-    item_has_cfg_test, scope_for_block, scope_for_items,
+    item_has_cfg_test, populate_scope_for_block, populate_scope_for_items,
 };
 use crate::security_audit::SecurityAuditFinding;
 
@@ -38,29 +38,37 @@ pub(super) fn emit_blocking_findings(
 pub(super) fn audit_fn_body_blocking(
     sig: &syn::Signature,
     block: &Block,
-    enclosing_scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let local_scope;
-    let fn_scope = if block_has_local_use(block) {
-        local_scope = scope_for_block(block, enclosing_scope);
-        &local_scope
-    } else {
-        enclosing_scope
-    };
     let name = sig.ident.to_string();
     let is_async = sig.asyncness.is_some();
     let mut signals = BlockingSignals::default();
-    scan_block_stmts_blocking(
-        block,
-        is_async,
-        &name,
-        fn_scope,
-        skip_cfg_test,
-        &mut signals,
-        findings,
-    );
+    if block_has_local_use(block) {
+        scope.in_scope(|local| {
+            populate_scope_for_block(block, local);
+            scan_block_stmts_blocking(
+                block,
+                is_async,
+                &name,
+                local,
+                skip_cfg_test,
+                &mut signals,
+                findings,
+            );
+        });
+    } else {
+        scan_block_stmts_blocking(
+            block,
+            is_async,
+            &name,
+            scope,
+            skip_cfg_test,
+            &mut signals,
+            findings,
+        );
+    }
     if is_async {
         emit_blocking_findings(&name, sig.ident.span().start().line, &signals, findings);
     }
@@ -69,58 +77,67 @@ pub(super) fn audit_fn_body_blocking(
 pub(super) fn audit_items_blocking_in_async(
     items: &[Item],
     skip_cfg_test: bool,
-    enclosing_scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     inherit_enclosing: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let local_scope;
-    let scope = if inherit_enclosing
-        || !items.iter().any(|it| {
+    let needs_scope = !inherit_enclosing
+        && items.iter().any(|it| {
             !(skip_cfg_test && item_has_cfg_test(it)) && matches!(it, Item::Use(_) | Item::Fn(_))
-        }) {
-        enclosing_scope
-    } else {
-        local_scope = scope_for_items(items, skip_cfg_test, enclosing_scope);
-        &local_scope
+        });
+    let mut run_items = |active: &mut AsyncBlockingScope| {
+        for item in items {
+            if skip_cfg_test && item_has_cfg_test(item) {
+                continue;
+            }
+            match item {
+                Item::Fn(f) => {
+                    audit_fn_body_blocking(&f.sig, &f.block, active, skip_cfg_test, findings);
+                }
+                Item::Impl(imp) => {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(m) = ii {
+                            if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
+                                continue;
+                            }
+                            audit_fn_body_blocking(
+                                &m.sig,
+                                &m.block,
+                                active,
+                                skip_cfg_test,
+                                findings,
+                            );
+                        }
+                    }
+                }
+                Item::Trait(tr) => {
+                    for ti in &tr.items {
+                        if let syn::TraitItem::Fn(m) = ti
+                            && let Some(blk) = &m.default
+                        {
+                            if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
+                                continue;
+                            }
+                            audit_fn_body_blocking(&m.sig, blk, active, skip_cfg_test, findings);
+                        }
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some((_, inner)) = &m.content {
+                        audit_items_blocking_in_async(inner, skip_cfg_test, active, false, findings);
+                    }
+                }
+                _ => {}
+            }
+        }
     };
-
-    for item in items {
-        if skip_cfg_test && item_has_cfg_test(item) {
-            continue;
-        }
-        match item {
-            Item::Fn(f) => {
-                audit_fn_body_blocking(&f.sig, &f.block, scope, skip_cfg_test, findings);
-            }
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
-                        audit_fn_body_blocking(&m.sig, &m.block, scope, skip_cfg_test, findings);
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let syn::TraitItem::Fn(m) = ti
-                        && let Some(blk) = &m.default
-                    {
-                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
-                        audit_fn_body_blocking(&m.sig, blk, scope, skip_cfg_test, findings);
-                    }
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    audit_items_blocking_in_async(inner, skip_cfg_test, scope, false, findings);
-                }
-            }
-            _ => {}
-        }
+    if needs_scope {
+        scope.in_scope(|local| {
+            populate_scope_for_items(items, skip_cfg_test, local);
+            run_items(local);
+        });
+    } else {
+        run_items(scope);
     }
 }
 
@@ -131,11 +148,11 @@ pub fn audit_blocking_in_async(
     skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let root_scope = AsyncBlockingScope::default();
+    let mut root_scope = AsyncBlockingScope::default();
     audit_items_blocking_in_async(
         &parsed.file().items,
         skip_cfg_test,
-        &root_scope,
+        &mut root_scope,
         false,
         &mut findings,
     );

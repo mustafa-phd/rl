@@ -16,7 +16,7 @@ fn path_contains_unsafe_bare_fn(
     path: &syn::Path,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     path.segments.iter().any(|s| match &s.arguments {
         syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|a| match a {
@@ -42,7 +42,7 @@ fn bound_contains_unsafe_bare_fn(
     bound: &syn::TypeParamBound,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     matches!(
         bound,
@@ -55,7 +55,7 @@ fn type_contains_unsafe_bare_fn(
     ty: &syn::Type,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     if let Some((alias, def_mod, target)) =
         resolver.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)

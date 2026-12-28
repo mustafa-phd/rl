@@ -1,5 +1,8 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
+use super::order_by::{
+    collect_local_use_aliases_from_tree, format_macro_has_order_by_interpolation, macro_is_format,
+};
 use super::policy_ttl::audit_policy_bool_and_issuer_expect;
 use super::raw_secret::RawSecretTypeIndex;
 use super::*;
@@ -7,112 +10,6 @@ use ex_ast_core::ast::{
     ItemWalkOptions, alias_resolves_to, collect_alias_candidates, walk_expanded_items,
 };
 use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
-
-fn macro_is_format(
-    mac: &syn::Macro,
-    aliases: &std::collections::HashMap<String, Vec<String>>,
-    local_aliases: Option<&std::collections::HashMap<String, Vec<String>>>,
-) -> bool {
-    let Some(last) = mac.path.segments.last() else {
-        return false;
-    };
-    let name = strip_raw_ident(&last.ident);
-    if name == "format" {
-        return true;
-    }
-    if mac.path.segments.len() != 1 {
-        return false;
-    }
-    if alias_resolves_to(&name, "format", aliases) {
-        return true;
-    }
-    let Some(local) = local_aliases else {
-        return false;
-    };
-    alias_resolves_to(&name, "format", local)
-        || collect_alias_candidates(&name, local)
-            .into_iter()
-            .any(|cand| cand != name.as_str() && alias_resolves_to(cand, "format", aliases))
-}
-
-fn collect_local_use_aliases_from_tree(
-    tree: &syn::UseTree,
-    prefix: &mut Vec<String>,
-    out: &mut Option<std::collections::HashMap<String, Vec<String>>>,
-) {
-    match tree {
-        syn::UseTree::Path(p) => {
-            prefix.push(strip_raw_ident(&p.ident));
-            collect_local_use_aliases_from_tree(&p.tree, prefix, out);
-            prefix.pop();
-        }
-        syn::UseTree::Group(g) => {
-            for item in &g.items {
-                collect_local_use_aliases_from_tree(item, prefix, out);
-            }
-        }
-        syn::UseTree::Rename(r) if r.rename != "_" => {
-            prefix.push(strip_raw_ident(&r.ident));
-            let full = prefix.join("::");
-            prefix.pop();
-            out.get_or_insert_with(std::collections::HashMap::new)
-                .entry(strip_raw_ident(&r.rename))
-                .or_default()
-                .push(full);
-        }
-        _ => {}
-    }
-}
-
-fn contains_order_by_ws(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    for (i, _) in s.char_indices() {
-        if i + 5 > bytes.len() {
-            break;
-        }
-        if bytes[i..i + 5].eq_ignore_ascii_case(b"ORDER") {
-            let rest = &s[i + 5..];
-            let trimmed = rest.trim_start();
-            if trimmed.len() < rest.len()
-                && trimmed.len() >= 2
-                && trimmed.as_bytes()[..2].eq_ignore_ascii_case(b"BY")
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::TokenStream) -> bool {
-    fn scan(stream: &proc_macro2::TokenStream, has_order_by: &mut bool, has_brace: &mut bool) {
-        for tt in stream.clone() {
-            match tt {
-                proc_macro2::TokenTree::Literal(lit) => {
-                    if let Ok(ls) =
-                        syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-                    {
-                        let val = ls.value();
-                        *has_brace |= val.contains('{');
-                        *has_order_by |= contains_order_by_ws(&val);
-                    }
-                }
-                proc_macro2::TokenTree::Group(g) => scan(&g.stream(), has_order_by, has_brace),
-                _ => {}
-            }
-            if *has_order_by && *has_brace {
-                return;
-            }
-        }
-    }
-    let (mut has_order_by, mut has_brace) = (false, false);
-    scan(tokens, &mut has_order_by, &mut has_brace);
-    if has_order_by && has_brace {
-        return true;
-    }
-    let raw = tokens.to_string();
-    contains_order_by_ws(&raw) && raw.contains('{')
-}
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]

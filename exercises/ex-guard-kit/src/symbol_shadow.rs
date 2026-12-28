@@ -1,55 +1,37 @@
 //! فاحص تظليل الرموز (MMIO / zeroize) بالتدفق المباشر لتيار الرموز مع كشف التظليل
 //! عبر الماكرو المُعامَل (`macro_rules! def { ($n:ident) => { fn $n() {} }; }`).
 
-use proc_macro2::{TokenStream, TokenTree};
+use std::ops::ControlFlow;
+
+use proc_macro2::TokenStream;
+use syn::buffer::Cursor;
 use syn::{Item, UseTree};
 
 use crate::ParsedSource;
-use ex_ast_core::ast::{FnBody, attrs_is_false_in_prod, ident_eq, ident_name, visit_prod_items};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PrevToken {
-    None,
-    ItemKw,
-    AsKw,
-}
+use ex_ast_core::ast::{
+    FnBody, attrs_is_false_in_prod, ident_eq, ident_name, visit_prod_items,
+    walk_macro_cursor_tokens, walk_token_stream_cursor,
+};
 
 fn is_item_decl_kw(ident: &proc_macro2::Ident) -> bool {
     ident == "fn" || ident == "struct" || ident == "const" || ident == "static" || ident == "type"
 }
 
-/// يفحص تيار رموز بالتدفق المباشر (O(1) ذاكرة إضافية لكل مستوى تداخل) دون تخصيص `Vec<TokenTree>`
+fn cursor_emits_shadow_item(cursor: Cursor<'_>, symbols: &[&str]) -> ControlFlow<()> {
+    if let Some((id, next)) = cursor.ident()
+        && (is_item_decl_kw(&id) || id == "as")
+        && let Some((target, _)) = next.ident()
+        && symbols.iter().any(|&sym| ident_eq(&target, sym))
+    {
+        return ControlFlow::Break(());
+    }
+    ControlFlow::Continue(())
+}
+
+/// يفحص تيار رموز بالتدفق المباشر عبر مؤشّر `syn::buffer::Cursor` دون تخصيص `Vec<TokenTree>`
 /// لكشف إعلان عنصر (`fn`/`struct`/`const`/`static`/`type`) أو إعادة تسمية (`as <sym>`) يظلّل أحد الرموز.
 pub(crate) fn stream_emits_shadow_item(tokens: TokenStream, symbols: &[&str]) -> bool {
-    let mut prev = PrevToken::None;
-    for tt in tokens {
-        match tt {
-            TokenTree::Group(g) => {
-                if stream_emits_shadow_item(g.stream(), symbols) {
-                    return true;
-                }
-                prev = PrevToken::None;
-            }
-            TokenTree::Ident(id) => {
-                if matches!(prev, PrevToken::ItemKw | PrevToken::AsKw)
-                    && symbols.iter().any(|&sym| ident_eq(&id, sym))
-                {
-                    return true;
-                }
-                if is_item_decl_kw(&id) {
-                    prev = PrevToken::ItemKw;
-                } else if id == "as" {
-                    prev = PrevToken::AsKw;
-                } else {
-                    prev = PrevToken::None;
-                }
-            }
-            TokenTree::Punct(_) | TokenTree::Literal(_) => {
-                prev = PrevToken::None;
-            }
-        }
-    }
-    false
+    walk_token_stream_cursor(tokens, |cursor| cursor_emits_shadow_item(cursor, symbols)).is_break()
 }
 
 /// يفحص وجود تظليل عبر `struct` أو متغير `enum` أو `macro_rules!` أو استدعاء ماكرو مُعامَل
@@ -83,8 +65,10 @@ pub(crate) fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[
                     return;
                 }
                 // فحص رموز استدعاء/تعريف الماكرو بالتدفق المباشر
-                if !mac.mac.tokens.is_empty()
-                    && stream_emits_shadow_item(mac.mac.tokens.clone(), symbols)
+                if walk_macro_cursor_tokens(&mac.mac, |cursor| {
+                    cursor_emits_shadow_item(cursor, symbols)
+                })
+                .is_break()
                 {
                     found = true;
                     return;

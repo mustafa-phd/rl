@@ -329,6 +329,57 @@ pub(super) fn try_parse_fallback_as_cast(
     None
 }
 
+/// يمشي عبر جميع الرموز داخل `syn::buffer::Cursor` بالتدفق المباشر (بما في ذلك المجموعات المتداخلة)
+/// دون تخصيص `Vec<TokenTree>` مع دعم الإيقاف المبكر عبر [`ControlFlow`].
+pub fn walk_cursor_tokens<B>(
+    mut cursor: syn::buffer::Cursor<'_>,
+    visitor: &mut impl FnMut(syn::buffer::Cursor<'_>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    while !cursor.eof() {
+        visitor(cursor)?;
+        if let Some((inner, _, _, next)) = cursor.any_group() {
+            walk_cursor_tokens(inner, visitor)?;
+            cursor = next;
+        } else if let Some((_, next)) = cursor.token_tree() {
+            cursor = next;
+        } else {
+            break;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// يمسح جسم `&syn::Macro` بالتدفق المباشر عبر `syn::buffer::Cursor` دون تخصيص `Vec<TokenTree>`
+/// أو استنساخ `mac.tokens` مع دعم الإيقاف المبكر عبر [`ControlFlow`].
+pub fn walk_macro_cursor_tokens<B>(
+    mac: &syn::Macro,
+    mut visitor: impl FnMut(syn::buffer::Cursor<'_>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    if mac.tokens.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    let mut flow = ControlFlow::Continue(());
+    let _ = mac.parse_body_with(|input: ParseStream<'_>| {
+        input.step(|cursor| {
+            flow = walk_cursor_tokens(*cursor, &mut visitor);
+            Ok(((), syn::buffer::Cursor::empty()))
+        })
+    });
+    flow
+}
+
+/// يمسح `TokenStream` مملوكًا بالتدفق المباشر عبر `syn::buffer::Cursor` مع الإيقاف المبكر.
+pub fn walk_token_stream_cursor<B>(
+    tokens: TokenStream,
+    mut visitor: impl FnMut(syn::buffer::Cursor<'_>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    if tokens.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    let buf = syn::buffer::TokenBuffer::new2(tokens);
+    walk_cursor_tokens(buf.begin(), &mut visitor)
+}
+
 fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {
     match tt {
         TokenTree::Ident(id) => id == expected,

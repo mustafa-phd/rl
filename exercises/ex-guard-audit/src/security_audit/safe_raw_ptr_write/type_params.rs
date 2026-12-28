@@ -9,7 +9,7 @@ use syn::{FnArg, GenericArgument, PathArguments, ReturnType, Type, TypeParamBoun
 fn bound_contains_raw_ptr(
     bound: &TypeParamBound,
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     let TypeParamBound::Trait(tb) = bound else {
         return false;
@@ -36,7 +36,7 @@ fn bound_contains_raw_ptr(
 fn type_contains_raw_ptr(
     ty: &Type,
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
         Type::Ptr(_) => true,

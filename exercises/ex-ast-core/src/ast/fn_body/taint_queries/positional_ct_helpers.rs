@@ -1,12 +1,12 @@
 //! مساعدات تحليل التراكم البتّي الموضعي وفحص معاملات `ct_eq` الملوّثة.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use syn::{BinOp, Block, Expr, Pat, ReturnType, Signature, Stmt, Type};
 
 use super::unwrap_transparent_expr;
 use crate::ast::{
-    ConstBoolScope, ConstVal, ParsedSource, collect_alias_candidates, collect_pat_idents,
+    ConstBoolScope, ConstVal, ParsedSource, ScopeStack, collect_alias_candidates,
     expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
     ident_name,
 };
@@ -40,7 +40,8 @@ impl<'a> AccumContext<'a> {
 }
 
 pub(super) struct TaintScopes {
-    frames: Vec<HashMap<String, bool>>,
+    stack: ScopeStack<bool>,
+    marks: Vec<usize>,
 }
 
 impl TaintScopes {
@@ -49,55 +50,42 @@ impl TaintScopes {
     }
 
     pub(super) fn new_many(seeds: &[&str]) -> Self {
-        let mut root = HashMap::new();
+        let mut stack = ScopeStack::new();
         for &seed in seeds {
             let normalized = seed.strip_prefix("r#").unwrap_or(seed);
-            root.insert(normalized.to_string(), true);
+            stack.bind(normalized.to_string(), true);
         }
-        Self { frames: vec![root] }
+        Self {
+            stack,
+            marks: Vec::new(),
+        }
     }
 
     pub(super) fn push(&mut self) {
-        self.frames.push(HashMap::new());
+        let mark = self.stack.enter_scope();
+        self.marks.push(mark);
     }
 
     pub(super) fn pop(&mut self) {
-        if self.frames.len() > 1 {
-            self.frames.pop();
+        if let Some(mark) = self.marks.pop() {
+            self.stack.leave_scope(mark);
         }
     }
 
     pub(super) fn set(&mut self, name: String, tainted: bool) {
-        if let Some(top) = self.frames.last_mut() {
-            top.insert(name, tainted);
-        }
+        self.stack.bind(name, tainted);
     }
 
     pub(super) fn update_existing(&mut self, name: &str, tainted: bool) {
-        for frame in self.frames.iter_mut().rev() {
-            if let Some(slot) = frame.get_mut(name) {
-                *slot = tainted;
-                return;
-            }
-        }
-        self.set(name.to_string(), tainted);
+        self.stack.update_existing_or_bind(name, tainted);
     }
 
     pub(super) fn is_tainted(&self, name: &str) -> bool {
-        for frame in self.frames.iter().rev() {
-            if let Some(&val) = frame.get(name) {
-                return val;
-            }
-        }
-        false
+        self.stack.is_str_active(name)
     }
 
     pub(super) fn bind_pat(&mut self, pat: &Pat, tainted: bool) {
-        let mut idents = Vec::new();
-        collect_pat_idents(pat, &mut idents);
-        for id in idents {
-            self.set(id, tainted);
-        }
+        self.stack.bind_pat(pat, tainted);
     }
 }
 

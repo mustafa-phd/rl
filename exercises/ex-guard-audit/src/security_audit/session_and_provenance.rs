@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use ex_ast_core::ast::{
     ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Fields, FnArg, Item, Visibility};
 
@@ -13,7 +13,7 @@ use super::SecurityAuditFinding;
 use super::helpers::{
     audit_session_and_actor_impl, is_auth_fn_name, is_auth_transition_fn_name,
     is_scope_authz_fn_name, matches_expected_secret_suffix, pat_simple_ident,
-    type_is_ident_resolved, type_is_refcell_vec_string, type_is_string_slice_or_vec,
+    type_is_ident_in_scope, type_is_refcell_vec_string, type_is_string_slice_or_vec,
     type_mentions_any_ident, visit_all_fn_sigs_with_cfg, visit_impls_with_cfg,
     visit_structs_with_cfg,
 };
@@ -86,54 +86,74 @@ const AUTH_DOMAIN_PREFIXES: &[&str] = &[
 fn type_mentions_auth_domain(
     ty: &syn::Type,
     aliases: &std::collections::HashMap<String, Vec<String>>,
+    resolver: &LocalTypeResolver<'_>,
+    mod_path: &[String],
 ) -> bool {
-    if type_mentions_any_ident(ty, AUTH_DOMAIN_TYPES, aliases) {
-        return true;
+    fn walk(
+        ty: &syn::Type,
+        aliases: &std::collections::HashMap<String, Vec<String>>,
+        resolver: &LocalTypeResolver<'_>,
+        mod_path: &[String],
+        visiting: &mut HashSet<usize>,
+    ) -> bool {
+        resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, v| {
+            if type_mentions_any_ident(inner, AUTH_DOMAIN_TYPES, aliases) {
+                return true;
+            }
+            match inner {
+                syn::Type::Reference(r) => walk(&r.elem, aliases, resolver, mod_path, v),
+                syn::Type::Slice(s) => walk(&s.elem, aliases, resolver, mod_path, v),
+                syn::Type::Tuple(t) => t
+                    .elems
+                    .iter()
+                    .any(|e| walk(e, aliases, resolver, mod_path, v)),
+                syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+                    let id = strip_raw_ident(&seg.ident);
+                    AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
+                        || matches!(
+                            &seg.arguments,
+                            syn::PathArguments::AngleBracketed(ab)
+                                if ab.args.iter().any(|a| matches!(
+                                    a,
+                                    syn::GenericArgument::Type(arg_ty)
+                                        if walk(arg_ty, aliases, resolver, mod_path, v)
+                                ))
+                        )
+                }),
+                _ => false,
+            }
+        })
     }
-    match ty {
-        syn::Type::Group(g) => type_mentions_auth_domain(&g.elem, aliases),
-        syn::Type::Paren(p) => type_mentions_auth_domain(&p.elem, aliases),
-        syn::Type::Reference(r) => type_mentions_auth_domain(&r.elem, aliases),
-        syn::Type::Slice(s) => type_mentions_auth_domain(&s.elem, aliases),
-        syn::Type::Tuple(t) => t
-            .elems
-            .iter()
-            .any(|e| type_mentions_auth_domain(e, aliases)),
-        syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            let id = strip_raw_ident(&seg.ident);
-            AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
-                || matches!(
-                    &seg.arguments,
-                    syn::PathArguments::AngleBracketed(ab)
-                        if ab.args.iter().any(|a| matches!(
-                            a,
-                            syn::GenericArgument::Type(inner)
-                                if type_mentions_auth_domain(inner, aliases)
-                        ))
-                )
-        }),
-        _ => false,
-    }
+    walk(ty, aliases, resolver, mod_path, &mut HashSet::new())
 }
 
 fn sig_returns_decision_or_auth(
     sig: &syn::Signature,
     aliases: &std::collections::HashMap<String, Vec<String>>,
+    resolver: &LocalTypeResolver<'_>,
+    mod_path: &[String],
 ) -> bool {
     let syn::ReturnType::Type(_, ret_ty) = &sig.output else {
         return false;
     };
-    type_is_ident_resolved(ret_ty, "bool", aliases)
-        || type_mentions_any_ident(ret_ty, &["Result", "Option"], aliases)
-        || type_mentions_auth_domain(ret_ty, aliases)
+    type_is_ident_in_scope(ret_ty, "bool", aliases, resolver, mod_path, &mut HashSet::new())
+        || resolver.type_matches_resolved_in_scope(
+            ret_ty,
+            mod_path,
+            &mut HashSet::new(),
+            &mut |inner, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
+        )
+        || type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
 }
 
 fn sig_inputs_mention_auth_domain(
     sig: &syn::Signature,
     aliases: &std::collections::HashMap<String, Vec<String>>,
+    resolver: &LocalTypeResolver<'_>,
+    mod_path: &[String],
 ) -> bool {
     sig.inputs.iter().any(|arg| {
-        matches!(arg, FnArg::Typed(pt) if type_mentions_auth_domain(&pt.ty, aliases))
+        matches!(arg, FnArg::Typed(pt) if type_mentions_auth_domain(&pt.ty, aliases, resolver, mod_path))
     })
 }
 
@@ -167,18 +187,21 @@ pub fn audit_session_auth_drift_with_cfg(
     skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
+    let resolver = parsed.local_type_resolver();
 
     // 1 & 5: All functions (free, impl, trait) for expected-secret params & caller scope slices
     visit_all_fn_sigs_with_cfg(parsed, skip_cfg_test, &mut |sig, ctx| {
         let aliases = ctx.aliases;
+        let mod_path = ctx.mod_path;
         let fn_name = strip_raw_ident(&sig.ident);
         let line = sig.ident.span().start().line;
-        let returns_decision_or_auth = sig_returns_decision_or_auth(sig, aliases);
+        let returns_decision_or_auth = sig_returns_decision_or_auth(sig, aliases, resolver, mod_path);
         let returns_auth_domain = matches!(
             &sig.output,
-            syn::ReturnType::Type(_, ret_ty) if type_mentions_auth_domain(ret_ty, aliases)
+            syn::ReturnType::Type(_, ret_ty)
+                if type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
         );
-        let inputs_have_auth_domain = sig_inputs_mention_auth_domain(sig, aliases);
+        let inputs_have_auth_domain = sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
 
         if is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
             for arg in &sig.inputs {
@@ -205,7 +228,14 @@ pub fn audit_session_auth_drift_with_cfg(
         if named_transition || returns_auth_domain || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
-                    && type_is_ident_resolved(&pt.ty, "bool", aliases)
+                    && type_is_ident_in_scope(
+                        &pt.ty,
+                        "bool",
+                        aliases,
+                        resolver,
+                        mod_path,
+                        &mut HashSet::new(),
+                    )
                 {
                     let pname = pat_simple_ident(&pt.pat).unwrap_or_else(|| "flag".to_owned());
                     let structural_hit = returns_auth_domain
@@ -235,7 +265,7 @@ pub fn audit_session_auth_drift_with_cfg(
                 {
                     let stripped = pname.strip_prefix('_').unwrap_or(&pname);
                     if is_caller_scope_param_name(stripped)
-                        && type_is_string_slice_or_vec(&pt.ty, aliases)
+                        && type_is_string_slice_or_vec(&pt.ty, aliases, resolver, mod_path)
                     {
                         findings.push(SecurityAuditFinding {
                             audit: "security",
@@ -268,7 +298,7 @@ pub fn audit_session_auth_drift_with_cfg(
             return;
         };
         for field in &named.named {
-            if type_is_refcell_vec_string(&field.ty, aliases) {
+            if type_is_refcell_vec_string(&field.ty, aliases, resolver, ctx.mod_path) {
                 let detail = format!(
                     "security-drift lint: `{name}` must not embed an ephemeral `RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and drops audit history on drop); use an external `AuditSink` instead"
                 );

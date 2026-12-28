@@ -24,6 +24,12 @@ const SAFE_SECRET_WRAPPERS: &[&str] = &[
     "PhantomData",
 ];
 
+#[derive(Default)]
+struct RawSecretVisited {
+    aliases: HashSet<usize>,
+    items: HashSet<String>,
+}
+
 pub(super) struct RawSecretTypeIndex<'a> {
     resolver: &'a LocalTypeResolver<'static>,
 }
@@ -41,7 +47,7 @@ impl<'a> RawSecretTypeIndex<'a> {
         aliases: &HashMap<String, Vec<String>>,
         mod_path: &[String],
     ) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = RawSecretVisited::default();
         self.check_type(ty, aliases, mod_path, &mut visited)
     }
 
@@ -50,15 +56,15 @@ impl<'a> RawSecretTypeIndex<'a> {
         ty: &Type,
         aliases: &HashMap<String, Vec<String>>,
         mod_path: &[String],
-        visited: &mut HashSet<String>,
+        visited: &mut RawSecretVisited,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
         if let Some((alias, def_mod, target)) =
             self.resolver
-                .resolve_alias_type_in_scope_with_mod(inner, mod_path, visited)
+                .resolve_alias_type_in_scope_with_mod(inner, mod_path, &mut visited.aliases)
         {
             let hit = self.type_is_u8(target.as_ref(), aliases, def_mod, visited);
-            visited.remove(&alias);
+            visited.aliases.remove(&alias);
             return hit;
         }
         matches!(
@@ -76,7 +82,7 @@ impl<'a> RawSecretTypeIndex<'a> {
         bound: &TypeParamBound,
         aliases: &HashMap<String, Vec<String>>,
         mod_path: &[String],
-        visited: &mut HashSet<String>,
+        visited: &mut RawSecretVisited,
     ) -> bool {
         let TypeParamBound::Trait(tb) = bound else {
             return false;
@@ -100,15 +106,15 @@ impl<'a> RawSecretTypeIndex<'a> {
         ty: &Type,
         aliases: &HashMap<String, Vec<String>>,
         mod_path: &[String],
-        visited: &mut HashSet<String>,
+        visited: &mut RawSecretVisited,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
         if let Some((alias, def_mod, target)) =
             self.resolver
-                .resolve_alias_type_in_scope_with_mod(inner, mod_path, visited)
+                .resolve_alias_type_in_scope_with_mod(inner, mod_path, &mut visited.aliases)
         {
             let hit = self.check_type(target.as_ref(), aliases, def_mod, visited);
-            visited.remove(&alias);
+            visited.aliases.remove(&alias);
             if hit {
                 return true;
             }
@@ -145,7 +151,7 @@ impl<'a> RawSecretTypeIndex<'a> {
         tp: &syn::TypePath,
         aliases: &HashMap<String, Vec<String>>,
         mod_path: &[String],
-        visited: &mut HashSet<String>,
+        visited: &mut RawSecretVisited,
     ) -> bool {
         if let Some(qself) = &tp.qself
             && self.check_type(&qself.ty, aliases, mod_path, visited)
@@ -168,7 +174,7 @@ impl<'a> RawSecretTypeIndex<'a> {
             return false;
         }
         let check_arg =
-            |arg: &GenericArgument, allow_u8: bool, visited: &mut HashSet<String>| -> bool {
+            |arg: &GenericArgument, allow_u8: bool, visited: &mut RawSecretVisited| -> bool {
                 match arg {
                     GenericArgument::Type(inner) => {
                         (allow_u8 && self.type_is_u8(inner, aliases, mod_path, visited))
@@ -202,12 +208,12 @@ impl<'a> RawSecretTypeIndex<'a> {
             return false;
         }
         if let Some(fields) = self.resolver.local_item_fields(&ident)
-            && visited.insert(ident.clone())
+            && visited.items.insert(ident.clone())
         {
             let hit = fields
                 .iter()
                 .any(|f| self.check_type(f.as_ref(), aliases, mod_path, visited));
-            visited.remove(&ident);
+            visited.items.remove(&ident);
             return hit;
         }
         false

@@ -63,8 +63,8 @@ impl<'a> IssuerAliasCtx<'a> {
 fn resolve_alias_in_ctx<'a>(
     ty: &Type,
     ctx: &'a IssuerAliasCtx<'a>,
-    visiting: &mut HashSet<String>,
-) -> Option<(String, &'a [String], Cow<'a, Type>)> {
+    visiting: &mut HashSet<usize>,
+) -> Option<(usize, &'a [String], Cow<'a, Type>)> {
     if let Some(hit) = ctx
         .local_resolver
         .resolve_alias_type_in_scope_with_mod(ty, ctx.mod_path, visiting)
@@ -81,7 +81,7 @@ fn resolve_alias_in_ctx<'a>(
 fn unwrap_result_ok_type<'a>(
     ty: &'a Type,
     ctx: &'a IssuerAliasCtx<'a>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> Cow<'a, Type> {
     let inner = unwrap_type_parens_groups(ty);
     if let Type::Path(tp) = inner
@@ -110,7 +110,7 @@ fn unwrap_result_ok_type<'a>(
 fn bound_contains_raw_string(
     bound: &TypeParamBound,
     ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     let TypeParamBound::Trait(tb) = bound else {
         return false;
@@ -134,7 +134,7 @@ fn bound_contains_raw_string(
 fn type_contains_raw_string(
     ty: &Type,
     ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     type_contains_raw_string_inner(ty, ctx, visiting, false)
 }
@@ -142,7 +142,7 @@ fn type_contains_raw_string(
 fn type_contains_raw_string_inner(
     ty: &Type,
     ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
     include_str_slice: bool,
 ) -> bool {
     match unwrap_type_parens_groups(ty) {
@@ -354,7 +354,7 @@ const PROTECTED_INVARIANT_SECRET_TYPES: &[&str] = &[
 fn resolve_protected_secret_type(
     ty: &Type,
     ctx: &IssuerAliasCtx<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> Option<&'static str> {
     let inner = unwrap_type_parens_groups(ty);
     let Type::Path(tp) = inner else {

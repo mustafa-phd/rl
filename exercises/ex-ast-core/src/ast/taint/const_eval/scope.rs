@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use syn::{Block, Expr};
 
-use super::super::super::ident_eq;
+use super::super::super::ScopeStack;
 use super::super::const_eval_mut::{
     collect_mutated_idents_in_block, collect_mutated_idents_in_expr,
 };
@@ -20,7 +20,7 @@ pub(super) enum ConstScalar {
 /// أو `let zero = 0u8;` أو `const ZERO: u8 = 0;`) بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
 #[derive(Clone, Default)]
 pub struct ConstBoolScope {
-    entries: RefCell<Vec<(String, Option<ConstScalar>)>>,
+    entries: RefCell<ScopeStack<Option<ConstScalar>>>,
     mutated_idents: Option<HashSet<String>>,
 }
 
@@ -49,7 +49,7 @@ impl ConstBoolScope {
     #[must_use]
     pub fn for_block(block: &Block) -> Self {
         Self {
-            entries: RefCell::new(Vec::new()),
+            entries: RefCell::new(ScopeStack::new()),
             mutated_idents: Some(collect_mutated_idents_in_block(block)),
         }
     }
@@ -57,22 +57,22 @@ impl ConstBoolScope {
     #[must_use]
     pub fn for_expr(expr: &Expr) -> Self {
         Self {
-            entries: RefCell::new(Vec::new()),
+            entries: RefCell::new(ScopeStack::new()),
             mutated_idents: Some(collect_mutated_idents_in_expr(expr)),
         }
     }
 
     #[must_use]
     pub fn enter_scope(&self) -> usize {
-        self.entries.borrow().len()
+        self.entries.borrow_mut().enter_scope()
     }
 
     pub fn leave_scope(&mut self, checkpoint: usize) {
-        self.entries.get_mut().truncate(checkpoint);
+        self.entries.get_mut().leave_scope(checkpoint);
     }
 
     fn leave_scope_shared(&self, checkpoint: usize) {
-        self.entries.borrow_mut().truncate(checkpoint);
+        self.entries.borrow_mut().leave_scope(checkpoint);
     }
 
     pub(super) fn scoped(&self) -> ScopeCheckpoint<'_> {
@@ -85,17 +85,17 @@ impl ConstBoolScope {
     pub fn bind(&mut self, name: String, value: Option<bool>) {
         self.entries
             .get_mut()
-            .push((name, value.map(ConstScalar::Bool)));
+            .bind(name, value.map(ConstScalar::Bool));
     }
 
     pub(in super::super) fn bind_shared(&self, name: String, value: Option<bool>) {
         self.entries
             .borrow_mut()
-            .push((name, value.map(ConstScalar::Bool)));
+            .bind(name, value.map(ConstScalar::Bool));
     }
 
     pub(super) fn bind_scalar_shared(&self, name: String, value: Option<ConstScalar>) {
-        self.entries.borrow_mut().push((name, value));
+        self.entries.borrow_mut().bind(name, value);
     }
 
     #[must_use]
@@ -109,21 +109,13 @@ impl ConstBoolScope {
         if let Some(m) = self.mutated_idents.as_mut() {
             m.insert(name.to_string());
         }
-        for (entry_name, value) in self.entries.get_mut().iter_mut().rev() {
-            if entry_name == name {
-                *value = None;
-                break;
-            }
+        if let Some(slot) = self.entries.get_mut().lookup_str_mut(name) {
+            *slot = None;
         }
     }
 
     fn lookup_scalar(&self, ident: &proc_macro2::Ident) -> Option<Option<ConstScalar>> {
-        self.entries
-            .borrow()
-            .iter()
-            .rev()
-            .find(|(n, _)| ident_eq(ident, n))
-            .map(|(_, v)| *v)
+        self.entries.borrow().lookup(ident)
     }
 
     #[must_use]

@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Item, Type, Visibility};
 
-use self::scope::{AliasScope, TypeAliasDef, alias_id};
+use self::scope::{
+    AliasScope, IdentBuf, LocalItemEntry, TypeAliasDef, next_resolver_id, own_local_items,
+};
 use super::{
     attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, strip_raw_ident_str,
     unwrap_type_parens_groups,
@@ -20,8 +22,8 @@ use super::{
 #[derive(Clone, Default)]
 pub struct LocalTypeResolver<'a> {
     type_aliases: AliasScope<'a>,
-    struct_fields: HashMap<String, (bool, Vec<Cow<'a, Type>>)>,
-    enum_fields: HashMap<String, (bool, Vec<Cow<'a, Type>>)>,
+    struct_fields: HashMap<String, LocalItemEntry<'a>>,
+    enum_fields: HashMap<String, LocalItemEntry<'a>>,
 }
 
 impl std::fmt::Debug for LocalTypeResolver<'_> {
@@ -84,6 +86,7 @@ impl<'a> LocalTypeResolver<'a> {
                     self.type_aliases.scope_at_mut(mod_path).aliases.insert(
                         strip_raw_ident(&ty_item.ident),
                         TypeAliasDef {
+                            id: next_resolver_id(),
                             mod_path: mod_path.clone(),
                             params,
                             target: Cow::Borrowed(&ty_item.ty),
@@ -93,20 +96,40 @@ impl<'a> LocalTypeResolver<'a> {
                 Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
-                        || self.struct_fields.get(&name).is_some_and(|(z, _)| *z);
+                        || self
+                            .struct_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
                     let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
-                    self.struct_fields.insert(name, (derives_zeroize, fields));
+                    self.struct_fields.insert(
+                        name,
+                        LocalItemEntry {
+                            id: next_resolver_id(),
+                            derives_zeroize,
+                            fields,
+                        },
+                    );
                 }
                 Item::Enum(en) if !pub_aliases_only => {
                     let name = strip_raw_ident(&en.ident);
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
-                        || self.enum_fields.get(&name).is_some_and(|(z, _)| *z);
+                        || self
+                            .enum_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
                     let fields = en
                         .variants
                         .iter()
                         .flat_map(|v| v.fields.iter().map(|f| Cow::Borrowed(&f.ty)))
                         .collect();
-                    self.enum_fields.insert(name, (derives_zeroize, fields));
+                    self.enum_fields.insert(
+                        name,
+                        LocalItemEntry {
+                            id: next_resolver_id(),
+                            derives_zeroize,
+                            fields,
+                        },
+                    );
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = &m.content {
@@ -145,8 +168,8 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn has_derive_zeroize_on_drop(&self, name: &str) -> bool {
         let key = strip_raw_ident_str(name);
-        self.struct_fields.get(key).is_some_and(|(z, _)| *z)
-            || self.enum_fields.get(key).is_some_and(|(z, _)| *z)
+        self.struct_fields.get(key).is_some_and(|e| e.derives_zeroize)
+            || self.enum_fields.get(key).is_some_and(|e| e.derives_zeroize)
     }
 
     /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد.
@@ -156,59 +179,35 @@ impl<'a> LocalTypeResolver<'a> {
         self.struct_fields
             .get(key)
             .or_else(|| self.enum_fields.get(key))
-            .map(|(_, fields)| fields.as_slice())
+            .map(|e| e.fields.as_slice())
     }
 
     /// يفكّ سلسلة أسماء مستعارة محلية غير معامَلة (`type A = B;`) بأمان مع كشف الدورات.
     pub fn resolve_alias_path<'s>(
         &'s self,
         ty: &Type,
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, &'s Type)> {
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, &'s Type)> {
         let Type::Path(tp) = ty else {
             return None;
         };
         if tp.qself.is_some() || tp.path.segments.len() != 1 {
             return None;
         }
-        let name = strip_raw_ident(&tp.path.segments[0].ident);
-        let def = self.type_aliases.lookup_unqualified(&[], &name)?;
-        let key = alias_id(def).to_string();
-        if !visiting.insert(key.clone()) {
+        let name = IdentBuf::from_ident(&tp.path.segments[0].ident);
+        let def = self.type_aliases.lookup_unqualified(&[], name.as_clean_str())?;
+        if !visiting.insert(def.id) {
             return None;
         }
-        Some((key, def.target.as_ref()))
-    }
-
-    fn expand_alias_in_scope<'s>(
-        &'s self,
-        ty: &Type,
-        mod_path: &[String],
-        allow_multi_segment: bool,
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
-        let mut active = Vec::new();
-        if !visiting.is_empty() {
-            active.extend(visiting.iter().filter_map(|s| s.parse::<usize>().ok()));
-        }
-        let (id, def_mod_path, expanded) = self.type_aliases.expand_alias_type(
-            ty,
-            mod_path,
-            allow_multi_segment,
-            &mut active,
-            0,
-        )?;
-        let key = id.to_string();
-        visiting.insert(key.clone());
-        Some((key, def_mod_path, expanded))
+        Some((def.id, def.target.as_ref()))
     }
 
     /// يفكّ اسمًا مستعارًا محليًا (بما في ذلك استبدال معاملات النوع العام مثل `type MyVec<T> = Vec<T>`).
     pub fn resolve_alias_type<'s>(
         &'s self,
         ty: &Type,
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, Cow<'s, Type>)> {
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, Cow<'s, Type>)> {
         self.resolve_alias_type_in_scope(ty, &[], visiting)
     }
 
@@ -217,8 +216,8 @@ impl<'a> LocalTypeResolver<'a> {
         &'s self,
         ty: &Type,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, Cow<'s, Type>)> {
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, Cow<'s, Type>)> {
         self.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
             .map(|(k, _, t)| (k, t))
     }
@@ -228,17 +227,18 @@ impl<'a> LocalTypeResolver<'a> {
         &'s self,
         ty: &Type,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
-        self.expand_alias_in_scope(ty, mod_path, false, visiting)
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+        self.type_aliases
+            .expand_alias_type(ty, mod_path, false, visiting, 0)
     }
 
     /// نسخة تسمح بمطابقة المقطع الأخير لمسار مؤهَّل (مثل `crate::aliases::TokenResult<String>`).
     pub fn resolve_alias_last_segment<'s>(
         &'s self,
         ty: &Type,
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, Cow<'s, Type>)> {
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, Cow<'s, Type>)> {
         self.resolve_alias_last_segment_in_scope(ty, &[], visiting)
     }
 
@@ -247,8 +247,8 @@ impl<'a> LocalTypeResolver<'a> {
         &'s self,
         ty: &Type,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, Cow<'s, Type>)> {
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, Cow<'s, Type>)> {
         self.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
             .map(|(k, _, t)| (k, t))
     }
@@ -258,17 +258,18 @@ impl<'a> LocalTypeResolver<'a> {
         &'s self,
         ty: &Type,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
-        self.expand_alias_in_scope(ty, mod_path, true, visiting)
+        visiting: &mut HashSet<usize>,
+    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+        self.type_aliases
+            .expand_alias_type(ty, mod_path, true, visiting, 0)
     }
 
     /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية بأمان ثم يُطبّق `predicate`.
     pub fn type_matches_resolved(
         &self,
         ty: &Type,
-        visiting: &mut HashSet<String>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+        visiting: &mut HashSet<usize>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
         self.type_matches_resolved_in_scope(ty, &[], visiting, predicate)
     }
@@ -278,8 +279,8 @@ impl<'a> LocalTypeResolver<'a> {
         &self,
         ty: &Type,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+        visiting: &mut HashSet<usize>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
         if let Some((alias, def_mod, resolved)) =
@@ -301,8 +302,8 @@ impl<'a> LocalTypeResolver<'a> {
     pub fn qself_matches(
         &self,
         tp: &syn::TypePath,
-        visiting: &mut HashSet<String>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+        visiting: &mut HashSet<usize>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
         self.qself_matches_in_scope(tp, &[], visiting, predicate)
     }
@@ -312,8 +313,8 @@ impl<'a> LocalTypeResolver<'a> {
         &self,
         tp: &syn::TypePath,
         mod_path: &[String],
-        visiting: &mut HashSet<String>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+        visiting: &mut HashSet<usize>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
         tp.qself
             .as_ref()
@@ -385,16 +386,16 @@ impl<'a> LocalTypeResolver<'a> {
     pub fn all_fields_satisfy(
         &self,
         name: &str,
-        visiting: &mut HashSet<String>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+        visiting: &mut HashSet<usize>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> Option<bool> {
         let key = strip_raw_ident_str(name);
-        let fields = self.local_item_fields(key)?;
-        if !visiting.insert(key.to_owned()) {
+        let entry = self.struct_fields.get(key).or_else(|| self.enum_fields.get(key))?;
+        if !visiting.insert(entry.id) {
             return Some(false);
         }
-        let ok = fields.iter().all(|ft| predicate(ft, visiting));
-        visiting.remove(key);
+        let ok = entry.fields.iter().all(|ft| predicate(ft, visiting));
+        visiting.remove(&entry.id);
         Some(ok)
     }
 
@@ -403,10 +404,11 @@ impl<'a> LocalTypeResolver<'a> {
         &self,
         ty: &Type,
         target: &str,
-        visiting: &mut HashSet<String>,
+        visiting: &mut HashSet<usize>,
     ) -> bool {
         self.type_matches_resolved(ty, visiting, &mut |inner, _| {
-            matches!(inner, Type::Path(tp) if tp.qself.is_none() && tp.path.get_ident().is_some_and(|id| strip_raw_ident(id) == target))
+            matches!(inner, Type::Path(tp) if tp.qself.is_none()
+                && tp.path.get_ident().is_some_and(|id| IdentBuf::from_ident(id).as_clean_str() == target))
         })
     }
 
@@ -415,14 +417,15 @@ impl<'a> LocalTypeResolver<'a> {
         &self,
         ty: &Type,
         wrappers: &[&str],
-        visiting: &mut HashSet<String>,
+        visiting: &mut HashSet<usize>,
     ) -> bool {
         self.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
             Type::Reference(tr) => self.type_matches_any_wrapper(&tr.elem, wrappers, v),
             Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-                let id = strip_raw_ident(&last.ident);
-                wrappers.contains(&id.as_str())
-                    || (matches!(id.as_str(), "Option" | "Box" | "Arc" | "Rc")
+                let id_buf = IdentBuf::from_ident(&last.ident);
+                let id = id_buf.as_clean_str();
+                wrappers.contains(&id)
+                    || (matches!(id, "Option" | "Box" | "Arc" | "Rc")
                         && matches!(&last.arguments, syn::PathArguments::AngleBracketed(ab)
                             if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i)
                                 if self.type_matches_any_wrapper(i, wrappers, v)))))
@@ -434,15 +437,10 @@ impl<'a> LocalTypeResolver<'a> {
     /// يبني نسخة مملوكة قابلة للتخبئة داخل `OnceLock` على [`crate::ast::ParsedSource`].
     #[must_use]
     pub fn into_owned(self) -> LocalTypeResolver<'static> {
-        let own = |m: HashMap<String, (bool, Vec<Cow<'_, Type>>)>| {
-            m.into_iter()
-                .map(|(k, (z, fs))| (k, (z, fs.into_iter().map(|t| Cow::Owned(t.into_owned())).collect())))
-                .collect()
-        };
         LocalTypeResolver {
             type_aliases: self.type_aliases.into_owned(),
-            struct_fields: own(self.struct_fields),
-            enum_fields: own(self.enum_fields),
+            struct_fields: own_local_items(self.struct_fields),
+            enum_fields: own_local_items(self.enum_fields),
         }
     }
 }

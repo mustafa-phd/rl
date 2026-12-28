@@ -14,7 +14,6 @@ mod item_walker_helpers;
 mod macro_index;
 pub mod macros;
 mod pat_expr;
-#[cfg(feature = "taint")]
 mod scope;
 mod source;
 mod source_types;
@@ -25,24 +24,24 @@ pub mod walker;
 mod walker_queries;
 
 pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
-pub use aliases::{
-    alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name,
-};
+#[rustfmt::skip]
+pub use aliases::{alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name};
 pub use attrs::attrs_may_have_derive_with_aliases;
 pub use cfg::{attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
-pub use expr_helpers::{
-    any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children,
-};
+#[rustfmt::skip]
+pub use expr_helpers::{any_expr_child, any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children, walk_expr_children};
 pub use fn_body::FnBody;
 pub use generics::walk_fns_with_enclosing_generics;
 pub use impl_query::ImplQuery;
 pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 pub use macro_index::MacroIndex;
-pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_macro_tokens};
+#[rustfmt::skip]
+pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_cursor_tokens, walk_macro_cursor_tokens, walk_macro_tokens, walk_token_stream_cursor};
 #[cfg(feature = "taint")]
 use pat_expr::path_ends_with;
 pub use pat_expr::{collect_pat_idents, pat_binds_ident};
 use pat_expr::{type_root_ident, unwrap_transparent_expr};
+pub use scope::{ScopeGuard, ScopeStack};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[cfg(feature = "taint")]
 pub use taint::{

@@ -79,6 +79,58 @@ fn main() {
     });
     assert!(has_fn);
 
+    let alias_src = r#"
+        type SecretAlias = String;
+        type Boxed<T> = Vec<T>;
+        mod inner {
+            type SecretAlias = u32;
+        }
+    "#;
+    let alias_parsed = ParsedSource::parse(alias_src).expect("parse alias_src");
+    let resolver = alias_parsed.local_type_resolver();
+    let root_ty: syn::Type = syn::parse_str("SecretAlias").expect("parse SecretAlias");
+    let generic_ty: syn::Type = syn::parse_str("Boxed<u8>").expect("parse Boxed<u8>");
+    let inner_scope = vec!["inner".to_owned()];
+    let mut visiting = std::collections::HashSet::with_capacity(4);
+
+    let non_generic_hit =
+        ALLOC.assert_zero_allocs("LocalTypeResolver::resolve_alias_type(non-generic)", || {
+            let res = resolver.resolve_alias_type(&root_ty, &mut visiting);
+            let ok = res.is_some();
+            if let Some((id, _)) = res {
+                visiting.remove(&id);
+            }
+            ok
+        });
+    assert!(non_generic_hit);
+
+    let scoped_hit = ALLOC.assert_zero_allocs(
+        "LocalTypeResolver::resolve_alias_type_in_scope(non-generic)",
+        || {
+            let res = resolver.resolve_alias_type_in_scope(&root_ty, &inner_scope, &mut visiting);
+            let ok = res.is_some();
+            if let Some((id, _)) = res {
+                visiting.remove(&id);
+            }
+            ok
+        },
+    );
+    assert!(scoped_hit);
+
+    let generic_hit = ALLOC.assert_max_allocs(
+        "LocalTypeResolver::resolve_alias_type(generic)",
+        AllocDelta::new(24, 4),
+        || {
+            let res = resolver.resolve_alias_type(&generic_ty, &mut visiting);
+            let ok = res.is_some();
+            if let Some((id, _)) = res {
+                visiting.remove(&id);
+            }
+            ok
+        },
+    );
+    assert!(generic_hit);
+
     #[cfg(feature = "verifier-audit")]
     {
         let findings =

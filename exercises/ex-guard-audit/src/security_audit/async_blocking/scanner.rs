@@ -3,7 +3,7 @@
 use super::entry::{audit_items_blocking_in_async, emit_blocking_findings};
 use super::*;
 
-fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope<'_>) -> bool {
+fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope) -> bool {
     match expr {
         Expr::Path(ep) => {
             if ep.qself.is_some() {
@@ -28,7 +28,7 @@ fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope<'_>) ->
                 [leaf] => match scope.lookup_spawn_blocking(leaf) {
                     Some(true) => true,
                     Some(false) => false,
-                    None => leaf == "spawn_blocking" && scope.any_in_chain(|s| s.glob_tokio_task),
+                    None => leaf == "spawn_blocking" && scope.has_glob(GLOB_TOKIO_TASK),
                 },
                 _ => false,
             }
@@ -43,27 +43,19 @@ pub(super) fn scan_block_blocking(
     block: &Block,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let local_scope;
-    let active = if block_has_local_use(block) {
-        local_scope = scope_for_block(block, scope);
-        &local_scope
+    if block_has_local_use(block) {
+        scope.in_scope(|local| {
+            populate_scope_for_block(block, local);
+            scan_block_stmts_blocking(block, in_async, fn_name, local, skip_cfg_test, sig, findings);
+        });
     } else {
-        scope
-    };
-    scan_block_stmts_blocking(
-        block,
-        in_async,
-        fn_name,
-        active,
-        skip_cfg_test,
-        sig,
-        findings,
-    );
+        scan_block_stmts_blocking(block, in_async, fn_name, scope, skip_cfg_test, sig, findings);
+    }
 }
 
 use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_transparent_arg;
@@ -72,7 +64,7 @@ fn scan_spawn_blocking_arg(
     arg: &Expr,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
@@ -80,39 +72,23 @@ fn scan_spawn_blocking_arg(
     match unwrap_transparent_arg(arg) {
         Expr::Closure(_) => {}
         Expr::Block(eb) => {
-            let local_scope;
-            let active = if block_has_local_use(&eb.block) {
-                local_scope = scope_for_block(&eb.block, scope);
-                &local_scope
-            } else {
-                scope
-            };
-            let stmts = &eb.block.stmts;
-            let (eager_stmts, tail_is_closure) = match stmts.last() {
-                Some(Stmt::Expr(tail, None))
-                    if matches!(unwrap_transparent_arg(tail), Expr::Closure(_)) =>
-                {
-                    (&stmts[..stmts.len() - 1], true)
-                }
-                _ => (stmts.as_slice(), false),
-            };
-            if tail_is_closure {
-                for stmt in eager_stmts {
-                    match stmt {
-                        Stmt::Local(loc) => {
-                            if let Some(init) = &loc.init {
-                                scan_expr_blocking(
-                                    &init.expr,
-                                    in_async,
-                                    fn_name,
-                                    active,
-                                    skip_cfg_test,
-                                    sig,
-                                    findings,
-                                );
-                                if let Some((_, diverge)) = &init.diverge {
+            let mut run_block = |active: &mut AsyncBlockingScope| {
+                let stmts = &eb.block.stmts;
+                let (eager_stmts, tail_is_closure) = match stmts.last() {
+                    Some(Stmt::Expr(tail, None))
+                        if matches!(unwrap_transparent_arg(tail), Expr::Closure(_)) =>
+                    {
+                        (&stmts[..stmts.len() - 1], true)
+                    }
+                    _ => (stmts.as_slice(), false),
+                };
+                if tail_is_closure {
+                    for stmt in eager_stmts {
+                        match stmt {
+                            Stmt::Local(loc) => {
+                                if let Some(init) = &loc.init {
                                     scan_expr_blocking(
-                                        diverge,
+                                        &init.expr,
                                         in_async,
                                         fn_name,
                                         active,
@@ -120,42 +96,61 @@ fn scan_spawn_blocking_arg(
                                         sig,
                                         findings,
                                     );
+                                    if let Some((_, diverge)) = &init.diverge {
+                                        scan_expr_blocking(
+                                            diverge,
+                                            in_async,
+                                            fn_name,
+                                            active,
+                                            skip_cfg_test,
+                                            sig,
+                                            findings,
+                                        );
+                                    }
                                 }
                             }
+                            Stmt::Expr(e, _) => {
+                                scan_expr_blocking(
+                                    e,
+                                    in_async,
+                                    fn_name,
+                                    active,
+                                    skip_cfg_test,
+                                    sig,
+                                    findings,
+                                );
+                            }
+                            Stmt::Item(it) => {
+                                audit_items_blocking_in_async(
+                                    std::slice::from_ref(it),
+                                    skip_cfg_test,
+                                    active,
+                                    true,
+                                    findings,
+                                );
+                            }
+                            Stmt::Macro(_) => {}
                         }
-                        Stmt::Expr(e, _) => {
-                            scan_expr_blocking(
-                                e,
-                                in_async,
-                                fn_name,
-                                active,
-                                skip_cfg_test,
-                                sig,
-                                findings,
-                            );
-                        }
-                        Stmt::Item(it) => {
-                            audit_items_blocking_in_async(
-                                std::slice::from_ref(it),
-                                skip_cfg_test,
-                                active,
-                                true,
-                                findings,
-                            );
-                        }
-                        Stmt::Macro(_) => {}
                     }
+                } else {
+                    scan_block_stmts_blocking(
+                        &eb.block,
+                        in_async,
+                        fn_name,
+                        active,
+                        skip_cfg_test,
+                        sig,
+                        findings,
+                    );
                 }
+            };
+            if block_has_local_use(&eb.block) {
+                scope.in_scope(|local| {
+                    populate_scope_for_block(&eb.block, local);
+                    run_block(local);
+                });
             } else {
-                scan_block_stmts_blocking(
-                    &eb.block,
-                    in_async,
-                    fn_name,
-                    active,
-                    skip_cfg_test,
-                    sig,
-                    findings,
-                );
+                run_block(scope);
             }
         }
         other => scan_expr_blocking(
@@ -176,7 +171,7 @@ fn handle_blocking_event(
     root_block: Option<*const Block>,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
@@ -324,7 +319,7 @@ pub(super) fn scan_block_stmts_blocking(
     block: &Block,
     in_async: bool,
     fn_name: &str,
-    active: &AsyncBlockingScope<'_>,
+    active: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
@@ -347,7 +342,7 @@ pub(super) fn scan_expr_blocking(
     expr: &Expr,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope<'_>,
+    scope: &mut AsyncBlockingScope,
     skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,

@@ -1,20 +1,101 @@
 //! شجرة النطاقات المعجمية للأسماء المستعارة (`AliasScope`) لمنع تظليل الوحدات المتداخلة لأسماء النطاق الخارجي.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
-use std::ptr;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use syn::{GenericArgument, PathArguments, Type};
 
 use super::subst::{MAX_SUBST_DEPTH, substitute_type_params};
 use crate::shared::{strip_raw_ident, strip_raw_ident_str};
 
-pub(super) fn alias_id(def: &TypeAliasDef<'_>) -> usize {
-    ptr::from_ref(def).addr()
+static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
+
+pub(super) fn next_resolver_id() -> usize {
+    NEXT_RESOLVER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) struct IdentBuf {
+    buf: [u8; 128],
+    len: usize,
+    overflow: Option<String>,
+}
+
+impl IdentBuf {
+    pub(super) fn from_ident(ident: &proc_macro2::Ident) -> Self {
+        let mut out = Self {
+            buf: [0u8; 128],
+            len: 0,
+            overflow: None,
+        };
+        let _ = write!(&mut out, "{ident}");
+        out
+    }
+
+    pub(super) fn as_clean_str(&self) -> &str {
+        let raw = if let Some(s) = &self.overflow {
+            s.as_str()
+        } else {
+            std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+        };
+        strip_raw_ident_str(raw)
+    }
+}
+
+impl std::fmt::Write for IdentBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if let Some(ov) = &mut self.overflow {
+            ov.push_str(s);
+            return Ok(());
+        }
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() <= self.buf.len() {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+        } else {
+            let mut ov = String::with_capacity(self.len + bytes.len());
+            if let Ok(prefix) = std::str::from_utf8(&self.buf[..self.len]) {
+                ov.push_str(prefix);
+            }
+            ov.push_str(s);
+            self.overflow = Some(ov);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct LocalItemEntry<'a> {
+    pub(super) id: usize,
+    pub(super) derives_zeroize: bool,
+    pub(super) fields: Vec<Cow<'a, Type>>,
+}
+
+pub(super) fn own_local_items(
+    m: HashMap<String, LocalItemEntry<'_>>,
+) -> HashMap<String, LocalItemEntry<'static>> {
+    m.into_iter()
+        .map(|(k, e)| {
+            (
+                k,
+                LocalItemEntry {
+                    id: e.id,
+                    derives_zeroize: e.derives_zeroize,
+                    fields: e
+                        .fields
+                        .into_iter()
+                        .map(|t| Cow::Owned(t.into_owned()))
+                        .collect(),
+                },
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone)]
 pub(super) struct TypeAliasDef<'a> {
+    pub(super) id: usize,
     pub(super) mod_path: Vec<String>,
     pub(super) params: Vec<(String, Option<Cow<'a, Type>>)>,
     pub(super) target: Cow<'a, Type>,
@@ -23,6 +104,7 @@ pub(super) struct TypeAliasDef<'a> {
 impl TypeAliasDef<'_> {
     fn into_owned(self) -> TypeAliasDef<'static> {
         TypeAliasDef {
+            id: self.id,
             mod_path: self.mod_path,
             params: self
                 .params
@@ -127,9 +209,10 @@ impl<'a> AliasScope<'a> {
         if seg_count == 0 {
             return None;
         }
-        let last = strip_raw_ident(&tp.path.segments[seg_count - 1].ident);
+        let last_buf = IdentBuf::from_ident(&tp.path.segments[seg_count - 1].ident);
+        let last = last_buf.as_clean_str();
         if seg_count == 1 {
-            return self.lookup_unqualified(mod_path, &last);
+            return self.lookup_unqualified(mod_path, last);
         }
 
         let prefix_len = seg_count - 1;
@@ -157,7 +240,7 @@ impl<'a> AliasScope<'a> {
         }
         if exact_ok
             && let Some(scope) = self.scope_at(&resolved)
-            && let Some(def) = scope.aliases.get(&last)
+            && let Some(def) = scope.aliases.get(last)
         {
             return Some(def);
         }
@@ -165,8 +248,8 @@ impl<'a> AliasScope<'a> {
         if allow_last_segment_fallback {
             return self
                 .aliases
-                .get(&last)
-                .or_else(|| self.lookup_nested_fallback(&last));
+                .get(last)
+                .or_else(|| self.lookup_nested_fallback(last));
         }
         None
     }
@@ -178,7 +261,7 @@ impl<'a> AliasScope<'a> {
         ty: &Type,
         mod_path: &[String],
         allow_multi_segment: bool,
-        visiting: &mut Vec<usize>,
+        visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
         if depth >= MAX_SUBST_DEPTH {
@@ -200,15 +283,15 @@ impl<'a> AliasScope<'a> {
         tp: &syn::TypePath,
         mod_path: &[String],
         allow_multi_segment: bool,
-        visiting: &mut Vec<usize>,
+        visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
-        let id = alias_id(def);
+        let id = def.id;
         if visiting.contains(&id) {
             return None;
         }
         if def.params.is_empty() {
-            visiting.push(id);
+            visiting.insert(id);
             return Some((id, def.mod_path.as_slice(), Cow::Borrowed(def.target.as_ref())));
         }
 
@@ -241,7 +324,7 @@ impl<'a> AliasScope<'a> {
             }
         }
 
-        visiting.push(id);
+        visiting.insert(id);
         let expanded = substitute_type_params(def.target.as_ref(), &subst, 0);
         Some((id, def.mod_path.as_slice(), expanded))
     }
@@ -251,7 +334,7 @@ impl<'a> AliasScope<'a> {
         ty: &'t Type,
         mod_path: &[String],
         allow_multi_segment: bool,
-        visiting: &mut Vec<usize>,
+        visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> Cow<'t, Type> {
         if depth >= MAX_SUBST_DEPTH {
@@ -269,8 +352,7 @@ impl<'a> AliasScope<'a> {
                     depth + 1,
                 )
                 .into_owned();
-            debug_assert_eq!(visiting.last().copied(), Some(id));
-            visiting.pop();
+            visiting.remove(&id);
             return Cow::Owned(fully);
         }
         let elem = match ty {

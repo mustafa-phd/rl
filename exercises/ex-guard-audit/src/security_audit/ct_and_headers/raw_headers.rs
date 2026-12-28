@@ -1,10 +1,13 @@
 //! تدقيق `impl FromRequestParts` الذي يثق بترويسات الهوية الخام دون استدعاء `Actor::authenticate`/`AuthIssuer`.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::ast::{ParsedSource, ReachableEvent, alias_resolves_to, walk_reachable_block};
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
+use ex_ast_core::ast::{
+    ParsedSource, ReachableEvent, alias_resolves_to, walk_macro_cursor_tokens, walk_reachable_block,
+};
+use ex_ast_core::shared::{last_type_ident, strip_raw_ident, unwrap_expr_parens_groups};
 use syn::{Block, Expr, ImplItem, Item, Stmt};
 
 use super::super::{
@@ -78,13 +81,32 @@ fn scan_from_request_parts_block(
 ) {
     // 1) مسح محافظ لاكتشاف أي قراءة محتملة لترويسات الهوية الخام.
     let _ = walk_block_prunable(block, false, |ev, _| match ev {
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::Macro(m)
+        AstEvent::Stmt(Stmt::Item(item)) => {
+            if matches!(item, Item::Const(_)) {
+                WalkAction::Continue
+            } else {
+                WalkAction::SkipChildren
+            }
+        }
+        AstEvent::Macro(m) => {
             if m.path
                 .segments
                 .last()
-                .is_some_and(|seg| seg.ident == "stringify") =>
-        {
+                .is_some_and(|seg| seg.ident == "stringify")
+            {
+                return WalkAction::SkipChildren;
+            }
+            let _ = walk_macro_cursor_tokens(m, |cursor| {
+                if let Some((lit, _)) = cursor.literal() {
+                    let text = lit.to_string();
+                    for &hdr in RAW_IDENTITY_HEADERS {
+                        if contains_ascii_case_insensitive(&text, hdr) {
+                            found_headers.insert(hdr);
+                        }
+                    }
+                }
+                ControlFlow::Continue::<()>(())
+            });
             WalkAction::SkipChildren
         }
         AstEvent::LitStr(ls) => {
@@ -96,23 +118,10 @@ fn scan_from_request_parts_block(
             }
             WalkAction::Continue
         }
-        AstEvent::TokenTrees(trees) => {
-            for tt in trees {
-                if let proc_macro2::TokenTree::Literal(lit) = tt {
-                    let text = lit.to_string();
-                    for &hdr in RAW_IDENTITY_HEADERS {
-                        if contains_ascii_case_insensitive(&text, hdr) {
-                            found_headers.insert(hdr);
-                        }
-                    }
-                }
-            }
-            WalkAction::Continue
-        }
         _ => WalkAction::Continue,
     });
 
-    // 2) لا يُقبل `Actor::authenticate` / `AuthIssuer` إلا عبر مسار قابل للوصول فعليًا.
+    // 2) لا يُقبل `Actor::authenticate` / `AuthIssuer` إلا عبر استدعاء فعلي قابل للوصول.
     if *has_auth_call {
         return;
     }
@@ -124,20 +133,23 @@ fn scan_from_request_parts_block(
                 WalkAction::SkipChildren
             }
         }
-        ReachableEvent::Expr(Expr::Path(ep)) => {
-            let len = ep.path.segments.len();
-            if len >= 2 {
-                let prev = strip_raw_ident(&ep.path.segments[len - 2].ident);
-                let last = strip_raw_ident(&ep.path.segments[len - 1].ident);
-                let is_actor = prev == "Actor" || alias_resolves_to(&prev, "Actor", aliases);
-                let is_issuer = ep.path.segments.iter().any(|s| {
-                    let name = strip_raw_ident(&s.ident);
-                    name == "AuthIssuer" || alias_resolves_to(&name, "AuthIssuer", aliases)
-                });
-                if (is_actor && (last == "authenticate" || last == "authenticate_at")) || is_issuer
-                {
-                    *has_auth_call = true;
-                    return WalkAction::Break;
+        ReachableEvent::Expr(Expr::Call(ec)) => {
+            if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) {
+                let len = ep.path.segments.len();
+                if len >= 2 {
+                    let prev = strip_raw_ident(&ep.path.segments[len - 2].ident);
+                    let last = strip_raw_ident(&ep.path.segments[len - 1].ident);
+                    let is_actor = prev == "Actor" || alias_resolves_to(&prev, "Actor", aliases);
+                    let is_issuer = ep.path.segments.iter().any(|s| {
+                        let name = strip_raw_ident(&s.ident);
+                        name == "AuthIssuer" || alias_resolves_to(&name, "AuthIssuer", aliases)
+                    });
+                    if (is_actor && (last == "authenticate" || last == "authenticate_at"))
+                        || is_issuer
+                    {
+                        *has_auth_call = true;
+                        return WalkAction::Break;
+                    }
                 }
             }
             WalkAction::Continue

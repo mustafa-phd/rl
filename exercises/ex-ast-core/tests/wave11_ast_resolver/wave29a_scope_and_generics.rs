@@ -243,3 +243,70 @@ fn deep_lexical_scope_and_self_nested_pair_alias_resolve_accurately() {
         assert_eq!(resolved.to_token_stream().to_string(), expected);
     }
 }
+
+#[test]
+fn scope_stack_expr_children_and_cursor_helpers_work_across_nested_scopes() {
+    use std::ops::ControlFlow;
+
+    use ex_ast_core::ast::{
+        ScopeStack, any_expr_child, walk_expr_children, walk_macro_cursor_tokens,
+        walk_token_stream_cursor,
+    };
+
+    // 1. ScopeStack<T> + ScopeGuard + in_scope + bind_pat + shadowing/rollback.
+    let mut stack = ScopeStack::new();
+    stack.bind("x".to_owned(), 1u8);
+    assert_eq!(stack.lookup_str("x"), Some(1));
+    {
+        let mut guard = stack.push_scope();
+        guard.bind("x".to_owned(), 2u8);
+        guard.bind("y".to_owned(), 3u8);
+        assert_eq!(guard.lookup_str("x"), Some(2));
+        assert_eq!(guard.lookup_str("y"), Some(3));
+    }
+    assert_eq!(stack.lookup_str("x"), Some(1));
+    assert_eq!(stack.lookup_str("y"), None);
+    let inner_val = stack.in_scope(|s| {
+        let pat: syn::Pat =
+            syn::parse::Parser::parse_str(syn::Pat::parse_single, "(a, b)").expect("pat");
+        s.bind_pat(&pat, 9u8);
+        s.update_existing_or_bind("x", 4u8);
+        (s.lookup_str("a"), s.lookup_str("x"))
+    });
+    assert_eq!(inner_val, (Some(9), Some(4)));
+    assert_eq!(stack.lookup_str("a"), None);
+    assert_eq!(stack.lookup_str("x"), Some(4));
+
+    // 2. walk_expr_children + any_expr_child short-circuit.
+    let expr: syn::Expr = syn::parse_str("foo(a, bar(b))").expect("expr");
+    let mut child_count = 0usize;
+    let _ = walk_expr_children(&expr, &mut |_| {
+        child_count += 1;
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(child_count, 3);
+    assert!(any_expr_child(&expr, |c| matches!(c, syn::Expr::Call(_))));
+
+    // 3. Streaming TokenTree cursor helpers (nested groups + short-circuit).
+    let mac: syn::Macro = syn::parse_str("my_mac!(alpha, { beta, [gamma] })").expect("mac");
+    let mut seen = Vec::new();
+    let _ = walk_macro_cursor_tokens(&mac, |cursor| {
+        if let Some((id, _)) = cursor.ident() {
+            seen.push(id.to_string());
+            if seen.len() == 2 {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(seen, vec!["alpha", "beta"]);
+
+    let mut ts_idents = Vec::new();
+    let _ = walk_token_stream_cursor(mac.tokens, |cursor| {
+        if let Some((id, _)) = cursor.ident() {
+            ts_idents.push(id.to_string());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(ts_idents, vec!["alpha", "beta", "gamma"]);
+}

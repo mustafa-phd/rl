@@ -20,26 +20,21 @@ fn collect_pure_wrapper_types(
     let mut wrappers = HashSet::new();
     walk_items_prod(&parsed.file().items, &mut |item| match item {
         Item::Struct(s) if !s.fields.is_empty() => {
-            let mut visiting = HashSet::from([strip_raw_ident(&s.ident)]);
-            if s.fields.iter().all(|f| {
-                type_is_known_zeroizing_or_scalar(&f.ty, resolver, manual_drop_types, &mut visiting)
-            }) {
-                wrappers.extend(visiting);
+            let name = strip_raw_ident(&s.ident);
+            if resolver.all_fields_satisfy(&name, &mut HashSet::new(), &mut |ft, v| {
+                type_is_known_zeroizing_or_scalar(ft, resolver, manual_drop_types, v)
+            }) == Some(true)
+            {
+                wrappers.insert(name);
             }
         }
         Item::Enum(e) if e.variants.iter().any(|v| !v.fields.is_empty()) => {
-            let mut visiting = HashSet::from([strip_raw_ident(&e.ident)]);
-            if e.variants.iter().all(|v| {
-                v.fields.iter().all(|f| {
-                    type_is_known_zeroizing_or_scalar(
-                        &f.ty,
-                        resolver,
-                        manual_drop_types,
-                        &mut visiting,
-                    )
-                })
-            }) {
-                wrappers.extend(visiting);
+            let name = strip_raw_ident(&e.ident);
+            if resolver.all_fields_satisfy(&name, &mut HashSet::new(), &mut |ft, v| {
+                type_is_known_zeroizing_or_scalar(ft, resolver, manual_drop_types, v)
+            }) == Some(true)
+            {
+                wrappers.insert(name);
             }
         }
         _ => {}

@@ -99,25 +99,27 @@ pub(super) fn substitute_type_params<'a>(
                 substitute_punctuated(&bf.inputs, |arg| {
                     match substitute_type_params(&arg.ty, subst, depth + 1) {
                         Cow::Borrowed(_) => Cow::Borrowed(arg),
-                        Cow::Owned(new_ty) => {
-                            let mut cloned = arg.clone();
-                            cloned.ty = new_ty;
-                            Cow::Owned(cloned)
-                        }
+                        Cow::Owned(new_ty) => Cow::Owned(syn::BareFnArg {
+                            attrs: arg.attrs.clone(),
+                            name: arg.name.clone(),
+                            ty: new_ty,
+                        }),
                     }
                 });
             let new_output = substitute_return_type(&bf.output, subst, depth + 1);
             if new_inputs.is_none() && new_output.is_none() {
                 return Cow::Borrowed(ty);
             }
-            let mut out = bf.clone();
-            if let Some(inputs) = new_inputs {
-                out.inputs = inputs;
-            }
-            if let Some(output) = new_output {
-                out.output = output;
-            }
-            Cow::Owned(Type::BareFn(out))
+            Cow::Owned(Type::BareFn(syn::TypeBareFn {
+                lifetimes: bf.lifetimes.clone(),
+                unsafety: bf.unsafety,
+                abi: bf.abi.clone(),
+                fn_token: bf.fn_token,
+                paren_token: bf.paren_token,
+                inputs: new_inputs.unwrap_or_else(|| bf.inputs.clone()),
+                variadic: bf.variadic.clone(),
+                output: new_output.unwrap_or_else(|| bf.output.clone()),
+            }))
         }
         _ => Cow::Borrowed(ty),
     }
@@ -211,14 +213,10 @@ fn substitute_type_path<'a>(
     if new_qself.is_none() && new_path.is_none() {
         return Cow::Borrowed(orig);
     }
-    let mut out = tp.clone();
-    if let Some(qself) = new_qself {
-        out.qself = Some(qself);
-    }
-    if let Some(path) = new_path {
-        out.path = path;
-    }
-    Cow::Owned(Type::Path(out))
+    Cow::Owned(Type::Path(syn::TypePath {
+        qself: new_qself.or_else(|| tp.qself.clone()),
+        path: new_path.unwrap_or_else(|| tp.path.clone()),
+    }))
 }
 
 fn substitute_path_cow(
@@ -261,21 +259,25 @@ fn substitute_path_args_cow(
                 GenericArgument::AssocType(assoc) => {
                     match substitute_type_params(&assoc.ty, subst, depth + 1) {
                         Cow::Borrowed(_) => Cow::Borrowed(arg),
-                        Cow::Owned(new_ty) => {
-                            let mut cloned = assoc.clone();
-                            cloned.ty = new_ty;
-                            Cow::Owned(GenericArgument::AssocType(cloned))
-                        }
+                        Cow::Owned(new_ty) => Cow::Owned(GenericArgument::AssocType(
+                            syn::AssocType {
+                                ident: assoc.ident.clone(),
+                                generics: assoc.generics.clone(),
+                                eq_token: assoc.eq_token,
+                                ty: new_ty,
+                            },
+                        )),
                     }
                 }
                 GenericArgument::Constraint(constraint) => {
                     match substitute_bounds_cow(&constraint.bounds, subst, depth + 1) {
                         None => Cow::Borrowed(arg),
-                        Some(bounds) => {
-                            let mut cloned = constraint.clone();
-                            cloned.bounds = bounds;
-                            Cow::Owned(GenericArgument::Constraint(cloned))
-                        }
+                        Some(bounds) => Cow::Owned(GenericArgument::Constraint(syn::Constraint {
+                            ident: constraint.ident.clone(),
+                            generics: constraint.generics.clone(),
+                            colon_token: constraint.colon_token,
+                            bounds,
+                        })),
                     }
                 }
                 _ => Cow::Borrowed(arg),
@@ -297,14 +299,13 @@ fn substitute_path_args_cow(
             if new_inputs.is_none() && new_output.is_none() {
                 return None;
             }
-            let mut out = paren.clone();
-            if let Some(inputs) = new_inputs {
-                out.inputs = inputs;
-            }
-            if let Some(output) = new_output {
-                out.output = output;
-            }
-            Some(PathArguments::Parenthesized(out))
+            Some(PathArguments::Parenthesized(
+                syn::ParenthesizedGenericArguments {
+                    paren_token: paren.paren_token,
+                    inputs: new_inputs.unwrap_or_else(|| paren.inputs.clone()),
+                    output: new_output.unwrap_or_else(|| paren.output.clone()),
+                },
+            ))
         }
         PathArguments::None => None,
     }
@@ -321,11 +322,12 @@ fn substitute_bounds_cow(
     substitute_punctuated(bounds, |bound| match bound {
         TypeParamBound::Trait(tb) => match substitute_path_cow(&tb.path, subst, depth + 1) {
             None => Cow::Borrowed(bound),
-            Some(path) => {
-                let mut cloned = tb.clone();
-                cloned.path = path;
-                Cow::Owned(TypeParamBound::Trait(cloned))
-            }
+            Some(path) => Cow::Owned(TypeParamBound::Trait(syn::TraitBound {
+                paren_token: tb.paren_token,
+                modifier: tb.modifier,
+                lifetimes: tb.lifetimes.clone(),
+                path,
+            })),
         },
         _ => Cow::Borrowed(bound),
     })

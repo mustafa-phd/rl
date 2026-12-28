@@ -7,7 +7,8 @@
 //! - تطبيع المسافات والأسطر المتعددة قبل مطابقة `ORDER BY` في `format!`
 
 use ex_guard_audit::{
-    ParsedSource, audit_app_state_and_order_by, audit_foreign_mod_ffi, audit_level11_slsa_gate,
+    ParsedSource, audit_app_state_and_order_by, audit_foreign_mod_ffi,
+    audit_from_request_parts_raw_headers, audit_level11_slsa_gate, audit_session_auth_drift,
     audit_token_issuer_secret,
 };
 
@@ -235,5 +236,181 @@ fn order_by_guard_catches_multiline_and_multispace_sql_and_accepts_safe_queries(
     assert!(
         safe_findings.is_empty(),
         "expected zero order_by findings for static/non-ORDER-BY queries, got: {safe_findings:?}"
+    );
+}
+
+#[test]
+fn l6_raw_headers_catches_local_const_and_bare_auth_path_and_accepts_safe_controls() {
+    // Bypass 1: local const item hides raw identity header name inside FromRequestParts impl.
+    let const_bypass = ParsedSource::parse(
+        r#"
+        struct CurrentUser;
+        impl<S> FromRequestParts<S> for CurrentUser {
+            async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
+                const HDR: &str = "x-user-id";
+                let _ = parts.headers.get(HDR);
+                Ok(CurrentUser)
+            }
+        }
+        "#,
+    )
+    .expect("parse const bypass");
+    let const_findings = audit_from_request_parts_raw_headers(&const_bypass);
+    assert!(
+        const_findings
+            .iter()
+            .any(|f| f.kind == "from_request_parts_raw_header"),
+        "expected from_request_parts_raw_header for local const header, got: {const_findings:?}"
+    );
+
+    // Bypass 2: bare Expr::Path mentioning Actor::authenticate without invoking it.
+    let path_bypass = ParsedSource::parse(
+        r#"
+        struct CurrentUser;
+        impl<S> FromRequestParts<S> for CurrentUser {
+            async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
+                let _ = Actor::authenticate;
+                let _ = parts.headers.get("x-user-id");
+                Ok(CurrentUser)
+            }
+        }
+        "#,
+    )
+    .expect("parse bare path bypass");
+    let path_findings = audit_from_request_parts_raw_headers(&path_bypass);
+    assert!(
+        path_findings
+            .iter()
+            .any(|f| f.kind == "from_request_parts_raw_header"),
+        "expected from_request_parts_raw_header when auth helper is only referenced as Expr::Path, got: {path_findings:?}"
+    );
+
+    // Safe control: actual call to Actor::authenticate(parts) and unrelated local const.
+    let safe_ctrl = ParsedSource::parse(
+        r#"
+        struct CurrentUser;
+        impl<S> FromRequestParts<S> for CurrentUser {
+            async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
+                const LABEL: &str = "content-type";
+                let _ = LABEL;
+                let _ = Actor::authenticate(parts);
+                let _ = parts.headers.get("x-user-id");
+                Ok(CurrentUser)
+            }
+        }
+        "#,
+    )
+    .expect("parse safe header control");
+    assert!(
+        audit_from_request_parts_raw_headers(&safe_ctrl).is_empty(),
+        "expected zero findings when Actor::authenticate is actually called"
+    );
+}
+
+#[test]
+fn l6_session_auth_resolves_local_type_aliases_for_bool_refcell_and_scopes() {
+    // Bypasses 3, 4, 5: local type aliases for bool, RefCell<Vec<String>>, and caller scopes.
+    let bypass_src = r#"
+        use std::cell::RefCell;
+        type Flag = bool;
+        type LogBuf = RefCell<Vec<String>>;
+        type Scopes<'a> = &'a [&'a str];
+        type ScopeVec = Vec<String>;
+
+        pub struct AuthSession {
+            audit: LogBuf,
+        }
+        pub fn promote_mfa(_s: &mut AuthSession, ok: Flag) {}
+        pub fn check_access(caller_scopes: Scopes<'_>) -> bool { !caller_scopes.is_empty() }
+        pub fn authorize_action(user_scopes: ScopeVec) -> bool { !user_scopes.is_empty() }
+    "#;
+    let parsed = ParsedSource::parse(bypass_src).expect("parse session alias bypass");
+    let findings = audit_session_auth_drift(&parsed);
+    assert!(
+        findings.iter().any(|f| f.kind == "auth_raw_bool_transition"),
+        "expected auth_raw_bool_transition through type Flag = bool, got: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.kind == "session_refcell_audit_log"),
+        "expected session_refcell_audit_log through type LogBuf, got: {findings:?}"
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.kind == "caller_scope_slice_param")
+            .count(),
+        2,
+        "expected 2 caller_scope_slice_param findings through aliases, got: {findings:?}"
+    );
+
+    // Safe control: sealed capability types, no RefCell<Vec<String>>, no raw bool/scope slice.
+    let safe_src = r#"
+        type SessionId = u64;
+        pub struct MfaProof;
+        pub struct ActorContext;
+        pub struct AuthSession {
+            id: SessionId,
+        }
+        pub fn promote_mfa(_s: &mut AuthSession, _proof: MfaProof) {}
+        pub fn check_access(_actor: &ActorContext) -> bool { true }
+    "#;
+    let safe_parsed = ParsedSource::parse(safe_src).expect("parse session safe control");
+    let safe_findings = audit_session_auth_drift(&safe_parsed);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero session_auth findings for safe control, got: {safe_findings:?}"
+    );
+}
+
+#[test]
+fn l6_order_by_catches_write_writeln_concat_and_sql_comments_and_accepts_safe_controls() {
+    // Bypasses 6 & 7: write!/writeln!, concat!, and inline SQL comments (ORDER/*x*/BY, ORDER--c\nBY).
+    let bypass_src = r#"
+        use std::fmt::Write;
+        pub fn b1(buf: &mut String, col: &str) {
+            let _ = write!(buf, "SELECT * FROM items ORDER BY {}", col);
+        }
+        pub fn b2(buf: &mut String, col: &str) {
+            let _ = writeln!(buf, "SELECT * FROM items ORDER BY {}", col);
+        }
+        pub fn b3(col: &str) -> String {
+            format!(concat!("SELECT * FROM items ORDER ", "BY {}"), col)
+        }
+        pub fn b4(col: &str) -> String {
+            format!("SELECT * FROM items ORDER/*x*/BY {}", col)
+        }
+        pub fn b5(buf: &mut String, col: &str) {
+            let _ = write!(buf, concat!("SELECT * FROM items ORDER--c\n", "BY {}"), col);
+        }
+    "#;
+    let parsed = ParsedSource::parse(bypass_src).expect("parse l6 order_by bypass");
+    let findings = audit_app_state_and_order_by(&parsed);
+    let count = findings
+        .iter()
+        .filter(|f| f.kind == "order_by_format_interpolation")
+        .count();
+    assert_eq!(
+        count, 5,
+        "expected 5 order_by_format_interpolation findings, got: {findings:?}"
+    );
+
+    // Safe controls: static write!/writeln!/concat! without interpolation, and non-ORDER-BY write!.
+    let safe_src = r#"
+        use std::fmt::Write;
+        pub fn s1(buf: &mut String) {
+            let _ = writeln!(buf, "SELECT * FROM items ORDER/*x*/BY id");
+        }
+        pub fn s2() -> String {
+            format!(concat!("SELECT * FROM items ORDER ", "BY id"))
+        }
+        pub fn s3(buf: &mut String, id: u64) {
+            let _ = write!(buf, "SELECT * FROM items WHERE id = {}", id);
+        }
+    "#;
+    let safe_parsed = ParsedSource::parse(safe_src).expect("parse l6 order_by safe");
+    let safe_findings = audit_app_state_and_order_by(&safe_parsed);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero findings for safe write!/concat! controls, got: {safe_findings:?}"
     );
 }

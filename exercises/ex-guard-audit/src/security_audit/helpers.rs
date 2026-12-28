@@ -89,55 +89,106 @@ pub(super) fn type_is_string_or_str_ref(ty: &Type, aliases: &HashMap<String, Vec
     }
 }
 
+pub(super) fn type_is_ident_in_scope(
+    ty: &Type,
+    target: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+    mod_path: &[String],
+    visiting: &mut std::collections::HashSet<usize>,
+) -> bool {
+    resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, _| {
+        type_is_ident_resolved(inner, target, aliases)
+    })
+}
+
+pub(super) fn type_is_string_or_str_ref_resolved(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+    resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+    mod_path: &[String],
+    visiting: &mut std::collections::HashSet<usize>,
+) -> bool {
+    resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, v| match inner {
+        Type::Reference(r) => type_is_ident_in_scope(&r.elem, "str", aliases, resolver, mod_path, v),
+        Type::Path(_) => type_is_ident_resolved(inner, "String", aliases),
+        _ => false,
+    })
+}
+
 pub(super) fn type_is_string_slice_or_vec(
     ty: &Type,
     aliases: &HashMap<String, Vec<String>>,
+    resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+    mod_path: &[String],
 ) -> bool {
-    match ty {
-        Type::Group(g) => type_is_string_slice_or_vec(&g.elem, aliases),
-        Type::Paren(p) => type_is_string_slice_or_vec(&p.elem, aliases),
-        Type::Reference(r) => matches!(
-            r.elem.as_ref(),
-            Type::Slice(s) if type_is_string_or_str_ref(&s.elem, aliases)
-        ),
-        Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let name = seg.ident.to_string();
-            if (name == "Vec"
-                || (tp.path.segments.len() == 1
-                    && ex_ast_core::ast::alias_resolves_to(&name, "Vec", aliases)))
-                && let PathArguments::AngleBracketed(ab) = &seg.arguments
-            {
-                return ab.args.iter().any(|arg| {
-                    matches!(arg, GenericArgument::Type(inner) if type_is_ident_resolved(inner, "String", aliases))
-                });
-            }
-            false
-        }),
-        _ => false,
+    fn inner_check(
+        ty: &Type,
+        aliases: &HashMap<String, Vec<String>>,
+        resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+        mod_path: &[String],
+        visiting: &mut std::collections::HashSet<usize>,
+    ) -> bool {
+        resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, v| match inner
+        {
+            Type::Reference(r) => matches!(
+                r.elem.as_ref(),
+                Type::Slice(s)
+                    if type_is_string_or_str_ref_resolved(&s.elem, aliases, resolver, mod_path, v)
+            ),
+            Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
+                let name = seg.ident.to_string();
+                if (name == "Vec"
+                    || (tp.path.segments.len() == 1
+                        && ex_ast_core::ast::alias_resolves_to(&name, "Vec", aliases)))
+                    && let PathArguments::AngleBracketed(ab) = &seg.arguments
+                {
+                    return ab.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            GenericArgument::Type(inner_ty)
+                                if type_is_ident_in_scope(
+                                    inner_ty, "String", aliases, resolver, mod_path, v,
+                                )
+                        )
+                    });
+                }
+                false
+            }),
+            _ => false,
+        })
     }
+    inner_check(ty, aliases, resolver, mod_path, &mut std::collections::HashSet::new())
 }
 
 pub(super) fn type_is_refcell_vec_string(
     ty: &Type,
     aliases: &HashMap<String, Vec<String>>,
+    resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+    mod_path: &[String],
 ) -> bool {
-    match ty {
-        Type::Group(g) => type_is_refcell_vec_string(&g.elem, aliases),
-        Type::Paren(p) => type_is_refcell_vec_string(&p.elem, aliases),
-        Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
+    let mut visiting = std::collections::HashSet::new();
+    resolver.type_matches_resolved_in_scope(ty, mod_path, &mut visiting, &mut |inner, _| {
+        let Type::Path(tp) = inner else {
+            return false;
+        };
+        tp.path.segments.last().is_some_and(|seg| {
             let name = seg.ident.to_string();
             let is_refcell = name == "RefCell"
                 || (tp.path.segments.len() == 1
                     && ex_ast_core::ast::alias_resolves_to(&name, "RefCell", aliases));
             if is_refcell && let PathArguments::AngleBracketed(ab) = &seg.arguments {
                 return ab.args.iter().any(|arg| {
-                    matches!(arg, GenericArgument::Type(inner) if type_is_string_slice_or_vec(inner, aliases))
+                    matches!(
+                        arg,
+                        GenericArgument::Type(inner_ty)
+                            if type_is_string_slice_or_vec(inner_ty, aliases, resolver, mod_path)
+                    )
                 });
             }
             false
-        }),
-        _ => false,
-    }
+        })
+    })
 }
 
 pub(super) fn pat_simple_ident(pat: &Pat) -> Option<String> {
