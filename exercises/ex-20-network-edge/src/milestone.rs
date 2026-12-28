@@ -1,4 +1,5 @@
-//! تحدي الإنجاز المعماري (المستوى 20): بوابة حافة متكاملة تربط `PMTUD` و `BGP`/`RPKI` و `DNS` و `CDN`.
+//! تحدي الإنجاز المعماري (المستوى 20 — نطاق الدروس 20.1 و20.2):
+//! بوابة حافة متكاملة تربط `PMTUD` و`BGP`/`RPKI` و`DNS` و`CDN`.
 
 use crate::ip_link::{IpLinkError, parse_icmp_frag_needed_mtu};
 use crate::routing_dns_edge::{

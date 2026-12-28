@@ -101,4 +101,18 @@ fn s3_presigned_scope_enforces_expiry_and_exact_method_key() {
         ),
         Err(CloudDrillError::ScopeMismatch)
     );
+    // Expiry must take precedence over scope mismatch when both fail
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET",
+            "docs",
+            "a/b.pdf",
+            1_000,
+            "PUT",
+            "other-bucket",
+            "other.pdf",
+            1_000
+        ),
+        Err(CloudDrillError::PresignedExpired)
+    );
 }

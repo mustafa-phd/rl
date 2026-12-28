@@ -12,6 +12,7 @@ use crate::ip_link::Ipv4Cidr;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use thiserror::Error;
 
@@ -81,11 +82,19 @@ fn is_http_tchar(b: u8) -> bool {
         )
 }
 
+const fn is_http_field_value_byte(b: u8) -> bool {
+    matches!(b, b'\t' | 0x20..=0x7E)
+}
+
+fn trim_ows(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+}
+
 fn validate_header_pair(header_index: usize, name: &str, value: &str) -> Result<(), HttpEdgeError> {
     if name.is_empty() || !name.bytes().all(is_http_tchar) {
         return Err(HttpEdgeError::InvalidHeaderName { header_index });
     }
-    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+    if !value.bytes().all(is_http_field_value_byte) {
         return Err(HttpEdgeError::InvalidHeaderValue { header_index });
     }
     Ok(())
@@ -99,13 +108,13 @@ pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFrami
     for (header_index, &(raw_name, raw_value)) in headers.iter().enumerate() {
         validate_header_pair(header_index, raw_name, raw_value)?;
         if raw_name.eq_ignore_ascii_case("transfer-encoding") {
-            let trimmed = raw_value.trim();
+            let trimmed = trim_ows(raw_value);
             if has_chunked || !trimmed.eq_ignore_ascii_case("chunked") {
                 return Err(HttpEdgeError::InvalidTransferEncoding { header_index });
             }
             has_chunked = true;
         } else if raw_name.eq_ignore_ascii_case("content-length") {
-            let trimmed = raw_value.trim();
+            let trimmed = trim_ows(raw_value);
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(HttpEdgeError::InvalidContentLength { header_index });
             }
@@ -234,8 +243,25 @@ impl ReverseProxySanitizer {
         }
 
         let peer_trusted = self.is_trusted_peer(peer_ip);
-        let mut xff_parts: Vec<&'a str> = Vec::new();
-        let mut forwarded_parts: Vec<&'a str> = Vec::new();
+        let mut xff_cap = 15usize;
+        let mut fwd_cap = 19usize;
+        if peer_trusted {
+            for (name, val) in incoming {
+                if name.eq_ignore_ascii_case("x-forwarded-for") {
+                    let trimmed = trim_ows(val);
+                    if !trimmed.is_empty() {
+                        xff_cap = xff_cap.saturating_add(trimmed.len() + 2);
+                    }
+                } else if name.eq_ignore_ascii_case("forwarded") {
+                    let trimmed = trim_ows(val);
+                    if !trimmed.is_empty() {
+                        fwd_cap = fwd_cap.saturating_add(trimmed.len() + 2);
+                    }
+                }
+            }
+        }
+        let mut new_xff = String::with_capacity(xff_cap);
+        let mut new_forwarded = String::with_capacity(fwd_cap);
         let mut cleaned: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::with_capacity(incoming.len() + 2);
 
         for (name, val) in incoming {
@@ -246,32 +272,36 @@ impl ReverseProxySanitizer {
                 continue;
             }
             if name.eq_ignore_ascii_case("x-forwarded-for") {
-                let trimmed = val.trim();
+                let trimmed = trim_ows(val);
                 if peer_trusted && !trimmed.is_empty() {
-                    xff_parts.push(trimmed);
+                    if !new_xff.is_empty() {
+                        new_xff.push_str(", ");
+                    }
+                    new_xff.push_str(trimmed);
                 }
                 continue;
             }
             if name.eq_ignore_ascii_case("forwarded") {
-                let trimmed = val.trim();
+                let trimmed = trim_ows(val);
                 if peer_trusted && !trimmed.is_empty() {
-                    forwarded_parts.push(trimmed);
+                    if !new_forwarded.is_empty() {
+                        new_forwarded.push_str(", ");
+                    }
+                    new_forwarded.push_str(trimmed);
                 }
                 continue;
             }
             cleaned.push((Cow::Borrowed(name.as_str()), Cow::Borrowed(val.as_str())));
         }
 
-        let new_xff = if xff_parts.is_empty() {
-            peer_ip.to_string()
-        } else {
-            format!("{}, {peer_ip}", xff_parts.join(", "))
-        };
-        let new_forwarded = if forwarded_parts.is_empty() {
-            format!("for={peer_ip}")
-        } else {
-            format!("{}, for={peer_ip}", forwarded_parts.join(", "))
-        };
+        if !new_xff.is_empty() {
+            new_xff.push_str(", ");
+        }
+        let _ = write!(&mut new_xff, "{peer_ip}");
+        if !new_forwarded.is_empty() {
+            new_forwarded.push_str(", ");
+        }
+        let _ = write!(&mut new_forwarded, "for={peer_ip}");
         cleaned.push((Cow::Borrowed("X-Forwarded-For"), Cow::Owned(new_xff)));
         cleaned.push((Cow::Borrowed("Forwarded"), Cow::Owned(new_forwarded)));
         Ok(cleaned)

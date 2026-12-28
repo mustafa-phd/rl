@@ -51,9 +51,11 @@ pub fn evaluate_stateful_egress(
 }
 
 /// التمرين 19 (درس 20.6): احسب درجة شذوذ `WAF` لطلب `HTTP` خام:
-/// - إذا تجاوز `raw_target.len() > max_bytes` أعد `Err(ZeroTrustDrillError::PayloadTooLarge)`.
-/// - إذا احتوى `raw_target` على بايت صفري (`\0`) أو `%00` أعد `Err(ZeroTrustDrillError::MalformedEncoding)`.
-/// - أضف `5` إذا ظهر `../` أو `%2e%2e` (غير حساس لحالة الأحرف)،
+/// - افحص الحجم أولًا: إذا تجاوز `raw_target.len() > max_bytes`
+///   أعد `Err(ZeroTrustDrillError::PayloadTooLarge)` حتى لو احتوى المدخل على بايت صفري.
+/// - إذا احتوى `raw_target` على `\0` أو `%00`
+///   أعد `Err(ZeroTrustDrillError::MalformedEncoding)`.
+/// - أضف `5` إذا ظهر `../` أو `%2e%2e` (غير حساس لحالة الأحرف، مثل `%2E%2E`)،
 ///   وأضف `3` إذا ظهر `%25` (ترميز مضاعف)،
 ///   وأضف `5` إذا ظهر `union select` أو `<script` (غير حساس لحالة الأحرف).
 pub fn score_waf_anomaly(_raw_target: &str, _max_bytes: usize) -> Result<u16, ZeroTrustDrillError> {
@@ -61,9 +63,11 @@ pub fn score_waf_anomaly(_raw_target: &str, _max_bytes: usize) -> Result<u16, Ze
 }
 
 /// التمرين 20 (درس 20.6): تحقّق بصفر تخصيص من بوابة الخروج الآمنة:
-/// - أزل النقطة اللاحقة من `domain` إن وُجدت، وارفض إذا كان `dst_port != 443`.
-/// - ارفض إذا تطابق `domain` (بالمقارنة غير الحساسة لحالة الأحرف) تمامًا مع أي لاحقة في `blocked_suffixes`
-///   أو انتهى بـ `.` متبوعة بتلك اللاحقة.
+/// - ارفض إذا كان `dst_port != 443`.
+/// - أزل نقطة لاحقة واحدة فقط من `domain` إن وُجدت؛ إذا بقي فارغًا أو ينتهي بنقطة أخرى (`..`) أو
+///   يبدأ بنقطة فارفضه فورًا.
+/// - طبّع كل مدخل في `blocked_suffixes` بإزالة النقاط المحيطة والمقارنة غير الحساسة لحالة الأحرف،
+///   وارفض إذا تطابق `domain` تمامًا مع أي لاحقة محظورة أو انتهى بـ `.` متبوعة بتلك اللاحقة.
 /// - وإلا أعد `true`.
 pub fn allow_gateway_egress(_domain: &str, _dst_port: u16, _blocked_suffixes: &[&str]) -> bool {
     todo!("نفّذ مرشّح النطاقات والمنفذ في بوابة الخروج الآمنة")

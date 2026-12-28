@@ -288,6 +288,8 @@ pub(crate) mod dnssec {
 
     const DNSSEC_DS_DOMAIN: &[u8] = b"level20-dnssec-ds-v1";
     const DNSSEC_RRSIG_DOMAIN: &[u8] = b"level20-dnssec-rrsig-v1";
+    const MAX_DNS_NAME_LEN: usize = 255;
+    const MAX_DNSSEC_RDATA_LEN: usize = 65_535;
 
     mod sealed {
         pub trait Sealed {}
@@ -338,7 +340,7 @@ pub(crate) mod dnssec {
             self.inner.verifying_key()
         }
 
-        /// يوقّع مجموعة سجلات `RRset` بتوقيع `Ed25519` مع فاصل نطاق وتأطير مسبوق بالطول وبصفر تخصيص.
+        /// يوقّع مجموعة سجلات `RRset` بتوقيع `Ed25519` فوق خلاصة `SHA-256` المتدفّقة بصفر تخصيص.
         pub fn sign_rrset(
             &self,
             zone_name: &str,
@@ -347,45 +349,35 @@ pub(crate) mod dnssec {
             expiration: u64,
             canonical_rdata: &[u8],
         ) -> [u8; 64] {
-            let mut zone_buf = [0u8; 256];
-            let zone_len = zone_name.len().min(zone_buf.len());
-            for (dst, &src) in zone_buf.iter_mut().zip(zone_name.as_bytes().iter()) {
-                *dst = src.to_ascii_lowercase();
-            }
-            let domain_len = (DNSSEC_RRSIG_DOMAIN.len() as u64).to_be_bytes();
-            let full_zone_len = (zone_name.len() as u64).to_be_bytes();
-            let rrtype_be = rrtype.to_be_bytes();
-            let inc_be = inception.to_be_bytes();
-            let exp_be = expiration.to_be_bytes();
-            let rdata_len = (canonical_rdata.len() as u64).to_be_bytes();
-
-            if zone_name.len() <= zone_buf.len() {
-                self.inner.sign_parts(&[
-                    &domain_len,
-                    DNSSEC_RRSIG_DOMAIN,
-                    &full_zone_len,
-                    &zone_buf[..zone_len],
-                    &rrtype_be,
-                    &inc_be,
-                    &exp_be,
-                    &rdata_len,
-                    canonical_rdata,
-                ])
-            } else {
-                let lowered = zone_name.to_ascii_lowercase();
-                self.inner.sign_parts(&[
-                    &domain_len,
-                    DNSSEC_RRSIG_DOMAIN,
-                    &full_zone_len,
-                    lowered.as_bytes(),
-                    &rrtype_be,
-                    &inc_be,
-                    &exp_be,
-                    &rdata_len,
-                    canonical_rdata,
-                ])
-            }
+            let digest = compute_rrsig_transcript_digest(
+                zone_name,
+                rrtype,
+                inception,
+                expiration,
+                canonical_rdata,
+            );
+            self.inner.sign(&digest)
         }
+    }
+
+    fn compute_rrsig_transcript_digest(
+        zone_name: &str,
+        rrtype: u16,
+        inception: u64,
+        expiration: u64,
+        canonical_rdata: &[u8],
+    ) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update((DNSSEC_RRSIG_DOMAIN.len() as u64).to_be_bytes());
+        hasher.update(DNSSEC_RRSIG_DOMAIN);
+        hasher.update((zone_name.len() as u64).to_be_bytes());
+        stream_ascii_lowercase(|b| hasher.update(b), zone_name);
+        hasher.update(rrtype.to_be_bytes());
+        hasher.update(inception.to_be_bytes());
+        hasher.update(expiration.to_be_bytes());
+        hasher.update((canonical_rdata.len() as u64).to_be_bytes());
+        hasher.update(canonical_rdata);
+        hasher.finalize().into()
     }
 
     fn stream_ascii_lowercase(mut feed: impl FnMut(&[u8]), input: &str) {
@@ -424,6 +416,12 @@ pub(crate) mod dnssec {
         canonical_rdata: &[u8],
         rrsig_ed25519: &[u8; 64],
     ) -> Result<(), RoutingEdgeError> {
+        if zone_name.len() > MAX_DNS_NAME_LEN {
+            return Err(RoutingEdgeError::DnsNameTooLong);
+        }
+        if canonical_rdata.len() > MAX_DNSSEC_RDATA_LEN {
+            return Err(RoutingEdgeError::DnssecRdataTooLong);
+        }
         let actual_ds = compute_ds_digest(zone_name, child_verifying_key);
         if !constant_time_eq(&actual_ds, parent_ds_digest) {
             return Err(RoutingEdgeError::DnssecDsMismatch);
@@ -434,52 +432,14 @@ pub(crate) mod dnssec {
         let Some(vk) = Ed25519VerifyingKey::from_bytes(*child_verifying_key) else {
             return Err(RoutingEdgeError::DnssecSignatureInvalid);
         };
-
-        let mut zone_buf = [0u8; 256];
-        let domain_len = (DNSSEC_RRSIG_DOMAIN.len() as u64).to_be_bytes();
-        let full_zone_len = (zone_name.len() as u64).to_be_bytes();
-        let rrtype_be = rrtype.to_be_bytes();
-        let inc_be = inception.to_be_bytes();
-        let exp_be = expiration.to_be_bytes();
-        let rdata_len = (canonical_rdata.len() as u64).to_be_bytes();
-
-        let ok = if zone_name.len() <= zone_buf.len() {
-            for (dst, &src) in zone_buf.iter_mut().zip(zone_name.as_bytes().iter()) {
-                *dst = src.to_ascii_lowercase();
-            }
-            vk.verify_parts(
-                &[
-                    &domain_len,
-                    DNSSEC_RRSIG_DOMAIN,
-                    &full_zone_len,
-                    &zone_buf[..zone_name.len()],
-                    &rrtype_be,
-                    &inc_be,
-                    &exp_be,
-                    &rdata_len,
-                    canonical_rdata,
-                ],
-                rrsig_ed25519,
-            )
-        } else {
-            let lowered = zone_name.to_ascii_lowercase();
-            vk.verify_parts(
-                &[
-                    &domain_len,
-                    DNSSEC_RRSIG_DOMAIN,
-                    &full_zone_len,
-                    lowered.as_bytes(),
-                    &rrtype_be,
-                    &inc_be,
-                    &exp_be,
-                    &rdata_len,
-                    canonical_rdata,
-                ],
-                rrsig_ed25519,
-            )
-        };
-
-        if ok {
+        let digest = compute_rrsig_transcript_digest(
+            zone_name,
+            rrtype,
+            inception,
+            expiration,
+            canonical_rdata,
+        );
+        if vk.verify(&digest, rrsig_ed25519) {
             Ok(())
         } else {
             Err(RoutingEdgeError::DnssecSignatureInvalid)

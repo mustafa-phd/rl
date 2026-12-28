@@ -32,7 +32,16 @@ fn xmlrpc_validator_rejects_doctype_entity_and_oversized_docs() {
         Err(RpcMqttDrillError::XxeForbidden)
     );
     assert_eq!(
+        validate_xmlrpc_no_xxe("<!DoCtYpE foo><methodCall/>", 256),
+        Err(RpcMqttDrillError::XxeForbidden)
+    );
+    assert_eq!(
         validate_xmlrpc_no_xxe("<methodCall/>", 4),
+        Err(RpcMqttDrillError::PayloadTooLarge)
+    );
+    // PayloadTooLarge takes precedence over <!DOCTYPE
+    assert_eq!(
+        validate_xmlrpc_no_xxe("<!DOCTYPE foo><methodCall/>", 8),
         Err(RpcMqttDrillError::PayloadTooLarge)
     );
 }
@@ -41,6 +50,8 @@ fn xmlrpc_validator_rejects_doctype_entity_and_oversized_docs() {
 fn protobuf_varint_decodes_multibyte_and_rejects_truncated() {
     assert_eq!(decode_proto_varint(&[0x01]), Ok((1, 1)));
     assert_eq!(decode_proto_varint(&[0xAC, 0x02]), Ok((300, 2)));
+    // Trailing bytes after terminator must not be consumed
+    assert_eq!(decode_proto_varint(&[0xAC, 0x02, 0xFF, 0x01]), Ok((300, 2)));
     assert_eq!(
         decode_proto_varint(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01]),
         Ok((u64::MAX, 10))
@@ -87,6 +98,9 @@ fn mqtt_topic_matcher_enforces_wildcards_and_sys_isolation() {
         mqtt_topic_matches("sensors/#", "sensors/r1/a/temp"),
         Ok(true)
     );
+    // MQTT 5.0 parent-level '#' matching and standalone '#' matching non-$ topics
+    assert_eq!(mqtt_topic_matches("sensors/#", "sensors"), Ok(true));
+    assert_eq!(mqtt_topic_matches("#", "sensors/r1/temp"), Ok(true));
     assert_eq!(mqtt_topic_matches("#", "$SYS/broker/uptime"), Ok(false));
     assert_eq!(
         mqtt_topic_matches("+/broker/uptime", "$SYS/broker/uptime"),
@@ -110,11 +124,24 @@ fn mqtt_topic_matcher_enforces_wildcards_and_sys_isolation() {
         Err(RpcMqttDrillError::InvalidMqttTopic)
     );
     assert_eq!(
+        mqtt_topic_matches("sensors/#", "sensors/r1/#"),
+        Err(RpcMqttDrillError::InvalidMqttTopic)
+    );
+    assert_eq!(
         mqtt_topic_matches("sensors/a+b/temp", "sensors/a1b/temp"),
         Err(RpcMqttDrillError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/a#", "sensors/a1"),
+        Err(RpcMqttDrillError::InvalidMqttTopic)
+    );
+    // NUL bytes in filter or topic must be rejected
+    assert_eq!(
+        mqtt_topic_matches("sensors/\0/temp", "sensors/r1/temp"),
+        Err(RpcMqttDrillError::InvalidMqttTopic)
+    );
+    assert_eq!(
+        mqtt_topic_matches("sensors/+/temp", "sensors/r1\0/temp"),
         Err(RpcMqttDrillError::InvalidMqttTopic)
     );
 }

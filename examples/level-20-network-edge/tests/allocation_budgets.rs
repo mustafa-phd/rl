@@ -10,6 +10,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
 
+#[path = "allocation_budgets_extra/mod.rs"]
+mod extra;
+
 #[test]
 fn level_20_allocation_budgets_sequential() {
     check_zero_alloc_hot_paths();
@@ -17,6 +20,7 @@ fn level_20_allocation_budgets_sequential() {
     check_expanded_routing_and_dns_budgets();
     check_expanded_transport_and_tunnel_budgets();
     check_expanded_security_and_cloud_budgets();
+    extra::check_additional_zero_alloc_budgets();
 }
 
 fn check_zero_alloc_hot_paths() {

@@ -527,16 +527,22 @@ impl S3BucketStore {
         &mut self,
         upload_id: u64,
     ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        let Some(upload) = self.multipart.remove(&upload_id) else {
+        let Some(upload) = self.multipart.get(&upload_id) else {
             return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
         };
         if upload.parts.is_empty() {
             return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
         }
+        let key = upload.key.clone();
         let mut combined = Vec::with_capacity(upload.total_bytes);
-        for (_, chunk) in upload.parts {
-            combined.extend_from_slice(&chunk);
+        for chunk in upload.parts.values() {
+            combined.extend_from_slice(chunk);
         }
-        self.put_object(&upload.key, combined, None, false)
+        self.put_object(&key, combined, None, false)?;
+        let _ = self.multipart.remove(&upload_id);
+        self.objects
+            .get(&key)
+            .and_then(|e| e.versions.back())
+            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
     }
 }

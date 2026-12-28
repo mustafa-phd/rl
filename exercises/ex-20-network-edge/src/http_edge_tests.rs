@@ -25,7 +25,16 @@ fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
         Ok(Http1Framing::Chunked)
     );
     assert_eq!(
+        validate_http1_framing(&[("transfer-encoding", " CHUNKED ")]),
+        Ok(Http1Framing::Chunked)
+    );
+    // CL.TE and TE.CL smuggling orders must both be rejected
+    assert_eq!(
         validate_http1_framing(&[("Content-Length", "10"), ("Transfer-Encoding", "chunked")]),
+        Err(HttpEdgeDrillError::ConflictingFraming)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("transfer-encoding", "chunked"), ("content-length", "10")]),
         Err(HttpEdgeDrillError::ConflictingFraming)
     );
     assert_eq!(
@@ -35,6 +44,27 @@ fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "abc")]),
         Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+    // RFC 9112 requires 1*DIGIT: signed "+10" or empty value must be rejected
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "+10")]),
+        Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "")]),
+        Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+    // Unsupported or duplicate Transfer-Encoding must be rejected
+    assert_eq!(
+        validate_http1_framing(&[("Transfer-Encoding", "gzip")]),
+        Err(HttpEdgeDrillError::InvalidTransferEncoding)
+    );
+    assert_eq!(
+        validate_http1_framing(&[
+            ("Transfer-Encoding", "chunked"),
+            ("transfer-encoding", "chunked"),
+        ]),
+        Err(HttpEdgeDrillError::InvalidTransferEncoding)
     );
 }
 
@@ -49,6 +79,10 @@ fn reverse_proxy_xff_enforces_trusted_peer_boundary() {
     let trusted = Ipv4Addr::new(10, 0, 0, 5);
     assert_eq!(
         sanitize_forwarded_for(trusted, true, Some("198.51.100.2")),
+        "198.51.100.2, 10.0.0.5"
+    );
+    assert_eq!(
+        sanitize_forwarded_for(trusted, true, Some("  198.51.100.2  ")),
         "198.51.100.2, 10.0.0.5"
     );
     assert_eq!(

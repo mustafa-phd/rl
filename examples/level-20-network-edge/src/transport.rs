@@ -421,6 +421,9 @@ mod quic_stream {
                     max_bytes: effective_max_pending,
                 },
             )?;
+            if offset < self.next_offset {
+                Self::verify_overlap(stream_id, 0, &self.delivered, offset, data)?;
+            }
             if end <= self.next_offset {
                 return Ok(());
             }
