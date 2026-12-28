@@ -143,8 +143,6 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 # public target allowed
 ```
 
----
-
 ## 1. هجوم `DNS Rebinding` ونمط التثبيت `PinnedPublicEndpoint`
 
 **لماذا يفشل فحص `DNS` المسبق وحده؟** يستطيع مهاجم يملك نطاقًا بمهلة صفرية (`TTL = 0`) إعادة عنوان عام وقت الفحص (`93.184.216.34`) ثم إعادة `169.254.169.254` عند استدعاء مكتبة HTTP بعد ملي‌ثانية (**`DNS Rebinding`**). كما يجب فرض **`IMDSv2`** في السحابة (الذي يتطلب طلب `PUT` مسبقًا برمز جلسة) وتعطيل `IMDSv1`.
@@ -212,8 +210,6 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 ```
 
 **لماذا يفشل؟** تحويل القاعدة الأمنية إلى نوع يُغلق الباب أمام استدعاء `reqwest::get(user_url)` العرضي في أي مكان بالمشروع.
-
----
 
 ## 2. فخّ عناوين `IP` الرقمية في `reqwest::ClientBuilder::resolve`
 
@@ -452,8 +448,11 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
     let is_tchar = |byte: u8| {
         byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&byte)
     };
-    let name_body = name.strip_prefix(':').unwrap_or(name);
-    let valid_name = !name_body.is_empty() && name_body.bytes().all(is_tchar);
+    let valid_name = if name.starts_with(':') {
+        matches!(name, ":method" | ":scheme" | ":authority" | ":path")
+    } else {
+        !name.is_empty() && name.bytes().all(is_tchar)
+    };
     let has_forbidden_value_byte = value
         .bytes()
         .any(|byte| matches!(byte, b'\r' | b'\n' | 0 | 0x7f) || (byte < 0x20 && byte != b'\t'));
@@ -463,13 +462,16 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade"
         );
     let has_invalid_path = name == ":path"
-        && (value.is_empty()
+        && (!(value.starts_with('/') || value == "*")
             || value.bytes().any(|byte| byte <= 0x20 || byte >= 0x7f || byte == b'#'));
     valid_name && !has_forbidden_value_byte && !is_hop_by_hop && !has_invalid_path
 }
 
 assert!(is_safe_h2_pair(":path", "/orders"));
+assert!(is_safe_h2_pair(":path", "*"));
 assert!(is_safe_h2_pair("te", "trailers"));
+assert!(!is_safe_h2_pair(":evil", "1"));
+assert!(!is_safe_h2_pair(":path", "relative"));
 assert!(!is_safe_h2_pair("x\r\ny", "1"));
 assert!(!is_safe_h2_pair("te", "chunked"));
 assert!(!is_safe_h2_pair("proxy-connection", "keep-alive"));

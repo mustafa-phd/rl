@@ -113,8 +113,6 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 بإغلاق طلبات `Fat GET` والترويسات غير المفهرَسة عند بوابة الدخول، نمنع المهاجم من التأثير في جسم الاستجابة المخبأة خارج مفتاح التخزين المؤقت.
 
----
-
 ## مثال عملي
 
 ### 2. فك الترميز المفرد (`percent_decode_once`) ومنع تجاوز حماية المسارات (`Web Cache Deception`)
@@ -202,8 +200,6 @@ assert_eq!(
 
 بفكّ الترميز وتطبيع المقاطع **قبل** فحص البادئة والامتداد، يُكتشف `/account/x%2ecss` بوصفه `/account/x.css` ويُرفَض، وتُرفض محاولات `/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
 
----
-
 ## 3. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
 
 **المشكلة:** في **إخفاء المعاملات (`Parameter Cloaking`)** يرسل المهاجم `/search?q=rust;cb=evil`، وفي **تلوّث المعاملات (`HPP`)** يكرّر المفتاح (`q=a&q=b`). لكن هناك خطأ شائع يقع فيه المطوّرون عند تطبيع الاستعلام: **إعادة ترميز البايتات غير الـ `ASCII` أو ترميز `%` مرة ثانية (`%25`)**، ما يُفسد استعلامات البحث العربية مثل `q=أمن Rust` أو `q=%D8%A3%D9%85%D9%86%20Rust`!
@@ -239,9 +235,12 @@ fn decode_strict(raw: &str) -> Result<String, &'static str> {
     }
     String::from_utf8(output).map_err(|_| "invalid UTF-8 in query component")
 }
-fn encode_query_component_utf8(text: &str) -> String {
+fn encode_query_component_utf8(text: &str) -> Result<String, &'static str> {
     let mut canonical = String::with_capacity(text.len());
     for ch in text.chars() {
+        if ch.is_control() {
+            return Err("control character in query component rejected");
+        }
         if ch.is_ascii() {
             let byte = ch as u8;
             if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -249,11 +248,11 @@ fn encode_query_component_utf8(text: &str) -> String {
             } else {
                 canonical.push_str(&format!("%{byte:02X}"));
             }
-        } else if !ch.is_control() {
+        } else {
             canonical.push(ch);
         }
     }
-    canonical
+    Ok(canonical)
 }
 fn canonicalize_query_full(
     path: &str,
@@ -277,13 +276,13 @@ fn canonicalize_query_full(
     if normalized_params.is_empty() {
         return Ok(path.to_string());
     }
-    let query_string: Vec<String> = normalized_params
-        .into_iter()
-        .map(|(key, val)| {
-            format!("{}={}", encode_query_component_utf8(&key), encode_query_component_utf8(&val))
-        })
-        .collect();
-    Ok(format!("{path}?{}", query_string.join("&")))
+    let mut query_parts = Vec::with_capacity(normalized_params.len());
+    for (key, val) in normalized_params {
+        let encoded_key = encode_query_component_utf8(&key)?;
+        let encoded_val = encode_query_component_utf8(&val)?;
+        query_parts.push(format!("{encoded_key}={encoded_val}"));
+    }
+    Ok(format!("{path}?{}", query_parts.join("&")))
 }
 
 // استعلام بحث عربي خام ومُرمَّز نسبيًا ينتجان نفس المفتاح النظيف بلا تشويه %25:
@@ -327,8 +326,6 @@ assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(c
 ```
 
 **لماذا يفشل؟** يقطع `split(',')` السلسلة المقتبسة فيظن أن `no-store` و`private` توجيهان مستقلّان، كما لا يرفض `public`. تجد المحلّل الواعي بالاقتباسات `split_quoted_csv` في الملحق.
-
----
 
 ## 4. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بـ `AtomicU64` CAS
 
@@ -378,10 +375,12 @@ impl CouponLedger {
         if normalized_key.is_empty() {
             return Err("empty idempotency key");
         }
-        if !self.redeemed_keys.insert(normalized_key.to_string()) {
+        if self.redeemed_keys.contains(normalized_key) {
             return Err("duplicate replay");
         }
-        self.remaining_uses = self.remaining_uses.checked_sub(1).ok_or("coupon exhausted")?;
+        let next_remaining = self.remaining_uses.checked_sub(1).ok_or("coupon exhausted")?;
+        self.redeemed_keys.insert(normalized_key.to_string());
+        self.remaining_uses = next_remaining;
         Ok(self.remaining_uses)
     }
 }

@@ -14,6 +14,7 @@ const MIN_WEBHOOK_SECRET_LEN: usize = 32;
 const DEFAULT_WEBHOOK_MAX_SKEW_SECS: u64 = 300;
 
 /// أخطاء توقيع والتحقق من `Webhooks` ومنع إعادة التشغيل.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WebhookError {
     #[error("webhook HMAC secret must be at least 32 bytes")]

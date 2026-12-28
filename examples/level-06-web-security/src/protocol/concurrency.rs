@@ -11,6 +11,7 @@ use zeroize::ZeroizeOnDrop;
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
 /// أخطاء الحجز الذرّي وتجاوز الحصص وتضارب مفاتيح التكافؤ.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ReservationError {
     #[error("insufficient balance or quota for reservation")]

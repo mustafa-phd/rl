@@ -14,7 +14,7 @@
 
 استهلاك رمز استرداد داخل `GET` يشبه **مغلفًا ينفجر ويُتلف المفتاح بداخله بمجرّد أن يفحصه موظف البريد بالأشعة** قبل أن يصل إلى يدك؛ بينما الفصل إلى `GET` للعرض و`POST` للاستهلاك يضمن بقاء المفتاح سليمًا حتى يؤكّد صاحبه الطلب. **حدّ التشبيه:** `GET` لا يتلف الرمز فقط بل يسرّبه أيضًا في سجلات الوكيل العكسي وتاريخ المتصفح وترويسة `Referer`.
 
-### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+### الخادم المصاب (`Vulnerable Server`)
 
 **صياغة Rust قبل استخدامها — `Arc<Mutex<T>>`:** في خادم `Axum` المتزامن، نشارك جدول الرموز بين الطلبات عبر **`Arc<Mutex<T>>`** (`Arc` للمشاركة الآمنة بين المهام، و`Mutex` لقفل التعديل لحظيًا).
 
@@ -55,7 +55,7 @@ async fn main() -> std::io::Result<()> {
 
 وضع الرمز في عنوان الرابط (`URL`) وربطه بفعل `GET` يكسر مبدأ عدم تغيير الحالة (`Safe Methods` في `RFC 9110`) ويجعل أي ماسح آلي يحرق الرمز قبل وصول الضحية.
 
-### الخطوة 2 — الاستغلال / الأثر الفعلي (`curl`)
+### الاستغلال والأثر الفعلي (`curl`)
 
 بمجرد أن يزور ماسح البريد الرابط تلقائيًا بطلب `GET`، يُستهلك الرمز فورًا ويُسجَّل خامًا في سجلات الوصول؛ ثم عندما ينقر المستخدم الشرعي على رابطه بعد ثوانٍ يجد الحساب مقفلًا بـ `401 Unauthorized`:
 
@@ -70,7 +70,7 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 # HTTP/1.1 401 Unauthorized
 ```
 
-### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+### الشرح الجذري والإصلاح المعماري في `Axum`
 
 القاعدة الذهبية في `HTTP` هي أن **`GET` آمن ولا يغيّر حالة الخادم أبدًا**. لذلك نقسم الاسترداد إلى خطوتين: `GET /recover` يعرض صفحة التأكيد فقط دون لمس المخزن، و`POST /recover` يقرأ الرمز من الترويسة أو جسم الطلب ويستهلكه ذرّيًا لمرة واحدة:
 
@@ -117,7 +117,7 @@ async fn main() -> std::io::Result<()> {
 
 فصل العرض عن الاستهلاك يحمي الرمز من الماسحات الآلية ويُخرجه تمامًا من مسار `URL` وسجلات الوكيل العكسي.
 
-### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+### إثبات الصدّ بالطلب نفسه (`curl`)
 
 الآن لا يستهلك `GET` شيئًا (و`GET /recover/rec-7f3a` مرفوض بـ `404`)، بينما يستهلك `POST` الرمز مرةً واحدة ويرفض أي إعادة استخدام بـ `401 Unauthorized`:
 
@@ -524,7 +524,7 @@ impl DeviceTokenVault {
         Ok(())
     }
 
-    fn rotate_or_revoke(
+    fn rot(
         &mut self,
         selector: &str,
         current_validator: &str,
@@ -553,6 +553,15 @@ impl DeviceTokenVault {
         }
         Ok(user_id)
     }
+
+    fn rotate_or_revoke(
+        &mut self,
+        selector: &str,
+        current_validator: &str,
+        next_validator: &str,
+    ) -> Result<u64, VaultError> {
+        self.rot(selector, current_validator, next_validator)
+    }
 }
 
 let mut vault = DeviceTokenVault::new();
@@ -576,58 +585,6 @@ assert_eq!(
 
 عند اكتشاف تطابق `selector` مع فشل `validator`، يُعدّ ذلك مؤشر سرقة مؤكدًا فتُمسح جميع جلسات المالك فورًا عبر `retain`.
 
-وللمقارنة مع دالة التدوير الحرّة `rot` على خريطة الجلسات مباشرةً (مع التذكير بأن `SipHash-1-3` و`std::hint::black_box` للتوضيح التعليمي فقط وليستا بديلًا عن `SHA-256` و `subtle::ConstantTimeEq`):
-
-```rust,lib
-use std::{collections::HashMap, hash::BuildHasher};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum RotationError {
-    MalformedOrUnknown,
-    ValidatorReused,
-    TheftDetected(u64),
-}
-
-fn is_cookie_octet_part(part: &str) -> bool {
-    !part.is_empty()
-        && part
-            .bytes()
-            .all(|byte| matches!(byte, 0x21..=0x7E if !b"\",:;\\".contains(&byte)))
-}
-
-pub fn rot(
-    sessions: &mut HashMap<&str, (u64, u64)>,
-    selector: &str,
-    current_validator: &str,
-    next_validator: &str,
-) -> Result<u64, RotationError> {
-    if !is_cookie_octet_part(selector)
-        || !is_cookie_octet_part(current_validator)
-        || !is_cookie_octet_part(next_validator)
-    {
-        return Err(RotationError::MalformedOrUnknown);
-    }
-    let &(user_id, stored_digest) = sessions
-        .get(selector)
-        .ok_or(RotationError::MalformedOrUnknown)?;
-    let current_digest = sessions.hasher().hash_one(current_validator);
-    let next_digest = sessions.hasher().hash_one(next_validator);
-    if std::hint::black_box(stored_digest ^ current_digest) != 0 {
-        sessions.retain(|_, (owner_id, _)| *owner_id != user_id);
-        return Err(RotationError::TheftDetected(user_id));
-    }
-    if std::hint::black_box(stored_digest ^ next_digest) == 0 {
-        return Err(RotationError::ValidatorReused);
-    }
-    if let Some(entry) = sessions.get_mut(selector) {
-        entry.1 = next_digest;
-    }
-    Ok(user_id)
-}
-```
-
-فصل الأخطاء في تعداد صريح (`RotationError`) يوضّح للتطبيق متى يبطل جميع جلسات المالك فورًا عند كشف السرقة مقابل رفض مدخل مشوّه أو تدوير مكرر.
-
 </details>
 
 ---
@@ -647,22 +604,24 @@ use level_06_web_security::modern_auth::{RememberMeError, RememberMeStore};
 #[test]
 fn remember_me_rotates_and_revokes_on_theft() {
     let mut store = RememberMeStore::try_new().unwrap();
-    let initial = store.issue(42, "sel1", "val1").unwrap();
+    let initial_cookie = store.issue(42, "sel1", "val1").unwrap();
     assert_eq!(store.issue(42, "sel1", "val2").unwrap_err(), RememberMeError::DuplicateSelector);
     assert_eq!(store.issue(42, "a b", "val1").unwrap_err(), RememberMeError::MalformedCookie);
 
-    let (user_id, rotated) = store.verify_and_rotate(initial.as_str(), "val2").unwrap();
+    let (user_id, rotated_cookie) = store
+        .verify_and_rotate(initial_cookie.as_str(), "val2")
+        .unwrap();
     assert_eq!(user_id, 42);
     assert_eq!(
-        store.verify_and_rotate(rotated.as_str(), "val2").unwrap_err(),
+        store.verify_and_rotate(rotated_cookie.as_str(), "val2").unwrap_err(),
         RememberMeError::ValidatorReused
     );
     assert!(matches!(
-        store.verify_and_rotate(initial.as_str(), "val3"),
+        store.verify_and_rotate(initial_cookie.as_str(), "val3"),
         Err(RememberMeError::TheftDetected { .. })
     ));
     assert_eq!(
-        store.verify_and_rotate(rotated.as_str(), "val4").unwrap_err(),
+        store.verify_and_rotate(rotated_cookie.as_str(), "val4").unwrap_err(),
         RememberMeError::UnknownSelector
     );
 }

@@ -34,6 +34,7 @@ pub use token_primitives::{
 };
 
 /// أخطاء المصادقة والهوية المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AuthError {
     #[error(transparent)]

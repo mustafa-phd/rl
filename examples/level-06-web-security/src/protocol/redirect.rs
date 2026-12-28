@@ -9,6 +9,7 @@ use super::encoding::{MAX_PERCENT_DECODE_LAYERS, PercentDecode, decode_percent_i
 pub const DEFAULT_MAX_REDIRECT_TARGET_BYTES: usize = 2 * 1024;
 
 /// أخطاء التحقق من أهداف إعادة التوجيه.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RedirectError {
     #[error("unsafe redirect target rejected")]

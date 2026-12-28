@@ -21,6 +21,7 @@ pub enum AccountPresence {
 }
 
 /// أخطاء تحديد معدل المحاولات والقفل الزمني.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RateLimitError {
     #[error("account temporarily locked until unix timestamp {unlock_at}")]

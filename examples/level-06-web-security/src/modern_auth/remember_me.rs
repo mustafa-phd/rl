@@ -18,6 +18,7 @@ pub const DEFAULT_MAX_REMEMBER_ME_RECORDS: usize = 10_000;
 pub const DEFAULT_REMEMBER_ME_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// أخطاء مخزن جلسات «تذكّرني» (`Remember-Me`).
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RememberMeError {
     /// صيغة ملف تعريف ارتباط «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`).

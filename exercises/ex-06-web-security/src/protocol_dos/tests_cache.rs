@@ -107,6 +107,9 @@ fn test_is_admin_path_patch_bypass() {
         "/%FF",
         "/admin%ZZ",
         "/admin%FF",
+        "/ｍｅｔｒｉｃｓ",
+        "/metrics\u{00a0}",
+        "/metrics%c2%a0",
     ] {
         assert!(is_admin_path(bypass), "must detect admin bypass: {bypass}");
     }

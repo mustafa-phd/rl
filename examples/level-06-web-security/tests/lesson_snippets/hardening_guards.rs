@@ -122,11 +122,15 @@ fn assert_hardening_l65c_graphql_and_l66_route() {
         "#,
     );
     assert!(
-        l66.contains("LoadShedLayer")
-            && l66.contains("ConcurrencyLimitLayer")
-            && l66.contains("split(['?', '#'])"),
-        "Lesson 6.6 must pair LoadShedLayer with ConcurrencyLimitLayer and harden classify_route"
+        l66.contains("split(['?', '#'])"),
+        "Lesson 6.6 must strip query/fragment via split(['?', '#']) in classify_route"
     );
+}
+
+#[tokio::test]
+async fn level_06_hardening_load_shed_behavioral_guard() {
+    let app = super::l66_hardened_upload_router::hardened_upload_router();
+    super::axum_and_core_parity::assert_hardened_upload_router_sheds_load_503(&app).await;
 }
 
 #[test]

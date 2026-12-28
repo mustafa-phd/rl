@@ -2,19 +2,14 @@ use super::*;
 
 #[tokio::test]
 async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth() {
-    let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
-    issuer
-        .register_session("tok-nadia-42", 7, 42, Role::Member)
-        .expect("session registration must succeed");
-    let app = Router::new()
-        .route("/api/profile", post(update_profile))
-        .with_state(Arc::new(issuer));
+    use axum::http::HeaderMap;
+
+    let app = Router::new().route("/api/profile", post(l62_update_profile::update_profile));
 
     let valid_req = Request::builder()
         .method("POST")
         .uri("/api/profile")
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, "Bearer tok-nadia-42")
         .body(Body::from(r#"{"display_name":"Nadia","bio":"Rust dev"}"#))
         .unwrap();
     let valid_resp = app.clone().oneshot(valid_req).await.unwrap();
@@ -24,90 +19,133 @@ async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth()
         .method("POST")
         .uri("/api/profile")
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, "Bearer tok-nadia-42")
         .body(Body::from(r#"{"display_name":"Nadia","role":"admin"}"#))
         .unwrap();
-    let extra_field_resp = app.clone().oneshot(extra_field_req).await.unwrap();
+    let extra_field_resp = app.oneshot(extra_field_req).await.unwrap();
     assert_eq!(extra_field_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    let unauth_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"display_name":"Nadia"}"#))
-        .unwrap();
-    let unauth_resp = app.oneshot(unauth_req).await.unwrap();
-    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn lesson_6_2_rejects_raw_identity_headers_and_forged_bearer_tokens() {
     let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
     issuer
         .register_session("tok-nadia-42", 7, 42, Role::Member)
         .expect("session registration must succeed");
-    let app = Router::new()
-        .route("/api/profile", post(update_profile))
-        .with_state(Arc::new(issuer));
 
-    let raw_headers_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-user-id", "42")
-        .header("x-tenant-id", "7")
-        .body(Body::from(r#"{"display_name":"Nadia"}"#))
-        .unwrap();
-    let raw_headers_resp = app.clone().oneshot(raw_headers_req).await.unwrap();
-    assert_eq!(raw_headers_resp.status(), StatusCode::UNAUTHORIZED);
+    let mut authed_headers = HeaderMap::new();
+    authed_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer tok-nadia-42".parse().unwrap(),
+    );
+    let actor = l62_extract_actor::extract_actor(&authed_headers, &issuer)
+        .expect("valid bearer token must authenticate");
+    assert_eq!(actor.user_id(), 42);
+    assert_eq!(actor.tenant_id(), 7);
 
-    let forged_token_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, "Bearer forged-token-999")
-        .body(Body::from(r#"{"display_name":"Nadia"}"#))
-        .unwrap();
-    let forged_token_resp = app.clone().oneshot(forged_token_req).await.unwrap();
-    assert_eq!(forged_token_resp.status(), StatusCode::UNAUTHORIZED);
-
-    let forged_with_headers_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-user-id", "42")
-        .header("x-tenant-id", "7")
-        .header(header::AUTHORIZATION, "Bearer forged-token-999")
-        .body(Body::from(r#"{"display_name":"Nadia"}"#))
-        .unwrap();
-    let forged_with_headers_resp = app.oneshot(forged_with_headers_req).await.unwrap();
-    assert_eq!(forged_with_headers_resp.status(), StatusCode::UNAUTHORIZED);
+    let empty_headers = HeaderMap::new();
+    assert_eq!(
+        l62_extract_actor::extract_actor(&empty_headers, &issuer),
+        Err(StatusCode::UNAUTHORIZED)
+    );
 }
 
-#[tokio::test]
-async fn lesson_6_2_rejects_expired_session_tokens_with_401() {
+#[test]
+fn lesson_6_2_rejects_raw_identity_headers_and_forged_bearer_tokens() {
+    use axum::http::HeaderMap;
+
+    let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
+    issuer
+        .register_session("tok-nadia-42", 7, 42, Role::Member)
+        .expect("session registration must succeed");
+
+    let mut raw_headers = HeaderMap::new();
+    raw_headers.insert("x-user-id", "42".parse().unwrap());
+    raw_headers.insert("x-tenant-id", "7".parse().unwrap());
+    assert_eq!(
+        l62_extract_actor::extract_actor(&raw_headers, &issuer),
+        Err(StatusCode::UNAUTHORIZED)
+    );
+
+    let mut forged_headers = HeaderMap::new();
+    forged_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer forged-token-999".parse().unwrap(),
+    );
+    assert_eq!(
+        l62_extract_actor::extract_actor(&forged_headers, &issuer),
+        Err(StatusCode::UNAUTHORIZED)
+    );
+
+    forged_headers.insert("x-user-id", "42".parse().unwrap());
+    forged_headers.insert("x-tenant-id", "7".parse().unwrap());
+    assert_eq!(
+        l62_extract_actor::extract_actor(&forged_headers, &issuer),
+        Err(StatusCode::UNAUTHORIZED)
+    );
+}
+
+#[test]
+fn lesson_6_2_rejects_expired_session_tokens_with_401() {
+    use axum::http::HeaderMap;
+
     let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
     issuer
         .register_session_at("tok-expired-42", 7, 42, Role::Member, 1_000, 60)
         .expect("expired session registration must succeed");
-    let app = Router::new()
-        .route("/api/profile", post(update_profile))
-        .with_state(Arc::new(issuer));
 
-    let expired_req = Request::builder()
+    let mut expired_headers = HeaderMap::new();
+    expired_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer tok-expired-42".parse().unwrap(),
+    );
+    assert_eq!(
+        l62_extract_actor::extract_actor(&expired_headers, &issuer),
+        Err(StatusCode::UNAUTHORIZED)
+    );
+}
+
+pub(crate) async fn assert_hardened_upload_router_sheds_load_503(app: &Router) {
+    use axum::body::Bytes;
+    use http_body_util::Channel;
+
+    let mut senders = Vec::with_capacity(256);
+    let mut handles = Vec::with_capacity(256);
+    for _ in 0..256 {
+        let (mut tx, body) = Channel::<Bytes, std::convert::Infallible>::new(1);
+        let svc = app.clone();
+        handles.push(tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/upload")
+                .body(Body::new(body))
+                .unwrap();
+            svc.oneshot(req).await.unwrap().status()
+        }));
+        // Buffer size is 1: the second send_data completes only after the handler has
+        // entered past ConcurrencyLimitLayer and consumed the first chunk.
+        tx.send_data(Bytes::from_static(b"1"))
+            .await
+            .expect("first chunk must enqueue");
+        tx.send_data(Bytes::from_static(b"2"))
+            .await
+            .expect("second chunk proves handler holds concurrency permit");
+        senders.push(tx);
+    }
+
+    let shed_req = Request::builder()
         .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, "Bearer tok-expired-42")
-        .body(Body::from(r#"{"display_name":"Nadia","bio":"Rust dev"}"#))
+        .uri("/api/upload")
+        .body(Body::from("burst"))
         .unwrap();
-    let expired_resp = app.oneshot(expired_req).await.unwrap();
-    assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+    let shed_resp = app.clone().oneshot(shed_req).await.unwrap();
+    assert_eq!(shed_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    drop(senders);
+    for handle in handles {
+        assert_eq!(handle.await.unwrap(), StatusCode::OK);
+    }
 }
 
 #[tokio::test]
-async fn lesson_6_6_hardened_router_enforces_body_limit_and_timeout_status() {
-    let app = hardened_router();
+async fn lesson_6_6_hardened_router_enforces_body_limit_load_shed_and_timeout_status() {
+    let app = l66_hardened_upload_router::hardened_upload_router();
 
     let ok_req = Request::builder()
         .method("POST")
@@ -124,8 +162,10 @@ async fn lesson_6_6_hardened_router_enforces_body_limit_and_timeout_status() {
         .header(header::CONTENT_LENGTH, oversized_len.to_string())
         .body(Body::from(vec![b'x'; oversized_len]))
         .unwrap();
-    let oversized_resp = app.oneshot(oversized_req).await.unwrap();
+    let oversized_resp = app.clone().oneshot(oversized_req).await.unwrap();
     assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    assert_hardened_upload_router_sheds_load_503(&app).await;
 
     let slow_app = Router::new()
         .route(

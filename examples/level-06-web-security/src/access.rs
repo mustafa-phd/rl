@@ -22,6 +22,7 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// إلى رمز الحالة **HTTP `404 Not Found`** (وليس `403 Forbidden` أبدًا) لمنع تسريب وجود معرّفات
 /// الموارد التابعة لمستأجرين آخرين (Cross-Tenant Existence Oracle). استخدم [`AccessError::http_status_code`]
 /// لفرض هذا التعيين بشكل حتمي.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AccessError {
     /// فشل مصادقة الفاعل (رمز جلسة غير صالح أو فارغ أو غير مسجَّل).
