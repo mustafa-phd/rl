@@ -2,63 +2,14 @@
 
 use std::collections::HashMap;
 
-use syn::{Attribute, Item, UseName, UseRename, UseTree, Visibility};
+use syn::Attribute;
 
 use super::drop_audit::DropScrubAudit;
 use super::{
     BORROWED_SECRET_FORBIDDEN_DERIVES, FORBIDDEN_SECRET_DERIVES, VerifierAuditFinding,
     VerifierAuditKind,
 };
-use crate::ast::{
-    FilteredAstView, attrs_is_false_in_prod, attrs_may_have_derive_with_aliases,
-    ident_matches_with_aliases,
-};
-
-fn use_tree_leaks_sealed(
-    tree: &UseTree,
-    target_mods: &[String],
-    trait_name: &str,
-    matched_mod: bool,
-) -> bool {
-    match tree {
-        UseTree::Path(p) => {
-            let matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
-            use_tree_leaks_sealed(&p.tree, target_mods, trait_name, matched)
-        }
-        UseTree::Name(UseName { ident }) | UseTree::Rename(UseRename { ident, .. }) => {
-            ident == trait_name
-                || target_mods.iter().any(|m| ident == m.as_str())
-                || (matched_mod && ident == "self")
-        }
-        UseTree::Glob(_) => matched_mod,
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|sub| use_tree_leaks_sealed(sub, target_mods, trait_name, matched_mod)),
-    }
-}
-
-pub(super) fn file_publicly_reexports_sealed(
-    items: &[Item],
-    target_mods: &[String],
-    trait_name: &str,
-) -> bool {
-    items.iter().any(|item| match item {
-        Item::Use(u)
-            if !attrs_is_false_in_prod(&u.attrs) && !matches!(u.vis, Visibility::Inherited) =>
-        {
-            use_tree_leaks_sealed(&u.tree, target_mods, trait_name, false)
-        }
-        Item::Mod(m)
-            if !attrs_is_false_in_prod(&m.attrs) && !matches!(m.vis, Visibility::Inherited) =>
-        {
-            m.content.as_ref().is_some_and(|(_, sub)| {
-                file_publicly_reexports_sealed(sub, target_mods, trait_name)
-            })
-        }
-        _ => false,
-    })
-}
+use crate::ast::{FilteredAstView, attrs_may_have_derive_with_aliases, ident_matches_with_aliases};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RawSecretKind {

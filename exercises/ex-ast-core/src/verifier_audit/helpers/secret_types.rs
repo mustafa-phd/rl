@@ -6,9 +6,10 @@ use syn::{Fields, GenericArgument, ItemEnum, ItemStruct, PathArguments, Type};
 
 use super::super::{
     FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
-    NON_SECRET_STRUCT_SUFFIXES, REDACTED_SECRET_WRAPPERS, RawSecretKind, SECRET_STRUCT_KEYWORDS,
+    NON_SECRET_STRUCT_SUFFIXES, RawSecretKind, SECRET_STRUCT_KEYWORDS,
 };
 use super::collect_field_type_refs;
+use crate::security::secret::SecretTypeClassifier;
 use crate::shared::{
     LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident, type_is_option,
 };
@@ -21,7 +22,7 @@ fn name_looks_secret(name: &str) -> bool {
 }
 
 pub(super) fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
-    resolver.type_matches_any_wrapper(ty, REDACTED_SECRET_WRAPPERS, &mut HashSet::new())
+    SecretTypeClassifier::new(resolver).is_redacted_wrapper(ty)
 }
 
 fn scan_fields_raw_secrets(

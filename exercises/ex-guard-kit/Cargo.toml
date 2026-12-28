@@ -36,6 +36,10 @@ required-features = ["mmio-guard"]
 name = "wave15_ct_taint_hardening"
 required-features = ["taint"]
 
+[[test]]
+name = "hardening_glob_shadow"
+required-features = ["taint"]
+
 [features]
 default = []
 mmio-guard = ["taint", "safety"]

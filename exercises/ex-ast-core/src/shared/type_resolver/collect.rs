@@ -1,0 +1,383 @@
+//! جمع الأسماء المستعارة (`Item::Type`) والبنى والتعدادات المحلية والمولَّدة بالماكرو.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use syn::{ImplItem, Item, Stmt, TraitItem, Visibility};
+
+use super::LocalTypeResolver;
+use super::scope::{LocalItemEntry, TypeAliasDef, next_resolver_id};
+use crate::ast::MacroIndex;
+use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
+use crate::shared::{attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident};
+
+impl<'a> LocalTypeResolver<'a> {
+    pub(super) fn collect_file_items(&mut self, file: &'a syn::File, pub_aliases_only: bool) {
+        let macro_index = MacroIndex::from_file(file);
+        let mut mod_path = Vec::new();
+        let mut active_macros = HashSet::new();
+        self.collect_items_borrowed(
+            &file.items,
+            pub_aliases_only,
+            false,
+            &mut mod_path,
+            &macro_index,
+            &mut active_macros,
+            0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_items_borrowed(
+        &mut self,
+        items: &'a [Item],
+        pub_aliases_only: bool,
+        local_fn_scope: bool,
+        mod_path: &mut Vec<String>,
+        macro_index: &MacroIndex,
+        active_macros: &mut HashSet<String>,
+        macro_depth: usize,
+    ) {
+        for item in items {
+            if item_is_skipped_in_prod(item) {
+                continue;
+            }
+            match item {
+                Item::Type(ty_item)
+                    if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
+                {
+                    let params = ty_item
+                        .generics
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            syn::GenericParam::Type(tp) => Some((
+                                strip_raw_ident(&tp.ident),
+                                tp.default.as_ref().map(Cow::Borrowed),
+                            )),
+                            _ => None,
+                        })
+                        .collect();
+                    let name = strip_raw_ident(&ty_item.ident);
+                    let def = TypeAliasDef {
+                        id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
+                        params,
+                        target: Cow::Borrowed(&ty_item.ty),
+                    };
+                    let scope = self.type_aliases.scope_at_mut(mod_path);
+                    if local_fn_scope {
+                        scope.aliases.entry(name).or_insert(def);
+                    } else {
+                        scope.aliases.insert(name, def);
+                    }
+                }
+                Item::Struct(st) if !pub_aliases_only => {
+                    let name = strip_raw_ident(&st.ident);
+                    let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
+                        || self
+                            .struct_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
+                    let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
+                    let entry = LocalItemEntry {
+                        id: next_resolver_id(),
+                        derives_zeroize,
+                        fields,
+                    };
+                    if local_fn_scope {
+                        self.struct_fields.entry(name).or_insert(entry);
+                    } else {
+                        self.struct_fields.insert(name, entry);
+                    }
+                }
+                Item::Enum(en) if !pub_aliases_only => {
+                    let name = strip_raw_ident(&en.ident);
+                    let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
+                        || self
+                            .enum_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
+                    let fields = en
+                        .variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| Cow::Borrowed(&f.ty)))
+                        .collect();
+                    let entry = LocalItemEntry {
+                        id: next_resolver_id(),
+                        derives_zeroize,
+                        fields,
+                    };
+                    if local_fn_scope {
+                        self.enum_fields.entry(name).or_insert(entry);
+                    } else {
+                        self.enum_fields.insert(name, entry);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some((_, inner)) = &m.content {
+                        mod_path.push(strip_raw_ident(&m.ident));
+                        self.collect_items_borrowed(
+                            inner,
+                            pub_aliases_only,
+                            local_fn_scope,
+                            mod_path,
+                            macro_index,
+                            active_macros,
+                            macro_depth,
+                        );
+                        mod_path.pop();
+                    }
+                }
+                Item::Fn(f) if !pub_aliases_only => {
+                    let is_snippet = f.sig.ident == "__ex_guard_audit_snippet";
+                    self.collect_block_items_borrowed(
+                        &f.block,
+                        !is_snippet,
+                        mod_path,
+                        macro_index,
+                        active_macros,
+                        macro_depth,
+                    );
+                }
+                Item::Impl(imp) if !pub_aliases_only => {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(m) = ii
+                            && !crate::ast::attrs_is_false_in_prod(&m.attrs)
+                        {
+                            self.collect_block_items_borrowed(
+                                &m.block,
+                                true,
+                                mod_path,
+                                macro_index,
+                                active_macros,
+                                macro_depth,
+                            );
+                        }
+                    }
+                }
+                Item::Trait(tr) if !pub_aliases_only => {
+                    for ti in &tr.items {
+                        if let TraitItem::Fn(m) = ti
+                            && !crate::ast::attrs_is_false_in_prod(&m.attrs)
+                            && let Some(blk) = &m.default
+                        {
+                            self.collect_block_items_borrowed(
+                                blk,
+                                true,
+                                mod_path,
+                                macro_index,
+                                active_macros,
+                                macro_depth,
+                            );
+                        }
+                    }
+                }
+                Item::Macro(im) => {
+                    self.collect_macro_items(
+                        &im.mac,
+                        pub_aliases_only,
+                        local_fn_scope,
+                        mod_path,
+                        macro_index,
+                        active_macros,
+                        macro_depth,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_block_items_borrowed(
+        &mut self,
+        block: &'a syn::Block,
+        local_fn_scope: bool,
+        mod_path: &mut Vec<String>,
+        macro_index: &MacroIndex,
+        active_macros: &mut HashSet<String>,
+        macro_depth: usize,
+    ) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Item(inner) => {
+                    self.collect_items_borrowed(
+                        std::slice::from_ref(inner),
+                        false,
+                        local_fn_scope,
+                        mod_path,
+                        macro_index,
+                        active_macros,
+                        macro_depth,
+                    );
+                }
+                Stmt::Macro(sm) if !crate::ast::attrs_is_false_in_prod(&sm.attrs) => {
+                    self.collect_macro_items(
+                        &sm.mac,
+                        false,
+                        local_fn_scope,
+                        mod_path,
+                        macro_index,
+                        active_macros,
+                        macro_depth,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_macro_items(
+        &mut self,
+        mac: &syn::Macro,
+        pub_aliases_only: bool,
+        local_fn_scope: bool,
+        mod_path: &mut Vec<String>,
+        macro_index: &MacroIndex,
+        active_macros: &mut HashSet<String>,
+        macro_depth: usize,
+    ) {
+        if mac.path.is_ident("macro_rules") || macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+            return;
+        }
+        let Some(last) = mac.path.segments.last() else {
+            return;
+        };
+        let macro_name = strip_raw_ident(&last.ident);
+        if !macro_index.contains(&macro_name) || !active_macros.insert(macro_name.clone()) {
+            return;
+        }
+        for stream in macro_index.expand_invocation_streams(mac) {
+            if let Ok(file) = syn::parse2::<syn::File>(stream) {
+                self.collect_items_owned(
+                    file.items,
+                    pub_aliases_only,
+                    local_fn_scope,
+                    mod_path,
+                    macro_index,
+                    active_macros,
+                    macro_depth + 1,
+                );
+            }
+        }
+        active_macros.remove(&macro_name);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_items_owned(
+        &mut self,
+        items: Vec<Item>,
+        pub_aliases_only: bool,
+        local_fn_scope: bool,
+        mod_path: &mut Vec<String>,
+        macro_index: &MacroIndex,
+        active_macros: &mut HashSet<String>,
+        macro_depth: usize,
+    ) {
+        for item in items {
+            if item_is_skipped_in_prod(&item) {
+                continue;
+            }
+            match item {
+                Item::Type(ty_item)
+                    if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
+                {
+                    let params = ty_item
+                        .generics
+                        .params
+                        .into_iter()
+                        .filter_map(|p| match p {
+                            syn::GenericParam::Type(tp) => {
+                                Some((strip_raw_ident(&tp.ident), tp.default.map(Cow::Owned)))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let name = strip_raw_ident(&ty_item.ident);
+                    let def = TypeAliasDef {
+                        id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
+                        params,
+                        target: Cow::Owned(*ty_item.ty),
+                    };
+                    let scope = self.type_aliases.scope_at_mut(mod_path);
+                    if local_fn_scope {
+                        scope.aliases.entry(name).or_insert(def);
+                    } else {
+                        scope.aliases.insert(name, def);
+                    }
+                }
+                Item::Struct(st) if !pub_aliases_only => {
+                    let name = strip_raw_ident(&st.ident);
+                    let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
+                        || self
+                            .struct_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
+                    let fields = st.fields.into_iter().map(|f| Cow::Owned(f.ty)).collect();
+                    let entry = LocalItemEntry {
+                        id: next_resolver_id(),
+                        derives_zeroize,
+                        fields,
+                    };
+                    if local_fn_scope {
+                        self.struct_fields.entry(name).or_insert(entry);
+                    } else {
+                        self.struct_fields.insert(name, entry);
+                    }
+                }
+                Item::Enum(en) if !pub_aliases_only => {
+                    let name = strip_raw_ident(&en.ident);
+                    let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
+                        || self
+                            .enum_fields
+                            .get(&name)
+                            .is_some_and(|e| e.derives_zeroize);
+                    let fields = en
+                        .variants
+                        .into_iter()
+                        .flat_map(|v| v.fields.into_iter().map(|f| Cow::Owned(f.ty)))
+                        .collect();
+                    let entry = LocalItemEntry {
+                        id: next_resolver_id(),
+                        derives_zeroize,
+                        fields,
+                    };
+                    if local_fn_scope {
+                        self.enum_fields.entry(name).or_insert(entry);
+                    } else {
+                        self.enum_fields.insert(name, entry);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some((_, inner)) = m.content {
+                        mod_path.push(strip_raw_ident(&m.ident));
+                        self.collect_items_owned(
+                            inner,
+                            pub_aliases_only,
+                            local_fn_scope,
+                            mod_path,
+                            macro_index,
+                            active_macros,
+                            macro_depth,
+                        );
+                        mod_path.pop();
+                    }
+                }
+                Item::Macro(im) => {
+                    self.collect_macro_items(
+                        &im.mac,
+                        pub_aliases_only,
+                        local_fn_scope,
+                        mod_path,
+                        macro_index,
+                        active_macros,
+                        macro_depth,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}

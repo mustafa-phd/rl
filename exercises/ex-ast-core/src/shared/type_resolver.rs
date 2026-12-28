@@ -2,21 +2,18 @@
 //! بما في ذلك الأسماء المستعارة العامة (`type Alias<T> = Vec<T>`) وحقول البنى والتعدادات المحلية
 //! مع كشف الدورات، مع دعم التخبئة عبر `OnceLock`.
 
+mod collect;
+mod expand_arg;
 mod scope;
 mod subst;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use syn::{Item, Type, Visibility};
+use syn::Type;
 
-use self::scope::{
-    AliasScope, IdentBuf, LocalItemEntry, TypeAliasDef, next_resolver_id, own_local_items,
-};
-use super::{
-    attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, strip_raw_ident_str,
-    unwrap_type_parens_groups,
-};
+use self::scope::{AliasScope, IdentBuf, LocalItemEntry, own_local_items};
+use super::{strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups};
 
 /// محلّل محلي موحّد للأسماء المستعارة (`Item::Type` بما فيها العامة) وحقول البنى والتعدادات المحلية مع كشف الدورات.
 #[derive(Clone, Default)]
@@ -41,8 +38,7 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn from_file(file: &'a syn::File) -> Self {
         let mut resolver = Self::default();
-        let mut mod_path = Vec::new();
-        resolver.collect_items(&file.items, false, &mut mod_path);
+        resolver.collect_file_items(file, false);
         resolver
     }
 
@@ -50,104 +46,10 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn from_pub_files(files: impl IntoIterator<Item = &'a syn::File>) -> Self {
         let mut resolver = Self::default();
-        let mut mod_path = Vec::new();
         for file in files {
-            resolver.collect_items(&file.items, true, &mut mod_path);
+            resolver.collect_file_items(file, true);
         }
         resolver
-    }
-
-    fn collect_items(
-        &mut self,
-        items: &'a [Item],
-        pub_aliases_only: bool,
-        mod_path: &mut Vec<String>,
-    ) {
-        for item in items {
-            if item_is_skipped_in_prod(item) {
-                continue;
-            }
-            match item {
-                Item::Type(ty_item)
-                    if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
-                {
-                    let params = ty_item
-                        .generics
-                        .params
-                        .iter()
-                        .filter_map(|p| match p {
-                            syn::GenericParam::Type(tp) => Some((
-                                strip_raw_ident(&tp.ident),
-                                tp.default.as_ref().map(Cow::Borrowed),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
-                    self.type_aliases.scope_at_mut(mod_path).aliases.insert(
-                        strip_raw_ident(&ty_item.ident),
-                        TypeAliasDef {
-                            id: next_resolver_id(),
-                            mod_path: mod_path.clone(),
-                            params,
-                            target: Cow::Borrowed(&ty_item.ty),
-                        },
-                    );
-                }
-                Item::Struct(st) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&st.ident);
-                    let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
-                        || self
-                            .struct_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
-                    let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
-                    self.struct_fields.insert(
-                        name,
-                        LocalItemEntry {
-                            id: next_resolver_id(),
-                            derives_zeroize,
-                            fields,
-                        },
-                    );
-                }
-                Item::Enum(en) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&en.ident);
-                    let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
-                        || self
-                            .enum_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
-                    let fields = en
-                        .variants
-                        .iter()
-                        .flat_map(|v| v.fields.iter().map(|f| Cow::Borrowed(&f.ty)))
-                        .collect();
-                    self.enum_fields.insert(
-                        name,
-                        LocalItemEntry {
-                            id: next_resolver_id(),
-                            derives_zeroize,
-                            fields,
-                        },
-                    );
-                }
-                Item::Mod(m) => {
-                    if let Some((_, inner)) = &m.content {
-                        mod_path.push(strip_raw_ident(&m.ident));
-                        self.collect_items(inner, pub_aliases_only, mod_path);
-                        mod_path.pop();
-                    }
-                }
-                Item::Fn(f) if !pub_aliases_only && f.sig.ident == "__ex_guard_audit_snippet" => {
-                    for stmt in &f.block.stmts {
-                        if let syn::Stmt::Item(inner) = stmt {
-                            self.collect_items(std::slice::from_ref(inner), false, mod_path);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 
     /// يعيد النوع الهدف لاسم مستعار محلي (`type Alias = Target;`) في النطاق الجذري إن وُجد.

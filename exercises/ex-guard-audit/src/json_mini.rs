@@ -102,6 +102,9 @@ struct Parser<'a> {
     pos: usize,
 }
 
+const JSON_LBRACE: u8 = 0x7b;
+const JSON_RBRACE: u8 = 0x7d;
+
 impl<'a> Parser<'a> {
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len()
@@ -124,7 +127,7 @@ impl<'a> Parser<'a> {
             .peek()
             .ok_or_else(|| "unexpected end of JSON".to_owned())?;
         match b {
-            b'{' => self.parse_object(depth + 1),
+            JSON_LBRACE => self.parse_object(depth + 1),
             b'[' => self.parse_array(depth + 1),
             b'"' => self.parse_string().map(JsonValue::Str),
             b't' => self.expect_lit(b"true", JsonValue::Bool(true)),
@@ -175,52 +178,12 @@ impl<'a> Parser<'a> {
                 return Ok(out);
             }
             if b == b'\\' {
-                self.pos += 1;
-                let esc = self
-                    .peek()
-                    .ok_or_else(|| "unterminated JSON escape".to_owned())?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\x08'),
-                    b'f' => out.push('\x0c'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code_unit = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code_unit) {
-                            if !self.bytes[self.pos..].starts_with(b"\\u") {
-                                return Err("unpaired high surrogate in JSON string".to_owned());
-                            }
-                            self.pos += 2;
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err("invalid low surrogate in JSON string".to_owned());
-                            }
-                            let cp = 0x10000
-                                + (((u32::from(code_unit) - 0xD800) << 10)
-                                    | (u32::from(low) - 0xDC00));
-                            let ch = char::from_u32(cp)
-                                .ok_or_else(|| "invalid Unicode scalar".to_owned())?;
-                            out.push(ch);
-                        } else {
-                            let ch = char::from_u32(u32::from(code_unit))
-                                .ok_or_else(|| "invalid Unicode scalar".to_owned())?;
-                            out.push(ch);
-                        }
-                    }
-                    other => {
-                        return Err(format!("unknown JSON escape `\\x{other:02x}`"));
-                    }
-                }
+                self.parse_escape(&mut out)?;
             } else {
                 let start = self.pos;
                 while self.pos < self.bytes.len() {
-                    let b = self.bytes[self.pos];
-                    if b == b'"' || b == b'\\' {
+                    let c = self.bytes[self.pos];
+                    if c == b'"' || c == b'\\' {
                         break;
                     }
                     self.pos += 1;
@@ -229,6 +192,50 @@ impl<'a> Parser<'a> {
             }
         }
         Err("unterminated JSON string".to_owned())
+    }
+
+    fn parse_escape(&mut self, out: &mut String) -> Result<(), String> {
+        self.pos += 1;
+        let esc = self
+            .peek()
+            .ok_or_else(|| "unterminated JSON escape".to_owned())?;
+        self.pos += 1;
+        match esc {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\x08'),
+            b'f' => out.push('\x0c'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => self.parse_unicode_escape(out)?,
+            other => return Err(format!("unknown JSON escape `\\x{other:02x}`")),
+        }
+        Ok(())
+    }
+
+    fn parse_unicode_escape(&mut self, out: &mut String) -> Result<(), String> {
+        let code_unit = self.parse_hex4()?;
+        if (0xD800..=0xDBFF).contains(&code_unit) {
+            if !self.bytes[self.pos..].starts_with(b"\\u") {
+                return Err("unpaired high surrogate in JSON string".to_owned());
+            }
+            self.pos += 2;
+            let low = self.parse_hex4()?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err("invalid low surrogate in JSON string".to_owned());
+            }
+            let cp =
+                0x10000 + (((u32::from(code_unit) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+            let ch = char::from_u32(cp).ok_or_else(|| "invalid Unicode scalar".to_owned())?;
+            out.push(ch);
+        } else {
+            let ch = char::from_u32(u32::from(code_unit))
+                .ok_or_else(|| "invalid Unicode scalar".to_owned())?;
+            out.push(ch);
+        }
+        Ok(())
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
@@ -264,10 +271,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
-        self.pos += 1; // '{'
+        self.pos += 1;
         let mut entries = Vec::new();
         self.skip_ws();
-        if self.peek() == Some(b'}') {
+        if self.peek() == Some(JSON_RBRACE) {
             self.pos += 1;
             return Ok(JsonValue::Object(entries));
         }
@@ -284,11 +291,16 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
-                Some(b'}') => {
+                Some(JSON_RBRACE) => {
                     self.pos += 1;
                     return Ok(JsonValue::Object(entries));
                 }
-                _ => return Err(format!("expected ',' or '}}' at byte {}", self.pos)),
+                _ => {
+                    return Err(format!(
+                        "expected ',' or closing brace at byte {}",
+                        self.pos
+                    ));
+                }
             }
         }
     }

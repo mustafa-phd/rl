@@ -73,6 +73,7 @@ pub(super) fn verify_negative_trait_proof_impl(
         "Copy" => "::core::marker::Copy",
         "Clone" => "::core::clone::Clone",
         "Debug" => "::core::fmt::Debug",
+        "Default" => "::core::default::Default",
         "Unpin" => "::core::marker::Unpin",
         other => other,
     };

@@ -15,9 +15,21 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
     aliases: &HashMap<String, Vec<String>>,
     crate_ctx: Option<&CrateTypestateContext>,
 ) -> bool {
-    let empty_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
     let scope_data = sealed_index.scopes.get(&scope_id);
-    let sealed_pairs = scope_data.map_or(&empty_pairs, |d| &d.sealed_pairs);
+    let mut filtered_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
+    if let Some(data) = scope_data {
+        for (&mkey, traits) in &data.sealed_pairs {
+            let kept: HashSet<String> = traits
+                .iter()
+                .filter(|tr| !data.leak_check.leaks_pair(mkey, tr))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                filtered_pairs.insert(mkey, kept);
+            }
+        }
+    }
+    let sealed_pairs = &filtered_pairs;
     let crate_pairs = crate_ctx.map(|c| &c.sealed_pairs);
 
     let has_crate_sealed_pairs = crate_pairs.is_some_and(|cp| cp.values().any(|s| !s.is_empty()));

@@ -13,7 +13,7 @@ mod helpers;
 use drop_audit::{audit_drop_scrubbing, manual_secret_trait_detail, resolve_audited_secret_trait};
 use guarded::{
     FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, RawSecretKind,
-    audit_guarded_item, file_publicly_reexports_sealed,
+    audit_guarded_item,
 };
 use helpers::*;
 
@@ -29,6 +29,7 @@ use crate::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
 use crate::ast::{
     FilteredAstView, ParsedSource, attrs_is_false_in_prod, collect_pat_idents, visit_prod_items,
 };
+use crate::security::sealed::file_publicly_reexports_sealed;
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 #[rustfmt::skip]
@@ -40,25 +41,6 @@ const FORBIDDEN_SECRET_DERIVES: &[&str] = &[
 #[rustfmt::skip]
 const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &[
     "Debug", "Eq", "Hash", "PartialEq", "Serialize",
-];
-
-/// أسماء أنواع التغليف المحجوبة (من `secret-primitives` ومغلّفات التصفير القياسية)
-/// التي تُعفي الحقل من الإنذار لأنها تطبّق الحجب والتصفير بأمان.
-const REDACTED_SECRET_WRAPPERS: &[&str] = &[
-    "Secret",
-    "SecretKeyBytes",
-    "DomainSecretKey",
-    "SecretBuffer",
-    "MinLenSecret",
-    "SecretString",
-    "CtDigest32",
-    "Zeroizing",
-    "SecretBox",
-    "SecretSlice",
-    "BlindedKey",
-    "KeyBlinder",
-    "BlindedSessionRegistry",
-    "KeyedTtlStore",
 ];
 
 /// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).

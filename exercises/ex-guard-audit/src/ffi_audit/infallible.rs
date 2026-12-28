@@ -1,36 +1,36 @@
-//! القائمة البيضاء المغلقة لدوال الأساليب غير القابلة للذعر ومقارن ثوابت `clamp(min, max)`.
+//! القائمة البيضاء المغلقة للأساليب غير القابلة للذعر مقيَّدةً بنوع المستقبِل المُثبَت (`ProvenType`).
 
+use ex_ast_core::shared::strip_raw_ident;
 use syn::{Expr, Lit, UnOp};
 
+use super::FileFfiContext;
+use super::effects::{LocalTypeEnv, ProvenType, infer_expr_type};
 use super::unwind::unwrap_pg;
 
-/// قائمة مغلقة بالأساليب القياسية المضمون عدم إطلاقها لـ `panic!` لأي مدخلات.
-///
-/// تُستثنى صراحةً جميع دوال القسمة والباقي القابلة للذعر عند الصفر (`wrapping_div`,
-/// `wrapping_rem`, `wrapping_div_euclid`, `wrapping_rem_euclid`, `overflowing_div`,
-/// `overflowing_rem`, `overflowing_div_euclid`, `overflowing_rem_euclid`, `saturating_div`).
+/// أساليب المؤشرات الخام غير القابلة للذعر (`*const T` / `*mut T` فقط).
 #[rustfmt::skip]
-const INFALLIBLE_METHODS: &[&str] = &[
-    // Bitwise, endianness, pointer & combinator primitives
+const PTR_INFALLIBLE_METHODS: &[&str] = &[
+    "is_null", "is_aligned", "cast",
+    "wrapping_offset", "wrapping_byte_add", "wrapping_byte_sub", "wrapping_byte_offset",
+];
+
+/// أساليب الأعداد الصحيحة الأولية غير القابلة للذعر (مع استثناء دوال القسمة والباقي).
+#[rustfmt::skip]
+const INT_INFALLIBLE_METHODS: &[&str] = &[
     "swap_bytes", "rotate_left", "rotate_right", "to_be", "to_le", "from_be", "from_le",
-    "count_ones", "count_zeros", "leading_zeros", "trailing_zeros", "cast_unsigned",
-    "cast_signed", "is_null", "is_aligned", "cast", "unwrap_or", "map_or",
-    // Wrapping arithmetic (non-div/rem) & wrapping pointer offsets
+    "count_ones", "count_zeros", "leading_zeros", "trailing_zeros",
+    "cast_unsigned", "cast_signed",
     "wrapping_add", "wrapping_add_signed", "wrapping_add_unsigned",
     "wrapping_sub", "wrapping_sub_signed", "wrapping_sub_unsigned",
     "wrapping_mul", "wrapping_neg", "wrapping_abs", "wrapping_pow",
     "wrapping_shl", "wrapping_shr",
-    "wrapping_offset", "wrapping_byte_add", "wrapping_byte_sub", "wrapping_byte_offset",
-    // Saturating arithmetic (non-div)
     "saturating_add", "saturating_add_signed", "saturating_add_unsigned",
     "saturating_sub", "saturating_sub_signed", "saturating_sub_unsigned",
     "saturating_mul", "saturating_neg", "saturating_abs", "saturating_pow",
-    // Overflowing arithmetic (non-div/rem)
     "overflowing_add", "overflowing_add_signed", "overflowing_add_unsigned",
     "overflowing_sub", "overflowing_sub_signed", "overflowing_sub_unsigned",
     "overflowing_mul", "overflowing_neg", "overflowing_abs", "overflowing_pow",
     "overflowing_shl", "overflowing_shr",
-    // Checked arithmetic (returns Option instead of panicking)
     "checked_add", "checked_add_signed", "checked_add_unsigned",
     "checked_sub", "checked_sub_signed", "checked_sub_unsigned",
     "checked_mul", "checked_div", "checked_rem",
@@ -41,6 +41,9 @@ const INFALLIBLE_METHODS: &[&str] = &[
     "checked_next_multiple_of", "checked_next_power_of_two",
     "checked_isqrt", "checked_signed_diff",
 ];
+
+/// أساليب `Option<Primitive>` غير القابلة للذعر.
+const OPTION_INFALLIBLE_METHODS: &[&str] = &["unwrap_or", "map_or"];
 
 #[derive(Clone, Copy, Debug)]
 enum NumericLit {
@@ -119,10 +122,27 @@ fn clamp_call_is_infallible(mc: &syn::ExprMethodCall) -> bool {
     numeric_lit_le(min, max)
 }
 
-pub(super) fn method_name_is_infallible(mc: &syn::ExprMethodCall) -> bool {
-    let n = mc.method.to_string();
+/// يتحقق من أن استدعاء الأسلوب غير قابل للذعر اعتمادًا على نوع المستقبِل المُثبَت في `LocalTypeEnv`.
+pub(super) fn method_is_infallible(
+    mc: &syn::ExprMethodCall,
+    env: &LocalTypeEnv,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+) -> bool {
+    let recv = infer_expr_type(&mc.receiver, env, ctx, mod_path);
+    let n = strip_raw_ident(&mc.method);
     if n == "clamp" {
-        return clamp_call_is_infallible(mc);
+        return matches!(recv, ProvenType::PrimitiveInt | ProvenType::PrimitiveFloat)
+            && clamp_call_is_infallible(mc);
     }
-    INFALLIBLE_METHODS.contains(&n.as_str())
+    if PTR_INFALLIBLE_METHODS.contains(&n.as_str()) {
+        return recv == ProvenType::RawPtr;
+    }
+    if INT_INFALLIBLE_METHODS.contains(&n.as_str()) {
+        return recv == ProvenType::PrimitiveInt;
+    }
+    if OPTION_INFALLIBLE_METHODS.contains(&n.as_str()) {
+        return recv == ProvenType::OptionPrimitive;
+    }
+    false
 }
