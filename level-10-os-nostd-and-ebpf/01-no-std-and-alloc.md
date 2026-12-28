@@ -30,10 +30,7 @@ fn main() {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يستورد السطر الأول `core::fmt::Write` من نواة اللغة `core` دون لمس `std`.
-2. يفحص `write_str` المساحة المتبقية عبر `self.0.get_mut(self.1..)` و`s.get_mut(..text.len())` أولًا؛ فإذا لم تكفِ أعاد `Err(fmt::Error)` بأمان بدل تجاوز المصفوفة.
-3. ينسخ `copy_from_slice` البايتات داخل المصفوفة ويحدّث العداد `self.1`، ثم ينسّق الماكرو `write!` النص `"boot: cpu=0"` بالكامل على المكدّس.
+**كيف ينسّق `LineBuf` النص دون `Heap` أو `panic!`؟** يستورد `core::fmt::Write` وحدها ويفحص المساحة عبر `get_mut(self.1..)` و`get_mut(..text.len())` ليعيد `Err(fmt::Error)` عند الامتلاء بدل التجاوز، ثم ينسخ البايتات ويحدّث العداد على المكدّس.
 
 ---
 
@@ -92,10 +89,7 @@ println!("used={}", store.used);
 // used=1
 ```
 
-**شرح خطوة بخطوة:**
-1. يربط `<const N: usize>` طول المصفوفة `[u8; N]` بالنوع نفسه، فيعرف المترجم حجم الهيكل بدقة دون تخصيص ديناميكي.
-2. تسمح `const fn new()` بإنشاء المخزن داخل متغيرات `static` في وقت الترجمة قبل تشغيل أي شيفرة على الشريحة.
-3. ينشئ `FixedBytes::<4>::new()` مخزنًا بسعة 4 بايتات على المكدّس، ثم نكتب بايتًا واحدًا ونثبت طوله عبر `assert_eq!`.
+**لماذا نجمع `<const N: usize>` مع `const fn new()`؟** يربط المعامل العام `N` حجم المصفوفة بالنوع وقت الترجمة دون تخصيص ديناميكي، وتتيح `const fn new()` تهيئة المخزن داخل المتغيرات الساكنة (`static`) قبل أول تعليمة إقلاع.
 
 ---
 
@@ -127,9 +121,7 @@ impl<const N: usize> StackLog<N> {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. تفرض السمتان العلويتان بناء مكتبة `#![no_std]` خالية من `unsafe` دون الحاجة إلى `#[panic_handler]`.
-2. تفحص `append_u8` السعة عبر `self.buf.get_mut(self.used).ok_or(())?` قبل الكتابة؛ فتعيد `Err(())` عند الامتلاء وتحافظ دائمًا على الثابت `self.used <= N`.
+**كيف تحفظ `StackLog` الثابت `self.used <= N` بلا `unsafe`؟** تفرض السمتان العلويتان بناء مكتبة `#![no_std]` صافية دون `#[panic_handler]`، وتفحص `append_u8` السعة عبر `self.buf.get_mut(self.used).ok_or(())?` لتعيد `Err(())` عند الامتلاء.
 
 ### ب) فحص `UTF-8` والتنسيق عبر `core::fmt::Display` بلا كومة
 
@@ -151,9 +143,7 @@ impl fmt::Display for SensorSample {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. تعتمد `fmt::Display` على `core::fmt` فقط؛ فتعمل في الأنوية والأنظمة المدمجة بصفر تخصيص على الكومة.
-2. يستدعي `write!` المنسّق `f` مباشرةً ليبث البايتات إلى أي مخزن ثابت يطبّق `core::fmt::Write` (مع التحقّق من المساحة المتبقية `N - len` قبل النسخ لمنع فيضان الجمع، والتحقّق من `core::str::from_utf8` عند القراءة النصية).
+**لماذا يكفي `core::fmt::Display` للتنسيق في `#![no_std]`؟** تعتمد السمة على `core::fmt` وحدها وتبثّ البايتات مباشرةً عبر `write!` إلى أي وجهة تطبّق `core::fmt::Write` بصفر تخصيص كومة (مع فحص `N - len` قبل النسخ و`core::str::from_utf8` عند القراءة).
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `FixedBuf<N>` (بعقد UTF-8 صريح عبر `try_as_str` في [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs)) و`FixedStr<N>` في [`stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) (المُعاد تصديرهما مباشرةً ضمن [`level-10-nostd`](../examples/level-10-nostd/)) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -201,10 +191,7 @@ pub extern "C" fn _start() -> ! {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. تُلغي `#![no_main]` افتراض وجود دالة `main()` ومكتبة تشغيل النظام.
-2. يُعيد معالج الـ `panic` النوع `!` ليثبت للمترجم أن الدالة لن تعود أبدًا بعد وقوع الخطأ.
-3. تحفظ `#[unsafe(no_mangle)]` اسم الرمز `_start` حرفيًا للرابط مع تذكيرك بمسؤولية منع تصادم الأسماء عالميًا في Rust 2024.
+**لماذا يفرض الثنائي المجرد `-> !` و`#[unsafe(no_mangle)]`؟** تُلغي `#![no_main]` وقت تشغيل النظام، ويثبت نوع `!` أن معالج الـ `panic` و`_start` لن يعودا أبدًا، بينما تحفظ `#[unsafe(no_mangle)]` اسم `_start` حرفيًا للرابط مع تحمّلك مسؤولية منع تصادم الرموز في Rust 2024.
 
 ### تشغيل ثنائي `#![no_std]` فعلي ورؤية مخرجه على محاكي `QEMU`
 
@@ -272,9 +259,7 @@ fn main() -> ! {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يولّد الماكرو `#[entry]` جدول المتجهات ويستدعي كود تهيئة قسمَين أساسيين في الذاكرة تلقائيًا قبل الدخول إلى `main()`: قسم **`.data`** (المتغيرات الساكنة المهيّأة بقيم أولية تُنسخ من `Flash` إلى `RAM` عند الإقلاع) وقسم **`.bss`** (المتغيرات الساكنة القابلة للتعديل التي تُصفَّر بالكامل في `RAM`).
-2. يطبع `hprintln!` الرسالة إلى طرفية المضيف عبر بروتوكول الاستضافة النصفية (`semihosting`)، ويُنهي `debug::exit(EXIT_SUCCESS)` المحاكي فورًا.
+**ماذا يفعل `#[entry]` قبل دخول `main()`؟** يولّد جدول المتجهات ويهيّئ تلقائيًا قسم **`.data`** (بنسخ المتغيرات المهيّأة من `Flash` إلى `RAM`) وقسم **`.bss`** (بتصفير المتغيرات الصفرية في `RAM`)، ثم يطبع `hprintln!` عبر `semihosting` ويُنهي `debug::exit` المحاكي.
 
 أخيرًا، شغّل البرنامج عبر `cargo run --release` لترى المخرج الحقيقي من قلب `QEMU`:
 
@@ -306,10 +291,7 @@ pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يفعّل السطر الأول `#![no_std]` تلقائيًا عند البناء بـ `--no-default-features`، ويبقي `std` متاحة عند تفعيل ميزة `std`.
-2. يربط `#[cfg(feature = "alloc")] extern crate alloc;` طبقة التخصيص الديناميكي فقط لمن يطلبها.
-3. تستخدم الدالة `core::fmt::Write` فتنجح الترجمة في الأوضاع الثلاثة (`core` فقط، `alloc`، و`std`).
+**كيف تنجح الحزمة نفسها في الأوضاع الثلاثة (`core` و`alloc` و`std`)؟** تفعّل `#![cfg_attr(not(feature = "std"), no_std)]` وضع `no_std` تلقائيًا عند تعطيل `std`، ولا تربط `extern crate alloc` إلا بطلب الميزة، وتستورد `core::fmt::Write` لتبقى محايدة عبر جميع الأوضاع.
 
 وفي ملف `Cargo.toml` الخاص بالحزمة نُعرّف الميزات بحيث يفعّل `std` طبقة `alloc` تلقائيًا:
 
@@ -369,9 +351,7 @@ assert_eq!((readings.push(42), readings.push(99), readings.push(7)), (Ok(()), Ok
 assert_eq!(&readings.buf[..readings.len], &[42, 99]);
 ```
 
-**شرح خطوة بخطوة:**
-1. يحجز `FixedVec { buf: [0; 2], len: 0 }` سعة عنصرين فقط على المكدّس دون `Heap`، وتفحص `push` امتلاء السعة عبر `self.buf.get_mut(self.len).ok_or(value)?` قبل الكتابة.
-2. تنجح الإضافتان `42` و`99` وتُرفض الثالثة بإرجاع `Err(7)` بأمان (كما تفعل `heapless::Vec::push`)، ثم تؤكّد `&readings.buf[..readings.len]` احتواء الشريحة الفعّالة على `[42, 99]`.
+**لماذا تعيد `push` القيمة `Err(value)` بدل `panic!`؟** يحجز `FixedVec` سعة عنصرين على المكدّس دون `Heap`، وتفحص `self.buf.get_mut(self.len).ok_or(value)?` السعة قبل الكتابة، فتنفّذ إضافتَي `42` و`99` وترفض `7` بـ `Err(7)` كما في `heapless::Vec::push`.
 
 ---
 
@@ -435,9 +415,7 @@ let got = [1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some());
 assert_eq!((got, slab.cursor), ([true, true, true, false], 16));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقّق `alloc_aligned` أولًا من أن `align` قوة للعدد `2`، ثم تحسب `start` المحاذى و`end` عبر `checked_add`.
-2. تختبر التأكيدات محاذاة `1` و`4` و`8` حتى امتلاء السعة `16`، ثم تؤكّد إعادة `None` وبقاء `slab.cursor == 16` دون تحريك عند تجاوز السعة.
+**كيف تمنع `alloc_aligned` الفيضان وتبقي `cursor` سليمًا عند الفشل؟** تتحقّق أولًا من كون `align` قوة للعدد `2`، ثم تحسب `start` المحاذى و`end` عبر `checked_add` فلا تحدّث `self.cursor` إلا عند نجاح `end <= N`، فتعود `None` مع بقاء `cursor == 16` عند التجاوز.
 
 </details>
 
@@ -501,9 +479,7 @@ pub fn copy_data_section() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستورد الدالة رموز حدود `.data` عبر `unsafe extern "C"` وتمرّر عناوينها بـ `&raw const` و`&raw mut` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
-2. ينسخ `core::ptr::copy_nonoverlapping` القيم الأولية من `Flash` إلى `RAM` قبل بدء أي كود Rust.
+**لماذا نستخدم `&raw const` و`&raw mut` لرموز الرابط؟** لأن تكوين مرجع Rust (`&`/`&mut`) لذاكرة لم تُهيَّأ بعد هو سلوك غير معرّف (`UB`)؛ فتمرّر الدالة العناوين الخام إلى `copy_nonoverlapping` لنسخ `.data` من `Flash` إلى `RAM` قبل بدء كود Rust.
 
 ثم يصفّر معالج الإقلاع `Reset` كامل قسم `.bss` عبر `core::ptr::write_bytes`:
 
@@ -524,9 +500,7 @@ pub extern "C" fn Reset() -> ! {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يستورد معالج الإقلاع `Reset` رموز حدود `.bss` (`_sbss` و`_ebss`) عبر `unsafe extern "C"` ويمرّر عناوينها بـ `&raw mut` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
-2. يصفّر `core::ptr::write_bytes` كامل نطاق `.bss` في `RAM` قبل دخول حلقة الإقلاع (إلى جانب استدعاء `copy_data_section` لنسخ `.data` كما في المقتطف السابق).
+**لماذا يُصفَّر `.bss` عبر `write_bytes` قبل `_start`؟** يستورد `Reset` حدود `_sbss` و`_ebss` بـ `&raw mut` دون مراجع لذاكرة غير مهيّأة، ويصفّر النطاق كاملًا في `RAM` (إلى جانب `copy_data_section`) حتى لا تقرأ المتغيرات الساكنة قمامة عشوائية.
 
 - **أصل المؤشر (`Pointer Provenance`) وعلامات الرابط:** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين** لا متغيرات `u8` فعلية؛ واستدعاء `pointer::offset_from` بين رمزَين منفصلين أو الكتابة خارج حدود `static u8` يخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
@@ -554,9 +528,7 @@ pub fn next_aligned_slot(
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
-2. تحسب `next_aligned_slot` الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` دون فيضان.
+**كيف تلتزم `next_aligned_slot` بعقد `GlobalAlloc`؟** ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`)، ثم تحسب الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` لمنع أي فيضان حسابي.
 
 وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ويوفر منشئًا ثابتًا `BumpAlloc::new()`، ثم يحسب المحاذاة عبر `checked_next_multiple_of` والنهاية عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(at)`:
 
@@ -577,9 +549,7 @@ unsafe impl GlobalAlloc for BumpAlloc {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يثبّت `#[repr(C, align(16))]` موقع المخزن `UnsafeCell<[u8; 512]>` عند الإزاحة `0` بمحاذاة `16` بايت، وتقرّب `checked_next_multiple_of(l.align())` المؤشّر إلى أقرب مضاعف محاذاة حتى `16` بايت، ثم تحسب `checked_add(l.size())` النهاية ضمن السقف `n <= 512` داخل `try_update`.
-2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `self.0.get().cast::<u8>().add(at)` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
+**كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` المخزن عند الإزاحة `0` بمحاذاة `16` بايت، وتحجز `try_update` شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add`، ثم تشتق المؤشّر من `self.0.get().cast::<u8>().add(at)` أو تعيد `null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نهيّئ `BumpAlloc::new()` (مع `unsafe impl Sync`) ونستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -601,9 +571,7 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يحجز `buf.try_reserve(chunk.len())?` المساحة مسبقًا ويعيد `Err(TryReserveError)` عند نفاد الكومة بدل إنهاء النظام بـ `abort`.
-2. بعد نجاح الحجز، تنسخ `extend_from_slice` البيانات بأمان دون إعادة تخصيص مفاجئة.
+**لماذا نسبق `extend_from_slice` بـ `try_reserve`؟** يحجز `buf.try_reserve(chunk.len())?` المساحة مسبقًا ويعيد `Err(TryReserveError)` عند نفاد الكومة بدل إسقاط النظام بـ `abort`، فتنسخ `extend_from_slice` البيانات بأمان دون إعادة تخصيص مفاجئة.
 
 ### 3. تصفير الأسرار المقاوم لـ `DSE` وعزل `stack-buf-primitives` و`InlineLabel`
 
@@ -649,9 +617,7 @@ pub mod frame {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تغلق الوحدة الخاصة `sealed` داخل `pub mod frame` السمة `FrameState`، مع استخدام `PhantomData<fn() -> S>` كعلامة صفرية الحجم ومحايدة لسمات التزامن.
-2. لا تُعرَّف الدالة `payload(&self)` إلا على `SecureFrame<'a, Verified>`، فيمنع المترجم قراءة الحمولة من إطار غير متحقق منه.
+**كيف يمنع المترجم قراءة حمولة غير موثّقة بصفر كلفة؟** تغلق الوحدة الخاصة `sealed` السمة `FrameState`، ويبقى `PhantomData<fn() -> S>` صفري الحجم ومحايدًا للتزامن، بينما لا تُعرَّف `payload(&self)` إلا على `SecureFrame<'a, Verified>`.
 
 وفي الخطوة الثانية نستخدم التنفيذ المختوم في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`) حيث تستهلك `verify_tag(self, expected_xor)` الإطار غير الموثّق بالقيمة ولا تُتاح `payload(&self)` إلا بعد التحقق:
 
@@ -669,9 +635,7 @@ fn verify_frame_demo() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستهلك `verify_tag(self, 0x30)` الإطار غير الموثّق `raw` بالقيمة فلا يعود قابلًا للاستخدام بعد التحقق.
-2. لا تُعرَّف `payload(&self)` إلا على `Verified`، وتُثبت `assert_eq!` أن `PhantomData<fn() -> Verified>` صفري الحجم.
+**لماذا تستهلك `verify_tag(self, ...)` الإطار بالقيمة؟** نقل الملكية يمنع إعادة استخدام `raw` غير الموثّق بعد التحقق، ولا تُتاح `payload(&self)` إلا على `Verified` مع إثبات `size_of::<PhantomData<fn() -> Verified>>() == 0`.
 ---
 - `core` لا تحتاج نظام تشغيل ولا `Heap`؛ `alloc` تحتاج `#[global_allocator]` (`GlobalAlloc`) فقط وتستدعي `try_reserve` لتفادي `abort` عند `OOM`؛ `std` تحتاج نظام تشغيل كامل.
 - في Bare-Metal يحدّد `memory.x` حدود `Flash`/`RAM`، وينسخ كود الإقلاع `.data` ويصفّر `.bss` قبل `_start() -> !`؛ صمّم مكتباتك بوضع مزدوج (`#![cfg_attr(not(feature = "std"), no_std)]`) مع `core::fmt::Write` و`const N: usize` و`defmt`.

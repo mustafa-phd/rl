@@ -27,10 +27,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمثّل `debug_assert!` الشرط المسبق (`requires`: الشريحة مرتّبة)، وتحسب `lo + (hi - lo) / 2` المنتصف بلا فيضان.
-2. تُقلّص كل دورة النطاق `hi - lo` (`decreases`) مع بقاء الهدف داخل `slice[lo..hi]` (`invariant`) حتى تعيد `Some(3)` للرقم `14` و`None` للرقم `7`.
-3. في التحقق الاستنتاجي نحول تلك التعليقات الأربعة إلى عقود رياضية يبرهنها محرّك Z3 لكل طول؛ والآن نبني كل ركن بتدرّج.
+**كيف تتحول هذه التعليقات إلى برهان؟** يمثّل `debug_assert!` الشرط المسبق (`requires`)، وتُقلّص كل دورة النطاق `hi - lo` (`decreases`) مع بقاء الهدف داخل `slice[lo..hi]` (`invariant`) وحساب المنتصف بلا فيضان. في التحقق الاستنتاجي نحول هذه الأركان الأربعة إلى عقود يبرهنها Z3 لكل طول ممكن.
 
 ---
 
@@ -54,10 +51,7 @@ let mid = lo + (hi - lo) / 2;         // آمنة من الفيضان وتحفظ
 assert!(lo <= mid && mid < hi);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يثبت السطر الثاني أن `(lo + hi)` يفيض عند القيم القريبة من `usize::MAX` مما يكسر البرهان قبل الوصول إلى منتصف النطاق.
-2. تحسب الصيغة `lo + (hi - lo) / 2` الفرق أولًا فتبقى آمنة من الفيضان لكل `lo < hi`.
-3. يضمن السطر الأخير أن `mid` يقع داخل `[lo, hi)`، وهو ما يضمن تناقص `hi - lo` بصرامة في كل دورة.
+**لماذا لا نكتب `(lo + hi) / 2`؟** يفيض الجمع المباشر عند القيم القريبة من `usize::MAX` فيكسر البرهان، أما حساب الفرق أولًا في `lo + (hi - lo) / 2` فيبقى آمنًا من الفيضان ويضمن `lo <= mid < hi` لتناقص `hi - lo` بصرامة في كل دورة.
 
 ---
 
@@ -83,10 +77,7 @@ verus! {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يضمن `requires s.len() > 0` أمان الوصول إلى `s[0]` دون `panic!` في جسم الدالة.
-2. يثبت `forall` أن `res` أكبر من أو يساوي كل عنصر في `s`، بينما يغلق `exists` ثغرة **العقد الناقص (`Underspecification`)** التي كانت ستسمح لدالة معطوبة بإرجاع `u64::MAX` دائمًا!
-3. الآن نكتب جسم الحلقة لدالة `max_slice` نفسها (مع انطباق عقد `requires` و `ensures` أعلاه عليها) مضيفين ثابت الحلقة `invariant` ومقياس التوقف `decreases` اللذين يثبتهما Z3 لكل طول `s.len()`:
+**لماذا نحتاج `exists` بجانب `forall`؟** يضمن `requires s.len() > 0` أمان الوصول إلى `s[0]`، بينما يغلق `exists` ثغرة **العقد الناقص (`Underspecification`)** التي كانت ستسمح لدالة معطوبة بإرجاع `u64::MAX` دائمًا! والآن نكتب جسم الحلقة لـ `max_slice` نفسها مع ثابت الحلقة `invariant` ومقياس التوقف `decreases`:
 
 ```rust
 // [أداة: يتطلب مدقّق Verus — تكملة جسم max_slice أعلاه]
@@ -108,10 +99,7 @@ verus! {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. قبل أول دورة في `max_slice` (`idx == 1`) يكون `best == s[0]` (آمنًا بفضل `requires s.len() > 0` من العقد أعلاه)، فيتحقق `invariant` تلقائيًا على البادئة `s[0..1]`.
-2. في كل دورة يحدّث `best` عند العثور على عنصر أكبر ويزيد `idx` بـ 1 فينقص `s.len() - idx` بصرامة.
-3. عند الخروج (`idx == s.len()`) يتطابق ثابت الحلقة تمامًا مع شرطي `ensures` لعقد `max_slice` أعلاه، فيُغلق Z3 البرهان لكل الأحجام إلى ما لا نهاية.
+**كيف يُغلق الاستقراء البرهان لأي طول؟** عند الدخول (`idx == 1`) يتحقق `invariant` تلقائيًا على `s[0..1]` بفضل `s.len() > 0`، وتُحافظ كل دورة عليه مع تناقص `s.len() - idx` بصرامة؛ وعند الخروج (`idx == s.len()`) يتطابق الثابت تمامًا مع شرطي `ensures` أعلاه فيثبت Z3 الصحة إلى ما لا نهاية.
 
 - **حزمة مرجعية جاهزة:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) اختبارات `proptest` وحزم Kani في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) و [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs) و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
 - **مواصفات استنتاجية وسكربت موحّد:** راجع [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ Verus و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ Creusot وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
@@ -169,9 +157,7 @@ assert_eq!(binary_search_buggy(&xs, 14), Some(3)); // ينجح على عنصر �
 assert_eq!(binary_search_buggy(&xs, 21), Some(4)); // يفشل وقت التشغيل: يعيد None!
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعتمد حلقة `binary_search_buggy` النطاق نصف المفتوح `slice[lo..hi]` وتقارن `slice[mid]` بالهدف `target`، لكن تهيئة `hi = slice.len() - 1` تقصي العنصر الأخير (`21` في `xs`) فينكسر `invariant` منذ التهيئة الأولى.
-2. لذلك ينجح البحث عن عنصر داخلي (`14`) ويفشل على العنصر الأخير (`21`) بإرجاع `None`؛ وفي Verus/Creusot يرفض المحرّك البرهان قبل التشغيل أصلًا.
+**لماذا تفشل التهيئة هنا؟** تعتمد الحلقة نطاقًا نصف مفتوح `slice[lo..hi]`، لذا فإن تهيئة `hi = slice.len() - 1` تُقصي العنصر الأخير (`21`) فتكسر `invariant` منذ الخطوة الأولى؛ ولهذا يرفض Verus أو Creusot البرهان قبل التشغيل أصلًا.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -230,9 +216,7 @@ println!("max={m} contract verified");
 // max=99 contract verified
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `linear_max` الشريحة الفارغة بإرجاع `None`، ثم تتحقّق من الشرطَين اللاحقَين: الانتماء (`data.contains(&m)`) والحد الأعلى (`data.iter().all(|&x| m >= x)`).
-2. يحافظ ثابت الحلقة على كون `best` أكبر عنصر حتى الموضع الحالي، فتُطبع النتيجة `max=99 contract verified`.
+تعزل `split_first()` حالة الشريحة الفارغة بإرجاع `None`، ثم يحفظ ثابت الحلقة كلاً من الحد الأعلى والانتماء في `best`، وهو ما تتحقّق منه التأكيدات النهائية بـ `contains` و`all`.
 
 </details>
 
@@ -250,98 +234,95 @@ println!("max={m} contract verified");
 
 في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، يحوّل المعامل **`@`** مخزن `Vec<u64>` إلى تسلسل `Seq<u64>`، وتُخفي دوال **`pub closed spec fn`** الحقول الخاصة خلف التغليف:
 
-نبدأ بتعريف بنية `BoundedRingBuffer` المقرونة بنموذج `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`:
+نجمع هنا البنية الكاملة للطابور الحلقي `BoundedRingBuffer` مع إذن الكتابة الخطّي `WritePermit`، ودوال المواصفات المغلقة `well_formed` و`slot_index`، والمُنشئ `new(cap)` الذي يؤسّس الثابت عند البناء عبر حلقة مثبَتة التوقف (`decreases cap - buf.len()`) وزوج المورد الفريد `GhostVarAuth::new(())`:
 
 ```rust
 // [أداة: يتطلب Verus — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
 pub mod ring_buffer {
-    use vstd::{prelude::*, resource::{Loc, ghost_var::{GhostVar, GhostVarAuth}}};
+    use vstd::prelude::*;
+    use vstd::resource::{
+        Loc,
+        ghost_var::{GhostVar, GhostVarAuth},
+    };
+
     verus! {
-    pub tracked struct WritePermit { token: GhostVar<()> }
-    impl WritePermit {
-        pub closed spec fn id(&self) -> Loc { self.token.id() }
+    pub tracked struct WritePermit {
+        token: GhostVar<()>,
     }
+
+    impl WritePermit {
+        pub closed spec fn id(&self) -> Loc {
+            self.token.id()
+        }
+    }
+
     pub struct BoundedRingBuffer {
-        buf: Vec<u64>, cap: usize, head: usize, len: usize, next_seq: u64,
+        buf: Vec<u64>,
+        cap: usize,
+        head: usize,
+        len: usize,
+        next_seq: u64,
         model: Ghost<Seq<u64>>,          // نموذج FIFO مجرد يُمحى قبل كود الآلة
         auth: Tracked<GhostVarAuth<()>>, // سلطة الهوية الفريدة المقترنة بإذن الكتابة
     }
+
+    impl BoundedRingBuffer {
+        pub closed spec fn slot_index(&self, offset: int) -> int {
+            (self.head as int + offset) % (self.cap as int)
+        }
+
+        pub closed spec fn well_formed(&self) -> bool {
+            &&& self.cap > 0
+            &&& self.buf@.len() == self.cap as int
+            &&& self.head < self.cap
+            &&& self.len <= self.cap
+            &&& self.model@.len() == self.len as int
+            &&& forall|i: int| 0 <= i < self.len as int ==>
+                #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
+        }
+
+        pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
+        pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
+        pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
+        pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+
+        pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
+            requires
+                cap > 0,
+            ensures
+                res.0.well_formed(),
+                res.0.view() == Seq::<u64>::empty(),
+                res.0.cap_spec() == cap as nat,
+                res.0.next_seq_spec() == 0,
+                res.1@.id() == res.0.id_spec(),
+        {
+            let mut buf: Vec<u64> = Vec::new();
+            while buf.len() < cap
+                invariant
+                    buf@.len() <= cap,
+                decreases
+                    cap - buf.len(),
+            {
+                buf.push(0u64);
+            }
+            let tracked (auth, permit_token) = GhostVarAuth::new(());
+            let rb = Self {
+                buf,
+                cap,
+                head: 0,
+                len: 0,
+                next_seq: 0,
+                model: Ghost(Seq::empty()),
+                auth: Tracked(auth),
+            };
+            (rb, Tracked(WritePermit { token: permit_token }))
+        }
+    }
     }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعرّف `pub tracked struct WritePermit` الإذن الخطّي الخاص بحقل `token: GhostVar<()>`، وتخفي `WritePermit::id` هذا الحقل خلف دالة مواصفات مغلقة `pub closed spec fn`.
-2. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`.
-
-ثم نعرّف الثابت التمثيلي `well_formed` ودالة الفهرس الدائري `slot_index` التي تربط `model@` بخانات `buf@`:
-
-```rust
-// [أداة: يتطلب Verus — تكملة المواصفات في formal/verus_ring_buffer.rs]
-verus! {
-impl BoundedRingBuffer {
-    pub closed spec fn slot_index(&self, offset: int) -> int {
-        (self.head as int + offset) % (self.cap as int)
-    }
-    pub closed spec fn well_formed(&self) -> bool {
-        &&& self.cap > 0 && self.buf@.len() == self.cap as int && self.head < self.cap
-        &&& self.len <= self.cap && self.model@.len() == self.len as int
-        &&& forall|i: int| 0 <= i < self.len as int ==>
-            #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
-    }
-}
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + offset) % (self.cap as int)`.
-2. تتحقّق `well_formed` من حدود `cap` و `head` و `len` ثم تربط كل عنصر حي في `self.model@[i]` بخانته في `self.buf@` مع مُحفّز `#[trigger]`.
-
-ونكمل الواجهة المنطقية المغلقة بدوال `view` و `cap_spec` و `id_spec` و `next_seq_spec` التي تعتمد عليها عقود `new` و `allocate_seq` أدناه:
-
-```rust
-// [أداة: يتطلب Verus — دوال المواصفات المغلقة في formal/verus_ring_buffer.rs]
-verus! {
-impl BoundedRingBuffer {
-    pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
-    pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
-    pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
-    pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
-}
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تخفي دوال `pub closed spec fn` الأربع الحقول الخاصة خلف التغليف البرهاني، فلا يرى المستدعي إلا الرؤية المنطقية `view` والسعة `cap_spec` والمعرّف `id_spec` ورقم التسلسل `next_seq_spec`.
-2. تتيح هذه الدوال كتابة شروط `requires` و `ensures` كاملةً دون كشف تمثيل الهيكل الداخلي.
-
-بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة أعلاه، ننتقل إلى تأسيس هذا الثابت عند البناء.
-
-يخصّص المُنشئ `new(cap)` مخزن المصفوفة بطول `cap` دقيقًا مع إثبات التوقف عبر `decreases cap - buf.len()`.
-
-ويولّد زوج المورد الفريد `(auth, permit_token)` داخليًا عبر `GhostVarAuth::new(())` فلا يستطيع أي طابور وهمي تزوير إذن كتابة:
-
-```rust
-// [أداة: يتطلب Verus — مُنشئ BoundedRingBuffer::new في formal/verus_ring_buffer.rs]
-verus! {
-pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
-    requires cap > 0, ensures res.0.well_formed(), res.0.view() == Seq::<u64>::empty(),
-    res.0.cap_spec() == cap as nat, res.0.next_seq_spec() == 0, res.1@.id() == res.0.id_spec(), {
-    let mut buf: Vec<u64> = Vec::new();
-    while buf.len() < cap invariant buf@.len() <= cap, decreases cap - buf.len() {
-        buf.push(0u64);
-    }
-    let tracked (auth, permit_token) = GhostVarAuth::new(());
-    let rb = Self { buf, cap, head: 0, len: 0, next_seq: 0,
-        model: Ghost(Seq::empty()), auth: Tracked(auth) };
-    (rb, Tracked(WritePermit { token: permit_token }))
-}
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يشترط المُنشئ `new(cap)` أن يكون `cap > 0`، ويملأ `buf` بأصفار عبر حلقة `while buf.len() < cap` مثبَتة الثابت (`buf@.len() <= cap`) والتوقف (`decreases cap - buf.len()`).
-2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا ويبني `rb` مع `Tracked(WritePermit { token: permit_token })` لتحقيق شروط `ensures` الخمسة عند الإرجاع.
+**لماذا نجمع التغليف المغلق مع الإذن الخطّي في وحدة واحدة؟** تُخفي دوال `pub closed spec fn` الحقول الخاصة خلف الرؤية المنطقية `view` و`well_formed` حتى لا يكسر المستدعي التمثيل الداخلي، بينما يقرن `GhostVarAuth::new(())` الطابور بإذن `WritePermit` فريد لا يمكن تزويره من طابور وهمي، وتثبت حلقة التهيئة التوقف عبر `decreases cap - buf.len()`.
 
 عند إدراج عنصر جديد في الطابور الحلقي، يحتاج محرّك Z3 إلى دليل رياضي يثبت أن خانة الذيل لا تصطدم بأي خانة حيّة ما دام `len < cap`.
 
@@ -365,9 +346,7 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعرّف اللمّة `lemma_tail_distinct_from_live_slots` المتغيرات المنطقية `a = self.head as int + i` و`b = self.head as int + self.len as int` و`c = self.cap as int` تحت شرط `0 <= i < self.len as int` وبقاء متّسع (`self.len < self.cap`).
-2. تثبت العبارة الأولى المتراجحة `0 <= a < b < 2 * c && b - a < c`، ثم يغلق التلميح `by (nonlinear_arith)` برهان `a % c != b % c` بسرعة وحتمية أمام محرّك Z3.
+**لماذا نستخدم `by (nonlinear_arith)`؟** لأن الحساب المعياري `% c` غير خطّي على محرّكات SMT؛ فتثبيت المتراجحة `0 <= a < b < 2 * c && b - a < c` أولًا ثم عزل القسمة المعيارية داخل `by (nonlinear_arith)` يُمكّن Z3 من إثبات عدم التصادم بسرعة وحتمية.
 
 بعد برهان عدم التصادم في اللمّة السابقة، ننتقل إلى الدالة التنفيذية `allocate_seq` التي تخصّص رقم تسلسل رتيبًا (`next_seq`).
 
@@ -434,9 +413,7 @@ verus! {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يضع `#[trigger]` على `s[i]` و `s[j]` داخل `is_sorted` ليرشد محرّك Z3 إلى استحضار الخاصية عند ظهور فهرسة متتابعة دون الدخول في حلقة مطابقة.
-2. تستدعي اللمّة `lemma_first_le_last` الترتيب بين `0` و `s.len() - 1` داخل كتلة `assert(...) by` المعزولة فتثبت `s[0] <= s[s.len() - 1]` فورًا.
+**كيف يمنع `#[trigger]` انتهاء المهلة؟** يقيّد وضع `#[trigger]` على `s[i]` و`s[j]` استحضار المكمّم بظهور فهرسة فعلية دون حلقات مطابقة، ثم تعزل كتلة `assert(...) by` حقيقة الترتيب لتُغلق البرهان فورًا.
 
 | رسالة فشل Verus / Z3 | السبب الجذري المعتاد | الإصلاح المباشر |
 | --- | --- | --- |
@@ -452,32 +429,24 @@ verus! {
 
 ```rust
 // [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]
+use creusot_std::prelude::*;
+
 pub struct BoundedCounter {
     used: u64,
     limit: u64,
 }
+
 impl BoundedCounter {
     #[logic(open(self))]
     pub fn used_spec(self) -> Int {
         pearlite! { self.used@ }
     }
+
     #[logic(open(self))]
     pub fn limit_spec(self) -> Int {
         pearlite! { self.limit@ }
     }
-}
-```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ `BoundedCounter` بحقلَي `used` و`limit` الخاصين ليمثّل العداد المحكوم بسقف دون كشفهما للتعديل المباشر.
-2. تُسقط دالتا المواصفات `used_spec` و`limit_spec` (`#[logic(open(self))]`) الحقلين إلى أعداد رياضية صحيحة غير محدودة (`Int`) عبر `pearlite!` ليستخدمها مدقّق Creusot في البرهان.
-
-وفوق دالتَي المواصفات `used_spec` و `limit_spec`، نعرّف ثابت السلامة `invariant`:
-
-```rust
-// [أداة: تابع — يتطلب مدقّق Creusot v0.16.0 و BoundedCounter أعلاه]
-use creusot_std::prelude::*;
-impl BoundedCounter {
     #[logic(open)]
     pub fn invariant(self) -> bool {
         pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
@@ -485,9 +454,7 @@ impl BoundedCounter {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعرّف الدالة المنطقية المفتوحة `#[logic(open)] pub fn invariant(self) -> bool` ثابت السلامة `0 <= self.used_spec() && self.used_spec() <= self.limit_spec()` داخل كتلة `pearlite!`.
-2. يتيح وسم `open` لمحرّك Creusot تفكيك هذا الثابت تلقائيًا عند برهان عقود `#[requires]` و`#[ensures]` في الدوال التالية مثل `transfer_usage`.
+**لماذا نجمع دوال المواصفات مع الثابت `invariant`؟** تُسقط `used_spec` و`limit_spec` الحقلين الخاصين إلى أعداد صحيحة رياضية غير محدودة (`Int`) عبر `pearlite!` دون كشف الحقول للتعديل، بينما يتيح وسم `#[logic(open)]` على `invariant` لمحرّك Creusot تفكيك الثابت تلقائيًا في عقود `transfer_usage` التالية.
 
 بعد تعريف الهيكل `BoundedCounter` ودوال المواصفات المغلقة، نطبّق الآن نبوءة Pearlite (`^src` و `^dst`) على دالة التحويل `transfer_usage`.
 
@@ -535,16 +502,7 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 fn is_even(n: u32) -> bool {
     n % 2 == 0
 }
-```
 
-**شرح خطوةً بخطوة:**
-1. تعلّم السمة `#[pure]` الدالة `is_even` كدالة نقية خالية من الآثار الجانبية ليُسمح باستدعائها داخل عقود `#[ensures]`.
-2. نستخدم هذه الدالة النقية في الخطوة التالية للتحقق من زوجية ناتج `double_checked`.
-
-ثم نكتب عقد `double_checked` مع ثابت الحلقة `body_invariant!`:
-
-```rust
-// [أداة: يتطلب مدقّق Prusti و is_even أعلاه]
 #[requires(n <= 10_000)]
 #[ensures(result == n * 2 && is_even(result))]
 pub fn double_checked(n: u32) -> u32 {
@@ -559,9 +517,7 @@ pub fn double_checked(n: u32) -> u32 {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يضمن الشرط المسبق `#[requires(n <= 10_000)]` عدم فيضان `n * 2` داخل `u32`، بينما يربط `body_invariant!(i <= n && acc == i * 2)` العداد بالمجموع في كل دورة.
-2. عند انتهاء الحلقة (`i == n`) يتحقق تلقائيًا الشرط اللاحق `result == n * 2 && is_even(result)` عبر الدالة النقية `#[pure] fn is_even`.
+**كيف يثبت `Prusti` زوجية الناتج دون فيضان؟** تجعل السمة `#[pure]` الدالة `is_even` قابلةً للاستدعاء داخل `#[ensures]`، بينما يمنع الشرط المسبق `n <= 10_000` فيضان `n * 2` داخل `u32` ويربط `body_invariant!(i <= n && acc == i * 2)` العدّاد بالمجموع حتى انتهاء الحلقة (`i == n`).
 
 ### 4. مصفوفة اختيار أداة التحقق وأوامر التشغيل الموحّدة (`verify_formal.sh`)
 

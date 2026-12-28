@@ -116,29 +116,44 @@ fn main() {
 
 *(تذكير سريع: شرحنا تأسيس `Typestate` و `mod sealed` في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)، وتطبيقه على الرموز في [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).*
 
-هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر عبر **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمفتاح مثبّت على الخادم مع فاصل نطاق (`\0`)، ورفض أي حزمة مزوّرة مثل `"backdoor"` بزمن ثابت:
+هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر عبر **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمفتاح مثبّت على الخادم مع **التأطير المسبوق بالطول (`PAE`)** بدل الفواصل النصية (`\0`) لأن سلاسل `&str` في Rust تسمح ببايتات `NUL` مضمّنة قد تصطدم حدودها؛ ثم نتحقّق من رفض الحزمة المزوّرة ومحاولات حقن `NUL` بزمن ثابت:
 
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct SlsaVerifier(&'static [u8]);
+
+struct SlsaVerifier {
+    signing_key: &'static [u8],
+}
+
 impl SlsaVerifier {
-    fn mac(&self, n: &str, d: &str, i: &str) -> Hmac<sha2::Sha256> {
-        Hmac::<sha2::Sha256>::new_from_slice(self.0).unwrap().chain_update(format!("{n}\0{d}\0{i}"))
+    fn pae_mac(&self, fields: &[&str]) -> Hmac<sha2::Sha256> {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.signing_key)
+            .expect("valid HMAC signing key");
+        mac.update(b"SLSA-PAE-v1");
+        mac.update(&(fields.len() as u64).to_be_bytes());
+        for field in fields {
+            mac.update(&(field.len() as u64).to_be_bytes());
+            mac.update(field.as_bytes());
+        }
+        mac
     }
 }
+
 #[test]
-fn slsa_rejects_forged_backdoor() {
-    let v = SlsaVerifier(b"root");
-    let sig = v.mac("edge-gw", "e3b0", "gha").finalize().into_bytes();
-    assert!(v.mac("edge-gw", "e3b0", "gha").verify_slice(&sig).is_ok());
-    assert!(v.mac("backdoor", "e3b0", "gha").verify_slice(&sig).is_err());
+fn slsa_rejects_forged_and_nul_injected_fields() {
+    let verifier = SlsaVerifier { signing_key: b"root" };
+    let sig = verifier.pae_mac(&["edge-gw", "e3b0", "gha"]).finalize().into_bytes();
+    assert!(verifier.pae_mac(&["edge-gw", "e3b0", "gha"]).verify_slice(&sig).is_ok());
+    assert!(verifier.pae_mac(&["backdoor", "e3b0", "gha"]).verify_slice(&sig).is_err());
+
+    // منع تصادم حقن NUL: الحقول المختلفة لا تنتج الوسم نفسه أبدًا مع PAE
+    let sig_a = verifier.pae_mac(&["edge-gw\0e3b0", "gha", ""]).finalize().into_bytes();
+    assert!(verifier.pae_mac(&["edge-gw", "e3b0\0gha", ""]).verify_slice(&sig_a).is_err());
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ الهيكل المملوك للخادم `SlsaVerifier` بمفتاح التوقيع (`self.0`) كحقل خاص، ويربط وسم `HMAC-SHA256` **الثلاثي معًا** (`n` و`d` و`i`) بفواصل `\0` دون قبول مفتاح من المستدعي.
-2. يتحقّق الاختبار `slsa_rejects_forged_backdoor` من قبول التوقيع الصالح لـ `"edge-gw"`، وعند محاولة تمرير حزمة مزوّرة باسم `"backdoor"` بالتوقيع نفسه تفشل `verify_slice` بزمن ثابت فورًا.
+**لماذا يتفوّق تأطير `PAE` المسبوق بالطول على فاصل `\0`؟** لأن `&str` في Rust قد يحتوي على `\0` داخليًا، فلو استخدمنا `format!("{n}\0{d}\0{i}")` لأنتج `("edge-gw\0e3b0", "gha", "")` و`("edge-gw", "e3b0\0gha", "")` البايتات نفسها والوسم نفسه! أما تسبيق كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) فيجعل الحدود غير قابلة للتزوير ويحفظ التحقق بزمن ثابت عبر `verify_slice`.
 
 *(وعند تغليف نتيجة التحقق داخل بوابة النشر الإنتاجية `ReleaseBundle<SignedBundle>`، لا نشتق `Deserialize` على النوع الموثَّق أبدًا حتى يستحيل إنشاؤه من الشبكة دون المرور بدالة التحقق).*
 
@@ -170,10 +185,7 @@ println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 // OTLP child span=2 parent=Some(1)
 ```
 
-**شرح خطوةً بخطوة:**
-1. يرث المقطع الفرعي `child` نفس `trace_id` لربط كل الخدمات في رحلة واحدة.
-2. يُنشئ `span_id` جديدًا ويُسند معرف الأب إلى `parent_id` لإعادة بناء المخطط الزمني للطلب.
-3. في الإنتاج نربط `tracing` بمصدّر `OTLP` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
+**كيف يربط المقطع الفرعي الخدمات في رحلة واحدة؟** يرث `child` نفس `trace_id` وينشئ `span_id` جديدًا مع إسناد معرف الأب إلى `parent_id` لإعادة بناء المخطط الزمني؛ وفي الإنتاج نربط `tracing` بمصدّر `OTLP` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
 
 ```rust
 // [خارجي: tracing, tracing-subscriber, tracing-opentelemetry]
@@ -192,9 +204,7 @@ fn deploy_release(name: &str, secret: &str) {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تربط `init_telemetry` طبقة `tracing-opentelemetry` بسجل `tracing_subscriber` لتصدير المقاطع عبر بروتوكول `OTLP` (بروتوكول بيانات المراقبة المفتوحة — *OpenTelemetry Protocol*).
-2. يستثني الماكرو `#[instrument(skip(secret), fields(artifact = %name))]` المعامل السرّي تمامًا من السجلات المصدَّرة بينما يوثّق اسم الحزمة المنشورة عبر `%name`.
+**لماذا نمرّر `skip(secret)` داخل `#[instrument]`؟** تربط `init_telemetry` طبقة `tracing-opentelemetry` بـ `tracing_subscriber` لتصدير المقاطع عبر بروتوكول `OTLP` (بروتوكول بيانات المراقبة المفتوحة — *OpenTelemetry Protocol*)، بينما يستثني `skip(secret)` المعامل السرّي تمامًا من السجلات ويوثّق اسم الحزمة عبر `%name`.
 
 ---
 
@@ -222,10 +232,7 @@ pub mod gate {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ الثابت المثبَّت على الخادم `gate::SERVER` (`gate::Verifier`) بمفتاح التوقيع في حقل خاص لا يمرّره المستدعي أبدًا، وتُستهلك مسودة `gate::Draft` بالقيمة في `attest(&self, d, sig)` بينما يظل حقل `gate::Signed` خاصًا داخل الوحدة.
-2. تتحقّق `m.chain_update(d.0).verify_slice(sig)` من وسم `HMAC-SHA256` بزمن ثابت فترفض أي حزمة أو توقيع مزوَّر فورًا بخطأ `"invalid sig"`.
-3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(d.0))` كدليل موثَّق لا يمكن بناؤه من خارج `gate` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
+**كيف تمنع وحدة `gate` تزوير `Signed` أو تسريب المفتاح؟** يحتفظ `gate::SERVER` بالمفتاح في حقل خاص وتستهلك `attest(&self, d, sig)` المسودة بالقيمة، ثم تتحقّق `verify_slice(sig)` من وسم `HMAC-SHA256` بزمن ثابت فلا تعيد `Ok(Signed(d.0))` (المغلق بناؤه خارج `gate`) إلا بعد نجاح المصادقة.
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -310,9 +317,7 @@ pub fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسّم `parse_span_link` الترويسة إلى 4 أجزاء بالضبط عبر `split(':')` وترفض أي جزء خامس أو إصدار غير `"v1"` أو معرّف صفري بالكامل أو أحرف ست عشرية كبيرة عبر `is_hex`.
-2. تطابق `match sm` قيمة العينة صراحةً (`"1"` إلى `true` و`"0"` إلى `false`) وترفض أي قيمة أخرى بـ `None` دون `panic!`.
+**لماذا نرفض أي جزء خامس أو معرّف صفري في `parse_span_link`؟** تقسّم الدالة الترويسة إلى 4 أجزاء بالضبط وترفض أي إصدار غير `"v1"` أو معرّف صفري أو أحرف ست عشرية كبيرة، ثم تطابق قيمة العينة صراحةً (`"1"` أو `"0"`) وترفض غيرها بـ `None` دون `panic!`.
 
 </details>
 
@@ -392,10 +397,7 @@ pub mod rel {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحصر الوحدة الخاصة `sealed` تطبيق `BundleState` داخل الوحدة فقط فلا يمكن تزوير حالة إصدار خارجية.
-2. يحمل النوعان `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`)، فتستحيل صناعتهما من خارج الوحدة.
-3. نفحص في الخطوة التالية شرط سياسة البناء `BuildPolicy` قبل ترقية الحزمة عبر بوابة المصادقة.
+**لماذا نختم `BundleState` داخل `mod sealed`؟** يحصر الختم حالات الإصدار داخل الوحدة، ويحمل `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`) فتستحيل صناعتهما من الخارج قبل فحص `BuildPolicy` في الخطوة التالية.
 
 ثانيًا، ننفّذ التحقّق التشفيري في `BuildPolicy` ضد مفتاح مثبَّت لرفض أي حزمة مزوّرة مثل `"backdoor"` (والتنفيذ المختوم الكامل لـ `Artifact` بتوقيع Ed25519 في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) واختبار HMAC-SHA256 في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)):
 
@@ -408,6 +410,15 @@ struct BuildPolicy<'a> {
     signing_key: &'a [u8],
 }
 
+fn update_pae(mac: &mut Hmac<sha2::Sha256>, fields: &[&str]) {
+    mac.update(b"DSSEv1-POLICY");
+    mac.update(&(fields.len() as u64).to_be_bytes());
+    for field in fields {
+        mac.update(&(field.len() as u64).to_be_bytes());
+        mac.update(field.as_bytes());
+    }
+}
+
 fn verify(
     policy: &BuildPolicy<'_>,
     artifact_name: &str,
@@ -417,27 +428,32 @@ fn verify(
     if issuer != policy.trusted_issuer {
         return Err("untrusted issuer");
     }
-    let mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key)
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key)
         .map_err(|_| "invalid hmac key length")?;
-    mac.chain_update(format!("{artifact_name}\0{issuer}"))
-        .verify_slice(signature)
+    update_pae(&mut mac, &[artifact_name, issuer]);
+    mac.verify_slice(signature)
         .map_err(|_| "forged SLSA attestation")
 }
 
 #[test]
 fn demo_policy() {
-    let mac = Hmac::<sha2::Sha256>::new_from_slice(b"root")
-        .unwrap()
-        .chain_update(b"edge-gw\0gha");
     let policy = BuildPolicy { trusted_issuer: "gha", signing_key: b"root" };
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key).unwrap();
+    update_pae(&mut mac, &["edge-gw", "gha"]);
     let signature = mac.finalize().into_bytes();
+
     assert!(verify(&policy, "edge-gw", "gha", &signature).is_ok());
     assert_eq!(verify(&policy, "backdoor", "gha", &signature), Err("forged SLSA attestation"));
+
+    // منع تصادم حقن NUL بين اسم الحزمة والمُصدِر
+    let mut nul_mac = Hmac::<sha2::Sha256>::new_from_slice(policy.signing_key).unwrap();
+    update_pae(&mut nul_mac, &["edge-gw\0gha", ""]);
+    let nul_sig = nul_mac.finalize().into_bytes();
+    assert_eq!(verify(&policy, "edge-gw", "gha", &nul_sig), Err("forged SLSA attestation"));
 }
 ```
 
-**كيف تحمي `BuildPolicy` بوابة النشر؟**
-تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer`، ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت `policy.signing_key` وتفحصه عبر `verify_slice` بزمن ثابت؛ فتُقبل الحزمة الموقّعة `"edge-gw"` وتُرفض الحزمة المزوّرة `"backdoor"` فورًا بخطأ `"forged SLSA attestation"`.
+**كيف تحمي `BuildPolicy` بوابة النشر؟** تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer`، ثم تؤطّر الحقول بـ `update_pae` (عدد الحقول + طول كل حقل بـ `u64` قبل بايتاته) وتفحص الوسم عبر `verify_slice` بزمن ثابت؛ فتُرفض الحزمة المزوّرة `"backdoor"` وكذلك أي محاولة حقن `\0` بين الحقول بخطأ `"forged SLSA attestation"`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
 - **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).

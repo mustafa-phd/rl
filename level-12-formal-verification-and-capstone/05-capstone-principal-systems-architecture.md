@@ -8,30 +8,33 @@
 
 **المشكلة:** قبول حزم شبكة غير مفحوصة أو تراكمها في طابور بلا سقف يحوّل أي مدخل مبتور أو فيضان طلبات إلى `panic!` أو استنزاف كامل للذاكرة (`OOM`).
 
-**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة ومقاس الحقيبة (`split_at_checked(6)` و `rest.get(..len)`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if q.len() >= cap` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
+**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة وتطابق وزن الحقيبة تمامًا بلا بايتات زائدة (`split_at_checked(6)` و `rest.len() == payload_len`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if queue.len() >= capacity` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
 
 ```rust
-fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
-    let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    if h[0..2] != *b"RL" || rest.get(..usize::from(u16::from_be_bytes([h[4], h[5]]))).is_none() {
+fn admit_frame(raw: &[u8], queue: &mut Vec<u16>, capacity: usize) -> Result<u16, &'static str> {
+    let (header, rest) = raw.split_at_checked(6).ok_or("truncated")?;
+    let payload_len = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    if header[0..2] != *b"RL" || rest.len() != payload_len {
         return Err("invalid_frame");
     }
-    if q.len() >= cap {
+    if queue.len() >= capacity {
         return Err("full");
     }
-    q.push(u16::from_be_bytes([h[2], h[3]]));
-    q.last().copied().ok_or("full")
+    let seq = u16::from_be_bytes([header[2], header[3]]);
+    queue.push(seq);
+    Ok(seq)
 }
+
 fn main() {
-    let mut q = Vec::new();
-    assert_eq!([b"RL\x00\x07\x00\x00"; 2].map(|f| admit_frame(f, &mut q, 1)), [Ok(7), Err("full")]);
+    let mut queue = Vec::new();
+    // رفض أي بايتات لاحقة زائدة بعد الحمولة المعلنة (منع تهريب الإطارات)
+    assert_eq!(admit_frame(b"RL\x00\x07\x00\x00EXTRA", &mut queue, 1), Err("invalid_frame"));
+    assert_eq!(admit_frame(b"RL\x00\x07\x00\x00", &mut queue, 1), Ok(7));
+    assert_eq!(admit_frame(b"RL\x00\x08\x00\x00", &mut queue, 1), Err("full"));
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفصل `split_at_checked(6)` الترويسة وتتحقق من البصمة السحرية `*b"RL"` وطول الحمولة بصفر `unsafe` وصفر `panic!`.
-2. يفحص الشرط `q.len() >= cap` سقف السعة، فيُقبل الإطار الأول (`Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`Err("full")`).
-3. يثبت `assert_eq!` النتيجة `[Ok(7), Err("full")]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+**لماذا نرفض البايتات اللاحقة صراحةً بـ `rest.len() != payload_len`؟** التحقق بـ `rest.get(..payload_len).is_none()` وحده يقبل صمتًا أي بايتات زائدة بعد الحمولة المعلنة فيفتح باب تهريب الإطارات. أما مطابقة الطول التام فترفض البايتات الزائدة فورًا بـ `"invalid_frame"`، ثم يفرض شرط `queue.len() >= capacity` ضغطًا عكسيًا صريحًا (`Err("full")`) ويعيد `Ok(seq)` مباشرةً بعد الإدراج بلا مسار خطأ ميت. والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 
@@ -61,10 +64,7 @@ fn parse_header(raw: &[u8]) -> Result<(u16, usize, &[u8]), ProtoErr> {
 assert!(matches!(parse_header(b"RL\x00\x07\x00\x02\xAA\xBB"), Ok((7, 2, [0xAA, 0xBB]))));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسم `split_at_checked(6)` الشريحة بأمان وتعيد `Err(ProtoErr::Truncated)` إذا قلّ طول الحزمة عن 6 بايتات دون أي `panic!`.
-2. تفحص الدالة البصمة السحرية `*b"RL"` وتقرأ `seq` و `len` بترتيب `Big-Endian`، ثم ترفض أي طول يتجاوز السقف `64`.
-3. الآن نقتطع الحمولة نفسها بصفر نسخ في `Frame<'a>` باستخدام العمر المختصر `'_` و `rest.get(..len)`:
+تفشل `split_at_checked(6)` بأمان عند أي حزمة مبتورة بدل إطلاق `panic!`، وتتحقّق من البصمة السحرية وسقف الحمولة (`64`) بترتيب البايت الأكبر أولًا (`Big-Endian`). الآن نقتطع الحمولة نفسها بصفر نسخ في `Frame<'a>` باستخدام العمر المختصر `'_` و`rest.get(..len)`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -82,10 +82,7 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 // decoded frame: seq=7 payload_len=2
 ```
 
-**شرح خطوةً بخطوة:**
-1. يربط العمر المختصر `'_` في `Option<Frame<'_>>` عمر `payload` بعمر الشريحة `rest` تلقائيًا فيمنع أي مؤشر معلّق (`E0597`).
-2. تعيد `rest.get(..len)` القيمة `None` عند نقص البايتات (`len = 5` على شريحة بطول 2) بدل `panic!` الفهرسة المباشرة.
-3. ينتج `Frame { seq: 7, payload }` بصفر تخصيص كومة وصفر نسخ لبايتات الحمولة.
+**لماذا نستخدم `'_` و`rest.get(..len)` معًا؟** يربط العمر المختصر `'_` عمر `payload` بعمر `rest` فيمنع المؤشرات المعلّقة (`E0597`)، بينما تعيد `get(..len)` القيمة `None` عند نقص البايتات بدل `panic!` الفهرسة المباشرة بصفر نسخ وتخصيص.
 
 ---
 
@@ -116,10 +113,7 @@ assert!(s.push("b".into()).is_ok());
 assert!(s.push("c".into()).is_err());
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُنشئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون نسخ، وتعمل بأمان حتى عند `N == 0`.
-2. عند امتلاء السعة (`self.1 == N`) ترفض `push` العنصر وتعيد ملكيته في `Err(item)` ليقرر المنتِج الانتظار أو إسقاطه.
-3. وعند سحب عنصر غير `Copy` من المصفوفة، نستخدم **`Option::take()`** لنقل الملكية وإحلال `None` مكانها بلا `unsafe`:
+تُهيئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون اشتراط `Copy` وتعمل حتى عند `N == 0`، وعند الامتلاء تُعيد `push` ملكية العنصر في `Err(item)` كضغط عكسي صريح. وعند سحب عنصر غير `Copy` نستخدم **`Option::take()`** لنقل الملكية بلا `unsafe`:
 
 ```rust
 fn pop_slot<T>(slots: &mut [Option<T>], top: &mut usize) -> Option<T> {
@@ -137,10 +131,7 @@ println!("bounded stack backpressure verified");
 // bounded stack backpressure verified
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفحص السطر الثاني خلوّ المكدس (`*top == 0`) لتفادي نقصان الفيضان (`underflow`) في `usize`.
-2. تستبدل `slots[*top].take()` القيمة `Some(String)` بـ `None` وتعيد ملكية `String` بأمان تام دون الحاجة لـ `Clone` أو `Copy`.
-3. تضمن هذه البنية معًا سعة ثابتة على المكدس بصفر `unsafe` وضغط عكسي صريح.
+يحرس فحص `*top == 0` الطرح من نقصان الفيضان، وتنقل `Option::take()` ملكية `String` وتُحلّ `None` مكانها دون `Clone` أو `unsafe`، مما يثبّت السعة على المكدس بضغط عكسي صريح.
 
 ---
 
@@ -180,10 +171,7 @@ let st = std::sync::Mutex::new(UnifiedState { free_slots: vec![1, 2], queue: vec
 assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `try_enqueue` سعة الطابور (`g.queue.len() >= g.cap`) **قبل** سحب أي خانة من `free_slots` داخل القسم الحرج الموحّد نفسه.
-2. عند امتلاء الطابور يعيد الاستدعاء الثاني `try_enqueue(&st, 10)` الخطأ `Err("full")`، وتبقى الخانة الحرة المتبقية داخل `free_slots` ولا تُحجز عبر أي انتظار، فلا يحدث أي تجويع للمنتجين أو للعامل.
-3. بعد مغادرة الدالة يُسقَط `g` تلقائيًا، ما يضمن عدم حمل `MutexGuard` ولا أي خانة عبر `notified.await` أو `tokio::time::timeout_at`.
+**كيف يمنع هذا الترتيب تجويع الخانات (`Slot Starvation`)؟** تفحص `try_enqueue` سعة الطابور **قبل** سحب أي خانة من `free_slots` داخل القفل الموحّد نفسه، فلا تُحجز أي خانة عند الرفض ويسقط `MutexGuard` فورًا قبل أي `.await`.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
 
@@ -209,10 +197,7 @@ let p = next_step(Phase::Running, 3, true);
 assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::Stopped));
 ```
 
-**شرح خطوةً بخطوة:**
-1. عند تلقي إشارة الإغلاق (`shutdown == true`) تنتقل الخدمة من `Running` إلى `Draining` فترفض الطلبات الجديدة وتوقظ أي منتظر.
-2. لا تنتقل الخدمة إلى `Stopped` إلا بعد تفريغ جميع الإطارات المقبولة مسبقًا (`queued == 0`)، مما يمنع الفقدان الصامت.
-3. يلخّص المخطط التالي دورة الحياة الكاملة في `examples/level-12-verification/src/service.rs`:
+تحظر مرحلة `Draining` قبول إطارات جديدة وتوقظ المنتظرين، ولا يُسمح بالانتقال إلى `Stopped` إلا بعد تفريغ جميع الإطارات المقبولة مسبقًا (`queued == 0`). يلخّص المخطط التالي دورة الحياة الكاملة في `examples/level-12-verification/src/service.rs`:
 
 ```text
   آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
@@ -547,9 +532,7 @@ fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يقيّد التوقيع `spawn_contract` المعالج `F` بـ `Send + 'static` حتى يمكن نقله بأمان إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر.
-2. يشترط القيد `Fut: Future<Output = ()> + Send` أن يبقى المستقبل الناتج عن المعالج قابلًا للنقل بين خيوط المجدول عبر نقاط `.await`.
+يضمن قيد `F: Send + 'static` إمكانية نقل المعالج إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر، بينما يضمن `Fut: Send` سلامة تنقّل المستقبل الناتج بين خيوط المجدول عبر نقاط `.await`.
 
 - **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير الـ `Mutex` لمنع ضياع الإشعار:
 
@@ -563,9 +546,7 @@ async fn wait_for_space(space_available: &tokio::sync::Notify) {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تنشئ `space_available.notified()` مستقبل الانتظار `notified` ثم تثبّته `tokio::pin!(notified)` على المكدس لمنع تحريك عنوانه في الذاكرة.
-2. يسجّل الاستدعاء `notified.as_mut().enable()` المهمة في قائمة الإشعار قبل تحرير القفل، ثم تنتظر `notified.await` استيقاظها دون خطر ضياع الإشعار (`Lost Wakeup`).
+**لماذا نستدعي `enable()` قبل تحرير القفل؟** لأن `tokio::pin!(notified)` يثبّت عنوان المستقبل على المكدس ثم يسجّله `enable()` في قائمة الإشعار قبل تحرير القفل، فيستحيل ضياع الإشعار (`Lost Wakeup`) بين التحقق والانتظار.
 
 - **حزمة برهان Kani لمحلّل البروتوكول (`decode_frame`):** تثبت عدم وقوع `panic!` لأي شريحة مشوّهة حتى 24 بايتًا (بحدّ `#[kani::unwind(26)]` يغطّي 22 بايتًا كحد أقصى في `fletcher16` زائد هامش الخروج):
 
@@ -586,9 +567,7 @@ mod verification {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يولّد `kani::any()` مصفوفة رمزية `buf` بطول `24` بايتًا وطولًا رمزيًا `len` مقيّدًا بـ `kani::assume(len <= buf.len())` لتمثيل كل الإطارات الصالحة والمشوّهة.
-2. يبرهن `#[kani::unwind(26)]` أن `decode_frame(&buf[..len])` لا يُطلق أي `panic!` أو فيضان أو قراءة خارج الحدود عبر جميع التركيبات الممكنة.
+يمثّل الزوج الرمزي `(buf, len)` جميع الإطارات الصالحة والمشوّهة حتى `24` بايتًا، فيُبرهن Kani تحت `#[kani::unwind(26)]` استحالة وقوع أي `panic!` أو فيضان أو قراءة خارج الحدود داخل `decode_frame`.
 
 ### 3. قوائم التحقق للإنتاج والمراقبة ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`)
 
