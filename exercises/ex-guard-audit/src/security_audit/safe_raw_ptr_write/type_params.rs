@@ -78,11 +78,24 @@ fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
     }
 }
 
+pub(super) fn struct_raw_ptr_fields_are_private(
+    st: &syn::ItemStruct,
+    mod_path: &[String],
+    resolver: &LocalTypeResolver<'_>,
+) -> bool {
+    let scanner = TypeCapabilityScanner::new(resolver);
+    st.fields.iter().all(|f| {
+        matches!(f.vis, syn::Visibility::Inherited)
+            || !scanner.type_contains_raw_ptr(&f.ty, mod_path)
+    })
+}
+
 pub(super) fn sig_raw_ptr_params(
     sig: &syn::Signature,
     enclosing: &[&syn::Generics],
     type_ctx: TypeResolutionCtx<'_>,
     resolver: &LocalTypeResolver<'_>,
+    exempt_receiver: bool,
 ) -> Vec<String> {
     let scanner = TypeCapabilityScanner::new(resolver);
     let mut generic_ptr_params = HashSet::new();
@@ -101,7 +114,7 @@ pub(super) fn sig_raw_ptr_params(
                 }
             }
             FnArg::Receiver(r) => {
-                if scanner.type_contains_raw_ptr_in_ctx(&r.ty, type_ctx) {
+                if !exempt_receiver && scanner.type_contains_raw_ptr_in_ctx(&r.ty, type_ctx) {
                     tainted.push("self".to_owned());
                 }
             }

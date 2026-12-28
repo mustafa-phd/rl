@@ -8,10 +8,22 @@ mod type_params;
 
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
 use ex_ast_core::security::pointer::TypeResolutionCtx;
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    LocalTypeResolver, last_type_ident, strip_raw_ident, unwrap_expr_parens_groups,
+};
 use syn::{Block, Expr, ImplItem, Item, Stmt, UnOp};
 use taint_scope::TaintScope;
-use type_params::sig_raw_ptr_params;
+use type_params::{sig_raw_ptr_params, struct_raw_ptr_fields_are_private};
+
+fn is_drop_impl(imp: &syn::ItemImpl) -> bool {
+    imp.trait_.as_ref().is_some_and(|(bang, path, _)| {
+        bang.is_none()
+            && path
+                .segments
+                .last()
+                .is_some_and(|seg| strip_raw_ident(&seg.ident) == "Drop")
+    })
+}
 
 const BENIGN_OUTER_MACROS: &[&str] = &[
     "println",
@@ -183,7 +195,8 @@ fn block_uses_tainted_in_unsafe(
                 ),
                 Stmt::Item(Item::Fn(nested)) if nested.sig.unsafety.is_none() => {
                     let fn_ctx = TypeResolutionCtx::with_mod_path(type_ctx.mod_path);
-                    let nested_params = sig_raw_ptr_params(&nested.sig, &[], fn_ctx, resolver);
+                    let nested_params =
+                        sig_raw_ptr_params(&nested.sig, &[], fn_ctx, resolver, false);
                     if nested_params.is_empty() {
                         false
                     } else {
@@ -200,12 +213,34 @@ fn block_uses_tainted_in_unsafe(
                 }
                 Stmt::Item(Item::Impl(imp)) => {
                     let impl_ctx = TypeResolutionCtx::new(type_ctx.mod_path, Some(&imp.self_ty));
+                    let drop_impl = is_drop_impl(imp);
+                    let self_name = last_type_ident(&imp.self_ty).map(strip_raw_ident);
+                    let exempt_receiver = self_name.as_deref().is_some_and(|name| {
+                        block.stmts.iter().any(|s| {
+                            matches!(
+                                s,
+                                Stmt::Item(Item::Struct(st))
+                                    if strip_raw_ident(&st.ident) == name
+                                        && struct_raw_ptr_fields_are_private(
+                                            st,
+                                            type_ctx.mod_path,
+                                            resolver,
+                                        )
+                            )
+                        })
+                    });
                     imp.items.iter().any(|ii| {
                         if let ImplItem::Fn(m) = ii
                             && m.sig.unsafety.is_none()
+                            && !(drop_impl && strip_raw_ident(&m.sig.ident) == "drop")
                         {
-                            let mp =
-                                sig_raw_ptr_params(&m.sig, &[&imp.generics], impl_ctx, resolver);
+                            let mp = sig_raw_ptr_params(
+                                &m.sig,
+                                &[&imp.generics],
+                                impl_ctx,
+                                resolver,
+                                exempt_receiver,
+                            );
                             if !mp.is_empty() {
                                 let mut ms = TaintScope::from_params(mp);
                                 return block_uses_tainted_in_unsafe(

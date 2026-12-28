@@ -43,19 +43,6 @@ const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &[
     "Debug", "Eq", "Hash", "PartialEq", "Serialize",
 ];
 
-/// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).
-#[rustfmt::skip]
-const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
-    "PublicKey", "Error", "Scope", "Policy", "ParamSizes",
-    "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken", "GqlToken",
-];
-
-/// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
-#[rustfmt::skip]
-const SECRET_STRUCT_KEYWORDS: &[&str] = &[
-    "verifier", "secret", "key", "token", "credential", "signer", "hmac",
-];
-
 /// نوع المخالفة التي يرصدها مدقّق سمات التحقق واشتقاقات الأسرار.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifierAuditKind {
