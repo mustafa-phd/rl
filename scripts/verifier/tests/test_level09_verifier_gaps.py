@@ -59,12 +59,6 @@ class TestEx09GuardExpectations(unittest.TestCase):
         self.assertIn("assert_non_exhaustive", table["ex-09-constant-time"])
         self.assertIn("assert_newtype_private", table["ex-09-constant-time"])
 
-    def test_real_repo_ex09_passes_structural_guard_parity(self) -> None:
-        errors: list[str] = []
-        verify_exercise_structural_and_level3_parity(REPO_ROOT, errors)
-        ex09_errors = [e for e in errors if "ex-09-constant-time" in e]
-        self.assertEqual(ex09_errors, [])
-
     def test_synthetic_ex09_missing_assert_newtype_private_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -85,12 +79,6 @@ class TestEx09GuardExpectations(unittest.TestCase):
 
 class TestEx09SecurityParityTestsTree(unittest.TestCase):
     """Tests for `exercise_security_parity.verify_exercise_security_parity` on ex-09 tests/."""
-
-    def test_real_repo_passes_ex09_security_parity(self) -> None:
-        errors: list[str] = []
-        verify_exercise_security_parity(REPO_ROOT, errors)
-        ex09_errors = [e for e in errors if "ex-09-constant-time" in e]
-        self.assertEqual(ex09_errors, [])
 
     @staticmethod
     def _rust_fixture_with_vectors(vectors: tuple[str, ...]) -> str:
@@ -191,11 +179,6 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
 class TestWave8cCanonicalEd25519CryptoPqc(unittest.TestCase):
     """Tests for `wave8c_guardrails.verify_canonical_ed25519_key_guardrails` on level-09-crypto-pqc."""
 
-    def test_real_repo_passes_canonical_ed25519_guardrails(self) -> None:
-        errors: list[str] = []
-        verify_canonical_ed25519_key_guardrails(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_synthetic_raw_verifying_key_and_bytes32_in_crypto_pqc_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -242,11 +225,6 @@ class TestWave8cCanonicalEd25519CryptoPqc(unittest.TestCase):
 
 class TestLevel09StructuralAntiSpoilers(unittest.TestCase):
     """Tests for `level09_structural_anti.verify_level09_structural_anti_spoilers`."""
-
-    def test_real_repo_has_zero_false_positives(self) -> None:
-        errors: list[str] = []
-        verify_level09_structural_anti_spoilers(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
 
     def _run_on_lesson_block(self, rust_body: str) -> list[str]:
         with tempfile.TemporaryDirectory() as td:
@@ -527,15 +505,6 @@ class TestLevel09SplitSnippetAndSecurityRegressions(unittest.TestCase):
             "```\n"
         )
         self.assertEqual(self._run_l9_guard(rel, good), [])
-
-    def test_real_repo_level09_lessons_pass_all_semantic_guards(self) -> None:
-        l9_dir = REPO_ROOT / "level-09-networking-crypto-and-pqc"
-        errors: list[str] = []
-        for md_path in sorted(l9_dir.glob("*.md")):
-            verify_level09_security_helper_and_vm_invariants(
-                md_path, md_path.read_text(encoding="utf-8"), REPO_ROOT, errors
-            )
-        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

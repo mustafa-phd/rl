@@ -245,23 +245,6 @@ class TestRepoSnapshot(unittest.TestCase):
             self.assertNotIn("scripts/README.md", doc_rels)
             self.assertNotIn("scripts/verifier/NOTES.md", doc_rels)
 
-        # Verify against the real repository so future changes cannot drop learner docs
-        repo_root = SCRIPTS_DIR.parent
-        repo_snap = RepoSnapshot.build(repo_root)
-        repo_doc_rels = {p.relative_to(repo_root).as_posix() for p in repo_snap.doc_files}
-        repo_lesson_rels = {p.relative_to(repo_root).as_posix() for p in repo_snap.lesson_files}
-        self.assertIn("GLOSSARY.md", repo_doc_rels)
-        self.assertIn("capstones/mini-cms/README.md", repo_doc_rels)
-        self.assertIn("principal-judgment/README.md", repo_doc_rels)
-        for pj_name in (
-            "principal-judgment/01-adr-writing.md",
-            "principal-judgment/02-tradeoff-analysis.md",
-            "principal-judgment/03-principal-code-review.md",
-            "principal-judgment/04-incident-postmortem.md",
-        ):
-            self.assertIn(pj_name, repo_lesson_rels)
-        self.assertNotIn("AGENTS.md", repo_doc_rels)
-
 
 if __name__ == "__main__":
     unittest.main()

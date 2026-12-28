@@ -11,10 +11,7 @@ from verifier.core import (
     extract_fenced_blocks,
 )
 from verifier.rust_audit import classify_block, inspect_exercise_via_audit
-from verifier.snapshot import (
-    get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     extract_free_fn_definitions, extract_impl_method_definitions,
@@ -215,11 +212,11 @@ def _iter_lesson_files(
     """Return sorted lesson Markdown files (excluding README.md), scoped if `lesson_files` is given."""
     if lesson_files is not None:
         return [
-            p for p in sorted(lesson_files) if p.is_file() and p.name != "README.md"
+            p for p in sorted(lesson_files) if snapshot_is_file(p) and p.name != "README.md"
         ]
     found: List[pathlib.Path] = []
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry) or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
             continue
         for md_file in snapshot_glob_files(entry, "*.md"):
             if md_file.name != "README.md":
@@ -251,7 +248,7 @@ def verify_lesson_challenge_self_spoilers(
         )
         if not req_free_fns and not req_impl_methods and not req_trait_methods:
             continue
-        rel_md = snapshot_rel_posix(md_file, repo_root)
+        rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         for block in extract_fenced_blocks(md_file, text):
             if block.line_no >= challenge_line_no:
                 continue
@@ -314,19 +311,19 @@ def _collect_all_exercise_todo_free_fns(repo_root: pathlib.Path) -> Dict[str, Li
     """Collect all unsolved `todo!()` free `pub fn` stubs across every `exercises/ex-NN-*/src`."""
     stubs: Dict[str, List[str]] = {}
     exercises_root = repo_root / "exercises"
-    if not exercises_root.is_dir():
+    if not snapshot_is_dir(exercises_root):
         return stubs
 
-    for ex_dir in sorted(exercises_root.iterdir()):
-        if not ex_dir.is_dir() or ANTI_SPOILER_EXERCISE_DIR_RE.match(ex_dir.name) is None:
+    for ex_dir in sorted(snapshot_iterdir(exercises_root)):
+        if not snapshot_is_dir(ex_dir) or ANTI_SPOILER_EXERCISE_DIR_RE.match(ex_dir.name) is None:
             continue
         src_dir = ex_dir / "src"
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(src_dir):
-            if not rs_file.is_file():
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+            if not snapshot_is_file(rs_file):
                 continue
-            rel = snapshot_rel_posix(rs_file, repo_root)
+            rel = _rel_rs_file
             insp = inspect_exercise_via_audit(snapshot_read_text(rs_file))
             raw_stubs = insp.get("todo_free_fns", [])
             if isinstance(raw_stubs, list):
@@ -354,8 +351,8 @@ def verify_cross_level_challenge_anti_spoilers(
     if not all_todo_free_fns:
         return
 
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry) or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
             continue
         for md_file in snapshot_glob_files(entry, "*.md"):
             if md_file.name == "README.md":
@@ -364,7 +361,7 @@ def verify_cross_level_challenge_anti_spoilers(
             challenge_spans = _extract_lesson_challenge_spans(text)
             if not challenge_spans:
                 continue
-            rel_md = snapshot_rel_posix(md_file, repo_root)
+            rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
             for block in extract_fenced_blocks(md_file, text):
                 if not any(start <= block.line_no < end for start, end in challenge_spans):
                     continue
@@ -428,19 +425,19 @@ def _collect_unified_drill_symbols(
     symbols: Dict[str, str] = {}
     drill_files: List[pathlib.Path] = []
     drills_dir = crate_dir / "drills"
-    if drills_dir.is_dir():
+    if snapshot_is_dir(drills_dir):
         drill_files.extend(snapshot_glob_files(drills_dir, "*.rs"))
     src_dir = crate_dir / "src"
-    if src_dir.is_dir():
+    if snapshot_is_dir(src_dir):
         drill_files.extend(
             sorted(
                 p
                 for p in snapshot_iter_rs_files(src_dir)
-                if p.is_file() and "drill" in p.stem.lower()
+                if snapshot_is_file(p) and "drill" in p.stem.lower()
             )
         )
     for drill_file in drill_files:
-        rel_drill = snapshot_rel_posix(drill_file, repo_root)
+        rel_drill = (_s.rel_posix(drill_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(drill_file, repo_root))
         drill_text = snapshot_read_text(drill_file)
         for sym in sorted(_extract_top_level_rust_symbols(drill_text)):
             symbols.setdefault(sym, rel_drill)

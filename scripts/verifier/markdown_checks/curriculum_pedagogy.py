@@ -28,6 +28,7 @@ def verify_curriculum_pedagogy(
     strict_all: bool = False,
     ratchet_table: Optional[Dict[str, int]] = None,
     max_short_fn_main_lines: int = DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce curriculum-wide concept-first and short `fn main()` rules with a monotonic ratchet.
 
@@ -37,7 +38,7 @@ def verify_curriculum_pedagogy(
     - fails if a baselined lesson now has fewer violations than recorded (stale baseline),
     - enforces a strict 0-violation limit for all lessons not in `ratchet_table`.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if not is_extended_teaching_markdown_path(rel):
         return
@@ -87,9 +88,11 @@ def verify_l10_l12_no_typestate_allow_pragmas(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Ban `// typestate-lint: allow` and `// security-drift-lint: allow` pragmas across all 12 levels."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return

@@ -20,7 +20,7 @@ from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_s
 from verifier.snapshot import (
     is_course_lesson_path,
     is_extended_teaching_markdown_path,
-    snapshot_rel_posix,
+    get_active_snapshot, snapshot_rel_posix,
 )
 
 from .short_fn_main import (
@@ -40,6 +40,10 @@ _STEP1_MIN_NON_CORE_ARABIC_WORDS = 3
 _WALKTHROUGH_BACKTICK_RE = NONEMPTY_BACKTICK_SPAN_RE
 _WALKTHROUGH_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WALKTHROUGH_MIN_ARABIC_WORDS_BEFORE_FENCE = 7
+_MECHANICAL_WALKTHROUGH_HEADING_RE = re.compile(
+    r"^\s*\*\*(?:شرح\s+خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوة\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*\s*$"
+)
+_MECHANICAL_STEP_H3_RE = re.compile(r"^\s*###\s+الخطوة\s+[1-4]\s*:")
 
 
 def verify_core_snippet_line_cap(
@@ -49,6 +53,7 @@ def verify_core_snippet_line_cap(
     errors: List[str],
     *,
     max_non_empty_lines: int = _REBUILT_OPENING_MAX_NON_EMPTY_LINES,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce an optional line cap on non-appendix Rust and TOML blocks when `max_non_empty_lines > 0`.
 
@@ -57,7 +62,7 @@ def verify_core_snippet_line_cap(
     code-golfing or split into disconnected blocks."""
     if max_non_empty_lines <= 0:
         return
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -91,10 +96,12 @@ def verify_per_section_four_step_flow(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify every main-body `## ` teaching section across all course tracks introduces concept
     prose before its first Rust snippet (rejecting divider/comment/blockquote-only headers)."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -133,7 +140,7 @@ def verify_per_section_four_step_flow(
         ]
         if not pre_lines:
             errors.append(
-                f"{rel_posix}:{first_b.line_no}: section-4step lint: teaching section "
+                f"{rel_posix}:{first_b.line_no}: section-framing lint: teaching section "
                 f"at line {h_ln} must introduce concept prose before its first Rust block"
             )
             continue
@@ -143,8 +150,8 @@ def verify_per_section_four_step_flow(
             word_count = len(_STEP1_ARABIC_WORD_RE.findall(" ".join(pre_lines)))
             if word_count < _STEP1_MIN_NON_CORE_ARABIC_WORDS:
                 errors.append(
-                    f"{rel_posix}:{first_b.line_no}: section-4step lint: section at line {h_ln} "
-                    f"has insufficient Step 1 Arabic framing ({word_count} words, min "
+                    f"{rel_posix}:{first_b.line_no}: section-framing lint: section at line {h_ln} "
+                    f"has insufficient Arabic framing ({word_count} words, min "
                     f"{_STEP1_MIN_NON_CORE_ARABIC_WORDS}) before its first Rust block"
                 )
         else:
@@ -152,10 +159,32 @@ def verify_per_section_four_step_flow(
             word_count = len(_STEP1_ARABIC_WORD_RE.findall(" ".join(framing_lines)))
             if word_count < _STEP1_MIN_CORE_ARABIC_WORDS:
                 errors.append(
-                    f"{rel_posix}:{first_b.line_no}: section-4step lint: teaching section at line "
-                    f"{h_ln} must state an explicit Step 1 Arabic problem/context framing "
+                    f"{rel_posix}:{first_b.line_no}: section-framing lint: teaching section at line "
+                    f"{h_ln} must state an explicit Arabic problem/context framing "
                     f"({word_count} words, min {_STEP1_MIN_CORE_ARABIC_WORDS}) before its first Rust block"
                 )
+
+
+def verify_no_mechanical_walkthrough_headings(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Ban mechanical walkthrough headings (`**شرح خطوةً? بخطوة:**`, `### الخطوة 1..4:`) across lessons."""
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
+    if not is_course_lesson_path(rel):
+        return
+    rel_posix = rel.as_posix()
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        st = raw_line.strip()
+        if _MECHANICAL_WALKTHROUGH_HEADING_RE.match(st) or _MECHANICAL_STEP_H3_RE.match(st):
+            errors.append(
+                f"{rel_posix}:{line_no}: mechanical-walkthrough-heading lint: mechanical heading "
+                f"`{st}` is disallowed; explain the code in natural Arabic prose integrated into the section"
+            )
 
 
 def _prose_references_code_concept(prose_text: str, code_body: str) -> bool:
@@ -174,10 +203,12 @@ def verify_post_code_walkthroughs(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Require a substantive post-code Arabic walkthrough after every positive main-body and appendix
     Rust block instead of jumping directly to the next heading/fence or using a trivial transition."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -245,9 +276,11 @@ def verify_main_body_table_lead_ins(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Require an Arabic framing lead-in sentence between headings and main-body Markdown tables."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -283,7 +316,7 @@ def verify_rebuilt_level_guardrails(
     Scoped to `REBUILT_WORKING_OPENING_LEVELS`, `REBUILT_APPENDIX_LEVELS`, and
     `REBUILT_STRICT_NON_RUST_LINE_LEVELS` across rebuilt applied levels.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -318,13 +351,13 @@ def verify_rebuilt_level_guardrails(
             )
             if not has_pre_opening_prose:
                 errors.append(
-                    f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: rebuilt lesson "
+                    f"{rel_posix}:{first_block.line_no}: rebuilt-structure lint: rebuilt lesson "
                     "must introduce the concept/mental model in Arabic prose before the "
                     "opening Rust block"
                 )
             if appendix_line_no is not None and first_block.line_no > appendix_line_no:
                 errors.append(
-                    f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: opening Rust "
+                    f"{rel_posix}:{first_block.line_no}: rebuilt-structure lint: opening Rust "
                     "block must appear before the `## ملحق:` hardening appendix"
                 )
             lowered_tokens = {tok.lower() for tok in first_block.info_tokens}
@@ -396,10 +429,11 @@ def verify_appendix_snippet_guardrails(
     errors: List[str],
     *,
     max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce appendix anti-golfing (zero jammed multi-statement lines) and an optional
     line cap (`max_lines > 0`) across all course tracks."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()

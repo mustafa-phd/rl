@@ -63,6 +63,34 @@ class TestRunVerifierTestsClassification(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("test_nonexistent.py", stderr.getvalue())
 
+    def test_fast_tier_rejects_unguarded_live_repo_scans(self) -> None:
+        discovered = run_verifier_tests.discover_test_modules(
+            run_verifier_tests.DEFAULT_TESTS_DIR
+        )
+        fast, _slow = run_verifier_tests.partition_modules(
+            discovered, run_verifier_tests.SLOW_TEST_MODULES
+        )
+        violations = run_verifier_tests.find_unguarded_live_repo_scans(
+            run_verifier_tests.DEFAULT_TESTS_DIR, fast
+        )
+        self.assertEqual(violations, [], f"Unguarded live-repo scans in fast tier: {violations}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = pathlib.Path(tmp)
+            (tdir / "test_bad_live.py").write_text(
+                "import unittest\n"
+                "class Bad(unittest.TestCase):\n"
+                "    def test_live_walk(self):\n"
+                "        list(REPO_ROOT.rglob('*.md'))\n"
+                "    def test_live_snap(self):\n"
+                "        RepoSnapshot.build(REPO_ROOT)\n",
+                encoding="utf-8",
+            )
+            found = run_verifier_tests.find_unguarded_live_repo_scans(tdir, ["test_bad_live.py"])
+            self.assertEqual(len(found), 2, found)
+            self.assertTrue(any("REPO_ROOT.rglob" in v for v in found), found)
+            self.assertTrue(any("RepoSnapshot.build(REPO_ROOT)" in v for v in found), found)
+
 
 class TestRunVerifierTestsExecution(unittest.TestCase):
     def _write_synthetic_suite(self, root: pathlib.Path) -> None:
@@ -298,6 +326,13 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
             )
             by_name = {step.name: step.cmd for step in steps}
             self.assertIn("--check-exercises-clippy-matrix", by_name["verify-course"])
+            if flag_kwargs.get("full_ci"):
+                self.assertIn("cargo-exercises-ex-ast-core-default-clippy", by_name)
+                ex_ast_cmd = by_name["cargo-exercises-ex-ast-core-default-clippy"]
+                self.assertIn("-p", ex_ast_cmd)
+                self.assertIn("ex-ast-core", ex_ast_cmd)
+                self.assertNotIn("--all-features", ex_ast_cmd)
+                self.assertNotIn("--no-default-features", ex_ast_cmd)
 
         for flag_kwargs in (
             {"include_cargo": True, "fast_only": True},

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Sequence, Set, Tuple
+from typing import List, Sequence, Set, Tuple, Optional
 
 from verifier.core import CodeBlock, INLINE_CODE_RE, RUST_IDENT_CAPTURE_RE, extract_fenced_blocks
 from verifier.core.shared_patterns import PROPOSED_SOLUTION_DETAILS_RE
@@ -200,6 +200,7 @@ def verify_challenge_solution_parity(
     ignored_pascal_terms: frozenset[str],
     explicit_companion_ref_re: re.Pattern[str],
     errors: List[str],
+    all_blocks: Optional[Sequence[CodeBlock]] = None,
 ) -> None:
     """Validate `## تحدي` `<details>` solutions against prompt-required types and reject
     tautological empty-slice-only tests (e.g. `any_allows(&[], ...)`)."""
@@ -216,9 +217,16 @@ def verify_challenge_solution_parity(
         if dm is None:
             continue
         prompt_text = sec_text[: dm.start()]
+        if all_blocks is not None:
+            sec_base_line = idx + 2
+            det_start_line = sec_base_line + sec_text[: dm.start(1)].count("\n")
+            det_end_line = sec_base_line + sec_text[: dm.end(1)].count("\n")
+            cand_blocks = [b for b in all_blocks if det_start_line <= b.line_no <= det_end_line]
+        else:
+            cand_blocks = extract_fenced_blocks(file_path, dm.group(1))
         sol_blocks = [
             b
-            for b in extract_fenced_blocks(file_path, dm.group(1))
+            for b in cand_blocks
             if is_rust_fence_info(b.info) and classify_block(b)[0] != "compile_fail"
         ]
         if not sol_blocks:
@@ -327,12 +335,14 @@ def verify_no_lines_map_while_result_ok(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject `.lines().map_while(Result::ok)` in positive lesson Rust snippets because it
     silently discards I/O errors instead of propagating them."""
     if "map_while" not in text:
         return
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue

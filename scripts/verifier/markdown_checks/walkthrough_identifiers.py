@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Set, Tuple, Optional
 from verifier.core import (
     INLINE_CODE_RE, extract_fenced_blocks,
     BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import (
-    get_active_snapshot, is_extended_teaching_markdown_path, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import get_active_snapshot, is_extended_teaching_markdown_path, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .walkthrough_extra_checks import (
     check_walkthrough_assertion_claim_parity, check_walkthrough_binding_and_assertion_parity,
@@ -214,15 +211,15 @@ def _collect_lesson_companion_idents(
         candidate_targets.append(repo_root / rel_str)
     for m in BACKTICK_SLUG_RE.finditer(text):
         crate_dir = repo_root / "examples" / m.group(1)
-        if crate_dir.is_dir():
+        if snapshot_is_dir(crate_dir):
             candidate_targets.append(crate_dir)
     for target in candidate_targets:
         if target in seen_targets:
             continue
         seen_targets.add(target)
-        if target.is_file() and target.suffix == ".rs":
+        if snapshot_is_file(target) and target.suffix == ".rs":
             idents.update(_read_rs_idents_cached(target, snap_id))
-        elif target.is_dir():
+        elif snapshot_is_dir(target):
             for rs_file in snapshot_iter_rs_files(target):
                 idents.update(_read_rs_idents_cached(rs_file, snap_id))
     return idents
@@ -434,10 +431,12 @@ def verify_walkthrough_identifier_parity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Flag backticked code identifiers in step-by-step walkthroughs absent from the
     preceding Rust snippet(s), lesson code blocks, or referenced companion `.rs` files."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not is_extended_teaching_markdown_path(rel):
         return
 
@@ -453,7 +452,7 @@ def verify_walkthrough_identifier_parity(
     verify_challenge_solution_parity(
         file_path, rel_posix, lines, _STD_OR_EXTERNAL_PATH_ROOTS,
         _IGNORED_WALKTHROUGH_IDENTS, _IGNORED_PASCAL_WALKTHROUGH_TERMS,
-        _EXPLICIT_COMPANION_REF_RE, errors,
+        _EXPLICIT_COMPANION_REF_RE, errors, all_blocks=blocks,
     )
     lesson_code_idents: Set[str] = {
         tok for blk in blocks for tok in RUST_IDENT_CAPTURE_RE.findall(blk.body)

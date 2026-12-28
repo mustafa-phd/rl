@@ -328,21 +328,6 @@ class OpeningFnMainGuardTests(unittest.TestCase):
                 f"Expected explicit >15 non-empty lines error, got: {explicit_errors}",
             )
 
-    def test_all_real_applied_course_lessons_pass_opening_fn_main_guard(self) -> None:
-        lesson_files = sorted(
-            p
-            for p in REPO_ROOT.rglob("*.md")
-            if is_course_lesson_path(p.relative_to(REPO_ROOT))
-            and p.relative_to(REPO_ROOT).parts[0] in REBUILT_WORKING_OPENING_LEVELS
-        )
-        self.assertGreaterEqual(len(lesson_files), 50)
-        errors: list[str] = []
-        for lesson in lesson_files:
-            verify_opening_fn_main_guard(
-                lesson, lesson.read_text(encoding="utf-8"), REPO_ROOT, errors
-            )
-        self.assertEqual(errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()

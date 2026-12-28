@@ -22,7 +22,7 @@ from verifier.rust_audit import (
     should_skip_block,
     symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .artifact_graph import (
     _CargoArtifactCandidate, read_cargo_fingerprint_metadata, select_coherent_workspace_externs,
@@ -297,9 +297,9 @@ def _resolve_single_workspace_externs(
     need_rlib: bool = False,
 ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
     """Build/check a single Cargo workspace manifest with `--locked` and return `(extern_map, dep_dirs)`."""
-    resolved = manifest.resolve()
+    resolved = snapshot_resolve(manifest)
     lockfile = resolved.parent / "Cargo.lock"
-    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
+    lock_mtime = lockfile.stat().st_mtime_ns if snapshot_is_file(lockfile) else 0
     cache_key = (str(resolved), lock_mtime, bool(need_rlib))
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
@@ -340,12 +340,12 @@ def resolve_examples_workspace_externs(
     Results are cached per `(examples/Cargo.toml, lockfile mtimes, need_rlib)`
     so repeated invocations within the same process incur zero extra Cargo overhead.
     """
-    manifest = (repo_root / "examples" / "Cargo.toml").resolve()
+    manifest = snapshot_resolve(repo_root / "examples" / "Cargo.toml")
     lockfile = manifest.parent / "Cargo.lock"
-    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
-    harness_manifest = (repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml").resolve()
+    lock_mtime = lockfile.stat().st_mtime_ns if snapshot_is_file(lockfile) else 0
+    harness_manifest = snapshot_resolve(repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml")
     harness_lockfile = harness_manifest.parent / "Cargo.lock"
-    harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if harness_lockfile.is_file() else 0
+    harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if snapshot_is_file(harness_lockfile) else 0
     cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib))
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
@@ -356,7 +356,7 @@ def resolve_examples_workspace_externs(
     ex_map, ex_dirs = _resolve_single_workspace_externs(manifest, need_rlib=need_rlib)
     merged_map = dict(ex_map)
     merged_dirs: Set[str] = set(ex_dirs)
-    if harness_manifest.is_file():
+    if snapshot_is_file(harness_manifest):
         h_map, h_dirs = _resolve_single_workspace_externs(harness_manifest, need_rlib=need_rlib)
         for cname, path in h_map.items():
             merged_map.setdefault(cname, path)

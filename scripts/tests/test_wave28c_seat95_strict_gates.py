@@ -288,7 +288,7 @@ class Wave28cSeat95Workstream3Tests(unittest.TestCase):
             errs_analogy_only: list[str] = []
             verify_per_section_four_step_flow(lesson, analogy_only, root, errs_analogy_only)
             self.assertTrue(
-                any("Step 1" in e and "line 3" in e for e in errs_analogy_only),
+                any("section-framing" in e and "line 3" in e for e in errs_analogy_only),
                 errs_analogy_only,
             )
 
@@ -308,7 +308,7 @@ class Wave28cSeat95Workstream3Tests(unittest.TestCase):
             errs_challenge: list[str] = []
             verify_per_section_four_step_flow(lesson, bare_challenge, root, errs_challenge)
             self.assertTrue(
-                any("Step 1" in e and "line 3" in e for e in errs_challenge),
+                any("section-framing" in e and "line 3" in e for e in errs_challenge),
                 errs_challenge,
             )
 

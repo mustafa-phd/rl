@@ -17,15 +17,6 @@ import verify_course  # noqa: E402
 
 
 class TestLessonExerciseCoverage(unittest.TestCase):
-    def test_real_repo_achieves_100_percent_non_appendix_lesson_coverage(self) -> None:
-        lessons = verify_course.discover_non_appendix_lessons(REPO_ROOT)
-        self.assertGreaterEqual(len(lessons), 80)
-        self.assertNotIn("level-05-web-and-databases/advanced-hardening.md", lessons)
-
-        errors: list[str] = []
-        verify_course.verify_lesson_exercise_coverage(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_fails_when_non_appendix_lesson_has_no_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

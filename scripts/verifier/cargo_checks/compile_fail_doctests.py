@@ -10,10 +10,7 @@ from verifier.core import (
     CompileFailDoctest, EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, REQUIRED_WORKSPACE_EDITION,
     Stats, miri_manifest_text, normalize_level_prefixes, rustc_worker_count,
 )
-from verifier.snapshot import (
-    RUST_POLICY_WORKSPACE_ROOTS, RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text,
-    snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
-)
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text, snapshot_is_dir, snapshot_iter_manifests, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix
 
 from .extract_compile_fail import (
     POST_MONOMORPHIZATION_DOCTEST_ERROR_CODES, _build_crate_metadata_for_doctests,
@@ -81,23 +78,20 @@ def _run_doctest_batch_for_workspace(
     return escalated
 
 
-def verify_compile_fail_doctests(
+def _collect_and_verify_compile_fail_doctest_pins(
     repo_root: pathlib.Path,
-    tmp_dir: pathlib.Path,
-    stats: Stats,
     errors: List[str],
-    verbose: bool = False,
     only_levels: Optional[Set[str]] = None,
-) -> None:
-    """Verify `compile_fail,E....` doctests in `examples/` and `exercises/` with `rustc --edition 2024`."""
+) -> List[CompileFailDoctest]:
+    """Collect `compile_fail` doctests and reject bare ones without pinned `E####` error codes."""
     norm_levels = normalize_level_prefixes(only_levels) if only_levels is not None else None
     doctests: List[CompileFailDoctest] = []
     for root_name in RUST_WORKSPACE_ROOTS:
         code_root = repo_root / root_name
-        if not code_root.is_dir():
+        if not snapshot_is_dir(code_root):
             continue
-        for rs_file in snapshot_iter_rs_files(code_root):
-            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(code_root, repo_root):
+            rel = pathlib.PurePosixPath(_rel_rs_file)
             if any(part in ("target", ".git", "drills") for part in rel.parts):
                 continue
             if norm_levels is not None:
@@ -109,9 +103,6 @@ def verify_compile_fail_doctests(
                 if not m_lvl or f"level-{int(m_lvl.group(1)):02d}" not in norm_levels:
                     continue
             doctests.extend(extract_compile_fail_doctests(rs_file, snapshot_read_text(rs_file)))
-
-    if not doctests:
-        return
 
     runnable_doctests: List[CompileFailDoctest] = []
     for dt in doctests:
@@ -125,7 +116,30 @@ def verify_compile_fail_doctests(
             )
             continue
         runnable_doctests.append(dt)
+    return runnable_doctests
 
+
+def verify_compile_fail_doctest_pins(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    only_levels: Optional[Set[str]] = None,
+) -> None:
+    """Static check (also run under `--skip-compile`) rejecting bare `compile_fail` doctests."""
+    _collect_and_verify_compile_fail_doctest_pins(repo_root, errors, only_levels=only_levels)
+
+
+def verify_compile_fail_doctests(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+    only_levels: Optional[Set[str]] = None,
+) -> None:
+    """Verify `compile_fail,E....` doctests in `examples/` and `exercises/` with `rustc --edition 2024`."""
+    runnable_doctests = _collect_and_verify_compile_fail_doctest_pins(
+        repo_root, errors, only_levels=only_levels
+    )
     if not runnable_doctests:
         return
 
@@ -201,7 +215,7 @@ def verify_bincode_ban_manifests(
     """Reject any `bincode` dependency across workspace, capstone, and tool manifests."""
     for ws_name in RUST_POLICY_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
+        if not snapshot_is_dir(ws_dir):
             continue
         for manifest in snapshot_iter_manifests(ws_dir):
             rel = snapshot_rel_posix(manifest, repo_root)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional
 
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
@@ -25,9 +25,11 @@ def verify_level07_regression_guards(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce technical-accuracy anti-regression gates across Level 7 lessons."""
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     blocks = extract_fenced_blocks(file_path, text)
 
     if rel_posix == _L07_01_REL:

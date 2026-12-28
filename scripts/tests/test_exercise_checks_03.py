@@ -441,13 +441,13 @@ class TestExerciseLoomCiAndInventoryParityPart1(unittest.TestCase):
             )
 
             ws_pkgs = {"ex-05-web-db", "ex-guard-kit", "ex-cycle-a", "ex-cycle-b"}
-            transitive_deps = verify_course._crate_external_dependency_names(
+            transitive_deps = verify_course._exercise_checks._crate_external_dependency_names(
                 ex_dir / "ex-05-web-db" / "Cargo.toml",
                 ws_pkgs,
                 root,
             )
             self.assertEqual(transitive_deps, {"proc-macro2", "quote", "syn"})
-            cycle_deps = verify_course._crate_external_dependency_names(
+            cycle_deps = verify_course._exercise_checks._crate_external_dependency_names(
                 ex_dir / "ex-cycle-a" / "Cargo.toml",
                 ws_pkgs,
                 root,

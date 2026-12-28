@@ -351,7 +351,7 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
                 lib_rs = root / rel_dir / "lib.rs"
                 lib_rs.parent.mkdir(parents=True, exist_ok=True)
                 lib_rs.write_text("pub fn ok() {}\n", encoding="utf-8")
-            for rel_posix in verify_course._CANONICAL_ENCODER_FILES:
+            for rel_posix in verify_course._security_checks._CANONICAL_ENCODER_FILES:
                 f = root / rel_posix
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text("pub fn ok() {}\n", encoding="utf-8")
@@ -406,7 +406,7 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
             "}\n"
         )
         errors: list[str] = []
-        verify_course._verify_typestate_code(code, "aliased_phantom.rs", errors)
+        verify_course._security_checks._verify_typestate_code(code, "aliased_phantom.rs", errors)
         joined = "\n".join(errors)
         self.assertIn("encapsulated inside a `mod` boundary", joined, errors)
         self.assertIn("must not expose `pub` fields", joined, errors)

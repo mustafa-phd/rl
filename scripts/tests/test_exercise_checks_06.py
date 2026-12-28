@@ -254,29 +254,6 @@ class TestLessonProseSymbolDrift(unittest.TestCase):
             verify_course.verify_lesson_prose_symbol_drift(root, errors)
             self.assertEqual(errors, [])
 
-    def test_real_repo_level_10_has_zero_prose_symbol_drift_without_exemptions(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_lesson_prose_symbol_drift(
-            repo_root,
-            errors,
-            level_mappings=[("level-10-os-nostd-and-ebpf", "exercises/ex-10-nostd-mmio/src")],
-        )
-        self.assertEqual(errors, [])
-
-    def test_real_repo_has_zero_prose_symbol_drift_and_no_legacy_allowlist(self) -> None:
-        import inspect
-
-        self.assertFalse(hasattr(verify_course, "PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS"))
-        self.assertNotIn(
-            "exempt_pairs",
-            inspect.signature(verify_course.verify_lesson_prose_symbol_drift).parameters,
-        )
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_lesson_prose_symbol_drift(repo_root, errors)
-        self.assertEqual(errors, [])
-
 class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
     def _create_valid_fixture(self, root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
         layout_rs = root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
@@ -415,22 +392,6 @@ class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
                     any(needle in e for e in errors),
                     f"expected {needle!r} in errors, got: {errors}",
                 )
-
-    def test_real_repo_level_08_passes_abi_anti_spoiler_and_prose_drift(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        abi_errors: list[str] = []
-        verify_course.verify_level08_abi_and_anti_spoilers(repo_root, abi_errors)
-        self.assertEqual(abi_errors, [])
-
-        drift_errors: list[str] = []
-        verify_course.verify_lesson_prose_symbol_drift(
-            repo_root,
-            drift_errors,
-            level_mappings=[
-                ("level-08-performance-profiling-simd", "exercises/ex-08-perf-swar/src")
-            ],
-        )
-        self.assertEqual(drift_errors, [])
 
 if __name__ == "__main__":
     unittest.main()

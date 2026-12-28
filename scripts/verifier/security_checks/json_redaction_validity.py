@@ -11,14 +11,7 @@ from verifier.rust_audit import (
     audit_ast_checks_via_audit, crate_id_for_rs_path, get_rust_symbol_index,
     is_internal_tooling_crate, lex_rust2024_via_audit, run_ex_guard_audit_files,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS,
-    iter_rust_workspace_roots,
-    snapshot_glob_files,
-    snapshot_iter_rs_files,
-    snapshot_read_text,
-    snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, iter_rust_workspace_roots, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .token_issuer_secret import (
     _AUTH_SCHEME_QUOTE_REJECT_RE, _DUPLICATED_REDACT_HELPER_RE, _UNQUOTED_JSON_REDACTED_RE,
@@ -32,10 +25,12 @@ def verify_json_redaction_validity(
     repo_root: pathlib.Path,
     errors: List[str],
     exempt_files: Optional[frozenset[str]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Scan Rust sources in `examples/` and `exercises/` to ensure JSON format strings never emit
     unquoted `[REDACTED]` as a JSON value (e.g., `":[REDACTED]"` instead of `":"[REDACTED]"`)."""
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
     if not any(rel.startswith(f"{root}/") for root in RUST_WORKSPACE_ROOTS):
         return
     if file_path.suffix != ".rs":
@@ -63,18 +58,18 @@ def verify_level1_redaction_hardening(
     with balanced JSON container scanning, multiline JSON whitespace, quoted auth-scheme support,
     and no unredacted descent into sensitive JSON `{` objects."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
 
     l1_crates = [
         examples_dir / "level-01-log-scanner",
         examples_dir / "level-01-borrow-lab",
     ]
-    if not any(d.is_dir() for d in l1_crates):
+    if not any(snapshot_is_dir(d) for d in l1_crates):
         return
 
     prim_lib = examples_dir / "redact-primitives" / "src" / "lib.rs"
-    if not prim_lib.is_file():
+    if not snapshot_is_file(prim_lib):
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "missing shared `redact-primitives` crate"
@@ -105,10 +100,10 @@ def verify_level1_redaction_hardening(
 
     for crate_dir in l1_crates:
         src_dir = crate_dir / "src"
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(src_dir):
-            rel = snapshot_rel_posix(rs_file, repo_root)
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+            rel = _rel_rs_file
             text = snapshot_read_text(rs_file)
             if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(text):
                 errors.append(
@@ -136,8 +131,8 @@ def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     """Collect `.rs` files under `examples/`, `exercises/`, and `capstones/` eligible for unsafe-governance audit."""
     audit_files: List[pathlib.Path] = []
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(ws_dir, repo_root):
+            rel_posix = _rel_rs_file
             if is_internal_tooling_crate(crate_id_for_rs_path(rs_file, repo_root)):
                 continue
             if any(part in (".git", "target", "drills") for part in rel_posix.split("/")):
@@ -154,8 +149,8 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
     audit_files: List[pathlib.Path] = []
     for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         ws_prefix = f"{ws_name}/"
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(ws_dir, repo_root):
+            rel_posix = _rel_rs_file
             if is_internal_tooling_crate(crate_id_for_rs_path(rs_file, repo_root)):
                 continue
             rel_in_ws = rel_posix[len(ws_prefix) :] if rel_posix.startswith(ws_prefix) else rel_posix
@@ -210,10 +205,10 @@ def _collect_crate_root_files(crate_dir: pathlib.Path) -> List[pathlib.Path]:
     src_dir = crate_dir / "src"
     root_files: List[pathlib.Path] = []
     for candidate in (src_dir / "lib.rs", src_dir / "main.rs", crate_dir / "build.rs"):
-        if candidate.is_file():
+        if snapshot_is_file(candidate):
             root_files.append(candidate)
     for sub_dir in (src_dir / "bin", crate_dir / "examples", crate_dir / "benches"):
-        if sub_dir.is_dir():
+        if snapshot_is_dir(sub_dir):
             root_files.extend(snapshot_glob_files(sub_dir, "*.rs"))
     return root_files
 
@@ -226,13 +221,13 @@ def _resolve_external_mod_file(
     """Resolve an external `mod <name>;` declaration to its `.rs` file path if present."""
     if path_attr:
         candidate = parent_file.parent / path_attr
-        return candidate if candidate.is_file() else None
+        return candidate if snapshot_is_file(candidate) else None
     if parent_file.name in ("lib.rs", "main.rs", "mod.rs"):
         base_dir = parent_file.parent
     else:
         base_dir = parent_file.with_suffix("")
     for candidate in (base_dir / f"{mod_name}.rs", base_dir / mod_name / "mod.rs"):
-        if candidate.is_file():
+        if snapshot_is_file(candidate):
             return candidate
     return None
 
@@ -306,7 +301,7 @@ def _verify_mod_tree_forbid_unsafe(
     visited: Set[pathlib.Path],
 ) -> None:
     """Recursively verify `#[forbid(unsafe_code)]` on inline and nested external submodules."""
-    resolved = mod_file.resolve()
+    resolved = snapshot_resolve(mod_file)
     if resolved in visited:
         return
     visited.add(resolved)
@@ -427,14 +422,14 @@ def verify_unsafe_code_governance(
 
         members = parse_workspace_members(ws_dir / "Cargo.toml")
         if members:
-            crate_dirs = [ws_dir / m for m in members if (ws_dir / m).is_dir()]
+            crate_dirs = [ws_dir / m for m in members if snapshot_is_dir(ws_dir / m)]
         else:
             crate_dirs = [
                 d
-                for d in sorted(ws_dir.iterdir())
-                if d.is_dir()
+                for d in sorted(snapshot_iterdir(ws_dir))
+                if snapshot_is_dir(d)
                 and d.name not in ("target", ".git")
-                and (d / "Cargo.toml").is_file()
+                and snapshot_is_file(d / "Cargo.toml")
             ]
 
         for crate_dir in crate_dirs:

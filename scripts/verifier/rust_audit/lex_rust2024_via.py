@@ -7,7 +7,7 @@ import sys
 import functools
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple, Union
-from verifier.snapshot import get_active_snapshot
+from verifier.snapshot import get_active_snapshot, snapshot_read_text
 
 from .rust_comment_span import (
     RustCrateAttrs, RustLexResult, RustSymbolIndex, _EMPTY_SYMBOL_INDEX, compute_line_ranges,
@@ -165,7 +165,7 @@ def get_rust_symbol_index(path_or_code: Union[pathlib.Path, str]) -> RustSymbolI
     """Return the cached `RustSymbolIndex` for a Rust file path or source string."""
     if isinstance(path_or_code, pathlib.Path):
         snap = get_active_snapshot()
-        text = snap.read_text(path_or_code) if snap is not None else path_or_code.read_text(encoding="utf-8")
+        text = snap.read_text(path_or_code) if snap is not None else snapshot_read_text(path_or_code, encoding="utf-8")
         return symbol_index_via_audit(text)
     return symbol_index_via_audit(path_or_code)
 

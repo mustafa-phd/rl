@@ -13,7 +13,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_rel_posix
+from verifier.snapshot import is_course_track_dir, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_rel_posix
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
 from .pedagogical_ordering import (
@@ -133,9 +133,11 @@ def verify_concept_first_opening(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce concept-first lesson openings across all course tracks."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.suffix != ".md":
         return
@@ -246,10 +248,10 @@ def _collect_level10_crate_fn_symbols(repo_root: pathlib.Path) -> Set[str]:
     symbols: Set[str] = set()
     for rel_dir in _L10_CRATE_SRC_DIRS:
         src_dir = repo_root / rel_dir
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
         for rs_file in snapshot_iter_rs_files(src_dir):
-            if not rs_file.is_file():
+            if not snapshot_is_file(rs_file):
                 continue
             sym_idx = get_rust_symbol_index(rs_file)
             symbols.update(fn.name for fn in sym_idx.functions)
@@ -263,6 +265,7 @@ def verify_level10_prose_function_parity(
     errors: List[str],
     *,
     crate_fn_symbols: Optional[Set[str]] = None,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify backticked function names promised in Level 10 lesson prose exist in code or Level 10 crates.
 
@@ -271,7 +274,7 @@ def verify_level10_prose_function_parity(
     the lesson's masked Rust code blocks or referenced Level 10 crate modules, while ignoring
     well-known stdlib, Linux kernel, eBPF, and `embedded-hal` external APIs.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2

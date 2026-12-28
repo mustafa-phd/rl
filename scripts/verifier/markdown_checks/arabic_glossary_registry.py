@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Literal, Mapping, Tuple
 
-from ..snapshot import snapshot_read_text
+from ..snapshot import snapshot_read_text, snapshot_resolve
 
 
 CalqueRuleScope = Literal[
@@ -240,6 +240,17 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         ),
         scope=SCOPE_MARKDOWN_PROSE,
     ),
+    ContextAwareCalqueRule(
+        name="mutex-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?قفل\s+(?:ال)?متبادل(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "inaccurate mutex calque `قفل متبادل`; use `قفل استبعاد متبادل` (`Mutex`) instead"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
+    ),
 )
 
 
@@ -247,7 +258,7 @@ def _term_re(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
 
 
-_DEFAULT_GLOSSARY_MANIFEST_PATH = pathlib.Path(__file__).resolve().parents[3] / "glossary.json"
+_DEFAULT_GLOSSARY_MANIFEST_PATH = snapshot_resolve(pathlib.Path(__file__)).parents[3] / "glossary.json"
 
 # Strictly bounded allowlist of ubiquitous non-glossary uppercase tokens permitted in prose
 # without a glossary.json entry, grouped with a short rationale per category.

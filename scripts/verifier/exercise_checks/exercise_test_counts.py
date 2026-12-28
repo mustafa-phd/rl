@@ -12,7 +12,7 @@ from verifier.core import (
     EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, parse_workspace_members,
     first_diagnostic_line,
 )
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .test_count_helpers import (
     _check_exercises_readme_count_row, _check_level_readme_compile_fail_counts,
@@ -34,24 +34,24 @@ def verify_exercise_test_counts(
     exercises_readme = exercises_dir / "README.md"
     exercises_readme_lines = (
         snapshot_read_text(exercises_readme).splitlines()
-        if exercises_readme.is_file()
+        if snapshot_is_file(exercises_readme)
         else []
     )
 
     level_readmes_by_num: Dict[str, pathlib.Path] = {}
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir():
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry):
             continue
         m = LEVEL_DIR_NUM_RE.match(entry.name)
         lvl_readme = entry / "README.md"
-        if m and lvl_readme.is_file():
+        if m and snapshot_is_file(lvl_readme):
             level_readmes_by_num[f"{int(m.group(1)):02d}"] = lvl_readme
 
     for member in members:
         if "/" in member:
             continue
         crate_dir = exercises_dir / member
-        if not (crate_dir / "Cargo.toml").is_file():
+        if not snapshot_is_file(crate_dir / "Cargo.toml"):
             continue
         per_file_counts = _count_crate_test_functions_by_file(crate_dir)
         effective_file_counts = _resolve_effective_file_test_counts(
@@ -225,7 +225,7 @@ def _verify_loom_starter_tests_fail(
     total_loom_failed = 0
     for pkg_name, _manifest in loom_crates:
         loom_cmd = ["cargo", "test"]
-        if (exercises_dir / "Cargo.lock").is_file():
+        if snapshot_is_file(exercises_dir / "Cargo.lock"):
             loom_cmd.append("--locked")
         loom_cmd.extend(
             [

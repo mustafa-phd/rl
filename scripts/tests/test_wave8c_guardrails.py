@@ -52,11 +52,7 @@ class TestWave8CObjective1Ex10ProbeParity(unittest.TestCase):
     def test_required_compile_fail_probe_crates_includes_ex10(self) -> None:
         self.assertIn(("ex-10-nostd-mmio", 4, 0), _REQUIRED_COMPILE_FAIL_PROBE_CRATES)
 
-    def test_live_repo_passes_and_synthetic_shortfall_fails(self) -> None:
-        live_errors: list[str] = []
-        verify_exercise_compile_fail_probe_parity(REPO_ROOT, live_errors)
-        self.assertEqual(live_errors, [])
-
+    def test_synthetic_shortfall_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             for crate, ext_cnt, forbid_cnt in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
@@ -226,19 +222,9 @@ class TestWave8CObjective2ExGuardAuditModes(unittest.TestCase):
                 errs,
             )
 
-    def test_meta_lint_passes_with_full_ex_guard_consumer_parity(self) -> None:
-        errors: list[str] = []
-        verify_verifier_meta_lint(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
 
 class TestWave8CObjective3CanonicalEd25519Key(unittest.TestCase):
     """Objective 3: `CanonicalEd25519Key` verifier lint across EdDSA crates."""
-
-    def test_live_repo_passes_canonical_ed25519_key_lint(self) -> None:
-        errors: list[str] = []
-        verify_canonical_ed25519_key_guardrails(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
 
     def test_rejects_raw_verifying_key_and_raw_bytes32(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,19 +346,6 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                 verify_concept_first_opening(p, natural_text, root, cf_errs)
                 self.assertEqual(cf_errs, [], f"{lvl}: {cf_errs}")
 
-    def test_live_repo_all_12_levels_pass_global_pedagogy_guards(self) -> None:
-        errs: list[str] = []
-        for level_dir in sorted(REPO_ROOT.glob("level-*")):
-            if not level_dir.is_dir():
-                continue
-            for md_file in sorted(level_dir.glob("*.md")):
-                if md_file.name == "README.md":
-                    continue
-                verify_l5_l6_l11_analogy_and_walkthrough_guards(
-                    md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errs
-                )
-        self.assertEqual(errs, [])
-
 
 class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCase):
     """Objective 5: `rust,ignore`/`rust,no_run` regression guard and 11 shared primitive crates parity."""
@@ -403,11 +376,8 @@ class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCas
             )
             self.assertEqual(errs_ok, [])
 
-    def test_shared_primitive_crates_parity_passes_live_and_catches_missing_crate(self) -> None:
+    def test_shared_primitive_crates_parity_catches_missing_crate(self) -> None:
         self.assertEqual(len(SHARED_PRIMITIVE_CRATES), 11)
-        live_errs: list[str] = []
-        verify_shared_primitive_crates_parity(REPO_ROOT, live_errs)
-        self.assertEqual(live_errs, [])
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

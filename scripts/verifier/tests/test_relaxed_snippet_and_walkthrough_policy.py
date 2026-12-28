@@ -260,6 +260,50 @@ class TestRelaxedSnippetAndWalkthroughPolicy(unittest.TestCase):
             verify_post_code_walkthroughs(lesson, no_prose_md, root, post_errs)
             self.assertTrue(any("post-code-walkthrough lint" in e for e in post_errs), post_errs)
 
+    def test_mechanical_walkthrough_headings_banned_and_4step_names_retired(self) -> None:
+        from verifier.markdown_checks.core_snippet_line import (
+            verify_no_mechanical_walkthrough_headings,
+        )
+
+        self.assertEqual(DEFAULT_MAX_RUST_BLOCK_LINES, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            bad_md = (
+                "# 5.1 درس\n\n"
+                "## 1. القسم الأول\n\n"
+                "مقدمة واضحة للمفهوم قبل الشيفرة.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n\n"
+                "**شرح خطوةً بخطوة:**\n"
+                "1. نُهيّئ `x`.\n\n"
+                "### الخطوة 1: التهيئة\n"
+                "شرح ميكانيكي.\n"
+            )
+            errs: list[str] = []
+            verify_no_mechanical_walkthrough_headings(lesson, bad_md, root, errs)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(all("mechanical-walkthrough-heading lint" in e for e in errs))
+
+            # Natural prose and em-dash debugging headings (`### الخطوة 1 — ...`) pass
+            good_md = (
+                "# 5.1 درس\n\n"
+                "## 1. القسم الأول\n\n"
+                "مقدمة واضحة للمفهوم قبل الشيفرة.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n\n"
+                "نُهيّئ المتغير `x` بالقيمة 1 في سياق طبيعي.\n\n"
+                "### الخطوة 1 — كود معطوب\n"
+                "تحليل تقرير Miri.\n"
+            )
+            good_errs: list[str] = []
+            verify_no_mechanical_walkthrough_headings(lesson, good_md, root, good_errs)
+            self.assertEqual(good_errs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

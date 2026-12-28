@@ -155,9 +155,11 @@ def verify_opening_walkthrough_symbol_parity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify backticked Rust symbols in opening walkthroughs across all 12 levels exist in the opening Rust snippet(s)."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if (
         len(rel.parts) != 2
         or not rel.parts[0].startswith("level-")
@@ -269,9 +271,11 @@ def verify_axum_curl_response_parity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify expected HTTP 2xx body comments in companion `curl` blocks match the paired Axum Rust snippet."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if (
         len(rel.parts) != 2
         or rel.parts[0] not in _WEB_PARITY_LEVELS
@@ -374,13 +378,15 @@ def verify_level09_pedagogy_and_parity_guards(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce 12-level `توكن` terminology hygiene and Level 9 anti-regression guards:
     1. Ban the loanword `توكن` outside explicit anti-pattern/advisory quotes across all 12 levels.
     2. Every Level 9 numbered core section (`## N.`) has a positive compiling/command snippet and walkthrough.
     3. Verify `RecordIdTooLarge` is enforced in Lesson 9.2 appendix `open_record`.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if (
         len(rel.parts) != 2
         or not rel.parts[0].startswith("level-")

@@ -9,7 +9,7 @@ from verifier.core import ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_R
 from verifier.rust_audit import (
     get_rust_symbol_index, inspect_exercise_via_audit, lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .starter_tests_fail import (
     _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
@@ -32,11 +32,11 @@ def verify_drill_comment_spoilers(
     `Cow::Borrowed`, unpresent `#[repr(...)]`/`#[unsafe(...)]`, etc.).
     """
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
     for drill_path in snapshot_glob_files(exercises_dir, "ex-*/drills/*.rs"):
-        if not drill_path.is_file():
+        if not snapshot_is_file(drill_path):
             continue
         rel = snapshot_rel_posix(drill_path, repo_root)
         src = snapshot_read_text(drill_path)
@@ -127,7 +127,7 @@ def verify_ex05_module_readme_parity(
     """Ensure every `pub mod <name>;` in `exercises/ex-05-web-db/src/lib.rs` is listed in `level-05-web-and-databases/README.md`."""
     ex05_lib = repo_root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
     lvl5_readme = repo_root / "level-05-web-and-databases" / "README.md"
-    if not ex05_lib.is_file() or not lvl5_readme.is_file():
+    if not snapshot_is_file(ex05_lib) or not snapshot_is_file(lvl5_readme):
         return
     sym_idx = get_rust_symbol_index(ex05_lib)
     readme_text = snapshot_read_text(lvl5_readme)
@@ -155,14 +155,14 @@ def collect_exercise_todo_free_fns(
     Returns a mapping of `{fn_name: source_path_str}`.
     """
     stubs: Dict[str, str] = {}
-    if not exercise_src_dir.is_dir():
+    if not snapshot_is_dir(exercise_src_dir):
         return stubs
 
-    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(exercise_src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
         rel = (
-            snapshot_rel_posix(rs_file, repo_root)
+            _rel_rs_file
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -195,8 +195,8 @@ def discover_anti_spoiler_level_mappings(
     exercise crate lacks a `src/` directory.
     """
     level_dirs: Dict[str, List[pathlib.Path]] = {}
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir():
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry):
             continue
         m = ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name)
         if m is not None:
@@ -204,9 +204,9 @@ def discover_anti_spoiler_level_mappings(
 
     exercise_dirs: Dict[str, List[pathlib.Path]] = {}
     exercises_root = repo_root / "exercises"
-    if exercises_root.is_dir():
-        for entry in sorted(exercises_root.iterdir()):
-            if not entry.is_dir():
+    if snapshot_is_dir(exercises_root):
+        for entry in sorted(snapshot_iterdir(exercises_root)):
+            if not snapshot_is_dir(entry):
                 continue
             m = ANTI_SPOILER_EXERCISE_DIR_RE.match(entry.name)
             if m is not None:
@@ -248,7 +248,7 @@ def discover_anti_spoiler_level_mappings(
         lvl_dir = lvl_list[0]
         ex_dir = ex_list[0]
         ex_src = ex_dir / "src"
-        if not ex_src.is_dir():
+        if not snapshot_is_dir(ex_src):
             if errors is not None:
                 errors.append(
                     f"exercises/{ex_dir.name}: anti-spoiler lint: paired exercise crate is missing "
@@ -269,14 +269,14 @@ def collect_exercise_todo_impl_methods(
     Returns a mapping of `{(TypeName, method_name): source_path_str}`.
     """
     stubs: Dict[Tuple[str, str], str] = {}
-    if not exercise_src_dir.is_dir():
+    if not snapshot_is_dir(exercise_src_dir):
         return stubs
 
-    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(exercise_src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
         rel = (
-            snapshot_rel_posix(rs_file, repo_root)
+            _rel_rs_file
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -318,14 +318,14 @@ def collect_exercise_todo_trait_methods(
 ) -> Dict[Tuple[str, str], str]:
     """Collect top-level `trait` default method stubs containing `todo!(` or a broken-stub marker."""
     stubs: Dict[Tuple[str, str], str] = {}
-    if not exercise_src_dir.is_dir():
+    if not snapshot_is_dir(exercise_src_dir):
         return stubs
 
-    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(exercise_src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
         rel = (
-            snapshot_rel_posix(rs_file, repo_root)
+            _rel_rs_file
             if repo_root is not None
             else rs_file.as_posix()
         )

@@ -13,26 +13,27 @@ from verifier.core import (
     snapshot_read_text,
     strip_fenced_blocks_for_links,
 )
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     BANNED_GENERIC_GLOSS_STEMS,
     GlossaryTermSpec,
     TRACKED_GLOSSARY_TERMS,
     load_glossary_manifest,
-    load_tracked_glossary_terms,
     normalize_arabic_diacritics,
     render_glossary_markdown,
 )
 from .arabic_prose_coverage import (
     _MD_LINK_TARGET_RE,
     _SOURCES_LINE_RE,
+    _TRACKED_GLOSSARY_COMBINED_RE,
+    _get_glossary_bundle_for_repo,
     _has_local_arabic_gloss,
     _is_glossing_target,
     _strip_prose_for_acronym_scan,
-    verify_prose_acronym_coverage as _verify_prose_acronym_coverage_impl,
-    verify_prose_mixed_case_term_coverage as _verify_prose_mixed_case_term_coverage_impl,
-    verify_prose_single_word_term_coverage as _verify_prose_single_word_term_coverage_impl,
+    verify_prose_acronym_coverage,
+    verify_prose_mixed_case_term_coverage,
+    verify_prose_single_word_term_coverage,
 )
 
 _GLOSS_PROXIMITY_RADIUS = 150
@@ -46,90 +47,6 @@ _GLOSSARY_ACRONYM_RE = re.compile(
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
 
-def _build_combined_glossary_regex(
-    terms: Sequence[GlossaryTermSpec] = TRACKED_GLOSSARY_TERMS,
-) -> re.Pattern[str]:
-    """Compile tracked glossary terms into a single prefix-grouped regex (longest-first per bucket)."""
-    prefix = r"(?<![A-Za-z0-9_-])(?:"
-    suffix = r")(?![A-Za-z0-9_-])"
-    by_first: Dict[str, List[Tuple[int, str]]] = {}
-    fallback: List[Tuple[int, str]] = []
-    for idx, spec in enumerate(terms):
-        pat = spec.pattern.pattern
-        if pat.startswith(prefix) and pat.endswith(suffix):
-            inner = pat[len(prefix) : -len(suffix)]
-            if inner and inner[0].isalnum() and not (len(inner) > 1 and inner[1] in "?*+{"):
-                by_first.setdefault(inner[0], []).append((idx, inner))
-                continue
-        fallback.append((idx, pat))
-    parts: List[str] = []
-    if by_first:
-        grouped = [
-            f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in sorted(items, key=lambda item: (-len(item[1]), item[0])))})"
-            for ch, items in sorted(by_first.items())
-        ]
-        parts.append(r"(?<![A-Za-z0-9_-])(?:" + "|".join(grouped) + r")(?![A-Za-z0-9_-])")
-    for idx, pat in sorted(fallback, key=lambda item: (-len(item[1]), item[0])):
-        parts.append(f"(?P<g{idx}>{pat})")
-    return re.compile("|".join(parts))
-
-
-def _compile_glossary_bundle(
-    terms: Tuple[GlossaryTermSpec, ...],
-) -> Tuple[
-    Tuple[GlossaryTermSpec, ...],
-    re.Pattern[str],
-    Dict[str, int],
-    Tuple[Tuple[int, ...], ...],
-]:
-    combined = _build_combined_glossary_regex(terms)
-    group_to_idx = {f"g{idx}": idx for idx in range(len(terms))}
-    candidates = tuple(
-        (idx,)
-        + tuple(
-            other_idx
-            for other_idx, other_spec in enumerate(terms)
-            if other_idx != idx and other_spec.pattern.search(spec.term)
-        )
-        for idx, spec in enumerate(terms)
-    )
-    return terms, combined, group_to_idx, candidates
-
-
-_DEFAULT_GLOSSARY_BUNDLE = _compile_glossary_bundle(TRACKED_GLOSSARY_TERMS)
-_TRACKED_GLOSSARY_COMBINED_RE = _DEFAULT_GLOSSARY_BUNDLE[1]
-_REPO_GLOSSARY_BUNDLE_CACHE: Dict[
-    str,
-    Tuple[
-        Tuple[GlossaryTermSpec, ...],
-        re.Pattern[str],
-        Dict[str, int],
-        Tuple[Tuple[int, ...], ...],
-    ],
-] = {}
-
-
-def _get_glossary_bundle_for_repo(
-    repo_root: pathlib.Path,
-) -> Tuple[
-    Tuple[GlossaryTermSpec, ...],
-    re.Pattern[str],
-    Dict[str, int],
-    Tuple[Tuple[int, ...], ...],
-]:
-    """Return the compiled glossary bundle bound to `repo_root / 'glossary.json'` (cached by content)."""
-    manifest_path = repo_root / "glossary.json"
-    if not manifest_path.is_file():
-        return _DEFAULT_GLOSSARY_BUNDLE
-    raw = snapshot_read_text(manifest_path)
-    cached = _REPO_GLOSSARY_BUNDLE_CACHE.get(raw)
-    if cached is not None:
-        return cached
-    terms = load_tracked_glossary_terms(manifest_path)
-    bundle = _compile_glossary_bundle(terms)
-    _REPO_GLOSSARY_BUNDLE_CACHE[raw] = bundle
-    return bundle
-
 
 def _verify_glossary_level_link_targets(
     repo_root: pathlib.Path,
@@ -142,7 +59,7 @@ def _verify_glossary_level_link_targets(
         target_path = target.split("#", 1)[0].strip()
         if not target_path or target_path.startswith(("http://", "https://")):
             continue
-        if not (repo_root / target_path).is_file():
+        if not snapshot_is_file(repo_root / target_path):
             errors.append(
                 f"glossary.json: glossary-parity lint: {context_label} has broken level_link "
                 f"target `{target_path}` (file does not exist)"
@@ -221,7 +138,7 @@ def verify_glossary_registry_parity(
 ) -> None:
     """Verify GLOSSARY.md matches glossary.json, has no duplicate rows, and links/terms stay in parity."""
     glossary_path = repo_root / "GLOSSARY.md"
-    if not glossary_path.is_file():
+    if not snapshot_is_file(glossary_path):
         return
 
     terms, _, _, _ = _get_glossary_bundle_for_repo(repo_root)
@@ -234,7 +151,7 @@ def verify_glossary_registry_parity(
 
     text = snapshot_read_text(glossary_path)
     manifest_path = repo_root / "glossary.json"
-    if manifest_path.is_file():
+    if snapshot_is_file(manifest_path):
         manifest = load_glossary_manifest(manifest_path)
         expected = render_glossary_markdown(manifest)
         if text != expected:
@@ -267,69 +184,6 @@ def verify_glossary_registry_parity(
                     f"GLOSSARY.md:{line_no}: glossary-parity lint: acronym `{token}` appears in "
                     "GLOSSARY.md but is missing from TRACKED_GLOSSARY_TERMS"
                 )
-
-
-def verify_prose_mixed_case_term_coverage(
-    repo_root: pathlib.Path,
-    all_files: Sequence[pathlib.Path],
-    errors: List[str],
-    *,
-    min_files: int = 1,
-) -> None:
-    """Flag mixed-case English technical terms absent from glossary.json and exemptions."""
-    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
-    _verify_prose_mixed_case_term_coverage_impl(
-        repo_root,
-        all_files,
-        errors,
-        min_files=min_files,
-        tracked_terms={spec.term for spec in terms},
-        combined_tracked_re=combined_re,
-    )
-
-
-def verify_prose_single_word_term_coverage(
-    repo_root: pathlib.Path,
-    all_files: Sequence[pathlib.Path],
-    errors: List[str],
-    *,
-    min_files: int = 1,
-) -> None:
-    """Flag standalone capitalized single-word English jargon absent from glossary.json and exemptions."""
-    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
-    _verify_prose_single_word_term_coverage_impl(
-        repo_root,
-        all_files,
-        errors,
-        min_files=min_files,
-        tracked_terms={spec.term for spec in terms},
-        combined_tracked_re=combined_re,
-    )
-
-
-def verify_prose_acronym_coverage(
-    repo_root: pathlib.Path,
-    all_files: Sequence[pathlib.Path],
-    errors: List[str],
-    *,
-    min_files: int = 1,
-    min_backtick_files: int = 1,
-    include_mixed_case: bool = True,
-    include_single_word: bool = True,
-) -> None:
-    """Flag prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
-    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
-    _verify_prose_acronym_coverage_impl(
-        repo_root,
-        all_files,
-        errors,
-        min_files=min_files,
-        min_backtick_files=min_backtick_files,
-        include_mixed_case=include_mixed_case,
-        include_single_word=include_single_word,
-        tracked_terms={spec.term for spec in terms},
-        combined_tracked_re=combined_re,
-    )
 
 
 __all__ = [
@@ -434,6 +288,8 @@ def verify_first_use_term_glossing(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce an inline Arabic gloss on first prose appearance of each tracked technical acronym.
 
@@ -441,7 +297,7 @@ def verify_first_use_term_glossing(
     skipping fenced code blocks, code-like inline spans, URLs, file paths, the H1 title,
     `exclude_context` matches, and the closing `**المصادر:**` bibliography line.
     """
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_glossing_target(rel):
         return
 

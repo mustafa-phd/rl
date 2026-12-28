@@ -43,7 +43,7 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
                 "}\n"
             )
             errors: list[str] = []
-            verify_course._verify_typestate_code(code, "default_param.rs", errors)
+            verify_course._security_checks._verify_typestate_code(code, "default_param.rs", errors)
             has_unsealed = any("mod sealed" in e for e in errors)
             self.assertEqual(has_unsealed, expect_unsealed, (param_decl, errors))
 
@@ -62,7 +62,7 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
         }
         """
         errors_default: list[str] = []
-        verify_course._verify_typestate_code(unsealed_default, "lesson.md:10", errors_default)
+        verify_course._security_checks._verify_typestate_code(unsealed_default, "lesson.md:10", errors_default)
         self.assertTrue(
             any("AeadSealer" in e and "mod sealed" in e for e in errors_default),
             errors_default,
@@ -83,7 +83,7 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
         }
         """
         errors_decoy: list[str] = []
-        verify_course._verify_typestate_code(decoy_bound, "lesson.md:20", errors_decoy)
+        verify_course._security_checks._verify_typestate_code(decoy_bound, "lesson.md:20", errors_decoy)
         self.assertTrue(
             any("AeadSealer" in e and "mod sealed" in e for e in errors_decoy),
             errors_decoy,
@@ -106,7 +106,7 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
         }
         """
         errors_ok: list[str] = []
-        verify_course._verify_typestate_code(sealed_ok, "lesson.md:30", errors_ok)
+        verify_course._security_checks._verify_typestate_code(sealed_ok, "lesson.md:30", errors_ok)
         self.assertEqual(errors_ok, [])
 
     def test_verifier_sealing_and_secret_derives_scans_production_items_after_cfg_test(

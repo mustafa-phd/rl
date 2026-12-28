@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import crate_package_name
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .workspace_cargo_commands import _verify_counting_allocator_miri_steps
 
@@ -18,7 +18,7 @@ def verify_ci_example_parity(
     """Ensure every `examples/*/src/main.rs`, `src/bin/*.rs`, `examples/*.rs`, `benches/*.rs`,
     and `counting_allocator` Miri target is executed by `.github/workflows/verify-lessons.yml`."""
     examples_root = repo_root / "examples"
-    if not examples_root.is_dir():
+    if not snapshot_is_dir(examples_root):
         return
 
     binaries: List[Tuple[str, pathlib.Path]] = []
@@ -26,37 +26,37 @@ def verify_ci_example_parity(
     named_examples: List[Tuple[str, str, pathlib.Path]] = []
     benches: List[Tuple[str, str, pathlib.Path]] = []
 
-    for crate_dir in sorted(examples_root.iterdir()):
-        if not crate_dir.is_dir() or crate_dir.name in ("target", ".git"):
+    for crate_dir in sorted(snapshot_iterdir(examples_root)):
+        if not snapshot_is_dir(crate_dir) or crate_dir.name in ("target", ".git"):
             continue
         pkg_name = crate_package_name(crate_dir)
         main_rs = crate_dir / "src" / "main.rs"
-        if main_rs.is_file():
+        if snapshot_is_file(main_rs):
             binaries.append((pkg_name, main_rs))
         bin_dir = crate_dir / "src" / "bin"
-        if bin_dir.is_dir():
+        if snapshot_is_dir(bin_dir):
             for bin_file in snapshot_glob_files(bin_dir, "*.rs"):
                 named_bins.append((pkg_name, bin_file.stem, bin_file))
         ex_dir = crate_dir / "examples"
-        if ex_dir.is_dir():
+        if snapshot_is_dir(ex_dir):
             for ex_file in snapshot_glob_files(ex_dir, "*.rs"):
                 named_examples.append((pkg_name, ex_file.stem, ex_file))
         bench_dir = crate_dir / "benches"
-        if bench_dir.is_dir():
+        if snapshot_is_dir(bench_dir):
             for bench_file in snapshot_glob_files(bench_dir, "*.rs"):
                 benches.append((pkg_name, bench_file.stem, bench_file))
 
     counting_alloc_path = (
         examples_root / "level-07-unsafe-miri" / "examples" / "counting_allocator.rs"
     )
-    has_counting_allocator = counting_alloc_path.is_file()
+    has_counting_allocator = snapshot_is_file(counting_alloc_path)
 
     if not binaries and not named_bins and not named_examples and not benches:
         return
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
     workflow_rel = ".github/workflows/verify-lessons.yml"
-    if not workflow_path.is_file():
+    if not snapshot_is_file(workflow_path):
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while `examples/` defines "
             f"{len(binaries)} binary target(s), {len(named_bins)} named bin target(s), "
@@ -125,19 +125,19 @@ def verify_ci_capstone_parity(
     """Ensure every standalone crate under `capstones/*` is checked by both
     `.github/workflows/verify-lessons.yml` and `scripts/verify_local_gate.py`."""
     capstones_root = repo_root / "capstones"
-    if not capstones_root.is_dir():
+    if not snapshot_is_dir(capstones_root):
         return
     capstone_dirs = [
         d
-        for d in sorted(capstones_root.iterdir())
-        if d.is_dir() and d.name not in ("target", ".git") and (d / "Cargo.toml").is_file()
+        for d in sorted(snapshot_iterdir(capstones_root))
+        if snapshot_is_dir(d) and d.name not in ("target", ".git") and snapshot_is_file(d / "Cargo.toml")
     ]
     if not capstone_dirs:
         return
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
     workflow_rel = ".github/workflows/verify-lessons.yml"
-    if not workflow_path.is_file():
+    if not snapshot_is_file(workflow_path):
         errors.append(
             f"{workflow_rel}: ci-capstone-parity lint: workflow file is missing while "
             f"`capstones/` defines {len(capstone_dirs)} capstone crate(s)"
@@ -158,7 +158,7 @@ def verify_ci_capstone_parity(
 
     gate_path = repo_root / "scripts" / "verify_local_gate.py"
     gate_rel = "scripts/verify_local_gate.py"
-    if gate_path.is_file():
+    if snapshot_is_file(gate_path):
         gate_text = snapshot_read_text(gate_path)
         for cdir in capstone_dirs:
             manifest_ref = f"capstones/{cdir.name}/Cargo.toml"
@@ -171,7 +171,7 @@ def verify_ci_capstone_parity(
 
 def _crate_has_cfg_loom_dev_deps(manifest_path: pathlib.Path) -> bool:
     """Return True if a crate Cargo.toml declares `[target.'cfg(loom)'.dev-dependencies]`."""
-    if not manifest_path.is_file():
+    if not snapshot_is_file(manifest_path):
         return False
     try:
         data = load_manifest(manifest_path)

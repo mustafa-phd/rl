@@ -26,7 +26,7 @@ from verifier.rust_audit import (
     prepare_rust_block_source,
     symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .ci_shared_crate import is_miri_eligible
 from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
@@ -241,7 +241,7 @@ def _iter_local_workspace_path_deps(
         if not snap.has_file(manifest):
             _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[(crate_dir, include_dev)] = ()
             return []
-    elif not manifest.is_file():
+    elif not snapshot_is_file(manifest):
         return []
     try:
         data = load_manifest(manifest)
@@ -251,7 +251,7 @@ def _iter_local_workspace_path_deps(
     examples_root = (
         snap.resolved_root / "examples"
         if snap is not None
-        else (repo_root / "examples").resolve()
+        else snapshot_resolve(repo_root / "examples")
     )
     if snap is not None:
         resolver = _SNAPSHOT_WORKSPACE_RESOLVER_CACHE.get(snap)
@@ -276,8 +276,8 @@ def _iter_local_workspace_path_deps(
             )
             if dep_manifest is None:
                 continue
-            dep_dir = dep_manifest.parent.resolve()
-            if not dep_dir.is_dir() or dep_dir in seen:
+            dep_dir = snapshot_resolve(dep_manifest.parent)
+            if not snapshot_is_dir(dep_dir) or dep_dir in seen:
                 continue
             if snap is not None:
                 dep_rel = snap.rel_posix(dep_dir)

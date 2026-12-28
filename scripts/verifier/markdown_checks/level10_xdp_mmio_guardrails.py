@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional
 
 from verifier.core import (
     H2_HEADING_PREFIX_RE,
@@ -22,7 +22,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 _XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
 _XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
@@ -249,7 +249,7 @@ def verify_level10_04_xdp_operational_safety(
 
     if repo_root is not None:
         aya_shim = repo_root / "tools" / "rl-snippet-externs" / "aya-ebpf" / "src" / "lib.rs"
-        if aya_shim.is_file() and _UNSAFE_FN_GET_PTR_RE.search(lex_rust2024_via_audit(snapshot_read_text(aya_shim)).masked_code):
+        if snapshot_is_file(aya_shim) and _UNSAFE_FN_GET_PTR_RE.search(lex_rust2024_via_audit(snapshot_read_text(aya_shim)).masked_code):
             errors.append(
                 "tools/rl-snippet-externs/aya-ebpf/src/lib.rs:1: level10-xdp-safety lint: `HashMap::get_ptr` in `aya-ebpf` host shim must be a safe `pub fn`, not `unsafe fn`"
             )
@@ -277,12 +277,14 @@ def verify_level10_mmio_bitmask_add_guard(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Flag arithmetic `+` combining MMIO bitmask constants or bit-flag variables in the
     value argument of `ptr::write_volatile(dst, val)` (use bitwise OR `|` instead)."""
     if "write_volatile" not in text:
         return
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue

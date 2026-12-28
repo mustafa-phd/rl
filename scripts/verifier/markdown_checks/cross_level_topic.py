@@ -16,7 +16,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, strip_line_comments
-from verifier.snapshot import get_active_snapshot, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, snapshot_exists, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
@@ -184,9 +184,9 @@ def verify_cross_level_topic_ownership(
         resolved_lessons = list(lesson_files)
 
     for md_file in resolved_lessons:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        rel_path = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
         if len(rel_path.parts) != 2 or rel_path.name == "README.md":
             continue
         lvl_m = LEVEL_DIR_NUM_RE.match(rel_path.parts[0])
@@ -281,6 +281,8 @@ def verify_scientific_claims(
     repo_root: pathlib.Path,
     errors: List[str],
     exempt_files: Optional[frozenset[str]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject scientifically inaccurate complexity, Rust layout, and `black_box` timing claims in Markdown prose:
     1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
@@ -288,7 +290,7 @@ def verify_scientific_claims(
        stating that exact niche discriminants are unspecified by Rust layout guarantees.
     3. Claims that `std::hint::black_box` provides constant-time or timing-attack guarantees
        without an explicit non-cryptographic disclaimer."""
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     if exempt_files and rel in exempt_files:
         return
 
@@ -396,7 +398,7 @@ def _get_cached_heading_slugs(
     cached = heading_cache.get(md_path)
     if cached is not None:
         return cached
-    resolved = md_path if md_path.is_absolute() and ".." not in md_path.parts else md_path.resolve()
+    resolved = md_path if md_path.is_absolute() and ".." not in md_path.parts else snapshot_resolve(md_path)
     cached = heading_cache.get(resolved)
     if cached is not None:
         heading_cache[md_path] = cached
@@ -425,14 +427,14 @@ def _resolve_relative_link_target(
             res = (norm_p, True, snap.has_file(norm_p))  # type: ignore[attr-defined]
             link_cache[key] = res
             return res
-        resolved = (parent_dir / target_path).resolve()
-        exists = resolved.exists()
-        res = (resolved, exists, resolved.is_file() if exists else False)
+        resolved = snapshot_resolve(parent_dir / target_path)
+        exists = snapshot_exists(resolved)
+        res = (resolved, exists, snapshot_is_file(resolved) if exists else False)
         link_cache[key] = res
         return res
-    resolved = (parent_dir / target_path).resolve()
-    exists = resolved.exists()
-    return resolved, exists, (resolved.is_file() if exists else False)
+    resolved = snapshot_resolve(parent_dir / target_path)
+    exists = snapshot_exists(resolved)
+    return resolved, exists, (snapshot_is_file(resolved) if exists else False)
 
 
 def verify_relative_links(
@@ -442,8 +444,10 @@ def verify_relative_links(
     stats: Stats,
     errors: List[str],
     heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     cache = heading_cache if heading_cache is not None else {}
     snap = get_active_snapshot(repo_root)
     for line_no, line in strip_fenced_blocks_for_links(text):

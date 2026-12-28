@@ -5,9 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import List
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text
 
 from .no_hardcoded_past import _BFT_HARDCODED_SAFETY_FIELD_RE, _BFT_HARDCODED_SAFETY_LET_RE
 
@@ -24,10 +22,10 @@ def verify_bft_no_hardcoded_safety_preserved(
     """
     for subdir in RUST_WORKSPACE_ROOTS:
         root_sub = repo_root / subdir
-        if not root_sub.is_dir():
+        if not snapshot_is_dir(root_sub):
             continue
-        for rs_file in snapshot_iter_rs_files(root_sub):
-            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(root_sub, repo_root):
+            rel = pathlib.PurePosixPath(_rel_rs_file)
             rel_posix = rel.as_posix()
             if (
                 "tests" in rel.parts

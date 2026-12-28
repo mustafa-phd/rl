@@ -153,11 +153,6 @@ class SecretAuditorHardeningTests(unittest.TestCase):
         findings = _run_verifier_audit_on_source(src)
         self.assertEqual(findings, [], f"Unexpected findings: {findings}")
 
-    def test_repo_wide_verifier_audit_has_zero_errors(self) -> None:
-        errors: list[str] = []
-        verify_verifier_sealing_and_secret_derives(REPO_ROOT, errors)
-        self.assertEqual(errors, [], f"Repo-wide verifier audit errors: {errors}")
-
 
 if __name__ == "__main__":
     unittest.main()

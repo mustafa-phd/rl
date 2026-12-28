@@ -11,7 +11,7 @@ from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     collect_exercise_todo_free_fns, discover_anti_spoiler_level_mappings,
@@ -44,7 +44,7 @@ def verify_lesson_prose_symbol_drift(
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
         exercise_src_dir = repo_root / exercise_src_rel
-        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+        if not snapshot_is_dir(level_dir) or not snapshot_is_dir(exercise_src_dir):
             continue
 
         todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
@@ -61,10 +61,10 @@ def verify_lesson_prose_symbol_drift(
             continue
 
         for md_file in snapshot_glob_files(level_dir, "*.md"):
-            if not md_file.is_file() or md_file.name == "README.md":
+            if not snapshot_is_file(md_file) or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = snapshot_rel_posix(md_file, repo_root)
+            rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
             blocks = extract_fenced_blocks(md_file, text)
 
             challenge_start_line: Optional[int] = None
@@ -200,13 +200,13 @@ def verify_level08_abi_and_anti_spoilers(
     + `extern \"C\" fn` + `offset_of!`) in `exercises/ex-08-perf-swar/src/layout.rs` and prevent
     Level 8 lessons from leaking `ex-08-perf-swar` exercise or drill solutions."""
     layout_rs = repo_root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
-    if layout_rs.is_file():
+    if snapshot_is_file(layout_rs):
         src = snapshot_read_text(layout_rs)
         src_lines = src.splitlines()
         masked_src = lex_rust2024_via_audit(src).masked_code
         cfg_spans = get_cfg_test_spans_via_audit(src)
         test_src = masked_src[cfg_spans[0][0] :] if cfg_spans else ""
-        rel_layout = snapshot_rel_posix(layout_rs, repo_root)
+        rel_layout = (_s.rel_posix(layout_rs) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(layout_rs, repo_root))
         layout_sym = get_rust_symbol_index(layout_rs)
 
         repr_c_structs = [
@@ -247,14 +247,14 @@ def verify_level08_abi_and_anti_spoilers(
                 )
 
     level08_dir = repo_root / "level-08-performance-profiling-simd"
-    if not level08_dir.is_dir():
+    if not snapshot_is_dir(level08_dir):
         return
 
     for md_file in snapshot_glob_files(level08_dir, "*.md"):
-        if not md_file.is_file() or md_file.name == "README.md":
+        if not snapshot_is_file(md_file) or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
-        rel_md = snapshot_rel_posix(md_file, repo_root)
+        rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
@@ -325,10 +325,10 @@ def _collect_crate_drill_metadata(
     symbols: Dict[str, str] = {}
     lib_drills: Set[str] = set()
     drill_symbols: Dict[str, Set[str]] = {}
-    if not drills_dir.is_dir():
+    if not snapshot_is_dir(drills_dir):
         return symbols, lib_drills, drill_symbols
     for drill_file in snapshot_glob_files(drills_dir, "*.rs"):
-        rel_drill = snapshot_rel_posix(drill_file, repo_root)
+        rel_drill = (_s.rel_posix(drill_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(drill_file, repo_root))
         sym_idx = get_rust_symbol_index(drill_file)
         if not any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
             lib_drills.add(rel_drill)
@@ -352,10 +352,10 @@ def _collect_crate_drill_functions(
     """Collect `{fn_name: rel_drill_path}` for functions defined in `crate_dir/drills/*.rs`."""
     drills_dir = crate_dir / "drills"
     fns: Dict[str, str] = {}
-    if not drills_dir.is_dir():
+    if not snapshot_is_dir(drills_dir):
         return fns
     for drill_file in snapshot_glob_files(drills_dir, "*.rs"):
-        rel_drill = snapshot_rel_posix(drill_file, repo_root)
+        rel_drill = (_s.rel_posix(drill_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(drill_file, repo_root))
         sym_idx = get_rust_symbol_index(drill_file)
         for fn in sym_idx.functions:
             if fn.has_body and fn.name not in _DRILL_SYMBOL_IGNORED_NAMES:
@@ -370,12 +370,12 @@ def _collect_crate_src_todo_functions(
     """Collect `{fn_name: rel_src_path}` for unsolved `todo!()`/`unimplemented!()` functions in `crate_dir/src/**/*.rs`."""
     src_dir = crate_dir / "src"
     todo_fns: Dict[str, str] = {}
-    if not src_dir.is_dir():
+    if not snapshot_is_dir(src_dir):
         return todo_fns
-    for rs_file in snapshot_iter_rs_files(src_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
-        rel_src = snapshot_rel_posix(rs_file, repo_root)
+        rel_src = _rel_rs_file
         sym_idx = get_rust_symbol_index(rs_file)
         for fn in sym_idx.functions:
             if (

@@ -128,7 +128,7 @@ class MacroGolfingAndH2GuardTests(unittest.TestCase):
             step_errors: list[str] = []
             verify_per_section_four_step_flow(lesson, md, root, step_errors)
             self.assertTrue(
-                any("section-4step lint" in e for e in step_errors),
+                any("section-framing lint" in e for e in step_errors),
                 step_errors,
             )
             wt_errors: list[str] = []

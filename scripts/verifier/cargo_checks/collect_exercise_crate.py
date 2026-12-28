@@ -8,10 +8,7 @@ import urllib.parse
 import weakref
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import INLINE_CODE_RE, LINK_RE
-from verifier.snapshot import (
-    RepoSnapshot, get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text,
-    snapshot_resolved_root, snapshot_rel_posix
-)
+from verifier.snapshot import RepoSnapshot, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, snapshot_resolved_root
 
 from .miri_block import (
     CrateSymbolIndex, _CANDIDATE_IDENT_RE, _CANDIDATE_MACRO_RE, _CANDIDATE_PATH_RE,
@@ -61,7 +58,7 @@ def _index_rust_file_symbols(
 
     source = snapshot_read_text(rs_file)
     content_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    fallback_key = (str(rs_file.resolve()), content_hash, track_visibility)
+    fallback_key = (str(snapshot_resolve(rs_file)), content_hash, track_visibility)
     with _RUST_FILE_SYMBOL_CACHE_LOCK:
         hit = _FALLBACK_RUST_FILE_SYMBOL_CACHE.get(fallback_key)
         if hit is not None:
@@ -86,11 +83,11 @@ def _collect_rust_dir_symbols(
     index = CrateSymbolIndex()
     for subdir_name in subdirs:
         subdir = crate_dir / subdir_name
-        if not subdir.is_dir():
+        if not snapshot_is_dir(subdir):
             continue
         track_vis = subdir_name == "src"
         for rs_file in snapshot_iter_rs_files(subdir):
-            if not rs_file.is_file():
+            if not snapshot_is_file(rs_file):
                 continue
             index.merge(_index_rust_file_symbols(rs_file, track_visibility=track_vis))
     return index
@@ -108,7 +105,7 @@ def collect_example_crate_symbols(
 ) -> CrateSymbolIndex:
     """Index Rust symbols across `src/`, `tests/`, `examples/`, `benches/`, and `formal/`
     plus transitively linked sibling `examples/*` workspace path dependencies."""
-    resolved = crate_dir.resolve()
+    resolved = snapshot_resolve(crate_dir)
     visited = _visited if _visited is not None else set()
     if resolved in visited:
         return CrateSymbolIndex()
@@ -135,7 +132,7 @@ def _get_exercise_crate_symbols(
     if cache is not None and crate_name in cache:
         return cache[crate_name]
     crate_dir = repo_root / "exercises" / crate_name
-    syms = collect_exercise_crate_symbols(crate_dir) if crate_dir.is_dir() else CrateSymbolIndex()
+    syms = collect_exercise_crate_symbols(crate_dir) if snapshot_is_dir(crate_dir) else CrateSymbolIndex()
     if cache is not None:
         cache[crate_name] = syms
     return syms
@@ -151,7 +148,7 @@ def get_example_crate_symbols(
     crate_dir = repo_root / "examples" / crate_name
     syms = (
         collect_example_crate_symbols(crate_dir, repo_root=repo_root)
-        if crate_dir.is_dir()
+        if snapshot_is_dir(crate_dir)
         else CrateSymbolIndex()
     )
     if cache is not None:
@@ -288,7 +285,7 @@ def _resolve_markdown_link_target(
         key = (parent_dir, target_path)
         if key in cache:
             return cache[key]
-        resolved = (parent_dir / target_path).resolve()
+        resolved = snapshot_resolve(parent_dir / target_path)
         rel_posix = snap.rel_posix(resolved)
         entry: Optional[Tuple[pathlib.Path, Tuple[str, ...]]] = (
             (resolved, tuple(rel_posix.split("/")))
@@ -297,7 +294,7 @@ def _resolve_markdown_link_target(
         )
         cache[key] = entry
         return entry
-    resolved = (parent_dir / target_path).resolve()
+    resolved = snapshot_resolve(parent_dir / target_path)
     try:
         rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root)).parts
     except ValueError:
@@ -317,10 +314,10 @@ def _crate_dir_exists(
         cached = cache.get(key)
         if cached is not None:
             return cached
-        exists = (snap.resolved_root / workspace_dir / crate_name).is_dir()
+        exists = snapshot_is_dir(snap.resolved_root / workspace_dir / crate_name)
         cache[key] = exists
         return exists
-    return (repo_root / workspace_dir / crate_name).is_dir()
+    return snapshot_is_dir(repo_root / workspace_dir / crate_name)
 
 
 def _extract_line_linked_targets(
@@ -379,7 +376,7 @@ def _extract_line_linked_targets(
                     len(rel_parts) >= 4
                     and rel_parts[2] == "formal"
                     and resolved.suffix == ".rs"
-                    and (snap.has_file(resolved) if snap is not None else resolved.is_file())
+                    and (snap.has_file(resolved) if snap is not None else snapshot_is_file(resolved))
                     and resolved not in formal_files
                 ):
                     formal_files.append(resolved)

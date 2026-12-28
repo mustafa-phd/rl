@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pathlib
-from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_glob_dirs, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_glob_dirs, snapshot_is_file, snapshot_rel_posix, snapshot_resolve
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -16,7 +16,7 @@ def get_shared_workspace_resolver(
     """Return a CargoWorkspaceResolver shared across the active RepoSnapshot."""
     snap = get_active_snapshot()
     if snap is not None:
-        resolved_root = repo_root.resolve() if repo_root is not None else snap.resolved_root
+        resolved_root = snapshot_resolve(repo_root) if repo_root is not None else snap.resolved_root
         cache = snap.get_cache("workspace_resolver")
         resolver = cache.get(resolved_root)
         if resolver is None:
@@ -30,7 +30,7 @@ class CargoWorkspaceResolver:
     """Cached Cargo workspace & local dependency resolver supporting cross-workspace boundaries."""
 
     def __init__(self, repo_root: Optional[pathlib.Path] = None) -> None:
-        self.repo_root = repo_root.resolve() if repo_root is not None else None
+        self.repo_root = snapshot_resolve(repo_root) if repo_root is not None else None
         self._dir_to_ws_manifest: Dict[pathlib.Path, Optional[pathlib.Path]] = {}
         self._ws_cache: Dict[pathlib.Path, CargoWorkspaceContext] = {}
         self._empty_ctx = CargoWorkspaceContext(
@@ -41,7 +41,7 @@ class CargoWorkspaceResolver:
 
     def find_workspace_manifest(self, manifest_path: pathlib.Path) -> Optional[pathlib.Path]:
         """Walk up from `manifest_path` to find the enclosing `[workspace]` Cargo.toml."""
-        cur = manifest_path.resolve().parent
+        cur = snapshot_resolve(manifest_path).parent
         visited_dirs: List[pathlib.Path] = []
         found: Optional[pathlib.Path] = None
 
@@ -51,13 +51,13 @@ class CargoWorkspaceResolver:
                 break
             visited_dirs.append(cur)
             candidate = cur / "Cargo.toml"
-            if candidate.is_file():
+            if snapshot_is_file(candidate):
                 try:
                     data = load_manifest(candidate)
                 except (TOMLDecodeError, OSError):
                     data = {}
                 if isinstance(data.get("workspace"), dict):
-                    found = candidate.resolve()
+                    found = snapshot_resolve(candidate)
                     break
             if (self.repo_root is not None and cur == self.repo_root) or cur.parent == cur:
                 break
@@ -95,8 +95,8 @@ class CargoWorkspaceResolver:
                 else:
                     candidate_dirs = [ws_root / entry]
                 for member_dir in candidate_dirs:
-                    member_manifest = (member_dir / "Cargo.toml").resolve()
-                    if not member_manifest.is_file():
+                    member_manifest = snapshot_resolve(member_dir / "Cargo.toml")
+                    if not snapshot_is_file(member_manifest):
                         continue
                     rel_member = snapshot_rel_posix(member_dir, ws_root)
                     member_manifests[rel_member] = member_manifest
@@ -159,7 +159,7 @@ class CargoWorkspaceResolver:
 
         Returns `(None, matched_ws_spec)` if the dependency is external (registry/git/version).
         """
-        resolved_manifest = manifest_path.resolve()
+        resolved_manifest = snapshot_resolve(manifest_path)
         lookup_name = (
             spec.get("package")
             if isinstance(spec, dict) and isinstance(spec.get("package"), str)
@@ -175,14 +175,14 @@ class CargoWorkspaceResolver:
                 and ws_ctx.workspace_root is not None
             ):
                 return (
-                    (ws_ctx.workspace_root / matched_ws_spec["path"] / "Cargo.toml").resolve(),
+                    snapshot_resolve(ws_ctx.workspace_root / matched_ws_spec["path"] / "Cargo.toml"),
                     matched_ws_spec,
                 )
             if (
                 matched_ws_spec is None
                 and lookup_name in ws_ctx.member_manifests
             ):
-                return ws_ctx.member_manifests[lookup_name].resolve(), None
+                return snapshot_resolve(ws_ctx.member_manifests[lookup_name]), None
             return None, matched_ws_spec
 
         if (
@@ -190,7 +190,7 @@ class CargoWorkspaceResolver:
             and isinstance(spec.get("path"), str)
             and not any(k in spec for k in ("version", "git", "registry"))
         ):
-            return (resolved_manifest.parent / spec["path"] / "Cargo.toml").resolve(), None
+            return snapshot_resolve(resolved_manifest.parent / spec["path"] / "Cargo.toml"), None
 
         return None, None
 

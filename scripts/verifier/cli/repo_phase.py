@@ -23,6 +23,7 @@ from verifier.cargo_checks import (
     verify_ci_example_parity,
     verify_ci_exercise_loom_parity,
     verify_ci_shared_crate_parity,
+    verify_compile_fail_doctest_pins,
     verify_compile_fail_doctests,
     verify_examples_readme_inventory,
     verify_examples_readme_symbol_parity,
@@ -126,9 +127,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import (
-    RUST_POLICY_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
@@ -177,7 +176,7 @@ def _run_exercises_phase(
     stats: Stats,
     errors: List[str],
 ) -> None:
-    if not (repo_root / "exercises").is_dir():
+    if not snapshot_is_dir(repo_root / "exercises"):
         return
     verify_exercise_security_parity(repo_root, errors)
     verify_exercise_guard_anti_regression(repo_root, errors)
@@ -252,7 +251,7 @@ def run_scoped_level_phase(
         verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
         verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
     _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)
-    if "level-10" in norm_levels and (repo_root / "exercises").is_dir():
+    if "level-10" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
         verify_ex10_nostd_mmio_parity(repo_root, errors)
 
     if not args.skip_compile:
@@ -269,6 +268,10 @@ def run_scoped_level_phase(
                 repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
             )
         verify_workspace_formatting(repo_root, errors)
+    else:
+        verify_compile_fail_doctest_pins(
+            repo_root, errors, only_levels=norm_levels or only_levels
+        )
 
     if args.check_drill_stub_rejection and matching_crates:
         _run_scoped_drill_stub_rejection(
@@ -287,23 +290,28 @@ def run_repo_wide_phase(
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
 ) -> None:
+    active_snap = get_active_snapshot(repo_root)
     for extra_file in policy_extra_files:
         extra_text = snapshot_read_text(extra_file)
-        verify_course_exclusions(extra_file, extra_text, repo_root, errors)
-        verify_excluded_platform_domains(extra_file, extra_text, repo_root, errors)
-        verify_bincode_ban_markdown(extra_file, extra_text, repo_root, errors)
+        rel_extra_posix = (
+            active_snap.rel_posix(extra_file)
+            if active_snap is not None
+            else snapshot_rel_posix(extra_file, repo_root)
+        )
+        verify_course_exclusions(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+        verify_excluded_platform_domains(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+        verify_bincode_ban_markdown(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
         if extra_file.suffix == ".rs":
-            verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors)
-            verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors)
-            rel_extra_posix = snapshot_rel_posix(extra_file, repo_root)
+            verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+            verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
             rel_extra = pathlib.PurePosixPath(rel_extra_posix)
             if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
-                verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
-                verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
+                verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+                verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
                 if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
                     verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, errors)
-            verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors)
-            verify_json_redaction_validity(extra_file, extra_text, repo_root, errors)
+            verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+            verify_json_redaction_validity(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
     verify_level1_redaction_hardening(repo_root, errors)
     verify_level05_pedagogical_security_parity(repo_root, errors)
     verify_lesson_challenge_self_spoilers(repo_root, errors)
@@ -313,6 +321,8 @@ def run_repo_wide_phase(
     if not args.skip_compile:
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         verify_workspace_formatting(repo_root, errors)
+    else:
+        verify_compile_fail_doctest_pins(repo_root, errors)
     verify_index_and_manifest_parity(repo_root, errors)
     verify_shared_primitive_crates_parity(repo_root, errors)
     verify_level_readme_symbol_locations(repo_root, errors)
@@ -395,7 +405,7 @@ def print_summary_and_exit(
         if (
             args.check_starter_fail
             and not args.skip_compile
-            and (repo_root / "exercises" / "Cargo.toml").is_file()
+            and snapshot_is_file(repo_root / "exercises" / "Cargo.toml")
         ):
             print(
                 f"Starter tests     : 0 passed, {stats.starter_tests_failed} failed as expected"

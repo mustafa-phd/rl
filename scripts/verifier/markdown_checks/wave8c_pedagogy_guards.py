@@ -12,11 +12,7 @@ from verifier.core import (
     parse_workspace_members,
     strip_fenced_blocks_for_links,
 )
-from verifier.snapshot import (
-    TOMLDecodeError, is_course_lesson_path, is_course_track_dir, load_manifest,
-    snapshot_glob_dirs, snapshot_glob_files, snapshot_iter_files,
-    snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_dir, load_manifest, snapshot_glob_dirs, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 SHARED_PRIMITIVE_CRATES: Tuple[str, ...] = (
     "authority-primitives",
@@ -71,9 +67,11 @@ def verify_no_uncompiled_ignore_or_no_run_regressions(
     rust_blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Prevent new `rust,ignore` or `rust,no_run` regressions on host-compilable lesson snippets."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -97,21 +95,21 @@ def verify_shared_primitive_crates_parity(
     and resolve every `examples/<primitive>` reference across root `README.md` and lessons."""
     examples_dir = repo_root / "examples"
     root_readme = repo_root / "README.md"
-    if not examples_dir.is_dir() or not root_readme.is_file():
+    if not snapshot_is_dir(examples_dir) or not snapshot_is_file(root_readme):
         return
 
     manifest = examples_dir / "Cargo.toml"
     ws_members = set(parse_workspace_members(manifest) or [])
     readme_text = snapshot_read_text(root_readme)
 
-    check_full_inventory = manifest.is_file() and (
+    check_full_inventory = snapshot_is_file(manifest) and (
         "بدائيات مشتركة" in readme_text
-        or any((examples_dir / c / "Cargo.toml").is_file() for c in SHARED_PRIMITIVE_CRATES)
+        or any(snapshot_is_file(examples_dir / c / "Cargo.toml") for c in SHARED_PRIMITIVE_CRATES)
     )
     if check_full_inventory:
         for crate_name in SHARED_PRIMITIVE_CRATES:
             crate_manifest = examples_dir / crate_name / "Cargo.toml"
-            if not crate_manifest.is_file():
+            if not snapshot_is_file(crate_manifest):
                 errors.append(
                     f"examples/{crate_name}/Cargo.toml: shared-primitive-parity lint: required "
                     f"shared primitive crate `{crate_name}` is missing under `examples/`"
@@ -138,12 +136,12 @@ def verify_shared_primitive_crates_parity(
 
     # Verify every shared-primitive reference in root README.md and track dirs exists on disk.
     docs_to_scan: List[pathlib.Path] = [root_readme]
-    for level_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and is_course_track_dir(p.name)):
+    for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
         for md_file in snapshot_glob_files(level_dir, "*.md"):
             docs_to_scan.append(md_file)
 
     for doc in docs_to_scan:
-        rel_posix = snapshot_rel_posix(doc, repo_root)
+        rel_posix = (_s.rel_posix(doc) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(doc, repo_root))
         doc_text = snapshot_read_text(doc)
         seen_missing: set[str] = set()
         for line_no, raw_line in strip_fenced_blocks_for_links(doc_text):
@@ -151,7 +149,7 @@ def verify_shared_primitive_crates_parity(
                 ref_crate = m.group(1)
                 if ref_crate in seen_missing:
                     continue
-                if not (examples_dir / ref_crate / "Cargo.toml").is_file():
+                if not snapshot_is_file(examples_dir / ref_crate / "Cargo.toml"):
                     seen_missing.add(ref_crate)
                     errors.append(
                         f"{rel_posix}:{line_no}: shared-primitive-parity lint: referenced "
@@ -171,7 +169,7 @@ def _extract_level_key(dir_name: str) -> Optional[str]:
 def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:
     """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`."""
     level_prose: Dict[str, Tuple[str, str]] = {}
-    for level_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and is_course_track_dir(p.name)):
+    for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
         lvl_key = _extract_level_key(level_dir.name)
         if not lvl_key:
             continue
@@ -214,10 +212,10 @@ def _verify_level_cargo_shared_crate_parity(
 ) -> None:
     """Require each level's lessons to reference every shared primitive crate its examples depend on."""
     required_by_level: Dict[str, Dict[str, List[str]]] = {}
-    for ex_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir() and _extract_level_key(p.name) is not None):
+    for ex_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p) and _extract_level_key(p.name) is not None):
         manifest = ex_dir / "Cargo.toml"
         lvl_key = _extract_level_key(ex_dir.name)
-        if not manifest.is_file() or not lvl_key:
+        if not snapshot_is_file(manifest) or not lvl_key:
             continue
         for shared_crate in sorted(_parse_cargo_shared_deps(manifest)):
             required_by_level.setdefault(lvl_key, {}).setdefault(shared_crate, []).append(
@@ -250,10 +248,14 @@ def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
 def _iter_non_test_rs_files(src_dir: pathlib.Path, repo_root: pathlib.Path) -> List[str]:
     """Return sorted repo-relative POSIX paths of non-test `.rs` files under `src_dir`."""
     results: List[str] = []
-    for rs_path in snapshot_iter_files(src_dir, suffix=".rs", exclude_dirs=frozenset({"tests"})):
-        if _is_excluded_test_rs(pathlib.PurePosixPath(snapshot_rel_posix(rs_path, src_dir)).parts, rs_path.name):
+    src_rel = (_s.rel_posix(src_dir) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(src_dir, repo_root))
+    src_prefix = f"{src_rel}/" if src_rel and src_rel != "." else ""
+    for rel_posix, rs_path in snapshot_iter_rs_entries(src_dir, repo_root):
+        sub_rel = rel_posix[len(src_prefix):] if src_prefix and rel_posix.startswith(src_prefix) else rel_posix
+        sub_parts = pathlib.PurePosixPath(sub_rel).parts
+        if "tests" in sub_parts or _is_excluded_test_rs(sub_parts, rs_path.name):
             continue
-        results.append(snapshot_rel_posix(rs_path, repo_root))
+        results.append(rel_posix)
     return results
 
 
@@ -268,7 +270,7 @@ def _collect_level_with_readme_and_guides_prose(
     for lvl_key, (lvl_name, lesson_text) in level_prose.items():
         chunks = [lesson_text]
         readme = repo_root / lvl_name / "README.md"
-        if readme.is_file():
+        if snapshot_is_file(readme):
             readme_text = "\n".join(
                 line for _, line in strip_fenced_blocks_for_links(snapshot_read_text(readme))
             )
@@ -278,7 +280,7 @@ def _collect_level_with_readme_and_guides_prose(
         all_chunks.append(joined)
     for guide_dir_name in ("principal-judgment", "capstones"):
         guide_dir = repo_root / guide_dir_name
-        if not guide_dir.is_dir():
+        if not snapshot_is_dir(guide_dir):
             continue
         for md_file in snapshot_glob_files(guide_dir, "*.md"):
             all_chunks.append(
@@ -301,17 +303,17 @@ def verify_workspace_production_module_parity(
     referenced in its owning level lessons/README or consuming architecture docs."""
     examples_dir = repo_root / "examples"
     exercises_dir = repo_root / "exercises"
-    if not examples_dir.is_dir() and not exercises_dir.is_dir():
+    if not snapshot_is_dir(examples_dir) and not snapshot_is_dir(exercises_dir):
         return
 
     level_prose = _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
     level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(repo_root, level_prose)
 
-    if examples_dir.is_dir():
-        for ex_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir() and _extract_level_key(p.name) is not None):
+    if snapshot_is_dir(examples_dir):
+        for ex_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p) and _extract_level_key(p.name) is not None):
             src_dir = ex_dir / "src"
             lvl_key = _extract_level_key(ex_dir.name)
-            if not src_dir.is_dir() or not lvl_key:
+            if not snapshot_is_dir(src_dir) or not lvl_key:
                 continue
             lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
             for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):
@@ -322,12 +324,12 @@ def verify_workspace_production_module_parity(
                     )
 
         primitive_dirs: Set[pathlib.Path] = {
-            examples_dir / c for c in SHARED_PRIMITIVE_CRATES if (examples_dir / c).is_dir()
+            examples_dir / c for c in SHARED_PRIMITIVE_CRATES if snapshot_is_dir(examples_dir / c)
         }
         primitive_dirs.update(snapshot_glob_dirs(examples_dir, "*-primitives"))
         for prim_dir in sorted(primitive_dirs):
             src_dir = prim_dir / "src"
-            if not src_dir.is_dir():
+            if not snapshot_is_dir(src_dir):
                 continue
             for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):
                 if rel_posix not in all_docs_prose:
@@ -337,13 +339,13 @@ def verify_workspace_production_module_parity(
                         "architecture guide"
                     )
 
-    if exercises_dir.is_dir():
+    if snapshot_is_dir(exercises_dir):
         for ex_dir in snapshot_glob_dirs(exercises_dir, "ex-*"):
             if ex_dir.name in _EXCLUDED_EXERCISE_CRATES:
                 continue
             m = _EXERCISE_LEVEL_RE.match(ex_dir.name)
             src_dir = ex_dir / "src"
-            if not m or not src_dir.is_dir():
+            if not m or not snapshot_is_dir(src_dir):
                 continue
             lvl_key = f"level-{m.group(1)}"
             lvl_name, prose = level_with_readme.get(lvl_key, (lvl_key, ""))

@@ -5,12 +5,120 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import fnmatch
+import hashlib
+import os
 import pathlib
 import re
-from typing import Iterator, List, Optional, Tuple
+from typing import AbstractSet, Dict, Iterator, List, Optional, Sequence, Tuple
 
 FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
 _SNAPSHOT_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SnapshotFile:
+    """Lightweight snapshot-backed file reference with precomputed relative POSIX path."""
+
+    path: pathlib.Path
+    rel_posix: str
+    suffix: str
+
+
+def digest_text(text: str) -> bytes:
+    """Return compact SHA-256 digest bytes for keying ad-hoc text caches."""
+    return hashlib.sha256(text.encode("utf-8")).digest()
+
+
+def build_dir_children(
+    root: pathlib.Path,
+    all_files_rel: Sequence[str],
+    all_dirs_rel: Sequence[str],
+) -> Dict[str, Tuple[pathlib.Path, ...]]:
+    """Build a `{parent_rel_posix: sorted_child_paths}` index from snapshot rels."""
+    buckets: Dict[str, List[str]] = {".": []}
+    for rel in all_dirs_rel:
+        buckets.setdefault(rel, [])
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else "."
+        buckets.setdefault(parent, []).append(rel)
+    for rel in all_files_rel:
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else "."
+        buckets.setdefault(parent, []).append(rel)
+    return {
+        parent: tuple(root / child for child in sorted(children))
+        for parent, children in buckets.items()
+    }
+
+
+SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".pytest_cache"})
+_NON_NUMBERED_COURSE_TRACKS = frozenset({"principal-judgment"})
+
+
+def is_course_track_dir(dir_name: str) -> bool:
+    """Return True if `dir_name` is a course track directory (`level-*` or `principal-judgment`)."""
+    return dir_name.startswith("level-") or dir_name in _NON_NUMBERED_COURSE_TRACKS
+
+
+def is_course_lesson_path(rel: pathlib.PurePath) -> bool:
+    """Return True for two-part course lesson Markdown paths (`<track>/<lesson>.md`, excluding `README.md`)."""
+    return len(rel.parts) == 2 and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md" and rel.name != "README.md"
+
+
+def is_course_track_readme(rel: pathlib.PurePath) -> bool:
+    """Return True for a course track README (`<track>/README.md`)."""
+    return len(rel.parts) == 2 and is_course_track_dir(rel.parts[0]) and rel.name == "README.md"
+
+
+def is_numbered_level_lesson_path(rel: pathlib.PurePath) -> bool:
+    """Return True for numbered linear-chain lesson paths (`level-*/*.md`, excluding `README.md`)."""
+    return is_course_lesson_path(rel) and rel.parts[0] not in _NON_NUMBERED_COURSE_TRACKS
+
+
+def is_extended_teaching_markdown_path(rel: pathlib.PurePath) -> bool:
+    """Return True for course lessons plus teaching guides under `capstones/` and `principal-judgment/exercises/`."""
+    if is_course_lesson_path(rel):
+        return True
+    if rel.suffix != ".md" or not rel.parts:
+        return False
+    return rel.parts[0] == "capstones" or (
+        len(rel.parts) >= 3 and rel.parts[0] == "principal-judgment" and rel.parts[1] == "exercises"
+    )
+
+
+def walk_dir_filtered(
+    dir_path: pathlib.Path, *, suffix: Optional[str] = None, name: Optional[str] = None,
+    exclude_dirs: AbstractSet[str] = frozenset(), skip_hidden_dirs: bool = False,
+) -> List[pathlib.Path]:
+    """Fallback single-pass walk for isolated temporary directories outside an active snapshot."""
+    if not dir_path.is_dir():
+        return []
+    found: List[pathlib.Path] = []
+    skip_names = SKIP_DIR_NAMES | exclude_dirs
+    for dp, dnames, fnames in os.walk(dir_path):
+        dnames[:] = sorted(d for d in dnames if d not in skip_names and not (skip_hidden_dirs and d.startswith(".")))
+        base = pathlib.Path(dp)
+        for fn in sorted(fnames):
+            if (name is not None and fn != name) or (suffix is not None and not fn.endswith(suffix)):
+                continue
+            fp = base / fn
+            if fp.is_file():
+                found.append(fp)
+    found.sort()
+    return found
+
+
+def walk_dirs_filtered(dir_path: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
+    """Fallback directory walk for isolated temporary directories outside an active snapshot."""
+    if not dir_path.is_dir():
+        return []
+    found: List[Tuple[str, pathlib.Path]] = []
+    for dp, dnames, _ in os.walk(dir_path):
+        dnames[:] = sorted(d for d in dnames if d not in SKIP_DIR_NAMES)
+        base = pathlib.Path(dp)
+        for d in dnames:
+            sub = base / d
+            found.append((sub.relative_to(dir_path).as_posix(), sub))
+    found.sort()
+    return found
 
 
 def filter_entries_under(

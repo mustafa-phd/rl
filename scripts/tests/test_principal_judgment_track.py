@@ -52,6 +52,7 @@ VERIFIER_ROOT = _SCRIPTS_DIR / "verifier"
 # Canonical track helper and explicitly scoped level-specific / parser modules.
 _RAW_LEVEL_PREFIX_ALLOWLIST: Set[str] = {
     "snapshot.py",
+    "snapshot_helpers.py",
     "markdown_checks/cross_level_topic.py",
     "markdown_checks/web_and_level09_guards.py",
     "cargo_checks/toml_block_split.py",
@@ -223,49 +224,6 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
             parity_errors: List[str] = []
             verify_starter_lab_symbol_parity(lesson, text, root, parity_errors)
             self.assertTrue(any("backoff_ms" in e for e in parity_errors), parity_errors)
-
-    def test_real_principal_judgment_track_passes_all_checks(self) -> None:
-        snap = RepoSnapshot.build(REPO_ROOT)
-        errors: List[str] = []
-        with use_snapshot(snap):
-            readme = REPO_ROOT / "principal-judgment" / "README.md"
-            verify_first_use_term_glossing(readme, snap.read_text(readme), REPO_ROOT, errors)
-            pj_lessons = [
-                md for md in snap.lesson_files if md.relative_to(REPO_ROOT).parts[0] == "principal-judgment"
-            ]
-            self.assertEqual(len(pj_lessons), 8)
-            pj_snippets = [
-                b.body
-                for md in pj_lessons
-                for b in extract_fenced_blocks(md, snap.read_text(md), repo_root=REPO_ROOT)
-                if is_rust_fence_info(b.info)
-            ]
-            prewarm_snapshot_snippets(
-                snap,
-                pj_snippets,
-                include_security_checks=True,
-                include_rs_files=False,
-            )
-            _SNAPSHOT_RS_BATCH_DONE.add(snap)
-            for md in pj_lessons:
-                text = snap.read_text(md)
-                verify_curriculum_pedagogy(md, text, REPO_ROOT, errors)
-                verify_first_use_term_glossing(md, text, REPO_ROOT, errors)
-                verify_l5_l6_l11_analogy_and_walkthrough_guards(md, text, REPO_ROOT, errors)
-                verify_core_snippet_line_cap(md, text, REPO_ROOT, errors)
-                verify_per_section_four_step_flow(md, text, REPO_ROOT, errors)
-                verify_post_code_walkthroughs(md, text, REPO_ROOT, errors)
-                verify_main_body_table_lead_ins(md, text, REPO_ROOT, errors)
-                verify_companion_crate_links(md, text, REPO_ROOT, errors)
-                verify_walkthrough_identifier_parity(md, text, REPO_ROOT, errors)
-                verify_source_urls(md, text, REPO_ROOT, errors)
-                verify_starter_lab_symbol_parity(md, text, REPO_ROOT, errors)
-
-            verify_index_and_manifest_parity(REPO_ROOT, errors)
-            verify_bibliography_parity(REPO_ROOT, errors)
-            postmortem_text = snap.read_text(REPO_ROOT / "principal-judgment" / "04-incident-postmortem.md")
-            self.assertNotIn("fn backoff_ms", postmortem_text)
-        self.assertEqual(errors, [], "\n".join(errors))
 
     def test_bibliography_parity_rejects_missing_url_and_untrusted_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

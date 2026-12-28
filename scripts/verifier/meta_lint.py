@@ -30,11 +30,12 @@ from verifier.meta_lint_cache import (
     check_package_dag_cycles,
     extract_module_bindings,
     extract_re_compile_literals,
+    is_re_compile_call,
     load_meta_lint_cache,
     make_meta_lint_cache_key,
     save_meta_lint_cache,
 )
-from verifier.snapshot import snapshot_iter_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
     "#[cfg(test)]",
@@ -103,14 +104,6 @@ _PROD_PY_EXCLUDE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache"
 def _iter_production_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:
     """Yield production `.py` files under `root_dir`, excluding `tests/` and cache dirs."""
     return snapshot_iter_files(root_dir, suffix=".py", exclude_dirs=_PROD_PY_EXCLUDE_DIRS)
-
-
-def _is_re_compile_call(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "compile" and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "re"
-    )
 
 
 def _is_re_pattern_call(node: ast.Call) -> bool:
@@ -366,7 +359,7 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                     "call outside core/doc-comment parsers; use `get_parsed_markdown_view` or "
                     "`get_parsed_markdown_view_for_text` from `verifier.snapshot`"
                 )
-            if self.rel_posix != "scripts/verifier/snapshot.py" and isinstance(node.func, ast.Attribute) and node.func.attr == "relative_to":
+            if self.rel_posix not in ("scripts/verifier/snapshot.py", "scripts/verifier/snapshot_helpers.py") and isinstance(node.func, ast.Attribute) and node.func.attr == "relative_to":
                 self.errors.append(f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `.relative_to(...)` call outside `scripts/verifier/snapshot.py`; use `snapshot_rel_posix` or `RepoSnapshot.rel_posix`")
             if _is_re_pattern_call(node) and node.args:
                 pat = _extract_constant_str(node.args[0])
@@ -379,7 +372,7 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 if (
                     pat is not None
                     and self.src_pkg != "core"
-                    and _is_re_compile_call(node)
+                    and is_re_compile_call(node)
                     and pat in _CANONICAL_CORE_REGEXES
                 ):
                     sym = _CANONICAL_CORE_REGEXES[pat]
@@ -426,16 +419,23 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
 
     def visit_module_tree(self, tree: ast.Module, *, is_init: bool) -> Set[str]:
         """Visit `tree` in a single pass and return all production symbol references."""
+        exported_all: Set[str] = set()
         for stmt in tree.body:
             if is_init and _is_init_reexport_stmt(stmt):
                 self._collect_refs = False
                 self.visit(stmt)
                 self._collect_refs = True
             else:
+                if (
+                    not is_init
+                    and isinstance(stmt, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)
+                ):
+                    exported_all.update(_extract_str_sequence_constants(stmt.value))
                 self.visit(stmt)
-        refs = set(self.load_refs) | self.attr_refs
+        refs = set(self.load_refs) | self.attr_refs | exported_all
         for orig_name, local_name in self.imported_aliases:
-            if local_name in self.load_refs:
+            if local_name in self.load_refs or orig_name in exported_all:
                 refs.add(orig_name)
         return refs
 
@@ -464,7 +464,7 @@ def _extract_declared_ex_guard_checks(tree: ast.Module) -> Set[str]:
 
 def _extract_rust_ast_checks(repo_root: pathlib.Path) -> Set[str]:
     rs_path = repo_root / "exercises" / "ex-guard-audit" / "src" / "bin" / "ex_guard_audit.rs"
-    m = _RUST_AST_CHECKS_RE.search(snapshot_read_text(rs_path)) if rs_path.is_file() else None
+    m = _RUST_AST_CHECKS_RE.search(snapshot_read_text(rs_path)) if snapshot_is_file(rs_path) else None
     return (set(re.findall(r'"([a-z0-9_]+)"', m.group(1))) - _EX_GUARD_STRUCTURAL_CHECKS) if m else set()
 
 
@@ -478,7 +478,7 @@ def verify_verifier_meta_lint(
     `ex-guard-audit` consumer parity, and layered DAG/import-boundary rules in a single AST pass."""
     scripts_dir = repo_root / "scripts"
     verifier_dir = scripts_dir / "verifier"
-    if not verifier_dir.is_dir():
+    if not snapshot_is_dir(verifier_dir):
         return
 
     verifier_py_files = _iter_production_python_files(verifier_dir)
@@ -496,7 +496,7 @@ def verify_verifier_meta_lint(
     crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
 
     for py_file in prod_script_files:
-        rel_posix = snapshot_rel_posix(py_file, repo_root)
+        rel_posix = (_s.rel_posix(py_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(py_file, repo_root))
         is_verifier = py_file in verifier_file_set
         try:
             source = snapshot_read_text(py_file)

@@ -13,7 +13,7 @@ from verifier.core import (
     RUSTC_EMITTED_ERROR_CODE_RE, UNCODED_COMPILE_FAIL_MARKER_RE, is_fence_close,
     parse_fence_open, first_diagnostic_line,
 )
-from verifier.snapshot import load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 
 def extract_compile_fail_doctests(
@@ -152,15 +152,15 @@ def _find_owning_crate_and_workspace(
     repo_root: pathlib.Path,
 ) -> Optional[Tuple[pathlib.Path, str, str]]:
     """Return `(manifest_path, package_name, lib_name)` for `rs_file`, or `None` if standalone."""
-    resolved_root = repo_root.resolve()
+    resolved_root = snapshot_resolve(repo_root)
     crate_manifest: Optional[pathlib.Path] = None
     package_name = ""
     lib_name = ""
 
-    cur = rs_file.resolve().parent
+    cur = snapshot_resolve(rs_file).parent
     while True:
         candidate = cur / "Cargo.toml"
-        if candidate.is_file():
+        if snapshot_is_file(candidate):
             data = load_manifest(candidate)
             pkg = data.get("package")
             if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
@@ -183,7 +183,7 @@ def _find_owning_crate_and_workspace(
     cur = crate_manifest.parent.parent
     while True:
         candidate = cur / "Cargo.toml"
-        if candidate.is_file():
+        if snapshot_is_file(candidate):
             data = load_manifest(candidate)
             if isinstance(data.get("workspace"), dict):
                 workspace_manifest = candidate
@@ -210,7 +210,7 @@ def _build_crate_metadata_for_doctests(
 
     Returns `({lib_name: artifact}, {pkg_name: {dep_crate_name: artifact}}, dep_dirs, err)`.
     """
-    has_lockfile = (manifest_path.parent / "Cargo.lock").is_file()
+    has_lockfile = snapshot_is_file(manifest_path.parent / "Cargo.lock")
     unique_pkgs = sorted(set(package_names))
     cargo_subcmd = "build" if require_mir else "check"
     cmd = ["cargo", cargo_subcmd]
@@ -243,7 +243,7 @@ def _build_crate_metadata_for_doctests(
     pkg_id_to_artifact: Dict[str, pathlib.Path] = {}
     dep_dirs: Set[pathlib.Path] = set()
     default_deps = target_dir / "debug" / "deps"
-    if default_deps.is_dir():
+    if snapshot_is_dir(default_deps):
         dep_dirs.add(default_deps)
 
     for line in comp.stdout.splitlines():
@@ -259,7 +259,7 @@ def _build_crate_metadata_for_doctests(
         filenames = msg.get("filenames") or []
         for fname in filenames:
             parent = pathlib.Path(fname).parent
-            if parent.is_dir():
+            if snapshot_is_dir(parent):
                 dep_dirs.add(parent)
         target = msg.get("target") or {}
         kinds = target.get("kind") or []

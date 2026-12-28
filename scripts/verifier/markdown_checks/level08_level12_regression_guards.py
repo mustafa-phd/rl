@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 
 from verifier.core import (
     find_matching_paren_end,
@@ -41,7 +41,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _L12_DIR = "level-12-formal-verification-and-capstone"
@@ -205,7 +205,7 @@ def verify_vfmadd231ps_accuracy_guard(
 ) -> None:
     """Ensure Level 8.4 never claims plain `acc[i] += x[i] * y[i]` auto-emits `vfmadd231ps`
     without `mul_add` + `+fma`."""
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
     if rel_posix != _L08_04_REL:
         return
     if not _VFMADD_RE.search(text):
@@ -269,7 +269,7 @@ def verify_level12_sealed_handshake_markdown_guard(
     errors: List[str],
 ) -> None:
     """Ensure Lesson 12.4 retains the `Authenticated` state and `try_authenticate` transition."""
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
     if rel_posix != _L12_04_REL:
         return
     if "Authenticated" not in text:
@@ -291,7 +291,7 @@ def verify_level12_capstone_solution_guard(
     errors: List[str],
 ) -> None:
     """Ensure Lesson 12.5 `<details>` capstone solution enforces sealed typestate invariants."""
-    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_posix = (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
     if rel_posix != _L12_05_REL:
         return
     match = _CAPSTONE_SOLUTION_DETAILS_RE.search(text)
@@ -301,11 +301,12 @@ def verify_level12_capstone_solution_guard(
             "solution (`الحل المقترح`) in Lesson 12.5"
         )
         return
-    details_body = match.group(1)
+    details_start_line = text[: match.start(1)].count("\n") + 1
+    details_end_line = text[: match.end(1)].count("\n") + 1
     rust_blocks = [
         b.body
-        for b in extract_fenced_blocks(file_path, details_body, repo_root=repo_root)
-        if is_rust_fence_info(b.info)
+        for b in extract_fenced_blocks(file_path, text, repo_root=repo_root)
+        if is_rust_fence_info(b.info) and details_start_line <= b.line_no <= details_end_line
     ]
     solution_rust = "\n".join(rust_blocks)
     if not _CAPSTONE_MOD_GATE_RE.search(solution_rust):
@@ -398,9 +399,11 @@ def verify_level08_level12_markdown_regression_guards(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Run all Level 8 & Level 12 Markdown anti-regression guards on a single lesson file."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     rel_posix = rel.as_posix()
     verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors)
     verify_level12_sealed_handshake_markdown_guard(file_path, text, repo_root, errors)
@@ -446,11 +449,11 @@ def verify_level08_level12_repo_regression_guards(
 ) -> None:
     """Run repo-wide Level 8 & Level 12 anti-regression guards on companion crates."""
     l08_src = repo_root / "examples" / "level-08-performance" / "src"
-    if l08_src.is_dir():
-        for rs_file in snapshot_iter_rs_files(l08_src):
+    if snapshot_is_dir(l08_src):
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(l08_src, repo_root):
             if rs_file.name.endswith(("_tests.rs", "_test.rs")):
                 continue
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            rel_posix = _rel_rs_file
             verify_normalize_path_code_guard(
                 snapshot_read_text(rs_file), rel_posix, errors, skip_cfg_test=True
             )
@@ -460,21 +463,21 @@ def verify_level08_level12_repo_regression_guards(
         "exercises/ex-12-invariants/src",
     ):
         src_dir = repo_root / src_rel
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(src_dir):
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
             if rs_file.name.endswith(("_tests.rs", "_test.rs")):
                 continue
-            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            rel_posix = _rel_rs_file
             verify_logical_blindness_code_guard(
                 snapshot_read_text(rs_file), rel_posix, errors, skip_cfg_test=True
             )
 
     l12_crate_dir = repo_root / "examples" / "level-12-verification"
-    if not l12_crate_dir.is_dir():
+    if not snapshot_is_dir(l12_crate_dir):
         return
     handshake_rs = repo_root / _L12_HANDSHAKE_RS_REL
-    if not handshake_rs.is_file():
+    if not snapshot_is_file(handshake_rs):
         errors.append(
             f"{_L12_HANDSHAKE_RS_REL}: level12-handshake-regression lint: required sealed "
             "handshake reference file is missing"

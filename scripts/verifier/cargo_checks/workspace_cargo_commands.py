@@ -13,10 +13,7 @@ from verifier.core import (
 )
 from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, load_manifest,
-    snapshot_glob_files, snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_manifests, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
 from .cargo_command_validation import _validate_cargo_command_line
@@ -29,6 +26,8 @@ def verify_workspace_cargo_commands(
     repo_root: pathlib.Path,
     catalog: WorkspaceCargoCatalog,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Validate documented workspace `cargo` commands (`--manifest-path`, `-p`, `--example`, `--bin`, `--features`)."""
     if not catalog.by_name and not catalog.by_workspace:
@@ -36,7 +35,7 @@ def verify_workspace_cargo_commands(
     if "cargo" not in text:
         return
 
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     view = get_parsed_markdown_view(file_path, text)
     if any(line.lstrip().startswith(">") and ("```" in line or "~~~" in line) for _, line in view.non_fenced_lines):
         bq_text = "\n".join(BLOCKQUOTE_PREFIX_RE.sub("", ln) for ln in view.lines)
@@ -111,7 +110,7 @@ def _verify_level12_docker_pin_hygiene(
     l12_script = l12_dir / "verify_formal.sh"
     pinned_tags_by_file: Dict[str, Set[str]] = {}
     for fpath in (l12_readme, l12_script):
-        if not fpath.is_file():
+        if not snapshot_is_file(fpath):
             continue
         rel = snapshot_rel_posix(fpath, repo_root)
         text = snapshot_read_text(fpath)
@@ -194,7 +193,7 @@ def _verify_examples_lockfile_hygiene(
 ) -> None:
     """Enforce duplicate-crate ceiling and zero core-crate duplicates on `examples/Cargo.lock`."""
     lock_path = repo_root / "examples" / "Cargo.lock"
-    if not lock_path.is_file():
+    if not snapshot_is_file(lock_path):
         return
     try:
         lock_data = load_manifest(lock_path)
@@ -235,10 +234,12 @@ def _verify_no_adhoc_auth_system_time(
 ) -> None:
     """Forbid ad-hoc `SystemTime::now().duration_since(UNIX_EPOCH)` outside `ttl-store::clock`."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
-    for rs_path in snapshot_glob_files(examples_dir, "*/src/**/*.rs"):
-        rel_posix = snapshot_rel_posix(rs_path, repo_root)
+    for rel_posix, rs_path in snapshot_iter_rs_entries(examples_dir, repo_root):
+        parts = rel_posix.split("/")
+        if len(parts) < 4 or parts[2] != "src":
+            continue
         if rel_posix in _ALLOWED_SYSTEM_TIME_UNIX_EPOCH_FILES:
             continue
         raw_src = snapshot_read_text(rs_path)
@@ -286,9 +287,9 @@ def _verify_workspace_member_manifest_hygiene(
         if not isinstance(member, str):
             continue
         member_manifest = ws_dir / member / "Cargo.toml"
-        if not member_manifest.is_file():
+        if not snapshot_is_file(member_manifest):
             continue
-        checked_manifests.add(member_manifest.resolve())
+        checked_manifests.add(snapshot_resolve(member_manifest))
         member_rel = f"{ws_name}/{member}/Cargo.toml"
         try:
             mdata = load_manifest(member_manifest)
@@ -356,9 +357,9 @@ def verify_workspace_manifest_hygiene(
     for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         manifest = ws_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
-        checked_manifests.add(manifest.resolve())
+        checked_manifests.add(snapshot_resolve(manifest))
         manifest_rel = f"{ws_name}/Cargo.toml"
         try:
             data = load_manifest(manifest)
@@ -451,7 +452,7 @@ def verify_workspace_manifest_hygiene(
     for extra_manifest in snapshot_iter_manifests(repo_root):
         if any(part in (".git", "target") for part in extra_manifest.parts):
             continue
-        if extra_manifest.resolve() in checked_manifests:
+        if snapshot_resolve(extra_manifest) in checked_manifests:
             continue
         extra_rel = snapshot_rel_posix(extra_manifest, repo_root)
         try:
@@ -482,7 +483,7 @@ def _verify_exercises_alloc_budget_coverage(
 ) -> None:
     """Ensure every top-level crate in `exercises/Cargo.toml` declares `rl-alloc-counter` budget tests."""
     ex_ws = repo_root / "exercises" / "Cargo.toml"
-    if not ex_ws.is_file():
+    if not snapshot_is_file(ex_ws):
         return
     try:
         ws_data = load_manifest(ex_ws)
@@ -502,7 +503,7 @@ def _verify_exercises_alloc_budget_coverage(
             continue
         crate_dir = repo_root / "exercises" / member
         manifest = crate_dir / "Cargo.toml"
-        if not manifest.is_file():
+        if not snapshot_is_file(manifest):
             continue
         rel = snapshot_rel_posix(manifest, repo_root)
         try:
@@ -517,7 +518,7 @@ def _verify_exercises_alloc_budget_coverage(
             )
         tests_dir = crate_dir / "tests"
         has_alloc_test = False
-        if tests_dir.is_dir():
+        if snapshot_is_dir(tests_dir):
             for tf in snapshot_glob_files(tests_dir, "*.rs"):
                 txt = snapshot_read_text(tf)
                 if "#[global_allocator]" in txt and "CountingAllocator" in txt:

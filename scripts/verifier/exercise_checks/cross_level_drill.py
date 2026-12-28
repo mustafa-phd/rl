@@ -26,7 +26,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import NONEMPTY_BACKTICK_SPAN_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
 from .extract_challenge_requested import (
@@ -56,7 +56,7 @@ def verify_cross_level_drill_anti_spoilers(
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
         crate_dir = (repo_root / exercise_src_rel).parent
-        if not level_dir.is_dir() or not crate_dir.is_dir():
+        if not snapshot_is_dir(level_dir) or not snapshot_is_dir(crate_dir):
             continue
 
         drill_symbols = _collect_unified_drill_symbols(crate_dir, repo_root)
@@ -64,10 +64,10 @@ def verify_cross_level_drill_anti_spoilers(
             continue
 
         for md_file in snapshot_glob_files(level_dir, "*.md"):
-            if not md_file.is_file() or md_file.name == "README.md":
+            if not snapshot_is_file(md_file) or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = snapshot_rel_posix(md_file, repo_root)
+            rel_md = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
@@ -115,16 +115,16 @@ def verify_drill_harness_guard_coverage(
     legacy self-hosted binary drill APIs (`add_binary_contract`, `add_binary`,
     `binary_drills`, `DrillKind::Binary`) with zero exemptions."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
             continue
         if scoped_crates is not None and crate_dir.name not in scoped_crates:
             continue
         drills_dir = crate_dir / "drills"
-        if not drills_dir.is_dir():
+        if not snapshot_is_dir(drills_dir):
             continue
         drill_files = snapshot_glob_files(drills_dir, "*.rs")
         if not drill_files:
@@ -135,17 +135,17 @@ def verify_drill_harness_guard_coverage(
 
         for subdir_name in ("src", "tests"):
             subdir = crate_dir / subdir_name
-            if not subdir.is_dir():
+            if not snapshot_is_dir(subdir):
                 continue
-            for rs_file in snapshot_iter_rs_files(subdir):
-                if not rs_file.is_file():
+            for _rel_rs_file, rs_file in snapshot_iter_rs_entries(subdir, repo_root):
+                if not snapshot_is_file(rs_file):
                     continue
                 masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
                 if _DRILL_HARNESS_DRIVER_RE.search(masked):
                     has_driver_guard = True
                 match = _DRILL_LEGACY_BINARY_RE.search(masked)
                 if match:
-                    rel_path = snapshot_rel_posix(rs_file, repo_root)
+                    rel_path = _rel_rs_file
                     legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
 
         if not has_driver_guard:
@@ -177,24 +177,24 @@ def verify_no_exercise_test_fallback_engines(
 ) -> None:
     """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return
 
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
             continue
         if scoped_crates is not None and crate_dir.name not in scoped_crates:
             continue
         tests_dir = crate_dir / "tests"
-        if not tests_dir.is_dir():
+        if not snapshot_is_dir(tests_dir):
             continue
-        for rs_file in snapshot_iter_rs_files(tests_dir):
-            if not rs_file.is_file():
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(tests_dir, repo_root):
+            if not snapshot_is_file(rs_file):
                 continue
             masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
             m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
             if m is not None:
-                rel = snapshot_rel_posix(rs_file, repo_root)
+                rel = _rel_rs_file
                 errors.append(
                     f"{rel}: exercise-test-fallback lint: forbidden `{m.group(0).strip()}` "
                     "dual/fallback test engine branch in `exercises/ex-*/tests/`; use a single "
@@ -214,7 +214,7 @@ def verify_drill_stub_rejection(
     `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
     drills_compile_and_pass` rejects that specific stubbed drill."""
     exercises_dir = repo_root / "exercises"
-    if not (exercises_dir / "Cargo.toml").is_file():
+    if not snapshot_is_file(exercises_dir / "Cargo.toml"):
         return
 
     with tempfile.TemporaryDirectory(prefix="verify_drill_stub_rejection_") as tmp:
@@ -227,14 +227,14 @@ def verify_drill_stub_rejection(
         )
         shared_target_dir = tmp_root / "target"
         tmp_manifest = tmp_exercises / "Cargo.toml"
-        has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
+        has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
 
         crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
-        for crate_dir in sorted(tmp_exercises.iterdir()):
-            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+        for crate_dir in sorted(snapshot_iterdir(tmp_exercises)):
+            if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
                 continue
             drills_dir = crate_dir / "drills"
-            if not drills_dir.is_dir():
+            if not snapshot_is_dir(drills_dir):
                 continue
             drill_files = snapshot_glob_files(drills_dir, "*.rs")
             if not drill_files:
@@ -242,7 +242,7 @@ def verify_drill_stub_rejection(
 
             pkg_name = crate_dir.name
             crate_manifest = crate_dir / "Cargo.toml"
-            if crate_manifest.is_file():
+            if snapshot_is_file(crate_manifest):
                 m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
                 if m:
                     pkg_name = m.group(1)
@@ -383,17 +383,17 @@ def _collect_exercise_public_types(
 ) -> Dict[str, str]:
     """Return `{TypeName: rel_path}` for `pub struct` / `pub enum` definitions in an
     exercise crate's `src/` tree, excluding generic stdlib/trait names and `*Error` types."""
-    if not exercise_src_dir.is_dir():
+    if not snapshot_is_dir(exercise_src_dir):
         return {}
     exempt = NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
     result: Dict[str, str] = {}
-    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(exercise_src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
         source = snapshot_read_text(rs_file)
         if repo_root is not None:
             try:
-                rel_src = snapshot_rel_posix(rs_file, repo_root)
+                rel_src = _rel_rs_file
             except ValueError:
                 rel_src = rs_file.as_posix()
         else:

@@ -13,7 +13,7 @@ from verifier.core import Stats, extract_fenced_blocks
 from verifier.exercise_checks import collect_exercise_drill_prewarm_literals
 from verifier.markdown_checks import parse_source_url_levels
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import RepoSnapshot, snapshot_read_text, snapshot_rel_posix, use_snapshot
+from verifier.snapshot import RepoSnapshot, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, use_snapshot
 
 
 def _matches_only_levels(
@@ -38,7 +38,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             file=sys.stderr,
         )
         return 2
-    repo_root = args.root.resolve()
+    repo_root = snapshot_resolve(args.root)
     snapshot = RepoSnapshot.build(repo_root)
 
     with use_snapshot(snapshot):

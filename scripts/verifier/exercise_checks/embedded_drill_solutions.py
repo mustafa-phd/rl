@@ -15,7 +15,7 @@ from verifier.core import (
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .lesson_prose_symbol import (
     _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_RUST_HINT_RE,
@@ -259,23 +259,23 @@ def _collect_exercise_drill_file_checks(
             bool,
         ]
     ] = []
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
             continue
         crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
             crate_dir, repo_root
         )
         crate_drill_fns = _collect_crate_drill_functions(crate_dir, repo_root)
         crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
-        has_drills_dir = (crate_dir / "drills").is_dir()
+        has_drills_dir = snapshot_is_dir(crate_dir / "drills")
         for subdir_name in ("src", "tests"):
             subdir = crate_dir / subdir_name
-            if not subdir.is_dir():
+            if not snapshot_is_dir(subdir):
                 continue
-            for rs_file in snapshot_iter_rs_files(subdir):
-                if not rs_file.is_file():
+            for _rel_rs_file, rs_file in snapshot_iter_rs_entries(subdir, repo_root):
+                if not snapshot_is_file(rs_file):
                     continue
-                rel_rs = snapshot_rel_posix(rs_file, repo_root)
+                rel_rs = _rel_rs_file
                 content = snapshot_read_text(rs_file)
                 masked_content = lex_rust2024_via_audit(content).masked_code
                 if has_drills_dir:
@@ -344,25 +344,25 @@ def collect_exercise_drill_prewarm_literals(
     """Collect candidate exercise string literals for upfront single-batch snapshot prewarming
     without invoking `ex-guard-audit` ahead of the unified batch."""
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
+    if not snapshot_is_dir(exercises_dir):
         return []
     literals: List[str] = []
     subdirs = ("tests",) if skip_compile else ("src", "tests")
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
             continue
-        if not (crate_dir / "drills").is_dir():
+        if not snapshot_is_dir(crate_dir / "drills"):
             continue
         for subdir_name in subdirs:
             subdir = crate_dir / subdir_name
-            if not subdir.is_dir():
+            if not snapshot_is_dir(subdir):
                 continue
             for rs_file in snapshot_iter_rs_files(subdir):
-                if not rs_file.is_file():
+                if not snapshot_is_file(rs_file):
                     continue
                 literals.extend(_extract_prewarm_rust_literals(snapshot_read_text(rs_file)))
     ex10_lib = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
-    if ex10_lib.is_file():
+    if snapshot_is_file(ex10_lib):
         doc_lines = [
             (st[4:] if st[3:].startswith(" ") else st[3:])
             for raw_ln in snapshot_read_text(ex10_lib).splitlines()
@@ -387,7 +387,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     """Reject embedded drill solution bindings and compiling string-literal solutions across
     `exercises/*/{src,tests}/`, isolate `ex-05-web-db` drill harness, and enforce L05 anti-spoilers."""
     exercises_dir = repo_root / "exercises"
-    if exercises_dir.is_dir():
+    if snapshot_is_dir(exercises_dir):
         owned_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
         work_dir = tmp_dir
         if not skip_compile and work_dir is None:
@@ -472,10 +472,10 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                 owned_tmp.cleanup()
 
     level05_dir = repo_root / "level-05-web-and-databases"
-    if not level05_dir.is_dir():
+    if not snapshot_is_dir(level05_dir):
         return
     for md_file in snapshot_glob_files(level05_dir, "*.md"):
-        if not md_file.is_file() or md_file.name == "README.md":
+        if not snapshot_is_file(md_file) or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
         rel_md = snapshot_rel_posix(md_file, repo_root)

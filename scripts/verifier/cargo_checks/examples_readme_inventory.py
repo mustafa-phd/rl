@@ -12,7 +12,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import NONCE_WORD_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_read_text
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text
 
 from .catalog_parity import (
     verify_examples_lesson_range_parity, verify_examples_reverse_pub_mod_coverage,
@@ -39,7 +39,7 @@ def verify_examples_readme_inventory(
     and the inventory table / prose in `examples/README.md`."""
     manifest_path = repo_root / "examples" / "Cargo.toml"
     readme_path = repo_root / "examples" / "README.md"
-    if not manifest_path.is_file() or not readme_path.is_file():
+    if not snapshot_is_file(manifest_path) or not snapshot_is_file(readme_path):
         return
 
     workspace_members = {
@@ -109,7 +109,7 @@ def verify_examples_readme_symbol_parity(
     and require `--all-features` in the milestone `cargo test` column when optional non-default
     features exist."""
     readme_path = repo_root / "examples" / "README.md"
-    if not readme_path.is_file():
+    if not snapshot_is_file(readme_path):
         return
 
     text = snapshot_read_text(readme_path)
@@ -125,7 +125,7 @@ def verify_examples_readme_symbol_parity(
             continue
         crate_name = crate_m.group(1)
         crate_dir = repo_root / "examples" / crate_name
-        if not crate_dir.is_dir():
+        if not snapshot_is_dir(crate_dir):
             continue
         crate_syms = get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
         desc_cell = cells[2]
@@ -158,20 +158,20 @@ def verify_workspace_primitive_coverage(
     workspace crate under `examples/` is documented in at least one Markdown file inside
     the corresponding `level-NN-*` directory."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
 
     level_dirs_by_num: Dict[str, pathlib.Path] = {}
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir():
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if not snapshot_is_dir(entry):
             continue
         m = _LEVEL_PREFIX_RE.match(entry.name)
         if m is not None:
             level_dirs_by_num[m.group(1)] = entry
 
     level_text_cache: Dict[str, str] = {}
-    for crate_dir in sorted(examples_dir.iterdir()):
-        if not crate_dir.is_dir():
+    for crate_dir in sorted(snapshot_iterdir(examples_dir)):
+        if not snapshot_is_dir(crate_dir):
             continue
         m = _LEVEL_PREFIX_RE.match(crate_dir.name)
         if m is None:
@@ -220,7 +220,7 @@ def verify_authority_primitives_boundaries(
     hand-rolled RFC 1035 DNS validation."""
     for crate_name in ("level-05-web-db", "level-06-web-security"):
         cargo_toml = repo_root / "examples" / crate_name / "Cargo.toml"
-        if cargo_toml.is_file():
+        if snapshot_is_file(cargo_toml):
             dep_dirs = _iter_local_workspace_path_deps(
                 cargo_toml.parent, repo_root, include_dev=False
             )
@@ -231,7 +231,7 @@ def verify_authority_primitives_boundaries(
                 )
 
     l5_grpc_web = repo_root / "examples" / "level-05-web-db" / "src" / "grpc_web.rs"
-    if l5_grpc_web.is_file():
+    if snapshot_is_file(l5_grpc_web):
         src = snapshot_read_text(l5_grpc_web)
         if "authority_primitives" not in src or "CorsAllowOrigin" not in src:
             errors.append(
@@ -247,7 +247,7 @@ def verify_authority_primitives_boundaries(
         / "modern_auth"
         / "webauthn.rs"
     )
-    if l6_webauthn.is_file():
+    if snapshot_is_file(l6_webauthn):
         src = snapshot_read_text(l6_webauthn)
         if "authority_primitives" not in src or "OwnedAuthority" not in src:
             errors.append(
@@ -270,7 +270,7 @@ def verify_authority_primitives_boundaries(
         / "modern_auth"
         / "oauth_mixup.rs"
     )
-    if l6_oauth.is_file():
+    if snapshot_is_file(l6_oauth):
         src = snapshot_read_text(l6_oauth)
         if "authority_primitives" not in src or "HttpsIssuer" not in src:
             errors.append(
@@ -288,7 +288,7 @@ def verify_authority_primitives_boundaries(
     l6_email = (
         repo_root / "examples" / "level-06-web-security" / "src" / "auth" / "email.rs"
     )
-    if l6_email.is_file():
+    if snapshot_is_file(l6_email):
         src = snapshot_read_text(l6_email)
         if "is_valid_dns_name" not in src or _AUTHORITY_HANDROLLED_DNS_RE.search(src):
             errors.append(
@@ -298,10 +298,10 @@ def verify_authority_primitives_boundaries(
             )
 
     ex05_grpc_web = repo_root / "exercises" / "ex-05-web-db" / "src" / "grpc_web.rs"
-    if ex05_grpc_web.is_file():
+    if snapshot_is_file(ex05_grpc_web):
         src = snapshot_read_text(ex05_grpc_web)
         ex05_grpc_web_tests = ex05_grpc_web.with_name("grpc_web_tests.rs")
-        if ex05_grpc_web_tests.is_file():
+        if snapshot_is_file(ex05_grpc_web_tests):
             src = f"{src}\n{snapshot_read_text(ex05_grpc_web_tests)}"
         if (
             "InvalidAllowOrigin" not in src

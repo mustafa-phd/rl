@@ -9,7 +9,7 @@ raw pointer dereference, write, copy, offset, or raw slice construction.
 from __future__ import annotations
 
 import pathlib
-from typing import List
+from typing import List, Optional
 
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
@@ -19,10 +19,7 @@ from verifier.rust_audit import (
     crate_id_for_rs_path,
     is_structural_only_rs_file,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text,
-    snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import is_vulnerable_demo_block
 
@@ -64,10 +61,12 @@ def verify_safe_raw_ptr_write_markdown_guard(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Scan positive Rust code blocks across all 12 levels (`level-*/**/*.md`) for unsound
     safe functions dereferencing or writing caller-supplied raw pointers."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not rel.parts or not is_course_track_dir(rel.parts[0]):
         return
     if "unsafe" not in text:
@@ -98,10 +97,10 @@ def verify_safe_raw_ptr_write_repo_guard(
     dereferencing or writing caller-supplied raw pointers."""
     for subdir in RUST_WORKSPACE_ROOTS:
         root_sub = repo_root / subdir
-        if not root_sub.is_dir():
+        if not snapshot_is_dir(root_sub):
             continue
-        for rs_file in snapshot_iter_rs_files(root_sub):
-            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(root_sub, repo_root):
+            rel = pathlib.PurePosixPath(_rel_rs_file)
             rel_posix = rel.as_posix()
             cid = crate_id_for_rs_path(rs_file, repo_root)
             if (

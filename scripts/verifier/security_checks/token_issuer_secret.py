@@ -14,10 +14,7 @@ from verifier.rust_audit import (
     is_structural_only_rs_file,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text,
-    snapshot_rel_posix,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_security_parity import _PUB_FN_START_RE
 from .typestate_compliance import _collect_crate_typestate_siblings
@@ -35,14 +32,14 @@ def verify_token_issuer_secret_string_returns(
         if ws_name == "exercises":
             continue
         ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
+        if not snapshot_is_dir(ws_dir):
             continue
-        for crate_dir in sorted(p for p in ws_dir.iterdir() if p.is_dir()):
+        for crate_dir in sorted(p for p in snapshot_iterdir(ws_dir) if snapshot_is_dir(p)):
             src_dir = crate_dir / "src"
-            if not src_dir.is_dir():
+            if not snapshot_is_dir(src_dir):
                 continue
-            for rs_file in snapshot_iter_rs_files(src_dir):
-                rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+            for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+                rel_path = pathlib.PurePosixPath(_rel_rs_file)
                 if any(part in (".git", "target") for part in rel_path.parts):
                     continue
                 rel_posix = rel_path.as_posix()
@@ -117,15 +114,15 @@ def verify_ttl_store_consumer_hygiene(
         if ws_name == "exercises":
             continue
         examples_dir = repo_root / ws_name
-        if not examples_dir.is_dir():
+        if not snapshot_is_dir(examples_dir):
             continue
-        for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        for crate_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p)):
             if crate_dir.name == "ttl-store":
                 continue
-            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if snapshot_is_dir(d)]
             for scan_dir in scan_dirs:
-                for rs_file in snapshot_iter_rs_files(scan_dir):
-                    rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+                for _rel_rs_file, rs_file in snapshot_iter_rs_entries(scan_dir, repo_root):
+                    rel_path = pathlib.PurePosixPath(_rel_rs_file)
                     if any(part in (".git", "target") for part in rel_path.parts):
                         continue
                     rel_posix = rel_path.as_posix()
@@ -251,13 +248,13 @@ def verify_invariant_secret_zeroize_guard(
         for ws_name in RUST_WORKSPACE_ROOTS
     ]
     for workspace_dir, subdirs in scan_roots:
-        if not workspace_dir.is_dir():
+        if not snapshot_is_dir(workspace_dir):
             continue
-        for crate_dir in sorted(p for p in workspace_dir.iterdir() if p.is_dir()):
-            scan_dirs = [d for d in (crate_dir / s for s in subdirs) if d.is_dir()]
+        for crate_dir in sorted(p for p in snapshot_iterdir(workspace_dir) if snapshot_is_dir(p)):
+            scan_dirs = [d for d in (crate_dir / s for s in subdirs) if snapshot_is_dir(d)]
             for scan_dir in scan_dirs:
-                for rs_file in snapshot_iter_rs_files(scan_dir):
-                    rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+                for _rel_rs_file, rs_file in snapshot_iter_rs_entries(scan_dir, repo_root):
+                    rel_path = pathlib.PurePosixPath(_rel_rs_file)
                     if any(part in (".git", "target") for part in rel_path.parts):
                         continue
                     rel_posix = rel_path.as_posix()
@@ -288,9 +285,9 @@ def verify_invariant_secret_zeroize_guard(
 
     _, lesson_files = collect_markdown_files(repo_root)
     for md_file in lesson_files:
-        if not md_file.is_file():
+        if not snapshot_is_file(md_file):
             continue
-        rel_posix = snapshot_rel_posix(md_file, repo_root)
+        rel_posix = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens

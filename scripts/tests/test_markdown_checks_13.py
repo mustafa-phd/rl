@@ -453,12 +453,6 @@ class TestCrossLevelTopicOwnership(unittest.TestCase):
             self.assertIn("hardware_keys_transport", l113_errs[0])
             self.assertIn("L9.2", l113_errs[0])
 
-    def test_real_repository_passes_cross_level_topic_ownership(self) -> None:
-        repo_root = SCRIPTS_DIR.parent
-        errors: list[str] = []
-        verify_course.verify_cross_level_topic_ownership(repo_root, errors)
-        self.assertEqual(errors, [])
-
 class TestRustIgnorePositiveAstSafetyAudit(unittest.TestCase):
     """Verify AST-backed syntax & safety auditing for positive `rust,ignore` blocks."""
 

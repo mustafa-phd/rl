@@ -87,8 +87,7 @@ def verify_duplicate_ct_eq_definitions(
     file_path: pathlib.Path,
     rust_blocks: List[CodeBlock],
     repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
     """Reject Markdown lessons defining `ct_eq*`/`constant_time_eq` more than once across positive Rust blocks."""
     definitions: List[Tuple[str, int]] = []
     for block in rust_blocks:
@@ -104,7 +103,7 @@ def verify_duplicate_ct_eq_definitions(
             if CT_EQ_HELPER_NAME_RE.match(fn_name):
                 definitions.append((fn_name, block.line_no))
     if len(definitions) > 1:
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+        rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
         locs = ", ".join(f"`fn {name}` (line {line_no})" for name, line_no in definitions)
         errors.append(
             f"{rel}: security-drift lint: Markdown lesson defines constant-time equality helper "
@@ -348,10 +347,9 @@ def verify_cve_factual_guardrails(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
     """Reject known factual CVE misattributions across all course Markdown files."""
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
 
     m_28363 = _CVE_2026_28363_RE.search(text)
     if m_28363 and _CLAWJACKED_RE.search(text):
@@ -389,7 +387,7 @@ def verify_security_drift_guardrails(
     if is_vulnerable_demo_block(block):
         return
 
-    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_posix = block.rel_posix or snapshot_rel_posix(block.file_path, repo_root)
     loc = f"{rel_posix}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)

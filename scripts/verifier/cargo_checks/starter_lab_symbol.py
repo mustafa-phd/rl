@@ -14,11 +14,7 @@ from verifier.core import (
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import (
-    TOMLDecodeError, get_parsed_markdown_view_for_text, load_manifest,
-    get_active_snapshot, is_course_lesson_path, snapshot_glob_files, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_resolved_root, snapshot_rel_posix
-)
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, get_parsed_markdown_view_for_text, is_course_lesson_path, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, snapshot_resolved_root
 
 from .miri_block import (
     CrateSymbolIndex, _EXERCISE_README_ROW_CRATE_RE, _MARKDOWN_LINK_SPAN_RE,
@@ -38,10 +34,12 @@ def verify_starter_lab_symbol_parity(
     repo_root: pathlib.Path,
     errors: List[str],
     crate_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols in `Starter Lab` callouts exist in the
     linked `exercises/<crate>/` crate, and block `<details>` starter-function leaks."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not is_course_lesson_path(rel):
         return
 
@@ -125,7 +123,7 @@ def verify_exercise_readme_symbol_parity(
     """Verify backticked crate-local Rust symbols in the fix-list column of
     `exercises/README.md` exist in the corresponding exercise crate."""
     readme_path = repo_root / "exercises" / "README.md"
-    if not readme_path.is_file():
+    if not snapshot_is_file(readme_path):
         return
 
     text = snapshot_read_text(readme_path)
@@ -140,7 +138,7 @@ def verify_exercise_readme_symbol_parity(
         if crate_m is None:
             continue
         crate_name = crate_m.group(1)
-        if not (repo_root / "exercises" / crate_name).is_dir():
+        if not snapshot_is_dir(repo_root / "exercises" / crate_name):
             continue
         crate_syms = _get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache)
         fix_list_cell = cells[3]
@@ -173,7 +171,7 @@ def _collect_formal_file_symbols(
     if cache is not None and formal_file in cache:
         return cache[formal_file]
     index = CrateSymbolIndex()
-    if formal_file.is_file():
+    if snapshot_is_file(formal_file):
         index.merge(_index_rust_file_symbols(formal_file, track_visibility=False))
     if cache is not None:
         cache[formal_file] = index
@@ -197,13 +195,15 @@ def verify_example_link_symbol_parity(
     errors: List[str],
     example_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
     exercise_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols on lesson lines linking to `examples/<crate>`
     exist as non-deprecated public items in the linked example crate (including workspace path deps)
     or inline lesson Rust blocks. For lines or fenced blocks referencing `examples/<crate>/formal/*.rs`,
     validate symbols strictly against the linked formal `.rs` file(s) without masking drift via
     inline lesson blocks."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not is_course_lesson_path(rel):
         return
 
@@ -271,7 +271,7 @@ def verify_example_link_symbol_parity(
 
     # Also validate fenced Rust blocks whose header comment explicitly references `formal/<file>.rs`.
     examples_dir = repo_root / "examples"
-    if examples_dir.is_dir():
+    if snapshot_is_dir(examples_dir):
         for block in extract_fenced_blocks(file_path, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
@@ -291,7 +291,7 @@ def verify_example_link_symbol_parity(
                 continue
             formal_syms = CrateSymbolIndex()
             for fpath in matching_files:
-                formal_syms.merge(_collect_formal_file_symbols(fpath.resolve(), formal_file_cache))
+                formal_syms.merge(_collect_formal_file_symbols(snapshot_resolve(fpath), formal_file_cache))
             formal_label = ", ".join(
                 snapshot_rel_posix(f, repo_root) for f in matching_files
             )
@@ -334,7 +334,7 @@ def verify_example_link_symbol_parity(
 def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:
     """Return optional non-default public features declared in `crate_dir/Cargo.toml` `[features]`."""
     manifest = crate_dir / "Cargo.toml"
-    if not manifest.is_file():
+    if not snapshot_is_file(manifest):
         return []
     try:
         data = load_manifest(manifest)
@@ -371,13 +371,9 @@ def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[
 
     exercises_dir = repo_root / "exercises"
     starter_fns: Dict[str, List[str]] = {}
-    if exercises_dir.is_dir():
+    if snapshot_is_dir(exercises_dir):
         resolved_root = snap.resolved_root if snap is not None else snapshot_resolved_root(repo_root)
-        for rs_file in snapshot_iter_rs_files(exercises_dir):
-            try:
-                rel_posix = snapshot_rel_posix(rs_file, resolved_root)
-            except ValueError:
-                rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        for rel_posix, rs_file in snapshot_iter_rs_entries(exercises_dir, resolved_root):
             if "/src/" not in rel_posix or rel_posix.startswith("exercises/ex-guard-"):
                 continue
             sym_idx = get_rust_symbol_index(rs_file)

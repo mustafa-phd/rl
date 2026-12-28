@@ -27,7 +27,7 @@ from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_po
 
 
 def _scan_pedagogical_document(
-    lines: Sequence[str],
+    text: str,
     spec: Optional[LessonPedagogySpec],
 ) -> Tuple[
     List[Tuple[int, str, bool, str]],
@@ -40,7 +40,7 @@ def _scan_pedagogical_document(
     println_prose_line: Optional[int] = None
     rust_blocks: List[Tuple[int, str, bool, str]] = []
     prose_lines: List[Tuple[int, str]] = []
-    view = get_parsed_markdown_view_for_text("\n".join(lines))
+    view = get_parsed_markdown_view_for_text(text)
     predict_transitions: List[Tuple[int, bool]] = []
 
     if spec is not None:
@@ -158,11 +158,12 @@ def verify_pedagogical_ordering(
     errors: List[str],
     *,
     max_first_block_lines: Optional[int] = None,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce unified curriculum-ordered pedagogical checks across registered levels (Levels 1 & 2)."""
     from verifier.concept_manifest import extract_level_number, verify_cross_level_concepts
 
-    rel_posix = snapshot_rel_posix(md_file, repo_root)
+    rel_posix = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     spec = PEDAGOGY_TABLES.get(rel_posix)
     level_num = extract_level_number(rel_posix)
     is_level_lesson = level_num is not None and not rel_posix.endswith("/README.md")
@@ -170,7 +171,7 @@ def verify_pedagogical_ordering(
         return
 
     rust_blocks, prose_lines, heading_lines, println_prose_line = _scan_pedagogical_document(
-        text.splitlines(), spec
+        text, spec
     )
 
     if is_level_lesson:

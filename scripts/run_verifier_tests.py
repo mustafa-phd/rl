@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
 import contextlib
 import dataclasses
@@ -117,6 +118,69 @@ def validate_slow_modules(
     """Return sorted list of declared slow modules missing from `discovered`."""
     discovered_set = set(discovered)
     return sorted(mod for mod in slow_modules if mod not in discovered_set)
+
+
+_LIVE_REPO_ROOT_NAMES = frozenset({"REPO_ROOT", "repo_root", "real_root"})
+
+
+def find_unguarded_live_repo_scans(
+    tests_dir: pathlib.Path,
+    fast_modules: Sequence[str],
+) -> list[str]:
+    """Reject unguarded live `REPO_ROOT` disk walks or snapshot builds in fast-tier tests."""
+    violations: list[str] = []
+    for mod in fast_modules:
+        mod_path = _resolve_module_path(tests_dir, mod)
+        if not mod_path.is_file():
+            continue
+        source = mod_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(mod_path))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.FunctionDef) and node.name.startswith("test_")):
+                continue
+            # Identify local temp-dir variable names (e.g., `repo_root = Path(tmp)`).
+            temp_roots: set[str] = {"tmp", "td", "tmpdir", "tmp_dir", "tmp_path", "tempdir"}
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.With):
+                    for item in sub.items:
+                        if isinstance(item.optional_vars, ast.Name):
+                            temp_roots.add(item.optional_vars.id)
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign):
+                    rhs_names = {n.id for n in ast.walk(sub.value) if isinstance(n, ast.Name)}
+                    if rhs_names & temp_roots:
+                        for tgt in sub.targets:
+                            if isinstance(tgt, ast.Name):
+                                temp_roots.add(tgt.id)
+            for sub in ast.walk(node):
+                if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)):
+                    continue
+                if (
+                    sub.func.attr in ("glob", "rglob")
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id in _LIVE_REPO_ROOT_NAMES
+                    and sub.func.value.id not in temp_roots
+                ):
+                    violations.append(
+                        f"{mod}:{sub.lineno} ({node.name}): unguarded live "
+                        f"`{sub.func.value.id}.{sub.func.attr}(...)` scan in fast-tier test; "
+                        "move to `test_real_repo_smoke.py`"
+                    )
+                elif (
+                    sub.func.attr == "build"
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "RepoSnapshot"
+                    and sub.args
+                    and isinstance(sub.args[0], ast.Name)
+                    and sub.args[0].id in _LIVE_REPO_ROOT_NAMES
+                    and sub.args[0].id not in temp_roots
+                ):
+                    violations.append(
+                        f"{mod}:{sub.lineno} ({node.name}): unguarded live "
+                        f"`RepoSnapshot.build({sub.args[0].id})` in fast-tier test; "
+                        "move to `test_real_repo_smoke.py`"
+                    )
+    return violations
 
 
 def partition_modules(

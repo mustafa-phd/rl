@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional
 
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.rust_audit import strip_line_comments
@@ -75,12 +75,14 @@ def verify_level05_03_refresh_token_rotation_guard(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject refresh-token rotation snippets that accept forged tokens without checking
     `p != cur` and returning `\"invalid_token\"`."""
     if "used.contains" not in text and "rotate" not in text:
         return
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
         if not is_rust_fence_info(block.info):
             continue
@@ -107,9 +109,11 @@ def verify_256bit_atoms_myth(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject prose claiming `2^256` exceeds the number of atoms in the observable universe."""
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     for line_no, line in strip_fenced_blocks_for_links(text):
         if (
             _TWO_256_RE.search(line)
@@ -130,9 +134,11 @@ def verify_dataloader_new_caching_myth(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Reject prose or non-vulnerable Rust snippets claiming `DataLoader::new` caches results."""
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
 
     for line_no, line in strip_fenced_blocks_for_links(text):
         if (

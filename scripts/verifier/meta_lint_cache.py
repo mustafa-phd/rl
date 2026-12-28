@@ -10,13 +10,25 @@ import pathlib
 import tempfile
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-META_LINT_RULE_VERSION = "meta-lint-v3"
+META_LINT_RULE_VERSION = "meta-lint-v5"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_LOADED_PATHS: Set[str] = set()
 
+_SNAPSHOT_BOUNDARY_FILES = frozenset({
+    "scripts/verifier/snapshot.py",
+    "scripts/verifier/snapshot_helpers.py",
+})
+_DIRECT_PATH_FS_ALLOWLIST = _SNAPSHOT_BOUNDARY_FILES | frozenset({
+    "scripts/verifier/meta_lint_cache.py",
+    "scripts/verifier/rust_audit/close_snapshot_audit.py",
+    "scripts/verifier/rust_audit/rust_comment_span.py",
+})
+_DIRECT_PATH_FS_ATTRS = frozenset({"is_file", "is_dir", "exists", "resolve", "iterdir", "read_text"})
+_SNAPSHOT_RECEIVER_NAMES = frozenset({"snap", "snapshot", "active_snap", "self", "cls"})
 
-def _is_re_compile_call(node: ast.AST) -> bool:
+
+def is_re_compile_call(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -93,7 +105,7 @@ def extract_module_bindings(tree: ast.Module, rel_posix: str) -> Dict[str, Any]:
                 if isinstance(stmt, ast.Assign)
                 else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else [])
             )
-            if _is_re_compile_call(stmt.value):
+            if is_re_compile_call(stmt.value):
                 for name in targets:
                     if name in seen_re:
                         dup_re_errors.append(
@@ -187,19 +199,29 @@ def _extract_const_str(node: ast.AST) -> Optional[str]:
 
 
 def check_direct_filesystem_walk_call(node: ast.Call, rel_posix: str, errors: List[str]) -> None:
-    """Reject direct `.glob()`, `.rglob()`, and `os.walk()` calls outside `scripts/verifier/snapshot.py`."""
-    if rel_posix == "scripts/verifier/snapshot.py" or not isinstance(node.func, ast.Attribute):
+    """Reject direct `.glob()`, `.rglob()`, `os.walk()`, and `Path.{is_file,is_dir,exists,resolve,iterdir,read_text}` calls outside `snapshot.py` and allowlisted temp/build helpers."""
+    if not isinstance(node.func, ast.Attribute):
         return
     attr = node.func.attr
-    if attr in ("glob", "rglob"):
+    if rel_posix not in _SNAPSHOT_BOUNDARY_FILES:
+        if attr in ("glob", "rglob"):
+            errors.append(
+                f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `.{attr}(...)` call outside "
+                "`scripts/verifier/snapshot.py`; use `snapshot_glob_files`, `snapshot_glob_dirs`, or `snapshot_iter_files`"
+            )
+            return
+        if attr == "walk" and isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+            errors.append(
+                f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `os.walk(...)` call outside "
+                "`scripts/verifier/snapshot.py`; use `snapshot_iter_files` or `snapshot_iter_rs_files`"
+            )
+            return
+    if rel_posix not in _DIRECT_PATH_FS_ALLOWLIST and attr in _DIRECT_PATH_FS_ATTRS:
+        if isinstance(node.func.value, ast.Name) and node.func.value.id in _SNAPSHOT_RECEIVER_NAMES:
+            return
         errors.append(
-            f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `.{attr}(...)` call outside "
-            "`scripts/verifier/snapshot.py`; use `snapshot_glob_files`, `snapshot_glob_dirs`, or `snapshot_iter_files`"
-        )
-    elif attr == "walk" and isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
-        errors.append(
-            f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `os.walk(...)` call outside "
-            "`scripts/verifier/snapshot.py`; use `snapshot_iter_files` or `snapshot_iter_rs_files`"
+            f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `.{attr}(...)` filesystem call outside "
+            "`scripts/verifier/snapshot.py`; use `snapshot_{attr}` from `verifier.snapshot`"
         )
 
 
@@ -207,7 +229,7 @@ def extract_re_compile_literals(tree: ast.Module) -> List[List[Any]]:
     """Extract `[pattern, lineno]` pairs for all constant-string `re.compile(...)` calls in `tree`."""
     found: List[List[Any]] = []
     for node in ast.walk(tree):
-        if _is_re_compile_call(node) and node.args:
+        if is_re_compile_call(node) and node.args:
             pat = _extract_const_str(node.args[0])
             if pat is not None:
                 found.append([pat, node.lineno])

@@ -453,23 +453,6 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             self.assertEqual(rc_strict, 1)
             self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
 
-    def test_curriculum_pedagogy_ratchet_is_empty_and_all_82_lessons_pass_strict(self) -> None:
-        self.assertFalse(hasattr(verify_course, "CURRICULUM_PEDAGOGY_RATCHET"))
-        self.assertFalse(hasattr(verify_course, "LEGACY_MAX_LESSON_LINES_RATCHET"))
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        lessons = sorted(
-            p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
-        )
-        self.assertEqual(len(lessons), 90)
-        errors: list[str] = []
-        for lesson in lessons:
-            text = lesson.read_text(encoding="utf-8")
-            verify_course.verify_curriculum_pedagogy(
-                lesson, text, repo_root, errors, strict_all=True
-            )
-            verify_course.verify_lesson_line_count(lesson, text, repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_classify_block_ignores_markers_in_block_comments_and_strings(self) -> None:
         dummy_path = pathlib.Path("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md")
 

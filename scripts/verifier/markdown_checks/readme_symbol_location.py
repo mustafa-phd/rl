@@ -16,10 +16,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.cargo_checks.collect_exercise_crate import extract_candidate_rust_symbols
 from verifier.core import strip_fenced_blocks_for_links
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_glob_dirs, snapshot_iter_files,
-    snapshot_read_text, snapshot_rel_posix, snapshot_resolved_root,
-)
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_glob_dirs, snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, snapshot_resolved_root
 
 
 _FILE_SYMBOL_ATTR_PREFIX_RE = re.compile(
@@ -163,7 +160,7 @@ def _find_owning_exercise_dir(repo_root: pathlib.Path, level_dir_name: str) -> O
     if not m:
         return None
     ex_root = repo_root / "exercises"
-    if not ex_root.is_dir():
+    if not snapshot_is_dir(ex_root):
         return None
     matches = snapshot_glob_dirs(ex_root, f"ex-{m.group(1)}-*")
     return matches[0] if len(matches) == 1 else None
@@ -179,11 +176,11 @@ def _resolve_attributed_rs_path(
     """Resolve a `.rs` file path from a level `README.md` to an on-disk `src/` file."""
     cleaned = raw_path.strip().split("#", 1)[0]
     if cleaned.startswith(("../", "./")):
-        candidate = (readme_dir / cleaned).resolve()
+        candidate = snapshot_resolve(readme_dir / cleaned)
     elif cleaned.startswith(tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS)):
-        candidate = (repo_root / cleaned).resolve()
+        candidate = snapshot_resolve(repo_root / cleaned)
     elif cleaned.startswith("src/") and owning_ex_dir is not None:
-        candidate = (owning_ex_dir / cleaned).resolve()
+        candidate = snapshot_resolve(owning_ex_dir / cleaned)
     else:
         return None
 
@@ -191,7 +188,7 @@ def _resolve_attributed_rs_path(
         rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(candidate, resolved_root)).parts
     except ValueError:
         return None
-    if not candidate.is_file() or "src" not in rel_parts or "tests" in rel_parts:
+    if not snapshot_is_file(candidate) or "src" not in rel_parts or "tests" in rel_parts:
         return None
     return candidate
 
@@ -210,11 +207,11 @@ def _find_actual_defining_sibling(
     if len(rel_parts) < 3 or rel_parts[0] not in RUST_WORKSPACE_ROOTS:
         return None
     src_dir = resolved_root / rel_parts[0] / rel_parts[1] / "src"
-    if not src_dir.is_dir():
+    if not snapshot_is_dir(src_dir):
         return None
 
     for cand_raw in snapshot_iter_files(src_dir, suffix=".rs", exclude_dirs=frozenset({"tests"})):
-        cand = cand_raw.resolve()
+        cand = snapshot_resolve(cand_raw)
         if cand == rs_path:
             continue
         if _symbol_defined_in_file(sym, _get_file_defined_symbols(cand, cache)):
@@ -232,17 +229,17 @@ def verify_level_readme_symbol_locations(
     file_cache: Dict[pathlib.Path, _SymbolSets] = {}
 
     readme_targets: List[Tuple[pathlib.Path, Optional[pathlib.Path]]] = []
-    for entry in sorted(repo_root.iterdir()):
-        if entry.is_dir() and is_course_track_dir(entry.name):
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        if snapshot_is_dir(entry) and is_course_track_dir(entry.name):
             readme = entry / "README.md"
-            if readme.is_file():
+            if snapshot_is_file(readme):
                 readme_targets.append((readme, _find_owning_exercise_dir(repo_root, entry.name)))
     capstones_dir = repo_root / "capstones"
-    if capstones_dir.is_dir():
-        for cap_dir in sorted(capstones_dir.iterdir()):
-            if cap_dir.is_dir():
+    if snapshot_is_dir(capstones_dir):
+        for cap_dir in sorted(snapshot_iterdir(capstones_dir)):
+            if snapshot_is_dir(cap_dir):
                 cap_readme = cap_dir / "README.md"
-                if cap_readme.is_file():
+                if snapshot_is_file(cap_readme):
                     readme_targets.append((cap_readme, cap_dir))
 
     for readme, owning_ex_dir in readme_targets:

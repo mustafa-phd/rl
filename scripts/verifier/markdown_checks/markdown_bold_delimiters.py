@@ -24,7 +24,7 @@ from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments,
 from .lesson_readme_backlink import _append_lesson_safety_finding
 from .source_urls import verify_source_urls
 from .blockquote_length import _is_commonmark_punctuation, _is_commonmark_whitespace
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
 
 
 def verify_markdown_bold_delimiters(
@@ -32,6 +32,8 @@ def verify_markdown_bold_delimiters(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
     """Detect glued bold delimiters that cannot open strong emphasis under CommonMark 0.31.2 §6.2.
 
@@ -40,7 +42,7 @@ def verify_markdown_bold_delimiters(
     whitespace or punctuation. Gluing a letter directly before `**` (e.g. Arabic `و**`
     before `` `code` ``) prevents strong emphasis from opening and renders literal `**`.
     """
-    rel = snapshot_rel_posix(file_path, repo_root)
+    rel = (rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     for line_no, line in strip_fenced_blocks_for_links(text):
         n = len(line)
         i = 0
@@ -122,8 +124,10 @@ def verify_len_structure(
     errors: List[str],
     strict_source_urls: bool = False,
     source_url_levels: Optional[Set[str]] = None,
+    *,
+    rel_posix: Optional[str] = None,
 ) -> None:
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
+    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
@@ -199,7 +203,7 @@ def verify_lesson_line_count(
     """Flag single lesson files that exceed the bounded line-count ceiling without splitting."""
     if max_lines <= 0:
         return
-    rel = snapshot_rel_posix(md_file, repo_root)
+    rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
     if rel.endswith("/README.md") or not LEVEL_DIR_NUM_RE.match(rel):
         return
     line_count = len(text.splitlines())

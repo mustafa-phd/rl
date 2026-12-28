@@ -12,7 +12,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
 from .from_request_parts import (
@@ -291,8 +291,8 @@ def verify_canonical_encoder_no_panics(
         examples_dir / "level-09-crypto-pqc",
         examples_dir / "token-primitives",
     )
-    if not (examples_dir / "Cargo.toml").is_file() and not any(
-        p.is_dir() for p in tracked_crate_roots
+    if not snapshot_is_file(examples_dir / "Cargo.toml") and not any(
+        snapshot_is_dir(p) for p in tracked_crate_roots
     ):
         return
 
@@ -301,7 +301,7 @@ def verify_canonical_encoder_no_panics(
 
     for rel_posix in _CANONICAL_ENCODER_FILES:
         rs_file = repo_root / rel_posix
-        if not rs_file.is_file():
+        if not snapshot_is_file(rs_file):
             errors.append(
                 f"{rel_posix}: canonical-encoder-no-panic lint: tracked canonical module is missing"
             )
@@ -311,7 +311,7 @@ def verify_canonical_encoder_no_panics(
 
     for rel_dir in _CANONICAL_NO_PANIC_CRATE_SRC_DIRS:
         src_dir = repo_root / rel_dir
-        if not src_dir.is_dir():
+        if not snapshot_is_dir(src_dir):
             errors.append(
                 f"{rel_dir}: canonical-encoder-no-panic lint: required crate source directory is missing"
             )
@@ -381,7 +381,7 @@ def verify_durable_persistent_honesty(
     `// verify: in-memory-test-double` on the line above or in the file header.
     """
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    if not snapshot_is_dir(examples_dir):
         return
 
     crate_disk_cache: Dict[pathlib.Path, bool] = {}
@@ -390,7 +390,7 @@ def verify_durable_persistent_honesty(
         cur = rs_file.parent
         crate_dir = rs_file.parent
         while cur != repo_root and cur.parent != cur:
-            if (cur / "Cargo.toml").is_file():
+            if snapshot_is_file(cur / "Cargo.toml"):
                 crate_dir = cur
                 break
             cur = cur.parent
@@ -398,10 +398,10 @@ def verify_durable_persistent_honesty(
         if cached is not None:
             return cached
         src_dir = crate_dir / "src"
-        search_root = src_dir if src_dir.is_dir() else crate_dir
+        search_root = src_dir if snapshot_is_dir(src_dir) else crate_dir
         found = False
         for sibling in snapshot_iter_rs_files(search_root):
-            if not sibling.is_file():
+            if not snapshot_is_file(sibling):
                 continue
             sib_raw = snapshot_read_text(sibling)
             sib_masked = lex_rust2024_via_audit(sib_raw).masked_code
@@ -412,10 +412,10 @@ def verify_durable_persistent_honesty(
         crate_disk_cache[crate_dir] = found
         return found
 
-    for rs_file in snapshot_iter_rs_files(examples_dir):
-        if not rs_file.is_file():
+    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(examples_dir, repo_root):
+        if not snapshot_is_file(rs_file):
             continue
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+        rel = pathlib.PurePosixPath(_rel_rs_file)
         if any(part in ("target", ".git", "tests") for part in rel.parts):
             continue
         raw = snapshot_read_text(rs_file)
@@ -491,7 +491,7 @@ def verify_level09_security_parity(
     ):
         return
 
-    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_posix = block.rel_posix or snapshot_rel_posix(block.file_path, repo_root)
     if rel_posix not in (_L09_VM_LESSON_REL, _L09_AEAD_LESSON_REL):
         return
 

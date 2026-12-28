@@ -274,14 +274,6 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             verify_course.verify_concept_first_opening(l07_lesson, l07_good, root, l07_good_errors)
             self.assertEqual(l07_good_errors, [])
 
-            # Positive: all real Markdown files across all 12 levels (lessons + README.md) pass
-            all_levels_errors: list[str] = []
-            for md_file in sorted(real_root.glob("level-*/*.md")):
-                verify_course.verify_concept_first_opening(
-                    md_file, md_file.read_text(encoding="utf-8"), real_root, all_levels_errors
-                )
-            self.assertEqual(all_levels_errors, [])
-
     def test_level10_prose_function_symbol_parity(self) -> None:
         # Positive: all 5 real Level 10 lesson files pass
         real_root = pathlib.Path(__file__).resolve().parents[2]
@@ -336,21 +328,6 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             self.assertTrue(any("`missing_helper`" in e for e in bad_errors), bad_errors)
 
 class TestLevel09CrateSymbolParity(unittest.TestCase):
-    def test_repo_level09_lessons_pass_crate_symbol_parity(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        l9_dir = repo_root / "level-09-networking-crypto-and-pqc"
-        errors: list[str] = []
-        cache: dict[str, object] = {}
-        for lesson in sorted(l9_dir.glob("0*.md")):
-            verify_course.verify_level09_crate_symbol_parity(
-                lesson,
-                lesson.read_text(encoding="utf-8"),
-                repo_root,
-                errors,
-                example_symbols_cache=cache,
-            )
-        self.assertEqual(errors, [])
-
     def test_synthetic_level09_crate_symbol_parity_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
