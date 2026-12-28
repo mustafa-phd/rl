@@ -12,7 +12,8 @@ use ex_20_network_edge::ip_link::{
     is_rfc6598_cgnat, parse_icmp_frag_needed_mtu, parse_icmpv6_packet_too_big_mtu,
 };
 use ex_20_network_edge::routing_dns_edge::{
-    Asn, BgpCandidate, CacheAction, RpkiStatus, evaluate_cdn_cache_action, select_bgp_best_route,
+    Asn, BgpCandidate, CacheAction, EdgeProtocolError, RpkiStatus, decode_dns_name_bounded,
+    evaluate_cdn_cache_action, select_bgp_best_route,
 };
 use ex_20_network_edge::rpc_mqtt::{
     RpcMqttDrillError, decode_proto_varint, mqtt_topic_matches, validate_xmlrpc_no_xxe,
@@ -22,10 +23,11 @@ use ex_20_network_edge::tls_pqc_tunnels::{
     check_tls13_downgrade_sentinel, compute_tunnel_inner_mtu, lookup_wireguard_peer,
 };
 use ex_20_network_edge::transport::{
-    TransportDrillError, check_udp_amplification, parse_quic_varint,
+    TransportDrillError, admit_quic_zero_rtt, check_udp_amplification, parse_quic_varint,
 };
 use ex_20_network_edge::zero_trust_security::{
-    EgressRule, allow_gateway_egress, evaluate_stateful_egress,
+    EgressRule, ZeroTrustDrillError, allow_gateway_egress, evaluate_stateful_egress,
+    score_waf_anomaly,
 };
 use rl_alloc_counter::CountingAllocator;
 
@@ -140,6 +142,52 @@ fn check_ip_link_and_routing_budgets() {
         }),
         CacheAction::ServeFresh
     );
+
+    let loop_pkt = [0xC0u8, 0x00];
+    assert_eq!(
+        ALLOC.assert_zero_allocs("decode_dns_name_bounded_loop", || {
+            decode_dns_name_bounded(&loop_pkt, 0, 4)
+        }),
+        Err(EdgeProtocolError::CompressionLoop)
+    );
+    let truncated_pkt = [5u8, b'a', b'b'];
+    assert_eq!(
+        ALLOC.assert_zero_allocs("decode_dns_name_bounded_truncated", || {
+            decode_dns_name_bounded(&truncated_pkt, 0, 4)
+        }),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    let mut long_label_pkt = [b'a'; 66];
+    long_label_pkt[0] = 64;
+    long_label_pkt[65] = 0;
+    assert_eq!(
+        ALLOC.assert_zero_allocs("decode_dns_name_bounded_too_long", || {
+            decode_dns_name_bounded(&long_label_pkt, 0, 4)
+        }),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+}
+
+fn check_quic_zero_rtt_budget() {
+    let mut seen_nonces = Vec::with_capacity(4);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("admit_quic_zero_rtt_reject_non_idempotent", || {
+            admit_quic_zero_rtt(false, 10, &mut seen_nonces)
+        }),
+        Err(TransportDrillError::ZeroRttRejected)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("admit_quic_zero_rtt_allow_prereserved", || {
+            admit_quic_zero_rtt(true, 10, &mut seen_nonces)
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("admit_quic_zero_rtt_reject_replay", || {
+            admit_quic_zero_rtt(true, 10, &mut seen_nonces)
+        }),
+        Err(TransportDrillError::ZeroRttRejected)
+    );
 }
 
 fn check_transport_http_tls_budgets() {
@@ -172,6 +220,8 @@ fn check_transport_http_tls_budgets() {
         }),
         Err(TransportDrillError::MtuExceeded)
     );
+
+    check_quic_zero_rtt_budget();
 
     assert_eq!(
         ALLOC.assert_zero_allocs("validate_http1_framing_ok", || {
@@ -301,6 +351,31 @@ fn check_security_rpc_cloud_budgets() {
     assert!(!ALLOC.assert_zero_allocs("allow_gateway_egress_deny", || {
         allow_gateway_egress("sub.evil.example.", 443, &["evil.example"])
     }));
+
+    assert_eq!(
+        ALLOC.assert_zero_allocs("score_waf_anomaly_clean", || {
+            score_waf_anomaly("/api/v1/items", 256)
+        }),
+        Ok(0)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("score_waf_anomaly_traversal", || {
+            score_waf_anomaly("/files/../etc/passwd", 256)
+        }),
+        Ok(5)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("score_waf_anomaly_too_large", || {
+            score_waf_anomaly("abcdef", 4)
+        }),
+        Err(ZeroTrustDrillError::PayloadTooLarge)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("score_waf_anomaly_malformed", || {
+            score_waf_anomaly("/a%00.png", 256)
+        }),
+        Err(ZeroTrustDrillError::MalformedEncoding)
+    );
 
     assert_eq!(
         ALLOC.assert_zero_allocs("validate_xmlrpc_no_xxe_ok", || {

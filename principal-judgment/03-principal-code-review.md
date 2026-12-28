@@ -159,24 +159,45 @@ pub fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [Doc], id: u6
 ```rust
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
-fn fetch(tok: &[u8; 32], id: u64) -> Result<&'static str, &'static str> {
-    let (ok, t) = [(1, [1; 32]), (2, [2; 32])].iter().fold((Choice::from(0u8), 0u64),
-        |(ok, c), &(o, ref m)| (ok | tok.ct_eq(m), u64::conditional_select(&c, &o, tok.ct_eq(m))));
-    if !bool::from(ok) {
+
+fn fetch(
+    credentials: &[(u64, [u8; 32])],
+    documents: &[(u64, u64, &'static str)],
+    token: &[u8; 32],
+    doc_id: u64,
+) -> Result<&'static str, &'static str> {
+    let (matched, tenant_id) = credentials.iter().fold(
+        (Choice::from(0u8), 0u64),
+        |(found, current_tenant), &(owner_id, ref expected_token)| {
+            let is_match = token.ct_eq(expected_token);
+            (found | is_match, u64::conditional_select(&current_tenant, &owner_id, is_match))
+        },
+    );
+    if !bool::from(matched) {
         return Err("invalid_token");
     }
-    let docs = [(10, 1, "a-plan"), (20, 2, "b-payroll")];
-    docs.iter().find(|&&(doc, o, _)| doc == id && o == t).map(|&(_, _, b)| b).ok_or("not_found")
+    documents
+        .iter()
+        .find(|&&(id, owner_id, _)| id == doc_id && owner_id == tenant_id)
+        .map(|&(_, _, body)| body)
+        .ok_or("not_found")
 }
-#[test] fn rejects_cross_tenant_idor() {
-    let got = [fetch(&[1; 32], 20), fetch(&[1; 32], 10), fetch(&[9; 32], 10)];
-    assert_eq!(got, [Err("not_found"), Ok("a-plan"), Err("invalid_token")]);
+
+#[test]
+fn rejects_cross_tenant_idor() {
+    let credentials = [(1, [1; 32]), (2, [2; 32])];
+    let documents = [(10, 1, "a-plan"), (20, 2, "b-payroll")];
+    let results = [
+        fetch(&credentials, &documents, &[1; 32], 20),
+        fetch(&credentials, &documents, &[1; 32], 10),
+        fetch(&credentials, &documents, &[9; 32], 10),
+    ];
+    assert_eq!(results, [Err("not_found"), Ok("a-plan"), Err("invalid_token")]);
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يثبت الاختبار `rejects_cross_tenant_idor` أن بصمة المستأجر `1` (`[1; 32]`) تُرفض بـ `Err("not_found")` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند.
-2. يتحقق الاختبار في الوقت نفسه من أن المستأجر `1` يصل إلى مستنده (`10` ← `Ok("a-plan")`) وأن أي بصمة مزوّرة (`[9; 32]`) تُرفض بعد مسح كامل ثابت الزمن عبر `subtle::ConstantTimeEq` بـ `Err("invalid_token")`.
+**لماذا يمنع هذا الاختبار عودة ثغرة `IDOR`؟**
+يثبت الاختبار `rejects_cross_tenant_idor` أن بصمة المستأجر `1` (`[1; 32]`) تُرفض بـ `Err("not_found")` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند؛ كما يتحقق من وصول المستأجر `1` إلى مستنده (`10` ← `Ok("a-plan")`) ورفض أي بصمة مزوّرة (`[9; 32]`) بعد مسح كامل ثابت الزمن عبر `subtle::ConstantTimeEq` بـ `Err("invalid_token")`.
 
 ---
 

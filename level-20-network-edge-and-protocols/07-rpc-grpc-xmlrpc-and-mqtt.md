@@ -40,18 +40,19 @@ fn main() {
 **أين ينكسر التشبيه:** للتعامل مع الفشل الجزئي تحتاج كل مكالمة `RPC` إلى ثلاثة عناصر إلزامية: **مهلة زمنية (`Timeout`)**، و**سياسة إعادة محاولة (`Retry`)** محدودة، و**مفتاح عدم تكرار (`Idempotency Key`)** حتى لا يُخصم المبلغ مرتين عند إعادة الإرسال.
 
 ```rust
-let status_unavailable = true;
-let has_idempotency_key = true;
-let remaining_ms = 450u64;
-let safe_retry = status_unavailable && has_idempotency_key && remaining_ms > 0;
-println!("safe_retry={safe_retry}");
-// safe_retry=true
+fn should_retry_rpc(is_transient: bool, idempotency_key: Option<&str>, remaining_ms: u64) -> bool {
+    is_transient && idempotency_key.is_some_and(|k| !k.is_empty()) && remaining_ms > 0
+}
+
+let safe = should_retry_rpc(true, Some("pay-req-901"), 450);
+let unsafe_no_key = should_retry_rpc(true, None, 450);
+let expired = should_retry_rpc(true, Some("pay-req-901"), 0);
+println!("safe={safe} no_key={unsafe_no_key} expired={expired}");
+// safe=true no_key=false expired=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. لا يُعاد إرسال الطلب إلا عند خطأ عابر مثل `Unavailable` وليس عند خطأ منطقي مثل `PermissionDenied`.
-2. وجود مفتاح عدم تكرار مع بقاء ميزانية زمنية (`remaining_ms > 0`) يجعل إعادة المحاولة آمنة.
-3. ينفّذ [`GrpcEnvelope`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حساب الميزانية المتبقية وقرار إعادة المحاولة الآمن.
+**لماذا نشترط العناصر الثلاثة معًا قبل إعادة المحاولة؟**
+إعادة الإرسال تكون آمنة فقط عند اجتماع ثلاثة شروط: خطأ عابر مثل `Unavailable` (لا خطأ منطقي مثل `PermissionDenied`)، ومفتاح عدم تكرار غير فارغ يمنع مضاعفة الأثر الجانبي، وبقاء ميزانية زمنية (`remaining_ms > 0`). وينفّذ [`GrpcEnvelope`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حساب الميزانية المتبقية وقرار إعادة المحاولة الآمن.
 
 ---
 
@@ -91,7 +92,7 @@ println!("ok={} deep={}", xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within
 
 **التشبيه:** `gRPC` يشبه خط سكة حديد متعدد المسارات (`HTTP/2`) يحمل حاويات قياسية مضغوطة (`Protobuf`) ولكل حاوية بطاقة زمنية تُلغي الرحلة تلقائيًا إذا تأخرت عن الموعد المحدد (**نشر الموعد النهائي — `Deadline Propagation`**).
 
-**أين ينكسر التشبيه:** يدعم `gRPC` أربعة أنماط: **الأحادي (`Unary`)**، و**بث الخادم (`Server Streaming`)**، و**بث العميل (`Client Streaming`)**، و**البث ثنائي الاتجاه (`Bidirectional Streaming`)**، مع **التحكم في التدفق (`Flow Control`)** على مستوى `HTTP/2` وتمرير ترويسة `grpc-timeout` ورموز الحالة القياسية (`Ok`، `DeadlineExceeded`، `Unavailable`).
+**أين ينكسر التشبيه:** يدعم `gRPC` أربعة أنماط: **الأحادي (`Unary`)**، و**بث الخادم (`Server Streaming`)**، و**بث العميل (`Client Streaming`)**، و**البث ثنائي الاتجاه (`Bidirectional Streaming`)**، مع **التحكم في التدفق (`Flow Control`)** على مستوى `HTTP/2` وتمرير **ترويسة مهلة الاستدعاء (`grpc-timeout`)** ورموز الحالة القياسية (`Ok`، `DeadlineExceeded`، `Unavailable`).
 
 ```rust
 let field_number = 2u64;
@@ -257,6 +258,9 @@ fn can_retry_buggy(transient_err: bool, _idempotency_key: Option<&str>) -> bool 
 let retried_payment = can_retry_buggy(true, None);
 assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دفع دون مفتاح عدم تكرار!");
 ```
+
+**لماذا فشل هذا الكود؟**
+اكتفت الدالة بفحص كون الخطأ عابرًا (`transient_err`) وتجاهلت غياب `_idempotency_key` (`None`). في حالة الفشل الجزئي قد يكون الخادم قد خصم المبلغ بالفعل قبل انقطاع الرد، فتؤدي إعادة المحاولة بلا مفتاح عدم تكرار إلى خصم مزدوج؛ لذا يجب رفض إعادة المحاولة لأي عملية مغيّرة للحالة ما لم يتوفّر مفتاح عدم تكرار صالح.
 
 ---
 

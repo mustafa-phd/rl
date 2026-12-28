@@ -31,34 +31,40 @@ fn main() {
 
 ## 1. `HTTP/1.1`: التأطير النصي، `Keep-Alive`، وتهريب `CL.TE`/`TE.CL`
 
-**المشكلة:** كيف يمنع محلّل `HTTP/1.1` فوق بروتوكول التحكم في النقل (`TCP`) مع `Keep-Alive` هجمات **تهريب `CL.TE`/`TE.CL`** عندما يحمل طلب واحد `Content-Length` و`Transfer-Encoding` معًا أو يكرّر `Content-Length` بقيمتين مختلفتين؟
+**المشكلة:** كيف يمنع محلّل `HTTP/1.1` فوق بروتوكول التحكم في النقل (`TCP`) مع **إبقاء الاتصال مفتوحًا (`Keep-Alive`)** هجمات **تهريب `CL.TE`/`TE.CL`** عندما يحمل طلب واحد `Content-Length` و`Transfer-Encoding` معًا أو يكرّر `Content-Length` بقيمتين مختلفتين؟
 
 **التشبيه:** مثل طابور محاسبة واحد يحمل فيه زبون طردًا عليه ملصقان متناقضان للوزن؛ فيحسب الكاشير الأول الطرد وفق الملصق العلوي ويحسب الثاني وفق السفلي، فتختلط بضاعة زبونين.
 
 **أين ينكسر التشبيه:** يأمر معيار `RFC 9112` §6.3 برفض أي طلب يجمع بين الترويستين أو يحمل قيم `Content-Length` غير رقمية أو متناقضة فورًا برمز `400 Bad Request` وإغلاق الاتصال بدل التخمين.
 
 ```rust
-fn single_cl(values: &[&str]) -> Option<u64> {
-    let mut parsed = None;
-    for v in values {
-        let s = v.trim();
-        let ok = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let n = ok.then(|| s.parse::<u64>().ok()).flatten()?;
-        if parsed.is_some_and(|prev| prev != n) {
+fn single_content_length(values: &[&str]) -> Option<u64> {
+    let mut parsed_len = None;
+    for raw_value in values {
+        // RFC 9110 §5.6.3: المسافات الاختيارية (OWS) هي مسافة SP أو Tab فقط
+        let trimmed = raw_value.trim_matches([' ', '\t']);
+        let is_ascii_digits = !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit());
+        let len = is_ascii_digits.then(|| trimmed.parse::<u64>().ok()).flatten()?;
+        if parsed_len.is_some_and(|prev| prev != len) {
             return None;
         }
-        parsed = Some(n);
+        parsed_len = Some(len);
     }
-    parsed
+    parsed_len
 }
-println!("ok={:?} plus={:?}", single_cl(&["42", "42"]), single_cl(&["+42"]));
-// ok=Some(42) plus=None
+println!(
+    "ok={:?} plus={:?} vtab={:?}",
+    single_content_length(&[" 42\t", "42"]),
+    single_content_length(&["+42"]),
+    single_content_length(&["\x0B42"])
+);
+// ok=Some(42) plus=None vtab=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفرض `single_cl` قاعدة `RFC 9110` §8.6 (`1*DIGIT`) برفض السلسلة الفارغة وأي بايت ليس رقمًا عشريًا مثل `"+42"`.
-2. إذا تكرّرت الترويسة بقيمتين مختلفتين تُعيد `None` فورًا لرفض الطلب بـ `400 Bad Request`.
-3. يعيد التنفيذ المرجعي في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) أخطاء `HttpEdgeError` من نوع `Copy` بصفر تخصيص على مسار الرفض.
+**لماذا نستخدم `trim_matches([' ', '\t'])` بدل `trim()`؟**
+دالة `str::trim()` تزيل كل مسافات Unicode بما فيها `\x0B` و`\r` و`\n`، بينما يسمح معيار `RFC 9110` §5.6.3 بمسافات `OWS` (`SP` و`HTAB` فقط) حول قيمة الترويسة؛ وتطبيع المسافات بصرامة مع فرض قاعدة `1*DIGIT` ورفض القيم المتناقضة يغلق تباين المحلّلات.
+
+يعيد التنفيذ المرجعي في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) أخطاء `HttpEdgeError` من نوع `Copy` بصفر تخصيص على مسار الرفض.
 
 ---
 
@@ -100,17 +106,21 @@ println!("resets={resets} goaway={goaway}");
 **أين ينكسر التشبيه:** يعمل `HTTP/3` (`RFC 9114`) فوق `QUIC` ويستبدل `HPACK` بـ **ضغط ترويسات `HTTP/3` (`QPACK`)** الذي يتعامل مع وصول التدفقات بغير ترتيب دون تعطيل تدفق بسبب فقدان حزمة في تدفق آخر.
 
 ```rust
-let stream_a_blocked_on_loss = false;
-let stream_b_delivered = true;
-let uses_qpack = true;
-println!("h3_isolated={} qpack={uses_qpack}", !stream_a_blocked_on_loss && stream_b_delivered);
-// h3_isolated=true qpack=true
+fn ready_h3_streams(stream_states: &[(u64, bool, bool)]) -> usize {
+    // كل عنصر: (معرّف التدفق، هل ينتظر إعادة إرسال؟، هل ترويسات QPACK جاهزة؟)
+    stream_states
+        .iter()
+        .filter(|(_, waiting_retransmit, qpack_ready)| !*waiting_retransmit && *qpack_ready)
+        .count()
+}
+
+let streams = [(0, true, true), (4, false, true), (8, false, false)];
+println!("h3_ready_streams={}", ready_h3_streams(&streams));
+// h3_ready_streams=1
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعزل `HTTP/3` كل تدفق فوق تدفق `QUIC` مستقل فلا يوقف فقدان حزمة بقية الطلبات.
-2. يفصل `QPACK` تحديثات جدول الضغط الديناميكي عن تدفقات الطلبات لتجنّب تعليق الترويسات.
-3. يظل الخادم يدعم `HTTP/2` كمسار تراجع تلقائي للشبكات التي تحجب منفذ **بروتوكول حزم البيانات الخفيف (`UDP`)** `443`.
+**لماذا يعمل `HTTP/3` دون تعليق متبادل؟**
+انتظار التدفق `0` لإعادة الإرسال لا يمنع التدفق `4` من التسليم الفوري لأن كل تدفق معزول فوق `QUIC`، بينما يتوقف التدفق `8` مؤقتًا فقط إذا اعتمد على مدخل ديناميكي في `QPACK` لم يصل بعد. ويظل الخادم يدعم `HTTP/2` كمسار تراجع تلقائي للشبكات التي تحجب منفذ **بروتوكول حزم البيانات الخفيف (`UDP`)** `443`.
 
 ---
 
@@ -152,16 +162,20 @@ println!("strip_auth={attacker_req} strip_keep_alive={benign_hop}");
 **أين ينكسر التشبيه:** يمنحك `L4` سعة هائلة وكمونًا أدنى، لكنه لا يستطيع التوجيه حسب المسار (`/api` مقابل `/static`) ولا صدّ تهريب `HTTP`؛ لذا تجمع البنى الكبيرة بين طبقة `L4` خارجية تليها طبقة `L7` ذكية.
 
 ```rust
-let l7_can_route_by_path = true;
-let l4_dsr_bypasses_return_hop = true;
-println!("l7_path={l7_can_route_by_path} l4_dsr={l4_dsr_bypasses_return_hop}");
-// l7_path=true l4_dsr=true
+fn route_l4_bucket(src_port: u16, backends: usize) -> usize {
+    usize::from(src_port) % backends
+}
+
+fn route_l7_pool(path: &str) -> &'static str {
+    if path.starts_with("/api/") { "api-pool" } else { "static-pool" }
+}
+
+println!("l4_node={} l7_pool={}", route_l4_bucket(51_420, 4), route_l7_pool("/api/v1/orders"));
+// l4_node=0 l7_pool=api-pool
 ```
 
-**شرح خطوةً بخطوة:**
-1. يتيح `L7` فحص المسار والمضيف وإعادة المحاولة الذكية لطلبات `HTTP` المتكافئة.
-2. يزيل وضع `DSR` في `L4` عنق زجاجة حركة العودة الضخمة (مثل بث الفيديو) عن موازن الأحمال.
-3. يُستخدم الاثنان معًا في الحواف العالمية: `L4/Anycast` للاستقبال الأولي ثم `L7` للمنطق التطبيقي.
+**لماذا تجمع الحواف العالمية بين الطبقتين؟**
+يوجّه `L4` الحزمة بسرعة خط الشبكة بالاعتماد على رباعية الاتصال فقط (ويزيل وضع `DSR` عنق زجاجة حركة العودة الضخمة مثل بث الفيديو)، بينما يقرأ `L7` المسار والترويسات للتوجيه الذكي نحو التجمّع المناسب (`/api/` إلى `api-pool`) وصدّ تهريب `HTTP`.
 
 ---
 
@@ -249,6 +263,9 @@ let resolved = client_ip_buggy("203.0.113.9", "127.0.0.1", false);
 assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل غير موثوق!");
 ```
 
+**لماذا فشل هذا الكود؟**
+تجاهلت الدالة علم `_trusted` وقرأت القيمة المزوّرة `127.0.0.1` التي حقنها العميل مباشرةً في `X-Forwarded-For` بدل الاعتماد على عنوان النظير المتصل فعليًا (`203.0.113.9`). لا يجوز قبول `X-Forwarded-For` إلا عندما يأتي الاتصال من وسيط عكسي يقع ضمن قائمة عناوين **التوجيه بين النطاقات بلا فئات (`CIDR`)** الموثوقة، مع قراءة السلسلة من اليمين إلى اليسار وتجاوز قفزات الوسطاء الموثوقين فقط.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -257,7 +274,7 @@ assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل 
 
 ## خطأ شائع
 
-إضافة ترويسة `X-Forwarded-For` على طبقة التطبيق بقراءة **أول** عنوان من اليسار (`split(',').next()`)، بينما يضع المهاجم عنوانه المزوّر في أقصى اليسار ويكون العنوان الحقيقي في أقصى اليمين بعد آخر وسيط موثوق.
+قراءة ترويسة `X-Forwarded-For` على طبقة التطبيق بأخذ **أول** عنوان من اليسار (`split(',').next()`)؛ فالمهاجم يستطيع حقن أي عنوان مزوّر في أقصى اليسار، بينما يُستخرج عنوان العميل الحقيقي بقراءة السلسلة من اليمين إلى اليسار وتجاوز عناوين الوسطاء الموثوقين فقط.
 
 ## توقّع النتيجة
 
