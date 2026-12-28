@@ -115,17 +115,19 @@ fn hot_path_release_timing_probe() {
     let s3_elapsed = t0.elapsed();
     assert_eq!(s3.latest_version("hot/key").unwrap().version_id, 8_000);
 
-    // 2) EdgeQueue ack/nack: 8_000 messages leased then acked in reverse order
+    // 2) EdgeQueue lease_next + ack: 8_000 messages leased then acked in reverse order
     let n_queue = 8_000usize;
     let mut q = EdgeQueue::with_limits(n_queue, 2, 10_000, 64, n_queue);
     let mut leased = Vec::with_capacity(n_queue);
     for i in 0..n_queue {
         let _ = q.enqueue(&format!("msg-{i}"), vec![1, 2, 3], 0).unwrap();
     }
+    let t_lease = Instant::now();
     for _ in 0..n_queue {
         let m = q.lease_next(0).unwrap();
         leased.push((m.id, m.lease_token));
     }
+    let queue_lease_elapsed = t_lease.elapsed();
     let t1 = Instant::now();
     for (id, tok) in leased.into_iter().rev() {
         q.ack(id, tok, 1).unwrap();
@@ -155,9 +157,64 @@ fn hot_path_release_timing_probe() {
     assert!(dhcp.active_lease(&clients2[0], 100).is_some());
 
     eprintln!(
-        "TIMING_PROBE: s3_put_evict_8k={:?} queue_ack_8k={:?} dhcp_alloc_3k={:?}",
-        s3_elapsed, queue_elapsed, dhcp_elapsed
+        "TIMING_PROBE: s3_put_evict_8k={:?} queue_lease_8k={:?} queue_ack_8k={:?} dhcp_alloc_3k={:?}",
+        s3_elapsed, queue_lease_elapsed, queue_elapsed, dhcp_elapsed
     );
+}
+
+#[test]
+fn edge_queue_heap_lease_ordering_expiry_nack_and_dlq() {
+    let mut q = EdgeQueue::with_limits(8, 2, 10, 4, 16);
+    // Enqueue with staggered and equal visible_at timestamps
+    let id1 = q.enqueue("m1", b"a".to_vec(), 5).unwrap().unwrap();
+    let id2 = q.enqueue("m2", b"b".to_vec(), 5).unwrap().unwrap();
+    let id3 = q.enqueue("m3", b"c".to_vec(), 12).unwrap().unwrap();
+
+    // Before t=5 nothing is visible
+    assert!(q.lease_next(4).is_none());
+
+    // Equal visible_at preserves FIFO by id (id1 then id2); id3 is not yet visible
+    let l1 = q.lease_next(5).unwrap();
+    let t1 = l1.lease_token;
+    assert_eq!((l1.id, l1.attempts, l1.visible_at), (id1, 1, 15));
+
+    let l2 = q.lease_next(5).unwrap();
+    let t2 = l2.lease_token;
+    assert_eq!((l2.id, l2.attempts, l2.visible_at), (id2, 1, 15));
+    assert!(q.lease_next(5).is_none());
+
+    // Nack id2 at t=8 -> immediately re-leasable at t=8 (attempt 2, visible_at=18)
+    assert_eq!(q.nack(id2, t2, 8), Ok(false));
+    let l2_retry = q.lease_next(8).unwrap();
+    let t2_retry = l2_retry.lease_token;
+    assert_eq!(
+        (l2_retry.id, l2_retry.attempts, l2_retry.visible_at),
+        (id2, 2, 18)
+    );
+    // Nack on final attempt routes directly to DLQ
+    assert_eq!(q.nack(id2, t2_retry, 9), Ok(true));
+    assert_eq!(q.dlq().len(), 1);
+    assert_eq!(q.dlq()[0].id, id2);
+
+    // At t=12, id3 becomes visible while id1 is still leased until t=15
+    let l3 = q.lease_next(12).unwrap();
+    let t3 = l3.lease_token;
+    assert_eq!((l3.id, l3.attempts), (id3, 1));
+    assert_eq!(q.ack(id3, t3, 13), Ok(()));
+
+    // At t=15, id1 lease expires -> re-leased with attempt 2 (and stale id2 heap entry skipped)
+    assert!(q.lease_next(14).is_none());
+    let l1_expired = q.lease_next(15).unwrap();
+    assert_eq!(
+        (l1_expired.id, l1_expired.attempts, l1_expired.visible_at),
+        (id1, 2, 25)
+    );
+    assert_ne!(l1_expired.lease_token, t1);
+
+    // At t=25, id1 expires again having reached max_attempts (2) -> routed to DLQ
+    assert!(q.lease_next(25).is_none());
+    assert_eq!(q.dlq().len(), 2);
+    assert_eq!(q.dlq()[1].id, id1);
 }
 
 #[test]

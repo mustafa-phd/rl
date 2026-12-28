@@ -2,7 +2,8 @@
 //! وتخزين الكائنات (`S3 Object Storage` + توقيع `SigV4` المسبق).
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
@@ -116,7 +117,7 @@ pub struct EdgeQueue {
     next_lease_token: u64,
     ack_seq: u64,
     messages: HashMap<u64, QueueMessage>,
-    order: VecDeque<u64>,
+    ready_heap: BinaryHeap<Reverse<(u64, u64)>>,
     dlq: VecDeque<QueueMessage>,
     idempotency_index: HashSet<String>,
     acked_keys: BoundedTtlStore<String, ()>,
@@ -149,7 +150,7 @@ impl EdgeQueue {
             next_lease_token: 0,
             ack_seq: 0,
             messages: HashMap::new(),
-            order: VecDeque::new(),
+            ready_heap: BinaryHeap::new(),
             dlq: VecDeque::new(),
             idempotency_index: HashSet::new(),
             acked_keys: BoundedTtlStore::new(max_acked_keys.max(1), OverflowPolicy::EvictSoonest),
@@ -196,7 +197,7 @@ impl EdgeQueue {
                 lease_token: 0,
             },
         );
-        self.order.push_back(id);
+        self.ready_heap.push(Reverse((now, id)));
         Ok(Some(id))
     }
 
@@ -208,28 +209,21 @@ impl EdgeQueue {
             .ok_or(CloudPrimitivesError::InvalidLease { msg_id })
     }
 
-    fn advance_or_pop(&mut self, idx: &mut usize) {
-        if *idx == 0 {
-            let _ = self.order.pop_front();
-        } else {
-            *idx += 1;
-        }
-    }
-
     /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
     pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
         let mut leased_id = None;
-        let mut idx = 0;
-        while idx < self.order.len() {
-            let id = self.order[idx];
+        while let Some(&Reverse((entry_visible_at, id))) = self.ready_heap.peek() {
+            if entry_visible_at > now {
+                break;
+            }
+            self.ready_heap.pop();
             match self.messages.get(&id) {
-                None => self.advance_or_pop(&mut idx),
-                Some(msg) if msg.visible_at > now => idx += 1,
+                None => continue,
+                Some(msg) if msg.visible_at != entry_visible_at => continue,
                 Some(msg) if msg.attempts >= self.max_attempts => {
                     if let Some(poison) = self.messages.remove(&id) {
                         self.push_dlq(poison);
                     }
-                    self.advance_or_pop(&mut idx);
                 }
                 Some(_) => {
                     self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
@@ -237,14 +231,17 @@ impl EdgeQueue {
                         msg.attempts += 1;
                         msg.lease_token = self.next_lease_token;
                         msg.visible_at = now.saturating_add(self.visibility_timeout);
+                        self.ready_heap.push(Reverse((msg.visible_at, id)));
                     }
                     leased_id = Some(id);
                     break;
                 }
             }
         }
-        if self.order.len() > self.capacity.saturating_mul(2) {
-            self.order.retain(|id| self.messages.contains_key(id));
+        if self.ready_heap.len() > self.capacity.saturating_mul(4) {
+            self.ready_heap.retain(|&Reverse((vis, id))| {
+                self.messages.get(&id).is_some_and(|m| m.visible_at == vis)
+            });
         }
         leased_id.and_then(|id| self.messages.get(&id))
     }
@@ -288,6 +285,7 @@ impl EdgeQueue {
         }
         m.visible_at = now;
         m.lease_token = 0;
+        self.ready_heap.push(Reverse((now, msg_id)));
         Ok(false)
     }
 

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use ex_ast_core::shared::strip_raw_ident;
 use syn::{GenericArgument, PathArguments, ReturnType, Type};
 
-use super::{FileFfiContext, resolve_local_ffi_key};
+use super::FileFfiContext;
 
 const MAX_TYPE_DEPTH: usize = 16;
 
@@ -34,7 +34,7 @@ const FFI_TRANSPARENT_WRAPPERS: &[&str] = &["MaybeUninit", "ManuallyDrop", "Unsa
 #[derive(Default)]
 struct FfiVisiting {
     aliases: HashSet<usize>,
-    structs: HashSet<String>,
+    structs: HashSet<u32>,
 }
 
 pub(super) fn is_ffi_safe_type(
@@ -107,24 +107,16 @@ fn single_type_arg(args: &PathArguments) -> Option<&Type> {
     }
 }
 
-fn qualified_type_visit_key(key: &(Vec<String>, String)) -> String {
-    if key.0.is_empty() {
-        format!("type::{}", key.1)
-    } else {
-        format!("type::{}::{}", key.0.join("::"), key.1)
-    }
-}
-
 fn with_visit_guard(
     visiting: &mut FfiVisiting,
-    key: String,
+    type_id: u32,
     f: impl FnOnce(&mut FfiVisiting) -> bool,
 ) -> bool {
-    if !visiting.structs.insert(key.clone()) {
+    if !visiting.structs.insert(type_id) {
         return false;
     }
     let ok = f(visiting);
-    visiting.structs.remove(&key);
+    visiting.structs.remove(&type_id);
     ok
 }
 
@@ -144,7 +136,7 @@ fn is_ffi_safe_type_path(
     };
     let id = strip_raw_ident(&last.ident);
     let resolver = ctx.parsed.map(|p| p.local_type_resolver());
-    let local_key = resolve_local_ffi_key(&tp.path, mod_path);
+    let local_type = ctx.get_local_type(&tp.path, mod_path);
     if tp.path.segments.len() == 1 {
         if let Some(res) = resolver
             && let Some((alias, def_mod, expanded)) =
@@ -154,16 +146,15 @@ fn is_ffi_safe_type_path(
             visiting.aliases.remove(&alias);
             return ok;
         }
-        if let Some(key) = &local_key
-            && let Some((is_repr_c, fields)) = ctx.local_types.get(key)
-        {
-            if !*is_repr_c {
+        if let Some((def_mod_id, info)) = local_type {
+            if !info.repr_ok {
                 return false;
             }
-            return with_visit_guard(visiting, qualified_type_visit_key(key), |v| {
-                fields
+            let def_mod = ctx.mod_path_of(def_mod_id);
+            return with_visit_guard(visiting, info.id, |v| {
+                info.fields
                     .iter()
-                    .all(|f| is_ffi_safe_type_inner(f, ctx, &key.0, v, d + 1))
+                    .all(|f| is_ffi_safe_type_inner(f, ctx, def_mod, v, d + 1))
             });
         }
     }
@@ -191,13 +182,14 @@ fn is_ffi_safe_type_path(
         visiting.aliases.remove(&alias);
         return ok;
     }
-    if let Some(key) = &local_key
-        && let Some((true, fields)) = ctx.local_types.get(key)
+    if let Some((def_mod_id, info)) = local_type
+        && info.repr_ok
     {
-        return with_visit_guard(visiting, qualified_type_visit_key(key), |v| {
-            fields
+        let def_mod = ctx.mod_path_of(def_mod_id);
+        return with_visit_guard(visiting, info.id, |v| {
+            info.fields
                 .iter()
-                .all(|f| is_ffi_safe_type_inner(f, ctx, &key.0, v, d + 1))
+                .all(|f| is_ffi_safe_type_inner(f, ctx, def_mod, v, d + 1))
         });
     }
     false
@@ -236,7 +228,6 @@ fn is_npo_eligible_ffi_type(
             };
             let id = strip_raw_ident(&last.ident);
             let resolver = ctx.parsed.map(|p| p.local_type_resolver());
-            let local_key = resolve_local_ffi_key(&tp.path, mod_path);
             if tp.path.segments.len() == 1 {
                 if let Some(res) = resolver
                     && let Some((alias, def_mod, expanded)) = res
@@ -247,10 +238,7 @@ fn is_npo_eligible_ffi_type(
                     visiting.aliases.remove(&alias);
                     return ok;
                 }
-                if local_key
-                    .as_ref()
-                    .is_some_and(|k| ctx.local_types.contains_key(k))
-                {
+                if ctx.get_local_type(&tp.path, mod_path).is_some() {
                     return false;
                 }
             }
@@ -308,9 +296,8 @@ fn is_sized_ffi_pointee(
             let (None, Some(_)) = (&tp.qself, tp.path.segments.last()) else {
                 return false;
             };
-            if let Some(key) = resolve_local_ffi_key(&tp.path, mod_path)
-                && ctx.local_types.contains_key(&key)
-                && visiting.structs.contains(&qualified_type_visit_key(&key))
+            if let Some((_, info)) = ctx.get_local_type(&tp.path, mod_path)
+                && visiting.structs.contains(&info.id)
             {
                 return true;
             }
