@@ -176,7 +176,7 @@ println!("scope={scope} public_acl={public_acl_allowed}");
 **شرح خطوةً بخطوة:**
 1. يقيّد نطاق الاعتماد (`scope`) مفتاح التوقيع المشتق بتاريخ ومنطقة وخدمة محددة فلا يصلح خارجها.
 2. إبقاء `public_acl_allowed = false` يمثّل سياسة حظر الوصول العام لحماية الدلو من الإعدادات الخاطئة.
-3. ينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
+3. ينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء، بينما تتحقق اختبارات الأداء في [`perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) من خاصية `Copy` لـ `CloudPrimitivesError` عبر [`rl-test-utils`](../examples/rl-test-utils/).
 
 ### مقارنة سريعة بين البدائيات السحابية الثلاث
 

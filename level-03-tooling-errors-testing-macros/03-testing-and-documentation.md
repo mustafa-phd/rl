@@ -305,7 +305,8 @@ impl Store for MemStore {
         (k == "hits").then_some(42)
     }
 }
-#[test] fn get_or_zero_handles_hit_and_miss() {
+#[test]
+fn get_or_zero_handles_hit_and_miss() {
     assert!(get_or_zero(&MemStore, "hits") == 42 && get_or_zero(&MemStore, "miss") == 0);
 }
 ```
