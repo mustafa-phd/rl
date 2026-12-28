@@ -13,14 +13,12 @@
 **كود قصير:** تُرجع `freq.entry(word).or_insert(0)` مرجعًا حصريًا `&mut u32` لقيمة الخانة ببحث تجزئة واحد:
 
 ```rust
-fn main() {
-    let mut freq: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-    for word in ["rust", "sys", "rust", "sec", "rust"] {
-        *freq.entry(word).or_insert(0) += 1;
-    }
-    println!("rust={}", freq["rust"]);
-    // rust=3
+let mut freq: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+for word in ["rust", "sys", "rust", "sec", "rust"] {
+    *freq.entry(word).or_insert(0) += 1;
 }
+println!("rust={}", freq["rust"]);
+// rust=3
 ```
 
 **ما يحدث خطوة خطوة:**

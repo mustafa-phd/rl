@@ -17,15 +17,13 @@
 **كود قصير:**
 
 ```rust
-fn main() {
-    let s = "ع🦀";
-    println!("bytes={} | chars={}", s.len(), s.chars().count());
-    // bytes=6 | chars=2
-    for (byte_idx, ch) in s.char_indices() {
-        println!("  byte[{byte_idx}] => '{ch}'");
-        //   byte[0] => 'ع'
-        //   byte[2] => '🦀'
-    }
+let s = "ع🦀";
+println!("bytes={} | chars={}", s.len(), s.chars().count());
+// bytes=6 | chars=2
+for (byte_idx, ch) in s.char_indices() {
+    println!("  byte[{byte_idx}] => '{ch}'");
+    //   byte[0] => 'ع'
+    //   byte[2] => '🦀'
 }
 ```
 
@@ -87,6 +85,8 @@ println!("path={} | absolute={}", path.display(), path.is_absolute());
 | **2 بايت** | `U+0080..=U+07FF` (العربية) | `110xxxxx 10xxxxxx` | `'ع'` (`0xD8 0xB9`) |
 | **3 بايتات** | `U+0800..=U+FFFF` | `1110xxxx 10xxxxxx 10xxxxxx` | `'€'` (`0xE2 0x82 0xAC`) |
 | **4 بايتات** | `U+10000..=U+10FFFF` (الإيموجي) | `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx` | `'🦀'` (`0xF0 0x9F 0xA6 0x80`) |
+
+قبل تشغيل المقطع التالي، لاحظ محدّدَي التنسيق داخل `println!`: يطبع **`{x:#b}`** العدد بالنظام الثنائي مع البادئة `0b` (مثل `0b110`)، بينما يطبع **`{x:#x}`** العدد بالنظام الستّ عشري مع البادئة `0x` (مثل `0x80`).
 
 **كود قصير (فحص الحدود والاقتطاع الآمن ورفض البايتات الفاسدة):**
 
@@ -203,7 +203,7 @@ println!("good=({ok_good}, {}), bad={ok_bad}", good_path.display());
 
 ## خطأ شائع
 
-- **الخطأ 1:** تحويل المسار عبر `path.to_str().unwrap()` للطباعة أو التمرير.
+- **الخطأ 1:** تحويل المسار قسرًا إلى `&str` عبر `path.to_str()` مع افتراض نجاحه دائمًا للطباعة أو التمرير.
   - **التصحيح:** استخدم `path.display()` للطباعة و`&Path`/`&OsStr` للتمرير لأن أسماء الملفات قد لا تكون `UTF-8`.
 - **الخطأ 2:** تمرير مسار من مستخدم مباشرةً إلى `base_dir.join(user_path)`.
   - **التصحيح:** أي مسار مطلق يستبدل `base_dir` بالكامل؛ افحص دائمًا `Path::components()`.
@@ -277,7 +277,7 @@ println!("ar={ar:?} | pair={pair:?} | matches_std={}", pair == std_pair);
 ---
 
 - فرّق بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**؛ بايتات التكملة `10xxxxxx` تجعل `is_char_boundary` و`floor_char_boundary` تعمل بزمن `O(1)`.
-- تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
+- تعامل مع المسارات عبر `Path`/`OsStr` واستخدم `.display()` للطباعة بدل افتراض نجاح `.to_str()` دائمًا.
 - لا تثق أبدًا في `base.join(untrusted)` لأن المسار المطلق يستبدل `base` صامتًا؛ افحص دائمًا عبر `Path::components()`.
 - استخدم `c"..."` و`CString::new` للتعامل الآمن مع سلاسل C، وتابع إلى `Cow<'a, str>` في [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md) وإلى `Result` و`?` وقراءة الملفات في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و[3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).
 

@@ -25,9 +25,8 @@ impl Summarize for Alert {
         self.0
     }
 }
-fn main() {
-    println!("{}", Alert("disk_full").badge()); // [disk_full]
-}
+println!("{}", Alert("disk_full").badge());
+// [disk_full]
 ```
 
 **ما يحدث خطوة خطوة:**

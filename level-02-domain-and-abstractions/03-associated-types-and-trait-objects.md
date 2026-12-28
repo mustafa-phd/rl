@@ -24,10 +24,8 @@ impl Parser for LenParser {
         raw.len()
     }
 }
-fn main() {
-    println!("len={}", LenParser.parse(b"rust"));
-    // len=4
-}
+println!("len={}", LenParser.parse(b"rust"));
+// len=4
 ```
 
 **ما يحدث خطوة خطوة:**

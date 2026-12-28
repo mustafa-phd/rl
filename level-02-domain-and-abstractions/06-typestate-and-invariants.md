@@ -113,17 +113,18 @@ println!("ready={}", release::manifest(&release::approve("edge-api"))); // ready
 mod release {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
-    pub struct Draft(());
-    impl sealed::Sealed for Draft {}
+    pub struct Tag<const N: u8>(());
+    pub type Approved = Tag<1>;
+    impl<const N: u8> sealed::Sealed for Tag<N> {}
     impl<T: sealed::Sealed> State for T {}
     pub struct Plan<S: State>(std::marker::PhantomData<fn() -> S>);
-    impl Plan<Draft> {
-        pub fn new() -> Self {
-            Self(std::marker::PhantomData)
+    impl Plan<Approved> {
+        pub fn manifest(&self) -> &'static str {
+            "ok"
         }
     }
 }
-println!("{}", release::Plan::new().manifest()); // ❌ E0599: غير موجودة لـ Draft!
+println!("{}", Option::<release::Plan<release::Tag<0>>>::None.unwrap().manifest()); // ❌ E0599
 ```
 
 **لماذا يفشل؟** الدالة `manifest` معرّفة فقط على `Plan<Approved>`؛ يستحيل تجاوز الاعتماد لأن البرنامج لن يُترجم أصلًا (**`E0599`**).

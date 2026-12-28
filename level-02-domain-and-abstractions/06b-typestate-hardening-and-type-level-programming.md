@@ -25,9 +25,7 @@ fn takes_state<S: release::ReleaseState>() {
     println!("size={}B", std::mem::size_of::<S>());
     // size=0B
 }
-fn main() {
-    takes_state::<release::Pending>();
-}
+takes_state::<release::Pending>();
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -121,20 +119,21 @@ println!("host={}", cfg::build(cfg::host("api.internal"))); // host=api.internal
 3. لا تتوفّر `build()` إلا بعد ضبط المضيف والمنفذ معًا، لذا فإن استدعاءها قبل ضبط المنفذ (`Unset(())`) يُرفض فورًا بـ **`E0599`**:
 
 ```rust
-mod cfg {
-    mod sealed { pub trait Sealed {} }
-    pub trait Slot: sealed::Sealed {}
-    pub struct Unset(());
-    pub struct Set<T>(T);
-    impl sealed::Sealed for Unset {}
-    impl<T> sealed::Sealed for Set<T> {}
-    impl<T: sealed::Sealed> Slot for T {}
-    pub struct Builder<H: Slot, P: Slot>(H, P);
-    pub fn with_host(h: &str) -> Builder<Set<String>, Unset> {
-        Builder(Set(h.into()), Unset(()))
+mod sealed { pub trait Sealed {} }
+pub trait Slot: sealed::Sealed {}
+pub struct Unset(());
+pub struct Set<T>(T);
+impl sealed::Sealed for Unset {}
+impl<T> sealed::Sealed for Set<T> {}
+impl<T: sealed::Sealed> Slot for T {}
+pub struct Builder<H: Slot, P: Slot>(H, P);
+impl Builder<Set<String>, Set<u16>> {
+    pub fn build(self) -> (String, u16) {
+        (self.0.0, self.1.0)
     }
 }
-let _cfg = cfg::with_host("api.internal").build(); // ❌ E0599: المنفذ Unset!
+let b: Builder<Set<String>, Unset> = Builder(Set("api.internal".into()), Unset(()));
+let _cfg = b.build(); // ❌ E0599: المنفذ Unset!
 ```
 
 **لماذا يفشل؟** لأن `build()` غير معرّفة إلا على `Builder<Set<String>, Set<u16>>`، وبما أن المنفذ ما زال `Unset` يتوقف المترجم بالخطأ **`E0599`** قبل التشغيل.
@@ -240,53 +239,34 @@ println!(
 
 ## تحدي
 
-ابنِ بانيًا مؤمَّنًا بالأنواع (`Builder<H: Slot>`) داخل `mod cfg` مع `mod sealed` وحالتَي `Unset(())` و `Set<T>(T)` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build` متاحة فقط على `Builder<Set<String>>`.
+ابنِ بانيًا مؤمَّنًا بالأنواع (`Builder<H: Slot>`) داخل `mod cfg` مع `mod sealed` وحالتَي `Set<()>` (غير مضبوط) و `Set<T>` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build` متاحة فقط على `Builder<Set<String>>`.
 
 <details><summary>الحل المقترح</summary>
 
-أولًا، نعرّف `mod cfg` مع `mod sealed` وحالتَي `Unset(())` و`Set<T>(T)` ودالة `host` التي تستهلك `Builder<Unset>` وترفض المضيف الفارغ:
+نوحّد `mod cfg` مع `mod sealed` و`Set<T>(T)` بحيث تتحقق `host` من عدم فراغ المضيف وتتيح `build` حصريًا على `Builder<Set<String>>`، ثم نستدعيهما معًا في مثال قابل للتشغيل:
 
-```rust,lib
-pub mod cfg {
+```rust
+mod cfg {
     mod sealed { pub trait Sealed {} }
     pub trait Slot: sealed::Sealed {}
-    impl<T: sealed::Sealed> Slot for T {}
-    pub struct Unset(());
     pub struct Set<T>(T);
-    impl sealed::Sealed for Unset {}
     impl<T> sealed::Sealed for Set<T> {}
+    impl<T> Slot for Set<T> {}
     pub struct Builder<H: Slot>(H);
-    pub fn host(_: Builder<Unset>, h: &str) -> Result<Builder<Set<String>>, &'static str> {
-        (!h.trim().is_empty()).then(|| Builder(Set(h.into()))).ok_or("empty")
+    pub fn host(h: &str) -> Result<Builder<Set<String>>, Builder<Set<()>>> {
+        (!h.trim().is_empty()).then(|| Builder(Set(h.into()))).ok_or(Builder(Set(())))
     }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تقفل `mod cfg` و`mod sealed` السمة `Slot` بحالتَي `Unset(())` و`Set<T>(T)` بحيث لا يمكن تزوير حالة خارج الوحدة.
-2. تستهلك `host` الحالة `Builder<Unset>` وترفض النص الفارغ عبر `Result` قبل إرجاع `Builder<Set<String>>`.
-
-ثانيًا، نتيح `build` حصريًا على `Builder<Set<String>>` المكتمل:
-
-```rust,lib
-pub mod cfg {
-    mod sealed { pub trait Sealed {} }
-    pub trait Slot: sealed::Sealed {}
-    impl<T: sealed::Sealed> Slot for T {}
-    pub struct Unset(());
-    pub struct Set<T>(T);
-    impl sealed::Sealed for Unset {}
-    impl<T> sealed::Sealed for Set<T> {}
-    pub struct Builder<H: Slot>(H);
     pub fn build(b: Builder<Set<String>>) -> String {
         b.0.0
     }
 }
+if let Ok(b) = cfg::host("api.local") { println!("host={}", cfg::build(b)); } // host=api.local
 ```
 
 **شرح خطوةً بخطوة:**
-1. لا تقبل `build` إلا `Builder<Set<String>>` بعد تعبئة اسم المضيف وتفكّ القيمة المخزّنة `b.0.0`.
-2. أي محاولة لاستدعاء `build` على `Builder<Unset>` يرفضها المترجم فورًا وقت الترجمة.
+1. تقفل `mod cfg` و`mod sealed` السمة `Slot` على `Set<T>(T)` بحيث لا يمكن تزوير حالة خارج الوحدة.
+2. ترفض `host` المضيف الفارغ بإرجاع `Err(Builder<Set<()>>)` وتُعيد `Ok(Builder<Set<String>>)` عند صلاحيته.
+3. لا تقبل `build` إلا `Builder<Set<String>>` وتستخرج منه النص الداخلي `b.0.0`، فيرفض المترجم استدعاءها على `Builder<Set<()>>` وقت الترجمة، ويطبع المستدعي `host=api.local`.
 
 </details>
 

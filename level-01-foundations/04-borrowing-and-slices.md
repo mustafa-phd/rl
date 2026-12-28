@@ -36,13 +36,11 @@
 **كود قصير:**
 
 ```rust
-fn main() {
-    let title = String::from("Rust Systems");
-    let r1 = &title; // ✅ عدة مراجع قراءة معًا
-    let r2 = &title;
-    println!("النص: {r1} | الطول: {}", r2.len());
-    // النص: Rust Systems | الطول: 12
-}
+let title = String::from("Rust Systems");
+let r1 = &title; // ✅ عدة مراجع قراءة معًا
+let r2 = &title;
+println!("النص: {r1} | الطول: {}", r2.len());
+// النص: Rust Systems | الطول: 12
 ```
 
 **ما يحدث خطوة خطوة:**

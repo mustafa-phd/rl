@@ -20,13 +20,11 @@
 use std::future::{Future, ready};
 use std::task::{Context, Poll, Waker};
 
-fn main() {
-    let mut fut = std::pin::pin!(ready(42u16));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
-    println!("ready_val=42");
-    // ready_val=42
-}
+let mut fut = std::pin::pin!(ready(42u16));
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+println!("ready_val=42");
+// ready_val=42
 ```
 
 **ما يحدث خطوة خطوة:**

@@ -336,7 +336,7 @@ fn write_msg() -> io::Result<Vec<u8>> {
     {
         let mut w = BufWriter::new(&mut inner);
         w.write_all(b"rust-io")?;
-        w.flush()?; // يلتقط أي خطأ كتابة بدل تجاهله الصامت في Drop!
+        w.flush()?;
     }
     Ok(inner)
 }
