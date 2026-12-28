@@ -2,174 +2,195 @@
 
 المصادقة الآمنة ليست مجرّد مقارنة لكلمة مرور، بل **آلة حالة حتمية (`Deterministic State Machine`)** تثبت هوية المستخدم عبر حدود الثقة. أي ثغرة تسمح بتجاوز خطوة واحدة — مثل قبول توقيع فارغ في **`JWT` (رمز مصادقة موقّع — `JSON Web Token`)** أو تخطّي **المصادقة متعددة العوامل (`MFA` — Multi-Factor Authentication)** أو خلط الهويات — تفتح باب **الاستيلاء الكامل على الحساب (`ATO` — Account Takeover)**.
 
-**خريطة الدرس:** هجوم تجاوز `MFA` على `Axum` وإغلاقه ← تطبيع الهوية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`ct_eq`) ← حجب الأسرار (`Redacted<T>`) ← السمة المختومة (`mod sealed`) و`::<T>` ← آلة `Typestate` مع `Session<Primary>` و`Session<StepUp>` ← تجاوز التسجيل ← تسريب `OAuth/OIDC` (بروتوكول التفويض المفتوح) ← تخمين رمز لمرة واحدة (`OTP`) ← ملحق التحصين الإنتاجي (ومصفوفة `JWT`).
+**خريطة الدرس:** هجوم تجاوز `MFA` على `Axum` وإغلاقه ← تطبيع الهوية ومطابقة المُصدِر الحرفية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`ct_eq`) ← حجب الأسرار (`Redacted<T>`) ← السمة المختومة (`mod sealed`) و`::<T>` ← آلة `Typestate` مع `Session<Primary>` و`Session<StepUp>` ← تجاوز التسجيل ← تسريب `OAuth/OIDC` ← تخمين رمز لمرة واحدة (`OTP`) ← ملحق التحصين الإنتاجي ومصفوفة `JWT`.
 
 - **الدروس المرتبطة:** [الدرس 6.1ب: `WebAuthn` (مصادقة الويب بالمفاتيح المشفّرة) و`Argon2id` (خوارزمية تجزئة كلمات المرور المقاومة للذاكرة) ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **حدود الملكية (`6.1`):** يمتلك هذا الدرس **هجمات الاستيلاء على الحسابات (`ATO`)** ومصفوفة هجمات `JWT` و`SAML` (لغة تأكيد ترميز الأمن) و`OAuth` (بروتوكول التفويض المفتوح) و`MFA`.
-- **التكامل مع المستويات الأخرى:** تدفقات الويب (`OAuth2`/`OIDC` — بروتوكول الهوية المفتوح — و`Axum`) في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومفاتيح API في [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والتشفير السلكي وتأطير ما قبل المصادقة (**`PAE`** — أسلوب تغليف الحقول بأطوالها قبل التوقيع لمنع تصادم الحقول) في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **التكامل مع المستويات الأخرى:** تدفقات الويب (`OAuth2`/`OIDC` — بروتوكول الهوية المفتوح — و`Axum`) في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومفاتيح API في [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والتشفير السلكي وتأطير ما قبل المصادقة (**`PAE`** — تغليف الحقول بأطوالها قبل التوقيع لمنع تصادم الحقول) في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية والمختبر:** راجع [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) و[`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) في [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق تمارين البداية (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
-## 0. الهجوم أولًا: تجاوز `MFA` عمليًا ثم إغلاقه في `Axum`
+## 0. الهجوم أولًا: تجاوز `MFA` عمليًا لتدوير مفاتيح التوقيع ثم إغلاقه في `Axum`
 
-**المشكلة:** كيف يمنع خادم `Axum` مهاجمًا يملك جلسة دخول أولية من القفز مباشرةً إلى مسارات حساسة قبل إتمام التحقق من العامل الثاني (`MFA`)؟
+كيف يمنع خادم `Axum` مهاجمًا سرق جلسة دخول أولية (كلمة مرور فقط) من القفز مباشرةً إلى مسار إداري حساس يغيّر مفاتيح التوقيع قبل إتمام العامل الثاني (`MFA`)؟
 
-**التشبيه:** تخيّل **خزنة بنك ذات بابين متتاليين** — باب أول يُفتح ببطاقة الموظف (`Primary`) وباب داخلي لا يُفتح إلا ببصمته (`StepUp`)؛ معاملة الجلستين كحالة واحدة تشبه منح حامل البطاقة مفتاح الخزنة الداخلية مباشرةً؛ ويتوقف التشبيه لأن خادم الويب يتحقّق من الترويسة مع كل طلب `HTTP` مستقل.
+تخيّل **خزنة بنك ذات بابين متتاليين**: باب أول يُفتح ببطاقة الموظف (`Primary`) وباب داخلي لا يُفتح إلا ببصمته (`StepUp`). معاملة الجلستين كحالة واحدة تمنح حامل بطاقة الاستقبال صلاحية فتح الخزنة مباشرةً؛ ويتوقف التشبيه لأن خادم الويب يجب أن يعيد التحقق من حالة الجلسة في المخزن الخادمي مع كل طلب `HTTP` مستقل.
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
-**التشبيه:** فحص البادئة هنا كحارس يسمح بدخول غرفة الخزنة ببطاقة الاستقبال نفسها دون التحقّق من التصريح الأمني الإضافي؛ ويتوقف التشبيه لأن خطأ الخادم ينشأ من خلط حالتي الترويسة في شرط واحد.
-
-تخيّل خادم **`Axum`** يحمي المسار الحساس `GET /admin/keys` بترويسة `x-session`. اكتفى المطوّر بفحص وجود جلسة تبدأ بـ `primary-` أو `stepup-` ونسي اشتراط إتمام **`MFA`** قبل تدوير مفاتيح التوقيع:
+يدير خادم **`Axum`** التالي إصدار مفتاح التوقيع النشط في الذاكرة المشتركة عبر المسار `POST /admin/keys/rotate`. اكتفى المطوّر بفحص وجود جلسة تبدأ بـ `primary-` أو `stepup-` ونسي اشتراط إتمام **`MFA`** قبل تعديل حالة الخادم:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::post};
+use std::sync::{Arc, Mutex};
 
-async fn rotate_keys(headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    let tok = headers.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if tok.starts_with("primary-") || tok.starts_with("stepup-") {
-        return Ok("signing key rotated"); // ثغرة: يقبل جلسة بلا MFA!
+async fn rotate_signing_key(
+    State(key_version): State<Arc<Mutex<u32>>>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    let token = headers.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if token.starts_with("primary-") || token.starts_with("stepup-") {
+        let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
+        *version += 1;
+        return Ok(format!("rotated signing key to v{}", *version)); // ثغرة: يقبل جلسة بلا MFA!
     }
     Err(StatusCode::UNAUTHORIZED)
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/admin/keys", get(rotate_keys));
+    let app = Router::new()
+        .route("/admin/keys/rotate", post(rotate_signing_key))
+        .with_state(Arc::new(Mutex::new(1u32)));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستخرج المعالج `rotate_keys` قيمة ترويسة `"x-session"` من `HeaderMap` ويحوّلها إلى `&str` عبر `.and_then(|v| v.to_str().ok()).unwrap_or("")`.
-2. يقبل الشرط `tok.starts_with("primary-") || tok.starts_with("stepup-")` الجلسة الأولية والمرقّاة معًا، فيُنفّذ تدوير المفاتيح ويعيد `Ok("signing key rotated")` (`200 OK`) بلا `MFA`.
-3. لا يُعيد `Err(StatusCode::UNAUTHORIZED)` إلا عند غياب البادئتين، ما يفتح ثغرة تجاوز `MFA` على مسار `/admin/keys`.
+الخلل هنا معماري لا صياغي: جمع البادئتين `primary-` و`stepup-` في شرط قبول واحد يمحو الفارق بين مستويَي الثقة، فيغيّر الخادم حالة مفتاح التوقيع فعليًا لمجرد وجود جلسة اجتازت كلمة المرور فقط.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
-يمتلك مهاجم جلسة أولية مسروقة `primary-4c1b` (اجتازت كلمة المرور فقط ولم تجتز `MFA`). يرسل الطلب التالي فيستجيب الخادم المصاب بـ `200 OK` ويُدوّر المفاتيح:
+يمتلك مهاجم جلسة أولية مسروقة `primary-4c1b` (لم تجتز `MFA`). يرسل طلب `POST` واحدًا فينجح في تدوير مفتاح التوقيع الحيّ من `v1` إلى `v2` وإخراج بقية الجلسات أو فرض مفتاحه:
 
 ```bash
-curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
+curl -i -X POST -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys/rotate
 # HTTP/1.1 200 OK
-# signing key rotated
+# rotated signing key to v2
 ```
 
 ### الخطوة 3 — لماذا نجح الهجوم وكيف نغلقه معماريًا؟
 
-**التشبيه:** فصل حالات `match` يشبه ثلاث بوابات مميّزة: مفتاح الخزنة يفتح (`200`)، وبطاقة الاستقبال تُوقف عند الباب (`403`)، ومن لا يملك بطاقة يُعاد للخارج (`401`)؛ ويتوقف التشبيه لأن التطبيق الإنتاجي يتحقّق من الجلسة في مخزن خادمي لا بنص ثابت.
-
-نجح الهجوم لأن الخادم عامل «الجلسة الأولية» و«الجلسة المرقّاة بـ `MFA`» كحالة واحدة. الإصلاح الصارم على حدود **`HTTP`** يفصل بين ثلاث حالات متمايزة: جلسة مكتملة `MFA` (`200 OK`)، وجلسة أولية ناقصة (`403 Forbidden`)، وطلب بلا جلسة صالحة (`401 Unauthorized`):
+نجح الهجوم لأن المسار الحساس لم يميّز بين «مصادَق أوليًا» و«مُرقّى بـ `MFA`». الإصلاح على حدود **`HTTP`** يفصل بين ثلاث حالات متمايزة لا تتداخل: جلسة مكتملة `MFA` وحدها تعدّل الحالة (`200 OK`)، وجلسة أولية ناقصة تُرفض بـ `403 Forbidden` دون لمس `key_version`، وأي طلب بلا جلسة معروفة يُرفض بـ `401 Unauthorized`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::post};
+use std::sync::{Arc, Mutex};
 
-async fn rotate_keys(headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    match headers.get("x-session").and_then(|v| v.to_str().ok()) {
-        Some("stepup-9f2a") => Ok("signing key rotated"),
+async fn rotate_signing_key(
+    State(key_version): State<Arc<Mutex<u32>>>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    match headers.get("x-session").and_then(|value| value.to_str().ok()) {
+        Some("stepup-9f2a") => {
+            let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
+            *version += 1;
+            Ok(format!("rotated signing key to v{}", *version))
+        }
         Some("primary-4c1b") => Err(StatusCode::FORBIDDEN),
         _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/admin/keys", get(rotate_keys));
+    let app = Router::new()
+        .route("/admin/keys/rotate", post(rotate_signing_key))
+        .with_state(Arc::new(Mutex::new(1u32)));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يطابق `rotate_keys` قيمة ترويسة `"x-session"` ضد ثلاث حالات منفصلة عبر `match` بدل فحص بادئة عامة.
-2. لا يُعيد `Ok("signing key rotated")` (`200 OK`) إلا لجلسة `Some("stepup-9f2a")` التي أتمّت ترقية `MFA`.
-3. تُرفض الجلسة الأولية `Some("primary-4c1b")` بـ `StatusCode::FORBIDDEN` (`403`)، وتُرفض أي قيمة أخرى أو غائبة في الذراع `_` بـ `StatusCode::UNAUTHORIZED` (`401`).
+فصل الحالات عبر `match` يضمن ثابتًا أمنيًا واضحًا: لا تتغيّر حالة الخادم أبدًا إلا بعد إثبات ترقية `MFA`، وتبقى رموز الخطأ دقيقة (`403` لقصور مستوى الثقة مقابل `401` لغياب المصادقة). في التطبيق الإنتاجي تُستبدل القيم الثابتة بالتحقق من الجلسة في مخزن خادمي موثوق.
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
-نعيد إرسال **نفس** طلب الاستغلال السابق تمامًا ضد الخادم المُصلَح، فنرى رفضه فورًا بـ `403 Forbidden`، ولا ينجح المسار إلا بجلسة `stepup-9f2a`:
+نعيد إرسال **نفس** طلب الاستغلال السابق ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden` دون تعديل `key_version`، ولا ينجح التدوير إلا بجلسة `stepup-9f2a`:
 
 ```bash
-# نفس الهجوم السابق (جلسة أولية بلا MFA) -> مرفوض الآن!
-curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
+# نفس الهجوم السابق (جلسة أولية بلا MFA) -> مرفوض الآن دون تعديل المفتاح!
+curl -i -X POST -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys/rotate
 # HTTP/1.1 403 Forbidden
 
-# الجلسة المرقّاة بـ MFA وحدها تنجح:
-curl -i -H "x-session: stepup-9f2a" http://127.0.0.1:3000/admin/keys
+# الجلسة المرقّاة بـ MFA وحدها تدوّر المفتاح:
+curl -i -X POST -H "x-session: stepup-9f2a" http://127.0.0.1:3000/admin/keys/rotate
 # HTTP/1.1 200 OK
-# signing key rotated
+# rotated signing key to v2
 ```
 
-رأينا أثر الثغرة وإغلاقها على حدود الشبكة. الآن لنبنِ الدفاعات الجذرية داخل Rust خطوةً بخطوة بحيث تصبح أخطاء المصادقة مستحيلة وقت الترجمة.
+رأينا أثر الثغرة وإغلاقها على حدود الشبكة. الآن نبني الدفاعات الجذرية داخل Rust بحيث تصبح أخطاء المصادقة مستحيلة وقت الترجمة.
 
 ---
 
-## 1. تطبيع معرّفات الهوية (`CanonicalSubjectId`) ضد `Pre-Hijacking`
+## 1. تطبيع معرّفات الهوية ومطابقة المُصدِر الحرفية (`CanonicalSubjectId`)
 
-**المشكلة في جملة:** مقارنة معرّفات المستخدمين القادمة من **`OIDC` (`OpenID Connect`)** أو **`SAML`** كنصوص خام تسمح بإدراج محارف `Unicode` خفية (مثل `\u{200B}`) أو تصادم معرّف `sub` بين مزوّدَين مختلفين (**`Pre-Hijacking`**).
+مقارنة معرّفات المستخدمين القادمة من **`OIDC` (`OpenID Connect`)** أو **`SAML`** كنصوص خام تفتح ثغرتَين: إدراج محارف `Unicode` خفية (مثل `\u{200B}`) للتحايل على فحص الهوية، أو تصادم معرّف `sub` بين مزوّدَين مختلفين (**`Pre-Hijacking`**).
 
-**تشبيه حسي واضح:** فكّر في جواز سفر دولي: رقم الجواز وحده لا يكفي للتمييز لأن دولتين قد تصدران الرقم نفسه؛ لذلك ندمج «رمز الدولة (`issuer`) + رقم الجواز (`subject`)» مع رفض أي حبر خفي أو مسافات وهمية. **حدّ التشبيه:** هنا لا نعتمد على ثقة بصرية بل نفحص كل بايت رقميًا قبل قبول المعرّف.
+فكّر في جواز سفر دولي: رقم الجواز وحده لا يكفي لأن دولتين قد تصدران الرقم نفسه؛ لذلك ندمج «المُصدِر (`issuer`) + الموضوع (`subject`)» مع رفض أي حبر خفي أو مسافات وهمية. **حدّ التشبيه:** وفق مواصفة `OIDC Core §2` و`RFC 9207`، يجب مطابقة المُصدِر **`issuer` حرفيًا وبحساسية كاملة لحالة الأحرف (`==`)** دون تحويله إلى أحرف صغيرة (`to_ascii_lowercase`)؛ لأن تغيير حالة الأحرف قد يخلط بين مُصدِرين متميزين أو يخالف قائمة السماح الصارمة.
 
-**كود قصير:** أولًا نرفض المحارف غير القياسية ونقسم عند `#` ونوحّد حالة المُصدِر فقط مع إبقاء `subject` حساسًا لحالة الأحرف (`OIDC Core §5.7`):
+نوحّد هنا التحقق من البايتات، وحدود الطول (`1..=128` للمُصدِر و`1..=192` للموضوع)، ومنع `..`، والإبقاء على **حساسية حالة الأحرف لكلٍّ من `issuer` و`subject`** داخل باني واحد لـ **`CanonicalSubjectId`**:
 
 ```rust
-fn split_canonical_identity(raw: &str) -> Result<(String, String), &'static str> {
-    let trimmed = raw.trim();
-    let has_bad = |b: u8| b.is_ascii_control() || b.is_ascii_whitespace();
-    if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(has_bad) {
-        return Err("invalid chars");
-    }
-    let (raw_issuer, subject) = trimmed.split_once('#').ok_or("missing #")?;
-    let issuer = raw_issuer.trim_end_matches('/').to_ascii_lowercase();
-    Ok((issuer, subject.to_string()))
+#[derive(Debug, PartialEq, Eq)]
+enum SubjectIdError {
+    InvalidCharacters,
+    MissingSeparator,
+    InvalidIssuer,
+    InvalidSubject,
 }
-let (issuer, subject) = split_canonical_identity("  IdP.Corp.Example/#usr_9A2f  ").unwrap();
-assert_eq!((issuer.as_str(), subject.as_str()), ("idp.corp.example", "usr_9A2f"));
-assert!(split_canonical_identity("idp.example#usr\u{200B}1").is_err());
-```
 
-**ما يحدث خطوة خطوة:**
-1. تزيل `split_canonical_identity` المسافات الطرفية بـ `raw.trim()` وترفض النص الفارغ أو أي محرف غير `ASCII` أو محرف تحكم/مسافة عبر `has_bad`.
-2. تقسم `trimmed.split_once('#')` النص إلى `raw_issuer` و`subject`، وتُعيد `Err("missing #")` إذا غاب الفاصل.
-3. تزيل الشرطات الطرفية وتوحّد حالة الأحرف للمُصدِر فقط عبر `trim_end_matches('/').to_ascii_lowercase()` مع إبقاء `subject` حساسًا لحالة الأحرف (`"usr_9A2f"`).
-
-ثانيًا، نفرض حدود الطول (`1..=128` للمُصدِر و`1..=192` للموضوع) ونرفض `..` داخل المُصدِر قبل تغليف المعرّف في **`CanonicalSubjectId`**:
-
-```rust
+#[derive(Debug, PartialEq, Eq)]
 struct CanonicalSubjectId(String);
+
 impl CanonicalSubjectId {
-    fn from_parts(iss: &str, sub: &str) -> Result<Self, &'static str> {
-        let ok_i = (1..=128).contains(&iss.len()) && !iss.contains("..")
-            && iss.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b));
-        let ok_s = (1..=192).contains(&sub.len())
-            && sub.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
-        (ok_i && ok_s).then(|| Self(format!("{iss}#{sub}"))).ok_or("malformed")
+    fn parse(raw_identity: &str) -> Result<Self, SubjectIdError> {
+        let trimmed = raw_identity.trim();
+        let bad = |b: u8| b.is_ascii_control() || b.is_ascii_whitespace();
+        if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(bad) {
+            return Err(SubjectIdError::InvalidCharacters);
+        }
+        let (issuer, subject) = trimmed.split_once('#').ok_or(SubjectIdError::MissingSeparator)?;
+        let valid_issuer = (1..=128).contains(&issuer.len())
+            && !issuer.contains("..")
+            && !issuer.ends_with('/')
+            && issuer.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b));
+        if !valid_issuer {
+            return Err(SubjectIdError::InvalidIssuer);
+        }
+        let valid_subject = (1..=192).contains(&subject.len())
+            && subject.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
+        if !valid_subject {
+            return Err(SubjectIdError::InvalidSubject);
+        }
+        // نبقي كلاً من issuer وsubject بحالتهما الحرفية التامة دون to_ascii_lowercase
+        Ok(Self(format!("{issuer}#{subject}")))
+    }
+    fn as_str(&self) -> &str {
+        &self.0
     }
 }
-let id = CanonicalSubjectId::from_parts("idp.corp.example", "usr_9A2f-41").unwrap();
-assert!(CanonicalSubjectId::from_parts("idp..corp.example", "usr1").is_err());
-println!("CanonicalSubjectId verified: {}", id.0);
-// CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
+
+let parsed = CanonicalSubjectId::parse("  https://idp.corp.example#usr_9A2f-41  ").unwrap();
+let different_case = CanonicalSubjectId::parse("https://IdP.Corp.Example#usr_9A2f-41").unwrap();
+assert_eq!(parsed.as_str(), "https://idp.corp.example#usr_9A2f-41");
+assert_ne!(parsed, different_case); // مطابقة المُصدِر حرفية وحساسة لحالة الأحرف
+assert_eq!(
+    CanonicalSubjectId::parse("https://idp.example#usr\u{200B}1"),
+    Err(SubjectIdError::InvalidCharacters),
+);
+assert_eq!(
+    CanonicalSubjectId::parse("https://idp..corp.example#usr1"),
+    Err(SubjectIdError::InvalidIssuer),
+);
+println!("CanonicalSubjectId verified: {}", parsed.as_str());
+// CanonicalSubjectId verified: https://idp.corp.example#usr_9A2f-41
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `CanonicalSubjectId::from_parts` طول `iss` ضمن `1..=128` وتمنع تتابع `..` وتقصر بايتاته على الأبجدية الرقمية و`.-_/:`.
-2. تفحص طول `sub` ضمن `1..=192` وتقصر بايتاته على `is_ascii_graphic()` دون `#` أو `/`.
-3. لا تبني الغلاف `Self(format!("{iss}#{sub}"))` إلا عند تحقق `ok_i && ok_s` معًا، وإلا ترفض بـ `Err("malformed")`.
+يفرض `CanonicalSubjectId::parse` ثلاثة ثوابت قبل قبول أي هوية: خلو النص من المحارف غير القياسية أو الخفية، وسلامة حدود الطول وبنية `issuer` و`subject`، والإبقاء على **المطابقة الحرفية الحساسة لحالة الأحرف** للمُصدِر حتى يتطابق بالضبط (`==`) مع القائمة الموثوقة دون تحويلات صامتة.
 
-بعد أن ضمنا سلامة معرّف الهوية، ننتقل إلى مقارنة الأسرار ورموز التحقق دون تسريب معلومات عبر زمن التنفيذ.
-
----
+بعد أن أحكمنا تمثيل الهوية، ننتقل إلى مقارنة الأسرار ورموز التحقق دون تسريب معلومات عبر زمن التنفيذ.
 
 ## 2. المقارنة ثابتة الزمن (`Constant-Time`) لرموز التحقق
 
-**المشكلة في جملة:** المقارنة العادية (`==`) تتوقف فور أول بايت مختلف، ما يفتح **قناة توقيت جانبية (`Timing Side-Channel`)** تسمح للمهاجم بتخمين رمز **`OTP` (`One-Time Password`)** بايتًا بعد بايت.
+المقارنة العادية (`==`) تتوقف فور أول بايت مختلف، ما يفتح **قناة توقيت جانبية (`Timing Side-Channel`)** تسمح للمهاجم بتخمين رمز **`OTP` (`One-Time Password`)** بايتًا بعد بايت عبر قياس فروق الزمن الدقيقة.
 
-**تشبيه حسي واضح:** قارن بين خبير أقفال يسمع «طقطقة» كل مسمار على حدة فيعرف الرقم الصحيح فورًا، وبين قفل رقمي لا يصدر أي إشارة إلا بعد إدخال الأرقام معًا. **حدّ التشبيه:** توثّق `rustc 1.100.1` أن **`std::hint::black_box`** أداة قياس أداء تعليمية بلا ضمان تشفيري لثبات الزمن، لذا نستخدمها هنا للشرح بالمكتبة القياسية فقط، أما الإنتاج فيتطلب **`subtle::ConstantTimeEq`**.
+قارن بين خبير أقفال يسمع «طقطقة» كل مسمار على حدة فيعرف الرقم الصحيح فورًا، وبين قفل رقمي لا يصدر أي إشارة إلا بعد إدخال الأرقام كلها معًا. **حدّ التشبيه:** توثّق `rustc 1.100.1` أن **`std::hint::black_box`** أداة قياس أداء تعليمية بلا ضمان تشفيري أو ضمان مترجم لثبات الزمن، لذا نستخدمها هنا للتوضيح بالمكتبة القياسية فقط، بينما يفرض الإنتاج **`subtle::ConstantTimeEq`**.
 
-**كود قصير:** نفحص جميع البايتات بتراكم `XOR` (`^`) داخل **`std::hint::black_box`** كتوضيح تعليمي بالمكتبة القياسية فقط (لا كضمان تشفيري إنتاجي):
+الفكرة الأساسية هي تراكم فروق العملية البتّية الحصرية (`XOR` — `^`) على جميع البايتات دون الخروج المبكر من الحلقة:
 
 ```rust
 // توضيح تعليمي بالمكتبة القياسية فقط — للإنتاج استخدم `subtle::ConstantTimeEq`.
-fn ct_eq_tag(expected: &[u8], provided: &[u8]) -> bool {
+fn constant_time_eq_demo(expected: &[u8], provided: &[u8]) -> bool {
     if expected.len() != provided.len() {
         return false;
     }
@@ -178,51 +199,46 @@ fn ct_eq_tag(expected: &[u8], provided: &[u8]) -> bool {
     });
     std::hint::black_box(diff) == 0
 }
-let (ok, bad) = (ct_eq_tag(b"otp-930174", b"otp-930174"), ct_eq_tag(b"otp-930174", b"otp-930175"));
-assert!(ok && !bad);
-println!("constant-time check => ok={ok} bad={bad}");
-// constant-time check => ok=true bad=false
+
+let valid_match = constant_time_eq_demo(b"otp-930174", b"otp-930174");
+let mismatched = constant_time_eq_demo(b"otp-930174", b"otp-930175");
+assert!(valid_match && !mismatched);
+println!("constant-time check => valid={valid_match} mismatched={mismatched}");
+// constant-time check => valid=true mismatched=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تتحقق `ct_eq_tag` أولًا من تساوي طولَي `expected` و`provided` وتعيد `false` فورًا عند اختلافهما.
-2. تمرّ `expected.iter().zip(provided).fold(0u8, ...)` على كل زوج بايتات وتراكم فروق `a ^ b` داخل `std::hint::black_box` كوسيلة إيضاح تعليمية بالمكتبة القياسية (دون ضمان تشفيري ضد تحسينات المعالج/المترجم).
-3. تفحص `std::hint::black_box(diff) == 0` في النهاية لتعيد `true` لـ `"otp-930174"` و`false` عند اختلاف آخر بايت (`"otp-930175"`).
-
-وفي شيفرة الإنتاج، نعتمد على حزمة **`subtle`** وسمة **`ConstantTimeEq`** المختبرة ضد تحسينات المترجم بدل الحلقة اليدوية:
+لأن الحلقة تعالج كل بايتات المصفوفتين قبل فحص `diff_mask == 0`، لا يتغيّر مسار التنفيذ بناءً على موضع أول اختلاف. وفي شيفرة الإنتاج نستبدل هذه الحلقة اليدوية مباشرةً بحزمة **`subtle`** وسمة **`ConstantTimeEq`** المختبرة ضد تحسينات المترجم:
 
 ```rust
 // [خارجي: يتطلب subtle = "2"]
 use subtle::ConstantTimeEq;
 
-fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
-    expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
+fn verify_otp_constant_time(expected_otp: &[u8], provided_otp: &[u8]) -> bool {
+    expected_otp.len() == provided_otp.len() && bool::from(expected_otp.ct_eq(provided_otp))
 }
 
 #[test]
-fn verify_otp_ct_checks_equality_in_constant_time() {
-    assert!(verify_otp_ct(b"482910", b"482910"));
-    assert!(!verify_otp_ct(b"482910", b"482911"));
+fn verify_otp_constant_time_accepts_exact_and_rejects_diff() {
+    assert!(verify_otp_constant_time(b"482910", b"482910"));
+    assert!(!verify_otp_constant_time(b"482910", b"482911"));
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستدعي `verify_otp_ct` التحقق من تساوي الطول `expected.len() == provided.len()` أولًا ثم تقارن البايتات عبر `expected.ct_eq(provided)` من حزمة `subtle` بزمن ثابت مقاوم لتحسينات المترجم.
-2. يحوّل `bool::from(...)` نتيجة `subtle::Choice` إلى قيمة منطقية في النهاية فقط، وتؤكد دالة الاختبار قبول الرمز المطابق `b"482910"` ورفض الرمز المختلف بآخر رقم `b"482911"`.
+تحوّل `bool::from(...)` نتيجة `subtle::Choice` إلى قيمة منطقية في النهاية فقط، ما يغلق قناة التوقيت الجانبية دون الاعتماد على سلوك تحسينات بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`).
 
 الآن وقد أحكمنا المقارنة نفسها، كيف نحمي معرّفات الجلسة والأسرار من التسرّب العرضي إلى السجلات (`Logs`)؟
 
----
-
 ## 3. حجب الأسرار ومعرّفات الجلسة عبر `Redacted<T>`
 
-**المشكلة في جملة:** اشتقاق السمة التلقائي **`#[derive(Debug)]`** يطبع كل حقول الهيكل بنص صريح، ما يسرّب معرّفات الجلسة ومفاتيح API مباشرة إلى سجلات `tracing` ورسائل `panic!`.
+اشتقاق السمة التلقائي **`#[derive(Debug)]`** يطبع كل حقول الهيكل بنص صريح، ما يسرّب معرّفات الجلسة ومفاتيح API مباشرة إلى سجلات `tracing` وتقارير الأخطاء ورسائل `panic!`.
 
-**تشبيه حسي واضح:** `Redacted<T>` مثل ظرف ورقي معتم يحمل ملصق `[REDACTED]` من الخارج؛ يمكنك تمريره وتسجيله في الدفاتر دون أن يرى أحد ما بداخله، ولا يُفتح إلا بمقص صريح واحد (`reveal`) عند نقطة الاستخدام. **حدّ التشبيه:** إخفاء النص في السجلات لا يمسح الذاكرة وحده؛ لذا نضيف `ZeroizeOnDrop` في الإنتاج.
+`Redacted<T>` مثل ظرف ورقي معتم يحمل ملصق `[REDACTED]` من الخارج: يمكنك تمريره وتسجيله في الدفاتر دون أن يرى أحد ما بداخله، ولا يُفتح إلا ببوابة صريحة واحدة (`reveal`) عند نقطة الاستخدام. **حدّ التشبيه:** إخفاء النص في السجلات لا يمسح الذاكرة وحده؛ لذا نضيف `ZeroizeOnDrop` في الإنتاج.
 
-**كود قصير:** أولًا نعرّف غلاف **`Redacted<T>`** ببوابة بناء (`wrap`) وبوابة قراءة صريحة (`reveal`) فقط:
+نجمع الغلاف `Redacted<T>` وبوابة `reveal` وتطبيقي `fmt::Debug` و`fmt::Display` في وحدة متماسكة واحدة تضمن ألا يظهر السرّ الخام في أي تنسيق تلقائي:
 
 ```rust
+use std::fmt;
+
 struct Redacted<T>(T);
 
 impl<T> Redacted<T> {
@@ -234,77 +250,43 @@ impl<T> Redacted<T> {
     }
 }
 
-let api_token = Redacted::wrap("sk_live_secret_token");
-assert_eq!(*api_token.reveal(), "sk_live_secret_token");
-```
-
-**ما يحدث خطوة خطوة:**
-1. يغلّف `Redacted::wrap` القيمة السرية داخل حقل صفّي خاص `0` فلا تصل إليها أي شيفرة خارجية مباشرةً.
-2. لا يُستخرج مرجع السرّ `&T` إلا باستدعاء الدالة الصريحة `reveal(&self)`، ما يجعل كل نقطة كشف واضحة في مراجعة الكود.
-3. يثبت التوكيد `assert_eq!(*api_token.reveal(), "sk_live_secret_token")` أن القيمة الأصلية محفوظة بدقة خلف البوابة الصريحة.
-
-ثانيًا، نطبّق سمة **`fmt::Debug`** يدويًا لطباعة `"[REDACTED]"` دائمًا بدل القيمة الخام عند التنقيح:
-
-```rust
-use std::fmt;
-
-struct Redacted<T>(T);
-
 impl<T> fmt::Debug for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
     }
 }
-
-let tok = Redacted("sk_live_secret_token");
-assert_eq!(format!("{tok:?}"), "[REDACTED]");
-```
-
-**ما يحدث خطوة خطوة:**
-1. يطبّق `fmt::Debug` على `Redacted<T>` كتابة النص الثابت `"[REDACTED]"` عبر `f.write_str` بدل طباعة الحقل `self.0`.
-2. يثبت `assert_eq!` أن تنسيق التنقيح `format!("{tok:?}")` يعيد `"[REDACTED]"` دون كشف السرّ.
-
-وبالطريقة نفسها نطبّق **`fmt::Display`** بحيث تحجب سجلات `println!` و`tracing` القيمة الخام تلقائيًا:
-
-```rust
-use std::fmt;
-
-struct Redacted<T>(T);
 
 impl<T> fmt::Display for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
     }
 }
 
-let tok = Redacted("sk_live_secret_token");
-println!("logged token={tok}");
+let api_token = Redacted::wrap("sk_live_secret_token");
+assert_eq!(*api_token.reveal(), "sk_live_secret_token");
+assert_eq!(format!("{api_token:?}"), "[REDACTED]");
+println!("logged token={api_token}");
 // logged token=[REDACTED]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يستبدل `fmt::Display` محتوى الحقل السري بالوسم الثابت `"[REDACTED]"` عند أي عرض نصي.
-2. عند تمرير `tok` إلى `println!`، يُطبع `logged token=[REDACTED]` دون تسريب السرّ الخام.
+إخفاء الحقل الداخلي وإلغاء التنسيق الصريح يحوّلان تسريب الأسرار في السجلات إلى أمر شبه مستحيل عرضيًا، بينما تبقى كل عملية كشف صريحة (`reveal()`) سهلة الرصد في مراجعة الشيفرة.
 
-> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و `CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` تحت `#![forbid(unsafe_code)]`)، مع تجنّب كشف تصفير حيّ يكسر ثوابت البناء (`SessionId` و `NonEmptySecret`).
-
-وينطبق المنع نفسه على **تعدادات (`enum`) الأسرار** والبنى الحاضنة لها: لا تشتق عليها `Debug`/`Clone`/`PartialEq`/`Eq`، بل غلّف حقولها السرية بـ `SecretString` أو `CtDigest32` لضمان التصفير عند الإسقاط.
-
----
+> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و`CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` تحت `#![forbid(unsafe_code)]`)، ونتجنّب اشتقاق `Debug`/`Clone`/`PartialEq`/`Eq` على أي هيكل أو `enum` يحوي أسرارًا.
 
 ## 4. نمط السمة المختومة (`mod sealed`) ومستويات الثقة
 
-**المشكلة في جملة:** إذا كانت سمة مستوى الثقة أو مدقّق `MFA` مفتوحة للجميع، يستطيع أي كود خارجي تنفيذها بمدقّق وهمي يعيد `true` دائمًا وتجاوز المصادقة بالكامل.
+إذا كانت سمة مستوى الثقة أو مدقّق `MFA` مفتوحة للجميع، يستطيع أي كود خارجي تنفيذها بمدقّق وهمي يعيد `true` دائمًا وتجاوز المصادقة بالكامل.
 
-**تشبيه حسي واضح:** السمة المختومة تشبه ختم جوازات رسمي: كل موظف حدود يستطيع فحص الختم وقراءته، لكن لا يستطيع أحد خارج وزارة الداخلية طباعة ختم جديد. **حدّ التشبيه:** الختم يمنع التنفيذ الخارجي وقت الترجمة، أما حماية البيانات القادمة من الشبكة فتظل مسؤولية نقطة التحقق على حدود `HTTP`.
+السمة المختومة تشبه ختم جوازات رسمي: كل موظف حدود يستطيع فحص الختم وقراءته، لكن لا يستطيع أحد خارج وزارة الداخلية طباعة ختم جديد. **حدّ التشبيه:** الختم يمنع التنفيذ الخارجي وقت الترجمة، أما التحقق من البيانات القادمة من الشبكة فيظل مسؤولية نقطة الدخول على حدود `HTTP`.
 
-نستخدم هنا صيغة `require_tier::<tiers::Primary>()` لتحديد مستوى الثقة صراحةً (راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md) لصيغة تحديد النوع الصريح).
+نجمع هنا سمة مستوى الثقة المختومة (`TrustTier`) ومدقّق العامل الثاني المختوم (`StepUpVerifier: sealed::Sealed`) داخل وحدة مغلقة `mod sealed_verifier` بحيث يُسترجع المدقّق `OtpCheck` عبر بوابة الخادم فقط (مع التذكير بأن `std::hint::black_box` توضيح تعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج **`subtle::ConstantTimeEq`**):
 
-**كود قصير:** نضع سمة فارغة `pub trait Sealed {}` داخل وحدة خاصة `mod sealed`، ونجعل كل مستوى ثقة وحدة بحقل خاص `()` يمنع بناءها من الخارج:
+```rust,lib
+pub mod sealed_verifier {
+    mod sealed {
+        pub trait Sealed {}
+    }
 
-```rust
-mod tiers {
-    mod sealed { pub trait Sealed {} }
     pub trait TrustTier: sealed::Sealed {}
     pub struct Primary(());
     pub struct StepUp(());
@@ -312,154 +294,162 @@ mod tiers {
     impl sealed::Sealed for StepUp {}
     impl TrustTier for Primary {}
     impl TrustTier for StepUp {}
-}
-fn require_tier<T: tiers::TrustTier>() {
-}
-require_tier::<tiers::Primary>();
-require_tier::<tiers::StepUp>();
-```
 
-**ما يحدث خطوة خطوة:**
-1. تُعلن الوحدة الخاصة `mod sealed` السمة `pub trait Sealed {}` وتجعلها سمةً فائقة لـ `TrustTier: sealed::Sealed` فتمنع أي وحدة خارجية من تنفيذها.
-2. يحمل كلٌ من `Primary(())` و`StepUp(())` حقلًا صفريًا خاصًا `()` يمنع إنشاءهما من خارج `mod tiers`.
-3. تقيّد `require_tier::<T: tiers::TrustTier>()` معاملها بالمستويات المختومة فقط، فتمرّ `tiers::Primary` و`tiers::StepUp` بصفر كلفة تشغيلية.
+    pub trait StepUpVerifier: sealed::Sealed {
+        fn verify(&self, candidate_code: &[u8]) -> bool;
+    }
 
-بالمثل، نختم مدقّق العامل الثاني (**`StepUpVerifier`**) بحقل خاص (`OtpCheck`) داخل وحدة خاصة بحيث يُسترجع عبر `lookup_verifiers` فقط (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية، بينما نعتمد `subtle::ConstantTimeEq` في الإنتاج والملحق):
-
-```rust
-mod verifiers {
     pub struct OtpCheck([u8; 6]);
-    impl OtpCheck {
-        pub fn verify(&self, c: &[u8]) -> bool {
-            let d = self.0.iter().zip(c)
-                .fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-            c.len() == 6 && std::hint::black_box(d) == 0
+    impl sealed::Sealed for OtpCheck {}
+
+    impl StepUpVerifier for OtpCheck {
+        fn verify(&self, candidate_code: &[u8]) -> bool {
+            if candidate_code.len() != self.0.len() {
+                return false;
+            }
+            let diff = self.0.iter().zip(candidate_code).fold(0u8, |acc, (&a, &b)| {
+                acc | std::hint::black_box(a ^ b)
+            });
+            std::hint::black_box(diff) == 0
         }
     }
-    pub fn lookup_verifiers(u: &str) -> Option<OtpCheck> {
-        (u == "alice").then_some(OtpCheck(*b"482910"))
+
+    pub fn lookup_verifier(username: &str) -> Option<OtpCheck> {
+        (username == "alice").then_some(OtpCheck(*b"482910"))
     }
-}
-assert!(verifiers::lookup_verifiers("alice").unwrap().verify(b"482910"));
-```
-
-**ما يحدث خطوة خطوة:**
-1. يُخفي `mod verifiers` مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض مخزن غير مختوم).
-2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `c.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
-3. يسترجع الاختبار حارس التحقق للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` دون كشف السرّ المخزَّن أبدًا.
-
-ولإلزام واجهة موحّدة مختومة، نضيف السمة المختومة **`StepUpVerifier: sealed::Sealed`** بحيث لا ينفّذها أي نوع خارج الوحدة:
-
-```rust,lib
-pub mod sealed_verifier {
-  mod sealed { pub trait Sealed {} }
-  pub trait StepUpVerifier: sealed::Sealed {
-    fn verify(&self, code: &[u8]) -> bool;
-  }
-  pub struct OtpCheck([u8; 6]);
-  impl sealed::Sealed for OtpCheck {}
-  impl StepUpVerifier for OtpCheck {
-    fn verify(&self, c: &[u8]) -> bool {
-      let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
-      c.len() == 6 && std::hint::black_box(d) == 0
-    }
-  }
-  pub const SAMPLE: OtpCheck = OtpCheck(*b"482910");
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تربط `StepUpVerifier: sealed::Sealed` التنفيذ بالوحدة الخاصة `mod sealed` فيستحيل اختراع مدقّق وهمي من الخارج.
-2. تمرّر `verify` كل بايت عبر `std::hint::black_box(x ^ y)` ثم تفحص `std::hint::black_box(d) == 0` مع `c.len() == 6` للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`؛ ولا يُستدعى التحقق إلا عبر `StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910")`.
-
----
+لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم.
 
 ## 5. مثال عملي: آلة حالة `Typestate` لـ `MFA` والتدوير المزدوج للجلسة
 
-**المشكلة في جملة:** تخزين حالة `MFA` في `bool` أو تعريض دالة تدوير عامة `sess::rotate::<T>` أو كشف `token(&self)` كنص خام يسمح بتجاوز `MFA` أو تثبيت الجلسة (`Session Fixation`) أو تسريب المعرّف.
+تخزين حالة `MFA` في `bool` أو تعريض دالة تدوير عامة أو كشف `token(&self)` كنص خام يفتح ثغرات تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`) وتسريب المعرّف.
 
-**تشبيه حسي واضح:** فكّر في بطاقة دخول فندق تُبطَل قديمتها وتُطبع بطاقة جديدة برقم مختلف فور ترقيتك إلى جناح خاص؛ فلا تنفع البطاقة القديمة إذا كانت منسوخة سابقًا. **حدّ التشبيه:** في Rust يُفرض هذا الإبطال بالملكية (`self` بالقيمة) فلا يمكن الاحتفاظ بنسخة من الحالة السابقة.
+فكّر في بطاقة دخول فندق تُبطَل قديمتها وتُطبع بطاقة جديدة برقم مختلف فور ترقيتك إلى جناح خاص؛ فلا تنفع البطاقة القديمة إذا كانت منسوخة سابقًا. **حدّ التشبيه:** في Rust يُفرض هذا الإبطال بالملكية (`self` بالقيمة) فلا يمكن الاحتفاظ بنسخة من الجلسة السابقة بعد الترقية.
 
-**كود قصير:** نجمع **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل نوع الحالة وقت الترجمة) مع **دالة تدوير خاصة مختومة** (`fn rotate` ليست `pub`) ومستوى الثقة `Primary` دون كشف المعرّف الخام (وتجد البنية الكاملة مع `StepUp` و`PrimaryVerifier` و`StepUpVerifier` في الملحق):
-
-```rust
-mod sess {
-  mod sealed { pub trait Tier {} }
-  pub trait Tier: sealed::Tier {}
-  pub struct Primary(());
-  impl sealed::Tier for Primary {}
-  impl Tier for Primary {}
-  pub struct Session<T: Tier>(std::marker::PhantomData<fn() -> T>);
-  pub fn issue_primary(old: &str, pw: &[u8], next: String) -> Option<Session<Primary>> {
-    let rotate = |o: &str, n: String| if n.trim().is_empty() || n == o { None } else { Some(n) };
-    let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-    let _token = (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate(old, next))??;
-    Some(Session(Default::default()))
-  }
-}
-assert!(sess::issue_primary("s0", b"s3cr3t", "n1".into()).is_some());
-```
-
-**ما يحدث خطوة خطوة:**
-1. تحفظ `Session<T: Tier>` حالة الثقة في علامة صفرية الحجم `PhantomData<fn() -> T>` وتُبقي `_token` خاصًا دون أي دالة `token(&self)` تكشفه.
-2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!n.trim().is_empty() && n != o`).
-3. تشترط `issue_primary(old, pw, next)` التحقق من كلمة المرور قبل استدعاء `rotate` وإصدار `Session<Primary>` (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
-
-الآن نضيف خطوة التحقق من رمز `OTP` مع اشتراط تدوير المعرّف (`next != old`) عبر دالة `verify_and_rotate` مملوكة لهيكل خادمي مغلق **`StepUpStore`** يحفظ الرمز المتوقَّع `[u8; 6]` داخليًا ولا يقبله أبدًا من المستدعي الخارجي (مع التذكير بأن `std::hint::black_box` تعليمي بالمكتبة القياسية فقط، وتجد التنفيذ الإنتاجي الكامل بـ `subtle::ConstantTimeEq` في الملحق):
+نجمع هنا **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل مستوى الثقة وقت الترجمة) مع مخزن خادمي مغلق وتدوير إلزامي لمعرّف الجلسة عند كل انتقال (مع التذكير بأن `std::hint::black_box` توضيح تعليمي بالمكتبة القياسية فقط، وتجد البنية الإنتاجية الكاملة بـ **`subtle::ConstantTimeEq`** ومولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في الملحق):
 
 ```rust
-mod step_up {
-    pub struct StepUpStore([u8; 6]);
-    impl StepUpStore {
-        pub fn for_server() -> Self {
-            Self(*b"482910")
+mod auth_flow {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Tier {}
+    }
+    pub trait Tier: sealed::Tier {}
+    pub struct Primary(());
+    pub struct StepUp(());
+    impl sealed::Tier for Primary {}
+    impl sealed::Tier for StepUp {}
+    impl Tier for Primary {}
+    impl Tier for StepUp {}
+
+    pub struct Session<T: Tier> {
+        session_id: String,
+        _tier: PhantomData<fn() -> T>,
+    }
+
+    pub struct ServerAuthStore {
+        expected_password: [u8; 6],
+        expected_otp: [u8; 6],
+    }
+
+    fn ct_eq_demo(expected: &[u8], provided: &[u8]) -> bool {
+        if expected.len() != provided.len() {
+            return false;
         }
-        pub fn verify_and_rotate(&self, old: &str, code: &[u8], next: &str) -> Option<String> {
-            let d = self.0.iter().zip(code)
-                .fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
-            let ok = code.len() == 6 && std::hint::black_box(d) == 0;
-            (ok && !next.trim().is_empty() && next != old).then(|| next.to_string())
+        let diff = expected.iter().zip(provided).fold(0u8, |acc, (&a, &b)| {
+            acc | std::hint::black_box(a ^ b)
+        });
+        std::hint::black_box(diff) == 0
+    }
+
+    fn issue_fresh_session_id(previous_id: &str, next_id: String) -> Option<String> {
+        let trimmed = next_id.trim();
+        (!trimmed.is_empty() && trimmed != previous_id).then_some(next_id)
+    }
+
+    impl ServerAuthStore {
+        pub fn for_server() -> Self {
+            Self { expected_password: *b"s3cr3t", expected_otp: *b"482910" }
+        }
+
+        pub fn issue_primary(
+            &self,
+            previous_id: &str,
+            candidate_password: &[u8],
+            next_id: String,
+        ) -> Option<Session<Primary>> {
+            if !ct_eq_demo(&self.expected_password, candidate_password) {
+                return None;
+            }
+            let session_id = issue_fresh_session_id(previous_id, next_id)?;
+            Some(Session { session_id, _tier: PhantomData })
+        }
+
+        pub fn upgrade_to_step_up(
+            &self,
+            primary_session: Session<Primary>,
+            candidate_otp: &[u8],
+            next_id: String,
+        ) -> Option<Session<StepUp>> {
+            if !ct_eq_demo(&self.expected_otp, candidate_otp) {
+                return None;
+            }
+            let session_id = issue_fresh_session_id(&primary_session.session_id, next_id)?;
+            Some(Session { session_id, _tier: PhantomData })
         }
     }
+
+    pub fn perform_key_rotation(step_up_session: &Session<StepUp>) -> &'static str {
+        let _ = &step_up_session.session_id;
+        "signing key rotated"
+    }
 }
-assert!(step_up::StepUpStore::for_server().verify_and_rotate("s1", b"482910", "s2").is_some());
+
+let store = auth_flow::ServerAuthStore::for_server();
+let primary = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).unwrap();
+let step_up = store.upgrade_to_step_up(primary, b"482910", "sess-stepup-2".into()).unwrap();
+assert_eq!(auth_flow::perform_key_rotation(&step_up), "signing key rotated");
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُخفي `StepUpStore([u8; 6])` مصفوفة الرمز المتوقَّع داخل وحدة `mod step_up` فلا يستطيع أي مستدعٍ خارجي تمرير سرّ `OTP` متوقَّع من عنده.
-2. تفحص `verify_and_rotate(&self, old, code, next)` الرمز مقابل `self.0` (مع استخدام `std::hint::black_box` للتوضيح التعليمي فقط، بينما الإنتاج يستخدم `subtle::ConstantTimeEq`) وتشترط `!next.trim().is_empty() && next != old` لمنع تثبيت الجلسة.
-3. لا تصدر المعرّف الجديد `"s2"` (المولَّد في الإنتاج عبر مولّد أرقام عشوائية آمن تشفيريًا `256-bit CSPRNG` في `src/auth/session.rs`) إلا عند تطابق `OTP` وتغيّر المعرّف معًا.
+لاحظ ثلاثة ثوابت مدمجة في التصميم: لا يستطيع المستدعي تمرير السرّ المتوقَّع من عنده لأن `ServerAuthStore` يحتفظ به داخليًا.
+
+كما تستهلك `upgrade_to_step_up` جلسة `Primary` بالملكية وتفرض تدوير المعرّف (`next != previous`) لمنع تثبيت الجلسة.
+
+وأخيرًا، لا يقبل `perform_key_rotation` إلا `&Session<StepUp>`، فلا مجال لتنفيذ العملية الإدارية بجلسة أولية.
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 
-ماذا يحدث لو حاول مطوّر استدعاء عملية إدارية حساسة بجلسة لم تجتز `MFA` بعد؟ يرفض مترجم Rust الشيفرة فورًا بخطأ **`E0308`** قبل تشغيل الخادم أصلًا:
+لو حاول مطوّر استدعاء العملية الإدارية الحساسة بجلسة لم تجتز `MFA` بعد، يرفض مترجم Rust الشيفرة فورًا بخطأ **`E0308`** قبل تشغيل الخادم أصلًا:
 
 ```rust
 use std::marker::PhantomData;
 
 struct Primary;
 struct StepUp;
+
 struct ElevatedSession<Tier> {
     _tier: PhantomData<fn() -> Tier>,
 }
 
-fn perform_privileged_action(_session: &ElevatedSession<StepUp>) {
+fn perform_privileged_action(session: &ElevatedSession<StepUp>) {
+    let _ = session;
 }
 
-let step1: ElevatedSession<Primary> = ElevatedSession { _tier: PhantomData };
+let primary_session: ElevatedSession<Primary> = ElevatedSession { _tier: PhantomData };
 // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة Primary مباشرة للعملية الحساسة
-perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUp>`
+perform_privileged_action(&primary_session); // E0308: expected `&ElevatedSession<StepUp>`
 ```
 
-**لماذا يفشل؟** لأن `ElevatedSession<Primary>` و`ElevatedSession<StepUp>` نوعان مختلفان كليًا وقت الترجمة، فيتحوّل نسيان فحص `MFA` من ثغرة أمنية خطيرة إلى خطأ ترجمة مستحيل المرور.
+لأن `ElevatedSession<Primary>` و`ElevatedSession<StepUp>` نوعان مختلفان كليًا وقت الترجمة، يتحوّل نسيان فحص `MFA` من ثغرة أمنية خطيرة إلى خطأ ترجمة مستحيل المرور.
 
 ## 6. تجاوز التسجيل والتلاعب بالاستجابة (`Registration Bypass`)
 
-**المشكلة في جملة:** السماح للعميل بإرسال حقول إضافية مثل `role: "admin"` أو الاعتماد على حقل JSON في استجابة العميل (`{"mfa_required": true}`) يتيح للمهاجم ترقية صلاحياته أو تخطّي `MFA` بتعديل الطلب أو الاستجابة عبر وكيل اعتراضي.
+السماح للعميل بإرسال حقول إضافية مثل `role: "admin"` أو الاعتماد على حقل JSON في استجابة العميل (`{"mfa_required": true}`) يتيح للمهاجم ترقية صلاحياته أو تخطّي `MFA` بتعديل الطلب أو الاستجابة عبر وكيل اعتراضي.
 
-**تشبيه حسي واضح:** الأمر يشبه نموذج طلب عضوية مكتبة يكتب فيه الزائر بقلمه سطرًا إضافيًا «مدير المكتبة: نعم» فيقبله الموظف دون مراجعة. **حدّ التشبيه:** في Rust نرفض أي حقل غير متوقع عند فك التشفير نفسه (`#[serde(deny_unknown_fields)]`) ونجعل قرار الامتياز خادميًا خالصًا.
-
-**كود قصير:** نموذج تسجيل يقبل البريد فقط ويرفض أي حقل إضافي مثل `role` وقت فك JSON:
+الأمر يشبه نموذج طلب عضوية مكتبة يكتب فيه الزائر بقلمه سطرًا إضافيًا «مدير المكتبة: نعم» فيقبله الموظف دون مراجعة. **حدّ التشبيه:** في Rust نرفض أي حقل غير متوقع عند فك التشفير نفسه (`#[serde(deny_unknown_fields)]`) ونجعل قرار الامتياز خادميًا خالصًا:
 
 ```rust
 // [خارجي: يتطلب serde = { version = "1", features = ["derive"] } و serde_json = "1"]
@@ -467,71 +457,58 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegisterReq { email: String }
+struct RegisterRequest {
+    email: String,
+}
 
 #[test]
 fn rejects_extra_role_field() {
-    assert!(serde_json::from_str::<RegisterReq>(r#"{"email":"a@b.c"}"#).is_ok());
-    assert!(serde_json::from_str::<RegisterReq>(r#"{"email":"a@b.c","role":"admin"}"#).is_err());
+    assert!(serde_json::from_str::<RegisterRequest>(r#"{"email":"alice@example.com"}"#).is_ok());
+    let injected = r#"{"email":"alice@example.com","role":"admin"}"#;
+    assert!(serde_json::from_str::<RegisterRequest>(injected).is_err());
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يشتق الهيكل `RegisterReq` سمة `Deserialize` ويقيّدها بـ `#[serde(deny_unknown_fields)]` لقبول حقل `email` وحده.
-2. ينجح فك التسلسل `serde_json::from_str::<RegisterReq>` عند ورود `{"email":"a@b.c"}` فقط.
-3. يُرفَض الطلب فورًا بـ `Err` عند حقن أي حقل إضافي مثل `"role":"admin"` قبل وصوله إلى منطق إنشاء الحساب.
+إغلاق نموذج الطلب على حقل `email` وحده يمنع حقن الصلاحيات عند طبقة تحليل `JSON` نفسها قبل وصول البيانات إلى منطق إنشاء الحساب.
 
-## 7. تسريب رموز `OAuth 2.0 / OIDC` عبر `redirect_uri`
+## 7. تسريب رموز `OAuth 2.0 / OIDC` عبر `redirect_uri` ومخاطر وكيل `Evilginx`
 
-**المشكلة في جملة:** مطابقة `redirect_uri` الجزئية بـ `starts_with` تسمح للمهاجم بإضافة نطاق فرعي أو مسار خبيث (`https://app.example.com/callback.evil.com`) لسرقة رمز التفويض (`Authorization Code`).
+مطابقة `redirect_uri` الجزئية بـ `starts_with` تسمح للمهاجم بإضافة نطاق فرعي أو مسار خبيث (`https://app.example.com/callback.evil.com`) لسرقة رمز التفويض (`Authorization Code`).
 
-**تشبيه حسي واضح:** فكّر في ساعي بريد يسلم رسالة سرية لأي عنوان «يبدأ» بشارع الشركة، فيستأجر المحتال صندوقًا في «شارع الشركة الشمالي» ويستلم الرسالة! **حدّ التشبيه:** بالإضافة للمطابقة الحرفية (`==`) ضد قائمة مسجّلة، نلزم **`PKCE (S256)`** (إثبات حيازة رمز التبادل) و`state` عشوائي (`256-bit CSPRNG`) في `HttpOnly` Cookie وترويسة `Referrer-Policy: no-referrer`.
+فكّر في ساعي بريد يسلم رسالة سرية لأي عنوان «يبدأ» بشارع الشركة، فيستأجر المحتال صندوقًا في «شارع الشركة الشمالي» ويستلم الرسالة! **حدّ التشبيه:** بالإضافة للمطابقة الحرفية التامة (`==`) ضد قائمة مسجّلة، نلزم **`PKCE (S256)`** (إثبات حيازة رمز التبادل) و`state` عشوائي (`256-bit CSPRNG`) ومطابقة **`iss` حرفيًا وبحساسية لحالة الأحرف (`RFC 9207`)**.
 
-**كود قصير:** المطابقة الحرفية التامة ضد قائمة عناوين مسجّلة مسبقًا (`RFC 6749`):
+كما يجب الانتباه إلى حدٍّ مهم في مصادقة الويب: **فحص ترويسة `Origin` وحدها لا يوقف وكيل تصيّد عكسي (`AiTM`) مثل `Evilginx`**؛ لأن الوكيل يقف في المنتصف ويستطيع إعادة كتابة ترويسة `Origin` قبل تمريرها لخادمك. لإحباط `Evilginx` لا بد من ربط تشفيري للأصل عبر **`WebAuthn` (`clientDataJSON.origin` + `rpIdHash` الموقّعين من المصادِق)** أو بروتوكول أمان طبقة النقل المتبادل (**`mTLS`**) كما في [الدرس 6.1ب](01b-passkeys-argon2id-and-mfa-hardening.md).
 
 ```rust
-fn is_registered_redirect(uri: &str, registered: &[&str]) -> bool {
-    registered.contains(&uri)
+fn is_registered_redirect(candidate_uri: &str, registered_uris: &[&str]) -> bool {
+    registered_uris.contains(&candidate_uri)
 }
 
-let allow = ["https://app.example.com/callback"];
-assert!(is_registered_redirect("https://app.example.com/callback", &allow));
-assert!(!is_registered_redirect("https://app.example.com/callback.evil.com", &allow));
-assert!(!is_registered_redirect("https://app.example.com/callback/../open", &allow));
+let allowlist = ["https://app.example.com/callback"];
+assert!(is_registered_redirect("https://app.example.com/callback", &allowlist));
+assert!(!is_registered_redirect("https://app.example.com/callback.evil.com", &allowlist));
+assert!(!is_registered_redirect("https://app.example.com/callback/../open", &allowlist));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `is_registered_redirect` تطابق `uri` حرفيًا عبر `registered.contains(&uri)` ضد القائمة الموثّقة `allow`.
-2. يُقبَل العنوان المطابق تمامًا `"https://app.example.com/callback"` وحده.
-3. يُرفَض كل من اللاحقة الخبيثة `callback.evil.com` واجتياز المسار `/callback/../open` فورًا قبل إصدار رمز `OAuth`.
+المطابقة الحرفية التامة وفق `RFC 6749` تُسقط أي لاحقة نطاق مزوّرة أو اجتياز مسار قبل إصدار رمز التفويض.
 
 ## 8. تخمين رموز `OTP` ومنع تسجيل الدخول (`Brute Force` & `Login Denial`)
 
-**المشكلة في جملة:** رمز `OTP` من 6 أرقام يُخَمَّن خلال ثوانٍ بلا سقف محاولات لكل حساب، بينما القفل الدائم بلا مهلة يتيح للمهاجم شلّ حساب الضحية عمدًا (**`Login Denial`**).
+رمز `OTP` من 6 أرقام يُخَمَّن خلال ثوانٍ بلا سقف محاولات لكل حساب، بينما القفل الدائم بلا مهلة يتيح للمهاجم شلّ حساب الضحية عمدًا (**`Login Denial`**).
 
-**تشبيه حسي واضح:** القفل الدائم يشبه كسر المفتاح داخل قفل بيت جارك لمنعه من الدخول، بينما التأخير الأسي (`Exponential Backoff`) والقفل المؤقت القصير يشبهان بوابة تتباطأ أمام المهاجم ثم تعود لطبيعتها لصاحب البيت. **حدّ التشبيه:** في [`rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) نمرّر تعداد **`AccountPresence::{Existing, NonExistent}`** الصريح بدل `bool` لتفادي كشف وجود الحسابات.
-
-**كود قصير:** حساب التأخير الأسي المشبَع (`saturating_sub` والإزاحة اليسارية `<<`) مع سقف أعلى آمن لمنع الفيضان أو الشلل الدائم:
+القفل الدائم يشبه كسر المفتاح داخل قفل بيت جارك لمنعه من الدخول، بينما التأخير الأسي (`Exponential Backoff`) والقفل المؤقت القصير يشبهان بوابة تتباطأ أمام المهاجم ثم تعود لطبيعتها لصاحب البيت. **حدّ التشبيه:** في [`rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) نمرّر تعداد **`AccountPresence::{Existing, NonExistent}`** الصريح بدل `bool` لتفادي كشف وجود الحسابات:
 
 ```rust
-fn backoff_secs(failures: u32) -> u64 {
-    if failures == 0 {
+fn backoff_secs(failed_attempts: u32) -> u64 {
+    if failed_attempts == 0 {
         return 0;
     }
-    let shift = failures.saturating_sub(1).min(6);
-    (2u64 << shift).min(120)
+    (2u64 << failed_attempts.saturating_sub(1).min(6)).min(120)
 }
-
-assert_eq!(backoff_secs(0), 0);
-assert_eq!(backoff_secs(1), 2);
-assert_eq!(backoff_secs(3), 8);
-assert_eq!(backoff_secs(20), 120);
+assert_eq!((backoff_secs(0), backoff_secs(1), backoff_secs(3), backoff_secs(20)), (0, 2, 8, 120));
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُعيد `backoff_secs(0)` القيمة `0` فورًا عند غياب أي محاولات فاشلة.
-2. تحسب `shift = failures.saturating_sub(1).min(6)` فتضاعف التأخير أسيًا عبر `2u64 << shift` (`2` ثم `4` ثم `8` ثوانٍ) دون فيضان إزاحة.
-3. يقيّد `.min(120)` السقف الأعلى عند `120` ثانية (كما في `backoff_secs(20) == 120`) لمنع شلل الحساب الدائم (`Login Denial`).
+استخدام `saturating_sub` وتقييد الإزاحة عند `6` يمنعان فيضان الإزاحة الحسابية، بينما يمنع السقف `120` ثانية تحوّل الحماية إلى أداة تعطيل دائم لحساب الضحية.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -556,9 +533,9 @@ fn is_safe_strict(uri: &str, allowlist: &[&str]) -> bool {
     allowlist.contains(&uri)
 }
 
-let evil = "https://app.example.com/callback.evil.com/steal";
-let allow = ["https://app.example.com/callback"];
-println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow));
+let attacker = "https://app.example.com/callback.evil.com/steal";
+let allowlist = ["https://app.example.com/callback"];
+println!("naive={} strict={}", is_safe_naive(attacker), is_safe_strict(attacker, &allowlist));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -575,24 +552,51 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 > **تنبيه أمني:** استخدام `std::hint::black_box` هنا توضيح تعليمي بالمكتبة القياسية فقط ولا يوفّر ضمانًا تشفيريًا للزمن الثابت؛ في الإنتاج استخدم **`subtle::ConstantTimeEq`** (انظر الملحق أدناه).
 
 ```rust
-pub struct OtpGuard([u8; 6], u8);
+#[derive(Debug, PartialEq, Eq)]
+enum OtpGuardError {
+    LockedOrConsumed,
+}
+
+pub struct OtpGuard {
+    expected_code: [u8; 6],
+    failed_attempts: u8,
+    consumed: bool,
+}
+
 impl OtpGuard {
-    pub fn new(code: [u8; 6]) -> Self {
-        Self(code, 0)
+    const MAX_ATTEMPTS: u8 = 3;
+
+    pub fn new(expected_code: [u8; 6]) -> Self {
+        Self { expected_code, failed_attempts: 0, consumed: false }
     }
-    pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
-        let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
-        let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        if self.1 >= 3 { Err("locked") }
-        else { Ok(ok).inspect(|&v| self.1 = if v { 3 } else { self.1 + 1 }) }
+    pub fn verify(&mut self, candidate_code: &[u8]) -> Result<bool, OtpGuardError> {
+        if self.consumed || self.failed_attempts >= Self::MAX_ATTEMPTS {
+            return Err(OtpGuardError::LockedOrConsumed);
+        }
+        let diff = self.expected_code.iter().zip(candidate_code).fold(0u8, |acc, (&a, &b)| {
+            acc | std::hint::black_box(a ^ b)
+        });
+        if candidate_code.len() == self.expected_code.len() && std::hint::black_box(diff) == 0 {
+            self.consumed = true;
+            Ok(true)
+        } else {
+            self.failed_attempts = self.failed_attempts.saturating_add(1);
+            Ok(false)
+        }
     }
 }
-let mut g = OtpGuard::new(*b"482910");
-assert_eq!((g.verify(b"482910"), g.verify(b"482910")), (Ok(true), Err("locked")));
+
+let mut single_use = OtpGuard::new(*b"482910");
+assert_eq!(single_use.verify(b"482910"), Ok(true));
+assert_eq!(single_use.verify(b"482910"), Err(OtpGuardError::LockedOrConsumed));
+let mut brute = OtpGuard::new(*b"482910");
+for bad in [b"000001", b"000002", b"000003"] {
+    assert_eq!(brute.verify(bad), Ok(false));
+}
+assert_eq!(brute.verify(b"482910"), Err(OtpGuardError::LockedOrConsumed));
 ```
-**ما يحدث خطوة خطوة:**
-1. يهيّئ `OtpGuard::new` الرمز في `self.0` وعدّاد الإخفاقات في `self.1` عند `0`، وترفض `verify` أي محاولة فور بلوغ `self.1 >= 3` بإرجاع `Err("locked")`.
-2. عند تطابق الرمز عبر `XOR` مع `std::hint::black_box` يضبط `self.1 = 3` لإبطاله نهائيًا ومنع إعادة الاستخدام، وإلا يرفع العدّاد بمقدار `1` حتى يُقفل نهائيًا بعد `3` إخفاقات.
+
+بفصل حالتي الاستهلاك (`consumed`) وبلوغ سقف الإخفاقات (`failed_attempts >= 3`) يضمن `OtpGuard` أن الرمز الصحيح لا يُعاد استخدامه أبدًا وأن المحاولة الرابعة تُرفض حتى لو حملت الرمز السليم.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
@@ -601,50 +605,48 @@ assert_eq!((g.verify(b"482910"), g.verify(b"482910")), (Ok(true), Err("locked"))
 
 ### 1. البنية المرجعية الكاملة لآلة حالة `MFA` عبر `level_06_web_security::auth`
 
-أولًا، نفوّض آلة حالة المصادقة بالكامل إلى حزمة **`level_06_web_security::auth`** (`AuthSession` و`ConstantTimePasswordVerifier` و`ConstantTimeOtpVerifier`) بحيث تُقارَن كلمة المرور ورمز `OTP` عبر **`subtle::ConstantTimeEq`** ويُدوَّر معرّف الجلسة بـ `CSPRNG` تلقائيًا عند كل انتقال:
+في الإنتاج نفوّض آلة حالة المصادقة بالكامل إلى حزمة **`level_06_web_security::auth`** (`AuthSession` و`ConstantTimePasswordVerifier` و`ConstantTimeOtpVerifier`)؛ حيث تُغلَّف الأسرار داخليًا بـ `SecretString` (تصفير تلقائي عبر `ZeroizeOnDrop` بلا `unsafe`)، وتُقارن عبر **`subtle::ConstantTimeEq`**، ويُدوَّر معرّف الجلسة بـ `CSPRNG` تلقائيًا عند كل انتقال:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 mod auth_machine {
     use level_06_web_security::auth::{
-        AuthSession, ConstantTimeOtpVerifier as OtpV, ConstantTimePasswordVerifier as PwV,
-        MfaVerified as Mfa, PasswordVerified as Pwd, SessionError as Err,
+        AuthSession, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified,
+        PasswordVerified, SessionError,
     };
-    pub fn login(sid: &str, pw: &str) -> Result<AuthSession<Pwd>, Err> {
-        AuthSession::new(sid)?.verify_password(pw, &PwV::new("s3cr3t-pass")?)
+
+    pub fn login(
+        initial_session_id: &str,
+        candidate_password: &str,
+    ) -> Result<AuthSession<PasswordVerified>, SessionError> {
+        let password_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass")?;
+        AuthSession::new(initial_session_id)?
+            .verify_password(candidate_password, &password_verifier)
     }
-    pub fn step_up(s: AuthSession<Pwd>, otp: &str) -> Result<AuthSession<Mfa>, Err> {
-        s.verify_mfa(otp, &OtpV::new("482910")?)
+
+    pub fn step_up(
+        password_session: AuthSession<PasswordVerified>,
+        candidate_otp: &str,
+    ) -> Result<AuthSession<MfaVerified>, SessionError> {
+        let otp_verifier = ConstantTimeOtpVerifier::new("482910")?;
+        password_session.verify_mfa(candidate_otp, &otp_verifier)
     }
 }
-```
 
-**ما يحدث خطوة خطوة:**
-1. تفوّض `auth_machine::login` التحقق إلى `ConstantTimePasswordVerifier` (المبني على `subtle::ConstantTimeEq` والمغلَّف داخليًا بـ `SecretString` من `secret-primitives` لتصفير كلمة المرور عند الإسقاط عبر `ZeroizeOnDrop`) وتُنتج `AuthSession<PasswordVerified>` بمعرّف جلسة مُدوَّر عشوائيًا بدل أي منشئ غير مصادَق عليه.
-2. تستهلك `auth_machine::step_up` جلسة `AuthSession<PasswordVerified>` بالملكية وتتحقق من رمز `OTP` عبر `ConstantTimeOtpVerifier` (المغلَّف هو الآخر بـ `SecretString` لضمان مسح الرمز المتوقَّع من الذاكرة عند الإسقاط دون `unsafe`) قبل إصدار `AuthSession<MfaVerified>` بمعرّف جديد.
-
-ثانيًا، نختبر التدفق الكامل من `AuthSession::new` حتى `perform_privileged_action` مع التحقق من تدوير معرّف الجلسة وحجبه في الإيصال (`[REDACTED]`):
-
-```rust
-// [خارجي: يتطلب level_06_web_security]
-use level_06_web_security::auth::{AuthSession, ConstantTimeOtpVerifier as OtpV};
-use level_06_web_security::auth::ConstantTimePasswordVerifier as PwV;
 #[test]
 fn mfa_typestate_rotates_and_redacts() {
-    let (pv, ov) = (PwV::new("s3cr3t-pass").unwrap(), OtpV::new("482910").unwrap());
-    assert!(AuthSession::new("s1").unwrap().verify_password("wrong", &pv).is_err());
-    let pwd = AuthSession::new("s1").unwrap().verify_password("s3cr3t-pass", &pv).unwrap();
-    let p_id = pwd.session_id().to_string();
-    assert_ne!(p_id, "s1");
-    let mfa = pwd.verify_mfa("482910", &ov).unwrap();
-    assert_ne!(mfa.session_id(), p_id);
+    let initial_id = "session-initial-1";
+    assert!(auth_machine::login(initial_id, "wrong-password").is_err());
+    let primary = auth_machine::login(initial_id, "s3cr3t-pass").unwrap();
+    let primary_id = primary.session_id().to_string();
+    assert_ne!(primary_id, initial_id);
+    let mfa = auth_machine::step_up(primary, "482910").unwrap();
+    assert_ne!(mfa.session_id(), primary_id);
     assert_eq!(mfa.perform_privileged_action("rotate"), "[REDACTED]:rotate");
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. ترفض `verify_password` كلمة المرور الخاطئة بفشل مغلق، وعند نجاحها تدور معرّف الجلسة تلقائيًا (`p_id != "s1"`).
-2. تستهلك `verify_mfa` جلسة كلمة المرور وتُدوّر المعرّف مجددًا، ولا تُتاح `perform_privileged_action` إلا على `AuthSession<MfaVerified>` مع حجب المعرّف بـ `"[REDACTED]"`؛ وراجع [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
+يُثبت الاختبار التدوير المزدوج لمعرّف الجلسة عند كل انتقال، ورفض كلمة المرور الخاطئة بفشل مغلق، وحجب المعرّف بـ `"[REDACTED]"` في إيصال العملية الحساسة؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 
@@ -666,7 +668,7 @@ fn mfa_typestate_rotates_and_redacts() {
 
 - **تغليف توقيع XML (`XML Signature Wrapping — XSW`):** يوقّع `SAML` عنصر `<Assertion>` محدّدًا بـ `ID`؛ فيضيف المهاجم عنصر `<Assertion>` مزوّرًا ببريد الضحية ويبقي الموقّع في موضع آخر، فيتحقق المدقّق من الثاني ويقرأ التطبيق الأول! **الدفاع:** استخرج الهوية من العقدة الموقَّعة نفسها وارفض تعدد `<Assertion>`.
 - **حقن التعليقات وإعادة الإرسال:** ارفض تعليقات XML داخل `NameID` (مثل `victim@corp.com<!---->evil.com`) وخزّن `AssertionID` في ذاكرة تخزين مؤقت موزّعة (`Redis`/`redb`) حتى `NotOnOrAfter` لمنع الإعادة.
-- **عزل مزوّد الهوية (`IdP`) متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
+- **عزل مزوّد الهوية (`IdP`) متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` مع مطابقة `idp_entity_id` (المُصدِر) **حرفيًا وبحساسية لحالة الأحرف (`==`)** حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
 
 ### 4. دورة حياة الجلسة: الإنتروبيا والمهلات والإبطال الخادمي
 
@@ -677,21 +679,21 @@ fn mfa_typestate_rotates_and_redacts() {
 ### 5. حدود `jsonwebtoken::Validation::new` الافتراضية
 
 - يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
-- تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة وإعادة تصدير `JWT` من [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (المفوَّضة إلى [`token-primitives`](../examples/token-primitives/src/lib.rs)) و[`otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) (`verify_otp_constant_time`).
+- تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة وإعادة تصدير `JWT` (المفوَّضة إلى [`token-primitives`](../examples/token-primitives/src/lib.rs)) و[`otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) (`verify_otp_constant_time`).
 
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 
 | نمط الفشل في الإنتاج | سبب الكسر الأمني | الثابت الهندسي المطلوب في Rust |
 | --- | --- | --- |
-| **خلط مُصدِر `OAuth` (`Mix-Up Attack`)** | تطبيق يدعم أكثر من `IdP` يعيد استخدام مسار `callback` واحد دون التحقق من `iss` (`RFC 9207`) فيرسل `code` إلى المُصدِر الخاطئ | ربط `state` المولّد بـ `CSPRNG` بـ `{ idp_id, pkce_verifier, nonce, redirect_uri }` داخل الجلسة ومطابقة `iss` حرفيًا قبل تبديل `code` |
+| **خلط مُصدِر `OAuth` (`Mix-Up Attack`)** | تطبيق يدعم أكثر من `IdP` يعيد استخدام مسار `callback` واحد دون التحقق من `iss` (`RFC 9207`) فيرسل `code` إلى المُصدِر الخاطئ | ربط `state` المولّد بـ `CSPRNG` بـ `{ idp_id, pkce_verifier, nonce, redirect_uri }` داخل الجلسة ومطابقة `iss` حرفيًا وبحساسية لحالة الأحرف (`==`) قبل تبديل `code` |
 | **سباق إبطال الجلسة الموزّعة (`Split-Brain Revocation`)** | تغيير كلمة المرور يحذف الجلسة من قاعدة البيانات، لكن عقدة خلفية أو `JWT` قصير العمر يواصل قبول الهوية لعدة دقائق | تخزين `session_version` في ذاكرة تخزين مؤقت مركزية سريعة بمدة بقاء (`TTL`) قصيرة، وفرض إعادة تحقق على المسارات الحساسة (`re-auth` قبل تغيير البريد أو `MFA`) |
 | **إعادة تشغيل رمز التحديث (`Refresh Token Replay`)** | سرقة `Refresh Token` من متصفح أو سجل واستخدامه بعد تدويره دون كشف العائلة المخترقة | تتبّع `family_id`؛ عند وصول `Refresh Token` مستهلَك سابقًا يُبطَل **كامل العائلة** فورًا ويُسجَّل تنبيه `ATO` |
 | **كشف وجود الحساب عبر زمن الخطأ (`Account Enumeration`)** | ردّ `404` سريع للبريد غير الموجود مقابل حساب تجزئة بطيء للموجود يكشف قائمة العملاء | توحيد رسالة ورمز الخطأ وزمن الاستجابة عبر `Dummy Hash` (كما في [6.1ب](01b-passkeys-argon2id-and-mfa-hardening.md)) وتأخير متوازن على مسارات التسجيل والاسترداد |
 
 ---
 
-- اجعل مراحل المصادقة وترقية `MFA` **أنواعًا مختومة بـ `Typestate`** مع مدقّقات مختومة (`mod sealed`) وتدوير معرّف الجلسة بـ `256-bit CSPRNG` عند كل انتقال (وفق معيار مشروع أمان تطبيقات الويب المفتوح `OWASP ASVS V3.2.1`) دون طباعة أي سرّ خام.
-- ثبّت خوارزمية ومفاتيح `JWT` على الخادم، واربط `SAML IdP` بنطاق المستأجر وشهادته، وافرض `PKCE (S256)` والمطابقة الحرفية التامة لـ `redirect_uri`.
-- طبّع معرّفات الهوية بـ `CanonicalSubjectId` لمنع `Pre-Hijacking`، واحمِ رموز `OTP` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
+- اجعل مراحل المصادقة وترقية `MFA` **أنواعًا مختومة بـ `Typestate`** مع مدقّقات مختومة (`mod sealed`) وتدوير معرّف الجلسة بـ `256-bit CSPRNG` عند كل انتقال (وفق معيار `OWASP ASVS V3.2.1`) دون طباعة أي سرّ خام.
+- ثبّت خوارزمية ومفاتيح `JWT` على الخادم، واربط `SAML IdP` بنطاق المستأجر وشهادته، وافرض `PKCE (S256)` والمطابقة الحرفية الحساسة لحالة الأحرف لكلٍّ من `redirect_uri` و`issuer`.
+- طبّع معرّفات الهوية بـ `CanonicalSubjectId` دون تحويل `issuer` لأحرف صغيرة، واحمِ رموز `OTP` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 
 **المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)، [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication)، [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725)، [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636)، [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/)، [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5](../level-05-web-and-databases/advanced-hardening.md) | **التالي:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **الدليل:** [دليل المستوى](./README.md)
