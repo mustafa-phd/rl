@@ -261,7 +261,8 @@ let mut balance = 1_000u64;
 let first_status = apply_early_withdrawal_buggy(true, &mut balance, 250);
 let replayed_status = apply_early_withdrawal_buggy(true, &mut balance, 250);
 assert_eq!(first_status, 425, "يجب رفض السحب عبر 0-RTT قبل اكتمال 1-RTT!");
-assert_eq!((replayed_status, balance), (425, 1_000));
+assert_eq!(replayed_status, 425, "يجب رفض إعادة البث عبر 0-RTT كذلك!");
+assert_eq!(balance, 1_000, "لا يجوز تعديل الرصيد قبل اكتمال 1-RTT!");
 ```
 
 **لماذا فشل هذا الكود؟**
@@ -279,18 +280,54 @@ assert_eq!((replayed_status, balance), (425, 1_000));
 
 ## توقّع النتيجة
 
-ماذا تُعيد `decode_varint_len(0x9D)` حيث `0x9D` بالثنائي هي `1001_1101`؟
+ينتقل عميل `QUIC` أثناء جلسة نشطة من شبكة `Wi-Fi` (حيث بلغت نافذة الازدحام `cwnd = 64_000` بايت) إلى شبكة جوال جديدة (`Path Migration`) قبل اكتمال التحقق من المسار (`Path Challenge / Response`).
+
+يفرض الخادم إعادة ضبط نافذة الازدحام على المسار الجديد إلى النافذة الابتدائية (`14_400` بايت) مع سقف إرسال مقيّد بـ `3x` من البايتات المستلَمة قبل التحقق، بينما يواصل تسليم التدفقات المستقلة غير المتأثرة بفجوات الحزم. ماذا تطبع الشيفرة التالية، ولماذا؟
 
 ```rust
-let first_byte = 0x9Du8;
-let byte_len = 1usize << (first_byte >> 6);
-println!("byte_len={byte_len}");
+struct MigratedPath {
+    previous_cwnd: usize,
+    initial_cwnd: usize,
+    received_on_new_path: usize,
+    path_validated: bool,
+}
+
+fn effective_send_window(path: &MigratedPath) -> usize {
+    if path.path_validated {
+        path.previous_cwnd
+    } else {
+        let anti_amp_cap = path.received_on_new_path.saturating_mul(3);
+        path.initial_cwnd.min(anti_amp_cap)
+    }
+}
+
+let unvalidated_cellular = MigratedPath {
+    previous_cwnd: 64_000,
+    initial_cwnd: 14_400,
+    received_on_new_path: 1_200,
+    path_validated: false,
+};
+let validated_cellular = MigratedPath {
+    path_validated: true,
+    ..unvalidated_cellular
+};
+let stream_gaps = [(0u64, true), (4u64, false), (8u64, false)];
+let ready_streams = stream_gaps.iter().filter(|(_, has_gap)| !has_gap).count();
+
+println!(
+    "before_probe={} after_probe={} ready_streams={ready_streams}",
+    effective_send_window(&unvalidated_cellular),
+    effective_send_window(&validated_cellular),
+);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `byte_len=4`؛ فإزاحة `0x9D` بمقدار 6 بتّات لليمين تعطي `0b10` أي `2`، وعندها `1 << 2 = 4` بايتات وفق جدول `RFC 9000` §16.
+تطبع `before_probe=3600 after_probe=64000 ready_streams=2`:
+- قبل نجاح `Path Challenge / Response` (`path_validated: false`) لا يرث المسار الجديد نافذة `Wi-Fi` القديمة (`64_000`) ولا حتى كامل `initial_cwnd` (`14_400`)، بل يُقيَّد بالحدّ الأدنى بين `initial_cwnd` وسقف منع التضخيم `3 × 1_200 = 3_600` بايت وفق `RFC 9000` §8.2 لمنع استغلال هجرة الاتصال في هجوم تضخيم ضد عنوان ضحية منتحَل.
+- بعد إثبات ملكية المسار الجديد (`path_validated: true`) يُرفع قيد التضخيم فتعود الميزانية المتاحة إلى سعة النافذة العاملة (`64_000` بايت في هذا النموذج المبسط؛ وفي التنفيذ الإنتاجي تبدأ من `initial_cwnd` وتنمو مجددًا على المسار الجديد وفق خوارزمية الازدحام).
+- فجوة الحزم على التدفق `0` تُعطّله وحده دون حجب رأس الطابور (`HoL Blocking`)، فيبقى التدفقان `4` و`8` جاهزَين للتسليم الفوري (`ready_streams=2`).
 
 </details>
 

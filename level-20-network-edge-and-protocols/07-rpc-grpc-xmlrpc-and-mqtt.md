@@ -269,33 +269,62 @@ assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دف
 
 ## توقّع النتيجة
 
-يطبّق وسيط `MQTT 5.0` قاعدة عزل موضوعات النظام (`$SYS/`) عند تقييم اشتراكات البدائل (`#` و`+`). ماذا تطبع الشيفرة التالية للاشتراكات الثلاثة؟
+يفرض وسيط `MQTT` سياسة **قائمة التحكم بالوصول للموضوعات (`Topic ACL`)** تميّز بين جهاز حافة (`Device`) ومشرف مراقبة (`OpsMonitor`): لا يُسمح للجهاز بالنشر أو تسجيل رسالة **الوصية الأخيرة (`LWT`)** إلا داخل مساحته المعزولة بفواصل `/` صريحة (`tenants/{tenant}/devices/{id}/...`)، كما تُحصر قراءة موضوعات النظام (`$SYS/...`) بدور `OpsMonitor` فقط حتى لو طلبها الجهاز بالاسم الصريح. ماذا تطبع الشيفرة التالية، ولماذا؟
 
 ```rust
-fn allows_sys_subscription(filter: &str, topic: &str) -> bool {
-    if topic.starts_with('$') && (filter.starts_with('#') || filter.starts_with('+')) {
-        return false;
+#[derive(Clone, Copy)]
+enum MqttRole<'a> {
+    Device { tenant: &'a str, device_id: &'a str },
+    OpsMonitor,
+}
+
+#[derive(Clone, Copy)]
+enum MqttAction {
+    PublishOrLwt,
+    Subscribe,
+}
+
+fn acl_permits(role: MqttRole<'_>, action: MqttAction, topic: &str) -> bool {
+    if topic.starts_with("$SYS/") {
+        return matches!((role, action), (MqttRole::OpsMonitor, MqttAction::Subscribe));
     }
-    if let Some(prefix) = filter.strip_suffix("/#") {
-        topic == prefix || topic.starts_with(&format!("{prefix}/"))
-    } else {
-        filter == "#" || filter == topic
+    match role {
+        MqttRole::OpsMonitor => matches!(action, MqttAction::Subscribe),
+        MqttRole::Device { tenant, device_id } => topic
+            .strip_prefix("tenants/")
+            .and_then(|after_tenants| after_tenants.strip_prefix(tenant))
+            .and_then(|after_tenant| after_tenant.strip_prefix("/devices/"))
+            .and_then(|after_devices| after_devices.strip_prefix(device_id))
+            .is_some_and(|tail| tail.starts_with('/')),
     }
 }
 
-let wildcard_all = allows_sys_subscription("#", "$SYS/broker/load");
-let explicit_sys = allows_sys_subscription("$SYS/#", "$SYS/broker/load");
-let normal_topic = allows_sys_subscription("#", "factory/line1/temp");
-println!("wildcard={wildcard_all} explicit={explicit_sys} normal={normal_topic}");
+let sensor = MqttRole::Device { tenant: "acme", device_id: "dev-1" };
+let own_lwt = acl_permits(sensor, MqttAction::PublishOrLwt, "tenants/acme/devices/dev-1/status");
+let prefix_spoof = acl_permits(
+    sensor,
+    MqttAction::PublishOrLwt,
+    "tenants/acme/devices/dev-10/status",
+);
+let device_sys = acl_permits(sensor, MqttAction::Subscribe, "$SYS/broker/clients/connected");
+let ops_sys = acl_permits(
+    MqttRole::OpsMonitor,
+    MqttAction::Subscribe,
+    "$SYS/broker/clients/connected",
+);
+
+println!(
+    "own_lwt={own_lwt} prefix_spoof={prefix_spoof} device_sys={device_sys} ops_sys={ops_sys}"
+);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `wildcard=false explicit=true normal=true`:
-- `wildcard=false` لأن مواصفة `MQTT 5.0` §4.7.2 تمنع أي مرشّح يبدأ ببديل (`#` أو `+`) من مطابقة موضوع يبدأ بـ `$` حتى لا تتسرّب إحصاءات الوسيط الحساسة إلى مشترك عام.
-- `explicit=true` لأن المرشّح `$SYS/#` يذكر بادئة النظام صراحةً (ويُقيَّد في الإنتاج بقائمة `Topic ACL` للمشرفين فقط).
-- `normal=true` لأن `factory/line1/temp` موضوع عادي لا يبدأ بـ `$` فيطابقه المرشّح العام `#`.
+تطبع `own_lwt=true prefix_spoof=false device_sys=false ops_sys=true`:
+- `own_lwt=true` لأن الجهاز `dev-1` التابع للمستأجر `acme` ينشر رسالة `LWT` داخل مساحته المعزولة `tenants/acme/devices/dev-1/status`؛ وتُخضع رسائل `LWT` و`Retained` لسياسة النشر نفسها دون استثناء.
+- `prefix_spoof=false` لأن اشتراط الفاصل الصريح `tail.starts_with('/')` بعد `device_id` يصدّ محاولة اختراق حدود البادئة من `dev-1` نحو `dev-10`.
+- `device_sys=false` و`ops_sys=true` لأن عزل البدائل في مواصفة `MQTT 5.0` لا يكفي وحده لحماية إحصاءات الوسيط؛ إذ يمنع `Topic ACL` أي جهاز عادي من الاشتراك في `$SYS/...` حتى بالاسم الصريح ويقصره على `OpsMonitor` فقط (مع منعه من النشر عليها).
 
 </details>
 

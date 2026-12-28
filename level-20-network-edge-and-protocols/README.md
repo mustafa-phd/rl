@@ -12,7 +12,7 @@
 - بناء قرارات توجيه `BGP` (`LocalPref` و`AS-PATH` و`Origin` و`MED`) والتحقق من أصل المسار عبر `RPKI`/`ROA`، ومحلّلات `DNS` (`RFC 1035`) المحصّنة من حلقات الضغط، وتفاوض التخزين المؤقت في `CDN`.
 - هندسة آلات حالة بروتوكولات النقل (`TCP` و`UDP` و`QUIC` — `RFC 9000`) وصدّ تضخيم `UDP` وهجمات إعادة تشغيل `0-RTT` وهجرة معرّفات الاتصال (`Connection ID`).
 - تأمين بوابات `HTTP/1.1` و`HTTP/2` و`HTTP/3` ضد تهريب الطلبات وهجوم `Rapid Reset` وإساءة استخدام ترويسات `Hop-by-Hop`، وتصميم موازنات الأحمال (`L4`/`DSR` و`L7` و`P2C` والتصريف الهادئ).
-- تطبيق مصافحة `TLS 1.3` (`RFC 8446`) والتبادل الهجين ما بعد الكمّي (`X25519MLKEM768` وفق معيار المعالجة الفيدرالي للمعايير `NIST FIPS 203`) وحساب أقصى وحدة نقل (`MTU`) لأنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ومعيار تغليف `UDP` و`IP` فوق `HTTP/3` (`MASQUE`).
+- تطبيق مصافحة `TLS 1.3` (`RFC 8446`) والتبادل الهجين ما بعد الكمّي (`X25519MLKEM768` وفق المعيار الفيدرالي لمعالجة المعلومات `NIST FIPS 203`) وحساب أقصى وحدة نقل (`MTU`) لأنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ومعيار تغليف `UDP` و`IP` فوق `HTTP/3` (`MASQUE`).
 - تصميم دفاعات الحافة متعددة الطبقات (`Stateful Firewall` و`WAF` و`Zero-Trust Access` وبوابة الخروج الآمنة)، وبروتوكولات `gRPC`/`XML-RPC`/`MQTT`، وبدائيات السحابة (`Queues`/`DLQ`/`Saga`/`S3` + `SigV4`).
 
 ---
@@ -50,8 +50,8 @@
 > **تنبيه منهجي:** الحزمة التالية **مرجع للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-20-network-edge` (التمارين وتدريبات `drills/` الستة وتحدي الإنجاز `src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - **نقطة الدخول والبدائيات المشتركة:** مكتبة Rust 2024 تحت `#![forbid(unsafe_code)]` في [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) مبنية فوق [`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) و[`ttl-store`](../examples/ttl-store/) و[`authority-primitives`](../examples/authority-primitives/).
-- **وحدات العنونة والتوجيه والحافة:** [`ip_link`](../examples/level-20-network-edge/src/ip_link.rs) (مع [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs)) و[`routing_dns_edge`](../examples/level-20-network-edge/src/routing_dns_edge.rs).
-- **وحدات النقل وبروتوكولات الويب والأنفاق المشفّرة:** [`transport`](../examples/level-20-network-edge/src/transport.rs) و[`http_edge`](../examples/level-20-network-edge/src/http_edge.rs) و[`tls_pqc_tunnels`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
+- **وحدات العنونة والتوجيه والحافة:** [`ip_link`](../examples/level-20-network-edge/src/ip_link.rs) (مع [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs)) و[`routing_dns_edge`](../examples/level-20-network-edge/src/routing_dns_edge.rs) (مع [`edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs)).
+- **وحدات النقل وبروتوكولات الويب والأنفاق المشفّرة:** [`transport`](../examples/level-20-network-edge/src/transport.rs) (مع [`transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs)) و[`http_edge`](../examples/level-20-network-edge/src/http_edge.rs) و[`tls_pqc_tunnels`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
 - **وحدات أمن الحافة والثقة الصفرية:** [`zero_trust_security`](../examples/level-20-network-edge/src/zero_trust_security.rs) مع [`gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) و[`tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs).
 - **وحدات الاستدعاء البعيد وبدائيات السحابة:** [`rpc_mqtt`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`cloud_primitives`](../examples/level-20-network-edge/src/cloud_primitives.rs) (مع [`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs)).
 - **اختبارات التكامل وميزانية التخصيص:** تتحقّق [`allocation_budgets.rs`](../examples/level-20-network-edge/tests/allocation_budgets.rs) و[`perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) عبر [`rl-test-utils`](../examples/rl-test-utils/) من صفرية التخصيص للمسارات الساخنة وأخطاء الرفض قبل المصادقة.
@@ -89,7 +89,9 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-20-network-edge \
 - [ ] تجتاز جميع الاختبارات الـ 29 في `ex-20-network-edge` (تمارين الوحدات الثماني + تدريبات `drills/` الستة + `milestone` + `tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع تدريبات `Typestate` وتشخيص المترجم الـ 6 في `exercises/ex-20-network-edge/drills/` بصفر تحذيرات عند تشغيل `cargo clippy --all-targets -- -D warnings`.
 - [ ] تطبّق محلّلات الشبكة وبوابات الرفض قبل المصادقة (`CIDR`، `DNS`، `HTTP/1.1`، `TLS`، `WAF`، `MQTT`، `SigV4`) بصفر تخصيص على الكومة وتغلق المسارات على الفشل (`Fail-Closed`).
-- [ ] تربط بين معمارية شبكات الحافة في هذا المستوى وبقية مستويات المرجع (مثل تهريب الطلبات في المستوى 6، والتشفير ما بعد الكمّي في المستوى 9، وحماية المفاتيح العتادية في المستوى 11، وتوازن الأحمال في `principal-judgment`).
+- [ ] تربط معمارية شبكات الحافة في هذا المستوى ببقية مستويات المرجع:
+  - تهريب الطلبات في [المستوى 6](../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) والتشفير ما بعد الكمّي في [المستوى 9](../level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md).
+  - حماية المفاتيح العتادية في [المستوى 11](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) وموازنة الأحمال في [مختبر الحكم الهندسي (`principal-judgment`)](../principal-judgment/06-load-balancing-and-traffic-management.md).
 
 ---
 
