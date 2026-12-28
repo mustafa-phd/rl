@@ -396,34 +396,12 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     });
 }
 
-/// هدف اختبار عشوائي للواجهتين المخصِّصتين [`aead::AeadSealer::seal`] و[`aead::AeadOpener::open`]:
-/// يتحقق من جولات الختم والفتح الصالحة، والتطابق التفاضلي مع `seal_in_place` و`open_in_place`،
-/// ورفض الإعادة والعبث والنص القصير، والانتقال الأفيني إلى `RekeyNeeded` وإعادة التوليد،
-/// وحافة [`aead::DEFAULT_MAX_PLAINTEXT_LEN`] (`64 KiB`).
-pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
-    static OVERSIZED_CT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1] =
-        [0u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1];
-    static MAX_PT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN] =
-        [0x5Au8; aead::DEFAULT_MAX_PLAINTEXT_LEN];
-
-    let mut u = Unstructured::new(data);
-    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
-        return;
-    };
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
-        return;
-    };
-    let Ok(mode) = u.arbitrary::<u8>() else {
-        return;
-    };
-    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
-        return;
-    };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
-        return;
-    };
-
-    // 1) التطابق التفاضلي بين seal/open و seal_in_place/open_in_place + رفض الإعادة والعبث والقصير
+fn fuzz_allocating_vs_in_place_parity(
+    key_bytes: [u8; 32],
+    static_iv: [u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> (aead::AeadOpener, u64) {
     let (alloc_sealer, mut alloc_opener) = new_sealer_opener(key_bytes, static_iv);
     let (ip_sealer, mut ip_opener) = new_sealer_opener(key_bytes, static_iv);
     let (ct, seq, step) = alloc_sealer
@@ -471,8 +449,16 @@ pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
         aead::AeadError::AuthenticationFailed
     );
     assert_eq!(fresh_opener.highest_seq(), None);
+    (fresh_opener, seq)
+}
 
-    // 2) الانتقال الأفيني إلى RekeyNeeded عبر AeadSealer::with_limit + seal ثم rekey ورفض الحقبة السابقة
+fn fuzz_allocating_rekey_limit(
+    key_bytes: [u8; 32],
+    static_iv: [u8; 12],
+    mode: u8,
+    aad: &[u8],
+    plaintext: &[u8],
+) {
     let limit = NonZeroU64::new(u64::from((mode % 4) + 1)).expect("1..=4 is non-zero");
     let mut lim_sealer = aead::AeadSealer::with_limit(
         aead::SecretKey::new(key_bytes),
@@ -530,8 +516,21 @@ pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
             .as_slice(),
         plaintext
     );
+}
 
-    // 3) حافة DEFAULT_MAX_PLAINTEXT_LEN (64 KiB): رفض +1 دائمًا واختبار القبول الدقيق عند 64 KiB
+fn fuzz_allocating_max_plaintext_edge(
+    fresh_opener: &mut aead::AeadOpener,
+    seq: u64,
+    key_bytes: [u8; 32],
+    static_iv: [u8; 12],
+    mode: u8,
+    aad: &[u8],
+) {
+    static OVERSIZED_CT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1] =
+        [0u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1];
+    static MAX_PT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN] =
+        [0x5Au8; aead::DEFAULT_MAX_PLAINTEXT_LEN];
+
     assert_eq!(
         fresh_opener.open(seq, aad, &OVERSIZED_CT).unwrap_err(),
         aead::AeadError::CiphertextTooLarge {
@@ -549,4 +548,32 @@ pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
             .expect("64 KiB open must succeed");
         assert_eq!(max_opened.as_slice(), &MAX_PT);
     }
+}
+
+/// هدف اختبار عشوائي للواجهتين المخصِّصتين [`aead::AeadSealer::seal`] و[`aead::AeadOpener::open`]:
+/// يتحقق من جولات الختم والفتح الصالحة، والتطابق التفاضلي مع `seal_in_place` و`open_in_place`،
+/// ورفض الإعادة والعبث والنص القصير، والانتقال الأفيني إلى `RekeyNeeded` وإعادة التوليد،
+/// وحافة [`aead::DEFAULT_MAX_PLAINTEXT_LEN`] (`64 KiB`).
+pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mode) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+
+    let (mut fresh_opener, seq) =
+        fuzz_allocating_vs_in_place_parity(key_bytes, static_iv, aad, plaintext);
+    fuzz_allocating_rekey_limit(key_bytes, static_iv, mode, aad, plaintext);
+    fuzz_allocating_max_plaintext_edge(&mut fresh_opener, seq, key_bytes, static_iv, mode, aad);
 }

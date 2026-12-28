@@ -49,3 +49,20 @@ fn ttl_store_and_token_primitives_produce_bit_identical_macs_for_short_and_long_
     assert_eq!(blinded_ten.as_digest().as_bytes(), token_framed.as_bytes());
     assert_eq!(blinded_ten.as_digest().as_bytes(), token_lp.as_bytes());
 }
+
+#[test]
+fn constant_time_eq_choice_supports_branchless_bitwise_composition() {
+    use token_primitives::{Choice, constant_time_eq_choice};
+
+    let eq_id: Choice = constant_time_eq_choice(b"key_01", b"key_01");
+    let eq_mac: Choice = constant_time_eq_choice(b"mac_abcdef", b"mac_abcdef");
+    let neq_id: Choice = constant_time_eq_choice(b"key_01", b"key_02");
+    let neq_mac: Choice = constant_time_eq_choice(b"mac_abcdef", b"mac_abcdeg");
+    let neq_len: Choice = constant_time_eq_choice(b"short", b"longer");
+
+    assert!(bool::from(eq_id & eq_mac));
+    assert!(!bool::from(neq_id & eq_mac));
+    assert!(!bool::from(eq_id & neq_mac));
+    assert!(!bool::from(neq_id & neq_mac));
+    assert!(!bool::from(neq_len & eq_mac));
+}

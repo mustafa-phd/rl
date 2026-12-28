@@ -7,12 +7,14 @@ pub(crate) static ALLOC: CountingAllocator = CountingAllocator::new();
 mod auth_and_tokens;
 #[path = "allocation_budgets/dataloader.rs"]
 mod dataloader;
+#[path = "allocation_budgets/graphql.rs"]
+mod graphql;
 #[path = "allocation_budgets/grpc_and_prefix.rs"]
 mod grpc_and_prefix;
 #[path = "allocation_budgets/grpc_web.rs"]
 mod grpc_web;
-#[path = "allocation_budgets/stores_and_graphql.rs"]
-mod stores_and_graphql;
+#[path = "allocation_budgets/rest_and_stores.rs"]
+mod rest_and_stores;
 
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
@@ -26,12 +28,12 @@ fn grpc_web_allocation_budgets() {
     auth_and_tokens::assert_compute_api_key_mac_zero_allocs();
     auth_and_tokens::assert_sign_jwt_eddsa_constant_allocs();
     auth_and_tokens::assert_revocation_list_zero_key_allocs();
-    stores_and_graphql::assert_idempotency_store_zero_key_allocs();
-    stores_and_graphql::assert_graphql_selection_tree_zero_allocs();
-    stores_and_graphql::assert_request_batch_loader_hit_first_zero_clone_budget();
+    rest_and_stores::assert_idempotency_store_zero_key_allocs();
+    graphql::assert_graphql_selection_tree_zero_allocs();
+    graphql::assert_request_batch_loader_hit_first_zero_clone_budget();
     dataloader::assert_dataloader_borrowed_views_zero_allocs();
-    stores_and_graphql::assert_graphql_nested_variable_document_budget();
-    stores_and_graphql::assert_etag_cursor_and_api_key_zero_allocs();
+    graphql::assert_graphql_nested_variable_document_budget();
+    rest_and_stores::assert_etag_cursor_and_api_key_zero_allocs();
     auth_and_tokens::assert_eddsa_oversized_rejects_with_zero_allocs();
     auth_and_tokens::assert_oidc_invalid_azp_zero_allocs();
     auth_and_tokens::assert_preauth_error_rejections_zero_allocs();

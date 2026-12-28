@@ -59,7 +59,7 @@ fn assert_idempotency_store_steady_state_zero_allocs() {
 
     let store = IdempotencyStore::<AllocIdemDomain, u64>::from_blinder(
         KeyBlinder::from_key(SecretKeyBytes::new([0x3Cu8; 32])),
-        IdempotencyConfig::new(16, 60),
+        IdempotencyConfig::try_new(16, 60).expect("non-zero idempotency config"),
     );
     let fp = CtDigest32::new([0xABu8; 32]);
 

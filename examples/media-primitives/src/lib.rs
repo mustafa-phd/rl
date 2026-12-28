@@ -90,6 +90,19 @@ impl MediaFormat {
 }
 
 /// Resource and dimension budgets enforced during media validation.
+///
+/// All fields are private so callers cannot forge invalid or unbounded limits via struct literals.
+///
+/// ```compile_fail,E0451
+/// use media_primitives::MediaLimits;
+///
+/// let _forged = MediaLimits {
+///     max_bytes: usize::MAX,
+///     max_dimension: u32::MAX,
+///     max_pixels: u64::MAX,
+///     require_jpeg_sos: false,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaLimits {
     max_bytes: usize,
@@ -190,6 +203,12 @@ impl Default for MediaLimits {
 /// Validated ASCII filename safe against path traversal, dotfiles, and control bytes.
 ///
 /// The inner `&'a str` is private so callers can only construct a `SafeFilename` via [`Self::parse`].
+///
+/// ```compile_fail,E0603
+/// use media_primitives::SafeFilename;
+///
+/// let _forged = SafeFilename("../etc/passwd");
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SafeFilename<'a>(&'a str);
 
@@ -229,6 +248,19 @@ impl AsRef<str> for SafeFilename<'_> {
 
 /// Private-field witness proving a media upload passed filename, size, framing,
 /// dimension, and polyglot checks.
+///
+/// ```compile_fail,E0451
+/// use media_primitives::{MediaFormat, MediaLimits, SafeFilename, ValidatedMedia};
+///
+/// let filename = SafeFilename::parse("avatar.png").unwrap();
+/// let _forged = ValidatedMedia {
+///     filename,
+///     format: MediaFormat::Png,
+///     bytes: b"<svg onload=alert(1)>",
+///     dimensions: None,
+///     limits: MediaLimits::default(),
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedMedia<'a> {
     filename: SafeFilename<'a>,

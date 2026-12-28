@@ -369,15 +369,44 @@ impl SessionStore {
     ) -> Result<IssuedSessionCookie, SessionError> {
         let old_sid =
             verify_signed_session_id(&self.signing_key, &self.config.name, old_cookie_value)?;
-        let occ = self
+        let old_expires_at = self
             .records
-            .occupied_entry(old_sid)
-            .ok_or(SessionError::UnknownSession)?;
-        if now_unix >= occ.get().expires_at_unix {
+            .get(old_sid)
+            .ok_or(SessionError::UnknownSession)?
+            .expires_at_unix;
+        if now_unix >= old_expires_at {
             return Err(SessionError::Expired);
         }
-        let old = occ.remove();
-        self.create_session(&old.subject, new_entropy, now_unix)
+
+        let new_sid = base64url_encode(new_entropy);
+        if new_sid.as_str() == old_sid || self.records.get(new_sid.as_str()).is_some() {
+            return Err(SessionError::InvalidCookie);
+        }
+
+        let old = self
+            .records
+            .occupied_entry(old_sid)
+            .ok_or(SessionError::UnknownSession)?
+            .remove();
+        let expires_at_unix = now_unix.saturating_add(self.config.ttl_secs);
+        let new_record = SessionRecord {
+            subject: old.subject,
+            expires_at_unix,
+        };
+        match self.records.entry(new_sid.as_str()) {
+            TtlEntry::Occupied(_) => return Err(SessionError::InvalidCookie),
+            TtlEntry::Vacant(vacant) => {
+                vacant
+                    .insert(new_record, expires_at_unix)
+                    .map_err(|_| SessionError::CapacityExceeded)?;
+            }
+        }
+        let signed = sign_session_id(&self.signing_key, &self.config.name, &new_sid);
+        let header = self.config.format_set_cookie(&signed);
+        Ok(IssuedSessionCookie {
+            cookie_value: SecretString::new(signed),
+            set_cookie_header: SecretString::new(header),
+        })
     }
 
     /// يلغي الجلسة فورًا من الخادم عند تسجيل الخروج.

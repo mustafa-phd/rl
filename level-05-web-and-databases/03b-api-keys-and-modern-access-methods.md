@@ -23,7 +23,11 @@ const EXPECTED_KEY: &str = "sk_live_k01_9f8e7d6c5b4a3210";
 
 async fn orders(headers: HeaderMap) -> Result<&'static str, StatusCode> {
     let key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
-    if key == Some(EXPECTED_KEY) { Ok("orders: [101, 102]") } else { Err(StatusCode::UNAUTHORIZED) }
+    if key == Some(EXPECTED_KEY) {
+        Ok("orders: [101, 102]")
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
 
 #[tokio::main]
@@ -127,11 +131,15 @@ println!("live={:?}", parse_key("sk_live_k01_sec99"));
 2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`MacErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
 3. بعد نجاح البصمة فقط، افحص **`Revoked`** ثم **`Expired`** ثم **`MissingScope`** (كنوع `Copy` بصفر تخصيص كومة في مسار الرفض):
 
-أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة مصادقة **`HMAC-SHA256`** حقيقية فوق ترميز ما قبل المصادقة **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`MacErr::InvalidKey`) عند أي فشل:
+أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة مصادقة **`HMAC-SHA256`** فوق **ترميز ما قبل المصادقة (`PAE`)** مع مقارنة ثابتة الزمن عبر `token_primitives::constant_time_eq_choice`.
+
+لماذا نتجنّب `&&` أو `||` بين مقارنتَين سريّتَين؟ لأن `&&` يطبّق **الدائرة القصيرة (`Short-Circuit`)**: إذا فشل الفحص الأول يتوقف المعالج ولا ينفّذ الثاني، فيفضح التوقيت أيّ الشرطَين فشل. بدلًا من ذلك، نجمع نتيجتَي `Choice` بعامل البتّ **`&`** قبل التحويل النهائي بـ `bool::from(...)`:
 
 ```rust
 // [خارجي: يتطلب token-primitives]
-use token_primitives::{ApiKeyPepper, CtDigest32, compute_hs256_mac_pae, constant_time_eq};
+use token_primitives::{
+    ApiKeyPepper, CtDigest32, compute_hs256_mac_pae, constant_time_eq_choice,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacErr {
@@ -145,7 +153,7 @@ struct KeyVerifier<'a> {
 }
 
 impl KeyVerifier<'_> {
-    fn verify_mac(&self, raw: &str) -> Result<(), MacErr> {
+    fn verify_key(&self, raw: &str) -> Result<(), MacErr> {
         let (key_id, secret) = raw
             .strip_prefix("sk_live_")
             .and_then(|rest| rest.split_once('_'))
@@ -154,9 +162,9 @@ impl KeyVerifier<'_> {
             self.pepper,
             &[b"sk_live", key_id.as_bytes(), secret.as_bytes()],
         );
-        let valid = constant_time_eq(key_id.as_bytes(), self.stored_id.as_bytes())
-            && constant_time_eq(computed.as_slice(), self.stored_mac.as_slice());
-        if valid {
+        let id_ok = constant_time_eq_choice(key_id.as_bytes(), self.stored_id.as_bytes());
+        let mac_ok = constant_time_eq_choice(computed.as_slice(), self.stored_mac.as_slice());
+        if bool::from(id_ok & mac_ok) {
             Ok(())
         } else {
             Err(MacErr::InvalidKey)
@@ -165,9 +173,9 @@ impl KeyVerifier<'_> {
 }
 ```
 
-إخفاء كل أسباب فشل التحقق خلف خطأ معتم واحد `MacErr::InvalidKey` مع تأطير `compute_hs256_mac_pae` ومقارنة `constant_time_eq` يمنع كشف وجود `key_id` أو تسريب بايتات البصمة عبر التوقيت.
+جمع `id_ok & mac_ok` على مستوى `Choice` ثم تحويله مرة واحدة عبر `bool::from` يمنع أي دائرة قصيرة بين المقارنتَين، بينما يُخفي الخطأ المعتم `MacErr::InvalidKey` سبب الرفض بالكامل.
 
-ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
+ثانيًا، **بعد نجاح البصمة فقط** يصبح فحص بيانات الحالة غير السرية (مثل `revoked` أو صلاحية الوقت `now_unix < expires_at` / `now >= expires_at` ثم النطاق `MissingScope`) آمنًا تمامًا؛ لأن المتصل أثبت بالفعل ملكية السرّ، وهذه الحقول ليست أسرارًا تشفيرية:
 
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

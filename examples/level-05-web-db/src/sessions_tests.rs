@@ -115,3 +115,121 @@ fn session_config_and_zeroize_redaction_invariants() {
     assert!(dbg.contains("[REDACTED]"));
     assert!(!dbg.contains("132"));
 }
+
+#[test]
+fn rotate_session_rejects_colliding_new_sid_without_destroying_old_session() {
+    let config = SessionCookieConfig::hardened_default(600);
+    let mut store = SessionStore::try_with_capacity(Hs256Key::new([0x91; 32]), config, 4).unwrap();
+    let now = 1_750_000_000;
+
+    let alice = store
+        .create_session("alice@example.com", &[0x11; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    let bob = store
+        .create_session("bob@example.com", &[0x22; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+
+    // Rotating alice onto bob's existing entropy must fail without removing alice's session
+    assert_eq!(
+        store
+            .rotate_session(
+                alice.cookie_value(),
+                &[0x22; SESSION_ID_ENTROPY_BYTES],
+                now + 5
+            )
+            .unwrap_err(),
+        SessionError::InvalidCookie
+    );
+    assert_eq!(store.len(), 2);
+    assert_eq!(
+        store
+            .verify_cookie(alice.cookie_value(), now + 5)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+    assert_eq!(
+        store
+            .verify_cookie(bob.cookie_value(), now + 5)
+            .unwrap()
+            .subject(),
+        "bob@example.com"
+    );
+}
+
+#[test]
+fn rotate_session_rejects_same_sid_without_destroying_old_session() {
+    let config = SessionCookieConfig::hardened_default(600);
+    let mut store = SessionStore::try_with_capacity(Hs256Key::new([0x92; 32]), config, 4).unwrap();
+    let now = 1_750_000_000;
+    let entropy = [0x44; SESSION_ID_ENTROPY_BYTES];
+
+    let alice = store
+        .create_session("alice@example.com", &entropy, now)
+        .unwrap();
+
+    // Rotating onto the exact same entropy must fail without removing the existing session
+    assert_eq!(
+        store
+            .rotate_session(alice.cookie_value(), &entropy, now + 5)
+            .unwrap_err(),
+        SessionError::InvalidCookie
+    );
+    assert_eq!(store.len(), 1);
+    assert_eq!(
+        store
+            .verify_cookie(alice.cookie_value(), now + 5)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+}
+
+#[test]
+fn rotate_session_succeeds_one_for_one_at_exact_max_entries_capacity() {
+    let config = SessionCookieConfig::hardened_default(600);
+    let mut store = SessionStore::try_with_capacity(Hs256Key::new([0x93; 32]), config, 2).unwrap();
+    let now = 1_750_000_000;
+
+    let alice = store
+        .create_session("alice@example.com", &[0x11; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    let bob = store
+        .create_session("bob@example.com", &[0x22; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    assert_eq!(store.len(), 2);
+
+    // Store is full: new session creation fails, but 1-for-1 rotation succeeds
+    assert_eq!(
+        store
+            .create_session("carol@example.com", &[0x33; SESSION_ID_ENTROPY_BYTES], now)
+            .unwrap_err(),
+        SessionError::CapacityExceeded
+    );
+    let alice_rotated = store
+        .rotate_session(
+            alice.cookie_value(),
+            &[0x33; SESSION_ID_ENTROPY_BYTES],
+            now + 10,
+        )
+        .unwrap();
+    assert_eq!(store.len(), 2);
+    assert_eq!(
+        store.verify_cookie(alice.cookie_value(), now + 10),
+        Err(SessionError::UnknownSession)
+    );
+    assert_eq!(
+        store
+            .verify_cookie(alice_rotated.cookie_value(), now + 10)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+    assert_eq!(
+        store
+            .verify_cookie(bob.cookie_value(), now + 10)
+            .unwrap()
+            .subject(),
+        "bob@example.com"
+    );
+}
