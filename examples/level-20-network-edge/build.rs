@@ -22,9 +22,19 @@ fn main() {
             &["fn rrsig_window_ok("],
         ),
         SnippetSpec::new(
+            "l202_accepts_brotli",
+            "02-routing-dns-and-edge.md",
+            &["fn accepts_brotli("],
+        ),
+        SnippetSpec::new(
             "l203_zero_rtt_endpoint",
             "03-transport-tcp-udp-and-quic.md",
             &["fn allow_zero_rtt_endpoint("],
+        ),
+        SnippetSpec::new(
+            "l203_effective_send_window",
+            "03-transport-tcp-udp-and-quic.md",
+            &["fn effective_send_window("],
         ),
         SnippetSpec::new(
             "l204_trim_http_ows",
@@ -35,6 +45,11 @@ fn main() {
             "l205_tcp_mss_from_mtu",
             "05-tls-pqc-and-tunnels.md",
             &["fn tcp_mss_from_mtu("],
+        ),
+        SnippetSpec::new(
+            "l205_evaluate_handshake",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn evaluate_handshake("],
         ),
         SnippetSpec::new(
             "l206_double_encoding",

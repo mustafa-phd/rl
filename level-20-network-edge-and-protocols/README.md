@@ -54,7 +54,7 @@
 - **وحدات النقل وبروتوكولات الويب والأنفاق المشفّرة:** [`transport`](../examples/level-20-network-edge/src/transport.rs) (مع [`transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs)) و[`http_edge`](../examples/level-20-network-edge/src/http_edge.rs) و[`tls_pqc_tunnels`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
 - **وحدات أمن الحافة والثقة الصفرية:** [`zero_trust_security`](../examples/level-20-network-edge/src/zero_trust_security.rs) مع [`gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) و[`tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs).
 - **وحدات الاستدعاء البعيد وبدائيات السحابة:** [`rpc_mqtt`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`cloud_primitives`](../examples/level-20-network-edge/src/cloud_primitives.rs) (مع [`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs)).
-- **اختبارات التكامل وميزانية التخصيص:** تتحقّق [`allocation_budgets.rs`](../examples/level-20-network-edge/tests/allocation_budgets.rs) و[`perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) عبر [`rl-test-utils`](../examples/rl-test-utils/) من صفرية التخصيص للمسارات الساخنة وأخطاء الرفض قبل المصادقة.
+- **اختبارات التكامل وميزانية التخصيص:** تتحقّق اختبارات [`allocation_budgets.rs`](../examples/level-20-network-edge/tests/allocation_budgets.rs) و[`perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) ضمن حزمة `cargo test` من صفرية التخصيص للمسارات الساخنة وأخطاء الرفض قبل المصادقة.
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-20-network-edge

@@ -176,6 +176,21 @@ println!("ok={ok} expired={expired}");
 **أين ينكسر التشبيه:** لا يجوز للمكتبة الفرعية تخزين ملفات شخصية أبدًا؛ لذا يجب استثناء الاستجابات التي تحمل `Cache-Control: private` أو `no-store` فورًا، والاستفادة من توجيه **تقديم النسخة القديمة أثناء التحديث الخلفي (`stale-while-revalidate`)** للمحتوى العام فقط، مع مراعاة ترويسة `Vary` وتفاوض `Accept-Encoding` وفق معيار `RFC 9110` (الذي يميّز بين الرموز الصريحة وقيم الجودة `q=0` التي تعني الرفض الصريح).
 
 ```rust
+fn is_positive_qvalue(value: &str) -> bool {
+    if value == "1" {
+        return true;
+    }
+    if let Some(frac) = value.strip_prefix("1.") {
+        return frac.len() <= 3 && frac.bytes().all(|byte| byte == b'0');
+    }
+    if let Some(frac) = value.strip_prefix("0.") {
+        return frac.len() <= 3
+            && frac.bytes().all(|byte| byte.is_ascii_digit())
+            && frac.bytes().any(|byte| byte != b'0');
+    }
+    false
+}
+
 fn accepts_brotli(accept_encoding: &str) -> bool {
     accept_encoding.split(',').any(|raw_item| {
         let mut parts = raw_item.split(';');
@@ -183,7 +198,6 @@ fn accepts_brotli(accept_encoding: &str) -> bool {
         if !coding.eq_ignore_ascii_case("br") {
             return false;
         }
-        let mut weight = 1.0_f32;
         for param in parts {
             let trimmed_param = param.trim_matches([' ', '\t']);
             let Some((name, value)) = trimmed_param.split_once('=') else {
@@ -192,21 +206,13 @@ fn accepts_brotli(accept_encoding: &str) -> bool {
                 }
                 continue;
             };
-            if name.trim_end_matches([' ', '\t']).eq_ignore_ascii_case("q") {
-                // RFC 9110 §12.4.2: weight = OWS ";" OWS "q=" qvalue (ممنوع وجود مسافة حول `=`)
-                if name.len() != 1 || value.starts_with([' ', '\t', '+', '-']) {
-                    return false;
-                }
-                let Ok(parsed) = value.parse::<f32>() else {
-                    return false;
-                };
-                if !(parsed.is_finite() && parsed > 0.0 && parsed <= 1.0) {
-                    return false;
-                }
-                weight = parsed;
+            if name.trim_end_matches([' ', '\t']).eq_ignore_ascii_case("q")
+                && (name.len() != 1 || !is_positive_qvalue(value))
+            {
+                return false;
             }
         }
-        weight > 0.0
+        true
     })
 }
 
@@ -217,18 +223,18 @@ fn cache_key_for_encoding(path: &str, accept_encoding: &str) -> String {
 
 let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q=0.8");
 let spaced_eq_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q = 0.8");
-let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.00");
-let malformed_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=invalid");
+let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.000");
+let malformed_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=1e-1");
 println!("ok={brotli_key} spaced_eq={spaced_eq_key}");
 // ok=/assets/app.js|enc=br spaced_eq=/assets/app.js|enc=identity
 println!("zero={rejected_key} bad={malformed_key}");
 // zero=/assets/app.js|enc=identity bad=/assets/app.js|enc=identity
 ```
 
-**لماذا تفشل المطابقة النصية البسيطة `contains("br")` أو تسطيح أخطاء التحليل إلى `None`؟**
-البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` أو `br;q=0.00` (أو ترميزًا آخر يحتوي الحرفين نفسيهما مثل `x-br-custom`). والأخطر من ذلك أن تحويل خطأ `parse::<f32>()` إلى `None` ثم معاملته كغياب `q` يجعل قيمةً مشوّهة مثل `br;q=invalid` تفتح على القبول (`Fail-Open`) بدل الرفض!
+**لماذا تفشل المطابقة النصية البسيطة `contains("br")` أو تحليل `f32::parse` العام؟**
+البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` أو `br;q=0.000` (أو ترميزًا آخر مثل `x-br-custom`). كما أن الاعتماد على `f32::parse` يقبل صيغًا غير قياسية مثل `1e-1` أو `.5` أو `0.12345` رغم مخالفتها الصريحة لنحو `RFC 9110` §12.4.2!
 
-لذلك يُطبّق المحلّل أعلاه **سياسة الفشل المغلق (`Fail-Closed`)** وفق قواعد `RFC 9110` §12.4.2 (`weight = OWS ";" OWS "q=" qvalue`): تُقبَل المسافات الاختيارية حول الفاصلة المنقوطة `;` فقط (`br ; q=0.8`)، بينما تُرفَض أي مسافة حول علامة `=` (`br ; q = 0.8`) أو أي معامل `q` غير صالح أو خارج النطاق `(0.0, 1.0]` فورًا بإرجاع `false`؛ وبذلك تُطبَّع ترويسة `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة.
+لذلك يفحص `is_positive_qvalue` نحو `qvalue` حرفيًا (`1` مع حتى 3 أصفار عشرية، أو `0.` مع 1 إلى 3 أرقام عشرية منها رقم غير صفري واحد على الأقل) ويُطبّق **سياسة الفشل المغلق (`Fail-Closed`)**: تُقبَل المسافات الاختيارية حول الفاصلة المنقوطة `;` فقط (`br ; q=0.8`)، بينما تُرفَض أي مسافة حول علامة `=` (`br ; q = 0.8`) أو أي `qvalue` غير صالح أو صفري فورًا بإرجاع `false`.
 
 وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ وبناء مفتاح التخزين المؤقت المحمي من التسميم.
 
@@ -286,57 +292,30 @@ assert!(!stored, "لا يجوز تخزين استجابة تحمل Cache-Control
 
 ## توقّع النتيجة
 
-تقيّم عقدة `CDN` أربع ترويسات `Accept-Encoding` مختلفة لاختيار هل يُسمح بتقديم ترميز `gzip` أم لا وفق صياغة `RFC 9110` §12.4.2 الصارمة (`weight = OWS ";" OWS "q=" qvalue`). ماذا تطبع الشيفرة التالية لكل حالة، ولماذا؟
+يتتبّع محلّل `DNS` متكرّر سلسلة سجلات اسم مستعار (`CNAME`) قبل الوصول إلى سجل العنوان النهائي (`A`)، مع فرض حدّ أقصى لعدد القفزات (`max_hops = 3`) لمنع حلقات التوجيه اللانهائية، وحساب **مدة الصلاحية الفعلية (`Effective TTL`)** للنتيجة المخزّنة مؤقتًا. ماذا تطبع الشيفرة التالية، ولماذا؟
 
 ```rust
-fn allows_encoding(header: &str, target: &str) -> bool {
-    header.split(',').any(|item| {
-        let mut parts = item.split(';');
-        let coding = parts.next().unwrap_or("").trim_matches([' ', '\t']);
-        if !coding.eq_ignore_ascii_case(target) {
-            return false;
-        }
-        for param in parts {
-            let trimmed_param = param.trim_matches([' ', '\t']);
-            let Some((name, value)) = trimmed_param.split_once('=') else {
-                if trimmed_param.eq_ignore_ascii_case("q") {
-                    return false;
-                }
-                continue;
-            };
-            if name.trim_end_matches([' ', '\t']).eq_ignore_ascii_case("q") {
-                if name.len() != 1 || value.starts_with([' ', '\t', '+', '-']) {
-                    return false;
-                }
-                let Ok(weight) = value.parse::<f32>() else {
-                    return false;
-                };
-                if !(weight.is_finite() && weight > 0.0 && weight <= 1.0) {
-                    return false;
-                }
-            }
-        }
-        true
-    })
+fn resolve_cname_ttl(cname_ttls: &[u32], final_a_ttl: u32, max_hops: usize) -> Option<u32> {
+    if cname_ttls.len() > max_hops {
+        return None;
+    }
+    let min_cname = cname_ttls.iter().copied().min().unwrap_or(final_a_ttl);
+    Some(min_cname.min(final_a_ttl))
 }
 
-let valid_semi_ows = allows_encoding("br, gzip ; q=0.25", "gzip");
-let invalid_eq_ows = allows_encoding("br, gzip ; q = 0.25", "gzip");
-let zero_long = allows_encoding("gzip; q=0.000", "gzip");
-let bad_weight = allows_encoding("gzip;q=nope", "gzip");
-println!(
-    "semi_ows={valid_semi_ows} eq_ows={invalid_eq_ows} zero_long={zero_long} bad={bad_weight}"
-);
+let short_chain = resolve_cname_ttl(&[300, 60], 120, 3);
+let direct_a = resolve_cname_ttl(&[], 180, 3);
+let too_deep = resolve_cname_ttl(&[300, 120, 60, 30], 90, 3);
+println!("chain={short_chain:?} direct={direct_a:?} deep={too_deep:?}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `semi_ows=true eq_ows=false zero_long=false bad=false`:
-- `semi_ows=true` لأن `RFC 9110` §12.4.2 (`weight = OWS ";" OWS "q=" qvalue`) يسمح بالمسافات الاختيارية حول الفاصلة المنقوطة `;`، وجاءت `q=0.25` ملتصقة بلا مسافات حول `=` وبقيمة موجبة ضمن `(0.0, 1.0]`.
-- `eq_ows=false` لأن المعيار نفسه يمنع أي مسافة حول علامة المساواة `=` في `q=`، فتُرفض صيغة `q = 0.25` فورًا بسياسة الفشل المغلق (`Fail-Closed`) بدل تجاهل المعامل المشوّه.
-- `zero_long=false` لأن جميع صيغ الصفر (`q=0` و`q=0.0` و`q=0.000`) تُحلَّل عدديًا إلى `0.0` فتعني رفضًا صريحًا للترميز.
-- `bad=false` لأن الوزن المشوّه `q=nope` يفشل في التحليل الرقمي فيُغلق المسار على الرفض بدل معاملته كقيمة افتراضية موجبة.
+تطبع `chain=Some(60) direct=Some(180) deep=None`:
+- **سلسلة من قفزتين (`short_chain`):** عدد قفزات `CNAME` (`2`) ضمن السقف المسموح (`3`)، لكن مدة صلاحية الإجابة المخزّنة تحكمها أقصر مدة صلاحية في السلسلة كلها (`min(300, 60, 120) = 60` ثانية)؛ لأن انتهاء أي رابط وسيط يُبطل المسار كله.
+- **سجل `A` مباشر (`direct_a`):** لا توجد قفزات `CNAME` (`[]`)، فتُعتمد مدة صلاحية السجل النهائي كما هي (`Some(180)`).
+- **سلسلة تتجاوز السقف (`too_deep`):** وجود 4 قفزات يتعدّى `max_hops = 3`، فيُغلق المحلّل المسار فورًا (`None`) لصدّ حلقات `CNAME` وهجمات استنزاف الاستعلامات (`DoS`).
 
 </details>
 

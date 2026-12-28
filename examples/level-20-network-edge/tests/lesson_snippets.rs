@@ -6,12 +6,18 @@ const L201_IPV4_PREFIX_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l201_ipv4_prefix_count.rs"));
 const L202_RRSIG_WINDOW_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l202_rrsig_window.rs"));
+const L202_ACCEPTS_BROTLI_SNIPPET: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/l202_accepts_brotli.rs"));
 const L203_ZERO_RTT_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l203_zero_rtt_endpoint.rs"));
+const L203_SEND_WINDOW_SNIPPET: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/l203_effective_send_window.rs"));
 const L204_TRIM_OWS_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l204_trim_http_ows.rs"));
 const L205_TCP_MSS_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l205_tcp_mss_from_mtu.rs"));
+const L205_EVAL_HANDSHAKE_SNIPPET: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/l205_evaluate_handshake.rs"));
 const L206_DOUBLE_ENC_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l206_double_encoding.rs"));
 const L207_RETRY_RPC_SNIPPET: &str =
@@ -115,6 +121,81 @@ fn l208_extracted_retry_delay_ms_respects_cap() {
         r#"
         assert_eq!(retry_delay_ms(0, 100, 1_000), 100);
         assert_eq!(retry_delay_ms(10, 100, 1_000), 1_000);
+        "#,
+    );
+}
+
+#[test]
+fn l202_extracted_accepts_brotli_enforces_rfc9110_qvalue_grammar() {
+    rl_snippet_harness::compile_and_run_std_snippet(
+        "l202_accepts_brotli",
+        L202_ACCEPTS_BROTLI_SNIPPET,
+        r#"
+        assert!(accepts_brotli("br"));
+        assert!(accepts_brotli("gzip, br ; q=0.8"));
+        assert!(accepts_brotli("br;q=1"));
+        assert!(accepts_brotli("br;q=1."));
+        assert!(accepts_brotli("br;q=1.0"));
+        assert!(accepts_brotli("br;q=1.000"));
+        assert!(accepts_brotli("br;q=0.001"));
+        assert!(accepts_brotli("BR;Q=0.5"));
+        assert!(!accepts_brotli("gzip, br;q=1e-1"));
+        assert!(!accepts_brotli("gzip, br;q=.5"));
+        assert!(!accepts_brotli("gzip, br;q=0.12345"));
+        assert!(!accepts_brotli("gzip, br ; q = 0.8"));
+        assert!(!accepts_brotli("gzip, br;q= 0.8"));
+        assert!(!accepts_brotli("gzip, br;q=0.000"));
+        assert!(!accepts_brotli("gzip, br;q=0"));
+        assert!(!accepts_brotli("gzip, br;q=0."));
+        assert!(!accepts_brotli("gzip, br;q=1.0000"));
+        assert!(!accepts_brotli("gzip, br;q=1.1"));
+        assert!(!accepts_brotli("gzip, br;q=invalid"));
+        assert!(!accepts_brotli("gzip, br;q"));
+        assert!(!accepts_brotli("gzip, x-br-custom"));
+        assert!(!accepts_brotli("gzip, br;q=0.8;q=0"));
+        "#,
+    );
+}
+
+#[test]
+fn l203_extracted_effective_send_window_resets_to_initial_cwnd_per_rfc9000() {
+    rl_snippet_harness::compile_and_run_std_snippet(
+        "l203_effective_send_window",
+        L203_SEND_WINDOW_SNIPPET,
+        r#"
+        assert_eq!(effective_send_window(&unvalidated_cellular), 3_600);
+        assert_eq!(effective_send_window(&validated_cellular), 14_400);
+        let large_probe = MigratedPath {
+            initial_cwnd: 14_400,
+            received_on_new_path: 10_000,
+            path_validated: false,
+        };
+        assert_eq!(effective_send_window(&large_probe), 14_400);
+        "#,
+    );
+}
+
+#[test]
+fn l205_extracted_evaluate_handshake_enforces_rfc8446_downgrade_sentinel() {
+    rl_snippet_harness::compile_and_run_std_snippet(
+        "l205_evaluate_handshake",
+        L205_EVAL_HANDSHAKE_SNIPPET,
+        r#"
+        assert_eq!(clean_v12, Some(0x0303));
+        assert_eq!(legacy_client, Some(0x0303));
+        assert_eq!(downgraded, None);
+        assert_eq!(
+            evaluate_handshake(
+                &[0xFAFA, 0x0304, 0x0303],
+                &[0xFAFA, 0x0304, 0x0303],
+                &[0x0304, 0x0303],
+            ),
+            Some(0x0304),
+        );
+        assert_eq!(
+            evaluate_handshake(&[0xFAFA, 0x0301], &[0xFAFA, 0x0301], &[0x0304, 0x0303]),
+            None,
+        );
         "#,
     );
 }

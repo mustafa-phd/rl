@@ -304,22 +304,27 @@ assert!(!accepted, "يجب رفض السر الصفري في الدامج اله
 
 ## توقّع النتيجة
 
-يُقيّم عميل `TLS 1.3` ردَّي خادمَين مختلفَين بعد إرسال `supported_versions` يحتوي قيمة `GREASE` وإصدارات متعددة. ماذا تطبع الشيفرة التالية، ولماذا تختلف النتيجتان؟
+يُقيّم عميل `TLS` ثلاث مصافحات أمام خادمَين مختلفَين (أحدهما يدعم `TLS 1.3` والآخر `TLS 1.2` فقط)، مع وجود قيمة `GREASE` (`0xFAFA`) في `supported_versions`. وفق `RFC 8446` §4.1.3، متى يكتب الخادم حارس خفض الإصدار `DOWNGRD\x01` في آخر 8 بايتات من `ServerHello.random`، وماذا تطبع الشيفرة التالية؟
 
 ```rust
 const TLS12_DOWNGRADE_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
 
 fn evaluate_handshake(
-    client_versions: &[u16],
-    server_allowlist: &[u16],
-    server_random_tail: [u8; 8],
+    client_supported: &[u16],
+    offered_on_wire: &[u16],
+    server_supported: &[u16],
 ) -> Option<u16> {
-    let negotiated = server_allowlist
+    let negotiated = server_supported
         .iter()
         .copied()
-        .find(|allowed| client_versions.contains(allowed))?;
+        .find(|version| offered_on_wire.contains(version))?;
+    let server_random_tail = if server_supported.contains(&0x0304) && negotiated == 0x0303 {
+        TLS12_DOWNGRADE_SENTINEL
+    } else {
+        [0u8; 8]
+    };
     if negotiated == 0x0303
-        && client_versions.contains(&0x0304)
+        && client_supported.contains(&0x0304)
         && server_random_tail == TLS12_DOWNGRADE_SENTINEL
     {
         return None;
@@ -327,21 +332,31 @@ fn evaluate_handshake(
     Some(negotiated)
 }
 
-let clean_v12 = evaluate_handshake(&[0xFAFA, 0x0303, 0x0301], &[0x0304, 0x0303], [0u8; 8]);
-let downgraded = evaluate_handshake(
+let clean_v12 = evaluate_handshake(
+    &[0xFAFA, 0x0304, 0x0303],
     &[0xFAFA, 0x0304, 0x0303],
     &[0x0303],
-    TLS12_DOWNGRADE_SENTINEL,
 );
-println!("clean={clean_v12:?} downgraded={downgraded:?}");
+let legacy_client = evaluate_handshake(
+    &[0xFAFA, 0x0303, 0x0301],
+    &[0xFAFA, 0x0303, 0x0301],
+    &[0x0304, 0x0303],
+);
+let downgraded = evaluate_handshake(
+    &[0xFAFA, 0x0304, 0x0303],
+    &[0xFAFA, 0x0303],
+    &[0x0304, 0x0303],
+);
+println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `clean=Some(771) downgraded=None`:
-- في الحالة الأولى (`clean`) يتجاهل الخادم قيمة `GREASE` (`0xFAFA`) ويرفض `TLS 1.0` (`0x0301`) ويختار أعلى إصدار مشترك في قائمة السماح وهو `0x0303` (`771` عشريًا، أي `TLS 1.2`) دون وجود حارس خفض إصدار.
-- في الحالة الثانية (`downgraded`) يدعم العميل `TLS 1.3` (`0x0304`) لكن المصافحة هبطت إلى `TLS 1.2` (`0x0303`) مع ظهور حارس خفض الإصدار `DOWNGRD\x01` (`RFC 8446` §4.1.3) في آخر 8 بايتات من `ServerHello.random`، فيكشف العميل تدخّل وسيط خبيث ويُسقط الاتصال فورًا بإرجاع `None`.
+تطبع `clean=Some(771) legacy=Some(771) downgraded=None`:
+- **خادم `TLS 1.2` فقط (`clean`):** يتجاهل قيمة `GREASE` (`0xFAFA`) ويختار `0x0303` (`771` عشريًا)؛ ولأنه لا يدعم `TLS 1.3` أصلًا فلا يكتب حارس `DOWNGRD\x01`، فيقبل العميل الداعم لـ `TLS 1.3` المصافحة بأمان (`Some(771)`).
+- **عميل `TLS 1.2` فقط مع خادم `TLS 1.3` (`legacy`):** يختار الخادم `0x0303` ويكتب الحارس `DOWNGRD\x01` وجوبًا وفق `RFC 8446` §4.1.3 لأنه يدعم `TLS 1.3`؛ لكن العميل نفسه لا يدعم `0x0304` فيتجاهل الحارس وتنجح المصافحة (`Some(771)`).
+- **هجوم خفض إصدار عبر وسيط (`downgraded`):** يدعم الطرفان `TLS 1.3` (`0x0304`)، لكن الوسيط حذف `0x0304` من `offered_on_wire`؛ فيهبط الخادم إلى `0x0303` ويكتب `DOWNGRD\x01`، فيكتشف العميل الحارس مع دعمه لـ `TLS 1.3` ويُسقط الاتصال فورًا (`None`).
 
 </details>
 
