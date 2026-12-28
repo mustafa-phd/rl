@@ -22,8 +22,8 @@ pub(super) async fn list_public_posts_html(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip);
     todo!(
-        "Stage 5: enforce per-IP rate limit (posts) via ClientSourceIp \
-         and render PostListTemplate with per-request CSP nonce"
+        "Stage 5: enforce per-IP rate limit (posts) via ClientSourceIp, \
+         render PostListTemplate with per-request CSP nonce, and set Cache-Control: no-store"
     )
 }
 
@@ -34,8 +34,9 @@ pub(super) async fn get_public_post_html(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip, slug);
     todo!(
-        "Stage 5: enforce per-IP rate limit (post) via ClientSourceIp \
-         and resolve slug (301 redirect or PostPageTemplate HTML with CSP nonce)"
+        "Stage 5: enforce per-IP rate limit (post) via ClientSourceIp, \
+         resolve slug (301 redirect or PostPageTemplate HTML with per-request CSP nonce \
+         and Cache-Control: no-store)"
     )
 }
 

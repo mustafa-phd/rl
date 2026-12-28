@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
 /// الحد الأقصى لقيمة عدد صحيح متغير الطول في `QUIC` (`2^62 - 1` وفق RFC 9000 §16).
-pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
+pub use quic_varint_primitives::QUIC_VARINT_MAX;
 const DEFAULT_QUIC_MAX_STREAMS: usize = 256;
 const DEFAULT_QUIC_TOTAL_PENDING_BYTES: usize = 512 * 1024;
 const DEFAULT_QUIC_ZERO_RTT_NONCES: usize = 1_024;
@@ -94,43 +94,22 @@ impl QuicPathMigration<PathValidated> {
     }
 }
 
-/// يفك ترميز عدد صحيح متغير الطول وفق `QUIC` (`RFC 9000` §16) بدون أي تخصيص على الكومة.
-/// يعيد `(القيمة، عدد البايتات المستهلكة)`.
+/// يفك ترميز عدد صحيح متغير الطول وفق `QUIC` (`RFC 9000` §16) بدون أي تخصيص على الكومة
+/// بالتفويض إلى `quic-varint-primitives`. يعيد `(القيمة، عدد البايتات المستهلكة)`.
 pub fn decode_quic_varint(buf: &[u8]) -> Result<(u64, usize), TransportError> {
-    let first = *buf.first().ok_or(TransportError::InvalidQuicVarInt)?;
-    let prefix = first >> 6;
-    let len = 1usize << prefix;
-    if buf.len() < len {
-        return Err(TransportError::InvalidQuicVarInt);
-    }
-    let mut val = u64::from(first & 0x3F);
-    for &b in &buf[1..len] {
-        val = (val << 8) | u64::from(b);
-    }
-    Ok((val, len))
+    let (val, rest) = quic_varint_primitives::decode_quic_varint(buf)
+        .map_err(|_| TransportError::InvalidQuicVarInt)?;
+    Ok((val, buf.len() - rest.len()))
 }
 
-/// يرمّز قيمة `QUIC VarInt` في مخزن ثابت الحجم (بحد أقصى 8 بايتات) دون تخصيص.
+/// يرمّز قيمة `QUIC VarInt` في مخزن ثابت الحجم (بحد أقصى 8 بايتات) دون تخصيص
+/// بالتفويض إلى `quic-varint-primitives`.
 pub fn encode_quic_varint(value: u64, out: &mut [u8; 8]) -> Result<usize, TransportError> {
-    if value > QUIC_VARINT_MAX {
-        return Err(TransportError::InvalidQuicVarInt);
-    }
-    if value < (1u64 << 6) {
-        out[0] = value as u8;
-        Ok(1)
-    } else if value < (1u64 << 14) {
-        let bytes = ((value as u16) | (0b01 << 14)).to_be_bytes();
-        out[..2].copy_from_slice(&bytes);
-        Ok(2)
-    } else if value < (1u64 << 30) {
-        let bytes = ((value as u32) | (0b10 << 30)).to_be_bytes();
-        out[..4].copy_from_slice(&bytes);
-        Ok(4)
-    } else {
-        let bytes = (value | (0b11 << 62)).to_be_bytes();
-        out[..8].copy_from_slice(&bytes);
-        Ok(8)
-    }
+    let encoded = quic_varint_primitives::encode_quic_varint(value)
+        .map_err(|_| TransportError::InvalidQuicVarInt)?;
+    let len = encoded.len();
+    out[..len].copy_from_slice(encoded.as_slice());
+    Ok(len)
 }
 
 struct PendingPathChallenge {
@@ -150,6 +129,7 @@ pub struct QuicConnection {
     pending_path_challenge: Option<PendingPathChallenge>,
     streams: BoundedTtlStore<u64, QuicStreamBuffer>,
     seen_zero_rtt_nonces: BoundedTtlStore<[u8; 16], ()>,
+    last_zero_rtt_now_sec: Option<u64>,
     max_stream_pending_bytes: usize,
     max_stream_pending_frames: usize,
     max_stream_delivered_bytes: usize,
@@ -225,6 +205,7 @@ impl QuicConnection {
                 max_zero_rtt_nonces,
                 OverflowPolicy::RejectOnFull,
             ),
+            last_zero_rtt_now_sec: None,
             max_stream_pending_bytes,
             max_stream_pending_frames: DEFAULT_QUIC_STREAM_PENDING_FRAMES,
             max_stream_delivered_bytes,
@@ -430,12 +411,28 @@ impl QuicConnection {
             .ok_or(TransportError::UnknownQuicStream { stream_id })
     }
 
-    /// يفحص قبول طلب `0-RTT`: يرفض غير المتكافئ والمعاد تشغيله وعند امتلاء سجل `BoundedTtlStore`.
+    /// يقلّم رموز `0-RTT` المنتهية عند الطابع الزمني `now_sec` مع تحديث علامة الساعة الرتيبة،
+    /// ويعيد عدد المدخلات المزالة.
+    pub fn prune_expired_zero_rtt(&mut self, now_sec: u64) -> usize {
+        let watermark = self
+            .last_zero_rtt_now_sec
+            .map_or(now_sec, |prev| prev.max(now_sec));
+        self.last_zero_rtt_now_sec = Some(watermark);
+        let before = self.seen_zero_rtt_nonces.len();
+        self.seen_zero_rtt_nonces.prune_expired(watermark);
+        before.saturating_sub(self.seen_zero_rtt_nonces.len())
+    }
+
+    /// يفحص قبول طلب `0-RTT`: يقلّم الرموز المنتهية عند آخر علامة زمنية مرصودة ثم يرفض غير المتكافئ
+    /// والمعاد تشغيله وعند امتلاء سجل `BoundedTtlStore`.
     pub fn admit_zero_rtt(
         &mut self,
         is_idempotent: bool,
         replay_nonce: [u8; 16],
     ) -> Result<(), TransportError> {
+        if let Some(now_sec) = self.last_zero_rtt_now_sec {
+            self.seen_zero_rtt_nonces.prune_expired(now_sec);
+        }
         if !is_idempotent || self.seen_zero_rtt_nonces.get(&replay_nonce).is_some() {
             return Err(TransportError::ZeroRttRejected);
         }
@@ -453,10 +450,14 @@ impl QuicConnection {
         now_sec: u64,
         ttl_secs: u64,
     ) -> Result<(), TransportError> {
+        let watermark = self
+            .last_zero_rtt_now_sec
+            .map_or(now_sec, |prev| prev.max(now_sec));
+        self.last_zero_rtt_now_sec = Some(watermark);
         if !is_idempotent
             || self
                 .seen_zero_rtt_nonces
-                .get_live(&replay_nonce, now_sec)
+                .get_live(&replay_nonce, watermark)
                 .is_some()
         {
             return Err(TransportError::ZeroRttRejected);
@@ -466,7 +467,7 @@ impl QuicConnection {
                 replay_nonce,
                 (),
                 now_sec.saturating_add(ttl_secs.max(1)),
-                now_sec,
+                watermark,
             )
             .map(|_| ())
             .map_err(|_| TransportError::ZeroRttRejected)

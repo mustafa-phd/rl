@@ -4,15 +4,18 @@
 
 use std::borrow::Cow;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
-use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
+use secret_primitives::{CtDigest32, SecretString};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry, TtlEntryRef};
+use ttl_store::keyed::{
+    BlindedKey, IdempotencyConfig, IdempotencyDecision, IdempotencyError,
+    IdempotencyLease as KeyedIdempotencyLease, IdempotencyStore as KeyedIdempotencyStore,
+    KeyBlinder,
+};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::Zeroizing;
 
 use crate::error::CmsError;
@@ -188,24 +191,6 @@ pub struct CachedIdempotentResponse {
     pub etag: Option<HeaderValue>,
 }
 
-#[derive(Debug, Clone)]
-struct InFlightEntry {
-    payload_sha256: [u8; 32],
-    lease_id: u64,
-}
-
-#[derive(Debug, Clone)]
-struct CompletedEntry {
-    payload_sha256: [u8; 32],
-    response: CachedIdempotentResponse,
-}
-
-#[derive(Debug)]
-struct IdempotencyTables {
-    inflight: BoundedTtlStore<BlindedKey<IdempotencyDomain>, InFlightEntry>,
-    completed: BoundedTtlStore<BlindedKey<IdempotencyDomain>, CompletedEntry>,
-}
-
 /// Result of atomically reserving or looking up an `Idempotency-Key`.
 #[derive(Debug)]
 pub enum IdempotencyReservation<'a> {
@@ -220,107 +205,42 @@ pub enum IdempotencyReservation<'a> {
     PayloadMismatch,
 }
 
-/// RAII lease guard for an in-flight idempotent request.
+/// RAII lease guard for an in-flight idempotent request, delegating to
+/// [`ttl_store::keyed::IdempotencyLease`].
 ///
-/// Holds only a stack-allocated [`BlindedKey`] so both [`Self::complete`] and automatic
-/// rollback on `Drop` perform zero heap allocations.
+/// Both [`Self::complete`] and automatic rollback on `Drop` perform zero heap allocations.
 #[derive(Debug)]
 pub struct IdempotencyLease<'a> {
-    store: &'a IdempotencyStore,
-    blinded_key: BlindedKey<IdempotencyDomain>,
-    payload_sha256: [u8; 32],
-    lease_id: u64,
-    completed: bool,
+    inner: KeyedIdempotencyLease<'a, IdempotencyDomain, CachedIdempotentResponse>,
 }
 
 impl IdempotencyLease<'_> {
     /// Transitions the `InFlight` lease into a `Completed` cached response if this lease
     /// still owns the live `InFlight` entry.
-    pub fn complete(mut self, response: CachedIdempotentResponse) {
+    pub fn complete(self, response: CachedIdempotentResponse) {
         let Ok(now) = current_unix_secs_u64() else {
             return;
         };
-        let mut guard = self
-            .store
-            .tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owns_lease = match guard.inflight.occupied_entry(&self.blinded_key) {
-            Some(occ) => {
-                let is_live = occ.expires_at_unix().is_none_or(|exp| exp > now);
-                if is_live && occ.get().lease_id == self.lease_id {
-                    let _ = occ.remove();
-                    true
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
-        self.completed = true;
-        if !owns_lease {
-            return;
-        }
-        let expires_at = now.saturating_add(self.store.ttl_secs);
-        let entry_value = CompletedEntry {
-            payload_sha256: self.payload_sha256,
-            response,
-        };
-        match guard.completed.entry_live_ref(&self.blinded_key, now) {
-            TtlEntryRef::Occupied(mut occ) => {
-                *occ.get_mut() = entry_value;
-                let _ = occ.update_expiry(Some(expires_at));
-            }
-            TtlEntryRef::Vacant(vac) => {
-                let _ = vac.insert(entry_value, expires_at);
-            }
-        }
+        let _ = self.inner.complete_at(response, now);
     }
-}
 
-impl Drop for IdempotencyLease<'_> {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        let mut guard = self
-            .store
-            .tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(occ) = guard.inflight.occupied_entry(&self.blinded_key)
-            && occ.get().lease_id == self.lease_id
-        {
-            let _ = occ.remove();
-        }
+    #[cfg(test)]
+    fn complete_at(self, response: CachedIdempotentResponse, now_unix: u64) {
+        let _ = self.inner.complete_at(response, now_unix);
     }
 }
 
 /// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
-/// with a lock-free `KeyBlinder` outside one `std::sync::Mutex` guarding two
-/// `ttl_store::BoundedTtlStore` tables:
+/// backed by [`ttl_store::keyed::IdempotencyStore`]:
 /// - `inflight` uses [`OverflowPolicy::RejectOnFull`] so active leases are never evicted.
 /// - `completed` uses [`OverflowPolicy::EvictSoonest`] for bounded response replay.
 ///
 /// Prevents TOCTOU duplicate writes with an atomic `InFlight` lease, verifies SHA-256
-/// request payload digests, and replays `Bytes`-backed bodies and `HeaderValue` ETags
-/// with zero heap allocations.
+/// request payload digests in constant time via [`CtDigest32`], and replays `Bytes`-backed
+/// bodies and `HeaderValue` ETags with zero heap allocations.
 #[derive(Debug)]
 pub struct IdempotencyStore {
-    ttl_secs: u64,
-    inflight_ttl_secs: u64,
-    next_lease_id: AtomicU64,
-    blinder: KeyBlinder<IdempotencyDomain>,
-    tables: Mutex<IdempotencyTables>,
-}
-
-impl Drop for IdempotencyStore {
-    fn drop(&mut self) {
-        if let Ok(tables) = self.tables.get_mut() {
-            tables.inflight.clear();
-            tables.completed.clear();
-        }
-    }
+    inner: KeyedIdempotencyStore<IdempotencyDomain, CachedIdempotentResponse>,
 }
 
 impl IdempotencyStore {
@@ -328,21 +248,12 @@ impl IdempotencyStore {
     /// and `EvictSoonest` completed response caching.
     pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
         let cap = max_entries.max(1);
-        let blinder = KeyBlinder::try_new().map_err(|err| {
+        let config = IdempotencyConfig::new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)
+            .with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS);
+        let inner = KeyedIdempotencyStore::try_new(config).map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
-        let inflight = BoundedTtlStore::new(cap, OverflowPolicy::RejectOnFull);
-        let completed = BoundedTtlStore::new(cap, OverflowPolicy::EvictSoonest);
-        Ok(Self {
-            ttl_secs: DEFAULT_IDEMPOTENCY_TTL_SECS,
-            inflight_ttl_secs: DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS,
-            next_lease_id: AtomicU64::new(1),
-            blinder,
-            tables: Mutex::new(IdempotencyTables {
-                inflight,
-                completed,
-            }),
-        })
+        Ok(Self { inner })
     }
 
     /// Atomically checks `(actor_id, route_scope, key)` against `payload_sha256` and either:
@@ -359,70 +270,47 @@ impl IdempotencyStore {
         payload_sha256: [u8; 32],
     ) -> Result<IdempotencyReservation<'_>, CmsError> {
         let now = current_unix_secs_u64()?;
+        self.reserve_or_get_at(actor_id, route_scope, key, payload_sha256, now)
+    }
+
+    fn reserve_or_get_at(
+        &self,
+        actor_id: &str,
+        route_scope: &str,
+        key: &str,
+        payload_sha256: [u8; 32],
+        now_unix: u64,
+    ) -> Result<IdempotencyReservation<'_>, CmsError> {
         let composite = [actor_id.as_bytes(), route_scope.as_bytes(), key.as_bytes()];
-        let blinded_key = self.blinder.blind_parts(composite.as_slice());
-
-        let mut guard = self
-            .tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.completed.prune_expired(now);
-
-        if let Some(existing) = guard.completed.get_live(&blinded_key, now) {
-            return if existing.payload_sha256 == payload_sha256 {
-                Ok(IdempotencyReservation::Replay(existing.response.clone()))
-            } else {
-                Ok(IdempotencyReservation::PayloadMismatch)
-            };
-        }
-
-        match guard.inflight.entry_live_ref(&blinded_key, now) {
-            TtlEntryRef::Occupied(occ) => {
-                if occ.get().payload_sha256 == payload_sha256 {
-                    Ok(IdempotencyReservation::InFlight)
-                } else {
-                    Ok(IdempotencyReservation::PayloadMismatch)
-                }
+        match self
+            .inner
+            .reserve_at(&composite, CtDigest32::new(payload_sha256), now_unix)
+        {
+            Ok(IdempotencyDecision::Proceed(inner)) => {
+                Ok(IdempotencyReservation::Acquired(IdempotencyLease { inner }))
             }
-            TtlEntryRef::Vacant(vac) => {
-                let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
-                let expires_at = now.saturating_add(self.inflight_ttl_secs);
-                vac.insert(
-                    InFlightEntry {
-                        payload_sha256,
-                        lease_id,
-                    },
-                    expires_at,
-                )
-                .map_err(|_| {
-                    CmsError::ServiceUnavailable(Cow::Borrowed(
-                        "idempotency inflight capacity exceeded",
-                    ))
-                })?;
-
-                Ok(IdempotencyReservation::Acquired(IdempotencyLease {
-                    store: self,
-                    blinded_key,
-                    payload_sha256,
-                    lease_id,
-                    completed: false,
-                }))
+            Ok(IdempotencyDecision::Replay(response)) => {
+                Ok(IdempotencyReservation::Replay(response))
             }
+            Err(IdempotencyError::InFlightConflict) => Ok(IdempotencyReservation::InFlight),
+            Err(IdempotencyError::PayloadMismatch) => Ok(IdempotencyReservation::PayloadMismatch),
+            Err(IdempotencyError::CapacityExceeded) => Err(CmsError::ServiceUnavailable(
+                Cow::Borrowed("idempotency inflight capacity exceeded"),
+            )),
+            Err(err) => Err(CmsError::Internal(Cow::Owned(format!(
+                "idempotency store error: {err}"
+            )))),
         }
     }
 
     /// Returns the number of currently stored idempotency entries (inflight + completed).
     pub fn len(&self) -> usize {
-        let guard = self
-            .tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.inflight.len() + guard.completed.len()
+        self.inner.len()
     }
 
     /// Returns `true` if no idempotency entries are stored.
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.inner.is_empty()
     }
 }
 
@@ -431,60 +319,63 @@ mod tests {
     use axum::body::Bytes;
     use axum::http::StatusCode;
 
-    use super::{CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore};
+    use super::{
+        CachedIdempotentResponse, DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS, IdempotencyReservation,
+        IdempotencyStore,
+    };
     use crate::error::CmsError;
 
     #[test]
     fn expired_lease_complete_cannot_overwrite_newer_active_lease() {
         let store = IdempotencyStore::try_new(8).unwrap();
         let digest = [0x11u8; 32];
+        let t0 = 1_000;
 
         let IdempotencyReservation::Acquired(stale_lease) = store
-            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t0)
             .unwrap()
         else {
             panic!("expected initial lease");
         };
 
-        // Simulate lease expiry by moving the entry's expiry into the past.
-        {
-            let mut guard = store.tables.lock().unwrap();
-            let _ = guard
-                .inflight
-                .update_expiry(&stale_lease.blinded_key, Some(1));
-        }
-
-        // A newer request acquires a fresh lease with a higher lease_id.
+        // Advance time past the inflight TTL so a newer request acquires a fresh lease.
+        let t1 = t0 + DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS + 5;
         let IdempotencyReservation::Acquired(fresh_lease) = store
-            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1)
             .unwrap()
         else {
             panic!("expected fresh lease after expiry");
         };
 
         // The stale lease attempts to complete — must NOT overwrite the active fresh lease.
-        stale_lease.complete(CachedIdempotentResponse {
-            status_code: 201,
-            body_json: Bytes::from_static(b"{\"stale\":true}"),
-            etag: None,
-        });
+        stale_lease.complete_at(
+            CachedIdempotentResponse {
+                status_code: 201,
+                body_json: Bytes::from_static(b"{\"stale\":true}"),
+                etag: None,
+            },
+            t1 + 1,
+        );
 
         assert!(matches!(
             store
-                .reserve_or_get("alice", "admin:create", "race-key", digest)
+                .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1 + 1)
                 .unwrap(),
             IdempotencyReservation::InFlight
         ));
 
         // Completing the fresh lease succeeds and replays the fresh payload.
-        fresh_lease.complete(CachedIdempotentResponse {
-            status_code: 201,
-            body_json: Bytes::from_static(b"{\"fresh\":true}"),
-            etag: None,
-        });
+        fresh_lease.complete_at(
+            CachedIdempotentResponse {
+                status_code: 201,
+                body_json: Bytes::from_static(b"{\"fresh\":true}"),
+                etag: None,
+            },
+            t1 + 2,
+        );
 
         match store
-            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1 + 3)
             .unwrap()
         {
             IdempotencyReservation::Replay(cached) => {

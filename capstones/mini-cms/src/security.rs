@@ -149,20 +149,18 @@ impl Drop for IdempotencyLease<'_> {
 }
 
 /// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
-/// backed by `ttl_store::keyed::KeyedTtlStore` and `std::sync::Mutex`.
+/// backed by `ttl_store::keyed::IdempotencyStore`.
 #[derive(Debug)]
 pub struct IdempotencyStore {
     _private: (),
 }
 
 impl IdempotencyStore {
-    /// Creates a bounded idempotency store with separate `inflight` (`RejectOnFull`)
-    /// and `completed` (`EvictSoonest`) tables.
+    /// Creates a bounded idempotency store delegating to `ttl_store::keyed::IdempotencyStore`
+    /// with separate `inflight` (`RejectOnFull`) and `completed` (`EvictSoonest`) tables.
     pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
         let _ = max_entries;
-        todo!(
-            "Stage 5: initialize split inflight (RejectOnFull) and completed (EvictSoonest) KeyedTtlStores"
-        )
+        todo!("Stage 5: delegate to ttl_store::keyed::IdempotencyStore with IdempotencyConfig")
     }
 
     /// Atomically reserves an `InFlight` lease or replays a `Completed` response for

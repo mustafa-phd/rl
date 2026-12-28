@@ -57,10 +57,9 @@ pub(super) async fn list_public_posts_html(
     let html = tpl.render_html()?;
     let mut response = Html(html).into_response();
     apply_html_security_headers(response.headers_mut(), &nonce)?;
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=60"),
-    );
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
 
@@ -95,10 +94,9 @@ pub(super) async fn get_public_post_html(
                 HeaderValue::from_str(&content.etag())
                     .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?,
             );
-            response.headers_mut().insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=60"),
-            );
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Ok(response)
         }
         SlugLookup::Redirect { new_slug } => {

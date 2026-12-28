@@ -3,37 +3,9 @@
 
 use crate::{MediaLimits, MediaValidationError};
 
+pub use checksum_primitives::crc32_ieee;
+
 pub(crate) const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-
-const CRC32_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-            bit += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-};
-
-/// Computes the standard IEEE 802.3 CRC-32 checksum used by PNG chunks.
-pub fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32_TABLE[idx];
-    }
-    !crc
-}
 
 fn is_png_metadata_chunk(chunk_type: &[u8]) -> bool {
     matches!(chunk_type, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"iCCP")

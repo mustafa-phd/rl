@@ -419,14 +419,17 @@ impl WorkflowEngine {
                 max_steps: self.limits.max_steps,
             });
         }
+        let max_bytes = self.limits.max_payload_bytes;
+        let check_budget = |size: usize| {
+            (size <= max_bytes)
+                .then_some(())
+                .ok_or(CloudPrimitivesError::WorkflowPayloadTooLarge { size, max_bytes })
+        };
+        let metadata_bytes = step_key.len().saturating_add(compensation_action.len());
+        check_budget(metadata_bytes)?;
         let raw_output =
             action().map_err(|detail| CloudPrimitivesError::WorkflowActionFailed { detail })?;
-        if raw_output.len() > self.limits.max_payload_bytes {
-            return Err(CloudPrimitivesError::WorkflowPayloadTooLarge {
-                size: raw_output.len(),
-                max_bytes: self.limits.max_payload_bytes,
-            });
-        }
+        check_budget(metadata_bytes.saturating_add(raw_output.len()))?;
         let output: Arc<str> = Arc::from(raw_output);
         let shared_key: Arc<str> = Arc::from(step_key);
         self.completed.insert(

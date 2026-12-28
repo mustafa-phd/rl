@@ -9,14 +9,19 @@ publish.workspace = true
 [dependencies]
 authority-primitives = { workspace = true }
 ed25519-dalek = { workspace = true }
+quic-varint-primitives = { workspace = true }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { workspace = true }
 ttl-store = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true }
 
 [lints]

@@ -163,7 +163,7 @@ pub fn validate_and_prepare_media(
 ) -> Result<PreparedMedia, CmsError> {
     let _ = (original_filename, declared_content_type, raw_bytes, policy);
     todo!(
-        "Stage 4: delegate validation to media_primitives::validate_media, strip metadata, hash, generate key"
+        "Stage 4: delegate validation to media_primitives::validate_media, call ValidatedMedia::strip_metadata(), hash, generate key"
     )
 }
 
