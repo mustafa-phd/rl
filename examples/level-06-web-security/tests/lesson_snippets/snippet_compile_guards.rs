@@ -292,26 +292,56 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         !l5_03b.contains("store.records.insert"),
         "Lesson 5.3b must not bypass MiniVault::issue via direct store.records.insert"
     );
-    let b5_03b = extract_l06_rust_block(&l5_03b, "struct MiniVault");
+
+    // 2a) First MiniVault block (`rust,lib`): `pub mod vault` with private `records`
+    let b5_03b_cap = extract_l06_rust_block(&l5_03b, "pub fn has_room(");
     assert!(
-        b5_03b.contains("mod vault") && b5_03b.contains("pub fn issue("),
-        "Lesson 5.3b MiniVault must keep map private inside mod vault behind issue"
+        b5_03b_cap.contains("pub mod vault")
+            && b5_03b_cap.contains("records:")
+            && !b5_03b_cap.contains("pub records:"),
+        "Lesson 5.3b capacity block must keep records private inside pub mod vault"
     );
     compile_and_run_l06_std_snippet(
-        "l5_03b_sealed_vault",
-        &b5_03b,
+        "l5_03b_vault_capacity",
+        &b5_03b_cap,
         r#"
-        let mut v = vault::MiniVault::with_capacity(1);
-        assert!(v.issue("a", Some(10)).is_ok());
-        assert!(matches!(v.issue("b", None), Err(vault::CapErr)));
+        let v = vault::MiniVault::with_capacity(1);
+        assert!(v.has_room());
+        let empty = vault::MiniVault::with_capacity(0);
+        assert!(!empty.has_room());
         "#,
     );
     assert_l06_std_snippet_compile_fails_with_code(
         "l5_03b_bypass_records",
-        &b5_03b,
+        &b5_03b_cap,
         r#"
         let mut v = vault::MiniVault::with_capacity(1);
-        v.1.clear();
+        v.records.clear();
+        "#,
+        "E0616",
+    );
+
+    // 2b) Second MiniVault block (`rust`): `mod vault` with `pub fn issue(` and top-level checks
+    let b5_03b_issue = extract_l06_rust_block(&l5_03b, "pub fn issue(");
+    assert!(
+        b5_03b_issue.contains("mod vault") && b5_03b_issue.contains("pub fn issue("),
+        "Lesson 5.3b issue block must keep inner map private inside mod vault behind issue"
+    );
+    compile_and_run_l06_std_snippet(
+        "l5_03b_sealed_vault",
+        &b5_03b_issue,
+        r#"
+        let mut fresh = vault::MiniVault::<1>::default();
+        assert!(fresh.issue("a", Some(10)).is_ok());
+        assert!(matches!(fresh.issue("b", None), Err(vault::CapErr)));
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails_with_code(
+        "l5_03b_bypass_tuple_field",
+        &b5_03b_issue,
+        r#"
+        let mut v = vault::MiniVault::<1>::default();
+        v.0.clear();
         "#,
         "E0616",
     );
