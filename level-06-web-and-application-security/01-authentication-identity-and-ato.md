@@ -6,7 +6,7 @@
 
 - **الدروس المرتبطة:** [الدرس 6.1ب: `WebAuthn` (مصادقة الويب بالمفاتيح المشفّرة) و`Argon2id` (خوارزمية تجزئة كلمات المرور المقاومة للذاكرة) ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **حدود الملكية (`6.1`):** يمتلك هذا الدرس **هجمات الاستيلاء على الحسابات (`ATO`)** ومصفوفة هجمات `JWT` و`SAML` (لغة تأكيد ترميز الأمن) و`OAuth` (بروتوكول التفويض المفتوح) و`MFA`.
-- **التكامل مع المستويات الأخرى:** تدفقات الويب (`OAuth2`/`OIDC`/`Axum`) في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومفاتيح API في [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والتشفير السلكي وتأطير ما قبل المصادقة (**`PAE`** — أسلوب تغليف الحقول بأطوالها قبل التوقيع لمنع تصادم الحقول) في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **التكامل مع المستويات الأخرى:** تدفقات الويب (`OAuth2`/`OIDC` — بروتوكول الهوية المفتوح — و`Axum`) في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومفاتيح API في [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والتشفير السلكي وتأطير ما قبل المصادقة (**`PAE`** — أسلوب تغليف الحقول بأطوالها قبل التوقيع لمنع تصادم الحقول) في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية والمختبر:** راجع [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) و[`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) في [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق تمارين البداية (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
 ## 0. الهجوم أولًا: تجاوز `MFA` عمليًا ثم إغلاقه في `Axum`
@@ -16,6 +16,8 @@
 **التشبيه:** تخيّل **خزنة بنك ذات بابين متتاليين** — باب أول يُفتح ببطاقة الموظف (`Primary`) وباب داخلي لا يُفتح إلا ببصمته (`StepUp`)؛ معاملة الجلستين كحالة واحدة تشبه منح حامل البطاقة مفتاح الخزنة الداخلية مباشرةً؛ ويتوقف التشبيه لأن خادم الويب يتحقّق من الترويسة مع كل طلب `HTTP` مستقل.
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+**التشبيه:** فحص البادئة هنا كحارس يسمح بدخول غرفة الخزنة ببطاقة الاستقبال نفسها دون التحقّق من التصريح الأمني الإضافي؛ ويتوقف التشبيه لأن خطأ الخادم ينشأ من خلط حالتي الترويسة في شرط واحد.
 
 تخيّل خادم **`Axum`** يحمي المسار الحساس `GET /admin/keys` بترويسة `x-session`. اكتفى المطوّر بفحص وجود جلسة تبدأ بـ `primary-` أو `stepup-` ونسي اشتراط إتمام **`MFA`** قبل تدوير مفاتيح التوقيع:
 
@@ -53,6 +55,8 @@ curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
 ```
 
 ### الخطوة 3 — لماذا نجح الهجوم وكيف نغلقه معماريًا؟
+
+**التشبيه:** فصل حالات `match` يشبه ثلاث بوابات مميّزة: مفتاح الخزنة يفتح (`200`)، وبطاقة الاستقبال تُوقف عند الباب (`403`)، ومن لا يملك بطاقة يُعاد للخارج (`401`)؛ ويتوقف التشبيه لأن التطبيق الإنتاجي يتحقّق من الجلسة في مخزن خادمي لا بنص ثابت.
 
 نجح الهجوم لأن الخادم عامل «الجلسة الأولية» و«الجلسة المرقّاة بـ `MFA`» كحالة واحدة. الإصلاح الصارم على حدود **`HTTP`** يفصل بين ثلاث حالات متمايزة: جلسة مكتملة `MFA` (`200 OK`)، وجلسة أولية ناقصة (`403 Forbidden`)، وطلب بلا جلسة صالحة (`401 Unauthorized`):
 
@@ -387,7 +391,7 @@ mod sess {
   impl Tier for Primary {}
   pub struct Session<T: Tier>(std::marker::PhantomData<fn() -> T>);
   pub fn issue_primary(old: &str, pw: &[u8], next: String) -> Option<Session<Primary>> {
-    let rotate = |o: &str, n: String| (!n.trim().is_empty() && n != o).then_some(n);
+    let rotate = |o: &str, n: String| if n.trim().is_empty() || n == o { None } else { Some(n) };
     let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
     let _token = (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate(old, next))??;
     Some(Session(Default::default()))
@@ -449,8 +453,6 @@ perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUp>`
 
 **لماذا يفشل؟** لأن `ElevatedSession<Primary>` و`ElevatedSession<StepUp>` نوعان مختلفان كليًا وقت الترجمة، فيتحوّل نسيان فحص `MFA` من ثغرة أمنية خطيرة إلى خطأ ترجمة مستحيل المرور.
 
----
-
 ## 6. تجاوز التسجيل والتلاعب بالاستجابة (`Registration Bypass`)
 
 **المشكلة في جملة:** السماح للعميل بإرسال حقول إضافية مثل `role: "admin"` أو الاعتماد على حقل JSON في استجابة العميل (`{"mfa_required": true}`) يتيح للمهاجم ترقية صلاحياته أو تخطّي `MFA` بتعديل الطلب أو الاستجابة عبر وكيل اعتراضي.
@@ -479,8 +481,6 @@ fn rejects_extra_role_field() {
 2. ينجح فك التسلسل `serde_json::from_str::<RegisterReq>` عند ورود `{"email":"a@b.c"}` فقط.
 3. يُرفَض الطلب فورًا بـ `Err` عند حقن أي حقل إضافي مثل `"role":"admin"` قبل وصوله إلى منطق إنشاء الحساب.
 
----
-
 ## 7. تسريب رموز `OAuth 2.0 / OIDC` عبر `redirect_uri`
 
 **المشكلة في جملة:** مطابقة `redirect_uri` الجزئية بـ `starts_with` تسمح للمهاجم بإضافة نطاق فرعي أو مسار خبيث (`https://app.example.com/callback.evil.com`) لسرقة رمز التفويض (`Authorization Code`).
@@ -504,8 +504,6 @@ assert!(!is_registered_redirect("https://app.example.com/callback/../open", &all
 1. تفحص `is_registered_redirect` تطابق `uri` حرفيًا عبر `registered.contains(&uri)` ضد القائمة الموثّقة `allow`.
 2. يُقبَل العنوان المطابق تمامًا `"https://app.example.com/callback"` وحده.
 3. يُرفَض كل من اللاحقة الخبيثة `callback.evil.com` واجتياز المسار `/callback/../open` فورًا قبل إصدار رمز `OAuth`.
-
----
 
 ## 8. تخمين رموز `OTP` ومنع تسجيل الدخول (`Brute Force` & `Login Denial`)
 
@@ -583,11 +581,10 @@ impl OtpGuard {
         Self(code, 0)
     }
     pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
-        (self.1 < 3).then_some(()).ok_or("locked")?;
         let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        self.1 = if ok { 3 } else { self.1 + 1 };
-        Ok(ok)
+        if self.1 >= 3 { Err("locked") }
+        else { Ok(ok).inspect(|&v| self.1 = if v { 3 } else { self.1 + 1 }) }
     }
 }
 let mut g = OtpGuard::new(*b"482910");

@@ -16,6 +16,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** لصق `dir` داخل استعلام `SQL` وقبول أي ملف مرفوع غير فارغ يشبه فتح باب المخزن لكل من يكتب «مسموح» على الورقة؛ ويتوقف التشبيه لأن استغلال `SVG` يضرب متصفح الضحية بـ `XSS` وليس الخادم وحده.
+
 تخيّل خادم **`Axum`** بمسارَين شائعين: يدمج `GET /items/{dir}` مدخل المستخدم مباشرةً في جملة `ORDER BY`، ويقبل `POST /upload` أي بايتات مرفوعة دون فحص البايتات السحرية:
 
 ```rust
@@ -54,6 +56,8 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** حصر `ORDER BY` في قيمتين ثابتتين وفحص البايتات السحرية يشبه قائمة طعام مغلقة لا تقبل إضافات بخط اليد وفحص ختم الشحنة قبل دخولها المخزن؛ ويتوقف التشبيه لأن الإنتاج يضيف إعادة ترميز الصور وعزل نطاق التقديم.
 
 نُغلق المسارَين بقائمة سماح مغلقة لاتجاه الفرز (`asc`/`desc` فقط) وفحص **البايتات السحرية (`Magic Bytes`)** لقبول `PNG` أو `JPEG` فقط:
 
@@ -395,7 +399,7 @@ fn check_png_ihdr(b: &[u8], max_px: u64) -> Result<(u32, u32), &'static str> {
     }
     let (w, h) = (u32_be(16), u32_be(20));
     let px = u64::from(w).checked_mul(u64::from(h)).ok_or("overflow")?;
-    (w > 0 && h > 0 && px <= max_px).then_some((w, h)).ok_or("pixel flood")
+    if w > 0 && h > 0 && px <= max_px { Ok((w, h)) } else { Err("pixel flood") }
 }
 let mut png = [0u8; 33];
 png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
@@ -418,7 +422,8 @@ assert_eq!(check_png_ihdr(&png, 25_000_000), Ok((1920, 1080)));
 
 ```rust
 const fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let (mut crc, mut i) = (0xFFFF_FFFFu32, 0);
+    let mut crc = 0xFFFF_FFFFu32;
+    let mut i = 0;
     while i < bytes.len() {
         crc ^= bytes[i] as u32;
         let mut b = 0;
@@ -430,8 +435,7 @@ const fn crc32_ieee(bytes: &[u8]) -> u32 {
     }
     !crc
 }
-assert_eq!(crc32_ieee(b"IEND"), 0xAE42_6082);
-assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+assert_eq!((crc32_ieee(b"IEND"), crc32_ieee(b"123456789")), (0xAE42_6082, 0xCBF4_3926));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -450,19 +454,19 @@ assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 
 ```rust,lib
 pub fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("not JPEG")?;
-    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
-    while b.get(i) == Some(&0xFF) {
-        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
-        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xDA | 0xD9)).then_some(()).ok_or("bad")?;
-        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
-        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
-        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
-        }
+  let mut i = b.strip_prefix(&[0xFF, 0xD8]).map(|_| 2).ok_or("not JPEG")?;
+  let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
+  while b.get(i) == Some(&0xFF) {
+    i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
+    let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("bad") }
+    else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
+    i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+    if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+      return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
     }
-    Err("missing SOF")
+  }
+  Err("missing SOF")
 }
 ```
 
@@ -548,19 +552,19 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 ```rust,lib
 pub fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("bad")?;
-    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
-    while b.get(i) == Some(&0xFF) {
-        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
-        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xDA | 0xD9)).then_some(()).ok_or("bad")?;
-        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
-        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
-        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
-        }
+  let mut i = b.strip_prefix(&[0xFF, 0xD8]).map(|_| 2).ok_or("bad")?;
+  let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
+  while b.get(i) == Some(&0xFF) {
+    i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
+    let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("bad") }
+    else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
+    i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+    if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+      return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
     }
-    Err("no SOF")
+  }
+  Err("no SOF")
 }
 ```
 
@@ -580,19 +584,19 @@ pub fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
 أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً حشو `0xFF` و`RST0..RST7`/`TEM` و`APP0`) حتى أول `SOF` حقيقية (`0xC0`/`0xC2`) وترفض الترويسة المزوّرة أو المبتورة:
 ```rust,lib
 pub fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("not JPEG")?;
-    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
-    while b.get(i) == Some(&0xFF) {
-        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
-        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xD9 | 0xDA)).then_some(()).ok_or("no SOF")?;
-        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
-        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
-        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
-        }
+  let mut i = b.strip_prefix(&[0xFF, 0xD8]).map(|_| 2).ok_or("not JPEG")?;
+  let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
+  while b.get(i) == Some(&0xFF) {
+    i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
+    let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+    let l = if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { Err("no SOF") }
+    else if matches!(m, 1 | 0xD0..=0xD7) { Ok(0) } else { be(p).filter(|&n| n >= 2).ok_or("e") }?;
+    i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+    if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+      return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
     }
-    Err("missing SOF")
+  }
+  Err("missing SOF")
 }
 ```
 **ما يحدث خطوة خطوة:**

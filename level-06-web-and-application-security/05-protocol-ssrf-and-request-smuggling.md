@@ -17,6 +17,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** الاكتفاء بفحص أن الترويسة غير فارغة يشبه موظف استقبال يرسل ساعي البريد إلى أي رقم غرفة يكتبه الزائر دون تمييز الغرف الداخلية السرية؛ ويتوقف التشبيه لأن العناوين الداخلية تشمل أيضًا خدمة البيانات الوصفية السحابية `169.254.169.254`.
+
 لنشغّل خادم **`Axum`** يقرأ هدف خطّاف الويب (`Webhook`) من ترويسة `X-Target-Ip` ويتحقق فقط من أنه غير فارغ دون فحص النطاقات الداخلية أو خدمة بيانات السحابة (`169.254.169.254`):
 
 ```rust
@@ -52,6 +54,8 @@ curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** تحليل العنوان إلى `IpAddr` وفحص عموميته يشبه فحص الرمز البريدي في دليل موثّق لرفض كل عنوان داخلي قبل تسليم الرسالة للساعي؛ ويتوقف التشبيه لأن الإنتاج يتطلب أيضًا تثبيت `SocketAddr` بعد حلّ `DNS` مرة واحدة ضد `DNS Rebinding`.
 
 نجح الهجوم لأن الخادم عامل العنوان كنص خام ولم يحلّله إلى `std::net::IpAddr`. في الإصلاح التالي نتحقق من عمومية `IPv4` (برفض النطاقات الخاصة والـ `Link-Local` و**البث المتعدد `Multicast` `224.0.0.0/4`** و**نطاق ترجمة عناوين شركات الاتصالات `CGNAT` `100.64.0.0/10`**) و`IPv6` (بعد فك تغليف `IPv4-mapped` وقبول العناوين العامة `2000::/3` فقط باستثناء **نفق `6to4`** `2002::/16` و**نفق `Teredo`** `2001::/32` والتوثيقية) مع تشغيل خادم `Axum` كاملًا:
 
@@ -206,14 +210,14 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 
 ```rust
 // [خارجي: يتطلب url = "2"]
-use std::net::{IpAddr, SocketAddr};
-use url::{Host, Url};
+use {std::net::{IpAddr, SocketAddr}, url::{Host, Url}};
 fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool) -> Option<Url> {
     let ok_p = p.starts_with('/') && !p.starts_with("//") && !p.contains(['@', '\\']);
-    (!(!ok(pin.ip()) || !ok_p)).then_some(())?;
     let u = Url::parse(&format!("https://{h}{p}")).ok()?;
-    if u.scheme() != "https" || u.host_str() != Some(h)
-        || u.port_or_known_default() != Some(pin.port()) { return None; }
+    if !ok(pin.ip()) || !ok_p || u.scheme() != "https"
+        || u.host_str() != Some(h) || u.port_or_known_default() != Some(pin.port()) {
+        return None;
+    }
     match u.host() {
         Some(Host::Ipv4(x)) if !ok(IpAddr::V4(x)) || IpAddr::V4(x) != pin.ip() => None,
         Some(Host::Ipv6(x)) if !ok(IpAddr::V6(x)) || IpAddr::V6(x) != pin.ip() => None,
@@ -231,19 +235,19 @@ fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool) 
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
-use {reqwest::{Client, Url, redirect::Policy}, std::net::{IpAddr, SocketAddr}};
-async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -> bool)
+use {reqwest::{Client, Url, redirect::Policy}, std::net::{IpAddr, SocketAddr}, url::Host};
+async fn send_pinned(host: &str, p: SocketAddr, u: Url, pub_ip: fn(IpAddr) -> bool)
     -> Result<String, Box<dyn std::error::Error>> {
-    let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+    let l = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
     let num = host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok()
-        || last.bytes().all(|b| b.is_ascii_digit())
-        || last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")).is_some();
-    let bad = url.scheme() != "https" || url.host_str() != Some(host)
-        || url.port_or_known_default() != Some(pin.port())
-        || !matches!(url.host(), Some(url::Host::Domain(_))) || !pub_ip(pin.ip());
-    (!(num || bad)).then_some(()).ok_or("SSRF pin, port, or numeric IP blocked")?;
-    let c = Client::builder().resolve(host, pin).redirect(Policy::none()).build()?;
-    Ok(c.get(url).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?)
+        || l.bytes().all(|b| b.is_ascii_digit()) || l.starts_with("0x") || l.starts_with("0X");
+    let bad = num || u.scheme() != "https" || u.host_str() != Some(host) || !pub_ip(p.ip())
+      || u.port_or_known_default() != Some(p.port()) || !matches!(u.host(), Some(Host::Domain(_)));
+    if bad {
+        return Err("SSRF pin, port, or numeric IP blocked".into());
+    }
+    let c = Client::builder().resolve(host, p).redirect(Policy::none()).build()?;
+    Ok(c.get(u).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?)
 }
 ```
 
@@ -284,19 +288,19 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
 
 ```rust,lib
 pub fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
-    let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-    let (mut cl, mut te) = (false, false);
-    for &(name, val) in headers {
-        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad name")?;
-        (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
-        let w = val.trim_matches([' ', '\t']);
-        if name.eq_ignore_ascii_case("content-length") {
-            cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("bad CL");
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
-        }
-    }
-    (!cl || !te).then_some(()).ok_or("CL.TE rejected")
+  let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+  let seen = headers.iter().try_fold(0u8, |s, &(n, v)| {
+    let w = v.trim_matches([' ', '\t']);
+    let ok = !n.is_empty() && n.bytes().all(tchar)
+      && !v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
+    if !ok { Err("bad header") }
+    else if n.eq_ignore_ascii_case("content-length") {
+    if s & 1 < 1 && !w.starts_with('+') && w.parse::<u64>().is_ok() { Ok(s | 1) } else { Err("CL") }
+    } else if n.eq_ignore_ascii_case("transfer-encoding") {
+      if s < 2 && w.eq_ignore_ascii_case("chunked") { Ok(s | 2) } else { Err("bad TE") }
+    } else { Ok(s) }
+  })?;
+  if seen == 3 { Err("CL.TE rejected") } else { Ok(()) }
 }
 ```
 
@@ -437,19 +441,19 @@ for ip in [
 
 ```rust,lib
 pub fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
-    let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-    let (mut cl, mut te) = (false, false);
-    for &(name, val) in headers {
-        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad header name")?;
-        (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
-        let w = val.trim_matches([' ', '\t']);
-        if name.eq_ignore_ascii_case("content-length") {
-            cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("CL");
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
-        }
-    }
-    (!cl || !te).then_some(()).ok_or("CL.TE / TE.CL rejected")
+  let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+  let seen = headers.iter().try_fold(0u8, |s, &(n, v)| {
+    let w = v.trim_matches([' ', '\t']);
+    let ok = !n.is_empty() && n.bytes().all(tchar)
+      && !v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
+    if !ok { Err("bad header") }
+    else if n.eq_ignore_ascii_case("content-length") {
+    if s & 1 < 1 && !w.starts_with('+') && w.parse::<u64>().is_ok() { Ok(s | 1) } else { Err("CL") }
+    } else if n.eq_ignore_ascii_case("transfer-encoding") {
+      if s < 2 && w.eq_ignore_ascii_case("chunked") { Ok(s | 2) } else { Err("bad TE") }
+    } else { Ok(s) }
+  })?;
+  if seen == 3 { Err("CL.TE / TE.CL rejected") } else { Ok(()) }
 }
 ```
 
@@ -542,22 +546,22 @@ fn http1_framing_rejects_smuggling_and_bad_tokens() {
 
 يفحص المكرّر `ChunkedBodyIter<'a>` أن خانة الحجم أرقام ست‌عشرية خالصة (فيرفض `+4`)، ويقتطع الحمولة بصفر نسخ عبر `split_at_checked` مع رفض البتر أو الذيل المهرَّب بعد `0\r\n\r\n`:
 
-```rust
-struct ChunkedBodyIter<'a>(&'a [u8], usize);
+```rust,lib
+pub struct ChunkedBodyIter<'a>(pub &'a [u8], pub usize);
 impl<'a> ChunkedBodyIter<'a> {
-    fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, &'static str> {
-        let c = self.0.windows(2).position(|w| w == b"\r\n").ok_or("trunc")?;
-        let sz = std::str::from_utf8(&self.0[..c]).ok()
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|s| usize::from_str_radix(s, 16).ok()).ok_or("bad size")?;
-        let rest = &self.0[c + 2..];
-        let true = sz > 0 else { return (rest == b"\r\n").then_some(None).ok_or("trailing"); };
-        let (data, tail) = rest.split_at_checked(sz).filter(|_| sz <= self.1).ok_or("len")?;
-        self.0 = tail.strip_prefix(b"\r\n").ok_or("missing CRLF")?;
-        Ok(Some(data))
+  pub fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, &'static str> {
+    let c = self.0.windows(2).position(|w| w == b"\r\n").ok_or("trunc")?;
+    let sz = str::from_utf8(&self.0[..c]).ok().filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+      .and_then(|s| usize::from_str_radix(s, 16).ok()).ok_or("bad size")?;
+    let rest = &self.0[c + 2..];
+    if sz == 0 {
+      return if rest == b"\r\n" { Ok(None) } else { Err("trailing") };
     }
+    let (data, tail) = rest.split_at_checked(sz).filter(|_| sz <= self.1).ok_or("len")?;
+    self.0 = tail.strip_prefix(b"\r\n").ok_or("missing CRLF")?;
+    Ok(Some(data))
+  }
 }
-assert_eq!(ChunkedBodyIter(b"4\r\nRust\r\n0\r\n\r\n", 8).next_chunk(), Ok(Some(&b"Rust"[..])));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -595,7 +599,7 @@ fn h2_downgrade_rejects_uppercase_hop_and_bad_connect() {
 
 - **تحليل المضيف والمنفذ (`host.rs`) وسياسات التحقّق (`policy.rs`):** تفحص [`examples/authority-primitives/src/host.rs`](../examples/authority-primitives/src/host.rs) أسماء DNS والمنافذ الصارمة (`ValidatedDnsName` و`AuthorityHost` و`parse_authority_host_and_port`)، بينما تحدّد [`examples/authority-primitives/src/policy.rs`](../examples/authority-primitives/src/policy.rs) سياسات القبول المختومة (`AuthorityPolicy` و`HostHeader` و`HttpsUrl` و`HttpOrigin`).
 - **السلطة المستعارة والمملوكة (`authority.rs` و`owned.rs`):** تغلّف [`examples/authority-primitives/src/authority.rs`](../examples/authority-primitives/src/authority.rs) التحليل الصفري النسخ (`ValidatedAuthority`)، بينما توفّر [`examples/authority-primitives/src/owned.rs`](../examples/authority-primitives/src/owned.rs) نظيره المملوك (`OwnedAuthority`) للتخزين طويل الأمد في السياسات.
-- **مرشّح `SSRF` وأصول `CORS` ومُصدر HTTPS:** تعزل [`examples/authority-primitives/src/ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) فحص العناوين الآمنة (`is_safe_ssrf_ip`)، وتضبط [`examples/authority-primitives/src/cors.rs`](../examples/authority-primitives/src/cors.rs) سياسة الأصول والاعتمادات (`CorsAllowOrigin` و`CorsCredentialsMode`)، وتفرض [`examples/authority-primitives/src/issuer.rs`](../examples/authority-primitives/src/issuer.rs) مُصدر HTTPS قياسيًا (`HttpsIssuer`).
+- **مرشّح `SSRF` وأصول `CORS` (مشاركة الموارد عبر الأصول) ومُصدر HTTPS:** تعزل [`ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) فحص العناوين (`is_safe_ssrf_ip`)، وتضبط [`cors.rs`](../examples/authority-primitives/src/cors.rs) سياسة الأصول (`CorsAllowOrigin` و`CorsCredentialsMode`)، وتفرض [`issuer.rs`](../examples/authority-primitives/src/issuer.rs) مُصدر HTTPS (`HttpsIssuer`).
 
 ---
 

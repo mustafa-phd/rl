@@ -1,6 +1,6 @@
 # 8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)
 
-قاعدة الأداء الأولى هي **"قِس أولًا، لا تُخمّن أبدًا"**: تحسين دالة لا تستهلك إلا 2% من وقت المعالج مضيعة للوقت؛ استخدم منهجية **التحليل المعماري من الأعلى للأسفل (`Top-Down Microarchitecture Analysis`)** مع **`perf`** و **Flamegraphs** لتحديد سبب توقف خط الأنابيب في وضع `--release`، ثم استخدم **`criterion`** مع **`std::hint::black_box`** وضبط الضوضاء لإثبات التحسّن إحصائيًا بلا خداع من محسّن محرّك الترجمة **LLVM**.
+قاعدة الأداء الأولى هي **"قِس أولًا، لا تُخمّن أبدًا"**: تحسين دالة لا تستهلك إلا 2% من وقت المعالج مضيعة للوقت؛ استخدم منهجية **التحليل المعماري من الأعلى للأسفل (`Top-Down Microarchitecture Analysis`)** مع **`perf`** و**خرائط اللهب (`Flamegraphs`)** لتحديد سبب توقف خط الأنابيب في وضع `--release`، ثم استخدم **`criterion`** مع **`std::hint::black_box`** وضبط الضوضاء لإثبات التحسّن إحصائيًا بلا خداع من محسّن محرّك الترجمة **LLVM**.
 
 **خريطة الدرس:** نبدأ ببرنامج عملي قصير يقيس زمن التنفيذ مع منع المحسّن من حذف الحساب، ثم نشرح كيف يضيع وقت المعالج في خط الأنابيب، ثم إغلاقات القياس والتعميم الساكن، فالمثال العملي لقياس الوسيط مضبوط الضوضاء وأدوات التحليل على Linux، ونختم بملحق التحصين الإنتاجي.
 
@@ -93,18 +93,18 @@ fn main() {
 ```rust
 #![forbid(unsafe_code)]
 use std::{hint::black_box, time::Instant};
-fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
-    (0..warmup).for_each(|_| f());
+fn median_ns<R, F: FnMut() -> R>(warmup: u32, samples: usize, mut f: F) -> u128 {
+    (0..warmup).for_each(|_| drop(f()));
     let mut times: Vec<u128> = (0..samples).map(|_| {
         let t0 = Instant::now();
-        f();
+        let _ = f();
         t0.elapsed().as_nanos()
     }).collect();
     times.sort_unstable();
     times[times.len() / 2]
 }
 let data: Vec<u64> = (1..=4_096).collect();
-let med = median_ns(5, 15, || { black_box(black_box(&data).iter().sum::<u64>()); });
+let med = median_ns(5, 15, || black_box(black_box(&data).iter().sum::<u64>()));
 assert!(med < 10_000_000);
 ```
 
@@ -249,9 +249,10 @@ println!("measured acc={acc}");
 <summary>الحل المقترح</summary>
 
 ```rust
-#![forbid(unsafe_code)]
 fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
-    (!samples.is_empty()).then_some(())?;
+    if samples.is_empty() {
+        return None;
+    }
     samples.sort_unstable();
     Some(samples[(samples.len() * 99).div_ceil(100).saturating_sub(1)])
 }

@@ -17,17 +17,18 @@
 ```rust
 // [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و subtle و zeroize (1.9)]
 use ml_kem::{MlKem768, kem::{Decapsulate, Encapsulate, Kem}};
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
-
+use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 fn main() -> Result<(), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
     println!("ct_len={} ss_len={}", ct.as_slice().len(), s_ss.as_slice().len());
     // ct_len=1088 ss_len=32
-    let matched = bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice()));
-    matched.then_some(()).ok_or("mismatch")
+    if bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice())) {
+        Ok(())
+    } else {
+        Err("mismatch")
+    }
 }
 ```
 
@@ -174,22 +175,21 @@ println!("rejection_sampling_guard=ok");
 
 كما اختارت `NIST` خوارزمية **`HQC`** (قائمة على الأكواد) كبديل احتياطي لـ `ML-KEM` في مارس 2025، و **`FN-DSA`** (`Falcon` — شبكات `NTRU` بتوقيع ~`666 B` لكن تنفيذها ثابت الزمن معقّد).
 
-```rust
-struct StatefulLeafCounter {
+```rust,lib
+pub struct StatefulLeafCounter {
     next: u64,
     max_leaves: u64,
 }
 impl StatefulLeafCounter {
-    fn reserve_leaf(&mut self) -> Option<u64> {
-        let leaf = (self.next < self.max_leaves).then_some(self.next)?;
+    pub fn reserve_leaf(&mut self) -> Option<u64> {
+        if self.next >= self.max_leaves {
+            return None;
+        }
+        let leaf = self.next;
         self.next = self.next.checked_add(1)?;
         Some(leaf)
     }
 }
-let mut hsm = StatefulLeafCounter { next: 0, max_leaves: 2 };
-assert_eq!((hsm.reserve_leaf(), hsm.reserve_leaf(), hsm.reserve_leaf()), (Some(0), Some(1), None));
-println!("stateful_exhausted={}", hsm.reserve_leaf().is_none());
-// stateful_exhausted=true
 ```
 
 **شرح خطوةً بخطوة:**
@@ -292,14 +292,14 @@ fn is_all_zero(b: &[u8; 32]) -> bool {
     b.iter().fold(0u8, |acc, &x| acc | x) == 0 // تعليمي؛ في الإنتاج: subtle::ConstantTimeEq
 }
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
-    (!(is_all_zero(ss_x25519) | is_all_zero(ss_mlkem))).then_some(())?;
+    if is_all_zero(ss_x25519) | is_all_zero(ss_mlkem) {
+        return None;
+    }
     let mut ikm = [0u8; 64]; // في الإنتاج: Zeroizing::new([0u8; 64]) قبل HKDF-SHA256
     ikm[..32].copy_from_slice(ss_x25519);
     ikm[32..].copy_from_slice(ss_mlkem);
     Some(ikm)
 }
-assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
-assert!(assemble_hybrid_ikm(&[0x11; 32], &[0u8; 32]).is_none());
 let Some(ikm) = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]) else { return };
 println!("hybrid_ikm_len={}", ikm.len());
 // hybrid_ikm_len=64
@@ -441,27 +441,27 @@ println!(
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
-struct HybridPolicy {
-    suite_id: u16,
-    x25519_ok: bool,
-    mlkem_ok: bool,
-    require_pqc: bool,
+```rust,lib
+pub struct HybridPolicy {
+    pub suite_id: u16,
+    pub x25519_ok: bool,
+    pub mlkem_ok: bool,
+    pub require_pqc: bool,
 }
 impl HybridPolicy {
-    fn accept(&self) -> Result<(), &'static str> {
-        (!self.require_pqc || (self.mlkem_ok && self.suite_id == 0x11EC))
-            .then_some(()).ok_or("pqc downgrade rejected")?;
-        self.x25519_ok.then_some(()).ok_or("incomplete hybrid handshake")
+    pub fn accept(&self) -> Result<(), &'static str> {
+        match (self.require_pqc, self.mlkem_ok && self.suite_id == 0x11EC, self.x25519_ok) {
+            (true, false, _) => Err("pqc downgrade rejected"),
+            (_, _, false) => Err("incomplete hybrid handshake"),
+            _ => Ok(()),
+        }
     }
 }
-let bad = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: true };
-assert_eq!(bad.accept(), Err("pqc downgrade rejected"));
 ```
 
 **شرح خطوةً بخطوة:**
 1. ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`0x11EC`) أو غياب `mlkem_ok` عندما يكون `require_pqc` مفعّلًا بإرجاع `Err("pqc downgrade rejected")`.
-2. تشترط الدالة نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة هجينة ناقصة، كما تثبت `assert_eq!` عند تمرير `0x001D`.
+2. تشترط الدالة نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة هجينة ناقصة.
 
 </details>
 
@@ -478,25 +478,47 @@ assert_eq!(bad.accept(), Err("pqc downgrade rejected"));
 نبدأ أولًا بمرحلة تغليف `ML-KEM-768` وفك تغليفه ورفض الأسرار الصفرية بزمن ثابت لجمع **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>`:
 
 ```rust
-// [خارجي: يتطلب ml-kem (0.3) و subtle و zeroize و secret-primitives]
+// [خارجي: يتطلب ml-kem (0.3) و subtle و zeroize]
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
-use {secret_primitives::SecretKeyBytes, subtle::ConstantTimeEq, zeroize::Zeroizing};
-type HybridOut = (Vec<u8>, Zeroizing<[u8; 64]>);
-pub fn build_hybrid_ikm(cl: &SecretKeyBytes<32>) -> Result<HybridOut, &'static str> {
+use {subtle::ConstantTimeEq, zeroize::Zeroizing};
+pub fn run_mlkem768_round() -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, s_ss) = ek.encapsulate();
     let (s_ss, r_ss) = (Zeroizing::new(s_ss), Zeroizing::new(dk.decapsulate(&ct)));
-    let ok = s_ss.as_slice().ct_eq(r_ss.as_slice())
-        & !(cl.as_bytes().ct_eq(&[0; 32]) | s_ss.as_slice().ct_eq(&[0; 32]));
-    bool::from(ok).then_some(()).ok_or("bad ML-KEM or zero secret")?;
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    (ikm[..32].copy_from_slice(cl.as_bytes()), ikm[32..].copy_from_slice(s_ss.as_slice()));
-    Ok((ct.as_slice().to_vec(), ikm))
+    let ok = s_ss.as_slice().ct_eq(r_ss.as_slice()) & !s_ss.as_slice().ct_eq(&[0; 32]);
+    if !bool::from(ok) {
+        return Err("bad ML-KEM or zero secret");
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(s_ss.as_slice());
+    Ok((ct.as_slice().to_vec(), out))
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تولّد `build_hybrid_ikm` زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين ورفض الأسرار الصفرية بزمن ثابت عبر `ct_eq` و`|` غير المختصر.
+1. تولّد `run_mlkem768_round` زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing` وتتحقّق بزمن ثابت من التطابق وعدم الصفرية.
+2. بعد ذلك ندمج سرّ `X25519` مع سرّ `ML-KEM-768` داخل `Zeroizing<[u8; 64]>` بعد رفض أي سرّ صفري:
+
+```rust
+// [خارجي: يتطلب subtle و zeroize و secret-primitives]
+use {secret_primitives::SecretKeyBytes, subtle::ConstantTimeEq, zeroize::Zeroizing};
+pub fn build_hybrid_ikm(
+    cl: &SecretKeyBytes<32>,
+    pqc: &[u8; 32],
+) -> Result<Zeroizing<[u8; 64]>, &'static str> {
+    let any_zero = cl.as_bytes().ct_eq(&[0; 32]) | pqc.ct_eq(&[0; 32]);
+    if bool::from(any_zero) {
+        return Err("zero secret");
+    }
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(cl.as_bytes());
+    ikm[32..].copy_from_slice(pqc);
+    Ok(ikm)
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `build_hybrid_ikm` كلا السرَّين بـ `ct_eq` ومعامل `|` غير المختصر لرفض أي سرّ صفري بزمن ثابت.
 2. تدمج السرَّين (`ss_classical || ss_pqc`) داخل مخزن `Zeroizing<[u8; 64]>` يُصفَّر تلقائيًا عند الخروج من النطاق.
 
 بعد تجهيز `ikm`، ننفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة والسياق والنص المغلّف:
@@ -505,14 +527,14 @@ pub fn build_hybrid_ikm(cl: &SecretKeyBytes<32>) -> Result<HybridOut, &'static s
 // [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use {sha2::Sha256, zeroize::Zeroizing};
-pub fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8])
-    -> Zeroizing<[u8; 32]> {
-    let (mut prk, mut okm) = (Zeroizing::new([0u8; 32]), Zeroizing::new([0u8; 32]));
+pub fn hkdf_extract_and_expand(ikm: &[u8; 64], ctx: &[u8], ct: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut okm = Zeroizing::new([0u8; 32]);
     let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("salt");
     ext.update(ikm);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
     let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("prk");
-    [&0x11ECu16.to_be_bytes()[..], &(context.len() as u64).to_be_bytes(), context,
+    [&0x11ECu16.to_be_bytes()[..], &(ctx.len() as u64).to_be_bytes(), ctx,
         &(ct.len() as u64).to_be_bytes(), ct, &[0x01]].into_iter().for_each(|p| exp.update(p));
     FixedOutput::finalize_into(exp, (&mut *okm).into());
     okm

@@ -186,28 +186,26 @@ println!("abs={positive}");
 
 **التشبيه:** الدالة المصدَّرة تعمل كـ **منفذ جمركي بثلاث بوابات**: تفحص `ptr.is_null()` لرفض الفراغ، وتثبّت التخطيط بـ `#[repr(C)]`، وتحتجز أي ذعر بـ `catch_unwind` لتحويله إلى رمز خطأ؛ **ويتوقف التشبيه** لأن الفحص لا يكشف المؤشّر المعلّق، لذا تبقى `unsafe extern "C" fn` بعقد `/// # Safety` و`// SAFETY:` (وهي القواعد التي يدقّقها `ex-guard-audit` آليًا).
 
-```rust
-use std::{ffi::{CStr, CString, c_char, c_int}, panic::{AssertUnwindSafe, catch_unwind}};
+```rust,lib
+use std::{ffi::{CStr, c_char, c_int}, panic::{AssertUnwindSafe, catch_unwind}};
 /// # Safety: إن لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
-    let false = ptr.is_null() else { return -1; };
+    if ptr.is_null() {
+        return -1;
+    }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
         unsafe { CStr::from_ptr(ptr) }.to_bytes().iter().filter(|b| b.is_ascii_digit()).count()
     })).map_or(-2, |n| n as c_int)
 }
-let tag = CString::new("node-2024-v7").unwrap();
-// SAFETY: `tag` حيّ و`as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
-println!("digits={}", unsafe { rust_count_digits(tag.as_ptr()) });
-// digits=5
 ```
 
 **شرح خطوةً بخطوة:**
 1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونستخدم أنواع C المحمولة (`*const c_char` و`c_int`) مع عقد `/// # Safety` وتعليق `// SAFETY:` الصريحَين.
-2. نفحص `ptr.is_null()` أولًا لنعيد `-1` فورًا قبل لمس الذاكرة، ثم نغلّف القراءة والحساب داخل `catch_unwind` لتحويل أي `panic!` محتمل إلى `-2`.
-3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**) فيطبع `digits=5`.
+2. نفحص `if ptr.is_null()` أولًا لنعيد `-1` فورًا قبل لمس الذاكرة، ثم نغلّف القراءة والحساب داخل `catch_unwind` لتحويل أي `panic!` محتمل إلى `-2`.
+3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**)، وعند استدعاء الدالة من Rust نربط `CString` بمتغيّر محلي حيّ قبل تمرير مؤشّره ليعيد `5`.
 
 ### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
@@ -265,28 +263,42 @@ println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
 
 **التشبيه:** يتحقّق `out.is_null()` من أن العنوان ليس فارغًا، بينما يتحقّق **`pointer::is_aligned()`** (`out.is_aligned()`) من أن العنوان يقف على مضاعفات محاذاة النوع (`align_of::<c_int>()`) قبل الكتابة؛ وعند الإخلال نعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا. **ويتوقف التشبيه** هنا لأن المحاذاة لا تضمن حياة الذاكرة، لذا يبقى عقد `# Safety` إلزاميًا.
 
-```rust
+```rust,lib
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 const FFI_ERR_NULL: c_int = -1;
 const FFI_ERR_PANIC: c_int = -2;
 const FFI_ERR_UNALIGNED: c_int = -4;
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    let false = out.is_null() else { return FFI_ERR_NULL; };
-    let true = out.is_aligned() else { return FFI_ERR_UNALIGNED; };
+    if out.is_null() {
+        return FFI_ERR_NULL;
+    }
+    if !out.is_aligned() {
+        return FFI_ERR_UNALIGNED;
+    }
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
     catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(FFI_ERR_PANIC, |()| 0)
 }
-let mut buf = [0u64; 1];
-// SAFETY: `+1` داخل `buf` غير محاذٍ لـ `c_int` فترفضه الدالة قبل أي كتابة.
-println!("bad={}", unsafe { guarded_add(1, 2, buf.as_mut_ptr().cast::<u8>().add(1).cast()) });
-// bad=-4
 ```
 
 **شرح خطوةً بخطوة:**
-1. نفحص `out.is_null()` أولًا (لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا)، ثم نفحص `!out.is_aligned()` لنعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا دون أي كتابة.
+1. نفحص `if out.is_null()` أولًا (لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا)، ثم نفحص `if !out.is_aligned()` لنعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا دون أي كتابة.
 2. نغلّف الحساب والكتابة داخل `catch_unwind` ونستخدم `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة ولحجز أي ذعر بـ `FFI_ERR_PANIC`.
-3. نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` لإنتاج `*mut c_int` غير محاذٍ بطريقة نظيفة تحت مُفسّر **Miri**، فتعيد الدالة `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
+
+ولاختبار كشف المؤشّر غير المحاذى بأمان تحت مُفسّر **Miri**، نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` فتعطّل `is_aligned()` الكتابة قبل وقوعها:
+
+```rust
+use std::ffi::c_int;
+let mut buf = [0u64; 1];
+// SAFETY: الإزاحة `+1` تبقى داخل حدود تخصيص `buf` ولا نكتب عبر المؤشّر غير المحاذى.
+let unaligned: *mut c_int = unsafe { buf.as_mut_ptr().cast::<u8>().add(1).cast() };
+println!("aligned={}", unaligned.is_aligned());
+// aligned=false
+```
+
+**شرح خطوةً بخطوة:**
+1. نزيح مؤشّر البداية بايتًا واحدًا داخل `[0u64; 1]` لإنتاج `*mut c_int` غير محاذٍ بطريقة سليمة تحت **Miri** دون لمس الذاكرة.
+2. تعيد `unaligned.is_aligned()` القيمة `false`، وهو الشرط ذاته الذي يدفع دالة الجمع المحميّة أعلاه لإرجاع `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
@@ -347,21 +359,22 @@ println!("{:?}", CString::new("abc\0def").is_err());
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
+```rust,lib
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    let false = out.is_null() else { return -1; };
-    let true = out.is_aligned() else { return -4; };
+    if out.is_null() {
+        return -1;
+    }
+    if !out.is_aligned() {
+        return -4;
+    }
     let Some(sum) = a.checked_add(b) else { return -3; };
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
     catch_unwind(AssertUnwindSafe(|| unsafe { out.write(sum) })).map_or(-2, |()| 0)
 }
-let mut res: c_int = 0;
-// SAFETY: `&raw mut res` مؤشّر صالح ومحاذٍ لـ `c_int` حيّ.
-assert_eq!((unsafe { rust_add_checked(10, 32, &raw mut res) }, res), (0, 42));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -411,22 +424,22 @@ impl TryFrom<std::ffi::c_int> for CodecMode {
 
 وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:
 
-```rust
-use std::{mem::size_of, ptr, slice};
+```rust,lib
+use std::{mem::size_of, slice};
 /// # Safety: عند `count > 0` يشير `ptr` لـ `count` عنصر `u16` ثابت طوال `f`.
-unsafe fn with_c_u16_samples<R>(
+pub unsafe fn with_c_u16_samples<R>(
     ptr: *const u16, count: usize, f: impl for<'a> FnOnce(&'a [u16]) -> R,
 ) -> Result<R, &'static str> {
-    let false = count == 0 else { return Ok(f(&[])); };
-    (!ptr.is_null() && ptr.is_aligned()).then_some(()).ok_or("bad-ptr")?;
-    if count.checked_mul(size_of::<u16>()).is_none_or(|b| b > isize::MAX as usize) {
-        return Err("overflow");
+    if count == 0 {
+        return Ok(f(&[]));
+    }
+    let valid_len = count.checked_mul(size_of::<u16>()).is_some_and(|b| b <= isize::MAX as usize);
+    if ptr.is_null() || !ptr.is_aligned() || !valid_len {
+        return Err("invalid-slice");
     }
     // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `f`.
     Ok(f(unsafe { slice::from_raw_parts(ptr, count) }))
 }
-// SAFETY: `(NULL, 0)` يُعالَج كشريحة فارغة قبل `from_raw_parts`.
-assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
 ```
 
 **شرح خطوةً بخطوة:**

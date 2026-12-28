@@ -44,7 +44,7 @@ fn main() -> Result<(), &'static str> {
 
 **المشكلة:** حتى مع خوارزمية قوية، تتوقف المقارنة العادية بـ `==` عند أول بايت مختلف، فتكشف رمز المصادقة (**`HMAC` — Hash-based Message Authentication Code**) بقياس زمن الاستجابة.
 
-**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه؛ ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI`/`ARMv8` أو خوارزمية `ChaCha20` القائمة على **عمليات الجمع والتدوير والـ XOR (`ARX` — Add-Rotate-XOR)**.
+**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه؛ ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI`/`ARMv8` أو خوارزمية `ChaCha20` القائمة على **عمليات الجمع والتدوير والعملية البتّية الحصرية (`XOR`، `ARX` — Add-Rotate-XOR)**.
 
 ```rust
 // [خارجي: يتطلب حزمة subtle]
@@ -53,7 +53,11 @@ use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, &'static str> {
     let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
     let picked = u8::conditional_select(&0u8, &1u8, eq); // اختيار بلا تفرّع شرطي
-    bool::from(eq).then_some(picked).ok_or("mac mismatch")
+    if bool::from(eq) {
+        Ok(picked)
+    } else {
+        Err("mac mismatch")
+    }
 }
 ```
 
@@ -452,18 +456,18 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize و level-09-crypto-pqc]
-use {level_09_crypto_pqc::aead::AeadError, zeroize::ZeroizeOnDrop};
-use secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce};
-#[derive(ZeroizeOnDrop)]
+use {level_09_crypto_pqc::aead::AeadError as E, secret_primitives as sp};
+#[derive(zeroize::ZeroizeOnDrop)]
 pub struct NonceSequence {
-    counter: AesGcmNonceCounter,
+    counter: sp::AesGcmNonceCounter,
     #[zeroize(skip)] emitted: u64,
-    #[zeroize(skip)] max_messages: u64,
 }
 impl NonceSequence {
-    pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
-        (self.emitted < self.max_messages).then_some(()).ok_or(AeadError::RekeyRequired)?;
-        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(AeadError::NonceOverflow)
+    pub fn next_nonce(&mut self, max_messages: u64) -> Result<(sp::AesGcmOutboundNonce, u64), E> {
+        if self.emitted >= max_messages {
+            return Err(E::RekeyRequired);
+        }
+        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(E::NonceOverflow)
     }
 }
 ```
@@ -549,11 +553,11 @@ use zeroize::Zeroizing;
 const AES_GCM_TAG_LEN: usize = 16;
 pub fn open_in_place(cipher: &Aes256Gcm, base_nonce: &SecretKeyBytes<12>,
     last: &mut Option<u64>, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &'static str> {
-    (*last < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
-    let mut nonce = Zeroizing::new(*base_nonce.as_bytes());
-    for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
-        *dst ^= src;
+    if *last >= Some(seq) || buf.len() < AES_GCM_TAG_LEN {
+        return Err("rej");
     }
+    let mut nonce = Zeroizing::new(*base_nonce.as_bytes());
+    nonce[4..].iter_mut().zip(seq.to_be_bytes()).for_each(|(dst, src)| *dst ^= src);
     cipher.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
     *last = Some(seq);
     Ok(())
@@ -625,19 +629,19 @@ pub trait KekProvider: Send + Sync {
 
 ```rust
 // [خارجي: يتطلب level-09-crypto-pqc]
-use level_09_crypto_pqc::aead::{
-    DEFAULT_MAX_RECORD_ID_LEN as MAX_ID, EnvelopeError as E, KekHandle, SealedEnvelope,
-};
+use level_09_crypto_pqc::aead::{DEFAULT_MAX_RECORD_ID_LEN as MAX_ID, EnvelopeError as E};
+use level_09_crypto_pqc::aead::{KekHandle, SealedEnvelope};
 pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -> Result<(), E> {
-    (rid.len() <= MAX_ID).then_some(()).ok_or(E::RecordIdTooLarge {
-        record_id_len: rid.len(), max_record_id_len: MAX_ID,
-    })?;
-    (k.slot_id() == env.slot_id).then_some(()).ok_or(E::SlotIdMismatch {
-        kek_slot: k.slot_id(), envelope_slot: env.slot_id,
-    })?;
-    (env.ciphertext.len() <= pt.saturating_add(16)).then_some(()).ok_or(E::CiphertextTooLarge {
-        ciphertext_len: env.ciphertext.len(), max_ciphertext_len: pt.saturating_add(16),
-    })
+    let (cl, m) = (env.ciphertext.len(), pt.saturating_add(16));
+    if rid.len() > MAX_ID {
+        Err(E::RecordIdTooLarge { record_id_len: rid.len(), max_record_id_len: MAX_ID })
+    } else if k.slot_id() != env.slot_id {
+        Err(E::SlotIdMismatch { kek_slot: k.slot_id(), envelope_slot: env.slot_id })
+    } else if cl > m {
+        Err(E::CiphertextTooLarge { ciphertext_len: cl, max_ciphertext_len: m })
+    } else {
+        Ok(())
+    }
 }
 ```
 

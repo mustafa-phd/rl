@@ -2,7 +2,7 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / معيار `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد البيانات الوصفية (`EXIF`/`GPS`) ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA`/`BFLA`).
+**خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد البيانات الوصفية (`EXIF`/`GPS`) ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA`/`BFLA` — كسر التفويض على مستوى الوظيفة).
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
@@ -13,6 +13,8 @@
 **التشبيه:** التحقق من الجلسة دون ربط `tenant_id` يشبه حارس عمارة يتأكد أنك تسكن في المبنى ثم يعطيك مفتاح أي شقة تطلب رقمها؛ العزل السليم يتطلب مطابقة رقم الطابق والشقة معًا، مع تذكّر أن **حدّ التشبيه** هو وجوب إرجاع `404` لا `403` كي لا يكشف الحارس أرقام الشقق المشغولة.
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+**التشبيه:** الاكتفاء بفحص وجود الجلسة دون ربط `tenant_id` يشبه موظف استقبال يتحقّق أنك نزيل في الفندق ثم يسلّمك فاتورة أي غرفة تطلب رقمها؛ ويتوقف التشبيه لأن استعلامات قواعد البيانات الحقيقية تتطلب أيضًا ربط `tenant_id` في شرط `WHERE` أو سياسة `RLS`.
 
 تخيّل خادم **`Axum`** يسترجع فاتورة على `GET /invoices/{id}`. يتحقق الخادم من وجود جلسة صالحة (`401` عند غيابها)، لكنه **ينسى التحقق من أن `tenant_id` الخاص بالجلسة يطابق مالك الفاتورة `#101`**:
 
@@ -50,6 +52,8 @@ curl -i -H "x-session: sess-tenant-2" http://127.0.0.1:3000/invoices/101
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** اشتقاق `tid` من الجلسة ومطابقة `(id, tid)` يشبه قفلًا يقرأ رقم الطابق من بطاقة النزيل قبل البحث عن الغرفة ويردّ «غير موجود» (`404`) بدل «ممنوع»؛ ويتوقف التشبيه لأن الأنظمة الإنتاجية تعزل المستأجرين داخل النوع `TenantScoped<T>` وطبقة قاعدة البيانات معًا.
 
 نجح الهجوم لأن الخادم فحص **المصادقة فقط** وأهمل **عزل المستأجر** (`tenant_id`). نربط الآن كل استرجاع بـ `tid` المستخرَج من الجلسة، وعند اختلاف المستأجر نعيد **`404 Not Found`** (لا `403`!) لمنع **كاشف الوجود (`Existence Oracle`)**:
 
@@ -162,7 +166,7 @@ impl AuthIssuer {
     }
     pub fn verify_at(&self, tok: &str, now: u64) -> Result<(u64, u64), &'static str> {
         let &(tid, uid, exp) = self.map.get(tok).ok_or("unknown")?;
-        (now < exp).then_some((tid, uid)).ok_or("session expired")
+        if now < exp { Ok((tid, uid)) } else { Err("session expired") }
     }
 }
 ```
@@ -179,7 +183,7 @@ let mut sessions = HashMap::from([("tok-u10", (1u64, 10u64, 1_060u64))]);
 sessions.insert("tok-u11", (1, 11, 2_000));
 let check = |tok: &str, now: u64| -> Result<(u64, u64), &'static str> {
     let &(tid, uid, exp) = sessions.get(tok).ok_or("unknown")?;
-    (now < exp).then_some((tid, uid)).ok_or("session expired")
+    if now < exp { Ok((tid, uid)) } else { Err("session expired") }
 };
 assert_eq!(check("tok-u10", 1_060), Err("session expired"));
 assert_eq!(check("tok-u11", 1_060), Ok((1, 11)));
@@ -207,8 +211,6 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 **لماذا يفشل؟** إخفاء حقول `Actor` وختم `SessionVerifier` يجعلان الطريق الوحيد لامتلاك `Actor` هو التحقق الفعلي من جلسة مسجّلة (كما في `ttl_store::AuthIssuer` داخل [`src/access.rs`](../examples/level-06-web-security/src/access.rs)).
 
----
-
 ## 2. مثال عملي: عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
 
 **المشكلة في جملة:** استرجاع فاتورة من مصفوفة عامة دون تغليفها بـ `TenantScoped<T>` أو باستخدام علم `admin: bool` خام يعرّضك لتمرير سجل لمستأجر آخر أو تزوير صلاحية المدير.
@@ -228,8 +230,8 @@ pub mod vault {
     pub const ISSUER: AuthIssuer = AuthIssuer(());
     impl AuthIssuer {
         pub fn verify(&self, t: &str) -> Option<Actor> {
-            let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
-            Some(Actor(1, r))
+            [("a", Role::Admin), ("m", Role::Member)].into_iter()
+                .find(|p| p.0 == t).map(|p| Actor(1, p.1))
         }
     }
 }
@@ -529,9 +531,9 @@ pub struct StaticIssuer(#[allow(dead_code)] ());
 pub const ISSUER: StaticIssuer = StaticIssuer(());
 impl sealed::Sealed for StaticIssuer {}
 pub trait SessionVerifier: sealed::Sealed {
-    fn verify(&self, t: &str) -> Option<Actor> {
-        (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(Actor)
-    }
+  fn verify(&self, t: &str) -> Option<Actor> {
+    [("adm", Role::Admin), ("mem", Role::Member)].into_iter().find(|p| p.0 == t).map(|p| Actor(p.1))
+  }
 }
 impl SessionVerifier for StaticIssuer {}
 ```
@@ -553,9 +555,9 @@ impl StaticIssuer {
     fn from_store() -> Self {
         Self(())
     }
-    fn verify(&self, t: &str) -> Option<Actor> {
-        (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(Actor)
-    }
+  fn verify(&self, t: &str) -> Option<Actor> {
+    [("adm", Role::Admin), ("mem", Role::Member)].into_iter().find(|p| p.0 == t).map(|p| Actor(p.1))
+  }
 }
 assert!(matches!(StaticIssuer::from_store().verify("adm").unwrap().0, Role::Admin));
 ```
@@ -573,8 +575,9 @@ assert!(matches!(StaticIssuer::from_store().verify("adm").unwrap().0, Role::Admi
 }
 pub struct Actor(u64, (u64, Role));
 pub fn verify_actor(t: &str) -> Option<Actor> {
-    let a = (t == "adm").then_some((1, Role::Admin));
-    a.or((t == "mem").then_some((10, Role::Member))).map(|ur| Actor(1, ur))
+    if t == "adm" { Some(Actor(1, (1, Role::Admin))) }
+    else if t == "mem" { Some(Actor(1, (10, Role::Member))) }
+    else { None }
 }
 pub fn fetch_invoice(d: &[(u64, u64, u64)], a: &Actor, k: u64) -> Option<(u64, u64, u64)> {
     d.iter().copied()

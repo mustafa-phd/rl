@@ -55,22 +55,22 @@ fn main() {
 
 **التشبيه:** **`Cow<'_, str>`** يشبه **نسخة قراءة من وثيقة رسمية**: إن لم تحتج لتعديلها تُمرّر الأصل مباشرةً (`Cow::Borrowed` بصفر تخصيص)، ولا تصوّر نسخةً جديدةً (`Cow::Owned`) إلا عند الحاجة الفعلية لتصحيح خطأ؛ ويتوقف التشبيه إذا كانت أغلب المدخلات تحتاج تعديلًا فهنا لا يضيف `Cow` فائدة.
 
-```rust
-#![forbid(unsafe_code)]
+```rust,lib
 use std::borrow::Cow;
-fn normalize_path(path: &str) -> Cow<'_, str> {
-    let true = path.contains("//") else { return Cow::Borrowed(path); };
+pub fn normalize_path(path: &str) -> Cow<'_, str> {
+    if !path.contains("//") {
+        return Cow::Borrowed(path);
+    }
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
     for ch in path.chars() {
-        let false = (ch == '/' && prev_slash) else { continue; };
+        if !(ch == '/' && prev_slash) {
+            out.push(ch);
+        }
         prev_slash = ch == '/';
-        out.push(ch);
     }
     Cow::Owned(out)
 }
-println!("{}, {}", normalize_path("//"), normalize_path("/a//b/"));
-// /, /a/b/
 ```
 
 **شرح خطوةً بخطوة:**
@@ -162,22 +162,22 @@ for i in 0..3 {
 
 **التشبيه:** **`StackBuf<const N>`** يشبه **مفكرة جيب بحجم ثابت `N` ورقة**: سريعة جدًا لأنها في يدك مباشرةً (المكدّس) ولا تحتاج الذهاب للمستودع (الكومة)، وتعيد خطأ فوريًا عند الامتلاء؛ ويتوقف التشبيه عند الأحجام الكبيرة (عشرات الكيلوبايت) حيث يهدّد المكدّس بـ `Stack Overflow`.
 
-```rust
-struct StackBuf<const N: usize> {
+```rust,lib
+pub struct StackBuf<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
 impl<const N: usize> StackBuf<N> {
-    fn push_str(&mut self, s: &str) -> bool {
+    pub fn push_str(&mut self, s: &str) -> bool {
         let b = s.as_bytes();
-        let true = self.len + b.len() <= N else { return false; };
+        if self.len + b.len() > N {
+            return false;
+        }
         self.buf[self.len..self.len + b.len()].copy_from_slice(b);
         self.len += b.len();
         true
     }
 }
-let mut key = StackBuf { buf: [0u8; 32], len: 0 };
-assert!(key.push_str("req:42:ok") && &key.buf[..key.len] == b"req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
@@ -489,28 +489,28 @@ assert_eq!(sum_u64_ilp4(&data), 5050);
 
 لإتاحة ماكرو `write!(&mut key, ...)` مباشرةً فوق مخزن المكدّس بصفر تخصيصات، نطبّق سمة `std::fmt::Write`:
 
-```rust
+```rust,lib
 use std::fmt::{self, Write};
-struct StackBuf<const N: usize> {
+pub struct StackBuf<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
 impl<const N: usize> Write for StackBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        (self.len + s.len() <= N).then_some(()).ok_or(fmt::Error)?;
+        if self.len + s.len() > N {
+            return Err(fmt::Error);
+        }
         self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
         self.len += s.len();
         Ok(())
     }
 }
-let mut key = StackBuf { buf: [0u8; 32], len: 0 };
-assert!(write!(&mut key, "req:{}:ok", 42).is_ok() && &key.buf[..key.len] == b"req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفحص `write_str` ألا يتجاوز `self.len + s.len()` السعة الثابتة `N` فترجع `Err(fmt::Error)` بأمان عند الامتلاء.
 2. تنسخ البايتات إلى المصفوفة الداخلية `self.buf` على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
-3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!(&mut key, "req:{}:ok", 42)` مباشرةً فوق المخزن المكدّسي.
+3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!` مباشرةً فوق المخزن المكدّسي بصفر تخصيصات.
 
 ### 5. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة
 

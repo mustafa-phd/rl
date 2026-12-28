@@ -19,6 +19,8 @@
 
 ### الخطوة 1: الخادم المُصاب — يسقط إلى مستأجر افتراضي (`unwrap_or(1)`) عند فشل الترويسة
 
+**التشبيه:** السقوط إلى المستأجر `#1` عبر `unwrap_or(1)` يشبه **نظام إنذار يفتح الخزنة الرئيسية تلقائيًا كلما انقطعت الكهرباء**؛ **حدّ التشبيه** أن الخطر هنا لا يقتصر على انقطاع الخدمة بل يمتد إلى أي مدخل مشوّه يرسله المهاجم عمدًا.
+
 قبل بناء بوابات الإطلاق، لنشغّل خادم **`Axum`** مُصابًا يقرأ معرّف المستأجر من `X-Tenant-Id` ويستخدم `.unwrap_or(1)` عند غياب الترويسة أو تمرير `0` — ما يحوّل أي خطأ إدخال إلى **فشل مفتوح (`Fail-Open`)** يمنح المهاجم بيانات المستأجر رقم 1:
 
 ```rust
@@ -52,6 +54,8 @@ curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
 ```
 
 ### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum` (`Fail-Closed`)
+
+**التشبيه:** التحوّل إلى `Result<String, StatusCode>` مع `.ok_or(StatusCode::FORBIDDEN)?` يشبه **باب خزنة يُقفل تلقائيًا عند أي عطل في قارئ البطاقة (`Fail-Closed`)**؛ **حدّ التشبيه** أن رفض الترويسة التالفة يمنع الفشل المفتوح لكنه لا يغني عن التحقّق التشفيري من هوية الجلسة.
 
 لماذا نجح الهجوم؟ لأن إعطاء قيمة افتراضية (`unwrap_or(1)`) عند خطأ المصادقة أو التحقق يكسر قاعدة **`OWASP 2025: A01/A10`**. في الإصلاح التالي نحوّل الفحص إلى **`Result<String, StatusCode>`** ونغلق البوابة بـ `.ok_or(StatusCode::FORBIDDEN)?` عند أي غياب أو صفر أو نص غير صالح:
 
@@ -110,7 +114,7 @@ pub mod container_proof {
     pub struct NonRootContainer(u32);
     impl NonRootContainer {
         pub fn verify(uid: u32, fs: RootFsPolicy) -> Result<Self, &'static str> {
-            (uid != 0 && matches!(fs, RootFsPolicy::ReadOnly)).then_some(Self(uid)).ok_or("K01")
+          if uid != 0 && matches!(fs, RootFsPolicy::ReadOnly) { Ok(Self(uid)) } else { Err("K01") }
         }
         pub const fn uid(&self) -> u32 {
             self.0
@@ -285,7 +289,7 @@ impl McpToolRegistry {
     }
     fn verify(&self, name: &str, cur: Sha256Digest) -> Result<(), &'static str> {
         let pin = self.0.get(name).ok_or("unapproved tool")?;
-        (*pin == cur).then_some(()).ok_or("MCP Rug Pull detected")
+        if *pin == cur { Ok(()) } else { Err("MCP Rug Pull detected") }
     }
 }
 let (mut r, ok) = (McpToolRegistry(HashMap::new()), Sha256Digest([0x42; 32]));
@@ -358,19 +362,19 @@ println!("{a:?} {b:?} {c:?}");
 
 ```rust,lib
 pub enum LlmToolCall {
-    SearchDocs(String),
-    GetOrderStatus(u64),
+  SearchDocs(String),
+  GetOrderStatus(u64),
 }
 pub fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'static str> {
-    (tid > 0).then_some(()).ok_or("API1/LLM08 blocked")?;
-    match match name {
-        "search_docs" if !arg.trim().is_empty() => LlmToolCall::SearchDocs(arg.trim().into()),
-        "get_order_status" => LlmToolCall::GetOrderStatus(arg.trim().parse().map_err(|_| "id")?),
-        _ => return Err("LLM06 blocked"),
-    } {
-        LlmToolCall::SearchDocs(q) => Ok(format!("scoped_docs(t={tid}, q={q})")),
-        LlmToolCall::GetOrderStatus(id) => Ok(format!("scoped_order(t={tid}, id={id})")),
-    }
+  let t = arg.trim();
+  let call = if tid == 0 { Err("API1/LLM08 blocked") }
+  else if name == "search_docs" && !t.is_empty() { Ok(LlmToolCall::SearchDocs(t.into())) }
+  else if name == "get_order_status" { t.parse().map(LlmToolCall::GetOrderStatus).map_err(|_| "i") }
+  else { Err("LLM06 blocked") }?;
+  Ok(match call {
+    LlmToolCall::SearchDocs(q) => format!("tenant={tid} docs={q}"),
+    LlmToolCall::GetOrderStatus(id) => format!("tenant={tid} order={id}"),
+  })
 }
 ```
 
@@ -411,7 +415,7 @@ pub fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'st
 | **CICD-SEC-1** | **Insufficient Flow Control Mechanisms** | دمج أو نشر شيفرة دون مراجعة أو فحوصات إلزامية | تدقيق قواعد حماية الفروع (`GitHub Audit Log`) ورصد أي `force-push` أو دمج بلا مراجعة | حماية الفروع + فحوصات CI إلزامية (`cargo test`, `clippy -D warnings`, `verify`) |
 | **CICD-SEC-2** | **Inadequate Identity & Access Management** | رموز CI دائمة بصلاحيات إدارية واسعة | جرد صلاحيات `PAT`/مفاتيح الخدمة والتنبيه على رموز طويلة العمر | بروتوكول الهوية المفتوحة (`OIDC`) قصير العمر (بلا مفاتيح طويلة الأمد) وأقل صلاحية |
 | **CICD-SEC-3** | **Dependency Chain Abuse** | هجمات `Typosquatting` أو `Dependency Confusion` في السجلات | فحص تغييرات `Cargo.lock` بـ `cargo-vet`/`cargo-deny` ومراقبة مصادر السجل | `cargo build --locked`، مراجعة التبعيات بـ `cargo-vet`، وتثبيت مصادر السجل في `.cargo/config.toml` |
-| **CICD-SEC-4** | **Poisoned Pipeline Execution (`PPE`)** | تشغيل `build.rs` أو proc-macro خبيث من PR غير موثوق داخل بيئة تحوي أسرارًا | فحص ملفات `.github/workflows` بـ `actionlint`/`zizmor` لاكتشاف `pull_request_target` | عزل تشغيل الـ PRs في حاويات بلا أسرار (`pull_request` لا `pull_request_target`) ومراجعة `build.rs` |
+| **CICD-SEC-4** | **تنفيذ خط أنابيب متضرّر — Poisoned Pipeline Execution (`PPE`)** | تشغيل `build.rs` أو proc-macro خبيث من PR غير موثوق داخل بيئة تحوي أسرارًا | فحص ملفات `.github/workflows` بـ `actionlint`/`zizmor` لاكتشاف `pull_request_target` | عزل تشغيل الـ PRs في حاويات بلا أسرار (`pull_request` لا `pull_request_target`) ومراجعة `build.rs` |
 | **CICD-SEC-5** | **Insufficient PBAC (Pipeline-Based Access Controls)** | عامل بناء واحد يصل لمفاتيح الإنتاج ومخازن أخرى | مراجعة نطاقات أسرار البيئات وسجلات وصول عمّال البناء للمستودعات | عزل عمّال البناء (`Ephemeral Runners`) وفصل أسرار بيئة الاختبار عن الإنتاج |
 | **CICD-SEC-6** | **Insufficient Credential Hygiene** | طباعة أسرار النشر في سجلات CI أو تخزينها في المستودع | تشغيل `gitleaks`/`TruffleHog` في CI وفحص سجلات البناء ضد تسريب المتغيرات | ماسح أسرار قبل الدفع (`gitleaks`)، `Secret<T>`، وحجب رموز الوصول في السجلات |
 | **CICD-SEC-7** | **Insecure System Configuration** | عمّال CI ذاتيي الاستضافة بلا تحديثات أو عزل | فحص صور العمّال (`Trivy`) ورصد اتصالات الخروج الشاذة (`step-security/harden-runner`) | حاويات قصيرة العمر غير جذرية مع قيود شبكة صارمة (`egress allowlist`) |
@@ -440,7 +444,7 @@ pub fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'st
 | --- | --- | --- | --- | --- |
 | **API1** | **Broken Object Level Authorization (`BOLA`)** | وصول مستخدم لمعرّف كائن يخص غيره (`IDOR`) | اختبارات تكامل عبر حسابين من مستأجرين مختلفين، ورصد تبديل متكرر لـ `id` | فرض `(id, tenant_id, owner_id)` في كل استعلام عبر نوع `TenantScoped<T>` |
 | **API2** | **Broken Authentication** | `JWT` ضعيف، `OTP` بلا قفل، أو تسريب رموز الوصول | تنبيهات `credential stuffing` وتخمين `OTP` في SIEM، وفحص قبول رموز منتهية | `ElevatedSession<StepUpTier>`، خوارزمية JWT ثابتة، وقفل `OtpGuard` لكل حساب |
-| **API3** | **Broken Object Property Level Authorization (`BOPLA`)** | دمج **Excessive Data Exposure** و**Mass Assignment** | اختبارات `OpenAPI` لمطابقة حقول الرد، واختبار إرسال حقول غير مصرح بها (`role`) | فصل `RequestDto` (`#[serde(deny_unknown_fields)]`) عن `ResponseDto` المصغّر |
+| **API3** | **كسر تفويض خصائص الكائن — Broken Object Property Level Authorization (`BOPLA`)** | دمج **Excessive Data Exposure** و**Mass Assignment** | اختبارات `OpenAPI` لمطابقة حقول الرد، واختبار إرسال حقول غير مصرح بها (`role`) | فصل `RequestDto` (`#[serde(deny_unknown_fields)]`) عن `ResponseDto` المصغّر |
 | **API4** | **Unrestricted Resource Consumption** | غياب حدود الحجم/الترقيم/التزامن/GraphQL (`DoS`) | مراقبة قفزات CPU/RAM و`429`/`413` واستعلامات `limit` ضخمة في `OTLP` | `RequestBodyLimitLayer`، `TimeoutLayer`، `ConcurrencyLimitLayer`، `PageLimit`، وحدود `async-graphql` |
 | **API5** | **كسر تفويض الوظيفة (`BFLA`)** | استدعاء وظائف إدارية أو تبديل `GET` بـ `DELETE` من حساب عادي | مصفوفة اختبارات صلاحيات تلقائية لكل مسار وطريقة HTTP، ورصد وصول لـ `/admin` | مستخرج `AdminPrincipal` + تجميع مسارات الإدارة تحت طبقة تفويض إلزامية |
 | **API6** | **Unrestricted Access to Sensitive Business Flows** | أتمتة شراء التذاكر/الكوبونات أو استغلال سباقات الدفع | رصد طلبات متوازية سريعة (`Single-Packet`) وتكرار مفاتيح `Idempotency` | تحديثات ذرّية في DB + `Idempotency Keys` + حدود معدل حسب السلوك/الحساب |
@@ -489,7 +493,7 @@ pub fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'st
 | **ASI02** | **Tool Misuse & Exploitation** (إساءة استخدام الأدوات) | استدعاء أداة شرعية بمعاملات خطرة (`SSRF` عبر أداة جلب روابط أو حقن أوامر) | مراقبة وسائط استدعاء الأدوات وحدود الشبكة/الملفات لكل أداة | حصر كل أداة في `enum` ومعاملات مقيدة الأنواع (`PinnedPublicEndpoint`, `cap-std`) |
 | **ASI03** | **Identity & Privilege Abuse** (إساءة الهوية والصلاحيات) | وراثة الوكيل لصلاحيات مشرف كاملة أو خلط هويات المستأجرين (**Confused Deputy**) | تدقيق ربط `actor_id`/`tenant_id` في كل استدعاء أداة ورصد تصعيد الصلاحيات | رموز قصيرة العمر مقيدة النطاق (`Scoped OAuth / RFC 8707`) + تمرير `TenantProof` صريحًا |
 | **ASI04** | **Agentic Supply Chain Vulnerabilities** (سلسلة توريد الوكلاء) | تحميل خوادم `MCP` أو إضافات خبيثة أو معدَّلة بعد التثبيت | تثبيت تجزئات `SHA-256` لأوصاف الأدوات والخوادم (`Tool Pinning`) + `cargo-deny`/`cargo-vet` | قائمة بيضاء مغلقة لخوادم `MCP` مع تثبيت التوقيع والتجزئة ورفض التعديل الصامت |
-| **ASI05** | **Unexpected Code Execution (`RCE`)** | منح الوكيل مفسّر شيفرة/طرفية بلا عزل، أو حقن أوامر عبر أدوات النظام | تنبيهات `eBPF`/`Falco` لعمليات فرعية غير مصرّح بها أو محاولات خروج شبكي | منع `sh -c`، وعزل أي تنفيذ شيفرة داخل حاوية بلا شبكة + `seccomp` + `Landlock` + قراءة فقط |
+| **ASI05** | **Unexpected Code Execution (`RCE` — تنفيذ الشيفرة عن بُعد)** | منح الوكيل مفسّر شيفرة/طرفية بلا عزل، أو حقن أوامر عبر أدوات النظام | تنبيهات `eBPF`/`Falco` لعمليات فرعية غير مصرّح بها أو محاولات خروج شبكي | منع `sh -c`، وعزل أي تنفيذ شيفرة داخل حاوية بلا شبكة + `seccomp` + `Landlock` + قراءة فقط |
 | **ASI06** | **Memory & Context Poisoning** (تسميم الذاكرة والسياق) | حقن تعليمة دائمة في ذاكرة الوكيل طويلة الأمد أو فهرس `RAG` تؤثر في جلسات لاحقة | فحص مصدر مدخلات الذاكرة (`Provenance`) وعزل الذاكرة لكل مستأجر وجلسة | ربط كل سجل ذاكرة بـ `(tenant_id, user_id, provenance)` وعدم ترقية بيانات لتعليمات نظام |
 | **ASI07** | **Insecure Inter-Agent Communication** (تواصل غير آمن بين الوكلاء) | تواصل وكلاء متعددين بلا مصادقة أو توقيع رسائل، مما يسمح بانتحال وكيل | مراقبة رسائل الوكلاء ومصادقة `mTLS`/التواقيع المرفوضة | تفعيل `mTLS` (`rustls`) + توقيع رسائل الوكلاء بـ `HMAC`/`Ed25519` مع `nonce` لمنع الإعادة |
 | **ASI08** | **Cascading Failures** (الإخفاقات المتسلسلة) | خطأ أو هلوسة في وكيل فرعي يتضخم عبر حلقات إعادة محاولة متتالية تُسقط الأنظمة | تتبّع عمق السلسلة (`Hop Depth`) وقواطع الدائرة وميزانية الخطوات في `OTLP` | فرض سقف خطوات (`max_steps`)، `Circuit Breaker`، ومفاتيح `Idempotency` على كل أداة |
