@@ -297,7 +297,8 @@ let successes: usize = thread::scope(|scope| {
     let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| try_debit(&balance, 30))).collect();
     workers.into_iter().map(|worker| worker.join().unwrap()).filter(|&ok| ok).count()
 });
-assert_eq!((successes, balance.load(Ordering::Relaxed)), (3, 10));
+assert_eq!(successes, 3);
+assert_eq!(balance.load(Ordering::Relaxed), 10);
 println!("ok={successes}, rem={}", balance.load(Ordering::Relaxed)); // ok=3, rem=10
 ```
 

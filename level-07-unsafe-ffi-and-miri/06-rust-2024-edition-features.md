@@ -119,7 +119,8 @@ unsafe fn bump_raw() -> u32 {
 SAFE_REQUESTS.fetch_add(1, Ordering::Relaxed);
 // SAFETY: البرنامج وحيد الخيط ولا يوجد أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
 let raw = unsafe { bump_raw() };
-assert_eq!((SAFE_REQUESTS.load(Ordering::Relaxed), raw), (1, 1));
+assert_eq!(SAFE_REQUESTS.load(Ordering::Relaxed), 1);
+assert_eq!(raw, 1);
 ```
 
 يبقى `AtomicU64` هو الخيار الآمن المفضّل للحالة العالمية، بينما يُلزمك Rust 2024 عند التعامل مع `static mut` بحصر التفكيك داخل كتلة `unsafe` صريحة (`unsafe_op_in_unsafe_fn`) واشتقاق مؤشّر خام بـ `&raw mut`/`&raw const` بدل `&mut RAW_COUNTER` (`static_mut_refs`).

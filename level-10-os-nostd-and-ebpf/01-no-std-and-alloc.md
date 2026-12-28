@@ -355,7 +355,9 @@ impl<const N: usize> FixedVec<N> {
     }
 }
 let mut readings = FixedVec { buf: [0; 2], len: 0 };
-assert_eq!((readings.push(42), readings.push(99), readings.push(7)), (Ok(()), Ok(()), Err(7)));
+assert_eq!(readings.push(42), Ok(()));
+assert_eq!(readings.push(99), Ok(()));
+assert_eq!(readings.push(7), Err(7));
 assert_eq!(&readings.buf[..readings.len], &[42, 99]);
 ```
 
@@ -384,7 +386,11 @@ fn halt_forever() -> ! {
 }
 
 let flag = false;
-let x: u32 = if flag { halt_forever() } else { 7 };
+let x: u32 = if flag {
+    halt_forever()
+} else {
+    7
+};
 println!("x={x}");
 ```
 
@@ -420,7 +426,8 @@ impl<const N: usize> BumpSlab<N> {
 }
 let mut slab = BumpSlab { buf: [0; 16], cursor: 0 };
 let got = [1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some());
-assert_eq!((got, slab.cursor), ([true, true, true, false], 16));
+assert_eq!(got, [true, true, true, false]);
+assert_eq!(slab.cursor, 16);
 ```
 
 **كيف تمنع `alloc_aligned` الفيضان وتبقي `cursor` سليمًا عند الفشل؟** تتحقّق أولًا من كون `align` قوة للعدد `2`، ثم تحسب `start` المحاذى و`end` عبر `checked_add` فلا تحدّث `self.cursor` إلا عند نجاح `end <= N`، فتعود `None` مع بقاء `cursor == 16` عند التجاوز.

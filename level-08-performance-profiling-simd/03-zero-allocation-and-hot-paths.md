@@ -209,7 +209,9 @@ fn demo_bump_arena() {
     let b = arena.alloc(20u32).unwrap();
     let raw = arena.alloc_bytes(b"hdr", 8).unwrap();
     *a += 5;
-    assert_eq!((*a, *b, raw.as_ref()), (15, 20, &b"hdr"[..]));
+    assert_eq!(*a, 15);
+    assert_eq!(*b, 20);
+    assert_eq!(raw.as_ref(), &b"hdr"[..]);
     assert_eq!((a as *const u64 as usize) % 8, 0);
     arena.reset();
     assert_eq!(arena.used(), 0);
@@ -370,7 +372,8 @@ fn append_csv(buf: &mut String, items: &[u32]) {
 let mut buf = String::with_capacity(64);
 let initial_cap = buf.capacity();
 append_csv(&mut buf, &[10, 20, 30]);
-assert_eq!((buf.as_str(), buf.capacity()), ("10,20,30", initial_cap));
+assert_eq!(buf.as_str(), "10,20,30");
+assert_eq!(buf.capacity(), initial_cap);
 ```
 
 تُصفّر `buf.clear()` الطول مع الإبقاء على `initial_cap` محجوزًا، وتكتب `write!(buf, "{n}")` العناصر مباشرةً في المخزن نفسه فتثبت `assert_eq!` إنتاج `"10,20,30"` دون أي إعادة تخصيص.
@@ -502,7 +505,8 @@ fn next_aligned_range<T>(buf: &[u8], cursor: usize) -> Option<(usize, usize)> {
 let buf = [0u8; 64];
 let (start1, end1) = next_aligned_range::<u64>(&buf, 0).unwrap();
 let (start2, end2) = next_aligned_range::<u32>(&buf, end1).unwrap();
-assert_eq!((end1 - start1, end2 - start2), (8, 4));
+assert_eq!(end1 - start1, 8);
+assert_eq!(end2 - start2, 4);
 println!("ranges=({start1}..{end1}), ({start2}..{end2})");
 // ranges=(0..8), (8..12)
 ```

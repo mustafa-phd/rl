@@ -25,7 +25,8 @@ const fn majority_size(nodes: usize) -> usize {
 fn record_leader(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) -> bool {
     *leaders.entry(term).or_insert(leader) == leader
 }
-assert_eq!((majority_size(3), majority_size(5)), (2, 3));
+assert_eq!(majority_size(3), 2);
+assert_eq!(majority_size(5), 3);
 let mut leaders = BTreeMap::new();
 assert!(record_leader(&mut leaders, 1, 0));
 assert!(!record_leader(&mut leaders, 1, 2)); // رفض قائد ثانٍ في الدورة 1 نفسها

@@ -353,7 +353,8 @@ impl<const N: usize> BatchRing<N> {
     }
 }
 let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
-assert_eq!((ring.len(), ring.buf[0].load(Acquire)), (4, b'D'));
+assert_eq!(ring.len(), 4);
+assert_eq!(ring.buf[0].load(Acquire), b'D');
 ```
 
 **لماذا نستخدم `wrapping_sub` لحساب طول الطابور؟** يحسب `tail.load(Acquire).wrapping_sub(head.load(Acquire))` عدد العناصر المتاحة بدقة حتى عبر حدود الالتفاف، وبصفر `unsafe` فوق المصفوفة الذرّية.

@@ -619,7 +619,6 @@ println!("budget ok");
 **المشكلة في جملة:** ترك حقول `GrpcWebDecodeLimits` عامة (`pub`) يسمح بتجاوز التحقق وتمرير حدود صفرية أو `usize::MAX` عبر قالب الهيكل المباشر، مما يعرّض مفكّك الإطارات لاستنزاف الذاكرة (`OOM DoS`).
 
 **التشبيه:** الحقول الخاصة مع الباني المحقَّق تشبه **بوابة فحص أوزان الحقائب في المطار** التي ترفض أي حقيبة بوزن صفري أو لا نهائي قبل صعودها للحزام؛ ويتوقف التشبيه عند التعديلات اللاحقة لأن القيم في Rust تبقى ثابتة للقراءة فقط بعد اجتياز الباني.
-
 ```rust
 mod grpc_limits {
     #[derive(Debug, PartialEq, Eq)]
@@ -633,7 +632,10 @@ mod grpc_limits {
     pub const fn new(
         max_frame: usize, max_total: usize,
     ) -> Result<GrpcWebDecodeLimits, DecodeLimitError> {
-        if max_frame == 0 || max_total == 0 || max_frame > 64 << 20 || max_total > 256 << 20 {
+        if max_frame == 0 || max_total == 0 {
+            return Err(DecodeLimitError::OutOfBounds);
+        }
+        if max_frame > 64 << 20 || max_total > 256 << 20 {
             return Err(DecodeLimitError::OutOfBounds);
         }
         Ok(GrpcWebDecodeLimits { max_frame, max_total })
@@ -645,9 +647,7 @@ mod grpc_limits {
 assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4096));
 assert_eq!(grpc_limits::new(0, 4096).err(), Some(grpc_limits::DecodeLimitError::OutOfBounds));
 ```
-
 إخفاء الحقلين `max_frame` و`max_total` داخل `mod grpc_limits` يجعل تجاوز التحقق عبر قالب هيكل مباشر خطأ ترجمة (`E0451`)، بينما يرفض `grpc_limits::new` القيم الصفرية أو المتجاوزة للسقف (`64 << 20` و`256 << 20`) دون أي ذعر، وتقرأ `grpc_limits::limits` القيم المحقَّقة بأمان.
-
 راجع التنفيذ المرجعي في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).
 
 ### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`

@@ -72,7 +72,8 @@ let mut future = std::pin::pin!(YieldOnce { yielded: false });
 let mut cx = Context::from_waker(Waker::noop());
 let first_poll = future.as_mut().poll(&mut cx);
 let second_poll = future.as_mut().poll(&mut cx);
-assert_eq!((first_poll, second_poll), (Poll::Pending, Poll::Ready(())));
+assert_eq!(first_poll, Poll::Pending);
+assert_eq!(second_poll, Poll::Ready(()));
 ```
 
 جوهر العقد هنا هو الترتيب الإلزامي قبل إرجاع `Poll::Pending`: في الاستطلاع الأول يقلب `std::mem::replace(&mut self.yielded, true)` حالة `YieldOnce` ثم يرنّ الجرس عبر `cx.waker().wake_by_ref()` **قبل** التنازل عن الدور. لو أرجعت `Poll::Pending` دون تسجيل أو إيقاظ `Waker` لنامت المهمة في المنفّذ إلى الأبد؛ أمّا في الاستطلاع الثاني فتجد `self.yielded == true` وتكتمل بـ `Poll::Ready(())`.
@@ -204,34 +205,66 @@ assert_eq!(step(&mut handshake), Some(0xB781));
 
 تقوم آلة الحالات هنا على ثابت انتقالي صارم يمنع إعادة الاستهلاك: في أول استدعاء لـ `step(&mut handshake)` يكون `arrived == false`، فتقلبه الآلة إلى `true` وتعيد `None` للتعليق المؤقت. وفي الاستدعاء الثاني يستبدل `std::mem::replace` الحالة فورًا بـ `Handshake::Closed` قبل إرجاع `Some(0xB781)`؛ وبذلك يتحوّل أي استطلاع ثالث بعد الاكتمال إلى `panic!` صريح بدل قراءة حالة مستهلكة.
 
-ثانيًا، نطبّق `Future::poll` على بنية `HandshakeFuture` تحمل حقلًا مسمّى `pending_tag` بحيث توقظ نفسها عبر `cx.waker().wake_by_ref()` قبل إرجاع `Poll::Pending` وتستهلك الوسم مرة واحدة عند `Poll::Ready`:
+ثانيًا، نحول آلة الحالات نفسها إلى مستقبل فعلي يطبّق `Future` عبر البنية `HandshakeFuture` والتعداد `HandshakeState` بثلاث حالات صريحة (`Init` ← `WaitingAck` ← `Closed`) مطابقةً لعقد `Future::poll`:
+- **الاستطلاع الأول (`Init`):** ينقل الآلة إلى `WaitingAck`، ويسجّل الإيقاظ الذاتي عبر `cx.waker().wake_by_ref()` قبل التنازل، ثم يعيد `Poll::Pending`.
+- **الاستطلاع الثاني (`WaitingAck`):** يغلق الآلة بالانتقال إلى `Closed`، ثم يعيد النتيجة النهائية `Poll::Ready(0xB781)`.
+- **الاستطلاع الثالث (`Closed`):** يذعر برسالة صريحة (`panic!`) التزامًا بعقد `Future::poll` الذي يحظر استطلاع المستقبل بعد اكتماله.
 
 ```rust
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+enum HandshakeState {
+    Init { tag: u16 },
+    WaitingAck { tag: u16 },
+    Closed,
+}
+
 struct HandshakeFuture {
-    pending_tag: Option<u16>,
+    state: HandshakeState,
+}
+
+impl HandshakeFuture {
+    fn new(tag: u16) -> Self {
+        Self {
+            state: HandshakeState::Init { tag },
+        }
+    }
 }
 
 impl Future for HandshakeFuture {
     type Output = u16;
+
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u16> {
-        if let Some(tag) = self.get_mut().pending_tag.take() {
-            return Poll::Ready(tag ^ 0x0010);
+        let this = self.get_mut();
+        match this.state {
+            HandshakeState::Init { tag } => {
+                this.state = HandshakeState::WaitingAck { tag };
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            HandshakeState::WaitingAck { tag } => {
+                this.state = HandshakeState::Closed;
+                Poll::Ready(tag ^ 0x0010)
+            }
+            HandshakeState::Closed => panic!("HandshakeFuture polled after completion"),
         }
-        cx.waker().wake_by_ref();
-        Poll::Pending
     }
 }
 
-let mut future = std::pin::pin!(HandshakeFuture { pending_tag: Some(0xB791) });
+let mut future = std::pin::pin!(HandshakeFuture::new(0x1234 ^ 0xA5A5));
 let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(future.as_mut().poll(&mut cx), Poll::Pending);
 assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(0xB781));
+let third_poll = catch_unwind(AssertUnwindSafe(|| {
+    let _ = future.as_mut().poll(&mut cx);
+}));
+assert!(third_poll.is_err());
 ```
 
-استخدام `Option::take` على الحقل `pending_tag` يضمن استهلاك الوسم مرةً واحدةً فقط دون نقل البنية نفسها، أمّا عند غياب الوسم فيسجّل المستقبل إيقاظًا عبر `cx.waker().wake_by_ref()` قبل إرجاع `Poll::Pending` التزامًا بعقد عدم التعليق الأبدي.
+يمثّل `HandshakeState` دورة حياة المستقبل بالكامل دون ثغرات: في الاستطلاع الأول تنتقل الآلة من `Init` إلى `WaitingAck` وتستدعي `cx.waker().wake_by_ref()` **قبل** إرجاع `Poll::Pending` كي لا تنام المهمة للأبد، وفي الاستطلاع الثاني تنتقل إلى `Closed` قبل إرجاع `Poll::Ready(0xB781)`، أمّا الاستطلاع الثالث فيختبره `catch_unwind` للتأكد من تفعيل الذعر الصريح عند مخالفة عقد ما بعد الاكتمال.
 
 ### ب) منفّذ مصغّر بصفر دوران نشط (`std::task::Wake` + `thread::park`)
 
