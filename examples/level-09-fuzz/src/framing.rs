@@ -306,12 +306,12 @@ fn parse_frame_stream_oracle_into(
                     framing::ParseError::PayloadTooLarge(n) => {
                         framing::DecodeError::PayloadTooLarge(n)
                     }
-                    _ => framing::DecodeError::Truncated,
+                    framing::ParseError::Truncated => framing::DecodeError::Truncated,
+                    other => panic!("unexpected ParseError variant: {other:?}"),
                 });
             }
         }
     }
-
     None
 }
 

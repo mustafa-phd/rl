@@ -24,6 +24,7 @@ pub(super) fn check_additional_zero_alloc_budgets() {
     check_quic_retry_and_migrate_budgets();
     check_zero_trust_all_reject_paths();
     check_dnssec_and_vary_reject_budgets();
+    check_ed25519_sign_parts_budgets();
     check_http2_gateway_nat_and_pqc_budgets();
 }
 
@@ -304,6 +305,57 @@ fn check_dnssec_and_vary_reject_budgets() {
         EdgeCache::build_cache_key("cdn.example", "/a", &[" * "], &hdrs)
     });
     assert_eq!(vary_star, Err(RoutingEdgeError::UncacheableVaryWildcard));
+}
+
+fn check_ed25519_sign_parts_budgets() {
+    let ed_sk = Ed25519SigningKey::from_bytes([0x66u8; 32]);
+    let ed_vk = ed_sk.verifying_key();
+
+    // Multi-part input > 4_096 bytes returns None with zero heap allocations
+    let chunk_a = vec![0x11u8; 3_000];
+    let chunk_b = vec![0x22u8; 2_000];
+    let oversized_sig = ALLOC
+        .assert_zero_allocs("Ed25519SigningKey::sign_parts(oversized)", || {
+            ed_sk.sign_parts(&[&chunk_a, &chunk_b])
+        });
+    assert!(oversized_sig.is_none());
+
+    // Boundary multi-part input at exactly 4_096 bytes round-trips with zero heap allocations
+    let half_a = vec![0x33u8; 2_048];
+    let half_b = vec![0x44u8; 2_048];
+    let boundary_sig = ALLOC
+        .assert_zero_allocs("Ed25519SigningKey::sign_parts(4096_boundary)", || {
+            ed_sk.sign_parts(&[&half_a, &half_b])
+        });
+    let boundary_sig = boundary_sig.expect("4096-byte multi-part payload must sign");
+    let boundary_ok = ALLOC
+        .assert_zero_allocs("Ed25519VerifyingKey::verify_parts(4096_boundary)", || {
+            ed_vk.verify_parts(&[&half_a, &half_b], &boundary_sig)
+        });
+    assert!(boundary_ok);
+
+    // Single-part input > 4_096 bytes round-trips with zero heap allocations
+    let single_large = vec![0x55u8; 5_000];
+    let single_sig = ALLOC
+        .assert_zero_allocs("Ed25519SigningKey::sign_parts(single_large)", || {
+            ed_sk.sign_parts(&[&single_large])
+        });
+    let single_sig = single_sig.expect("single-part payload > 4096 bytes must sign");
+    let single_ok = ALLOC
+        .assert_zero_allocs("Ed25519VerifyingKey::verify_parts(single_large)", || {
+            ed_vk.verify_parts(&[&single_large], &single_sig)
+        });
+    assert!(single_ok);
+
+    // Empty multi-part slice (&[]) round-trips with zero heap allocations
+    let empty_sig = ALLOC.assert_zero_allocs("Ed25519SigningKey::sign_parts(empty)", || {
+        ed_sk.sign_parts(&[])
+    });
+    let empty_sig = empty_sig.expect("empty multi-part slice must sign");
+    let empty_ok = ALLOC.assert_zero_allocs("Ed25519VerifyingKey::verify_parts(empty)", || {
+        ed_vk.verify_parts(&[], &empty_sig)
+    });
+    assert!(empty_ok);
 }
 
 fn check_http2_gateway_nat_and_pqc_budgets() {

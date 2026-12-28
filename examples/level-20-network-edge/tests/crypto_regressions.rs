@@ -145,12 +145,14 @@ fn ed25519_rejects_small_order_keys_non_canonical_encodings_and_malleable_sigs()
     non_canon_sig[32..].copy_from_slice(&l_bytes);
     assert!(!vk.verify(msg, &non_canon_sig));
 
-    // Multi-part payloads > 1024 bytes exercise the heap fallback path cleanly
+    // Multi-part payloads within the 4096-byte zero-allocation stack cap sign and verify cleanly
     let part_a = vec![0xAAu8; 600];
     let part_b = vec![0xBBu8; 700];
     let part_c = vec![0xCCu8; 748];
     let parts: [&[u8]; 3] = [&part_a, &part_b, &part_c];
-    let large_sig = sk.sign_parts(&parts);
+    let large_sig = sk
+        .sign_parts(&parts)
+        .expect("2048-byte multi-part payload fits within 4096-byte cap");
     assert!(vk.verify_parts(&parts, &large_sig));
     let mut flat = Vec::with_capacity(2048);
     flat.extend_from_slice(&part_a);
@@ -160,6 +162,54 @@ fn ed25519_rejects_small_order_keys_non_canonical_encodings_and_malleable_sigs()
     let mut bad_part_c = part_c;
     bad_part_c[0] ^= 0xFF;
     assert!(!vk.verify_parts(&[&part_a, &part_b, &bad_part_c], &large_sig));
+}
+
+#[test]
+fn ed25519_sign_parts_and_verify_parts_enforce_4096_byte_multipart_parity() {
+    let sk = Ed25519SigningKey::from_bytes([0x44u8; 32]);
+    let vk = sk.verifying_key();
+
+    // Empty multi-part slice (&[]) signs and verifies identically to b""
+    let empty_parts: [&[u8]; 0] = [];
+    let empty_sig = sk
+        .sign_parts(&empty_parts)
+        .expect("empty multi-part slice must sign");
+    assert_eq!(empty_sig, sk.sign(b""));
+    assert!(vk.verify_parts(&empty_parts, &empty_sig));
+    assert!(vk.verify(b"", &empty_sig));
+
+    // Boundary multi-part input at exactly 4_096 bytes round-trips cleanly
+    let half_a = vec![0x1Au8; 2_048];
+    let half_b = vec![0x2Bu8; 2_048];
+    let exact_parts: [&[u8]; 2] = [&half_a, &half_b];
+    let exact_sig = sk
+        .sign_parts(&exact_parts)
+        .expect("4096-byte multi-part payload must sign");
+    assert!(vk.verify_parts(&exact_parts, &exact_sig));
+    let mut exact_flat = Vec::with_capacity(4_096);
+    exact_flat.extend_from_slice(&half_a);
+    exact_flat.extend_from_slice(&half_b);
+    assert_eq!(exact_sig, sk.sign(&exact_flat));
+    assert!(vk.verify(&exact_flat, &exact_sig));
+
+    // Multi-part input over 4_096 bytes (4_097 bytes) is rejected by sign_parts and verify_parts
+    let extra_byte = [0x3Cu8; 1];
+    let over_parts: [&[u8]; 3] = [&half_a, &half_b, &extra_byte];
+    assert!(sk.sign_parts(&over_parts).is_none());
+    let mut over_flat = exact_flat;
+    over_flat.extend_from_slice(&extra_byte);
+    let flat_sig = sk.sign(&over_flat);
+    assert!(!vk.verify_parts(&over_parts, &flat_sig));
+
+    // Single-part input over 4_096 bytes uses the zero-copy fast path and round-trips cleanly
+    let single_large = vec![0x5Du8; 5_000];
+    let single_parts: [&[u8]; 1] = [&single_large];
+    let single_sig = sk
+        .sign_parts(&single_parts)
+        .expect("single-part payload > 4096 bytes must sign via fast path");
+    assert_eq!(single_sig, sk.sign(&single_large));
+    assert!(vk.verify_parts(&single_parts, &single_sig));
+    assert!(vk.verify(&single_large, &single_sig));
 }
 
 #[test]
