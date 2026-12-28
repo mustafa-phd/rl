@@ -340,30 +340,46 @@ println!("after_early_exit: rollbacks={rollbacks}"); // after_early_exit: rollba
 1. يسقط الحارس `tx` عبر `drop(tx)` بينما `committed == false` فيستدعي المترجم `Drop::drop` تلقائيًا.
 2. يتحقق `drop` من `!self.committed` ويزيد عدّاد `rollbacks` إلى `1` لضمان التراجع الحتمي عند أي خروج مبكر.
 
-ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop` أي تراجع:
+ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop::drop` أي تراجع ولا يستدعي أي `panic!` أو `assert!`:
 
 ```rust
-struct TxGuard<'a>(&'a mut usize, bool);
+struct TxGuard<'a> {
+    rollbacks: &'a mut usize,
+    committed_ops: &'a mut usize,
+    committed: bool,
+}
+
 impl TxGuard<'_> {
     fn commit(mut self) {
-        *self.0 += 1;
-        self.1 = true;
+        *self.committed_ops += 1;
+        self.committed = true;
     }
 }
+
 impl Drop for TxGuard<'_> {
     fn drop(&mut self) {
-        assert!(self.1, "uncommitted tx would rollback");
+        if !self.committed {
+            *self.rollbacks += 1;
+        }
     }
 }
-let mut committed = 0;
-TxGuard(&mut committed, false).commit();
-assert_eq!(committed, 1);
+
+let mut rollbacks = 0;
+let mut committed_ops = 0;
+let tx = TxGuard {
+    rollbacks: &mut rollbacks,
+    committed_ops: &mut committed_ops,
+    committed: false,
+};
+tx.commit();
+assert_eq!(committed_ops, 1);
+assert_eq!(rollbacks, 0);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. في الشريحة الأولى، خرج `_tx` من النطاق `{ ... }` بينما `committed == false`، فاستدعى المترجم `Drop::drop` تلقائيًا وزاد عدّاد `rollbacks` إلى `1`.
-2. في الشريحة الثانية، استهلكت `commit(mut self)` الحارس `TxGuard` بالملكية وزادت العدّاد `committed` وضبطت `self.1 = true`.
-3. عند انتهاء `commit`، يستدعي `Drop::drop` التحقق `assert!(self.1, ...)` فينجح بلا تراجع، وتمنع الملكية إعادة استخدام الحارس بعد تثبيته.
+1. في المثال الأول، أُسقط الحارس `tx` عبر `drop(tx)` بينما `committed == false`، فاستدعى المترجم `Drop::drop` تلقائيًا وزاد عدّاد `rollbacks` إلى `1` دون أي ذعر.
+2. في المثال الثاني، استهلكت `tx.commit()` الحارس `TxGuard` بالملكية وزادت `committed_ops` إلى `1` وضبطت `self.committed = true`.
+3. عند انتهاء `commit`، يجد `Drop::drop` أن `self.committed == true` فيخرج بهدوء بلا تراجع (`rollbacks == 0`) وبلا أي ذعر داخل `Drop`، وتمنع الملكية إعادة استخدام `tx` بعد تثبيته.
 
 قاعدة ذهبية: لا تضع `panic!` أو `unwrap()` داخل `Drop` أبدًا؛ لأن حدوث `panic` ثانٍ أثناء التراجع عن `panic` أول يُجهض البرنامج فورًا (`Double-Panic`).
 

@@ -456,25 +456,29 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize و level-09-crypto-pqc]
-use {level_09_crypto_pqc::aead::AeadError as E, secret_primitives as sp};
+use level_09_crypto_pqc::aead::AeadError;
+use secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce};
 #[derive(zeroize::ZeroizeOnDrop)]
 pub struct NonceSequence {
-    counter: sp::AesGcmNonceCounter,
+    counter: AesGcmNonceCounter,
     #[zeroize(skip)] emitted: u64,
+    #[zeroize(skip)] max_messages: u64,
 }
 impl NonceSequence {
-    pub fn next_nonce(&mut self, max_messages: u64) -> Result<(sp::AesGcmOutboundNonce, u64), E> {
-        if self.emitted >= max_messages {
-            return Err(E::RekeyRequired);
+    pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
+        if self.emitted >= self.max_messages {
+            return Err(AeadError::RekeyRequired);
         }
-        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(E::NonceOverflow)
+        let (nonce, seq) = self.counter.next_nonce().ok_or(AeadError::NonceOverflow)?;
+        self.emitted += 1;
+        Ok((nonce, seq))
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد السري الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` حقل العدّاد غير السري `emitted` وحده، في حين يُمرَّر سقف الرسائل `max_messages` كمعامل لدالة `next_nonce` بدل تخزينه داخل الهيكل.
-2. قبل إصدار أي قيمة جديدة، تفحص `next_nonce` شرط `self.emitted >= max_messages` فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح عند بلوغ السقف (الذي يبلغ افتراضيًا `1 << 23` عبر `DEFAULT_MAX_MESSAGES` في الحزمة المرافقة)، وإلا تستدعي `self.counter.next_nonce()` فتزيد `self.emitted` وتعيد قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) أو `AeadError::NonceOverflow` عند استنفاد العدّاد.
+1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد السري الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` الحقلين غير السرّيين `emitted` و`max_messages` المخزَّنَين داخل الهيكل نفسه مطابقةً تمامًا لـ `src/aead/primitives.rs`.
+2. قبل إصدار أي قيمة جديدة، تفحص `next_nonce(&mut self)` شرط `self.emitted >= self.max_messages` فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح عند بلوغ السقف (الذي يبلغ افتراضيًا `1 << 23` عبر `DEFAULT_MAX_MESSAGES` في الحزمة المرافقة)، وإلا تستدعي `self.counter.next_nonce()` فتزيد `self.emitted` وتعيد قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) أو `AeadError::NonceOverflow` عند استنفاد العدّاد.
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
@@ -528,46 +532,52 @@ impl ReplayWindow {
 ولا تُحدَّث نافذة منع الإعادة داخل `AeadOpener` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
 
 ```rust
-// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
+// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و level-09-crypto-pqc]
 use aes_gcm::Aes256Gcm;
-use secret_primitives::SecretKeyBytes;
+use level_09_crypto_pqc::aead::{ReplayWindow, SecretKeyBytes};
 use zeroize::ZeroizeOnDrop;
 pub struct AeadOpener {
     cipher: Aes256Gcm,
-    base_nonce: SecretKeyBytes<12>,
-    last_seq: Option<u64>,
+    static_iv: SecretKeyBytes<12>,
+    replay_window: ReplayWindow,
 }
 impl ZeroizeOnDrop for AeadOpener {}
 ```
 
 **شرح خطوةً بخطوة:**
-1. يجمع `AeadOpener` محرّك التشفير `Aes256Gcm` مع `base_nonce` المغلّف في `SecretKeyBytes<12>` وآخر رقم تسلسل مقبول `last_seq`.
+1. يجمع `AeadOpener` محرّك التشفير `Aes256Gcm` مع `static_iv` المغلّف في `SecretKeyBytes<12>` ونافذة منع الإعادة المنزلقة المغلّفة `replay_window: ReplayWindow` مطابقةً لـ `src/aead/session/opener.rs`.
 2. السمة `ZeroizeOnDrop` هي سمة علامية فارغة (`marker trait`) لا تولّد أي شيفرة `Drop` تلقائيًا عند تنفيذها يدويًا؛ وإنما يحدث التصفير الفعلي لأن `Aes256Gcm` (بميزة `zeroize`) و`SecretKeyBytes<12>` ينفّذ كلٌّ منهما `Drop` الخاص به لمسح مادته السرّية عند الإسقاط، ويعلن `impl ZeroizeOnDrop for AeadOpener {}` هذا العقد لنظام الأنواع فقط.
 
-ثم تنفّذ `open_in_place` فحص التسلسل والطول أولًا، وتشتق الـ `Nonce` من `base_nonce` داخل `Zeroizing` قبل فكّ التشفير وتحديث `last`:
+ثم تنفّذ `open_in_place` فحص نافذة منع الإعادة والطول أولًا، وتشتق الـ `Nonce` عبر `derive_inbound_nonce` قبل فكّ التشفير وتحديث `replay_window`:
 
 ```rust
-// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
-use {aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce}, secret_primitives::SecretKeyBytes};
-use zeroize::Zeroizing;
-const AES_GCM_TAG_LEN: usize = 16;
-pub fn open_in_place(cipher: &Aes256Gcm, base_nonce: &SecretKeyBytes<12>,
-    last: &mut Option<u64>, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &'static str> {
-    if *last >= Some(seq) || buf.len() < AES_GCM_TAG_LEN {
-        return Err("rej");
+// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و level-09-crypto-pqc]
+use aes_gcm::{Aes256Gcm, Nonce, aead::AeadInOut};
+use level_09_crypto_pqc::aead::{
+    AES_GCM_TAG_LEN, AeadError, ReplayWindow, SecretKeyBytes, derive_inbound_nonce,
+};
+pub fn open_in_place(
+    cipher: &Aes256Gcm, static_iv: &SecretKeyBytes<12>,
+    replay_window: &mut ReplayWindow, seq: u64, aad: &[u8], buffer: &mut Vec<u8>,
+) -> Result<(), AeadError> {
+    replay_window.check(seq)?;
+    if buffer.len() < AES_GCM_TAG_LEN {
+        return Err(AeadError::CiphertextTooShort {
+            ciphertext_len: buffer.len(), min_ciphertext_len: AES_GCM_TAG_LEN,
+        });
     }
-    let mut nonce = Zeroizing::new(*base_nonce.as_bytes());
-    nonce[4..].iter_mut().zip(seq.to_be_bytes()).for_each(|(dst, src)| *dst ^= src);
-    cipher.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
-    *last = Some(seq);
+    let inbound = derive_inbound_nonce(static_iv.as_bytes(), seq);
+    cipher.decrypt_in_place(&Nonce::from(*inbound.as_bytes()), aad, buffer)
+        .map_err(|_| AeadError::AuthenticationFailed)?;
+    replay_window.accept(seq);
     Ok(())
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `open_in_place` الحزم المكررة أو الأقصر من `AES_GCM_TAG_LEN` قبل لمس الـ `Nonce` أو محرك التشفير.
-2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `base_nonce.as_bytes()` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `cipher.decrypt_in_place`.
-3. لا تُحدّث `last` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم نافذة مقاومة الإعادة بحزم مزوّرة.
+1. ترفض `open_in_place` الحزم المكررة أو الخارجة عن النافذة عبر `replay_window.check(seq)?`، ثم ترفض أي مخزن أقصر من `AES_GCM_TAG_LEN` بـ `AeadError::CiphertextTooShort` قبل لمس الـ `Nonce` أو محرك التشفير.
+2. تُشتق قيمة الـ `Nonce` الواردة عبر `derive_inbound_nonce(static_iv.as_bytes(), seq)` (المغلَّفة داخليًا بالتصفير الآمن)، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `cipher.decrypt_in_place`.
+3. لا تُستدعى `replay_window.accept(seq)` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم نافذة مقاومة الإعادة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
