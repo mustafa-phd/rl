@@ -10,8 +10,8 @@ use secret_primitives::hmac_framing::{
 };
 use secret_primitives::{CtDigest32, SecretBuffer, constant_time_eq};
 use sha2::digest::Update as _;
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -431,14 +431,14 @@ impl S3BucketStore {
 
         if let Some(entry) = self.objects.get_mut(key) {
             if entry.versions.len() >= self.max_versions_per_key {
-                let _ = entry.versions.remove(0);
+                let _ = entry.versions.pop_front();
             }
-            entry.versions.push(version);
+            entry.versions.push_back(version);
         } else {
             let max_entries = self.objects.max_entries();
             let entry = S3ObjectBucketEntry {
                 key: Arc::from(key),
-                versions: vec![version],
+                versions: VecDeque::from([version]),
             };
             self.objects
                 .insert_permanent(key.to_string(), entry)
@@ -446,7 +446,7 @@ impl S3BucketStore {
         }
         self.objects
             .get(key)
-            .and_then(|e| e.versions.last())
+            .and_then(|e| e.versions.back())
             .ok_or(CloudPrimitivesError::ContentDigestMismatch)
     }
 
