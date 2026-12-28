@@ -52,12 +52,27 @@ pub(super) fn push_pair_array(out: &mut String, items: &[(String, String)]) {
     out.push(']');
 }
 
-pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u64) -> String {
+pub(super) fn render_batch_json(
+    outputs: &[BatchItemOutput<'_>],
+    parse_calls: u64,
+    request_id: Option<&JsonValue>,
+) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"schema_version\":1,\"parse_calls\":{parse_calls},\"results\":["
+        "{{\"schema_version\":1,\"parse_calls\":{parse_calls}"
     );
+    match request_id {
+        Some(JsonValue::Number(n)) => {
+            let _ = write!(out, ",\"request_id\":{n}");
+        }
+        Some(JsonValue::Str(s)) => {
+            out.push_str(",\"request_id\":");
+            push_json_str(&mut out, s);
+        }
+        _ => {}
+    }
+    out.push_str(",\"results\":[");
     for (idx, item) in outputs.iter().enumerate() {
         if idx > 0 {
             out.push(',');

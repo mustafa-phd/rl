@@ -7,12 +7,13 @@
 mod checks;
 use checks::*;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use syn::spanned::Spanned;
 use syn::{
-    Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, Path,
-    PathArguments, ReturnType, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
+    Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, PathArguments,
+    ReturnType, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
 mod crate_context;
@@ -20,7 +21,9 @@ mod paired_and_markers;
 
 pub use crate_context::CrateTypestateContext;
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use paired_and_markers::{check_paired_transitions, check_sealed_markers};
+use paired_and_markers::{
+    check_paired_transitions, check_sealed_markers, collect_phantom_data_inners,
+};
 
 /// نوع مخالفة تدقيق حالات الأنواع.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +88,31 @@ pub fn audit_typestate_with_context(
     check_sealed_unit_markers: bool,
     crate_ctx: Option<&CrateTypestateContext>,
 ) -> Vec<TypestateAuditFinding> {
+    audit_typestate_with_context_and_cfg(
+        parsed,
+        require_inline_mod,
+        check_sealed_unit_markers,
+        crate_ctx,
+        false,
+    )
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_typestate_with_context`].
+#[must_use]
+pub fn audit_typestate_with_context_and_cfg(
+    parsed: &ParsedSource,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+    crate_ctx: Option<&CrateTypestateContext>,
+    skip_cfg_test: bool,
+) -> Vec<TypestateAuditFinding> {
     let zst_structs = collect_zst_structs(parsed);
     let sealed_index = ScopeSealedIndex::from_parsed(parsed);
     let mut findings = Vec::new();
     let mut has_generic_typestate = false;
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
 
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item {
             check_generic_typestate_struct(
                 st,
@@ -98,6 +120,7 @@ pub fn audit_typestate_with_context(
                 ctx.scope_id,
                 ctx.in_non_sealed_mod,
                 ctx.aliases,
+                ctx.mod_path,
                 &zst_structs,
                 &sealed_index,
                 require_inline_mod,
@@ -109,12 +132,12 @@ pub fn audit_typestate_with_context(
     });
 
     // 2. Non-generic paired typestate transitions (Src::fn(self) -> Dst)
-    check_paired_transitions(parsed, require_inline_mod, &mut findings);
+    check_paired_transitions(parsed, require_inline_mod, skip_cfg_test, &mut findings);
 
     // 3. Sealed typestate markers must use `pub struct Name(());`
     let crate_has_typestate = crate_ctx.is_some_and(|c| c.has_generic_typestate);
     if check_sealed_unit_markers && (has_generic_typestate || crate_has_typestate) {
-        check_sealed_markers(parsed, crate_ctx, &mut findings);
+        check_sealed_markers(parsed, crate_ctx, skip_cfg_test, &mut findings);
     }
 
     findings
@@ -138,6 +161,7 @@ pub(super) fn has_generic_typestate_in_parsed(
                 ctx.scope_id,
                 true,
                 ctx.aliases,
+                ctx.mod_path,
                 zst_structs,
                 &sealed_index,
                 false,
@@ -184,7 +208,7 @@ fn emit_typestate_findings(
     line: usize,
     in_non_sealed_mod: bool,
     require_inline_mod: bool,
-    phantom_inners: &[&Type],
+    phantom_inners: &[(Cow<'_, Type>, usize)],
     phantom_params: &[&str],
     has_resolved_sealed_bound: bool,
     findings: &mut Vec<TypestateAuditFinding>,
@@ -227,17 +251,17 @@ fn emit_typestate_findings(
         );
     }
 
-    for inner in phantom_inners {
+    for (inner, inner_line) in phantom_inners {
         if phantom_params
             .iter()
-            .any(|&p| type_mentions_ident(inner, p))
-            && !is_bare_fn_type(inner)
+            .any(|&p| type_mentions_ident(inner.as_ref(), p))
+            && !is_bare_fn_type(inner.as_ref())
         {
-            let inner_str = compact_type_display(inner);
+            let inner_str = compact_type_display(inner.as_ref());
             push_finding(
                 findings,
                 TypestateAuditKind::CovariantPhantomData,
-                inner.span().start().line,
+                *inner_line,
                 format!(
                     "typestate struct '{struct_name}' uses `PhantomData<{inner_str}>` instead of `PhantomData<fn() -> ...>` (or tag intentional demos with `// typestate-lint: allow`)"
                 ),
@@ -265,6 +289,7 @@ fn check_generic_typestate_struct(
     scope_id: usize,
     in_non_sealed_mod: bool,
     aliases: &HashMap<String, Vec<String>>,
+    mod_path: &[String],
     zst_structs: &HashSet<String>,
     sealed_index: &ScopeSealedIndex,
     require_inline_mod: bool,
@@ -276,11 +301,22 @@ fn check_generic_typestate_struct(
         return;
     }
 
-    let phantom_inners: Vec<&Type> = st
-        .fields
-        .iter()
-        .filter_map(|field| extract_phantom_data_inner(&field.ty, aliases))
-        .collect();
+    let resolver = parsed.local_type_resolver();
+    let mut phantom_inners: Vec<(Cow<'_, Type>, usize)> = Vec::new();
+    for field in &st.fields {
+        let field_line = field.span().start().line.max(1);
+        let mut visiting = HashSet::new();
+        collect_phantom_data_inners(
+            &field.ty,
+            resolver,
+            mod_path,
+            aliases,
+            field_line,
+            &mut visiting,
+            0,
+            &mut phantom_inners,
+        );
+    }
     if phantom_inners.is_empty() {
         return;
     }
@@ -294,7 +330,11 @@ fn check_generic_typestate_struct(
 
     let phantom_params: Vec<&str> = type_params
         .iter()
-        .filter(|(p, _)| phantom_inners.iter().any(|ty| type_mentions_ident(ty, p)))
+        .filter(|(p, _)| {
+            phantom_inners
+                .iter()
+                .any(|(ty, _)| type_mentions_ident(ty.as_ref(), p))
+        })
         .map(|(p, _)| p.as_str())
         .collect();
     if phantom_params.is_empty() {
@@ -319,7 +359,7 @@ fn check_generic_typestate_struct(
         }
         if phantom_inners
             .iter()
-            .any(|ty| simple_type_ident(ty).as_deref() == Some(p))
+            .any(|(ty, _)| simple_type_ident(ty.as_ref()).as_deref() == Some(p))
         {
             return true;
         }
@@ -353,43 +393,4 @@ fn check_generic_typestate_struct(
         has_resolved_sealed_bound,
         findings,
     );
-}
-
-fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {
-    let Some(last) = path.segments.last() else {
-        return false;
-    };
-    if last.ident == "PhantomData" {
-        return true;
-    }
-    if path.segments.len() == 1 {
-        return ex_ast_core::ast::alias_resolves_to(
-            &last.ident.to_string(),
-            "PhantomData",
-            aliases,
-        );
-    }
-    false
-}
-
-fn extract_phantom_data_inner<'a>(
-    ty: &'a Type,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Option<&'a Type> {
-    match ty {
-        Type::Group(g) => extract_phantom_data_inner(&g.elem, aliases),
-        Type::Paren(p) => extract_phantom_data_inner(&p.elem, aliases),
-        Type::Path(tp) if is_phantom_data_path(&tp.path, aliases) => {
-            let last = tp.path.segments.last()?;
-            if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                ab.args.iter().find_map(|arg| match arg {
-                    GenericArgument::Type(inner) => Some(inner),
-                    _ => None,
-                })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
 }

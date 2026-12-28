@@ -379,12 +379,21 @@ impl GuardCallCollector {
 /// `struct_all_fields_private` guard target type names from a Rust source/test file.
 #[must_use]
 pub fn audit_api_guard_calls(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_api_guard_calls_with_cfg(parsed, false)
+}
+
+/// `skip_cfg_test`-aware variant of [`audit_api_guard_calls`].
+#[must_use]
+pub fn audit_api_guard_calls_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut collector = GuardCallCollector {
         consts: HashMap::new(),
         locals: Vec::new(),
         findings: Vec::new(),
     };
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(false);
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _| match item {
         Item::Const(c) => {
             let vals = collector.extract_str_list(&c.expr);

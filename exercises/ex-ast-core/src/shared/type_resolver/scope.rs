@@ -1,7 +1,7 @@
 //! شجرة النطاقات المعجمية للأسماء المستعارة (`AliasScope`) لمنع تظليل الوحدات المتداخلة لأسماء النطاق الخارجي.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ptr;
 
 use syn::{GenericArgument, PathArguments, Type};
@@ -15,6 +15,7 @@ pub(super) fn alias_id(def: &TypeAliasDef<'_>) -> usize {
 
 #[derive(Clone)]
 pub(super) struct TypeAliasDef<'a> {
+    pub(super) mod_path: Vec<String>,
     pub(super) params: Vec<(String, Option<Cow<'a, Type>>)>,
     pub(super) target: Cow<'a, Type>,
 }
@@ -22,6 +23,7 @@ pub(super) struct TypeAliasDef<'a> {
 impl TypeAliasDef<'_> {
     fn into_owned(self) -> TypeAliasDef<'static> {
         TypeAliasDef {
+            mod_path: self.mod_path,
             params: self
                 .params
                 .into_iter()
@@ -36,7 +38,7 @@ impl TypeAliasDef<'_> {
 #[derive(Clone, Default)]
 pub(super) struct AliasScope<'a> {
     pub(super) aliases: HashMap<String, TypeAliasDef<'a>>,
-    pub(super) children: HashMap<String, AliasScope<'a>>,
+    pub(super) children: BTreeMap<String, AliasScope<'a>>,
 }
 
 impl<'a> AliasScope<'a> {
@@ -178,7 +180,7 @@ impl<'a> AliasScope<'a> {
         allow_multi_segment: bool,
         visiting: &mut Vec<usize>,
         depth: usize,
-    ) -> Option<(usize, Cow<'s, Type>)> {
+    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
         if depth >= MAX_SUBST_DEPTH {
             return None;
         }
@@ -200,14 +202,14 @@ impl<'a> AliasScope<'a> {
         allow_multi_segment: bool,
         visiting: &mut Vec<usize>,
         depth: usize,
-    ) -> Option<(usize, Cow<'s, Type>)> {
+    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
         let id = alias_id(def);
         if visiting.contains(&id) {
             return None;
         }
         if def.params.is_empty() {
             visiting.push(id);
-            return Some((id, Cow::Borrowed(def.target.as_ref())));
+            return Some((id, def.mod_path.as_slice(), Cow::Borrowed(def.target.as_ref())));
         }
 
         let seg = tp.path.segments.last()?;
@@ -241,7 +243,7 @@ impl<'a> AliasScope<'a> {
 
         visiting.push(id);
         let expanded = substitute_type_params(def.target.as_ref(), &subst, 0);
-        Some((id, expanded))
+        Some((id, def.mod_path.as_slice(), expanded))
     }
 
     fn expand_aliases_in_arg<'t>(
@@ -255,13 +257,13 @@ impl<'a> AliasScope<'a> {
         if depth >= MAX_SUBST_DEPTH {
             return Cow::Borrowed(ty);
         }
-        if let Some((id, expanded)) =
+        if let Some((id, def_mod_path, expanded)) =
             self.expand_alias_type(ty, mod_path, allow_multi_segment, visiting, depth)
         {
             let fully = self
                 .expand_aliases_in_arg(
                     expanded.as_ref(),
-                    mod_path,
+                    def_mod_path,
                     allow_multi_segment,
                     visiting,
                     depth + 1,
