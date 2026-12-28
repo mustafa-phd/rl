@@ -137,16 +137,16 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
-            Item::Struct(st) => {
-                let name = st.ident.to_string();
-                if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {
-                    for f in &st.fields {
-                        if type_is_raw_bool(&f.ty, resolver) {
-                            let fname = f
-                                .ident
-                                .as_ref()
-                                .map_or_else(|| "field".to_owned(), ToString::to_string);
-                            findings.push(SecurityAuditFinding {
+        Item::Struct(st) => {
+            let name = st.ident.to_string();
+            if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {
+                for f in &st.fields {
+                    if type_is_raw_bool(&f.ty, resolver) {
+                        let fname = f
+                            .ident
+                            .as_ref()
+                            .map_or_else(|| "field".to_owned(), ToString::to_string);
+                        findings.push(SecurityAuditFinding {
                                 line: line_of(f.span()),
                                 kind: "policy_struct_raw_bool_field",
                                 item_name: format!("{name}::{fname}"),
@@ -155,51 +155,51 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                 ),
                                 audit: "primitive_policy_enums",
                             });
-                        }
                     }
                 }
             }
-            Item::Fn(func) => {
-                let name = func.sig.ident.to_string();
-                if BOOL_FORBIDDEN_POLICY_FNS.contains(&name.as_str()) {
-                    check_sig_raw_bool_params(&func.sig, &name, resolver, findings);
-                }
+        }
+        Item::Fn(func) => {
+            let name = func.sig.ident.to_string();
+            if BOOL_FORBIDDEN_POLICY_FNS.contains(&name.as_str()) {
+                check_sig_raw_bool_params(&func.sig, &name, resolver, findings);
             }
-            Item::Impl(imp) => {
-                let Some(ty_name) = type_root_ident_str(&imp.self_ty) else {
-                    return;
-                };
-                if ty_name == "CorsAllowOrigin" {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii
-                            && !is_skipped_prod_attrs(&m.attrs)
-                        {
-                            let mname = m.sig.ident.to_string();
-                            if CORS_BOOL_FORBIDDEN_METHODS.contains(&mname.as_str()) {
-                                check_sig_raw_bool_params(
-                                    &m.sig,
-                                    &format!("CorsAllowOrigin::{mname}"),
-                                    resolver,
-                                    findings,
-                                );
-                            }
+        }
+        Item::Impl(imp) => {
+            let Some(ty_name) = type_root_ident_str(&imp.self_ty) else {
+                return;
+            };
+            if ty_name == "CorsAllowOrigin" {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii
+                        && !is_skipped_prod_attrs(&m.attrs)
+                    {
+                        let mname = m.sig.ident.to_string();
+                        if CORS_BOOL_FORBIDDEN_METHODS.contains(&mname.as_str()) {
+                            check_sig_raw_bool_params(
+                                &m.sig,
+                                &format!("CorsAllowOrigin::{mname}"),
+                                resolver,
+                                findings,
+                            );
                         }
                     }
-                } else if ty_name == "HttpsIssuer" {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii
-                            && !is_skipped_prod_attrs(&m.attrs)
-                        {
-                            let mname = m.sig.ident.to_string();
-                            walk_block_nodes(&m.block, &mut |node| {
-                                if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-                                    && matches!(
-                                        mc.method.to_string().as_str(),
-                                        "expect" | "unwrap" | "unwrap_unchecked"
-                                    )
-                                {
-                                    let method_name = mc.method.to_string();
-                                    findings.push(SecurityAuditFinding {
+                }
+            } else if ty_name == "HttpsIssuer" {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii
+                        && !is_skipped_prod_attrs(&m.attrs)
+                    {
+                        let mname = m.sig.ident.to_string();
+                        walk_block_nodes(&m.block, &mut |node| {
+                            if let WalkNode::Expr(Expr::MethodCall(mc)) = node
+                                && matches!(
+                                    mc.method.to_string().as_str(),
+                                    "expect" | "unwrap" | "unwrap_unchecked"
+                                )
+                            {
+                                let method_name = mc.method.to_string();
+                                findings.push(SecurityAuditFinding {
                                         line: line_of(mc.method.span()),
                                         kind: "https_issuer_expect",
                                         item_name: format!("HttpsIssuer::{mname}"),
@@ -208,15 +208,14 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                         ),
                                         audit: "primitive_policy_enums",
                                     });
-                                }
-                            });
-                        }
+                            }
+                        });
                     }
                 }
             }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
 }
 
 const SAFE_SCALAR_AND_MARKER_TYPES: &[&str] = &[

@@ -136,14 +136,19 @@ fn sig_returns_decision_or_auth(
     let syn::ReturnType::Type(_, ret_ty) = &sig.output else {
         return false;
     };
-    type_is_ident_in_scope(ret_ty, "bool", aliases, resolver, mod_path, &mut HashSet::new())
-        || resolver.type_matches_resolved_in_scope(
-            ret_ty,
-            mod_path,
-            &mut HashSet::new(),
-            &mut |inner, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
-        )
-        || type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
+    type_is_ident_in_scope(
+        ret_ty,
+        "bool",
+        aliases,
+        resolver,
+        mod_path,
+        &mut HashSet::new(),
+    ) || resolver.type_matches_resolved_in_scope(
+        ret_ty,
+        mod_path,
+        &mut HashSet::new(),
+        &mut |inner, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
+    ) || type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
 }
 
 fn sig_inputs_mention_auth_domain(
@@ -195,13 +200,15 @@ pub fn audit_session_auth_drift_with_cfg(
         let mod_path = ctx.mod_path;
         let fn_name = strip_raw_ident(&sig.ident);
         let line = sig.ident.span().start().line;
-        let returns_decision_or_auth = sig_returns_decision_or_auth(sig, aliases, resolver, mod_path);
+        let returns_decision_or_auth =
+            sig_returns_decision_or_auth(sig, aliases, resolver, mod_path);
         let returns_auth_domain = matches!(
             &sig.output,
             syn::ReturnType::Type(_, ret_ty)
                 if type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
         );
-        let inputs_have_auth_domain = sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
+        let inputs_have_auth_domain =
+            sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
 
         if is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
             for arg in &sig.inputs {
@@ -255,10 +262,7 @@ pub fn audit_session_auth_drift_with_cfg(
                 }
             }
         }
-        if is_scope_authz_fn_name(&fn_name)
-            || returns_decision_or_auth
-            || inputs_have_auth_domain
-        {
+        if is_scope_authz_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && let Some(pname) = pat_simple_ident(&pt.pat)

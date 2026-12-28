@@ -239,8 +239,8 @@ fn is_npo_eligible_ffi_type(
             let local_key = resolve_local_ffi_key(&tp.path, mod_path);
             if tp.path.segments.len() == 1 {
                 if let Some(res) = resolver
-                    && let Some((alias, def_mod, expanded)) =
-                        res.resolve_alias_type_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
+                    && let Some((alias, def_mod, expanded)) = res
+                        .resolve_alias_type_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
                 {
                     let ok =
                         is_npo_eligible_ffi_type(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
@@ -261,11 +261,14 @@ fn is_npo_eligible_ffi_type(
                 return true;
             }
             if let Some(res) = resolver
-                && let Some((alias, def_mod, expanded)) =
-                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
+                && let Some((alias, def_mod, expanded)) = res
+                    .resolve_alias_last_segment_in_scope_with_mod(
+                        ty,
+                        mod_path,
+                        &mut visiting.aliases,
+                    )
             {
-                let ok =
-                    is_npo_eligible_ffi_type(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
+                let ok = is_npo_eligible_ffi_type(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
                 visiting.aliases.remove(&alias);
                 return ok;
             }
@@ -312,8 +315,12 @@ fn is_sized_ffi_pointee(
                 return true;
             }
             if let Some(res) = ctx.parsed.map(|p| p.local_type_resolver())
-                && let Some((alias, def_mod, expanded)) =
-                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
+                && let Some((alias, def_mod, expanded)) = res
+                    .resolve_alias_last_segment_in_scope_with_mod(
+                        ty,
+                        mod_path,
+                        &mut visiting.aliases,
+                    )
             {
                 let ok = is_sized_ffi_pointee(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
                 visiting.aliases.remove(&alias);

@@ -156,13 +156,7 @@ impl AntiGolfingCollector {
             match ti {
                 TraitItem::Fn(m) => {
                     if let Some(blk) = &m.default {
-                        self.check_fn_body(
-                            &m.attrs,
-                            &m.sig,
-                            blk,
-                            m.span(),
-                            "default trait method",
-                        );
+                        self.check_fn_body(&m.attrs, &m.sig, blk, m.span(), "default trait method");
                     } else if !self.is_skipped(&m.attrs) {
                         self.check_inline_attrs(
                             &m.attrs,

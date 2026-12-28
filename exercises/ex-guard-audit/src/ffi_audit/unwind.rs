@@ -133,11 +133,11 @@ pub(super) fn call_is_safe_helper(
         return false;
     };
     let n = strip_raw_ident(&last.ident);
-    let first_shadowed = ep
-        .path
-        .segments
-        .first()
-        .is_some_and(|s| local_shadows.iter().any(|sh| sh == &strip_raw_ident(&s.ident)));
+    let first_shadowed = ep.path.segments.first().is_some_and(|s| {
+        local_shadows
+            .iter()
+            .any(|sh| sh == &strip_raw_ident(&s.ident))
+    });
     if !first_shadowed
         && let Some(key) = resolve_local_ffi_key(&ep.path, mod_path)
         && ctx.local_infallible_fns.contains(&key)

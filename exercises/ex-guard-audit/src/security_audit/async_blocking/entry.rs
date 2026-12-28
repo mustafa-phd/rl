@@ -124,7 +124,13 @@ pub(super) fn audit_items_blocking_in_async(
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = &m.content {
-                        audit_items_blocking_in_async(inner, skip_cfg_test, active, false, findings);
+                        audit_items_blocking_in_async(
+                            inner,
+                            skip_cfg_test,
+                            active,
+                            false,
+                            findings,
+                        );
                     }
                 }
                 _ => {}

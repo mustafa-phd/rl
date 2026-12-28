@@ -321,58 +321,43 @@ pub fn audit_stack_buf_zeroize_with_cfg(
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
-            Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
-                check_fn_stack_buf_zeroize(
-                    parsed,
-                    &func.sig,
-                    &func.block,
-                    false,
-                    None,
-                    &mut findings,
-                );
-            }
-            Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
-                let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
-                    path.segments
-                        .last()
-                        .is_some_and(|s| strip_raw_ident(&s.ident) == "Drop")
-                });
-                let self_ty_name = impl_self_type_ident(&imp.self_ty);
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii
-                        && !is_skipped_prod_attrs(&m.attrs)
-                    {
-                        let in_drop = is_drop_impl && strip_raw_ident(&m.sig.ident) == "drop";
-                        check_fn_stack_buf_zeroize(
-                            parsed,
-                            &m.sig,
-                            &m.block,
-                            in_drop,
-                            self_ty_name.as_deref(),
-                            &mut findings,
-                        );
-                    }
+        Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
+            check_fn_stack_buf_zeroize(parsed, &func.sig, &func.block, false, None, &mut findings);
+        }
+        Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
+            let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
+                path.segments
+                    .last()
+                    .is_some_and(|s| strip_raw_ident(&s.ident) == "Drop")
+            });
+            let self_ty_name = impl_self_type_ident(&imp.self_ty);
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !is_skipped_prod_attrs(&m.attrs)
+                {
+                    let in_drop = is_drop_impl && strip_raw_ident(&m.sig.ident) == "drop";
+                    check_fn_stack_buf_zeroize(
+                        parsed,
+                        &m.sig,
+                        &m.block,
+                        in_drop,
+                        self_ty_name.as_deref(),
+                        &mut findings,
+                    );
                 }
             }
-            Item::Trait(tr) if !is_skipped_prod_attrs(&tr.attrs) => {
-                for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti
-                        && !is_skipped_prod_attrs(&m.attrs)
-                        && let Some(block) = &m.default
-                    {
-                        check_fn_stack_buf_zeroize(
-                            parsed,
-                            &m.sig,
-                            block,
-                            false,
-                            None,
-                            &mut findings,
-                        );
-                    }
+        }
+        Item::Trait(tr) if !is_skipped_prod_attrs(&tr.attrs) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && !is_skipped_prod_attrs(&m.attrs)
+                    && let Some(block) = &m.default
+                {
+                    check_fn_stack_buf_zeroize(parsed, &m.sig, block, false, None, &mut findings);
                 }
             }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
     findings
 }

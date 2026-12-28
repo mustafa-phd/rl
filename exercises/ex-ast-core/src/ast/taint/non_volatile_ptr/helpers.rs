@@ -29,8 +29,7 @@ pub(super) fn cursor_has_non_volatile_ptr_access(mut cursor: Cursor<'_>, in_unsa
             if in_unsafe {
                 let is_call_like = next.group(Delimiter::Parenthesis).is_some()
                     || next.punct().is_some_and(|(p1, n2)| {
-                        p1.as_char() == ':'
-                            && n2.punct().is_some_and(|(p2, _)| p2.as_char() == ':')
+                        p1.as_char() == ':' && n2.punct().is_some_and(|(p2, _)| p2.as_char() == ':')
                     });
                 if is_call_like {
                     let name = ident_name(&id);

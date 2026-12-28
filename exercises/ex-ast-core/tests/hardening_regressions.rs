@@ -85,3 +85,59 @@ mod tests {
         "expected no findings when skip_cfg_test=true, got: {skipped:?}"
     );
 }
+
+#[test]
+fn trampoline_handles_recursive_tt_muncher_and_mutual_macro_recursion() {
+    let kv_spec_src = r#"
+#[macro_export]
+macro_rules! kv_spec {
+    (@munch $out:ident;) => {};
+    (@munch $out:ident; flag $key:ident; $($rest:tt)*) => {
+        kv_spec!(@munch $out; set $key = true; $($rest)*);
+    };
+    (@munch $out:ident; set $key:ident = $val:expr; $($rest:tt)*) => {
+        $out.push((stringify!($key), ($val).to_string()));
+        kv_spec!(@munch $out; $($rest)*);
+    };
+    ($($tokens:tt)*) => {{
+        let mut entries = Vec::new();
+        kv_spec!(@munch entries; $($tokens)*);
+        entries
+    }};
+}
+"#;
+    let parsed = ParsedSource::parse(kv_spec_src).expect("parse kv_spec");
+    let findings = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed);
+    assert!(
+        findings.is_empty(),
+        "recursive TT muncher must not overflow or false-positive, got: {findings:?}"
+    );
+
+    let mutual_src = r#"
+macro_rules! ping {
+    ($x:tt) => { pong!($x); };
+}
+macro_rules! pong {
+    ($x:tt) => { ping!($x); };
+}
+macro_rules! outer_wrap {
+    ($name:ident) => { inner_emit!($name); };
+}
+macro_rules! inner_emit {
+    ($name:ident) => {
+        pub fn $name(f: unsafe fn()) {
+            unsafe { f(); }
+        }
+    };
+}
+outer_wrap!(nested_macro_trampoline);
+"#;
+    let parsed_mutual = ParsedSource::parse(mutual_src).expect("parse mutual");
+    let mutual_findings = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed_mutual);
+    assert!(
+        mutual_findings
+            .iter()
+            .any(|f| f.detail.contains("nested_macro_trampoline")),
+        "expected nested non-recursive macro trampoline finding, got: {mutual_findings:?}"
+    );
+}

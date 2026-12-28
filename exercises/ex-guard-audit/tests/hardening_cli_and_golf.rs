@@ -52,7 +52,11 @@ fn cli_ndjson_and_batch_echo_request_id_and_honor_skip_cfg_test() {
         &format!("{req_int}\n{req_str}\n{req_none}\n"),
     );
     let lines: Vec<&str> = ndjson_out.lines().collect();
-    assert_eq!(lines.len(), 3, "expected 3 single-line NDJSON responses: {ndjson_out}");
+    assert_eq!(
+        lines.len(),
+        3,
+        "expected 3 single-line NDJSON responses: {ndjson_out}"
+    );
     assert!(
         lines[0].contains(r#""request_id":42"#),
         "expected integer request_id echoed: {}",
@@ -80,7 +84,11 @@ fn cli_ndjson_and_batch_echo_request_id_and_honor_skip_cfg_test() {
     );
 
     let batch_out = run_cli_stdin(&["--batch-stdin"], &req_int);
-    assert_eq!(batch_out.lines().count(), 1, "batch output must be single-line");
+    assert_eq!(
+        batch_out.lines().count(),
+        1,
+        "batch output must be single-line"
+    );
     assert!(batch_out.contains(r#""request_id":42"#));
 }
 

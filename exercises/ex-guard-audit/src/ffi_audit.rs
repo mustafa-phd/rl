@@ -409,14 +409,28 @@ impl<'a> FileFfiContext<'a> {
                     } else {
                         let mut ls = LexicalShadowScope::new();
                         ls.push_sig_params(&f.sig);
-                        let shadow = UnwindShadow { catch_unwind: true, panic: true, std_mod: true };
-                        if block_is_unwind_safe(&f.block, &FileFfiContext::default(), mod_path, shadow, &mut ls) {
+                        let shadow = UnwindShadow {
+                            catch_unwind: true,
+                            panic: true,
+                            std_mod: true,
+                        };
+                        if block_is_unwind_safe(
+                            &f.block,
+                            &FileFfiContext::default(),
+                            mod_path,
+                            shadow,
+                            &mut ls,
+                        ) {
                             self.local_infallible_fns.insert((mod_path.clone(), n));
                         }
                     }
                 }
-                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => self.shadowed_catch_unwind = true,
-                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => self.shadowed_catch_unwind = true,
+                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => {
+                    self.shadowed_catch_unwind = true
+                }
+                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => {
+                    self.shadowed_catch_unwind = true
+                }
                 Item::ExternCrate(ec) => {
                     if let Some((_, alias)) = &ec.rename {
                         let a = strip_raw_ident(alias);

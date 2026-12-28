@@ -292,7 +292,11 @@ impl<'a> AliasScope<'a> {
         }
         if def.params.is_empty() {
             visiting.insert(id);
-            return Some((id, def.mod_path.as_slice(), Cow::Borrowed(def.target.as_ref())));
+            return Some((
+                id,
+                def.mod_path.as_slice(),
+                Cow::Borrowed(def.target.as_ref()),
+            ));
         }
 
         let seg = tp.path.segments.last()?;

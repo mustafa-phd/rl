@@ -58,10 +58,7 @@ pub(super) fn render_batch_json(
     request_id: Option<&JsonValue>,
 ) -> String {
     let mut out = String::new();
-    let _ = write!(
-        out,
-        "{{\"schema_version\":1,\"parse_calls\":{parse_calls}"
-    );
+    let _ = write!(out, "{{\"schema_version\":1,\"parse_calls\":{parse_calls}");
     match request_id {
         Some(JsonValue::Number(n)) => {
             let _ = write!(out, ",\"request_id\":{n}");

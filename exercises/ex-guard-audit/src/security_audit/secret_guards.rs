@@ -65,9 +65,9 @@ fn resolve_alias_in_ctx<'a>(
     ctx: &'a IssuerAliasCtx<'a>,
     visiting: &mut HashSet<usize>,
 ) -> Option<(usize, &'a [String], Cow<'a, Type>)> {
-    if let Some(hit) = ctx
-        .local_resolver
-        .resolve_alias_type_in_scope_with_mod(ty, ctx.mod_path, visiting)
+    if let Some(hit) =
+        ctx.local_resolver
+            .resolve_alias_type_in_scope_with_mod(ty, ctx.mod_path, visiting)
     {
         return Some(hit);
     }
@@ -313,8 +313,13 @@ pub fn audit_token_issuer_secret_with_context_and_cfg(
                         && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
                     {
                         check_issuer_fn(
-                            &m.vis, is_trait_impl, &m.sig, impl_ty.as_deref(),
-                            trait_name.as_deref(), &ctx, &mut findings,
+                            &m.vis,
+                            is_trait_impl,
+                            &m.sig,
+                            impl_ty.as_deref(),
+                            trait_name.as_deref(),
+                            &ctx,
+                            &mut findings,
                         );
                     }
                 }
@@ -326,7 +331,13 @@ pub fn audit_token_issuer_secret_with_context_and_cfg(
                         && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
                     {
                         check_issuer_fn(
-                            &tr.vis, true, &m.sig, None, Some(&trait_name), &ctx, &mut findings,
+                            &tr.vis,
+                            true,
+                            &m.sig,
+                            None,
+                            Some(&trait_name),
+                            &ctx,
+                            &mut findings,
                         );
                     }
                 }
@@ -383,7 +394,10 @@ fn resolve_protected_secret_type(
 
 /// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
 #[must_use]
-pub fn audit_invariant_zeroize_guard(parsed: &ParsedSource, skip_cfg_test: bool) -> Vec<SecurityAuditFinding> {
+pub fn audit_invariant_zeroize_guard(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     audit_invariant_zeroize_guard_with_context(parsed, skip_cfg_test, None)
 }
 
@@ -399,7 +413,12 @@ pub fn audit_invariant_zeroize_guard_with_context(
     let local_resolver = parsed.local_type_resolver();
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         let aliases = walk_ctx.aliases;
-        let ctx = IssuerAliasCtx { use_aliases: aliases, local_resolver, mod_path: walk_ctx.mod_path, crate_aliases };
+        let ctx = IssuerAliasCtx {
+            use_aliases: aliases,
+            local_resolver,
+            mod_path: walk_ctx.mod_path,
+            crate_aliases,
+        };
         match item {
             Item::Impl(imp) => {
                 if let Some((None, trait_path, _)) = &imp.trait_

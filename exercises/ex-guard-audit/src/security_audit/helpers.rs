@@ -110,7 +110,9 @@ pub(super) fn type_is_string_or_str_ref_resolved(
     visiting: &mut std::collections::HashSet<usize>,
 ) -> bool {
     resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, v| match inner {
-        Type::Reference(r) => type_is_ident_in_scope(&r.elem, "str", aliases, resolver, mod_path, v),
+        Type::Reference(r) => {
+            type_is_ident_in_scope(&r.elem, "str", aliases, resolver, mod_path, v)
+        }
         Type::Path(_) => type_is_ident_resolved(inner, "String", aliases),
         _ => false,
     })
@@ -158,7 +160,13 @@ pub(super) fn type_is_string_slice_or_vec(
             _ => false,
         })
     }
-    inner_check(ty, aliases, resolver, mod_path, &mut std::collections::HashSet::new())
+    inner_check(
+        ty,
+        aliases,
+        resolver,
+        mod_path,
+        &mut std::collections::HashSet::new(),
+    )
 }
 
 pub(super) fn type_is_refcell_vec_string(

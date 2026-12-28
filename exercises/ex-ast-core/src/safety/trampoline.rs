@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::ast::cfg::attrs_is_test_only;
+use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use crate::shared::LocalTypeResolver;
@@ -141,43 +142,31 @@ fn check_sig_for_unsafe_fn_trampoline(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TrampolineWalkCtx<'a> {
+    skip_cfg_test: bool,
+    parsed: &'a ParsedSource,
+    resolver: &'a LocalTypeResolver<'a>,
+    active_macros: HashSet<String>,
+    out: Vec<SafetyAuditFinding>,
+}
+
 fn walk_nested_block(
     block: &syn::Block,
     enclosing: &[&syn::Generics],
     mod_path: &[String],
-    skip_cfg_test: bool,
-    parsed: &ParsedSource,
-    resolver: &LocalTypeResolver<'_>,
-    out: &mut Vec<SafetyAuditFinding>,
+    macro_depth: usize,
+    ctx: &mut TrampolineWalkCtx<'_>,
 ) {
     let _ = walk_block_prunable(block, true, |ev, _| match ev {
         AstEvent::Stmt(syn::Stmt::Item(item)) => {
             let mut nested = enclosing.to_vec();
-            walk_item_for_trampolines(
-                item,
-                &mut nested,
-                mod_path,
-                true,
-                skip_cfg_test,
-                parsed,
-                resolver,
-                out,
-            );
+            walk_item_for_trampolines(item, &mut nested, mod_path, true, macro_depth, ctx);
             WalkAction::SkipChildren
         }
         AstEvent::Stmt(syn::Stmt::Macro(sm)) => {
-            if !(skip_cfg_test && attrs_is_test_only(&sm.attrs)) {
+            if !(ctx.skip_cfg_test && attrs_is_test_only(&sm.attrs)) {
                 let mut nested = enclosing.to_vec();
-                expand_macro_for_trampolines(
-                    &sm.mac,
-                    &mut nested,
-                    mod_path,
-                    skip_cfg_test,
-                    parsed,
-                    resolver,
-                    out,
-                );
+                expand_macro_for_trampolines(&sm.mac, &mut nested, mod_path, macro_depth, ctx);
             }
             WalkAction::Continue
         }
@@ -185,20 +174,24 @@ fn walk_nested_block(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn expand_macro_for_trampolines(
     mac: &syn::Macro,
     enclosing: &mut Vec<&syn::Generics>,
     mod_path: &[String],
-    skip_cfg_test: bool,
-    parsed: &ParsedSource,
-    resolver: &LocalTypeResolver<'_>,
-    out: &mut Vec<SafetyAuditFinding>,
+    macro_depth: usize,
+    ctx: &mut TrampolineWalkCtx<'_>,
 ) {
-    if mac.path.is_ident("macro_rules") {
+    if mac.path.is_ident("macro_rules") || macro_depth >= MAX_MACRO_RECURSION_DEPTH {
         return;
     }
-    for stream in parsed.macro_index().expand_invocation_streams(mac) {
+    let Some(last) = mac.path.segments.last() else {
+        return;
+    };
+    let macro_name = crate::shared::strip_raw_ident(&last.ident);
+    if !ctx.active_macros.insert(macro_name.clone()) {
+        return;
+    }
+    for stream in ctx.parsed.macro_index().expand_invocation_streams(mac) {
         if let Ok(file) = syn::parse2::<syn::File>(stream) {
             let mut local_enclosing: Vec<&syn::Generics> = enclosing.to_vec();
             for item in &file.items {
@@ -207,60 +200,52 @@ fn expand_macro_for_trampolines(
                     &mut local_enclosing,
                     mod_path,
                     true,
-                    skip_cfg_test,
-                    parsed,
-                    resolver,
-                    out,
+                    macro_depth + 1,
+                    ctx,
                 );
             }
         }
     }
+    ctx.active_macros.remove(&macro_name);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_item_for_trampolines<'a>(
     item: &'a syn::Item,
     enclosing: &mut Vec<&'a syn::Generics>,
     mod_path: &[String],
     descend_mods: bool,
-    skip_cfg_test: bool,
-    parsed: &ParsedSource,
-    resolver: &LocalTypeResolver<'_>,
-    out: &mut Vec<SafetyAuditFinding>,
+    macro_depth: usize,
+    ctx: &mut TrampolineWalkCtx<'_>,
 ) {
-    if skip_cfg_test && attrs_is_test_only(crate::shared::item_attrs(item)) {
+    if ctx.skip_cfg_test && attrs_is_test_only(crate::shared::item_attrs(item)) {
         return;
     }
     match item {
         syn::Item::Fn(f) => {
-            check_sig_for_unsafe_fn_trampoline(&f.sig, enclosing, mod_path, resolver, out);
-            walk_nested_block(
-                &f.block,
+            check_sig_for_unsafe_fn_trampoline(
+                &f.sig,
                 enclosing,
                 mod_path,
-                skip_cfg_test,
-                parsed,
-                resolver,
-                out,
+                ctx.resolver,
+                &mut ctx.out,
             );
+            walk_nested_block(&f.block, enclosing, mod_path, macro_depth, ctx);
         }
         syn::Item::Impl(imp) => {
             enclosing.push(&imp.generics);
             for ii in &imp.items {
                 if let syn::ImplItem::Fn(m) = ii {
-                    if skip_cfg_test && attrs_is_test_only(&m.attrs) {
+                    if ctx.skip_cfg_test && attrs_is_test_only(&m.attrs) {
                         continue;
                     }
-                    check_sig_for_unsafe_fn_trampoline(&m.sig, enclosing, mod_path, resolver, out);
-                    walk_nested_block(
-                        &m.block,
+                    check_sig_for_unsafe_fn_trampoline(
+                        &m.sig,
                         enclosing,
                         mod_path,
-                        skip_cfg_test,
-                        parsed,
-                        resolver,
-                        out,
+                        ctx.resolver,
+                        &mut ctx.out,
                     );
+                    walk_nested_block(&m.block, enclosing, mod_path, macro_depth, ctx);
                 }
             }
             enclosing.pop();
@@ -269,20 +254,18 @@ fn walk_item_for_trampolines<'a>(
             enclosing.push(&tr.generics);
             for ti in &tr.items {
                 if let syn::TraitItem::Fn(m) = ti {
-                    if skip_cfg_test && attrs_is_test_only(&m.attrs) {
+                    if ctx.skip_cfg_test && attrs_is_test_only(&m.attrs) {
                         continue;
                     }
-                    check_sig_for_unsafe_fn_trampoline(&m.sig, enclosing, mod_path, resolver, out);
+                    check_sig_for_unsafe_fn_trampoline(
+                        &m.sig,
+                        enclosing,
+                        mod_path,
+                        ctx.resolver,
+                        &mut ctx.out,
+                    );
                     if let Some(b) = &m.default {
-                        walk_nested_block(
-                            b,
-                            enclosing,
-                            mod_path,
-                            skip_cfg_test,
-                            parsed,
-                            resolver,
-                            out,
-                        );
+                        walk_nested_block(b, enclosing, mod_path, macro_depth, ctx);
                     }
                 }
             }
@@ -293,29 +276,12 @@ fn walk_item_for_trampolines<'a>(
                 let mut child_path = mod_path.to_vec();
                 child_path.push(crate::shared::strip_raw_ident(&m.ident));
                 for sub in items {
-                    walk_item_for_trampolines(
-                        sub,
-                        enclosing,
-                        &child_path,
-                        true,
-                        skip_cfg_test,
-                        parsed,
-                        resolver,
-                        out,
-                    );
+                    walk_item_for_trampolines(sub, enclosing, &child_path, true, macro_depth, ctx);
                 }
             }
         }
         syn::Item::Macro(im) => {
-            expand_macro_for_trampolines(
-                &im.mac,
-                enclosing,
-                mod_path,
-                skip_cfg_test,
-                parsed,
-                resolver,
-                out,
-            );
+            expand_macro_for_trampolines(&im.mac, enclosing, mod_path, macro_depth, ctx);
         }
         _ => {}
     }
@@ -336,25 +302,21 @@ pub fn audit_safe_unsafe_fn_trampolines_for_parsed_with_cfg(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
 ) -> Vec<SafetyAuditFinding> {
-    let resolver = parsed.local_type_resolver();
-    let mut findings = Vec::new();
+    let mut walk_ctx = TrampolineWalkCtx {
+        skip_cfg_test,
+        parsed,
+        resolver: parsed.local_type_resolver(),
+        active_macros: HashSet::new(),
+        out: Vec::new(),
+    };
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
     walk_expanded_items(parsed, opts, &mut |item, ctx| {
         let mut enclosing = Vec::new();
-        walk_item_for_trampolines(
-            item,
-            &mut enclosing,
-            ctx.mod_path,
-            false,
-            skip_cfg_test,
-            parsed,
-            resolver,
-            &mut findings,
-        );
+        walk_item_for_trampolines(item, &mut enclosing, ctx.mod_path, false, 0, &mut walk_ctx);
     });
-    findings
+    walk_ctx.out
 }
 
 /// يتحقق من خلو الشيفرة الإنتاجية من أي دالة آمنة تقبل مؤشر `unsafe fn`.
