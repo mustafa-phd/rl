@@ -3,7 +3,7 @@
 use ex_ast_core::shared::strip_raw_ident;
 use syn::{Expr, Item, Stmt, UseTree};
 
-use super::{FileFfiContext, resolve_local_ffi_key};
+use super::FileFfiContext;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct UnwindShadow {
@@ -138,10 +138,7 @@ pub(super) fn call_is_safe_helper(
             .iter()
             .any(|sh| sh == &strip_raw_ident(&s.ident))
     });
-    if !first_shadowed
-        && let Some(key) = resolve_local_ffi_key(&ep.path, mod_path)
-        && ctx.local_infallible_fns.contains(&key)
-    {
+    if !first_shadowed && ctx.is_local_infallible_fn(&ep.path, mod_path) {
         return true;
     }
     if ex_ast_core::ast::symbol_resolver::path_is_process_terminator(ep, ctx.parsed, local_shadows)

@@ -102,7 +102,7 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 "}\n"
                 "let buf = [0u8; 32];\n"
                 "let Some(x) = opt else { return None; };\n"
-                "let (a, b) = (1u32, 2u32);\n"
+                "let (a, b) = next_pair();\n"
                 "(a, b) = (a + 1, b + 1);\n"
                 "let ok = matches!(b, 1..=10);\n"
                 'let msg = "fn f() { 1 } struct P { a: u8, b: u8 } let a = 1; let b = 2;";\n'
@@ -150,6 +150,10 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                     "(out.push(d), i += step);\n",
                     "assignment inside a tuple expression",
                 ),
+                (
+                    "let (a, b) = (1u32, 2u32);\n",
+                    "tuple-literal `let` binding packs multiple declarations",
+                ),
             ]
             for line, expected_fragment in cases:
                 block = self._make_block(root, line)
@@ -157,6 +161,11 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 verify_course.verify_rust_block_line_length(block, root, errors)
                 self.assertEqual(len(errors), 1, (line, errors))
                 self.assertIn(expected_fragment, errors[0], (line, errors))
+
+            ok_block = self._make_block(root, "let (a, b) = next_pair();\n")
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
 
     def test_flags_single_line_multi_variant_enums_and_exempts_markers(self) -> None:
