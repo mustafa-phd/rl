@@ -27,7 +27,15 @@ from verifier.markdown_checks.cross_level_topic import _derive_prose_stems  # no
 from verifier.markdown_checks.level06_snippet_security import (  # noqa: E402
     verify_level06_snippet_security_guards,
 )
-from verifier.markdown_checks.rust_block_length import verify_rust_block_line_length  # noqa: E402
+from verifier.markdown_checks.rust_block_length import (  # noqa: E402
+    verify_lesson_rust_line_lengths,
+    verify_rust_block_line_length,
+)
+from verifier.rust_audit.crate_id_for import _RS_ONLY_AST_CHECKS, _SNIPPET_SECURITY_CHECKS  # noqa: E402
+from verifier.rust_audit.lex_rust2024_via import (  # noqa: E402
+    _LEGACY_SECURITY_CHECK_KINDS,
+    _filter_cached_findings,
+)
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
 
 
@@ -183,6 +191,56 @@ class TestWave26CSeat66Consolidation(unittest.TestCase):
                     errs: list[str] = []
                     verify_rust_block_line_length(block, root, errs)
                     self.assertEqual(errs, [])
+                    self.assertEqual(spy.call_count, 0)
+
+    def test_filter_cached_findings_covers_all_cached_ast_checks(self) -> None:
+        all_checks = set(_SNIPPET_SECURITY_CHECKS) | set(_RS_ONLY_AST_CHECKS)
+        self.assertIn("anti_golfing", all_checks)
+        unrelated = {"audit": "__unrelated_audit__", "kind": "__unrelated_kind__"}
+        for chk in sorted(all_checks):
+            direct = {"audit": chk, "kind": f"synthetic_{chk}"}
+            matched = _filter_cached_findings([direct, unrelated], [chk])
+            self.assertEqual(
+                matched,
+                [direct],
+                f"_filter_cached_findings dropped direct audit finding for check {chk!r}",
+            )
+            for legacy_kind in _LEGACY_SECURITY_CHECK_KINDS.get(chk, ()):
+                legacy = {"audit": "security", "kind": legacy_kind}
+                legacy_matched = _filter_cached_findings([legacy, unrelated], [chk])
+                self.assertEqual(
+                    legacy_matched,
+                    [legacy],
+                    f"_filter_cached_findings dropped legacy kind {legacy_kind!r} for {chk!r}",
+                )
+
+    def test_prewarmed_verify_lesson_rust_line_lengths_catches_anti_golfing_identically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            md = root / "level-01-foundations" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            body = "fn demo() -> u32 {\n    let (mut a, mut b) = (1, 2);\n    a += b;\n    a\n}\n"
+            md.write_text(f"# Demo\n\n```rust\n{body}```\n", encoding="utf-8")
+            block = CodeBlock(file_path=md, line_no=3, info="rust", body=body, fence_len=3, end_line=9)
+
+            uncached_errs: list[str] = []
+            verify_lesson_rust_line_lengths(md, [block], root, uncached_errs)
+            self.assertTrue(
+                any("anti-golfing" in e for e in uncached_errs),
+                f"Expected anti-golfing error in uncached run, got: {uncached_errs}",
+            )
+
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                rust_audit.prewarm_snapshot_snippets(
+                    snap, [body], include_security_checks=True, include_rs_files=False
+                )
+                with mock.patch.object(
+                    rust_audit, "run_ex_guard_audit_batch", wraps=rust_audit.run_ex_guard_audit_batch
+                ) as spy:
+                    warm_errs: list[str] = []
+                    verify_lesson_rust_line_lengths(md, [block], root, warm_errs)
+                    self.assertEqual(warm_errs, uncached_errs)
                     self.assertEqual(spy.call_count, 0)
 
     def test_scoped_level_phase_does_not_leak_other_level_sloc_errors(self) -> None:

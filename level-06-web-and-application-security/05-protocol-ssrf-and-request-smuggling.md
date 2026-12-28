@@ -289,14 +289,14 @@ async fn send_pinned(host: &str, p: SocketAddr, u: Url, pub_ip: fn(IpAddr) -> bo
 ```rust,lib
 pub fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
   let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-  let seen = headers.iter().try_fold(0u8, |s, &(n, v)| {
+  let seen = headers.iter().try_fold(0u8, |s, &(name, v)| {
     let w = v.trim_matches([' ', '\t']);
-    let ok = !n.is_empty() && n.bytes().all(tchar)
+    let ok = !name.is_empty() && name.bytes().all(tchar)
       && !v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
     if !ok { Err("bad header") }
-    else if n.eq_ignore_ascii_case("content-length") {
+    else if name.eq_ignore_ascii_case("content-length") {
     if s & 1 < 1 && !w.starts_with('+') && w.parse::<u64>().is_ok() { Ok(s | 1) } else { Err("CL") }
-    } else if n.eq_ignore_ascii_case("transfer-encoding") {
+    } else if name.eq_ignore_ascii_case("transfer-encoding") {
       if s < 2 && w.eq_ignore_ascii_case("chunked") { Ok(s | 2) } else { Err("bad TE") }
     } else { Ok(s) }
   })?;
@@ -442,14 +442,14 @@ for ip in [
 ```rust,lib
 pub fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
   let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-  let seen = headers.iter().try_fold(0u8, |s, &(n, v)| {
+  let seen = headers.iter().try_fold(0u8, |s, &(name, v)| {
     let w = v.trim_matches([' ', '\t']);
-    let ok = !n.is_empty() && n.bytes().all(tchar)
+    let ok = !name.is_empty() && name.bytes().all(tchar)
       && !v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
     if !ok { Err("bad header") }
-    else if n.eq_ignore_ascii_case("content-length") {
+    else if name.eq_ignore_ascii_case("content-length") {
     if s & 1 < 1 && !w.starts_with('+') && w.parse::<u64>().is_ok() { Ok(s | 1) } else { Err("CL") }
-    } else if n.eq_ignore_ascii_case("transfer-encoding") {
+    } else if name.eq_ignore_ascii_case("transfer-encoding") {
       if s < 2 && w.eq_ignore_ascii_case("chunked") { Ok(s | 2) } else { Err("bad TE") }
     } else { Ok(s) }
   })?;

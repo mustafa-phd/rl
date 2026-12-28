@@ -185,6 +185,26 @@ def _audit_ast_checks_standalone(
     return tuple(f for f in findings if isinstance(f, dict))
 
 
+_LEGACY_SECURITY_CHECK_KINDS: Dict[str, Tuple[str, ...]] = {
+    "ct_helpers": ("ct_eq_unhardened", "ct_select_unhardened"),
+    "auth_extractor": ("auth_extractor_pub_field", "security_struct_pub_field"),
+    "session_auth": (
+        "auth_raw_bool_transition",
+        "caller_expected_secret_param",
+        "caller_scope_slice_param",
+        "unauthenticated_session_role_ctor",
+        "unauthenticated_actor_role_mint",
+        "session_refcell_audit_log",
+    ),
+    "provenance": ("self_attesting_provenance_struct",),
+    "from_request_parts": ("from_request_parts_raw_header",),
+    "blocking_in_async": ("blocking_in_async",),
+    "typestate_builder_option": ("typestate_builder_option",),
+    "token_issuer_secret": ("token_issuer_secret",),
+    "invariant_zeroize_guard": ("invariant_zeroize_impl", "invariant_zeroize_derive"),
+}
+
+
 def _filter_cached_findings(
     cached: Sequence[Dict[str, object]],
     checks: Sequence[str],
@@ -192,62 +212,10 @@ def _filter_cached_findings(
     want_audits = set()
     want_kinds = set()
     for c in checks:
-        if c == "safety":
-            want_audits.add("safety")
-        elif c == "verifier":
-            want_audits.add("verifier")
-        elif c == "typestate":
-            want_audits.add("typestate")
-        elif c == "jwt":
-            want_audits.add("jwt")
-        elif c == "ct_helpers":
-            want_kinds.update(("ct_eq_unhardened", "ct_select_unhardened"))
-        elif c == "auth_extractor":
-            want_kinds.update(("auth_extractor_pub_field", "security_struct_pub_field"))
-        elif c == "session_auth":
-            want_kinds.update(
-                (
-                    "auth_raw_bool_transition",
-                    "caller_expected_secret_param",
-                    "caller_scope_slice_param",
-                    "unauthenticated_session_role_ctor",
-                    "unauthenticated_actor_role_mint",
-                    "session_refcell_audit_log",
-                )
-            )
-        elif c == "provenance":
-            want_kinds.add("self_attesting_provenance_struct")
-        elif c == "from_request_parts":
-            want_kinds.add("from_request_parts_raw_header")
-        elif c == "blocking_in_async":
-            want_kinds.add("blocking_in_async")
-        elif c == "typestate_builder_option":
-            want_kinds.add("typestate_builder_option")
-        elif c == "token_issuer_secret":
-            want_kinds.add("token_issuer_secret")
-        elif c == "invariant_zeroize_guard":
-            want_kinds.update(("invariant_zeroize_impl", "invariant_zeroize_derive"))
-        elif c in (
-            "mac_verifier_ct",
-            "ffi_audit",
-            "app_state_and_order_by",
-            "primitive_policy_enums",
-            "ttl_store_hygiene",
-            "prod_panics",
-            "stack_buf_zeroize",
-            "canonical_ed25519_key",
-            "level11_traceparent",
-            "level11_empty_signer",
-            "level11_vault_xor",
-            "level11_slsa_gate",
-            "newtype_privacy",
-            "safe_raw_ptr_write",
-            "discarded_audit_log",
-            "api_guard_calls",
-            "safe_unsafe_fn_trampoline",
-            "contains_key_before_insert",
-        ):
-            want_audits.add(c)
+        want_audits.add(c)
+        legacy_kinds = _LEGACY_SECURITY_CHECK_KINDS.get(c)
+        if legacy_kinds is not None:
+            want_kinds.update(legacy_kinds)
     return [
         f
         for f in cached

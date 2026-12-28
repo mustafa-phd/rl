@@ -318,8 +318,8 @@ pub fn scan_gql_str(mut s: &[u8], delim: &[u8], esc: &[u8]) -> Result<usize, &'s
 
 ```rust,lib
 type Scan = fn(&[u8], &[u8], &[u8]) -> Result<usize, &'static str>;
-pub fn preflight_depth(b: &[u8], mb: usize, md: usize, f: Scan) -> Result<usize, &'static str> {
-  let mut s = (0usize, 0i64, 0i64);
+pub fn preflight_depth(q: &str, mb: usize, md: usize, f: Scan) -> Result<usize, &'static str> {
+  let (b, mut s) = (q.as_bytes(), (0usize, 0i64, 0i64));
   while s.0 < b.len() && b.len() <= mb {
     match b[s.0] {
       b'#' => s.0 += b[s.0..].iter().take_while(|&&c| !matches!(c, b'\n' | b'\r')).count(),
@@ -412,25 +412,25 @@ impl Issuer {
 ثم تُصدر `authz::verify` كائن `ActorContext` المختوم من الرمز وحده، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
 
 ```rust,lib
-#[derive(PartialEq, Eq)] pub enum Role { Admin }
-#[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
-    Public,
-    OwnerOrAdmin,
-    AdminOnly,
-}
-pub struct ActorContext((u64, Option<Role>));
-pub fn verify(t: &str) -> Option<ActorContext> {
-    if t == "adm" { Some(ActorContext((1, Some(Role::Admin)))) }
-    else if t == "mem" { Some(ActorContext((9, None))) }
-    else { None }
-}
-pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
-    p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.0.0 == o)
+pub mod authz {
+    #[derive(PartialEq, Eq)] pub enum Role { Admin }
+    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
+        Public, OwnerOrAdmin,
+        AdminOnly,
+    }
+    pub struct ActorContext((u64, Option<Role>));
+    pub fn verify(t: &str) -> Option<ActorContext> {
+        [("adm", (1, Some(Role::Admin))), ("mem", (9, None))].into_iter()
+            .find(|(k, _)| *k == t).map(|(_, v)| ActorContext(v))
+    }
+    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
+        p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.0.0 == o)
+    }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُغلق الوحدة بناء `ActorContext` خلف `verify(t)` مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}` فلا يمكن تزويره من الخارج.
+1. يُغلق `mod authz` بناء `ActorContext` خلف `authz::verify(t)` مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}` فلا يمكن تزويره من الخارج.
 2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.0.1 == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.0.0 == o` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة

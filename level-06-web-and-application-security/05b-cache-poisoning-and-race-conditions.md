@@ -266,8 +266,7 @@ assert!(try_atomic_debit(&bal, 80).is_err());
 **كود قصير:** سجل `CouponLedger` يرفض المفتاح الفارغ ويمنع تكرار الاستهلاك:
 
 ```rust
-use std::collections::HashSet;
-struct CouponLedger(HashSet<String>, u32);
+struct CouponLedger(std::collections::HashSet<String>, u32);
 impl CouponLedger {
     fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
         let key = idempotency_key.trim();
@@ -279,8 +278,9 @@ impl CouponLedger {
         }
     }
 }
-let mut l = CouponLedger(HashSet::new(), 1);
-assert!(l.redeem("").is_err() && l.redeem("req-1") == Ok(0) && l.redeem("req-1").is_err());
+let mut l = CouponLedger(Default::default(), 1);
+assert!(l.redeem("").is_err() && l.redeem("   ").is_err());
+assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay")));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -531,22 +531,22 @@ fn cache_key_rejects_deception_and_double_encoding() {
 
 يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ثم يعيد ترميز المفاتيح والقيم المسموحة وفق `RFC 3986` ويحذف `?` عند فراغ الاستعلام:
 
-```rust,lib
-pub fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
-    decode_strict: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
-    let mut m = std::collections::BTreeMap::new();
-    q.unwrap_or("").split('&').filter(|s| !s.is_empty()).try_for_each(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        if kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))
-            || (allow.contains(&dk.as_str()) && m.insert(dk, dv).is_some()) { Err("hpp") }
-        else { Ok(()) }
-    })?;
-    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
-        { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
-    let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
-    Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
+```rust
+fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
+  decode_strict: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
+  let mut m = std::collections::BTreeMap::new();
+  q.unwrap_or("").split('&').filter(|s| !s.is_empty()).try_for_each(|a| {
+    let (k, v) = a.split_once('=').unwrap_or((a, ""));
+    let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
+    let dup = allow.contains(&dk.as_str()) && m.insert(dk, dv).is_some();
+    if dup || a.bytes().any(|b| matches!(b, ..32 | 127 | b';' | b'#')) { Err("h") } else { Ok(()) }
+  })?;
+  let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+    { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
+  let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
+  Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
 }
+assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).unwrap(), "/p?k=1");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -559,17 +559,18 @@ pub fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
 
 ```rust,lib
 pub fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
-    let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
-    for b in raw.bytes() {
-        if b == b',' && !in_q && !esc {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut st = (false, false);
+    for b in raw.bytes().chain([b',']) {
+        if b == b',' && !st.0 && !st.1 {
             out.push(std::mem::take(&mut cur).trim().into());
             continue;
         }
-        (in_q, esc) = (in_q ^ (!esc && b == b'"'), !esc && in_q && b == b'\\');
-        (!esc).then(|| cur.push(char::from(b)));
+        st = (st.0 ^ (!st.1 && b == b'"'), !st.1 && st.0 && b == b'\\');
+        (!st.1).then(|| cur.push(char::from(b)));
     }
-    out.push(cur.trim().into());
-    let bad = raw.bytes().any(|b| !b.is_ascii() || (b < 32 && b != 9) || b == 127) || in_q || esc;
+    let bad = raw.bytes().any(|b| !b.is_ascii() || (b < 32 && b != 9) || b == 127) || st.0 || st.1;
     if bad || out.iter().any(String::is_empty) { Err("e") } else { Ok(out) }
 }
 ```
