@@ -121,11 +121,12 @@ class TestConceptManifestL1L2(unittest.TestCase):
                 f"Expected Level 3 error mentioning {needle!r}, got: {errs}",
             )
 
-        # Level 3 Lesson 1 allows use, pub, mod, #[test], while gating assert_eq! (L3.3) and std::io:: (L3.5)
+        # Level 3 Lesson 1 allows use, pub, mod, while gating #[test] (L3.3), assert_eq! (L3.3), and std::io:: (L3.5)
         l3_1_errs = self._check(
             "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md", l2_bad_l3
         )
-        self.assertEqual(len(l3_1_errs), 2, l3_1_errs)
+        self.assertEqual(len(l3_1_errs), 3, l3_1_errs)
+        self.assertTrue(any("`#[test`" in e for e in l3_1_errs), l3_1_errs)
         self.assertTrue(any("`assert_eq!`" in e for e in l3_1_errs), l3_1_errs)
         self.assertTrue(any("`std::io::`" in e for e in l3_1_errs), l3_1_errs)
 

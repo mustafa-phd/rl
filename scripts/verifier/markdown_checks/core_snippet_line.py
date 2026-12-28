@@ -11,6 +11,7 @@ from verifier.core import (
     REBUILT_STRICT_NON_RUST_LINE_LEVELS,
     REBUILT_WORKING_OPENING_LEVELS,
     extract_fenced_blocks,
+    is_non_core_teaching_h2,
     strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
@@ -25,6 +26,12 @@ from .short_fn_main import (
 )
 
 _APPENDIX_RUST_BLOCK_MAX_LINES = 15
+_STEP1_ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]{2,}")
+_STEP1_ANALOGY_PREFIX_RE = re.compile(
+    r"^\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
+)
+_STEP1_MIN_CORE_ARABIC_WORDS = 6
+_STEP1_MIN_NON_CORE_ARABIC_WORDS = 3
 
 
 def verify_core_snippet_line_cap(
@@ -92,8 +99,8 @@ def verify_per_section_four_step_flow(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
-    h2_lines = [
-        ln
+    h2_entries = [
+        (ln, raw)
         for ln, raw in prose_lines
         if raw.startswith("## ") and (appendix_line_no is None or ln < appendix_line_no)
     ]
@@ -103,25 +110,47 @@ def verify_per_section_four_step_flow(
         if is_rust_fence_info(b.info)
         and (appendix_line_no is None or b.line_no < appendix_line_no)
     ]
-    for idx_h, h_ln in enumerate(h2_lines):
+    first_rust_ln = rust_blocks[0].line_no if rust_blocks else None
+    for idx_h, (h_ln, h_raw) in enumerate(h2_entries):
         next_h = (
-            h2_lines[idx_h + 1]
-            if idx_h + 1 < len(h2_lines)
+            h2_entries[idx_h + 1][0]
+            if idx_h + 1 < len(h2_entries)
             else (appendix_line_no or len(lines) + 1)
         )
         sec_blocks = [b for b in rust_blocks if h_ln < b.line_no < next_h]
         if not sec_blocks:
             continue
         first_b = sec_blocks[0]
-        if not any(
-            _is_substantive_prose_line(raw)
+        pre_lines = [
+            raw.strip()
             for ln, raw in prose_lines
-            if h_ln < ln < first_b.line_no
-        ):
+            if h_ln < ln < first_b.line_no and _is_substantive_prose_line(raw)
+        ]
+        if not pre_lines:
             errors.append(
                 f"{rel_posix}:{first_b.line_no}: section-4step lint: teaching section "
                 f"at line {h_ln} must introduce concept prose before its first Rust block"
             )
+            continue
+        is_opening = first_rust_ln is not None and h_ln < first_rust_ln < next_h
+        is_non_core = is_non_core_teaching_h2(h_raw, is_opening_section=is_opening)
+        if is_non_core:
+            word_count = len(_STEP1_ARABIC_WORD_RE.findall(" ".join(pre_lines)))
+            if word_count < _STEP1_MIN_NON_CORE_ARABIC_WORDS:
+                errors.append(
+                    f"{rel_posix}:{first_b.line_no}: section-4step lint: section at line {h_ln} "
+                    f"has insufficient Step 1 Arabic framing ({word_count} words, min "
+                    f"{_STEP1_MIN_NON_CORE_ARABIC_WORDS}) before its first Rust block"
+                )
+        else:
+            framing_lines = [ln for ln in pre_lines if not _STEP1_ANALOGY_PREFIX_RE.match(ln)]
+            word_count = len(_STEP1_ARABIC_WORD_RE.findall(" ".join(framing_lines)))
+            if word_count < _STEP1_MIN_CORE_ARABIC_WORDS:
+                errors.append(
+                    f"{rel_posix}:{first_b.line_no}: section-4step lint: teaching section at line "
+                    f"{h_ln} must state an explicit Step 1 Arabic problem/context framing "
+                    f"({word_count} words, min {_STEP1_MIN_CORE_ARABIC_WORDS}) before its first Rust block"
+                )
 
 
 def verify_post_code_walkthroughs(

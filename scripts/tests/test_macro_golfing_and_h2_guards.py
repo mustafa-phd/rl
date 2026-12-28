@@ -137,6 +137,61 @@ class MacroGolfingAndH2GuardTests(unittest.TestCase):
                 wt_errors,
             )
 
+    def test_unspaced_eq_operator_detected_and_lex_masked(self) -> None:
+        # Direct unspaced `==` comparisons must be rejected
+        for bad in ("if a==b {", "assert!(p.0==[true]);", "let ok = x== 1;", "let ok = x ==1;"):
+            msg = _detect_anti_golfing_line_violation(bad)
+            self.assertIsNotNone(msg, bad)
+            self.assertIn("`==`", msg or "")
+
+        # Properly spaced `==`, multi-line wrapped `==`, `===`, and Verus `==>` must pass
+        for ok in (
+            "if a == b {",
+            "assert!(p.0 == [true]);",
+            "== expected",
+            "actual ==",
+            "let x = a === b;",
+            "forall|i: int| 0 <= i < n ==> a[i] == 0,",
+        ):
+            self.assertIsNone(_detect_anti_golfing_line_violation(ok), ok)
+
+        # Lex-masked full block check: `==` in strings, chars, and comments is ignored;
+        # unspaced `==` in real code is flagged.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-02-domain-and-abstractions" / "01-structs-enums-and-adts.md"
+            lesson.parent.mkdir(parents=True)
+            safe_block = CodeBlock(
+                file_path=lesson,
+                line_no=10,
+                fence_len=3,
+                info="rust",
+                body=(
+                    'let s = "a==b"; // comment x==y\n'
+                    "let eq = '=';\n"
+                    "let ok = s.len() == 4 && eq == '=';\n"
+                ),
+                end_line=14,
+            )
+            safe_errors: list[str] = []
+            verify_lesson_rust_line_lengths(lesson, [safe_block], root, safe_errors)
+            self.assertEqual(safe_errors, [])
+
+            bad_block = CodeBlock(
+                file_path=lesson,
+                line_no=20,
+                fence_len=3,
+                info="rust",
+                body="let p = ([true],);\nassert!(p.0==[true]);\n",
+                end_line=23,
+            )
+            bad_errors: list[str] = []
+            verify_lesson_rust_line_lengths(lesson, [bad_block], root, bad_errors)
+            self.assertTrue(
+                any("jammed-rust-line lint" in e and "`==`" in e for e in bad_errors),
+                bad_errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

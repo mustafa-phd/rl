@@ -7,7 +7,11 @@ import re
 import sys
 import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set
-from verifier.core import parse_workspace_members, strip_fenced_blocks_for_links
+from verifier.core import (
+    iter_course_track_markdown_files,
+    parse_workspace_members,
+    strip_fenced_blocks_for_links,
+)
 from verifier.parsers import extract_markdown_http_link_urls
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_read_text, snapshot_rel_posix,
@@ -356,32 +360,27 @@ def verify_bibliography_parity(
                     )
                 bib_urls.add(normalize_source_url(raw_url))
 
-    for level_dir in sorted(repo_root.iterdir()):
-        if not level_dir.is_dir() or not is_course_track_dir(level_dir.name):
-            continue
-        for md_file in sorted(level_dir.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
+    for md_file in iter_course_track_markdown_files(repo_root, include_readmes=False):
+        rel = snapshot_rel_posix(md_file, repo_root)
+        text = snapshot_read_text(md_file)
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            if "**المصادر:**" not in line:
                 continue
-            rel = snapshot_rel_posix(md_file, repo_root)
-            text = snapshot_read_text(md_file)
-            for line_no, line in strip_fenced_blocks_for_links(text):
-                if "**المصادر:**" not in line:
-                    continue
-                sources_segment = line.split("**المصادر:**", 1)[1]
-                for raw_url in extract_markdown_http_link_urls(sources_segment):
-                    mirror = _untrusted_mirror_domain(raw_url)
-                    if mirror is not None:
-                        errors.append(
-                            f"{rel}:{line_no}: bibliography-parity lint: untrusted mirror domain "
-                            f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
-                        )
-                    norm_url = normalize_source_url(raw_url)
-                    if (
-                        has_sources_file
-                        and is_numbered_level_lesson_path(pathlib.Path(rel))
-                        and norm_url not in bib_urls
-                    ):
-                        errors.append(
-                            f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
-                            f"'{raw_url}' is missing from مصادر.txt"
-                        )
+            sources_segment = line.split("**المصادر:**", 1)[1]
+            for raw_url in extract_markdown_http_link_urls(sources_segment):
+                mirror = _untrusted_mirror_domain(raw_url)
+                if mirror is not None:
+                    errors.append(
+                        f"{rel}:{line_no}: bibliography-parity lint: untrusted mirror domain "
+                        f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
+                    )
+                norm_url = normalize_source_url(raw_url)
+                if (
+                    has_sources_file
+                    and is_numbered_level_lesson_path(pathlib.Path(rel))
+                    and norm_url not in bib_urls
+                ):
+                    errors.append(
+                        f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
+                        f"'{raw_url}' is missing from مصادر.txt"
+                    )

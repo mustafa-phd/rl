@@ -525,9 +525,17 @@ LEVEL_02_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
 }
 
 
+from .level03_04_pedagogy_tables import (
+    LEVEL_03_PEDAGOGY_TABLE,
+    LEVEL_04_PEDAGOGY_TABLE,
+)
+
+
 PEDAGOGY_TABLES: Dict[str, _LessonPedagogySpec] = {
     **LEVEL_01_PEDAGOGY_TABLE,
     **LEVEL_02_PEDAGOGY_TABLE,
+    **LEVEL_03_PEDAGOGY_TABLE,
+    **LEVEL_04_PEDAGOGY_TABLE,
 }
 
 

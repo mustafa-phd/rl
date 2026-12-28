@@ -167,6 +167,20 @@ def _has_multi_statement_semicolon(masked_line: str) -> bool:
 
 _TUPLE_INDEX_FOLLOW_RE = re.compile(r"^\s*\.\s*\d+\b")
 _TUPLE_EXPR_KW = frozenset({"return", "let", "else", "match", "if", "in", "break", "yield", "while"})
+_UNSPACED_EQ_RE = re.compile(r"(?<![=<])==(?![=>])")
+
+
+def _detect_unspaced_eq_operator(s: str) -> Optional[str]:
+    """Reject unspaced `==` comparisons (e.g. `a==b`) on a lex-masked Rust line."""
+    for m in _UNSPACED_EQ_RE.finditer(s):
+        left_ok = m.start() == 0 or s[m.start() - 1].isspace()
+        right_ok = m.end() == len(s) or s[m.end()].isspace()
+        if not (left_ok and right_ok):
+            return (
+                "unspaced `==` comparison operator is disallowed; "
+                "add spaces around `==` for readable formatting"
+            )
+    return None
 
 
 def _is_tuple_open_paren(masked_line: str, open_idx: int) -> bool:
@@ -307,6 +321,9 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
                 return "single-line `fn` definition with body is disallowed; format across multiple readable lines"
     if _has_multi_statement_semicolon(s):
         return "multi-statement semicolon line is disallowed; place each statement on its own line"
+    eq_msg = _detect_unspaced_eq_operator(s)
+    if eq_msg is not None:
+        return eq_msg
     return _detect_tuple_expression_golfing(s)
 
 

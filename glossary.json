@@ -1191,6 +1191,11 @@
           "display": "**`ESP`** (حمولة الأمان المغلَّفة في `IPsec`)",
           "definition_ar": "بروتوكول ضمن `IPsec` يوفّر سرية وسلامة ومصادقة حمولة حزم `IP` عبر التشفير الموثّق ومكافحة الإعادة.",
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**NAT-T** (*NAT Traversal*)",
+          "definition_ar": "آلية تغليف حزم `IPsec ESP` داخل `UDP 4500` لتجاوز ترجمة عناوين الشبكة (`NAT`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
         }
       ]
     },
@@ -1362,6 +1367,11 @@
           "display": "**Dark Launch** (الإطلاق الصامت الخفي)",
           "definition_ar": "تشغيل ميزة أو خدمة جديدة خلف الكواليس على حركة مرور حقيقية أو منسوخة دون إظهار نتائجها للمستخدم للتحقق من سلوكها تحت الحمل.",
           "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**DBA** (*Database Administrator*)",
+          "definition_ar": "مدير قواعد البيانات المسؤول عن التخطيط للسعة والنسخ الاحتياطي والترحيلات الآمنة.",
+          "level_link": "[الحكم الهندسي](principal-judgment/README.md)"
         }
       ]
     }
@@ -3741,7 +3751,8 @@
         "عمليات",
         "تبادل",
         "أنابيب",
-        "مقابس"
+        "مقابس",
+        "تعليمات"
       ]
     },
     {
@@ -4667,6 +4678,26 @@
         "تشفير",
         "ترويسة",
         "أمان"
+      ]
+    },
+    {
+      "term": "DBA",
+      "canonical_gloss": "مدير قواعد البيانات (`DBA`)",
+      "gloss_stems": [
+        "قواعد البيانات",
+        "مدير قاعدة",
+        "مدير قواعد",
+        "البيانات"
+      ]
+    },
+    {
+      "term": "NAT-T",
+      "canonical_gloss": "تجاوز ترجمة عناوين الشبكة (`NAT-T`)",
+      "gloss_stems": [
+        "تجاوز",
+        "ترجمة",
+        "تغليف",
+        "4500"
       ]
     }
   ]

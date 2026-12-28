@@ -33,7 +33,7 @@ fn main() {
 **حدود الملكية والترابط المنهجي:**
 
 - **نطاق هذا الدرس (`11.5`):** يمتلك توثيق سلسلة التوريد **بعد البناء** (`SBOM` بصيغتَي `CycloneDX`/`SPDX` وتضمين `cargo-auditable`، وإثبات مصدر `SLSA`، والتوقيع بلا مفاتيح عبر `Sigstore`) إلى جانب المراقبة الموزَّعة (`OpenTelemetry`/`OTLP`).
-- **التكامل مع المستويات السابقة:** يمتلك [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) نظافة سلسلة التوريد **وقت البناء** (`cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing)، ويمتلك [الدرس 7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) تأسيس `tracing`، بينما يحتفظ [الدرس 6.7](../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) بصفوف فهرس `OWASP` موجزة فقط.
+- **التكامل مع المستويات السابقة:** يمتلك [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) نظافة سلسلة التوريد **وقت البناء** (`cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing)، ويمتلك [الدرس 7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) تأسيس `tracing`، بينما يحتفظ [الدرس 6.7](../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) بصفوف فهرس أمان تطبيقات الويب (`OWASP`) موجزة فقط.
 
 ---
 

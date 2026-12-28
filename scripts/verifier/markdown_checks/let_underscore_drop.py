@@ -220,28 +220,27 @@ def _check_arabic_terminology_text(
     norm_text = normalize_arabic_diacritics(text)
     if not _has_arabic_terminology_candidate(norm_text):
         return
-    if fenced_kind not in ("text", "bash_comment"):
-        if "عشوائي" in norm_text:
-            m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(norm_text)
-            if m_rand:
+    if "عشوائي" in norm_text:
+        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(norm_text)
+        if m_rand:
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
+                f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
+            )
+    if "مفاعل" in norm_text:
+        m_reactor = _ARABIC_REACTOR_TERM_RE.search(norm_text)
+        if m_reactor:
+            term = m_reactor.group(0).strip()
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
+                f"`{term}`; use the English technical term `Reactor` instead"
+            )
+    if _ARABIC_CALQUE_ANY_RE.search(norm_text):
+        for pat, guidance in _ARABIC_CALQUE_LEXICON:
+            if pat.search(norm_text):
                 errors.append(
-                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
-                    f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
+                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
                 )
-        if "مفاعل" in norm_text:
-            m_reactor = _ARABIC_REACTOR_TERM_RE.search(norm_text)
-            if m_reactor:
-                term = m_reactor.group(0).strip()
-                errors.append(
-                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
-                    f"`{term}`; use the English technical term `Reactor` instead"
-                )
-        if _ARABIC_CALQUE_ANY_RE.search(norm_text):
-            for pat, guidance in _ARABIC_CALQUE_LEXICON:
-                if pat.search(norm_text):
-                    errors.append(
-                        f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
-                    )
 
     if not _CONTEXT_CALQUE_HAS_UNMAPPED and not any(
         stem in norm_text for stem in _CONTEXT_CALQUE_ALL_STEMS

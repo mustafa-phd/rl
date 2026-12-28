@@ -9,7 +9,6 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import (
     CodeBlock,
-    PRACTICAL_EXAMPLE_H2_RE,
     WALKTHROUGH_MARKER_RE,
     is_non_core_teaching_h2,
     parse_workspace_members,
@@ -33,6 +32,9 @@ _ANALOGY_MARKER_RE = re.compile(
 _WALKTHROUGH_STEP_LINE_RE = re.compile(r"^(?:\d+[.)]|[-*])\s+\S")
 
 _APPENDIX_EXEMPT_H2_RE = re.compile(r"^##\s+(?:توقّ?ع النتيجة|تحد[ٍّي]|تمرين)")
+_NON_TEACHING_H3_RE = re.compile(
+    r"^###\s+(?:توقّ?ع\s+النتيجة|تحدّ?[ٍّي]\b|تمرين\b|تمارين\b|خطأ\s+شائع|الخلاصة|خلاصة|ملخّ?ص|المصادر)"
+)
 
 _MIN_ANALOGY_PROSE_CHARS = 40
 
@@ -274,14 +276,17 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
         _check_grounded_analogy(
             rel_posix, lines, non_fenced, h_ln, sec_positive_blocks[0], errors, section_line=h_ln
         )
-        blocks_for_wt = (
-            sec_positive_blocks[-1:]
-            if PRACTICAL_EXAMPLE_H2_RE.match(h_raw.strip())
-            else sec_positive_blocks
-        )
         _check_positive_block_walkthroughs(
-            rel_posix, "core teaching", h_ln, next_h, blocks_for_wt, non_fenced, errors
+            rel_posix, "core teaching", h_ln, next_h, sec_positive_blocks, non_fenced, errors
         )
+        h3_entries = [(ln, raw) for ln, raw in non_fenced if h_ln < ln < next_h and raw.startswith("### ")]
+        for idx_s, (s_ln, s_raw) in enumerate(h3_entries):
+            if _NON_TEACHING_H3_RE.match(s_raw.strip()):
+                continue
+            next_s = h3_entries[idx_s + 1][0] if idx_s + 1 < len(h3_entries) else next_h
+            sub_pos = _collect_positive_blocks(rust_blocks, s_ln, next_s, in_details)
+            if sub_pos:
+                _check_grounded_analogy(rel_posix, lines, non_fenced, s_ln, sub_pos[0], errors, section_line=s_ln)
 
     if appendix_line is not None:
         appendix_h2 = [

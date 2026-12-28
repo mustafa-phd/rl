@@ -78,7 +78,7 @@ fn main() {
 | النمط | أين يعمل برنامج eBPF؟ | الأداء | المتطلبات والاستخدام |
 | --- | --- | --- | --- |
 | **Native / Driver XDP** | داخل مشغّل بطاقة الشبكة (NIC Driver) **قبل `sk_buff`** | **عالي جدًا** (عشرات `Mpps`) | الخيار الإنتاجي القياسي (`ixgbe`, `mlx5`, `virtio_net`, `veth`) |
-| **Generic / SKB XDP** | في طبقة الشبكة العامة **بعد** تخصيص `sk_buff` | متوسط (مشابه لـ `TC`) | التطوير والاختبار على بطاقات لا تدعم Native XDP |
+| **Generic / SKB XDP** (مخزن المقبس `sk_buff`) | في طبقة الشبكة العامة **بعد** تخصيص `sk_buff` | متوسط (مشابه لـ `TC`) | التطوير والاختبار على بطاقات لا تدعم Native XDP |
 | **Hardware Offload XDP** | مباشرةً على معالج بطاقة الشبكة الذكية (**SmartNIC**) | **الأقصى** (صفر CPU) | عتاد متخصص يدعم eBPF Offload بمجموعة مقيدة من الخرائط |
 
 ---
@@ -349,9 +349,9 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
     tp.attach("sched", "sched_process_exec")?;
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("missing")?)?;
     while let Some(item) = ring.next() {
-        if item.len() < 8 { continue; }
-        let pid = u32::from_ne_bytes(item[0..4].try_into()?);
-        let tid = u32::from_ne_bytes(item[4..8].try_into()?);
+        let Ok(hdr) = <[u8; 8]>::try_from(item.get(0..8).unwrap_or(&[])) else { continue };
+        let pid = u32::from_ne_bytes(hdr[0..4].try_into()?);
+        let tid = u32::from_ne_bytes(hdr[4..8].try_into()?);
         eprintln!("EXEC pid={pid} tid={tid}");
     }
     Ok(())
@@ -664,24 +664,23 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 2. تفرض لـ `ICMPv4` (`1`) و`ICMPv6` (`58`) مطابقة `EtherType` واكتمال `ICMP_MIN_HLEN = 8` بايتات وفق `RFC 792`/`4443`.
 
 ثانيًا، نكتب دالة تقشير `VLAN`/`QinQ` وفحص `ARP` (`inspect_l2_l4`) لإسقاط أي حزمة غير مطابقة بسياسة `Fail-Closed`:
-
 ```rust,lib
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::xdp::XdpAction::{self, Drop, Pass};
 pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> XdpAction {
     let be16 = |o| pkt.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
-    let Some(mut et) = be16(12) else { return Drop };
-    let mut off = 14usize;
+    let (Some(mut et), mut off) = (be16(12), 14usize) else { return Drop };
     for _ in 0..2 {
-        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-        (et, off) = (be16(off + 2).unwrap_or(0x8100), off + 4);
+        if matches!(et, 0x8100 | 0x88A8 | 0x9100) {
+            et = be16(off + 2).unwrap_or(0x8100);
+            off += 4;
+        }
     }
     if matches!(et, 0x8100 | 0x88A8 | 0x9100) { Drop }
     else if et == 0x0806 { if pkt.len().saturating_sub(off) >= 28 { Pass } else { Drop } }
     else { next(pkt, off, et) }
 }
 ```
-
 **شرح خطوةً بخطوة:**
 1. تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ`، وإذا بقي وسم ثالث بعد الحلقة ترفضه صراحةً بـ `XdpAction::Drop` مطابقةً للتنفيذ المرجعي، وتقبل `ARP` عند اكتمال `28` بايت فقط.
 2. تفوّض الدالة تحليل `L3` و`L4` وتُعيد `XdpAction::Drop` عند أي خرق أو بتر بسياسة `Fail-Closed`.

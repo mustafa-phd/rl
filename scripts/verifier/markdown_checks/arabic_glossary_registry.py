@@ -334,6 +334,8 @@ PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
         "OpenID",
         "GitHub",
         "RustSec",
+        "RustCrypto",
+        "PortSwigger",
         "libFuzzer",
         # English acronym-expansion fragments whose acronyms are tracked in glossary.json
         "Cross-Site",
