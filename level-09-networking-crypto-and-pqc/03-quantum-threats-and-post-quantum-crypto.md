@@ -320,7 +320,7 @@ pub fn assemble_hybrid_ikm(
 
 **المشكلة:** تمرير شريحة `&[u8]` خام للنص المغلّف `ct` يسمح بقبول طول خاطئ، كما أن وضع الأسرار الخام داخل `Vec<u8>` عادي مع حقول المصافحة العامة يُبقي الأسرار بلا تصفير في الذاكرة.
 
-**التشبيه:** تغليف `ct` داخل نوع ثابت الطول `MlKem768Ciphertext<'a>(&'a [u8; 1088])` يشبه **مقياسًا هندسيًا يرفض أي قطعة لا تساوي 1088 ملم بالضبط قبل دخول خط التجميع**، مع إبقاء الأسرار داخل `Zeroizing<[u8; 64]>` وبناء سياق `info` من الحقول العامة المؤطّرة بالطول فقط؛ ويتوقف التشبيه إذا كان طول الحقل يتغيّر ديناميكيًا، فهناك نستخدم بادئة طول `u64 BE`.
+**التشبيه:** تغليف `ct` داخل نوع ثابت الطول `MlKem768Ciphertext<'a>(&'a [u8; 1088])` يشبه **مقياسًا هندسيًا يرفض أي قطعة لا تساوي 1088 ملم بالضبط قبل دخول خط التجميع**، مع إبقاء الأسرار داخل `Zeroizing<[u8; 64]>` وبناء سياق `info` من الحقول العامة المؤطّرة بالطول فقط؛ ويتوقف التشبيه إذا كان طول الحقل يتغيّر ديناميكيًا، فهناك نستخدم بادئة طول `u32 BE` محمية بـ `u32::try_from` و`checked_add`.
 
 ```rust
 #[derive(Clone, Copy)]
@@ -340,14 +340,20 @@ fn build_public_info(
     if context.is_empty() {
         return None;
     }
-    // 2 بايت لمعرّف المجموعة + 8 لطول السياق + السياق + 8 لطول النص المغلّف + 1088
-    let total_capacity = 2 + 8 + context.len() + 8 + 1088;
+    let context_len = u32::try_from(context.len()).ok()?;
+    let ciphertext_len = u32::try_from(ciphertext.0.len()).ok()?;
+    // 2 بايت لمعرّف المجموعة + 4 لطول السياق + السياق + 4 لطول النص المغلّف + 1088
+    let total_capacity = 2usize
+        .checked_add(4)?
+        .checked_add(context.len())?
+        .checked_add(4)?
+        .checked_add(ciphertext.0.len())?;
     let mut info = Vec::with_capacity(total_capacity);
     info.extend_from_slice(&(suite as u16).to_be_bytes());
-    for part in [context, ciphertext.0.as_slice()] {
-        info.extend_from_slice(&(part.len() as u64).to_be_bytes());
-        info.extend_from_slice(part);
-    }
+    info.extend_from_slice(&context_len.to_be_bytes());
+    info.extend_from_slice(context);
+    info.extend_from_slice(&ciphertext_len.to_be_bytes());
+    info.extend_from_slice(ciphertext.0.as_slice());
     Some(info)
 }
 
@@ -358,7 +364,7 @@ assert!(build_public_info(
 ).is_none());
 ```
 
-**لماذا يحمي هذا التغليف سياق الاشتقاق؟** يثبّت `#[repr(u16)]` معرّف المجموعة `0x11EC`، ويضمن `MlKem768Ciphertext<'a>` طول `1088` بايتًا وقت الترجمة. ولا يضع `build_public_info` أي أسرار داخل `Vec<u8>` عادي؛ بل يبني فقط حقل `info` العام لـ `HKDF-Expand` بسعة دقيقة (`2 + 8 + context.len() + 8 + 1088`)، مع تسبيق كل حقل بطوله `u64` بترتيب البايت الأكبر أولًا (`Big-Endian`) لمنع تصادم اللصق بين السياق والنص المغلّف.
+**لماذا يحمي هذا التغليف سياق الاشتقاق؟** يثبّت `#[repr(u16)]` معرّف المجموعة `0x11EC`، ويضمن `MlKem768Ciphertext<'a>` طول `1088` بايتًا وقت الترجمة. ولا يضع `build_public_info` أي أسرار داخل `Vec<u8>` عادي؛ بل يبني حقل `info` العام لـ `HKDF-Expand` عبر `u32::try_from` و`checked_add` لفشل مغلق عند أي فيضان، مع تسبيق كل حقل بطوله `u32` بترتيب البايت الأكبر أولًا (`Big-Endian`) لمنع تصادم اللصق بين السياق والنص المغلّف.
 
 ### خطأ قريب (Near-Miss): منع خلط سرّ `X25519` مع سرّ `ML-KEM-768`
 
