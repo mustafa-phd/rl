@@ -16,12 +16,13 @@ use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
+use ttl_store::OverflowPolicy;
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{OverflowPolicy, current_unix_secs};
 use zeroize::Zeroizing;
 
 use crate::db::CmsStore;
 use crate::error::CmsError;
+use crate::util::current_unix_secs_u64;
 
 /// Default hardened session cookie name (`__Host-` prefix enforces `Secure` + `Path=/`).
 pub const SESSION_COOKIE_NAME: &str = "__Host-session";
@@ -221,9 +222,7 @@ impl SessionManager {
         let session_id = SecretString::new(base64url_encode(&*id_bytes));
         let signed = self.sign_session_id(session_id.as_str());
 
-        let now = current_unix_secs().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
-        })?;
+        let now = current_unix_secs_u64()?;
         let expires_at_u64 = now.saturating_add(self.ttl_secs);
         let expires_at = i64::try_from(expires_at_u64).unwrap_or(i64::MAX);
 
@@ -266,9 +265,7 @@ impl SessionManager {
     /// the server-side session record + expiration.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let session_id = self.verify_cookie_signature(signed_value)?;
-        let now = current_unix_secs().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
-        })?;
+        let now = current_unix_secs_u64()?;
         let guard = self
             .sessions
             .read()

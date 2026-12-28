@@ -7,9 +7,8 @@ mod metadata;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use crate::error::CmsError;
+use crate::util::{FileCleanupGuard, sha256_hex};
 
 pub use self::metadata::{strip_image_metadata, strip_webp_metadata};
 
@@ -253,56 +252,6 @@ fn generate_storage_key(mime: AllowedImageMime) -> Result<String, CmsError> {
     Ok(out)
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-/// Schedules asynchronous file removal on the active Tokio runtime when called inside
-/// an async context, falling back to synchronous removal only when no runtime is active.
-pub(crate) fn remove_file_best_effort(path: PathBuf) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            let _ = tokio::fs::remove_file(path).await;
-        });
-    } else {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-/// RAII cleanup guard that removes an uncommitted temporary file on `Drop`
-/// (including async task cancellation) unless disarmed after atomic rename.
-struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
-    fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            remove_file_best_effort(path);
-        }
-    }
-}
-
 /// Isolated on-disk media storage that never constructs paths from user-supplied filenames.
 #[derive(Debug, Clone)]
 pub struct MediaStorage {
@@ -324,7 +273,7 @@ impl MediaStorage {
     ///
     /// Writes to a unique sibling temporary file inside `self.root_dir`, flushes and calls
     /// `sync_all()` on the file, atomically renames it into place, and calls `sync_all()` on
-    /// the parent directory. An RAII [`TempFileGuard`] cleans up the temporary file on any
+    /// the parent directory. An RAII [`FileCleanupGuard`] cleans up the temporary file on any
     /// error or async cancellation before rename completes.
     pub async fn save(&self, prepared: &PreparedMedia) -> Result<PathBuf, CmsError> {
         use tokio::io::AsyncWriteExt;
@@ -333,7 +282,7 @@ impl MediaStorage {
         let tmp_path = self.unique_temp_path(prepared.storage_key())?;
 
         let (mut file, mut tmp_guard) = tokio::spawn(async move {
-            let guard = TempFileGuard::new(tmp_path);
+            let guard = FileCleanupGuard::new(tmp_path);
             let open_path = guard
                 .path()
                 .ok_or_else(|| std::io::Error::other("temp file guard missing path before open"))?;
