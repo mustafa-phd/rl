@@ -395,8 +395,8 @@ enum PngValidationError {
     PixelLimitExceeded,
 }
 fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
-    let s = bytes.get(offset..offset + 4)?;
-    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 fn check_png_ihdr(png_bytes: &[u8], max_pixels: u64) -> Result<(u32, u32), PngValidationError> {
     let valid_header = png_bytes.len() >= 33
@@ -480,8 +480,8 @@ pub enum JpegSofError {
 }
 
 fn read_u16_be(bytes: &[u8], offset: usize) -> Option<u32> {
-    let s = bytes.get(offset..offset + 2)?;
-    Some(u32::from(u16::from_be_bytes([s[0], s[1]])))
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u32::from(u16::from_be_bytes([slice[0], slice[1]])))
 }
 
 pub fn jpeg_sof_dims(jpeg_bytes: &[u8]) -> Result<(u32, u32), JpegSofError> {

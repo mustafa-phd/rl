@@ -379,3 +379,48 @@ async fn timeout_outside_buffered_concurrency_limit_bounds_queue_wait_under_satu
     );
     assert_eq!(first.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
 }
+
+#[tokio::test]
+async fn timeout_directly_outside_unbuffered_concurrency_limit_does_not_time_out_during_poll_ready()
+{
+    use std::time::Instant;
+    use tokio::sync::Notify;
+    use tower::{
+        Service, ServiceBuilder, ServiceExt, limit::ConcurrencyLimitLayer, timeout::TimeoutLayer,
+    };
+
+    let router = Router::new().route("/fast", get(|| async { StatusCode::OK }));
+    let mut svc1 = ServiceBuilder::new()
+        .layer(TimeoutLayer::new(Duration::from_millis(60)))
+        .layer(ConcurrencyLimitLayer::new(1))
+        .service(router);
+    let mut svc2 = svc1.clone();
+
+    // Acquire and hold the sole ConcurrencyLimit permit via poll_ready without calling `call` yet,
+    // so TimeoutLayer's sleep timer has not started on either handle.
+    let acquired = Arc::new(Notify::new());
+    let acquired_for_first = Arc::clone(&acquired);
+    let releaser = tokio::spawn(async move {
+        let first_ready = ServiceExt::<Request<Body>>::ready(&mut svc1).await.unwrap();
+        acquired_for_first.notify_one();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        first_ready.call(get_req("/fast")).await.unwrap()
+    });
+    acquired.notified().await;
+
+    // Without BufferLayer, Timeout::poll_ready delegates to ConcurrencyLimit::poll_ready with NO timer,
+    // so svc2 waits > 60ms (until ~180ms) without timing out and then succeeds.
+    let started = Instant::now();
+    let second_ready = ServiceExt::<Request<Body>>::ready(&mut svc2)
+        .await
+        .expect("unbuffered Timeout::poll_ready must not time out while waiting for a permit");
+    let wait_elapsed = started.elapsed();
+
+    assert!(
+        wait_elapsed >= Duration::from_millis(120),
+        "expected poll_ready wait to exceed 60ms timeout without timing out; elapsed={wait_elapsed:?}"
+    );
+    let second_resp = second_ready.call(get_req("/fast")).await.unwrap();
+    assert_eq!(second_resp.status(), StatusCode::OK);
+    assert_eq!(releaser.await.unwrap().status(), StatusCode::OK);
+}

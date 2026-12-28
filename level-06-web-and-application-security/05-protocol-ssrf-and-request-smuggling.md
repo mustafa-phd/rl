@@ -2,7 +2,7 @@
 
 تستغل أخطر ثغرات طبقة الشبكة **اختلاف التفسير بين طبقات البروتوكول وحلّ الأسماء (`DNS`)**: خادم يُخدَع للاتصال بعنوان داخلي أو سرقة بيانات اعتماد السحابة (**تزوير الطلبات من جانب الخادم `SSRF`**)، أو وكيل عكسي وخادم خلفي يختلفان على حدود طلب `HTTP` عبر اتصال مشترك (**تهريب طلبات `HTTP` — `HTTP Request Smuggling`**) فيحقن المهاجم طلب `DELETE /admin` خفيًا أو يُسمِّم طلب الضحية التالي.
 
-**خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← فحص `IpAddr` و`IMDSv2` ← `DNS Rebinding` ونمط `PinnedPublicEndpoint` ← فخّ عناوين `IP` الرقمية في `reqwest` ← تهريب `HTTP/1.1` ومحلّل `chunked` الصارم (`+4` Smuggling Footgun) ← تهريب الطلبات عند خفض `HTTP/2` و`HTTP/3` ← نوع السلطة `AuthorityHost<'a>` ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← فحص `IpAddr` و`IMDSv2` ← `DNS Rebinding` ونمط `PinnedPublicEndpoint` ← فخّ عناوين `IP` الرقمية في `reqwest` ← تهريب `HTTP/1.1` ومحلّل `chunked` الصارم (`+4` Smuggling Footgun) ← تهريب الطلبات عند خفض `HTTP/2` و`HTTP/3` ← نوع النطاق الموثَّق `ValidatedDnsName` (بينما يعيش `AuthorityHost<'a>` في `examples/authority-primitives/src/lib.rs`) ← ملحق التحصين المتقدّم للإنتاج.
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md)؛ ولخوارزميات موازنة الأحمال وبناء الوكيل العكسي التطبيقي راجع [20.4 الوكلاء العكسيون وموازنة الأحمال](../level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md).
 

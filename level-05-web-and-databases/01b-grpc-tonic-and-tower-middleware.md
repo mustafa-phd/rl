@@ -362,18 +362,22 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.1);
 
 ## 5. تركيب الطبقات بـ `tower::ServiceBuilder` وترتيب المهلة مع حدّ التزامن
 
-**المشكلة:** إذا لففت ثلاث طبقات وسيط يدويًا انعكس الترتيب البصري عن مسار الطلب؛ والأخطر أن وضع `TimeoutLayer` **داخل** `ConcurrencyLimitLayer` لا يحسب زمن انتظار الطلب في الطابور ضمن المهلة الكلية!
+**المشكلة:** لفّ طبقات الوسيط يدويًا يعكس الترتيب البصري عن مسار الطلب؛ والأخطر أن وضع `TimeoutLayer` مباشرةً خارج `ConcurrencyLimitLayer` بلا مخزن صف لا يوقف انتظار الطابور، لأن `Timeout::poll_ready` لا يشغّل أي مؤقّت!
 
-**التشبيه:** فكّر في `ServiceBuilder` كـ **نقاط التفتيش المتتابعة في المطار**: إذا بدأت عدّاد التأخير (`TimeoutLayer`) **قبل** طابور الجوازات (`ConcurrencyLimitLayer`) فإنه يحسب زمن الانتظار في الطابور وزمن الفحص معًا؛ أما إذا شغلته بعد الطابور فقد ينتظر المسافر ساعة كاملة دون أن يرنّ المنبّه! *(حدود التشبيه: على عكس نقاط التفتيش أحادية الاتجاه، تعود الاستجابة عبر الطبقات نفسها بالاتجاه المعاكس).*
+**الآلية من المبادئ الأولى (`poll_ready` مقابل `call`):** تمرّ كل خدمة `tower` بمرحلتين: **`poll_ready`** لحجز الموارد والتحقق من الجاهزية، ثم **`call`** لبدء التنفيذ وإرجاع `Future`. تحجز **`ConcurrencyLimitLayer`** تصريح `Semaphore` داخل `poll_ready`، بينما يفوّض **`Timeout::poll_ready`** إلى الخدمة الداخلية بلا أي مؤقّت ولا يبدأ **`tokio::time::sleep`** إلا داخل **`Timeout::call`** بعد نجاح `poll_ready`.
 
-نقطة تقنية حاسمة في `tower`: الطبقة **`tower::limit::ConcurrencyLimitLayer`** **تُصفّ الطلبات الزائدة في طابور انتظار** (تنتظر تصريح `Semaphore` في `poll_ready`) ولا ترفضها تلقائيًا! لذلك:
-- لكي تشمل المهلة الزمنية **الزمن الكلي** (الانتظار في الطابور + التنفيذ)، ضع **`TimeoutLayer` خارج `ConcurrencyLimitLayer`** (أو أضف **`LoadShedLayer`** خارج `ConcurrencyLimitLayer` لإسقاط الفائض فورًا برمز `503` بدل الانتظار في الطابور).
+**دور `BufferLayer` والنمطان الإنتاجيان المعتمدان:** تضع **`tower::buffer::BufferLayer`** صفًّا محدود السعة أمام مهمة خلفية فتُعيد `poll_ready` جاهزًا فور توفّر خانة في الصف، وتنقل انتظار تصريح `ConcurrencyLimitLayer` إلى داخل المستقبل العائد من `call`. وفق [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، نختار أحد نمطَين:
+- **انتظار محدود بمهلة (`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`):** يحسب `TimeoutLayer` زمن الانتظار في الصف وزمن التنفيذ معًا لأن `BufferLayer` نقلت انتظار التصريح إلى `call`.
+- **إسقاط فوري للحمل (`LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`):** تُسقط `LoadShedLayer` الفائض فورًا برمز `503` عند امتلاء التصاريح بلا طابور، بينما تحدّ `TimeoutLayer` الداخلية زمن تنفيذ الطلبات المقبولة فقط.
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
 use tonic::{body::BoxBody, codegen::http, server::NamedService, transport::{Error, Server}};
-use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, Service, ServiceBuilder};
+use tower::{
+    buffer::BufferLayer, limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, Service,
+    ServiceBuilder,
+};
 async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
     S: NamedService + Clone + Send + 'static
         + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
@@ -382,12 +386,13 @@ async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
     let layers = ServiceBuilder::new()
         .layer(tower_http::trace::TraceLayer::new_for_grpc())
         .layer(TimeoutLayer::new(Duration::from_secs(3)))
+        .layer(BufferLayer::new(128))
         .layer(ConcurrencyLimitLayer::new(64));
     Server::builder().layer(layers).add_service(svc).serve(addr).await
 }
 ```
 
-هذا الترتيب يحمي ثلاث خصائص معًا: يرى `TraceLayer` كل طلب حتى المنتهية مهلتها، ويحيط `TimeoutLayer` (`3` ثوانٍ) بـ `ConcurrencyLimitLayer(64)` فيحسب زمن الانتظار في طابور التصاريح ضمن المهلة الكلية، وتُطبَّق السلسلة حول خدمة `gRPC` كاملة عبر `Server::builder().layer(layers)`.
+يرى `TraceLayer` كل طلب حتى المنتهية مهلتها، وتفصل `BufferLayer::new(128)` بين `TimeoutLayer` و`ConcurrencyLimitLayer(64)` فيُحتسب زمن الصف ضمن مهلة `3` ثوانٍ؛ وللإسقاط الفوري بلا صف استبدلها بـ `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`.
 
 الآن وقد فهمنا كيف تلفّ الطبقاتُ الخدماتِ، هناك فخّ معماري شهير في `Axum` يقع فيه حتى المبرمجون ذوو الخبرة عند استخدام `ConcurrencyLimitLayer` — ولن تنساه أبدًا بمجرد أن ترى الرسمة التالية.
 
@@ -409,13 +414,15 @@ async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
   ==> طلب على /a وطلب على /b يمرّان معًا (2 > 1)!          ==> يمرّ طلب واحد فقط (1) مهما كان المسار!
 ```
 
-- **في الحالة الأولى (`router.layer(...)`):** يحصل `/a` على بوابة بسعة `1` و `/b` على بوابة منفصلة بسعة `1`، فيمرّ طلبان بالتوازي (`2 > 1`).
-- **في الحالة الثانية (على مستوى الخادم كاملًا):** تلفّ **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(TimeoutLayer::new(...)).layer(ConcurrencyLimitLayer::new(1)).service(router)` بحيث يقيّد الحدّ المسارين معًا وتُحسب مهلة الانتظار في الطابور أيضًا:
+- **في الحالة الأولى (`router.layer(...)`):** يحصل `/a` على بوابة بسعة `1` و`/b` على بوابة منفصلة بسعة `1`، فيمرّ طلبان بالتوازي (`2 > 1`).
+- **في الحالة الثانية (على مستوى الخادم كاملًا):** تلفّ **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(TimeoutLayer::new(...)).layer(BufferLayer::new(...)).layer(ConcurrencyLimitLayer::new(1)).service(router)` لتقييد المسارين معًا بمهلة تشمل الصف، أو عبر `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
 use {axum::{extract::Request, routing::get, Router}, std::time::Duration};
-use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder};
+use tower::{
+    buffer::BufferLayer, limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder,
+};
 async fn route_a() -> &'static str {
     "a"
 }
@@ -424,13 +431,15 @@ async fn route_b() -> &'static str {
 }
 fn build_server_wide_app() -> impl tower::Service<Request> {
     let router = Router::new().route("/a", get(route_a)).route("/b", get(route_b));
-    ServiceBuilder::new().layer(TimeoutLayer::new(Duration::from_secs(5)))
+    ServiceBuilder::new()
+        .layer(TimeoutLayer::new(Duration::from_secs(5)))
+        .layer(BufferLayer::new(128))
         .layer(ConcurrencyLimitLayer::new(1))
         .service(router)
 }
 ```
 
-تغليف `router` من الخارج عبر `ServiceBuilder::service(router)` يضع بوابة `ConcurrencyLimitLayer::new(1)` ومهلتها قبل التوجيه، فيخضع `/a` و`/b` لحدّ مشترك واحد بدل بوابة مستقلة لكل مسار.
+تغليف `router` من الخارج عبر `ServiceBuilder::service(router)` يفرض حدّ `ConcurrencyLimitLayer::new(1)` واحدًا على `/a` و`/b` معًا، وتضمن `BufferLayer::new(128)` أن يحسب `TimeoutLayer` زمن الانتظار في الصف والتنفيذ معًا.
 
 ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 
@@ -622,16 +631,12 @@ mod grpc_limits {
         max_total: usize,
     }
     pub const fn new(
-        max_frame: usize,
-        max_total: usize,
+        max_frame: usize, max_total: usize,
     ) -> Result<GrpcWebDecodeLimits, DecodeLimitError> {
         if max_frame == 0 || max_total == 0 || max_frame > 64 << 20 || max_total > 256 << 20 {
             return Err(DecodeLimitError::OutOfBounds);
         }
-        Ok(GrpcWebDecodeLimits {
-            max_frame,
-            max_total,
-        })
+        Ok(GrpcWebDecodeLimits { max_frame, max_total })
     }
     pub const fn limits(policy: &GrpcWebDecodeLimits) -> (usize, usize) {
         (policy.max_frame, policy.max_total)
@@ -655,7 +660,6 @@ enum DispatchError {
     UnimplementedMethod,
     Unauthenticated,
 }
-
 mod auth {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
@@ -668,12 +672,7 @@ mod auth {
         (token == "valid-jwt").then(|| AuthenticatedUser("alice".into()))
     }
 }
-
-fn dispatch(
-    path: &str,
-    auth_header: Option<&str>,
-    item_id: i64,
-) -> Result<String, DispatchError> {
+fn dispatch(path: &str, auth_header: Option<&str>, item_id: i64) -> Result<String, DispatchError> {
     if path != "/level05.Items/GetItem" {
         return Err(DispatchError::UnimplementedMethod);
     }
@@ -694,7 +693,7 @@ println!("{response}");
 - **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
 ---
 - ابدأ دائمًا بعقد **`.proto`** واضح أو هياكل **`prost::Message`** متوافقة مع إصدار `tonic` في مشروعك، واحجز أرقام الحقول المحذوفة بـ `reserved`.
-- توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و `tonic`؛ وضع **`TimeoutLayer` خارج `ConcurrencyLimitLayer`** مع تغليف **`Router` كاملًا من الخارج**.
+- توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و`tonic`؛ اختر **`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`** لتحديد مهلة الصف أو **`LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`** للإسقاط الفوري برمز `503`، مع تغليف **`Router` كاملًا من الخارج**.
 - راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لتفادي التغليف المزدوج وتأطير `gRPC-Web` وفرض حدّ المصادقة في `ItemsServer`.
 
 **المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic)، [`docs.rs/tonic-web`](https://docs.rs/tonic-web)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [`docs.rs/axum`](https://docs.rs/axum)، [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/)، [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)، [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **الدليل:** [دليل المستوى](./README.md)

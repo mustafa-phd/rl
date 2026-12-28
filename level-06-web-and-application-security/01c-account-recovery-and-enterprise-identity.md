@@ -488,7 +488,7 @@ enum VaultError {
     TheftDetected(u64),
 }
 
-fn ok_part(part: &str) -> bool {
+fn is_valid_cookie_part(part: &str) -> bool {
     !part.is_empty()
         && part
             .bytes()
@@ -512,7 +512,7 @@ impl DeviceTokenVault {
         selector: &str,
         validator: &str,
     ) -> Result<(), VaultError> {
-        if !ok_part(selector) || !ok_part(validator) {
+        if !is_valid_cookie_part(selector) || !is_valid_cookie_part(validator) {
             return Err(VaultError::InvalidInput);
         }
         if self.entries.contains_key(selector) {
@@ -524,13 +524,16 @@ impl DeviceTokenVault {
         Ok(())
     }
 
-    fn rot(
+    fn rotate_or_revoke(
         &mut self,
         selector: &str,
         current_validator: &str,
         next_validator: &str,
     ) -> Result<u64, VaultError> {
-        if !ok_part(selector) || !ok_part(current_validator) || !ok_part(next_validator) {
+        if !is_valid_cookie_part(selector)
+            || !is_valid_cookie_part(current_validator)
+            || !is_valid_cookie_part(next_validator)
+        {
             return Err(VaultError::InvalidInput);
         }
         let &(user_id, stored_digest) = self
@@ -552,15 +555,6 @@ impl DeviceTokenVault {
             record.1 = next_digest;
         }
         Ok(user_id)
-    }
-
-    fn rotate_or_revoke(
-        &mut self,
-        selector: &str,
-        current_validator: &str,
-        next_validator: &str,
-    ) -> Result<u64, VaultError> {
-        self.rot(selector, current_validator, next_validator)
     }
 }
 
