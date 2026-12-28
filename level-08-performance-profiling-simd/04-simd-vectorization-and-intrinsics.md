@@ -16,19 +16,21 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-    let a = [10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-    let b = [1i32; 10];
+    let lhs = [10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    let rhs = [1i32; 10];
     let mut out = [0i32; 10];
-    let (a_chunks, a_tail) = a.as_chunks::<8>();
-    let (b_chunks, b_tail) = b.as_chunks::<8>();
+    let (lhs_chunks, lhs_tail) = lhs.as_chunks::<8>();
+    let (rhs_chunks, rhs_tail) = rhs.as_chunks::<8>();
     let (out_chunks, out_tail) = out.as_chunks_mut::<8>();
-    for ((x, y), dst) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+    for ((left_block, right_block), dst_block) in
+        lhs_chunks.iter().zip(rhs_chunks).zip(out_chunks)
+    {
         for i in 0..8 {
-            dst[i] = x[i] + y[i];
+            dst_block[i] = left_block[i] + right_block[i];
         }
     }
-    for ((dst, &x), &y) in out_tail.iter_mut().zip(a_tail).zip(b_tail) {
-        *dst = x + y;
+    for ((dst, &left_val), &right_val) in out_tail.iter_mut().zip(lhs_tail).zip(rhs_tail) {
+        *dst = left_val + right_val;
     }
     println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
     // first4=[11, 21, 31, 41], tail=[91, 101]
@@ -80,22 +82,26 @@ fn main() {
 
 **المشكلة:** كيف نحسب الضرب النقطي (`Dot Product`) لشريحتين عشريتين `&[f32]` بأقصى سرعة SIMD دون كتابة سطر `unsafe` واحد ودون كسر دقة `IEEE-754`؟
 
-**التشبيه:** تخيّل **8 صناديق محاسبة متوازية** بدل صندوق واحد: تضع كل 8 أزواج متجاورة في الصناديق الثمانية معًا (`acc[0..8]`) دون انتظار بعضها، ثم تجمع حصيلة الصناديق الثمانية مرةً واحدة فقط في النهاية؛ ويتوقف التشبيه عند اختلاف طول الشريحتين، لذا نُقلّمهما أولًا إلى `n = a.len().min(b.len())` حتى تتطابق الكتل والذيل.
+**التشبيه:** تخيّل **8 صناديق محاسبة متوازية** بدل صندوق واحد: تضع كل 8 أزواج متجاورة في الصناديق الثمانية معًا (`acc[0..8]`) دون انتظار بعضها، ثم تجمع حصيلة الصناديق الثمانية مرةً واحدة فقط في النهاية؛ ويتوقف التشبيه عند اختلاف طول الشريحتين، لذا نُقلّمهما أولًا إلى `common_len = lhs.len().min(rhs.len())` حتى تتطابق الكتل والذيل.
 
 ```rust
 #![forbid(unsafe_code)]
 
-fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
+fn dot_product_auto_simd(lhs: &[f32], rhs: &[f32]) -> f32 {
+    let common_len = lhs.len().min(rhs.len());
     let mut acc = [0.0f32; 8];
-    let (a_chunks, a_tail) = a[..n].as_chunks::<8>();
-    let (b_chunks, b_tail) = b[..n].as_chunks::<8>();
-    for (x, y) in a_chunks.iter().zip(b_chunks) {
+    let (lhs_chunks, lhs_tail) = lhs[..common_len].as_chunks::<8>();
+    let (rhs_chunks, rhs_tail) = rhs[..common_len].as_chunks::<8>();
+    for (left_block, right_block) in lhs_chunks.iter().zip(rhs_chunks) {
         for i in 0..8 {
-            acc[i] += x[i] * y[i];
+            acc[i] += left_block[i] * right_block[i];
         }
     }
-    let tail_sum: f32 = a_tail.iter().zip(b_tail).map(|(x, y)| x * y).sum();
+    let tail_sum: f32 = lhs_tail
+        .iter()
+        .zip(rhs_tail)
+        .map(|(left_val, right_val)| left_val * right_val)
+        .sum();
     acc.into_iter().sum::<f32>() + tail_sum
 }
 
@@ -104,7 +110,7 @@ println!("dot={dot}");
 // dot=20
 ```
 
-يضمن التقليم إلى `n = a.len().min(b.len())` تطابق الكتل والذيل، وتكسر المجمّعات الثمانية `acc = [0.0f32; 8]` التبعية المتسلسلة للفاصلة العائمة ليولّد `LLVM` تعليمات `mulps`/`addps` افتراضيًا أو `vmulps`/`vaddps` مع `+avx2` (ولـ `vfmadd231ps` استبدلها بـ `x[i].mul_add(y[i], acc[i])` مع `+avx2,+fma`) قبل اختزال أفقي واحد في النهاية.
+يضمن التقليم إلى `common_len = lhs.len().min(rhs.len())` تطابق الكتل والذيل، وتكسر المجمّعات الثمانية `acc = [0.0f32; 8]` التبعية المتسلسلة للفاصلة العائمة ليولّد `LLVM` تعليمات `mulps`/`addps` افتراضيًا أو `vmulps`/`vaddps` مع `+avx2` (ولـ `vfmadd231ps` استبدلها بـ `left_block[i].mul_add(right_block[i], acc[i])` مع `+avx2,+fma`) قبل اختزال أفقي واحد في النهاية.
 
 ## 2. الطبقة الثانية: `std::simd` المحمول
 
@@ -121,8 +127,8 @@ println!("dot={dot}");
 #![feature(portable_simd)]
 use std::simd::f32x8;
 
-fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
-    (f32x8::from_array(a) + f32x8::from_array(b)).to_array()
+fn add_lanes(lhs: [f32; 8], rhs: [f32; 8]) -> [f32; 8] {
+    (f32x8::from_array(lhs) + f32x8::from_array(rhs)).to_array()
 }
 ```
 
@@ -188,27 +194,36 @@ pub fn sum4(token: Avx2Token, values: [i32; 4]) -> i32 {
 
 **المشكلة:** لماذا يسقط الذيل بصمت عند اختلاف أطوال الشرائح أمام `as_chunks::<8>()`، وكيف نتجنب دفع كلفة فحص العتاد داخل كل دورة؟
 
-**التشبيه:** رفع الفحص يشبه **بوابة تفتيش واحدة عند مدخل القاعة** تفحص دعم `AVX2` مرة واحدة للشريحة كلها بدل فحصه لكل 8 عناصر. أما تقليم الشرائح إلى `n = a.len().min(b.len()).min(out.len())` فيشبه **قصّ ثلاثة أشرطة إلى أقصر طول مشترك** قبل التقطيع؛ فلو كانت `a.len() == 10` و`b.len() == 16` بلا تقليم، لكان ذيل `b` فارغًا وأُسقط العنصران الأخيران من `a` بصمت، ويتوقف التشبيه عند مسار `aarch64` حيث `NEON` إلزامي ولا يحتاج فحصًا شرطيًا.
+**التشبيه:** رفع الفحص يشبه **بوابة تفتيش واحدة عند مدخل القاعة** تفحص دعم `AVX2` مرة واحدة للشريحة كلها بدل فحصه لكل 8 عناصر.
+
+أما تقليم الشرائح إلى `common_len = lhs.len().min(rhs.len()).min(out.len())` فيشبه **قصّ ثلاثة أشرطة إلى أقصر طول مشترك** قبل التقطيع؛ فلو كانت `lhs.len() == 10` و`rhs.len() == 16` بلا تقليم، لكان ذيل `rhs` فارغًا وأُسقط العنصران الأخيران من `lhs` بصمت، ويتوقف التشبيه عند مسار `aarch64` حيث `NEON` إلزامي.
 
 ```rust
-fn add_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    a.iter().zip(b).zip(out).for_each(|((&x, &y), d)| *d = x.wrapping_add(y));
+fn add_scalar(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
+    for ((&left_val, &right_val), dst) in lhs.iter().zip(rhs).zip(out) {
+        *dst = left_val.wrapping_add(right_val);
+    }
 }
-fn add_slices_hoisted(a: &[i32], b: &[i32], out: &mut [i32]) {
-    let n = a.len().min(b.len()).min(out.len());
+
+fn add_slices_hoisted(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
+    let common_len = lhs.len().min(rhs.len()).min(out.len());
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
-        return add_scalar(&a[..n], &b[..n], &mut out[..n]); // بوابة نواة AVX2 في الملحق
+        // بوابة نواة AVX2 الكاملة في الملحق
+        return add_scalar(&lhs[..common_len], &rhs[..common_len], &mut out[..common_len]);
     }
-    add_scalar(&a[..n], &b[..n], &mut out[..n]);
+    add_scalar(&lhs[..common_len], &rhs[..common_len], &mut out[..common_len]);
 }
+
 let mut out = [-1i32; 5];
 add_slices_hoisted(&[i32::MAX, 1, 2], &[1, 10, 20, 30], &mut out);
 println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
 // trimmed=[-2147483648, 11, 22], untouched=[-1, -1]
 ```
 
-يُوحّد التقليم `n = a.len().min(b.len()).min(out.len())` أطوال الشرائح الثلاث قبل أي تقطيع فلا يُسقط الذيل ولا يُمسّ ما بعد `n`، بينما يرفع `is_x86_feature_detected!("avx2")` فحص العتاد مرةً واحدة خارج الحلقة مع تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`). *(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
+يُوحّد التقليم `common_len = lhs.len().min(rhs.len()).min(out.len())` أطوال الشرائح الثلاث قبل أي تقطيع فلا يُسقط الذيل ولا يُمسّ ما بعد `common_len`، بينما يرفع `is_x86_feature_detected!("avx2")` فحص العتاد مرةً واحدة خارج الحلقة مع تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`).
+
+*(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
 
 > **تطبيق عملي قابل للتشغيل:** قارن بين التنفيذ القياسي المفرد (Scalar) و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
@@ -289,16 +304,16 @@ println!("chunks={}, remainder={remainder:?}", chunks.len());
 #![forbid(unsafe_code)]
 
 fn xor_slices_fast(dst: &mut [u8], mask: &[u8]) {
-    let n = dst.len().min(mask.len());
-    let (dst_chunks, dst_tail) = dst[..n].as_chunks_mut::<16>();
-    let (mask_chunks, mask_tail) = mask[..n].as_chunks::<16>();
+    let common_len = dst.len().min(mask.len());
+    let (dst_chunks, dst_tail) = dst[..common_len].as_chunks_mut::<16>();
+    let (mask_chunks, mask_tail) = mask[..common_len].as_chunks::<16>();
     for (dst_block, mask_block) in dst_chunks.iter_mut().zip(mask_chunks) {
         for i in 0..16 {
             dst_block[i] ^= mask_block[i];
         }
     }
-    for (d, m) in dst_tail.iter_mut().zip(mask_tail) {
-        *d ^= *m;
+    for (dst_byte, mask_byte) in dst_tail.iter_mut().zip(mask_tail) {
+        *dst_byte ^= *mask_byte;
     }
 }
 
@@ -307,7 +322,7 @@ xor_slices_fast(&mut buf, &[0xFFu8; 19]);
 assert_eq!(buf, [0x55u8; 19]);
 ```
 
-يزيل التقطيع الثابت `as_chunks::<16>()` بعد التقليم إلى `n` فحوصات الحدود داخل الحلقة ليولّد المحسّن تعليمات `SIMD` بعرض 16 بايت، بينما تعالج الحلقة الثانية البايتات الثلاثة المتبقية في الذيل فتُقلب جميع البايتات الـ `19` إلى `0x55`.
+يزيل التقطيع الثابت `as_chunks::<16>()` بعد التقليم إلى `common_len` فحوصات الحدود داخل الحلقة ليولّد المحسّن تعليمات `SIMD` بعرض 16 بايت، بينما تعالج الحلقة الثانية البايتات الثلاثة المتبقية في الذيل فتُقلب جميع البايتات الـ `19` إلى `0x55`.
 
 </details>
 
@@ -344,27 +359,30 @@ let _ = (io::summon(), io::load as unsafe fn(&[i32; 8]) -> _);
 ```rust
 #![forbid(unsafe_code)]
 
-fn add_chunks8(a: &[i32], b: &[i32], out: &mut [i32]) {
-    let n = a.len().min(b.len()).min(out.len());
-    let (a_chunks, a_tail) = a[..n].as_chunks::<8>();
-    let (b_chunks, b_tail) = b[..n].as_chunks::<8>();
-    let (out_chunks, out_tail) = out[..n].as_chunks_mut::<8>();
-    for ((x, y), dst) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+fn add_chunks8(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
+    let common_len = lhs.len().min(rhs.len()).min(out.len());
+    let (lhs_chunks, lhs_tail) = lhs[..common_len].as_chunks::<8>();
+    let (rhs_chunks, rhs_tail) = rhs[..common_len].as_chunks::<8>();
+    let (out_chunks, out_tail) = out[..common_len].as_chunks_mut::<8>();
+    for ((left_block, right_block), dst_block) in
+        lhs_chunks.iter().zip(rhs_chunks).zip(out_chunks)
+    {
         for i in 0..8 {
-            dst[i] = x[i].wrapping_add(y[i]);
+            dst_block[i] = left_block[i].wrapping_add(right_block[i]);
         }
     }
-    for ((&x, &y), dst) in a_tail.iter().zip(b_tail).zip(out_tail) {
-        *dst = x.wrapping_add(y);
+    for ((&left_val, &right_val), dst) in lhs_tail.iter().zip(rhs_tail).zip(out_tail) {
+        *dst = left_val.wrapping_add(right_val);
     }
 }
 
 let mut out = [-1i32; 16];
 add_chunks8(&[1; 10], &[2; 16], &mut out);
-assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
+assert_eq!(&out[..10], &[3; 10][..]);
+assert_eq!(&out[10..], &[-1; 6][..]);
 ```
 
-تعمل `add_chunks8` بالكامل تحت `#![forbid(unsafe_code)]` فتحدّث أول `10` عناصر فقط دون المساس بما بعد `n`، وفي النسخة المتجهة يُستبدل جسم الحلقة الداخلية بعمليات `AVX2` كما في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
+تعمل `add_chunks8` بالكامل تحت `#![forbid(unsafe_code)]` فتحدّث أول `10` عناصر فقط دون المساس بما بعد `common_len`، وفي النسخة المتجهة يُستبدل جسم الحلقة الداخلية بعمليات `AVX2` كما في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
 
 ### 1. مقارنة معمارية شاملة: `AVX2` مقابل `AVX-512` مقابل `NEON` مقابل `SVE/SVE2`
 

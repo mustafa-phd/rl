@@ -109,10 +109,10 @@ use std::cell::UnsafeCell;
 use std::thread;
 
 let cell = UnsafeCell::new(0);
-let r = &cell;
-thread::scope(|s| {
-    s.spawn(|| {
-        let _p = r.get(); // خطأ ترجمة E0277: `UnsafeCell<i32>` is not `Sync`
+let cell_ref = &cell;
+thread::scope(|scope| {
+    scope.spawn(|| {
+        let _ptr = cell_ref.get(); // خطأ ترجمة E0277: `UnsafeCell<i32>` is not `Sync`
     });
 });
 ```
@@ -331,20 +331,24 @@ println!("x={x}");
 
 ```rust
 use std::ptr;
+
 #[repr(C, packed)]
 struct Header {
     tag: u8,
     len: u32,
 }
-let mut h = Header { tag: 1, len: 100 };
-let p_mut: *mut u32 = &raw mut h.len;
-// SAFETY: `p_mut` يشير إلى `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة.
-unsafe { p_mut.write_unaligned(200); }
-let p_const: *const u32 = &raw const h.len;
-// SAFETY: `p_const` يشير إلى `h.len` المهيّأ؛ و`read_unaligned` لا يشترط محاذاة.
-let val = unsafe { ptr::read_unaligned(p_const) };
-let tag = h.tag;
-println!("tag={tag}, len={val}");
+
+let mut header = Header { tag: 1, len: 100 };
+let len_mut: *mut u32 = &raw mut header.len;
+// SAFETY: `len_mut` يشير إلى `header.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة.
+unsafe {
+    len_mut.write_unaligned(200);
+}
+let len_const: *const u32 = &raw const header.len;
+// SAFETY: `len_const` يشير إلى `header.len` المهيّأ؛ و`read_unaligned` لا يشترط محاذاة.
+let len_val = unsafe { ptr::read_unaligned(len_const) };
+let tag = header.tag;
+println!("tag={tag}, len={len_val}");
 ```
 
 <details>
@@ -378,7 +382,8 @@ impl RawPair {
 
 let mut pair = RawPair { a: 1, b: 9 };
 pair.swap_fields();
-assert_eq!((pair.a, pair.b), (9, 1));
+assert_eq!(pair.a, 9);
+assert_eq!(pair.b, 1);
 ```
 
 اشتقاق مؤشّر خام واحد `base` ثم أخذ عنوانَي الحقلين بـ `&raw mut` يمنع نشوء مرجعَي `&mut` مترادفَين متزامنَين، فتجتاز `std::ptr::swap` فحص `Miri` دون انتهاك الترادف.
@@ -401,28 +406,28 @@ assert_eq!((pair.a, pair.b), (9, 1));
 عند الترجمة بـ `rustc --emit=llvm-ir -O`، يرفق المترجم بمراجع الدالة التالية سمات عقدية صارمة:
 
 ```rust
-pub fn update_and_read(a: &mut u64, b: &u64) -> u64 {
-    *a = 42;
-    *b
+pub fn update_and_read(target: &mut u64, source: &u64) -> u64 {
+    *target = 42;
+    *source
 }
 
-let mut x = 1;
-let y = 2;
-assert_eq!(update_and_read(&mut x, &y), 2);
-assert_eq!(x, 42);
+let mut dst_value = 1;
+let src_value = 2;
+assert_eq!(update_and_read(&mut dst_value, &src_value), 2);
+assert_eq!(dst_value, 42);
 ```
 
-يضمن مدقّق الاستعارة عدم تداخل `a: &mut u64` مع `b: &u64`، وبناءً على هذا العقد يرفق المترجم سمة `noalias` بهما ليُجيز لمحسّن LLVM إعادة ترتيب القراءة والكتابة بحرّية.
+يضمن مدقّق الاستعارة عدم تداخل `target: &mut u64` مع `source: &u64`، وبناءً على هذا العقد يرفق المترجم سمة `noalias` بهما ليُجيز لمحسّن LLVM إعادة ترتيب القراءة والكتابة بحرّية.
 
 ويولّد لها **التمثيل الوسيط لمحرّك التحسين (`LLVM IR` — *Intermediate Representation*)** التالي حرفيًا:
 
 ```llvm
 define noundef i64 @update_and_read(
-    ptr noalias nofree noundef writeonly align 8 dereferenceable(8) %a,
-    ptr noalias nofree noundef readonly  align 8 dereferenceable(8) %b
+    ptr noalias nofree noundef writeonly align 8 dereferenceable(8) %target,
+    ptr noalias nofree noundef readonly  align 8 dereferenceable(8) %source
 ) {
-  store i64 42, ptr %a, align 8
-  %_0 = load i64, ptr %b, align 8, !noundef !5
+  store i64 42, ptr %target, align 8
+  %_0 = load i64, ptr %source, align 8, !noundef !5
   ret i64 %_0
 }
 ```
@@ -441,21 +446,29 @@ define noundef i64 @update_and_read(
 النوع ذو الإشارة الذاتية يحمل مؤشّرًا لحقل داخل نفسه؛ نقله بـ `mem::swap` يترك المؤشّر معلّقًا (**استخدام بعد التحرير — `UAF`**). إضافة **`PhantomPinned`** تُسقط سمة `Unpin` (`!Unpin`)، وإرجاع **`Pin<Rc<Self>>`** يمنع `DerefMut` (`&mut Self`) وإعادة وسم `Unique` الخاصة بـ `Box`:
 
 ```rust
-use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, UnsafeCell},
+    marker::PhantomPinned,
+    ptr::NonNull,
+    rc::Rc,
+};
 
 struct PinnedSensorFrame {
     samples: UnsafeCell<[i32; 4]>,
     peak_ptr: Cell<Option<NonNull<i32>>>,
     _pin: PhantomPinned,
 }
+
 let frame = Rc::pin(PinnedSensorFrame {
-    samples: UnsafeCell::new([12, 47, 31, 19]), peak_ptr: Cell::new(None), _pin: PhantomPinned,
+    samples: UnsafeCell::new([12, 47, 31, 19]),
+    peak_ptr: Cell::new(None),
+    _pin: PhantomPinned,
 });
 let raw = frame.as_ref().samples.get().cast::<i32>().wrapping_add(1);
 frame.as_ref().peak_ptr.set(NonNull::new(raw));
-let p = frame.as_ref().peak_ptr.get().expect("initialized");
+let peak = frame.as_ref().peak_ptr.get().expect("initialized");
 // SAFETY: `frame` مثبّت داخل `Pin<Rc<Self>>` بلا `&mut Self` منذ التثبيت.
-assert_eq!(unsafe { *p.as_ptr() }, 47);
+assert_eq!(unsafe { *peak.as_ptr() }, 47);
 ```
 
 التثبيت عبر `Rc::pin` مع `_pin: PhantomPinned` يمنع تحريك `PinnedSensorFrame` أو استخراج `&mut Self` بعد اشتقاق `raw` من `samples.get()`، فيظل `peak_ptr` صالحًا طوال عمر الكائن.
@@ -555,39 +568,66 @@ let recovered_tag = tr.0.as_ptr().addr() & mask;
 let clean = tr.0.as_ptr().map_addr(|a| a & !mask);
 // SAFETY: بُني من `&val` الحيّ واستُعيد العنوان المحاذى مع Provenance.
 let target: &u64 = unsafe { &*clean };
-assert_eq!((recovered_tag, *target), (5, 42));
+assert_eq!(recovered_tag, 5);
+assert_eq!(*target, 42);
 ```
 
 يدمج `map_addr(|a| a | tag)` الوسم في بتّات المحاذاة الدنيا بلا `unsafe`، ثم يمسحه `map_addr(|a| a & !mask)` مع حفظ `Provenance` لاستعادة `&u64` بأمان تام.
 
 *(التنفيذ الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).*
 
-ولإتاحة النقل والمشاركة عبر الخيوط بأمان، نُعيد `Send` و`Sync` بشرط `T: Sync` فقط (تطابقًا مع `&'a T`) ونختبره داخل `thread::scope`:
+ولإتاحة النقل والمشاركة عبر الخيوط بأمان، نُغلف `SharedTag<'a, T>` داخل وحدة خاصة (`mod tagged`) بحقول خاصة ومُنشئ آمن يفحص حدود الوسم (`tag <= align_of::<T>() - 1`)، تمامًا كما فعلنا مع `SharedView<'a, T>`، ثم نُعيد `Send` و`Sync` بشرط `T: Sync` فقط ونختبره داخل `thread::scope`:
 
 ```rust
-use std::{marker::PhantomData, ptr::NonNull, thread};
+mod tagged {
+    use std::{marker::PhantomData, mem::align_of, ptr::NonNull};
 
-#[derive(Clone, Copy)]
-struct SharedTag<'a, T>(NonNull<T>, PhantomData<&'a T>);
+    #[derive(Clone, Copy)]
+    pub struct SharedTag<'a, T> {
+        ptr: NonNull<T>,
+        _marker: PhantomData<&'a T>,
+    }
 
-// SAFETY: يطابق `&'a T` (قراءة مشتركة مقيّدة بـ `'a`) فالنقل آمن عند `T: Sync`.
-unsafe impl<T: Sync> Send for SharedTag<'_, T> {}
-// SAFETY: مشاركة `&SharedTag` لا تمنح إلا قراءة مشتركة `&T` بلا تعديل.
-unsafe impl<T: Sync> Sync for SharedTag<'_, T> {}
+    // SAFETY: لا يُنشأ `SharedTag<'a, T>` إلا من `&'a T` عبر `new` مع وسم داخل بتّات المحاذاة،
+    // لذا يطابق دلالة `&'a T` ويكون نقله آمنًا عبر الخيوط عند `T: Sync`.
+    unsafe impl<T: Sync> Send for SharedTag<'_, T> {}
+    // SAFETY: مشاركة `&SharedTag` لا تمنح إلا قراءة مشتركة `&'a T` ووسمًا ثابتًا بلا تعديل.
+    unsafe impl<T: Sync> Sync for SharedTag<'_, T> {}
 
-let extract_tag = |tagged: SharedTag<'_, u64>| tagged.0.as_ptr().addr() & 7;
-let val = 42u64;
-let tagged = SharedTag(NonNull::from(&val).map_addr(|a| a | 0b101), PhantomData);
-let (sent_tag, shared_tag) = thread::scope(|s| {
-    let sent = s.spawn(move || extract_tag(tagged)).join().unwrap();
-    let shared = s.spawn(|| extract_tag(tagged)).join().unwrap();
+    impl<'a, T> SharedTag<'a, T> {
+        pub fn new(value: &'a T, tag: usize) -> Option<Self> {
+            let mask = align_of::<T>() - 1;
+            if tag > mask {
+                return None;
+            }
+            let ptr = NonNull::from(value).map_addr(|addr| addr | tag);
+            Some(Self {
+                ptr,
+                _marker: PhantomData,
+            })
+        }
+
+        pub fn tag(&self) -> usize {
+            self.ptr.as_ptr().addr() & (align_of::<T>() - 1)
+        }
+    }
+}
+
+use std::thread;
+use tagged::SharedTag;
+
+let value = 42u64;
+let tagged = SharedTag::new(&value, 0b101).expect("tag fits in u64 alignment bits");
+let (sent_tag, shared_tag) = thread::scope(|scope| {
+    let sent = scope.spawn(move || tagged.tag()).join().unwrap();
+    let shared = scope.spawn(|| tagged.tag()).join().unwrap();
     (sent, shared)
 });
 println!("send_tag={sent_tag}, sync_tag={shared_tag}");
 // send_tag=5, sync_tag=5
 ```
 
-لأن `SharedTag<'a, T>` لا يمنح إلا قراءة مشتركة `&'a T` ووسمًا ثابتًا، يكفي قيد `T: Sync` لكلٍّ من `Send` و`Sync`، وتؤكّد `thread::scope` سلامة النقل والمشاركة معًا للوسم `0b101`.
+عزل `SharedTag<'a, T>` داخل `mod tagged` بحقول خاصة يحفظ حدّ السلامة في Rust: يستحيل على أي شيفرة آمنة خارج الوحدة تزوير مؤشّر معلَّق أو وسم يفسد عنوان المؤشّر، فتبقى التزامات `unsafe impl Send`/`Sync` صحيحةً فعليًا عند `T: Sync`، وتؤكّد `thread::scope` سلامة النقل والمشاركة معًا للوسم `0b101`.
 
 ---
 

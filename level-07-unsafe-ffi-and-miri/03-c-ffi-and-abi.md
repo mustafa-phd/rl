@@ -406,27 +406,40 @@ impl TryFrom<std::ffi::c_int> for CodecMode {
 ```rust,lib
 use std::{mem::size_of, slice};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceBoundaryError {
+    NullPointer,
+    UnalignedPointer,
+    LengthOverflow,
+}
+
 /// # Safety: عند `count > 0` يشير `ptr` لـ `count` عنصر `u16` ثابت طوال `callback`.
 pub unsafe fn with_c_u16_samples<R>(
     ptr: *const u16,
     count: usize,
     callback: impl for<'a> FnOnce(&'a [u16]) -> R,
-) -> Result<R, &'static str> {
+) -> Result<R, SliceBoundaryError> {
     if count == 0 {
         return Ok(callback(&[]));
+    }
+    if ptr.is_null() {
+        return Err(SliceBoundaryError::NullPointer);
+    }
+    if !ptr.is_aligned() {
+        return Err(SliceBoundaryError::UnalignedPointer);
     }
     let valid_len = count
         .checked_mul(size_of::<u16>())
         .is_some_and(|bytes| bytes <= isize::MAX as usize);
-    if ptr.is_null() || !ptr.is_aligned() || !valid_len {
-        return Err("invalid-slice");
+    if !valid_len {
+        return Err(SliceBoundaryError::LengthOverflow);
     }
     // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `callback`.
     Ok(callback(unsafe { slice::from_raw_parts(ptr, count) }))
 }
 ```
 
-اعتراض `count == 0` أولًا يمنع تمرير `NULL` إلى `slice::from_raw_parts`، بينما يحصر الإغلاق `for<'a>` عمر الشريحة داخل `callback` فيرفض المترجم تهريبها إلى الخارج.
+اعتراض `count == 0` أولًا يمنع تمرير `NULL` إلى `slice::from_raw_parts`، وتفصل متغيّرات `SliceBoundaryError` بوضوح بين المؤشّر الصفري (`NullPointer`) وسوء المحاذاة (`UnalignedPointer`) وفيضان الحجم (`LengthOverflow`)، بينما يحصر الإغلاق `for<'a>` عمر الشريحة داخل `callback` فيرفض المترجم تهريبها إلى الخارج.
 
 4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.

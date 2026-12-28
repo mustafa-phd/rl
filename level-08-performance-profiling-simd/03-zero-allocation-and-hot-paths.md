@@ -461,17 +461,19 @@ assert_eq!(sum_u64_ilp4(&data), 5050);
 
 ```rust,lib
 use std::fmt::{self, Write};
+
 pub struct StackBuf<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
+
 impl<const N: usize> Write for StackBuf<N> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        if self.len + s.len() > N {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.len + text.len() > N {
             return Err(fmt::Error);
         }
-        self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
-        self.len += s.len();
+        self.buf[self.len..self.len + text.len()].copy_from_slice(text.as_bytes());
+        self.len += text.len();
         Ok(())
     }
 }
@@ -529,48 +531,90 @@ println!("a={a}, b={b}");
 
 قبول `&mut [MaybeUninit<u8>]` فقط يرفض تمرير أي مؤشر خام مثل `NonNull::dangling()` وقت الترجمة (`E0308`) ويربط عمر `&mut T` و`rest` بعمر `buf`، بينما تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل فتظل `a` و`b` حيّتين معًا بسلامة تامة تحت `Miri`، ويمنع `T: Copy` تسريب الهدّامات.
 
-وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
+وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل وحدة خاصة (`mod owned_arena`) بحقول خاصة تفرض ثوابته داخليًا: تعالج حالة السعة الصفرية (`bytes == 0`) عبر `NonNull::dangling()` دون استدعاء `std::alloc::alloc` (إذ إن تخصيص `0` بايت عبر `alloc` يسبّب سلوكًا غير معرّف `UB` فوريًا).
+
+كما تحمي `Drop` بشرط `self.cap > 0` قبل `dealloc` مع `reset(&mut self)` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
 
 ```rust
-use std::{
-    alloc::{Layout, alloc, dealloc},
-    cell::Cell,
-    ptr::NonNull,
-};
+mod owned_arena {
+    use std::{
+        alloc::{Layout, alloc, dealloc, handle_alloc_error},
+        cell::Cell,
+        ptr::NonNull,
+    };
 
-struct OwnedArena {
-    ptr: NonNull<u8>,
-    layout: Layout,
-    cursor: Cell<usize>,
-}
-
-impl OwnedArena {
-    fn with_capacity(bytes: usize) -> Self {
-        let layout = Layout::array::<u8>(bytes).expect("valid arena layout");
-        // SAFETY: `bytes > 0` ومحاذاة `u8` (`1`) صالحة لـ `std::alloc::alloc`.
-        let ptr = NonNull::new(unsafe { alloc(layout) }).expect("arena allocation failed");
-        Self { ptr, layout, cursor: Cell::new(0) }
+    pub struct OwnedArena {
+        ptr: NonNull<u8>,
+        cap: usize,
+        cursor: Cell<usize>,
     }
 
-    fn reset(&mut self) {
-        *self.cursor.get_mut() = 0;
+    impl OwnedArena {
+        pub fn with_capacity(bytes: usize) -> Self {
+            if bytes == 0 {
+                return Self {
+                    ptr: NonNull::dangling(),
+                    cap: 0,
+                    cursor: Cell::new(0),
+                };
+            }
+            let layout = Layout::array::<u8>(bytes).expect("valid arena layout");
+            // SAFETY: `bytes > 0` وبالتالي `layout.size() > 0` ومحاذاة `u8` (`1`) صالحة لـ `alloc`.
+            let raw = unsafe { alloc(layout) };
+            let Some(ptr) = NonNull::new(raw) else {
+                handle_alloc_error(layout);
+            };
+            Self {
+                ptr,
+                cap: bytes,
+                cursor: Cell::new(0),
+            }
+        }
+
+        pub fn used(&self) -> usize {
+            self.cursor.get()
+        }
+
+        pub fn reserve_bytes(&self, len: usize) -> Option<usize> {
+            let start = self.cursor.get();
+            let end = start.checked_add(len)?;
+            if end > self.cap {
+                return None;
+            }
+            self.cursor.set(end);
+            Some(start)
+        }
+
+        pub fn reset(&mut self) {
+            *self.cursor.get_mut() = 0;
+        }
+    }
+
+    impl Drop for OwnedArena {
+        fn drop(&mut self) {
+            if self.cap == 0 {
+                return;
+            }
+            let layout = Layout::array::<u8>(self.cap).expect("stored capacity is valid");
+            // SAFETY: `self.cap > 0`، و`self.ptr` حُجز بنفس `layout`، ولا توجد مراجع حيّة.
+            unsafe { dealloc(self.ptr.as_ptr(), layout) };
+        }
     }
 }
 
-impl Drop for OwnedArena {
-    fn drop(&mut self) {
-        // SAFETY: `self.ptr` حُجز بنفس `self.layout` ولا توجد أي مراجع حيّة بعد `&mut self`.
-        unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
-    }
-}
+use owned_arena::OwnedArena;
+
+let empty_arena = OwnedArena::with_capacity(0);
+assert_eq!(empty_arena.used(), 0);
 
 let mut arena = OwnedArena::with_capacity(64);
-arena.cursor.set(24);
+assert_eq!(arena.reserve_bytes(24), Some(0));
+assert_eq!(arena.used(), 24);
 arena.reset();
-assert_eq!(arena.cursor.get(), 0);
+assert_eq!(arena.used(), 0);
 ```
 
-تجمع `OwnedArena` ضمانَي السلامة معًا: يشترط `reset(&mut self)` مرجعًا حصريًا فيمنع مدقّق الاستعارة تصفير `cursor` ما دامت أي مراجع مخصّصة حيّة، وعند خروج `arena` من النطاق يُحرر `Drop` الكتلة عبر `dealloc` بنفس `ptr` و`layout` تلقائيًا دون تسريب.
+تجمع `OwnedArena` داخل `mod owned_arena` ثلاثة ضمانات سلامة معًا: إخفاء `ptr` و`cap` و`cursor` يمنع أي شيفرة آمنة من تزوير المؤشّر أو تجاوز السعة، وفحص `bytes == 0` يعيد `NonNull::dangling()` ويتخطّى `alloc` و`dealloc` لمنع السلوك غير المعرّف عند السعة الصفرية، ويشترط `reset(&mut self)` مرجعًا حصريًا فيمنع تصفير المؤشّر ما دامت أي مراجع مخصّصة حيّة.
 
 ---
 

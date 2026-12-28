@@ -65,25 +65,28 @@ assert_eq!(wrong, 256, "from_ne_bytes قرأ {wrong} بدل 256 بسبب اخت�
 **التشبيه:** فكّر في `Cursor<'a>` كـ **إصبع يمرّ على سطر كتاب**: يمكنك الإشارة بإصبعك إلى الكلمة الثانية بينما لا تزال تقتبس الكلمة الأولى لأن كلتيهما موجودتان في الصفحة نفسها (`'a`) لا في إصبعك (`&mut self`)؛ ويتوقف التشبيه عند تعديل الصفحة نفسها أثناء القراءة.
 
 ```rust
-struct Cursor<'a> { buf: &'a [u8] }
+struct Cursor<'a> {
+    buf: &'a [u8],
+}
 
 impl<'a> Cursor<'a> {
-    fn take_bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, tail) = self.buf.split_at_checked(n)?;
+    fn take_bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.buf.split_at_checked(count)?;
         self.buf = tail;
         Some(head)
     }
 }
 
 let raw = [0x01, 0x02, 0x03, 0x04];
-let mut cur = Cursor { buf: &raw };
-let Some(first) = cur.take_bytes(2) else {
+let mut cursor = Cursor { buf: &raw };
+let Some(first) = cursor.take_bytes(2) else {
     return;
 };
-let Some(second) = cur.take_bytes(2) else {
+let Some(second) = cursor.take_bytes(2) else {
     return;
 };
-assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
+assert_eq!(first, &[0x01, 0x02][..]);
+assert_eq!(second, &[0x03, 0x04][..]);
 ```
 
 **لماذا لا يتعارض `first` مع الاستدعاء الثاني؟** لأن `take_bytes` تستعير `&mut self` بعمر قصير ينتهي فور العودة لكنها تعيد شريحة بعمر المخزن الأصلي `'a`؛ فيسمح مدقّق الاستعارة بالاحتفاظ بـ `first` واستخراج `second` دون تعارض.
@@ -133,17 +136,34 @@ Receive Buffer (&'a [u8]):
 **التشبيه:** الأمر يشبه **بوّابة جمارك تفحص جواز السفر ووزن الحقيبة قبل فتحها**: إن كان الجواز منتهيًا أو الوزن يتجاوز السقف، تُرفَض الحقيبة فورًا دون هدر وقت أو ذاكرة؛ ويتوقف التشبيه عند تيارات `TCP` الجزئية التي تحتاج تخزينًا مؤقتًا حتى تكتمل الترويسة.
 
 ```rust
-fn parse_frame(input: &[u8]) -> Result<(u8, u8, &[u8], &[u8]), &'static str> {
-    let (header, rest) = input.split_at_checked(4).ok_or("truncated header")?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PacketParseError {
+    HeaderShort,
+    BadVersion,
+    ReservedFlags,
+    PayloadOverLimit,
+    PayloadShort,
+}
+
+fn parse_frame(input: &[u8]) -> Result<(u8, u8, &[u8], &[u8]), PacketParseError> {
+    let (header, rest) = input
+        .split_at_checked(4)
+        .ok_or(PacketParseError::HeaderShort)?;
     let version = header[0];
     let flags = header[1];
     let payload_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
-    if version != 1 || (flags & !0x0F) != 0 || payload_len > 1024 {
-        return Err("invalid header or payload too large");
+    if version != 1 {
+        return Err(PacketParseError::BadVersion);
+    }
+    if (flags & !0x0F) != 0 {
+        return Err(PacketParseError::ReservedFlags);
+    }
+    if payload_len > 1024 {
+        return Err(PacketParseError::PayloadOverLimit);
     }
     let (payload, remaining) = rest
         .split_at_checked(payload_len)
-        .ok_or("truncated payload")?;
+        .ok_or(PacketParseError::PayloadShort)?;
     Ok((version, flags, payload, remaining))
 }
 
@@ -151,12 +171,17 @@ let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
 let Ok((version, flags, payload, remaining)) = parse_frame(&raw) else {
     return;
 };
-assert_eq!((version, flags, payload, remaining), (1, 4, &b"ok!"[..], &[0xFF][..]));
+assert_eq!(version, 1);
+assert_eq!(flags, 4);
+assert_eq!(payload, &b"ok!"[..]);
+assert_eq!(remaining, &[0xFF][..]);
 println!("version={version} flags={flags} payload={payload:?} remaining={remaining:X?}");
 // version=1 flags=4 payload=[111, 107, 33] remaining=[FF]
 ```
 
-**لماذا يحمي هذا الترتيب ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي خطأ بترٍ موحّد لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`version == 1`) والأعلام المحجوزة وسقف `1024` بايتًا قبل اقتطاع الحمولة والبايتات المتبقية بلا نسخ. راجع التصميم الكامل لـ `FrameHeader` ذي الحقول الخاصة في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
+**لماذا يحمي هذا الترتيب وتعداد `PacketParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `PacketParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`version == 1`) والأعلام المحجوزة وسقف `1024` بايتًا بحراس مستقلين قبل اقتطاع الحمولة والبايتات المتبقية بلا نسخ.
+
+وللاطلاع على تصميم `FrameHeader` الإنتاجي ذي الحقول الخاصة في المثال المرجعي، راجع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
 
 ### خطأ قريب (Near-Miss): إرجاع شريحة من مصفوفة محلية
 
@@ -467,28 +492,49 @@ assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع 
 ```rust
 // [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
 use bytes::{Buf, Bytes, BytesMut};
-fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>, &'static str> {
-    let Some(hdr) = buf.get(..4) else { return Ok(None); };
-    let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
-    if hdr[0] != 1 || (hdr[1] & !0x0F) != 0 || len > max {
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroCopyFrameError {
+    UnsupportedVersion,
+    InvalidFlags,
+    PayloadTooLarge,
+}
+
+pub fn try_decode_zero_copy(
+    buf: &mut BytesMut,
+    max_payload: usize,
+) -> Result<Option<Bytes>, ZeroCopyFrameError> {
+    let Some(header) = buf.get(..4) else {
+        return Ok(None);
+    };
+    let payload_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    if header[0] != 1 {
         buf.clear();
-        return Err("invalid header or payload too large");
+        return Err(ZeroCopyFrameError::UnsupportedVersion);
     }
-    if buf.len() < 4 + len {
+    if (header[1] & !0x0F) != 0 {
+        buf.clear();
+        return Err(ZeroCopyFrameError::InvalidFlags);
+    }
+    if payload_len > max_payload {
+        buf.clear();
+        return Err(ZeroCopyFrameError::PayloadTooLarge);
+    }
+    if buf.len() < 4 + payload_len {
         return Ok(None);
     }
     buf.advance(4); // O(1): تخطّي الترويسة بلا memmove
-    Ok(Some(buf.split_to(len).freeze()))
+    Ok(Some(buf.split_to(payload_len).freeze()))
 }
 ```
 
-**كيف يضمن `BytesMut` الإغلاق الآمن والأداء معًا؟** يعيد المفكّك `Ok(None)` عند عدم اكتمال الإطار، ويفرّغ المخزن بـ `buf.clear()` فور أي مخالفة (`Fail-Closed`)، بينما تقتطع `advance(4)` و`split_to(len).freeze()` شريحة `Bytes` مملوكة بزمن $O(1)$ بلا نسخ.
+**كيف يضمن `BytesMut` الإغلاق الآمن والأداء معًا؟** يعيد المفكّك `Ok(None)` عند عدم اكتمال الإطار، ويفرّغ المخزن بـ `buf.clear()` فور أي مخالفة (`Fail-Closed`) مع متغيّر خطأ محدّد من `ZeroCopyFrameError`، بينما تقتطع `advance(4)` و`split_to(payload_len).freeze()` شريحة `Bytes` مملوكة بزمن $O(1)$ بلا نسخ.
 
 ### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`DecoderState::Poisoned`)، وصدّ `EmptyFrameFlood`
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (إصدار غير مدعوم، أعلام محجوزة غير صالحة، حمولة تتجاوز السقف، أو تجاوز `8` إطارات فارغة متتالية)، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `DecodeError::Poisoned` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (بينما يكتفي مثال `finish` المبسّط أدناه بإرجاع `Err("poisoned")`).
+وبعد أي خطأ قاتل (إصدار غير مدعوم، أعلام محجوزة غير صالحة، حمولة تتجاوز السقف، أو تجاوز `8` إطارات فارغة متتالية)، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة عبر `Err(DecodeError::Poisoned)` سواء في `validate_header` أو `finish`.
 
 لتمثيل آلة الحالة هذه في وحدة واحدة متماسكة، يجمع `FrameDecoder` المخزن التراكمي وحالة التسمّم وعدّاد الإطارات الفارغة المتتالية؛ فأي خطأ قاتل في الترويسة أو فيضان الإطارات الفارغة أو البتر عند نهاية التدفق يفرّغ المخزن ويغلق الآلة نهائيًا.
 
@@ -502,6 +548,16 @@ const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 8;
 pub enum DecoderState {
     ReadingHeader,
     Poisoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    Poisoned,
+    UnsupportedVersion,
+    ReservedFlagsSet,
+    PayloadTooLarge,
+    EmptyFrameFlood,
+    TruncatedAtEof,
 }
 
 pub struct FrameDecoder {
@@ -521,33 +577,33 @@ impl FrameDecoder {
         }
     }
 
-    fn poison(&mut self, err: &'static str) -> &'static str {
+    fn poison(&mut self, error: DecodeError) -> DecodeError {
         self.buf.clear();
         self.pos = 0;
         self.state = DecoderState::Poisoned;
-        err
+        error
     }
 
-    pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, &'static str> {
+    pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, DecodeError> {
         if self.state == DecoderState::Poisoned {
-            return Err("decoder is poisoned");
+            return Err(DecodeError::Poisoned);
         }
         let version = header[0];
         let flags = header[1];
         let payload_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
         if version != 1 {
-            return Err(self.poison("unsupported protocol version"));
+            return Err(self.poison(DecodeError::UnsupportedVersion));
         }
         if (flags & !0x0F) != 0 {
-            return Err(self.poison("reserved header flags set"));
+            return Err(self.poison(DecodeError::ReservedFlagsSet));
         }
         if payload_len > MAX_PAYLOAD {
-            return Err(self.poison("payload exceeds maximum limit"));
+            return Err(self.poison(DecodeError::PayloadTooLarge));
         }
         if payload_len == 0 {
             self.empty_run += 1;
             if self.empty_run > MAX_CONSECUTIVE_EMPTY_FRAMES {
-                return Err(self.poison("consecutive empty frame flood"));
+                return Err(self.poison(DecodeError::EmptyFrameFlood));
             }
         } else {
             self.empty_run = 0;
@@ -555,14 +611,14 @@ impl FrameDecoder {
         Ok(payload_len)
     }
 
-    pub fn finish(&mut self) -> Result<(), &'static str> {
+    pub fn finish(&mut self) -> Result<(), DecodeError> {
         if self.state == DecoderState::Poisoned {
-            return Err("decoder is poisoned");
+            return Err(DecodeError::Poisoned);
         }
         if self.pos == self.buf.len() {
             return Ok(());
         }
-        Err(self.poison("truncated frame at end of stream"))
+        Err(self.poison(DecodeError::TruncatedAtEof))
     }
 }
 ```

@@ -7,7 +7,7 @@
 > - **دفاعات الذاكرة و `Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 > - **داخليات وحدة الأمن العتادية (`HSM` — Hardware Security Module) ووحدة النظام الأساسي الموثوق (`TPM 2.0`) ومعيار `PKCS#11`:** مرجعها القياسي في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-**خريطة الدرس:** جولة `AEAD` في 14 سطرًا ← القنوات الجانبية والمقارنة ثابتة الزمن (`subtle`) ← تصفير الأسرار (`zeroize`) ← القناع ثابت الزمن ← تصفير `Drop` وحجب `Debug` ← هندسة `AEAD` وربط البيانات المرتبطة (`AAD`) ← رياضيات `Nonce` وحدّ عيد الميلاد ← اشتقاق المفاتيح `HKDF` والسرية الأمامية (`PFS`) ← حدّ الثقة العتادي والتشفير المغلَّف ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** جولة التشفير المصادَق (`AEAD`) ← القنوات الجانبية والمقارنة ثابتة الزمن (`subtle`) ← تصفير الأسرار (`zeroize`) ← القناع ثابت الزمن ← تصفير `Drop` وحجب `Debug` ← هندسة `AEAD` وربط البيانات المرتبطة (`AAD`) ← رياضيات `Nonce` وحدّ عيد الميلاد ← اشتقاق المفاتيح `HKDF` والسرية الأمامية (`PFS`) ← حدّ الثقة العتادي والتشفير المغلَّف ← ملحق التحصين الإنتاجي الاختياري.
 
 ## برنامجك الأول: جولة ختم وفتح تشفير مصادَق (`AEAD`) ورفض التلاعب
 
@@ -19,22 +19,33 @@
 // [خارجي: يتطلب حزمة aes-gcm = "0.11"]
 use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit, Payload}};
 
-fn main() -> Result<(), &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AeadDemoError {
+    SealFailed,
+    OpenFailed,
+}
+
+fn main() -> Result<(), AeadDemoError> {
     let cipher = Aes256Gcm::new(&[0x42u8; 32].into()); // في الإنتاج: OsRng + Zeroizing
     let nonce = Nonce::from([0x24u8; 12]);
-    let aad = b"v1|c2s|seq=1";
-    let mut ct = cipher.encrypt(&nonce, Payload { msg: b"pay:500", aad }).map_err(|_| "seal")?;
-    let pt = cipher.decrypt(&nonce, Payload { msg: &ct, aad }).map_err(|_| "open")?;
-    println!("sealed_len={} opened={}", ct.len(), String::from_utf8_lossy(&pt));
+    let associated_data = b"v1|c2s|seq=1";
+    let mut ciphertext = cipher
+        .encrypt(&nonce, Payload { msg: b"pay:500", aad: associated_data })
+        .map_err(|_| AeadDemoError::SealFailed)?;
+    let plaintext = cipher
+        .decrypt(&nonce, Payload { msg: &ciphertext, aad: associated_data })
+        .map_err(|_| AeadDemoError::OpenFailed)?;
+    println!("sealed_len={} opened={}", ciphertext.len(), String::from_utf8_lossy(&plaintext));
     // sealed_len=23 opened=pay:500
-    ct[0] ^= 0x01; // قلب بت واحد في النص المشفّر
-    println!("tampered_rejected={}", cipher.decrypt(&nonce, Payload { msg: &ct, aad }).is_err());
+    ciphertext[0] ^= 0x01; // قلب بت واحد في النص المشفّر
+    let tampered = cipher.decrypt(&nonce, Payload { msg: &ciphertext, aad: associated_data });
+    println!("tampered_rejected={}", tampered.is_err());
     // tampered_rejected=true
     Ok(())
 }
 ```
 
-**لماذا ينهار فكّ التشفير عند قلب بتّ واحد؟** يضيف `AES-256-GCM` وسم مصادقة (`16` بايتًا) يربط النص المشفّر بـ `Nonce` و`AAD`، فتتحقّق `decrypt` من الوسم أولًا وترفض `ct[0] ^= 0x01` قبل تسليم أي بايت واضح.
+**لماذا ينهار فكّ التشفير عند قلب بتّ واحد؟** يضيف `AES-256-GCM` وسم مصادقة (`16` بايتًا) يربط النص المشفّر `ciphertext` بالرقم الفريد `nonce` والبيانات المرتبطة `associated_data`، فتتحقّق `decrypt` من الوسم أولًا وترفض `ciphertext[0] ^= 0x01` قبل تسليم أي بايت واضح.
 
 ## 1. هجمات القنوات الجانبية والمقارنة ثابتة الزمن عبر `subtle`
 
@@ -46,20 +57,21 @@ fn main() -> Result<(), &'static str> {
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
-pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, &'static str> {
-    let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
-    let picked = u8::conditional_select(&0u8, &1u8, eq); // اختيار بلا تفرّع شرطي
-    if bool::from(eq) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacError { Mismatch }
+
+pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, MacError> {
+    let is_equal: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
+    let picked = u8::conditional_select(&0u8, &1u8, is_equal); // اختيار بلا تفرّع شرطي
+    if bool::from(is_equal) {
         Ok(picked)
     } else {
-        Err("mac mismatch")
+        Err(MacError::Mismatch)
     }
 }
 ```
 
 **لماذا نؤجّل التحويل إلى `bool` حتى الحدّ النهائي؟** تقارن `ct_eq` البايتات الـ `32` كافةً وتعيد `subtle::Choice` لمنع بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) من توليد تفرّع شرطي يسرّب التوقيت، وتختار `conditional_select` بعمليات بتّية بحتة قبل التحويل بـ `bool::from(eq)`.
-
----
 
 ## 2. تصفير الأسرار حتميًا عبر `zeroize`
 
@@ -83,8 +95,6 @@ pub fn zeroize_demo() -> (usize, usize) {
 
 **كيف تضمن `zeroize` مسح المكدس والكومة معًا؟** يولّد `#[derive(Zeroize, ZeroizeOnDrop)]` دالة `Drop` لمسح `EphemeralSeed`، ويمسح `Zeroizing` كامل السعة (`0..capacity`) باستخدام `ptr::write_volatile` وحاجز `compiler_fence` ضد حذف الكتابة الميتة.
 
----
-
 ## 3. بناء القناع ثابت الزمن من المبادئ الأولى
 
 **المشكلة:** كيف تكتب عملية اختيار أو مقارنة بلا أي جملة `if` يمكن لمحسّن المترجم أو متنبّئ التفرّع (`Branch Predictor`) استغلالها لتسريب بتّ سري؟
@@ -107,8 +117,6 @@ println!("mask_eq=0x{:02X}", ct_tag_match_mask(&[0xAA; 16], &[0xAA; 16]));
 ```
 
 **كيف ننتج القناع دون أي تفرّع `if`؟** تراكم الحلقة `diff |= x ^ y` عبر البايتات الـ `16` كاملةً، فإذا كان `diff == 0` يلتفّ `u16::from(diff).wrapping_sub(1)` إلى `0xFFFF` وتنتج الإزاحة `>> 8` القناع `0xFF` وإلا `0x00`.
-
----
 
 ## مثال عملي: تصفير الأسرار حتميًا عند `Drop` وحجب `Debug`
 
@@ -154,8 +162,6 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 ```
 
 **لماذا يفشل (وهي ميزة أمنية!)؟** منع `#[derive(Debug)]` و `Clone`/`Copy` عن هياكل الأسرار يحوّل أي محاولة طباعة أو نسخ عرضي للمفتاح إلى خطأ ترجمة فوري.
-
----
 
 ## 4. هندسة `AEAD` وربط السياق عبر `AAD`
 
@@ -248,8 +254,8 @@ println!("monotonic nonce derivation ok");
 
 ```rust
 // ❌ [runtime] تكرار نفس keystream (بسبب تكرار Nonce مع نفس المفتاح) يكشف P1 ^ P2 فورًا!
-fn xor_bytes(a: &[u8], b: &[u8]) -> Vec<u8> {
-    a.iter().zip(b.iter()).map(|(&x, &y)| x ^ y).collect()
+fn xor_bytes(left: &[u8], right: &[u8]) -> Vec<u8> {
+    left.iter().zip(right.iter()).map(|(&x, &y)| x ^ y).collect()
 }
 
 let keystream = *b"0123456789abcdef"; // ناتج (Key, Nonce) واحد أُعيد استخدامه
@@ -261,8 +267,6 @@ assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2
 ```
 
 **لماذا يفشل؟** عند حساب `c1 ^ c2` يُلغى `keystream ^ keystream = 0` ويبقى `p1 ^ p2` مكشوفًا للمهاجم؛ لذلك تفرض واجهات Rust الآمنة استهلاك الـ `Nonce` بالنقل (`move`) مع عدّاد رتيب لا يلتفّ.
-
----
 
 ## 6. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
 
@@ -276,11 +280,17 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    let hk = Hkdf::<Sha256>::new(Some(salt), ikm); // مرحلة Extract (RFC 5869)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HkdfExpandError { InvalidOutputLength }
+
+pub fn derive_c2s_key(
+    salt: &[u8],
+    ikm: &[u8; 32],
+) -> Result<Zeroizing<[u8; 32]>, HkdfExpandError> {
+    let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm); // مرحلة Extract (RFC 5869)
     let mut c2s_key = Zeroizing::new([0u8; 32]);
-    hk.expand(b"myproto-v1/c2s-aead-key", &mut *c2s_key)
-        .map_err(|_| "hkdf expand")?;
+    hkdf.expand(b"myproto-v1/c2s-aead-key", &mut *c2s_key)
+        .map_err(|_| HkdfExpandError::InvalidOutputLength)?;
     Ok(c2s_key)
 }
 ```
@@ -288,8 +298,6 @@ pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>
 **لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`. ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519` ودوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
 
 راجع التنفيذ المرجعي لاشتقاق المفاتيح في [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
-
----
 
 ## 7. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
 
@@ -336,8 +344,6 @@ pub fn demo_kek_handle() -> Result<(u32, u32), KekHandleError> {
 **لماذا يُفحص المقبض والمظروف محليًا قبل `KMS`؟** يرفض `KekHandle::new` القيم الصفرية بـ `KekHandleError` وتمنع خصوصية الحقول التزوير وقت الترجمة (`E0451`)، فتُرفض المظاريف المبدَّلة أو المتضخّمة (`1..=1024` بايتًا) محليًا قبل أي نداء خارجي.
 راجع تطبيق **الالتزام الرباعي بالمفتاح (`CMT-4`)** في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
----
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `self.0.fill(0)` العادية داخل `Drop` غير كافية؟** يحذفها محسّن `LLVM` عبر **حذف الكتابة الميتة (`DSE`)** لأن الذاكرة ستُحرَّر فورًا؛ الحل هو `ptr::write_volatile` + `compiler_fence` عبر `zeroize`.
@@ -360,17 +366,21 @@ struct GatewayConfig {
     bearer_secret: String,
 }
 impl std::fmt::Debug for GatewayConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GatewayConfig").field("endpoint", &self.endpoint)
-            .field("timeout_ms", &self.timeout_ms).finish_non_exhaustive()
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayConfig")
+            .field("endpoint", &self.endpoint)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
     }
 }
-let ep = "https://api.internal";
-let ms = 2_500;
-let sec = "sk_live_999".into();
-let cfg = GatewayConfig { endpoint: ep, timeout_ms: ms, bearer_secret: sec };
-assert!(!format!("{cfg:?}").contains(&cfg.bearer_secret));
-println!("{cfg:?}");
+let config = GatewayConfig {
+    endpoint: "https://api.internal",
+    timeout_ms: 2_500,
+    bearer_secret: "sk_live_999".into(),
+};
+assert!(!format!("{config:?}").contains(&config.bearer_secret));
+println!("{config:?}");
 ```
 
 <details>
@@ -393,23 +403,25 @@ struct SecretKeyWords(Vec<u64>);
 impl Drop for SecretKeyWords {
     fn drop(&mut self) {
         // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
-        self.0.iter_mut().for_each(|w| unsafe { ptr::write_volatile(w, 0u64) });
+        self.0.iter_mut().for_each(|word| unsafe { ptr::write_volatile(word, 0u64) });
         compiler_fence(Ordering::SeqCst);
     }
 }
 impl fmt::Debug for SecretKeyWords {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretKeyWords").field("word_count", &self.0.len()).finish_non_exhaustive()
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretKeyWords")
+            .field("word_count", &self.0.len())
+            .finish_non_exhaustive()
     }
 }
-assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_count: 2, .. }");
+let formatted = format!("{:?}", SecretKeyWords(vec![1, 2]));
+assert_eq!(formatted, "SecretKeyWords { word_count: 2, .. }");
 ```
 
 **كيف يجمع الغلاف بين المسح الحتمي وإخفاء السجلات؟** يمسح `Drop` كلمات المفتاح عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` لمنع `DSE`، بينما يعرض `fmt::Debug` الحقل `word_count` فقط عبر `finish_non_exhaustive()`.
 
 </details>
-
----
 
 ## ملحق التحصين الإنتاجي: القنوات الجانبية، آلة `Nonce` أحادية الاستخدام، و `CMT-4` (اختياري ويمكن تخطيه في القراءة الأولى)
 
@@ -460,10 +472,7 @@ impl NonceSequence {
 enum ReplayWindow {
     #[default]
     Empty,
-    Active {
-        highest_seq: u64,
-        bitmap: u64,
-    },
+    Active { highest_seq: u64, bitmap: u64 },
 }
 
 impl ReplayWindow {
@@ -480,20 +489,11 @@ impl ReplayWindow {
 
     fn accept(&mut self, seq: u64) {
         match self {
-            Self::Empty => {
-                *self = Self::Active {
-                    highest_seq: seq,
-                    bitmap: 1u64,
-                };
-            }
+            Self::Empty => *self = Self::Active { highest_seq: seq, bitmap: 1u64 },
             Self::Active { highest_seq, bitmap } => {
                 if seq > *highest_seq {
                     let shift = seq - *highest_seq;
-                    *bitmap = if shift >= 64 {
-                        1u64
-                    } else {
-                        (*bitmap << shift) | 1u64
-                    };
+                    *bitmap = if shift >= 64 { 1u64 } else { (*bitmap << shift) | 1u64 };
                     *highest_seq = seq;
                 } else {
                     let delta = *highest_seq - seq;
