@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pathlib
-from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_glob_dirs, snapshot_rel_posix
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -91,7 +91,7 @@ class CargoWorkspaceResolver:
                 if not isinstance(entry, str):
                     continue
                 if any(ch in entry for ch in ("*", "?", "[")):
-                    candidate_dirs = sorted(p for p in ws_root.glob(entry) if p.is_dir())
+                    candidate_dirs = snapshot_glob_dirs(ws_root, entry)
                 else:
                     candidate_dirs = [ws_root / entry]
                 for member_dir in candidate_dirs:

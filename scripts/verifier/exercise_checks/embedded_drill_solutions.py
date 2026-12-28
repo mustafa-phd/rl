@@ -15,7 +15,7 @@ from verifier.core import (
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .lesson_prose_symbol import (
     _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_SYMBOL_IGNORED_NAMES,
@@ -467,7 +467,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     level05_dir = repo_root / "level-05-web-and-databases"
     if not level05_dir.is_dir():
         return
-    for md_file in sorted(level05_dir.glob("*.md")):
+    for md_file in snapshot_glob_files(level05_dir, "*.md"):
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)

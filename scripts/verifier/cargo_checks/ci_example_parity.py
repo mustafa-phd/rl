@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import crate_package_name
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .workspace_cargo_commands import _verify_counting_allocator_miri_steps
 
@@ -35,19 +35,16 @@ def verify_ci_example_parity(
             binaries.append((pkg_name, main_rs))
         bin_dir = crate_dir / "src" / "bin"
         if bin_dir.is_dir():
-            for bin_file in sorted(bin_dir.glob("*.rs")):
-                if bin_file.is_file():
-                    named_bins.append((pkg_name, bin_file.stem, bin_file))
+            for bin_file in snapshot_glob_files(bin_dir, "*.rs"):
+                named_bins.append((pkg_name, bin_file.stem, bin_file))
         ex_dir = crate_dir / "examples"
         if ex_dir.is_dir():
-            for ex_file in sorted(ex_dir.glob("*.rs")):
-                if ex_file.is_file():
-                    named_examples.append((pkg_name, ex_file.stem, ex_file))
+            for ex_file in snapshot_glob_files(ex_dir, "*.rs"):
+                named_examples.append((pkg_name, ex_file.stem, ex_file))
         bench_dir = crate_dir / "benches"
         if bench_dir.is_dir():
-            for bench_file in sorted(bench_dir.glob("*.rs")):
-                if bench_file.is_file():
-                    benches.append((pkg_name, bench_file.stem, bench_file))
+            for bench_file in snapshot_glob_files(bench_dir, "*.rs"):
+                benches.append((pkg_name, bench_file.stem, bench_file))
 
     counting_alloc_path = (
         examples_root / "level-07-unsafe-miri" / "examples" / "counting_allocator.rs"

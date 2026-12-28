@@ -10,6 +10,7 @@ from verifier.core import (
     ARABIC_CHAR_RE,
     REBUILT_WORKING_OPENING_LEVELS,
 )
+from verifier.core.shared_patterns import HOW_TO_RUN_H2_RE, TYPESTATE_LINT_ALLOW_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 
@@ -272,9 +273,7 @@ _L1_1_PREMATURE_CARGO_RE = re.compile(
 )
 
 
-_L1_1_CARGO_CLOSING_HEADING_RE = re.compile(
-    r"^##\s+(?:الخطوة الأخيرة:\s*)?كيف تشغ[ّ]?ل", re.I
-)
+_L1_1_CARGO_CLOSING_HEADING_RE = HOW_TO_RUN_H2_RE
 
 
 _L1_1_CLEAN_CAST_HEADING_RE = re.compile(
@@ -301,7 +300,7 @@ _ALL_LEVEL_PREFIXES = (
 _LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES
 
 
-_TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+_TYPESTATE_ALLOW_PRAGMA_RE = TYPESTATE_LINT_ALLOW_RE
 
 
 _SECURITY_DRIFT_ALLOW_PRAGMA_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b", re.I)

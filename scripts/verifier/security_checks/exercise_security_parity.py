@@ -28,8 +28,8 @@ from verifier.rust_audit import (
     strip_line_comments,
 )
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_rel_posix,
+    RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files,
+    snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
 )
 
 from .preauth_error_zero import (
@@ -323,10 +323,10 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
         for track_dir in sorted(repo_root.iterdir()):
             if not track_dir.is_dir() or not is_course_track_dir(track_dir.name):
                 continue
-            md_files.extend(p for p in sorted(track_dir.glob("*.md")) if p.is_file())
+            md_files.extend(snapshot_glob_files(track_dir, "*.md"))
             for sub_dir in sorted(track_dir.iterdir()):
                 if sub_dir.is_dir():
-                    md_files.extend(p for p in sorted(sub_dir.glob("*.md")) if p.is_file())
+                    md_files.extend(snapshot_glob_files(sub_dir, "*.md"))
     else:
         md_files = list(lesson_files)
 

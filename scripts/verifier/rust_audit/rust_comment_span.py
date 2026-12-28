@@ -9,7 +9,7 @@ import stat
 import subprocess
 import weakref
 from typing import Dict, List, Optional, Tuple
-from verifier.snapshot import get_active_snapshot
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files
 
 
 _EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
@@ -324,10 +324,7 @@ def _compute_ex_guard_audit_src_max_mtime_ns(exercises_dir: pathlib.Path) -> int
         tracked.append(crate_dir / "Cargo.toml")
         src_dir = crate_dir / "src"
         if src_dir.is_dir():
-            for dp, _, fnames in os.walk(src_dir):
-                for fn in fnames:
-                    if fn.endswith(".rs"):
-                        tracked.append(pathlib.Path(dp) / fn)
+            tracked.extend(snapshot_iter_rs_files(src_dir))
     max_mtime_ns = 0
     for src_file in tracked:
         try:

@@ -13,6 +13,7 @@ from verifier.core import (
     extract_fenced_blocks,
     DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
+from verifier.core.shared_patterns import H2_HEADING_PREFIX_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, snapshot_rel_posix
 
@@ -44,7 +45,7 @@ from .lesson_exercise_anti import (
 
 _APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\b")
 _APPENDIX_REF_RE = re.compile(r"(?:الملحق|\bappendix\b)", re.I)
-_NEXT_H2_RE = re.compile(r"^##\s+")
+_NEXT_H2_RE = H2_HEADING_PREFIX_RE
 _WALKTHROUGH_HEADING_RE = re.compile(
     rf"^(?:{WALKTHROUGH_MARKER_RE.pattern}|##\s+خطأ شائع\b)"
 )

@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE
+from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     classify_block,
@@ -177,7 +178,7 @@ _EXTERNAL_ITEM_HEADER_START_RE = re.compile(
 )
 
 
-_EXTERNAL_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_EXTERNAL_FN_DEF_RE = FN_LOWER_NAME_RE
 
 
 _EXTERNAL_LET_BIND_RE = re.compile(r"\b(?:let|for)\s+(?:mut\s+|ref\s+)?([a-z_][a-z0-9_]*)\b")

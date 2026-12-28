@@ -8,9 +8,10 @@ import pathlib
 import re
 from typing import List, Optional, Tuple
 from verifier.parsers import parse_fence_info_tokens
-from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import FENCE_OPEN_RE, get_active_snapshot, snapshot_rel_posix
 
 from .basic_syntax_reteach_rule import CrossLevelTopicOwnershipRule
+from .shared_patterns import UNCODED_COMPILE_FAIL_RE
 
 
 CROSS_LEVEL_TOPIC_OWNERS: Tuple[CrossLevelTopicOwnershipRule, ...] = (
@@ -310,7 +311,7 @@ def rustc_worker_count() -> int:
     return min(os.cpu_count() or 4, 8)
 
 
-_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+_FENCE_OPEN_RE = FENCE_OPEN_RE
 
 
 def parse_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
@@ -414,7 +415,4 @@ MIRI_COMPILE_ONLY_TOOL_TAG_RE = re.compile(
 )
 
 
-_INLINE_UNCODED_COMPILE_FAIL_RE = re.compile(
-    r"^//\s*verify:\s*uncoded-compile-fail\b",
-    re.IGNORECASE,
-)
+_INLINE_UNCODED_COMPILE_FAIL_RE = UNCODED_COMPILE_FAIL_RE

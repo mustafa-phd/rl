@@ -9,16 +9,23 @@ exposes indexed lookup helpers so check modules eliminate redundant
 
 from __future__ import annotations
 
-import bisect
 import contextlib
 import contextvars
 import dataclasses
 import os
 import pathlib
-import re
 import tomllib
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+
+from verifier.snapshot_helpers import (
+    FENCE_OPEN_RE,
+    ParsedMarkdownView,
+    filter_entries_under,
+    iter_rel_tails_under,
+    match_glob_rel,
+    parse_markdown_view,
+)
 
 TOMLDecodeError = tomllib.TOMLDecodeError
 
@@ -33,12 +40,7 @@ RUST_WORKSPACE_ROOTS: Tuple[str, ...] = ("examples", "exercises", "capstones")
 
 def iter_rust_workspace_roots(repo_root: pathlib.Path) -> Tuple[Tuple[str, pathlib.Path], ...]:
     """Return `(root_name, root_dir)` pairs for existing Rust workspace/capstone roots."""
-    roots: List[Tuple[str, pathlib.Path]] = []
-    for ws_name in RUST_WORKSPACE_ROOTS:
-        ws_dir = repo_root / ws_name
-        if ws_dir.is_dir():
-            roots.append((ws_name, ws_dir))
-    return tuple(roots)
+    return tuple((ws, repo_root / ws) for ws in RUST_WORKSPACE_ROOTS if (repo_root / ws).is_dir())
 
 
 def is_course_track_dir(dir_name: str) -> bool:
@@ -81,83 +83,6 @@ def _is_cached_file(name: str) -> bool:
     return name[dot:].lower() in _CACHED_SUFFIXES
 
 
-def _filter_entries_under(
-    entries: Tuple[Tuple[str, pathlib.Path], ...],
-    all_paths: Tuple[pathlib.Path, ...],
-    prefix_posix: str,
-) -> Tuple[pathlib.Path, ...]:
-    if not prefix_posix or prefix_posix == ".":
-        return all_paths
-    matched: List[pathlib.Path] = []
-    idx = bisect.bisect_left(entries, (prefix_posix,))
-    if idx < len(entries) and entries[idx][0] == prefix_posix:
-        matched.append(entries[idx][1])
-    slash_prefix = prefix_posix + "/"
-    idx = bisect.bisect_left(entries, (slash_prefix,))
-    n = len(entries)
-    while idx < n:
-        rel, path = entries[idx]
-        if not rel.startswith(slash_prefix):
-            break
-        matched.append(path)
-        idx += 1
-    return tuple(matched)
-
-
-_SNAPSHOT_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
-_SNAPSHOT_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-
-
-@dataclasses.dataclass(frozen=True)
-class ParsedMarkdownView:
-    """Immutable single-pass parsed Markdown view cached per file on `RepoSnapshot`."""
-
-    rel_posix: str
-    text: str
-    lines: Tuple[str, ...]
-    raw_fenced_blocks: Tuple[Tuple[int, int, str, str, int], ...]
-    unclosed_fence_start: Optional[int]
-    non_fenced_lines: Tuple[Tuple[int, str], ...]
-    headings: Tuple[Tuple[int, int, str], ...]
-
-
-def _parse_markdown_view(rel_posix: str, text: str) -> ParsedMarkdownView:
-    """Parse lines, fenced blocks, non-fenced lines, and headings in a single pass."""
-    raw_lines = text.splitlines(keepends=True)
-    plain_lines: List[str] = []
-    raw_blocks: List[Tuple[int, int, str, str, int]] = []
-    non_fenced: List[Tuple[int, str]] = []
-    headings: List[Tuple[int, int, str]] = []
-    in_fence, fence_char, fence_len, info, start_line = False, "", 0, "", 0
-    body_lines: List[str] = []
-    for idx, raw_line in enumerate(raw_lines, 1):
-        line = raw_line.rstrip("\r\n")
-        plain_lines.append(line)
-        if not in_fence:
-            m = _SNAPSHOT_FENCE_OPEN_RE.match(line)
-            if m is not None and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                fence_char, fence_len, info = m.group(1)[0], len(m.group(1)), m.group(2).strip()
-                in_fence, start_line, body_lines = True, idx, []
-                continue
-            non_fenced.append((idx, line))
-            hm = _SNAPSHOT_HEADING_RE.match(line.strip())
-            if hm is not None:
-                headings.append((idx, len(hm.group(1)), hm.group(2)))
-        else:
-            s = line.lstrip(" \t")
-            if s.startswith(fence_char * fence_len) and s.lstrip(fence_char).strip(" \t") == "":
-                raw_blocks.append((start_line, fence_len, info, "".join(body_lines), idx))
-                in_fence = False
-            else:
-                body_lines.append(raw_line)
-    return ParsedMarkdownView(
-        rel_posix=rel_posix, text=text, lines=tuple(plain_lines),
-        raw_fenced_blocks=tuple(raw_blocks),
-        unclosed_fence_start=start_line if in_fence else None,
-        non_fenced_lines=tuple(non_fenced), headings=tuple(headings),
-    )
-
-
 @dataclasses.dataclass(frozen=True, eq=False)
 class RepoSnapshot:
     """Immutable single-pass snapshot of repository files and cached text."""
@@ -166,6 +91,7 @@ class RepoSnapshot:
     resolved_root: pathlib.Path
     text_by_rel: Mapping[str, str]
     all_files_rel: Tuple[str, ...]
+    all_dirs_rel: Tuple[str, ...]
     doc_files: Tuple[pathlib.Path, ...]
     lesson_files: Tuple[pathlib.Path, ...]
     policy_extra_files: Tuple[pathlib.Path, ...]
@@ -204,6 +130,7 @@ class RepoSnapshot:
         text_map: Dict[str, str] = {}
         path_to_rel: Dict[pathlib.Path, str] = {root: "."}
         all_rels: List[str] = []
+        all_dir_rels: List[str] = []
         rs_rels: List[str] = []
         manifest_rels: List[str] = []
         sh_rels: List[str] = []
@@ -214,7 +141,10 @@ class RepoSnapshot:
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES)
             dir_p = pathlib.Path(dirpath)
             rel_dir = dir_p.relative_to(root)
-            path_to_rel[dir_p] = "." if rel_dir == pathlib.Path(".") else rel_dir.as_posix()
+            rel_dir_posix = "." if rel_dir == pathlib.Path(".") else rel_dir.as_posix()
+            path_to_rel[dir_p] = rel_dir_posix
+            if rel_dir_posix != ".":
+                all_dir_rels.append(rel_dir_posix)
             for fname in sorted(filenames):
                 full_p = dir_p / fname
                 if not full_p.is_file():
@@ -248,6 +178,7 @@ class RepoSnapshot:
                         pass
 
         all_rels.sort()
+        all_dir_rels.sort()
         rs_rels.sort()
         manifest_rels.sort()
         sh_rels.sort()
@@ -288,25 +219,20 @@ class RepoSnapshot:
         root_prefix = root_str if root_str.endswith(os.sep) else root_str + os.sep
 
         return cls(
-            repo_root=root,
-            resolved_root=root,
+            repo_root=root, resolved_root=root,
             text_by_rel=MappingProxyType(text_map),
-            all_files_rel=tuple(all_rels),
-            doc_files=tuple(doc_files),
-            lesson_files=tuple(lesson_files),
+            all_files_rel=tuple(all_rels), all_dirs_rel=tuple(all_dir_rels),
+            doc_files=tuple(doc_files), lesson_files=tuple(lesson_files),
             policy_extra_files=tuple(policy_extra),
             rs_files=tuple(p for _, p in rs_entries),
             cargo_manifests=tuple(p for _, p in manifest_entries),
             sh_files=tuple(p for _, p in sh_entries),
             workflow_files=tuple(root / r for r in workflow_rels),
             md_files=tuple(p for _, p in md_entries),
-            _rs_entries=rs_entries,
-            _manifest_entries=manifest_entries,
-            _sh_entries=sh_entries,
-            _md_entries=md_entries,
+            _rs_entries=rs_entries, _manifest_entries=manifest_entries,
+            _sh_entries=sh_entries, _md_entries=md_entries,
             path_to_rel=MappingProxyType(path_to_rel),
-            _root_str=root_str,
-            _root_prefix=root_prefix,
+            _root_str=root_str, _root_prefix=root_prefix,
             _all_files_set=frozenset(all_rels),
         )
 
@@ -367,40 +293,56 @@ class RepoSnapshot:
         return path.is_file()
 
     def _rs_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
-        return _filter_entries_under(self._rs_entries, self.rs_files, rel)
+        return filter_entries_under(self._rs_entries, self.rs_files, rel)
 
     def _manifests_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
-        return _filter_entries_under(self._manifest_entries, self.cargo_manifests, rel)
-
-    def _sh_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
-        return _filter_entries_under(self._sh_entries, self.sh_files, rel)
-
-    def _md_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
-        return _filter_entries_under(self._md_entries, self.md_files, rel)
+        return filter_entries_under(self._manifest_entries, self.cargo_manifests, rel)
 
     def rs_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
-        if rel is None:
-            return ()
-        return self._rs_files_under_rel(rel)
+        return self._rs_files_under_rel(rel) if rel is not None else ()
 
     def manifests_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
-        if rel is None:
-            return ()
-        return self._manifests_under_rel(rel)
+        return self._manifests_under_rel(rel) if rel is not None else ()
 
     def sh_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
-        if rel is None:
-            return ()
-        return self._sh_files_under_rel(rel)
+        return filter_entries_under(self._sh_entries, self.sh_files, rel) if rel is not None else ()
 
     def md_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
+        return filter_entries_under(self._md_entries, self.md_files, rel) if rel is not None else ()
+
+    def glob_files(self, dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
+        rel = self._rel_posix(dir_path)
         if rel is None:
-            return ()
-        return self._md_files_under_rel(rel)
+            return []
+        return [p for tail, p in iter_rel_tails_under(self.all_files_rel, self.repo_root, rel) if match_glob_rel(tail, pattern)]
+
+    def glob_dirs(self, dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return []
+        return [p for tail, p in iter_rel_tails_under(self.all_dirs_rel, self.repo_root, rel) if match_glob_rel(tail, pattern)]
+
+    def iter_files(
+        self, dir_path: pathlib.Path, *, suffix: Optional[str] = None,
+        exclude_dirs: AbstractSet[str] = frozenset(), skip_hidden_dirs: bool = False,
+    ) -> List[pathlib.Path]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return []
+        out: List[pathlib.Path] = []
+        for tail, p in iter_rel_tails_under(self.all_files_rel, self.repo_root, rel):
+            if suffix is not None and not tail.endswith(suffix):
+                continue
+            if exclude_dirs or skip_hidden_dirs:
+                dir_parts = tail.split("/")[:-1]
+                if any((d in exclude_dirs) or (skip_hidden_dirs and d.startswith(".")) for d in dir_parts):
+                    continue
+            out.append(p)
+        return out
 
     def get_parsed_markdown(
         self, path: pathlib.Path, text: Optional[str] = None
@@ -414,13 +356,13 @@ class RepoSnapshot:
         if rel is not None and self.text_by_rel.get(rel) == text:
             view = by_rel.get(rel)
             if view is None:
-                view = _parse_markdown_view(rel, text)
+                view = parse_markdown_view(rel, text)
                 by_rel[rel] = view
                 by_text[text] = view
             return view
         view = by_text.get(text)
         if view is None:
-            view = _parse_markdown_view(rel or path.as_posix(), text)
+            view = parse_markdown_view(rel or path.as_posix(), text)
             by_text[text] = view
         return view
 
@@ -429,7 +371,7 @@ class RepoSnapshot:
         by_text = self.get_cache("parsed_markdown_by_text")
         view = by_text.get(text)
         if view is None:
-            view = _parse_markdown_view("", text)
+            view = parse_markdown_view("", text)
             by_text[text] = view
         return view
 
@@ -515,13 +457,13 @@ def get_parsed_markdown_view(path: pathlib.Path, text: Optional[str] = None) -> 
     snap = _ACTIVE_SNAPSHOT.get()
     if snap is not None:
         return snap.get_parsed_markdown(path, text)
-    return _parse_markdown_view(path.as_posix(), path.read_text(encoding="utf-8") if text is None else text)
+    return parse_markdown_view(path.as_posix(), path.read_text(encoding="utf-8") if text is None else text)
 
 
 def get_parsed_markdown_view_for_text(text: str) -> ParsedMarkdownView:
     """Return cached `ParsedMarkdownView` for raw Markdown `text` from the active snapshot."""
     snap = _ACTIVE_SNAPSHOT.get()
-    return snap.get_parsed_markdown_for_text(text) if snap is not None else _parse_markdown_view("", text)
+    return snap.get_parsed_markdown_for_text(text) if snap is not None else parse_markdown_view("", text)
 
 
 def snapshot_read_text(path: pathlib.Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
@@ -530,24 +472,68 @@ def snapshot_read_text(path: pathlib.Path, *, encoding: str = "utf-8", errors: s
     return snap.read_text(path, encoding=encoding, errors=errors) if snap is not None else path.read_text(encoding=encoding, errors=errors)
 
 
-def _walk_dir_filtered(dir_path: pathlib.Path, *, suffix: Optional[str] = None, name: Optional[str] = None) -> List[pathlib.Path]:
+def _walk_dir_filtered(
+    dir_path: pathlib.Path, *, suffix: Optional[str] = None, name: Optional[str] = None,
+    exclude_dirs: AbstractSet[str] = frozenset(), skip_hidden_dirs: bool = False,
+) -> List[pathlib.Path]:
     """Fallback single-pass walk for isolated temporary directories outside an active snapshot."""
     if not dir_path.is_dir():
         return []
     found: List[pathlib.Path] = []
+    skip_names = _SKIP_DIR_NAMES | exclude_dirs
     for dp, dnames, fnames in os.walk(dir_path):
-        dnames[:] = sorted(d for d in dnames if d not in _SKIP_DIR_NAMES)
+        dnames[:] = sorted(d for d in dnames if d not in skip_names and not (skip_hidden_dirs and d.startswith(".")))
         base = pathlib.Path(dp)
         for fn in sorted(fnames):
-            if name is not None and fn != name:
-                continue
-            if suffix is not None and not fn.endswith(suffix):
+            if (name is not None and fn != name) or (suffix is not None and not fn.endswith(suffix)):
                 continue
             fp = base / fn
             if fp.is_file():
                 found.append(fp)
     found.sort()
     return found
+
+
+def _walk_dirs_filtered(dir_path: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
+    """Fallback directory walk for isolated temporary directories outside an active snapshot."""
+    if not dir_path.is_dir():
+        return []
+    found: List[Tuple[str, pathlib.Path]] = []
+    for dp, dnames, _ in os.walk(dir_path):
+        dnames[:] = sorted(d for d in dnames if d not in _SKIP_DIR_NAMES)
+        base = pathlib.Path(dp)
+        for d in dnames:
+            sub = base / d
+            found.append((sub.relative_to(dir_path).as_posix(), sub))
+    found.sort()
+    return found
+
+
+def snapshot_glob_files(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
+    """Return sorted files under `dir_path` matching `pattern`, using the active snapshot when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return snap.glob_files(dir_path, pattern)
+    return [p for p in _walk_dir_filtered(dir_path) if match_glob_rel(p.relative_to(dir_path).as_posix(), pattern)]
+
+
+def snapshot_glob_dirs(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
+    """Return sorted subdirectories under `dir_path` matching `pattern`, using the active snapshot when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return snap.glob_dirs(dir_path, pattern)
+    return [p for rel, p in _walk_dirs_filtered(dir_path) if match_glob_rel(rel, pattern)]
+
+
+def snapshot_iter_files(
+    dir_path: pathlib.Path, *, suffix: Optional[str] = None,
+    exclude_dirs: AbstractSet[str] = frozenset(), skip_hidden_dirs: bool = False,
+) -> List[pathlib.Path]:
+    """Return sorted files under `dir_path` using the active snapshot when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return snap.iter_files(dir_path, suffix=suffix, exclude_dirs=exclude_dirs, skip_hidden_dirs=skip_hidden_dirs)
+    return _walk_dir_filtered(dir_path, suffix=suffix, exclude_dirs=exclude_dirs, skip_hidden_dirs=skip_hidden_dirs)
 
 
 def snapshot_iter_rs_files(dir_path: pathlib.Path) -> List[pathlib.Path]:

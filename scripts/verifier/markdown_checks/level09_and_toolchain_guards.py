@@ -12,6 +12,8 @@ from verifier.snapshot import (
 import re
 from typing import Dict, List, Set, Tuple
 
+from verifier.concept_manifest import UNWRAP_CALL_RE
+from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.core import (
     CodeBlock,
     UNWRAP_DEK_CALL_RE,
@@ -50,7 +52,7 @@ _FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(verify_program|verify)\s*\(")
 _VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
 _VERIFY_LEN_CHECK_RE = re.compile(r"\.len\s*\(\s*\)")
 _VERIFY_OPCODE_CHECK_RE = re.compile(r"\b(?:decode|match|while|for)\b|\.get\s*\(")
-_UNWRAP_CALL_RE = re.compile(r"\.\s*unwrap\s*\(\s*\)")
+_UNWRAP_CALL_RE = UNWRAP_CALL_RE
 _JWT_SATURATING_SUB_RE = re.compile(
     r"\b(?:[a-z_][a-z0-9_]*\.)?exp\s*\.\s*saturating_sub\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?iat\s*\)"
 )
@@ -86,7 +88,7 @@ _ZEROIZE_MARKER_CLARIFICATION_RE = re.compile(
     r"(?:علامية|marker\s+trait|لا\s+تولّ?د|does\s+not\s+generate|no\s+`?Drop`?)",
     re.IGNORECASE,
 )
-_CROSS_BLOCK_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_CROSS_BLOCK_FN_DEF_RE = FN_LOWER_NAME_RE
 _CROSS_BLOCK_SELF_PARAM_RE = re.compile(r"^(?:&\s*(?:mut\s+)?|mut\s+)?self(?:\s*:|$)")
 _CROSS_BLOCK_SKIP_FN_NAMES: frozenset[str] = frozenset(
     {"main", "new", "default", "from", "try_from", "into", "fmt", "drop", "clone", "eq", "cmp", "hash"}

@@ -63,7 +63,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
@@ -193,8 +193,7 @@ def _run_scoped_exercise_drills(
         p
         for crate_dir in matching_crates
         if (crate_dir / "drills").is_dir()
-        for p in (crate_dir / "drills").glob("*.rs")
-        if p.is_file()
+        for p in snapshot_glob_files(crate_dir / "drills", "*.rs")
     )
     if not drill_files:
         return
@@ -242,7 +241,7 @@ def _run_scoped_drill_stub_rejection(
             drills_dir = crate_dir / "drills"
             if not drills_dir.is_dir():
                 continue
-            drill_files = sorted(p for p in drills_dir.glob("*.rs") if p.is_file())
+            drill_files = snapshot_glob_files(drills_dir, "*.rs")
             if not drill_files:
                 continue
             pkg_name = crate_name

@@ -6,6 +6,7 @@ import dataclasses
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
+from verifier.concept_manifest import CLOSURE_PARAM_RE
 from verifier.core import FN_MAIN_RE, is_fence_close
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_rel_posix
 
@@ -290,9 +291,7 @@ _PEDAGOGICAL_L1_2_UNARY_DEREF_RE = re.compile(
 )
 
 
-_PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(
-    r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)"
-)
+_PEDAGOGICAL_L1_2_CLOSURE_RE = CLOSURE_PARAM_RE
 
 
 _PEDAGOGICAL_L1_2_MATCH_RE = re.compile(r"\bmatch\b")

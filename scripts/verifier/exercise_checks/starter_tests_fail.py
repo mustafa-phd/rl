@@ -16,8 +16,9 @@ from verifier.core import (
     first_diagnostic_line, normalize_level_prefixes, parse_workspace_members,
     MOD_SEALED_OR_PRIVATE_RE,
 )
+from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
 
@@ -231,7 +232,7 @@ def verify_exercise_typestate_compile_fail_coverage(
 
     lib_doctest_cache: Dict[pathlib.Path, List[CompileFailDoctest]] = {}
 
-    for rs_file in sorted(exercises_dir.glob("ex-*/src/**/*.rs")):
+    for rs_file in snapshot_glob_files(exercises_dir, "ex-*/src/**/*.rs"):
         if not rs_file.is_file():
             continue
         rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
@@ -303,7 +304,7 @@ _WAVE2_DRILL_GIVEAWAY_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 
 _WAVE2_DRILL_FIX_SYNTAX_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        WHERE_SELF_SIZED_RE,
         "verbatim Rust fix syntax `where Self: Sized`",
     ),
     (

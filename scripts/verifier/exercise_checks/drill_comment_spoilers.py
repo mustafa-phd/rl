@@ -9,7 +9,7 @@ from verifier.core import ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_R
 from verifier.rust_audit import (
     get_rust_symbol_index, inspect_exercise_via_audit, lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .starter_tests_fail import (
     _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
@@ -35,7 +35,7 @@ def verify_drill_comment_spoilers(
     if not exercises_dir.is_dir():
         return
 
-    for drill_path in sorted(exercises_dir.glob("ex-*/drills/*.rs")):
+    for drill_path in snapshot_glob_files(exercises_dir, "ex-*/drills/*.rs"):
         if not drill_path.is_file():
             continue
         rel = snapshot_rel_posix(drill_path, repo_root)

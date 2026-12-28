@@ -8,7 +8,7 @@ import re
 from typing import Dict, List, Set
 
 from verifier.rust_audit import strip_line_comments
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_iter_files, snapshot_read_text
 
 _PUB_USE_STMT_RE = re.compile(r"\bpub\s+use\s+([^;]+);")
 _REQUIRED_ROUTE_REEXPORTS: frozenset[str] = frozenset({"UNKNOWN_LOGIN_ACTOR_ID"})
@@ -43,14 +43,9 @@ def _collect_relative_files(base_dir: pathlib.Path) -> Dict[str, pathlib.Path]:
     files: Dict[str, pathlib.Path] = {}
     if not base_dir.is_dir():
         return files
-    for dirpath, dirnames, filenames in os.walk(base_dir):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        root_p = pathlib.Path(dirpath)
-        for fname in sorted(filenames):
-            fp = root_p / fname
-            if fp.is_file():
-                rel = os.path.relpath(fp, base_dir).replace(os.sep, "/")
-                files[rel] = fp
+    for fp in snapshot_iter_files(base_dir, skip_hidden_dirs=True):
+        rel = os.path.relpath(fp, base_dir).replace(os.sep, "/")
+        files[rel] = fp
     return files
 
 

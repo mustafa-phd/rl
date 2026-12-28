@@ -17,7 +17,7 @@ from verifier.parsers import (
     expand_feature_activations, get_shared_workspace_resolver,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .embedded_drill_solutions import (
     _L09_ANTI_SPOILER_PATTERNS, _L09_DEBUG_IMPL_RE, _L09_SECRET_TUPLE_32_RE,
@@ -249,7 +249,7 @@ def verify_level09_structural_anti_spoilers(
     if not level09_dir.is_dir():
         return
 
-    for md_file in sorted(level09_dir.glob("*.md")):
+    for md_file in snapshot_glob_files(level09_dir, "*.md"):
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
@@ -291,7 +291,7 @@ def verify_exercise_readme_inventory(
         tests_dir = exercises_dir / member / "tests"
         if not tests_dir.is_dir():
             continue
-        for test_file in sorted(tests_dir.glob("*.rs")):
+        for test_file in snapshot_glob_files(tests_dir, "*.rs"):
             if not test_file.is_file():
                 continue
             expected_rel = f"tests/{test_file.name}"

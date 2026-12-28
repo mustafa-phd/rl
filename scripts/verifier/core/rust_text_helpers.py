@@ -6,13 +6,11 @@ import re
 from typing import Iterable, List, Optional, Set, Tuple
 
 from .basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RE
+from .shared_patterns import VULNERABLE_DEMO_MARKER_RE
 from .strip_fenced_blocks import split_top_level_commas
 
 _LEVEL_PREFIX_NORM_RE = re.compile(r"^(?:level-)?(\d+)(?:-.*)?$")
-_LEADING_VULNERABLE_COMMENT_RE = re.compile(
-    r"^//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
-    re.IGNORECASE,
-)
+_LEADING_VULNERABLE_COMMENT_RE = VULNERABLE_DEMO_MARKER_RE
 _STRUCT_DECL_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\b")
 _PUB_FIELD_PREFIX_RE = re.compile(r"^pub(?:\s*\([^)]*\)\s*|\s+)")
 

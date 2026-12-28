@@ -8,8 +8,9 @@ import re
 from typing import List, Tuple
 from verifier.snapshot import RepoSnapshot, get_active_snapshot
 
+from .shared_patterns import INNER_ATTR_LINE_RE
 
-DOCTEST_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
+DOCTEST_CRATE_ATTR_RE = INNER_ATTR_LINE_RE
 
 
 UNCODED_COMPILE_FAIL_MARKER_RE = re.compile(

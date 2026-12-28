@@ -15,7 +15,8 @@ from verifier.core import (
     rustc_worker_count, collect_markdown_files, first_diagnostic_line,
     strip_fenced_blocks_for_links,
 )
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
+from verifier.snapshot import snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .level09_structural_anti import (
     _classify_exercise_external_deps, _lockfile_has_external_packages,
@@ -140,14 +141,13 @@ def collect_exercise_drill_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
         return []
     return sorted(
         path
-        for path in exercises_dir.glob("*/drills/*.rs")
-        if path.is_file()
+        for path in snapshot_glob_files(exercises_dir, "*/drills/*.rs")
     )
 
 
 _DRILL_HEADER_LITERAL_HINT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        WHERE_SELF_SIZED_RE,
         "literal solution bound `where Self: Sized`",
     ),
     (

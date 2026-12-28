@@ -14,6 +14,7 @@ from verifier.core import (
 )
 from verifier.snapshot import (
     TOMLDecodeError, is_course_lesson_path, is_course_track_dir, load_manifest,
+    snapshot_glob_dirs, snapshot_glob_files, snapshot_iter_files,
     snapshot_read_text, snapshot_rel_posix,
 )
 
@@ -138,9 +139,8 @@ def verify_shared_primitive_crates_parity(
     # Verify every shared-primitive reference in root README.md and track dirs exists on disk.
     docs_to_scan: List[pathlib.Path] = [root_readme]
     for level_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and is_course_track_dir(p.name)):
-        for md_file in sorted(level_dir.glob("*.md")):
-            if md_file.is_file():
-                docs_to_scan.append(md_file)
+        for md_file in snapshot_glob_files(level_dir, "*.md"):
+            docs_to_scan.append(md_file)
 
     for doc in docs_to_scan:
         rel_posix = snapshot_rel_posix(doc, repo_root)
@@ -176,8 +176,8 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
         if not lvl_key:
             continue
         chunks: List[str] = []
-        for md_file in sorted(level_dir.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
+        for md_file in snapshot_glob_files(level_dir, "*.md"):
+            if md_file.name == "README.md":
                 continue
             raw_text = snapshot_read_text(md_file)
             chunks.append("\n".join(line for _, line in strip_fenced_blocks_for_links(raw_text)))
@@ -250,15 +250,10 @@ def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
 def _iter_non_test_rs_files(src_dir: pathlib.Path, repo_root: pathlib.Path) -> List[str]:
     """Return sorted repo-relative POSIX paths of non-test `.rs` files under `src_dir`."""
     results: List[str] = []
-    for dirpath, dirnames, filenames in os.walk(src_dir):
-        dirnames[:] = sorted(d for d in dirnames if d != "tests")
-        for fname in sorted(filenames):
-            if not fname.endswith(".rs"):
-                continue
-            rs_path = pathlib.Path(dirpath) / fname
-            if _is_excluded_test_rs(pathlib.PurePosixPath(snapshot_rel_posix(rs_path, src_dir)).parts, fname):
-                continue
-            results.append(snapshot_rel_posix(rs_path, repo_root))
+    for rs_path in snapshot_iter_files(src_dir, suffix=".rs", exclude_dirs=frozenset({"tests"})):
+        if _is_excluded_test_rs(pathlib.PurePosixPath(snapshot_rel_posix(rs_path, src_dir)).parts, rs_path.name):
+            continue
+        results.append(snapshot_rel_posix(rs_path, repo_root))
     return results
 
 
@@ -285,10 +280,9 @@ def _collect_level_with_readme_and_guides_prose(
         guide_dir = repo_root / guide_dir_name
         if not guide_dir.is_dir():
             continue
-        for md_file in sorted(guide_dir.glob("*.md")):
-            if md_file.is_file():
-                all_chunks.append(
-                    "\n".join(
+        for md_file in snapshot_glob_files(guide_dir, "*.md"):
+            all_chunks.append(
+                "\n".join(
                         line
                         for _, line in strip_fenced_blocks_for_links(snapshot_read_text(md_file))
                     )
@@ -330,7 +324,7 @@ def verify_workspace_production_module_parity(
         primitive_dirs: Set[pathlib.Path] = {
             examples_dir / c for c in SHARED_PRIMITIVE_CRATES if (examples_dir / c).is_dir()
         }
-        primitive_dirs.update(p for p in examples_dir.glob("*-primitives") if p.is_dir())
+        primitive_dirs.update(snapshot_glob_dirs(examples_dir, "*-primitives"))
         for prim_dir in sorted(primitive_dirs):
             src_dir = prim_dir / "src"
             if not src_dir.is_dir():
@@ -344,8 +338,8 @@ def verify_workspace_production_module_parity(
                     )
 
     if exercises_dir.is_dir():
-        for ex_dir in sorted(exercises_dir.glob("ex-*")):
-            if not ex_dir.is_dir() or ex_dir.name in _EXCLUDED_EXERCISE_CRATES:
+        for ex_dir in snapshot_glob_dirs(exercises_dir, "ex-*"):
+            if ex_dir.name in _EXCLUDED_EXERCISE_CRATES:
                 continue
             m = _EXERCISE_LEVEL_RE.match(ex_dir.name)
             src_dir = ex_dir / "src"

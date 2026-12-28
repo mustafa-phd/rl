@@ -8,7 +8,7 @@ import re
 from typing import List, Set
 
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_iter_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 _CC_BUILD_CALL_RE = re.compile(r"\bcc\s*::\s*Build\s*::\s*new\s*\(")
 _WARNINGS_INTO_ERRORS_RE = re.compile(r"\.\s*warnings_into_errors\s*\(\s*true\s*\)")
@@ -26,13 +26,7 @@ _EXTERN_C_ANY_RE = re.compile(r'\bextern\s+"C"')
 
 
 def _collect_c_source_files(crate_dir: pathlib.Path) -> List[pathlib.Path]:
-    c_files: List[pathlib.Path] = []
-    for dirpath, dirnames, filenames in os.walk(crate_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in ("target", ".git"))
-        for name in sorted(filenames):
-            if name.endswith(".c"):
-                c_files.append(pathlib.Path(dirpath) / name)
-    return c_files
+    return snapshot_iter_files(crate_dir, suffix=".c")
 
 
 def _extract_c_exported_functions(c_files: List[pathlib.Path]) -> Set[str]:

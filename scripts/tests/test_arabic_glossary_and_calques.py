@@ -556,6 +556,145 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             verify_first_use_term_glossing(p, text, root, errs)
             self.assertEqual(errs, [])
 
+    def test_glossary_registry_parity_detects_missing_rows_duplicates_and_broken_links(self) -> None:
+        import json
+
+        def _make_manifest(
+            *,
+            rows: list[dict[str, str]],
+            tracked_terms: list[dict[str, str]],
+        ) -> dict[str, object]:
+            return {
+                "title": "# قاموس المصطلحات",
+                "subtitle": "مرجع المصطلحات التقنية.",
+                "usage_note": "استخدم هذا القاموس للمرجعية.",
+                "sections": [
+                    {
+                        "heading": "## القسم الأول",
+                        "rows": rows,
+                    }
+                ],
+                "footer_links": ["- [الصفحة الرئيسية](README.md)"],
+                "tracked_terms": tracked_terms,
+                "prose_acronym_exemptions": [],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            level_readme = root / "level-01-foundations" / "README.md"
+            level_readme.parent.mkdir(parents=True, exist_ok=True)
+            level_readme.write_text("# Level 1\n", encoding="utf-8")
+
+            # 1) tracked_terms entry missing from sections[*].rows + duplicate tracked_terms
+            manifest = _make_manifest(
+                rows=[
+                    {
+                        "display": "**LLVM**",
+                        "definition_ar": "محرّك تحسين",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                ],
+                tracked_terms=[
+                    {
+                        "term": "LLVM",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                    {
+                        "term": "LLVM",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                    {
+                        "term": "Miri",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                ],
+            )
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (root / "GLOSSARY.md").write_text(render_glossary_markdown(manifest), encoding="utf-8")
+            errors: list[str] = []
+            verify_glossary_registry_parity(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("duplicate tracked_terms entry `LLVM`", joined)
+            self.assertIn("tracked term `Miri` is missing from sections[*].rows", joined)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            level_readme = root / "level-01-foundations" / "README.md"
+            level_readme.parent.mkdir(parents=True, exist_ok=True)
+            level_readme.write_text("# Level 1\n", encoding="utf-8")
+
+            # 2) duplicate rows in sections[*].rows and GLOSSARY.md
+            manifest = _make_manifest(
+                rows=[
+                    {
+                        "display": "**LLVM**",
+                        "definition_ar": "محرّك تحسين",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                    {
+                        "display": "**LLVM**",
+                        "definition_ar": "محرّك تحسين مكرر",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                ],
+                tracked_terms=[
+                    {
+                        "term": "LLVM",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                ],
+            )
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (root / "GLOSSARY.md").write_text(render_glossary_markdown(manifest), encoding="utf-8")
+            errors = []
+            verify_glossary_registry_parity(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("duplicate row `**LLVM**` in sections[*].rows", joined)
+            self.assertIn("duplicate glossary row `**LLVM**`", joined)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            level1 = root / "level-01-foundations" / "README.md"
+            level2 = root / "level-02-ownership-and-borrowing" / "README.md"
+            level1.parent.mkdir(parents=True, exist_ok=True)
+            level2.parent.mkdir(parents=True, exist_ok=True)
+            level1.write_text("# Level 1\n", encoding="utf-8")
+            level2.write_text("# Level 2\n", encoding="utf-8")
+
+            # 3) broken level_link target + mismatched level_link between tracked_terms and sections[*].rows
+            manifest = _make_manifest(
+                rows=[
+                    {
+                        "display": "**LLVM**",
+                        "definition_ar": "محرّك تحسين",
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                    {
+                        "display": "**Miri**",
+                        "definition_ar": "مفسّر",
+                        "level_link": "[المستوى 99](level-99-missing/README.md)",
+                    },
+                ],
+                tracked_terms=[
+                    {
+                        "term": "LLVM",
+                        "level_link": "[المستوى 2](level-02-ownership-and-borrowing/README.md)",
+                    },
+                    {
+                        "term": "Miri",
+                        "level_link": "[المستوى 99](level-99-missing/README.md)",
+                    },
+                ],
+            )
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (root / "GLOSSARY.md").write_text(render_glossary_markdown(manifest), encoding="utf-8")
+            errors = []
+            verify_glossary_registry_parity(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("level-99-missing/README.md", joined)
+            self.assertIn("tracked term `LLVM` level_link", joined)
+            self.assertIn("does not match sections[*].rows", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

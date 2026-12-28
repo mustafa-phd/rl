@@ -14,7 +14,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,
@@ -51,7 +51,7 @@ def _collect_drill_target_symbols(
     drill_structs: Dict[str, str] = {}
     if not drills_dir.is_dir():
         return drill_fns, drill_structs
-    for rs_file in sorted(drills_dir.glob("*.rs")):
+    for rs_file in snapshot_glob_files(drills_dir, "*.rs"):
         if not rs_file.is_file():
             continue
         rel = (
@@ -185,7 +185,7 @@ def verify_lesson_exercise_anti_spoilers(
             and not drill_structs
         ):
             continue
-        for md_file in sorted(level_dir.glob("*.md")):
+        for md_file in snapshot_glob_files(level_dir, "*.md"):
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)

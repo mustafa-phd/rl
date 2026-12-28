@@ -20,3 +20,22 @@ UNWRAP_DEK_CALL_RE = re.compile(r"\bunwrap_dek\s*\(")
 NUMBERED_LIST_LINE_RE = re.compile(r"^\s*\d+\.\s+")
 EXACT_ERROR_CODE_RE = re.compile(r"^E\d{4}$")
 FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\b")
+TYPESTATE_LINT_ALLOW_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+PROPOSED_SOLUTION_DETAILS_RE = re.compile(
+    r"<details(?:\s+open)?>\s*<summary>\s*الحل\s+المقترح\s*</summary>(.*?)</details>",
+    re.S,
+)
+ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]{2,}")
+FN_LOWER_NAME_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+NONCE_WORD_RE = re.compile(r"\bnonce\b")
+TRAIT_KEYWORD_RE = re.compile(r"\btrait\b")
+WHERE_SELF_SIZED_RE = re.compile(r"\bwhere\s+Self\s*:\s*Sized\b")
+HOW_TO_RUN_H2_RE = re.compile(r"^##\s+(?:الخطوة الأخيرة:\s*)?كيف تشغ[ّ]?ل", re.I)
+VULNERABLE_DEMO_MARKER_RE = re.compile(
+    r"^//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
+    re.IGNORECASE,
+)
+UNCODED_COMPILE_FAIL_RE = re.compile(r"^//\s*verify:\s*uncoded-compile-fail\b", re.IGNORECASE)
+INNER_ATTR_LINE_RE = re.compile(r"^\s*#!\[")
+CRATE_FEATURE_ATTR_RE = re.compile(r"^\s*#!\[feature\(", re.M)
+NONEMPTY_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")

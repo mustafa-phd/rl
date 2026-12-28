@@ -8,6 +8,12 @@ import sys
 from typing import List, Tuple
 from verifier.snapshot import get_active_snapshot, is_course_track_dir
 
+from .shared_patterns import (
+    CRATE_FEATURE_ATTR_RE,
+    NONCE_WORD_RE,
+    TYPESTATE_LINT_ALLOW_RE,
+)
+
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
 
@@ -29,7 +35,7 @@ EXTERNAL_CODE_PATTERNS = (
     re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|tower_cookies|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|argon2|ammonia|cookie|ipnet|url|pasetors|rusty_paseto|oauth2|openidconnect)::"),
     re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
-    re.compile(r"^\s*#!\[feature\(", re.M),
+    CRATE_FEATURE_ATTR_RE,
 )
 
 
@@ -385,16 +391,13 @@ RUNTIME_MARKER_RE = re.compile(
 )
 
 
-TYPESTATE_LINT_ALLOW_RE = re.compile(r"//\s*typestate-lint:\s*allow\b")
-
-
 TYPESTATE_LINT_ALLOW_FILE_RE = re.compile(r"//\s*typestate-lint:\s*allow-file\b")
 
 
 WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
 
 
-WEBHOOK_NONCE_IDENT_RE = re.compile(r"\bnonce\b")
+WEBHOOK_NONCE_IDENT_RE = NONCE_WORD_RE
 
 
 WEBHOOK_MAC_CALL_RE = re.compile(

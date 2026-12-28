@@ -12,7 +12,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     strip_line_comments,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _BLOCK_COMMENT_RE, _CONST_INCLUDE_STR_BINDING_RE, _DRILL_SUITE_SELF_CHECK_CALL_RE,
@@ -150,7 +150,7 @@ def _check_guarded_crate_harness_isolation(
         ):
             continue
         drills_dir = crate_dir / "drills"
-        has_drills = drills_dir.is_dir() and any(p.is_file() for p in drills_dir.glob("*.rs"))
+        has_drills = drills_dir.is_dir() and bool(snapshot_glob_files(drills_dir, "*.rs"))
 
         # 1. Learner `src/lib.rs` must stay free of drill contracts and self-test harnesses.
         lib_rs = crate_dir / "src" / "lib.rs"

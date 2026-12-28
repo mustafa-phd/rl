@@ -15,7 +15,7 @@ from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CR
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, load_manifest,
-    snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix,
+    snapshot_glob_files, snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix,
 )
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
@@ -237,7 +237,7 @@ def _verify_no_adhoc_auth_system_time(
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
-    for rs_path in sorted(examples_dir.glob("*/src/**/*.rs")):
+    for rs_path in snapshot_glob_files(examples_dir, "*/src/**/*.rs"):
         rel_posix = snapshot_rel_posix(rs_path, repo_root)
         if rel_posix in _ALLOWED_SYSTEM_TIME_UNIX_EPOCH_FILES:
             continue
@@ -518,7 +518,7 @@ def _verify_exercises_alloc_budget_coverage(
         tests_dir = crate_dir / "tests"
         has_alloc_test = False
         if tests_dir.is_dir():
-            for tf in sorted(tests_dir.glob("*.rs")):
+            for tf in snapshot_glob_files(tests_dir, "*.rs"):
                 txt = snapshot_read_text(tf)
                 if "#[global_allocator]" in txt and "CountingAllocator" in txt:
                     has_alloc_test = True
