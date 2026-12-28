@@ -1,6 +1,44 @@
+use super::{compile_and_run_l06_std_snippet, extract_l06_rust_block};
 use authority_primitives::is_safe_ssrf_ip;
 use std::net::IpAddr;
 use std::path::Path;
+
+fn assert_live_l64_jpeg_sof_snippets(l64: &str) {
+    for (tag, needle) in [
+        ("hardening_l64_jpeg_sof_dims", "fn jpeg_sof_dims("),
+        ("hardening_l64_scan_jpeg_sof", "fn scan_jpeg_sof("),
+        ("hardening_l64_parse_jpeg_sof", "fn parse_jpeg_sof("),
+    ] {
+        let block = extract_l06_rust_block(l64, needle);
+        let fn_name = needle.trim_start_matches("fn ").trim_end_matches('(');
+        let asserts = format!(
+            r#"
+            assert!({fn_name}(&[0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+            assert!({fn_name}(&[0xFF, 0xD8, 0xFF, 0xFF, 0xE0]).is_err());
+            let with_standalone = [
+                0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xD0, 0xFF, 0xD7,
+                0xFF, 0xC2, 0x00, 0x07, 0x08, 0x00, 0x09, 0x00, 0x0B,
+            ];
+            assert_eq!({fn_name}(&with_standalone), Ok((11, 9)));
+            for sof in [0xC5u8, 0xC7, 0xC9, 0xCB, 0xCD, 0xCF] {{
+                let frame = [
+                    0xFF, 0xD8, 0xFF, sof, 0x00, 0x07, 0x08, 0x00, 0x03, 0x00, 0x05,
+                ];
+                assert_eq!({fn_name}(&frame), Ok((5, 3)));
+            }}
+            let sof_after_sos = [
+                0xFF, 0xD8, 0xFF, 0xDA, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            assert!({fn_name}(&sof_after_sos).is_err());
+            let sof_after_eoi = [
+                0xFF, 0xD8, 0xFF, 0xD9, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            assert!({fn_name}(&sof_after_eoi).is_err());
+            "#
+        );
+        compile_and_run_l06_std_snippet(tag, &block, &asserts);
+    }
+}
 
 fn assert_hardening_l64_jpeg_sof(level_dir: &Path) {
     // 1) Lesson 6.4: JPEG SOF scanner negative regressions (0xFF fill EOF, standalone markers, SOS/EOI, all SOF)
@@ -65,10 +103,7 @@ fn assert_hardening_l64_jpeg_sof(level_dir: &Path) {
     let l64 =
         std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
             .expect("Lesson 6.4 must exist");
-    assert!(
-        l64.contains("0xC5..=0xC7") && l64.contains("0xDA | 0xD9") && l64.contains("0xD0..=0xD7"),
-        "Lesson 6.4 must harden JPEG SOF scanner against fill-byte OOB, standalone markers, SOS/EOI, and non-baseline SOF"
-    );
+    assert_live_l64_jpeg_sof_snippets(&l64);
 }
 
 fn assert_hardening_l65_ssrf_and_pinned() {
