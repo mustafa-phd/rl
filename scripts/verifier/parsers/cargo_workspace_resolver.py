@@ -123,14 +123,16 @@ class CargoWorkspaceResolver:
         data: dict,
         *,
         include_dev: bool = True,
+        include_build: bool = True,
         include_cfg_targets: bool = True,
     ) -> List[dict]:
         """Collect all Cargo dependency tables from a parsed manifest dict."""
-        sections: Tuple[str, ...] = (
-            ("dependencies", "dev-dependencies", "build-dependencies")
-            if include_dev
-            else ("dependencies", "build-dependencies")
-        )
+        sections_list: List[str] = ["dependencies"]
+        if include_dev:
+            sections_list.append("dev-dependencies")
+        if include_build:
+            sections_list.append("build-dependencies")
+        sections: Tuple[str, ...] = tuple(sections_list)
         dep_tables: List[dict] = []
         for section in sections:
             table = data.get(section)

@@ -469,7 +469,7 @@ EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 
 
 CT_EQ_HELPER_NAME_RE = re.compile(
-    r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq|verify_pinned_fingerprint)$"
+    r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq(?:_choice)?|verify_pinned_fingerprint)$"
 )
 
 

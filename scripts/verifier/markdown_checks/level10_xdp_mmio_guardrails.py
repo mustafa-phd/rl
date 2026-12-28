@@ -342,6 +342,81 @@ def _is_ctx_offset_ident_bounded(ident: str, masked: str) -> bool:
     return False
 
 
+_EBPF_FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*(?:<[^>{};]*>)?\s*\(")
+_EBPF_FN_PTR_PARAM_RE = re.compile(r":\s*(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s*\(")
+_EBPF_FN_PTR_ALIAS_RE = re.compile(r"\btype\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*=\s*(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s*\(")
+_EBPF_INLINE_ALWAYS_RE = re.compile(r"#\[\s*inline\s*\(\s*always\s*\)\s*\]")
+_EBPF_XDP_ENTRY_ATTR_RE = re.compile(r"#\[\s*(?:[A-Za-z_]\w*::)*xdp\b")
+_EBPF_L10_04_REL = "level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md"
+
+
+def _leading_attr_prefix(masked: str, fn_start: int) -> str:
+    """Return the attribute/qualifier lines immediately preceding a `fn` keyword."""
+    line_start = masked.rfind("\n", 0, fn_start) + 1
+    lines_before = masked[:line_start].splitlines()
+    collected: List[str] = [masked[line_start:fn_start]]
+    for raw in reversed(lines_before):
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("#[") or s.endswith("]") or s in ("pub", "pub(crate)", "unsafe", "const", "async"):
+            collected.append(s)
+            continue
+        break
+    return "\n".join(reversed(collected))
+
+
+def verify_ebpf_verifier_invariants(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Reject indirect `fn(...)` params and non-`#[inline(always)]` `XdpContext` helpers in eBPF blocks."""
+    rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    is_ebpf_lesson = rel_posix == _EBPF_L10_04_REL
+    if "aya_ebpf" not in text and "XdpContext" not in text and not is_ebpf_lesson:
+        return
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
+            continue
+        has_ebpf_ctx = "aya_ebpf" in block.body or "XdpContext" in block.body
+        if not has_ebpf_ctx and not is_ebpf_lesson:
+            continue
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        if _EBPF_FN_PTR_ALIAS_RE.search(masked):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: ebpf-verifier-invariants lint: indirect function "
+                "pointer type alias (`fn(...)`) is rejected by the eBPF verifier; call "
+                "`#[inline(always)]` helpers directly instead"
+            )
+        for m in _EBPF_FN_DECL_RE.finditer(masked):
+            fn_name = m.group(1)
+            open_paren = m.end() - 1
+            close_paren = skip_balanced(masked, open_paren, "(", ")")
+            if close_paren is None:
+                continue
+            params = masked[open_paren + 1 : close_paren - 1]
+            if _EBPF_FN_PTR_PARAM_RE.search(params):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: ebpf-verifier-invariants lint: eBPF/XDP helper "
+                    f"`{fn_name}` accepts an indirect function pointer parameter (`fn(...)`); "
+                    "replace with direct `#[inline(always)]` helper calls"
+                )
+            if "XdpContext" in params:
+                prefix = _leading_attr_prefix(masked, m.start())
+                if not _EBPF_XDP_ENTRY_ATTR_RE.search(prefix) and not _EBPF_INLINE_ALWAYS_RE.search(prefix):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: ebpf-verifier-invariants lint: non-entry "
+                        f"eBPF/XDP helper `{fn_name}` taking `XdpContext` must be annotated with "
+                        "`#[inline(always)]`"
+                    )
+
+
 def verify_ebpf_unchecked_ctx_data_add_guard(
     file_path: pathlib.Path,
     text: str,

@@ -7,8 +7,9 @@ import pathlib
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CompileFailDoctest, EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, REQUIRED_WORKSPACE_EDITION,
-    Stats, miri_manifest_text, normalize_level_prefixes, rustc_worker_count,
+    CompileFailDoctest, EX_CRATE_LEVEL_RE, LEVEL06_SHARED_CRATE_HINTS, LEVEL_DIR_NUM_RE,
+    REQUIRED_WORKSPACE_EDITION, Stats, miri_manifest_text, normalize_level_prefixes,
+    rustc_worker_count,
 )
 from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text, snapshot_is_dir, snapshot_iter_manifests, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix
 
@@ -98,10 +99,16 @@ def _collect_and_verify_compile_fail_doctest_pins(
                 if len(rel.parts) < 2:
                     continue
                 crate_dir_name = rel.parts[1]
-                lvl_re = LEVEL_DIR_NUM_RE if root_name == "examples" else EX_CRATE_LEVEL_RE
-                m_lvl = lvl_re.match(crate_dir_name)
-                if not m_lvl or f"level-{int(m_lvl.group(1)):02d}" not in norm_levels:
-                    continue
+                is_l06_companion = (
+                    root_name == "examples"
+                    and "level-06" in norm_levels
+                    and crate_dir_name in LEVEL06_SHARED_CRATE_HINTS
+                )
+                if not is_l06_companion:
+                    lvl_re = LEVEL_DIR_NUM_RE if root_name == "examples" else EX_CRATE_LEVEL_RE
+                    m_lvl = lvl_re.match(crate_dir_name)
+                    if not m_lvl or f"level-{int(m_lvl.group(1)):02d}" not in norm_levels:
+                        continue
             doctests.extend(extract_compile_fail_doctests(rs_file, snapshot_read_text(rs_file)))
 
     runnable_doctests: List[CompileFailDoctest] = []

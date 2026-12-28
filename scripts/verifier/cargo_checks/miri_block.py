@@ -216,7 +216,7 @@ _SNAPSHOT_WORKSPACE_RESOLVER_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Car
 )
 
 
-_SNAPSHOT_PATH_DEPS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, bool], Tuple[pathlib.Path, ...]]]" = (
+_SNAPSHOT_PATH_DEPS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, bool, bool], Tuple[pathlib.Path, ...]]]" = (
     weakref.WeakKeyDictionary()
 )
 
@@ -226,12 +226,13 @@ def _iter_local_workspace_path_deps(
     repo_root: pathlib.Path,
     *,
     include_dev: bool = True,
+    include_build: bool = True,
 ) -> List[pathlib.Path]:
     """Return resolved directories for sibling `examples/*` path and `workspace = true` deps."""
     snap = get_active_snapshot(repo_root)
+    cache_key = (crate_dir, include_dev, include_build)
     if snap is not None:
         deps_cache = _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})
-        cache_key = (crate_dir, include_dev)
         cached = deps_cache.get(cache_key)
         if cached is not None:
             return list(cached)
@@ -239,7 +240,7 @@ def _iter_local_workspace_path_deps(
     manifest = crate_dir / "Cargo.toml"
     if snap is not None:
         if not snap.has_file(manifest):
-            _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[(crate_dir, include_dev)] = ()
+            _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[cache_key] = ()
             return []
     elif not snapshot_is_file(manifest):
         return []
@@ -264,6 +265,7 @@ def _iter_local_workspace_path_deps(
     dep_tables = resolver.iter_dep_tables(
         data,
         include_dev=include_dev,
+        include_build=include_build,
         include_cfg_targets=True,
     )
 
@@ -291,7 +293,7 @@ def _iter_local_workspace_path_deps(
             seen.add(dep_dir)
             resolved_deps.append(dep_dir)
     if snap is not None:
-        _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[(crate_dir, include_dev)] = tuple(
+        _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[cache_key] = tuple(
             resolved_deps
         )
     return resolved_deps

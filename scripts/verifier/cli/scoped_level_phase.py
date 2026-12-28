@@ -20,6 +20,7 @@ from verifier.core import (
     BRACKETED_RS_FILE_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
     EX_CRATE_LEVEL_RE,
+    LEVEL06_SHARED_CRATE_HINTS,
     LEVEL_DIR_NUM_RE,
     Stats,
     normalize_level_prefixes,
@@ -49,15 +50,6 @@ from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_file
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
-
-_LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
-    "authority-primitives",
-    "graphql-guard-primitives",
-    "token-primitives",
-    "ttl-store",
-    "redact-primitives",
-    "secret-primitives",
-)
 
 
 def _matching_exercise_crate_dirs(
@@ -136,7 +128,7 @@ def _matching_example_crate_dirs(
                 seen.add(comp_name)
                 queue.append(comp_dir)
     if "level-06" in norm_levels:
-        for hint in _LEVEL06_SHARED_CRATE_HINTS:
+        for hint in LEVEL06_SHARED_CRATE_HINTS:
             companion_dir = examples_dir / hint
             if hint not in seen and snapshot_is_dir(companion_dir):
                 matched.append(companion_dir)
@@ -182,7 +174,7 @@ def _error_matches_scope(
         return True
     if any(prefix.startswith(f"{lvl}-") or f"/{lvl}-" in prefix for lvl in norm_levels):
         return True
-    if "level-06" in norm_levels and any(hint in prefix for hint in _LEVEL06_SHARED_CRATE_HINTS):
+    if "level-06" in norm_levels and any(hint in prefix for hint in LEVEL06_SHARED_CRATE_HINTS):
         return True
     return "/" not in prefix and not prefix.endswith((".rs", ".md", ".toml"))
 

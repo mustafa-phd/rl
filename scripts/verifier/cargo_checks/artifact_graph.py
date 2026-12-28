@@ -121,16 +121,47 @@ def read_cargo_fingerprint_metadata(
     return fp_hash, deps
 
 
+def _collect_proc_macro_host_fps(
+    candidates: Mapping[str, Sequence[_CargoArtifactCandidate]],
+) -> Set[Tuple[str, int]]:
+    """Collect `(crate_name, fingerprint_hash)` pairs transitively required by proc-macro crates."""
+    by_fp: Dict[Tuple[str, int], List[_CargoArtifactCandidate]] = {}
+    queue: List[Tuple[str, int]] = []
+    host_fps: Set[Tuple[str, int]] = set()
+    for crate_name, cands in candidates.items():
+        for cand in cands:
+            if cand.fingerprint_hash is not None:
+                by_fp.setdefault((crate_name, cand.fingerprint_hash), []).append(cand)
+            if cand.is_proc_macro:
+                for dep_name, dep_fp in cand.dep_fingerprints:
+                    key = (dep_name, dep_fp)
+                    if key not in host_fps:
+                        host_fps.add(key)
+                        queue.append(key)
+    while queue:
+        cur_key = queue.pop()
+        for cand in by_fp.get(cur_key, ()):
+            for dep_name, dep_fp in cand.dep_fingerprints:
+                nxt = (dep_name, dep_fp)
+                if nxt not in host_fps:
+                    host_fps.add(nxt)
+                    queue.append(nxt)
+    return host_fps
+
+
 def _base_sort_key(
     cand: _CargoArtifactCandidate,
     pref: Optional[Tuple[int, ...]],
-) -> Tuple[int, int, Tuple[int, int, int], int, int, int]:
+    *,
+    is_host_artifact: bool = False,
+) -> Tuple[int, int, int, int, Tuple[int, int, int], int, int]:
     matches_pref = 1 if (pref is not None and cand.ver_tuple[: len(pref)] == pref) else 0
     return (
         matches_pref,
+        1 if cand.preferred_ext else 0,
+        0 if is_host_artifact else 1,
         cand.ws_priority,
         cand.ver_tuple,
-        1 if cand.preferred_ext else 0,
         cand.has_debuginfo,
         cand.feat_count,
     )
@@ -141,13 +172,26 @@ def select_coherent_workspace_externs(
     ws_dep_versions: Mapping[str, Tuple[int, ...]],
 ) -> Dict[str, str]:
     """Select one coherent artifact per crate so linked crates share a single dependency graph."""
+    host_fps = _collect_proc_macro_host_fps(candidates)
     ordered: Dict[str, List[_CargoArtifactCandidate]] = {}
     selected: Dict[str, _CargoArtifactCandidate] = {}
     for crate_name, cands in candidates.items():
         if not cands:
             continue
         pref = ws_dep_versions.get(crate_name)
-        sorted_cands = sorted(cands, key=lambda c: _base_sort_key(c, pref), reverse=True)
+        sorted_cands = sorted(
+            cands,
+            key=lambda c: _base_sort_key(
+                c,
+                pref,
+                is_host_artifact=(
+                    not c.is_proc_macro
+                    and c.fingerprint_hash is not None
+                    and (crate_name, c.fingerprint_hash) in host_fps
+                ),
+            ),
+            reverse=True,
+        )
         ordered[crate_name] = sorted_cands
         selected[crate_name] = sorted_cands[0]
 
@@ -158,11 +202,20 @@ def select_coherent_workspace_externs(
     if not multi_crates:
         return {name: cand.artifact_path for name, cand in selected.items()}
 
-    # Fixed-point coherence propagation across non-proc-macro library crates.
-    for _ in range(4):
+    # Fixed-point directed coherence propagation across non-proc-macro target library crates.
+    max_iters = min(12, max(4, len(multi_crates) + 2))
+    for _ in range(max_iters):
         consumer_votes: Dict[Tuple[str, int], int] = {}
         for consumer_name, consumer in selected.items():
             if consumer.is_proc_macro or not consumer.dep_fingerprints:
+                continue
+            is_host_consumer = (
+                consumer.fingerprint_hash is not None
+                and (consumer_name, consumer.fingerprint_hash) in host_fps
+            )
+            if is_host_consumer and not (
+                consumer_name in ws_dep_versions and len(ordered[consumer_name]) == 1
+            ):
                 continue
             if consumer.has_debuginfo and consumer_name in ws_dep_versions:
                 weight = 100
@@ -183,26 +236,40 @@ def select_coherent_workspace_externs(
                 cand: _CargoArtifactCandidate,
                 _crate: str = crate_name,
                 _pref: Optional[Tuple[int, ...]] = pref,
-            ) -> Tuple[int, int, Tuple[int, int, int], int, int, int, int, int]:
+            ) -> Tuple[int, int, int, int, int, int, int, Tuple[int, int, int], int, int]:
                 matches_pref = 1 if (_pref is not None and cand.ver_tuple[: len(_pref)] == _pref) else 0
+                non_host = (
+                    0
+                    if (
+                        cand.fingerprint_hash is not None
+                        and (_crate, cand.fingerprint_hash) in host_fps
+                    )
+                    else 1
+                )
                 direct_score = (
                     consumer_votes.get((_crate, cand.fingerprint_hash), 0)
                     if cand.fingerprint_hash is not None
                     else 0
                 )
-                dep_score = sum(
-                    1
-                    for sub_dep, sub_fp in cand.dep_fingerprints
-                    if (sel := selected.get(sub_dep)) is not None
-                    and sel.fingerprint_hash == sub_fp
-                )
+                dep_score = 0
+                dep_mismatch = 0
+                for sub_dep, sub_fp in cand.dep_fingerprints:
+                    sel = selected.get(sub_dep)
+                    if sel is None or sel.fingerprint_hash is None:
+                        continue
+                    if sel.fingerprint_hash == sub_fp:
+                        dep_score += 1
+                    else:
+                        dep_mismatch += 1
                 return (
                     matches_pref,
+                    1 if cand.preferred_ext else 0,
+                    non_host,
+                    direct_score,
+                    -dep_mismatch,
+                    dep_score,
                     cand.ws_priority,
                     cand.ver_tuple,
-                    1 if cand.preferred_ext else 0,
-                    direct_score,
-                    dep_score,
                     cand.has_debuginfo,
                     cand.feat_count,
                 )
