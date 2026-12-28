@@ -235,6 +235,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_check_profile_release_split_debuginfo', '_is_debug_enabled_value', '_iter_dep_tables',
         '_run_doctest_batch_for_workspace', 'verify_bincode_ban_manifests',
         'verify_compile_fail_doctests', 'verify_fenced_c_blocks', 'verify_ffi_c_interop_crates',
+        'build_exercises_clippy_matrix_commands', 'verify_exercises_clippy_matrix',
         '_COMPILE_FAIL_E0451_FENCE_RE', '_ENCAPSULATED_PROTOCOL_STRUCTS',
         '_extract_preceding_doc_block', 'verify_capstone_manifest_hygiene',
         'verify_manifest_split_debuginfo', 'verify_protocol_struct_encapsulation',

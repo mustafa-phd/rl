@@ -15,6 +15,13 @@ from verifier.core import (
 from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
+from .rust_line_delims import (
+    _SINGLE_LINE_MACRO_RULES_PREFIX_RE,
+    _find_macro_matcher_spans,
+    _find_matching_delim,
+    _find_top_level_brace_span,
+)
+
 
 def verify_rust_block_length(
     block: CodeBlock,
@@ -49,7 +56,6 @@ _SINGLE_LINE_FN_PREFIX_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
     r"(?:unsafe\s+)?(?:extern(?:\s+\"[^\"]*\")?\s+)?fn\s+[A-Za-z_]\w*"
 )
-_SINGLE_LINE_MACRO_RULES_PREFIX_RE = re.compile(r"^macro_rules!\s+[A-Za-z_]\w*")
 _MACRO_GOLF_ITEM_RE = re.compile(r"\b(?:fn|struct|enum|impl|trait|let|return)\b")
 
 
@@ -91,40 +97,6 @@ def _strip_trailing_rust_line_comment(line: str) -> str:
             return line[:i].rstrip()
         i += 1
     return line.rstrip()
-
-
-def _find_matching_delim(text: str, start: int, open_ch: str, close_ch: str) -> int:
-    """Find matching closing delimiter index starting at `text[start] == open_ch`."""
-    depth = 0
-    for idx in range(start, len(text)):
-        ch = text[idx]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return idx
-    return -1
-
-
-def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int]]:
-    """Find the first `{ ... }` span at `()`/`[]`/`<>` depth 0 starting at `start`."""
-    depths = [0, 0, 0]
-    for i in range(start, len(text)):
-        ch = text[i]
-        if ch in "([<":
-            depths["([<".index(ch)] += 1
-        elif ch in ")]>":
-            if ch == ">" and i > 0 and text[i - 1] in ("-", "="):
-                continue
-            k = ")]>".index(ch)
-            depths[k] = max(0, depths[k] - 1)
-        elif ch == "{" and depths == [0, 0, 0]:
-            close_idx = _find_matching_delim(text, i, "{", "}")
-            return (i, close_idx) if close_idx > i else None
-        elif ch == ";" and depths == [0, 0, 0]:
-            return None
-    return None
 
 
 def _count_top_level_struct_fields(inner: str) -> int:
@@ -172,14 +144,14 @@ _UNSPACED_EQ_RE = re.compile(r"(?<![=<])==(?![=>])")
 
 def _detect_unspaced_eq_operator(s: str) -> Optional[str]:
     """Reject unspaced `==` comparisons (e.g. `a==b`) on a lex-masked Rust line."""
+    matcher_spans = _find_macro_matcher_spans(s)
     for m in _UNSPACED_EQ_RE.finditer(s):
+        if any(start <= m.start() and m.end() <= end for start, end in matcher_spans):
+            continue
         left_ok = m.start() == 0 or s[m.start() - 1].isspace()
         right_ok = m.end() == len(s) or s[m.end()].isspace()
         if not (left_ok and right_ok):
-            return (
-                "unspaced `==` comparison operator is disallowed; "
-                "add spaces around `==` for readable formatting"
-            )
+            return "unspaced `==` comparison operator is disallowed; add spaces around `==` for readable formatting"
     return None
 
 
@@ -349,16 +321,13 @@ def _check_ast_single_line_items(
                 )
     for st_sym in sym.structs:
         if (
-            st_sym.kind == "named"
-            and len(st_sym.fields) >= 2
-            and st_sym.start_line == st_sym.end_line
-            and st_sym.start_line not in flagged_offsets
+            st_sym.kind == "named" and len(st_sym.fields) >= 2
+            and st_sym.start_line == st_sym.end_line and st_sym.start_line not in flagged_offsets
         ):
             flagged_offsets.add(st_sym.start_line)
             errors.append(
                 f"{rel}:{block.line_no + st_sym.start_line}: jammed-rust-line lint: "
-                "single-line multi-field `struct` definition is disallowed; "
-                "format each field on its own line"
+                "single-line multi-field `struct` definition is disallowed; format each field on its own line"
             )
         elif st_sym.kind == "tuple" and st_sym.start_line not in flagged_offsets:
             norm_tys = [re.sub(r"\s+", "", f.ty) for f in st_sym.fields]
@@ -372,16 +341,11 @@ def _check_ast_single_line_items(
                     "use named fields and split the snippet into sequential blocks"
                 )
     for en_sym in sym.enums:
-        if (
-            len(en_sym.variants) >= 2
-            and en_sym.start_line == en_sym.end_line
-            and en_sym.start_line not in flagged_offsets
-        ):
+        if len(en_sym.variants) >= 2 and en_sym.start_line == en_sym.end_line and en_sym.start_line not in flagged_offsets:
             flagged_offsets.add(en_sym.start_line)
             errors.append(
                 f"{rel}:{block.line_no + en_sym.start_line}: jammed-rust-line lint: "
-                "single-line multi-variant `enum` definition is disallowed; "
-                "format each variant on its own line"
+                "single-line multi-variant `enum` definition is disallowed; format each variant on its own line"
             )
     for kw, syms in (("impl", sym.impls), ("trait", sym.traits)):
         for item in syms:
@@ -394,22 +358,18 @@ def _check_ast_single_line_items(
                     flagged_offsets.add(item.start_line)
                     errors.append(
                         f"{rel}:{block.line_no + item.start_line}: jammed-rust-line lint: "
-                        f"single-line `{kw}` block with non-empty body is disallowed; "
-                        "format across multiple readable lines"
+                        f"single-line `{kw}` block with non-empty body is disallowed; format across multiple readable lines"
                     )
     for mac_sym in sym.macros:
         if mac_sym.start_line == mac_sym.end_line and mac_sym.start_line not in flagged_offsets:
             idx = mac_sym.start_line - 1
-            mline = strip_leading_rust_attrs(
-                (masked_lines[idx] if 0 <= idx < len(masked_lines) else "").strip()
-            )
+            mline = strip_leading_rust_attrs((masked_lines[idx] if 0 <= idx < len(masked_lines) else "").strip())
             m_mac = _SINGLE_LINE_MACRO_RULES_PREFIX_RE.match(mline)
             if m_mac and _is_golfed_single_line_macro(mline, m_mac.end()):
                 flagged_offsets.add(mac_sym.start_line)
                 errors.append(
                     f"{rel}:{block.line_no + mac_sym.start_line}: jammed-rust-line lint: "
-                    "single-line `macro_rules!` definition is disallowed; "
-                    "format across multiple readable lines"
+                    "single-line `macro_rules!` definition is disallowed; format across multiple readable lines"
                 )
     for finding in audit_ast_checks_via_audit(block.body, ["anti_golfing"]):
         offset = int(finding.get("line", 1))
@@ -444,8 +404,7 @@ def verify_rust_block_line_length(
         if strict_max_chars > 0 and full_line_len > strict_max_chars:
             errors.append(
                 f"{rel}:{line_no}: jammed-rust-line lint: Rust line has {full_line_len} chars "
-                f"(exceeds strict rebuilt-level guardrail limit of {strict_max_chars} chars); "
-                "wrap code and comments to <= 100 chars"
+                f"(exceeds strict rebuilt-level guardrail limit of {strict_max_chars} chars); wrap code and comments to <= 100 chars"
             )
             flagged_offsets.add(offset)
             continue
@@ -460,18 +419,16 @@ def verify_rust_block_line_length(
         impl_decls = _MULTI_IMPL_DECL_RE.findall(masked_line)
         if len(impl_decls) >= 2:
             errors.append(
-                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs "
-                f"{len(impl_decls)} `impl` declarations onto one line; place each `impl` on "
-                "its own readable line"
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs {len(impl_decls)} `impl` declarations onto one line; "
+                "place each `impl` on its own readable line"
             )
             flagged_offsets.add(offset)
             continue
         pub_fields = _MULTI_PUB_FIELD_RE.findall(masked_line)
         if len(pub_fields) >= 2:
             errors.append(
-                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs "
-                f"{len(pub_fields)} `pub` struct fields onto one line; place each field on "
-                "its own readable line"
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs {len(pub_fields)} `pub` struct fields onto one line; "
+                "place each field on its own readable line"
             )
             flagged_offsets.add(offset)
             continue
@@ -482,8 +439,8 @@ def verify_rust_block_line_length(
             continue
         if SINGLE_LINE_RETURN_GUARD_RE.match(masked_line.strip()):
             errors.append(
-                f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` "
-                "guard is disallowed; format across multiple readable lines"
+                f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` guard is disallowed; "
+                "format across multiple readable lines"
             )
             flagged_offsets.add(offset)
     _check_ast_single_line_items(block, rel, masked_lines, flagged_offsets, errors)
@@ -523,11 +480,8 @@ def _count_substantive_prose_lines(
     for _, raw_line in get_parsed_markdown_view_for_text(slice_text).non_fenced_lines:
         stripped = raw_line.strip()
         if (
-            not stripped
-            or MARKDOWN_HEADING_RE.match(stripped)
-            or MARKDOWN_HR_RE.match(stripped)
-            or MARKDOWN_TABLE_SEP_RE.match(stripped)
-            or HTML_DETAILS_SUMMARY_RE.match(stripped)
+            not stripped or MARKDOWN_HEADING_RE.match(stripped) or MARKDOWN_HR_RE.match(stripped)
+            or MARKDOWN_TABLE_SEP_RE.match(stripped) or HTML_DETAILS_SUMMARY_RE.match(stripped)
         ):
             continue
         count += 1

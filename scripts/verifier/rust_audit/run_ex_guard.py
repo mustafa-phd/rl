@@ -55,11 +55,22 @@ def run_ex_guard_audit_files(
                 )
                 continue
             cached = sec_cache.get((_canonical_cache_key(text), False, True, True, None))
-            if cached is not None:
-                for finding in _filter_cached_findings(cached, checks):
+            if cached is not None and set(checks).issubset(cached.executed_checks):
+                for finding in _filter_cached_findings(cached.findings, checks):
                     copied = dict(finding)
                     copied["file"] = rel_posix
                     all_findings.append(copied)
+            elif cached is not None:
+                covered = [c for c in checks if c in cached.executed_checks]
+                missing = [c for c in checks if c not in cached.executed_checks]
+                if covered:
+                    for finding in _filter_cached_findings(cached.findings, covered):
+                        copied = dict(finding)
+                        copied["file"] = rel_posix
+                        all_findings.append(copied)
+                uncached_requests.append(
+                    {"id": rel_posix, "source": text, "checks": missing}
+                )
             else:
                 uncached_requests.append(
                     {"id": rel_posix, "source": text, "checks": checks}
