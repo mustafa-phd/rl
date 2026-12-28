@@ -72,6 +72,8 @@ _H1_CTRL_DEL_RE = re.compile(r"(?:==|>=|\|)\s*(?:0x7[Ff]|127)\b")
 _H1_IS_CTRL_RE = re.compile(r"\bis_(?:ascii_)?control\b")
 _H2_CONNECT_PORT_RE = re.compile(r"(?:!\s*ap\b|\b(?:explicit_)?port\b)")
 _H2_CTRL_LOW_RE = re.compile(r"(?:<=?\s*(?:0x20|32)\b|0\.\.=(?:0x1[Ff]|31)\b)")
+_H1_FRAMING_FN_RE = re.compile(r"\bfn\s+(?:check_h1_framing|check_smuggling_headers)\s*(?:<[^(){};]*>)?\s*\(")
+_VALIDATE_H2_FINAL_FN_RE = re.compile(r"\bfn\s+validate_h2_final\s*(?:<[^(){};]*>)?\s*\(")
 
 
 def _has_block_level_vulnerable_marker(body: str) -> bool:
@@ -208,7 +210,7 @@ def _verify_l06_05_ssrf_and_h2(
                         f"`is_safe_h2_pair` must block hop-by-hop header `{hop_hdr}`"
                     )
 
-        if "fn validate_h2_final(" in code:
+        if _VALIDATE_H2_FINAL_FN_RE.search(code):
             found_h2_final = True
             if '"proxy-connection"' not in code:
                 errors.append(
@@ -412,16 +414,13 @@ def _verify_l06_04_jpeg_sof_markers(
 
 
 def _verify_l06_05_h1_tchar(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Enforce RFC 9110 `tchar` header name validation in Lesson 6.5 `check_h1_framing` & `check_smuggling_headers`."""
     found_h1 = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if "fn check_h1_framing(" in code or "fn check_smuggling_headers(" in code:
+        if _H1_FRAMING_FN_RE.search(code):
             found_h1 = True
             pfx = f"{rel_posix}:{block.line_no}: level06-snippet-security lint:"
             if not _TCHAR_CHECK_RE.search(code):

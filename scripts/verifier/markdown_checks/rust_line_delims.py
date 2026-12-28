@@ -91,7 +91,7 @@ SINGLE_LINE_RETURN_GUARD_RE = re.compile(
 _SINGLE_LINE_IF_PREFIX_RE = re.compile(r"^(?:else\s+)?if\b")
 _SINGLE_LINE_IF_CONTROL_RE = re.compile(r"\b(?:return|break|continue)\b")
 _SINGLE_LINE_IF_ASSIGN_RE = re.compile(r"(?:<<=|>>=|[+\-*/%&|^]=|(?<![=!<>])=(?![=>]))")
-_CHAINED_ASSERT_PREFIX_RE = re.compile(r"\b(debug_assert!|assert!)\s*\(")
+_CHAINED_ASSERT_PREFIX_RE = re.compile(r"\b(debug_assert!|assert!)\s*([(\[{])")
 
 
 def _find_if_brace_span(s: str, start: int) -> Optional[Tuple[int, int]]:
@@ -168,11 +168,13 @@ def _detect_chained_assert_conditions(s: str) -> Optional[str]:
     """Reject single-line `assert!` / `debug_assert!` combining three or more conditions with `&&`."""
     for m in _CHAINED_ASSERT_PREFIX_RE.finditer(s):
         macro_name = m.group(1)
-        open_paren = m.end() - 1
-        close_paren = _find_matching_delim(s, open_paren, "(", ")")
-        if close_paren <= open_paren:
+        open_ch = m.group(2)
+        close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
+        open_delim = m.end() - 1
+        close_delim = _find_matching_delim(s, open_delim, open_ch, close_ch)
+        if close_delim <= open_delim:
             continue
-        inner = s[open_paren + 1 : close_paren]
+        inner = s[open_delim + 1 : close_delim]
         depths = [0, 0, 0]
         and_count = 0
         i = 0

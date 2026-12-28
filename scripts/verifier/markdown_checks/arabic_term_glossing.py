@@ -17,8 +17,10 @@ from verifier.snapshot import snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     BANNED_GENERIC_GLOSS_STEMS,
+    GlossaryTermSpec,
     TRACKED_GLOSSARY_TERMS,
     load_glossary_manifest,
+    load_tracked_glossary_terms,
     normalize_arabic_diacritics,
     render_glossary_markdown,
 )
@@ -44,13 +46,15 @@ _GLOSSARY_ACRONYM_RE = re.compile(
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
 
-def _build_combined_glossary_regex() -> re.Pattern[str]:
-    """Compile TRACKED_GLOSSARY_TERMS into a single prefix-grouped regex."""
+def _build_combined_glossary_regex(
+    terms: Sequence[GlossaryTermSpec] = TRACKED_GLOSSARY_TERMS,
+) -> re.Pattern[str]:
+    """Compile tracked glossary terms into a single prefix-grouped regex (longest-first per bucket)."""
     prefix = r"(?<![A-Za-z0-9_-])(?:"
     suffix = r")(?![A-Za-z0-9_-])"
     by_first: Dict[str, List[Tuple[int, str]]] = {}
     fallback: List[Tuple[int, str]] = []
-    for idx, spec in enumerate(TRACKED_GLOSSARY_TERMS):
+    for idx, spec in enumerate(terms):
         pat = spec.pattern.pattern
         if pat.startswith(prefix) and pat.endswith(suffix):
             inner = pat[len(prefix) : -len(suffix)]
@@ -61,27 +65,70 @@ def _build_combined_glossary_regex() -> re.Pattern[str]:
     parts: List[str] = []
     if by_first:
         grouped = [
-            f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in items)})"
+            f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in sorted(items, key=lambda item: (-len(item[1]), item[0])))})"
             for ch, items in sorted(by_first.items())
         ]
         parts.append(r"(?<![A-Za-z0-9_-])(?:" + "|".join(grouped) + r")(?![A-Za-z0-9_-])")
-    for idx, pat in fallback:
+    for idx, pat in sorted(fallback, key=lambda item: (-len(item[1]), item[0])):
         parts.append(f"(?P<g{idx}>{pat})")
     return re.compile("|".join(parts))
 
 
-_TRACKED_GLOSSARY_COMBINED_RE = _build_combined_glossary_regex()
-_GROUP_TO_SPEC_INDEX: Dict[str, int] = {
-    f"g{idx}": idx for idx in range(len(TRACKED_GLOSSARY_TERMS))
-}
-_SPEC_CANDIDATE_INDICES: Tuple[Tuple[int, ...], ...] = tuple(
-    (idx,) + tuple(
-        other_idx
-        for other_idx, other_spec in enumerate(TRACKED_GLOSSARY_TERMS)
-        if other_idx != idx and other_spec.pattern.search(spec.term)
+def _compile_glossary_bundle(
+    terms: Tuple[GlossaryTermSpec, ...],
+) -> Tuple[
+    Tuple[GlossaryTermSpec, ...],
+    re.Pattern[str],
+    Dict[str, int],
+    Tuple[Tuple[int, ...], ...],
+]:
+    combined = _build_combined_glossary_regex(terms)
+    group_to_idx = {f"g{idx}": idx for idx in range(len(terms))}
+    candidates = tuple(
+        (idx,)
+        + tuple(
+            other_idx
+            for other_idx, other_spec in enumerate(terms)
+            if other_idx != idx and other_spec.pattern.search(spec.term)
+        )
+        for idx, spec in enumerate(terms)
     )
-    for idx, spec in enumerate(TRACKED_GLOSSARY_TERMS)
-)
+    return terms, combined, group_to_idx, candidates
+
+
+_DEFAULT_GLOSSARY_BUNDLE = _compile_glossary_bundle(TRACKED_GLOSSARY_TERMS)
+_TRACKED_GLOSSARY_COMBINED_RE = _DEFAULT_GLOSSARY_BUNDLE[1]
+_REPO_GLOSSARY_BUNDLE_CACHE: Dict[
+    str,
+    Tuple[
+        Tuple[GlossaryTermSpec, ...],
+        re.Pattern[str],
+        Dict[str, int],
+        Tuple[Tuple[int, ...], ...],
+    ],
+] = {}
+
+
+def _get_glossary_bundle_for_repo(
+    repo_root: pathlib.Path,
+) -> Tuple[
+    Tuple[GlossaryTermSpec, ...],
+    re.Pattern[str],
+    Dict[str, int],
+    Tuple[Tuple[int, ...], ...],
+]:
+    """Return the compiled glossary bundle bound to `repo_root / 'glossary.json'` (cached by content)."""
+    manifest_path = repo_root / "glossary.json"
+    if not manifest_path.is_file():
+        return _DEFAULT_GLOSSARY_BUNDLE
+    raw = snapshot_read_text(manifest_path)
+    cached = _REPO_GLOSSARY_BUNDLE_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    terms = load_tracked_glossary_terms(manifest_path)
+    bundle = _compile_glossary_bundle(terms)
+    _REPO_GLOSSARY_BUNDLE_CACHE[raw] = bundle
+    return bundle
 
 
 def _verify_glossary_level_link_targets(
@@ -177,8 +224,9 @@ def verify_glossary_registry_parity(
     if not glossary_path.is_file():
         return
 
-    registered = {spec.term: spec for spec in TRACKED_GLOSSARY_TERMS}
-    for spec in TRACKED_GLOSSARY_TERMS:
+    terms, _, _, _ = _get_glossary_bundle_for_repo(repo_root)
+    registered = {spec.term: spec for spec in terms}
+    for spec in terms:
         if not spec.gloss_stems:
             errors.append(
                 f"GLOSSARY.md: glossary-parity lint: tracked term `{spec.term}` has empty gloss_stems"
@@ -229,12 +277,14 @@ def verify_prose_mixed_case_term_coverage(
     min_files: int = 1,
 ) -> None:
     """Flag mixed-case English technical terms absent from glossary.json and exemptions."""
+    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
     _verify_prose_mixed_case_term_coverage_impl(
         repo_root,
         all_files,
         errors,
         min_files=min_files,
-        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+        tracked_terms={spec.term for spec in terms},
+        combined_tracked_re=combined_re,
     )
 
 
@@ -246,12 +296,14 @@ def verify_prose_single_word_term_coverage(
     min_files: int = 1,
 ) -> None:
     """Flag standalone capitalized single-word English jargon absent from glossary.json and exemptions."""
+    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
     _verify_prose_single_word_term_coverage_impl(
         repo_root,
         all_files,
         errors,
         min_files=min_files,
-        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+        tracked_terms={spec.term for spec in terms},
+        combined_tracked_re=combined_re,
     )
 
 
@@ -266,6 +318,7 @@ def verify_prose_acronym_coverage(
     include_single_word: bool = True,
 ) -> None:
     """Flag prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
+    terms, combined_re, _, _ = _get_glossary_bundle_for_repo(repo_root)
     _verify_prose_acronym_coverage_impl(
         repo_root,
         all_files,
@@ -274,7 +327,8 @@ def verify_prose_acronym_coverage(
         min_backtick_files=min_backtick_files,
         include_mixed_case=include_mixed_case,
         include_single_word=include_single_word,
-        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+        tracked_terms={spec.term for spec in terms},
+        combined_tracked_re=combined_re,
     )
 
 
@@ -400,18 +454,19 @@ def verify_first_use_term_glossing(
             continue
         searchable_lines.append((idx, line_no, raw_line, _mask_non_term_prose(raw_line)))
 
+    terms, combined_re, group_to_idx, candidate_indices = _get_glossary_bundle_for_repo(repo_root)
     resolved_specs: Set[int] = set()
     pending_errors: List[Tuple[int, str]] = []
     for idx, line_no, raw_line, searchable in searchable_lines:
-        for match in _TRACKED_GLOSSARY_COMBINED_RE.finditer(searchable):
+        for match in combined_re.finditer(searchable):
             group_name = match.lastgroup
             if group_name is None:
                 continue
-            primary_idx = _GROUP_TO_SPEC_INDEX[group_name]
-            for spec_idx in _SPEC_CANDIDATE_INDICES[primary_idx]:
+            primary_idx = group_to_idx[group_name]
+            for spec_idx in candidate_indices[primary_idx]:
                 if spec_idx in resolved_specs:
                     continue
-                spec = TRACKED_GLOSSARY_TERMS[spec_idx]
+                spec = terms[spec_idx]
                 if spec_idx != primary_idx and not spec.pattern.search(searchable):
                     continue
                 if spec.exclude_context is not None and spec.exclude_context.search(raw_line):

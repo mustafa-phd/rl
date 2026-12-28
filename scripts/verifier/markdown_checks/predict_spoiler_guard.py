@@ -14,7 +14,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
+from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix
 
 _PREDICT_HEADING_RE = re.compile(r"^#{2,3}\s+توقّ?ع\s+النتيجة\b")
 _CHALLENGE_HEADING_RE = re.compile(r"^#{2,3}\s+تحد")
@@ -57,7 +57,7 @@ def verify_predict_section_no_comment_spoilers(
     and explicitly allows `// SAFETY:` / `/// # Safety` safety comment blocks.
     """
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     lines = text.splitlines()
     prompt_lines: Set[int] = set()
@@ -125,7 +125,7 @@ def verify_no_duplicate_pub_mod_in_challenge_solution(
 ) -> None:
     """Reject duplicate `pub mod <name>` declarations inside the same challenge solution."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
     lines = text.splitlines()
     solution_group_by_line: Dict[int, int] = {}

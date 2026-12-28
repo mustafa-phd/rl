@@ -34,18 +34,37 @@ _UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
     r"\bpub(?:\s*\([^)]*\))?\s+fn\s+actor\s*(?:<[^>]*>)?\s*\([^)]*\btid\s*:\s*u64\b"
 )
 _VALIDATE_UPLOAD_DELEGATE_RE = re.compile(r"\bvalidate_image_upload(?:_with_limits)?\s*\(")
+_CLASSIFY_TSV_CELL_FN_RE = re.compile(r"\bfn\s+classify_tsv_cell\s*(?:<[^(){};]*>)?\s*\(")
+_INDIRECT_DISCARD_STMT_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?_[A-Za-z0-9_]*\s*(?::[^=;{}]*)?=\s*[^;{}]*;|\bdrop\s*\([^;{}]*\)\s*;"
+)
 
 
 def _mask_comment_spans(code: str, comment_spans: Sequence[object]) -> str:
     return mask_spans(code, ((s.start, s.end) for s in comment_spans))  # type: ignore[attr-defined]
 
 
+def _slice_enclosing_block_tail(masked: str, start: int) -> str:
+    depth, pos, n = 0, start, len(masked)
+    while pos < n:
+        ch = masked[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                return masked[start:pos]
+            depth -= 1
+        pos += 1
+    return masked[start:]
+
+
 def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
-    """Return True if the call at `match` is discarded via `_`/`_x`/tuple/typed `let`, `drop(...)`, or bare `;`."""
+    """Return True if the call at `match` is discarded directly or indirectly via `_`/`drop`/unused binding."""
     stmt_start = max(masked.rfind(";", 0, match.start()), masked.rfind("{", 0, match.start()), masked.rfind("}", 0, match.start()))
     prefix = masked[stmt_start + 1 : match.start()]
     if re.search(r"\bfn\s+$", prefix) or re.search(r"\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix):
         return True
+    bindings: List[str] = []
     m_let = re.search(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix)
     if m_let:
         pat = m_let.group(1).split(":", 1)[0]
@@ -59,6 +78,13 @@ def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
     tail = masked[pos:].lstrip()
     if (tail.startswith(";") or re.match(r"^\.\s*ok\s*\(\s*\)\s*;", tail)) and not re.search(r"(?:\blet\s+|=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$|\breturn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)*$)", prefix):
         return True
+    live_bindings = [b for b in bindings if not b.startswith("_")]
+    if live_bindings:
+        semi = masked.find(";", pos)
+        if semi != -1:
+            cleaned_tail = _INDIRECT_DISCARD_STMT_RE.sub(" ", _slice_enclosing_block_tail(masked, semi + 1))
+            if not any(re.search(rf"\b{re.escape(b)}\b", cleaned_tail) for b in live_bindings):
+                return True
     return False
 
 
@@ -320,6 +346,8 @@ def _has_logical_or_disjunction(expr: str) -> bool:
 
 def _predicate_excludes_forbidden_cookie_octets(predicate: str) -> bool:
     """Return True if `predicate` explicitly excludes all 5 forbidden RFC 6265 cookie octets."""
+    if "//" in predicate or "/*" in predicate:
+        predicate = _mask_comment_spans(predicate, lex_rust2024_via_audit(predicate).comment_spans)
     if _has_logical_or_disjunction(predicate):
         return False
     excluded: set[int] = set()
@@ -362,16 +390,13 @@ def verify_l06_01c_cookie_octet(
 
 
 def verify_l06_02_tsv_breakout(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Enforce full-string mid-cell `\\t`/`\\r`/`\\n` breakout scan in Lesson 6.2 `classify_tsv_cell`."""
     found_tsv = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if "fn classify_tsv_cell(" not in code:
+        if not _CLASSIFY_TSV_CELL_FN_RE.search(code):
             continue
         found_tsv = True
         if not _TSV_FULL_SCAN_RE.search(code):
@@ -380,9 +405,7 @@ def verify_l06_02_tsv_breakout(
                 "`classify_tsv_cell` must scan the entire cell via `.chars().find(...)` for mid-cell `\\t`/`\\r`/`\\n` breakout"
             )
     if has_headings and not found_tsv:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_tsv_cell` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_tsv_cell` snippet")
 
 
 def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bool:
@@ -404,77 +427,48 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
 
 
 def verify_l06_01_auth_machine(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Reject `bool`-gated `login`/`step_up` and require sealed verifiers in Lesson 6.1."""
     found_auth_machine = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if _RAW_OTP_EQ_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`")
         if _fn_has_bool_param(code, _LOGIN_FN_RE) or _fn_has_bool_param(code, _STEP_UP_FN_RE):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1 `login`/`step_up` must not accept raw `bool` gates; "
                 "use sealed `PrimaryVerifier`/`StepUpVerifier` or `level_06_web_security::auth`"
             )
-        if "mod auth_machine" in code or (
-            _LOGIN_FN_RE.search(code) and _STEP_UP_FN_RE.search(code)
-        ):
+        if "mod auth_machine" in code or (_LOGIN_FN_RE.search(code) and _STEP_UP_FN_RE.search(code)):
             found_auth_machine = True
-            has_sealed = "PrimaryVerifier" in code and "StepUpVerifier" in code
-            has_crate = "level_06_web_security::auth" in code
-            if not (has_sealed or has_crate):
+            if not (("PrimaryVerifier" in code and "StepUpVerifier" in code) or "level_06_web_security::auth" in code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`auth_machine` must enforce `PrimaryVerifier` and `StepUpVerifier` "
-                    "or delegate to `level_06_web_security::auth`"
+                    "`auth_machine` must enforce `PrimaryVerifier` and `StepUpVerifier` or delegate to `level_06_web_security::auth`"
                 )
     if has_headings and not found_auth_machine:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `auth_machine` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `auth_machine` snippet")
 
 
 def verify_l06_01b_passkey_status(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Reject raw `frozen: bool` and require typed `PasskeyStatus` in Lesson 6.1b."""
     found_counter = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if _RAW_FROZEN_BOOL_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.1b must use typed `PasskeyStatus` instead of raw `frozen: bool`"
-            )
-        if "CounterGuard" in code and find_struct_pub_fields(
-            lex_rust2024_via_audit(block.body).masked_code, {"CounterGuard"}
-        ):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.1b `CounterGuard` must keep its fields private; do not expose `pub` fields"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1b must use typed `PasskeyStatus` instead of raw `frozen: bool`")
+        if "CounterGuard" in code and find_struct_pub_fields(lex_rust2024_via_audit(block.body).masked_code, {"CounterGuard"}):
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1b `CounterGuard` must keep its fields private; do not expose `pub` fields")
         if "fn check_counter(" in code:
             found_counter = True
             if "PasskeyStatus" not in code:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`check_counter` must transition typed `PasskeyStatus` (`Active`/`Frozen`)"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `check_counter` must transition typed `PasskeyStatus` (`Active`/`Frozen`)")
     if has_headings and not found_counter:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `check_counter` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `check_counter` snippet")
 
 
 def verify_l06_01c_rotate_ok_part(

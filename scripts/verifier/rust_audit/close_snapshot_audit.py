@@ -244,6 +244,9 @@ def run_ex_guard_audit_batch(
     if not requests:
         return {}
     snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        metrics = snap.get_cache("_audit_metrics")
+        metrics["batch_calls"] = int(metrics.get("batch_calls", 0)) + 1
     bin_path = resolve_ex_guard_audit_bin(
         snap.resolved_root if (snap is not None and repo_root is None) else repo_root
     )
@@ -587,14 +590,7 @@ def _decode_symbol_index(raw: Mapping[str, object]) -> RustSymbolIndex:
     return RustSymbolIndex(
         parse_ok=bool(raw.get("parse_ok", False)),
         crate_attrs=_decode_crate_attrs(raw.get("crate_attrs")),
-        functions=_decode_fn_symbols(raw),
-        structs=_decode_struct_symbols(raw),
-        enums=enums,
-        traits=traits,
-        impls=impls,
-        type_aliases=type_aliases,
-        consts=consts,
-        mods=mods,
-        uses=uses,
-        macros=macros,
+        functions=_decode_fn_symbols(raw), structs=_decode_struct_symbols(raw),
+        enums=enums, traits=traits, impls=impls, type_aliases=type_aliases,
+        consts=consts, mods=mods, uses=uses, macros=macros,
     )

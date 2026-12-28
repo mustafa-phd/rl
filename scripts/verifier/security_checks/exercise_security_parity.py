@@ -19,13 +19,9 @@ from verifier.core import (
     extract_fenced_blocks,
 )
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit,
-    classify_block,
-    get_rust_symbol_index,
-    lex_rust2024_via_audit,
-    run_ex_guard_audit_batch,
-    should_skip_block,
-    strip_line_comments,
+    audit_ast_checks_via_audit, classify_block, crate_id_for_rs_path, get_rust_symbol_index,
+    is_structural_only_rs_file, lex_rust2024_via_audit, run_ex_guard_audit_batch,
+    should_skip_block, strip_line_comments,
 )
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files,
@@ -268,6 +264,11 @@ def _check_typestate_builder_option_antipattern(
     loc_path: str,
     errors: List[str],
     line_offset: int = 0,
+    *,
+    require_inline_mod: bool = True,
+    skip_cfg_test: bool = False,
+    repo_root: pathlib.Path | None = None,
+    crate_id: str | None = None,
 ) -> None:
     """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
     for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(code):
@@ -280,7 +281,14 @@ def _check_typestate_builder_option_antipattern(
         return
     if "Builder" not in code or "unwrap_or_default" not in code:
         return
-    for finding in audit_ast_checks_via_audit(code, ["typestate_builder_option"]):
+    for finding in audit_ast_checks_via_audit(
+        code,
+        ["typestate_builder_option"],
+        require_inline_mod=require_inline_mod,
+        skip_cfg_test=skip_cfg_test,
+        repo_root=repo_root,
+        crate_id=crate_id,
+    ):
         detail = str(finding.get("detail", ""))
         if not detail:
             continue
@@ -311,12 +319,15 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
             if not rs_file.is_file():
                 continue
             rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
-            if any(part in ("target", ".git") for part in rel.parts):
-                continue
-            if "tests" in rel.parts and "ui" in rel.parts:
+            rel_posix = rel.as_posix()
+            cid = crate_id_for_rs_path(rs_file, repo_root)
+            if any(part in ("target", ".git") for part in rel.parts) or is_structural_only_rs_file(rel_posix, cid):
                 continue
             text = snapshot_read_text(rs_file)
-            _check_typestate_builder_option_antipattern(text, rel.as_posix(), errors)
+            _check_typestate_builder_option_antipattern(
+                text, rel_posix, errors,
+                require_inline_mod=False, skip_cfg_test=True, repo_root=repo_root, crate_id=cid,
+            )
 
     if lesson_files is None:
         md_files: List[pathlib.Path] = []
@@ -376,7 +387,9 @@ def verify_examples_target_feature_safety(
                     "instead of `unsafe fn`)"
                 )
         text = snapshot_read_text(rs_file)
-        if "unsafe" in text and "fn" in text:
+        if "unsafe" in text and "fn" in text and not is_structural_only_rs_file(
+            rel_posix, crate_id_for_rs_path(rs_file, repo_root)
+        ):
             trampoline_reqs.append(
                 {
                     "id": rel_posix,
@@ -452,14 +465,17 @@ def verify_no_contains_key_before_insert(
             rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in (".git", "target", "tests", "drills") for part in rel_path.parts):
                 continue
+            rel_posix = rel_path.as_posix()
             if "src" not in rel_path.parts or rs_file.name.endswith("_tests.rs"):
+                continue
+            if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
                 continue
             text = snapshot_read_text(rs_file)
             if "contains_key" not in text or ".insert(" not in text:
                 continue
             reqs.append(
                 {
-                    "id": rel_path.as_posix(),
+                    "id": rel_posix,
                     "source": text,
                     "checks": ["contains_key_before_insert"],
                 }
@@ -577,6 +593,4 @@ def verify_single_global_alloc_harness(
     verify_no_contains_key_before_insert(repo_root, errors)
 
 
-_PUB_FN_START_RE = re.compile(
-    r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
+_PUB_FN_START_RE = re.compile(r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b")

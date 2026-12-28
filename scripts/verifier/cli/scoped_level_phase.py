@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import concurrent.futures
 import pathlib
 import shutil
@@ -13,9 +12,7 @@ from typing import List, Optional, Set, Tuple
 from verifier.cargo_checks import (
     verify_authority_primitives_boundaries,
     verify_canonical_auth_ownership,
-    verify_compile_fail_doctests,
     verify_protocol_struct_encapsulation,
-    verify_workspace_formatting,
 )
 from verifier.core import (
     ACTIVE_NO_STD_RE,
@@ -27,29 +24,13 @@ from verifier.core import (
     normalize_level_prefixes,
     rustc_worker_count,
 )
-from verifier.exercise_checks import (
-    verify_drill_file,
-    verify_drill_harness_guard_coverage,
-    verify_ex10_nostd_mmio_parity,
-    verify_exercise_compile_fail_probe_parity,
-    verify_exercise_guard_anti_regression,
-    verify_exercise_typestate_compile_fail_coverage,
-    verify_lesson_challenge_self_spoilers,
-    verify_lesson_challenge_solution_parity,
-    verify_lesson_walkthrough_consistency,
-    verify_no_exercise_test_fallback_engines,
-    verify_starter_tests_fail,
-)
+from verifier.exercise_checks import verify_drill_file
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
-    verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
-    verify_no_duplicate_compile_fail_blocks,
-    verify_no_near_duplicate_positive_blocks,
 )
 from verifier.security_checks import (
     verify_canonical_ed25519_key_guardrails,
-    verify_exercise_security_parity,
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
     verify_no_option_unwrap_or_default_in_typestate_builders,
@@ -70,11 +51,11 @@ _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
 
 _LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
     "authority-primitives",
-    "stack-buf-primitives",
-    "ttl-store-primitives",
-    "auth-primitives",
-    "jwt-primitives",
     "graphql-guard-primitives",
+    "token-primitives",
+    "ttl-store",
+    "redact-primitives",
+    "secret-primitives",
 )
 
 
@@ -107,12 +88,20 @@ def _matching_example_crate_dirs(
         return []
     norm_levels = normalize_level_prefixes(only_levels)
     matched: List[pathlib.Path] = []
+    seen: Set[str] = set()
     for crate_dir in sorted(examples_dir.iterdir()):
         if not crate_dir.is_dir():
             continue
         m = LEVEL_DIR_NUM_RE.match(crate_dir.name)
         if m and f"level-{int(m.group(1)):02d}" in norm_levels:
             matched.append(crate_dir)
+            seen.add(crate_dir.name)
+    if "level-06" in norm_levels:
+        for hint in _LEVEL06_SHARED_CRATE_HINTS:
+            companion_dir = examples_dir / hint
+            if hint not in seen and companion_dir.is_dir():
+                matched.append(companion_dir)
+                seen.add(hint)
     return matched
 
 
@@ -314,59 +303,3 @@ def _run_scoped_drill_stub_rejection(
                         )
                 finally:
                     df.write_text(original, encoding="utf-8")
-
-
-def run_scoped_level_phase(
-    lesson_files: List[pathlib.Path],
-    repo_root: pathlib.Path,
-    args: argparse.Namespace,
-    errors: List[str],
-    *,
-    tmp_dir: Optional[pathlib.Path] = None,
-    stats: Optional[Stats] = None,
-    only_levels: Optional[Set[str]] = None,
-) -> None:
-    """Run level-scoped challenge parity, nav chain, walkthrough, duplicate-block, security, and exercise checks."""
-    verify_lesson_challenge_self_spoilers(repo_root, errors, lesson_files=lesson_files)
-    verify_lesson_challenge_solution_parity(repo_root, errors, lesson_files=lesson_files)
-    verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)
-    verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
-    verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
-    verify_lesson_nav_chain(repo_root, errors, lesson_files=lesson_files)
-
-    norm_levels = normalize_level_prefixes(only_levels) if only_levels else set()
-    matching_examples = _matching_example_crate_dirs(repo_root, only_levels)
-    matching_crates = _matching_exercise_crate_dirs(repo_root, only_levels)
-    scoped_crates = {p.name for p in (*matching_examples, *matching_crates)}
-    if matching_examples or matching_crates:
-        _run_scoped_exercise_static_guards(repo_root, [*matching_examples, *matching_crates], errors)
-    if matching_crates:
-        verify_exercise_security_parity(repo_root, errors, scoped_crates=scoped_crates)
-        verify_exercise_guard_anti_regression(repo_root, errors, scoped_crates=scoped_crates)
-        verify_drill_harness_guard_coverage(repo_root, errors, scoped_crates=scoped_crates)
-        verify_exercise_typestate_compile_fail_coverage(repo_root, errors, scoped_crates=scoped_crates)
-        verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
-        verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
-    _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)
-    if "level-10" in norm_levels and (repo_root / "exercises").is_dir():
-        verify_ex10_nostd_mmio_parity(repo_root, errors)
-
-    if not args.skip_compile:
-        if matching_crates and tmp_dir is not None and stats is not None:
-            _run_scoped_exercise_drills(
-                repo_root, matching_crates, tmp_dir, stats, errors, verbose=args.verbose
-            )
-        if tmp_dir is not None and stats is not None:
-            verify_compile_fail_doctests(
-                repo_root, tmp_dir, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
-            )
-        if args.check_starter_fail and only_levels and stats is not None:
-            verify_starter_tests_fail(
-                repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
-            )
-        verify_workspace_formatting(repo_root, errors)
-
-    if args.check_drill_stub_rejection and matching_crates:
-        _run_scoped_drill_stub_rejection(
-            repo_root, matching_crates, errors, verbose=args.verbose
-        )

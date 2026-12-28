@@ -126,7 +126,9 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_POLICY_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
+)
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
@@ -298,7 +300,7 @@ def run_repo_wide_phase(
             if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
                 verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
                 verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
-                if rel_extra.parts and rel_extra.parts[0] in RUST_WORKSPACE_ROOTS:
+                if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
                     verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, errors)
             verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors)
             verify_json_redaction_validity(extra_file, extra_text, repo_root, errors)

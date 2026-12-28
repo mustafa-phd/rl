@@ -95,7 +95,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         if is_rust_fence_info(blk.info) and blk.body:
                             prewarm_bodies.append(blk.body)
                 drill_literals = (
-                    collect_exercise_drill_prewarm_literals(repo_root)
+                    collect_exercise_drill_prewarm_literals(
+                        repo_root, skip_compile=args.skip_compile
+                    )
                     if not only_levels
                     else []
                 )

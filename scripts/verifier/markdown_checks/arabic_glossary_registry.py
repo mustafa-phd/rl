@@ -316,6 +316,17 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
         "SOS",
         "IHDR",
         "CICD-SEC",
+        # Existing slash-joined acronyms in single-file course prose (e.g. CI/CD, SPA/SSR, ROP/JOP/COP)
+        "CD",
+        "COP",
+        "DSSE",
+        "EDR",
+        "IDS",
+        "IO",
+        "JOP",
+        "LL",
+        "SPA",
+        "SSR",
     }
 )
 
@@ -509,8 +520,8 @@ def load_tracked_glossary_terms(
             GlossaryTermSpec(
                 term=entry["term"],
                 pattern=_term_re(entry.get("pattern") or re.escape(entry["term"])),
-                canonical_gloss=entry["canonical_gloss"],
-                gloss_stems=tuple(entry["gloss_stems"]),
+                canonical_gloss=str(entry.get("canonical_gloss", "")),
+                gloss_stems=tuple(entry.get("gloss_stems", ())),
                 exclude_context=exclude_re,
             )
         )

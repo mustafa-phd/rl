@@ -9,9 +9,10 @@ from verifier.core import find_matching_paren_end, has_test_attribute
 from verifier.rust_audit import (
     RustSymbolIndex,
     audit_ast_checks_via_audit,
-    collect_rust_literal_ranges,
+    crate_id_for_rs_path,
     extract_fn_decl_and_body_spans,
     get_rust_symbol_index,
+    is_structural_only_rs_file,
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
@@ -138,33 +139,39 @@ def verify_stack_buf_and_zeroization_guardrails(
                         continue
 
                     ast_zeroize_reported_lines: Set[int] = set()
-                    prod_raw = _mask_cfg_test_using_audit(filtered, filtered)
-                    for finding in audit_ast_checks_via_audit(
-                        prod_raw, ["stack_buf_zeroize"], skip_cfg_test=True
-                    ):
-                        item_name = str(finding.get("item_name", ""))
-                        if not any(
-                            kw in item_name.lower()
-                            for kw in ("zeroize", "wipe", "scrub", "zero_out", "burn_secret")
+                    crate_id = crate_id_for_rs_path(rs_file, repo_root)
+                    if not is_structural_only_rs_file(rel_posix, crate_id):
+                        for finding in audit_ast_checks_via_audit(
+                            filtered,
+                            ["stack_buf_zeroize"],
+                            require_inline_mod=False,
+                            check_sealed_unit_markers=True,
+                            skip_cfg_test=True,
+                            repo_root=repo_root,
+                            crate_id=crate_id,
                         ):
-                            continue
-                        line_no = int(finding.get("line", 0) or 1)
-                        detail = str(finding.get("detail", ""))
-                        if detail:
-                            ast_zeroize_reported_lines.add(line_no)
-                            errors.append(
-                                f"{rel_posix}:{line_no}: stack-buf-zeroize lint: "
-                                f"production zeroization function `fn {item_name}`: {detail}"
-                            )
+                            item_name = str(finding.get("item_name", ""))
+                            if not any(
+                                kw in item_name.lower()
+                                for kw in ("zeroize", "wipe", "scrub", "zero_out", "burn_secret")
+                            ):
+                                continue
+                            line_no = int(finding.get("line", 0) or 1)
+                            detail = str(finding.get("detail", ""))
+                            if detail:
+                                ast_zeroize_reported_lines.add(line_no)
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: stack-buf-zeroize lint: "
+                                    f"production zeroization function `fn {item_name}`: {detail}"
+                                )
 
                     if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
-                        literal_ranges = collect_rust_literal_ranges(prod_masked)
                         for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(
                             prod_masked
                         ):
                             if "zeroize" not in fn_name.lower():
                                 continue
-                            if has_test_attribute(prod_masked, decl_start, literal_ranges):
+                            if has_test_attribute(prod_masked, decl_start, ()):
                                 continue
                             fn_body = prod_masked[body_start:body_end]
                             for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):

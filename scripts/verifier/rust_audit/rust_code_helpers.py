@@ -27,6 +27,7 @@ from verifier.core import (
 
 from verifier.core.shared_patterns import INNER_ATTR_LINE_RE
 
+from .lazy_variants import register_comment_stripped_variant
 from .lex_rust2024_via import lex_rust2024_via_audit, symbol_index_via_audit
 
 _CFG_ATTR_NO_STD_FALLBACK_RE = re.compile(
@@ -57,7 +58,9 @@ def strip_line_comments(code: str) -> str:
         pos = cspan.end
     if pos < len(code):
         out.append(code[pos:])
-    return "".join(out)
+    stripped = "".join(out)
+    register_comment_stripped_variant(code, lex, stripped)
+    return stripped
 
 
 def is_miri_compile_only_tool_block(block: CodeBlock) -> bool:
