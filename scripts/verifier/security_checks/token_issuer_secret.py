@@ -11,6 +11,7 @@ from verifier.rust_audit import (
     classify_block,
     crate_id_for_rs_path,
     get_cfg_test_spans_via_audit,
+    is_structural_only_rs_file,
     lex_rust2024_via_audit,
 )
 from verifier.snapshot import (
@@ -264,6 +265,8 @@ def verify_invariant_secret_zeroize_guard(
                     if "Zeroize" not in raw:
                         continue
                     cid = crate_id_for_rs_path(rs_file, repo_root)
+                    if is_structural_only_rs_file(rel_posix, cid):
+                        continue
                     siblings = (
                         _collect_crate_typestate_siblings(rs_file, cid, repo_root)
                         if (get_active_snapshot(repo_root) is None and cid is not None)

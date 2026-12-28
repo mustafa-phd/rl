@@ -18,10 +18,11 @@ from verifier.rust_audit import (
 from verifier.snapshot import snapshot_glob_files, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .lesson_prose_symbol import (
-    _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_SYMBOL_IGNORED_NAMES,
-    _EMBEDDED_DRILL_SOLUTION_RE, _L05_ANTI_SPOILER_PATTERNS, _NEGATIVE_FIXTURE_BINDING_RE,
-    _RAW_DRILL_FN_MAIN_RE, _collect_crate_drill_functions, _collect_crate_drill_metadata,
-    _collect_crate_src_todo_functions, _extract_drill_string_candidates,
+    _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_RUST_HINT_RE,
+    _DRILL_SYMBOL_IGNORED_NAMES, _EMBEDDED_DRILL_SOLUTION_RE, _L05_ANTI_SPOILER_PATTERNS,
+    _NEGATIVE_FIXTURE_BINDING_RE, _RAW_DRILL_FN_MAIN_RE, _collect_crate_drill_functions,
+    _collect_crate_drill_metadata, _collect_crate_src_todo_functions,
+    _extract_drill_string_candidates, _extract_prewarm_rust_literals,
 )
 
 
@@ -70,6 +71,8 @@ def _collect_drill_string_probes_for_file(
     if subdir_name != "tests" and (skip_compile or not crate_drill_symbols or work_dir is None):
         return
     for lit_line_no, lit_kind, lit_body, binding_name in candidates:
+        if not _DRILL_RUST_HINT_RE.search(lit_body):
+            continue
         masked_lit = lex_rust2024_via_audit(lit_body).masked_code
         lit_sym = symbol_index_via_audit(lit_body)
         is_negative_binding = bool(
@@ -177,6 +180,8 @@ def _collect_src_todo_probes_for_file(
 ) -> None:
     """Queue rustc metadata probes for string literals that implement unsolved `src/` `todo!()` functions."""
     for lit_line_no, lit_kind, lit_body, binding_name in candidates:
+        if not _DRILL_RUST_HINT_RE.search(lit_body):
+            continue
         if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(binding_name):
             continue
         lit_sym = symbol_index_via_audit(lit_body)
@@ -331,29 +336,31 @@ def _collect_exercise_drill_file_checks(
     return pending_file_checks
 
 
-def collect_exercise_drill_prewarm_literals(repo_root: pathlib.Path) -> List[str]:
-    """Collect candidate exercise string literals for upfront single-batch snapshot prewarming."""
+def collect_exercise_drill_prewarm_literals(
+    repo_root: pathlib.Path,
+    *,
+    skip_compile: bool = False,
+) -> List[str]:
+    """Collect candidate exercise string literals for upfront single-batch snapshot prewarming
+    without invoking `ex-guard-audit` ahead of the unified batch."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return []
     literals: List[str] = []
+    subdirs = ("tests",) if skip_compile else ("src", "tests")
     for crate_dir in sorted(exercises_dir.iterdir()):
         if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
             continue
         if not (crate_dir / "drills").is_dir():
             continue
-        for subdir_name in ("src", "tests"):
+        for subdir_name in subdirs:
             subdir = crate_dir / subdir_name
             if not subdir.is_dir():
                 continue
             for rs_file in snapshot_iter_rs_files(subdir):
                 if not rs_file.is_file():
                     continue
-                for _ln, _lk, lit_body, _bn in _extract_drill_string_candidates(
-                    snapshot_read_text(rs_file)
-                ):
-                    if lit_body:
-                        literals.append(lit_body)
+                literals.extend(_extract_prewarm_rust_literals(snapshot_read_text(rs_file)))
     ex10_lib = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
     if ex10_lib.is_file():
         doc_lines = [

@@ -11,7 +11,7 @@ from verifier.core import (
     Stats, miri_manifest_text, normalize_level_prefixes, rustc_worker_count,
 )
 from verifier.snapshot import (
-    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text,
+    RUST_POLICY_WORKSPACE_ROOTS, RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text,
     snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 )
 
@@ -198,8 +198,8 @@ def verify_bincode_ban_manifests(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject any `bincode` dependency across workspace and capstone manifests."""
-    for ws_name in RUST_WORKSPACE_ROOTS:
+    """Reject any `bincode` dependency across workspace, capstone, and tool manifests."""
+    for ws_name in RUST_POLICY_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue

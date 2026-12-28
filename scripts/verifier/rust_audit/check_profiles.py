@@ -116,7 +116,14 @@ def resolve_rs_batch_checks(
 ) -> List[str]:
     """Resolve the minimal sound set of `ex-guard-audit` checks for a workspace `.rs` file."""
     if is_structural_only_rs_file(rel_posix, crate_id):
-        return list(STRUCTURAL_CHECKS)
+        checks = list(STRUCTURAL_CHECKS)
+        if (
+            not is_internal_tooling_crate(crate_id)
+            and needs_safety_check(source)
+            and (not rel_posix or "drills" not in rel_posix.split("/"))
+        ):
+            checks.append("safety")
+        return checks
     run_slsa = needs_slsa_gate_check(source)
     run_safety = needs_safety_check(source)
     if rel_posix and "/tests/" in f"/{rel_posix}":

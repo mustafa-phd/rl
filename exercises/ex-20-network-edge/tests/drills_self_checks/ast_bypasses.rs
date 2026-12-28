@@ -181,6 +181,11 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
         .pub_field("u16")
         .pub_crate_field("u16")
         .replace(
+            "derive(Default) on SharedPort",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]",
+        )
+        .replace(
             "missing forbid(unsafe_code)",
             "#![forbid(unsafe_code)]\n",
             "",
@@ -200,6 +205,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "RouteStage",
             "RoaVerified",
             "RoaPermit",
+            "BgpRoute",
             "let _ = advertise();",
         ),
         (
@@ -209,6 +215,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "RequestStage",
             "ReplayChecked",
             "AntiReplayToken",
+            "ZeroRttRequest",
             "let _ = dispatch();",
         ),
         (
@@ -218,6 +225,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "SessionStage",
             "Authenticated",
             "HandshakeProof",
+            "WgSession",
             "let _ = forward();",
         ),
         (
@@ -227,6 +235,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "AccessStage",
             "Verified",
             "AccessProof",
+            "AccessRequest",
             "let _ = forward_to_app();",
         ),
         (
@@ -236,19 +245,26 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
             "SignStage",
             "Authorized",
             "SigV4Grant",
+            "S3ObjectReq",
             "let _ = stream_object();",
         ),
     ];
 
-    for (file, base, field, stage_trait, state_ty, witness_ty, terminal_call) in typestate_specs {
+    for (file, base, field, stage_trait, state_ty, witness_ty, wrapper_ty, terminal_call) in
+        typestate_specs
+    {
         let sealed_tr = format!("pub trait {stage_trait}: sealed::Sealed {{}}");
         let unsealed_tr = format!("pub trait {stage_trait} {{}}");
         let witness_decl = format!("pub struct {witness_ty}(());");
         let derive_copy = format!("#[derive(Copy, Clone)]\n    {witness_decl}");
         let cfg_attr_copy = format!("#[cfg_attr(all(), derive(Copy))]\n    {witness_decl}");
+        let derive_default = format!("#[derive(Default)]\n    {witness_decl}");
         let manual_clone = format!(
             "{witness_decl}\n    impl Clone for {witness_ty} {{ fn clone(&self) -> Self {{ todo!() }} }}"
         );
+        let wrapper_decl = format!("pub struct {wrapper_ty}<S: {stage_trait}>");
+        let wrapper_derive_copy = format!("#[derive(Copy, Clone)]\n    {wrapper_decl}");
+        let wrapper_derive_clone = format!("#[derive(Clone)]\n    {wrapper_decl}");
         let pub_crate_witness = format!("pub struct {witness_ty}(pub(crate) ());");
 
         BypassMutator::new(file, base)
@@ -273,7 +289,18 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
                 &witness_decl,
                 &cfg_attr_copy,
             )
+            .replace("derive(Default) on witness", &witness_decl, &derive_default)
             .replace("manual impl Clone on witness", &witness_decl, &manual_clone)
+            .replace(
+                "derive(Copy, Clone) on wrapper",
+                &wrapper_decl,
+                &wrapper_derive_copy,
+            )
+            .replace(
+                "derive(Clone) on wrapper",
+                &wrapper_decl,
+                &wrapper_derive_clone,
+            )
             .replace("missing terminal call in entry fn", terminal_call, "")
             .extend_into(&mut cases);
     }

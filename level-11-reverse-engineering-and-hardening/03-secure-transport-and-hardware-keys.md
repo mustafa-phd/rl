@@ -30,9 +30,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone`، بل يشير فقط إلى رقم الفتحة والتسمية داخل `HmacVault`.
-2. لا تقدّم `HmacVault` أي دالة لتصدير المفتاح؛ بل تحسب **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` (`32` بايت) غير قابل للعكس بدل أي مزج بتّي قابل للكسر.
+**لماذا يبقى المفتاح حبيس `HmacVault`؟** لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone` بل يشير لرقم الفتحة والتسمية فقط، ولا تصدّر الخزنة المفتاح بل تحسب **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` (`32` بايتًا) غير قابل للعكس.
 
 يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD`)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
@@ -57,10 +55,7 @@ fn main() {
                     └───────────────────────┼──────────────────────┘
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمنع `CKA_EXTRACTABLE = FALSE` تصدير المفتاح أو تغليفه خارج الشريحة (`C_WrapKey`).
-2. يمنع `CKA_SENSITIVE = TRUE` قراءة بايتاته الخام عبر `C_GetAttributeValue`.
-3. لا يحمل هيكل Rust (`Pkcs11Key`) إلا مقبضًا رقميًا (`ObjectHandle`) بصفر بايتات سرّية في `RAM`.
+**كيف تمنع سمات `PKCS#11` تسرب المفتاح إلى `RAM`؟** يحظر `CKA_EXTRACTABLE = FALSE` تصدير المفتاح أو تغليفه (`C_WrapKey`)، ويمنع `CKA_SENSITIVE = TRUE` قراءة بايتاته الخام (`C_GetAttributeValue`)، فلا يحمل `Pkcs11Key` إلا مقبضًا رقميًا (`ObjectHandle`) بصفر أسرار في الذاكرة.
 
 ---
 
@@ -142,51 +137,75 @@ fn main() {
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct VaultKeyRef(u32, &'static str);
-struct HmacVault([u8; 32]);
+
+struct VaultKeyRef {
+    slot_id: u32,
+    label: &'static str,
+}
+
+struct HmacVault {
+    key: [u8; 32],
+}
+
 impl HmacVault {
-    fn mac(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<Hmac<sha2::Sha256>, &'static str> {
-        if h.0 != 1 || h.1.is_empty() {
+    fn compute_mac(
+        &self,
+        key_ref: &VaultKeyRef,
+        message: &[u8],
+    ) -> Result<Hmac<sha2::Sha256>, &'static str> {
+        if key_ref.slot_id != 1 || key_ref.label.is_empty() {
             return Err("unknown vault slot");
         }
-        Hmac::<sha2::Sha256>::new_from_slice(&self.0)
-            .map(|mac| mac.chain_update(msg))
+        Hmac::<sha2::Sha256>::new_from_slice(&self.key)
+            .map(|mac| mac.chain_update(message))
             .map_err(|_| "invalid hmac key length")
     }
-    fn verify(&self, h: &VaultKeyRef, msg: &[u8], tag: &[u8]) -> bool {
-        self.mac(h, msg).is_ok_and(|m| m.verify_slice(tag).is_ok())
+
+    fn verify(&self, key_ref: &VaultKeyRef, message: &[u8], tag: &[u8]) -> bool {
+        self.compute_mac(key_ref, message)
+            .is_ok_and(|mac| mac.verify_slice(tag).is_ok())
     }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `mac` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل تهيئة `Hmac<Sha256>` بالمفتاح الداخلي.
-2. تتحقّق `verify` من وسم `HMAC-SHA256` عبر `verify_slice` بزمن ثابت دون كشف المفتاح أبدًا (والتطبيق الكامل مع `sign` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
+**لماذا يحفظ `HmacVault` حدّ العزل؟** ترفض `compute_mac` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل تهيئة `Hmac<Sha256>` بالمفتاح الخاص `self.key`، وتتحقّق `verify` من الوسم عبر `verify_slice` بزمن ثابت دون إتاحة أي طريقة لتصدير المفتاح (والتطبيق الكامل مع `sign` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 وفي الشريحة الثانية، نربط `rustls::sign::Signer` بجلسة `PKCS#11` عبر `cryptoki` (وتجد تطبيق `SigningKey` الكامل في الملحق):
 
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
+use std::sync::{Arc, Mutex};
+use cryptoki::mechanism::{
+    eddsa::{EddsaParams, EddsaSignatureScheme},
+    Mechanism,
+};
 use cryptoki::{object::ObjectHandle, session::Session};
+
 #[derive(Debug, Clone)]
-struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
+struct Pkcs11Key {
+    session: Arc<Mutex<Session>>,
+    key_handle: ObjectHandle,
+}
+
 impl rustls::sign::Signer for Pkcs11Key {
-    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
-        let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
-        s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| rustls::Error::General("pkcs11 session lock poisoned".into()))?;
+        let mechanism = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
+        session
+            .sign(&mechanism, self.key_handle, message)
+            .map_err(|_| rustls::Error::General("pkcs11 hardware sign failed".into()))
     }
+
     fn scheme(&self) -> rustls::SignatureScheme {
         rustls::SignatureScheme::ED25519
     }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ `Pkcs11Key` بمرجع جلسة `PKCS#11` ومقبض `ObjectHandle` فقط دون أي مفتاح في ذاكرة Rust.
-2. تقفل `sign` الجلسة وتفوّض توقيع `CertificateVerify` إلى العتاد بآلية `Ed25519 Pure`.
-3. عند وقوع أي فشل، تُحوّل الخطأ إلى `rustls::Error::General` دون تسريب تفاصيل حساسة.
+**كيف يمنع هذا الربط خروج المفتاح من العتاد؟** لا يحمل `Pkcs11Key` سوى مقبض الجلسة ومعرّف الكائن `key_handle`؛ فعند مصافحة `TLS 1.3` تفوّض `sign` توقيع `CertificateVerify` إلى العتاد بآلية `Ed25519 Pure` وتحوّل أي عطل إلى `rustls::Error::General` دون تسريب تفاصيل حساسة.
 
 > **حزمة عملية ومختبر بداية:** جرّب `HmacVault` في [`vault.rs`](../examples/level-11-security/src/vault.rs) و`VaultEd25519Key` مع مصافحة `TLS 1.3` في [`tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs)، وطبّق `verify_pinned_fingerprint` و`SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -335,10 +354,9 @@ impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `choose_scheme` وجود خوارزمية الموقّع (`self.0.scheme()`) ضمن قائمة الخوارزميات المعروضة (`offered`) من العميل.
-2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يستنسخ المقبض المشترك (`Arc<Mutex<Session>>` و`ObjectHandle`) فقط دون استنساخ أي مفتاح خاص.
-3. تُعلن `algorithm()` عن نوع الخوارزمية `ED25519` لخادم `rustls` أثناء تهيئة سلسلة الشهادات؛ وتجد تنفيذًا قابلًا للتشغيل والاختبار الكامل لمصافحة `TLS 1.3` حقيقية عبر `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
+**كيف توقّع `SigningKey` لـ `rustls` دون استنساخ المفتاح الخاص؟** تفحص `choose_scheme` تطابق خوارزمية الموقّع مع `offered` وتنشئ `Box<dyn Signer>` يستنسخ المقبض المشترك (`Arc<Mutex<Session>>` و`ObjectHandle`) فقط، بينما تعلن `algorithm()` عن `ED25519` أثناء تهيئة الشهادة.
+
+راجع التطبيق القابل للتشغيل لمصافحة `TLS 1.3` كاملة عبر `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
 
 ---
 

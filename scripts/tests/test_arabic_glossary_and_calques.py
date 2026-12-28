@@ -764,6 +764,69 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             self.assertIn("`بايت`", joined)
             self.assertIn("banned generic gloss_stem", joined)
 
+    def test_local_arabic_gloss_tautology_repo_bound_glossary_longest_first_and_slash_acronyms(self) -> None:
+        from verifier.markdown_checks.arabic_prose_coverage import (
+            _has_local_arabic_gloss,
+            verify_prose_acronym_coverage,
+        )
+        from verifier.markdown_checks.arabic_term_glossing import _build_combined_glossary_regex
+
+        # 1. Tautology fix: cue alone ("وهو") with only 1 non-cue Arabic word is NOT a gloss
+        tautology_line = "وهو `Foo` في."
+        self.assertFalse(
+            _has_local_arabic_gloss(tautology_line, tautology_line.index("Foo"), tautology_line.index("Foo") + 3)
+        )
+        glossed_line = "`Foo` وهو أداة تحليل سريعة."
+        self.assertTrue(
+            _has_local_arabic_gloss(glossed_line, glossed_line.index("Foo"), glossed_line.index("Foo") + 3)
+        )
+
+        # 2. Longest-first glossary regex matches HMAC-SHA256 before HMAC
+        import json
+        import re
+        from verifier.markdown_checks.arabic_glossary_registry import GlossaryTermSpec
+
+        specs = (
+            GlossaryTermSpec("HMAC", re.compile(r"(?<![A-Za-z0-9_])HMAC(?![A-Za-z0-9_])"), ("توقيع",), ""),
+            GlossaryTermSpec("HMAC-SHA256", re.compile(r"(?<![A-Za-z0-9_])HMAC-SHA256(?![A-Za-z0-9_])"), ("توقيع",), ""),
+        )
+        combo_re = _build_combined_glossary_regex(specs)
+        m = combo_re.search("توقيع HMAC-SHA256 محمي.")
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(0), "HMAC-SHA256")
+
+        # 3. Repo-bound glossary.json & slash-joined uppercase acronyms (FOO/BAR)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {
+                "tracked_terms": [
+                    {
+                        "term": "CUSTOMTERM",
+                        "gloss_stems": ["مخصص"],
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    }
+                ],
+                "prose_acronym_exemptions": [],
+            }
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            md_text = (
+                "# 1.1 اختبار\n\n"
+                "يستخدم النظام CUSTOMTERM ويدعم FOO/BAR في التوجيه.\n"
+            )
+            lesson.write_text(md_text, encoding="utf-8")
+
+            gloss_errs: list[str] = []
+            verify_first_use_term_glossing(lesson, md_text, root, gloss_errs)
+            self.assertTrue(any("`CUSTOMTERM`" in e for e in gloss_errs), gloss_errs)
+
+            cov_errs: list[str] = []
+            verify_prose_acronym_coverage(root, [lesson], cov_errs)
+            joined_cov = "\n".join(cov_errs)
+            self.assertIn("`FOO`", joined_cov)
+            self.assertIn("`BAR`", joined_cov)
+
 
 if __name__ == "__main__":
     unittest.main()

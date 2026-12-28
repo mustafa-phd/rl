@@ -10,7 +10,10 @@ from verifier.core import (
     BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    get_active_snapshot, is_extended_teaching_markdown_path, snapshot_iter_rs_files,
+    snapshot_read_text, snapshot_rel_posix,
+)
 
 from .walkthrough_extra_checks import (
     check_walkthrough_assertion_claim_parity, check_walkthrough_binding_and_assertion_parity,
@@ -435,7 +438,7 @@ def verify_walkthrough_identifier_parity(
     """Flag backticked code identifiers in step-by-step walkthroughs absent from the
     preceding Rust snippet(s), lesson code blocks, or referenced companion `.rs` files."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
 
     rel_posix = rel.as_posix()

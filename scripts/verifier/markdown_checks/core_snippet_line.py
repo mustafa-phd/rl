@@ -278,7 +278,7 @@ def verify_rebuilt_level_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce rebuilt-level structural guardrails (working opening <= 15 lines, 4-step flow, appendix, non-Rust line width).
+    """Enforce rebuilt-level structural guardrails (working opening, 4-step flow, appendix, non-Rust line width).
 
     Scoped to `REBUILT_WORKING_OPENING_LEVELS`, `REBUILT_APPENDIX_LEVELS`, and
     `REBUILT_STRICT_NON_RUST_LINE_LEVELS` across rebuilt applied levels.

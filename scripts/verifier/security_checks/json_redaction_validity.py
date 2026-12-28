@@ -8,8 +8,8 @@ import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, parse_workspace_members
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
-    run_ex_guard_audit_files,
+    audit_ast_checks_via_audit, crate_id_for_rs_path, get_rust_symbol_index,
+    is_internal_tooling_crate, lex_rust2024_via_audit, run_ex_guard_audit_files,
 )
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
@@ -138,6 +138,8 @@ def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         for rs_file in snapshot_iter_rs_files(ws_dir):
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            if is_internal_tooling_crate(crate_id_for_rs_path(rs_file, repo_root)):
+                continue
             if any(part in (".git", "target", "drills") for part in rel_posix.split("/")):
                 continue
             raw = snapshot_read_text(rs_file)
@@ -154,6 +156,8 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
         ws_prefix = f"{ws_name}/"
         for rs_file in snapshot_iter_rs_files(ws_dir):
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            if is_internal_tooling_crate(crate_id_for_rs_path(rs_file, repo_root)):
+                continue
             rel_in_ws = rel_posix[len(ws_prefix) :] if rel_posix.startswith(ws_prefix) else rel_posix
             if any(
                 part in ("target", ".git", "drills", "tests", "benches", "examples")

@@ -29,10 +29,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحمل `RegisterId<N>(u8)` حقله الخاص بحجم **1 بايت** فقط، ولا يُبنى إلا عبر البوابة `hw::from_wire` التي تفحص `usize::from(raw) < N`.
-2. يضمن النوع `RegisterId<N>` أن القراءة `regs[hw::idx(id)]` آمنة بلا احتمال `panic!`، بينما تُرفض القيمة `4` فورًا (`bad.is_some() == false`).
-3. تُطبع النتيجة `wire(2)=0x30, wire(4)=false`؛ والآن نفكّك كل تقنية من تقنيات التصميم الموجَّه بالبرهان بتدرّج.
+**لماذا لا تحتاج القراءة الداخلية إلى إعادة فحص؟** لأن `RegisterId<N>(u8)` يُخفي حقله داخل `mod hw` فلا يُبنى إلا عبر بوابة `from_wire` التي تفحص `raw < N`؛ فترفض القيمة `4` فورًا وتضمن سلامة `regs[hw::idx(id)]` بحجم بايت واحد فقط. والآن نفكّك تقنيات التصميم الموجَّه بالبرهان بتدرّج.
 
 ---
 
@@ -62,10 +59,7 @@ assert_eq!(parse_slot(2, 4), Some(2));
 assert_eq!(parse_slot(4, 4), None);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُدمج `Bank<const N: usize>` طول المصفوفة داخل النوع نفسه، فتعود `capacity()` بالثابت `N` وقت الترجمة.
-2. تعمل `parse_slot` كبوابة دخول تعيد `Some(raw)` فقط عند تحقق `raw < max_slots` وترفض القيمة `4` بـ `None`.
-3. بوضع مثل هذه البوابة داخل وحدة `mod` بحقل خاص، يصبح مستحيلًا إنشاء قيمة خارج الحدود في بقية البرنامج.
+يدمج `Bank<const N: usize>` السعة داخل هوية النوع وقت الترجمة، وعند وضع بوابة مثل `parse_slot` داخل وحدة `mod` بحقل خاص يصبح إنشاء فهرس خارج الحدود مستحيلًا في بقية البرنامج.
 
 ---
 
@@ -98,10 +92,7 @@ assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some("bad_prefix"));
 assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").unwrap().key_id(), "9f2a");
 ```
 
-**شرح خطوةً بخطوة:**
-1. تخفي `mod auth` الحقل الداخلي لـ `ApiToken(String)` فتصبح `ApiToken::parse` البوابة الوحيدة لإنشائه.
-2. تتحقق `parse` مرة واحدة من البادئة `"tok_"` ومن 8 محارف ASCII أبجدية رقمية، ثم تعيد `ApiToken` يحمل هذا الإثبات في نوعه.
-3. بفضل هذا الثابت، تقرأ `key_id()` الشريحة `&self.0[4..8]` بأمان تام دون أي فحص إضافي أو خطر `panic!`.
+**لماذا تأمن `key_id()` من `panic!` عند التقطيع `&self.0[4..8]`؟** لأن إخفاء الحقل داخل `mod auth` يجعل `ApiToken::parse` البوابة الوحيدة للبناء، فتُثبت البادئة والطول وترميز ASCII مرةً واحدةً ويحمل النوع هذا الضمان لكل مستدعٍ لاحق.
 
 ---
 
@@ -120,23 +111,39 @@ mod gate {
     pub struct Handshaking;
     pub struct Authenticated(());
     pub struct ServerGate([u8; 32]); // الوسم المتوقَّع حالة خاصة مملوكة للخادم
+
     impl ServerGate {
         pub fn new(expected: [u8; 32]) -> Self {
             Self(expected)
         }
-        pub fn verify(&self, s: Handshaking, tag: &[u8]) -> Result<Authenticated, Handshaking> {
-            let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | (e ^ t)); // subtle
-            if tag.len() == 32 && d == 0 { Ok(Authenticated(())) } else { Err(s) }
+
+        pub fn verify(
+            &self,
+            session: Handshaking,
+            tag: &[u8],
+        ) -> Result<Authenticated, Handshaking> {
+            let diff = self
+                .0
+                .iter()
+                .zip(tag)
+                .fold(0u8, |acc, (expected_byte, tag_byte)| acc | (expected_byte ^ tag_byte));
+            if tag.len() == 32 && diff == 0 {
+                Ok(Authenticated(()))
+            } else {
+                Err(session)
+            }
         }
     }
 }
-assert!(gate::ServerGate::new([0x5A; 32]).verify(gate::Handshaking, &[0x5A; 32]).is_ok());
+
+let gate = gate::ServerGate::new([0x5A; 32]);
+assert!(gate.verify(gate::Handshaking, &[0x5A; 32]).is_ok());
+assert!(gate.verify(gate::Handshaking, &[0x00; 32]).is_err()); // رفض الوسم الصفري
+assert!(gate.verify(gate::Handshaking, &[0xFF; 32]).is_err()); // رفض الوسم المزوَّر
+assert!(gate.verify(gate::Handshaking, &[0x5A; 16]).is_err()); // رفض الوسم المبتور
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ `ServerGate([u8; 32])` بالوسم المتوقَّع كحالة داخلية خاصة للخادم، ولا تقبل `verify(&self, s, tag)` أبدًا وسمًا متوقَّعًا من المستدعي — فتُغلق ثغرة العمى المنطقي نهائيًا.
-2. عند تمرير وسم صفري (`&[0u8; 32]`) أو مزوَّر يفشل الفحص وتعيد `verify` الجلسة نفسها داخل `Err(s)` لإتاحة المحاولة أو الإغلاق النظيف.
-3. عند تطابق الوسم مع سرّ الخادم الداخلي فقط تستهلك `verify` حالة `Handshaking` وتنتقل خطيًا إلى `Authenticated`.
+**لماذا تُغلق ملكية السرّ ثغرة العمى المنطقي؟** يحتفظ `ServerGate([u8; 32])` بالوسم المتوقَّع كحالة خاصة مملوكة للخادم ولا يقبله من المستدعي أبدًا. فعند تمرير وسم صفري أو مزوَّر أو مبتور تفشل المقارنة وتعيد `verify` حالة `Handshaking` نفسها داخل `Err(session)` لإتاحة المعالجة الآمنة، ولا تستهلكها للانتقال الخطّي إلى `Authenticated` إلا عند التطابق التام.
 
 - **حزمة مرجعية للمقارنة بعد الحل:** راجع `mod handshake` (`Session<Authenticated>` و `HandshakeVerifier`) في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)، و `VerifiedTx<State>` و `KeyedTxVerifier` في [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، ومجلد [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) ضمن [`level-12-verification`](../examples/level-12-verification/).
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` و `SealedTx<S>` و `handshake::Session::try_authenticate` في [`src/lib.rs`](../exercises/ex-12-invariants/src/lib.rs) و[`src/handshake.rs`](../exercises/ex-12-invariants/src/handshake.rs)، و**4 تدريبات تشخيص أخطاء مترجم** في `drills/` داخل [`ex-12-invariants`](../exercises/ex-12-invariants/).
@@ -169,9 +176,7 @@ mod core_quota {
 assert_eq!(core_quota::QuotaState::new(100).bounds(), (0, 100));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تخفي `mod core_quota` الحقلين `used` و `limit` داخل خصوصية الوحدة لمنع كسر الثابت `used <= limit` من الخارج.
-2. يهيّئ الباني `QuotaState::new` العدّاد عند `0` مع السقف المطلوب `limit`.
+تُغلق خصوصية `used` و`limit` داخل `mod core_quota` أي تعديل عشوائي من الخارج قد يكسر الثابت `used <= limit`.
 
 ثم تنفّذ `request` فحص الجمع المحمي `checked_add` وتعيد قرار `Effect` صرفًا:
 
@@ -193,10 +198,7 @@ fn request(q: &mut QuotaState, cost: u32) -> Effect {
 assert_eq!(request(&mut QuotaState { used: 0, limit: 100 }, 60), Effect::Allow(40));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستخدم الدالة النقية `request` الجمع المحمي `checked_add` لتفادي الفيضان، وتتحقّق من بقاء `used + cost <= limit` قبل تحديث `q.used` (ومع إخفاء الحقول داخل `mod core_quota` كما في المقتطف السابق يستحيل كسر الثابت من الخارج).
-2. تُرجع `request` القرار الصرف `Effect::Allow(remaining)` أو `Effect::Reject` دون أي طباعة أو شبكة — مما يجعلها جاهزة فورًا لـ Kani و `proptest`.
-3. بعدها يأتي **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الذي يستقبل `Effect` فقط وينفّذ الأثر الجانبي (التسجيل أو الإرسال عبر الشبكة):
+تمنع `checked_add` الفيضان قبل فحص `v <= q.limit` وتُعيد قرارًا صرفًا (`Effect`) بلا أي إدخال أو إخراج، فتصبح النواة جاهزةً فورًا لـ Kani و`proptest`. بعدها ينفّذ **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الأثر الجانبي استنادًا إلى `Effect` فقط:
 
 ```rust
 enum Effect {
@@ -216,9 +218,7 @@ assert!(!apply_effect(Effect::Reject, 50, &mut audit_log));
 println!("shell logged {} events", audit_log.len()); // shell logged 2 events
 ```
 
-**شرح خطوةً بخطوة:**
-1. لا تحتوي `apply_effect` على أي حساب حصص أو فحص حدود؛ مهمتها الوحيدة ترجمة قرار `Effect` إلى سجل تدقيق `audit_log`.
-2. بهذا العزل يقتصر البرهان الصوري المكلف على النواة الصغيرة (`QuotaState`) بينما يُختبر الغلاف باختبارات تكامل سريعة.
+تقتصر مهمة `apply_effect` على ترجمة `Effect` إلى سجل تدقيق بلا أي منطق حصص، فيبقى البرهان الصوري محصورًا في النواة الصغيرة بينما يُفحص الغلاف باختبارات تكامل سريعة.
 
 ### خطأ قريب (Near-Miss)
 
@@ -304,9 +304,7 @@ assert_eq!(interval::ClosedInterval::new(10, 25).unwrap().span(), 15);
 assert!(interval::ClosedInterval::new(10, 5).is_none());
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحرس `ClosedInterval::new` الثابت `lo <= hi` خلف حقول خاصة داخل `mod interval` فترفض الفترة المعكوسة `(10, 5)` بإرجاع `None`.
-2. تضمن `span()` طرحًا بلا فيضان سفلي (`hi - lo`) وتثبت `assert_eq!` أن طول `[10, 25]` يساوي `15`.
+تحرس خصوصية الحقلين داخل `mod interval` الثابت `lo <= hi` عبر `ClosedInterval::new`، فتُرفض الفترة المقلوبة وتضمن `span()` طرحًا بلا نقصان فيضان.
 
 </details>
 
@@ -355,9 +353,7 @@ impl KeyedTxVerifier {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يغلف `KeyedTxVerifier` البنية `DomainHmacVerifier` مع `#[derive(ZeroizeOnDrop)]` لمسح بايتات المفتاح عند الإسقاط وربط المصادقة بنطاق `TX_MAC_DOMAIN` (`b"tx-v1"`).
-2. تحسب `compute_tag` وسم `HMAC-SHA256` على البايتات المرتّبة بترتيب البايت الأكبر أولًا (`Big-Endian`) للمعرّف والمبلغ وتُعيد `CtDigest32` للمقارنة ثابتة الزمن.
+**لماذا نربط الوسم بنطاق صريح ونصفّره عند الإسقاط؟** يمسح `#[derive(ZeroizeOnDrop)]` بايتات المفتاح تلقائيًا عند انتهاء عمره، ويربط `TX_MAC_DOMAIN` (`b"tx-v1"`) وسم `HMAC-SHA256` ببايتات المعرّف والمبلغ بترتيب البايت الأكبر أولًا (`Big-Endian`) داخل `CtDigest32` للمقارنة ثابتة الزمن.
 
 ### 3. التزامات `TLA+` وخصائص السلامة والحيوية (`Safety` vs `Liveness`) والتطابق التكريري (`Refinement`)
 
@@ -389,9 +385,7 @@ pub mod handshake {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقفل الوحدة الخاصة `sealed` السمة `Phase` على المراحل الثلاث فقط (`Disconnected`، `Handshaking`، `Authenticated`) عبر التنفيذ الشامل `impl<T: sealed::Sealed> Phase for T`.
-2. يمنع الحقل الخاص `()` داخل كل مرحلة إنشاءها من خارج الوحدة `handshake` مع إبقائها صفرية الحجم في الذاكرة.
+تمنع الوحدة الخاصة `sealed` تنفيذ `Phase` خارجيًا، كما يمنع الحقل الخاص `()` إنشاء المراحل الثلاث من الخارج مع بقائها صفرية الحجم.
 
 وفوق سمة `Phase` المختومة، يحمل الهيكل `Session<P>` حقلَي `sid` و `nonce` مع علامة `PhantomData<fn() -> P>` صفرية الحجم (`16` بايتًا بالضبط):
 
@@ -413,9 +407,7 @@ pub mod handshake {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` والسمة العامة `pub trait Phase: sealed::Sealed` وعلامة الحقل الخاص `Authenticated(())` داخل `pub mod handshake` أي تزوير خارجي لمراحل الجلسة.
-2. يُثبت التحقّق الثابت `const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16)` أن `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق حقلَي `u64` (`sid` و`nonce`).
+يُثبت التأكيد السكوني `const _: () = assert!(...)` أن علامة الحالة `PhantomData<fn() -> P>` لا تضيف بايتًا واحدًا فوق حقلَي `u64` مع بقاء المراحل مختومةً ضد التزوير الخارجي.
 
 ثم نطبّق الانتقال المحروس `try_authenticate` عبر مدقّق المصافحة المملوك للخادم (`HandshakeVerifier` في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)) الذي يحسب وسم `HMAC-SHA256` داخليًا فوق `(sid, nonce)`، فينقل `Session<Handshaking>` إلى `Session<Authenticated>` فقط عند تطابق الوسم ويرفض الوسم الصفري والمزوَّر مع إعادة `Err(self)`:
 
@@ -436,9 +428,7 @@ fn main() -> Result<(), &'static str> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ينشئ `HandshakeVerifier::new([0x42u8; 32])` مدقّقًا مملوكًا للخادم (مستندًا إلى `DomainHmacVerifier` مع `ZeroizeOnDrop`)، وتبدأ `Session::start(42, 9001)` جلسة `Session<Handshaking>`.
-2. يرفض `try_authenticate` الوسم الصفري (`&[0u8; 32]`) حتمًا ويعيد الجلسة داخل `Err`، وعند تمرير `valid_tag` المحسوب من سرّ الخادم فقط ينتقل خطيًا إلى `Session<Authenticated>` بحجم `16` بايتًا.
+يمتلك `HandshakeVerifier` المفتاح السري داخليًا (مع `ZeroizeOnDrop`)، لذا يرفض `try_authenticate` الوسم الصفري حتمًا ويعيد الجلسة داخل `Err`، ولا ينتقل خطيًا إلى `Session<Authenticated>` إلا عند تطابق `valid_tag`.
 
 ### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 

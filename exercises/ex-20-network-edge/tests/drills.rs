@@ -21,6 +21,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .require_inner_attr("#![forbid(unsafe_code)]")
             .require_all_fields_private("SharedPort", &["0"])
             .require_encapsulated_in_mod("SharedPort")
+            .forbid_trait_on_type("SharedPort", "Default")
             .require_fn_calls("allocate_shared_port", &["new", "format_port_label"]),
         "02_bgp_rpki_typestate.rs" => DrillContract::new("02_bgp_rpki_typestate.rs")
             .sealed_typestate(
@@ -35,6 +36,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .require_encapsulated_in_mod("RoaPermit")
             .forbid_trait_on_type("RoaPermit", "Copy")
             .forbid_trait_on_type("RoaPermit", "Clone")
+            .forbid_trait_on_type("RoaPermit", "Default")
+            .forbid_trait_on_type("BgpRoute", "Copy")
+            .forbid_trait_on_type("BgpRoute", "Clone")
             .require_fn_calls(
                 "announce_prefix",
                 &["issue_roa_permit", "draft", "verify_rpki", "advertise"],
@@ -52,6 +56,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .require_encapsulated_in_mod("AntiReplayToken")
             .forbid_trait_on_type("AntiReplayToken", "Copy")
             .forbid_trait_on_type("AntiReplayToken", "Clone")
+            .forbid_trait_on_type("AntiReplayToken", "Default")
+            .forbid_trait_on_type("ZeroRttRequest", "Copy")
+            .forbid_trait_on_type("ZeroRttRequest", "Clone")
             .require_fn_calls(
                 "dispatch_zero_rtt",
                 &[
@@ -75,6 +82,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .require_encapsulated_in_mod("HandshakeProof")
                 .forbid_trait_on_type("HandshakeProof", "Copy")
                 .forbid_trait_on_type("HandshakeProof", "Clone")
+                .forbid_trait_on_type("HandshakeProof", "Default")
+                .forbid_trait_on_type("WgSession", "Copy")
+                .forbid_trait_on_type("WgSession", "Clone")
                 .require_fn_calls(
                     "forward_tunnel_packet",
                     &[
@@ -99,6 +109,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .require_encapsulated_in_mod("AccessProof")
                 .forbid_trait_on_type("AccessProof", "Copy")
                 .forbid_trait_on_type("AccessProof", "Clone")
+                .forbid_trait_on_type("AccessProof", "Default")
+                .forbid_trait_on_type("AccessRequest", "Copy")
+                .forbid_trait_on_type("AccessRequest", "Clone")
                 .require_fn_calls(
                     "proxy_private_app",
                     &[
@@ -122,6 +135,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .require_encapsulated_in_mod("SigV4Grant")
             .forbid_trait_on_type("SigV4Grant", "Copy")
             .forbid_trait_on_type("SigV4Grant", "Clone")
+            .forbid_trait_on_type("SigV4Grant", "Default")
+            .forbid_trait_on_type("S3ObjectReq", "Copy")
+            .forbid_trait_on_type("S3ObjectReq", "Clone")
             .require_fn_calls(
                 "serve_presigned_object",
                 &["verify_sigv4", "open", "authorize", "stream_object"],
@@ -130,7 +146,9 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
     }
 }
 
-fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
+const DEFAULT_TRAIT: &str = "::core::default::Default";
+
+fn add_wave1_probes(suite: DrillSuite) -> DrillSuite {
     suite
         .expect_external_compile_fail(
             "01_cgnat_private_pool.rs",
@@ -138,6 +156,11 @@ fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "SharedPort",
             DRILL01_PRIVATE_CTOR_PROBE,
             "انتهاك بوابة الشاهد الخاص: تمكّن السائق الخارجي من بناء `cgnat::SharedPort` مباشرةً.",
+        )
+        .forbid_trait_compile_fail(
+            "01_cgnat_private_pool.rs",
+            "cgnat::SharedPort",
+            DEFAULT_TRAIT,
         )
         .expect_external_compile_fail(
             "02_bgp_rpki_typestate.rs",
@@ -169,6 +192,25 @@ fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
         )
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Copy")
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Clone")
+        .forbid_trait_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "bgp::RoaPermit",
+            DEFAULT_TRAIT,
+        )
+        .forbid_trait_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "bgp::BgpRoute<bgp::RoaVerified>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "bgp::BgpRoute<bgp::RoaVerified>",
+            "Clone",
+        )
+}
+
+fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
+    suite
         .expect_external_compile_fail(
             "03_quic_zero_rtt_typestate.rs",
             "E0599",
@@ -198,7 +240,26 @@ fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `RequestStage` على نوع خارجي.",
         )
         .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Copy")
-        .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Clone")
+        .forbid_trait_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "quic::AntiReplayToken",
+            "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "quic::AntiReplayToken",
+            DEFAULT_TRAIT,
+        )
+        .forbid_trait_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "quic::ZeroRttRequest<quic::ReplayChecked>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "quic::ZeroRttRequest<quic::ReplayChecked>",
+            "Clone",
+        )
         .expect_external_compile_fail(
             "04_wireguard_cryptokey_typestate.rs",
             "E0599",
@@ -227,8 +288,31 @@ fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
             DRILL04_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `SessionStage` على نوع خارجي.",
         )
-        .forbid_trait_compile_fail("04_wireguard_cryptokey_typestate.rs", "wireguard::HandshakeProof", "Copy")
-        .forbid_trait_compile_fail("04_wireguard_cryptokey_typestate.rs", "wireguard::HandshakeProof", "Clone")
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::HandshakeProof",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::HandshakeProof",
+            "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::HandshakeProof",
+            DEFAULT_TRAIT,
+        )
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::WgSession<wireguard::Authenticated>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "wireguard::WgSession<wireguard::Authenticated>",
+            "Clone",
+        )
 }
 
 fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
@@ -261,8 +345,31 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             DRILL05_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `AccessStage` على نوع خارجي.",
         )
-        .forbid_trait_compile_fail("05_zero_trust_access_typestate.rs", "access::AccessProof", "Copy")
-        .forbid_trait_compile_fail("05_zero_trust_access_typestate.rs", "access::AccessProof", "Clone")
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessProof",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessProof",
+            "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessProof",
+            DEFAULT_TRAIT,
+        )
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessRequest<access::Verified>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "access::AccessRequest<access::Verified>",
+            "Clone",
+        )
         .expect_external_compile_fail(
             "06_s3_presigned_typestate.rs",
             "E0599",
@@ -291,8 +398,31 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             DRILL06_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `SignStage` على نوع خارجي.",
         )
-        .forbid_trait_compile_fail("06_s3_presigned_typestate.rs", "s3_sigv4::SigV4Grant", "Copy")
-        .forbid_trait_compile_fail("06_s3_presigned_typestate.rs", "s3_sigv4::SigV4Grant", "Clone")
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::SigV4Grant",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::SigV4Grant",
+            "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::SigV4Grant",
+            DEFAULT_TRAIT,
+        )
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
+            "Clone",
+        )
 }
 
 #[test]
@@ -336,7 +466,7 @@ fn drills_compile_and_pass() {
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
 
-    let suite = add_wave3_probes(add_wave1_wave2_probes(suite));
+    let suite = add_wave3_probes(add_wave2_probes(add_wave1_probes(suite)));
     let cases = drills_self_checks::negative_ast_cases();
     let case_refs: Vec<_> = cases
         .iter()

@@ -25,9 +25,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يستلم `simulate_read_at` ملكية `buf` كاملًا فتضمن Rust عدم وصول أي شيفرة أخرى إلى المخزن أثناء كتابة النواة.
-2. عند الإتمام تعيد الدالة `(n, buf)` فتستعيد ملكية المخزن نفسه لإعادة استخدامه مجددًا بلا نسخ إضافي.
+**لماذا نمرّر ملكية `buf` كاملةً ثم نستعيدها؟** تسليم `buf` بالقيمة إلى `simulate_read_at` يمنع أي شيفرة أخرى من لمسه أثناء كتابة النواة، ثم يعيد الزوج `(n, buf)` الملكية لإعادة استخدام المخزن نفسه بلا نسخ إضافي.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -73,10 +71,7 @@ fn main() {
 | **ملكية المخزن (`Buffer`)** | مرجع مستعار `&mut [u8]` يكفي | **نقل الملكية (`Ownership-Passing`) إلزامي** |
 | **إلغاء `Future::drop`** | آمن فوريًا لعدم وجود كتابة خلفية | مع مرجع مستعار يسبّب **`Use-After-Free`** فوريًا! |
 
-**شرح خطوةً بخطوة:**
-1. يكتب التطبيق أوصاف العمليات (`SQE`) في حلقة `SQ` ويُعلم النواة بدفعة واحدة عبر `io_uring_enter`.
-2. تنفّذ النواة العمليات بالخلفية وتكتب النتائج (`CQE`) في حلقة `CQ` ليقرأها التطبيق بصفر استدعاءات نظام.
-3. لأن الكتابة تحدث بالخلفية، يصبح نقل ملكية المخزن (`Ownership-Passing`) شرطًا إلزاميًا للسلامة.
+**لماذا يصبح نقل الملكية شرطًا للسلامة في `io_uring`؟** يكتب التطبيق أوصاف `SQE` في `SQ` ويُعلم النواة بدفعة واحدة عبر `io_uring_enter`، فتكتب النواة في الخلفية وتُعيد النتائج (`CQE`) في `CQ` بصفر استدعاءات نظام؛ لذا يمنع `Ownership-Passing` تحرير المخزن قبل الإتمام.
 
 ---
 
@@ -106,10 +101,7 @@ fn read_with_uring() -> std::io::Result<()> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)` فلا يستطيع التطبيق لمسه أو تحريره أثناء التنفيذ.
-2. إذا أُلغي الـ `Future`، تُبقي بيئة التشغيل `buf` حيًا في جدول العمليات المعلَّقة حتى تعيد النواة `CQE`.
-3. عند الإتمام، يعود الزوج `(res, buf)` لتستعيد المخزن نفسه وتقرأ `&buf[..n]` بأمان.
+**ماذا يحدث لو أُلغي الـ `Future` قبل انتهاء القراءة؟** ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)`، وحتى عند الإلغاء تُبقيه بيئة التشغيل حيًا في جدول العمليات المعلّقة حتى تعيد النواة `CQE`، وعند الإتمام يعود `(res, buf)` لقراءة `&buf[..n]` بأمان.
 
 ---
 
@@ -132,9 +124,7 @@ fn read_with_uring() -> std::io::Result<()> {
 | **`CGROUP`** | رؤية `/proc/self/cgroup` | تخفي بنية `Cgroups` للمضيف |
 | **`TIME`** | إزاحات `CLOCK_MONOTONIC` و`BOOTTIME` | تمنع كشف مدة تشغيل المضيف (منذ Linux 5.6؛ لا تغيّر `CLOCK_REALTIME`) |
 
-**شرح خطوةً بخطوة:**
-1. استدعاء `chroot` يغيّر مسار البحث عن `/` فقط دون فصل شجرة التركيب الأصلية؛ فمهاجم يملك مقبض مجلد خارج الجذر أو `CAP_SYS_CHROOT` يهرب عبر `../../../` (`chroot escape`).
-2. أما `pivot_root` داخل `MNT Namespace` فيستبدل نقطة تركيب الجذر نفسها ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)`.
+**لماذا يتفوّق `pivot_root` على `chroot` أمنيًا؟** يغيّر `chroot` مسار `/` فقط دون فصل شجرة التركيب فيسمح بالهروب عبر `../../../` (`chroot escape`)، أما `pivot_root` داخل `MNT Namespace` فيستبدل نقطة تركيب الجذر نفسها ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)`.
 
 ---
 
@@ -166,10 +156,7 @@ println!("ok={ok:?} | overflow={overflow:?}");
 // ok=Ok(9216) | overflow=Err("ENOMEM (memory.max)")
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمنع `checked_add(delta)` التفاف `u64::MAX` فيعيد `None` فورًا عند الفيضان.
-2. يتحقق `filter(|&total| total <= limit)` من عدم تجاوز السقف قبل إرجاع القيمة الجديدة.
-3. يحوّل `ok_or(...)` أي فشل إلى خطأ واضح دون تعديل أي حقل في الحالة.
+**كيف تمنع `checked_add` و`filter` التجاوز والفيضان؟** يوقف `checked_add(delta)` التفاف `u64::MAX`، ويتحقّق `filter(|&total| total <= limit)` من السقف قبل تحويل الفشل بـ `ok_or(...)` إلى خطأ واضح دون تعديل الحالة.
 
 ---
 
@@ -199,9 +186,7 @@ println!("submitted=2 | first={:?}", ring.1[0]);
 // submitted=2 | first=CqEntry(1, 4096)
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفرّغ `drain(..)` جميع عناصر حلقة الإرسال (`self.0`) دفعةً واحدةً ويحوّلها إلى نتائج `CqEntry` في حلقة الإكمال (`self.1`).
-2. تعيد الدالة عدد العمليات المُرسَلة (`2`) بينما يبقى القارئ يسحب `self.1` بصفر استدعاءات نظام.
+**كيف يحاكي `drain(..)` إرسال دفعة `io_uring`؟** يفرّغ عناصر حلقة الإرسال (`self.0`) دفعةً واحدةً إلى نتائج `CqEntry` في حلقة الإكمال (`self.1`) ويعيد عدد العمليات (`2`)، بينما يسحبها القارئ لاحقًا بصفر استدعاءات نظام.
 
 ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
 
@@ -222,9 +207,7 @@ let mut q = ContainerQuota { mem_max: 10240, pids_max: 4, mem_used: 8192, pids_u
 assert!(reserve(&mut q, 1024, u32::MAX).is_err() && q.mem_used == 8192);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُحسب كلٌ من `m` و`p` ويتحقق من السقفين أولًا عبر `?` قبل كتابة أي قيمة في `q`.
-2. عند فشل `u32::MAX` في سقف العمليات، تبقى `q.mem_used == 8192` دون أي تعديل جزئي.
+**كيف يتحقّق التراجع الذرّي عند رفض أحد السقفين؟** تُحسب قيمتا `m` و`p` وتُفحصان عبر `?` قبل كتابة أي حقل في `q`؛ فعند فشل `u32::MAX` في سقف العمليات تبقى `q.mem_used == 8192` دون أي تعديل جزئي.
 
 > **حزمة عملية ومختبر بداية:** جرّب `CgroupV2::try_admit` و`IsolationPolicy` في [`examples/level-11-security`](../examples/level-11-security)، وطبّقهما أولًا من اختبارات فاشلة في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -386,9 +369,7 @@ assert!(is_valid_syscall_name("read"));
 assert!(!is_valid_syscall_name("READ") && !is_valid_syscall_name(""));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقّق `is_valid_syscall_name` من الطول ومن النمط `[a-z_][a-z0-9_]*` على شريحة `&[u8]` مباشرةً بصفر تخصيص قبل إدراج أي اسم.
-2. تقبل الدالة `"read"` وترفض الحروف الكبيرة مثل `"READ"` والنصوص الفارغة فورًا.
+**لماذا نفحص الاسم على `&[u8]` قبل أي تخصيص؟** تتحقّق `is_valid_syscall_name` من الطول ونمط `[a-z_][a-z0-9_]*` بصفر تخصيص، فتقبل `"read"` وترفض الحروف الكبيرة مثل `"READ"` والنصوص الفارغة فورًا.
 
 ثانيًا، تفحص `collect_bounded_syscalls` سقف القائمة البيضاء `MAX_ALLOWED_SYSCALLS` قبل استدعاء `to_owned()` (كما يفعل الزائر التدفّقي المقيَّد مع `de::IgnoredAny` في [`isolation.rs`](../examples/level-11-security/src/policy/isolation.rs)):
 
@@ -410,9 +391,7 @@ fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
 assert_eq!(collect_bounded_syscalls(&["READ"]), Err("bad syscall"));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `collect_bounded_syscalls` الشرط `out.len() >= MAX_ALLOWED_SYSCALLS` قبل `name.to_owned()` فتتوقف عند العنصر الزائد دون تخصيص إضافي.
-2. ترفض الدالة الأسماء غير الصالحة مثل `"READ"` قبل النسخ، ويطبّق `BoundedSyscallSet` المبدأ نفسه تدفّقيًا عبر `de::IgnoredAny`.
+**كيف تغلق `collect_bounded_syscalls` استنزاف الذاكرة؟** تفحص `out.len() >= MAX_ALLOWED_SYSCALLS` وصحة الاسم قبل استدعاء `name.to_owned()` فتتوقف عند العنصر الزائد بلا تخصيص إضافي، وهو المبدأ نفسه الذي يطبّقه `BoundedSyscallSet` تدفّقيًا عبر `de::IgnoredAny`.
 
 - **حصص الذاكرة والعمليات في `cgroup.rs`:** يضبط [`examples/level-11-security/src/cgroup.rs`](../examples/level-11-security/src/cgroup.rs) (`CgroupV2` و`CgroupError` و`try_admit`) قبول العمليات بتراجع ذرّي عند تجاوز السقف.
 - **التحقق من التخصيص ومخازن المكدس:** تؤكّد [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync`) مع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) بقاء التخصيصات ضمن سقف صريح.

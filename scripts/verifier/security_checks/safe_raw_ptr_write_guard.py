@@ -13,7 +13,12 @@ from typing import List
 
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import audit_ast_checks_via_audit, classify_block
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
+    classify_block,
+    crate_id_for_rs_path,
+    is_structural_only_rs_file,
+)
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text,
     snapshot_rel_posix,
@@ -28,6 +33,9 @@ def verify_safe_raw_ptr_write_code(
     errors: List[str],
     *,
     skip_cfg_test: bool = True,
+    require_inline_mod: bool = True,
+    repo_root: pathlib.Path | None = None,
+    crate_id: str | None = None,
 ) -> None:
     """Flag any safe `fn` accepting `*const T` / `*mut T` / `NonNull<T>` (including local
     type aliases) that dereferences, writes, replaces, swaps, copies, or offsets raw pointers
@@ -38,7 +46,10 @@ def verify_safe_raw_ptr_write_code(
     findings = audit_ast_checks_via_audit(
         raw_code,
         ["safe_raw_ptr_write"],
+        require_inline_mod=require_inline_mod,
         skip_cfg_test=skip_cfg_test,
+        repo_root=repo_root,
+        crate_id=crate_id,
     )
     for finding in findings:
         if finding.get("kind") == "parse_error":
@@ -92,11 +103,12 @@ def verify_safe_raw_ptr_write_repo_guard(
         for rs_file in snapshot_iter_rs_files(root_sub):
             rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             rel_posix = rel.as_posix()
+            cid = crate_id_for_rs_path(rs_file, repo_root)
             if (
                 "tests" in rel.parts
                 or "benches" in rel.parts
                 or rel.name.endswith(("_tests.rs", "_test.rs"))
-                or rel_posix.startswith("exercises/ex-guard-audit/")
+                or is_structural_only_rs_file(rel_posix, cid)
             ):
                 continue
             raw_text = snapshot_read_text(rs_file)
@@ -105,4 +117,7 @@ def verify_safe_raw_ptr_write_repo_guard(
                 rel_posix,
                 errors,
                 skip_cfg_test=True,
+                require_inline_mod=False,
+                repo_root=repo_root,
+                crate_id=cid,
             )

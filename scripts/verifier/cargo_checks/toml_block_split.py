@@ -191,7 +191,7 @@ def verify_protocol_struct_encapsulation(
 
 
 def _collect_formatting_manifests(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
-    """Collect workspace and standalone capstone `Cargo.toml` manifests for `cargo fmt -- --check`."""
+    """Collect workspace, capstone, and standalone tool `Cargo.toml` manifests for `cargo fmt -- --check`."""
     targets: List[Tuple[str, pathlib.Path]] = []
     for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         ws_manifest = ws_dir / "Cargo.toml"
@@ -201,6 +201,9 @@ def _collect_formatting_manifests(repo_root: pathlib.Path) -> List[Tuple[str, pa
             for entry in sorted(ws_dir.iterdir()):
                 if entry.is_dir() and (entry / "Cargo.toml").is_file():
                     targets.append((f"{ws_name}/{entry.name}/Cargo.toml", entry / "Cargo.toml"))
+    tools_manifest = repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml"
+    if tools_manifest.is_file():
+        targets.append(("tools/rl-snippet-externs/Cargo.toml", tools_manifest))
     return targets
 
 

@@ -25,6 +25,7 @@ from verifier.rust_audit import (
 from verifier.snapshot import (
     get_parsed_markdown_view_for_text,
     is_course_lesson_path,
+    is_extended_teaching_markdown_path,
     snapshot_rel_posix,
 )
 
@@ -95,14 +96,14 @@ def verify_short_fn_main_wrappers(
     Applies across all course lessons, aligning exemptions with `prepare_rust_block_source`:
     - skips `test`, `nostd_lib`, `lib`, and `ignore` blocks,
     - skips non-`Result` return signatures and fallible `Result` `main` wrappers,
-    - permits the resolved opening runnable program (<= 15 non-empty lines, unit or `Result`)
+    - permits the resolved opening runnable program (unit or `Result`)
       in applied levels and non-Lesson-1.1 lessons, while forbidding any `fn main()` before the
       closing Cargo section in Lesson 1.1 and keeping all mid-lesson snippets unwrapped,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
-    if not is_course_lesson_path(rel):
+    if not is_extended_teaching_markdown_path(rel):
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL

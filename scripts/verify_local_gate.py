@@ -38,6 +38,7 @@ class GateStep:
 
     name: str
     cmd: tuple[str, ...]
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -286,6 +287,143 @@ def build_gate_steps(
             ]
         )
 
+    if full_ci:
+        loom_env = (("RUSTFLAGS", "--cfg loom"),)
+        steps.extend(
+            [
+                GateStep(
+                    name="cargo-examples-level03-no-default",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "-p", "level-03-core-lib", "--no-default-features",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-examples-loom-test",
+                    cmd=(
+                        "cargo", "test", "--locked", "--release", "--manifest-path",
+                        "examples/Cargo.toml", "-p", "level-04-loom",
+                    ),
+                    env=loom_env,
+                ),
+                GateStep(
+                    name="cargo-examples-loom-clippy",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "-p", "level-04-loom", "--all-targets", "--", "-D", "warnings",
+                    ),
+                    env=loom_env,
+                ),
+                GateStep(
+                    name="cargo-examples-level08-benches",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "-p", "level-08-performance", "--benches",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-examples-nostd-check",
+                    cmd=(
+                        "cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "-p", "stack-buf-primitives", "-p", "checksum-primitives",
+                        "-p", "level-10-nostd",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-examples-rl-test-utils-no-default",
+                    cmd=(
+                        "cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml",
+                        "-p", "rl-test-utils", "--no-default-features",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-exercises-tooling-test",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-ast-core", "-p", "ex-guard-kit", "--all-features",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-exercises-audit-test",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-guard-audit",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-exercises-workspace-no-run",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "--workspace", "--no-run",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-exercises-workspace-all-features-no-run",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "--workspace", "--all-features", "--no-run",
+                    ),
+                ),
+                *(
+                    step
+                    for pkg in ("ex-ast-core", "ex-guard-kit", "ex-01-ownership", "ex-03-errors-and-macros")
+                    for step in (
+                        GateStep(
+                            name=f"cargo-exercises-{pkg}-no-default-compile",
+                            cmd=(
+                                "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                                "-p", pkg, "--no-default-features", "--no-run",
+                            ),
+                        ),
+                        GateStep(
+                            name=f"cargo-exercises-{pkg}-no-default-doctests",
+                            cmd=(
+                                "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                                "-p", pkg, "--no-default-features", "--doc",
+                            ),
+                        ),
+                        GateStep(
+                            name=f"cargo-exercises-{pkg}-no-default-clippy",
+                            cmd=(
+                                "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                                "-p", pkg, "--no-default-features", "--all-targets", "--", "-D", "warnings",
+                            ),
+                        ),
+                    )
+                ),
+                GateStep(
+                    name="cargo-exercises-loom-compile",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-04-atomics", "--no-run",
+                    ),
+                    env=loom_env,
+                ),
+                GateStep(
+                    name="cargo-exercises-loom-clippy",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "-p", "ex-04-atomics", "--all-targets", "--", "-D", "warnings",
+                    ),
+                    env=loom_env,
+                ),
+                GateStep(
+                    name="cargo-exercises-doctests-default",
+                    cmd=(
+                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "--workspace", "--doc",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-exercises-clippy-all-features",
+                    cmd=(
+                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
+                        "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings",
+                    ),
+                ),
+            ]
+        )
+
     return steps
 
 
@@ -302,10 +440,12 @@ def run_gate(
     wall_start = time.monotonic()
 
     for idx, step in enumerate(steps, start=1):
-        cmd_str = shlex.join(step.cmd)
+        env_prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in step.env)
+        cmd_str = f"{env_prefix} {shlex.join(step.cmd)}" if env_prefix else shlex.join(step.cmd)
         print(f"\n[{idx}/{len(steps)}] ==> {step.name}: {cmd_str}", flush=True)
+        step_env = {**env, **dict(step.env)} if step.env else env
         started = time.monotonic()
-        proc = subprocess.run(step.cmd, cwd=str(repo_root), env=env, check=False)
+        proc = subprocess.run(step.cmd, cwd=str(repo_root), env=step_env, check=False)
         elapsed = time.monotonic() - started
         results.append(StepResult(step.name, proc.returncode, elapsed))
         status = "OK" if proc.returncode == 0 else f"FAIL (rc={proc.returncode})"
@@ -404,7 +544,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.dry_run:
         for idx, step in enumerate(steps, start=1):
-            print(f"[{idx}/{len(steps)}] {step.name}: {shlex.join(step.cmd)}")
+            env_prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in step.env)
+            cmd_str = f"{env_prefix} {shlex.join(step.cmd)}" if env_prefix else shlex.join(step.cmd)
+            print(f"[{idx}/{len(steps)}] {step.name}: {cmd_str}")
         return 0
 
     results, wall_secs = run_gate(steps, repo_root=REPO_ROOT, keep_going=args.keep_going)

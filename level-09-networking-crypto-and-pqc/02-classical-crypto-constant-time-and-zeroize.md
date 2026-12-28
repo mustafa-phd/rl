@@ -34,10 +34,7 @@ fn main() -> Result<(), &'static str> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. أنشأنا مشفّر `AES-256-GCM` بمفتاح طوله `32` بايتًا، ومرّرنا رقمًا فريدًا (`Nonce` بطول `12` بايتًا) مع ترويسة `AAD` غير مشفّرة لكنها مصادَقة.
-2. أضافت `encrypt` وسم مصادقة بطول `16` بايتًا فتحوّل النص (`7` بايتات) إلى `23` بايتًا، وأعادت `decrypt` النص الأصلي بعد التحقق من الوسم.
-3. فور قلب بتّ واحد (`ct[0] ^= 0x01`)، رفضت `decrypt` النص المشفّر قبل تسليم أي بايت واضح.
+**لماذا ينهار فكّ التشفير عند قلب بتّ واحد؟** يضيف `AES-256-GCM` وسم مصادقة (`16` بايتًا) يربط النص المشفّر بـ `Nonce` و`AAD`، فتتحقّق `decrypt` من الوسم أولًا وترفض `ct[0] ^= 0x01` قبل تسليم أي بايت واضح.
 
 ## 1. هجمات القنوات الجانبية والمقارنة ثابتة الزمن عبر `subtle`
 
@@ -60,10 +57,7 @@ pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, &'sta
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقارن `ct_eq` جميع البايتات الـ `32` دون خروج مبكر وتُعيد `subtle::Choice` الذي يمنع محسّن `LLVM` من تحويلها إلى تفرّع شرطي (`if`/`jmp`).
-2. تختار `conditional_select` بين `0u8` و `1u8` بعمليات بتّية ثابتة الزمن دون أي تفرّع يعتمد على السرّ.
-3. نحول `Choice` إلى `bool` عبر `bool::from(eq)` فقط عند الحدّ النهائي للقرار، لا داخل حلقة المقارنة.
+**لماذا نؤجّل التحويل إلى `bool` حتى الحدّ النهائي؟** تقارن `ct_eq` البايتات الـ `32` كافةً وتعيد `subtle::Choice` لمنع بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) من توليد تفرّع شرطي يسرّب التوقيت، وتختار `conditional_select` بعمليات بتّية بحتة قبل التحويل بـ `bool::from(eq)`.
 
 ---
 
@@ -87,10 +81,7 @@ pub fn zeroize_demo() -> (usize, usize) {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يولّد الاشتقاق `#[derive(Zeroize, ZeroizeOnDrop)]` على `EphemeralSeed` دالة `Drop` تصفّر مصفوفة `[u8; 32]` تلقائيًا عند الخروج من النطاق.
-2. يغلّف `Zeroizing::new(vec![...])` المخزن المؤقت على الكومة فيمسح كامل السعة (`0..capacity`) بما فيها البايتات الاحتياطية.
-3. تعتمد `zeroize` داخليًا على `ptr::write_volatile` وحاجز `compiler_fence` لمنع المحسّن من حذف التصفير.
+**كيف تضمن `zeroize` مسح المكدس والكومة معًا؟** يولّد `#[derive(Zeroize, ZeroizeOnDrop)]` دالة `Drop` لمسح `EphemeralSeed`، ويمسح `Zeroizing` كامل السعة (`0..capacity`) باستخدام `ptr::write_volatile` وحاجز `compiler_fence` ضد حذف الكتابة الميتة.
 
 ---
 
@@ -115,10 +106,7 @@ println!("mask_eq=0x{:02X}", ct_tag_match_mask(&[0xAA; 16], &[0xAA; 16]));
 // mask_eq=0xFF
 ```
 
-**شرح خطوةً بخطوة:**
-1. تراكم الحلقة `diff |= x ^ y` عبر البايتات الـ `16` كاملةً؛ فيبقى `diff == 0` فقط عند التطابق التام.
-2. نحسب `u16::from(diff).wrapping_sub(1)`: إذا كان `diff == 0` يلتفّ الناتج إلى `0xFFFF`، وإلا يبقى البايت الأعلى `0x00`.
-3. الإزاحة `>> 8` تنتج القناع `0xFF` عند التطابق و `0x00` عند أي اختلاف بلا أي `if`.
+**كيف ننتج القناع دون أي تفرّع `if`؟** تراكم الحلقة `diff |= x ^ y` عبر البايتات الـ `16` كاملةً، فإذا كان `diff == 0` يلتفّ `u16::from(diff).wrapping_sub(1)` إلى `0xFFFF` وتنتج الإزاحة `>> 8` القناع `0xFF` وإلا `0x00`.
 
 ---
 
@@ -145,10 +133,7 @@ println!("secret word active={} (will zeroize on drop)", word.0 != 0);
 // secret word active=true (will zeroize on drop)
 ```
 
-**شرح خطوةً بخطوة:**
-1. امتنعنا عمدًا عن اشتقاق `Debug` و `Clone` و `Copy` على `SecretWord` لمنع تسريب القيمة أو نسخها.
-2. عند خروج `word` من النطاق، تكتب `ptr::write_volatile` صفرًا لا يستطيع المحسّن حذفه بـ `DSE`.
-3. يمنع `compiler_fence(Ordering::SeqCst)` إعادة ترتيب عملية التصفير عبر حدود التحرير.
+**لماذا نجمع بين منع الاشتقاق و`write_volatile`؟** غياب `Debug`/`Clone`/`Copy` يمنع تسريب `SecretWord` أو نسخه، وتجبر `ptr::write_volatile` مع `compiler_fence(Ordering::SeqCst)` المحسّن على تنفيذ التصفير وعدم إعادة ترتيبه عند `Drop`.
 
 ### خطأ قريب (Near-Miss): منع طباعة مفتاح سري في `Debug`
 
@@ -216,10 +201,7 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 // aad_len=18 distinct_dir=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. نضع الإصدار `ver` والاتجاه `dir` (`0` من العميل للخادم و`1` بالعكس) والرقم التسلسلي `seq` بترتيب `Big-Endian` في بداية الـ `AAD`.
-2. نُلحق طول اسم المستأجر `tenant.len()` كـ `u32` قبل البايتات نفسها لمنع أي غموض عند اللصق.
-3. أي محاولة لنسخ سجلّ صالح وإعادة إرساله في الاتجاه المعاكس (`s2c` بدل `c2s`) تُنتج `AAD` مختلفًا فينهار وسم المصادقة فورًا.
+**كيف يمنع هذا التأطير هجوم الانعكاس وغموض اللصق؟** إدراج `ver` و`dir` و`seq` بترتيب `Big-Endian` مع تسبيق `tenant` بطوله `u32` يجعل إعادة إرسال سجلّ في الاتجاه المعاكس (`s2c` بدل `c2s`) تنتج `AAD` مختلفًا فينهار الوسم فورًا.
 
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` ([`oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs))، و `SecretKey`/`SecretBuffer` ([`primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs))، و `AeadSealer`/`AeadOpener` ([`session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
@@ -258,10 +240,7 @@ println!("monotonic nonce derivation ok");
 // monotonic nonce derivation ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص الدالة `seq >= limit` أولًا لإجبار تدوير المفتاح قبل بلوغ حدّ الأمان ومنع التفاف العدّاد.
-2. تدمج بايتات `seq.to_be_bytes()` عبر `XOR` مع البايتات الثمانية الأخيرة من `static_iv` وفق أسلوب أمان طبقة النقل (`TLS 1.3`).
-3. تضمن هذه الصيغة الحتمية أن كل رقم تسلسل ينتج `Nonce` فريدًا دون الاعتماد على العشوائية في مساحة `96-bit`.
+**لماذا تتفوّق هذه الصيغة الحتمية على العشوائية في `96-bit`؟** فحص `seq >= limit` يفرض تدوير المفتاح قبل التفاف العدّاد، ودمج `seq.to_be_bytes()` بـ `XOR` مع `static_iv` وفق أمان طبقة النقل (`TLS 1.3`) يضمن تفرّد كل `Nonce` حتميًا.
 
 ### خطأ قريب (Near-Miss): تكرار `Nonce` يكشف $P_1 \oplus P_2$
 
@@ -306,10 +285,9 @@ pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نعتمد حزمة **`hkdf 0.13`** المتوافقة مباشرةً مع `sha2 0.11` و `hmac 0.13` (بميزة `zeroize`) بدل إعادة كتابة حلقة `RFC 5869` يدويًا؛ فـ `Hkdf::<Sha256>::new` تنفّذ مرحلة `Extract` آليًا.
-2. تستقبل `hk.expand` وسم فصل النطاق (`info` مثل `b"myproto-v1/c2s-aead-key"`) وتكتب المفتاح المشتق داخل `Zeroizing<[u8; 32]>` لضمان تصفيره حتميًا عند الخروج من النطاق (وراجع [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs) لاستخلاص الشرائح المتعددة عبر `HkdfExtract` و `expand_multi_info`).
-3. لتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل مفاتيح الهوية (`Ed25519`) عن مفاتيح الجلسة العابرة (`X25519`) ودوّر مفتاح الحركة قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر فوق بروتوكول حزم البيانات الخفيف `UDP` (`QUIC`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
+**لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`. ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519` ودوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
+
+راجع التنفيذ المرجعي لاشتقاق المفاتيح في [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 
 ---
 
@@ -339,9 +317,7 @@ let Some(handle) = kms::KekHandle::new(2, 5) else { return };
 assert_eq!(format!("{handle:?}"), "KekHandle { slot_id: 2, key_version: 5 }");
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُبقي وحدة `mod kms` الحقلين `slot_id` و `key_version` خاصين فلا يمكن تزوير مقبض صفري ببناء الهيكل مباشرةً خارج الوحدة.
-2. يرفض الباني `KekHandle::new` أي فتحة أو إصدار صفري (`None`) ولا يُنتج مقبضًا إلا لقيم موجبة صالحة، مع عدم اشتقاق `Clone`/`Copy` لفرض ملكية واضحة.
+**لماذا تبقى حقول `KekHandle` خاصة؟** إبقاء `slot_id` و`key_version` خاصين داخل `mod kms` يجبر كل بناء على المرور عبر `KekHandle::new` لرفض القيم الصفرية، مع غياب `Clone`/`Copy` لفرض ملكية واضحة.
 
 وفي الحزمة المرافقة [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، يحتفظ `KekHandle` بالخصوصية نفسها ويكشف رقم الفتحة والإصدار للقراءة فقط عبر `slot_id()` و `key_version()`:
 
@@ -357,10 +333,8 @@ pub fn demo_kek_handle() -> Result<(u32, u32), KekHandleError> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يرفض `KekHandle::new` القيم الصفرية بأخطاء مهيكلة (`KekHandleError::ZeroSlotId` و `KekHandleError::ZeroKeyVersion`) بينما تبقى الحقول خاصة فيُمنع تزوير المقبض وقت الترجمة (`E0451`).
-2. تُقرأ الفتحة والإصدار عبر `slot_id()` و `key_version()` فقط للتحقق المسبق من تطابق المظروف وسقف `wrapped_dek` (`1..=1024` بايتًا في [`envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)) **قبل** أي نداء إلى `KMS`.
-3. بذلك ترفض المظاريف المبدَّلة أو المتضخّمة محليًا بتكلفة صفرية؛ وراجع العقد الإنتاجي الكامل لـ `KekProvider` و `seal_record`/`open_record` مع **الالتزام الرباعي بالمفتاح (`CMT-4`)** في الملحق الاختياري أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
+**لماذا يُفحص المقبض والمظروف محليًا قبل `KMS`؟** يرفض `KekHandle::new` القيم الصفرية بـ `KekHandleError` وتمنع خصوصية الحقول التزوير وقت الترجمة (`E0451`)، فتُرفض المظاريف المبدَّلة أو المتضخّمة (`1..=1024` بايتًا) محليًا قبل أي نداء خارجي.
+راجع تطبيق **الالتزام الرباعي بالمفتاح (`CMT-4`)** في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ---
 
@@ -431,9 +405,7 @@ impl fmt::Debug for SecretKeyWords {
 assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_count: 2, .. }");
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمسح `Drop` جميع كلمات المفتاح عبر `ptr::write_volatile` وحاجز `compiler_fence(Ordering::SeqCst)` لمنع حذف الكتابة الميتة (`DSE`).
-2. يُخفي `fmt::Debug` القيم السرية ويعرض `word_count` فقط عبر `finish_non_exhaustive()`، كما تثبت `assert_eq!`.
+**كيف يجمع الغلاف بين المسح الحتمي وإخفاء السجلات؟** يمسح `Drop` كلمات المفتاح عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` لمنع `DSE`، بينما يعرض `fmt::Debug` الحقل `word_count` فقط عبر `finish_non_exhaustive()`.
 
 </details>
 
@@ -477,60 +449,75 @@ impl NonceSequence {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد السري الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` الحقلين غير السرّيين `emitted` و`max_messages` المخزَّنَين داخل الهيكل نفسه مطابقةً تمامًا لـ `src/aead/primitives.rs`.
-2. قبل إصدار أي قيمة جديدة، تفحص `next_nonce(&mut self)` شرط `self.emitted >= self.max_messages` فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح عند بلوغ السقف (الذي يبلغ افتراضيًا `1 << 23` عبر `DEFAULT_MAX_MESSAGES` في الحزمة المرافقة)، وإلا تستدعي `self.counter.next_nonce()` فتزيد `self.emitted` وتعيد قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) أو `AeadError::NonceOverflow` عند استنفاد العدّاد.
+**كيف تفرض `NonceSequence` سقف الرسائل والتصفير معًا؟** يصفّر `ZeroizeOnDrop` العدّاد السري مع استثناء `emitted` و`max_messages` بـ `#[zeroize(skip)]`، وتفحص `next_nonce` بلوغ السقف (`AeadError::RekeyRequired`، افتراضيًا `1 << 23`) قبل إصدار `AesGcmOutboundNonce` أحادية الاستخدام (طابق `src/aead/primitives.rs`).
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
-وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة:
+وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة، وتجمع `check` و`accept` في وحدة واحدة مع حارس الإزاحة `delta < 64` لمنع فيضان الإزاحة عند الحزم القديمة جدًا:
 
 ```rust
 #[derive(Default)]
 enum ReplayWindow {
     #[default]
     Empty,
-    Active { hi: u64, bits: u64 },
+    Active {
+        highest_seq: u64,
+        bitmap: u64,
+    },
 }
+
 impl ReplayWindow {
     fn check(&self, seq: u64) -> bool {
-        let Self::Active { hi, bits } = *self else { return true; };
-        seq > hi || (hi - seq < 64 && (bits & (1u64 << (hi - seq))) == 0)
-    }
-}
-let w = ReplayWindow::Active { hi: 10, bits: 1 };
-assert!(!w.check(10));
-assert!(w.check(11));
-assert!(ReplayWindow::default().check(0));
-```
-
-**شرح خطوةً بخطوة:**
-1. يمثّل `ReplayWindow` حالة النافذة بتعداد جبري (`Empty` أو `Active { hi, bits }`) دون أعلام `bool` غامضة.
-2. تفحص `check(seq)` رقم التسلسل مقابل `hi` وخريطة البتّات ذات الـ `64` خانة قبل فك التشفير، فترفض أي رقم مكرر أو أقدم من النافذة.
-
-وبعد المصادقة، تحرّك `accept` النافذة المنزلقة عبر `checked_shl` عند وصول رقم أعلى، أو ترفع البتّ المقابل للحزم المتأخرة داخل النافذة:
-
-```rust,lib
-pub enum ReplayWindow {
-    Empty,
-    Active { hi: u64, bits: u64 },
-}
-impl ReplayWindow {
-    pub fn accept(&mut self, seq: u64) {
-        let (hi, bits) = match *self {
-            Self::Empty => (seq, 1),
-            Self::Active { hi, bits } if seq > hi =>
-                (seq, bits.checked_shl((seq - hi).min(64) as u32).unwrap_or(0) | 1),
-            Self::Active { hi, bits } => (hi, bits | (1u64 << (hi - seq))),
+        let Self::Active { highest_seq, bitmap } = *self else {
+            return true;
         };
-        *self = Self::Active { hi, bits };
+        if seq > highest_seq {
+            return true;
+        }
+        let delta = highest_seq - seq;
+        delta < 64 && (bitmap & (1u64 << delta)) == 0
+    }
+
+    fn accept(&mut self, seq: u64) {
+        match self {
+            Self::Empty => {
+                *self = Self::Active {
+                    highest_seq: seq,
+                    bitmap: 1u64,
+                };
+            }
+            Self::Active { highest_seq, bitmap } => {
+                if seq > *highest_seq {
+                    let shift = seq - *highest_seq;
+                    *bitmap = if shift >= 64 {
+                        1u64
+                    } else {
+                        (*bitmap << shift) | 1u64
+                    };
+                    *highest_seq = seq;
+                } else {
+                    let delta = *highest_seq - seq;
+                    if delta < 64 {
+                        *bitmap |= 1u64 << delta;
+                    }
+                }
+            }
+        }
     }
 }
+
+let mut window = ReplayWindow::default();
+assert!(window.check(0));
+window.accept(10);
+assert!(!window.check(10));
+assert!(window.check(11));
+// حزمة قديمة خارج نافذة 64 بت تُرفض في check ولا تسبب فيضان إزاحة في accept
+window.accept(100);
+assert!(!window.check(10));
+window.accept(10);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحرّك `ReplayWindow::accept` النافذة عبر `checked_shl` عند وصول رقم أعلى (`seq > hi`) وتضبط البتّ الأدنى للرقم الجديد.
-2. للحزم المتأخرة داخل النافذة ترفع البتّ المقابل لـ `hi - seq`، ويلغي التعداد `Empty`/`Active` الحاجة إلى علم `bool` خام.
+**لماذا يُعدّ حارس `delta < 64` شرطًا إلزاميًا في `accept` كما في `check`؟** تفحص `check(seq)` رقم التسلسل قبل فك التشفير فترفض الأرقام المكررة أو الأقدم من `64` حزمة؛ وفي `accept(seq)` يضمن الشرطان `shift >= 64` و`delta < 64` ألا تقع أي إزاحة بتّات متجاوزة لـ `63` (والتي تسبب `panic!` في وضع التصحيح وسلوك التفاف في وضع الإصدار)، مع إلغاء أي علم `bool` خام عبر التعداد `Empty`/`Active`.
 
 ولا تُحدَّث نافذة منع الإعادة داخل `AeadOpener` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
 
@@ -547,9 +534,7 @@ pub struct AeadOpener {
 impl ZeroizeOnDrop for AeadOpener {}
 ```
 
-**شرح خطوةً بخطوة:**
-1. يجمع `AeadOpener` محرّك التشفير `Aes256Gcm` مع `static_iv` المغلّف في `SecretKeyBytes<12>` ونافذة منع الإعادة المنزلقة المغلّفة `replay_window: ReplayWindow` مطابقةً لـ `src/aead/session/opener.rs`.
-2. السمة `ZeroizeOnDrop` هي سمة علامية فارغة (`marker trait`) لا تولّد أي شيفرة `Drop` تلقائيًا عند تنفيذها يدويًا؛ وإنما يحدث التصفير الفعلي لأن `Aes256Gcm` (بميزة `zeroize`) و`SecretKeyBytes<12>` ينفّذ كلٌّ منهما `Drop` الخاص به لمسح مادته السرّية عند الإسقاط، ويعلن `impl ZeroizeOnDrop for AeadOpener {}` هذا العقد لنظام الأنواع فقط.
+**ما دور `impl ZeroizeOnDrop for AeadOpener {}` هنا؟** السمة `ZeroizeOnDrop` هي سمة علامية فارغة (`marker trait`) لا تولّد أي شيفرة `Drop` تلقائيًا؛ وإنما يحدث التصفير الفعلي لأن `Aes256Gcm` (بميزة `zeroize`) و`SecretKeyBytes<12>` ينفّذ كلٌّ منهما `Drop` الخاص به عند الإسقاط، ويعلن `impl ZeroizeOnDrop` هذا العقد لنظام الأنواع فقط.
 
 ثم تنفّذ `open_in_place` فحص نافذة منع الإعادة والطول أولًا، وتشتق الـ `Nonce` عبر `derive_inbound_nonce` قبل فكّ التشفير وتحديث `replay_window`:
 
@@ -577,10 +562,7 @@ pub fn open_in_place(
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `open_in_place` الحزم المكررة أو الخارجة عن النافذة عبر `replay_window.check(seq)?`، ثم ترفض أي مخزن أقصر من `AES_GCM_TAG_LEN` بـ `AeadError::CiphertextTooShort` قبل لمس الـ `Nonce` أو محرك التشفير.
-2. تُشتق قيمة الـ `Nonce` الواردة عبر `derive_inbound_nonce(static_iv.as_bytes(), seq)` (المغلَّفة داخليًا بالتصفير الآمن)، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `cipher.decrypt_in_place`.
-3. لا تُستدعى `replay_window.accept(seq)` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم نافذة مقاومة الإعادة بحزم مزوّرة.
+**لماذا يتأخّر `replay_window.accept(seq)` إلى ما بعد فك التشفير؟** ترفض `open_in_place` التكرار والمخازن الأقصر من `AES_GCM_TAG_LEN` قبل لمس محرك التشفير، ولا تحدّث النافذة إلا بعد نجاح مصادقة `decrypt_in_place` لمنع المهاجم من تسميم النافذة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
@@ -589,32 +571,10 @@ pub fn open_in_place(
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
-// [خارجي: يتطلب secret-primitives و zeroize]
-use secret_primitives::SecretKeyBytes;
-use zeroize::{Zeroize, ZeroizeOnDrop};
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey(SecretKeyBytes<32>);
-#[derive(Debug, PartialEq, Eq)]
-pub struct KekHandle {
-    slot_id: u32,
-    key_version: u32,
-}
-impl KekHandle {
-    pub fn new(slot_id: u32, key_version: u32) -> Option<Self> {
-        (slot_id > 0 && key_version > 0).then_some(Self { slot_id, key_version })
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يغلّف `SecretKey` مصفوفة `SecretKeyBytes<32>` بسمتي `Zeroize` و`ZeroizeOnDrop` فيمنع تسريب المفتاح الخام عبر `Debug` ويصفّره حتميًا عند انتهاء عمره.
-2. يُبقي `KekHandle` حقلي `slot_id` و`key_version` خاصين فلا يُبنى إلا عبر `KekHandle::new` بعد رفض القيم الصفرية، ويفصل هوية المفتاح الرئيسي عن البايتات السرّية داخل `KMS`.
-
-وفوق `SecretKey` و `KekHandle`، نعرّف تعداد الأخطاء `KmsError` والسمة `KekProvider: Send + Sync` لتغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf`:
-
-```rust
 // [خارجي: يتطلب level-09-crypto-pqc و stack-buf-primitives]
-use {level_09_crypto_pqc::aead::{KekHandle, SecretKey}, stack_buf_primitives::FixedBuf};
+use level_09_crypto_pqc::aead::{KekHandle, SecretKey};
+use stack_buf_primitives::FixedBuf;
+
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsError {
@@ -623,16 +583,16 @@ pub enum KmsError {
     BufferTooSmall { capacity: usize },
     BackendUnavailable,
 }
+
 pub trait KekProvider: Send + Sync {
-    fn wrap_dek_into(&self, k: &KekHandle, dek: &SecretKey,
-        out: &mut FixedBuf<1024>) -> Result<(), KmsError>;
-    fn unwrap_dek(&self, k: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
+    fn wrap_dek_into(
+        &self, kek: &KekHandle, dek: &SecretKey, out: &mut FixedBuf<1024>,
+    ) -> Result<(), KmsError>;
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُوسَم تعداد الأخطاء `KmsError` بـ `#[non_exhaustive]` ليتيح إضافة حالات عطل مستقبلية دون كسر التوافق، ويغطّي غياب المفتاح أو تلف المفتاح المغلَّف أو ضيق سعة المخزن أو تعذّر الوصول إلى `KMS`.
-2. تقيّد السمة `KekProvider: Send + Sync` عمليتَي التغليف (`wrap_dek_into` داخل مخزن ثابت `FixedBuf<1024>`) وفك التغليف (`unwrap_dek`) لتعمل بأمان عبر `Arc<dyn KekProvider>` بين المهام المتزامنة.
+**لماذا نوسم `KmsError` بـ `#[non_exhaustive]` ونقيّد `KekProvider: Send + Sync`؟** يصفّر `SecretKey` بايتاته حتميًا عبر `ZeroizeOnDrop` بلا `Debug`، ويُبقي `KekHandle` حقليه خاصين دون سرّ خام، بينما يتيح `#[non_exhaustive]` توسعة `KmsError` ويسمح `Send + Sync` بمشاركة المزوّد عبر `Arc<dyn KekProvider>` داخل `FixedBuf<1024>`.
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان متداخلا الطول والبيانات: طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
@@ -642,26 +602,65 @@ pub trait KekProvider: Send + Sync {
 
 ```rust
 // [خارجي: يتطلب level-09-crypto-pqc]
-use level_09_crypto_pqc::aead::{DEFAULT_MAX_RECORD_ID_LEN as MAX_ID, EnvelopeError as E};
-use level_09_crypto_pqc::aead::{KekHandle, SealedEnvelope};
-pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -> Result<(), E> {
-    let cl = env.ciphertext.len();
-    let m = pt.saturating_add(16);
-    if rid.len() > MAX_ID {
-        Err(E::RecordIdTooLarge { record_id_len: rid.len(), max_record_id_len: MAX_ID })
-    } else if k.slot_id() != env.slot_id {
-        Err(E::SlotIdMismatch { kek_slot: k.slot_id(), envelope_slot: env.slot_id })
-    } else if cl > m {
-        Err(E::CiphertextTooLarge { ciphertext_len: cl, max_ciphertext_len: m })
-    } else {
-        Ok(())
+use level_09_crypto_pqc::aead::{
+    AES_GCM_TAG_LEN, DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError,
+    KekHandle, SealedEnvelope,
+};
+
+const ENVELOPE_AAD_FIXED_OVERHEAD: usize = 75;
+
+pub fn open_record(
+    kek: &KekHandle,
+    record_id: &[u8],
+    envelope: &SealedEnvelope,
+    max_plaintext: usize,
+) -> Result<(), EnvelopeError> {
+    if record_id.len() > DEFAULT_MAX_RECORD_ID_LEN {
+        return Err(EnvelopeError::RecordIdTooLarge {
+            record_id_len: record_id.len(), max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
+        });
     }
+    if kek.slot_id() != envelope.slot_id {
+        return Err(EnvelopeError::SlotIdMismatch {
+            kek_slot: kek.slot_id(), envelope_slot: envelope.slot_id,
+        });
+    }
+    if kek.key_version() != envelope.key_version {
+        return Err(EnvelopeError::KeyVersionMismatch {
+            kek_version: kek.key_version(), envelope_version: envelope.key_version,
+        });
+    }
+    if envelope.wrapped_dek.is_empty() {
+        return Err(EnvelopeError::EmptyWrappedDek);
+    }
+    if envelope.wrapped_dek.len() > DEFAULT_MAX_WRAPPED_DEK_LEN {
+        return Err(EnvelopeError::WrappedDekTooLarge {
+            wrapped_dek_len: envelope.wrapped_dek.len(),
+            max_wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN,
+        });
+    }
+    if envelope.ciphertext.len() < AES_GCM_TAG_LEN {
+        return Err(EnvelopeError::CiphertextTooShort {
+            ciphertext_len: envelope.ciphertext.len(), min_ciphertext_len: AES_GCM_TAG_LEN,
+        });
+    }
+    let max_ciphertext_len = max_plaintext.saturating_add(AES_GCM_TAG_LEN);
+    if envelope.ciphertext.len() > max_ciphertext_len {
+        return Err(EnvelopeError::CiphertextTooLarge {
+            ciphertext_len: envelope.ciphertext.len(), max_ciphertext_len,
+        });
+    }
+    ENVELOPE_AAD_FIXED_OVERHEAD
+        .checked_add(record_id.len())
+        .and_then(|total| total.checked_add(envelope.wrapped_dek.len()))
+        .ok_or(EnvelopeError::AadLengthOverflow)?;
+    Ok(())
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. ترفض `open_record` محليًا قبل أي اتصال خارجي بـ `KMS` أي سجل يتجاوز `RecordIdTooLarge` أو يخالف الفتحة (`SlotIdMismatch`) أو يتجاوز `CiphertextTooLarge`.
-2. في التنفيذ المرجعي الكامل بـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، يتبع هذه البوابات المحلية فكّ تغليف مفتاح البيانات ثم التحقّق من التزام `CMT-4` بزمن ثابت قبل فك تشفير `Aes256Gcm`.
+**لماذا نُغلق البوابات الثماني قبل أي اتصال بـ `KMS`؟** كل فحص محلي هنا يمنع استنزاف خدمة المفاتيح أو الذاكرة بمدخلات معطوبة (`RecordIdTooLarge`، `SlotIdMismatch`، `KeyVersionMismatch`، `EmptyWrappedDek`، `WrappedDekTooLarge`، `CiphertextTooShort`، `CiphertextTooLarge`، و`AadLengthOverflow`).
+
+وفي التنفيذ المرجعي الكامل بـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، يتبع هذه البوابات الثماني فكّ تغليف مفتاح البيانات ثم التحقّق من التزام `CMT-4` بزمن ثابت قبل فك تشفير `Aes256Gcm`.
 
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 
