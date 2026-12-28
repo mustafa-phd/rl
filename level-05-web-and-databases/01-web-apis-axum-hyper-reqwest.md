@@ -575,7 +575,7 @@ println!("content-type extractor ok");
 
 يغطي ذلك القسم أربع ركائز إنتاجية مع شيفرات قابلة للتشغيل:
 - **ترتيب المستخرجات (`FromRequestParts` مقابل `FromRequest`):** لماذا يستهلك مستخرج الجسم (`Json<T>`) الطلب بالملكية مرة واحدة، وكيف يفكّ `#[axum::debug_handler]` أخطاء المترجم.
-- **حماية الموارد وترتيب `TimeoutLayer` خارج `ConcurrencyLimitLayer`:** لأن `ConcurrencyLimitLayer` يُصفّ الطلبات في طابور انتظار بدل إسقاطها، يجب وضع `TimeoutLayer` **خارج** `ConcurrencyLimitLayer` (أو إرفاق `LoadShedLayer` للإسقاط الفوري برمز `503`) لحساب زمن الانتظار في الطابور ضمن المهلة الكلية، مع عزل مسابير `/healthz` و`/readyz` وتفعيل `with_graceful_shutdown`.
+- **حماية الموارد وترتيب طبقات `tower`:** لأن `Timeout::poll_ready` لا يشغّل مؤقّتًا بل يبدأ `tokio::time::sleep` داخل `Timeout::call` فقط، اختر `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer` لتحديد مهلة الانتظار في الصف والتنفيذ معًا، أو `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`، مع عزل `/healthz` و`/readyz` وتفعيل `with_graceful_shutdown`.
 - **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل نقل البيانات (`DTO`) بـ `#[serde(deny_unknown_fields)]`.
 - **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 - **بوابة الحزمة وبادئة المسار:** تجمع [`examples/level-05-web-db/src/lib.rs`](../examples/level-05-web-db/src/lib.rs) طبقة البادئة [`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`PrefixLayer` و`PrefixService` و`PrefixError`).
@@ -585,6 +585,6 @@ println!("content-type extractor ok");
 
 - ابدأ دائمًا بمسارات واضحة ومستخرجات مقيّدة بالأنواع (`Path`، `Query`، `Json`، و `State<Arc<T>>`) في **`Axum 0.8`** فوق محرّك **`hyper`**، وطبّق أنماط `Idempotency-Key` و `ETag` و `Keyset` في واجهات `REST`.
 - أنشئ **`reqwest::Client`** واحدًا بمهلة صريحة وشاركه للاستفادة من **Connection Pooling** بدل إنشائه في كل طلب.
-- عند الانتقال للإنتاج، ضع **`TimeoutLayer`** خارج **`ConcurrencyLimitLayer`** (مع **`LoadShedLayer`** عند الرغبة بالإسقاط الفوري) واعزل `/healthz`/`/readyz` كما في [دليل التحصين المتقدّم](./advanced-hardening.md).
+- عند الانتقال للإنتاج، اختر **`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`** لتحديد مهلة الصف أو **`LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`** للإسقاط الفوري برمز `503`، واعزل `/healthz`/`/readyz` كما في [دليل التحصين المتقدّم](./advanced-hardening.md).
 
 **المصادر:** [`docs.rs/axum`](https://docs.rs/axum)، [`hyper.rs`](https://hyper.rs)، [`docs.rs/reqwest`](https://docs.rs/reqwest)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [RFC 9110 — HTTP Semantics](https://datatracker.ietf.org/doc/html/rfc9110)، [RFC 9457 — Problem Details](https://datatracker.ietf.org/doc/html/rfc9457)، [`docs.rs/utoipa`](https://docs.rs/utoipa) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **الدليل:** [دليل المستوى](./README.md)

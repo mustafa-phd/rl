@@ -219,10 +219,17 @@ struct HmacSha256Verifier {
     secret: Vec<u8>,
 }
 impl HmacSha256Verifier {
-    fn sign_framed(&self, message: &[u8]) -> Vec<u8> {
-        let mut mac = HmacSha256::new_from_slice(&self.secret).expect("valid HMAC key");
+    fn new(secret: Vec<u8>) -> Result<Self, WebhookVerifyError> {
+        if secret.len() < 32 {
+            return Err(WebhookVerifyError::InvalidSecret);
+        }
+        Ok(Self { secret })
+    }
+    fn sign_framed(&self, message: &[u8]) -> Result<Vec<u8>, WebhookVerifyError> {
+        let mut mac = HmacSha256::new_from_slice(&self.secret)
+            .map_err(|_| WebhookVerifyError::InvalidSecret)?;
         mac.update(message);
-        mac.finalize().into_bytes().to_vec()
+        Ok(mac.finalize().into_bytes().to_vec())
     }
 }
 impl MacVerifier for HmacSha256Verifier {
@@ -236,26 +243,21 @@ impl MacVerifier for HmacSha256Verifier {
 struct WebhookGuard<V: MacVerifier> {
     verifier: V,
     max_skew_secs: u64,
+    max_nonces: usize,
     seen_nonces: HashMap<String, i64>,
 }
 #[derive(Debug, PartialEq, Eq)]
 enum WebhookVerifyError {
-    EmptyNonce,
-    StaleTimestamp,
-    ReplayedNonce,
-    InvalidSignature,
+    InvalidSecret, EmptyNonce, StaleTimestamp,
+    ReplayedNonce, NonceStoreFull, InvalidSignature,
 }
 impl<V: MacVerifier> WebhookGuard<V> {
-    fn new(verifier: V, max_skew_secs: u64) -> Self {
-        Self { verifier, max_skew_secs, seen_nonces: HashMap::new() }
+    fn new(verifier: V, max_skew_secs: u64, max_nonces: usize) -> Self {
+        Self { verifier, max_skew_secs, max_nonces, seen_nonces: HashMap::new() }
     }
     fn verify_webhook(
-        &mut self,
-        now_unix: i64,
-        timestamp_unix: i64,
-        nonce: &str,
-        body: &[u8],
-        provided_signature: &[u8],
+        &mut self, now_unix: i64, timestamp_unix: i64,
+        nonce: &str, body: &[u8], provided_signature: &[u8],
     ) -> Result<(), WebhookVerifyError> {
         if nonce.trim().is_empty() {
             return Err(WebhookVerifyError::EmptyNonce);
@@ -263,13 +265,16 @@ impl<V: MacVerifier> WebhookGuard<V> {
         if now_unix.abs_diff(timestamp_unix) > self.max_skew_secs {
             return Err(WebhookVerifyError::StaleTimestamp);
         }
+        let framed = frame_webhook_payload(timestamp_unix, nonce, body);
+        if !self.verifier.verify_mac(&framed, provided_signature) {
+            return Err(WebhookVerifyError::InvalidSignature);
+        }
         self.seen_nonces.retain(|_, exp| *exp >= now_unix);
         if self.seen_nonces.contains_key(nonce) {
             return Err(WebhookVerifyError::ReplayedNonce);
         }
-        let framed = frame_webhook_payload(timestamp_unix, nonce, body);
-        if !self.verifier.verify_mac(&framed, provided_signature) {
-            return Err(WebhookVerifyError::InvalidSignature);
+        if self.seen_nonces.len() >= self.max_nonces {
+            return Err(WebhookVerifyError::NonceStoreFull);
         }
         let skew = i64::try_from(self.max_skew_secs).unwrap_or(i64::MAX);
         self.seen_nonces.insert(nonce.to_string(), timestamp_unix.saturating_add(skew));
@@ -278,13 +283,18 @@ impl<V: MacVerifier> WebhookGuard<V> {
 }
 #[test]
 fn webhook_guard_rejects_forged_payment_and_replay() {
-    let verifier = HmacSha256Verifier { secret: b"whsec_super_secret_32_bytes_key!".to_vec() };
+    assert!(HmacSha256Verifier::new(b"short".to_vec()).is_err());
+    let verifier = HmacSha256Verifier::new(b"whsec_super_secret_32_bytes_key!".to_vec()).unwrap();
     let payment_event = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
-    let valid_sig = verifier.sign_framed(&frame_webhook_payload(1_000, "nonce-1", payment_event));
-    let mut guard = WebhookGuard::new(verifier, 300);
+    let valid_sig = verifier
+        .sign_framed(&frame_webhook_payload(1_000, "nonce-1", payment_event))
+        .unwrap();
+    let mut guard = WebhookGuard::new(verifier, 300, 1);
     let forged = guard.verify_webhook(1_010, 1_000, "nonce-forged", payment_event, &[0xFF; 32]);
     assert_eq!(forged, Err(WebhookVerifyError::InvalidSignature));
     assert_eq!(guard.verify_webhook(1_010, 1_000, "nonce-1", payment_event, &valid_sig), Ok(()));
+    let oracle = guard.verify_webhook(1_015, 1_000, "nonce-1", payment_event, &[0xFF; 32]);
+    assert_eq!(oracle, Err(WebhookVerifyError::InvalidSignature));
     let replayed = guard.verify_webhook(1_020, 1_000, "nonce-1", payment_event, &valid_sig);
     assert_eq!(replayed, Err(WebhookVerifyError::ReplayedNonce));
 }
@@ -314,7 +324,6 @@ enum GraphqlScanError {
     UnterminatedBlockString, TruncatedEscape, UnescapedNewline, UnterminatedString,
     ExceedsByteBudget, DepthLimitExceeded, UnbalancedBrace, UnclosedSelection,
 }
-
 fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, GraphqlScanError> {
     if bytes[start..].starts_with(b"\"\"\"") {
         let mut cursor = start + 3;
@@ -329,7 +338,6 @@ fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, GraphqlScanE
         }
         return Err(GraphqlScanError::UnterminatedBlockString);
     }
-
     let mut cursor = start + 1;
     while cursor < bytes.len() {
         match bytes[cursor] {
@@ -346,7 +354,6 @@ fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, GraphqlScanE
     }
     Err(GraphqlScanError::UnterminatedString)
 }
-
 fn preflight_depth(
     query: &str, max_bytes: usize, max_depth: usize,
 ) -> Result<usize, GraphqlScanError> {
@@ -410,18 +417,14 @@ assert_eq!(preflight_depth(&depth_31_attack, 4096, 3), Err(GraphqlScanError::Dep
 mod authz {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Role {
-        Member,
-        Admin,
+        Member, Admin,
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FieldAuthzPolicy {
-        Public,
-        OwnerOrAdmin,
-        AdminOnly,
+        Public, OwnerOrAdmin, AdminOnly,
     }
     pub struct ActorContext {
-        user_id: u64,
-        role: Role,
+        user_id: u64, role: Role,
     }
     pub fn verify(token: &str) -> Option<ActorContext> {
         match token {
@@ -441,7 +444,6 @@ mod authz {
         }
     }
 }
-
 let member = authz::verify("tok_member_9").unwrap();
 let admin = authz::verify("tok_admin_live").unwrap();
 assert!(authz::can_read(&member, Some(authz::FieldAuthzPolicy::Public), 42));
@@ -548,15 +550,10 @@ for path in ["/dashboard", "//evil.com", "/\tevil.com", "/\\evil.com"] {
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum GraphqlLimitError {
-    DepthExceeded,
-    AliasesExceeded,
+    DepthExceeded, AliasesExceeded,
 }
-
 fn check_graphql_limits(
-    depth: usize,
-    aliases: usize,
-    max_depth: usize,
-    max_aliases: usize,
+    depth: usize, aliases: usize, max_depth: usize, max_aliases: usize,
 ) -> Result<(), GraphqlLimitError> {
     if depth > max_depth {
         return Err(GraphqlLimitError::DepthExceeded);
@@ -583,8 +580,7 @@ assert_eq!(check_graphql_limits(2, 11, 3, 10), Err(GraphqlLimitError::AliasesExc
 
 ```rust
 fn safe_relative_redirect(
-    next_path: &str,
-    decode_once: fn(&str) -> Option<(String, bool)>,
+    next_path: &str, decode_once: fn(&str) -> Option<(String, bool)>,
 ) -> Option<&str> {
     let safe_layer = |path: &str| {
         path.starts_with('/')
@@ -608,13 +604,32 @@ fn safe_relative_redirect(
     }
     if current.contains('%') { None } else { Some(next_path) }
 }
-
-let noop = |path: &str| Some((path.to_string(), false));
-assert_eq!(safe_relative_redirect("/dashboard", noop), Some("/dashboard"));
-assert_eq!(safe_relative_redirect("/\\evil.com", noop), None);
+fn decode_percent_once(input: &str) -> Option<(String, bool)> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    let mut changed = false;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            out.push(u8::from_str_radix(input.get(idx + 1..idx + 3)?, 16).ok()?);
+            idx += 3;
+            changed = true;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    Some((String::from_utf8(out).ok()?, changed))
+}
+assert_eq!(safe_relative_redirect("/dashboard", decode_percent_once), Some("/dashboard"));
+assert_eq!(safe_relative_redirect("/\\evil.com", decode_percent_once), None);
+assert_eq!(safe_relative_redirect("/%255cevil.com", decode_percent_once), None);
+assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 ```
 
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي رمز `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`). بهذا يتطابق منطق الملحق مع الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs) في حزمة الأمثلة.
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي رمز `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`).
+
+بهذا يتطابق منطق الملحق مع الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs) في حزمة الأمثلة، ويؤكد اختبار `decode_percent_once` رفض الترميز المزدوج والمسارات مفرطة الترميز عمليًا.
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة
 
@@ -623,13 +638,11 @@ assert_eq!(safe_relative_redirect("/\\evil.com", noop), None);
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
-
 #[test]
 fn webhook_verifier_enforces_internal_hmac_and_replay() {
     let verifier = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
     let payment_body = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
     let valid_sig = verifier.sign(1_000, "nonce-1", payment_body).unwrap();
-
     assert!(verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).is_ok());
     let replayed = verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).unwrap_err();
     assert_eq!(replayed, WebhookError::ReplayedNonce);

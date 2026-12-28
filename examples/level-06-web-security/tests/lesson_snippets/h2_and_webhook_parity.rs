@@ -11,21 +11,52 @@ fn lesson_6_5c_extracted_webhook_guard_rejects_boundary_and_future_skew_replay()
         "h2_wh_l05c_webhook_guard",
         &b_wh,
         r##"
+        assert_eq!(
+            HmacSha256Verifier::new(b"short_secret_under_32".to_vec()).err(),
+            Some(WebhookVerifyError::InvalidSecret)
+        );
         let secret = b"whsec_boundary_and_skew_32_bytes".to_vec();
-        let verifier = HmacSha256Verifier { secret: secret.clone() };
+        let verifier = HmacSha256Verifier::new(secret.clone()).unwrap();
         let body = b"{}";
-        let s1 = verifier.sign_framed(&frame_webhook_payload(1_000, "evt_1", body));
-        let s2 = verifier.sign_framed(&frame_webhook_payload(1_000, "evt_2", body));
+        let s1 = verifier
+            .sign_framed(&frame_webhook_payload(1_000, "evt_1", body))
+            .unwrap();
+        let s2 = verifier
+            .sign_framed(&frame_webhook_payload(1_000, "evt_2", body))
+            .unwrap();
+        let s3 = verifier
+            .sign_framed(&frame_webhook_payload(1_000, "evt_3", body))
+            .unwrap();
 
-        let mut g = WebhookGuard::new(verifier, 300);
+        let mut g = WebhookGuard::new(verifier, 300, 2);
         // 1) Unskewed 2x replay at exact boundary now == ts + window_secs (1300) must fail
         assert_eq!(g.verify_webhook(1_000, 1_000, "evt_1", body, &s1), Ok(()));
-        assert!(g.verify_webhook(1_300, 1_000, "evt_1", body, &s1).is_err());
+        // Forged signature on an already-seen nonce must return InvalidSignature (no pre-MAC replay oracle)
+        assert_eq!(
+            g.verify_webhook(1_010, 1_000, "evt_1", body, &[0xFF; 32]),
+            Err(WebhookVerifyError::InvalidSignature)
+        );
+        assert_eq!(
+            g.verify_webhook(1_300, 1_000, "evt_1", body, &s1),
+            Err(WebhookVerifyError::ReplayedNonce)
+        );
 
         // 2) Future-skewed 2x and 3x replay (now = 700, 1000, 1300 for ts = 1000) must fail
         assert_eq!(g.verify_webhook(700, 1_000, "evt_2", body, &s2), Ok(()));
-        assert!(g.verify_webhook(1_000, 1_000, "evt_2", body, &s2).is_err());
-        assert!(g.verify_webhook(1_300, 1_000, "evt_2", body, &s2).is_err());
+        assert_eq!(
+            g.verify_webhook(1_000, 1_000, "evt_2", body, &s2),
+            Err(WebhookVerifyError::ReplayedNonce)
+        );
+        assert_eq!(
+            g.verify_webhook(1_300, 1_000, "evt_2", body, &s2),
+            Err(WebhookVerifyError::ReplayedNonce)
+        );
+
+        // 3) Capacity limit fails closed when seen_nonces is full
+        assert_eq!(
+            g.verify_webhook(1_000, 1_000, "evt_3", body, &s3),
+            Err(WebhookVerifyError::NonceStoreFull)
+        );
         "##,
         "hmac = \"0.13\"\nsha2 = \"0.11\"\nsubtle = \"2.6\"",
     );
