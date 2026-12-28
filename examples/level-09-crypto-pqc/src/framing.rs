@@ -3,8 +3,7 @@
 use std::io::{self, ErrorKind, Read};
 use std::time::Instant;
 
-mod quic_varint;
-pub use quic_varint::{
+pub use quic_varint_primitives::{
     EncodedQuicVarint, QUIC_VARINT_MAX, QuicVarintError, decode_quic_frame_type,
     decode_quic_varint, encode_quic_varint,
 };

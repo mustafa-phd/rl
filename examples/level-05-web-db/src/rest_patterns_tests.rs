@@ -1,20 +1,23 @@
 use super::*;
+use subtle::ConstantTimeEq;
 
-fn expect_proceed(decision: Result<IdempotencyDecision, RestPatternError>) -> IdempotencyLease {
+fn expect_proceed<'a>(
+    decision: Result<IdempotencyDecision<'a>, RestPatternError>,
+) -> IdempotencyLease<'a> {
     match decision {
         Ok(IdempotencyDecision::Proceed(lease)) => lease,
         other => panic!("expected Ok(IdempotencyDecision::Proceed(_)), got {other:?}"),
     }
 }
 
-fn complete_201(store: &IdempotencyStore, lease: IdempotencyLease, body: &[u8]) {
+fn complete_201(store: &IdempotencyStore, lease: IdempotencyLease<'_>, body: &[u8]) {
     assert_eq!(
         store.complete(lease, CachedResponse::new(201, body)),
         Ok(())
     );
 }
 
-fn assert_replay_201(decision: Result<IdempotencyDecision, RestPatternError>, body: &[u8]) {
+fn assert_replay_201(decision: Result<IdempotencyDecision<'_>, RestPatternError>, body: &[u8]) {
     assert_eq!(
         decision,
         Ok(IdempotencyDecision::Replay(CachedResponse::new(201, body)))
@@ -112,19 +115,22 @@ fn idempotency_store_enforces_max_entries_and_frees_capacity_after_expiry() {
     let store = IdempotencyStore::new([0x33; 32], 100, 2);
     let body = br#"{"amount":50}"#;
 
-    // ملء السعة القصوى (max_entries = 2)
+    // المكتمل k1 ينتقل إلى جدول `completed` ولا يجوّع جدول `inflight` (سعته 2)
     let lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 1000));
     complete_201(&store, lease_k1, b"ok-1");
 
-    let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1010));
+    // ملء جدول `inflight` بالكامل (max_entries = 2): k2 و k2b
+    let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1005));
+    let _lease_k2b =
+        expect_proceed(store.begin("tenant-a", "k2b", "POST", "/payments", body, 1010));
 
-    // إدراج مفتاح ثالث غير منتهٍ (max_entries + 1) يُرفض بخطأ السعة ولا يطرد k1 أو k2
+    // إدراج مفتاح جارٍ ثالث (max_entries + 1) يُرفض بخطأ السعة ولا يطرد k1 أو k2 أو k2b
     assert_eq!(
         store.begin("tenant-a", "k3", "POST", "/payments", body, 1020),
         Err(RestPatternError::StoreCapacityExceeded)
     );
 
-    // السجلان النشطان لم يُطردا: k1 يعيد الاستجابة وk2 ما زال InFlight
+    // السجلات النشطة لم تُطرد: k1 يعيد الاستجابة وk2 ما زال InFlight
     assert_replay_201(
         store.begin("tenant-a", "k1", "POST", "/payments", body, 1020),
         b"ok-1",
@@ -134,17 +140,17 @@ fn idempotency_store_enforces_max_entries_and_frees_capacity_after_expiry() {
         Err(RestPatternError::InFlightConflict)
     );
 
-    // بعد انتهاء k1 (1000 + 100 = 1100)، يُقلم من كومة الانتهاء وتُحرَّر خانة لـ k3
+    // بعد انتهاء k2 (1005 + 100 = 1105)، يُقلم من كومة الانتهاء وتُحرَّر خانة لـ k3
     let lease_k3_v1 =
-        expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 1100));
+        expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 1105));
 
     // التحقق من أمان رقم الجيل: abort ثم إعادة الإدراج لا تجعل الإدخال القديم يحذف الجديد
     assert_eq!(store.abort(lease_k3_v1), Ok(()));
     let _lease_k3_v2 =
         expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 1150));
-    // عند t = 1200 ينتهي الإدخال الملغى القديم (1100 + 100) لكن الإدخال الجديد (1150 + 100 = 1250) يبقى حيًّا
+    // عند t = 1205 ينتهي الإدخال الملغى القديم (1105 + 100) لكن الإدخال الجديد (1150 + 100 = 1250) يبقى حيًّا
     assert_eq!(
-        store.begin("tenant-a", "k3", "POST", "/payments", body, 1200),
+        store.begin("tenant-a", "k3", "POST", "/payments", body, 1205),
         Err(RestPatternError::InFlightConflict)
     );
 }
@@ -202,33 +208,33 @@ fn idempotency_store_rejects_stale_abort_after_ttl_takeover() {
 }
 
 #[test]
-fn idempotency_store_rejects_double_complete_and_abort_after_complete() {
+fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion() {
     let store = IdempotencyStore::new([0x66; 32], 600, 16);
+    let other_store = IdempotencyStore::new([0x67; 32], 600, 16);
     let body = br#"{"amount":400}"#;
 
-    let lease = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1000));
-    // محاكاة تذكرة مكررة بنفس الجيل داخل اختبارات الوحدة للتحقق من حارس EntryState::InFlight
-    let forge_lease = || IdempotencyLease {
-        blinded_key: store.blinder.blind_parts(&[b"tenant-a", b"pay-3"]),
-        generation: lease.generation,
-    };
-    let replayed_complete_lease = forge_lease();
-    let replayed_abort_lease = forge_lease();
+    // 1) إسقاط تذكرة غير مكتملة (RAII Drop) يحرّر الحجز تلقائيًا
+    {
+        let lease =
+            expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1000));
+        assert_eq!(
+            store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1001),
+            Err(RestPatternError::InFlightConflict)
+        );
+        drop(lease);
+    }
 
+    // بعد الإسقاط يمكن إعادة الحجز فورًا
+    let lease = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1002));
+    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease وتعيد تحرير الحجز عبر Drop
+    assert_eq!(
+        other_store.complete(lease, CachedResponse::new(201, b"wrong".as_slice())),
+        Err(RestPatternError::StaleLease)
+    );
+
+    let lease2 = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1003));
     let first_body = br#"{"payment_id":"pay_first"}"#;
-    complete_201(&store, lease, first_body);
-
-    // الإكمال المكرر بنفس الجيل يُرفض بـ StaleLease ولا يبدّل الاستجابة الأولى
-    let second_resp = CachedResponse::new(201, br#"{"payment_id":"pay_second"}"#.as_slice());
-    assert_eq!(
-        store.complete(replayed_complete_lease, second_resp),
-        Err(RestPatternError::StaleLease)
-    );
-    // ومحاولة abort على سجل مكتمل تُرفض أيضًا دون حذفه
-    assert_eq!(
-        store.abort(replayed_abort_lease),
-        Err(RestPatternError::StaleLease)
-    );
+    complete_201(&store, lease2, first_body);
     assert_replay_201(
         store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1005),
         first_body,
@@ -240,18 +246,17 @@ fn idempotency_store_evicts_earliest_expiring_key_after_backward_clock_step() {
     let store = IdempotencyStore::new([0x77; 32], 600, 2);
     let body = br#"{"amount":75}"#;
 
-    // k1 أُدرج عند t=2000 (ينتهي عند 2600)
-    let lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2000));
-    complete_201(&store, lease_k1, b"resp-k1");
+    // k1 أُدرج في `inflight` عند t=2000 (ينتهي عند 2600)
+    let _lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2000));
 
     // تراجع ساعة النظام (NTP) إلى t=1500: k2 ينتهي مبكرًا عند 2100 قبل k1 (2600)
     let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1500));
 
     // عند t=2200 يجب أن تُخلي كومة الانتهاء الصغرى k2 (2100 <= 2200) وتقبل k3 مع بقاء k1 حيًّا
     let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2200));
-    assert_replay_201(
+    assert_eq!(
         store.begin("tenant-a", "k1", "POST", "/payments", body, 2200),
-        b"resp-k1",
+        Err(RestPatternError::InFlightConflict)
     );
     assert_eq!(store.abort(lease_k3), Ok(()));
 }

@@ -3,15 +3,16 @@
 //! وترقيم الصفحات بالمؤشر المعتم (`Opaque Base64url Keyset Cursor`) الثابت تحت الكتابات المتزامنة.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::key_domains::IdempotencyKeyDomain;
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::compute_hs256_mac_length_prefixed;
-use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntryRef};
+use ttl_store::keyed::{
+    IdempotencyConfig, IdempotencyDecision as StoreDecision, IdempotencyError,
+    IdempotencyLease as StoreLease, IdempotencyStore as CoreIdempotencyStore, KeyBlinder,
+};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -42,20 +43,55 @@ pub enum RestPatternError {
     InvalidCursor,
 }
 
-/// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد عند حجز المفتاح وتُستهلك في `complete` أو `abort`
-/// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه، بصفر تخصيص على الكومة.
-#[derive(Debug, PartialEq, Eq, ZeroizeOnDrop)]
-pub struct IdempotencyLease {
-    blinded_key: BlindedKey<IdempotencyKeyDomain>,
-    #[zeroize(skip)]
-    generation: u64,
+impl From<IdempotencyError> for RestPatternError {
+    fn from(err: IdempotencyError) -> Self {
+        match err {
+            IdempotencyError::InFlightConflict => Self::InFlightConflict,
+            IdempotencyError::PayloadMismatch => Self::PayloadMismatch,
+            IdempotencyError::CapacityExceeded => Self::StoreCapacityExceeded,
+            IdempotencyError::StaleLease => Self::StaleLease,
+            _ => Self::StaleLease,
+        }
+    }
+}
+
+/// تذكرة `RAII` معتمة وأحادية النقل (`Move-Only`) تُعاد عند حجز المفتاح وتُستهلك في `complete` أو `abort`
+/// (أو تحرّر الحجز تلقائيًا عند الإسقاط `Drop` في حال العودة المبكرة) لمنع العامل المتعثر بعد انتهاء
+/// `TTL` من الكتابة فوق سجل أحدث أو حذفه، بصفر تخصيص على الكومة.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IdempotencyLease<'a> {
+    inner: StoreLease<'a, IdempotencyKeyDomain, CachedResponse>,
+    started_at_unix: u64,
+}
+
+impl IdempotencyLease<'_> {
+    /// يعيد رقم الجيل المرتبط بهذا الحجز.
+    pub const fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+
+    /// يكمل الحجز ويحفظ الاستجابة في جدول `completed` عند الطابع الزمني `now_unix`.
+    pub fn complete_at(
+        self,
+        response: CachedResponse,
+        now_unix: u64,
+    ) -> Result<(), RestPatternError> {
+        self.inner
+            .complete_at(response, now_unix)
+            .map_err(RestPatternError::from)
+    }
+
+    /// يُلغي الحجز صراحةً ويحرّر المفتاح من جدول `inflight`.
+    pub fn abort(self) -> Result<(), RestPatternError> {
+        self.inner.abort().map_err(RestPatternError::from)
+    }
 }
 
 /// نتيجة فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة (مثل إنشاء دفعة).
 #[derive(Debug, PartialEq, Eq)]
-pub enum IdempotencyDecision {
+pub enum IdempotencyDecision<'a> {
     /// تم حجز المفتاح ذرّيًا — نفّذ العملية ثم استهلك التذكرة في `complete` (أو `abort` عند فشل عابر).
-    Proceed(IdempotencyLease),
+    Proceed(IdempotencyLease<'a>),
     /// تم العثور على استجابة مخزّنة لنفس المفتاح ونفس بصمة الحمولة — أعدها فورًا دون إعادة التنفيذ.
     Replay(CachedResponse),
 }
@@ -77,30 +113,6 @@ impl CachedResponse {
     }
 }
 
-#[derive(Debug, Clone)]
-enum EntryState {
-    InFlight,
-    Completed(CachedResponse),
-}
-
-#[derive(Debug, Clone)]
-struct IdempotencyRecord {
-    request_fingerprint: CtDigest32,
-    state: EntryState,
-}
-
-struct IdempotencyState {
-    store: BoundedTtlStore<BlindedKey<IdempotencyKeyDomain>, IdempotencyRecord>,
-}
-
-impl IdempotencyState {
-    fn new(max_entries: usize) -> Self {
-        Self {
-            store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
-        }
-    }
-}
-
 fn validate_tenant_and_key<'a>(
     tenant_id: &'a str,
     key: &'a str,
@@ -117,24 +129,16 @@ fn validate_tenant_and_key<'a>(
 }
 
 /// مخزن `Idempotency-Key` ذرّي معزول بالمستأجر `(tenant_id, key)` ومقيّد السعة بـ `max_entries`
-/// ومسيّج بتذكرة ملكية معتمة (`IdempotencyLease`) وكومة انتهاء صغرى (`BinaryHeap<Reverse<_>>`)
-/// تربط كل مفتاح ببصمة الحمولة ومهلة انتهاء (`TTL`).
+/// ومُفوَّض إلى [`ttl_store::keyed::IdempotencyStore`] بجدولين مفصولين (`inflight` بسياسة
+/// `RejectOnFull` و`completed` بسياسة `EvictSoonest`) مع تذكرة `RAII` ([`IdempotencyLease`]).
 pub struct IdempotencyStore {
     fingerprint_key: SecretKeyBytes<32>,
-    blinder: KeyBlinder<IdempotencyKeyDomain>,
-    ttl_secs: u64,
-    max_entries: usize,
-    state: Mutex<IdempotencyState>,
+    inner: CoreIdempotencyStore<IdempotencyKeyDomain, CachedResponse>,
 }
 
 impl Drop for IdempotencyStore {
     fn drop(&mut self) {
         self.fingerprint_key.zeroize();
-        // `self.blinder` is scrubbed automatically by `KeyBlinder`'s `Drop` + `ZeroizeOnDrop`
-        // immediately after `IdempotencyStore::drop` completes.
-        if let Ok(state) = self.state.get_mut() {
-            state.store.clear();
-        }
     }
 }
 
@@ -144,9 +148,7 @@ impl fmt::Debug for IdempotencyStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdempotencyStore")
             .field("fingerprint_key", &self.fingerprint_key)
-            .field("blinder", &self.blinder)
-            .field("ttl_secs", &self.ttl_secs)
-            .field("max_entries", &self.max_entries)
+            .field("inner", &self.inner)
             .finish_non_exhaustive()
     }
 }
@@ -165,12 +167,11 @@ impl IdempotencyStore {
             &[b"level05.rest.idempotency_store_key"],
         );
         let store_key = SecretKeyBytes::new(*derived.as_bytes());
+        let blinder = KeyBlinder::from_key(store_key);
+        let config = IdempotencyConfig::new(max_entries, ttl_secs);
         Self {
             fingerprint_key,
-            blinder: KeyBlinder::from_key(store_key),
-            ttl_secs,
-            max_entries,
-            state: Mutex::new(IdempotencyState::new(max_entries)),
+            inner: CoreIdempotencyStore::from_blinder(blinder, config),
         }
     }
 
@@ -195,85 +196,39 @@ impl IdempotencyStore {
         path: &str,
         body: &[u8],
         now_unix: u64,
-    ) -> Result<IdempotencyDecision, RestPatternError> {
+    ) -> Result<IdempotencyDecision<'_>, RestPatternError> {
         let (tenant, trimmed_key) = validate_tenant_and_key(tenant_id, key)?;
         let fp = self.fingerprint(tenant, method, path, body);
-        let blinded_key = self
-            .blinder
-            .blind_parts(&[tenant.as_bytes(), trimmed_key.as_bytes()]);
+        let parts = [tenant.as_bytes(), trimmed_key.as_bytes()];
 
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
-        let generation = match guard.store.entry_live_ref(&blinded_key, now_unix) {
-            TtlEntryRef::Occupied(occ) => {
-                let existing = occ.get();
-                if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
-                    return Err(RestPatternError::PayloadMismatch);
-                }
-                return match &existing.state {
-                    EntryState::InFlight => Err(RestPatternError::InFlightConflict),
-                    EntryState::Completed(resp) => Ok(IdempotencyDecision::Replay(resp.clone())),
-                };
-            }
-            TtlEntryRef::Vacant(vac) => vac
-                .insert(
-                    IdempotencyRecord {
-                        request_fingerprint: fp,
-                        state: EntryState::InFlight,
-                    },
-                    expires_at_unix,
-                )
-                .map_err(|_| RestPatternError::StoreCapacityExceeded)?,
-        };
-
-        Ok(IdempotencyDecision::Proceed(IdempotencyLease {
-            blinded_key,
-            generation,
-        }))
+        match self.inner.reserve_at(parts.as_slice(), fp, now_unix)? {
+            StoreDecision::Proceed(inner) => Ok(IdempotencyDecision::Proceed(IdempotencyLease {
+                inner,
+                started_at_unix: now_unix,
+            })),
+            StoreDecision::Replay(resp) => Ok(IdempotencyDecision::Replay(resp)),
+        }
     }
 
     /// يحفظ الاستجابة النهائية لمفتاح محجوز بعد التحقق من أن `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
     /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
     pub fn complete(
         &self,
-        lease: IdempotencyLease,
+        lease: IdempotencyLease<'_>,
         response: CachedResponse,
     ) -> Result<(), RestPatternError> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(mut occ) = guard.store.occupied_entry(&lease.blinded_key) else {
-            return Err(RestPatternError::StaleLease);
-        };
-        if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
-        {
-            return Err(RestPatternError::StaleLease);
-        }
-        occ.get_mut().state = EntryState::Completed(response);
-        Ok(())
+        let started_at_unix = lease.started_at_unix;
+        self.inner
+            .complete_at(lease.inner, response, started_at_unix)
+            .map_err(RestPatternError::from)
     }
 
     /// يُحرّر المفتاح عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا كانت `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
     /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون حذف سجل أحدث أو مكتمل.
-    pub fn abort(&self, lease: IdempotencyLease) -> Result<(), RestPatternError> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(occ) = guard.store.occupied_entry(&lease.blinded_key) else {
-            return Err(RestPatternError::StaleLease);
-        };
-        if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
-        {
-            return Err(RestPatternError::StaleLease);
-        }
-        occ.remove();
-        Ok(())
+    pub fn abort(&self, lease: IdempotencyLease<'_>) -> Result<(), RestPatternError> {
+        self.inner
+            .abort(lease.inner)
+            .map_err(RestPatternError::from)
     }
 }
 

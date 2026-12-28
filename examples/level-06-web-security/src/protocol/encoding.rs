@@ -153,9 +153,10 @@ where
             if i + 2 >= bytes.len() {
                 return false;
             }
-            let (Some(hi), Some(lo)) =
-                (hex_digit_value(bytes[i + 1]), hex_digit_value(bytes[i + 2]))
-            else {
+            let Some(hi) = hex_digit_value(bytes[i + 1]) else {
+                return false;
+            };
+            let Some(lo) = hex_digit_value(bytes[i + 2]) else {
                 return false;
             };
             i += 3;

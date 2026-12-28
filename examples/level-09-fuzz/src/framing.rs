@@ -421,7 +421,9 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             let mut decoder =
                 framing::FrameDecoder::new().with_max_consecutive_empty_frames(empty_limit);
             scratch.reset_decoder_run();
-            let (mut fatal_error, mut offset, mut step) = (None, 0usize, 1usize);
+            let mut fatal_error = None;
+            let mut offset = 0usize;
+            let mut step = 1usize;
             while offset < data.len() {
                 let end = (offset + step).min(data.len());
                 let chunk = &data[offset..end];

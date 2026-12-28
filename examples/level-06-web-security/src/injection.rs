@@ -17,7 +17,10 @@ use thiserror::Error;
 
 mod jpeg;
 
-pub use jpeg::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
+pub use jpeg::{
+    has_jpeg_exif_metadata, has_jpeg_exif_metadata_with_limits, strip_jpeg_exif_metadata,
+    strip_jpeg_exif_metadata_with_limits,
+};
 
 /// أخطاء الحقن والمسارات ورفع الملفات.
 #[non_exhaustive]
@@ -241,13 +244,9 @@ pub fn validate_image_upload_with_limits(
     max_bytes: usize,
     max_pixels: u64,
 ) -> Result<ImageFormat, InjectionError> {
-    // Preserves compatibility with Lesson 6.4's minimal SOI+SOF0+EOI fixture while still
-    // rejecting non-0xFF framing bytes, missing SOF/EOI, trailing payloads, pixel floods,
-    // and HTML/SVG polyglots via `media-primitives`.
     let limits = MediaLimits::new(max_bytes)
         .with_max_dimension(MAX_IMAGE_DIMENSION)
-        .with_max_pixels(max_pixels.min(MAX_IMAGE_PIXELS))
-        .with_require_jpeg_sos(false);
+        .with_max_pixels(max_pixels.min(MAX_IMAGE_PIXELS));
     let (format, _) =
         media_primitives::validate_payload(bytes, &[MediaFormat::Png, MediaFormat::Jpeg], limits)
             .map_err(map_media_error)?;

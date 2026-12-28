@@ -23,6 +23,9 @@ token-primitives = { workspace = true }
 ttl-store = { workspace = true, features = ["keyed"] }
 zeroize = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 ammonia = { workspace = true }
 axum = { workspace = true }
@@ -31,6 +34,7 @@ hmac = { workspace = true }
 http-body-util = { workspace = true, features = ["channel"] }
 libsql = { workspace = true }
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

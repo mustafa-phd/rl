@@ -70,4 +70,26 @@ fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
         RedactedPreview::from_record(&rec, 16)
     });
     assert_eq!(from_record_preview.as_str(), "سلام 🦀 Ru");
+
+    // Verify saturated ScanSummary performs zero heap allocations for unseen overflow service names.
+    let mut capped = ScanSummary::with_max_services(2);
+    capped.counts_by_level.reserve(4);
+    capped.counts_by_service.reserve(2);
+    let _ = capped.record_line_silent("INFO|svc-1|ok");
+    let _ = capped.record_line_silent("INFO|svc-2|ok");
+    let overflow_lines = [
+        "INFO|svc-overflow-alpha|clean",
+        "INFO|svc-overflow-beta|clean",
+        "INFO|svc-overflow-gamma|clean",
+    ];
+    ALLOC.assert_zero_allocs("ScanSummary::record_line_silent saturated overflow", || {
+        for line in overflow_lines {
+            let parsed = capped
+                .record_line_silent(line)
+                .expect("valid overflow record");
+            assert!(!parsed.is_redacted());
+        }
+    });
+    assert_eq!(capped.counts_by_service.len(), 2);
+    assert_eq!(capped.overflow_service_hits, 3);
 }

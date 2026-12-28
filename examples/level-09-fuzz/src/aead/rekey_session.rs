@@ -157,7 +157,8 @@ fn fuzz_aead_rekey_epochs(
 
     // تدوير المفتاح عبر AeadSealer::rekey و AeadOpener::rekey بمفتاح وIV متميزين:
     // يتحقق من رفض نص الحقبة السابقة بـ AuthenticationFailed وإعادة ضبط رقم التسلسل ونافذة الإعادة.
-    let (mut epoch2_key, mut epoch2_iv) = (key_bytes, static_iv);
+    let mut epoch2_key = key_bytes;
+    let mut epoch2_iv = static_iv;
     epoch2_key[0] ^= 0x5A;
     epoch2_key[31] ^= 0xA5;
     epoch2_iv[0] ^= 0x3C;
@@ -190,7 +191,8 @@ fn fuzz_aead_rekey_epochs(
     );
 
     // تدوير ثانٍ عبر AeadSealer::rekey_with_limit بسقف رسائل جديد ومفتاح/IV متميزين عن الحقبتين السابقتين
-    let (mut epoch3_key, mut epoch3_iv) = (key_bytes, static_iv);
+    let mut epoch3_key = key_bytes;
+    let mut epoch3_iv = static_iv;
     epoch3_key[1] ^= 0x69;
     epoch3_key[30] ^= 0x96;
     epoch3_iv[1] ^= 0x55;
@@ -250,13 +252,19 @@ fn fuzz_aead_rekey_and_replay_window(
 /// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح ومنع إعادة التشغيل.
 pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (Ok(key_bytes), Ok(static_iv), Ok(mutation), Ok(aad), Ok(plaintext)) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<[u8; 12]>(),
-        u.arbitrary::<AeadMutation>(),
-        take_bounded_bytes(&mut u, 256),
-        take_bounded_bytes(&mut u, 512),
-    ) else {
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<AeadMutation>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
         return;
     };
 
@@ -399,13 +407,19 @@ pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
         [0x5Au8; aead::DEFAULT_MAX_PLAINTEXT_LEN];
 
     let mut u = Unstructured::new(data);
-    let (Ok(key_bytes), Ok(static_iv), Ok(mode), Ok(aad), Ok(plaintext)) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<[u8; 12]>(),
-        u.arbitrary::<u8>(),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 256),
-    ) else {
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mode) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
         return;
     };
 
@@ -492,7 +506,8 @@ pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
         }
         lim_sealer = st.into_active().expect("below limit must remain Active");
     }
-    let (mut next_key, mut next_iv) = (key_bytes, static_iv);
+    let mut next_key = key_bytes;
+    let mut next_iv = static_iv;
     next_key[0] ^= 0x5A;
     next_iv[0] ^= 0x3C;
     let rekeyed_sealer = locked.expect("locked sealer").rekey(

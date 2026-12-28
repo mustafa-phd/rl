@@ -58,6 +58,7 @@ fn scan_webp_chunks<'a, F>(
 where
     F: FnMut(&'a [u8], &'a [u8]),
 {
+    limits.check_payload_size(bytes)?;
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return Err(MediaValidationError::MalformedWebp);
     }
@@ -150,7 +151,8 @@ pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, MediaValidationError
     strip_webp_metadata_with_limits(bytes, MediaLimits::default())
 }
 
-pub(crate) fn strip_webp_metadata_with_limits(
+/// Like [`strip_webp_metadata`], enforcing explicit [`MediaLimits`] before scanning or allocating.
+pub fn strip_webp_metadata_with_limits(
     bytes: &[u8],
     limits: MediaLimits,
 ) -> Result<Vec<u8>, MediaValidationError> {

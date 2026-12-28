@@ -9,8 +9,12 @@ publish.workspace = true
 [dependencies]
 stack-buf-primitives = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true }
 
 [lints]

@@ -165,3 +165,23 @@ fn service_field_secrets_are_redacted_in_record_report_and_summary() {
             .all(|k| !k.contains("super_secret_123"))
     );
 }
+
+#[test]
+fn scan_summary_caps_tracked_services_and_counts_overflow_hits() {
+    let mut summary = ScanSummary::with_max_services(2);
+    assert_eq!(summary.max_tracked_services(), 2);
+
+    summary.record_line_silent("INFO|svc-a|hello");
+    summary.record_line_silent("INFO|svc-b|hello");
+    summary.record_line_silent("INFO|svc-a|again");
+    summary.record_line_silent("WARN|svc-c|overflow-1");
+    summary.record_line_silent("ERROR|svc-d|overflow-2");
+
+    assert_eq!(summary.valid_lines, 5);
+    assert_eq!(summary.counts_by_service.len(), 2);
+    assert_eq!(summary.counts_by_service.get("svc-a"), Some(&2));
+    assert_eq!(summary.counts_by_service.get("svc-b"), Some(&1));
+    assert!(!summary.counts_by_service.contains_key("svc-c"));
+    assert!(!summary.counts_by_service.contains_key("svc-d"));
+    assert_eq!(summary.overflow_service_hits, 2);
+}

@@ -187,13 +187,19 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
 /// و`AeadSealer::seal_in_place` للتأكد من الإغلاق التام على الفشل دون تسرب نص مشفّر غير مصادَق.
 pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (Ok(master_key), Ok(static_iv), Ok(aad), Ok(msg_a), Ok(msg_b)) = (
-        u.arbitrary::<[u8; 32]>(),
-        u.arbitrary::<[u8; 12]>(),
-        take_bounded_bytes(&mut u, 128),
-        take_bounded_bytes(&mut u, 64),
-        take_bounded_bytes(&mut u, 64),
-    ) else {
+    let Ok(master_key) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(msg_a) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+    let Ok(msg_b) = take_bounded_bytes(&mut u, 64) else {
         return;
     };
 

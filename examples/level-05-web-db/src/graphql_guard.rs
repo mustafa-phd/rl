@@ -292,10 +292,13 @@ impl<F, C> DataLoader<F, C> {
         F: FnMut(&[K]) -> HashMap<K, V>,
         C: DataLoaderCache<K, V>,
     {
-        if self.cache.is_enabled()
-            && let Some(hit) = self.cache.get_ref(&key)
-        {
-            return Ok(hit.cloned());
+        if self.cache.is_enabled() {
+            if let Some(hit) = self.cache.get_ref(&key) {
+                return Ok(hit.cloned());
+            }
+            if self.cache.remaining_capacity() == 0 {
+                return Err(BatchLoaderError::CacheCapacityExceeded);
+            }
         }
         self.batch_calls += 1;
         let mut loaded = (self.batch_fn)(std::slice::from_ref(&key));

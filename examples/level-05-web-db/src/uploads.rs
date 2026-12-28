@@ -3,6 +3,10 @@
 //! أو امتداد الملف، ومطابقة النوع المُعلَن، وتعقيم اسم الملف ضد اجتياز المسار (`Path Traversal`).
 
 use media_primitives::{MediaFormat, MediaLimits, MediaValidationError, SafeFilename};
+pub use media_primitives::{
+    strip_image_metadata, strip_image_metadata_with_limits, strip_jpeg_exif_metadata,
+    strip_webp_metadata,
+};
 use thiserror::Error;
 
 /// السقف الافتراضي لحجم الملف المرفوع (1 MiB).
@@ -91,7 +95,8 @@ impl From<MediaValidationError> for UploadError {
             },
             MediaValidationError::MalformedPng
             | MediaValidationError::MalformedJpeg
-            | MediaValidationError::MalformedWebp => Self::MalformedContainer,
+            | MediaValidationError::MalformedWebp
+            | MediaValidationError::MalformedPdf => Self::MalformedContainer,
             MediaValidationError::ImageDimensionsExceeded => Self::ImageDimensionsExceeded,
             MediaValidationError::PolyglotRejected => Self::PolyglotRejected,
             _ => Self::MalformedContainer,

@@ -47,6 +47,7 @@ fn scan_png_chunks<'a, F>(
 where
     F: FnMut(&'a [u8], &'a [u8]),
 {
+    limits.check_payload_size(bytes)?;
     if !bytes.starts_with(PNG_MAGIC) {
         return Err(MediaValidationError::MalformedPng);
     }

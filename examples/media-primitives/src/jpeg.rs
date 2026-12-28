@@ -80,6 +80,7 @@ fn scan_jpeg_markers<'a, F>(
 where
     F: FnMut(JpegPart<'a>),
 {
+    limits.check_payload_size(bytes)?;
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err(MediaValidationError::MalformedJpeg);
     }
@@ -224,8 +225,16 @@ where
 
 /// Checks whether a strictly framed JPEG contains EXIF/XMP (`APP1`), IPTC (`APP13`), or `COM`.
 pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, MediaValidationError> {
+    has_jpeg_exif_metadata_with_limits(bytes, MediaLimits::default())
+}
+
+/// Like [`has_jpeg_exif_metadata`], enforcing explicit [`MediaLimits`] before scanning.
+pub fn has_jpeg_exif_metadata_with_limits(
+    bytes: &[u8],
+    limits: MediaLimits,
+) -> Result<bool, MediaValidationError> {
     let mut has_metadata = false;
-    scan_jpeg_markers(bytes, MediaLimits::default(), |part| {
+    scan_jpeg_markers(bytes, limits, |part| {
         if let JpegPart::Segment {
             marker, payload, ..
         } = part
@@ -242,7 +251,15 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, MediaValidationError
 /// Validates framing (`SOI`, `SOF`, `SOS`, `EOI`, dimension bounds) in a zero-allocation first
 /// pass before allocating the exact output capacity in the second pass.
 pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, MediaValidationError> {
-    strip_jpeg_with_filter(bytes, MediaLimits::default(), is_jpeg_exif_metadata_segment)
+    strip_jpeg_exif_metadata_with_limits(bytes, MediaLimits::default())
+}
+
+/// Like [`strip_jpeg_exif_metadata`], enforcing explicit [`MediaLimits`] before scanning or allocating.
+pub fn strip_jpeg_exif_metadata_with_limits(
+    bytes: &[u8],
+    limits: MediaLimits,
+) -> Result<Vec<u8>, MediaValidationError> {
+    strip_jpeg_with_filter(bytes, limits, is_jpeg_exif_metadata_segment)
 }
 
 /// Strips all metadata segments (`APP1`, `APP2`, `APP13`, `COM`) from a strictly framed JPEG.

@@ -16,6 +16,7 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 ml-dsa = { workspace = true }
 ml-kem = { workspace = true }
+quic-varint-primitives = { workspace = true }
 secret-primitives = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -26,8 +27,12 @@ thiserror = { workspace = true }
 token-primitives = { workspace = true }
 zeroize = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true, features = ["elf64", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 token-primitives = { workspace = true, features = ["test-forged-headers"] }

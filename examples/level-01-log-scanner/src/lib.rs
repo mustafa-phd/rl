@@ -24,6 +24,10 @@ use std::path::{Component, Path, PathBuf};
 pub use bounded_io_primitives::DEFAULT_MAX_LINE_BYTES;
 pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_prefix};
 
+/// السقف الافتراضي لعدد أسماء الخدمات الفريدة المتتبَّعة داخل [`ScanSummary`] لمنع هجمات
+/// استنزاف الذاكرة عبر ملايين أسماء الخدمات العشوائية (high-cardinality DoS).
+pub const DEFAULT_MAX_TRACKED_SERVICES: usize = 1_024;
+
 /// معاينة سطر سجل مضمونة الحجب ومقتطعة على حدّ حرف `UTF-8` صالح.
 ///
 /// يمنع هذا النوع الجديد (Newtype) تمرير `&str` خام غير محجوب إلى دوال تنسيق المعاينة وقت الترجمة؛
@@ -173,7 +177,11 @@ impl<'a> LogRecord<'a> {
 }
 
 /// ملخص فحص ملف سجل حقيقي شامل للإحصاءات والحجب والتعافي من السطور التالفة.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// يفرض سقفًا صريحًا على عدد أسماء الخدمات الفريدة المتتبَّعة (`max_tracked_services`، والافتراضي
+/// [`DEFAULT_MAX_TRACKED_SERVICES`]) لمنع هجمات استنزاف الذاكرة عالية التباين؛ وأي خدمة جديدة
+/// بعد بلوغ السقف تُحسب في [`Self::overflow_service_hits`] دون تخصيص أي `String` جديد.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanSummary {
     pub line_count: usize,
     pub valid_lines: usize,
@@ -183,9 +191,38 @@ pub struct ScanSummary {
     pub total_chars: usize,
     pub counts_by_level: HashMap<LogLevel, usize>,
     pub counts_by_service: HashMap<String, usize>,
+    pub overflow_service_hits: usize,
+    max_tracked_services: usize,
+}
+
+impl Default for ScanSummary {
+    fn default() -> Self {
+        Self::with_max_services(DEFAULT_MAX_TRACKED_SERVICES)
+    }
 }
 
 impl ScanSummary {
+    /// ينشئ ملخص فحص بسقف صريح لعدد أسماء الخدمات الفريدة المخزّنة في [`Self::counts_by_service`].
+    pub fn with_max_services(max_tracked_services: usize) -> Self {
+        Self {
+            line_count: 0,
+            valid_lines: 0,
+            malformed_lines: 0,
+            redacted_lines: 0,
+            total_bytes: 0,
+            total_chars: 0,
+            counts_by_level: HashMap::new(),
+            counts_by_service: HashMap::new(),
+            overflow_service_hits: 0,
+            max_tracked_services,
+        }
+    }
+
+    /// يعيد السقف الأقصى لعدد أسماء الخدمات الفريدة المتتبَّعة في هذا الملخص.
+    pub const fn max_tracked_services(&self) -> usize {
+        self.max_tracked_services
+    }
+
     fn record_line_with_stats<'a>(
         &mut self,
         line: &'a str,
@@ -203,7 +240,13 @@ impl ScanSummary {
                     self.redacted_lines += 1;
                 }
                 *self.counts_by_level.entry(record.level()).or_insert(0) += 1;
-                record_service_hit(&mut self.counts_by_service, record.service());
+                if !record_service_hit_bounded(
+                    &mut self.counts_by_service,
+                    record.service(),
+                    self.max_tracked_services,
+                ) {
+                    self.overflow_service_hits += 1;
+                }
                 Some(record)
             }
             None => {
@@ -253,6 +296,26 @@ pub fn record_service_hit(counts_by_service: &mut HashMap<String, usize>, servic
     } else {
         counts_by_service.insert(service.to_owned(), 1);
     }
+}
+
+/// يزيد عدّاد الخدمة مع احترام سقف عدد الخدمات الفريدة `max_services`.
+///
+/// يعيد `true` إذا تم احتساب الخدمة داخل `counts_by_service`، أو `false` دون أي تخصيص كومة
+/// إذا كانت الخدمة غير موجودة وقد بلغت الخريطة `max_services`.
+pub fn record_service_hit_bounded(
+    counts_by_service: &mut HashMap<String, usize>,
+    service: &str,
+    max_services: usize,
+) -> bool {
+    if let Some(count) = counts_by_service.get_mut(service) {
+        *count += 1;
+        return true;
+    }
+    if counts_by_service.len() >= max_services {
+        return false;
+    }
+    counts_by_service.insert(service.to_owned(), 1);
+    true
 }
 
 /// يُعيد إحصاءات السطر النصي: (عدد البايتات، عدد قيم Unicode `char`).

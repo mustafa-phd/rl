@@ -182,7 +182,8 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
     let durable_before = snapshot_fingerprint(&store);
     dir.set_readonly(true).await;
 
-    let (id, tok) = (leased.id, leased.lease_token);
+    let id = leased.id;
+    let tok = leased.lease_token;
     assert_persistence_err_unchanged(
         &store,
         &durable_before,

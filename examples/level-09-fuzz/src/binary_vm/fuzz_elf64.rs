@@ -411,11 +411,13 @@ pub fn fuzz_parse_elf64_program_headers_parity(data: &[u8]) {
 /// ومطابقة الشريحة المقتطعة عند الصلاحية.
 pub fn fuzz_slice_checked_region(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let (Ok(offset), Ok(count), Ok(entry_size)) = (
-        u.arbitrary::<u64>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<u64>(),
-    ) else {
+    let Ok(offset) = u.arbitrary::<u64>() else {
+        return;
+    };
+    let Ok(count) = u.arbitrary::<u64>() else {
+        return;
+    };
+    let Ok(entry_size) = u.arbitrary::<u64>() else {
         return;
     };
     let rest = u.bytes(u.len()).unwrap_or(&[]);

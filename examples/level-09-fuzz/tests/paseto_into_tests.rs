@@ -155,3 +155,26 @@ fn min_len_secret_try_new_checks_below_equal_and_above_min() {
     assert_eq!(above.len(), 48);
     assert_eq!(above.as_slice(), &[0x33u8; 48]);
 }
+
+#[test]
+fn secret_str_redacts_debug_display_and_checks_constant_time_eq() {
+    use secret_primitives::SecretStr;
+    use subtle::ConstantTimeEq;
+
+    let empty = SecretStr::new("");
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+    assert_eq!(format!("{empty:?}"), "[REDACTED]");
+    assert_eq!(format!("{empty}"), "[REDACTED]");
+
+    let tok_a = SecretStr::new("v4.local.sensitive-token-value");
+    let tok_same = SecretStr::new("v4.local.sensitive-token-value");
+    let tok_diff = SecretStr::new("v4.local.sensitive-token-valuX");
+    assert!(!tok_a.is_empty());
+    assert_eq!(tok_a.len(), "v4.local.sensitive-token-value".len());
+    assert_eq!(tok_a.expose_secret(), "v4.local.sensitive-token-value");
+    assert_eq!(format!("{tok_a:?}"), "[REDACTED]");
+    assert_eq!(format!("{tok_a}"), "[REDACTED]");
+    assert!(bool::from(tok_a.ct_eq(&tok_same)));
+    assert!(!bool::from(tok_a.ct_eq(&tok_diff)));
+}
