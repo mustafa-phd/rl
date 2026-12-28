@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn lesson_1_1_kilobytes_to_bytes() {
-    assert_eq!(kilobytes_to_bytes(0), Some(0));
-    assert_eq!(kilobytes_to_bytes(1), Some(1_024));
-    assert_eq!(kilobytes_to_bytes(4), Some(4_096));
-    assert_eq!(kilobytes_to_bytes(usize::MAX), None);
+    assert_eq!(kilobytes_to_bytes(0), 0);
+    assert_eq!(kilobytes_to_bytes(1), 1_024);
+    assert_eq!(kilobytes_to_bytes(4), 4_096);
+    assert_eq!(kilobytes_to_bytes(u32::MAX), 4_398_046_510_080);
 }
 
 #[test]

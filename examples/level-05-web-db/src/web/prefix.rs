@@ -17,6 +17,7 @@ use tower::{Layer, Service, util::Either, util::future::EitherResponseFuture};
 
 /// خطأ تهيئة بادئة المسار في [`PrefixLayer::try_new`] عند الإقلاع.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum PrefixError {
     /// تحتوي البادئة على بايت غير مسموح به في مسار URI (مثل المسافات أو `?` أو `#` أو بايتات التحكم).
     #[error("prefix contains an invalid URI path byte")]

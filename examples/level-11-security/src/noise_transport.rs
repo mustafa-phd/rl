@@ -24,6 +24,7 @@ const AEAD_TAG_LEN: usize = 16;
 
 /// أخطاء مصافحة أو نقل جلسة Noise.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum NoiseError {
     #[error("payload exceeds Noise maximum plaintext length ({max} bytes)")]
     PayloadTooLarge { max: usize },

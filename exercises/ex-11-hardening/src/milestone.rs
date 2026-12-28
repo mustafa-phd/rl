@@ -123,7 +123,7 @@ pub enum GateError {
 ///
 /// محاولة بناء حقول `DispatchReceipt` مباشرةً من خارج الوحدة تفشل وقت الترجمة:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use ex_11_hardening::TraceparentHeader;
 /// use ex_11_hardening::milestone::DispatchReceipt;
 ///

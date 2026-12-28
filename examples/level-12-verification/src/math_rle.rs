@@ -72,6 +72,7 @@ pub fn normalize_spaces(s: &str) -> String {
 
 /// أخطاء فك ترميز طول التكرار (`Run-Length Decoding`) المغلقة على الفشل.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RleDecodeError {
     /// تجاوز طول المخرجات المحسوب السقف المسموح به `max_output` قبل أي تخصيص على الكومة.
     OutputTooLarge { max_output: usize },

@@ -23,6 +23,7 @@ pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
 
 /// أخطاء محمّل الدفعات المقيَّد على نطاق الطلب الواحد ([`RequestBatchLoader`] و[`DataLoader`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BatchLoaderError {
     #[error("request batch loader cache capacity exceeded")]
     CacheCapacityExceeded,

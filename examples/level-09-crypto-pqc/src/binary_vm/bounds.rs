@@ -19,6 +19,7 @@ impl core::fmt::Display for ShstrndxReason {
 
 /// أخطاء تحليل الصيغ الثنائية (`ELF64`) دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BinaryParseError {
     #[error("truncated binary header")]
     Truncated,

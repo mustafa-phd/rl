@@ -23,7 +23,7 @@ pub struct FrameHeader {
 /// حقوله خاصة لمنع إنشاء إطارات مزوَّرة تتجاوز فحص الإصدار أو السقف [`MAX_PAYLOAD`]
 /// أو تطابق `header.len` مع `payload.len()`؛ لا يُنشأ إلا عبر [`Self::new`] أو [`parse_bounded_frame`].
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use ex_09_constant_time::{BoundedFrame, FrameHeader};
 ///
 /// let _forged = BoundedFrame {

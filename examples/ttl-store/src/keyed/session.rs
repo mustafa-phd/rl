@@ -16,6 +16,7 @@ pub const DEFAULT_SESSION_TTL_SECS: u64 = 3_600;
 
 /// أخطاء سجل الجلسات المُعمّى ([`BlindedSessionRegistry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SessionRegistryError {
     /// رمز الجلسة فارغ أو يتكوّن من مسافات بيضاء فقط.
     EmptyToken,

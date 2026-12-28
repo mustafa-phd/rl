@@ -61,6 +61,7 @@ pub const OP_DIV: u8 = 12;
 
 /// أخطاء تنفيذ آلة الشيفرة الوسيطة المحصَّنة دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum VmError {
     #[error("bytecode VM program exceeded MAX_CODE_LEN ({MAX_CODE_LEN})")]
     CodeTooLarge,

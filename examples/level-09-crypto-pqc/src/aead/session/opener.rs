@@ -29,7 +29,7 @@ enum ReplayWindowState {
 /// تغلّف الحالة الداخلية بشكل معتم (`Opaque`) ولا تشتق `Clone` أو `Copy` لمنع ازدواج حالة النافذة
 /// أو تزوير `highest_seq` و`bitmap` من خارج الوحدة.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use level_09_crypto_pqc::aead::ReplayWindow;
 ///
 /// let win = ReplayWindow::default();

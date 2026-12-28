@@ -121,6 +121,7 @@ impl Rng for SimRng {
 
 /// أخطاء تهيئة نواة المحاكاة أو عنقود Raft الحتمي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SimConfigError {
     #[error(
         "invalid delay bounds: min_delay ({min_delay}) must be >= 1 and <= max_delay ({max_delay})"

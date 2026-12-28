@@ -22,8 +22,8 @@ fn find_tlv_value_range(wire_packet: &[u8], target_tag: u8) -> (usize, usize) {
 
 #[test]
 fn milestone_rejects_wire_tampering_in_jwt_and_pkce_tlv_values() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -90,8 +90,8 @@ fn milestone_rejects_wire_tampering_in_jwt_and_pkce_tlv_values() {
 
 #[test]
 fn milestone_rejects_malformed_mac_field_on_complete_packet() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -152,8 +152,8 @@ fn build_complete_packet_with_override(
 
 #[test]
 fn milestone_rejects_malformed_utf8_jwt_string_fields_on_complete_packet() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -175,8 +175,8 @@ fn milestone_rejects_malformed_utf8_jwt_string_fields_on_complete_packet() {
 
 #[test]
 fn milestone_rejects_malformed_fixed_length_pkce_and_time_fields_on_complete_packet() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -206,8 +206,8 @@ fn milestone_rejects_malformed_fixed_length_pkce_and_time_fields_on_complete_pac
 
 #[test]
 fn milestone_rejects_missing_required_tlv_field() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -234,8 +234,8 @@ fn milestone_rejects_missing_required_tlv_field() {
 
 #[test]
 fn milestone_rejects_truncated_tlv_stream() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -254,8 +254,8 @@ fn milestone_rejects_truncated_tlv_stream() {
 
 #[test]
 fn milestone_enforces_jwt_temporal_claims_nbf_iat_and_lifetime() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -344,8 +344,8 @@ fn milestone_enforces_jwt_temporal_claims_nbf_iat_and_lifetime() {
 
 #[test]
 fn milestone_rejects_unknown_tlv_tag() {
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
+    let classical = SecretBuf::new([0x11u8; 32]);
+    let pqc = SecretBuf::new([0x22u8; 32]);
     let ct = b"mlkem768-ct-sample";
     let key = SecretBuf::new([0x7Au8; 32]);
     let pkce = [0x42u8; 32];
@@ -375,12 +375,12 @@ fn milestone_rejects_unknown_tlv_tag() {
     let header_wire = [PROTOCOL_VERSION, 0x01, len_be[0], len_be[1]];
 
     let mut hybrid_transcript = Vec::new();
-    hybrid_transcript.extend_from_slice(&(hybrid.suite_label.len() as u16).to_be_bytes());
-    hybrid_transcript.extend_from_slice(hybrid.suite_label);
-    hybrid_transcript.extend_from_slice(hybrid.classical_ss);
-    hybrid_transcript.extend_from_slice(hybrid.pqc_ss);
-    hybrid_transcript.extend_from_slice(&(hybrid.pqc_ciphertext.len() as u32).to_be_bytes());
-    hybrid_transcript.extend_from_slice(hybrid.pqc_ciphertext);
+    hybrid_transcript.extend_from_slice(&(hybrid.suite_label().len() as u16).to_be_bytes());
+    hybrid_transcript.extend_from_slice(hybrid.suite_label());
+    hybrid_transcript.extend_from_slice(hybrid.classical_ss().as_bytes());
+    hybrid_transcript.extend_from_slice(hybrid.pqc_ss().as_bytes());
+    hybrid_transcript.extend_from_slice(&(hybrid.pqc_ciphertext().len() as u32).to_be_bytes());
+    hybrid_transcript.extend_from_slice(hybrid.pqc_ciphertext());
 
     let exp_be = 2_600u64.to_be_bytes();
     let nbf_be = 1_950u64.to_be_bytes();
@@ -405,7 +405,7 @@ fn milestone_rejects_unknown_tlv_tag() {
         auth_transcript.extend_from_slice(piece);
     }
 
-    let mac = compute_educational_gateway_tag(hybrid.session_key, &auth_transcript);
+    let mac = compute_educational_gateway_tag(hybrid.session_key(), &auth_transcript);
     let payload = build_payload_with_unknown(&mac);
     let wire = encode_frame(PROTOCOL_VERSION, 0x01, &payload);
 

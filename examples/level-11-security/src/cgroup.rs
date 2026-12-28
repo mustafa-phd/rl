@@ -16,6 +16,7 @@ use thiserror::Error;
 
 /// سبب رفض طلب حجز الموارد في `Cgroups v2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum CgroupError {
     /// تجاوز سقف الذاكرة (`memory.max`) أو حدوث فيضان عددي عند الجمع.
     #[error("cgroup v2 memory.max limit exceeded or arithmetic overflow")]

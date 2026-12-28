@@ -22,9 +22,7 @@ pub enum PolicyAction {
 /// قاعدة سياسة مُتحقَّق منها (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
 ///
 /// محاولة بناء حقول `PolicyRule` مباشرةً من خارج الوحدة أو الحزمة تفشل وقت الترجمة (`E0451`):
-/// <!-- verify: uncoded-compile-fail -->
-/// ```compile_fail
-/// // Expected compiler error: E0451
+/// ```compile_fail,E0451
 /// use ex_03_errors_and_macros::milestone::{PolicyAction, PolicyRule};
 ///
 /// fn forge() -> PolicyRule {

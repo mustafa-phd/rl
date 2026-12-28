@@ -43,6 +43,7 @@ impl Default for ServiceConfig {
 
 /// أخطاء مسار الاستقبال والإغلاق في الخدمة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServiceError {
     #[error("protocol error: {0}")]
     Protocol(#[from] ProtocolError),

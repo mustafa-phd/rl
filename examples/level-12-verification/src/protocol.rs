@@ -50,6 +50,7 @@ impl FrameKind {
 
 /// أخطاء الترميز وفك الترميز الصريحة — لا توجد أي مسارات `panic!` على مدخلات غير موثوقة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProtocolError {
     #[error("truncated header: got {actual} bytes, expected at least {expected}")]
     TruncatedHeader { actual: usize, expected: usize },

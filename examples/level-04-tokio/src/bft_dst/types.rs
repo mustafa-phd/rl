@@ -96,6 +96,7 @@ impl<const N: usize> TryFrom<[ReplicaId; N]> for SignerSet {
 
 /// أخطاء تهيئة نسخة أو عنقود BFT الحتمي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BftConfigError {
     #[error("node_count ({node_count}) must be within {min_nodes}..={max_nodes}")]
     InvalidNodeCount {
@@ -117,6 +118,7 @@ pub enum BftConfigError {
 
 /// أخطاء تهيئة وبناء شهادات النصاب وتشغيل جولات الازدواجية في محاكي BFT الحتمي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BftError {
     #[error(transparent)]
     Config(#[from] BftConfigError),

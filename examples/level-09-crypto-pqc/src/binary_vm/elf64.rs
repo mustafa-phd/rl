@@ -284,6 +284,7 @@ impl Elf64ProgramHeader {
 
 /// أخطاء فحص مداخل `Elf64_Phdr` (ثوابت الأحجام وحدود الملف وسياسة `W^X`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PhdrError {
     #[error("{0}")]
     Parse(#[from] BinaryParseError),

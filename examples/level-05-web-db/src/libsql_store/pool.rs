@@ -37,6 +37,7 @@ pub struct UserOrderRow {
 
 /// أخطاء طبقة التخزين العلائقي عبر `libsql`.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum LibsqlError {
     #[error("libsql error: {0}")]
     Db(#[from] libsql::Error),

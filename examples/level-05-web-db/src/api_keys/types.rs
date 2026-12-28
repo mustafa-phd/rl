@@ -24,6 +24,7 @@ fn is_valid_owner_id(owner_id: &str) -> bool {
 
 /// أخطاء تحليل والتحقق وإدارة مفاتيح API بصفر تخصيص كومة.
 #[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ApiKeyError {
     #[error("malformed API key format (expected '<env_prefix>_<key_id>_<secret>')")]
     MalformedFormat,

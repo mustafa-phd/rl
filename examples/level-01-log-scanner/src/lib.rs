@@ -30,9 +30,7 @@ pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_p
 /// فالبناء الخارجي يمرّ حتمًا عبر [`RedactedPreview::from_raw`] أو [`RedactedPreview::from_record`]
 /// (أو [`LogRecord::preview`])، بينما يبقى البناء الداخلي غير المفحوص محصورًا داخل الحزمة:
 ///
-/// <!-- verify: uncoded-compile-fail -->
-/// ```compile_fail
-/// // Expected compiler error: E0624
+/// ```compile_fail,E0624
 /// use std::borrow::Cow;
 /// use level_01_log_scanner::RedactedPreview;
 ///
@@ -107,9 +105,7 @@ fn format_malformed_line(
 /// الحقول خاصة لحماية ثابت الحجب وقت الترجمة؛ لا يمكن إنشاء `LogRecord` من خارج الحزمة إلا عبر
 /// [`LogRecord::parse_and_redact`]:
 ///
-/// <!-- verify: uncoded-compile-fail -->
-/// ```compile_fail
-/// // Expected compiler error: E0451
+/// ```compile_fail,E0451
 /// use std::borrow::Cow;
 /// use level_01_log_scanner::{LogLevel, LogRecord};
 ///

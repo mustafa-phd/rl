@@ -11,6 +11,7 @@ use super::jwt::validate_temporal_and_max_ttl;
 
 /// أخطاء التحقق من استجابة ومطالبات `OIDC`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum OidcError {
     #[error(transparent)]
     Jwt(#[from] JwtError),

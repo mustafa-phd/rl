@@ -11,7 +11,7 @@ pub const MAX_FRAME_PAYLOAD: usize = 1024;
 ///
 /// محاولة بناء حقول `FrameHeader` مباشرةً من خارج الحزمة تفشل وقت الترجمة:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use ex_12_invariants::FrameHeader;
 ///
 /// // ❌ الحقول خاصة لمنع تزوير ترويسة إطار بإصدار غير مدعوم أو طول يتجاوز الحد

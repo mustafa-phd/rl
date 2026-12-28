@@ -66,6 +66,9 @@ fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
         ) => {
             assert!(canonical_y);
         }
+        Err(other) => {
+            panic!("unexpected Ed25519KeyError variant: {other:?}");
+        }
     }
 }
 

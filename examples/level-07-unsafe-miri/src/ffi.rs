@@ -297,6 +297,7 @@ pub const fn is_valid_ffi_slice_len<T>(len: usize) -> bool {
 
 /// أخطاء التحقق عند تحويل زوج `(ptr, len)` قادم من C إلى شريحة `&[u8]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FfiSliceError {
     /// المؤشر صفري (`null`) بينما الطول أكبر من صفر.
     NullPointer,

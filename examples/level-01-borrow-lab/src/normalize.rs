@@ -14,9 +14,7 @@ pub use redact_primitives::is_sensitive_key;
 /// الحقول خاصة لحماية ثابت الحجب وقت الترجمة؛ لا يمكن إنشاء `NormalizedEvent` من خارج الحزمة إلا عبر
 /// [`NormalizedEvent::from_view`]:
 ///
-/// <!-- verify: uncoded-compile-fail -->
-/// ```compile_fail
-/// // Expected compiler error: E0451
+/// ```compile_fail,E0451
 /// use std::borrow::Cow;
 /// use level_01_borrow_lab::normalize::NormalizedEvent;
 /// use level_01_borrow_lab::parser::Level;

@@ -36,12 +36,87 @@ pub const TAG_PKCE_DIGEST: u8 = 0x09;
 pub const TAG_COMMAND: u8 = 0x0A;
 
 /// سياق جلسة التشفير الهجين `PQC` المربوط بالبوابة.
+///
+/// الحقول خاصة وتغلّف الأسرار المشتركة ومفتاح الجلسة عبر [`SecretBuf`] مع حجب `Debug`،
+/// لمنع تسريب الأسرار أو بناء الهيكل مباشرةً عبر قوالب الهياكل من خارج الوحدة:
+///
+/// ```compile_fail,E0451
+/// use ex_09_constant_time::{HybridSessionContext, SHARED_SECRET_LEN, SecretBuf};
+///
+/// let classical = SecretBuf::new([0x11u8; SHARED_SECRET_LEN]);
+/// let pqc = SecretBuf::new([0x22u8; SHARED_SECRET_LEN]);
+/// let key = SecretBuf::new([0x33u8; 32]);
+/// // ❌ خطأ ترجمة E0451: حقول HybridSessionContext خاصة ولا يمكن بناؤها مباشرةً
+/// let _forged = HybridSessionContext {
+///     suite_label: b"X25519-MLKEM768-v1",
+///     classical_ss: &classical,
+///     pqc_ss: &pqc,
+///     pqc_ciphertext: b"ct",
+///     session_key: &key,
+/// };
+/// ```
 pub struct HybridSessionContext<'a> {
-    pub suite_label: &'a [u8],
-    pub classical_ss: &'a [u8; SHARED_SECRET_LEN],
-    pub pqc_ss: &'a [u8; SHARED_SECRET_LEN],
-    pub pqc_ciphertext: &'a [u8],
-    pub session_key: &'a SecretBuf<32>,
+    suite_label: &'a [u8],
+    classical_ss: &'a SecretBuf<SHARED_SECRET_LEN>,
+    pqc_ss: &'a SecretBuf<SHARED_SECRET_LEN>,
+    pqc_ciphertext: &'a [u8],
+    session_key: &'a SecretBuf<32>,
+}
+
+impl<'a> HybridSessionContext<'a> {
+    /// ينشئ سياق جلسة هجينًا مغلَّفًا بـ [`SecretBuf`] للأسرار المشتركة ومفتاح الجلسة.
+    pub const fn new(
+        suite_label: &'a [u8],
+        classical_ss: &'a SecretBuf<SHARED_SECRET_LEN>,
+        pqc_ss: &'a SecretBuf<SHARED_SECRET_LEN>,
+        pqc_ciphertext: &'a [u8],
+        session_key: &'a SecretBuf<32>,
+    ) -> Self {
+        Self {
+            suite_label,
+            classical_ss,
+            pqc_ss,
+            pqc_ciphertext,
+            session_key,
+        }
+    }
+
+    /// يعيد وسم مجموعة التشفير الهجينة للقراءة فقط.
+    pub const fn suite_label(&self) -> &'a [u8] {
+        self.suite_label
+    }
+
+    /// يعيد السر المشترك الكلاسيكي المغلَّف بـ [`SecretBuf`] للقراءة فقط.
+    pub const fn classical_ss(&self) -> &'a SecretBuf<SHARED_SECRET_LEN> {
+        self.classical_ss
+    }
+
+    /// يعيد السر المشترك ما بعد الكمّي المغلَّف بـ [`SecretBuf`] للقراءة فقط.
+    pub const fn pqc_ss(&self) -> &'a SecretBuf<SHARED_SECRET_LEN> {
+        self.pqc_ss
+    }
+
+    /// يعيد النص المشفّر `PQC` للقراءة فقط.
+    pub const fn pqc_ciphertext(&self) -> &'a [u8] {
+        self.pqc_ciphertext
+    }
+
+    /// يعيد مفتاح الجلسة المغلَّف بـ [`SecretBuf`] للقراءة فقط.
+    pub const fn session_key(&self) -> &'a SecretBuf<32> {
+        self.session_key
+    }
+}
+
+impl fmt::Debug for HybridSessionContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HybridSessionContext")
+            .field("suite_label_len", &self.suite_label.len())
+            .field("classical_ss", &"[REDACTED]")
+            .field("pqc_ss", &"[REDACTED]")
+            .field("pqc_ciphertext_len", &self.pqc_ciphertext.len())
+            .field("session_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// سياسة التحقق الأمنية للبوابة.

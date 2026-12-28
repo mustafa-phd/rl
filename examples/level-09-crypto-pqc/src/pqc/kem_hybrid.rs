@@ -77,6 +77,7 @@ pub enum SuiteId {
 
 /// أخطاء عمليات PQC واشتقاق المفاتيح الهجينة.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PqcError {
     #[error("HKDF domain separation label must not be empty")]
     EmptyDomainLabel,

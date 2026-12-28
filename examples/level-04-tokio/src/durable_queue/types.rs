@@ -279,6 +279,7 @@ pub enum DeadLetterOutcome {
 
 /// خطأ تنفيذ مهمة مُصنّف دلاليًا يحدّد مسار المعالجة في مجمّع العمّال دون عقود نصية سحرية.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum JobError {
     /// خطأ مؤقت قابل لإعادة المحاولة مع تراجع أُسّي (`Exponential Backoff`).
     #[error("transient job error: {0}")]
@@ -293,6 +294,7 @@ pub enum JobError {
 
 /// أخطاء البنية التحتية لمخزن الطابور الدائم (معزولة صراحةً عن أخطاء منطق المعالج [`JobError`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StoreError {
     /// استنفاد حيّز معرّفات المهام (`JobId` بلغ `u64::MAX`).
     #[error("job id space exhausted (u64::MAX)")]
@@ -310,6 +312,7 @@ pub enum StoreError {
 
 /// أخطاء التحقق عند بناء [`WorkerPoolConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum WorkerPoolConfigError {
     #[error("lease_duration must be greater than zero")]
     ZeroLeaseDuration,

@@ -4,6 +4,7 @@ use std::fmt;
 
 /// أخطاء ماسح XML المغلق على الفشل (`Fail-Closed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum XmlScanError {
     /// تصريح `<!DOCTYPE` أو `<!ENTITY` محظور عند الإزاحة `pos` لمنع `XXE`/`Billion-Laughs` وفساد التأطير.
     ForbiddenDoctypeOrEntity { pos: usize },

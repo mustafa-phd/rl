@@ -37,6 +37,7 @@ pub struct Frame<'a> {
 
 /// أخطاء التحليل والترميز للإطارات الثنائية دون أي `panic!`.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ParseError {
     #[error("truncated binary frame")]
     Truncated,
@@ -272,6 +273,7 @@ impl From<Frame<'_>> for OwnedFrame {
 
 /// أخطاء فك التجميع التراكمي للإطارات عبر التدفّقات المجزَّأة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     #[error("incremental decoder buffer exceeded configured capacity limit")]
     BufferOverflow,

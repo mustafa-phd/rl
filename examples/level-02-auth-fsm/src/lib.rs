@@ -8,9 +8,7 @@
 //! - آلة حالة حوادث أمنية ديناميكية بـ `enum` وقت التشغيل ([`incident`]) للمقارنة المعمارية مع `Typestate`.
 //!
 //! # استحالة استدعاء عمليات المصادقة على جلسة غير مصادَقة
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0599
+//! ```compile_fail,E0599
 //! use level_02_auth_fsm::{AuditLog, Session, TaskId, TaskIndex, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
@@ -26,9 +24,7 @@
 //! ```
 //!
 //! # استحالة إعادة استخدام جلسة بعد إلغائها (`Revoked`)
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0599
+//! ```compile_fail,E0599
 //! use level_02_auth_fsm::{AuditLog, AuthStore, Role, Session, TaskId, TaskIndex, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
@@ -48,9 +44,7 @@
 //! ```
 //!
 //! # استحالة تزوير الصلاحية في `Session::new` (لا تقبل `Role` من المستدعي أصلًا)
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0061
+//! ```compile_fail,E0061
 //! use level_02_auth_fsm::{AuditLog, Role, Session, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
@@ -63,9 +57,7 @@
 //! ```
 //!
 //! # حماية `Newtype` ضد خلط `UserId` مع `TaskId`
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0308
+//! ```compile_fail,E0308
 //! use level_02_auth_fsm::{TaskIndex, TaskRepository, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
@@ -78,9 +70,7 @@
 //! ```
 //!
 //! # تحصين حدود الرؤية: استحالة تزوير `Session<Authenticated>` مباشرةً من خارج الحزمة
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0451
+//! ```compile_fail,E0451
 //! use std::marker::PhantomData;
 //! use level_02_auth_fsm::{Authenticated, Role, Session, UserId};
 //!
@@ -98,9 +88,7 @@
 //! ```
 //!
 //! # تحصين السمة المختومة (`Sealed Trait`): استحالة اختراع حالة جلسة خارجية
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0277
+//! ```compile_fail,E0277
 //! use level_02_auth_fsm::SessionState;
 //!
 //! struct ForgedAdminState;
@@ -111,9 +99,7 @@
 //! ```
 //!
 //! # تحصين `Task` ("حلّل ولا تتحقق فقط"): استحالة بناء مهمة بحقول خاصة لتجاوز ثوابت `Task::new`
-//! <!-- verify: uncoded-compile-fail -->
-//! ```compile_fail
-//! // Expected compiler error: E0451
+//! ```compile_fail,E0451
 //! use std::collections::BTreeSet;
 //! use level_02_auth_fsm::{Task, TaskId, TaskStatus, UserId};
 //!

@@ -120,6 +120,7 @@ impl Default for GrpcWebDecodeLimits {
 
 /// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من سياسة `CORS` بصفر تخصيصات كومة (`Copy`).
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GrpcWebError {
     #[error("truncated gRPC-Web frame header (expected 5 bytes)")]
     TruncatedHeader,
