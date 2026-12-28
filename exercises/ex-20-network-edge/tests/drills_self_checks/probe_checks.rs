@@ -87,8 +87,7 @@ fn assert_typestate_drill_probes(
     p_seal: ProbeSpec,
     field_private: &str,
     field_public: &str,
-    sealed_trait_decl: &str,
-    unsealed_trait_decl: &str,
+    stage_trait: &str,
     state_a: &str,
     state_b: &str,
 ) {
@@ -117,9 +116,11 @@ fn assert_typestate_drill_probes(
         "{tag} public wrapper fields must fail E0451 probe"
     );
 
+    let sealed_trait_decl = format!("pub trait {stage_trait}: sealed::Sealed {{}}");
+    let unsealed_trait_decl = format!("pub trait {stage_trait} {{}}");
     let bad_seal = stub
         .replace("    mod sealed { pub trait Sealed {} }\n", "")
-        .replace(sealed_trait_decl, unsealed_trait_decl)
+        .replace(&sealed_trait_decl, &unsealed_trait_decl)
         .replace(&format!("    impl sealed::Sealed for {state_a} {{}}\n"), "")
         .replace(&format!("    impl sealed::Sealed for {state_b} {{}}\n"), "");
     assert!(
@@ -179,8 +180,7 @@ fn assert_drill02_probes() {
         ("E0277", "Sealed", DRILL02_SEALED_TRAIT_PROBE, "d02 E0277"),
         "{ asn: u32, prefix_len: u8, _stage: PhantomData<fn() -> S> }",
         "{ pub asn: u32, pub prefix_len: u8, pub _stage: PhantomData<fn() -> S> }",
-        "pub trait RouteStage: sealed::Sealed {}",
-        "pub trait RouteStage {}",
+        "RouteStage",
         "Unverified",
         "RoaVerified",
     );
@@ -236,8 +236,7 @@ fn assert_drill03_probes() {
         ("E0277", "Sealed", DRILL03_SEALED_TRAIT_PROBE, "d03 E0277"),
         "{ stream_id: u64, _stage: PhantomData<fn() -> S> }",
         "{ pub stream_id: u64, pub _stage: PhantomData<fn() -> S> }",
-        "pub trait RequestStage: sealed::Sealed {}",
-        "pub trait RequestStage {}",
+        "RequestStage",
         "Unchecked",
         "ReplayChecked",
     );
@@ -288,8 +287,7 @@ fn assert_drill04_probes() {
         ("E0277", "Sealed", DRILL04_SEALED_TRAIT_PROBE, "d04 E0277"),
         "{ peer_id: u32, _stage: PhantomData<fn() -> S> }",
         "{ pub peer_id: u32, pub _stage: PhantomData<fn() -> S> }",
-        "pub trait SessionStage: sealed::Sealed {}",
-        "pub trait SessionStage {}",
+        "SessionStage",
         "Unauthenticated",
         "Authenticated",
     );
@@ -340,8 +338,7 @@ fn assert_drill05_probes() {
         ("E0277", "Sealed", DRILL05_SEALED_TRAIT_PROBE, "d05 E0277"),
         "{ app_id: u32, _stage: PhantomData<fn() -> S> }",
         "{ pub app_id: u32, pub _stage: PhantomData<fn() -> S> }",
-        "pub trait AccessStage: sealed::Sealed {}",
-        "pub trait AccessStage {}",
+        "AccessStage",
         "Unverified",
         "Verified",
     );
@@ -397,8 +394,7 @@ fn assert_drill06_probes() {
         ("E0277", "Sealed", DRILL06_SEALED_TRAIT_PROBE, "d06 E0277"),
         "{ object_id: u64, _stage: PhantomData<fn() -> S> }",
         "{ pub object_id: u64, pub _stage: PhantomData<fn() -> S> }",
-        "pub trait SignStage: sealed::Sealed {}",
-        "pub trait SignStage {}",
+        "SignStage",
         "Unsigned",
         "Authorized",
     );

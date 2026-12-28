@@ -363,23 +363,25 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust,lib
 mod sealed { pub trait S {} }
-#[derive(Debug, PartialEq, Eq)]
 pub enum Role {
     Member,
     Admin,
 }
-#[derive(Debug)] pub struct ActorContext(#[allow(dead_code)] u64, #[allow(dead_code)] Role);
-#[derive(Debug)] pub struct Issuer(#[allow(dead_code)] ());
+pub struct ActorContext(#[allow(dead_code)] Role);
+pub struct Issuer(#[allow(dead_code)] ());
 pub const ISSUER: Issuer = Issuer(());
 impl sealed::S for Issuer {}
 pub trait SessionVerifier: sealed::S {
-    fn verify(&self, t: &str) -> Option<ActorContext>;
+  fn verify(&self, t: &str) -> Option<ActorContext> {
+    (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(ActorContext)
+  }
 }
+impl SessionVerifier for Issuer {}
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S`، بينما يُتيح الثابت `ISSUER` للمستدعي الخارجي استخدام `Issuer` دون القدرة على تزوير حقله الخاص أو بناء `ActorContext`.
-2. يحدّد عقد `SessionVerifier::verify` استخلاص `ActorContext` من الرمز وحده دون قبول أي معرّف أو دور خام من المستدعي.
+2. ينفّذ `Issuer` سمة `SessionVerifier` لاستخلاص `ActorContext` بدور `Role::Admin` أو `Role::Member` للرموز المسجّلة فقط ورفض غيرها بـ `None`.
 
 ثم نوفّر الباني المختوم `Issuer::from_store()` مع `verify(&self, t)` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
 
@@ -405,29 +407,29 @@ impl Issuer {
 1. يبني `Issuer::from_store()` المُصدِر المختوم مع إبقاء حقول `ActorContext(u64, Role)` و`Issuer(())` خاصة فلا يمكن تزوير فاعل أو مُصدِر من خارج الوحدة.
 2. يستخلص `Issuer::verify(&self, t)` معرّف المستخدم وتعداد `Role::{Member, Admin}` من الرمز المسجّل وحده (`"adm"` أو `"mem"`) ويرفض أي رمز مجهول بـ `None`.
 
-ثم تفحص `can_read` داخل `mod authz` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.role == Some(Role::Admin)` فوق الحقول المسمّاة في `ActorContext`:
+ثم تُصدر `authz::verify` كائن `ActorContext` المختوم من الرمز وحده، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
 
 ```rust,lib
 pub mod authz {
-    #[derive(PartialEq, Eq)] pub enum Role { Admin }
-    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
-        Public,
-        OwnerOrAdmin,
-        AdminOnly,
-    }
-    pub struct ActorContext {
-        uid: u64,
-        role: Option<Role>,
-    }
-    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
-        p.is_some_and(|f| a.role == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.uid == o)
-    }
+  #[derive(PartialEq, Eq)] pub enum Role { Admin }
+  #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
+    Public,
+    OwnerOrAdmin,
+    AdminOnly,
+  }
+  pub struct ActorContext((u64, Option<Role>));
+  pub fn verify(t: &str) -> Option<ActorContext> {
+    (t=="adm").then_some((1,Some(Role::Admin))).or((t=="mem").then_some((9,None))).map(ActorContext)
+  }
+  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
+    p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.0.0 == o)
+  }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod authz` الحقول المسمّاة داخل `ActorContext` (`uid`, `role`) مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}`.
-2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.role == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.uid == o` مع `OwnerOrAdmin`.
+1. يُغلق `mod authz` بناء `ActorContext` خلف `authz::verify(t)` مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}` فلا يمكن تزويره من الخارج.
+2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.0.1 == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.0.0 == o` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 

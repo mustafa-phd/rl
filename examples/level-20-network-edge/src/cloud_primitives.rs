@@ -2,7 +2,7 @@
 //! وتخزين الكائنات (`S3 Object Storage` + توقيع `SigV4` المسبق).
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
@@ -115,7 +115,8 @@ pub struct EdgeQueue {
     next_id: u64,
     next_lease_token: u64,
     ack_seq: u64,
-    ready: Vec<QueueMessage>,
+    messages: HashMap<u64, QueueMessage>,
+    order: VecDeque<u64>,
     dlq: VecDeque<QueueMessage>,
     acked_keys: BoundedTtlStore<String, ()>,
 }
@@ -146,7 +147,8 @@ impl EdgeQueue {
             next_id: 1,
             next_lease_token: 0,
             ack_seq: 0,
-            ready: Vec::new(),
+            messages: HashMap::new(),
+            order: VecDeque::new(),
             dlq: VecDeque::new(),
             acked_keys: BoundedTtlStore::new(max_acked_keys.max(1), OverflowPolicy::EvictSoonest),
         }
@@ -168,8 +170,8 @@ impl EdgeQueue {
     ) -> Result<Option<u64>, CloudPrimitivesError> {
         if self.acked_keys.get(idempotency_key).is_some()
             || self
-                .ready
-                .iter()
+                .messages
+                .values()
                 .any(|m| m.idempotency_key == idempotency_key)
             || self
                 .dlq
@@ -178,47 +180,75 @@ impl EdgeQueue {
         {
             return Ok(None);
         }
-        if self.ready.len() >= self.capacity {
+        if self.messages.len() >= self.capacity {
             return Err(CloudPrimitivesError::QueueFull {
                 capacity: self.capacity,
             });
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.ready.push(QueueMessage {
+        self.messages.insert(
             id,
-            idempotency_key: idempotency_key.to_string(),
-            payload,
-            attempts: 0,
-            visible_at: now,
-            lease_token: 0,
-        });
+            QueueMessage {
+                id,
+                idempotency_key: idempotency_key.to_string(),
+                payload,
+                attempts: 0,
+                visible_at: now,
+                lease_token: 0,
+            },
+        );
+        self.order.push_back(id);
         Ok(Some(id))
+    }
+
+    fn validate_lease(&self, msg_id: u64, tok: u64, now: u64) -> Result<(), CloudPrimitivesError> {
+        let ok = self.messages.get(&msg_id).is_some_and(|m| {
+            m.attempts > 0 && tok != 0 && m.lease_token == tok && now < m.visible_at
+        });
+        ok.then_some(())
+            .ok_or(CloudPrimitivesError::InvalidLease { msg_id })
+    }
+
+    fn advance_or_pop(&mut self, idx: &mut usize) {
+        if *idx == 0 {
+            let _ = self.order.pop_front();
+        } else {
+            *idx += 1;
+        }
     }
 
     /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
     pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
+        let mut leased_id = None;
         let mut idx = 0;
-        let leased_idx = loop {
-            if idx >= self.ready.len() {
-                return None;
-            }
-            if self.ready[idx].visible_at <= now {
-                if self.ready[idx].attempts >= self.max_attempts {
-                    let poison = self.ready.remove(idx);
-                    self.push_dlq(poison);
-                    continue;
+        while idx < self.order.len() {
+            let id = self.order[idx];
+            match self.messages.get(&id) {
+                None => self.advance_or_pop(&mut idx),
+                Some(msg) if msg.visible_at > now => idx += 1,
+                Some(msg) if msg.attempts >= self.max_attempts => {
+                    if let Some(poison) = self.messages.remove(&id) {
+                        self.push_dlq(poison);
+                    }
+                    self.advance_or_pop(&mut idx);
                 }
-                self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
-                let msg = &mut self.ready[idx];
-                msg.attempts += 1;
-                msg.lease_token = self.next_lease_token;
-                msg.visible_at = now.saturating_add(self.visibility_timeout);
-                break idx;
+                Some(_) => {
+                    self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
+                    if let Some(msg) = self.messages.get_mut(&id) {
+                        msg.attempts += 1;
+                        msg.lease_token = self.next_lease_token;
+                        msg.visible_at = now.saturating_add(self.visibility_timeout);
+                    }
+                    leased_id = Some(id);
+                    break;
+                }
             }
-            idx += 1;
-        };
-        self.ready.get(leased_idx)
+        }
+        if self.order.len() > self.capacity.saturating_mul(2) {
+            self.order.retain(|id| self.messages.contains_key(id));
+        }
+        leased_id.and_then(|id| self.messages.get(&id))
     }
 
     /// يُقرّ معالجة رسالة فقط إذا كان الإيجار نشطًا، ورمز الإيجار مطابقًا، ولم تنتهِ مهلة الظهور.
@@ -228,18 +258,11 @@ impl EdgeQueue {
         lease_token: u64,
         now: u64,
     ) -> Result<(), CloudPrimitivesError> {
-        let Some(pos) = self.ready.iter().position(|m| m.id == msg_id) else {
-            return Err(CloudPrimitivesError::InvalidLease { msg_id });
-        };
-        let m = &self.ready[pos];
-        if m.attempts == 0
-            || lease_token == 0
-            || m.lease_token != lease_token
-            || now >= m.visible_at
-        {
-            return Err(CloudPrimitivesError::InvalidLease { msg_id });
-        }
-        let msg = self.ready.remove(pos);
+        self.validate_lease(msg_id, lease_token, now)?;
+        let msg = self
+            .messages
+            .remove(&msg_id)
+            .ok_or(CloudPrimitivesError::InvalidLease { msg_id })?;
         self.ack_seq = self.ack_seq.saturating_add(1);
         let _ = self
             .acked_keys
@@ -254,24 +277,18 @@ impl EdgeQueue {
         lease_token: u64,
         now: u64,
     ) -> Result<bool, CloudPrimitivesError> {
-        let Some(pos) = self.ready.iter().position(|m| m.id == msg_id) else {
+        self.validate_lease(msg_id, lease_token, now)?;
+        let Some(m) = self.messages.get_mut(&msg_id) else {
             return Err(CloudPrimitivesError::InvalidLease { msg_id });
         };
-        let m = &self.ready[pos];
-        if m.attempts == 0
-            || lease_token == 0
-            || m.lease_token != lease_token
-            || now >= m.visible_at
-        {
-            return Err(CloudPrimitivesError::InvalidLease { msg_id });
-        }
-        if self.ready[pos].attempts >= self.max_attempts {
-            let poison = self.ready.remove(pos);
-            self.push_dlq(poison);
+        if m.attempts >= self.max_attempts {
+            if let Some(poison) = self.messages.remove(&msg_id) {
+                self.push_dlq(poison);
+            }
             return Ok(true);
         }
-        self.ready[pos].visible_at = now;
-        self.ready[pos].lease_token = 0;
+        m.visible_at = now;
+        m.lease_token = 0;
         Ok(false)
     }
 
@@ -464,7 +481,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[derive(Debug, Clone)]
 struct S3ObjectBucketEntry {
     key: Arc<str>,
-    versions: Vec<S3ObjectVersion>,
+    versions: VecDeque<S3ObjectVersion>,
 }
 
 #[derive(Debug, Clone)]
@@ -569,7 +586,7 @@ impl S3BucketStore {
     }
 
     pub fn latest_version(&self, key: &str) -> Option<&S3ObjectVersion> {
-        self.objects.get(key).and_then(|e| e.versions.last())
+        self.objects.get(key).and_then(|e| e.versions.back())
     }
 }
 

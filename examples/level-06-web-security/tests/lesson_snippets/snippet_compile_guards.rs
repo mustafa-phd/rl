@@ -322,7 +322,9 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
             .unwrap();
     let b6_01c = extract_l06_rust_block(&l6_01c, "fn rot(");
     assert!(
-        b6_01c.contains("is_cookie_part(sel)") && b6_01c.contains("hash_one("),
+        (b6_01c.contains("is_cookie_part(sel)")
+            || b6_01c.contains("p.iter().all(|s| is_cookie_part(s))"))
+            && b6_01c.contains("hash_one("),
         "Lesson 6.1c rot must enforce is_cookie_part and hash internally"
     );
     assert!(

@@ -1,7 +1,8 @@
 //! وحدة الدرس 20.1: عنونة `IPv4`/`IPv6`، `CIDR`، `ARP`/`NDP`، `ICMP`/`ICMPv6`،
 //! عقود `DHCP`/`DHCPv6`، ومحرّك ترجمة `NAT`/`PAT`/`CGNAT` (RFC 6598 / RFC 4787).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use thiserror::Error;
@@ -412,18 +413,70 @@ impl DhcpLease {
     }
 }
 
+#[derive(Debug)]
+struct LeaseEntry {
+    lease: DhcpLease,
+    generation: u64,
+}
+
 /// جدول عقود `DHCP`/`DHCPv6` يضمن عدم تعارض العناوين ويدير التجديد وانتهاء الصلاحية.
 #[derive(Debug)]
 pub struct DhcpLeaseTable {
-    pool: Vec<IpAddr>,
-    leases_by_client: HashMap<Arc<str>, DhcpLease>,
+    free_ips: VecDeque<IpAddr>,
+    leases_by_client: HashMap<Arc<str>, LeaseEntry>,
+    expiry_heap: BinaryHeap<Reverse<(u64, u64, Arc<str>)>>,
+    next_gen: u64,
 }
 
 impl DhcpLeaseTable {
     pub fn new(pool: Vec<IpAddr>) -> Self {
+        let mut seen = HashSet::with_capacity(pool.len());
+        let mut free_ips = VecDeque::with_capacity(pool.len());
+        for ip in pool {
+            if seen.insert(ip) {
+                free_ips.push_back(ip);
+            }
+        }
         Self {
-            pool,
+            free_ips,
             leases_by_client: HashMap::new(),
+            expiry_heap: BinaryHeap::new(),
+            next_gen: 0,
+        }
+    }
+
+    fn evict_expired(&mut self, now_secs: u64) {
+        while let Some(Reverse((expires_at, generation, _))) = self.expiry_heap.peek() {
+            if *expires_at > now_secs {
+                break;
+            }
+            let generation = *generation;
+            let Some(Reverse((_, _, client_id))) = self.expiry_heap.pop() else {
+                break;
+            };
+            let is_current = self
+                .leases_by_client
+                .get(&client_id)
+                .is_some_and(|entry| entry.generation == generation);
+            if is_current && let Some(removed) = self.leases_by_client.remove(&client_id) {
+                self.free_ips.push_back(removed.lease.ip);
+            }
+        }
+    }
+
+    fn compact_expiry_heap(&mut self) {
+        let bound = self
+            .leases_by_client
+            .len()
+            .saturating_add(self.free_ips.len())
+            .max(1)
+            .saturating_mul(4);
+        if self.expiry_heap.len() > bound {
+            self.expiry_heap.retain(|Reverse((_, g, cid))| {
+                self.leases_by_client
+                    .get(cid)
+                    .is_some_and(|entry| entry.generation == *g)
+            });
         }
     }
 
@@ -434,19 +487,27 @@ impl DhcpLeaseTable {
         now_secs: u64,
         lease_secs: u64,
     ) -> Result<DhcpLease, IpLinkError> {
-        self.leases_by_client.retain(|_, l| now_secs < l.expires_at);
+        self.evict_expired(now_secs);
         let expires_at = now_secs.saturating_add(lease_secs);
         if let Some(existing) = self.leases_by_client.get_mut(client_id) {
-            existing.expires_at = expires_at;
-            existing.mode = mode;
-            return Ok(existing.share());
+            self.next_gen = self.next_gen.wrapping_add(1);
+            let generation = self.next_gen;
+            existing.lease.expires_at = expires_at;
+            existing.lease.mode = mode;
+            existing.generation = generation;
+            let out = existing.lease.share();
+            let heap_id = Arc::clone(&existing.lease.client_id);
+            self.expiry_heap
+                .push(Reverse((expires_at, generation, heap_id)));
+            self.compact_expiry_heap();
+            return Ok(out);
         }
         let chosen = self
-            .pool
-            .iter()
-            .copied()
-            .find(|cand| !self.leases_by_client.values().any(|l| l.ip == *cand))
+            .free_ips
+            .pop_front()
             .ok_or(IpLinkError::DhcpPoolExhausted)?;
+        self.next_gen = self.next_gen.wrapping_add(1);
+        let generation = self.next_gen;
         let shared_id: Arc<str> = Arc::from(client_id);
         let lease = DhcpLease {
             client_id: Arc::clone(&shared_id),
@@ -455,17 +516,27 @@ impl DhcpLeaseTable {
             expires_at,
         };
         let out = lease.share();
-        self.leases_by_client.insert(shared_id, lease);
+        let heap_id = Arc::clone(&shared_id);
+        self.leases_by_client
+            .insert(shared_id, LeaseEntry { lease, generation });
+        self.expiry_heap
+            .push(Reverse((expires_at, generation, heap_id)));
+        self.compact_expiry_heap();
         Ok(out)
     }
 
     pub fn release(&mut self, client_id: &str) -> bool {
-        self.leases_by_client.remove(client_id).is_some()
+        if let Some(removed) = self.leases_by_client.remove(client_id) {
+            self.free_ips.push_back(removed.lease.ip);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn active_lease(&self, client_id: &str, now_secs: u64) -> Option<&DhcpLease> {
-        let lease = self.leases_by_client.get(client_id)?;
-        (now_secs < lease.expires_at).then_some(lease)
+        let entry = self.leases_by_client.get(client_id)?;
+        (now_secs < entry.lease.expires_at).then_some(&entry.lease)
     }
 }
 

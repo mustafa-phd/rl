@@ -5,7 +5,6 @@
 mod metadata;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -256,70 +255,28 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-struct TempFileState {
-    path: Option<PathBuf>,
-    cancelled: bool,
-}
-
 /// RAII cleanup guard that removes an uncommitted temporary file on `Drop`
 /// (including async task cancellation) unless disarmed after atomic rename.
 struct TempFileGuard {
-    state: Arc<Mutex<TempFileState>>,
+    path: Option<PathBuf>,
 }
 
 impl TempFileGuard {
     fn new(path: PathBuf) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(TempFileState {
-                path: Some(path),
-                cancelled: false,
-            })),
-        }
-    }
-
-    fn shared_state(&self) -> Arc<Mutex<TempFileState>> {
-        Arc::clone(&self.state)
+        Self { path: Some(path) }
     }
 
     fn disarm(&mut self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.path = None;
+        self.path = None;
     }
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cancelled = true;
-        if let Some(path) = guard.path.take() {
+        if let Some(path) = self.path.take() {
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-fn create_exclusive_temp_file(
-    tmp_path: &Path,
-    state: &Mutex<TempFileState>,
-) -> std::io::Result<std::fs::File> {
-    let guard = state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.cancelled {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Interrupted,
-            "media save cancelled before temp file creation",
-        ));
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tmp_path)
 }
 
 /// Isolated on-disk media storage that never constructs paths from user-supplied filenames.
@@ -351,16 +308,18 @@ impl MediaStorage {
         let path = self.resolve_safe_path(prepared.storage_key())?;
         let tmp_path = self.unique_temp_path(prepared.storage_key())?;
 
-        let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
         let open_path = tmp_path.clone();
-        let state = tmp_guard.shared_state();
-        let std_file =
-            tokio::task::spawn_blocking(move || create_exclusive_temp_file(&open_path, &state))
-                .await
-                .map_err(|err| {
-                    CmsError::Internal(format!("media temp-file task failed: {err}"))
-                })??;
-        let mut file = tokio::fs::File::from_std(std_file);
+        let (mut file, mut tmp_guard) = tokio::spawn(async move {
+            let guard = TempFileGuard::new(open_path.clone());
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&open_path)
+                .await?;
+            Ok::<_, std::io::Error>((file, guard))
+        })
+        .await
+        .map_err(|err| CmsError::Internal(format!("temp file open task failed: {err}")))??;
 
         file.write_all(prepared.cleaned_bytes()).await?;
         file.flush().await?;
