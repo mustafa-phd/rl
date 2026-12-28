@@ -202,3 +202,62 @@ pub fn violations(cond: bool, opt: Option<u8>) -> Result<u8, &'static str> {
         "ok_attrs must have zero anti-golfing findings, got: {findings:?}"
     );
 }
+
+#[test]
+fn anti_golfing_catches_jump_if_else_and_bool_then_unit_and_discard_local() {
+    let src = r#"
+pub fn idiomatic_ok(cond: bool) -> Option<u8> {
+    let v = if cond { 1 } else { 2 };
+    let kept = cond.then(|| v);
+    kept
+}
+
+pub fn golfed_jumps(cond: bool) -> i32 {
+    if cond { return 1 } else { return 2 }
+}
+
+pub fn golfed_loop_jumps(cond: bool) {
+    loop {
+        if cond { break } else { continue }
+    }
+}
+
+pub fn golfed_then_unit(cond: bool) -> Option<()> {
+    cond.then(|| ())
+}
+
+pub fn golfed_ufcs_then_unit(cond: bool) -> Option<()> {
+    bool::then(cond, || ())
+}
+
+pub fn golfed_discard_then(cond: bool) {
+    let _ = cond.then(|| 1u8);
+}
+
+pub fn golfed_discard_ufcs_then(cond: bool) {
+    let _ = bool::then(cond, || 1u8);
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("parse");
+    let findings = audit_anti_golfing(&parsed);
+    assert!(
+        !findings.iter().any(|f| f.item_name == "idiomatic_ok"),
+        "idiomatic single-line value if/else and non-unit then must pass, got: {findings:?}"
+    );
+    let expected = [
+        ("golfed_jumps", "anti_golfing_compressed_if_else"),
+        ("golfed_loop_jumps", "anti_golfing_compressed_if_else"),
+        ("golfed_then_unit", "anti_golfing_then_some_guard"),
+        ("golfed_ufcs_then_unit", "anti_golfing_then_some_guard"),
+        ("golfed_discard_then", "anti_golfing_then_stmt"),
+        ("golfed_discard_ufcs_then", "anti_golfing_then_stmt"),
+    ];
+    for (item, kind) in expected {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.item_name == item && f.kind == kind),
+            "expected `{item}` to trigger `{kind}`, got: {findings:?}"
+        );
+    }
+}

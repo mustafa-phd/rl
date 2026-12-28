@@ -10,6 +10,7 @@
 
 mod event_rules;
 mod predicates;
+mod then_guards;
 
 use std::collections::HashSet;
 
@@ -20,10 +21,10 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::shared::last_type_ident;
 use predicates::{
-    ItemName, block_is_single_line, find_inline_outer_attr_line, is_single_char_err_method_call,
-    is_single_line_bool_let_else, is_single_line_for_loop, is_single_line_while_loop,
-    is_then_some_guard_chain, is_tuple_literal_packing_local, item_decl_line_and_name,
-    lines_are_single_line,
+    ItemName, block_is_single_line, find_inline_outer_attr_line, is_discard_bool_then_local,
+    is_single_char_err_method_call, is_single_line_bool_let_else, is_single_line_for_loop,
+    is_single_line_while_loop, is_then_some_guard_chain, is_tuple_literal_packing_local,
+    item_decl_line_and_name, lines_are_single_line,
 };
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 
@@ -305,6 +306,14 @@ impl AntiGolfingCollector {
                         local.let_token.span.start().line,
                         item_name,
                         "anti-golfing lint: tuple-literal `let` binding packs multiple declarations on one line; split into separate `let` statements".to_owned(),
+                    );
+                }
+                if let Some(line) = is_discard_bool_then_local(local) {
+                    self.push(
+                        "anti_golfing_then_stmt",
+                        line,
+                        item_name,
+                        "anti-golfing lint: `let _ = cond.then(|| ...);` abuses option combinators for side effects; use an explicit `if` statement instead".to_owned(),
                     );
                 }
             }

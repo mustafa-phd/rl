@@ -157,7 +157,7 @@ pub(super) fn is_destructuring_tuple_golf(ea: &syn::ExprAssign) -> bool {
     false
 }
 
-fn unwrap_pat_wrappers(mut pat: &Pat) -> &Pat {
+pub(super) fn unwrap_pat_wrappers(mut pat: &Pat) -> &Pat {
     loop {
         match pat {
             Pat::Paren(p) => pat = &p.pat,
@@ -199,60 +199,10 @@ pub(super) fn is_single_line_bool_let_else(local: &syn::Local) -> bool {
     local_single || diverge_single
 }
 
-fn expr_is_unit(expr: &Expr) -> bool {
-    matches!(
-        unwrap_expr_parens_groups(expr),
-        Expr::Tuple(t) if t.elems.is_empty()
-    )
-}
-
-fn expr_is_negated_bool(expr: &Expr) -> bool {
-    matches!(
-        unwrap_expr_parens_groups(expr),
-        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_))
-    )
-}
-
-/// Rule B: `.then_some(())` guard chains and negated-receiver `(!(...)).then_some(...)` guards.
-pub(super) fn is_then_some_guard_chain(mc: &syn::ExprMethodCall) -> bool {
-    if !ident_eq_raw(&mc.method, "then_some") {
-        return false;
-    }
-    let has_unit_arg = mc.args.len() == 1 && expr_is_unit(&mc.args[0]);
-    has_unit_arg || expr_is_negated_bool(&mc.receiver)
-}
-
-/// Statement-position side-effect `cond.then(|| ...);` or `bool::then(cond, || ...);`.
-pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::MethodCall(mc) => {
-            if !ident_eq_raw(&mc.method, "then") || mc.args.len() != 1 {
-                return None;
-            }
-            matches!(unwrap_expr_parens_groups(&mc.args[0]), Expr::Closure(_))
-                .then(|| mc.method.span().start().line)
-        }
-        Expr::Call(ec) if ec.args.len() == 2 => {
-            let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
-                return None;
-            };
-            let last = ep.path.segments.last()?;
-            if !ident_eq_raw(&last.ident, "then") {
-                return None;
-            }
-            let is_bool_receiver = ep.qself.as_ref().is_some_and(|qs| {
-                matches!(
-                    ex_ast_core::shared::unwrap_type_parens_groups(&qs.ty),
-                    syn::Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("bool")
-                )
-            }) || (ep.path.segments.len() >= 2
-                && ident_eq_raw(&ep.path.segments[ep.path.segments.len() - 2].ident, "bool"));
-            (is_bool_receiver && matches!(unwrap_expr_parens_groups(&ec.args[1]), Expr::Closure(_)))
-                .then(|| last.ident.span().start().line)
-        }
-        _ => None,
-    }
-}
+pub(super) use super::then_guards::{
+    is_bool_then_unit_call, is_discard_bool_then_local, is_statement_bool_then,
+    is_then_some_guard_chain,
+};
 
 fn expr_is_single_char_str_lit(expr: &Expr) -> bool {
     match unwrap_expr_parens_groups(expr) {

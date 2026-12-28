@@ -1,134 +1,27 @@
 //! تدقيق بوابات `unsafe fn` الآمنة مع اجتياز `impl Trait` و`dyn Trait` وفك الأسماء المستعارة المحلية
 //! وحقول البنى المغلّفة وماكروهات `impl`/`trait` وتخطّي شيفرة `#[cfg(any())]` الميتة.
 
+mod stacks;
+
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
+use self::stacks::{ActiveMacroStack, EnclosingGenerics};
 use crate::ast::cfg::{attrs_is_false_in_prod, attrs_is_test_only};
 use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use crate::security::pointer::TypeCapabilityScanner;
-use crate::shared::{LocalTypeResolver, StackIdentBuf};
+use crate::shared::LocalTypeResolver;
 
 use super::SafetyAuditFinding;
 
 /// علامة تعريفية ثابتة داخل وصف المخالفة لتمييز بوابات `unsafe fn` الآمنة.
 pub const SAFE_UNSAFE_FN_TRAMPOLINE_TAG: &str = "[safe-unsafe-fn-trampoline]";
 
-const INLINE_GENERICS_CAP: usize = 8;
-
-struct EnclosingGenerics<'a> {
-    inline: [Option<&'a syn::Generics>; INLINE_GENERICS_CAP],
-    len: usize,
-    overflow: Vec<&'a syn::Generics>,
-}
-
-impl<'a> EnclosingGenerics<'a> {
-    const fn new() -> Self {
-        Self {
-            inline: [None; INLINE_GENERICS_CAP],
-            len: 0,
-            overflow: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, g: &'a syn::Generics) {
-        if self.len < INLINE_GENERICS_CAP {
-            self.inline[self.len] = Some(g);
-        } else {
-            self.overflow.push(g);
-        }
-        self.len += 1;
-    }
-
-    fn pop(&mut self) {
-        if self.len == 0 {
-            return;
-        }
-        self.len -= 1;
-        if self.len < INLINE_GENERICS_CAP {
-            self.inline[self.len] = None;
-        } else {
-            self.overflow.pop();
-        }
-    }
-
-    fn any(&self, mut pred: impl FnMut(&syn::Generics) -> bool) -> bool {
-        let inline_len = self.len.min(INLINE_GENERICS_CAP);
-        for g in self.inline[..inline_len].iter().flatten() {
-            if pred(g) {
-                return true;
-            }
-        }
-        self.overflow.iter().any(|g| pred(g))
-    }
-
-    fn reborrow<'b>(&'b self) -> EnclosingGenerics<'b> {
-        let mut out = EnclosingGenerics::new();
-        let inline_len = self.len.min(INLINE_GENERICS_CAP);
-        for g in self.inline[..inline_len].iter().flatten() {
-            out.push(g);
-        }
-        for g in &self.overflow {
-            out.push(g);
-        }
-        out
-    }
-}
-
-struct ActiveMacroStack {
-    slots: [StackIdentBuf; MAX_MACRO_RECURSION_DEPTH],
-    len: usize,
-    overflow: Vec<String>,
-}
-
-impl ActiveMacroStack {
-    const fn new() -> Self {
-        Self {
-            slots: [StackIdentBuf::empty(); MAX_MACRO_RECURSION_DEPTH],
-            len: 0,
-            overflow: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, ident: &syn::Ident) -> bool {
-        let buf = StackIdentBuf::format_ident(ident);
-        if let Some(name) = buf.as_stripped_str() {
-            for slot in &self.slots[..self.len] {
-                if slot.as_stripped_str() == Some(name) {
-                    return false;
-                }
-            }
-            if self.len >= MAX_MACRO_RECURSION_DEPTH {
-                return false;
-            }
-            self.slots[self.len] = buf;
-            self.len += 1;
-            true
-        } else {
-            let owned = crate::shared::strip_raw_ident(ident);
-            if self.overflow.iter().any(|s| s == &owned) {
-                return false;
-            }
-            self.overflow.push(owned);
-            true
-        }
-    }
-
-    fn pop(&mut self, ident: &syn::Ident) {
-        let buf = StackIdentBuf::format_ident(ident);
-        if buf.as_stripped_str().is_some() {
-            self.len = self.len.saturating_sub(1);
-        } else {
-            self.overflow.pop();
-        }
-    }
-}
-
 fn check_sig_for_unsafe_fn_trampoline(
     sig: &syn::Signature,
     enclosing_generics: &EnclosingGenerics<'_>,
-    enclosing_self_ty: Option<&syn::Type>,
+    impl_header_has_unsafe: bool,
     mod_path: &[String],
     resolver: &LocalTypeResolver<'_>,
     out: &mut Vec<SafetyAuditFinding>,
@@ -141,20 +34,15 @@ fn check_sig_for_unsafe_fn_trampoline(
             |bound| scanner.bound_contains_unsafe_bare_fn(bound, mod_path),
         )
     };
-    let receiver_has_unsafe = enclosing_self_ty.is_some_and(|self_ty| {
-        sig.inputs
-            .iter()
-            .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
-            && scanner.type_contains_unsafe_bare_fn(self_ty, mod_path)
-    });
     let bad = sig.unsafety.is_none()
-        && (sig.inputs.iter().any(|i| {
-            matches!(
-                i,
-                syn::FnArg::Typed(pt)
-                    if scanner.type_contains_unsafe_bare_fn(&pt.ty, mod_path)
-            )
-        }) || receiver_has_unsafe
+        && (impl_header_has_unsafe
+            || sig.inputs.iter().any(|i| {
+                matches!(
+                    i,
+                    syn::FnArg::Typed(pt)
+                        if scanner.type_contains_unsafe_bare_fn(&pt.ty, mod_path)
+                )
+            })
             || generics_have_unsafe(&sig.generics)
             || enclosing_generics.any(generics_have_unsafe));
     if bad {
@@ -255,7 +143,7 @@ fn expand_macro_for_trampolines(
 fn walk_impl_items<'a>(
     items: &'a [syn::ImplItem],
     enclosing: &mut EnclosingGenerics<'a>,
-    self_ty: &'a syn::Type,
+    impl_header_has_unsafe: bool,
     mod_path: &mut Vec<String>,
     macro_depth: usize,
     ctx: &mut TrampolineWalkCtx<'_>,
@@ -269,7 +157,7 @@ fn walk_impl_items<'a>(
                 check_sig_for_unsafe_fn_trampoline(
                     &m.sig,
                     enclosing,
-                    Some(self_ty),
+                    impl_header_has_unsafe,
                     mod_path,
                     ctx.resolver,
                     &mut ctx.out,
@@ -293,7 +181,7 @@ fn walk_impl_items<'a>(
                         walk_impl_items(
                             &parsed_impl.items,
                             &mut local_enclosing,
-                            self_ty,
+                            impl_header_has_unsafe,
                             mod_path,
                             macro_depth + 1,
                             ctx,
@@ -323,7 +211,7 @@ fn walk_trait_items<'a>(
                 check_sig_for_unsafe_fn_trampoline(
                     &m.sig,
                     enclosing,
-                    None,
+                    false,
                     mod_path,
                     ctx.resolver,
                     &mut ctx.out,
@@ -378,7 +266,7 @@ fn walk_item_for_trampolines<'a>(
             check_sig_for_unsafe_fn_trampoline(
                 &f.sig,
                 enclosing,
-                None,
+                false,
                 mod_path,
                 ctx.resolver,
                 &mut ctx.out,
@@ -386,11 +274,17 @@ fn walk_item_for_trampolines<'a>(
             walk_nested_block(&f.block, enclosing, mod_path, macro_depth, ctx);
         }
         syn::Item::Impl(imp) => {
+            let scanner = TypeCapabilityScanner::new(ctx.resolver);
+            let impl_header_has_unsafe = scanner
+                .type_contains_unsafe_bare_fn(&imp.self_ty, mod_path)
+                || imp.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
+                    scanner.path_contains_unsafe_bare_fn(trait_path, mod_path)
+                });
             enclosing.push(&imp.generics);
             walk_impl_items(
                 &imp.items,
                 enclosing,
-                &imp.self_ty,
+                impl_header_has_unsafe,
                 mod_path,
                 macro_depth,
                 ctx,

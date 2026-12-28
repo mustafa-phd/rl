@@ -68,6 +68,7 @@ impl std::fmt::Write for IdentBuf {
 #[derive(Clone)]
 pub(super) struct LocalItemEntry<'a> {
     pub(super) id: usize,
+    pub(super) mod_path: Vec<String>,
     pub(super) derives_zeroize: bool,
     pub(super) fields: Vec<Cow<'a, Type>>,
 }
@@ -81,6 +82,7 @@ pub(super) fn own_local_items(
                 k,
                 LocalItemEntry {
                     id: e.id,
+                    mod_path: e.mod_path,
                     derives_zeroize: e.derives_zeroize,
                     fields: e
                         .fields

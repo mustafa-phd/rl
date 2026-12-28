@@ -5,9 +5,9 @@ use ex_ast_core::shared::unwrap_expr_parens_groups;
 use syn::{Expr, Stmt};
 
 use super::predicates::{
-    chained_assert_condition_count, expr_is_assign_or_compound, is_compressed_if_else,
-    is_destructuring_tuple_golf, is_semicolon_packed_closure, is_single_char_err_call,
-    is_statement_bool_then, lines_are_single_line,
+    chained_assert_condition_count, expr_is_assign_or_compound, is_bool_then_unit_call,
+    is_compressed_if_else, is_destructuring_tuple_golf, is_semicolon_packed_closure,
+    is_single_char_err_call, is_statement_bool_then, lines_are_single_line,
 };
 
 pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, usize, String)> {
@@ -51,13 +51,23 @@ pub(super) fn classify_single_event(ev: AstEvent<'_>) -> Option<(&'static str, u
                 "anti-golfing lint: closure packs statements/semicolons into a single-line block; expand the closure body across multiple lines".to_owned(),
             )
         }),
-        AstEvent::ExprCall(call) => is_single_char_err_call(call).map(|line| {
-            (
-                "anti_golfing_single_char_error",
-                line,
-                "anti-golfing lint: single-character string error literal obscures diagnostics; use a descriptive error message or typed error variant".to_owned(),
-            )
-        }),
+        AstEvent::ExprCall(call) => is_single_char_err_call(call)
+            .map(|line| {
+                (
+                    "anti_golfing_single_char_error",
+                    line,
+                    "anti-golfing lint: single-character string error literal obscures diagnostics; use a descriptive error message or typed error variant".to_owned(),
+                )
+            })
+            .or_else(|| {
+                is_bool_then_unit_call(call).map(|line| {
+                    (
+                        "anti_golfing_then_some_guard",
+                        line,
+                        "anti-golfing lint: `bool::then(..., || ())` control-flow guard chain obscures branching; use an explicit multi-line `if` statement instead".to_owned(),
+                    )
+                })
+            }),
         AstEvent::ExprIf(ei) if is_compressed_if_else(ei) => Some((
             "anti_golfing_compressed_if_else",
             ei.if_token.span.start().line,

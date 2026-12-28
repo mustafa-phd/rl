@@ -4,6 +4,7 @@
 
 mod collect;
 mod expand_arg;
+mod expand_arg_path;
 mod scope;
 mod subst;
 
@@ -79,11 +80,18 @@ impl<'a> LocalTypeResolver<'a> {
     /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد.
     #[must_use]
     pub fn local_item_fields(&self, name: &str) -> Option<&[Cow<'a, Type>]> {
+        self.local_item_fields_with_mod(name)
+            .map(|(_, fields)| fields)
+    }
+
+    /// يعيد مسار الوحدة المُعرِّفة وحقول بنية أو تعداد محلي بالاسم إن وُجد.
+    #[must_use]
+    pub fn local_item_fields_with_mod(&self, name: &str) -> Option<(&[String], &[Cow<'a, Type>])> {
         let key = strip_raw_ident_str(name);
         self.struct_fields
             .get(key)
             .or_else(|| self.enum_fields.get(key))
-            .map(|e| e.fields.as_slice())
+            .map(|e| (e.mod_path.as_slice(), e.fields.as_slice()))
     }
 
     /// يفكّ سلسلة أسماء مستعارة محلية غير معامَلة (`type A = B;`) بأمان مع كشف الدورات.
@@ -177,16 +185,18 @@ impl<'a> LocalTypeResolver<'a> {
         visiting: &mut HashSet<usize>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
-        self.type_matches_resolved_in_scope(ty, &[], visiting, predicate)
+        self.type_matches_resolved_in_scope(ty, &[], visiting, &mut |inner, _, v| {
+            predicate(inner, v)
+        })
     }
 
-    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::type_matches_resolved`].
+    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::type_matches_resolved`] تمرّر `def_mod` للمحمول.
     pub fn type_matches_resolved_in_scope(
         &self,
         ty: &Type,
         mod_path: &[String],
         visiting: &mut HashSet<usize>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
+        predicate: &mut impl FnMut(&Type, &[String], &mut HashSet<usize>) -> bool,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
         if let Some((alias, def_mod, resolved)) =
@@ -201,7 +211,7 @@ impl<'a> LocalTypeResolver<'a> {
             visiting.remove(&alias);
             return ok;
         }
-        predicate(inner, visiting)
+        predicate(inner, mod_path, visiting)
     }
 
     /// يفحص نوع الذات المؤهَّلة (`<SelfTy as Trait>::Assoc`) عبر `type_matches_resolved`.
@@ -211,16 +221,16 @@ impl<'a> LocalTypeResolver<'a> {
         visiting: &mut HashSet<usize>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> bool {
-        self.qself_matches_in_scope(tp, &[], visiting, predicate)
+        self.qself_matches_in_scope(tp, &[], visiting, &mut |inner, _, v| predicate(inner, v))
     }
 
-    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::qself_matches`].
+    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::qself_matches`] تمرّر `def_mod` للمحمول.
     pub fn qself_matches_in_scope(
         &self,
         tp: &syn::TypePath,
         mod_path: &[String],
         visiting: &mut HashSet<usize>,
-        predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
+        predicate: &mut impl FnMut(&Type, &[String], &mut HashSet<usize>) -> bool,
     ) -> bool {
         tp.qself.as_ref().is_some_and(|qs| {
             self.type_matches_resolved_in_scope(&qs.ty, mod_path, visiting, predicate)
