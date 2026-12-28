@@ -357,3 +357,20 @@ fn validate_image_upload_with_limits_enforces_custom_max_pixels() {
         Err(InjectionError::ImageDimensionsExceeded)
     );
 }
+
+#[test]
+fn validate_image_upload_rejects_overflow_inducing_png_dimensions() {
+    // 65_536 * 65_536 = 2^32 (wraps to 0 if multiplied as u32)
+    let png_wrap_u32 = build_png_with_dimensions(65_536, 65_536);
+    assert_eq!(
+        validate_image_upload(&png_wrap_u32, 1024),
+        Err(InjectionError::ImageDimensionsExceeded)
+    );
+
+    // u32::MAX * u32::MAX must never overflow or bypass the 25M pixel cap
+    let png_u32_max = build_png_with_dimensions(u32::MAX, u32::MAX);
+    assert_eq!(
+        validate_image_upload(&png_u32_max, 1024),
+        Err(InjectionError::ImageDimensionsExceeded)
+    );
+}

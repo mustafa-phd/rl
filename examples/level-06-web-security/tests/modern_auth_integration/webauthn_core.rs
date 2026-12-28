@@ -363,10 +363,10 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
 }
 
 #[test]
-fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
+fn webauthn_freezes_cloned_credential_and_allows_device_bound_zero_counter() {
     let (mut verifier, rp_hash, hw_key, _, hw_zero_key) = make_verifier();
 
-    // كشف استنساخ المفتاح العتادي (signCount ثابت أو متراجع بتوقيع صالح) يجمّد المفتاح فورًا
+    // كشف استنساخ المفتاح العتادي (signCount غير صفري ثابت أو متراجع بتوقيع صالح) يجمّد المفتاح فورًا
     verifier
         .issue_challenge("ch-clone", 7, UserVerificationRequirement::Required)
         .unwrap();
@@ -409,7 +409,7 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
     );
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(10));
 
-    // مفتاح غير متزامن مع 0 -> 0 يُرفض كاشتباه استنساخ ويُجمَّد
+    // وفق مواصفة W3C WebAuthn (§7.2 خطوة 21): مفتاح DeviceBound بلا عدّاد توقيع يرسل 0 -> 0 يُقبل ولا يُجمَّد
     verifier
         .issue_challenge("ch-hw-zero", 7, UserVerificationRequirement::Required)
         .unwrap();
@@ -423,14 +423,27 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
         FLAG_UP | FLAG_UV,
         0,
     );
-    assert_eq!(
-        verifier.verify_assertion(&hw_zero.as_input()),
-        Err(WebAuthnError::ClonedAuthenticatorSuspected {
-            stored_count: 0,
-            received_count: 0,
-        })
+    assert!(verifier.verify_assertion(&hw_zero.as_input()).is_ok());
+    assert_eq!(verifier.is_credential_frozen("cred-hw-zero"), Some(false));
+    assert_eq!(verifier.stored_sign_count("cred-hw-zero"), Some(0));
+
+    // وتأكيد ثانٍ بـ 0 -> 0 للمفتاح نفسه يستمر في العمل دون تجميد المستخدم الشرعي
+    verifier
+        .issue_challenge("ch-hw-zero-2", 7, UserVerificationRequirement::Required)
+        .unwrap();
+    let hw_zero_2 = sign_assertion(
+        &hw_zero_key,
+        7,
+        "cred-hw-zero",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-hw-zero-2",
+        FLAG_UP | FLAG_UV,
+        0,
     );
-    assert_eq!(verifier.is_credential_frozen("cred-hw-zero"), Some(true));
+    assert!(verifier.verify_assertion(&hw_zero_2.as_input()).is_ok());
+    assert_eq!(verifier.is_credential_frozen("cred-hw-zero"), Some(false));
+    assert_eq!(verifier.stored_sign_count("cred-hw-zero"), Some(0));
 }
 
 #[test]

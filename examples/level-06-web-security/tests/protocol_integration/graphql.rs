@@ -506,3 +506,49 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
     assert_static_pagination_cost_rules(&policy);
     assert_runtime_variable_pagination_rules(&policy);
 }
+
+#[test]
+fn graphql_rejects_depth_31_query_when_max_depth_is_3() {
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(3)
+        .unwrap()
+        .try_with_max_aliases(16)
+        .unwrap()
+        .try_with_max_cost(10_000)
+        .unwrap();
+
+    // 1) Direct nested selections of depth 31: query { a1 { a2 { ... { a31 } ... } } }
+    let mut deep_query = String::from("query { ");
+    for i in 1..=30 {
+        deep_query.push_str(&format!("n{i} {{ "));
+    }
+    deep_query.push_str("leaf");
+    for _ in 1..=30 {
+        deep_query.push_str(" }");
+    }
+    deep_query.push_str(" }");
+
+    assert!(matches!(
+        check_graphql_budget(&deep_query, &policy),
+        Err(GraphQlGuardError::DepthExceeded { depth, max: 3 }) if depth > 3
+    ));
+    assert!(matches!(
+        validate_graphql_document(&deep_query, &policy),
+        Err(GraphQlGuardError::DepthExceeded { depth, max: 3 }) if depth > 3
+    ));
+
+    // 2) Depth 31 via aliases and chained fragments
+    let mut frag_query = String::from("query { a: root { ...F1 } } ");
+    for i in 1..=29 {
+        frag_query.push_str(&format!(
+            "fragment F{i} on Node {{ n{i} {{ ...F{} }} }} ",
+            i + 1
+        ));
+    }
+    frag_query.push_str("fragment F30 on Node { leaf }");
+
+    assert!(matches!(
+        validate_graphql_document(&frag_query, &policy),
+        Err(GraphQlGuardError::DepthExceeded { depth, max: 3 }) if depth == 31
+    ));
+}

@@ -13,7 +13,7 @@
 //! - [`modern_auth`] (الدرسان 6.1ب و 6.1ج): رموز الاسترداد المفصولة بالنطاق `ScopedToken<S>` مع سمة مغلقة
 //!   (`Sealed`) و `RecoveryService` (استهلاك أحادي ورفع `session_version`)، مدقّق `WebAuthnVerifier`
 //!   (أصل حرفي، `rpIdHash` بزمن ثابت، تحدّي لمرة واحدة، أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ
-//!   `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)، حارس `TotpReplayGuard`، مخزن `RememberMeStore`
+//!   `signCount` مع قبول `0 -> 0` للمصادِقات بلا عدّاد وفق مواصفة W3C WebAuthn)، حارس `TotpReplayGuard`، مخزن `RememberMeStore`
 //!   بنمط `selector + hashed validator` وتدوير فوري وكشف سرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
 //! - [`access`] (الدرس 6.2): عزل المستأجرين `TenantScoped<T>` ضد BOLA/IDOR، غلاف `Secret<T>`
 //!   يحجب الأسرار في `Debug`/`Display` ويصفّرها عند الإسقاط، تعقيم حقن صيغ CSV، وسقف ترقيم الصفحات.

@@ -249,6 +249,36 @@ fn oauth_mixup_guard_enforces_rfc9207_session_binding_and_single_use_state() {
             received: "https://idp-a.example.com/".into(),
         })
     );
+
+    // المطابقة حساسة لحالة الأحرف (لا تُحوَّل إلى أحرف صغيرة تلقائيًا)
+    assert_eq!(
+        OAuthMixUpGuard::verify_issuer(
+            "https://idp-a.example.com",
+            Some("https://IDP-A.example.com")
+        ),
+        Err(OAuthMixUpError::IssuerMismatch {
+            expected: "https://idp-a.example.com".into(),
+            received: "https://IDP-A.example.com".into(),
+        })
+    );
+    guard
+        .start_flow(
+            "state-case",
+            "sess-victim",
+            "https://idp-a.example.com/Realms/Prod",
+        )
+        .unwrap();
+    assert_eq!(
+        guard.verify_callback(
+            "state-case",
+            "sess-victim",
+            Some("https://idp-a.example.com/realms/prod"),
+        ),
+        Err(OAuthMixUpError::IssuerMismatch {
+            expected: "https://idp-a.example.com/Realms/Prod".into(),
+            received: "https://idp-a.example.com/realms/prod".into(),
+        })
+    );
     assert_eq!(
         OAuthMixUpGuard::verify_issuer("https://idp-a.example.com", Some("   ")),
         Err(OAuthMixUpError::MissingIssuer)

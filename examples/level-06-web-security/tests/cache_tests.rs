@@ -431,3 +431,58 @@ fn canonicalize_cache_key_validates_disallowed_percent_values_streamingly_and_sp
         Ok("GET https://api.example.com/search?lang=ar".to_string())
     );
 }
+
+#[test]
+fn canonicalize_cache_key_preserves_arabic_utf8_query_without_double_encoding() {
+    let policy = CacheKeyPolicy::untrusted_edge(&["q", "lang"], &["/account"]);
+    let base = CacheKeyRequest {
+        method: "GET",
+        scheme: "https",
+        canonical_host: "api.example.com",
+        path: "/search",
+        query: None,
+        body_len: 0,
+        headers: &[],
+    };
+
+    // "بحث" in UTF-8 bytes is D8 A8 D8 AD D8 AB
+    let raw_utf8 = canonicalize_cache_key(
+        &CacheKeyRequest {
+            query: Some("q=بحث&lang=ar"),
+            ..base
+        },
+        &policy,
+    )
+    .expect("valid Arabic UTF-8 query must succeed");
+    let pct_utf8 = canonicalize_cache_key(
+        &CacheKeyRequest {
+            query: Some("q=%D8%A8%D8%AD%D8%AB&lang=ar"),
+            ..base
+        },
+        &policy,
+    )
+    .expect("percent-encoded Arabic UTF-8 query must succeed");
+
+    // Must produce canonical single-encoded UTF-8 without double-encoding (%25)
+    assert_eq!(
+        raw_utf8,
+        "GET https://api.example.com/search?lang=ar&q=%D8%A8%D8%AD%D8%AB"
+    );
+    assert_eq!(raw_utf8, pct_utf8);
+    assert!(!raw_utf8.contains("%25"));
+
+    // Multi-word Arabic query ("أمن الويب") with space encoded once as %20
+    let phrase = canonicalize_cache_key(
+        &CacheKeyRequest {
+            query: Some("q=%D8%A3%D9%85%D9%86%20%D8%A7%D9%84%D9%88%D9%8A%D8%A8"),
+            ..base
+        },
+        &policy,
+    )
+    .expect("percent-encoded Arabic phrase must succeed");
+    assert_eq!(
+        phrase,
+        "GET https://api.example.com/search?q=%D8%A3%D9%85%D9%86%20%D8%A7%D9%84%D9%88%D9%8A%D8%A8"
+    );
+    assert!(!phrase.contains("%25"));
+}
