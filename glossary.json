@@ -133,9 +133,9 @@
           "level_link": "[المستوى 3](level-03-tooling-errors-testing-macros/README.md)"
         },
         {
-          "display": "**UAF**",
-          "definition_ar": "الاستخدام بعد التحرير (`Use-After-Free`): الوصول إلى ذاكرة حُرّرت بالفعل، وهو مصدر رئيسي للثغرات والسلوك غير المعرَّف.",
-          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+          "display": "**UAF / Use-After-Free** (الاستخدام بعد التحرير)",
+          "definition_ar": "الوصول إلى موقع ذاكرة سبق تحريره وإعادته للمُخصِّص، وهو مصدر رئيسي لثغرات الذاكرة والسلوك غير المعرَّف (تمنعه قواعد الملكية ويُفحص في الشيفرة غير الآمنة).",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
         },
         {
           "display": "**NPO**",
@@ -183,11 +183,6 @@
           "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
         },
         {
-          "display": "**Use-After-Free** (الاستخدام بعد التحرير)",
-          "definition_ar": "ثغرة ذاكرة خطيرة تقع عند قراءة أو كتابة موقع ذاكرة سبق تحريره وإعادته للمُخصِّص.",
-          "level_link": "[المستوى 1](level-01-foundations/README.md)"
-        },
-        {
           "display": "**HashDoS** (هجوم تصادم التجزئة)",
           "definition_ar": "هجوم حجب خدمة يرسل مفاتيح مصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n)`.",
           "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
@@ -210,6 +205,11 @@
         {
           "display": "**`MIR`** (التمثيل الوسيط الأوسط)",
           "definition_ar": "تمثيل داخلي مبسّط في `rustc` يُجري عليه فاحص الاستعارة (`Borrow Checker`) و`Miri` التحقق من الملكية والسلامة.",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`ZST`** (النوع صفري الحجم)",
+          "definition_ar": "نوع لا يشغل أي بايت في الذاكرة (`size_of::<T>() == 0`) مثل `()` أو `PhantomData<T>` ويُستخدم لحمل ضمانات وقت الترجمة دون كلفة تشغيلية.",
           "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
         }
       ]
@@ -577,6 +577,16 @@
           "display": "**`CQE`** (إدخال طابور الإتمام في `io_uring`)",
           "definition_ar": "سجل نتيجة تكتبه النواة داخل حلقة الإتمام (`CQ`) بعد إنجاز عملية إدخال/إخراج غير متزامنة، ويحمل المعرّف `user_data` ونتيجة العملية `res`.",
           "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`LLVM`** (بنية التحسين وتوليد الشيفرة الخلفية)",
+          "definition_ar": "محرّك التحسين وتوليد شيفرة الآلة الخلفي الذي يعتمد عليه `rustc` لتحويل التمثيل الوسيط إلى شيفرة ثنائية محسَّنة.",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`ELF64`** (صيغة الملفات التنفيذية والربط 64-بت)",
+          "definition_ar": "الصيغة الثنائية القياسية للملفات التنفيذية والمكتبات المشتركة وتفريغات النواة على أنظمة Linux وUnix بمعمارية 64-بت.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
         }
       ]
     },
@@ -759,6 +769,16 @@
           "display": "**`JOSE`** (تشفير وتوقيع الكائنات)",
           "definition_ar": "مجموعة معايير `IETF` (`JWS`/`JWE`/`JWK`/`JWT`) لتوقيع وتشفير الرموز بصيغة `JSON`.",
           "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`REST`** (نقل الحالة التمثيلية)",
+          "definition_ar": "نمط معماري لبناء واجهات برمجة الويب فوق `HTTP` يعتمد على الموارد وأفعال البروتوكول القياسية والعمليات عديمة الحالة.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`RLS`** (الأمان على مستوى الصف)",
+          "definition_ar": "سياسة عزل داخل قاعدة البيانات (مثل PostgreSQL) تقيّد الصفوف التي يمكن لكل مستأجر أو جلسة قراءتها أو تعديلها تلقائيًا.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -867,7 +887,7 @@
           "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
         },
         {
-          "display": "**HMAC-SHA256**",
+          "display": "**HMAC / HMAC-SHA256**",
           "definition_ar": "رمز مصادقة الرسالة المعتمد على دالة التجزئة `SHA-256` والمفتاح السري للتحقق من سلامة الرسالة ومصدرها.",
           "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
         },
@@ -1035,6 +1055,166 @@
           "display": "**`CMT-4`** (الالتزام الرباعي في `AEAD`)",
           "definition_ar": "خاصية التزام تشفيري تضمن أن وسم المصادقة يربط المفتاح والـ `Nonce` والبيانات المرتبطة والنص الصريح معًا لمنع هجمات تعدد المفاتيح.",
           "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`OWASP`** (مشروع أمان تطبيقات الويب المفتوح)",
+          "definition_ar": "مؤسسة ومعيار مفتوح يوثّق أخطر ثغرات تطبيقات الويب وواجهات البرمجة وضوابط التحقّق الأمني (`Top 10` و`ASVS`).",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CSPRNG`** (مولّد أرقام عشوائية آمن تشفيريًا)",
+          "definition_ar": "مولّد أرقام شبه عشوائية يستحيل التنبؤ بمخرجاته عمليًا ويُستخدم لتوليد المفاتيح والرموز ومعرّفات الجلسات والأرقام الوحيدة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CORS`** (مشاركة الموارد عبر الأصول)",
+          "definition_ar": "آلية ترويسات `HTTP` تحدّد أي أصول خارجية يُسمح للمتصفح بقراءة استجابات الخادم منها لمنع تسريب البيانات عبر المواقع.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CSP`** (سياسة أمان المحتوى)",
+          "definition_ar": "ترويسة أمنية تحدّد المصادر الموثوقة للسكربتات والأنماط والإطارات لتقليص أثر حقن `XSS` ومنع التضمين غير المصرَّح به.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`SQLi`** (حقن استعلامات قواعد البيانات)",
+          "definition_ar": "ثغرة حقن تسمح بدمج مدخلات غير موثوقة داخل بنية استعلام قاعدة البيانات وتُمنع بنيويًا بالاستعلامات المعلَّمة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`SAML`** (لغة ترميز تأكيد الأمان)",
+          "definition_ar": "بروتوكول مؤسسي مبني على `XML` لتبادل تأكيدات المصادقة والتفويض وتوحيد تسجيل الدخول (`SSO`) بين مزوّد الهوية والتطبيق.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`TOTP`** (كلمة المرور المؤقتة المستندة للوقت)",
+          "definition_ar": "خوارزمية توليد رموز تحقق قصيرة العمر تعتمد على مفتاح مشترك والوقت الحالي (`RFC 6238`) كعامل ثانٍ للمصادقة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`MFA`** (المصادقة متعددة العوامل)",
+          "definition_ar": "التحقق من هوية المستخدم عبر عاملَين مستقلَّين أو أكثر (كلمة مرور + مفتاح عتادي أو `TOTP`) لصدّ الاستيلاء على الحسابات.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`ATO`** (الاستيلاء على الحسابات)",
+          "definition_ar": "سيطرة المهاجم على حساب مستخدم شرعي عبر تسريب بيانات الدخول أو خطف الجلسات أو ثغرات استرداد الحساب.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`mTLS`** (أمان طبقة النقل المتبادل)",
+          "definition_ar": "مصافحة `TLS` يثبت فيها كلٌّ من العميل والخادم هويته بشهادة رقمية للتحقق المتبادل بين الخدمات (`Zero Trust`).",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`M2M`** (التكامل الآلي بين الآلات)",
+          "definition_ar": "اتصال ومصادقة مباشرة بين خدمتين أو نظامين دون تدخّل بشري باستخدام مفاتيح محدودة الصلاحية أو `mTLS`.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`BFLA`** (كسر التفويض على مستوى الوظيفة)",
+          "definition_ar": "ثغرة تسمح لمستخدم عادي باستدعاء نقاط نهاية أو عمليات إدارية محظورة عليه لغياب فحص الدور على مستوى الوظيفة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`EXIF`** (البيانات الوصفية المضمَّنة في الصور)",
+          "definition_ar": "بيانات وصفية مخزَّنة داخل ملفات الصور (مثل الموقع الجغرافي ونوع الكاميرا) يجب تجريدها عند الرفع لحماية الخصوصية.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`Ed25519`** (التوقيع الرقمي بالمنحنى الإهليلجي)",
+          "definition_ar": "خوارزمية توقيع رقمي سريعة وحتمية ومقاومة لهجمات التوقيت مبنية على منحنى `Curve25519`.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`X25519`** (تبادل المفاتيح بالمنحنى الإهليلجي)",
+          "definition_ar": "خوارزمية تبادل مفاتيح ديفي-هيلمان فوق منحنى `Curve25519` لتأسيس أسرار جلسة مشتركة بسرعة وثبات زمني.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`ECDSA`** (التوقيع الرقمي بالمنحنى الإهليلجي)",
+          "definition_ar": "خوارزمية توقيع رقمي قياسية بالمنحنيات الإهليلجية (مثل `P-256`) تتطلب رقمًا عشوائيًا وحيدًا صارمًا لتفادي كشف المفتاح الخاص.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`JWS`** (توقيع حمولات الويب الرقمي)",
+          "definition_ar": "صيغة معيارية (`RFC 7515`) لتوقيع حمولات البيانات رقميًا أو بـ `HMAC` لضمان سلامتها ومصدرها دون تشفيرها.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`JWE`** (تشفير حمولات الويب المصادَق)",
+          "definition_ar": "صيغة معيارية (`RFC 7516`) لتشفير حمولات البيانات تشفيرًا مصادَقًا لضمان سريتها وسلامتها أثناء النقل.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`HKDF`** (دالة اشتقاق المفاتيح المعتمدة على `HMAC`)",
+          "definition_ar": "دالة اشتقاق مفاتيح قياسية (`RFC 5869`) تستخلص وتوسّع مفاتيح فرعية مستقلة ومفصولة النطاق من سرّ أولي مشترك.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`AAD`** (البيانات المرتبطة المصادَقة دون تشفير)",
+          "definition_ar": "بيانات سياقية (مثل الترويسات أو رقم الحزمة) تُربط بوسم المصادقة في `AEAD` لمنع التلاعب بها رغم بقائها غير مشفَّرة.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`DEK`** (مفتاح تشفير البيانات)",
+          "definition_ar": "مفتاح متماثل يُولَّد لتشفير سجلّ أو كائن بيانات محدد، ثم يُغلَّف نفسه بمفتاح رئيسي (`KEK`) في التشفير المغلَّف.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`KMS`** (نظام إدارة المفاتيح)",
+          "definition_ar": "خدمة مركزية آمنة لتوليد المفاتيح الرئيسية وتدويرها وتغليف مفاتيح البيانات (`DEK`) وتدقيق استخدامها.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`SLH-DSA`** (التوقيع بالتجزئة عديم الحالة)",
+          "definition_ar": "معيار توقيع رقمي مقاوم للكم (`NIST FIPS 205`) يعتمد حصريًا على أمن دوال التجزئة دون افتراضات شبكية.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`FIPS`** (معايير معالجة المعلومات الفيدرالية)",
+          "definition_ar": "مجموعة المعايير التشفيرية الصادرة عن `NIST` مثل `FIPS 203` (`ML-KEM`) و`FIPS 204` (`ML-DSA`) و`FIPS 205` (`SLH-DSA`).",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`TOCTOU`** (فجوة زمن الفحص مقابل زمن الاستخدام)",
+          "definition_ar": "ثغرة سباق زمني تتغير فيها حالة مورد (ملف أو قفل أو رصيد) بين لحظة التحقق من صلاحيته ولحظة استخدامه الفعلي.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`CFI`** (سلامة تدفّق التحكّم)",
+          "definition_ar": "آلية تحصين تقيّد أهداف القفزات والنداءات غير المباشرة بمجموعة أهداف مشروعة وقت الترجمة لمنع اختطاف مسار التنفيذ.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`ROP`** (البرمجة الموجَّهة بالعودة)",
+          "definition_ar": "تقنية استغلال تَسلسِل شذرات تعليمات موجودة أصلًا في الذاكرة تنتهي بـ `ret` لتنفيذ منطق خبيث دون حقن شيفرة جديدة.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`PIE`** (التنفيذ المستقل عن الموضع)",
+          "definition_ar": "ترجمة الملف التنفيذي بشيفرة مستقلة عن العنوان الثابت لتمكين `ASLR` من تحميل شيفرة البرنامج في عناوين عشوائية.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`NX`** (منع تنفيذ الذاكرة القابلة للكتابة)",
+          "definition_ar": "وسم عتادي لصفحات الذاكرة يمنع المعالج من تنفيذ التعليمات من مناطق البيانات كالمكدّس والكومة (`W^X`).",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`RELRO`** (حماية جداول إعادة التموضع للقراءة فقط)",
+          "definition_ar": "آلية تحصين في رابط `ELF` تجعل جدول `GOT` للقراءة فقط بعد التهيئة لمنع تعديل مؤشرات الدوال وقت التشغيل.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`BIND_NOW`** (الربط الفوري للرموز عند بدء التشغيل)",
+          "definition_ar": "خيار ربط يحلّ جميع رموز المكتبات المشتركة فور تشغيل البرنامج لتمكين `Full RELRO` وإغلاق الكتابة على `GOT` بالكامل.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`SMT`** (محلّلات المنطق والنظريات القابلة للإشباع)",
+          "definition_ar": "محرّكات استدلال آلي تتحقق رياضيًا من صحة القيود والنظريات المنطقية والحسابية وتُشغّل أدوات التحقق الصوري مثل `Kani` و`Verus`.",
+          "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
         }
       ]
     },
@@ -1195,6 +1375,16 @@
         {
           "display": "**NAT-T** (*NAT Traversal*)",
           "definition_ar": "آلية تغليف حزم `IPsec ESP` داخل `UDP 4500` لتجاوز ترجمة عناوين الشبكة (`NAT`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`ARP`** (بروتوكول تحليل العناوين)",
+          "definition_ar": "بروتوكول في طبقة الربط يربط عنوان `IPv4` بعنوان الشبكة الفيزيائي (`MAC`) لاكتشاف الجيران داخل الشبكة المحلية.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`ICMP`** (بروتوكول رسائل التحكم في الإنترنت)",
+          "definition_ar": "بروتوكول تشخيص وإبلاغ أخطاء في طبقة الشبكة يُستخدم لرسائل عدم الوصول واكتشاف وحدة النقل القصوى (`PMTUD`).",
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
         }
       ]
@@ -1384,10 +1574,10 @@
   "tracked_terms": [
     {
       "term": "LLVM",
-      "section": "security_verification",
+      "section": "systems_perf",
       "pattern": "LLVM",
       "definition_ar": "بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)",
       "canonical_gloss": "بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`)",
       "gloss_stems": [
         "مُجمّع",
@@ -1426,7 +1616,7 @@
       "section": "security_verification",
       "pattern": "Ed25519",
       "definition_ar": "خوارزمية التوقيع الرقمي بالمنحنى الإهليلجي (`Ed25519`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "خوارزمية التوقيع الرقمي بالمنحنى الإهليلجي (`Ed25519`)",
       "gloss_stems": [
         "توقيع",
@@ -1541,7 +1731,7 @@
       "section": "security_verification",
       "pattern": "JWS",
       "definition_ar": "صيغة توقيع الويب المعتمد على JSON (`JWS`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "صيغة توقيع الويب المعتمد على JSON (`JWS`)",
       "gloss_stems": [
         "توقيع",
@@ -1556,7 +1746,7 @@
       "section": "security_verification",
       "pattern": "JWE",
       "definition_ar": "صيغة تشفير الويب المعتمد على JSON (`JWE`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "صيغة تشفير الويب المعتمد على JSON (`JWE`)",
       "gloss_stems": [
         "تشفير",
@@ -1588,7 +1778,7 @@
       "section": "security_verification",
       "pattern": "HKDF",
       "definition_ar": "دالة اشتقاق المفاتيح المعتمدة على HMAC (`HKDF`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "دالة اشتقاق المفاتيح المعتمدة على HMAC (`HKDF`)",
       "gloss_stems": [
         "اشتقاق المفاتيح",
@@ -1617,7 +1807,7 @@
       "section": "security_verification",
       "pattern": "AAD",
       "definition_ar": "البيانات المرتبطة المصادَقة دون تشفير (`AAD`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "البيانات المرتبطة المصادَقة دون تشفير (`AAD`)",
       "gloss_stems": [
         "بيانات مرتبطة",
@@ -1632,7 +1822,7 @@
       "section": "security_verification",
       "pattern": "DEK",
       "definition_ar": "مفتاح تشفير البيانات (`DEK`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "مفتاح تشفير البيانات (`DEK`)",
       "gloss_stems": [
         "مفتاح تشفير البيانات",
@@ -1645,7 +1835,7 @@
       "section": "security_verification",
       "pattern": "KMS",
       "definition_ar": "نظام إدارة المفاتيح (`KMS`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "نظام إدارة المفاتيح (`KMS`)",
       "gloss_stems": [
         "إدارة المفاتيح",
@@ -1674,7 +1864,7 @@
       "section": "security_verification",
       "pattern": "SLH-DSA(?:-[A-Za-z0-9]+)?",
       "definition_ar": "خوارزمية التوقيع بالتجزئة عديم الحالة (`SLH-DSA`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "خوارزمية التوقيع بالتجزئة عديم الحالة (`SLH-DSA`)",
       "gloss_stems": [
         "التوقيع بالتجزئة",
@@ -1688,7 +1878,7 @@
       "section": "security_verification",
       "pattern": "FIPS(?:\\s+\\d+)?",
       "definition_ar": "معيار المعالجة الفيدرالي للمعايير (`NIST FIPS`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "معيار المعالجة الفيدرالي للمعايير (`NIST FIPS`)",
       "gloss_stems": [
         "معيار",
@@ -1734,7 +1924,7 @@
       "section": "security_verification",
       "pattern": "ECDSA",
       "definition_ar": "خوارزمية التوقيع بالمنحنى الإهليلجي (`ECDSA`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
       "canonical_gloss": "خوارزمية التوقيع بالمنحنى الإهليلجي (`ECDSA`)",
       "gloss_stems": [
         "توقيع المنحنى الإهليلجي",
@@ -1850,7 +2040,8 @@
         "كائنات",
         "تفويض",
         "معرّف",
-        "ملكية"
+        "ملكية",
+        "كاتب آخر"
       ]
     },
     {
@@ -2058,10 +2249,10 @@
     },
     {
       "term": "ZST",
-      "section": "security_verification",
+      "section": "foundations",
       "pattern": "ZST",
       "definition_ar": "النوع صفري الحجم (`ZST`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)",
       "canonical_gloss": "النوع صفري الحجم (`ZST`)",
       "gloss_stems": [
         "صفري الحجم",
@@ -2536,10 +2727,10 @@
     },
     {
       "term": "QUIC",
-      "section": "security_verification",
+      "section": "network_edge",
       "pattern": "QUIC",
       "definition_ar": "بروتوكول النقل السريع المشفّر فوق UDP (`QUIC`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
       "canonical_gloss": "بروتوكول النقل السريع المشفّر فوق UDP (`QUIC`)",
       "gloss_stems": [
         "بروتوكول النقل",
@@ -2555,7 +2746,7 @@
       "section": "security_verification",
       "pattern": "TOCTOU",
       "definition_ar": "فجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)",
       "canonical_gloss": "فجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`)",
       "gloss_stems": [
         "زمن الفحص",
@@ -2572,7 +2763,7 @@
       "section": "security_verification",
       "pattern": "SMT",
       "definition_ar": "محلّلات المنطق والنظريات القابلة للإشباع (`SMT`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)",
       "canonical_gloss": "محلّلات المنطق والنظريات القابلة للإشباع (`SMT`)",
       "gloss_stems": [
         "محلل",
@@ -2589,7 +2780,7 @@
       "section": "security_verification",
       "pattern": "CFI",
       "definition_ar": "سلامة تدفّق التحكّم (`CFI`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "سلامة تدفّق التحكّم (`CFI`)",
       "gloss_stems": [
         "سلامة تدفّق",
@@ -2603,7 +2794,7 @@
       "section": "security_verification",
       "pattern": "ROP",
       "definition_ar": "البرمجة الموجَّهة بالعودة (`ROP`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "البرمجة الموجَّهة بالعودة (`ROP`)",
       "gloss_stems": [
         "الموجَّهة بالعودة",
@@ -2649,7 +2840,7 @@
       "section": "security_verification",
       "pattern": "PIE",
       "definition_ar": "التنفيذ المستقل عن الموضع (`PIE`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "التنفيذ المستقل عن الموضع (`PIE`)",
       "gloss_stems": [
         "مستقل عن الموضع",
@@ -2664,7 +2855,7 @@
       "section": "security_verification",
       "pattern": "NX",
       "definition_ar": "منع تنفيذ الذاكرة القابلة للكتابة (`NX`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "منع تنفيذ الذاكرة القابلة للكتابة (`NX`)",
       "gloss_stems": [
         "منع التنفيذ",
@@ -2682,7 +2873,7 @@
       "section": "security_verification",
       "pattern": "RELRO",
       "definition_ar": "حماية جداول إعادة التموضع للقراءة فقط (`RELRO`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "حماية جداول إعادة التموضع للقراءة فقط (`RELRO`)",
       "gloss_stems": [
         "للقراءة فقط",
@@ -2697,7 +2888,7 @@
       "section": "security_verification",
       "pattern": "BIND_NOW",
       "definition_ar": "الربط الفوري للرموز عند بدء التشغيل (`BIND_NOW`)",
-      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
       "canonical_gloss": "الربط الفوري للرموز عند بدء التشغيل (`BIND_NOW`)",
       "gloss_stems": [
         "الربط الفوري",
@@ -2743,7 +2934,7 @@
       "section": "foundations",
       "pattern": "UAF",
       "definition_ar": "الاستخدام بعد التحرير (`Use-After-Free`): الوصول إلى ذاكرة حُرّرت بالفعل، وهو مصدر رئيسي للثغرات والسلوك غير المعرَّف.",
-      "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)",
+      "level_link": "[المستوى 1](level-01-foundations/README.md)",
       "canonical_gloss": "الاستخدام بعد التحرير (`UAF`)",
       "gloss_stems": [
         "الاستخدام بعد التحرير",
@@ -4698,6 +4889,121 @@
         "ترجمة",
         "تغليف",
         "4500"
+      ]
+    },
+    {
+      "term": "ELF64",
+      "section": "systems_perf",
+      "pattern": "ELF64",
+      "definition_ar": "الصيغة الثنائية القياسية للملفات التنفيذية والمكتبات المشتركة وتفريغات النواة على أنظمة Linux وUnix بمعمارية 64-بت.",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
+      "canonical_gloss": "صيغة الملفات التنفيذية والربط 64-بت (`ELF64`)",
+      "gloss_stems": [
+        "الملفات التنفيذية",
+        "الصيغ الثنائية",
+        "ترويسات",
+        "محلّلات",
+        "محللات",
+        "ملف تنفيذي",
+        "صيغة ثنائية",
+        "ثنائية",
+        "ترميز"
+      ]
+    },
+    {
+      "term": "X25519",
+      "section": "security_verification",
+      "pattern": "X25519",
+      "definition_ar": "خوارزمية تبادل مفاتيح ديفي-هيلمان فوق منحنى `Curve25519` لتأسيس أسرار جلسة مشتركة بسرعة وثبات زمني.",
+      "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)",
+      "canonical_gloss": "خوارزمية تبادل المفاتيح بالمنحنى الإهليلجي (`X25519`)",
+      "gloss_stems": [
+        "تبادل المفاتيح",
+        "تغليف المفاتيح",
+        "المفتاح العام",
+        "التبادل الهجين",
+        "مفاتيح",
+        "المفاتيح",
+        "منحنى"
+      ]
+    },
+    {
+      "term": "ARP",
+      "section": "network_edge",
+      "pattern": "ARP",
+      "definition_ar": "بروتوكول في طبقة الربط يربط عنوان `IPv4` بعنوان الشبكة الفيزيائي (`MAC`) لاكتشاف الجيران داخل الشبكة المحلية.",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "بروتوكول تحليل العناوين (`ARP`)",
+      "gloss_stems": [
+        "تحليل العناوين",
+        "اكتشاف الجيران",
+        "طبقة الربط",
+        "بروتوكولات الشبكة",
+        "حزمة",
+        "الشبكة"
+      ]
+    },
+    {
+      "term": "REST",
+      "section": "web_db",
+      "pattern": "REST",
+      "definition_ar": "نمط معماري لبناء واجهات برمجة الويب فوق `HTTP` يعتمد على الموارد وأفعال البروتوكول القياسية والعمليات عديمة الحالة.",
+      "level_link": "[المستوى 5](level-05-web-and-databases/README.md)",
+      "canonical_gloss": "واجهات نقل الحالة التمثيلية (`REST`)",
+      "gloss_stems": [
+        "نقل الحالة التمثيلية",
+        "واجهات الويب",
+        "واجهات",
+        "واجهتا",
+        "خدمات",
+        "أنماط",
+        "هندسة"
+      ]
+    },
+    {
+      "term": "ICMP",
+      "section": "network_edge",
+      "pattern": "ICMP",
+      "definition_ar": "بروتوكول تشخيص وإبلاغ أخطاء في طبقة الشبكة يُستخدم لرسائل عدم الوصول واكتشاف وحدة النقل القصوى (`PMTUD`).",
+      "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)",
+      "canonical_gloss": "بروتوكول رسائل التحكم في الإنترنت (`ICMP`)",
+      "gloss_stems": [
+        "رسائل التحكم",
+        "بروتوكولات الشبكة",
+        "طبقة الربط",
+        "حزمة",
+        "الشبكة",
+        "العنونة"
+      ]
+    },
+    {
+      "term": "M2M",
+      "section": "security_verification",
+      "pattern": "M2M",
+      "definition_ar": "اتصال ومصادقة مباشرة بين خدمتين أو نظامين دون تدخّل بشري باستخدام مفاتيح محدودة الصلاحية أو `mTLS`.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "التكامل الآلي بين الآلات (`M2M`)",
+      "gloss_stems": [
+        "بين الآلات",
+        "آلة-لآلة",
+        "الهوية المؤسسية",
+        "الخدمات",
+        "الآلات"
+      ]
+    },
+    {
+      "term": "RLS",
+      "section": "web_db",
+      "pattern": "RLS",
+      "definition_ar": "سياسة عزل داخل قاعدة البيانات (مثل PostgreSQL) تقيّد الصفوف التي يمكن لكل مستأجر أو جلسة قراءتها أو تعديلها تلقائيًا.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "الأمان على مستوى الصف (`RLS`)",
+      "gloss_stems": [
+        "مستوى الصف",
+        "سياسة",
+        "عزل",
+        "العزل",
+        "قواعد البيانات"
       ]
     }
   ]
