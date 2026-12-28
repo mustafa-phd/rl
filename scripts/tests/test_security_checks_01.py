@@ -465,7 +465,10 @@ class TestTypestateComplianceLintPart1(unittest.TestCase):
             verify_course.verify_rust_file_typestate_compliance(
                 rs_file, f"// typestate-lint: allow-file\n{rs_code}", root, allow_file_errors
             )
-            self.assertEqual(allow_file_errors, [])
+            self.assertTrue(
+                any("typestate-lint: allow-file" in e and "forbidden" in e for e in allow_file_errors),
+                allow_file_errors,
+            )
 
     def test_sealed_alternate_constructible_marker_forms_fail_and_private_tuple_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

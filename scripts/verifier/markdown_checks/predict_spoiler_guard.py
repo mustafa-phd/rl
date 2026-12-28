@@ -85,27 +85,36 @@ def verify_predict_section_no_comment_spoilers(
 
     rel_posix = rel.as_posix()
     for block in extract_fenced_blocks(file_path, text):
-        if block.line_no not in prompt_lines or not is_rust_fence_info(block.info):
+        if block.line_no not in prompt_lines:
             continue
-        if "//" not in block.body:
-            continue
-        lex = lex_rust2024_via_audit(block.body)
-        line_comment_lines: Set[int] = set()
-        for span in lex.comment_spans:
-            comment_text = block.body[span.start : span.end]
-            if comment_text.startswith("//"):
-                line_no = block.body.count("\n", 0, span.start) + 1
-                line_comment_lines.add(line_no)
-        if not line_comment_lines:
-            continue
-        body_lines = block.body.splitlines()
-        allowed = _allowed_safety_comment_lines(body_lines, line_comment_lines)
-        for inner_ln in sorted(line_comment_lines - allowed):
-            errors.append(
-                f"{rel_posix}:{block.line_no + inner_ln}: predict-spoiler lint: "
-                "prediction prompt Rust block before `<details>` contains an inline `//` "
-                "comment spoiler; remove the comment or move the explanation inside `<details>`"
-            )
+        if is_rust_fence_info(block.info):
+            if "//" not in block.body and "/*" not in block.body:
+                continue
+            lex = lex_rust2024_via_audit(block.body)
+            comment_lines: Set[int] = set()
+            for span in lex.comment_spans:
+                comment_text = block.body[span.start : span.end]
+                if comment_text.startswith("//") or comment_text.startswith("/*"):
+                    line_no = block.body.count("\n", 0, span.start) + 1
+                    comment_lines.add(line_no)
+            if not comment_lines:
+                continue
+            body_lines = block.body.splitlines()
+            allowed = _allowed_safety_comment_lines(body_lines, comment_lines)
+            for inner_ln in sorted(comment_lines - allowed):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + inner_ln}: predict-spoiler lint: "
+                    "prediction prompt Rust block before `<details>` contains an inline comment "
+                    "spoiler (`//` or `/* ... */`); remove the comment or move the explanation inside `<details>`"
+                )
+        else:
+            for inner_ln, raw_ln in enumerate(block.body.splitlines(), 1):
+                if re.search(r"(?:^|\s)(?://|/\*|#)", raw_ln):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no + inner_ln}: predict-spoiler lint: "
+                        "prediction prompt code block before `<details>` contains an inline comment "
+                        "spoiler; remove the comment or move the explanation inside `<details>`"
+                    )
 
 
 def verify_no_duplicate_pub_mod_in_challenge_solution(

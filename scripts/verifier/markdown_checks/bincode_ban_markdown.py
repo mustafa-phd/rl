@@ -233,7 +233,9 @@ _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE = re.compile(r"::<")
 _PEDAGOGICAL_L1_1_FN_MAIN_RE = FN_MAIN_RE
 
 
-_PEDAGOGICAL_SHORT_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{")
+_PEDAGOGICAL_SHORT_FN_MAIN_RE = re.compile(
+    r"\b(?:async\s+)?fn\s+main\s*\(\s*\)\s*(?:->\s*(?:[A-Za-z0-9_:]+\s*::\s*)*Result\s*<[^>{}]*>\s*)?\{"
+)
 
 
 _PEDAGOGICAL_L1_1_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!")

@@ -8,6 +8,7 @@ import pathlib
 from typing import Dict, List, Sequence
 from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
 
+from .ast_cache import canonical_ast_cache_key_for_check
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
     _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_LEX_CACHE, _canonical_cache_key,
@@ -54,26 +55,21 @@ def run_ex_guard_audit_files(
                     {"id": rel_posix, "path": str(fpath), "checks": checks}
                 )
                 continue
-            cached = sec_cache.get((_canonical_cache_key(text), False, True, True, None))
-            if cached is not None and set(checks).issubset(cached.executed_checks):
-                for finding in _filter_cached_findings(cached.findings, checks):
-                    copied = dict(finding)
-                    copied["file"] = rel_posix
-                    all_findings.append(copied)
-            elif cached is not None:
-                covered = [c for c in checks if c in cached.executed_checks]
-                missing = [c for c in checks if c not in cached.executed_checks]
-                if covered:
-                    for finding in _filter_cached_findings(cached.findings, covered):
+            canon = _canonical_cache_key(text)
+            missing: List[str] = []
+            for chk in checks:
+                ckey = canonical_ast_cache_key_for_check(canon, chk, False, True, True, None)
+                cached = sec_cache.get(ckey)
+                if cached is not None and chk in cached.executed_checks:
+                    for finding in _filter_cached_findings(cached.findings, [chk]):
                         copied = dict(finding)
                         copied["file"] = rel_posix
                         all_findings.append(copied)
+                else:
+                    missing.append(chk)
+            if missing:
                 uncached_requests.append(
                     {"id": rel_posix, "source": text, "checks": missing}
-                )
-            else:
-                uncached_requests.append(
-                    {"id": rel_posix, "source": text, "checks": checks}
                 )
         if uncached_requests:
             batch_res = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(uncached_requests, repo_root=base_root)

@@ -10,7 +10,7 @@ from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
 
 from .pedagogical_ordering import (
-    CURRICULUM_PEDAGOGY_RATCHET, DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
+    DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
     _ALL_LEVEL_PREFIXES, _SECURITY_DRIFT_ALLOW_PRAGMA_RE,
     _TYPESTATE_ALLOW_PRAGMA_RE,
 )
@@ -58,7 +58,7 @@ def verify_curriculum_pedagogy(
         errors.extend(pedagogy_violations)
         return
 
-    table = CURRICULUM_PEDAGOGY_RATCHET if ratchet_table is None else ratchet_table
+    table: Dict[str, int] = {} if ratchet_table is None else ratchet_table
     baseline = table.get(rel_posix, 0)
     actual = len(pedagogy_violations)
 

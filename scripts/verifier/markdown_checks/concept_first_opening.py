@@ -17,7 +17,7 @@ from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snaps
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
 from .pedagogical_ordering import (
-    _FNV1A_BAN_RE, _FNV1A_BENIGN_ALLOWLIST, _L10_CRATE_SRC_DIRS,
+    _FNV1A_BAN_RE, _L10_CRATE_SRC_DIRS,
     _L10_EXTERNAL_AND_KERNEL_SYMBOLS, _L10_PROSE_BACKTICK_FN_RE, _L10_RUST_IDENT_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _L1_1_CAST_PITFALL_HEADING_RE, _L1_1_CLEAN_CAST_HEADING_RE,
     _L1_1_PREMATURE_CARGO_RE, _POST_CODE_SYNTAX_BREAKDOWN_RE, _strip_html_comment_state,
@@ -145,7 +145,7 @@ def verify_concept_first_opening(
     is_readme = rel.name == "README.md"
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     enforce_working_opening = (not is_readme) and (level_dir in REBUILT_WORKING_OPENING_LEVELS)
-    enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
+    enforce_fnv1a_ban = True
     max_first_lines = 10 if is_l1_1 else 0
 
     in_fence = in_html_comment = fence_is_rust = counting_first_rust = False

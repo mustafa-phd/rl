@@ -133,6 +133,109 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertIn(target, snap._rel_posix_cache)
 
+    def test_is_structural_only_rs_file_and_zero_fallback_ipc_misses(self) -> None:
+        import tempfile
+        from unittest import mock
+        from verifier.rust_audit.check_profiles import is_structural_only_rs_file
+        from verifier import rust_audit, security_checks
+        from verifier.rust_audit import lex_rust2024_via
+
+        self.assertTrue(is_structural_only_rs_file("exercises/ex-guard-audit/src/lib.rs", "exercises/ex-guard-audit"))
+        self.assertTrue(is_structural_only_rs_file("exercises/ex-05-web-db/tests/ui/fail.rs", "exercises/ex-05-web-db"))
+        self.assertTrue(is_structural_only_rs_file("examples/level-05-web-db/drills/d.rs", "examples/level-05-web-db"))
+        self.assertTrue(is_structural_only_rs_file("examples/level-05-web-db/benches/perf.rs", "examples/level-05-web-db"))
+        self.assertFalse(is_structural_only_rs_file("exercises/ex-05-web-db/tests/drills.rs", "exercises/ex-05-web-db"))
+        self.assertFalse(is_structural_only_rs_file("examples/level-05-web-db/src/lib.rs", "examples/level-05-web-db"))
+        self.assertFalse(is_structural_only_rs_file("exercises/ex-05-web-db/src/lib.rs", "exercises/ex-05-web-db"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "tests").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8"
+            )
+            prod_rs = root / "examples" / "demo" / "src" / "lib.rs"
+            test_rs = root / "examples" / "demo" / "tests" / "int_test.rs"
+            prod_rs.write_text("pub fn ok(x: u32) -> u32 { x.saturating_add(1) }\n", encoding="utf-8")
+            test_rs.write_text("#[test]\nfn t() { assert_eq!(1, 1); }\n", encoding="utf-8")
+
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                rust_audit.prewarm_snapshot_snippets(snap, [])
+                with mock.patch.object(
+                    lex_rust2024_via, "_audit_ast_checks_standalone", wraps=lex_rust2024_via._audit_ast_checks_standalone
+                ) as standalone_spy:
+                    errs: list[str] = []
+                    for rs_file in (prod_rs, test_rs):
+                        txt = snap.read_text(rs_file)
+                        security_checks.verify_rust_file_typestate_compliance(rs_file, txt, root, errs)
+                        security_checks.verify_rust_file_security_drift_guardrails(rs_file, txt, root, errs)
+                    self.assertEqual(standalone_spy.call_count, 0)
+                    self.assertEqual(errs, [])
+
+    def test_option_sensitive_cache_isolates_blocking_in_async_skip_cfg_test(self) -> None:
+        """Querying blocking_in_async with skip_cfg_test=True must not poison skip_cfg_test=False."""
+        import tempfile
+        from verifier import rust_audit
+
+        code = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    async fn bad_in_test() {\n"
+            "        std::thread::sleep(std::time::Duration::from_millis(1));\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "dummy.rs").write_text("fn ok() {}\n", encoding="utf-8")
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                skipped = rust_audit.audit_ast_checks_via_audit(
+                    code, ["blocking_in_async"], skip_cfg_test=True, repo_root=root
+                )
+                self.assertEqual(skipped, [])
+                kept = rust_audit.audit_ast_checks_via_audit(
+                    code, ["blocking_in_async"], skip_cfg_test=False, repo_root=root
+                )
+                self.assertTrue(
+                    any(f.get("kind") == "blocking_in_async" for f in kept),
+                    f"Expected blocking_in_async finding with skip_cfg_test=False, got {kept}",
+                )
+
+    def test_cfg_test_stripped_cache_does_not_receive_raw_ast_findings(self) -> None:
+        """_populate_cfg_test_stripped_cache must not copy raw-text AST findings under stripped keys."""
+        import tempfile
+        from verifier.rust_audit import ast_cache, crate_id_for
+
+        code = (
+            "pub fn ok() -> u32 { 1 }\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn t() { let _ = Some(1).unwrap(); }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8"
+            )
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.write_text(code, encoding="utf-8")
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                crate_id_for._ensure_snapshot_rs_batch(snap)
+                from verifier.rust_audit import strip_cfg_test_via_audit
+                stripped = strip_cfg_test_via_audit(code)
+                self.assertNotEqual(stripped, code)
+                stripped_canon = crate_id_for._canonical_cache_key(stripped)
+                sec_cache = crate_id_for._SNAPSHOT_AST_FINDINGS_CACHE.get(snap, {})
+                stripped_keys = [k for k in sec_cache if k[0] == stripped_canon]
+                self.assertEqual(stripped_keys, [], f"Unexpected AST cache entries under stripped key: {stripped_keys}")
+
 
 if __name__ == "__main__":
     unittest.main()

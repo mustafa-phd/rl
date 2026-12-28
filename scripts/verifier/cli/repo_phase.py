@@ -101,6 +101,7 @@ from verifier.markdown_checks import (
     verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
+from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.security_checks import (
     verify_bft_no_hardcoded_safety_preserved,
     verify_canonical_ed25519_key_guardrails,
@@ -473,14 +474,14 @@ def run_repo_wide_phase(
         if extra_file.suffix == ".rs":
             verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors)
             verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors)
-            verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
-            verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
+            rel_extra_posix = snapshot_rel_posix(extra_file, repo_root)
+            rel_extra = pathlib.PurePosixPath(rel_extra_posix)
+            if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
+                verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
+                verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
+                if rel_extra.parts and rel_extra.parts[0] in RUST_WORKSPACE_ROOTS:
+                    verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, errors)
             verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors)
-            rel_extra = pathlib.PurePosixPath(snapshot_rel_posix(extra_file, repo_root))
-            if rel_extra.parts and rel_extra.parts[0] in RUST_WORKSPACE_ROOTS:
-                verify_policy_struct_encapsulation_guardrails(
-                    extra_text, rel_extra.as_posix(), errors
-                )
             verify_json_redaction_validity(extra_file, extra_text, repo_root, errors)
     verify_level1_redaction_hardening(repo_root, errors)
     verify_level05_pedagogical_security_parity(repo_root, errors)

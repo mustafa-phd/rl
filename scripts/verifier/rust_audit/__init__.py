@@ -41,6 +41,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'lex_rust2024_via_audit', 'strip_cfg_test_via_audit', 'symbol_index_via_audit',
     ),
     '.run_ex_guard': ('run_ex_guard_audit_files',),
+    '.check_profiles': ('is_structural_only_rs_file',),
     '.rust_code_helpers': (
         'classify_block', 'collect_rust_literal_ranges', 'extract_block_expected_error_codes',
         'extract_brace_body', 'extract_fn_body', 'extract_fn_body_spans',

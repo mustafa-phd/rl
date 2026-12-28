@@ -13,8 +13,8 @@ from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
 )
 from .ast_cache import (
-    _CRATE_CONTEXT_AST_CHECKS, _AstFindingsCacheEntry, _build_offset_shifter,
-    _filter_cached_findings, _merge_ast_cache_entry, _shift_spans,
+    _AstFindingsCacheEntry, _build_offset_shifter,
+    _shift_spans, canonical_ast_cache_key_for_check, store_ast_findings_by_check,
 )
 from .check_profiles import (
     mask_typestate_allow_lines, needs_slsa_gate_check, resolve_rs_batch_checks, resolve_snippet_batch_checks,
@@ -176,16 +176,14 @@ def _populate_cfg_test_stripped_cache(
     orig_text: str,
     decoded_lex: Optional[RustLexResult],
     raw_insp: Dict[str, object],
-    findings_list: List[Dict[str, object]],
-    exec_checks: frozenset[str],
-    non_ctx_findings: List[Dict[str, object]],
-    non_ctx_checks: frozenset[str],
-    cid: Optional[str],
     lex_by_text: Dict[str, RustLexResult],
     insp_by_text: Dict[str, Dict[str, object]],
-    sec_by_key: Dict[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
 ) -> None:
-    """Derive and cache `strip_cfg_test_via_audit` entries in memory with zero extra IPC."""
+    """Derive and cache `strip_cfg_test_via_audit` lex/inspect entries in memory with zero extra IPC.
+
+    Does NOT mirror raw-text AST findings under the `#[cfg(test)]`-stripped key so raw and
+    stripped AST cache entries remain strictly isolated by `skip_cfg_test`.
+    """
     raw_spans = raw_insp.get("cfg_test_spans", [])
     if not isinstance(raw_spans, list) or not raw_spans:
         return
@@ -229,9 +227,6 @@ def _populate_cfg_test_stripped_cache(
     stripped_insp["cfg_test_spans"] = []
     stripped_insp["inline_cfg_test_lines"] = 0
     insp_by_text.setdefault(stripped_canon, stripped_insp)
-    _merge_ast_cache_entry(sec_by_key, (stripped_canon, False, True, True, cid), findings_list, exec_checks)
-    if cid is not None and non_ctx_checks:
-        _merge_ast_cache_entry(sec_by_key, (stripped_canon, False, True, True, None), non_ctx_findings, non_ctx_checks)
 
 
 def _strip_doc_only_exemptions(
@@ -450,19 +445,13 @@ def _store_rs_batch_results(
             if req_checks is not None
             else _AST_CHECK_SET
         )
-        non_ctx_checks = (exec_checks - _CRATE_CONTEXT_AST_CHECKS) if cid is not None else exec_checks
-        non_ctx_findings = (
-            _filter_cached_findings(findings_list, tuple(non_ctx_checks))
-            if cid is not None
-            else findings_list
+        store_ast_findings_by_check(
+            sec_by_key, canon, findings_list, exec_checks,
+            require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=cid,
         )
-        _merge_ast_cache_entry(sec_by_key, (canon, False, True, True, cid), findings_list, exec_checks)
-        if cid is not None and non_ctx_checks:
-            _merge_ast_cache_entry(sec_by_key, (canon, False, True, True, None), non_ctx_findings, non_ctx_checks)
         if isinstance(raw_insp, dict):
             _populate_cfg_test_stripped_cache(
-                orig_text, decoded_lex, raw_insp, findings_list, exec_checks,
-                non_ctx_findings, non_ctx_checks, cid, lex_by_text, insp_by_text, sec_by_key,
+                orig_text, decoded_lex, raw_insp, lex_by_text, insp_by_text,
             )
         if decoded_lex is not None:
             doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
@@ -473,17 +462,17 @@ def _store_rs_batch_results(
                 lex_by_text.setdefault(_canonical_cache_key(doc_lex.masked_code), _make_masked_self_lex(doc_lex))
                 if canon in sym_by_text:
                     sym_by_text.setdefault(doc_canon, sym_by_text[canon])
-                _merge_ast_cache_entry(sec_by_key, (doc_canon, False, True, True, cid), findings_list, exec_checks)
-                if cid is not None and non_ctx_checks:
-                    _merge_ast_cache_entry(sec_by_key, (doc_canon, False, True, True, None), non_ctx_findings, non_ctx_checks)
+                store_ast_findings_by_check(
+                    sec_by_key, doc_canon, findings_list, exec_checks,
+                    require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=cid,
+                )
                 if isinstance(raw_insp, dict):
                     doc_insp = dict(raw_insp)
                     doc_insp["cfg_test_spans"] = _shift_spans(raw_insp.get("cfg_test_spans", []), removed, len(doc_text))
                     insp_by_text.setdefault(doc_canon, doc_insp)
                     insp_by_text.setdefault(_canonical_cache_key(doc_lex.masked_code), doc_insp)
                     _populate_cfg_test_stripped_cache(
-                        doc_text, doc_lex, doc_insp, findings_list, exec_checks,
-                        non_ctx_findings, non_ctx_checks, cid, lex_by_text, insp_by_text, sec_by_key,
+                        doc_text, doc_lex, doc_insp, lex_by_text, insp_by_text,
                     )
     _SNAPSHOT_RS_BATCH_DONE.add(snap)
 
@@ -509,6 +498,7 @@ def prewarm_snapshot_snippets(
     *,
     include_security_checks: bool = True,
     include_rs_files: bool = True,
+    structural_only_snippets: Sequence[str] = (),
 ) -> None:
     """Batch-audit and batch-lex workspace `.rs` files (optional) and Markdown Rust snippets."""
     need_rs = include_rs_files and snap not in _SNAPSHOT_RS_BATCH_DONE
@@ -522,31 +512,38 @@ def prewarm_snapshot_snippets(
     sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
 
     snip_requests: List[Dict[str, object]] = []
-    seen: Dict[str, Tuple[str, str, frozenset[str]]] = {}
-    for snip in snippets:
-        if not snip:
-            continue
-        canon = _canonical_cache_key(snip)
-        if not canon or canon in seen:
-            continue
-        snip_checks = resolve_snippet_batch_checks(
-            snip, _SNIPPET_SECURITY_CHECKS, include_security_checks=include_security_checks
-        )
-        want_exec = _executed_ast_checks_for_request(snip_checks, snip)
-        existing_sec = sec_cache.get((canon, True, True, False, None))
-        if (
-            canon in lex_cache
-            and canon in insp_cache
-            and canon in sym_cache
-            and (not include_security_checks or (existing_sec is not None and want_exec.issubset(existing_sec.executed_checks)))
-        ):
-            continue
-        req_id = f"snip:{len(snip_requests)}"
-        seen[canon] = (req_id, snip, want_exec)
-        snip_requests.append({
-            "id": req_id, "source": snip, "checks": snip_checks,
-            "options": {"require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False},
-        })
+    seen: Dict[str, Tuple[str, str, frozenset[str], bool]] = {}
+    snippet_groups = (
+        (snippets, include_security_checks),
+        (structural_only_snippets, False),
+    )
+    for group_snips, group_sec in snippet_groups:
+        for snip in group_snips:
+            if not snip:
+                continue
+            canon = _canonical_cache_key(snip)
+            if not canon or canon in seen:
+                continue
+            snip_checks = resolve_snippet_batch_checks(
+                snip, _SNIPPET_SECURITY_CHECKS, include_security_checks=group_sec
+            )
+            want_exec = _executed_ast_checks_for_request(snip_checks, snip)
+            all_sec_cached = (
+                not group_sec
+                or all(
+                    (e := sec_cache.get(canonical_ast_cache_key_for_check(canon, c, True, True, False, None)))
+                    is not None and c in e.executed_checks
+                    for c in want_exec
+                )
+            )
+            if canon in lex_cache and canon in insp_cache and canon in sym_cache and all_sec_cached:
+                continue
+            req_id = f"snip:{len(snip_requests)}"
+            seen[canon] = (req_id, snip, want_exec, group_sec)
+            snip_requests.append({
+                "id": req_id, "source": snip, "checks": snip_checks,
+                "options": {"require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False},
+            })
     combined = rs_requests + snip_requests
     if not combined:
         if need_rs:
@@ -555,7 +552,7 @@ def prewarm_snapshot_snippets(
     results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(combined, repo_root=snap.resolved_root)
     if need_rs:
         _store_rs_batch_results(snap, results, rs_seen, rs_requests)
-    for canon, (req_id, snip, want_exec) in seen.items():
+    for canon, (req_id, snip, want_exec, group_sec) in seen.items():
         item = results.get(req_id)
         if not item:
             continue
@@ -571,12 +568,17 @@ def prewarm_snapshot_snippets(
         raw_sym = item.get("symbol_index")
         if isinstance(raw_sym, dict):
             sym_cache[canon] = _decode_symbol_index(raw_sym)
-        if include_security_checks:
-            raw_findings = item.get("findings", [])
-            _merge_ast_cache_entry(
-                sec_cache, (canon, True, True, False, None),
-                [f for f in raw_findings if isinstance(f, dict)], want_exec,
+        if group_sec:
+            dict_findings = [f for f in item.get("findings", []) if isinstance(f, dict)]
+            store_ast_findings_by_check(
+                sec_cache, canon, dict_findings, want_exec,
+                require_inline_mod=True, check_sealed_unit_markers=True, skip_cfg_test=False, crate_id=None,
             )
+            if "cfg(" not in snip and not (isinstance(raw_insp, dict) and raw_insp.get("cfg_test_spans")):
+                store_ast_findings_by_check(
+                    sec_cache, canon, dict_findings, want_exec,
+                    require_inline_mod=True, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=None,
+                )
 
 
 @functools.lru_cache(maxsize=2048)

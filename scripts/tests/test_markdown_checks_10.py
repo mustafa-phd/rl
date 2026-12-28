@@ -497,14 +497,15 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
                 (rel, errs),
             )
 
-        # Benign Level 2.7 HashMap example is explicitly allowed
+        # Level 2.7 no longer carries a stale _FNV1A_BENIGN_ALLOWLIST exemption
         l2_7 = "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md"
-        self.assertEqual(
-            self._run_concept_first(
-                l2_7,
-                f"{intro}```rust\nlet h = 0xcbf29ce484222325u64.wrapping_mul(0x100000001b3);\n```\n",
-            ),
-            [],
+        l2_7_errs = self._run_concept_first(
+            l2_7,
+            f"{intro}```rust\nlet h = 0xcbf29ce484222325u64.wrapping_mul(0x100000001b3);\n```\n",
+        )
+        self.assertTrue(
+            any("non-cryptographic FNV-1a" in e for e in l2_7_errs),
+            l2_7_errs,
         )
 
         # Prose warnings about FNV-1a remain allowed

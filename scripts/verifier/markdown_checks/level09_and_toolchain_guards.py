@@ -462,9 +462,9 @@ def _extract_free_fn_arities(masked: str) -> Dict[str, int]:
         if pos >= len(masked) or masked[pos] != "(":
             continue
         close_idx = find_matching_paren_end(masked, pos)
-        if close_idx is None:
+        if close_idx is None or close_idx <= pos + 1:
             continue
-        params = [p.strip() for p in split_top_level_commas(masked[pos + 1 : close_idx]) if p.strip()]
+        params = [p.strip() for p in split_top_level_commas(masked[pos + 1 : close_idx - 1]) if p.strip()]
         if params and _CROSS_BLOCK_SELF_PARAM_RE.match(params[0]):
             continue
         arities[fn_name] = len(params)
@@ -486,10 +486,10 @@ def _check_block_against_known_arities(
         fp_re = re.compile(rf"\b{re.escape(fn_name)}\s*:\s*fn\s*\(")
         for fp_m in fp_re.finditer(masked):
             close_idx = find_matching_paren_end(masked, fp_m.end() - 1)
-            if close_idx is None:
+            if close_idx is None or close_idx <= fp_m.end():
                 continue
             fp_params = [
-                p.strip() for p in split_top_level_commas(masked[fp_m.end() : close_idx]) if p.strip()
+                p.strip() for p in split_top_level_commas(masked[fp_m.end() : close_idx - 1]) if p.strip()
             ]
             if len(fp_params) != def_arity:
                 errors.append(
@@ -503,10 +503,10 @@ def _check_block_against_known_arities(
             if re.search(r"\bfn\s+$", prefix):
                 continue
             close_idx = find_matching_paren_end(masked, call_m.end() - 1)
-            if close_idx is None:
+            if close_idx is None or close_idx <= call_m.end():
                 continue
             call_args = [
-                a.strip() for a in split_top_level_commas(masked[call_m.end() : close_idx]) if a.strip()
+                a.strip() for a in split_top_level_commas(masked[call_m.end() : close_idx - 1]) if a.strip()
             ]
             if len(call_args) != def_arity:
                 errors.append(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from verifier.core import find_struct_pub_fields
+from verifier.core import MOD_SEALED_OR_PRIVATE_RE, find_struct_pub_fields, split_top_level_commas
 from verifier.rust_audit import extract_brace_body
 
 _MOD_OPEN_RE = re.compile(r"\bmod\s+([A-Za-z_]\w*)\s*\{")
@@ -23,11 +23,11 @@ _UNSEALED_CAN_RW_TRAIT_RE = re.compile(
 )
 _SEALED_SUPERTRAIT_RE = re.compile(r":\s*(?:[A-Za-z_]\w*::)*Sealed\b")
 _UNSEALED_ORDER_TUPLE_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)\s*>\s*\(([^)]*)\)\s*;",
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>([^{;(]*)\(([^)]*)\)\s*;",
     re.S,
 )
 _UNSEALED_ORDER_BRACE_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)(?:[^>]*)>\s*\{"
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>([^{;(]*)\{"
 )
 _PUB_FIELD_IN_BRACE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[A-Za-z_]\w*\s*:")
 
@@ -73,20 +73,45 @@ def verify_sealed_typestate_extra_rules(
             "private `sealed::Sealed` supertrait so external crates cannot forge register capabilities"
         )
 
+    has_sealed_mod = MOD_SEALED_OR_PRIVATE_RE.search(masked) is not None
+
+    def _has_sealed_state_bound(generics_inner: str, where_tail: str) -> bool:
+        type_params = [
+            p.strip()
+            for p in split_top_level_commas(generics_inner)
+            if p.strip() and not p.strip().startswith("'") and not p.strip().startswith("const ")
+        ]
+        return bool(type_params) and all(
+            ":" in p
+            or bool(re.search(rf"\bwhere\b[^;{{(]*\b{re.escape(p.split('=')[0].strip())}\s*:", where_tail))
+            for p in type_params
+        )
+
     for ord_m in _UNSEALED_ORDER_TUPLE_RE.finditer(masked):
-        state_param, inner = ord_m.group(1), ord_m.group(2)
-        if "PhantomData" not in inner or re.search(r"\bpub\b", inner):
+        generics_inner, where_tail, inner = ord_m.group(1), ord_m.group(2), ord_m.group(3)
+        if (
+            "PhantomData" not in inner
+            or re.search(r"\bpub\b", inner)
+            or not _has_sealed_state_bound(generics_inner, where_tail)
+            or not has_sealed_mod
+        ):
             errors.append(
-                f"{loc}: sealed-typestate lint: `struct Order<{state_param}>({inner.strip()})` exposes "
-                "an unsealed or public-field state handle; seal the state trait via `mod sealed` and store "
-                "`PhantomData<S>` with private fields"
+                f"{loc}: sealed-typestate lint: `struct Order<{generics_inner.strip()}>({inner.strip()})` exposes "
+                "an unsealed or public-field state handle; seal the state trait via `mod sealed`, bind `S: State`, "
+                "and store `PhantomData<S>` with private fields"
             )
 
     for ord_bm in _UNSEALED_ORDER_BRACE_RE.finditer(masked):
-        state_param = ord_bm.group(1)
+        generics_inner, where_tail = ord_bm.group(1), ord_bm.group(2)
         body = extract_brace_body(masked, ord_bm.end() - 1)
-        if body is not None and (_PUB_FIELD_IN_BRACE_RE.search(body) or "PhantomData" not in body):
+        if body is not None and (
+            _PUB_FIELD_IN_BRACE_RE.search(body)
+            or "PhantomData" not in body
+            or not _has_sealed_state_bound(generics_inner, where_tail)
+            or not has_sealed_mod
+        ):
             errors.append(
-                f"{loc}: sealed-typestate lint: `struct Order<{state_param}>` must keep all fields "
-                "private and include `PhantomData` to enforce sealed typestate invariants"
+                f"{loc}: sealed-typestate lint: `struct Order<{generics_inner.strip()}>` must keep all fields "
+                "private, include `PhantomData`, bind its state parameter to a sealed trait (e.g., `S: State`), "
+                "and define `mod sealed` in scope"
             )
