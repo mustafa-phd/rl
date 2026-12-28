@@ -17,9 +17,7 @@ use ex_ast_core::shared::strip_raw_ident;
 use outbound::{FFI_TYPE_HINT, attrs_match, audit_outbound_ffi_fn};
 use quote::ToTokens;
 use syn::spanned::Spanned;
-use syn::{
-    Block, FnArg, ForeignItem, ImplItem, Item, ReturnType, Signature, Stmt, TraitItem, Type,
-};
+use syn::{FnArg, ForeignItem, ImplItem, Item, ReturnType, Signature, TraitItem, Type};
 use type_layout::is_ffi_safe_type;
 use unwind::{
     UnwindShadow, block_is_unwind_safe, use_tree_shadows_catch_unwind, use_tree_shadows_panic,
@@ -89,6 +87,15 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
 /// يدقّق كتل `Item::ForeignMod` الواردة ودوال `extern "C" fn` الصادرة وفق قواعد أمان Rust 2024 FFI.
 #[must_use]
 pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_foreign_mod_ffi_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_foreign_mod_ffi`].
+#[must_use]
+pub fn audit_foreign_mod_ffi_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut ctx = FileFfiContext {
         parsed: Some(parsed),
         is_no_std: attrs_match(
@@ -100,9 +107,10 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
         ),
         ..FileFfiContext::default()
     };
-    ctx.collect_ffi_items(&parsed.file().items);
+    let mut collect_mod_path = Vec::new();
+    ctx.collect_ffi_items(&parsed.file().items, &mut collect_mod_path, skip_cfg_test);
     let mut out = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |it, walk_ctx| match it {
         Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, walk_ctx.mod_path, &mut out),
         Item::Fn(f) => audit_outbound_ffi_fn(
@@ -117,7 +125,7 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !attrs_is_false_in_prod(&m.attrs)
-                    && !attrs_is_test_only(&m.attrs)
+                    && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
                 {
                     audit_outbound_ffi_fn(
                         &m.attrs,
@@ -134,7 +142,7 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
                     && !attrs_is_false_in_prod(&m.attrs)
-                    && !attrs_is_test_only(&m.attrs)
+                    && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
                 {
                     audit_outbound_ffi_fn(
                         &m.attrs,
@@ -269,17 +277,49 @@ fn audit_foreign_mod_item(
     }
 }
 
+type LocalTypeMap<'a> = HashMap<(Vec<String>, String), (bool, Vec<&'a Type>)>;
+
 #[derive(Default)]
 struct FileFfiContext<'a> {
     parsed: Option<&'a ParsedSource>,
     is_no_std: bool,
-    local_types: HashMap<String, (bool, Vec<&'a Type>)>,
+    local_types: LocalTypeMap<'a>,
     test_fn_lines: Vec<(usize, usize)>,
     shadowed_catch_unwind: bool,
     shadowed_panic: bool,
     shadowed_std: bool,
     extern_std_shadowed: bool,
-    local_infallible_fns: HashSet<String>,
+    local_infallible_fns: HashSet<(Vec<String>, String)>,
+}
+
+pub(super) fn resolve_local_ffi_key(
+    path: &syn::Path,
+    mod_path: &[String],
+) -> Option<(Vec<String>, String)> {
+    if path.leading_colon.is_some() || path.segments.is_empty() {
+        return None;
+    }
+    let last = strip_raw_ident(&path.segments.last()?.ident);
+    let prefix_len = path.segments.len() - 1;
+    if prefix_len == 0 {
+        return Some((mod_path.to_vec(), last));
+    }
+    let mut resolved = if path.segments[0].ident == "crate" {
+        Vec::with_capacity(prefix_len)
+    } else {
+        mod_path.to_vec()
+    };
+    for (idx, seg) in path.segments.iter().take(prefix_len).enumerate() {
+        if (idx == 0 && seg.ident == "crate") || seg.ident == "self" {
+            continue;
+        }
+        if seg.ident == "super" {
+            resolved.pop()?;
+            continue;
+        }
+        resolved.push(strip_raw_ident(&seg.ident));
+    }
+    Some((resolved, last))
 }
 
 const FFI_ENUM_REPRS: &[&str] = &[
@@ -298,10 +338,15 @@ const FFI_ENUM_REPRS: &[&str] = &[
 ];
 
 impl<'a> FileFfiContext<'a> {
-    fn collect_ffi_items(&mut self, items: &'a [Item]) {
+    fn collect_ffi_items(
+        &mut self,
+        items: &'a [Item],
+        mod_path: &mut Vec<String>,
+        skip_cfg_test: bool,
+    ) {
         for item in items {
             let a = ex_ast_core::shared::item_attrs(item);
-            if attrs_is_false_in_prod(a) || attrs_is_test_only(a) {
+            if attrs_is_false_in_prod(a) || (skip_cfg_test && attrs_is_test_only(a)) {
                 continue;
             }
             match item {
@@ -315,7 +360,8 @@ impl<'a> FileFfiContext<'a> {
                         CfgPolarity::MustHoldInProd,
                     );
                     let fields = st.fields.iter().map(|f| &f.ty).collect();
-                    self.local_types.insert(name, (repr_ok, fields));
+                    self.local_types
+                        .insert((mod_path.clone(), name), (repr_ok, fields));
                 }
                 Item::Enum(en) => {
                     let name = strip_raw_ident(&en.ident);
@@ -331,7 +377,8 @@ impl<'a> FileFfiContext<'a> {
                         .iter()
                         .flat_map(|v| v.fields.iter().map(|f| &f.ty))
                         .collect();
-                    self.local_types.insert(name, (repr_ok, fields));
+                    self.local_types
+                        .insert((mod_path.clone(), name), (repr_ok, fields));
                 }
                 Item::Union(un) => {
                     let name = strip_raw_ident(&un.ident);
@@ -343,7 +390,8 @@ impl<'a> FileFfiContext<'a> {
                         CfgPolarity::MustHoldInProd,
                     );
                     let fields = un.fields.named.iter().map(|f| &f.ty).collect();
-                    self.local_types.insert(name, (repr_ok, fields));
+                    self.local_types
+                        .insert((mod_path.clone(), name), (repr_ok, fields));
                 }
                 Item::Type(_) => {}
                 Item::Fn(f)
@@ -358,30 +406,17 @@ impl<'a> FileFfiContext<'a> {
                     let n = strip_raw_ident(&f.sig.ident);
                     if n == "catch_unwind" {
                         self.shadowed_catch_unwind = true;
-                    } else if block_is_unwind_safe(
-                        &f.block,
-                        &FileFfiContext::default(),
-                        UnwindShadow {
-                            catch_unwind: true,
-                            panic: true,
-                            std_mod: true,
-                        },
-                        &mut {
-                            let mut ls = LexicalShadowScope::new();
-                            ls.push_sig_params(&f.sig);
-                            ls
-                        },
-                    ) {
-                        self.local_infallible_fns.insert(n);
+                    } else {
+                        let mut ls = LexicalShadowScope::new();
+                        ls.push_sig_params(&f.sig);
+                        let shadow = UnwindShadow { catch_unwind: true, panic: true, std_mod: true };
+                        if block_is_unwind_safe(&f.block, &FileFfiContext::default(), mod_path, shadow, &mut ls) {
+                            self.local_infallible_fns.insert((mod_path.clone(), n));
+                        }
                     }
-                    self.collect_block_ffi_types(&f.block);
                 }
-                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => {
-                    self.shadowed_catch_unwind = true;
-                }
-                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => {
-                    self.shadowed_catch_unwind = true;
-                }
+                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => self.shadowed_catch_unwind = true,
+                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => self.shadowed_catch_unwind = true,
                 Item::ExternCrate(ec) => {
                     if let Some((_, alias)) = &ec.rename {
                         let a = strip_raw_ident(alias);
@@ -402,39 +437,10 @@ impl<'a> FileFfiContext<'a> {
                     self.shadowed_panic |= mn == "panic";
                     self.shadowed_std |= mn == "std";
                     if let Some((_, sub)) = &m.content {
-                        self.collect_ffi_items(sub);
+                        mod_path.push(mn);
+                        self.collect_ffi_items(sub, mod_path, skip_cfg_test);
+                        mod_path.pop();
                     }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn collect_block_ffi_types(&mut self, block: &'a Block) {
-        for stmt in &block.stmts {
-            let Stmt::Item(item) = stmt else { continue };
-            let a = ex_ast_core::shared::item_attrs(item);
-            if attrs_is_false_in_prod(a) || attrs_is_test_only(a) {
-                continue;
-            }
-            match item {
-                Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Type(_) => {
-                    self.collect_ffi_items(std::slice::from_ref(item));
-                }
-                Item::Mod(m) => {
-                    if let Some((_, sub)) = &m.content {
-                        self.collect_ffi_items(sub);
-                    }
-                }
-                Item::Fn(f)
-                    if !f.attrs.iter().any(|attr| {
-                        attr.path()
-                            .segments
-                            .last()
-                            .is_some_and(|s| s.ident == "test")
-                    }) =>
-                {
-                    self.collect_block_ffi_types(&f.block);
                 }
                 _ => {}
             }

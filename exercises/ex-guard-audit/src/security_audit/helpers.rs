@@ -7,54 +7,60 @@ use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 // Shared AST helpers (backed by unified item-expansion & scoped-alias walker)
 // ---------------------------------------------------------------------------
 
-pub(super) fn visit_structs(
+pub(super) fn visit_structs_with_cfg(
     parsed: &ParsedSource,
+    skip_cfg_test: bool,
     f: &mut impl FnMut(&ItemStruct, &ItemWalkContext<'_>),
 ) {
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item {
             f(st, ctx);
         }
     });
 }
 
-pub(super) fn visit_impls(
+pub(super) fn visit_impls_with_cfg(
     parsed: &ParsedSource,
+    skip_cfg_test: bool,
     f: &mut impl FnMut(&ItemImpl, &ItemWalkContext<'_>),
 ) {
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Impl(imp) = item {
             f(imp, ctx);
         }
     });
 }
 
-pub(super) fn visit_all_fn_sigs(
+pub(super) fn visit_all_fn_sigs_with_cfg(
     parsed: &ParsedSource,
+    skip_cfg_test: bool,
     f: &mut impl FnMut(&syn::Signature, &ItemWalkContext<'_>),
 ) {
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, ctx| match item {
-            Item::Fn(ItemFn { sig, .. }) => f(sig, ctx),
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        f(&m.sig, ctx);
-                    }
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
+        Item::Fn(ItemFn { sig, .. }) => f(sig, ctx),
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    f(&m.sig, ctx);
                 }
             }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let syn::TraitItem::Fn(m) = ti {
-                        f(&m.sig, ctx);
-                    }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let syn::TraitItem::Fn(m) = ti
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    f(&m.sig, ctx);
                 }
             }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
 }
 
 pub(super) fn impl_is_from_request_parts(

@@ -53,7 +53,7 @@ pub(super) fn audit_outbound_ffi_fn(
     local_shadows.push_sig_params(sig);
     if let Some(block) = block
         && !ctx.is_no_std
-        && !block_is_unwind_safe(block, ctx, param_sh, &mut local_shadows)
+        && !block_is_unwind_safe(block, ctx, mod_path, param_sh, &mut local_shadows)
     {
         let d = if is_unwind {
             (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))

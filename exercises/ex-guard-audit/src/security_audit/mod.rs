@@ -28,37 +28,47 @@ mod safe_raw_ptr_write;
 mod secret_guards;
 mod session_and_provenance;
 
-pub use anti_golfing::audit_anti_golfing;
-pub use api_guard_calls::audit_api_guard_calls;
-pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
-pub use canonical_ed25519::audit_canonical_ed25519_key;
+pub use anti_golfing::{audit_anti_golfing, audit_anti_golfing_with_cfg};
+pub use api_guard_calls::{audit_api_guard_calls, audit_api_guard_calls_with_cfg};
+pub use async_blocking::{
+    audit_blocking_in_async, audit_typestate_builder_option,
+    audit_typestate_builder_option_with_cfg,
+};
+pub use canonical_ed25519::{audit_canonical_ed25519_key, audit_canonical_ed25519_key_with_cfg};
 pub use ct_and_headers::{
-    audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
-    is_ct_equality_helper_name, is_ct_select_swap_helper_name,
+    audit_constant_time_helpers, audit_constant_time_helpers_with_cfg,
+    audit_from_request_parts_raw_headers, audit_from_request_parts_raw_headers_with_cfg,
+    audit_mac_verifier_ct, audit_mac_verifier_ct_with_cfg, is_ct_equality_helper_name,
+    is_ct_select_swap_helper_name,
 };
 use ex_ast_core::ast::{ParsedSource, collect_alias_candidates};
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
 pub use extra_guards::{
-    audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
-    audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
+    audit_app_state_and_order_by, audit_app_state_and_order_by_with_cfg, audit_discarded_audit_log,
+    audit_primitive_policy_enums, audit_primitive_policy_enums_with_cfg, audit_prod_panics,
+    audit_prod_panics_with_cfg, audit_stack_buf_zeroize, audit_stack_buf_zeroize_with_cfg,
+    audit_ttl_store_hygiene, audit_ttl_store_hygiene_with_cfg,
 };
 pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
     audit_level11_vault_xor,
 };
-pub use map_entry_lookup::audit_contains_key_before_insert;
+pub use map_entry_lookup::{
+    audit_contains_key_before_insert, audit_contains_key_before_insert_with_cfg,
+};
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
     CrateStringAliasContext, audit_invariant_zeroize_guard,
     audit_invariant_zeroize_guard_with_context, audit_token_issuer_secret,
-    audit_token_issuer_secret_with_context,
+    audit_token_issuer_secret_with_context, audit_token_issuer_secret_with_context_and_cfg,
 };
 use session_and_provenance::{
     ACTOR_PRIVILEGED_CTORS, CALLER_EXPECTED_SECRET_SUFFIXES, VERIFIER_PARAM_TYPES,
 };
 pub use session_and_provenance::{
-    audit_newtype_privacy, audit_provenance_structs, audit_session_auth_drift,
+    audit_newtype_privacy, audit_newtype_privacy_with_cfg, audit_provenance_structs,
+    audit_provenance_structs_with_cfg, audit_session_auth_drift, audit_session_auth_drift_with_cfg,
 };
 
 /// نتيجة تدقيق أمني واحدة على مستوى شجرة الـ AST.
@@ -74,7 +84,16 @@ pub struct SecurityAuditFinding {
 /// Wraps `ex_ast_core::audit_safe_unsafe_fn_trampolines_for_parsed` as a `SecurityAuditFinding` audit.
 #[must_use]
 pub fn audit_safe_unsafe_fn_trampoline(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    ex_ast_core::audit_safe_unsafe_fn_trampolines_for_parsed(parsed)
+    audit_safe_unsafe_fn_trampoline_with_cfg(parsed, false)
+}
+
+/// `skip_cfg_test`-aware variant of [`audit_safe_unsafe_fn_trampoline`].
+#[must_use]
+pub fn audit_safe_unsafe_fn_trampoline_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
+    ex_ast_core::audit_safe_unsafe_fn_trampolines_for_parsed_with_cfg(parsed, skip_cfg_test)
         .into_iter()
         .map(|f| SecurityAuditFinding {
             audit: "safe_unsafe_fn_trampoline",
@@ -96,8 +115,17 @@ const JWT_TIMESTAMP_FIELDS: &[&str] = &["exp", "iat", "nbf"];
 /// يدقّق بنى JWT `Claims` بحثًا عن `aud: String`/`std::string::String`/`&str` والطوابع `usize`.
 #[must_use]
 pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_jwt_claims_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_jwt_claims`].
+#[must_use]
+pub fn audit_jwt_claims_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    visit_structs(parsed, &mut |st, ctx| {
+    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         let name = strip_raw_ident(&st.ident);
         if !name.contains("Claims") {
@@ -217,13 +245,24 @@ const SECURITY_STRUCT_NAMES: &[&str] = &[
     "CanonicalEmail",
     "AdmittedRequest",
     "SplitJwtParts",
+    "DispatchReceipt",
+    "BoundedFrame",
 ];
 
 /// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية الحرجة.
 #[must_use]
 pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_auth_extractor_encapsulation_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_auth_extractor_encapsulation`].
+#[must_use]
+pub fn audit_auth_extractor_encapsulation_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut extractors: HashSet<String> = HashSet::new();
-    visit_impls(parsed, &mut |imp, ctx| {
+    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
         if impl_is_from_request_parts(imp, ctx.aliases)
             && let Some(ident) = last_type_ident(&imp.self_ty)
         {
@@ -236,7 +275,7 @@ pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<Security
     });
 
     let mut findings = Vec::new();
-    visit_structs(parsed, &mut |st, _ctx| {
+    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, _ctx| {
         let name = strip_raw_ident(&st.ident);
         let is_extractor = extractors.contains(&name);
         let is_sec_struct = SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))

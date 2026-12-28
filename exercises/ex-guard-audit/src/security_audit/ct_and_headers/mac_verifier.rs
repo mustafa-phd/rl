@@ -136,30 +136,39 @@ fn check_mac_verifier_fn(
 /// لضمان عدم استخدام مقارنات قصيرة الدائرة على المعاملات دون تفويض إلى مقارنة بالزمن الثابت.
 #[must_use]
 pub fn audit_mac_verifier_ct(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_mac_verifier_ct_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_mac_verifier_ct`].
+#[must_use]
+pub fn audit_mac_verifier_ct_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, _ctx| match item {
-            Item::Fn(f) => check_mac_verifier_fn(&f.sig, &f.attrs, &f.block, parsed, &mut findings),
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        check_mac_verifier_fn(&m.sig, &m.attrs, &m.block, parsed, &mut findings);
-                    }
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
+        Item::Fn(f) => check_mac_verifier_fn(&f.sig, &f.attrs, &f.block, parsed, &mut findings),
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    check_mac_verifier_fn(&m.sig, &m.attrs, &m.block, parsed, &mut findings);
                 }
             }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti
-                        && let Some(blk) = &m.default
-                    {
-                        check_mac_verifier_fn(&m.sig, &m.attrs, blk, parsed, &mut findings);
-                    }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && let Some(blk) = &m.default
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    check_mac_verifier_fn(&m.sig, &m.attrs, blk, parsed, &mut findings);
                 }
             }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
     findings
 }

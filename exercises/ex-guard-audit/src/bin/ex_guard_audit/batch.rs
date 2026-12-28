@@ -6,8 +6,8 @@ use std::rc::Rc;
 use ex_guard_audit::{
     ExerciseInspection, ParsedSource, SymbolIndex, VerifierAuditKind, audit_filtered_verifiers,
     audit_invariant_zeroize_guard_with_context, audit_safety_comments_for_parsed,
-    audit_token_issuer_secret_with_context, audit_typestate_with_context, extract_symbol_index,
-    inspect_exercise_ast,
+    audit_token_issuer_secret_with_context_and_cfg, audit_typestate_with_context_and_cfg,
+    extract_symbol_index, inspect_exercise_ast,
 };
 
 use super::{
@@ -81,11 +81,12 @@ pub(super) fn run_parsed_batch_checks<'a>(
         let crate_ctx = item
             .crate_id
             .and_then(|cid| crate_contexts.typestate.get(cid));
-        for f in audit_typestate_with_context(
+        for f in audit_typestate_with_context_and_cfg(
             parsed,
             item.require_inline_mod,
             item.check_sealed_unit_markers,
             crate_ctx,
+            item.skip_cfg_test,
         ) {
             findings.push(JsonFinding {
                 file: id,
@@ -106,7 +107,7 @@ pub(super) fn run_parsed_batch_checks<'a>(
             findings,
             id,
             line_offset,
-            audit_token_issuer_secret_with_context(parsed, alias_ctx),
+            audit_token_issuer_secret_with_context_and_cfg(parsed, alias_ctx, item.skip_cfg_test),
         );
     }
     if want("invariant_zeroize_guard") {
@@ -122,7 +123,12 @@ pub(super) fn run_parsed_batch_checks<'a>(
     }
     for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
         if want(check_name) {
-            push_security_findings(findings, id, line_offset, audit_fn(parsed));
+            push_security_findings(
+                findings,
+                id,
+                line_offset,
+                audit_fn(parsed, item.skip_cfg_test),
+            );
         }
     }
     for &(check_name, audit_fn) in CFG_AWARE_SECURITY_AUDITS {

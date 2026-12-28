@@ -84,6 +84,7 @@ impl<'a> LocalTypeResolver<'a> {
                     self.type_aliases.scope_at_mut(mod_path).aliases.insert(
                         strip_raw_ident(&ty_item.ident),
                         TypeAliasDef {
+                            mod_path: mod_path.clone(),
                             params,
                             target: Cow::Borrowed(&ty_item.ty),
                         },
@@ -185,12 +186,12 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         allow_multi_segment: bool,
         visiting: &mut HashSet<String>,
-    ) -> Option<(String, Cow<'s, Type>)> {
+    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
         let mut active = Vec::new();
         if !visiting.is_empty() {
             active.extend(visiting.iter().filter_map(|s| s.parse::<usize>().ok()));
         }
-        let (id, expanded) = self.type_aliases.expand_alias_type(
+        let (id, def_mod_path, expanded) = self.type_aliases.expand_alias_type(
             ty,
             mod_path,
             allow_multi_segment,
@@ -199,11 +200,10 @@ impl<'a> LocalTypeResolver<'a> {
         )?;
         let key = id.to_string();
         visiting.insert(key.clone());
-        Some((key, expanded))
+        Some((key, def_mod_path, expanded))
     }
 
     /// يفكّ اسمًا مستعارًا محليًا (بما في ذلك استبدال معاملات النوع العام مثل `type MyVec<T> = Vec<T>`).
-    /// يعيد `Cow::Borrowed` دون تخصيص للأسماء المستعارة غير العامة.
     pub fn resolve_alias_type<'s>(
         &'s self,
         ty: &Type,
@@ -219,6 +219,17 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<String>,
     ) -> Option<(String, Cow<'s, Type>)> {
+        self.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
+            .map(|(k, _, t)| (k, t))
+    }
+
+    /// نسخة تعيد أيضًا مسار الوحدة المُعرِّفة (`def_mod_path`) لمواصلة التوسيع في نطاق التعريف.
+    pub fn resolve_alias_type_in_scope_with_mod<'s>(
+        &'s self,
+        ty: &Type,
+        mod_path: &[String],
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
         self.expand_alias_in_scope(ty, mod_path, false, visiting)
     }
 
@@ -238,36 +249,75 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<String>,
     ) -> Option<(String, Cow<'s, Type>)> {
+        self.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
+            .map(|(k, _, t)| (k, t))
+    }
+
+    /// نسخة تسمح بمطابقة المقطع الأخير وتعيد مسار الوحدة المُعرِّفة (`def_mod_path`).
+    pub fn resolve_alias_last_segment_in_scope_with_mod<'s>(
+        &'s self,
+        ty: &Type,
+        mod_path: &[String],
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, &'s [String], Cow<'s, Type>)> {
         self.expand_alias_in_scope(ty, mod_path, true, visiting)
     }
 
-    /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية (بما فيها العامة) بأمان
-    /// ثم يُطبّق `predicate` على النوع النهائي.
+    /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية بأمان ثم يُطبّق `predicate`.
     pub fn type_matches_resolved(
         &self,
         ty: &Type,
         visiting: &mut HashSet<String>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
     ) -> bool {
+        self.type_matches_resolved_in_scope(ty, &[], visiting, predicate)
+    }
+
+    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::type_matches_resolved`].
+    pub fn type_matches_resolved_in_scope(
+        &self,
+        ty: &Type,
+        mod_path: &[String],
+        visiting: &mut HashSet<String>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+    ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, resolved)) = self.resolve_alias_type(inner, visiting) {
-            let ok = self.type_matches_resolved(resolved.as_ref(), visiting, predicate);
+        if let Some((alias, def_mod, resolved)) =
+            self.resolve_alias_type_in_scope_with_mod(inner, mod_path, visiting)
+        {
+            let ok = self.type_matches_resolved_in_scope(
+                resolved.as_ref(),
+                def_mod,
+                visiting,
+                predicate,
+            );
             visiting.remove(&alias);
             return ok;
         }
         predicate(inner, visiting)
     }
 
-    /// يفحص نوع الذات المؤهَّلة (`<SelfTy as Trait>::Assoc`) في `TypePath` عبر `type_matches_resolved`.
+    /// يفحص نوع الذات المؤهَّلة (`<SelfTy as Trait>::Assoc`) عبر `type_matches_resolved`.
     pub fn qself_matches(
         &self,
         tp: &syn::TypePath,
         visiting: &mut HashSet<String>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
     ) -> bool {
+        self.qself_matches_in_scope(tp, &[], visiting, predicate)
+    }
+
+    /// نسخة واعية بالنطاق المعجمي (`mod_path`) من [`Self::qself_matches`].
+    pub fn qself_matches_in_scope(
+        &self,
+        tp: &syn::TypePath,
+        mod_path: &[String],
+        visiting: &mut HashSet<String>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+    ) -> bool {
         tp.qself
             .as_ref()
-            .is_some_and(|qs| self.type_matches_resolved(&qs.ty, visiting, predicate))
+            .is_some_and(|qs| self.type_matches_resolved_in_scope(&qs.ty, mod_path, visiting, predicate))
     }
 
     /// يتجوّل عبر معاملات الأنواع العامة (`generics.params`) وجمل `where` (`generics.where_clause`)،
@@ -320,10 +370,7 @@ impl<'a> LocalTypeResolver<'a> {
                 if let syn::WherePredicate::Type(pt) = wp
                     && let Type::Path(tp) = unwrap_type_parens_groups(&pt.bounded_ty)
                     && tp.qself.is_none()
-                    && tp
-                        .path
-                        .get_ident()
-                        .is_some_and(|id| strip_raw_ident(id) == target)
+                    && tp.path.get_ident().is_some_and(|id| strip_raw_ident(id) == target)
                     && pt.bounds.iter().any(&mut pred)
                 {
                     return true;
@@ -376,11 +423,9 @@ impl<'a> LocalTypeResolver<'a> {
                 let id = strip_raw_ident(&last.ident);
                 wrappers.contains(&id.as_str())
                     || (matches!(id.as_str(), "Option" | "Box" | "Arc" | "Rc")
-                        && matches!(
-                            &last.arguments,
-                            syn::PathArguments::AngleBracketed(ab)
-                                if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i) if self.type_matches_any_wrapper(i, wrappers, v)))
-                        ))
+                        && matches!(&last.arguments, syn::PathArguments::AngleBracketed(ab)
+                            if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i)
+                                if self.type_matches_any_wrapper(i, wrappers, v)))))
             }
             _ => false,
         })
@@ -389,34 +434,15 @@ impl<'a> LocalTypeResolver<'a> {
     /// يبني نسخة مملوكة قابلة للتخبئة داخل `OnceLock` على [`crate::ast::ParsedSource`].
     #[must_use]
     pub fn into_owned(self) -> LocalTypeResolver<'static> {
+        let own = |m: HashMap<String, (bool, Vec<Cow<'_, Type>>)>| {
+            m.into_iter()
+                .map(|(k, (z, fs))| (k, (z, fs.into_iter().map(|t| Cow::Owned(t.into_owned())).collect())))
+                .collect()
+        };
         LocalTypeResolver {
             type_aliases: self.type_aliases.into_owned(),
-            struct_fields: self
-                .struct_fields
-                .into_iter()
-                .map(|(k, (z, fs))| {
-                    (
-                        k,
-                        (
-                            z,
-                            fs.into_iter().map(|t| Cow::Owned(t.into_owned())).collect(),
-                        ),
-                    )
-                })
-                .collect(),
-            enum_fields: self
-                .enum_fields
-                .into_iter()
-                .map(|(k, (z, fs))| {
-                    (
-                        k,
-                        (
-                            z,
-                            fs.into_iter().map(|t| Cow::Owned(t.into_owned())).collect(),
-                        ),
-                    )
-                })
-                .collect(),
+            struct_fields: own(self.struct_fields),
+            enum_fields: own(self.enum_fields),
         }
     }
 }

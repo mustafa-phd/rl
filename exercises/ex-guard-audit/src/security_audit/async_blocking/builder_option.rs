@@ -7,7 +7,7 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::shared::{last_type_ident, type_is_option_with_aliases as type_is_option};
 use syn::{Block, Fields, GenericParam, ImplItem, Item, ItemImpl, Stmt};
 
-use crate::security_audit::{SecurityAuditFinding, visit_impls};
+use crate::security_audit::{SecurityAuditFinding, visit_impls_with_cfg};
 
 fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usize> {
     let mut found = None;
@@ -26,8 +26,19 @@ fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usize> {
 /// وتستدعي `.unwrap_or_default()` داخل `fn build`.
 #[must_use]
 pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_typestate_builder_option_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_typestate_builder_option`].
+#[must_use]
+pub fn audit_typestate_builder_option_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut option_builders: HashMap<String, usize> = HashMap::new();
-    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_fn_blocks(true);
+    let opts = ex_ast_core::ast::ItemWalkOptions::default()
+        .with_fn_blocks(true)
+        .with_skip_cfg_test(skip_cfg_test);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item {
             let name = st.ident.to_string();
@@ -55,7 +66,7 @@ pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAudi
     let mut reported: HashSet<&str> = HashSet::new();
     let mut findings = Vec::new();
 
-    visit_impls(parsed, &mut |imp: &ItemImpl, _ctx| {
+    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp: &ItemImpl, _ctx| {
         let Some(builder_name) = last_type_ident(&imp.self_ty).map(ToString::to_string) else {
             return;
         };

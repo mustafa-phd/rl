@@ -11,7 +11,7 @@ pub use lexer::{
 };
 pub use trampoline::{
     SAFE_UNSAFE_FN_TRAMPOLINE_TAG, audit_safe_unsafe_fn_trampolines_for_parsed,
-    check_safe_unsafe_fn_trampolines,
+    audit_safe_unsafe_fn_trampolines_for_parsed_with_cfg, check_safe_unsafe_fn_trampolines,
 };
 
 use crate::ast::ParsedSource;

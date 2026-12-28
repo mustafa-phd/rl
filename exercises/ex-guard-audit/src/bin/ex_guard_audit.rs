@@ -29,16 +29,19 @@ use std::rc::Rc;
 use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_audit::{
     CrateStringAliasContext, CrateTypestateContext, ExerciseInspection, ParsedSource,
-    RustLexExport, SecurityAuditFinding, SymbolIndex, audit_anti_golfing, audit_api_guard_calls,
-    audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
-    audit_discarded_audit_log, audit_foreign_mod_ffi, audit_from_request_parts_raw_headers,
-    audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
-    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
-    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
-    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
-    audit_session_auth_drift, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
-    audit_typestate_builder_option,
+    RustLexExport, SecurityAuditFinding, SymbolIndex, audit_anti_golfing_with_cfg,
+    audit_api_guard_calls_with_cfg, audit_app_state_and_order_by_with_cfg,
+    audit_auth_extractor_encapsulation_with_cfg, audit_blocking_in_async,
+    audit_canonical_ed25519_key_with_cfg, audit_constant_time_helpers_with_cfg,
+    audit_contains_key_before_insert_with_cfg, audit_discarded_audit_log,
+    audit_foreign_mod_ffi_with_cfg, audit_from_request_parts_raw_headers_with_cfg,
+    audit_jwt_claims_with_cfg, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct_with_cfg,
+    audit_newtype_privacy_with_cfg, audit_primitive_policy_enums_with_cfg,
+    audit_prod_panics_with_cfg, audit_provenance_structs_with_cfg, audit_safe_raw_ptr_write,
+    audit_safe_unsafe_fn_trampoline_with_cfg, audit_session_auth_drift_with_cfg,
+    audit_stack_buf_zeroize_with_cfg, audit_ttl_store_hygiene_with_cfg,
+    audit_typestate_builder_option_with_cfg,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -138,7 +141,6 @@ struct BatchItemOutput<'a> {
     symbol_index: Option<SymbolIndex>,
 }
 
-type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
 type CfgAuditFn = fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>;
 
 const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
@@ -151,30 +153,48 @@ const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
     ("discarded_audit_log", audit_discarded_audit_log),
 ];
 
-const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
-    ("jwt", audit_jwt_claims),
-    ("ct_helpers", audit_constant_time_helpers),
-    ("mac_verifier_ct", audit_mac_verifier_ct),
-    ("ffi_audit", audit_foreign_mod_ffi),
-    ("auth_extractor", audit_auth_extractor_encapsulation),
-    ("session_auth", audit_session_auth_drift),
-    ("provenance", audit_provenance_structs),
-    ("from_request_parts", audit_from_request_parts_raw_headers),
-    ("typestate_builder_option", audit_typestate_builder_option),
-    ("app_state_and_order_by", audit_app_state_and_order_by),
-    ("primitive_policy_enums", audit_primitive_policy_enums),
-    ("ttl_store_hygiene", audit_ttl_store_hygiene),
-    ("prod_panics", audit_prod_panics),
-    ("stack_buf_zeroize", audit_stack_buf_zeroize),
-    ("newtype_privacy", audit_newtype_privacy),
-    ("canonical_ed25519_key", audit_canonical_ed25519_key),
-    ("safe_unsafe_fn_trampoline", audit_safe_unsafe_fn_trampoline),
+const SIMPLE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
+    ("jwt", audit_jwt_claims_with_cfg),
+    ("ct_helpers", audit_constant_time_helpers_with_cfg),
+    ("mac_verifier_ct", audit_mac_verifier_ct_with_cfg),
+    ("ffi_audit", audit_foreign_mod_ffi_with_cfg),
+    ("auth_extractor", audit_auth_extractor_encapsulation_with_cfg),
+    ("session_auth", audit_session_auth_drift_with_cfg),
+    ("provenance", audit_provenance_structs_with_cfg),
+    (
+        "from_request_parts",
+        audit_from_request_parts_raw_headers_with_cfg,
+    ),
+    (
+        "typestate_builder_option",
+        audit_typestate_builder_option_with_cfg,
+    ),
+    (
+        "app_state_and_order_by",
+        audit_app_state_and_order_by_with_cfg,
+    ),
+    (
+        "primitive_policy_enums",
+        audit_primitive_policy_enums_with_cfg,
+    ),
+    ("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
+    ("prod_panics", audit_prod_panics_with_cfg),
+    ("stack_buf_zeroize", audit_stack_buf_zeroize_with_cfg),
+    ("newtype_privacy", audit_newtype_privacy_with_cfg),
+    (
+        "canonical_ed25519_key",
+        audit_canonical_ed25519_key_with_cfg,
+    ),
+    (
+        "safe_unsafe_fn_trampoline",
+        audit_safe_unsafe_fn_trampoline_with_cfg,
+    ),
     (
         "contains_key_before_insert",
-        audit_contains_key_before_insert,
+        audit_contains_key_before_insert_with_cfg,
     ),
-    ("api_guard_calls", audit_api_guard_calls),
-    ("anti_golfing", audit_anti_golfing),
+    ("api_guard_calls", audit_api_guard_calls_with_cfg),
+    ("anti_golfing", audit_anti_golfing_with_cfg),
 ];
 
 const AST_CHECKS: &[&str] = &[
@@ -223,6 +243,9 @@ struct CrateAuditContexts<'a> {
 fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     let parse_calls_before = ParsedSource::__parse_call_count();
     let root_val = parse_json(raw_manifest)?;
+    let request_id = root_val.get("request_id").filter(|v| {
+        matches!(v, JsonValue::Number(_) | JsonValue::Str(_))
+    });
     let requests = root_val
         .get("requests")
         .and_then(JsonValue::as_array)
@@ -357,5 +380,5 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     }
 
     let parse_calls = ParsedSource::__parse_call_count().saturating_sub(parse_calls_before);
-    Ok(render_batch_json(&outputs, parse_calls))
+    Ok(render_batch_json(&outputs, parse_calls, request_id))
 }
