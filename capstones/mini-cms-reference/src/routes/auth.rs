@@ -3,14 +3,11 @@
 //! username enumeration timing oracles.
 
 use std::borrow::Cow;
-use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
-use axum::extract::{ConnectInfo, FromRequestParts, State};
+use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
-use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use secret_primitives::SecretString;
@@ -20,12 +17,14 @@ use zeroize::Zeroizing;
 use crate::CmsAppState;
 use crate::auth::{extract_session_cookie_from_headers, verify_password};
 use crate::error::CmsError;
-use crate::routes::extractors::CsrfActor;
+use crate::routes::extractors::{ClientSourceIp, CsrfActor};
 use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
 
 /// Precomputed static Argon2id PHC hash (`m=19456, t=2, p=1, v=19`) used for constant-cost
 /// unknown-username rejection without blocking Tokio workers on lazy initialization.
-const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DUMMY_PASSWORD_HASH: &str = "\
+    $argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$\
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// Non-PII sentinel actor and target identifier recorded in `audit_logs` when a login
 /// attempt targets an unknown username (never logs raw unknown usernames, passwords, or cookies).
@@ -38,56 +37,12 @@ pub fn dummy_login_verification_count() -> u64 {
     DUMMY_VERIFY_COUNT.load(Ordering::Relaxed)
 }
 
-/// Best-effort peer IP extracted from `ConnectInfo<SocketAddr>` when available.
-/// Never trusts spoofable `X-Forwarded-For` headers.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ClientSourceIp(Option<IpAddr>);
-
-impl<S> FromRequestParts<S> for ClientSourceIp
-where
-    S: Send + Sync,
-{
-    type Rejection = Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ip = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| match addr.ip() {
-                IpAddr::V6(v6) => v6
-                    .to_ipv4_mapped()
-                    .map(IpAddr::V4)
-                    .unwrap_or(IpAddr::V6(v6)),
-                v4 @ IpAddr::V4(_) => v4,
-            });
-        Ok(Self(ip))
-    }
-}
-
 fn check_login_rate_limits(
     state: &CmsAppState,
-    source_ip: Option<IpAddr>,
+    source_ip: ClientSourceIp,
     raw_username: &str,
 ) -> Result<(), CmsError> {
-    match source_ip {
-        Some(IpAddr::V4(v4)) => {
-            let octets = v4.octets();
-            state
-                .login_rate_limiter()
-                .check_parts(&[b"auth:login:source", b"v4", &octets])?;
-        }
-        Some(IpAddr::V6(v6)) => {
-            let octets = v6.octets();
-            state
-                .login_rate_limiter()
-                .check_parts(&[b"auth:login:source", b"v6", &octets])?;
-        }
-        None => {
-            state
-                .login_rate_limiter()
-                .check_parts(&[b"auth:login:source", b"unknown"])?;
-        }
-    }
+    source_ip.check_rate_limit(state.login_rate_limiter(), "auth:login", "source")?;
 
     let trimmed = raw_username.trim();
     if trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
@@ -137,7 +92,7 @@ async fn verify_password_offloaded(
 
 pub(super) async fn login_handler(
     State(state): State<CmsAppState>,
-    ClientSourceIp(source_ip): ClientSourceIp,
+    source_ip: ClientSourceIp,
     headers: HeaderMap,
     Json(mut req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {

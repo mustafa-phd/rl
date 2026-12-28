@@ -12,7 +12,7 @@ use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry, TtlEntryRef};
 use zeroize::Zeroizing;
 
 use crate::error::CmsError;
@@ -118,7 +118,8 @@ impl RateLimiter {
         })
     }
 
-    /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
+    /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`]
+    /// on overflow.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         self.check_parts(&[key.as_bytes()])
     }
@@ -265,12 +266,12 @@ impl IdempotencyLease<'_> {
             payload_sha256: self.payload_sha256,
             response,
         };
-        match guard.completed.entry_live(self.blinded_key.clone(), now) {
-            TtlEntry::Occupied(mut occ) => {
+        match guard.completed.entry_live_ref(&self.blinded_key, now) {
+            TtlEntryRef::Occupied(mut occ) => {
                 *occ.get_mut() = entry_value;
                 let _ = occ.update_expiry(Some(expires_at));
             }
-            TtlEntry::Vacant(vac) => {
+            TtlEntryRef::Vacant(vac) => {
                 let _ = vac.insert(entry_value, expires_at);
             }
         }
@@ -375,15 +376,15 @@ impl IdempotencyStore {
             };
         }
 
-        match guard.inflight.entry_live(blinded_key.clone(), now) {
-            TtlEntry::Occupied(occ) => {
+        match guard.inflight.entry_live_ref(&blinded_key, now) {
+            TtlEntryRef::Occupied(occ) => {
                 if occ.get().payload_sha256 == payload_sha256 {
                     Ok(IdempotencyReservation::InFlight)
                 } else {
                     Ok(IdempotencyReservation::PayloadMismatch)
                 }
             }
-            TtlEntry::Vacant(vac) => {
+            TtlEntryRef::Vacant(vac) => {
                 let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
                 let expires_at = now.saturating_add(self.inflight_ttl_secs);
                 vac.insert(
@@ -560,5 +561,35 @@ mod tests {
                 .unwrap(),
             IdempotencyReservation::InFlight
         ));
+    }
+
+    #[test]
+    fn inflight_conflict_paths_report_inflight_and_payload_mismatch_without_eviction() {
+        let store = IdempotencyStore::try_new(1).unwrap();
+        let digest_a = [0xAAu8; 32];
+        let digest_b = [0xBBu8; 32];
+
+        let IdempotencyReservation::Acquired(lease) = store
+            .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
+            .unwrap()
+        else {
+            panic!("expected initial lease");
+        };
+
+        assert!(matches!(
+            store
+                .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
+                .unwrap(),
+            IdempotencyReservation::InFlight
+        ));
+        assert!(matches!(
+            store
+                .reserve_or_get("alice", "admin:create", "conflict-key", digest_b)
+                .unwrap(),
+            IdempotencyReservation::PayloadMismatch
+        ));
+        assert_eq!(store.len(), 1);
+        drop(lease);
+        assert_eq!(store.len(), 0);
     }
 }

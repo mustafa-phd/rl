@@ -15,6 +15,7 @@ use crate::db::SlugLookup;
 use crate::error::CmsError;
 use crate::media::{MEDIA_CSP_HEADER, MEDIA_NOSNIFF_HEADER};
 use crate::routes::ContentWithRevisionResponse;
+use crate::routes::extractors::ClientSourceIp;
 use crate::templates::{
     PostListTemplate, PostPageTemplate, PostSummaryItem, build_csp_header, generate_csp_nonce,
 };
@@ -35,8 +36,9 @@ pub(super) async fn readyz(
 
 pub(super) async fn list_public_posts_html(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
 ) -> Result<Response, CmsError> {
-    state.rate_limiter().check("public:posts")?;
+    source_ip.check_public_rate_limit(state.rate_limiter(), "posts")?;
     let rows = state.store().list_published_contents(50).await?;
     let items: Vec<PostSummaryItem> = rows
         .into_iter()
@@ -64,9 +66,10 @@ pub(super) async fn list_public_posts_html(
 
 pub(super) async fn get_public_post_html(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
     Path(slug): Path<String>,
 ) -> Result<Response, CmsError> {
-    state.rate_limiter().check("public:post")?;
+    source_ip.check_public_rate_limit(state.rate_limiter(), "post")?;
     match state.store().lookup_public_by_slug(&slug).await? {
         SlugLookup::Published { content, revision } => {
             let author_name = state
@@ -114,8 +117,9 @@ pub(super) async fn get_public_post_html(
 
 pub(super) async fn list_public_contents_json(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
 ) -> Result<Response, CmsError> {
-    state.rate_limiter().check("public:api:list")?;
+    source_ip.check_public_rate_limit(state.rate_limiter(), "api:list")?;
     let rows = state.store().list_published_contents(50).await?;
     let payload: Vec<ContentWithRevisionResponse> = rows
         .into_iter()
@@ -138,9 +142,10 @@ pub(super) async fn list_public_contents_json(
 
 pub(super) async fn get_public_content_json(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
     Path(slug): Path<String>,
 ) -> Result<Response, CmsError> {
-    state.rate_limiter().check("public:api:get")?;
+    source_ip.check_public_rate_limit(state.rate_limiter(), "api:get")?;
     match state.store().lookup_public_by_slug(&slug).await? {
         SlugLookup::Published { content, revision } => {
             let etag = content.etag();
@@ -175,9 +180,10 @@ pub(super) async fn get_public_content_json(
 
 pub(super) async fn serve_media_asset(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
     Path(media_id): Path<String>,
 ) -> Result<Response, CmsError> {
-    state.rate_limiter().check("public:media")?;
+    source_ip.check_public_rate_limit(state.rate_limiter(), "media")?;
     let record = state
         .store()
         .get_media_by_id(&media_id)

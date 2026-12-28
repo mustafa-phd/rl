@@ -9,6 +9,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 /// Domain, storage, security, and HTTP errors for Mini-CMS.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum CmsError {
     #[error("database error: {0}")]

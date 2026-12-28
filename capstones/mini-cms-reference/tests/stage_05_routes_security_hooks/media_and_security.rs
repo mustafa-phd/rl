@@ -403,3 +403,126 @@ async fn rate_limiter_bounded_capacity_idempotency_eviction_and_dummy_login() {
     assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(msg, "rate limit exceeded");
 }
+
+async fn get_public_status_over_tcp(
+    server_addr: std::net::SocketAddr,
+    client_ip: std::net::Ipv4Addr,
+    path: &str,
+    spoofed_xff: Option<&str>,
+) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpSocket;
+
+    let socket = TcpSocket::new_v4().unwrap();
+    socket
+        .bind(std::net::SocketAddr::new(
+            std::net::IpAddr::V4(client_ip),
+            0,
+        ))
+        .unwrap();
+    let mut stream = socket.connect(server_addr).await.unwrap();
+    let xff = spoofed_xff.map_or_else(String::new, |v| format!("X-Forwarded-For: {v}\r\n"));
+    let req =
+        format!("GET {path} HTTP/1.1\r\nHost: {server_addr}\r\n{xff}Connection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let line = std::str::from_utf8(response.split(|&b| b == b'\n').next().unwrap()).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn tcp_connect_info_isolates_public_html_and_json_rate_limits_per_ip() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use axum::ServiceExt as AxumServiceExt;
+    use axum::extract::ConnectInfo;
+    use tokio::net::TcpListener;
+
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let hash = hash_password(TEST_PW).unwrap();
+    let author = store
+        .insert_user("alice", &hash, Role::Author.as_str())
+        .await
+        .unwrap();
+    let (content, _) = store
+        .create_draft(
+            ContentKind::Post,
+            "rate-limit-post",
+            "Rate Limit Post",
+            "Hello",
+            author.id(),
+        )
+        .await
+        .unwrap();
+    store
+        .publish_content(content.id(), None, content.version())
+        .await
+        .unwrap();
+
+    let limiter = Arc::new(RateLimiter::try_new(2, 60, 64).unwrap());
+    let state = CmsAppState::try_new(store, dir.path(), HookRegistry::new())
+        .unwrap()
+        .with_rate_limiter(limiter);
+    let router = build_router(state.clone());
+
+    let app = AxumServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<
+        SocketAddr,
+    >(build_service(state));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let (ip_a, ip_b) = (Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(127, 0, 0, 2));
+    for path in [
+        "/posts",
+        "/posts/rate-limit-post",
+        "/api/v1/contents",
+        "/api/v1/contents/rate-limit-post",
+    ] {
+        assert_eq!(
+            get_public_status_over_tcp(addr, ip_a, path, None).await,
+            200
+        );
+        assert_eq!(
+            get_public_status_over_tcp(addr, ip_a, path, None).await,
+            200
+        );
+        // Spoofed X-Forwarded-For must not bypass IP A's exhausted quota.
+        assert_eq!(
+            get_public_status_over_tcp(addr, ip_a, path, Some("198.51.100.99")).await,
+            429,
+            "IP A must stay rate-limited on {path} despite spoofed X-Forwarded-For"
+        );
+        // IP B has an independent per-IP bucket and still succeeds.
+        assert_eq!(
+            get_public_status_over_tcp(addr, ip_b, path, None).await,
+            200,
+            "exhausting {path} from IP A must not block IP B"
+        );
+    }
+
+    // IPv4-mapped IPv6 (::ffff:127.0.0.1) must share IPv4 127.0.0.1's already-exhausted bucket.
+    let mapped = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001);
+    let mut mapped_req = Request::builder()
+        .uri("/api/v1/contents")
+        .body(Body::empty())
+        .unwrap();
+    mapped_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(IpAddr::V6(mapped), 44444)));
+    let mapped_resp = router.oneshot(mapped_req).await.unwrap();
+    assert_eq!(mapped_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let _ = shutdown_tx.send(());
+    server.await.unwrap();
+}

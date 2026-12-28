@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::hint::black_box;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -23,7 +24,7 @@ use mini_cms::db::{CmsStore, ContentKind};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::media::{AllowedImageMime, strip_webp_metadata, validate_filename};
-use mini_cms::routes::parse_if_match_version;
+use mini_cms::routes::{ClientSourceIp, parse_if_match_version};
 use mini_cms::security::{
     CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore, RateLimiter,
 };
@@ -162,6 +163,29 @@ fn assert_rate_limiter_warm_zero_allocs() {
             .unwrap_err();
         assert!(matches!(black_box(err), CmsError::RateLimited));
     });
+
+    let ip_limiter = RateLimiter::try_new(2, 60, 64).unwrap();
+    let v4_client = ClientSourceIp::new(Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))));
+    let mapped_client = ClientSourceIp::new(Some(IpAddr::V6(Ipv6Addr::new(
+        0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001,
+    ))));
+    assert_eq!(v4_client, mapped_client);
+    v4_client
+        .check_public_rate_limit(&ip_limiter, "posts")
+        .unwrap();
+
+    ALLOC.assert_zero_allocs(
+        "ClientSourceIp::check_public_rate_limit warm hit and rejection",
+        || {
+            mapped_client
+                .check_public_rate_limit(&ip_limiter, "posts")
+                .unwrap();
+            let err = v4_client
+                .check_public_rate_limit(&ip_limiter, "posts")
+                .unwrap_err();
+            assert!(matches!(black_box(err), CmsError::RateLimited));
+        },
+    );
 }
 
 fn assert_if_match_parse_zero_allocs() {
@@ -209,6 +233,41 @@ fn assert_idempotency_replay_zero_allocs() {
                 }
                 other => panic!("expected Replay, got {other:?}"),
             }
+        },
+    );
+
+    let IdempotencyReservation::Acquired(_inflight_lease) = store
+        .reserve_or_get("alice", "admin:create_content", "idem-inflight", digest)
+        .unwrap()
+    else {
+        panic!("expected inflight lease");
+    };
+    let other_digest = [0xA5u8; 32];
+
+    ALLOC.assert_zero_allocs(
+        "IdempotencyStore::reserve_or_get inflight conflict paths",
+        || {
+            assert!(matches!(
+                black_box(
+                    store
+                        .reserve_or_get("alice", "admin:create_content", "idem-inflight", digest)
+                        .unwrap()
+                ),
+                IdempotencyReservation::InFlight
+            ));
+            assert!(matches!(
+                black_box(
+                    store
+                        .reserve_or_get(
+                            "alice",
+                            "admin:create_content",
+                            "idem-inflight",
+                            other_digest
+                        )
+                        .unwrap()
+                ),
+                IdempotencyReservation::PayloadMismatch
+            ));
         },
     );
 }

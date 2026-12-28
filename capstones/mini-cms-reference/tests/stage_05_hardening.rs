@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Stage 5 Hardening Tests:
-//! - Concurrent identical `Idempotency-Key` requests never duplicate writes, media files, or audits.
+//! - Concurrent identical `Idempotency-Key` requests never duplicate writes, media files,
+//!   or audit rows.
 //! - Reusing a completed `Idempotency-Key` with a different payload returns `409 Conflict`.
 //! - Handler errors release `InFlight` idempotency leases automatically via RAII `Drop`.
 //! - Slow/repeated `login_handler` Argon2id verifications do not starve `/healthz` on a
@@ -37,6 +38,9 @@ mod isolation_and_lifecycle;
 
 #[path = "stage_05_hardening/login_audit_hardening.rs"]
 mod login_audit_hardening;
+
+#[path = "stage_05_hardening/public_media_rate_limit.rs"]
+mod public_media_rate_limit;
 
 const TEST_PW: &str = "Strong-Passphrase-2026!";
 

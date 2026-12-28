@@ -8,7 +8,7 @@ use axum::response::Response;
 use crate::CmsAppState;
 use crate::error::CmsError;
 use crate::routes::LoginRequest;
-use crate::routes::extractors::CsrfActor;
+use crate::routes::extractors::{ClientSourceIp, CsrfActor};
 
 /// Non-PII sentinel actor and target identifier recorded in `audit_logs` when a login
 /// attempt targets an unknown username (never logs raw unknown usernames, passwords, or cookies).
@@ -21,6 +21,7 @@ pub fn dummy_login_verification_count() -> u64 {
 
 pub(super) async fn login_handler(
     State(state): State<CmsAppState>,
+    source_ip: ClientSourceIp,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {
@@ -28,11 +29,14 @@ pub(super) async fn login_handler(
         state.password_verify_semaphore(),
         crate::db::ContentRecord::into_id_and_slug,
         crate::db::UserRecord::into_login_parts,
+        source_ip,
         headers,
         req,
     );
     todo!(
-        "Stage 5: enforce dual-bucket (source IP + normalized username) login rate limits before DB/Argon2id/audit, offload Argon2id via semaphore-gated spawn_blocking (static dummy hash on unknown user), issue signed session + CSRF"
+        "Stage 5: enforce dual-bucket (source IP + normalized username) login rate limits \
+         before DB/Argon2id/audit, offload Argon2id via semaphore-gated spawn_blocking \
+         (static dummy hash on unknown user), issue signed session + CSRF"
     )
 }
 
