@@ -23,6 +23,7 @@ pub const DEFAULT_MAX_CACHE_QUERY_BYTES: usize = 16 * 1024;
 pub const DEFAULT_MAX_CACHE_QUERY_PAIRS: usize = 1_024;
 
 /// أخطاء سياسة الذاكرة المخبأة (`Web Cache Poisoning` / `Cache Deception`).
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CacheError {
     #[error("web cache poisoning or cache deception vector rejected")]

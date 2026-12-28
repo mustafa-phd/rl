@@ -19,6 +19,7 @@ use jpeg::validate_jpeg_framing;
 pub use jpeg::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
 
 /// أخطاء الحقن والمسارات ورفع الملفات.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum InjectionError {
     #[error("unknown or disallowed SQL sort column")]

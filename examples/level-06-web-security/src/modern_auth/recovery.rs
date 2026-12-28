@@ -24,6 +24,7 @@ pub const DEFAULT_RECOVERY_TOKEN_TTL_SECS: u64 = 15 * 60;
 pub const DEFAULT_USED_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 
 /// أخطاء خدمة استرداد الحسابات والرموز المفصولة بالنطاق.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RecoveryError {
     /// معرّف الرمز أو المعامل فارغ أو غير صالح.

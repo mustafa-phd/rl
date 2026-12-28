@@ -11,6 +11,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 pub const DEFAULT_MAX_TOTP_REPLAY_ENTRIES: usize = 10_000;
 
 /// أخطاء التحقق من خطوات `TOTP` ومنع إعادة التشغيل.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TotpError {
     /// الخطوة الزمنية لرمز `TOTP` خارج نافذة الانحراف المسموحة حول الوقت الحالي.

@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 /// أخطاء التحقق من تأكيدات `WebAuthn` / `Passkeys`.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WebAuthnError {
     /// معرّف المفتاح أو التحدّي فارغ أو غير صالح.

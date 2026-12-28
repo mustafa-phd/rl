@@ -14,7 +14,7 @@
 
 دمج مدخل المستخدم داخل نص `SQL` أو قبول ملف مرفوع دون فحص بايتاته السحرية يشبه لصق رسالة زائر داخل عقد رسمي قبل توقيعه، أو وضع طرد مجهول في المخزن لمجرد أن الملصق عليه يقول «صورة». **حدّ التشبيه:** فحص البايتات السحرية خطوة أولى يجب أن تتبعها حدود الأبعاد (`checked_mul`) وإعادة الترميز وعزل نطاق التقديم.
 
-### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+### الخادم المصاب (`Vulnerable Server`)
 
 يقدّم خادم **`Axum`** التالي مسارَين شائعين: يدمج `GET /items/{dir}` مدخل المستخدم مباشرةً في جملة `ORDER BY`، ويحفظ `POST /upload` أي بايتات غير فارغة دون فحص البايتات السحرية ما يسمح بتخزين `SVG` محمّل بـ `XSS`:
 
@@ -46,23 +46,20 @@ async fn main() -> std::io::Result<()> {
 
 ترك `sort_dir` نصًا مفتوحًا يحوّل معامل الفرز إلى قناة حقن `SQL`، وغياب فحص التوقيع الثنائي يحوّل مسار الصور إلى منصة استضافة لـ `XSS`.
 
-### الخطوة 2 — الاستغلال الفعلي (`curl`)
+### الاستغلال الفعلي (`curl`)
 
 يحقن المهاجم شيفرة `SQL` داخل معامل الترتيب، ويرفع ملف `SVG` خبيثًا إلى نقطة رفع الصور — وينجح الهجومان بـ `200 OK`:
 
 ```bash
 # 1) حقن SQL مباشر في جملة ORDER BY:
 curl -i "http://127.0.0.1:3000/items/asc;DROP"
-# HTTP/1.1 200 OK
-# SELECT id FROM items ORDER BY created_at asc;DROP
-
+# HTTP/1.1 200 OK -> SELECT id FROM items ORDER BY created_at asc;DROP
 # 2) رفع SVG خبيث مقنّع كصورة رمزية (Stored XSS):
 curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/upload
-# HTTP/1.1 200 OK
-# stored 22 bytes as public avatar
+# HTTP/1.1 200 OK -> stored 22 bytes as public avatar
 ```
 
-### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+### الشرح الجذري والإصلاح المعماري في `Axum`
 
 نُغلق المسارَين بقائمة سماح مغلقة لاتجاه الفرز (`asc`/`desc` فقط تُعيد نصًا ثابتًا `&'static str`) وفحص **البايتات السحرية (`Magic Bytes`)** الكاملة لقبول `PNG` (`8` بايتات) أو `JPEG` فقط:
 
@@ -99,26 +96,18 @@ async fn main() -> std::io::Result<()> {
 
 فصل القيم الثابتة عن مدخلات المستخدم يضمن استحالة تسرّب أي حرف غير مصرَّح به إلى جملة `SQL`، وفحص التوقيع الثنائي يرفض `SVG` فورًا عند البوابة.
 
-### الخطوة 4 — إثبات الصدّ بالطلبات نفسها (`curl`)
+### إثبات الصدّ بالطلبات نفسها (`curl`)
 
 نعيد إرسال **نفس** هجومَي الحقن ورفع `SVG` ضد الخادم المُصلَح، فيُرفضان فورًا بـ `400 Bad Request`:
 
 ```bash
 # 1) نفس محاولة حقن SQL -> مرفوضة الآن!
-curl -i "http://127.0.0.1:3000/items/asc;DROP"
-# HTTP/1.1 400 Bad Request
-
+curl -i "http://127.0.0.1:3000/items/asc;DROP" # HTTP/1.1 400 Bad Request
 # 2) نفس محاولة رفع SVG -> مرفوضة الآن!
-curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/upload
-# HTTP/1.1 400 Bad Request
-
+curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/upload # 400 Bad Request
 # 3) ترتيب شرعي من قائمة السماح ينجح:
-curl -i http://127.0.0.1:3000/items/desc
-# HTTP/1.1 200 OK
-# ORDER BY created_at DESC
+curl -i http://127.0.0.1:3000/items/desc # HTTP/1.1 200 OK -> ORDER BY created_at DESC
 ```
-
----
 
 ## 1. مثال عملي: الاستعلامات المعلَّمة (`Parameterized SQL`) عبر `libsql`
 
@@ -129,8 +118,8 @@ curl -i http://127.0.0.1:3000/items/desc
 **صياغة Rust قبل استخدامها — `::<T>` (Turbofish):** في `row.get::<String>(0)` نحدد النوع المستهدف صراحةً عبر `::<String>` لأن العمود رقم `0` يمكن قراءته بعدة أنواع:
 
 ```rust
-// [خارجي: يتطلب libsql = "0.10"]
-use libsql::{Connection, params};
+// [خارجي: يتطلب libsql = "0.10" و tokio = { version = "1", features = ["macros", "rt"] }]
+use libsql::{Builder, Connection, params};
 
 async fn find_role_by_email(conn: &Connection, email: &str) -> libsql::Result<Option<String>> {
     let mut rows = conn.query("SELECT role FROM users WHERE email = ?1", params![email]).await?;
@@ -139,9 +128,20 @@ async fn find_role_by_email(conn: &Connection, email: &str) -> libsql::Result<Op
         None => Ok(None),
     }
 }
+
+#[tokio::test]
+async fn find_role_by_email_blocks_sqli_in_memory() {
+    let db = Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute("CREATE TABLE users (email TEXT, role TEXT)", ()).await.unwrap();
+    conn.execute("INSERT INTO users VALUES ('ali@example.com', 'admin')", ()).await.unwrap();
+    let found = find_role_by_email(&conn, "ali@example.com").await.unwrap();
+    assert_eq!(found.as_deref(), Some("admin"));
+    assert_eq!(find_role_by_email(&conn, "' OR '1'='1").await.unwrap(), None);
+}
 ```
 
-إرسال نص الاستعلام الثابت منفصلًا عن `params![raw_email]` يمنع محرك قاعدة البيانات من تفسير أي علامات اقتباس أو شروط داخل `raw_email` كجزء من شجرة تحليل `SQL`.
+إرسال نص الاستعلام الثابت منفصلًا عن `params![email]` يمنع محرك قاعدة البيانات من تفسير أي علامات اقتباس أو شروط داخل `email` كجزء من شجرة تحليل `SQL`.
 
 ## 2. قائمة سماح `enum` لمعرّفات `ORDER BY` ضد `SQLi` (`const fn`)
 
@@ -157,13 +157,11 @@ enum SortField {
     CreatedAt,
     Price,
 }
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SortDirection {
     Asc,
     Desc,
 }
-
 #[derive(Debug, PartialEq, Eq)]
 enum OrderByError {
     InvalidColumnOrDirection,
@@ -237,7 +235,6 @@ enum PathConfineError {
     TraversalAttempt,
     EmptyRelativePath,
 }
-
 fn join_confined_path(base_dir: &Path, relative_path: &str) -> Result<PathBuf, PathConfineError> {
     if relative_path.is_empty()
         || relative_path.chars().any(char::is_control)
@@ -259,14 +256,13 @@ fn join_confined_path(base_dir: &Path, relative_path: &str) -> Result<PathBuf, P
     }
     Ok(base_dir.join(normalized))
 }
-
 assert_eq!(
     join_confined_path(Path::new("/uploads"), "../../etc/passwd"),
-    Err(PathConfineError::TraversalAttempt)
+    Err(PathConfineError::TraversalAttempt),
 );
 assert_eq!(
     join_confined_path(Path::new("/uploads"), "reports/q4.pdf"),
-    Ok(PathBuf::from("/uploads/reports/q4.pdf"))
+    Ok(PathBuf::from("/uploads/reports/q4.pdf")),
 );
 ```
 
@@ -279,8 +275,19 @@ assert_eq!(
 **حدّ التشبيه:** ترميز كيانات `HTML` يحمي داخل جسم الوسوم والسمات المقتبسة، لكنه لا يحمي داخل `href="javascript:..."` ولا داخل `<script>` حيث نستخدم الترميز السياقي لـ Unicode (`\u003C`/`\u003E`) أو سمة `data-*` (وللتطبيق المرجعي الصفر-تخصيص راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)):
 
 ```rust
-fn count_html_metachars(input: &str) -> usize {
-    input.bytes().filter(|b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'')).count()
+fn escape_html_text(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#x27;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 fn escape_js_string(input: &str) -> String {
@@ -300,9 +307,8 @@ fn escape_js_string(input: &str) -> String {
 }
 
 let raw_input = "<script>'x' & \"y\"</script>";
-let encoded = "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;";
-assert_eq!(count_html_metachars(raw_input), 9);
-assert!(!encoded.contains('<'));
+let encoded = escape_html_text(raw_input);
+assert_eq!(encoded, "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;");
 assert_eq!(escape_js_string("</script>"), r"\u003C/script\u003E");
 ```
 
@@ -381,7 +387,6 @@ fn no_catastrophic_backtracking() {
 
 ```rust
 const MAX_IMAGE_PIXELS: u64 = 25_000_000;
-
 #[derive(Debug, PartialEq, Eq)]
 enum PngValidationError {
     InvalidHeader,
@@ -389,12 +394,10 @@ enum PngValidationError {
     PixelCountOverflow,
     PixelLimitExceeded,
 }
-
 fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
     let s = bytes.get(offset..offset + 4)?;
     Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
-
 fn check_png_ihdr(png_bytes: &[u8], max_pixels: u64) -> Result<(u32, u32), PngValidationError> {
     let valid_header = png_bytes.len() >= 33
         && png_bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -558,8 +561,6 @@ assert_eq!(rendered, "<p>Hello, {{ 7*7 }}&lt;b&gt;x&lt;/b&gt;</p>");
 
 لأن بنية القالب مترجَمة مسبقًا، يبقى `{{ 7*7 }}` نصًا حرفيًا خامًا وتتحول `<b>` إلى `&lt;b&gt;` لمنع `SSTI` و`XSS` معًا.
 
----
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق `ammonia` على تعقيم `Regex`؟** لأن `HTML` ليس لغة منتظمة؛ أي `Regex` يمكن خداعه بـ **البرمجة النصية المتحوّرة عبر المواقع (`mXSS` — Mutation XSS)** أو وسوم غير مغلقة، بينما تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي (`html5ever`) وتعيد تسلسل شجرة `DOM` النظيفة فقط.
@@ -662,7 +663,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 ## ملحق: التحصين المتقدّم للتحليل ومعالجة الوسائط (Advanced Parsing Appendix)
 
 - **أنواع `SQLi` و`NoSQL`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و`Second-Order SQLi` (دمج قيمة مقروءة من قاعدتك في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى كائن نقل بيانات (`DTO`) صارم لرفض كائنات `$ne`/`$gt`.
-- **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
+- **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
 - **تجريد بيانات صور JPEG الوصفية:** راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد البيانات الوصفية قبل الحفظ.

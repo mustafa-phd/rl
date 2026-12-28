@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use thiserror::Error;
 
 /// أخطاء التحقق من عناوين SSRF الصادرة وتثبيت عناوين IP.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SsrfError {
     #[error("SSRF target IP address is blocked (private, loopback, link-local, or reserved)")]

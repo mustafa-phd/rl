@@ -5,6 +5,7 @@ use thiserror::Error;
 use token_primitives::hex_digit_value;
 
 /// أخطاء تأطير HTTP وتهريب الطلبات (`RFC 9112` / `RFC 9113`).
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SmugglingError {
     #[error("HTTP request smuggling or RFC 9112/9113 framing violation detected")]
@@ -510,8 +511,11 @@ fn validate_h2_downgrade_completeness(
     };
 
     if method == "CONNECT" {
-        // RFC 9113 §8.5: طلب CONNECT يتطلب :authority ويحظر :scheme و :path وأي content-length أو جسم
-        if state.authority.is_none()
+        // RFC 9113 §8.5: طلب CONNECT يتطلب :authority مع منفذ صريح ويحظر :scheme و :path وأي content-length أو جسم
+        let Some(auth) = state.authority else {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        };
+        if auth.explicit_port().is_none()
             || state.scheme.is_some()
             || state.path.is_some()
             || state.declared_cl.is_some()

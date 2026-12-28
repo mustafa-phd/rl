@@ -409,25 +409,27 @@ assert_eq!(classify_route("/health"), RouteClass::Public);
 
 ## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
-يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، لذا نُقرن `ConcurrencyLimitLayer` بـ **`LoadShedLayer`** و **`HandleErrorLayer`** لردّ `503 Service Unavailable` عند الامتلاء، مع حدود حجم الجسم (`1 MiB`) والمهلة الزمنية (`10s`):
+يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، كما يبني المسار خدمةً جديدة لكل طلب عند استدعاء المعالج؛ لذا نستخدم **`GlobalConcurrencyLimitLayer`** (ذي الـ `Arc<Semaphore>` المشترك بدل `ConcurrencyLimitLayer` المحلي لكل خدمة) مقترنًا بـ **`LoadShedLayer`** و **`HandleErrorLayer`** لردّ `503 Service Unavailable` عند الامتلاء، مع حدود حجم الجسم (`1 MiB`) والمهلة الزمنية (`10s`):
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tower_http = "0.6"]
-use axum::{Router, error_handling::HandleErrorLayer, http::StatusCode, routing::post};
+use axum::{Router, body::Bytes, error_handling::HandleErrorLayer, http::StatusCode, routing::post};
 use std::time::Duration;
-use tower::{BoxError, ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer};
+use tower::{
+    BoxError, ServiceBuilder, limit::GlobalConcurrencyLimitLayer, load_shed::LoadShedLayer,
+};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 
 fn hardened_upload_router() -> Router {
     let request_timeout =
         TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10));
-    Router::new().route("/api/upload", post(|| async { "ok" })).layer(
+    Router::new().route("/api/upload", post(|_body: Bytes| async { "ok" })).layer(
         ServiceBuilder::new()
             .layer(HandleErrorLayer::new(|_: BoxError| async {
                 StatusCode::SERVICE_UNAVAILABLE
             }))
             .layer(LoadShedLayer::new())
-            .layer(ConcurrencyLimitLayer::new(256))
+            .layer(GlobalConcurrencyLimitLayer::new(256))
             .layer(RequestBodyLimitLayer::new(1024 * 1024))
             .layer(request_timeout),
     )

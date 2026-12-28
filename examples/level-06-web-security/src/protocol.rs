@@ -69,6 +69,7 @@ pub use ssrf::{
 pub use webhook::{WebhookError, WebhookVerifier};
 
 /// أخطاء أمن البروتوكولات والذاكرة المخبأة و GraphQL والتزامن المجمَّعة عبر `#[from]`.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     #[error(transparent)]

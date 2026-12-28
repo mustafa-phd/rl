@@ -105,7 +105,11 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     let l61c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
     assert!(!l61c.contains("rust,ignore"));
     assert!(l61c.contains("CVE-2026-55075") && l61c.contains("email_verified"));
-    assert!(l61c.contains("RememberMeStore") && l61c.contains("is_cookie_octet_part"));
+    assert!(
+        l61c.contains("RememberMeStore")
+            && l61c.contains("ok_part")
+            && l61c.contains("DeviceTokenVault")
+    );
 
     let l62 = read_l06_lesson("02-authorization-idor-and-data-exposure.md");
     assert!(!l62.contains("rust,ignore"));
@@ -123,23 +127,15 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
 
 #[tokio::test]
 async fn lesson_6_3_transfer_cookie_auth_and_strict_cors_layer_parity() {
-    use axum::http::{HeaderMap, HeaderValue, Method};
+    use axum::http::{HeaderValue, Method};
     use tower_http::cors::CorsLayer;
 
-    async fn transfer(h: HeaderMap) -> StatusCode {
-        if h.get("cookie").is_none() {
-            return StatusCode::UNAUTHORIZED;
-        }
-        let get = |k| h.get(k).and_then(|v| v.to_str().ok());
-        match (get("sec-fetch-site"), get("origin")) {
-            (Some("same-origin"), None | Some("https://app.example.com"))
-            | (Some("none") | None, Some("https://app.example.com")) => StatusCode::OK,
-            _ => StatusCode::FORBIDDEN,
-        }
-    }
-
     let cors = CorsLayer::new()
-        .allow_origin("https://app.example.com".parse::<HeaderValue>().unwrap())
+        .allow_origin(
+            l63_transfer_funds::ALLOWED_ORIGIN
+                .parse::<HeaderValue>()
+                .unwrap(),
+        )
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([
             header::CONTENT_TYPE,
@@ -147,19 +143,24 @@ async fn lesson_6_3_transfer_cookie_auth_and_strict_cors_layer_parity() {
         ])
         .allow_credentials(true);
 
-    let app = Router::new().route("/transfer", post(transfer)).layer(cors);
+    let balance = Arc::new(Mutex::new(1_000u64));
+    let app = Router::new()
+        .route("/transfer", post(l63_transfer_funds::transfer_funds))
+        .with_state(Arc::clone(&balance))
+        .layer(cors);
 
     let no_cookie = Request::builder()
         .method("POST")
         .uri("/transfer")
         .header("sec-fetch-site", "same-origin")
-        .header("origin", "https://app.example.com")
+        .header("origin", l63_transfer_funds::ALLOWED_ORIGIN)
         .body(Body::empty())
         .unwrap();
     assert_eq!(
         app.clone().oneshot(no_cookie).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+    assert_eq!(*balance.lock().unwrap(), 1_000);
 
     let cross_site = Request::builder()
         .method("POST")
@@ -173,16 +174,18 @@ async fn lesson_6_3_transfer_cookie_auth_and_strict_cors_layer_parity() {
         app.clone().oneshot(cross_site).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    assert_eq!(*balance.lock().unwrap(), 1_000);
 
     let valid = Request::builder()
         .method("POST")
         .uri("/transfer")
         .header("cookie", "sid=victim-1")
         .header("sec-fetch-site", "same-origin")
-        .header("origin", "https://app.example.com")
+        .header("origin", l63_transfer_funds::ALLOWED_ORIGIN)
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(valid).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(*balance.lock().unwrap(), 500);
 }
 
 #[test]

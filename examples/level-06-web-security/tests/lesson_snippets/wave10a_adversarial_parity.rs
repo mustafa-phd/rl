@@ -234,27 +234,26 @@ fn assert_wave10a_resealed_l05_to_l05b() {
         "#,
     );
 
-    // 4) Lesson 6.1c: rot uses std::hint::black_box and revokes all user sessions on theft
+    // 4) Lesson 6.1c: DeviceTokenVault uses std::hint::black_box and revokes all user sessions on theft
     let l01c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
-    let b_rot = extract_l06_rust_block(&l01c, "pub fn rot(");
-    assert!(b_rot.contains("std::hint::black_box"));
-    compile_and_run_l06_lib_consumer(
-        "reseal_l01c_rot_black_box_and_errors",
-        &b_rot,
+    let b_vault = extract_l06_rust_block(&l01c, "struct DeviceTokenVault");
+    assert!(b_vault.contains("std::hint::black_box"));
+    compile_and_run_l06_std_snippet(
+        "reseal_l01c_vault_black_box_and_errors",
+        &b_vault,
         r#"
-        use l06_snippet::{RotationError, rot};
-        use std::collections::HashMap;
-        use std::hash::BuildHasher;
-        let mut db = HashMap::new();
-        let h1 = db.hasher().hash_one("v1");
-        let h2 = db.hasher().hash_one("other");
-        db.insert("s1", (42, h1));
-        db.insert("s2", (42, h2));
-        assert_eq!(rot(&mut db, "s1", "v1", ""), Err(RotationError::MalformedOrUnknown));
-        assert_eq!(rot(&mut db, "s1", "v1", "v1"), Err(RotationError::ValidatorReused));
-        assert_eq!(rot(&mut db, "s1", "v1", "v2"), Ok(42));
-        assert_eq!(rot(&mut db, "s1", "v1", "v3"), Err(RotationError::TheftDetected(42)));
-        assert!(db.is_empty(), "theft must revoke all sessions for compromised user");
+        let mut v = DeviceTokenVault::new();
+        assert_eq!(v.register_device(42, "s1", "v1"), Ok(()));
+        assert_eq!(v.register_device(42, "s2", "other"), Ok(()));
+        assert_eq!(v.rotate_or_revoke("s1", "v1", ""), Err(VaultError::InvalidInput));
+        assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), Err(VaultError::ValidatorReused));
+        assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), Ok(42));
+        assert_eq!(v.rotate_or_revoke("s1", "v1", "v3"), Err(VaultError::TheftDetected(42)));
+        assert_eq!(
+            v.rotate_or_revoke("s2", "other", "v4"),
+            Err(VaultError::InvalidInput),
+            "theft must revoke all sessions for compromised user"
+        );
         "#,
     );
 

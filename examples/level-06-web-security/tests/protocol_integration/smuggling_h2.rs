@@ -203,6 +203,25 @@ const REJECTED_H2_CASES: &[(&str, HeaderSlice<'static>, usize)] = &[
         0,
     ),
     (
+        "CONNECT portless :authority hostname rejected",
+        &[(":method", "CONNECT"), (":authority", "example.com")],
+        0,
+    ),
+    (
+        "CONNECT portless :authority IPv6 rejected",
+        &[(":method", "CONNECT"), (":authority", "[2001:db8::1]")],
+        0,
+    ),
+    (
+        "CONNECT portless :authority with matching host rejected",
+        &[
+            (":method", "CONNECT"),
+            (":authority", "example.com"),
+            ("host", "example.com"),
+        ],
+        0,
+    ),
+    (
         "CONNECT with :scheme rejected",
         &[
             (":method", "CONNECT"),

@@ -5,8 +5,7 @@
 //! (مثل `/health/%2e%2e/metrics`) أو الفواصل المرمَّزة (`%2f`, `%5c`, `%25`, `%3f`, `%3b`, `%00`).
 
 use thiserror::Error;
-
-use super::encoding::{PercentDecode, decode_percent_into_slice};
+use token_primitives::hex_digit_value;
 
 /// الحد الأقصى لطول مسار الطلب المقبول في تصنيف المسار (بالبايت).
 pub const DEFAULT_MAX_ROUTE_PATH_BYTES: usize = 2048;
@@ -21,12 +20,13 @@ pub enum RouteClass {
 }
 
 /// أخطاء تصنيف مسار الطلب (الدرس 6.6).
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RouteError {
     /// المسار فارغ أو لا يبدأ بـ `/` أو يتجاوز الحد المسموح.
     #[error("request path is empty, missing leading slash, or exceeds maximum length")]
     InvalidPath,
-    /// احتوى المسار على بايت تحكم/مسافة أو ترميز `%XX` مشوّه أو مزدوج أو فاصل مرمَّز (`%2f`/`%5c`/`%23`/`%3f`/`%3b`).
+    /// احتوى المسار على بايت تحكم/مسافة/غير ASCII أو ترميز `%XX` مشوّه أو مزدوج أو فاصل مرمَّز (`%2f`/`%5c`/`%23`/`%3f`/`%3b`).
     #[error(
         "request path contains forbidden byte, malformed percent-encoding, or encoded delimiter"
     )]
@@ -36,65 +36,7 @@ pub enum RouteError {
     TraversalSegment,
 }
 
-/// يصنّف مسار طلب HTTP إلى [`RouteClass::InternalOnly`] أو [`RouteClass::Public`]
-/// بعد إزالة الاستعلام والجزء (`?` / `#`)، وفك ترميز `%XX` أحادي الجولة، وتطبيع المقاطع.
-///
-/// - يرفض المسارات الفارغة أو غير المبدوءة بـ `/` أو الأطول من [`DEFAULT_MAX_ROUTE_PATH_BYTES`].
-/// - يرفض البايتات `<= 0x20` أو `0x7F` أو `\` (سواء خامًا أو بعد فك الترميز).
-/// - يرفض الترميز المزدوج (`%25`) والفواصل المرمَّزة (`%2f`, `%5c`, `%3f`, `%23`, `%3b`, `%00`).
-/// - يرفض مقاطع التنقّل `..` (مثل `/health/%2e%2e/metrics`).
-/// - يفحص المسار **بعد** فك الترميز وتطبيع حالة أحرف ASCII؛ لذا فإن `/%6detrics` يُصنَّف
-///   [`RouteClass::InternalOnly`] ولا يُمرَّر أبدًا كـ [`RouteClass::Public`].
-pub fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
-    let path_only = raw_path.split(['?', '#']).next().unwrap_or("");
-    if path_only.is_empty()
-        || !path_only.starts_with('/')
-        || path_only.len() > DEFAULT_MAX_ROUTE_PATH_BYTES
-    {
-        return Err(RouteError::InvalidPath);
-    }
-
-    // فحص الفواصل المحظورة داخل تسلسلات %XX قبل فك الترميز حتى لا يُمرَّر %2f/%5c/%25/%3f/%23/%3b
-    let raw_bytes = path_only.as_bytes();
-    let mut i = 0;
-    while i < raw_bytes.len() {
-        let b = raw_bytes[i];
-        if b <= 0x20 || b == 0x7F || b == b'\\' {
-            return Err(RouteError::EncodedDelimiterOrControl);
-        }
-        if b == b'%' {
-            if i + 2 >= raw_bytes.len() {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            }
-            let Some(hi) = token_primitives::hex_digit_value(raw_bytes[i + 1]) else {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            };
-            let Some(lo) = token_primitives::hex_digit_value(raw_bytes[i + 2]) else {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            };
-            let decoded_byte = (hi << 4) | lo;
-            if decoded_byte <= 0x20
-                || decoded_byte == 0x7F
-                || matches!(decoded_byte, b'%' | b'/' | b'\\' | b'?' | b'#' | b';')
-            {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            }
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-
-    let mut scratch = [0u8; DEFAULT_MAX_ROUTE_PATH_BYTES];
-    let decoded = match decode_percent_into_slice(path_only, &mut scratch, |b| {
-        b <= 0x20 || b == 0x7F || b == b'\\'
-    })
-    .ok_or(RouteError::EncodedDelimiterOrControl)?
-    {
-        PercentDecode::Unchanged(s) => s,
-        PercentDecode::Decoded(s) => s,
-    };
-
+fn classify_decoded_route(decoded: &str) -> Result<RouteClass, RouteError> {
     let mut first_segment: Option<&str> = None;
     for part in decoded.split('/') {
         let clean = part.split(';').next().unwrap_or("");
@@ -116,6 +58,79 @@ pub fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
     }
 
     Ok(RouteClass::Public)
+}
+
+/// يصنّف مسار طلب HTTP إلى [`RouteClass::InternalOnly`] أو [`RouteClass::Public`]
+/// بعد إزالة الاستعلام والجزء (`?` / `#`)، وفك ترميز `%XX` أحادي الجولة، وتطبيع المقاطع.
+///
+/// - يرفض المسارات الفارغة أو غير المبدوءة بـ `/` أو الأطول من [`DEFAULT_MAX_ROUTE_PATH_BYTES`].
+/// - يرفض البايتات `<= 0x20` أو `>= 0x7F` (بما فيها غير ASCII) أو `\` (سواء خامًا أو بعد فك الترميز).
+/// - يرفض الترميز المزدوج (`%25`) والفواصل المرمَّزة (`%2f`, `%5c`, `%3f`, `%23`, `%3b`, `%00`).
+/// - يرفض مقاطع التنقّل `..` (مثل `/health/%2e%2e/metrics`).
+/// - يفحص المسار في مسحة واحدة دون أي تخصيص على الكومة، مع تهيئة مخزن مكدس كسول بسعة 2 KiB فقط عند وجود `%`.
+pub fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
+    let path_only = raw_path.split(['?', '#']).next().unwrap_or("");
+    if path_only.is_empty()
+        || !path_only.starts_with('/')
+        || path_only.len() > DEFAULT_MAX_ROUTE_PATH_BYTES
+    {
+        return Err(RouteError::InvalidPath);
+    }
+
+    let raw_bytes = path_only.as_bytes();
+    let mut first_pct = None;
+    for (idx, &byte) in raw_bytes.iter().enumerate() {
+        if byte == b'%' {
+            first_pct = Some(idx);
+            break;
+        }
+        if byte <= 0x20 || byte >= 0x7F || byte == b'\\' {
+            return Err(RouteError::EncodedDelimiterOrControl);
+        }
+    }
+
+    let Some(first_pct) = first_pct else {
+        return classify_decoded_route(path_only);
+    };
+
+    let mut scratch = [0u8; DEFAULT_MAX_ROUTE_PATH_BYTES];
+    scratch[..first_pct].copy_from_slice(&raw_bytes[..first_pct]);
+    let mut written = first_pct;
+    let mut idx = first_pct;
+
+    while idx < raw_bytes.len() {
+        let byte = raw_bytes[idx];
+        let decoded_byte = if byte == b'%' {
+            if idx + 2 >= raw_bytes.len() {
+                return Err(RouteError::EncodedDelimiterOrControl);
+            }
+            let Some(hi) = hex_digit_value(raw_bytes[idx + 1]) else {
+                return Err(RouteError::EncodedDelimiterOrControl);
+            };
+            let Some(lo) = hex_digit_value(raw_bytes[idx + 2]) else {
+                return Err(RouteError::EncodedDelimiterOrControl);
+            };
+            idx += 3;
+            let val = (hi << 4) | lo;
+            if val <= 0x20 || val >= 0x7F || matches!(val, b'%' | b'/' | b'\\' | b'?' | b'#' | b';')
+            {
+                return Err(RouteError::EncodedDelimiterOrControl);
+            }
+            val
+        } else {
+            if byte <= 0x20 || byte >= 0x7F || byte == b'\\' {
+                return Err(RouteError::EncodedDelimiterOrControl);
+            }
+            idx += 1;
+            byte
+        };
+        scratch[written] = decoded_byte;
+        written += 1;
+    }
+
+    let decoded = std::str::from_utf8(&scratch[..written])
+        .map_err(|_| RouteError::EncodedDelimiterOrControl)?;
+    classify_decoded_route(decoded)
 }
 
 #[cfg(test)]
@@ -161,6 +176,10 @@ mod tests {
             "/metrics ",
             "/%256detrics",
             "/metrics%00",
+            "/ｍｅｔｒｉｃｓ",
+            "/metrics\u{00a0}",
+            "/metrics%c2%a0",
+            "/%ef%bd%8detrics",
         ] {
             assert_eq!(
                 classify_route(bad),

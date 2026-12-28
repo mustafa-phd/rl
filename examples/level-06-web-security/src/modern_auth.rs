@@ -88,6 +88,7 @@ pub use webauthn::{
 };
 
 /// أخطاء المصادقة الحديثة المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ModernAuthError {
     #[error(transparent)]

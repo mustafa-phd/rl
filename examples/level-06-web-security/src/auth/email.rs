@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 /// أخطاء تحليل وتطبيع البريد الإلكتروني.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum EmailError {
     #[error("invalid email address")]

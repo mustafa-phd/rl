@@ -252,12 +252,12 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "E0616",
     );
 
-    // 3) Lesson 6.1c: rot enforces RFC 6265 is_cookie_octet_part and delegates RememberMeStore
+    // 3) Lesson 6.1c: DeviceTokenVault enforces RFC 6265 ok_part and delegates RememberMeStore
     let l6_01c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
-    let b6_01c = extract_l06_rust_block(&l6_01c, "pub fn rot(");
+    let b6_01c = extract_l06_rust_block(&l6_01c, "struct DeviceTokenVault");
     assert!(
-        b6_01c.contains("is_cookie_octet_part(") && b6_01c.contains("hash_one("),
-        "Lesson 6.1c rot must enforce is_cookie_octet_part and hash internally"
+        b6_01c.contains("ok_part(") && b6_01c.contains("fn rot(") && b6_01c.contains("hash_one("),
+        "Lesson 6.1c DeviceTokenVault must enforce ok_part, rot, and hash internally"
     );
     assert!(
         l6_01c.contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}"),

@@ -10,6 +10,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use super::otp::verify_otp_constant_time;
 
 /// أخطاء انتقالات جلسة المصادقة والتحقق من كلمة المرور و`MFA`.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SessionError {
     #[error("secret must not be empty or whitespace-only")]

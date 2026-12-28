@@ -215,6 +215,7 @@ async fn login_handler(
                     StatusCode::TOO_MANY_REQUESTS
                 }
                 RateLimitError::RngUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
             })?;
     }
 

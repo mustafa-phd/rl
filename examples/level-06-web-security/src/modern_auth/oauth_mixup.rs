@@ -18,6 +18,7 @@ pub const DEFAULT_MAX_PENDING_OAUTH_STATES: usize = 10_000;
 pub const DEFAULT_OAUTH_STATE_TTL_SECS: u64 = 600;
 
 /// أخطاء حارس تدفق `OAuth` والتحقق من `iss` (`RFC 9207`).
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum OAuthMixUpError {
     /// معرّف `state` أو الجلسة أو المصدِر فارغ أو غير صالح.

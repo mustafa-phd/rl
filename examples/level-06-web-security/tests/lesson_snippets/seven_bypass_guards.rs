@@ -89,25 +89,20 @@ fn assert_extracted_bypass_05_to_08() {
         "#,
     );
 
-    // 6) RFC 6265 cookie-octet (excluding ':') in rot (Lesson 6.1c)
+    // 6) RFC 6265 cookie-octet (excluding ':') in DeviceTokenVault (Lesson 6.1c)
     let l01c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
-    let b_rot = extract_l06_rust_block(&l01c, "pub fn rot(");
-    compile_and_run_l06_lib_consumer(
-        "seven_bypass_06_l01c_rot",
-        &b_rot,
+    let b_vault = extract_l06_rust_block(&l01c, "struct DeviceTokenVault");
+    compile_and_run_l06_std_snippet(
+        "seven_bypass_06_l01c_vault",
+        &b_vault,
         r#"
-        use l06_snippet::{RotationError, rot};
-        use std::collections::HashMap;
-        use std::hash::BuildHasher;
-
-        let mut m = HashMap::new();
-        let h1 = m.hasher().hash_one("v1");
-        m.insert("s", (42, h1));
-        assert_eq!(rot(&mut m, "s", "v1", "a:b"), Err(RotationError::MalformedOrUnknown));
-        assert_eq!(rot(&mut m, "s", "v1", "a;b"), Err(RotationError::MalformedOrUnknown));
-        assert_eq!(rot(&mut m, "s:1", "v1", "v2"), Err(RotationError::MalformedOrUnknown));
-        assert_eq!(rot(&mut m, "s", "v1;x", "v2"), Err(RotationError::MalformedOrUnknown));
-        assert_eq!(rot(&mut m, "s", "v1", "v2"), Ok(42));
+        let mut v = DeviceTokenVault::new();
+        assert_eq!(v.register_device(42, "s", "v1"), Ok(()));
+        assert_eq!(v.rotate_or_revoke("s", "v1", "a:b"), Err(VaultError::InvalidInput));
+        assert_eq!(v.rotate_or_revoke("s", "v1", "a;b"), Err(VaultError::InvalidInput));
+        assert_eq!(v.rotate_or_revoke("s:1", "v1", "v2"), Err(VaultError::InvalidInput));
+        assert_eq!(v.rotate_or_revoke("s", "v1;x", "v2"), Err(VaultError::InvalidInput));
+        assert_eq!(v.rotate_or_revoke("s", "v1", "v2"), Ok(42));
         "#,
     );
 

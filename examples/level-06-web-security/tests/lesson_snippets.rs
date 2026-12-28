@@ -2,94 +2,50 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
 
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{
-    Json, Router,
+    Router,
     body::Body,
-    extract::FromRequestParts,
-    http::{Request, StatusCode, header, request::Parts},
+    http::{Request, StatusCode, header},
     routing::post,
 };
-use level_06_web_security::access::{Actor, AuthIssuer, Role};
+use level_06_web_security::access::{AuthIssuer, Role};
 use serde::Deserialize;
 use tower::{ServiceBuilder, ServiceExt, limit::ConcurrencyLimitLayer};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 
-// --- مقتطف الدرس 6.2: DTO صارم مع #[serde(deny_unknown_fields)] ومستخرج هوية موثَّق ---
+// --- مقتطفات الدروس المستخرجة حيًّا وقت البناء عبر build.rs ---
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateProfileRequest {
-    display_name: String,
-    bio: Option<String>,
+#[allow(dead_code, unused_imports)]
+mod l62_update_profile {
+    include!(concat!(env!("OUT_DIR"), "/l62_update_profile.rs"));
 }
 
-struct AuthenticatedUser {
-    actor: Actor,
+#[allow(dead_code, unused_imports)]
+mod l62_extract_actor {
+    include!(concat!(env!("OUT_DIR"), "/l62_extract_actor.rs"));
 }
 
-impl AuthenticatedUser {
-    const fn user_id(&self) -> u64 {
-        self.actor.user_id()
-    }
-
-    const fn tenant_id(&self) -> u64 {
-        self.actor.tenant_id()
-    }
+#[allow(dead_code, unused_imports)]
+mod l63_transfer_funds {
+    include!(concat!(env!("OUT_DIR"), "/l63_transfer_funds.rs"));
 }
 
-impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
-    type Rejection = StatusCode;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &Arc<AuthIssuer>,
-    ) -> Result<Self, Self::Rejection> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?
-            .as_secs();
-        let actor = Actor::authenticate_at(token, state.as_ref(), now_unix)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?;
-        Ok(Self { actor })
-    }
+#[allow(dead_code, unused_imports)]
+mod l64_find_role_by_email {
+    include!(concat!(env!("OUT_DIR"), "/l64_find_role_by_email.rs"));
 }
 
-async fn update_profile(
-    actor: AuthenticatedUser,
-    Json(req): Json<UpdateProfileRequest>,
-) -> StatusCode {
-    let _ = (
-        actor.user_id(),
-        actor.tenant_id(),
-        req.display_name,
-        req.bio,
-    );
-    StatusCode::NO_CONTENT
+#[allow(dead_code, unused_imports)]
+mod l64_validate_upload {
+    include!(concat!(env!("OUT_DIR"), "/l64_validate_upload.rs"));
 }
 
-// --- مقتطف الدرس 6.6: طبقات حماية التوافر في Axum / tower_http ---
-
-fn hardened_router() -> Router {
-    Router::new()
-        .route("/api/upload", post(|| async { "ok" }))
-        .layer(
-            ServiceBuilder::new()
-                .layer(RequestBodyLimitLayer::new(1024 * 1024))
-                .layer(TimeoutLayer::with_status_code(
-                    StatusCode::REQUEST_TIMEOUT,
-                    Duration::from_secs(10),
-                ))
-                .layer(ConcurrencyLimitLayer::new(256)),
-        )
+#[allow(dead_code, unused_imports)]
+mod l66_hardened_upload_router {
+    include!(concat!(env!("OUT_DIR"), "/l66_hardened_upload_router.rs"));
 }
 
 fn level_06_dir() -> std::path::PathBuf {
@@ -303,6 +259,8 @@ mod extracted_security_protections;
 mod h2_and_webhook_parity;
 #[path = "lesson_snippets/hardening_guards.rs"]
 mod hardening_guards;
+#[path = "lesson_snippets/live_extra_snippets.rs"]
+mod live_extra_snippets;
 #[path = "lesson_snippets/protocol_and_media_parity.rs"]
 mod protocol_and_media_parity;
 #[path = "lesson_snippets/redteam_l65_parity.rs"]

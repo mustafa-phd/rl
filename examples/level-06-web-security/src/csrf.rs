@@ -26,6 +26,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
 /// أخطاء الحماية من CSRF والوصول عبر الأصول.
+#[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CsrfError {
     #[error("CSRF HMAC secret must be at least 32 bytes")]

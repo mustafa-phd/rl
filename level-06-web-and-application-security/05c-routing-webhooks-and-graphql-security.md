@@ -2,7 +2,7 @@
 
 حتى مع حصانة طبقة النقل وذاكرة التخزين المؤقت، تفتح هجمات التوجيه وتطبيع الروابط (**حقن ترويسة المضيف `Host Header Injection`**، و**إعادة التوجيه المفتوحة `Open Redirect`** عبر `/%5cevil.com` أو `%09` أو `%255c`)، والتحقق المختل من **خطافات الويب (`Webhooks`)**، وتضخيم استعلامات **`GraphQL`** مسارات استغلال مباشرة دون لمس الذاكرة.
 
-**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` وإعادة التوجيه المفتوحة ← اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP`/`SSPP`) ← `impl Trait` لبوابات الهوية ← تحصين `Webhooks` بتوقيع داخلي مسبوق بالطول ومنع الإعادة ← ماسح `GraphQL` الواعي بالرموز وحدّ العمق (رفض عمق 31) ← تفويض الحقول بـ `ActorContext` ← التكلفة الضربية ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` وإعادة التوجيه المفتوحة ← اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP`/`SSPP`) ← تحصين `Webhooks` بسمة `MacVerifier` المعمَّمة وتوقيع داخلي مسبوق بالطول ومنع الإعادة ← ماسح `GraphQL` الواعي بالرموز وحدّ العمق (رفض عمق 31) ← تفويض الحقول بـ `ActorContext` والتكلفة الضربية ← ملحق التحصين المتقدّم.
 
 > **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** ودفاعات الـ `Webhooks` والتوجيه؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader`.
 
@@ -49,7 +49,7 @@ curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 
 ### الإصلاح المعماري في `Axum`
 
-نرفض `\` ومحارف التحكم (`is_control()`) وجميع الترميزات النسبية الخطرة (`%5c`, `%2f`, `%25`, `%09`, `%0a`, `%0d`) قبل السماح بأي مسار عودة داخلي:
+نرفض `\` ومحارف التحكم (`is_control()`) وجميع الترميزات النسبية الخطرة (`%5c`, `%2f`, `%25`, `%00`, `%09`, `%0a`, `%0b`, `%0c`, `%0d`, `%7f`) قبل السماح بأي مسار عودة داخلي:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -58,10 +58,13 @@ use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 async fn safe_login_redirect(headers: HeaderMap) -> Result<String, StatusCode> {
     let next_path = headers.get("x-next-path").and_then(|v| v.to_str().ok()).unwrap_or("");
     let lower = next_path.to_ascii_lowercase();
+    let forbidden_encodings = [
+        "%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f",
+    ];
     let is_unsafe = !next_path.starts_with('/')
         || next_path.starts_with("//")
         || next_path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || ["%5c", "%2f", "%25", "%09", "%0a", "%0d"].iter().any(|enc| lower.contains(enc));
+        || forbidden_encodings.iter().any(|enc| lower.contains(enc));
     if is_unsafe { Err(StatusCode::BAD_REQUEST) } else { Ok(format!("Location: {next_path}")) }
 }
 
@@ -78,14 +81,11 @@ async fn main() -> std::io::Result<()> {
 # 1) نفس هجوم /%5cevil.com يُرفَض الآن:
 curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 # HTTP/1.1 400 Bad Request
-
 # 2) مسار داخلي آمن يمرّ:
 curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 # HTTP/1.1 200 OK
 # Location: /dashboard
 ```
-
----
 
 ## 1. حقن ترويسة المضيف (`Host`) وإعادة التوجيه المفتوحة (`Open Redirect`)
 
@@ -103,10 +103,13 @@ fn build_reset_link(reset_code: &str) -> Option<String> {
 
 fn safe_redirect_path(next_path: &str) -> Option<&str> {
     let lower = next_path.to_ascii_lowercase();
+    let forbidden_encodings = [
+        "%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f",
+    ];
     let is_safe = next_path.starts_with('/')
         && !next_path.starts_with("//")
         && !next_path.chars().any(|ch| ch == '\\' || ch.is_control())
-        && !["%5c", "%2f", "%25", "%09", "%0a", "%0d"]
+        && !forbidden_encodings
             .iter()
             .any(|encoded| lower.contains(encoded));
     is_safe.then_some(next_path)
@@ -125,7 +128,7 @@ assert!(safe_redirect_path("/%0d%0aSet-Cookie:a=b").is_none());
 
 بناء رابط الاستعادة من ثابت `CANONICAL_BASE_URL` يقطع حقن ترويسة `Host` من جذوره، مهما أرسل المهاجم في ترويسات الطلب.
 
-كما يرفض `safe_redirect_path` ترميزات `%5c` و`%0a` و`%0d` و`%25` قبل إعادة التوجيه، فيمنع التصيّد وحقن محرفي إرجاع السطر (`CRLF`).
+كما يرفض `safe_redirect_path` ترميزات `%5c` و`%00` و`%0a` و`%0b` و`%0c` و`%0d` و`%25` و`%7f` قبل إعادة التوجيه، فيمنع التصيّد وحقن محرفي إرجاع السطر (`CRLF`).
 
 بذلك نضمن بقاء المستخدم داخل نطاق التطبيق الأصلي بعد تسجيل الدخول.
 
@@ -143,8 +146,6 @@ assert!(
     "Naive redirect check accepted percent-encoded backslash /%5cevil.com!"
 );
 ```
-
----
 
 ## 2. اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP` / `SSPP`)
 
@@ -184,8 +185,6 @@ assert_eq!(
 
 تقييد كل مقطع مسار بقائمة سماح حرفية يقطع اجتياز المسار في العميل (`CSPT`)، وترميز قيم الاستعلام يمنع حقن معاملات خلفية إضافية (`SSPP`/`HPP`).
 
----
-
 ## مثال عملي
 
 ### 3. تحصين خطافات الويب (`Webhooks`): حساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) داخليًا ومنع الإعادة
@@ -195,7 +194,7 @@ assert_eq!(
 2. **تصادم الحدود بلا تأطير بالطول:** لصق `nonce` و`body` بلا أطوال يجعل `"ab" + "c"` يطابق `"a" + "bc"`. التأطير بـ 8 بايت لطول كل حقل (`u64::to_be_bytes()`) يمنع أي تصادم حدود.
 3. **إعادة تشغيل (`Replay Attack`) إشعار دفع قديم:** نتحقق من نافذة الطابع الزمني (`abs_diff`) ثم نسجّل الـ `nonce` مع إخلاء الرموز المنتهية.
 
-في المثال التالي، يحسب `MacVerifier` التوقيع المتوقَّع **داخليًا من السرّ المخزَّن داخل المدقّق** (ويُمرَّر عبر `impl Trait` بصفر تخصيص) دون أي معامل `expected` من المستدعي، ويُثبت رفض إشعار دفع مزوَّر ورفض إعادة التشغيل:
+في المثال التالي، يحسب `MacVerifier` التوقيع المتوقَّع **داخليًا من السرّ المخزَّن داخل المدقّق** (ويُحقن عبر معامل نوع معمَّم `V: MacVerifier` بإرسال ساكن دون أي تخصيص ديناميكي) دون أي معامل `expected` من المستدعي، ويُثبت رفض إشعار دفع مزوَّر ورفض إعادة التشغيل:
 
 ```rust
 // [خارجي: يتطلب hmac = "0.13" و sha2 = "0.11" و subtle = "2"]
@@ -276,7 +275,8 @@ impl<V: MacVerifier> WebhookGuard<V> {
             return Err("invalid webhook HMAC signature");
         }
 
-        let expires_at = timestamp_unix.saturating_add(self.max_skew_secs as i64);
+        let skew = i64::try_from(self.max_skew_secs).unwrap_or(i64::MAX);
+        let expires_at = timestamp_unix.saturating_add(skew);
         self.seen_nonces.insert(nonce.to_string(), expires_at);
         Ok(())
     }
@@ -303,11 +303,17 @@ fn webhook_guard_rejects_forged_payment_and_replay() {
 
 تجد التنفيذ الإنتاجي الكامل بـ `HMAC-SHA256` و`subtle::ConstantTimeEq` في `WebhookVerifier` بالملحق.
 
----
-
-## 5. أمن `GraphQL`: الماسح الواعي بالرموز وإنفاذ حدّ العمق (رفض استعلام بعمق 31)
+## 4. أمن `GraphQL`: الماسح الواعي بالرموز وإنفاذ حدّ العمق (رفض استعلام بعمق 31)
 
 **المشكلة:** يواجه خادم `GraphQL` هجمات **تضخيم ما قبل التنفيذ (`Pre-Execution DoS`)** مثل استعلام متداخل بعمق 31 مستوى يستنزف المعالج وقاعدة البيانات، أو تكديس الأسماء المستعارة (`a1: verifyOtp(...)`)، أو استكشاف المخطط (`__schema`).
+
+على سبيل المثال، قارن بين استعلام شرعي محدود العمق (`depth = 3`) يطلب بيانات فاتورة وبنودها، وبين استعلام متداخل خبيث يتجاوز السقف:
+
+```graphql
+query GetOrder {
+  order(id: "ord_42") { id items { sku priceCents } }
+}
+```
 
 **لماذا يفشل عدّ الأقواس `{` الخام؟** لأن الأقواس الواقعة داخل سلسلة نصية عادية (`"hello { __schema }"`) أو سلسلة كتلية (`""" { } """`) أو تعليق (`# {`) ليست مجموعات اختيار حقيقية؛ والماسح غير الواعي بها إما يرفض استعلامات شرعية أو يُخدَع بأقواس داخل التعليقات.
 
@@ -404,9 +410,7 @@ assert_eq!(
 | **المقاطع الدائرية والماسية** | دورة `A -> B -> A` أو قنبلة ماسية بـ $2^{21}-1$ عقدة | طوبولوجيا خطية `O(V+E)` بمكدس صريح + التكلفة الضربية |
 | **غياب تفويض الحقل** | تفويض `user(id: 5)` فقط ونسيان حماية `salary` | تفويض صريح لكل حقل عبر `ActorContext` و`FieldAuthzPolicy` |
 
----
-
-## 6. تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy` والتكلفة الضربية
+## 5. تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy` والتكلفة الضربية
 
 **لماذا لا نمرّر `is_admin: bool` إلى محلّل الحقل؟** لأن تمرير أعلام `bool` خام يسمح بخلط الترتيب أو تمرير `true` خطأً، كما أن ترك حقل بلا سياسة يفتحه افتراضيًا. نُغلق حقول `ActorContext` داخل وحدة `authz` بحيث لا يُصكّ إلا عبر `authz::verify(token)` (مطابقة حرفية حساسة لحالة الأحرف)، ونفرض فشلًا مغلقًا عند غياب السياسة (`None => false`):
 
@@ -502,8 +506,6 @@ assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
 
 بفضل `saturating_mul` و`saturating_add` يُكتشف تضخّم الصفوف الضربي (`10,000 × 10,000`) فورًا قبل إرسال الاستعلام إلى قاعدة البيانات ودون خطر التفاف `u64`.
 
----
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا يكفي `!next.contains('\\')` وحده ضد `Open Redirect`؟** لأن المتصفح يطبّع `%5c` و`%255c` إلى `\` ثم `/` ويحذف `\t`/`%09`؛ فكّ الترميز التكراري الصارم وفحص كل طبقة يغلق التفاوت.
@@ -569,8 +571,6 @@ assert!(check_graphql_limits(31, 1, 3, 10).is_err());
 
 </details>
 
----
-
 ## ملحق: التحصين المتقدّم للإنتاج (`safe_relative_redirect`، `WebhookVerifier`، و`check_graphql_budget`)
 
 ### 1. حارس إعادة التوجيه التكراري (`safe_relative_redirect`) حتى 4 طبقات
@@ -610,11 +610,7 @@ assert_eq!(safe_relative_redirect("/dashboard", noop), Some("/dashboard"));
 assert_eq!(safe_relative_redirect("/\\evil.com", noop), None);
 ```
 
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط.
-
-وإذا بقي رمز `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`) منعًا للالتفاف بطبقات ترميز عميقة.
-
-بهذا يتطابق منطق الملحق مع الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/route.rs) في حزمة الأمثلة.
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي رمز `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`). بهذا يتطابق منطق الملحق مع الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs) في حزمة الأمثلة.
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة
 
