@@ -185,49 +185,57 @@ assert_eq!(flags, vec!["tls"]);
 
 ### ب) توسيع `TT-Muncher` لبنود غير متجانسة وحدّ العودية
 
-**التشبيه:** توسيع `TT-Muncher` بذراع `flag` تحوّل نفسها إلى `set` يشبه **خط فرز بريدي يطبع ملصقًا موحّدًا على الطرود المختصرة ثم يعيدها إلى المسار الرئيسي نفسه** — وحدود التشبيه أن كل خطوة استدعاء عودي تستهلك درجة من حد العودية الافتراضي للمترجم (`recursion_limit = 128`).
+**عند تصدير `TT-Muncher` عبر `#[macro_export]`، لا يكفي أن يعيد الماكرو استدعاء نفسه باسمه العاري؛ بل يجب أن يمرّر كل استدعاء عودي عبر `$crate::kv_spec!(@munch ...)` وأن يُؤهّل كل مسار قياسي تأهيلًا كاملًا حتى يعمل الماكرو بنظافة من أي حزمة مستهلِكة.**
 
-بإضافة ذراع ثانية لبنود `set $name = $val;` نحصل على محلّل متكامل لبنود غير متجانسة:
+**التشبيه:** توسيع `TT-Muncher` بذراع `flag` تحوّل نفسها إلى `set` يشبه **خط فرز بريدي يطبع ملصقًا موحّدًا على الطرود المختصرة ثم يعيدها إلى المسار الرئيسي نفسه باستخدام العنوان البريدي الكامل للمركز (`$crate::`)** حتى لا تضيع الشحنة إن انطلقت من مدينة أخرى؛ وحدود التشبيه أن كل خطوة استدعاء عودي تستهلك درجة من حدّ العودية الافتراضي في المترجم (`recursion_limit = 128`).
+
+بإضافة ذراع `set $key:ident = $val:expr;` وتأهيل العودية والمسارات القياسية نحصل على محلّل متكامل صالح للاستخدام عبر حدود الحزم:
 
 ```rust,lib
 #[macro_export]
 macro_rules! kv_spec {
     (@munch $out:ident;) => {};
     (@munch $out:ident; flag $key:ident; $($rest:tt)*) => {
-        kv_spec!(@munch $out; set $key = true; $($rest)*);
+        $crate::kv_spec!(@munch $out; set $key = true; $($rest)*);
     };
     (@munch $out:ident; set $key:ident = $val:expr; $($rest:tt)*) => {
-        $out.push((stringify!($key), ($val).to_string()));
-        kv_spec!(@munch $out; $($rest)*);
+        $out.push((
+            ::core::stringify!($key),
+            ::std::string::ToString::to_string(&($val)),
+        ));
+        $crate::kv_spec!(@munch $out; $($rest)*);
     };
     ($($tokens:tt)*) => {{
-        let mut entries = Vec::new();
-        kv_spec!(@munch entries; $($tokens)*);
+        let mut entries = ::std::vec::Vec::new();
+        $crate::kv_spec!(@munch entries; $($tokens)*);
         entries
     }};
 }
 ```
 
-توحّد ذراع `flag` تمثيلها بتحويل البند إلى `set $key = true;` وإعادة تمريره إلى ذراع `set`، فتبقى شيفرة الإدراج في `entries` في موضع واحد وتتوقف العودية فور بلوغ حالة الأساس الفارغة `@munch $out:ident;`.
+توحّد ذراع `flag` تمثيلها بتحويل البند إلى `set $key = true;` وإعادة تمريره عبر `$crate::kv_spec!(@munch ...)` إلى ذراع `set`، فتبقى شيفرة الإدراج في `entries` في موضع واحد وتتوقف العودية فور بلوغ حالة الأساس الفارغة `(@munch $out:ident;) => {}`.
 
-يوضّح المخطط التالي كيف يلتهم `kv_spec!` الرموز خطوةً بخطوة حتى الوصول إلى حالة الأساس:
+- **لماذا `$crate::kv_spec!` في كل ذراع عودية؟** إذا استدعى مستهلك خارجي الماكرو بمساره الكامل `my_lib::kv_spec! { ... }` دون استيراده بـ `use my_lib::kv_spec;`، فإن استدعاءً عاريًا مثل `kv_spec!(@munch ...)` يفشل فورًا بخطأ `cannot find macro kv_spec in this scope`؛ بينما يثبّت `$crate::` الإحالة دائمًا على الحزمة التي عرّفت الماكرو.
+- **لماذا المسارات القياسية المؤهَّلة بالكامل؟** كتابة `::std::vec::Vec::new()` و`::core::stringify!($key)` و`::std::string::ToString::to_string(&($val))` تفك ارتباط التوسعة بنطاق المستدعي، فلا تتعطّل حتى لو عطّل المستدعي التمهيد الضمني (`#![no_implicit_prelude]`) أو ظلّل `Vec` أو `ToString` أو `stringify!` محليًا.
+
+يوضّح المخطط التالي كيف يلتهم `kv_spec!` الرموز خطوةً بخطوة عبر `$crate::` حتى الوصول إلى حالة الأساس:
 
 ```text
-  kv_spec! { flag strict_tls; set max_conns = 128u16; }
-       │  (1) نقطة الدخول العامة — يجب أن تأتي *بعد* قواعد `@munch`!
+  my_lib::kv_spec! { flag strict_tls; set max_conns = 128u16; }
+       │  (1) نقطة الدخول العامة — تُنشئ `::std::vec::Vec::new()` وتأتي *بعد* قواعد `@munch`!
        ▼
-  kv_spec!(@munch entries; flag strict_tls; set max_conns = 128u16;)
-       │  (2) يحوّل `flag strict_tls;` إلى `set strict_tls = true;` ثم يلتهمه
+  $crate::kv_spec!(@munch entries; flag strict_tls; set max_conns = 128u16;)
+       │  (2) يحوّل `flag strict_tls;` إلى `set strict_tls = true;` ثم يلتهمه عبر `$crate::`
        ▼
-  kv_spec!(@munch entries; set max_conns = 128u16;)
+  $crate::kv_spec!(@munch entries; set max_conns = 128u16;)
        │  (3) يلتهم `set max_conns = 128u16;` (ينتهي بـ `;` المسموح بعد `:expr`)
        ▼
-  kv_spec!(@munch entries;)  ──► (4) حالة الأساس: توقّف نظيف
+  $crate::kv_spec!(@munch entries;)  ──► (4) حالة الأساس: توقّف نظيف وإرجاع `entries`
 ```
 
 - **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا؛ كل خطوة في `TT-Muncher` تستهلك مستوى عودية.
 - **تكلفة الترجمة ($O(N^2)$):** لأن `$($rest:tt)*` يعيد تمرير بقية الرموز في كل استدعاء عودي، فإن معالجة $N$ رمزًا تكلّف نسخًا تربيعيًا وقت الترجمة؛ استخدم `$(...)*` متى أمكن، واحجز `TT-Muncher` لقواعد صغيرة غير متجانسة أو انتقل إلى [الماكروز الإجرائية في 3.4ب](04b-procedural-macros.md).
-- **فخّ ترتيب القواعد والرموز اللاحقة (`Follow-Set`):** وضع القاعدة العامة `($($tokens:tt)*)` قبل قواعد `@munch` يسبّب عودية لا نهائية؛ كما لا يجوز أن يتبع `$v:expr` إلا رموز فاصلة محدّدة (مثل `;` أو `,` أو `=>`).
+- **فخّ ترتيب القواعد والرموز اللاحقة (`Follow-Set`):** وضع القاعدة العامة `($($tokens:tt)*)` قبل قواعد `@munch` يسبّب عودية لا نهائية؛ كما لا يجوز أن يتبع `$val:expr` إلا رموز فاصلة محدّدة (مثل `;` أو `,` أو `=>`).
 
 ### خطأ قريب (2): محدّد جزء خاطئ (`:expr` بدل `:ident`)
 

@@ -255,9 +255,9 @@ impl Parse for RouteTable {
 
 ### ب) الخطوة 2: التحقق الدلالي وتوليد موجّه `match`
 
-**المشكلة في جملة:** التحليل النحوي وحده يقبل `PATCH "items" => ok;`؛ نحتاج فحصًا دلاليًا وقت الترجمة قبل توليد كود التوجيه.
+**المشكلة في جملة:** التحليل النحوي وحده يقبل `PATCH "items" => ok;`، كما أن توليد أذرع `match` تعيد اسم المعالج العاري `#handler` أو `Some`/`None` غير المؤهَّلَين يُسقط الترجمة فور تسجيل مسارين مختلفين (`E0308`) أو تحت `#![no_implicit_prelude]` (`E0425`).
 
-**تشبيه حسي واضح:** فصل التحقق وبناء الذراع في دالة `build_route_arm` يشبه **تفتيش الجودة قبل خط التغليف**: كل مسار غير صالح يُرفض بموضع الخطأ الدقيق قبل أن نُدخل المسارات السليمة إلى `quote!`.
+**تشبيه حسي واضح:** فصل التحقق وبناء الذراع في دالة `build_route_arm` يشبه **تفتيش الجودة قبل خط التغليف**: كل مسار غير صالح يُرفض بموضع الخطأ الدقيق قبل أن نُدخل المسارات السليمة إلى `quote!`؛ وحدود التشبيه أن التفتيش هنا يضمن صحة القيم والمسار فقط، بينما يظل توافق أنواع الإرجاع بين المعالجات من مسؤولية `rustc` بعد التوسعة.
 
 **كود قصير:**
 
@@ -275,13 +275,13 @@ pub fn build_route_arm(
     if !path.value().starts_with('/') {
         return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
     }
-    Ok(quote::quote! { (#method_name, #path) => ::core::option::Option::Some(#handler), })
+    Ok(quote::quote! { (#method_name, #path) => ::core::option::Option::Some(#handler()), })
 }
 ```
 
-تجمع `build_route_arm` التحقق الدلالي وبناء الذراع في بوابة واحدة: أي طريقة خارج القائمة المسموحة أو مسار لا يبدأ بـ `'/'` يُوقف الترجمة بخطأ مرتبط بالرمز المخالف بالضبط، ولا تُمرّر إلى `quote!` إلا المسارات السليمة.
+تجمع `build_route_arm` التحقق الدلالي وبناء الذراع في بوابة واحدة: أي طريقة خارج القائمة المسموحة أو مسار لا يبدأ بـ `'/'` يُوقف الترجمة بخطأ مرتبط بالرمز المخالف بالضبط، ولا تُمرّر إلى `quote!` إلا المسارات السليمة بصيغة `::core::option::Option::Some(#handler())`.
 
-الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يقرأ `METHOD "/path" => handler` عبر `Punctuated::parse_terminated_with` ويولّد ذراع `match` لكل بند بـ `quote::quote!` (وللنسخة الكاملة متعددة الدوال مع التحقق الدلالي راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يقرأ `METHOD "/path" => handler` عبر `Punctuated::parse_terminated_with` ويولّد ذراع `match` لكل بند بـ `quote::quote!` بالصيغة النظيفة نفسها الموجودة في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
@@ -303,12 +303,12 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         .parse(input)
         .map(|entries| {
             let arms = entries.iter().map(|(method, path, handler)| {
-                quote::quote! { (#method, #path) => Some(#handler), }
+                quote::quote! { (#method, #path) => ::core::option::Option::Some(#handler()), }
             });
             quote::quote! {
                 |method: &str, path: &str| match (method, path) {
                     #(#arms)*
-                    _ => None,
+                    _ => ::core::option::Option::None,
                 }
             }
         })
@@ -317,7 +317,11 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 }
 ```
 
-تمرير `parse_route` إلى `Punctuated::parse_terminated_with` مع `unwrap_or_else(syn::Error::into_compile_error)` يضمن تحويل أي خطأ نحوي إلى رسالة ترجمة واضحة بلا `panic!`، بينما يطوي `#(#arms)*` جميع الأذرع داخل إغلاق `match` واحد يوجّه الطلبات وقت التشغيل.
+لماذا هذه التفاصيل الصغيرة حاسمة في الكود المُولَّد؟
+
+- **لماذا نستدعي `#handler()` بدل إرجاع `#handler` عاريًا؟** في Rust لكل دالةٍ `fn` نوعُ عنصر دالة فريد صفري الحجم (`Zero-Sized Function Item Type`) يميّزها عن أي دالة أخرى حتى لو تطابق توقيعاهما؛ فلو أرجعت ذراعٌ `Some(ping_handler)` وأرجعت ذراع ثانية `Some(status_handler)`، اصطدمت أذرع `match` فورًا بخطأ تطابق الأنواع **`E0308`**. استدعاء `#handler()` ينفّذ المعالج ويُوحّد نوع الإرجاع بين جميع المسارات (مثل `Option<&'static str>`).
+- **لماذا `::core::option::Option::Some` و`::core::option::Option::None` بدل `Some` و`None`؟** يتوسّع الماكرو الإجرائي في نطاق المستدعي، فإذا فعّل المستدعي `#![no_implicit_prelude]` أو عرّف/استورد متغيّرات محلّية باسم `Some` أو `None`، سيفشل الكود العاري بخطأ **`E0425`** أو يرتبط بنوع خاطئ؛ بينما يُرسِي المسار المطلق `::core::option::Option` الحل دائمًا على `core` بصرف النظر عن بيئة المستدعي.
+- **معالجة أخطاء نظيفة بلا `panic!`:** تمرير `parse_route` إلى `Punctuated::parse_terminated_with` مع `unwrap_or_else(syn::Error::into_compile_error)` يحوّل أي خطأ نحوي إلى رسالة ترجمة محددة الموضع، بينما يطوي `#(#arms)*` جميع الأذرع داخل إغلاق `match` واحد يوجّه الطلبات وقت التشغيل.
 
 ---
 
