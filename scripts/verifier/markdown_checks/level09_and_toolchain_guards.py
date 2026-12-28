@@ -10,9 +10,15 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 import re
-from typing import List
+from typing import Dict, List, Set, Tuple
 
-from verifier.core import (CodeBlock, UNWRAP_DEK_CALL_RE, extract_fenced_blocks)
+from verifier.core import (
+    CodeBlock,
+    UNWRAP_DEK_CALL_RE,
+    extract_fenced_blocks,
+    find_matching_paren_end,
+    split_top_level_commas,
+)
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
@@ -79,6 +85,11 @@ _ZEROIZE_WIPING_CLAIM_RE = re.compile(
 _ZEROIZE_MARKER_CLARIFICATION_RE = re.compile(
     r"(?:علامية|marker\s+trait|لا\s+تولّ?د|does\s+not\s+generate|no\s+`?Drop`?)",
     re.IGNORECASE,
+)
+_CROSS_BLOCK_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_CROSS_BLOCK_SELF_PARAM_RE = re.compile(r"^(?:&\s*(?:mut\s+)?|mut\s+)?self(?:\s*:|$)")
+_CROSS_BLOCK_SKIP_FN_NAMES: frozenset[str] = frozenset(
+    {"main", "new", "default", "from", "try_from", "into", "fmt", "drop", "clone", "eq", "cmp", "hash"}
 )
 
 
@@ -417,4 +428,136 @@ def verify_level09_security_helper_and_vm_invariants(
             _check_lease_five_gates(rel, block, code_only, errors)
             _check_kek_handle_privacy(rel, block, code_only, errors)
             _check_typ_case_insensitive(rel, block, errors)
+
+
+def _skip_optional_generics(code: str, pos: int) -> int:
+    """Advance past whitespace and an optional `<...>` generic parameter list."""
+    n = len(code)
+    while pos < n and code[pos].isspace():
+        pos += 1
+    if pos < n and code[pos] == "<":
+        depth = 0
+        while pos < n:
+            if code[pos] == "<":
+                depth += 1
+            elif code[pos] == ">" and not (pos > 0 and code[pos - 1] == "-"):
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    break
+            pos += 1
+        while pos < n and code[pos].isspace():
+            pos += 1
+    return pos
+
+
+def _extract_free_fn_arities(masked: str) -> Dict[str, int]:
+    """Return `{fn_name: param_count}` for non-method `fn` definitions in `masked`."""
+    arities: Dict[str, int] = {}
+    for m in _CROSS_BLOCK_FN_DEF_RE.finditer(masked):
+        fn_name = m.group(1)
+        if fn_name in _CROSS_BLOCK_SKIP_FN_NAMES:
+            continue
+        pos = _skip_optional_generics(masked, m.end())
+        if pos >= len(masked) or masked[pos] != "(":
+            continue
+        close_idx = find_matching_paren_end(masked, pos)
+        if close_idx is None:
+            continue
+        params = [p.strip() for p in split_top_level_commas(masked[pos + 1 : close_idx]) if p.strip()]
+        if params and _CROSS_BLOCK_SELF_PARAM_RE.match(params[0]):
+            continue
+        arities[fn_name] = len(params)
+    return arities
+
+
+def _check_block_against_known_arities(
+    rel: str,
+    block: CodeBlock,
+    masked: str,
+    local_defs: Set[str],
+    known_defs: Dict[str, Tuple[int, int]],
+    errors: List[str],
+) -> None:
+    """Compare function-pointer params and direct free calls in `masked` against earlier `###` defs."""
+    for fn_name, (def_arity, def_line) in known_defs.items():
+        if fn_name in local_defs or fn_name not in masked:
+            continue
+        fp_re = re.compile(rf"\b{re.escape(fn_name)}\s*:\s*fn\s*\(")
+        for fp_m in fp_re.finditer(masked):
+            close_idx = find_matching_paren_end(masked, fp_m.end() - 1)
+            if close_idx is None:
+                continue
+            fp_params = [
+                p.strip() for p in split_top_level_commas(masked[fp_m.end() : close_idx]) if p.strip()
+            ]
+            if len(fp_params) != def_arity:
+                errors.append(
+                    f"{rel}:{block.line_no}: cross-block-signature-arity lint: function-pointer "
+                    f"parameter `{fn_name}: fn(...)` expects {len(fp_params)} parameter(s), but "
+                    f"`fn {fn_name}` defined at line {def_line} takes {def_arity} parameter(s)"
+                )
+        call_re = re.compile(rf"(?<![.\w:])\b{re.escape(fn_name)}\s*(?:::<[^>]*>)?\s*\(")
+        for call_m in call_re.finditer(masked):
+            prefix = masked[max(0, call_m.start() - 12) : call_m.start()]
+            if re.search(r"\bfn\s+$", prefix):
+                continue
+            close_idx = find_matching_paren_end(masked, call_m.end() - 1)
+            if close_idx is None:
+                continue
+            call_args = [
+                a.strip() for a in split_top_level_commas(masked[call_m.end() : close_idx]) if a.strip()
+            ]
+            if len(call_args) != def_arity:
+                errors.append(
+                    f"{rel}:{block.line_no}: cross-block-signature-arity lint: call `{fn_name}(...)` "
+                    f"passes {len(call_args)} argument(s), but `fn {fn_name}` defined at line "
+                    f"{def_line} takes {def_arity} parameter(s)"
+                )
+
+
+def verify_cross_block_signature_arity(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `fn name(...)` definitions match function-pointer parameters and direct free calls
+    across consecutive Rust blocks within the same `###` section."""
+    rel = snapshot_rel_posix(md_file, repo_root)
+    view = get_parsed_markdown_view_for_text(text)
+    h3_ranges: List[Tuple[int, int]] = []
+    headings = [
+        (ln, raw.lstrip())
+        for ln, raw in view.non_fenced_lines
+        if raw.lstrip().startswith(("## ", "### "))
+    ]
+    total_lines = len(view.lines)
+    for idx, (h_ln, h_txt) in enumerate(headings):
+        if not h_txt.startswith("### "):
+            continue
+        end_ln = headings[idx + 1][0] if idx + 1 < len(headings) else total_lines + 1
+        h3_ranges.append((h_ln, end_ln))
+    if not h3_ranges:
+        return
+
+    rust_blocks = [
+        b
+        for b in extract_fenced_blocks(md_file, text, repo_root=repo_root)
+        if b.info_tokens and b.info_tokens[0].lower() == "rust" and not _is_exempt_negative_block(b)
+    ]
+    for sec_start, sec_end in h3_ranges:
+        sec_blocks = [b for b in rust_blocks if sec_start < b.line_no < sec_end]
+        if len(sec_blocks) < 2:
+            continue
+        known_defs: Dict[str, Tuple[int, int]] = {}
+        for block in sec_blocks:
+            masked = lex_rust2024_via_audit(block.body).masked_code
+            local_arities = _extract_free_fn_arities(masked)
+            if known_defs:
+                _check_block_against_known_arities(
+                    rel, block, masked, set(local_arities.keys()), known_defs, errors
+                )
+            for fn_name, arity in local_arities.items():
+                known_defs[fn_name] = (arity, block.line_no)
 

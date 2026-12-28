@@ -12,6 +12,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E402
+    verify_cross_block_signature_arity,
     verify_deny_toml_blocks,
     verify_level09_quic_varint_and_vm_guards,
     verify_level09_security_helper_and_vm_invariants,
@@ -327,6 +328,73 @@ class TestLevel09AndToolchainGuards(unittest.TestCase):
                 "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
                 good,
                 verify_level09_security_helper_and_vm_invariants,
+            ),
+            [],
+        )
+
+    def test_cross_block_signature_arity_rejects_mismatched_fn_ptr_and_direct_call(self) -> None:
+        bad_fn_ptr = (
+            "### 1. التحقق من EdDSA\n\n"
+            "```rust\n"
+            "pub fn validate_eddsa_header(hdr: &Header, is_safe_kid: fn(&str) -> bool) -> Result<(), Error> {\n"
+            "    let _ = (hdr, is_safe_kid);\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn verify_eddsa_jwt(tok: &str, validate_eddsa_header: fn(&Header) -> Result<(), Error>) -> Result<(), Error> {\n"
+            "    let _ = (tok, validate_eddsa_header);\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errors_fp = self._run_check(
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            bad_fn_ptr,
+            verify_cross_block_signature_arity,
+        )
+        self.assertEqual(len(errors_fp), 1, errors_fp)
+        self.assertIn("cross-block-signature-arity lint", errors_fp[0])
+        self.assertIn("validate_eddsa_header", errors_fp[0])
+
+        bad_direct = (
+            "### 2. فحص الإطار\n\n"
+            "```rust\n"
+            "pub fn check_frame(buf: &[u8], max_len: usize) -> bool { buf.len() <= max_len }\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn run(buf: &[u8]) -> bool { check_frame(buf) }\n"
+            "```\n"
+        )
+        errors_call = self._run_check(
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            bad_direct,
+            verify_cross_block_signature_arity,
+        )
+        self.assertEqual(len(errors_call), 1, errors_call)
+        self.assertIn("cross-block-signature-arity lint", errors_call[0])
+        self.assertIn("check_frame", errors_call[0])
+
+        good = (
+            "### 1. التحقق من EdDSA\n\n"
+            "```rust\n"
+            "pub fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {\n"
+            "    let _ = hdr;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn verify_eddsa_jwt(tok: &str, validate_eddsa_header: fn(&Header) -> Result<(), Error>) -> Result<(), Error> {\n"
+            "    let _ = (tok, validate_eddsa_header);\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+                good,
+                verify_cross_block_signature_arity,
             ),
             [],
         )

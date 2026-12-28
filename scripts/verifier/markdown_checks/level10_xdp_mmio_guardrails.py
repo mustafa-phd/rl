@@ -67,6 +67,8 @@ _GET_PTR_CALL_RE = re.compile(r"\.\s*get_ptr\s*\(")
 _UNSAFE_FN_GET_PTR_RE = re.compile(r"\bunsafe\s+fn\s+get_ptr\b")
 _DROP_EVENT_STRUCT_RE = re.compile(r"\bstruct\s+DropEvent\b")
 _DROP_EVENT_PAD_FIELD_RE = re.compile(r"\b_pad\s*:")
+_RINGBUF_TUPLE_RESERVE_RE = re.compile(r"\.\s*reserve\s*::<\s*\([^)]*\)\s*>\s*\(")
+_SHADOW_TRY_XDP_RE = re.compile(r"\blet\s+(?:mut\s+)?try_xdp_firewall\s*=")
 _SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh"})
 
 _WRITE_VOLATILE_CALL_RE = re.compile(r"\bwrite_volatile\s*\(")
@@ -196,11 +198,19 @@ def verify_level10_04_xdp_operational_safety(
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `struct DropEvent` must include an explicit `_pad` field to prevent uninitialized padding leaks across eBPF ringbuf/perfbuf"
                     )
+            if _RINGBUF_TUPLE_RESERVE_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `RingBuf::reserve` must use a `#[repr(C)]` struct (e.g., `DropEvent`), never an ABI-unstable Rust tuple"
+                )
 
         for xdp_entry_body in extract_all_fn_bodies(code, "xdp_firewall"):
             if "#[xdp]" in code:
                 found_xdp_entry = True
-            if not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
+            if _SHADOW_TRY_XDP_RE.search(xdp_entry_body):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `#[xdp] pub fn xdp_firewall` must not shadow `try_xdp_firewall` with a local dummy closure; call the real `try_xdp_firewall(...)` directly"
+                )
+            elif not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `#[xdp] pub fn xdp_firewall` must delegate packet parsing to `try_xdp_firewall(...)`"
                 )

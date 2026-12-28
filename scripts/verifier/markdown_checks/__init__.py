@@ -219,12 +219,17 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_level10_parity_guardrails',
     ),
     '.level10_xdp_mmio_guardrails': ('verify_level10_mmio_bitmask_add_guard',),
-    '.level05_wave2_guards': ('verify_256bit_atoms_myth', 'verify_dataloader_new_caching_myth'),
+    '.level05_wave2_guards': (
+        'verify_256bit_atoms_myth',
+        'verify_dataloader_new_caching_myth',
+        'verify_level05_03_refresh_token_rotation_guard',
+    ),
     '.level06_snippet_security': ('verify_level06_snippet_security_guards',),
     '.level07_regression_guards': ('verify_level07_regression_guards',),
     '.level08_regression_guards': ('verify_level08_regression_guards',),
     '.web_and_level09_guards': ('verify_axum_curl_response_parity', 'verify_level09_pedagogy_and_parity_guards', 'verify_opening_walkthrough_symbol_parity'),
     '.level09_and_toolchain_guards': (
+        'verify_cross_block_signature_arity',
         'verify_deny_toml_blocks', 'verify_level09_quic_varint_and_vm_guards',
         'verify_level09_security_helper_and_vm_invariants',
         'verify_no_rustc_ubsan_recommendation',

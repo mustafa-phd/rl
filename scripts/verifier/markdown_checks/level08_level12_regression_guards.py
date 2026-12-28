@@ -34,6 +34,8 @@ from verifier.core import (
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
     classify_block,
+    extract_brace_body,
+    extract_fn_body,
     lex_rust2024_via_audit,
     strip_line_comments,
     symbol_index_via_audit,
@@ -64,6 +66,18 @@ _L12_05_XOR_TOY_MAC_RE = re.compile(
     r"(?:\[\s*key\s*\[\s*0\s*\]\s*\^|\bkey\s*\[\s*0\s*\]\s*\^\s*\w+\s+as\s+u8)",
     re.DOTALL,
 )
+_L12_05_SERVER_GATE_STRUCT_RE = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+ServerGate\b"
+)
+_L12_05_ZEROIZE_DERIVE_RE = re.compile(
+    r"#\[\s*derive\s*\([^)]*\bZeroizeOnDrop\b[^)]*\)\s*\]",
+    re.DOTALL,
+)
+_L12_05_VERIFY_INVARIANTS_FN_RE = re.compile(r"\bfn\s+verify_capstone_invariants\s*\(")
+_L12_05_ORDER_STRUCT_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>\s*([({])"
+)
+_L12_05_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:[A-Za-z_]\w*\s*:|[A-Za-z_(])")
 # Exact verbatim pre-existing `main` block in untouched Lesson 12.5 (strict file lock).
 _PREEXISTING_L12_05_KEY_XOR_PIN = frozenset(
     {
@@ -330,6 +344,49 @@ def verify_level12_capstone_solution_guard(
         )
 
 
+def _check_level12_05_capstone_block(
+    masked_l12: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 12.5 sealed `Order`, `#[derive(ZeroizeOnDrop)]` on `ServerGate`,
+    and non-tautological `verify_capstone_invariants` test."""
+    for ord_m in _L12_05_ORDER_STRUCT_RE.finditer(masked_l12):
+        delim = ord_m.group(2)
+        if delim == "(":
+            close_idx = find_matching_paren_end(masked_l12, ord_m.end() - 1)
+            body = masked_l12[ord_m.end() : close_idx] if close_idx is not None else ""
+        else:
+            body = extract_brace_body(masked_l12, ord_m.end() - 1) or ""
+        if "PhantomData" not in body or _L12_05_PUB_FIELD_RE.search(body):
+            errors.append(
+                f"{loc}: level12-capstone-typestate lint: Lesson 12.5 `struct Order<...>` must "
+                "remain sealed with private fields and `PhantomData` (never an unsealed tuple or public fields)"
+            )
+
+    for sg_m in _L12_05_SERVER_GATE_STRUCT_RE.finditer(masked_l12):
+        prefix_window = masked_l12[max(0, sg_m.start() - 180) : sg_m.start()]
+        if not _L12_05_ZEROIZE_DERIVE_RE.search(prefix_window):
+            errors.append(
+                f"{loc}: level12-capstone-zeroize lint: `struct ServerGate` in Lesson 12.5 must "
+                "derive `#[derive(ZeroizeOnDrop)]` to zeroize its secret key on drop"
+            )
+
+    for inv_m in _L12_05_VERIFY_INVARIANTS_FN_RE.finditer(masked_l12):
+        inv_body = extract_fn_body(masked_l12, inv_m.end(), already_masked=True)
+        if not inv_body:
+            continue
+        has_order = "Order::" in inv_body
+        has_gate = "ServerGate::" in inv_body and ".verify(" in inv_body
+        has_core = "SettlementCore::" in inv_body and ".settle(" in inv_body
+        if not (has_order and has_gate and has_core):
+            errors.append(
+                f"{loc}: level12-capstone-invariants lint: `verify_capstone_invariants` must "
+                "exercise real `Order::new`, `ServerGate::verify`, and `SettlementCore::settle` "
+                "instead of a tautological closure"
+            )
+
+
 def verify_level08_level12_markdown_regression_guards(
     file_path: pathlib.Path,
     text: str,
@@ -362,9 +419,10 @@ def verify_level08_level12_markdown_regression_guards(
         if need_lb:
             verify_logical_blindness_code_guard(block.body, loc, errors, skip_cfg_test=True)
         if is_l12_05:
+            masked_l12 = lex_rust2024_via_audit(block.body).masked_code
+            _check_level12_05_capstone_block(masked_l12, loc, errors)
             block_hash = hashlib.sha256(block.body.encode("utf-8")).hexdigest()[:12]
             if (rel_posix, block_hash) not in _PREEXISTING_L12_05_KEY_XOR_PIN:
-                masked_l12 = lex_rust2024_via_audit(block.body).masked_code
                 if _L12_05_CALLER_KEY_PARAM_RE.search(masked_l12):
                     errors.append(
                         f"{loc}: level12-capstone-crypto lint: Lesson 12.5 verifier must not "

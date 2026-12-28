@@ -15,7 +15,12 @@ from verifier.snapshot import get_active_snapshot, is_course_lesson_path, snapsh
 
 from .walkthrough_extra_checks import (
     check_walkthrough_assertion_claim_parity, check_walkthrough_binding_and_assertion_parity,
-    check_walkthrough_print_claim_parity, verify_no_duplicate_walkthrough_headings,
+    check_walkthrough_print_claim_parity, verify_challenge_solution_parity,
+    verify_no_duplicate_walkthrough_headings,
+)
+from .walkthrough_intro_and_single_word import (
+    check_single_word_walkthrough_ident_parity,
+    verify_intro_paragraph_symbol_parity,
 )
 
 
@@ -56,26 +61,19 @@ _ARITH_HELPER_IDENTS: frozenset[str] = frozenset(
     {"checked_add", "checked_sub", "saturating_add", "saturating_sub"}
 )
 _QUOTED_ERROR_LITERAL_RE = re.compile(r'^"([a-z][a-z0-9_-]*[a-z0-9])"$')
-_ERR_QUOTED_ERROR_LITERAL_RE = re.compile(r'^Err\(\s*"([a-z][a-z0-9_-]*[a-z0-9])"\s*\)$')
+_ERR_QUOTED_ERROR_LITERAL_RE = re.compile(r'^Err\(\s*"([a-z][a-z0-9_ -]*[a-z0-9])"\s*\)$')
 _STR_ERROR_RESULT_RE = re.compile(r'(?:Err|ok_or|ok_or_else|map_err)\s*\([^)]*"')
 _EXAMPLE_PREFIX_RE = re.compile(r"(?:مثل|كـ|e\.g\.)\s*:?\s*$")
 _EXPLICIT_COMPANION_REF_RE = re.compile(
     r"(?:examples/|exercises/|\.rs\b|في\s+التنفيذ\s+الكامل|الحزمة\s+المرافقة|في\s+الملحق)"
 )
-_IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
-    {
-        "PT_LOAD", "ET_REL", "SHN_XINDEX", "PN_XNUM", "MAX_PAYLOAD",
-        "DEFAULT_MAX_MESSAGES", "MAX_TLV_RECORDS", "MAX_UPLOAD_BYTES",
-        "FFI_ERR_NULL", "FFI_ERR_PANIC",
-        "SECCOMP_FILTER_FLAG_TSYNC", "SECCOMP_RET_LOG", "KILL_PROCESS",
-        "PTR_TO_PACKET", "XDP_DROP", "XDP_PASS",
-        "RUST_BACKTRACE", "RUST_LOG", "RUST_LIB_BACKTRACE",
-    }
-)
-_FILE_EXT_RE = re.compile(
-    r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt|py|sql|html|css|js|ts|so|a|o)$",
-    re.IGNORECASE,
-)
+_IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset({
+    "PT_LOAD", "ET_REL", "SHN_XINDEX", "PN_XNUM", "MAX_PAYLOAD", "DEFAULT_MAX_MESSAGES",
+    "MAX_TLV_RECORDS", "FFI_ERR_NULL", "FFI_ERR_PANIC", "SECCOMP_FILTER_FLAG_TSYNC",
+    "SECCOMP_RET_LOG", "KILL_PROCESS", "PTR_TO_PACKET", "XDP_DROP", "XDP_PASS",
+    "RUST_BACKTRACE", "RUST_LOG", "RUST_LIB_BACKTRACE",
+})
+_FILE_EXT_RE = re.compile(r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt|py|sql|html|css|js|ts|so|a|o)$", re.I)
 
 
 _STD_OR_EXTERNAL_PATH_ROOTS: frozenset[str] = frozenset(
@@ -391,7 +389,9 @@ def _check_preceding_snippet_local_parity(
         return
 
     m_qerr = _QUOTED_ERROR_LITERAL_RE.match(s) or (
-        _ERR_QUOTED_ERROR_LITERAL_RE.match(s) if is_level09 else None
+        _ERR_QUOTED_ERROR_LITERAL_RE.match(s)
+        if (is_level09 or "assert" in raw or "الاختبار" in raw or "يؤكد" in raw or "تؤكد" in raw)
+        else None
     )
     if (
         m_qerr
@@ -481,17 +481,24 @@ def verify_walkthrough_identifier_parity(
 
     wt_ranges = _find_walkthrough_ranges(lines)
     verify_no_duplicate_walkthrough_headings(rel_posix, wt_ranges, blocks, lines, errors)
-    _verify_core_h2_walkthrough_presence(
-        rel_posix, text, len(lines), rust_blocks, wt_ranges, errors
+    _verify_core_h2_walkthrough_presence(rel_posix, text, len(lines), rust_blocks, wt_ranges, errors)
+    verify_challenge_solution_parity(
+        file_path, rel_posix, lines, _STD_OR_EXTERNAL_PATH_ROOTS,
+        _IGNORED_WALKTHROUGH_IDENTS, _IGNORED_PASCAL_WALKTHROUGH_TERMS,
+        _EXPLICIT_COMPANION_REF_RE, errors,
+    )
+    lesson_code_idents: Set[str] = {
+        tok for blk in blocks for tok in RUST_IDENT_CAPTURE_RE.findall(blk.body)
+    }
+    companion_idents = _collect_lesson_companion_idents(text, repo_root)
+    lesson_and_companion_idents = lesson_code_idents | companion_idents
+    verify_intro_paragraph_symbol_parity(
+        rel_posix, lines, rust_blocks, lesson_and_companion_idents,
+        _STD_OR_EXTERNAL_PATH_ROOTS, _IGNORED_WALKTHROUGH_IDENTS,
+        _EXPLICIT_COMPANION_REF_RE, errors,
     )
     if not wt_ranges:
         return
-
-    lesson_code_idents: Set[str] = set()
-    for blk in blocks:
-        lesson_code_idents.update(RUST_IDENT_CAPTURE_RE.findall(blk.body))
-    companion_idents = _collect_lesson_companion_idents(text, repo_root)
-    lesson_and_companion_idents = lesson_code_idents | companion_idents
     is_level09 = rel.parts[0] == "level-09-networking-crypto-and-pqc"
 
     for wt_header_ln, wt_end_ln in wt_ranges:
@@ -507,30 +514,22 @@ def verify_walkthrough_identifier_parity(
                     sec_start_ln = ln_no
                 break
 
-        preceding_rust = [
-            b for b in rust_blocks if sec_start_ln <= b.line_no < wt_header_ln
-        ]
+        preceding_rust = [b for b in rust_blocks if sec_start_ln <= b.line_no < wt_header_ln]
         if not preceding_rust:
-            preceding_rust = [
-                b for b in rust_blocks if h2_start_ln <= b.line_no < wt_header_ln
-            ]
+            preceding_rust = [b for b in rust_blocks if h2_start_ln <= b.line_no < wt_header_ln]
         if not preceding_rust:
             continue
-
         preceding_all = [b for b in blocks if sec_start_ln <= b.line_no < wt_header_ln]
         if not preceding_all:
             preceding_all = [b for b in blocks if h2_start_ln <= b.line_no < wt_header_ln]
         preceding_body = "\n".join(b.body for b in preceding_all)
-        preceding_idents: Set[str] = set(
-            RUST_IDENT_CAPTURE_RE.findall("\n".join(b.body for b in preceding_rust))
-        )
+        preceding_idents: Set[str] = set(RUST_IDENT_CAPTURE_RE.findall("\n".join(b.body for b in preceding_rust)))
         preceding_lower: Set[str] = {tok.lower() for tok in preceding_idents}
         last_rust_body = preceding_rust[-1].body
         last_rust_idents: Set[str] = set(RUST_IDENT_CAPTURE_RE.findall(last_rust_body))
         wt_has_comp_ref = any(
             bool(_EXPLICIT_COMPANION_REF_RE.search(lines[ln - 1]))
-            for ln in range(wt_header_ln + 1, wt_end_ln)
-            if NUMBERED_LIST_LINE_RE.match(lines[ln - 1])
+            for ln in range(wt_header_ln + 1, wt_end_ln) if NUMBERED_LIST_LINE_RE.match(lines[ln - 1])
         )
 
         for ln_no in range(wt_header_ln + 1, wt_end_ln):
@@ -550,22 +549,17 @@ def verify_walkthrough_identifier_parity(
                     rel_posix, ln_no, raw, span, m.start(), last_rust_body,
                     preceding_body, last_rust_idents, preceding_idents,
                     has_comp_ref, wt_has_comp_ref, _EXAMPLE_PREFIX_RE, errors,
+                    ignored_idents=_IGNORED_WALKTHROUGH_IDENTS,
+                )
+                check_single_word_walkthrough_ident_parity(
+                    rel_posix, ln_no, raw, span, m.start(), last_rust_idents,
+                    preceding_idents, _IGNORED_WALKTHROUGH_IDENTS,
+                    has_comp_ref, wt_has_comp_ref, _EXAMPLE_PREFIX_RE, errors,
                 )
                 _check_preceding_snippet_local_parity(
-                    rel_posix,
-                    ln_no,
-                    raw,
-                    span,
-                    m.start(),
-                    preceding_body,
-                    preceding_idents,
-                    preceding_lower,
-                    last_rust_body,
-                    last_rust_idents,
-                    has_comp_ref,
-                    wt_has_comp_ref,
-                    is_level09,
-                    errors,
+                    rel_posix, ln_no, raw, span, m.start(), preceding_body, preceding_idents,
+                    preceding_lower, last_rust_body, last_rust_idents, has_comp_ref,
+                    wt_has_comp_ref, is_level09, errors,
                 )
                 for sym in _extract_walkthrough_identifiers(span):
                     if (
