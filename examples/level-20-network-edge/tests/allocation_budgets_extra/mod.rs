@@ -1,12 +1,14 @@
 use super::ALLOC;
 use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
-use level_20_network_edge::ip_link::{FiveTuple, IpLinkError, NatMode, NatTable, TransportProto};
+use level_20_network_edge::ip_link::{
+    FiveTuple, Icmpv6Message, IpLinkError, NatMode, NatTable, TransportProto, parse_icmpv6,
+};
 use level_20_network_edge::routing_dns_edge::{
     DnssecSigningKey, Ed25519SigningKey, EdgeCache, RoutingEdgeError, compute_ds_digest,
     verify_dnssec_chain,
 };
 use level_20_network_edge::tls_pqc_tunnels::{TlsTunnelError, combine_hybrid_pqc_secrets};
-use level_20_network_edge::transport::{QuicConnection, TransportError};
+use level_20_network_edge::transport::{QuicConnection, QuicStreamBuffer, TransportError};
 use level_20_network_edge::zero_trust_security::{
     AccessDenyReason, AuditSink, DevicePosture, DomainCategory, GatewayAuditRecord,
     OutboundGateway, SignedAccessRequest, ZeroTrustError, ZeroTrustVerifier,
@@ -26,6 +28,7 @@ pub(super) fn check_additional_zero_alloc_budgets() {
     check_dnssec_and_vary_reject_budgets();
     check_ed25519_sign_parts_budgets();
     check_http2_gateway_nat_and_pqc_budgets();
+    check_wave33_quic_and_icmpv6_budgets();
 }
 
 fn check_quic_retry_and_migrate_budgets() {
@@ -457,4 +460,59 @@ fn check_http2_gateway_nat_and_pqc_budgets() {
         combine_hybrid_pqc_secrets(&[0u8; 32], &mlkem, &transcript)
     });
     assert_eq!(pqc_err, Err(TlsTunnelError::WeakHybridSharedSecret));
+}
+
+fn check_wave33_quic_and_icmpv6_budgets() {
+    // ICMPv6 non-zero code maps to Other with zero heap allocations
+    for msg_type in [2u8, 128, 129, 133, 134, 135, 136] {
+        let pkt = [msg_type, 1, 0, 0, 0, 0, 0x05, 0x00];
+        let parsed = ALLOC.assert_zero_allocs("parse_icmpv6(nonzero_code)", || parse_icmpv6(&pkt));
+        assert_eq!(parsed, Ok(Icmpv6Message::Other { msg_type, code: 1 }));
+    }
+
+    // QuicStreamBuffer::push_frame rejecting overlapping frames exceeding pending byte cap: 0 allocs
+    let mut buf = QuicStreamBuffer::with_frame_limits(16, 16, 4);
+    buf.push_frame(4, b"1234").expect("seed 1");
+    buf.push_frame(10, b"abcd").expect("seed 2");
+    let byte_cap_err = ALLOC.assert_zero_allocs(
+        "QuicStreamBuffer::push_frame(overlap_byte_cap_reject)",
+        || buf.push_frame(4, b"123456abcd0123456789"),
+    );
+    assert_eq!(
+        byte_cap_err,
+        Err(TransportError::StreamBufferLimitExceeded {
+            stream_id: 0,
+            max_bytes: 16,
+        })
+    );
+
+    // QuicStreamBuffer::push_frame rejecting overlapping frame exceeding delivered byte cap: 0 allocs
+    let mut deliv_buf = QuicStreamBuffer::with_frame_limits(32, 8, 4);
+    deliv_buf.push_frame(4, b"1234").expect("seed pending");
+    let deliv_cap_err = ALLOC.assert_zero_allocs(
+        "QuicStreamBuffer::push_frame(overlap_delivered_cap_reject)",
+        || deliv_buf.push_frame(0, b"000012345"),
+    );
+    assert_eq!(
+        deliv_cap_err,
+        Err(TransportError::StreamBufferLimitExceeded {
+            stream_id: 0,
+            max_bytes: 8,
+        })
+    );
+
+    // QuicStreamBuffer::push_frame rejecting frame exceeding pending frame cap: 0 allocs
+    let mut frame_buf = QuicStreamBuffer::with_frame_limits(64, 64, 1);
+    frame_buf.push_frame(4, b"1234").expect("seed 1 frame");
+    let frame_cap_err = ALLOC
+        .assert_zero_allocs("QuicStreamBuffer::push_frame(frame_cap_reject)", || {
+            frame_buf.push_frame(10, b"abcd")
+        });
+    assert_eq!(
+        frame_cap_err,
+        Err(TransportError::StreamFrameLimitExceeded {
+            stream_id: 0,
+            max_frames: 1,
+        })
+    );
 }

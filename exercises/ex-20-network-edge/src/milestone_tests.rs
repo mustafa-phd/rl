@@ -163,6 +163,23 @@ fn edge_ingress_rejects_compression_loop_and_invalid_only_routes() {
         .expect_err("empty route slice must yield NoValidRoute");
     assert_eq!(empty_routes, EdgeGatewayError::NoValidRoute);
 
+    // BGP route selection runs before PMTUD: invalid routes + broken ICMP must yield NoValidRoute
+    let trunc_icmp = [3u8, 4, 0];
+    let bgp_before_pmtud = evaluate_edge_ingress(
+        local,
+        &invalid_only,
+        &dns_pkt,
+        0,
+        Some(&trunc_icmp),
+        1500,
+        0,
+        60,
+        60,
+        false,
+    )
+    .expect_err("BGP NoValidRoute must take precedence over PMTUD error");
+    assert_eq!(bgp_before_pmtud, EdgeGatewayError::NoValidRoute);
+
     let valid_routes = vec![BgpCandidate {
         local_pref: 150,
         as_path: vec![64_501],
@@ -170,7 +187,6 @@ fn edge_ingress_rejects_compression_loop_and_invalid_only_routes() {
         rpki: RpkiStatus::Valid,
         next_hop_id: 2,
     }];
-    let trunc_icmp = [3u8, 4, 0];
     let link_trunc = evaluate_edge_ingress(
         local,
         &valid_routes,

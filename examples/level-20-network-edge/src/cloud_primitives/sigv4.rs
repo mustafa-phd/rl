@@ -2,8 +2,8 @@
 //! وسقف الصلاحية 7 أيام (`604_800` ثانية) وربط `content_sha256` وحالة نوعية مختومة (`Sealed Typestate`).
 
 use super::{
-    CloudPrimitivesError, MultipartUpload, S3BucketStore, S3ObjectBucketEntry, S3ObjectVersion,
-    sha256_hex,
+    CloudPrimitivesError, InlineBucketName, MultipartUpload, S3BucketStore, S3ObjectBucketEntry,
+    S3ObjectVersion, sha256_hex,
 };
 use secret_primitives::hmac_framing::{
     compute_hs256_mac_length_prefixed, finalize_hmac_digest, init_hmac_sha256,
@@ -14,6 +14,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use ttl_store::BoundedTtlStore;
 
 /// الحد الأقصى القياسي لمدة صلاحية رابط `AWS S3` مسبق التوقيع (7 أيام = `604_800` ثانية).
 pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;
@@ -403,16 +404,25 @@ pub fn verify_presigned_s3_request<'a>(
 }
 
 impl S3BucketStore {
-    pub fn put_object(
-        &mut self,
-        key: &str,
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_object_in<'a>(
+        objects: &'a mut BoundedTtlStore<String, S3ObjectBucketEntry>,
+        bucket_name: InlineBucketName,
+        public_access_blocked: bool,
+        next_version: &mut u64,
+        max_versions_per_key: usize,
+        key: std::borrow::Cow<'_, str>,
         bytes: Vec<u8>,
         expected_sha256: Option<&str>,
         public_read: bool,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        if public_read && self.public_access_blocked {
+    ) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
+        if public_read && public_access_blocked {
             return Err(CloudPrimitivesError::PublicAccessBlocked {
-                bucket: self.bucket_name,
+                bucket: bucket_name,
             });
         }
         let digest = sha256_hex(&bytes);
@@ -422,31 +432,58 @@ impl S3BucketStore {
             return Err(CloudPrimitivesError::ContentDigestMismatch);
         }
         let version = S3ObjectVersion {
-            version_id: self.next_version,
+            version_id: *next_version,
             sha256_hex: digest,
             bytes,
         };
-        self.next_version += 1;
+        *next_version += 1;
 
-        if let Some(entry) = self.objects.get_mut(key) {
-            if entry.versions.len() >= self.max_versions_per_key {
+        if objects.get_mut(key.as_ref()).is_some() {
+            let entry = objects
+                .get_mut(key.as_ref())
+                .ok_or(CloudPrimitivesError::ContentDigestMismatch)?;
+            if entry.versions.len() >= max_versions_per_key {
                 let _ = entry.versions.pop_front();
             }
             entry.versions.push_back(version);
-        } else {
-            let max_entries = self.objects.max_entries();
-            let entry = S3ObjectBucketEntry {
-                key: Arc::from(key),
-                versions: VecDeque::from([version]),
-            };
-            self.objects
-                .insert_permanent(key.to_string(), entry)
-                .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
+            return entry
+                .versions
+                .back()
+                .ok_or(CloudPrimitivesError::ContentDigestMismatch);
         }
-        self.objects
-            .get(key)
+        let max_entries = objects.max_entries();
+        let entry = S3ObjectBucketEntry {
+            key: Arc::from(key.as_ref()),
+            versions: VecDeque::from([version]),
+        };
+        let lookup_key = Arc::clone(&entry.key);
+        objects
+            .insert_permanent(key.into_owned(), entry)
+            .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
+        objects
+            .get(lookup_key.as_ref())
             .and_then(|e| e.versions.back())
             .ok_or(CloudPrimitivesError::ContentDigestMismatch)
+    }
+
+    pub fn put_object(
+        &mut self,
+        key: &str,
+        bytes: Vec<u8>,
+        expected_sha256: Option<&str>,
+        public_read: bool,
+    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
+        Self::put_object_in(
+            &mut self.objects,
+            self.bucket_name,
+            self.public_access_blocked,
+            &mut self.next_version,
+            self.max_versions_per_key,
+            std::borrow::Cow::Borrowed(key),
+            bytes,
+            expected_sha256,
+            public_read,
+        )
     }
 
     pub fn begin_multipart(&mut self, key: &str) -> Result<u64, CloudPrimitivesError> {
@@ -533,16 +570,30 @@ impl S3BucketStore {
         if upload.parts.is_empty() {
             return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
         }
-        let key = upload.key.clone();
+        if self.objects.get(upload.key.as_str()).is_none()
+            && self.objects.len() >= self.objects.max_entries()
+        {
+            return Err(CloudPrimitivesError::BucketCapacityExceeded {
+                max_entries: self.objects.max_entries(),
+            });
+        }
+        let Some(upload) = self.multipart.remove(&upload_id) else {
+            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
+        };
         let mut combined = Vec::with_capacity(upload.total_bytes);
         for chunk in upload.parts.values() {
             combined.extend_from_slice(chunk);
         }
-        self.put_object(&key, combined, None, false)?;
-        let _ = self.multipart.remove(&upload_id);
-        self.objects
-            .get(&key)
-            .and_then(|e| e.versions.back())
-            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
+        Self::put_object_in(
+            &mut self.objects,
+            self.bucket_name,
+            self.public_access_blocked,
+            &mut self.next_version,
+            self.max_versions_per_key,
+            std::borrow::Cow::Owned(upload.key),
+            combined,
+            None,
+            false,
+        )
     }
 }

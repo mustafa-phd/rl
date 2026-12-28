@@ -26,6 +26,8 @@ pub enum IpLinkError {
     TruncatedIcmp { needed: usize, actual: usize },
     #[error("DHCP pool exhausted")]
     DhcpPoolExhausted,
+    #[error("DHCP mode {mode:?} is incompatible with IP address {ip}")]
+    DhcpAddressFamilyMismatch { ip: IpAddr, mode: DhcpMode },
     #[error("invalid NAT port range {start}..={end}")]
     InvalidPortRange { start: u16, end: u16 },
     #[error("NAT/CGNAT port pool exhausted")]
@@ -326,7 +328,8 @@ pub fn parse_icmpv4(raw: &[u8]) -> Result<IcmpMessage, IpLinkError> {
         needed: 8,
         actual: raw.len(),
     })?;
-    let (msg_type, code) = (hdr[0], hdr[1]);
+    let msg_type = hdr[0];
+    let code = hdr[1];
     let rest_hi = u16::from_be_bytes([hdr[4], hdr[5]]);
     let rest_lo = u16::from_be_bytes([hdr[6], hdr[7]]);
     Ok(match (msg_type, code) {
@@ -365,23 +368,24 @@ pub fn parse_icmpv6(raw: &[u8]) -> Result<Icmpv6Message, IpLinkError> {
         needed: 8,
         actual: raw.len(),
     })?;
-    let (msg_type, code) = (hdr[0], hdr[1]);
-    Ok(match msg_type {
-        2 => Icmpv6Message::PacketTooBig {
+    let msg_type = hdr[0];
+    let code = hdr[1];
+    Ok(match (msg_type, code) {
+        (2, 0) => Icmpv6Message::PacketTooBig {
             mtu: u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]),
         },
-        128 => Icmpv6Message::EchoRequest {
+        (128, 0) => Icmpv6Message::EchoRequest {
             id: u16::from_be_bytes([hdr[4], hdr[5]]),
             seq: u16::from_be_bytes([hdr[6], hdr[7]]),
         },
-        129 => Icmpv6Message::EchoReply {
+        (129, 0) => Icmpv6Message::EchoReply {
             id: u16::from_be_bytes([hdr[4], hdr[5]]),
             seq: u16::from_be_bytes([hdr[6], hdr[7]]),
         },
-        133 => Icmpv6Message::RouterSolicitation,
-        134 => Icmpv6Message::RouterAdvertisement,
-        135 => Icmpv6Message::NeighborSolicitation,
-        136 => Icmpv6Message::NeighborAdvertisement,
+        (133, 0) => Icmpv6Message::RouterSolicitation,
+        (134, 0) => Icmpv6Message::RouterAdvertisement,
+        (135, 0) => Icmpv6Message::NeighborSolicitation,
+        (136, 0) => Icmpv6Message::NeighborAdvertisement,
         _ => Icmpv6Message::Other { msg_type, code },
     })
 }
@@ -392,6 +396,15 @@ pub enum DhcpMode {
     Ipv4Dora,
     Ipv6SarrStateful,
     Ipv6SlaacStateless,
+}
+
+impl DhcpMode {
+    pub const fn matches_ip(self, ip: IpAddr) -> bool {
+        match self {
+            Self::Ipv4Dora => ip.is_ipv4(),
+            Self::Ipv6SarrStateful | Self::Ipv6SlaacStateless => ip.is_ipv6(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +503,12 @@ impl DhcpLeaseTable {
         self.evict_expired(now_secs);
         let expires_at = now_secs.saturating_add(lease_secs);
         if let Some(existing) = self.leases_by_client.get_mut(client_id) {
+            if !mode.matches_ip(existing.lease.ip) {
+                return Err(IpLinkError::DhcpAddressFamilyMismatch {
+                    ip: existing.lease.ip,
+                    mode,
+                });
+            }
             self.next_gen = self.next_gen.wrapping_add(1);
             let generation = self.next_gen;
             existing.lease.expires_at = expires_at;
@@ -502,9 +521,18 @@ impl DhcpLeaseTable {
             self.compact_expiry_heap();
             return Ok(out);
         }
+        let Some(pos) = self.free_ips.iter().position(|&ip| mode.matches_ip(ip)) else {
+            if let Some(&mismatch_ip) = self.free_ips.front() {
+                return Err(IpLinkError::DhcpAddressFamilyMismatch {
+                    ip: mismatch_ip,
+                    mode,
+                });
+            }
+            return Err(IpLinkError::DhcpPoolExhausted);
+        };
         let chosen = self
             .free_ips
-            .pop_front()
+            .remove(pos)
             .ok_or(IpLinkError::DhcpPoolExhausted)?;
         self.next_gen = self.next_gen.wrapping_add(1);
         let generation = self.next_gen;

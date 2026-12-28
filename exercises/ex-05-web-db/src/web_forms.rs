@@ -66,6 +66,12 @@ pub fn render_profile_badge(_display_name: &str, _bio: &str) -> String {
 /// السقف الأقصى لطول اسم الملف الآمن بالبايتات.
 pub const MAX_UPLOAD_FILENAME_LEN: usize = 128;
 
+/// السقف الافتراضي الأقصى لعرض الصورة أو ارتفاعها بالبكسل لمنع قنابل الأبعاد (`Pixel Flood`).
+pub const DEFAULT_MAX_IMAGE_DIMENSION: u32 = 16_384;
+
+/// السقف الافتراضي الأقصى لمجموع البكسلات (`width * height`) لمنع استنزاف الذاكرة (`OOM`).
+pub const DEFAULT_MAX_IMAGE_PIXELS: u64 = 25_000_000;
+
 /// أنواع MIME المعترف بها بناءً على البايتات السحرية الفعلية لا الامتداد.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MagicMime {
@@ -106,6 +112,9 @@ pub enum UploadError {
     UnsupportedMagicBytes,
     DisallowedMime { detected: &'static str },
     ContentTypeMismatch { detected: &'static str },
+    MalformedContainer { detected: &'static str },
+    ImageDimensionsExceeded { width: u32, height: u32 },
+    PolyglotPayloadDetected,
 }
 
 /// سياسة قبول الملفات المرفوعة (بحقول خاصة لضمان الثوابت).
@@ -113,15 +122,31 @@ pub enum UploadError {
 pub struct UploadGuardPolicy {
     max_bytes: usize,
     allowed: Vec<MagicMime>,
+    max_dimension: u32,
+    max_pixels: u64,
 }
 
 impl UploadGuardPolicy {
-    /// ينشئ سياسة رفع ملفات بسقف حجم وقائمة بيضاء لأنواع MIME المسموحة.
+    /// ينشئ سياسة رفع ملفات بسقف حجم وقائمة بيضاء لأنواع MIME المسموحة وسقوف الأبعاد الافتراضية.
     pub fn new(max_bytes: usize, allowed: &[MagicMime]) -> Self {
         Self {
             max_bytes,
             allowed: allowed.to_vec(),
+            max_dimension: DEFAULT_MAX_IMAGE_DIMENSION,
+            max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
         }
+    }
+
+    /// يضبط الحد الأقصى لعرض الصورة أو ارتفاعها بالبكسل.
+    pub const fn with_max_dimension(mut self, max_dimension: u32) -> Self {
+        self.max_dimension = max_dimension;
+        self
+    }
+
+    /// يضبط الحد الأقصى لمجموع البكسلات (`width * height`).
+    pub const fn with_max_pixels(mut self, max_pixels: u64) -> Self {
+        self.max_pixels = max_pixels;
+        self
     }
 
     /// يعيد الحد الأقصى لحجم الملف بالبايتات.
@@ -132,6 +157,16 @@ impl UploadGuardPolicy {
     /// يعيد القائمة البيضاء للأنواع المسموحة.
     pub fn allowed(&self) -> &[MagicMime] {
         &self.allowed
+    }
+
+    /// يعيد الحد الأقصى لعرض الصورة أو ارتفاعها بالبكسل.
+    pub const fn max_dimension(&self) -> u32 {
+        self.max_dimension
+    }
+
+    /// يعيد الحد الأقصى لمجموع البكسلات (`width * height`).
+    pub const fn max_pixels(&self) -> u64 {
+        self.max_pixels
     }
 }
 
@@ -167,18 +202,45 @@ pub fn sanitize_upload_filename(_filename: &str) -> Result<&str, UploadError> {
     todo!("تحقق من سلامة اسم الملف ضد Path Traversal")
 }
 
+/// يتحقق من تأطير الحاوية وحدود أبعاد الصورة لمنع الملفات المبتورة وقنابل البكسل (`Pixel Flood`):
+/// - `PNG`: يجب أن تبدأ بترويسة `IHDR` صالحة (`length == 13` عند `[8..12]` و`"IHDR"` عند `[12..16]`)
+///   وتنتهي بقطعة `IEND` (`[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]`)،
+///   مع `width > 0` و`height > 0` و`width <= max_dimension` و`height <= max_dimension`
+///   و`u64::from(width) * u64::from(height) <= max_pixels`.
+/// - `JPEG`: يجب أن تنتهي بوسم `EOI` (`[0xFF, 0xD9]`) وتحتوي على وسم `SOF0`/`SOF2` صالح
+///   يعرّف أبعادًا غير صفرية ضمن `max_dimension` و`max_pixels`.
+/// - `WebP`: طول `>= 12` وحجم `RIFF` المعلَن في `[4..8]` متطابق مع `bytes.len() - 8`.
+/// - `PDF`: يحتوي على وسم النهاية `%%EOF`.
+pub fn validate_image_container_and_dimensions(
+    _mime: MagicMime,
+    _bytes: &[u8],
+    _max_dimension: u32,
+    _max_pixels: u64,
+) -> Result<(), UploadError> {
+    todo!("تحقق من تأطير الحاوية وحدود الأبعاد والبكسلات لمنع Pixel Flood والملفات المبتورة")
+}
+
+/// يفحص الحمولة بحثًا عن علامات ملفات `Polyglot` (`HTML`/`SVG`/`XSS`) دون حساسية لحالة الأحرف:
+/// يعيد `true` إذا احتوت الحمولة على أيٍّ من: `<script`, `<svg`, `<html`, `<!doctype html`,
+/// `javascript:`, `onerror=`, `onload=`.
+pub fn contains_html_svg_polyglot(_bytes: &[u8]) -> bool {
+    todo!("اكشف حمولات HTML/SVG Polyglot دون حساسية لحالة الأحرف")
+}
+
 /// يتحقق من ملف مرفوع بالترتيب الإلزامي:
 /// 1. رفض الحمولة الفارغة (`EmptyPayload`) أو المتجاوزة لـ `policy.max_bytes()` (`PayloadTooLarge`).
 /// 2. تعقيم اسم الملف عبر [`sanitize_upload_filename`].
 /// 3. كشف البايتات السحرية عبر [`MagicMime::sniff`] والتحقق من وجود النوع في `policy.allowed()`.
 /// 4. إذا وُجدت ترويسة `declared_content_type`، تحقق من مطابقة نوعها الأساسي (قبل `;`) للنوع المكتشف دون حساسية لحالة الأحرف.
+/// 5. التحقق من تأطير الحاوية وحدود الأبعاد عبر [`validate_image_container_and_dimensions`].
+/// 6. رفض حمولات `HTML`/`SVG` المزدوجة (`Polyglot`) عبر [`contains_html_svg_polyglot`] بـ `UploadError::PolyglotPayloadDetected`.
 pub fn validate_upload_payload<'a>(
     _filename: &'a str,
     _declared_content_type: Option<&str>,
     _bytes: &'a [u8],
     _policy: &UploadGuardPolicy,
 ) -> Result<ValidatedFile<'a>, UploadError> {
-    todo!("نفّذ بوابات التحقق الأربع لرفع الملفات وفق الترتيب الإلزامي")
+    todo!("نفّذ بوابات التحقق الست لرفع الملفات وفق الترتيب الإلزامي")
 }
 
 // ============================================================================
@@ -327,238 +389,5 @@ impl ServerSessionStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn html_escaping_neutralizes_xss_vectors_in_text_and_attributes() {
-        assert_eq!(
-            escape_html_text(r#"<script>alert("x" & 'y')</script>"#),
-            "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;y&#x27;)&lt;/script&gt;"
-        );
-        assert_eq!(escape_html_text("مرحبا Rust 2024"), "مرحبا Rust 2024");
-
-        let safe = HtmlSafeText::from_raw(r#"<img src="x" onerror='boom'> & أمين"#);
-        assert_eq!(
-            safe.as_str(),
-            "&lt;img src=&quot;x&quot; onerror=&#x27;boom&#x27;&gt; &amp; أمين"
-        );
-        assert_eq!(format!("{safe}"), safe.as_str());
-
-        let badge = render_profile_badge(r#"Ali" onclick="evil()"#, "<b>Rust</b>");
-        assert_eq!(
-            badge,
-            "<div class=\"profile\" data-name=\"Ali&quot; onclick=&quot;evil()\"><h2>Ali&quot; onclick=&quot;evil()</h2><p>&lt;b&gt;Rust&lt;/b&gt;</p></div>"
-        );
-    }
-
-    #[test]
-    fn upload_validation_enforces_size_magic_bytes_mime_and_filename() {
-        assert_eq!(
-            MagicMime::sniff(b"\x89PNG\r\n\x1a\nIHDR"),
-            Some(MagicMime::Png)
-        );
-        assert_eq!(
-            MagicMime::sniff(&[0xFF, 0xD8, 0xFF, 0xE0]),
-            Some(MagicMime::Jpeg)
-        );
-        assert_eq!(MagicMime::sniff(b"%PDF-1.7\n"), Some(MagicMime::Pdf));
-        assert_eq!(
-            MagicMime::sniff(b"RIFF\x24\x00\x00\x00WEBP"),
-            Some(MagicMime::Webp)
-        );
-        assert_eq!(MagicMime::sniff(b"RIFF\x24\x00\x00\x00WAVE"), None);
-        assert_eq!(MagicMime::sniff(b"RIFF\x00\x00WEB"), None);
-        assert_eq!(MagicMime::sniff(b"<html>not an image</html>"), None);
-
-        let policy = UploadGuardPolicy::new(64, &[MagicMime::Png, MagicMime::Pdf]);
-        let png = b"\x89PNG\r\n\x1a\nIHDR";
-        let ok = validate_upload_payload(
-            "avatar_01.png",
-            Some("IMAGE/PNG; charset=binary"),
-            png,
-            &policy,
-        )
-        .unwrap();
-        assert_eq!(ok.mime(), MagicMime::Png);
-        assert_eq!(ok.filename(), "avatar_01.png");
-        assert_eq!(ok.bytes(), png);
-
-        let ok_no_header =
-            validate_upload_payload("doc-1.pdf", None, b"%PDF-1.7", &policy).unwrap();
-        assert_eq!(ok_no_header.mime(), MagicMime::Pdf);
-
-        assert_eq!(
-            validate_upload_payload("empty.png", Some("image/png"), b"", &policy),
-            Err(UploadError::EmptyPayload)
-        );
-        assert_eq!(
-            validate_upload_payload("huge.png", Some("image/png"), &[0u8; 65], &policy),
-            Err(UploadError::PayloadTooLarge {
-                actual: 65,
-                max: 64
-            })
-        );
-        for bad_name in [
-            "",
-            ".hidden.png",
-            "../evil.png",
-            "dir/evil.png",
-            r"dir\evil.png",
-            "bad name.png",
-            "ملف.png",
-            &"a".repeat(MAX_UPLOAD_FILENAME_LEN + 1),
-        ] {
-            assert_eq!(
-                validate_upload_payload(bad_name, Some("image/png"), png, &policy),
-                Err(UploadError::InvalidFilename),
-                "filename {bad_name:?} must be rejected"
-            );
-        }
-        assert_eq!(
-            validate_upload_payload("script.png", Some("image/png"), b"<svg/>", &policy),
-            Err(UploadError::UnsupportedMagicBytes)
-        );
-        assert_eq!(
-            validate_upload_payload(
-                "photo.jpg",
-                Some("image/jpeg"),
-                &[0xFF, 0xD8, 0xFF, 0xE0],
-                &policy,
-            ),
-            Err(UploadError::DisallowedMime {
-                detected: "image/jpeg"
-            })
-        );
-        assert_eq!(
-            validate_upload_payload("doc.pdf", Some("image/png"), b"%PDF-1.7", &policy),
-            Err(UploadError::ContentTypeMismatch {
-                detected: "application/pdf"
-            })
-        );
-    }
-
-    #[test]
-    fn session_cookie_policy_enforces_host_prefix_and_security_flags() {
-        for bad_name in ["", "bad name", "sid;evil", "sid=1", "جلسة"] {
-            assert_eq!(
-                SessionCookiePolicy::try_new(bad_name, CookieSameSite::Lax, true, 600),
-                Err(SessionStoreError::InvalidCookiePolicy),
-                "cookie name {bad_name:?} must be rejected"
-            );
-        }
-        assert_eq!(
-            SessionCookiePolicy::try_new("__Host-sid", CookieSameSite::Lax, false, 600),
-            Err(SessionStoreError::InvalidCookiePolicy)
-        );
-        assert_eq!(
-            SessionCookiePolicy::try_new("sid", CookieSameSite::Strict, true, 0),
-            Err(SessionStoreError::InvalidCookiePolicy)
-        );
-
-        let host_policy =
-            SessionCookiePolicy::try_new("__Host-sid", CookieSameSite::Lax, true, 1800).unwrap();
-        let host_header = host_policy.format_set_cookie("opaque_token_123456");
-        assert!(host_header.starts_with("__Host-sid=opaque_token_123456;"));
-        assert!(host_header.contains("Path=/"));
-        assert!(host_header.contains("HttpOnly"));
-        assert!(host_header.contains("Secure"));
-        assert!(host_header.contains("SameSite=Lax"));
-        assert!(host_header.contains("Max-Age=1800"));
-
-        let dev_policy =
-            SessionCookiePolicy::try_new("dev_sid", CookieSameSite::Strict, false, 900).unwrap();
-        let dev_header = dev_policy.format_set_cookie("opaque_token_dev_01");
-        assert!(dev_header.starts_with("dev_sid=opaque_token_dev_01;"));
-        assert!(dev_header.contains("Path=/"));
-        assert!(dev_header.contains("HttpOnly"));
-        assert!(!dev_header.contains("Secure"));
-        assert!(dev_header.contains("SameSite=Strict"));
-        assert!(dev_header.contains("Max-Age=900"));
-    }
-
-    #[test]
-    fn server_session_store_rotates_revokes_and_enforces_error_paths() {
-        let mut store = ServerSessionStore::new(300);
-        let old_id = "sid_before_login_0001";
-        let new_id = "sid_after_login_0002";
-        let other_id = "sid_other_user_0003";
-
-        // create_session error paths
-        assert_eq!(
-            store.create_session(old_id, "", 1_000),
-            Err(SessionStoreError::EmptySubject)
-        );
-        assert_eq!(
-            store.create_session(old_id, "   ", 1_000),
-            Err(SessionStoreError::EmptySubject)
-        );
-        assert_eq!(
-            store.create_session("short_id_15byte", "ali", 1_000),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-        assert_eq!(
-            store.create_session("sid_non_ascii_مفتاح", "ali", 1_000),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-        assert_eq!(
-            store.create_session("sid with spaces 001", "ali", 1_000),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-
-        store.create_session(old_id, "ali", 1_000).unwrap();
-        store.create_session(other_id, "sara", 1_000).unwrap();
-        assert_eq!(store.len(), 2);
-        assert_eq!(store.verify_session(old_id, 1_100), Ok("ali"));
-
-        // rotate_session error paths
-        assert_eq!(
-            store.rotate_session("sid_missing_unknown1", new_id, 1_100),
-            Err(SessionStoreError::UnknownSession)
-        );
-        assert_eq!(
-            store.rotate_session(old_id, old_id, 1_100),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-        assert_eq!(
-            store.rotate_session(old_id, "too_short", 1_100),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-        assert_eq!(
-            store.rotate_session(old_id, other_id, 1_100),
-            Err(SessionStoreError::InvalidSessionId)
-        );
-        assert_eq!(
-            store.rotate_session(old_id, new_id, 1_300),
-            Err(SessionStoreError::Expired)
-        );
-
-        // التدوير الصحيح يحذف المعرّف القديم فورًا ويصدر الجديد
-        store.rotate_session(old_id, new_id, 1_100).unwrap();
-        assert_eq!(
-            store.verify_session(old_id, 1_100),
-            Err(SessionStoreError::UnknownSession)
-        );
-        assert_eq!(store.verify_session(new_id, 1_200), Ok("ali"));
-        assert_eq!(
-            store.verify_session(new_id, 1_400),
-            Err(SessionStoreError::Expired)
-        );
-
-        // revoke_session يحذف الجلسة فورًا ويرفض الإلغاء المكرر أو المجهول
-        assert_eq!(store.revoke_session(new_id), Ok(()));
-        assert_eq!(store.len(), 1);
-        assert_eq!(
-            store.verify_session(new_id, 1_200),
-            Err(SessionStoreError::UnknownSession)
-        );
-        assert_eq!(
-            store.revoke_session(new_id),
-            Err(SessionStoreError::UnknownSession)
-        );
-        assert_eq!(
-            store.revoke_session("sid_never_existed_99"),
-            Err(SessionStoreError::UnknownSession)
-        );
-    }
-}
+#[path = "web_forms_tests.rs"]
+mod tests;

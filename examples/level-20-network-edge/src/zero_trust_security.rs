@@ -298,16 +298,16 @@ fn canonicalize_waf_internal(
     validate_percent_bytes(raw.as_bytes())?;
     let mut buf = raw.as_bytes().to_vec();
     let mut decode_rounds = 0usize;
-    for _ in 0..MAX_WAF_DECODE_ROUNDS {
-        if !percent_decode_in_place(&mut buf)? {
+    for round in 0..MAX_WAF_DECODE_ROUNDS {
+        if !percent_decode_in_place(&mut buf, round == 0)? {
             break;
         }
         decode_rounds += 1;
     }
     let residual_encoding = contains_percent_encoding(&buf);
 
-    // تحويل '+' إلى مسافة داخل سياق الاستعلام (بعد '?') وتوحيد '\' والأحرف الصغيرة
-    let mut in_query = false;
+    // تحويل '+' إلى مسافة داخل سياق الاستعلام (بعد '?' أو عند تمرير استعلام خام) وتوحيد '\' والأحرف الصغيرة
+    let mut in_query = !buf.starts_with(b"/");
     for byte in &mut buf {
         if *byte == b'?' {
             in_query = true;
@@ -364,12 +364,43 @@ fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
                 close += 1;
             }
             if close + 1 < len {
-                read = close + 2;
-                if !prev_space {
+                let is_mysql_exec = read + 2 < close && buf[read + 2] == b'!';
+                if is_mysql_exec {
+                    let mut inner = read + 3;
+                    while inner < close && buf[inner].is_ascii_digit() {
+                        inner += 1;
+                    }
+                    if write > 0 && !prev_space {
+                        buf[write] = b' ';
+                        write += 1;
+                        prev_space = true;
+                    }
+                    while inner < close {
+                        let b = buf[inner];
+                        inner += 1;
+                        if b.is_ascii_whitespace() {
+                            if !prev_space {
+                                buf[write] = b' ';
+                                write += 1;
+                                prev_space = true;
+                            }
+                        } else {
+                            buf[write] = b;
+                            write += 1;
+                            prev_space = false;
+                        }
+                    }
+                    if !prev_space {
+                        buf[write] = b' ';
+                        write += 1;
+                        prev_space = true;
+                    }
+                } else if !prev_space {
                     buf[write] = b' ';
                     write += 1;
                     prev_space = true;
                 }
+                read = close + 2;
                 continue;
             }
             no_more_close_comment = true;
@@ -414,25 +445,34 @@ fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
     Ok(())
 }
 
-fn percent_decode_in_place(buf: &mut Vec<u8>) -> Result<bool, ZeroTrustError> {
+fn percent_decode_in_place(buf: &mut Vec<u8>, strict: bool) -> Result<bool, ZeroTrustError> {
     let mut read = 0;
     let mut write = 0;
     let mut changed = false;
     while read < buf.len() {
         if buf[read] == b'%' {
-            if read + 2 >= buf.len() {
+            let decoded = if read + 2 < buf.len() {
+                hex_nibble(buf[read + 1])
+                    .zip(hex_nibble(buf[read + 2]))
+                    .map(|(hi, lo)| (hi << 4) | lo)
+            } else {
+                None
+            };
+            if let Some(val) = decoded {
+                if val == 0 {
+                    return Err(ZeroTrustError::MalformedEncoding);
+                }
+                buf[write] = val;
+                write += 1;
+                read += 3;
+                changed = true;
+            } else if strict {
                 return Err(ZeroTrustError::MalformedEncoding);
+            } else {
+                buf[write] = b'%';
+                write += 1;
+                read += 1;
             }
-            let hi = hex_nibble(buf[read + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            let lo = hex_nibble(buf[read + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            let val = (hi << 4) | lo;
-            if val == 0 {
-                return Err(ZeroTrustError::MalformedEncoding);
-            }
-            buf[write] = val;
-            write += 1;
-            read += 3;
-            changed = true;
         } else {
             if buf[read] == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
@@ -485,7 +525,7 @@ pub fn inspect_waf_request(
         score = score.saturating_add(5);
         matched.push("XSS_SIGNATURE");
     }
-    if decode_rounds > 1 || raw_target.contains("%25") {
+    if decode_rounds > 1 {
         score = score.saturating_add(3);
         matched.push("DOUBLE_ENCODING");
     }
