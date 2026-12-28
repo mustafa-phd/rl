@@ -409,23 +409,51 @@ pub(crate) mod xmlrpc {
         false
     }
 
+    enum ParsedValue<'a> {
+        Int(i64),
+        Bool(bool),
+        String(&'a str),
+    }
+
     /// يحلّل طلب `XML-RPC` بقارئ رموز صارم ضمن حدّ حجم محدد، ويرفض `<!DOCTYPE`/`<!ENTITY`
     /// والتعليقات وأي تداخل غير قياسي، بينما يسمح بالنصوص العادية مثل `"system ready"` داخل `<string>`.
     pub fn parse_xmlrpc_bounded(xml: &str, max_bytes: usize) -> Result<XmlRpcCall, RpcMqttError> {
         if xml.len() > max_bytes {
             return Err(RpcMqttError::XmlTooLarge { max_bytes });
         }
+        // Pass 1: validate full structure, value types, closing tags, and trailing tokens with zero allocs.
+        let (method_name_slice, param_count) = walk_xmlrpc(xml, |_| {})?;
+        let mut params = Vec::with_capacity(param_count);
+        if param_count > 0 {
+            // Pass 2: materialize owned params only after Pass 1 succeeds.
+            let _ = walk_xmlrpc(xml, |val| {
+                params.push(match val {
+                    ParsedValue::Int(n) => XmlRpcValue::Int(n),
+                    ParsedValue::Bool(b) => XmlRpcValue::Bool(b),
+                    ParsedValue::String(s) => XmlRpcValue::String(s.to_string()),
+                });
+            })?;
+        }
+        Ok(XmlRpcCall {
+            method_name: method_name_slice.to_string(),
+            params,
+        })
+    }
+
+    fn walk_xmlrpc<'a>(
+        xml: &'a str,
+        mut on_param: impl FnMut(ParsedValue<'a>),
+    ) -> Result<(&'a str, usize), RpcMqttError> {
         let mut lexer = XmlLexer::new(xml);
         lexer.expect_start("methodCall")?;
         lexer.expect_start("methodName")?;
-        let method_name = lexer.read_text_until_end("methodName")?.trim().to_string();
+        let method_name = lexer.read_text_until_end("methodName")?.trim();
         if method_name.is_empty() {
             return Err(RpcMqttError::MalformedXmlRpc {
                 detail: "empty <methodName>",
             });
         }
-
-        let mut params = Vec::new();
+        let mut param_count = 0usize;
         match lexer.next_non_ws_lexeme()? {
             Some(XmlLexeme::EndTag("methodCall")) => {}
             Some(XmlLexeme::StartTag("params")) => {
@@ -434,7 +462,8 @@ pub(crate) mod xmlrpc {
                         Some(XmlLexeme::EndTag("params")) => break,
                         Some(XmlLexeme::StartTag("param")) => {
                             lexer.expect_start("value")?;
-                            params.push(parse_xmlrpc_value_lexemes(&mut lexer)?);
+                            on_param(parse_xmlrpc_value_borrowed(&mut lexer)?);
+                            param_count += 1;
                             lexer.expect_end("value")?;
                             lexer.expect_end("param")?;
                         }
@@ -453,20 +482,17 @@ pub(crate) mod xmlrpc {
                 });
             }
         }
-
         if lexer.next_non_ws_lexeme()?.is_some() {
             return Err(RpcMqttError::MalformedXmlRpc {
                 detail: "trailing tokens after </methodCall>",
             });
         }
-
-        Ok(XmlRpcCall {
-            method_name,
-            params,
-        })
+        Ok((method_name, param_count))
     }
 
-    fn parse_xmlrpc_value_lexemes(lexer: &mut XmlLexer<'_>) -> Result<XmlRpcValue, RpcMqttError> {
+    fn parse_xmlrpc_value_borrowed<'a>(
+        lexer: &mut XmlLexer<'a>,
+    ) -> Result<ParsedValue<'a>, RpcMqttError> {
         let Some(XmlLexeme::StartTag(tag)) = lexer.next_non_ws_lexeme()? else {
             return Err(RpcMqttError::MalformedXmlRpc {
                 detail: "expected typed value element inside <value>",
@@ -481,22 +507,19 @@ pub(crate) mod xmlrpc {
                         .map_err(|_| RpcMqttError::MalformedXmlRpc {
                             detail: "invalid <int>",
                         })?;
-                Ok(XmlRpcValue::Int(parsed))
+                Ok(ParsedValue::Int(parsed))
             }
             "boolean" => {
                 let raw = lexer.read_text_until_end("boolean")?;
                 match raw.trim() {
-                    "1" => Ok(XmlRpcValue::Bool(true)),
-                    "0" => Ok(XmlRpcValue::Bool(false)),
+                    "1" => Ok(ParsedValue::Bool(true)),
+                    "0" => Ok(ParsedValue::Bool(false)),
                     _ => Err(RpcMqttError::MalformedXmlRpc {
                         detail: "invalid <boolean>",
                     }),
                 }
             }
-            "string" => {
-                let raw = lexer.read_text_until_end("string")?;
-                Ok(XmlRpcValue::String(raw.to_string()))
-            }
+            "string" => Ok(ParsedValue::String(lexer.read_text_until_end("string")?)),
             _ => Err(RpcMqttError::MalformedXmlRpc {
                 detail: "unsupported value type",
             }),
@@ -559,24 +582,15 @@ mod tests {
 
         let first = nat.translate_outbound(flow, 1_000).expect("first packet");
         assert_eq!(nat.expiry_heap.len(), 1);
-
-        // Same-second packets push zero new heap entries
         for _ in 0..1_000 {
             let out = nat.translate_outbound(flow, 1_000).expect("same second");
             assert_eq!(out.src_port, first.src_port);
         }
         assert_eq!(nat.expiry_heap.len(), 1);
-
-        // 100,000 packets with advancing timestamps keep heap bounded <= 4 * active
         for t in 1_001..=101_000u64 {
             let out = nat.translate_outbound(flow, t).expect("advancing time");
             assert_eq!(out.src_port, first.src_port);
-            assert!(
-                nat.expiry_heap.len() <= nat.by_internal.len().max(1) * 4,
-                "expiry_heap grew to {} at t={}",
-                nat.expiry_heap.len(),
-                t
-            );
+            assert!(nat.expiry_heap.len() <= nat.by_internal.len().max(1) * 4);
         }
         assert_eq!(nat.by_internal.len(), 1);
         assert!(nat.expiry_heap.len() <= 4);

@@ -2,7 +2,7 @@
 //! وبروتوكول النشر والاشتراك الخفيف (`MQTT`).
 
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
 
@@ -281,7 +281,7 @@ pub enum MqttQosStage {
 #[derive(Debug, Clone)]
 pub struct MqttQosTracker {
     inflight: BoundedTtlStore<u16, MqttQosStage>,
-    last_now_secs: u64,
+    clock: MonotonicWatermark,
 }
 
 impl Default for MqttQosTracker {
@@ -298,7 +298,7 @@ impl MqttQosTracker {
     pub fn with_capacity(max_inflight: usize) -> Self {
         Self {
             inflight: BoundedTtlStore::new(max_inflight, OverflowPolicy::RejectOnFull),
-            last_now_secs: 0,
+            clock: MonotonicWatermark::new(),
         }
     }
 
@@ -312,13 +312,9 @@ impl MqttQosTracker {
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
-        self.inflight.prune_expired(self.last_now_secs);
-        if packet_id == 0
-            || self
-                .inflight
-                .get_live(&packet_id, self.last_now_secs)
-                .is_some()
-        {
+        let watermark = self.clock.current().unwrap_or(0);
+        self.inflight.prune_expired(watermark);
+        if packet_id == 0 || self.inflight.get_live(&packet_id, watermark).is_some() {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
         self.inflight
@@ -336,22 +332,17 @@ impl MqttQosTracker {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        self.last_now_secs = self.last_now_secs.max(now_secs);
+        let (watermark, expires_at_unix) = self.clock.observe_with_ttl(now_secs, ttl_secs);
         let stage = match qos {
             MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
-        if packet_id == 0 || self.inflight.get_live(&packet_id, now_secs).is_some() {
+        if packet_id == 0 || self.inflight.get_live(&packet_id, watermark).is_some() {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
         self.inflight
-            .insert(
-                packet_id,
-                stage,
-                now_secs.saturating_add(ttl_secs.max(1)),
-                now_secs,
-            )
+            .insert(packet_id, stage, expires_at_unix, watermark)
             .map(|_| stage)
             .map_err(|_| RpcMqttError::InflightLimitExceeded {
                 max_inflight: self.inflight.max_entries(),
@@ -359,8 +350,8 @@ impl MqttQosTracker {
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {
-        self.last_now_secs = self.last_now_secs.max(now_secs);
-        self.inflight.prune_expired(now_secs)
+        let watermark = self.clock.observe(now_secs);
+        self.inflight.prune_expired(watermark)
     }
 
     pub fn on_puback(
@@ -368,11 +359,11 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        self.last_now_secs = self.last_now_secs.max(now_secs);
+        let watermark = self.clock.observe(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, now_secs)
+        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubAck
         {
             let _ = entry.remove();
@@ -386,11 +377,11 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        self.last_now_secs = self.last_now_secs.max(now_secs);
+        let watermark = self.clock.observe(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        if let TtlEntry::Occupied(mut entry) = self.inflight.entry_live(packet_id, now_secs)
+        if let TtlEntry::Occupied(mut entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubRec
         {
             *entry.get_mut() = MqttQosStage::AwaitingPubComp;
@@ -404,11 +395,11 @@ impl MqttQosTracker {
         packet_id: u16,
         now_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        self.last_now_secs = self.last_now_secs.max(now_secs);
+        let watermark = self.clock.observe(now_secs);
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, now_secs)
+        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubComp
         {
             let _ = entry.remove();
@@ -473,4 +464,51 @@ pub fn authorize_mqtt_topic(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mqtt_qos_tracker_never_resurrects_expired_packets_and_preserves_valid_transitions_on_rollback()
+     {
+        let mut tracker = MqttQosTracker::with_capacity(4);
+        assert_eq!(
+            tracker.publish_with_ttl(1, MqttQos::AtLeastOnce1, 100, 10),
+            Ok(MqttQosStage::AwaitingPubAck)
+        );
+        // Advance watermark to 115 without pruning packet 1 (lookup of missing id 99).
+        assert_eq!(
+            tracker.on_puback(99, 115),
+            Err(RpcMqttError::InvalidQosTransition { packet_id: 99 })
+        );
+        // Roll clock back to 105: packet 1 expired at 110 <= watermark 115 and must NOT resurrect.
+        assert_eq!(
+            tracker.on_puback(1, 105),
+            Err(RpcMqttError::InvalidQosTransition { packet_id: 1 })
+        );
+        assert_eq!(tracker.inflight_count(), 0);
+
+        // Publish QoS 2 packet under rolled-back clock 105 with ttl=10 -> deadline is 115 + 10 = 125.
+        assert_eq!(
+            tracker.publish_with_ttl(2, MqttQos::ExactlyOnce2, 105, 10),
+            Ok(MqttQosStage::AwaitingPubRec)
+        );
+        assert_eq!(tracker.inflight_count(), 1);
+        // Valid QoS 2 transitions succeed under rolled-back clock.
+        assert_eq!(tracker.on_pubrec(2, 105), Ok(MqttQosStage::AwaitingPubComp));
+        assert_eq!(tracker.on_pubcomp(2, 105), Ok(MqttQosStage::Delivered));
+        assert_eq!(tracker.inflight_count(), 0);
+
+        // Publish under rollback, verify deadline is watermark-based (125), not raw (115).
+        assert_eq!(
+            tracker.publish_with_ttl(3, MqttQos::AtLeastOnce1, 105, 10),
+            Ok(MqttQosStage::AwaitingPubAck)
+        );
+        assert_eq!(tracker.prune_expired(120), 0);
+        assert_eq!(tracker.inflight_count(), 1);
+        assert_eq!(tracker.prune_expired(125), 1);
+        assert_eq!(tracker.inflight_count(), 0);
+    }
 }

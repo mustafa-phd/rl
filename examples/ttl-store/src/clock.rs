@@ -164,6 +164,62 @@ impl Clock for FailingClock {
     }
 }
 
+/// علامة مائية زمنية رتيبة غير متناقصة (`Monotonic Watermark`) تحمي جداول `TTL` من تراجع ساعة النظام.
+///
+/// ترصد الطوابع الزمنية الخام بتوقيت Unix وتعيد دائمًا أعلى طابع مرصود حتى الآن، كما تحسب
+/// مهلة الانتهاء `expires_at_unix` انطلاقًا من العلامة الرتيبة نفسها عبر `saturating_add(ttl_secs.max(1))`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MonotonicWatermark {
+    last_seen: Option<u64>,
+}
+
+impl MonotonicWatermark {
+    /// ينشئ علامة مائية رتيبة فارغة لم ترصد أي طابع زمني بعد.
+    #[inline]
+    pub const fn new() -> Self {
+        Self { last_seen: None }
+    }
+
+    /// ينشئ علامة مائية رتيبة مبدئية مضبوطة على الطابع الزمني `initial_unix`.
+    #[inline]
+    pub const fn with_initial(initial_unix: u64) -> Self {
+        Self {
+            last_seen: Some(initial_unix),
+        }
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub const fn current(&self) -> Option<u64> {
+        self.last_seen
+    }
+
+    /// يرصد الطابع الزمني الخام `raw_now_unix` ويحدّث العلامة الرتيبة ويعيد قيمتها غير المتناقصة.
+    #[inline]
+    pub fn observe(&mut self, raw_now_unix: u64) -> u64 {
+        let watermark = self
+            .last_seen
+            .map_or(raw_now_unix, |prev| prev.max(raw_now_unix));
+        self.last_seen = Some(watermark);
+        watermark
+    }
+
+    /// يحسب الطابع الزمني للانتهاء `expires_at_unix` انطلاقًا من العلامة الرتيبة الحالية
+    /// باستخدام `saturating_add(ttl_secs.max(1))`.
+    #[inline]
+    pub fn expires_at_unix(&self, ttl_secs: u64) -> u64 {
+        self.last_seen.unwrap_or(0).saturating_add(ttl_secs.max(1))
+    }
+
+    /// يرصد `raw_now_unix` ويعيد الزوج `(watermark, expires_at_unix)` المشتق من العلامة الرتيبة نفسها
+    /// بحيث يكون `expires_at_unix = watermark.saturating_add(ttl_secs.max(1))`.
+    #[inline]
+    pub fn observe_with_ttl(&mut self, raw_now_unix: u64, ttl_secs: u64) -> (u64, u64) {
+        let watermark = self.observe(raw_now_unix);
+        (watermark, watermark.saturating_add(ttl_secs.max(1)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
