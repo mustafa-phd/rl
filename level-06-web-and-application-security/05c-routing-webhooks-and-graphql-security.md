@@ -276,7 +276,7 @@ impl<V: MacVerifier> WebhookGuard<V> {
             return Err("invalid webhook HMAC signature");
         }
 
-        let expires_at = now_unix.saturating_add(self.max_skew_secs as i64);
+        let expires_at = timestamp_unix.saturating_add(self.max_skew_secs as i64);
         self.seen_nonces.insert(nonce.to_string(), expires_at);
         Ok(())
     }

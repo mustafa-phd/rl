@@ -1,118 +1,55 @@
 use super::*;
 
 #[test]
-fn lesson_6_2_verify_helpers_fail_closed_and_lesson_6_1_appendix_prose() {
-    use std::path::Path;
+fn lesson_6_2_extracted_verify_helpers_fail_closed_and_lesson_6_1_appendix_prose() {
+    let l62 = read_l06_lesson("02-authorization-idor-and-data-exposure.md");
 
-    mod auth {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub enum Role {
-            Member,
-            Admin,
-        }
-        pub struct Actor {
-            tid: u64,
-            uid: u64,
-            role: Role,
-        }
-        impl Actor {
-            pub const fn ids(&self) -> (u64, u64, Role) {
-                (self.tid, self.uid, self.role)
-            }
-            pub fn verify(t: &str) -> Result<Self, &'static str> {
-                match t {
-                    "a" => Ok(Self {
-                        tid: 1,
-                        uid: 1,
-                        role: Role::Admin,
-                    }),
-                    "m" => Ok(Self {
-                        tid: 1,
-                        uid: 10,
-                        role: Role::Member,
-                    }),
-                    _ => Err("invalid token"),
-                }
-            }
-        }
-    }
-    mod vault {
-        pub enum Role {
-            Member,
-            Admin,
-        }
-        pub struct Actor {
-            tid: u64,
-            role: Role,
-        }
-        pub struct AuthIssuer; // typestate-lint: allow
-        impl AuthIssuer {
-            pub fn verify(&self, t: &str) -> Option<Actor> {
-                let role = match t {
-                    "a" => Role::Admin,
-                    "m" => Role::Member,
-                    _ => return None,
-                };
-                Some(Actor { tid: 1, role })
-            }
-        }
-        pub struct TenantScoped<T>(u64, T);
-        impl<T> TenantScoped<T> {
-            pub fn new(t: u64, v: T) -> Self {
-                Self(t, v)
-            }
-            pub fn get(&self, a: &Actor) -> Option<&T> {
-                (self.0 == a.tid && matches!(a.role, Role::Admin)).then_some(&self.1)
-            }
-        }
-    }
-
-    assert_eq!(auth::Actor::verify("a").unwrap().ids().2, auth::Role::Admin);
-    assert_eq!(
-        auth::Actor::verify("m").unwrap().ids().2,
-        auth::Role::Member
-    );
-    assert!(auth::Actor::verify("forged-token").is_err());
-
-    let adm = vault::AuthIssuer.verify("a").unwrap();
-    assert_eq!(vault::TenantScoped::new(1, 9).get(&adm), Some(&9));
-    assert!(vault::AuthIssuer.verify("forged-token").is_none());
-
-    let level_dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
-    let l62 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
-        .expect("Lesson 6.2 must exist");
-    assert!(
-        l62.contains("_ => Err(\"invalid token\")")
-            && l62.contains("fn verify(&self, t: &str) -> Option<Actor>"),
-        "Lesson 6.2 Actor::verify and vault::AuthIssuer::verify must fail closed on unknown tokens"
+    let b_auth = extract_l06_rust_block(&l62, "pub mod auth");
+    compile_and_run_l06_lib_consumer(
+        "compile_guards_l62_auth_verify",
+        &b_auth,
+        r#"
+        use l06_snippet::auth::{Actor, Role};
+        assert_eq!(Actor::verify("tok-admin-1").unwrap().ids().2, Role::Admin);
+        assert_eq!(Actor::verify("tok-member-2").unwrap().ids().2, Role::Member);
+        assert!(Actor::verify("forged-token").is_err());
+        "#,
     );
 
-    let l61 = std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md"))
-        .expect("Lesson 6.1 must exist");
+    let b_vault = extract_l06_rust_block(&l62, "pub mod tenant_vault");
+    compile_and_run_l06_lib_consumer(
+        "compile_guards_l62_tenant_vault_verify",
+        &b_vault,
+        r#"
+        use l06_snippet::tenant_vault::{ISSUER, TenantScoped};
+        let adm = ISSUER.verify("tok-admin-1").unwrap();
+        assert_eq!(TenantScoped::new(1, 9).access(&adm), Some(&9));
+        assert_eq!(TenantScoped::new(2, 9).access(&adm), None);
+        assert!(ISSUER.verify("forged-token").is_none());
+        "#,
+    );
+
+    let l61 = read_l06_lesson("01-authentication-identity-and-ato.md");
     assert!(
         !l61.contains("ومصفوفة `JWT` أعلاه"),
         "Lesson 6.1 appendix intro must not falsely claim JWT matrix was covered above"
     );
 }
 
-fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
+fn assert_pr1082_l01_to_l05() {
     use authority_primitives::{HostHeader, ValidatedAuthority};
     use level_06_web_security::{
         injection::validate_image_upload,
         protocol::{validate_h2_downgrade_headers, validate_pinned_webhook_target},
     };
 
-    // 1) Lesson 6.1: Appendix 1 delegates to level_06_web_security::auth
-    let l01 =
-        std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md")).unwrap();
+    // 1) Lesson 6.1: Appendix delegates to level_06_web_security::auth
+    let l01 = read_l06_lesson("01-authentication-identity-and-ato.md");
     let b01 = extract_l06_rust_block(&l01, "level_06_web_security::auth");
     assert!(b01.contains("verify_password") && b01.contains("verify_mfa"));
 
-    // 2) Lesson 6.1b: check_counter uses typed PasskeyStatus::Frozen + CounterGuard
-    let l01b =
-        std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md"))
-            .unwrap();
+    // 2) Lesson 6.1b: check_counter uses typed PasskeyStatus (no raw bool)
+    let l01b = read_l06_lesson("01b-passkeys-argon2id-and-mfa-hardening.md");
     let b01b = extract_l06_rust_block(&l01b, "enum PasskeyStatus");
     assert!(!b01b.contains("frozen: bool"));
     compile_and_run_l06_std_snippet(
@@ -120,21 +57,18 @@ fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
         &b01b,
         r#"
         let mut st_sync = PasskeyStatus::Active;
-        assert_eq!(check_counter(&mut 0, &mut st_sync, SyncState::Synced, 0), Ok(()));
+        assert_eq!(check_counter(&mut 0, &mut st_sync, 0), Ok(()));
         "#,
     );
 
     // 3) Lesson 6.4 (Bypass 1): fake 4-byte JPEG rejected via delegated validate_image_upload
-    let l04 =
-        std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
-            .unwrap();
+    let l04 = read_l06_lesson("04-injection-xss-file-upload-and-parsing.md");
     let b04 = extract_l06_rust_block(&l04, "validate_image_upload");
     assert!(b04.contains("level_06_web_security::injection"));
     assert!(validate_image_upload(&[0xFF, 0xD8, 0xFF, 0xE0], 4096).is_err());
 
-    // 4) Lesson 6.5 (Bypass 2, 3, 4): 127.0.0.1:443 SSRF pin, +4 chunk size, portless CONNECT & 0x7f000001 + IPv6
-    let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
-        .unwrap();
+    // 4) Lesson 6.5 (Bypass 2, 3, 4): SSRF pin, +4 chunk size, portless CONNECT & 0x7f000001 + IPv6
+    let l05 = read_l06_lesson("05-protocol-ssrf-and-request-smuggling.md");
     let b05_ssrf = extract_l06_rust_block(&l05, "validate_pinned_webhook_target");
     assert!(b05_ssrf.contains("level_06_web_security::protocol"));
     assert!(
@@ -154,7 +88,7 @@ fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
         "l05_chunk_plus4",
         &b05_chunk,
         r#"
-        assert!(ChunkedBodyIter(b"+4\r\ntest\r\n0\r\n\r\n", 16).next_chunk().is_err());
+        assert!(ChunkedBodyIter::new(b"+4\r\ntest\r\n0\r\n\r\n", 16).next_chunk().is_err());
         "#,
     );
     assert!(ValidatedAuthority::<HostHeader>::parse("0x7f000001").is_err());
@@ -186,16 +120,14 @@ fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
     );
 }
 
-fn assert_pr1082_l05b_to_l06(level_dir: &std::path::Path) {
+fn assert_pr1082_l05b_to_l06() {
     use level_06_web_security::protocol::{
         CacheKeyPolicy, CacheKeyRequest, GraphQlGuardPolicy, WebhookVerifier,
         canonicalize_cache_key, check_graphql_budget,
     };
 
     // 5) Lesson 6.5b (Bypass 5 & 6): cache deception & query canonicalization
-    let l05b =
-        std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
-            .unwrap();
+    let l05b = read_l06_lesson("05b-cache-poisoning-and-race-conditions.md");
     let b05b_cache = extract_l06_rust_block(&l05b, "canonicalize_cache_key");
     assert!(b05b_cache.contains("level_06_web_security::protocol"));
     let req = CacheKeyRequest {
@@ -215,14 +147,12 @@ fn assert_pr1082_l05b_to_l06(level_dir: &std::path::Path) {
         "l05b_query_double_enc",
         &b05b_query,
         r#"
-        assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"], |_| Err("double")).is_err());
+        assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
         "#,
     );
 
-    // 6) Lesson 6.5c (Bypass 7 + MacVerifier body binding): GraphQL string braces & WebhookVerifier
-    let l05c =
-        std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
-            .unwrap();
+    // 6) Lesson 6.5c (Bypass 7 + MacVerifier body binding)
+    let l05c = read_l06_lesson("05c-routing-webhooks-and-graphql-security.md");
     let b05c_gql = extract_l06_rust_block(&l05c, "check_graphql_budget");
     assert!(b05c_gql.contains("check_graphql_budget"));
     let gql_pol = GraphQlGuardPolicy::production()
@@ -236,25 +166,22 @@ fn assert_pr1082_l05b_to_l06(level_dir: &std::path::Path) {
     assert!(verifier.verify(1000, 1000, "evt_9", b"{}", "bad").is_err());
 
     // 7) Lesson 6.6 (Bypass 8): /%6detrics route classification
-    let l06 = std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md"))
-        .unwrap();
+    let l06 = read_l06_lesson("06-infrastructure-dos-and-patch-bypass.md");
     let b06 = extract_l06_rust_block(&l06, "fn classify_route(");
     compile_and_run_l06_std_snippet(
         "l06_classify_route",
         &b06,
         r#"
-        assert_eq!(classify_route("/%6detrics", |_| Ok("/metrics".into())), Route::Internal);
-        assert_eq!(classify_route("/metrics%20", |_| Err("bad")), Route::Rejected);
+        assert_eq!(classify_route("/%6detrics"), RouteClass::Internal);
+        assert_eq!(classify_route("/metrics%20"), RouteClass::Rejected);
         "#,
     );
 }
 
 #[test]
 fn lesson_6_pr1082_all_eight_bypass_classes_fail_closed() {
-    let level_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../level-06-web-and-application-security");
-    assert_pr1082_l01_to_l05(&level_dir);
-    assert_pr1082_l05b_to_l06(&level_dir);
+    assert_pr1082_l01_to_l05();
+    assert_pr1082_l05b_to_l06();
 }
 
 #[test]
@@ -263,7 +190,6 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let l5_dir = root.join("level-05-web-and-databases");
-    let l6_dir = root.join("level-06-web-and-application-security");
 
     // 1) Lesson 5.1b: dispatch enforces Bearer authentication fail-closed
     let l5_01b =
@@ -292,15 +218,7 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         !l5_03b.contains("store.records.insert"),
         "Lesson 5.3b must not bypass MiniVault::issue via direct store.records.insert"
     );
-
-    // 2a) First MiniVault block (`rust,lib`): `pub mod vault` with private `records`
     let b5_03b_cap = extract_l06_rust_block(&l5_03b, "pub fn has_room(");
-    assert!(
-        b5_03b_cap.contains("pub mod vault")
-            && b5_03b_cap.contains("records:")
-            && !b5_03b_cap.contains("pub records:"),
-        "Lesson 5.3b capacity block must keep records private inside pub mod vault"
-    );
     compile_and_run_l06_std_snippet(
         "l5_03b_vault_capacity",
         &b5_03b_cap,
@@ -314,19 +232,10 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
     assert_l06_std_snippet_compile_fails_with_code(
         "l5_03b_bypass_records",
         &b5_03b_cap,
-        r#"
-        let mut v = vault::MiniVault::with_capacity(1);
-        v.records.clear();
-        "#,
+        "let mut v = vault::MiniVault::with_capacity(1); v.records.clear();",
         "E0616",
     );
-
-    // 2b) Second MiniVault block (`rust`): `mod vault` with `pub fn issue(` and top-level checks
     let b5_03b_issue = extract_l06_rust_block(&l5_03b, "pub fn issue(");
-    assert!(
-        b5_03b_issue.contains("mod vault") && b5_03b_issue.contains("pub fn issue("),
-        "Lesson 5.3b issue block must keep inner map private inside mod vault behind issue"
-    );
     compile_and_run_l06_std_snippet(
         "l5_03b_sealed_vault",
         &b5_03b_issue,
@@ -339,26 +248,19 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
     assert_l06_std_snippet_compile_fails_with_code(
         "l5_03b_bypass_tuple_field",
         &b5_03b_issue,
-        r#"
-        let mut v = vault::MiniVault::<1>::default();
-        v.0.clear();
-        "#,
+        "let mut v = vault::MiniVault::<1>::default(); v.0.clear();",
         "E0616",
     );
 
-    // 3) Lesson 6.1c: rot enforces RFC 6265 is_cookie_part and Appendix 1 delegates to RememberMeStore
-    let l6_01c =
-        std::fs::read_to_string(l6_dir.join("01c-account-recovery-and-enterprise-identity.md"))
-            .unwrap();
-    let b6_01c = extract_l06_rust_block(&l6_01c, "fn rot(");
+    // 3) Lesson 6.1c: rot enforces RFC 6265 is_cookie_octet_part and delegates RememberMeStore
+    let l6_01c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
+    let b6_01c = extract_l06_rust_block(&l6_01c, "pub fn rot(");
     assert!(
-        (b6_01c.contains("is_cookie_part(sel)")
-            || b6_01c.contains("p.iter().all(|s| is_cookie_part(s))"))
-            && b6_01c.contains("hash_one("),
-        "Lesson 6.1c rot must enforce is_cookie_part and hash internally"
+        b6_01c.contains("is_cookie_octet_part(") && b6_01c.contains("hash_one("),
+        "Lesson 6.1c rot must enforce is_cookie_octet_part and hash internally"
     );
     assert!(
         l6_01c.contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}"),
-        "Lesson 6.1c Appendix 1 must delegate remember-me storage to RememberMeStore"
+        "Lesson 6.1c Appendix must delegate remember-me storage to RememberMeStore"
     );
 }
