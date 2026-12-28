@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Borrow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -26,6 +27,68 @@ fn is_valid_key_id(key_id: &str) -> bool {
         && key_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// يتحقق من أن نطاق صلاحية مفتاح API غير فارغ وخالٍ من محارف التحكّم والمسافات البيضاء.
+fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && !scope
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+}
+
+/// نطاق صلاحية مفتاح API محقَّق الصحة (غير فارغ وخالٍ من محارف التحكّم والمسافات) بنوع جديد مغلَّف.
+///
+/// الحقل الداخلي خاص لمنع بناء [`ApiKeyScope`] غير مفحوص من خارج الوحدة:
+///
+/// ```compile_fail,E0423
+/// use ex_05_web_db::api_keys::ApiKeyScope;
+///
+/// // ❌ خطأ ترجمة E0423: الحقل الداخلي خاص ولا يمكن تجاوز ApiKeyScope::parse
+/// let _forged = ApiKeyScope(String::new());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ApiKeyScope(String);
+
+impl ApiKeyScope {
+    /// يحلّل ويتحقق من صحة نطاق الصلاحية (`scope`).
+    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
+        if !is_valid_scope(raw) {
+            return Err(ApiKeyError::MalformedFormat);
+        }
+        Ok(Self(raw.to_string()))
+    }
+
+    /// يعيد شريحة النص المستعارة لنطاق الصلاحية.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ApiKeyScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for ApiKeyScope {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for ApiKeyScope {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for ApiKeyScope {
+    type Error = ApiKeyError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
 }
 
 /// أخطاء تحليل والتحقق وتدوير مفاتيح API بصفر تخصيص كومة.
@@ -219,7 +282,7 @@ pub struct ApiKeyRecord {
     owner_id: String,
     env_prefix: EnvPrefix,
     digest: CtDigest32,
-    scopes: HashSet<String>,
+    scopes: HashSet<ApiKeyScope>,
     status: ApiKeyStatus,
 }
 
@@ -240,7 +303,7 @@ impl ApiKeyRecord {
     }
 
     /// يعيد مجموعة النطاقات الممنوحة للسجل.
-    pub fn scopes(&self) -> &HashSet<String> {
+    pub fn scopes(&self) -> &HashSet<ApiKeyScope> {
         &self.scopes
     }
 
@@ -295,7 +358,7 @@ impl Eq for ApiKeyRecord {}
 pub struct VerifiedApiKey {
     key_id: String,
     owner_id: String,
-    scopes: HashSet<String>,
+    scopes: HashSet<ApiKeyScope>,
 }
 
 impl VerifiedApiKey {
@@ -310,7 +373,7 @@ impl VerifiedApiKey {
     }
 
     /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق.
-    pub fn scopes(&self) -> &HashSet<String> {
+    pub fn scopes(&self) -> &HashSet<ApiKeyScope> {
         &self.scopes
     }
 }
@@ -376,7 +439,7 @@ impl ApiKeyStore {
         key_id: &str,
         owner_id: &str,
         secret: &str,
-        scopes: &[&str],
+        scopes: &[ApiKeyScope],
         expires_at_unix: Option<u64>,
     ) -> Result<String, ApiKeyError> {
         let env_prefix = EnvPrefix::parse(env_prefix)?;
@@ -406,7 +469,7 @@ impl ApiKeyStore {
                     owner_id: owner_id.to_string(),
                     env_prefix,
                     digest,
-                    scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+                    scopes: scopes.iter().cloned().collect(),
                     status: ApiKeyStatus::Active { expires_at_unix },
                 });
                 Ok(format!("{env_str}_{key_id}_{secret}"))

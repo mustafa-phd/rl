@@ -4,12 +4,18 @@ const SECRET_V1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SECRET_V2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SECRET_BAD: &str = "ccccccccccccccccccccccccccccccccccccccccccc";
 
+fn scope(raw: &str) -> ApiKeyScope {
+    ApiKeyScope::parse(raw).unwrap()
+}
+
 #[test]
 fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("api_keys.rs"))
         .expect("api_keys.rs must parse cleanly");
     ast.assert_non_exhaustive("src/api_keys.rs", &["ApiKeyError"])
         .expect("حارس #[non_exhaustive] على ApiKeyError");
+    ast.assert_newtype_private("src/api_keys.rs", "ApiKeyScope")
+        .expect("حارس خصوصية الحقل الداخلي في ApiKeyScope");
     assert!(
         ast.struct_all_fields_private("ParsedApiKey", &["env_prefix", "key_id", "secret"]),
         "يجب أن تبقى جميع حقول ParsedApiKey خاصة لمنع تسريب السرّ أو تزوير التحليل"
@@ -113,6 +119,12 @@ fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
             ApiKeyError::MalformedFormat
         );
     }
+    for bad_scope in ["", "   ", "read write", "read\nwrite", "read\0write"] {
+        assert_eq!(
+            ApiKeyScope::parse(bad_scope).unwrap_err(),
+            ApiKeyError::MalformedFormat
+        );
+    }
     assert_eq!(
         ParsedApiKey::parse("sk_live_k01_too_short").unwrap_err(),
         ApiKeyError::WeakSecret
@@ -203,7 +215,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             "k-01",
             "svc-billing",
             SECRET_V1,
-            &["invoices:read"],
+            &[scope("invoices:read")],
             Some(2_000),
         )
         .unwrap();
@@ -257,7 +269,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             "k-perm",
             "svc-billing",
             SECRET_V2,
-            &["invoices:read"],
+            &[scope("invoices:read")],
             None,
         )
         .unwrap();
@@ -267,7 +279,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             "k-full",
             "svc-billing",
             SECRET_BAD,
-            &["invoices:read"],
+            &[scope("invoices:read")],
             None
         ),
         Err(ApiKeyError::CapacityExceeded)
@@ -293,7 +305,14 @@ fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
     let mut store = ApiKeyStore::new([0x5A; 32]);
     for bad_id in ["", "k:01", "k_01", "k 01"] {
         assert_eq!(
-            store.issue("sk_live", bad_id, "svc-billing", SECRET_V1, &["read"], None),
+            store.issue(
+                "sk_live",
+                bad_id,
+                "svc-billing",
+                SECRET_V1,
+                &[scope("read")],
+                None
+            ),
             Err(ApiKeyError::MalformedFormat)
         );
     }
@@ -304,7 +323,7 @@ fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
             "k01",
             "svc-billing",
             SECRET_V1,
-            &["invoices:read", "invoices:write"],
+            &[scope("invoices:read"), scope("invoices:write")],
             Some(2_000),
         )
         .unwrap();

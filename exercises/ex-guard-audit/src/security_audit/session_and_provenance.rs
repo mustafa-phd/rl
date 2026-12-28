@@ -12,10 +12,10 @@ use syn::{Fields, FnArg, Item, Visibility};
 use super::SecurityAuditFinding;
 use super::helpers::{
     audit_session_and_actor_impl, is_auth_fn_name, is_auth_transition_fn_name,
-    is_scope_authz_fn_name, matches_expected_secret_suffix, pat_simple_ident,
-    type_is_ident_in_scope, type_is_refcell_vec_string, type_is_string_slice_or_vec,
-    type_mentions_any_ident, visit_all_fn_sigs_with_cfg, visit_impls_with_cfg,
-    visit_structs_with_cfg,
+    is_authoritative_verifier_ctor, is_scope_authz_fn_name, matches_expected_secret_suffix,
+    pat_simple_ident, type_is_ident_in_scope, type_is_refcell_vec_string,
+    type_is_string_slice_or_vec, type_mentions_any_ident, visit_all_fn_sigs_with_impl_and_cfg,
+    visit_impls_with_cfg, visit_structs_with_cfg,
 };
 
 pub(super) const CALLER_EXPECTED_SECRET_SUFFIXES: &[&str] = &[
@@ -194,8 +194,7 @@ pub fn audit_session_auth_drift_with_cfg(
     let mut findings = Vec::new();
     let resolver = parsed.local_type_resolver();
 
-    // 1 & 5: All functions (free, impl, trait) for expected-secret params & caller scope slices
-    visit_all_fn_sigs_with_cfg(parsed, skip_cfg_test, &mut |sig, ctx| {
+    visit_all_fn_sigs_with_impl_and_cfg(parsed, skip_cfg_test, &mut |sig, impl_self_ty, ctx| {
         let aliases = ctx.aliases;
         let mod_path = ctx.mod_path;
         let fn_name = strip_raw_ident(&sig.ident);
@@ -210,7 +209,9 @@ pub fn audit_session_auth_drift_with_cfg(
         let inputs_have_auth_domain =
             sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
 
-        if is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
+        if (is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain)
+            && !is_authoritative_verifier_ctor(sig, impl_self_ty, aliases)
+        {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && let Some(pname) = pat_simple_ident(&pt.pat)

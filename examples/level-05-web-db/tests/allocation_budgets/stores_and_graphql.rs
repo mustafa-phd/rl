@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use level_05_web_db::api_keys::{
-    ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
+    ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyScope, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
 };
 use level_05_web_db::graphql_guard::{
     DataLoader, GraphQlGuardError, GraphQlGuardPolicy, HashMapCache, RequestBatchLoader,
@@ -551,7 +551,7 @@ fn assert_api_key_parse_and_verify_zero_allocs() {
             &ApiKeyId::parse("k-alloc").unwrap(),
             &OwnerId::parse("svc-billing").unwrap(),
             &[0x12; 32],
-            &["invoices:read"],
+            &[ApiKeyScope::parse("invoices:read").unwrap()],
             Some(2_000),
         )
         .unwrap();

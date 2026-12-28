@@ -81,10 +81,18 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
         .expect("يجب أن ينجح القبول مع سياسة عزل سليمة");
     assert_eq!((cg.mem_used_kb(), cg.pids_used()), (4_096, 2));
 
+    assert_eq!(
+        DispatchTokenVerifier::new(b"").unwrap_err(),
+        GateError::UnauthorizedToken
+    );
+    let verifier = DispatchTokenVerifier::new(b"session-key-11").unwrap();
+    assert_eq!(format!("{verifier:?}"), "DispatchTokenVerifier([REDACTED])");
+    assert!(!format!("{verifier:?}").contains("session-key-11"));
+
     let table = [0x11, 0x22, 0x33, 0x44, 0x55];
     let mut token = *b"session-key-11";
     let receipt = admitted
-        .dispatch_with_secret(b"session-key-11", &mut token, &table, 3)
+        .dispatch_with_secret(&verifier, &mut token, &table, 3)
         .expect("يجب أن ينجح الإرسال عند تطابق الرمز");
     assert_eq!(
         token, [0u8; 14],
@@ -302,9 +310,10 @@ fn milestone_spectre_lookup_and_rejected_token_still_zeroizes_buffer() {
     assert_eq!(admitted.lookup_policy_flag(&odd_table, usize::MAX), None);
 
     // حتى عند رفض الرمز غير المطابق، يجب تصفير المخزن السرّي تلقائيًا قبل العودة!
+    let verifier = DispatchTokenVerifier::new(b"real-token-123").unwrap();
     let mut wrong_token = *b"forged-token!!";
     assert_eq!(
-        admitted.dispatch_with_secret(b"real-token-123", &mut wrong_token, &odd_table, 1),
+        admitted.dispatch_with_secret(&verifier, &mut wrong_token, &odd_table, 1),
         Err(GateError::UnauthorizedToken)
     );
     assert_eq!(wrong_token, [0u8; 14]);
@@ -312,7 +321,7 @@ fn milestone_spectre_lookup_and_rejected_token_still_zeroizes_buffer() {
     // فهرس خارج الحدود عند نجاح الرمز يعيد policy_flag = 0 دون panic!
     let mut ok_token = *b"real-token-123";
     let receipt = admitted
-        .dispatch_with_secret(b"real-token-123", &mut ok_token, &odd_table, usize::MAX)
+        .dispatch_with_secret(&verifier, &mut ok_token, &odd_table, usize::MAX)
         .unwrap();
     assert_eq!(ok_token, [0u8; 14]);
     assert_eq!(receipt.policy_flag(), 0);

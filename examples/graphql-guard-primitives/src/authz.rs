@@ -19,20 +19,19 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة.
+/// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة؛ تقبل فقط سجل جلسة
+/// موثَّق ومملوك للخادم ([`StoredGraphQlSession`]) بدل قبول شرائح نطاقات خام من المستدعي.
 #[inline]
 fn mint_actor_context<'a>(
-    actor_id: &'a str,
-    role: ActorRole,
-    scopes: &'a [String],
+    session: &'a StoredGraphQlSession,
 ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-    if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
+    if matches!(session.role, ActorRole::Anonymous) || session.actor_id.trim().is_empty() {
         return Err(GraphQlGuardError::FieldUnauthorized);
     }
     Ok(ActorContext {
-        actor_id: Some(actor_id),
-        role,
-        scopes,
+        actor_id: Some(session.actor_id.as_str()),
+        role: session.role,
+        scopes: session.scopes.as_slice(),
     })
 }
 
@@ -209,7 +208,7 @@ impl AuthIssuer {
         let Some(entry) = self.0.verify_claims_at(session_token, now_unix) else {
             return Err(GraphQlGuardError::FieldUnauthorized);
         };
-        mint_actor_context(entry.actor_id.as_str(), entry.role, entry.scopes.as_slice())
+        mint_actor_context(entry)
     }
 }
 
@@ -233,7 +232,7 @@ impl SessionVerifier for AuthIssuer {
         let Some(entry) = self.0.verify_claims(session_token)? else {
             return Err(GraphQlGuardError::FieldUnauthorized);
         };
-        mint_actor_context(entry.actor_id.as_str(), entry.role, entry.scopes.as_slice())
+        mint_actor_context(entry)
     }
 }
 
@@ -281,11 +280,10 @@ impl SessionVerifier for AuthIssuer {
 /// # إثبات وقت الترجمة: استحالة استدعاء دالة السكّ الداخلية
 ///
 /// ```compile_fail,E0603
-/// use graphql_guard_primitives::ActorRole;
 /// use graphql_guard_primitives::authz::mint_actor_context;
 ///
 /// // ❌ خطأ ترجمة E0603: دالة السكّ mint_actor_context خاصة داخل الوحدة
-/// let _forged = mint_actor_context("attacker", ActorRole::Admin, &[]);
+/// let _forged = mint_actor_context;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorContext<'a> {
