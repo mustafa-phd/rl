@@ -216,8 +216,11 @@ pub fn strip_raw_ident_str(ident: &str) -> &str {
 /// يعيد اسم المعرّف بعد إزالة بادئة المعرّف الخام `r#` إن وُجدت.
 #[must_use]
 pub fn strip_raw_ident(ident: &syn::Ident) -> String {
-    let raw = ident.to_string();
-    strip_raw_ident_str(&raw).to_owned()
+    let mut raw = ident.to_string();
+    if raw.starts_with("r#") {
+        raw.drain(..2);
+    }
+    raw
 }
 
 fn attrs_have_derive_ident(attrs: &[Attribute], target: &str) -> bool {
