@@ -46,6 +46,8 @@ println!("backpressure={backpressure_triggered}");
 **لماذا نفضّل رفض الإدخال عند السعة القصوى على التوسّع غير المحدود؟**
 بلوغ `queued >= capacity` يُطلق إشارة الضغط العكسي فورًا ليبطئ المنتج أو يعيد `503 Service Unavailable` بدل استنزاف ذاكرة الخادم وانهياره بالكامل. وينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والعزل التلقائي في `DLQ` مع التقييد عبر [`ttl-store`](../examples/ttl-store/).
 
+> **حدود التغطية والربط المتبادل:** يركّز هذا الدرس على دلالات طوابير السحابة والحافة ومهل الظهور و`DLQ` ونمط `Saga` وتخزين `S3`؛ أما بناء مجمّعات العمّال المتزامنة والطوابير المقيَّدة والإغلاق الهادئ فوق `Tokio` فيمتلكه [الدرس 4.5ب: الطوابير الدائمة والعمّال بإغلاق هادئ](../level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md).
+
 ---
 
 ## 2. سير العمل الدائم وإعادة التشغيل الحتمية (`Deterministic Replay`)
@@ -251,26 +253,45 @@ assert_eq!(err, "invalid_sig", "يجب التحقق من التوقيع التش
 
 ## توقّع النتيجة
 
-يفرض معيار `AWS SigV4` سقفًا أقصى لصلاحية الروابط مسبقة التوقيع قدره `7` أيام (`604_800` ثانية) ولا يقبل مدة صفرية. ماذا تطبع الشيفرة التالية عند طلب صلاحية `0` ثانية و`86_400` ثانية (يوم واحد) و`700_000` ثانية؟
+تُعدّ خدمة التخزين معلمات طلب `AWS SigV4` مسبق التوقيع بترتيبها قياسيًا والتحقق من حدود مدة الصلاحية (`X-Amz-Expires`). ماذا تطبع الشيفرة التالية عند تمرير معاملات غير مرتّبة وثلاث مدد صلاحية مختلفة؟
 
 ```rust
-fn is_valid_presign_ttl(expires_secs: u64) -> bool {
-    const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3_600;
-    (1..=SEVEN_DAYS_SECS).contains(&expires_secs)
+fn canonical_query_and_ttl(params: &[(&str, &str)], expires_secs: u64) -> Option<String> {
+    const MAX_EXPIRES_SECS: u64 = 7 * 24 * 3_600;
+    if !(1..=MAX_EXPIRES_SECS).contains(&expires_secs) {
+        return None;
+    }
+    let mut sorted = params.to_vec();
+    sorted.sort_unstable();
+    let query = sorted
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    Some(query)
 }
 
+let ok = canonical_query_and_ttl(
+    &[("X-Amz-Expires", "300"), ("X-Amz-Algorithm", "AWS4-HMAC-SHA256")],
+    300,
+);
+let boundary = canonical_query_and_ttl(&[("b", "2"), ("a", "1")], 604_800);
+let over = canonical_query_and_ttl(&[("b", "2"), ("a", "1")], 604_801);
+let zero = canonical_query_and_ttl(&[("a", "1")], 0);
 println!(
-    "zero={} one_day={} eight_days={}",
-    is_valid_presign_ttl(0),
-    is_valid_presign_ttl(86_400),
-    is_valid_presign_ttl(700_000)
+    "ok={ok:?} boundary={} over={} zero={}",
+    boundary.is_some(),
+    over.is_some(),
+    zero.is_some()
 );
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-النتيجة `zero=false one_day=true eight_days=false`؛ لأن النطاق المغلق `1..=604_800` يرفض المدة الصفرية التي تنتهي فور إنشائها كما يرفض أي رابط يتجاوز سقف الأيام السبعة المحدد في `SigV4`، مع تفضيل مدد أقصر بكثير (دقائق معدودة) في الإنتاج وفق مبدأ أقل امتياز.
+تطبع `ok=Some("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300") boundary=true over=false zero=false`:
+- يرتّب التمثيل القياسي (`Canonical Query String`) المعاملات تصاعديًا وفق اسم المفتاح ثم القيمة، فتتقدّم `X-Amz-Algorithm` على `X-Amz-Expires` لضمان تطابق التوقيع بين الموقِّع والخادم.
+- يفرض `SigV4` نطاقًا مغلقًا للصلاحية (`1..=604_800` ثانية، أي حتى 7 أيام بالضبط): فتنجح القيمة الحدية `604_800` (`boundary=true`)، وتُرفض `604_801` (`over=false`) والمدة الصفرية `0` (`zero=false`).
 
 </details>
 
@@ -278,7 +299,7 @@ println!(
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) (مع أدوات قياس الميزانية المشتركة في [`examples/rl-test-utils/`](../examples/rl-test-utils/)).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
 
 ---
 

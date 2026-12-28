@@ -183,14 +183,25 @@ fn accepts_brotli(accept_encoding: &str) -> bool {
         if !coding.eq_ignore_ascii_case("br") {
             return false;
         }
-        let q_value = parts.find_map(|param| {
-            let (name, value) = param.split_once('=')?;
-            name.trim_matches([' ', '\t'])
-                .eq_ignore_ascii_case("q")
-                .then(|| value.trim_matches([' ', '\t']).parse::<f32>().ok())
-                .flatten()
-        });
-        q_value.is_none_or(|weight| weight > 0.0)
+        let mut weight = 1.0_f32;
+        for param in parts {
+            let Some((name, value)) = param.split_once('=') else {
+                if param.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                    return false;
+                }
+                continue;
+            };
+            if name.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                let Ok(parsed) = value.trim_matches([' ', '\t']).parse::<f32>() else {
+                    return false;
+                };
+                if !(parsed.is_finite() && parsed > 0.0 && parsed <= 1.0) {
+                    return false;
+                }
+                weight = parsed;
+            }
+        }
+        weight > 0.0
     })
 }
 
@@ -199,16 +210,21 @@ fn cache_key_for_encoding(path: &str, accept_encoding: &str) -> String {
     format!("{path}|enc={encoding}")
 }
 
-let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.8");
-let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0");
-println!("brotli={brotli_key} rejected={rejected_key}");
-// brotli=/assets/app.js|enc=br rejected=/assets/app.js|enc=identity
+let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q = 0.8");
+let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.00");
+let malformed_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=invalid");
+println!("ok={brotli_key}");
+// ok=/assets/app.js|enc=br
+println!("zero={rejected_key} bad={malformed_key}");
+// zero=/assets/app.js|enc=identity bad=/assets/app.js|enc=identity
 ```
 
-**لماذا تفشل المطابقة النصية البسيطة `contains("br")`؟**
-البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` (أو ترميزًا آخر يحتوي الحرفين نفسه مثل `x-br-custom`)، فيسلّمه الحافة جسمًا مضغوطًا يعجز عن فكّه.
+**لماذا تفشل المطابقة النصية البسيطة `contains("br")` أو تسطيح أخطاء التحليل إلى `None`؟**
+البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` أو `br;q=0.00` (أو ترميزًا آخر يحتوي الحرفين نفسيهما مثل `x-br-custom`). والأخطر من ذلك أن تحويل خطأ `parse::<f32>()` إلى `None` ثم معاملته كغياب `q` يجعل قيمةً مشوّهة مثل `br;q=invalid` تفتح على القبول (`Fail-Open`) بدل الرفض!
 
-تحليل الرموز وفق `RFC 9110` مع احترام معامل الجودة `q > 0.0` يطبّع `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة؛ وفي التنفيذ المرجعي تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
+لذلك يُطبّق المحلّل أعلاه **سياسة الفشل المغلق (`Fail-Closed`)**: أي معامل `q` غير صالح أو خارج النطاق `(0.0, 1.0]` يُعيد `false` فورًا، بينما تُقبَل المسافات الاختيارية حول `=` (`br ; q = 0.8`) وفق `RFC 9110` لتطبيع `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة.
+
+وفي التنفيذ المرجعي تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
 
 ---
 
@@ -218,7 +234,7 @@ println!("brotli={brotli_key} rejected={rejected_key}");
 
 **التشبيه:** مثل موظف أرشيف يرفض لصق عنوان بريدي كتبه زائر غريب على غلاف مجلة عامة ستُوزّع لاحقًا على كل القراء.
 
-**أين ينكسر التشبيه:** في `HTTP` لا تقتصر المخاطر على ترويسة واحدة؛ فأي ترويسة تؤثر في جسم الاستجابة دون أن تكون جزءًا من مفتاح التخزين المؤقت (`Cache Key`) يجب إما رفضها عند الحافة أو إدراجها صراحةً في المفتاح بعد تطبيعها.
+**أين ينكسر التشبيه:** في **بروتوكول نقل النص الفائق (`HTTP`)** لا تقتصر المخاطر على ترويسة واحدة؛ فأي ترويسة تؤثر في جسم الاستجابة دون أن تكون جزءًا من مفتاح التخزين المؤقت (`Cache Key`) يجب إما رفضها عند الحافة أو إدراجها صراحةً في المفتاح بعد تطبيعها.
 
 ```rust
 fn has_poisoning_header(headers: &[(&str, &str)]) -> bool {
@@ -264,26 +280,50 @@ assert!(!stored, "لا يجوز تخزين استجابة تحمل Cache-Control
 
 ## توقّع النتيجة
 
-أرسل متصفح قديم ترويسة `Accept-Encoding: gzip, br;q=0.000` إلى عقدة `CDN` تطبّق تفاوض `RFC 9110`. ما الترميز الذي ستختاره الشيفرة التالية، ولماذا؟
+تقيّم عقدة `CDN` أربع ترويسات `Accept-Encoding` مختلفة لاختيار هل يُسمح بتقديم ترميز `gzip` أم لا وفق `RFC 9110`. ماذا تطبع الشيفرة التالية لكل حالة، ولماذا؟
 
 ```rust
-let header = "gzip, br;q=0.000";
-let brotli_allowed = header.split(',').any(|item| {
-    let mut parts = item.split(';');
-    let token = parts.next().unwrap_or("").trim();
-    let q_zero = parts.any(|param| {
-        let trimmed = param.trim();
-        trimmed.eq_ignore_ascii_case("q=0") || trimmed.eq_ignore_ascii_case("q=0.000")
-    });
-    token.eq_ignore_ascii_case("br") && !q_zero
-});
-println!("brotli_allowed={brotli_allowed}");
+fn allows_encoding(header: &str, target: &str) -> bool {
+    header.split(',').any(|item| {
+        let mut parts = item.split(';');
+        let coding = parts.next().unwrap_or("").trim_matches([' ', '\t']);
+        if !coding.eq_ignore_ascii_case(target) {
+            return false;
+        }
+        for param in parts {
+            let Some((name, value)) = param.split_once('=') else {
+                if param.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                    return false;
+                }
+                continue;
+            };
+            if name.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                let Ok(weight) = value.trim_matches([' ', '\t']).parse::<f32>() else {
+                    return false;
+                };
+                if !(weight.is_finite() && weight > 0.0 && weight <= 1.0) {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
+let spaced = allows_encoding("br, gzip ; q = 0.25", "gzip");
+let zero_short = allows_encoding("gzip;q=0.0, br", "gzip");
+let zero_long = allows_encoding("gzip; q=0.000", "gzip");
+let bad_weight = allows_encoding("gzip;q=nope", "gzip");
+println!("spaced={spaced} zero_short={zero_short} zero_long={zero_long} bad={bad_weight}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `brotli_allowed=false`؛ لأن `q=0.000` وفق `RFC 9110` §12.4.2 يعني رفض العميل الصريح لترميز `br`، فتتراجع الحافة إلى `gzip` أو `identity` بدل إرسال جسم مضغوط بـ `br` لا يستطيع العميل فكّ ضغطه.
+تطبع `spaced=true zero_short=false zero_long=false bad=false`:
+- `spaced=true` لأن المسافات الاختيارية حول `;` و`=` مسموح بها ومعامل الجودة `0.25` موجب ضمن `(0.0, 1.0]`.
+- `zero_short=false` و`zero_long=false` لأن جميع صيغ الصفر (`q=0` و`q=0.0` و`q=0.00` و`q=0.000`) تُحلَّل عدديًا إلى `0.0` فتعني رفضًا صريحًا وفق `RFC 9110` §12.4.2.
+- `bad=false` لأن الوزن المشوّه `q=nope` يفشل في التحليل الرقمي فيُغلق المسار على الرفض (`Fail-Closed`) بدل معاملته كقيمة افتراضية موجبة.
 
 </details>
 

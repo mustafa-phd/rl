@@ -76,7 +76,7 @@ println!(
 
 ## 2. اكتشاف الجيران: `ARP` في `IPv4` و`NDP` في `IPv6`
 
-**المشكلة:** معرفة عنوان `IP` للقفزة التالية لا تكفي لإرسال إطار إيثرنت؛ تحتاج بطاقة الشبكة إلى العنوان الفيزيائي للبطاقة (6 بايتات) مع حماية جدول الجيران من انتحال البوابة.
+**المشكلة:** معرفة عنوان `IP` للقفزة التالية لا تكفي لإرسال إطار إيثرنت؛ تحتاج بطاقة الشبكة إلى **عنوان التحكم في الوصول للوسائط (`MAC`)** المكوّن من 6 بايتات (وهو عنوان فيزيائي للبطاقة لا علاقة له برمز مصادقة الرسالة التشفيري) مع حماية جدول الجيران من انتحال البوابة.
 
 **التشبيه:** عندما تنادي باسم زميل في قاعة اجتماعات لتعرف مقعده، يرفع يده فتسجّل رقم مقعده مؤقتًا بدل أن تناديه في كل مرة.
 
@@ -232,20 +232,26 @@ let _mask = !0u32 << (32 - prefix);
 
 ## توقّع النتيجة
 
-ما القيمة التي تطبعها الدالة التالية عند تمرير إعلان `ICMPv6 Packet Too Big` بقيمة `MTU = 1200`؟
+تستقبل بوابة شبكة إعلانات `PMTUD` متتالية على مسارَين أحدهما `IPv4` والآخر `IPv6`. ماذا تطبع الشيفرة التالية عند تقييم القيم الأربع؟
 
 ```rust
-fn check_v6_mtu(mtu: u32) -> Option<u32> {
-    (mtu >= 1_280).then_some(mtu)
+fn clamp_path_mtu(is_ipv6: bool, hop_mtus: &[u32]) -> Option<u32> {
+    let floor = if is_ipv6 { 1_280 } else { 68 };
+    let bottleneck = hop_mtus.iter().copied().min()?;
+    (bottleneck >= floor).then_some(bottleneck)
 }
 
-println!("{:?}", check_v6_mtu(1_200));
+let v4_tight = clamp_path_mtu(false, &[1_500, 576, 68]);
+let v4_too_low = clamp_path_mtu(false, &[1_500, 64]);
+let v6_exact = clamp_path_mtu(true, &[1_500, 1_420, 1_280]);
+let v6_too_low = clamp_path_mtu(true, &[1_500, 1_200]);
+println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `None` لأن معيار `IPv6` (`RFC 8200`) يفرض حدًا أدنى إلزاميًا قدره `1280` بايتًا؛ أي إعلان أقل من ذلك يُرفض لحماية الاتصال من هجمات تقليص `MTU`.
+تطبع `v4=Some(68)/None v6=Some(1280)/None`؛ لأن أضيق قفزة (`min`) هي التي تحكم المسار كله، ويفرض معيار `IPv4` (`RFC 791`) حدًا أدنى قدره `68` بايتًا (فتُقبل `68` وتُرفض `64`)، بينما يفرض `IPv6` (`RFC 8200`) حدًا أدنى إلزاميًا قدره `1280` بايتًا (فتُقبل `1280` وتُرفض `1200` لحماية الاتصال من هجمات تقليص `MTU`).
 
 </details>
 
@@ -253,7 +259,7 @@ println!("{:?}", check_v6_mtu(1_200));
 
 طبّق الدوال الخمس في [`exercises/ex-20-network-edge/src/ip_link.rs`](../exercises/ex-20-network-edge/src/ip_link.rs) وأصلح التدريب [`exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs`](../exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs) بحيث تجتاز اختبارات `ip_link` و`allocation_budgets` دون أي تخصيص على الكومة.
 
-بعد اجتياز الاختبارات (بالتحقق الصفري عبر [`rl-alloc-counter`](../examples/rl-alloc-counter/))، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
+بعد اجتياز الاختبارات (بالتحقق الصفري عبر [`rl-alloc-counter`](../examples/rl-alloc-counter/) وأدوات [`rl-test-utils`](../examples/rl-test-utils/))، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
 
 ---
 

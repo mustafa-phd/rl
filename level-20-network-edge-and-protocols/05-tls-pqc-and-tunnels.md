@@ -2,7 +2,7 @@
 
 حماية البيانات أثناء العبور لا تتوقف عند تشفير جلسة الويب عبر **أمان طبقة النقل (`TLS 1.3`)**؛ بل تمتد اليوم إلى التحصين ضد الحواسيب الكمّية المستقبلية عبر **التشفير الهجين ما بعد الكمّي (`Hybrid PQC`)**، وإلى تغليف حركة الشبكة بأكملها داخل أنفاق مشفّرة حديثة مثل `WireGuard` و`OpenVPN` و`IPsec` ومعمارية حافة `Cloudflare WARP`.
 
-**خريطة الدرس:** تفاوض `TLS 1.3` وتجاهل `GREASE` ← السرّية الأمامية و`1-RTT` ← `SNI` و`SAN` و`ALPN` ← التشفير الهجين `X25519MLKEM768` ← أساسيات الأنفاق و`WireGuard` ← `OpenVPN` وانهيار `TCP-over-TCP` ← أنفاق `IPsec` ← `Cloudflare WARP` وتغليف الأنفاق ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تفاوض `TLS 1.3` وتجاهل قيم الحشو (`GREASE`) ← مصافحة الجولة الواحدة (`1-RTT`) ← إشارة اسم الخادم (`SNI`) والاسم البديل (`SAN`) وتفاوض التطبيق (`ALPN`) ← التشفير الهجين `X25519MLKEM768` ← أنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← توقّع النتيجة وتحدي وملحق التحصين.
 
 ## البوابة الأولى: تفاوض إصدار `TLS 1.3` ومنع الهبوط الصامت (`RFC 8446`)
 
@@ -113,6 +113,8 @@ println!("client_hello_bytes={client_hello_est} splits={splits_over_1500_mtu}");
 
 وفي [`combine_hybrid_pqc_secrets`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) ندمج السرّين عبر [`secret-primitives`](../examples/secret-primitives/) مع تصفير المفاتيح الوسطية ورفض أي سر صفري بزمن ثابت.
 
+> **حدود التغطية والربط المتبادل:** يركّز هذا الدرس على دمج `X25519MLKEM768` سلكيًا داخل `TLS 1.3` وتجزئة `ClientHello` وبناء الأنفاق؛ أما التأسيس الرياضي لتهديدات الحوسبة الكمّية وتفاصيل خوارزميات ما بعد الكمّ فيمتلكها [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](../level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md).
+
 ---
 
 ## 4. أساسيات الأنفاق و`WireGuard` (`Cryptokey Routing`)
@@ -121,7 +123,9 @@ println!("client_hello_bytes={client_hello_est} splits={splits_over_1500_mtu}");
 
 **التشبيه:** التغليف (`Encapsulation`) يشبه وضع ظرف داخلي (العناوين الخاصة) داخل ظرف خارجي مختوم (عناوين الإنترنت العامة)، واستثناء عنوان خادم النفق من التغليف يمنعك من وضع الظرف داخل نفسه إلى ما لا نهاية.
 
-**أين ينكسر التشبيه:** يستهلك التغليف بايتات من **أقصى وحدة نقل (`MTU`)** الخارجية: فعبء `WireGuard` يبلغ `60` بايتًا فوق `IPv4` (لذا يكون `MTU` الداخلي `1440` فوق `1500`) و`80` بايتًا فوق `IPv6` (لذا يعتمد `wg-quick` افتراضيًا **`1420` بايتًا** ليصلح لكلتا الشبكتين). ويتميّز `WireGuard` بمصافحة **بروتوكول المصافحة (`Noise_IKpsk2`)**، وإسقاط الحزم غير المصادَقة بصمت، وجدول **توجيه المفاتيح التشفيرية (`Cryptokey Routing` — `AllowedIPs`)**.
+**أين ينكسر التشبيه:** يستهلك التغليف بايتات من **أقصى وحدة نقل (`MTU`)** الخارجية: فعبء `WireGuard` يبلغ `60` بايتًا فوق `IPv4` (لذا يكون `MTU` الداخلي `1440` فوق رابط إيثرنت سعته `1500` بايت) و`80` بايتًا فوق `IPv6` (لذا يعتمد `wg-quick` افتراضيًا **`1420` بايتًا**).
+
+أمّا على خطوط **بروتوكول نقطة لنقطة فوق الإيثرنت (`PPPoE`)** بحد `1492` بايتًا، فيُنقَص `MTU` الداخلي لـ `WireGuard` بمقدار `8` بايتات إضافية ليصبح **`1412` بايتًا** فوق `IPv6` أو **`1432` بايتًا** فوق `IPv4`. ويتميّز `WireGuard` بمصافحة **بروتوكول المصافحة (`Noise_IKpsk2`)**، وإسقاط الحزم غير المصادَقة بصمت، وجدول **توجيه المفاتيح التشفيرية (`Cryptokey Routing` — `AllowedIPs`)**.
 
 ```rust
 fn tcp_mss_from_mtu(inner_mtu: u16, ipv6_inner: bool) -> u16 {
@@ -129,12 +133,17 @@ fn tcp_mss_from_mtu(inner_mtu: u16, ipv6_inner: bool) -> u16 {
     inner_mtu.saturating_sub(header)
 }
 
-println!("v4_mss={} v6_mss={}", tcp_mss_from_mtu(1_420, false), tcp_mss_from_mtu(1_420, true));
-// v4_mss=1380 v6_mss=1360
+println!(
+    "v4_mss={} v6_mss={} pppoe_v6_mss={}",
+    tcp_mss_from_mtu(1_420, false),
+    tcp_mss_from_mtu(1_420, true),
+    tcp_mss_from_mtu(1_412, true),
+);
+// v4_mss=1380 v6_mss=1360 pppoe_v6_mss=1352
 ```
 
 **لماذا نضبط الحد الأقصى لحجم المقطع (`MSS`) على أساس `MTU` الداخلي للنفق؟**
-خصم `40` بايتًا (`IPv4+TCP`) أو `60` بايتًا (`IPv6+TCP`) من `1420` يُنتج قيمة `MSS` الآمنة (`1380` أو `1360`) فيمنع تجزئة الحزم أو سقوطها بصمت عند حجب رسائل **بروتوكول رسائل التحكم في الإنترنت (`ICMP`)** لاكتشاف `PMTU`.
+خصم `40` بايتًا (`IPv4+TCP`) أو `60` بايتًا (`IPv6+TCP`) من `1420` يُنتج قيمة `MSS` الآمنة (`1380` أو `1360`)، وعند العمل فوق خط `PPPoE` ذي `MTU` داخلي `1412` تهبط قيمة `MSS` لـ `IPv6` إلى `1352`؛ وهو ما يمنع تجزئة الحزم أو سقوطها بصمت عند حجب رسائل **بروتوكول رسائل التحكم في الإنترنت (`ICMP`)** الخاصة باكتشاف **أقصى وحدة نقل للمسار (`PMTU`)**.
 
 ويطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) مطابقة أطول بادئة لجدول البادئات المسموحة وفحص المسار العكسي للنظير.
 
@@ -285,7 +294,9 @@ assert!(!accepted, "يجب رفض السر الصفري في الدامج اله
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-يجمع `TLS 1.3` مع التبادل الهجين `X25519MLKEM768` وأنفاق `WireGuard`/`MASQUE` بين السرعة ومقاومة التنصت الكلاسيكي والكمّي، لكنه يتوقف عن حماية الطرفيات إذا اختُرقت الشهادات أو نُسخت المفاتيح الخاصة من ذاكرة غير محصّنة؛ لذا يتكامل مع **وحدة الأمان العتادية (`HSM`)** و**وحدة المنصة الموثوقة (`TPM`)** والتصفير (`zeroize`) في المستويين 9 و11.
+يجمع `TLS 1.3` مع التبادل الهجين `X25519MLKEM768` وأنفاق `WireGuard`/`MASQUE` بين السرعة ومقاومة التنصت الكلاسيكي والكمّي، لكنه يتوقف عن حماية الطرفيات إذا اختُرقت الشهادات أو نُسخت المفاتيح الخاصة من ذاكرة غير محصّنة.
+
+لذلك يتكامل هذا الدرس مع [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](../level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) ومع **وحدة الأمان العتادية (`HSM`)** و**وحدة المنصة الموثوقة (`TPM`)** في [الدرس 11.3: النقل الآمن ومفاتيح العتاد](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ## خطأ شائع
 
@@ -293,22 +304,44 @@ assert!(!accepted, "يجب رفض السر الصفري في الدامج اله
 
 ## توقّع النتيجة
 
-أرسل عميل في امتداد `supported_versions` قيمة `GREASE` (`0xFAFA`) إلى جانب `TLS 1.2` (`0x0303`) و`TLS 1.0` (`0x0301`)، بينما لا يسمح الخادم إلا بـ `TLS 1.3` (`0x0304`) و`TLS 1.2` (`0x0303`). ماذا تطبع الشيفرة التالية؟
+يُقيّم عميل `TLS 1.3` ردَّي خادمَين مختلفَين بعد إرسال `supported_versions` يحتوي قيمة `GREASE` وإصدارات متعددة. ماذا تطبع الشيفرة التالية، ولماذا تختلف النتيجتان؟
 
 ```rust
-let client_versions = [0xFAFAu16, 0x0303, 0x0301];
-let server_allowlist = [0x0304u16, 0x0303];
-let negotiated = server_allowlist
-    .iter()
-    .copied()
-    .find(|allowed| client_versions.contains(allowed));
-println!("negotiated={negotiated:?}");
+const TLS12_DOWNGRADE_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+
+fn evaluate_handshake(
+    client_versions: &[u16],
+    server_allowlist: &[u16],
+    server_random_tail: [u8; 8],
+) -> Option<u16> {
+    let negotiated = server_allowlist
+        .iter()
+        .copied()
+        .find(|allowed| client_versions.contains(allowed))?;
+    if negotiated == 0x0303
+        && client_versions.contains(&0x0304)
+        && server_random_tail == TLS12_DOWNGRADE_SENTINEL
+    {
+        return None;
+    }
+    Some(negotiated)
+}
+
+let clean_v12 = evaluate_handshake(&[0xFAFA, 0x0303, 0x0301], &[0x0304, 0x0303], [0u8; 8]);
+let downgraded = evaluate_handshake(
+    &[0xFAFA, 0x0304, 0x0303],
+    &[0x0303],
+    TLS12_DOWNGRADE_SENTINEL,
+);
+println!("clean={clean_v12:?} downgraded={downgraded:?}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `negotiated=Some(771)` (أي `0x0303` = `TLS 1.2`)؛ لأن الخادم يتحقق وفق قائمة السماح الصريحة فيتجاهل قيمة `GREASE` (`0xFAFA`) المخصصة لمنع تصلّب المفسّرات (`RFC 8701`)، ويرفض `TLS 1.0` (`0x0301`)، ويختار أعلى إصدار مشترك موثوق. (ولاحظ أن ضبط `MTU` فوق خط **بروتوكول نقطة لنقطة فوق الإيثرنت (`PPPoE`)** ذي `1492` بايتًا يتطلب أيضًا إنقاص `MTU` الداخلي لـ `WireGuard` إلى `1412` فوق `IPv6` أو `1432` فوق `IPv4`).
+تطبع `clean=Some(771) downgraded=None`:
+- في الحالة الأولى (`clean`) يتجاهل الخادم قيمة `GREASE` (`0xFAFA`) ويرفض `TLS 1.0` (`0x0301`) ويختار أعلى إصدار مشترك في قائمة السماح وهو `0x0303` (`771` عشريًا، أي `TLS 1.2`) دون وجود حارس خفض إصدار.
+- في الحالة الثانية (`downgraded`) يدعم العميل `TLS 1.3` (`0x0304`) لكن المصافحة هبطت إلى `TLS 1.2` (`0x0303`) مع ظهور حارس خفض الإصدار `DOWNGRD\x01` (`RFC 8446` §4.1.3) في آخر 8 بايتات من `ServerHello.random`، فيكشف العميل تدخّل وسيط خبيث ويُسقط الاتصال فورًا بإرجاع `None`.
 
 </details>
 
@@ -327,4 +360,4 @@ println!("negotiated={negotiated:?}");
 - **تحصين `WireGuard` و`IPsec`:** قيّد `AllowedIPs` لكل نظير بأضيق بادئة ممكنة وفق **مبدأ أقل امتياز (`Least Privilege`)**، واضبط `MTU` (`1420` لـ `IPv6` أو `1440` لـ `IPv4` فقط، وأقل فوق `PPPoE` ذي `1492`)، وفعّل `NAT-T (UDP 4500)` مع `ESP` و`MSS Clamping`.
 - **تجنّب حلقات `WARP`:** أضف مسار استثناء صريحًا لعناوين نقاط `Anycast PoP` قبل تفعيل المسار الافتراضي `0.0.0.0/0` عبر النفق.
 
-**المصادر:** [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 6066 (TLS SNI)](https://datatracker.ietf.org/doc/html/rfc6066)، [NIST FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)، [RFC 4303 (IPsec ESP)](https://datatracker.ietf.org/doc/html/rfc4303)، [RFC 7296 (IKEv2)](https://datatracker.ietf.org/doc/html/rfc7296)، [RFC 9298 (MASQUE UDP)](https://datatracker.ietf.org/doc/html/rfc9298) | **السابق:** [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](04-http-proxies-and-load-balancing.md) | **التالي:** [20.6 الجدار الناري، جدار تطبيقات الويب، والثقة الصفرية (`Firewall`، `WAF`، `Zero-Trust`، `Access`، و`Gateway`)](06-zero-trust-firewall-waf-and-gateway.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 6066 (TLS SNI)](https://datatracker.ietf.org/doc/html/rfc6066)، [NIST FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)، [RFC 4303 (IPsec ESP)](https://datatracker.ietf.org/doc/html/rfc4303)، [RFC 7296 (IKEv2)](https://datatracker.ietf.org/doc/html/rfc7296)، [RFC 9298 (MASQUE UDP)](https://datatracker.ietf.org/doc/html/rfc9298)، `RFC 9484 (connect-ip)` | **السابق:** [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](04-http-proxies-and-load-balancing.md) | **التالي:** [20.6 الجدار الناري، جدار تطبيقات الويب، والثقة الصفرية (`Firewall`، `WAF`، `Zero-Trust`، `Access`، و`Gateway`)](06-zero-trust-firewall-waf-and-gateway.md) | **الدليل:** [دليل المستوى](./README.md)
