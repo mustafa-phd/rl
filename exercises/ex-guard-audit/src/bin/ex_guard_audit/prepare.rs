@@ -18,6 +18,7 @@ pub(super) struct PreparedRequest<'a> {
     pub(super) require_inline_mod: bool,
     pub(super) check_sealed_unit_markers: bool,
     pub(super) skip_cfg_test: bool,
+    pub(super) skip_cfg_test_explicit: bool,
     pub(super) io_error: Option<String>,
     pub(super) lex_out: Option<RustLexExport>,
     pub(super) parsed: Option<Result<ParsedEntry, String>>,
@@ -76,10 +77,11 @@ pub(super) fn prepare_batch_requests<'a>(
             .and_then(|o| o.get("check_sealed_unit_markers"))
             .and_then(JsonValue::as_bool)
             .unwrap_or(true);
-        let skip_cfg_test = opts
+        let skip_cfg_test_opt = opts
             .and_then(|o| o.get("skip_cfg_test"))
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false);
+            .and_then(JsonValue::as_bool);
+        let skip_cfg_test = skip_cfg_test_opt.unwrap_or(false);
+        let skip_cfg_test_explicit = skip_cfg_test_opt.is_some();
 
         let source_path = req.get("path").and_then(JsonValue::as_str);
         let raw_src: Arc<str> = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
@@ -95,6 +97,7 @@ pub(super) fn prepare_batch_requests<'a>(
                         require_inline_mod,
                         check_sealed_unit_markers,
                         skip_cfg_test,
+                        skip_cfg_test_explicit,
                         io_error: Some(format!("failed to read file: {err}")),
                         lex_out: None,
                         parsed: None,
@@ -128,6 +131,7 @@ pub(super) fn prepare_batch_requests<'a>(
             require_inline_mod,
             check_sealed_unit_markers,
             skip_cfg_test,
+            skip_cfg_test_explicit,
             io_error: None,
             lex_out,
             parsed,

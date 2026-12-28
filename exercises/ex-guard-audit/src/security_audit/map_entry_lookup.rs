@@ -32,6 +32,7 @@ struct BranchDelta {
 struct FnProbeState<'a> {
     aliases: &'a HashMap<String, Vec<String>>,
     resolver: &'a LocalTypeResolver<'static>,
+    skip_cfg_test: bool,
     local_map_aliases: Vec<(String, bool)>,
     key_to_id: HashMap<(String, String), KeyId>,
     seen_contains_key: HashMap<KeyId, usize>,
@@ -257,11 +258,18 @@ impl<'a> FnProbeState<'a> {
                     &f.block,
                     self.aliases,
                     self.resolver,
+                    self.skip_cfg_test,
                     self.findings,
                 );
             }
             Stmt::Item(Item::Impl(imp)) => {
-                check_impl_fns(imp, self.aliases, self.resolver, self.findings);
+                check_impl_fns(
+                    imp,
+                    self.aliases,
+                    self.resolver,
+                    self.skip_cfg_test,
+                    self.findings,
+                );
             }
             Stmt::Item(Item::Type(ty_item)) => {
                 let is_map = self.type_is_map(&ty_item.ty);

@@ -7,8 +7,16 @@ use ex_guard_audit::{
     ExerciseInspection, ParsedSource, SymbolIndex, extract_symbol_index, inspect_exercise_ast,
 };
 
-use super::registry::{AUDIT_REGISTRY, AuditKind, AuditRunContext};
+use super::registry::{AuditDescriptor, AuditKind, AuditRunContext, find_audit};
 use super::{CrateAuditContexts, JsonFinding, PreparedRequest, push_security_findings};
+
+fn resolve_requested_audits(checks: &[&str]) -> Vec<&'static AuditDescriptor> {
+    let mut matched: Vec<&'static AuditDescriptor> =
+        checks.iter().filter_map(|&name| find_audit(name)).collect();
+    matched.sort_unstable_by_key(|d| d.name);
+    matched.dedup_by_key(|d| d.name);
+    matched
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_parsed_batch_checks<'a>(
@@ -22,28 +30,24 @@ pub(super) fn run_parsed_batch_checks<'a>(
     symbol_index_out: &mut Option<SymbolIndex>,
 ) {
     let id = item.id;
-    let want = |name: &str| item.checks.contains(&name);
-    let index = parsed.expanded_index(item.skip_cfg_test);
     let ctx = AuditRunContext {
         item,
         effective_src,
         line_offset,
         parsed,
-        _index: index,
         crate_contexts,
     };
 
-    for desc in AUDIT_REGISTRY {
-        if !want(desc.name) {
-            continue;
-        }
+    for desc in resolve_requested_audits(&item.checks) {
         match desc.kind {
-            AuditKind::Security(audit_fn) => push_security_findings(
-                findings,
-                id,
-                line_offset,
-                audit_fn(parsed, item.skip_cfg_test),
-            ),
+            AuditKind::Security(audit_fn) => {
+                let skip_cfg_test = if item.skip_cfg_test_explicit {
+                    item.skip_cfg_test
+                } else {
+                    desc.default_skip_cfg_test
+                };
+                push_security_findings(findings, id, line_offset, audit_fn(parsed, skip_cfg_test));
+            }
             AuditKind::CustomFindings(run_fn) => run_fn(&ctx, findings),
             AuditKind::ExerciseInspect => {
                 let mut insp = inspect_exercise_ast(effective_src, parsed);
@@ -82,11 +86,7 @@ pub(super) fn push_batch_parse_errors<'a>(
     symbol_index_out: &mut Option<SymbolIndex>,
 ) {
     let err: Rc<str> = err.into();
-    let want = |name: &str| checks.contains(&name);
-    for desc in AUDIT_REGISTRY {
-        if !want(desc.name) {
-            continue;
-        }
+    for desc in resolve_requested_audits(checks) {
         if desc.emits_parse_error {
             findings.push(JsonFinding {
                 file: id,

@@ -4,12 +4,13 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::collect_pat_idents;
-use ex_ast_core::security::pointer::TypeCapabilityScanner;
+use ex_ast_core::security::pointer::{TypeCapabilityScanner, TypeResolutionCtx};
 use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
 use syn::{FnArg, GenericArgument, PathArguments, Type};
 
 fn collect_raw_ptr_generic_params(
     generics: &syn::Generics,
+    type_ctx: TypeResolutionCtx<'_>,
     scanner: &TypeCapabilityScanner<'_>,
     out: &mut HashSet<String>,
 ) {
@@ -18,11 +19,11 @@ fn collect_raw_ptr_generic_params(
             let has_ptr = tp
                 .default
                 .as_ref()
-                .is_some_and(|d| scanner.type_contains_raw_ptr(d, &[]))
+                .is_some_and(|d| scanner.type_contains_raw_ptr_in_ctx(d, type_ctx))
                 || tp
                     .bounds
                     .iter()
-                    .any(|b| scanner.bound_contains_raw_ptr(b, &[]));
+                    .any(|b| scanner.bound_contains_raw_ptr_in_ctx(b, type_ctx));
             if has_ptr {
                 out.insert(strip_raw_ident(&tp.ident));
             }
@@ -34,7 +35,7 @@ fn collect_raw_ptr_generic_params(
                 let bounds_have_ptr = pt
                     .bounds
                     .iter()
-                    .any(|b| scanner.bound_contains_raw_ptr(b, &[]));
+                    .any(|b| scanner.bound_contains_raw_ptr_in_ctx(b, type_ctx));
                 if bounds_have_ptr
                     && let Type::Path(tp) = unwrap_type_parens_groups(&pt.bounded_ty)
                     && tp.qself.is_none()
@@ -80,26 +81,27 @@ fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
 pub(super) fn sig_raw_ptr_params(
     sig: &syn::Signature,
     enclosing: &[&syn::Generics],
+    type_ctx: TypeResolutionCtx<'_>,
     resolver: &LocalTypeResolver<'_>,
 ) -> Vec<String> {
     let scanner = TypeCapabilityScanner::new(resolver);
     let mut generic_ptr_params = HashSet::new();
-    collect_raw_ptr_generic_params(&sig.generics, &scanner, &mut generic_ptr_params);
+    collect_raw_ptr_generic_params(&sig.generics, type_ctx, &scanner, &mut generic_ptr_params);
     for g in enclosing {
-        collect_raw_ptr_generic_params(g, &scanner, &mut generic_ptr_params);
+        collect_raw_ptr_generic_params(g, type_ctx, &scanner, &mut generic_ptr_params);
     }
     let mut tainted = Vec::new();
     for arg in &sig.inputs {
         match arg {
             FnArg::Typed(pt) => {
-                if scanner.type_contains_raw_ptr(&pt.ty, &[])
+                if scanner.type_contains_raw_ptr_in_ctx(&pt.ty, type_ctx)
                     || type_mentions_any_param(&pt.ty, &generic_ptr_params)
                 {
                     collect_pat_idents(&pt.pat, &mut tainted);
                 }
             }
             FnArg::Receiver(r) => {
-                if scanner.type_contains_raw_ptr(&r.ty, &[]) {
+                if scanner.type_contains_raw_ptr_in_ctx(&r.ty, type_ctx) {
                     tainted.push("self".to_owned());
                 }
             }

@@ -9,7 +9,8 @@ use syn::{Expr, Item};
 
 use super::policy_ttl::{audit_ttl_consumer_hygiene, scan_empty_zeroize_on_drop_without_drop};
 use super::{
-    WalkNode, has_derive_ident, line_of, type_root_ident_str, walk_items_prod, walk_prod_nodes,
+    WalkNode, has_derive_ident, line_of, type_root_ident_str, walk_items_with_cfg,
+    walk_nodes_with_cfg,
 };
 use crate::security_audit::SecurityAuditFinding;
 use crate::security_audit::helpers::type_mentions_any_ident;
@@ -54,14 +55,14 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
 #[must_use]
 pub fn audit_ttl_store_hygiene_with_cfg(
     parsed: &ParsedSource,
-    _skip_cfg_test: bool,
+    skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     let mut manual_drop_types: HashSet<String> = HashSet::new();
     let mut is_consumer = false;
 
     walk_expanded_items(
         parsed,
-        ItemWalkOptions::default().with_skip_cfg_test(true),
+        ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
         &mut |item, ctx| match item {
             Item::Impl(imp) => {
                 if let Some((_, tp, _)) = &imp.trait_
@@ -101,7 +102,7 @@ pub fn audit_ttl_store_hygiene_with_cfg(
 
     let mut findings = Vec::new();
     let aliases = parsed.use_aliases();
-    walk_items_prod(&parsed.file().items, &mut |item| {
+    walk_items_with_cfg(&parsed.file().items, skip_cfg_test, &mut |item| {
         if let Item::Struct(node) = item {
             let name = node.ident.to_string();
             let has_zeroize_on_drop =
@@ -200,66 +201,71 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
 #[must_use]
 pub fn audit_prod_panics_with_cfg(
     parsed: &ParsedSource,
-    _skip_cfg_test: bool,
+    skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     use ex_ast_core::shared::ident_in_raw;
     let mut findings = Vec::new();
-    walk_prod_nodes(&parsed.file().items, &mut |node| match node {
-        WalkNode::Expr(Expr::MethodCall(mc)) => {
-            let kind = if ident_in_raw(&mc.method, &["unwrap", "unwrap_err", "unwrap_unchecked"]) {
-                Some("prod_unwrap")
-            } else if ident_in_raw(&mc.method, &["expect", "expect_err"]) {
-                Some("prod_expect")
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
-                findings.push(SecurityAuditFinding {
-                    line: line_of(mc.method.span()),
-                    kind,
-                    item_name: strip_raw_ident(&mc.method),
-                    detail: "production panic-prone method call".to_owned(),
-                    audit: "prod_panics",
-                });
+    walk_nodes_with_cfg(
+        &parsed.file().items,
+        skip_cfg_test,
+        &mut |node| match node {
+            WalkNode::Expr(Expr::MethodCall(mc)) => {
+                let kind =
+                    if ident_in_raw(&mc.method, &["unwrap", "unwrap_err", "unwrap_unchecked"]) {
+                        Some("prod_unwrap")
+                    } else if ident_in_raw(&mc.method, &["expect", "expect_err"]) {
+                        Some("prod_expect")
+                    } else {
+                        None
+                    };
+                if let Some(kind) = kind {
+                    findings.push(SecurityAuditFinding {
+                        line: line_of(mc.method.span()),
+                        kind,
+                        item_name: strip_raw_ident(&mc.method),
+                        detail: "production panic-prone method call".to_owned(),
+                        audit: "prod_panics",
+                    });
+                }
             }
-        }
-        WalkNode::Expr(Expr::Call(ec)) => {
-            if let Some((line, kind, item_name)) = ufcs_panic_call(ec) {
-                findings.push(SecurityAuditFinding {
-                    line,
-                    kind,
-                    item_name,
-                    detail: "production panic-prone UFCS call".to_owned(),
-                    audit: "prod_panics",
-                });
+            WalkNode::Expr(Expr::Call(ec)) => {
+                if let Some((line, kind, item_name)) = ufcs_panic_call(ec) {
+                    findings.push(SecurityAuditFinding {
+                        line,
+                        kind,
+                        item_name,
+                        detail: "production panic-prone UFCS call".to_owned(),
+                        audit: "prod_panics",
+                    });
+                }
             }
-        }
-        WalkNode::Macro(mac) => {
-            if let Some(last) = mac.path.segments.last()
-                && ident_in_raw(
-                    &last.ident,
-                    &[
-                        "panic",
-                        "todo",
-                        "unimplemented",
-                        "unreachable",
-                        "assert",
-                        "assert_eq",
-                        "assert_ne",
-                    ],
-                )
-            {
-                let name = strip_raw_ident(&last.ident);
-                findings.push(SecurityAuditFinding {
-                    line: line_of(last.ident.span()),
-                    kind: "prod_panic_macro",
-                    item_name: format!("{name}!"),
-                    detail: format!("production `{name}!` macro call"),
-                    audit: "prod_panics",
-                });
+            WalkNode::Macro(mac) => {
+                if let Some(last) = mac.path.segments.last()
+                    && ident_in_raw(
+                        &last.ident,
+                        &[
+                            "panic",
+                            "todo",
+                            "unimplemented",
+                            "unreachable",
+                            "assert",
+                            "assert_eq",
+                            "assert_ne",
+                        ],
+                    )
+                {
+                    let name = strip_raw_ident(&last.ident);
+                    findings.push(SecurityAuditFinding {
+                        line: line_of(last.ident.span()),
+                        kind: "prod_panic_macro",
+                        item_name: format!("{name}!"),
+                        detail: format!("production `{name}!` macro call"),
+                        audit: "prod_panics",
+                    });
+                }
             }
-        }
-        _ => {}
-    });
+            _ => {}
+        },
+    );
     findings
 }

@@ -7,6 +7,7 @@ mod taint_scope;
 mod type_params;
 
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
+use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_expr_parens_groups};
 use syn::{Block, Expr, ImplItem, Item, Stmt, UnOp};
 use taint_scope::TaintScope;
@@ -57,13 +58,14 @@ fn local_stmt_uses_tainted_in_unsafe(
     loc: &syn::Local,
     in_unsafe: bool,
     scope: &mut TaintScope,
+    type_ctx: TypeResolutionCtx<'_>,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
     let expr_hit = loc.init.as_ref().is_some_and(|init| {
-        expr_uses_tainted_in_unsafe(&init.expr, in_unsafe, scope, parsed, resolver)
+        expr_uses_tainted_in_unsafe(&init.expr, in_unsafe, scope, type_ctx, parsed, resolver)
             || init.diverge.as_ref().is_some_and(|(_, d)| {
-                expr_uses_tainted_in_unsafe(d, in_unsafe, scope, parsed, resolver)
+                expr_uses_tainted_in_unsafe(d, in_unsafe, scope, type_ctx, parsed, resolver)
             })
     });
     let init_tainted = loc
@@ -78,6 +80,7 @@ fn macro_uses_tainted_in_unsafe(
     mac: &syn::Macro,
     in_unsafe: bool,
     scope: &mut TaintScope,
+    type_ctx: TypeResolutionCtx<'_>,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
@@ -92,16 +95,18 @@ fn macro_uses_tainted_in_unsafe(
     let _ = walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
         let found = match item {
             MacroTokenItem::Expr(e) => {
-                expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver)
+                expr_uses_tainted_in_unsafe(e, false, scope, type_ctx, parsed, resolver)
             }
             MacroTokenItem::Block(b) => {
-                block_uses_tainted_in_unsafe(&b, false, scope, parsed, resolver)
+                block_uses_tainted_in_unsafe(&b, false, scope, type_ctx, parsed, resolver)
             }
             MacroTokenItem::Stmt(s) => match s.as_ref() {
                 Stmt::Local(loc) => {
-                    local_stmt_uses_tainted_in_unsafe(loc, false, scope, parsed, resolver)
+                    local_stmt_uses_tainted_in_unsafe(loc, false, scope, type_ctx, parsed, resolver)
                 }
-                Stmt::Expr(e, _) => expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver),
+                Stmt::Expr(e, _) => {
+                    expr_uses_tainted_in_unsafe(e, false, scope, type_ctx, parsed, resolver)
+                }
                 _ => false,
             },
             _ => false,
@@ -122,21 +127,21 @@ fn macro_uses_tainted_in_unsafe(
         let _ = macro_index.walk_invoked_macro(mac, &mut |item| {
             let found = match item {
                 MacroTokenItem::Expr(e) => {
-                    expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver)
+                    expr_uses_tainted_in_unsafe(e, false, scope, type_ctx, parsed, resolver)
                 }
                 MacroTokenItem::Block(b) => {
-                    block_uses_tainted_in_unsafe(&b, false, scope, parsed, resolver)
+                    block_uses_tainted_in_unsafe(&b, false, scope, type_ctx, parsed, resolver)
                 }
                 MacroTokenItem::Stmt(s) => match s.as_ref() {
-                    Stmt::Local(loc) => {
-                        local_stmt_uses_tainted_in_unsafe(loc, false, scope, parsed, resolver)
-                    }
+                    Stmt::Local(loc) => local_stmt_uses_tainted_in_unsafe(
+                        loc, false, scope, type_ctx, parsed, resolver,
+                    ),
                     Stmt::Expr(e, _) => {
-                        expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver)
+                        expr_uses_tainted_in_unsafe(e, false, scope, type_ctx, parsed, resolver)
                     }
-                    Stmt::Macro(sm) => {
-                        macro_uses_tainted_in_unsafe(&sm.mac, false, scope, parsed, resolver)
-                    }
+                    Stmt::Macro(sm) => macro_uses_tainted_in_unsafe(
+                        &sm.mac, false, scope, type_ctx, parsed, resolver,
+                    ),
                     _ => false,
                 },
                 _ => false,
@@ -160,23 +165,25 @@ fn block_uses_tainted_in_unsafe(
     block: &Block,
     in_unsafe: bool,
     scope: &mut TaintScope,
+    type_ctx: TypeResolutionCtx<'_>,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
     scope.in_scope(|sub| {
         for stmt in &block.stmts {
             let hit = match stmt {
-                Stmt::Local(loc) => {
-                    local_stmt_uses_tainted_in_unsafe(loc, in_unsafe, sub, parsed, resolver)
-                }
+                Stmt::Local(loc) => local_stmt_uses_tainted_in_unsafe(
+                    loc, in_unsafe, sub, type_ctx, parsed, resolver,
+                ),
                 Stmt::Expr(expr, _) => {
-                    expr_uses_tainted_in_unsafe(expr, in_unsafe, sub, parsed, resolver)
+                    expr_uses_tainted_in_unsafe(expr, in_unsafe, sub, type_ctx, parsed, resolver)
                 }
-                Stmt::Macro(sm) => {
-                    macro_uses_tainted_in_unsafe(&sm.mac, in_unsafe, sub, parsed, resolver)
-                }
+                Stmt::Macro(sm) => macro_uses_tainted_in_unsafe(
+                    &sm.mac, in_unsafe, sub, type_ctx, parsed, resolver,
+                ),
                 Stmt::Item(Item::Fn(nested)) if nested.sig.unsafety.is_none() => {
-                    let nested_params = sig_raw_ptr_params(&nested.sig, &[], resolver);
+                    let fn_ctx = TypeResolutionCtx::with_mod_path(type_ctx.mod_path);
+                    let nested_params = sig_raw_ptr_params(&nested.sig, &[], fn_ctx, resolver);
                     if nested_params.is_empty() {
                         false
                     } else {
@@ -185,25 +192,30 @@ fn block_uses_tainted_in_unsafe(
                             &nested.block,
                             in_unsafe,
                             &mut nested_scope,
+                            fn_ctx,
                             parsed,
                             resolver,
                         )
                     }
                 }
-                Stmt::Item(Item::Impl(imp)) => imp.items.iter().any(|ii| {
-                    if let ImplItem::Fn(m) = ii
-                        && m.sig.unsafety.is_none()
-                    {
-                        let mp = sig_raw_ptr_params(&m.sig, &[&imp.generics], resolver);
-                        if !mp.is_empty() {
-                            let mut ms = TaintScope::from_params(mp);
-                            return block_uses_tainted_in_unsafe(
-                                &m.block, in_unsafe, &mut ms, parsed, resolver,
-                            );
+                Stmt::Item(Item::Impl(imp)) => {
+                    let impl_ctx = TypeResolutionCtx::new(type_ctx.mod_path, Some(&imp.self_ty));
+                    imp.items.iter().any(|ii| {
+                        if let ImplItem::Fn(m) = ii
+                            && m.sig.unsafety.is_none()
+                        {
+                            let mp =
+                                sig_raw_ptr_params(&m.sig, &[&imp.generics], impl_ctx, resolver);
+                            if !mp.is_empty() {
+                                let mut ms = TaintScope::from_params(mp);
+                                return block_uses_tainted_in_unsafe(
+                                    &m.block, in_unsafe, &mut ms, impl_ctx, parsed, resolver,
+                                );
+                            }
                         }
-                    }
-                    false
-                }),
+                        false
+                    })
+                }
                 Stmt::Item(_) => false,
             };
             if hit {
@@ -263,55 +275,61 @@ fn control_flow_uses_tainted_in_unsafe(
     expr: &Expr,
     in_unsafe: bool,
     scope: &mut TaintScope,
+    type_ctx: TypeResolutionCtx<'_>,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
 ) -> Option<bool> {
     match expr {
         Expr::If(ei) => Some(
-            expr_uses_tainted_in_unsafe(&ei.cond, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ei.cond, in_unsafe, scope, type_ctx, parsed, resolver)
                 || scope.in_scope(|then_scope| {
                     then_scope.bind_cond_lets(&ei.cond);
                     block_uses_tainted_in_unsafe(
                         &ei.then_branch,
                         in_unsafe,
                         then_scope,
+                        type_ctx,
                         parsed,
                         resolver,
                     )
                 })
                 || ei.else_branch.as_ref().is_some_and(|(_, e)| {
-                    expr_uses_tainted_in_unsafe(e, in_unsafe, scope, parsed, resolver)
+                    expr_uses_tainted_in_unsafe(e, in_unsafe, scope, type_ctx, parsed, resolver)
                 }),
         ),
         Expr::While(ew) => Some(
-            expr_uses_tainted_in_unsafe(&ew.cond, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ew.cond, in_unsafe, scope, type_ctx, parsed, resolver)
                 || scope.in_scope(|body_scope| {
                     body_scope.bind_cond_lets(&ew.cond);
-                    block_uses_tainted_in_unsafe(&ew.body, in_unsafe, body_scope, parsed, resolver)
+                    block_uses_tainted_in_unsafe(
+                        &ew.body, in_unsafe, body_scope, type_ctx, parsed, resolver,
+                    )
                 }),
         ),
         Expr::ForLoop(ef) => {
             let iter_tainted = scope.expr_references_tainted(&ef.expr);
             Some(
-                expr_uses_tainted_in_unsafe(&ef.expr, in_unsafe, scope, parsed, resolver)
+                expr_uses_tainted_in_unsafe(&ef.expr, in_unsafe, scope, type_ctx, parsed, resolver)
                     || scope.in_scope(|body_scope| {
                         body_scope.bind_pat(&ef.pat, iter_tainted);
                         block_uses_tainted_in_unsafe(
-                            &ef.body, in_unsafe, body_scope, parsed, resolver,
+                            &ef.body, in_unsafe, body_scope, type_ctx, parsed, resolver,
                         )
                     }),
             )
         }
         Expr::Match(em) => Some(
-            expr_uses_tainted_in_unsafe(&em.expr, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&em.expr, in_unsafe, scope, type_ctx, parsed, resolver)
                 || em.arms.iter().any(|arm| {
                     let scrut_tainted = scope.expr_references_tainted(&em.expr);
                     scope.in_scope(|arm_scope| {
                         arm_scope.bind_pat(&arm.pat, scrut_tainted);
                         arm.guard.as_ref().is_some_and(|(_, g)| {
-                            expr_uses_tainted_in_unsafe(g, in_unsafe, arm_scope, parsed, resolver)
+                            expr_uses_tainted_in_unsafe(
+                                g, in_unsafe, arm_scope, type_ctx, parsed, resolver,
+                            )
                         }) || expr_uses_tainted_in_unsafe(
-                            &arm.body, in_unsafe, arm_scope, parsed, resolver,
+                            &arm.body, in_unsafe, arm_scope, type_ctx, parsed, resolver,
                         )
                     })
                 }),
@@ -324,23 +342,27 @@ fn expr_uses_tainted_in_unsafe(
     expr: &Expr,
     in_unsafe: bool,
     scope: &mut TaintScope,
+    type_ctx: TypeResolutionCtx<'_>,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
     if in_unsafe && unsafe_expr_directly_uses_tainted(expr, scope) {
         return true;
     }
-    if let Some(hit) = control_flow_uses_tainted_in_unsafe(expr, in_unsafe, scope, parsed, resolver)
+    if let Some(hit) =
+        control_flow_uses_tainted_in_unsafe(expr, in_unsafe, scope, type_ctx, parsed, resolver)
     {
         return hit;
     }
     match expr {
-        Expr::Unsafe(eu) => block_uses_tainted_in_unsafe(&eu.block, true, scope, parsed, resolver),
+        Expr::Unsafe(eu) => {
+            block_uses_tainted_in_unsafe(&eu.block, true, scope, type_ctx, parsed, resolver)
+        }
         Expr::Block(eb) => {
-            block_uses_tainted_in_unsafe(&eb.block, in_unsafe, scope, parsed, resolver)
+            block_uses_tainted_in_unsafe(&eb.block, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Macro(em) => {
-            macro_uses_tainted_in_unsafe(&em.mac, in_unsafe, scope, parsed, resolver)
+            macro_uses_tainted_in_unsafe(&em.mac, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Paren(syn::ExprParen { expr, .. })
         | Expr::Group(syn::ExprGroup { expr, .. })
@@ -350,79 +372,93 @@ fn expr_uses_tainted_in_unsafe(
         | Expr::Cast(syn::ExprCast { expr, .. })
         | Expr::Try(syn::ExprTry { expr, .. })
         | Expr::Let(syn::ExprLet { expr, .. }) => {
-            expr_uses_tainted_in_unsafe(expr, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(expr, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Field(ef) => {
-            expr_uses_tainted_in_unsafe(&ef.base, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ef.base, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Binary(eb) => {
-            expr_uses_tainted_in_unsafe(&eb.left, in_unsafe, scope, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(&eb.right, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&eb.left, in_unsafe, scope, type_ctx, parsed, resolver)
+                || expr_uses_tainted_in_unsafe(
+                    &eb.right, in_unsafe, scope, type_ctx, parsed, resolver,
+                )
         }
         Expr::Assign(ea) => {
-            let hit = expr_uses_tainted_in_unsafe(&ea.left, in_unsafe, scope, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(&ea.right, in_unsafe, scope, parsed, resolver);
+            let hit =
+                expr_uses_tainted_in_unsafe(&ea.left, in_unsafe, scope, type_ctx, parsed, resolver)
+                    || expr_uses_tainted_in_unsafe(
+                        &ea.right, in_unsafe, scope, type_ctx, parsed, resolver,
+                    );
             if scope.expr_references_tainted(&ea.right) {
                 scope.mark_assign_lhs_tainted(&ea.left);
             }
             hit
         }
         Expr::Index(ei) => {
-            expr_uses_tainted_in_unsafe(&ei.expr, in_unsafe, scope, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(&ei.index, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ei.expr, in_unsafe, scope, type_ctx, parsed, resolver)
+                || expr_uses_tainted_in_unsafe(
+                    &ei.index, in_unsafe, scope, type_ctx, parsed, resolver,
+                )
         }
         Expr::Call(ec) => {
-            let hit = expr_uses_tainted_in_unsafe(&ec.func, in_unsafe, scope, parsed, resolver)
-                || ec
-                    .args
-                    .iter()
-                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, parsed, resolver));
+            let hit =
+                expr_uses_tainted_in_unsafe(&ec.func, in_unsafe, scope, type_ctx, parsed, resolver)
+                    || ec.args.iter().any(|a| {
+                        expr_uses_tainted_in_unsafe(a, in_unsafe, scope, type_ctx, parsed, resolver)
+                    });
             propagate_call_taint(ec, scope);
             hit
         }
         Expr::MethodCall(mc) => {
-            let hit = expr_uses_tainted_in_unsafe(&mc.receiver, in_unsafe, scope, parsed, resolver)
-                || mc
-                    .args
-                    .iter()
-                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, parsed, resolver));
+            let hit = expr_uses_tainted_in_unsafe(
+                &mc.receiver,
+                in_unsafe,
+                scope,
+                type_ctx,
+                parsed,
+                resolver,
+            ) || mc.args.iter().any(|a| {
+                expr_uses_tainted_in_unsafe(a, in_unsafe, scope, type_ctx, parsed, resolver)
+            });
             if mc.args.iter().any(|a| scope.expr_references_tainted(a)) {
                 scope.mark_assign_lhs_tainted(&mc.receiver);
             }
             hit
         }
         Expr::Async(ea) => {
-            block_uses_tainted_in_unsafe(&ea.block, in_unsafe, scope, parsed, resolver)
+            block_uses_tainted_in_unsafe(&ea.block, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Await(ea) => {
-            expr_uses_tainted_in_unsafe(&ea.base, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ea.base, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Loop(el) => {
-            block_uses_tainted_in_unsafe(&el.body, in_unsafe, scope, parsed, resolver)
+            block_uses_tainted_in_unsafe(&el.body, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Closure(ec) => {
-            expr_uses_tainted_in_unsafe(&ec.body, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&ec.body, in_unsafe, scope, type_ctx, parsed, resolver)
         }
         Expr::Tuple(syn::ExprTuple { elems, .. }) | Expr::Array(syn::ExprArray { elems, .. }) => {
-            elems
-                .iter()
-                .any(|e| expr_uses_tainted_in_unsafe(e, in_unsafe, scope, parsed, resolver))
+            elems.iter().any(|e| {
+                expr_uses_tainted_in_unsafe(e, in_unsafe, scope, type_ctx, parsed, resolver)
+            })
         }
         Expr::Repeat(er) => {
-            expr_uses_tainted_in_unsafe(&er.expr, in_unsafe, scope, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(&er.len, in_unsafe, scope, parsed, resolver)
+            expr_uses_tainted_in_unsafe(&er.expr, in_unsafe, scope, type_ctx, parsed, resolver)
+                || expr_uses_tainted_in_unsafe(
+                    &er.len, in_unsafe, scope, type_ctx, parsed, resolver,
+                )
         }
         Expr::Struct(es) => {
-            es.fields
-                .iter()
-                .any(|f| expr_uses_tainted_in_unsafe(&f.expr, in_unsafe, scope, parsed, resolver))
-                || es.rest.as_deref().is_some_and(|r| {
-                    expr_uses_tainted_in_unsafe(r, in_unsafe, scope, parsed, resolver)
-                })
+            es.fields.iter().any(|f| {
+                expr_uses_tainted_in_unsafe(&f.expr, in_unsafe, scope, type_ctx, parsed, resolver)
+            }) || es.rest.as_deref().is_some_and(|r| {
+                expr_uses_tainted_in_unsafe(r, in_unsafe, scope, type_ctx, parsed, resolver)
+            })
         }
         Expr::Return(syn::ExprReturn { expr, .. }) | Expr::Break(syn::ExprBreak { expr, .. }) => {
-            expr.as_deref()
-                .is_some_and(|e| expr_uses_tainted_in_unsafe(e, in_unsafe, scope, parsed, resolver))
+            expr.as_deref().is_some_and(|e| {
+                expr_uses_tainted_in_unsafe(e, in_unsafe, scope, type_ctx, parsed, resolver)
+            })
         }
         _ => false,
     }

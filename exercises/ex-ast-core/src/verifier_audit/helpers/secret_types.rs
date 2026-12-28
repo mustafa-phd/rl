@@ -27,15 +27,17 @@ pub(super) fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
 
 fn scan_fields_raw_secrets(
     fields: &Fields,
-    unnamed_looks_secret: bool,
+    container_looks_secret: bool,
     resolver: &LocalTypeResolver<'_>,
     info: &mut GuardedStructInfo,
 ) {
     let is_plain = |f: &syn::Field| !type_is_phantom_data(&f.ty) && !is_redacted(&f.ty, resolver);
     for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
-        let check = field.ident.as_ref().map_or(unnamed_looks_secret, |id| {
+        let check = field.ident.as_ref().map_or(container_looks_secret, |id| {
             let id_str = strip_raw_ident(id);
             crate::secret_taxonomy::is_secret_field_name(&id_str)
+                || (container_looks_secret
+                    && !crate::secret_taxonomy::is_non_secret_metadata_or_public_field(&id_str))
         });
         let mut fk = RawSecretKind::default();
         if check {

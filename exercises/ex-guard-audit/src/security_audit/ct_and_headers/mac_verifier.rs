@@ -2,11 +2,11 @@
 
 use ex_ast_core::ast::symbol_resolver::parsed_shadows_value_or_type;
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, has_reachable_short_circuit_on_tainted_bindings_with_source,
-    walk_expanded_items,
+    ItemWalkOptions, ParsedSource, collect_pat_idents,
+    has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
 };
 use ex_ast_core::shared::{attrs_have_test_fn_attr, strip_raw_ident};
-use syn::{Attribute, Block, FnArg, ImplItem, Item, Pat, Signature, TraitItem};
+use syn::{Attribute, Block, FnArg, ImplItem, Item, Signature, TraitItem};
 
 use super::scan_helpers::block_is_pure_stub;
 use crate::security_audit::SecurityAuditFinding;
@@ -34,46 +34,6 @@ fn is_mac_verifier_fn_name(name: &str) -> bool {
     })
 }
 
-fn collect_pat_seed_idents(pat: &Pat, out: &mut Vec<String>) {
-    match pat {
-        Pat::Ident(pi) => {
-            out.push(strip_raw_ident(&pi.ident));
-            if let Some((_, sub)) = &pi.subpat {
-                collect_pat_seed_idents(sub, out);
-            }
-        }
-        Pat::Reference(pr) => collect_pat_seed_idents(&pr.pat, out),
-        Pat::Type(pt) => collect_pat_seed_idents(&pt.pat, out),
-        Pat::Paren(pp) => collect_pat_seed_idents(&pp.pat, out),
-        Pat::Tuple(pt) => {
-            for elem in &pt.elems {
-                collect_pat_seed_idents(elem, out);
-            }
-        }
-        Pat::TupleStruct(pts) => {
-            for elem in &pts.elems {
-                collect_pat_seed_idents(elem, out);
-            }
-        }
-        Pat::Struct(ps) => {
-            for field in &ps.fields {
-                collect_pat_seed_idents(&field.pat, out);
-            }
-        }
-        Pat::Slice(ps) => {
-            for elem in &ps.elems {
-                collect_pat_seed_idents(elem, out);
-            }
-        }
-        Pat::Or(po) => {
-            for case in &po.cases {
-                collect_pat_seed_idents(case, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn collect_sig_seed_idents(sig: &Signature) -> Vec<String> {
     let mut seeds = Vec::new();
     for input in &sig.inputs {
@@ -83,7 +43,7 @@ fn collect_sig_seed_idents(sig: &Signature) -> Vec<String> {
                     seeds.push("self".to_string());
                 }
             }
-            FnArg::Typed(pat_ty) => collect_pat_seed_idents(&pat_ty.pat, &mut seeds),
+            FnArg::Typed(pat_ty) => collect_pat_idents(&pat_ty.pat, &mut seeds),
         }
     }
     seeds

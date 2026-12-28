@@ -9,12 +9,6 @@ publish.workspace = true
 [package.metadata.rl]
 role = "helper"
 
-[lib]
-# تُشغَّل اختبارات الحزمة الذاتية عبر `tests/ast_core_tests.rs` (`harness = false`)
-# حتى يظل فحص فشل المختبرات المبدئية (`--workspace --tests`) خاليًا من نتائج libtest ناجحة،
-# بينما ينفّذ `cargo test -p ex-ast-core` جميع اختبارات النواة بالكامل.
-test = false
-
 [[test]]
 name = "ast_core_tests"
 harness = false

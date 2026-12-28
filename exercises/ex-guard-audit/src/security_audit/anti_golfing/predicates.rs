@@ -100,14 +100,48 @@ pub(super) fn branch_is_compressed_if_else(block: &Block) -> bool {
     block.stmts.len() >= 2 || block.stmts.first().is_some_and(stmt_is_compressed_if_body)
 }
 
+fn expr_is_cramped_branch_expr(expr: &Expr) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Call(_)
+        | Expr::MethodCall(_)
+        | Expr::Macro(_)
+        | Expr::Match(_)
+        | Expr::Closure(_)
+        | Expr::Try(_) => true,
+        Expr::Binary(eb) => {
+            expr_is_cramped_branch_expr(&eb.left) || expr_is_cramped_branch_expr(&eb.right)
+        }
+        Expr::Unary(eu) => expr_is_cramped_branch_expr(&eu.expr),
+        _ => false,
+    }
+}
+
+fn branch_is_cramped_single_expr(block: &Block) -> bool {
+    matches!(
+        block.stmts.as_slice(),
+        [Stmt::Expr(expr, None)] if expr_is_cramped_branch_expr(expr)
+    )
+}
+
 pub(super) fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
-    if !lines_are_single_line(ei.if_token.span.start().line, expr_if_end_line(ei)) {
+    let if_line = ei.if_token.span.start().line;
+    let end_line = expr_if_end_line(ei);
+    if !lines_are_single_line(if_line, end_line) {
+        if ei.else_branch.is_some()
+            && lines_are_single_line(if_line, ei.then_branch.brace_token.span.close().end().line)
+            && (branch_is_compressed_if_else(&ei.then_branch)
+                || branch_is_control_flow_jump(&ei.then_branch))
+        {
+            return true;
+        }
         return false;
     }
     if ei.else_branch.is_none() {
         return !ei.then_branch.stmts.is_empty();
     }
-    if branch_is_compressed_if_else(&ei.then_branch) {
+    if branch_is_compressed_if_else(&ei.then_branch)
+        || branch_is_cramped_single_expr(&ei.then_branch)
+    {
         return true;
     }
     let Some((_, else_expr)) = &ei.else_branch else {
@@ -117,6 +151,7 @@ pub(super) fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
         Expr::If(_) => true,
         Expr::Block(eb) => {
             branch_is_compressed_if_else(&eb.block)
+                || branch_is_cramped_single_expr(&eb.block)
                 || (branch_is_control_flow_jump(&ei.then_branch)
                     && branch_is_control_flow_jump(&eb.block))
         }
@@ -140,6 +175,38 @@ pub(super) fn expr_is_side_effect_golf(expr: &Expr) -> bool {
     }
 }
 
+fn expr_bare_ident(expr: &Expr) -> Option<&syn::Ident> {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(expr) else {
+        return None;
+    };
+    if ep.qself.is_some() || ep.path.segments.len() != 1 {
+        return None;
+    }
+    Some(&ep.path.segments[0].ident)
+}
+
+fn is_pure_two_var_swap(lhs: &syn::ExprTuple, rhs: &syn::ExprTuple) -> bool {
+    if lhs.elems.len() != 2 || rhs.elems.len() != 2 {
+        return false;
+    }
+    let (Some(l0), Some(l1), Some(r0), Some(r1)) = (
+        expr_bare_ident(&lhs.elems[0]),
+        expr_bare_ident(&lhs.elems[1]),
+        expr_bare_ident(&rhs.elems[0]),
+        expr_bare_ident(&rhs.elems[1]),
+    ) else {
+        return false;
+    };
+    l0 == r1 && l1 == r0 && l0 != l1
+}
+
+fn expr_is_pure_var_or_lit(expr: &Expr) -> bool {
+    matches!(
+        unwrap_expr_parens_groups(expr),
+        Expr::Path(_) | Expr::Lit(_)
+    )
+}
+
 pub(super) fn is_destructuring_tuple_golf(ea: &syn::ExprAssign) -> bool {
     let Expr::Tuple(lhs_tup) = unwrap_expr_parens_groups(&ea.left) else {
         return false;
@@ -152,7 +219,14 @@ pub(super) fn is_destructuring_tuple_golf(ea: &syn::ExprAssign) -> bool {
         return true;
     }
     if let Expr::Tuple(rhs_tup) = unwrap_expr_parens_groups(&ea.right) {
-        return rhs_tup.elems.iter().any(expr_is_side_effect_golf);
+        if is_pure_two_var_swap(lhs_tup, rhs_tup) {
+            return false;
+        }
+        let pure_var_tuple = lhs_tup.elems.len() >= 2
+            && rhs_tup.elems.len() >= 2
+            && lhs_tup.elems.iter().all(expr_is_pure_var_or_lit)
+            && rhs_tup.elems.iter().all(expr_is_pure_var_or_lit);
+        return pure_var_tuple || rhs_tup.elems.iter().any(expr_is_side_effect_golf);
     }
     false
 }

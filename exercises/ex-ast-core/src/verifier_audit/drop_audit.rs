@@ -12,7 +12,7 @@ use branches::expr_is_proven_zero;
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Expr, ImplItem, Item, ItemImpl, Member, Pat};
+use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Signature};
 
 use super::{
     FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, debug_impl_reads_secret_field,
@@ -79,12 +79,121 @@ pub(super) struct DropScrubAudit {
     pub(super) unscrubbed_by_type: HashMap<String, Vec<String>>,
 }
 
+pub(super) struct DropHelperIndex<'a> {
+    pub(super) derive_zeroize_types: HashSet<String>,
+    pub(super) inherent_zeroize_methods: HashMap<(String, String), &'a Block>,
+    pub(super) trait_zeroize_impls: HashMap<String, &'a Block>,
+    pub(super) local_free_zeroize_fns: HashMap<String, (&'a Signature, &'a Block)>,
+}
+
+fn is_zeroize_helper_name(name: &str) -> bool {
+    name == "zeroize"
+        || name == "volatile_zeroize"
+        || name.starts_with("zeroize_")
+        || name.starts_with("volatile_zeroize_")
+}
+
+fn attrs_derive_zeroize(attrs: &[syn::Attribute], aliases: &HashMap<String, Vec<String>>) -> bool {
+    let mut found = false;
+    for attr in attrs {
+        if !attr.path().is_ident("derive") {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|meta| {
+            if let Some(last) = meta.path.segments.last()
+                && ident_matches_with_aliases(&last.ident, "Zeroize", aliases)
+            {
+                found = true;
+            }
+            Ok(())
+        });
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_drop_helpers_slice<'a>(
+    items: &'a [Item],
+    aliases: &HashMap<String, Vec<String>>,
+    idx: &mut DropHelperIndex<'a>,
+) {
+    for item in items {
+        let attrs = crate::shared::item_attrs(item);
+        if crate::ast::attrs_is_test_only(attrs) || crate::ast::attrs_is_false_in_prod(attrs) {
+            continue;
+        }
+        match item {
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    collect_drop_helpers_slice(inner, aliases, idx);
+                }
+            }
+            Item::Struct(st) if attrs_derive_zeroize(&st.attrs, aliases) => {
+                idx.derive_zeroize_types.insert(strip_raw_ident(&st.ident));
+            }
+            Item::Enum(en) if attrs_derive_zeroize(&en.attrs, aliases) => {
+                idx.derive_zeroize_types.insert(strip_raw_ident(&en.ident));
+            }
+            Item::Fn(f) => {
+                let name = strip_raw_ident(&f.sig.ident);
+                if is_zeroize_helper_name(&name) {
+                    idx.local_free_zeroize_fns.insert(name, (&f.sig, &f.block));
+                }
+            }
+            Item::Impl(imp) => {
+                let Some(ty_name) = last_type_ident(&imp.self_ty).map(strip_raw_ident) else {
+                    continue;
+                };
+                if let Some((None, trait_path, _)) = &imp.trait_ {
+                    if let Some(last) = trait_path.segments.last()
+                        && ident_matches_with_aliases(&last.ident, "Zeroize", aliases)
+                        && let Some(m) = imp.items.iter().find_map(|ii| match ii {
+                            ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
+                            _ => None,
+                        })
+                    {
+                        idx.trait_zeroize_impls.insert(ty_name, &m.block);
+                    }
+                } else if imp.trait_.is_none() {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(m) = ii {
+                            let mname = strip_raw_ident(&m.sig.ident);
+                            if is_zeroize_helper_name(&mname) {
+                                idx.inherent_zeroize_methods
+                                    .insert((ty_name.clone(), mname), &m.block);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_drop_helpers<'a>(
+    file: &'a syn::File,
+    aliases: &HashMap<String, Vec<String>>,
+) -> DropHelperIndex<'a> {
+    let mut idx = DropHelperIndex {
+        derive_zeroize_types: HashSet::new(),
+        inherent_zeroize_methods: HashMap::new(),
+        trait_zeroize_impls: HashMap::new(),
+        local_free_zeroize_fns: HashMap::new(),
+    };
+    collect_drop_helpers_slice(&file.items, aliases, &mut idx);
+    idx
+}
+
 pub(super) fn audit_drop_scrubbing(
     file: &syn::File,
     guarded: &HashMap<String, GuardedStructInfo>,
     aliases: &HashMap<String, Vec<String>>,
 ) -> DropScrubAudit {
     let mut result = DropScrubAudit::default();
+    let helpers = collect_drop_helpers(file, aliases);
 
     visit_prod_items(&file.items, &mut |item| {
         if let Item::Impl(node) = item
@@ -99,7 +208,7 @@ pub(super) fn audit_drop_scrubbing(
             if info.unwrapped_owned_fields().next().is_none() {
                 return;
             }
-            let missing = drop_impl_unscrubbed_fields(node, info, aliases);
+            let missing = drop_impl_unscrubbed_fields(&name, node, info, aliases, &helpers);
             if missing.is_empty() {
                 result.unscrubbed_by_type.remove(&name);
                 result.scrubbed.insert(name);
@@ -113,9 +222,11 @@ pub(super) fn audit_drop_scrubbing(
 }
 
 fn drop_impl_unscrubbed_fields(
+    struct_name: &str,
     node: &ItemImpl,
     info: &GuardedStructInfo,
     aliases: &HashMap<String, Vec<String>>,
+    helpers: &DropHelperIndex<'_>,
 ) -> Vec<String> {
     let Some(drop_fn) = node.items.iter().find_map(|ii| match ii {
         ImplItem::Fn(m) if m.sig.ident == "drop" => Some(m),
@@ -126,7 +237,7 @@ fn drop_impl_unscrubbed_fields(
         return out;
     };
 
-    let mut env = DropEnv::new(info, aliases);
+    let mut env = DropEnv::new(struct_name, info, aliases, helpers);
     let outcome = analyze_block(&drop_fn.block, &mut env);
 
     let mut missing: Vec<String> = info
@@ -228,27 +339,48 @@ impl<'a> DropOutcome<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VolatileTargetGranularity {
+    WholeField,
+    LoopElement,
+    FixedElement,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropBinding<'a> {
     SelfAlias,
     Field(&'a str),
+    FieldPtr(&'a str),
+    LoopElem(&'a str),
+    LoopIndex(&'a str),
     FieldLen(&'a str),
     ZeroInit,
 }
 
 struct DropEnv<'a> {
+    struct_name: &'a str,
     info: &'a GuardedStructInfo,
     aliases: &'a HashMap<String, Vec<String>>,
+    helpers: &'a DropHelperIndex<'a>,
+    active_helpers: Vec<String>,
     /// مكدس نطاقات معجمي موحّد لتتبّع أسماء `self` والحقول السرية وأطوالها والمتغيرات الصفرية.
     bindings: crate::ast::LexicalScopeStack<DropBinding<'a>>,
 }
 
 impl<'a> DropEnv<'a> {
-    fn new(info: &'a GuardedStructInfo, aliases: &'a HashMap<String, Vec<String>>) -> Self {
+    fn new(
+        struct_name: &'a str,
+        info: &'a GuardedStructInfo,
+        aliases: &'a HashMap<String, Vec<String>>,
+        helpers: &'a DropHelperIndex<'a>,
+    ) -> Self {
         let mut bindings = crate::ast::LexicalScopeStack::new();
         bindings.bind("self".to_owned(), DropBinding::SelfAlias);
         Self {
+            struct_name,
             info,
             aliases,
+            helpers,
+            active_helpers: Vec::new(),
             bindings,
         }
     }
@@ -282,9 +414,9 @@ impl<'a> DropEnv<'a> {
         self.bindings.lookup_str(id) == Some(DropBinding::ZeroInit)
     }
 
-    fn lookup_field_binding(&self, ident: &proc_macro2::Ident) -> Option<&'a str> {
+    fn lookup_loop_index_field(&self, ident: &proc_macro2::Ident) -> Option<&'a str> {
         match self.bindings.lookup(ident) {
-            Some(DropBinding::Field(f)) => Some(f),
+            Some(DropBinding::LoopIndex(f)) => Some(f),
             _ => None,
         }
     }
@@ -298,6 +430,18 @@ impl<'a> DropEnv<'a> {
 
     fn bind_pat_to_field(&mut self, pat: &Pat, field: &'a str) {
         self.bindings.bind_pat(pat, DropBinding::Field(field));
+    }
+
+    fn bind_pat_to_field_ptr(&mut self, pat: &Pat, field: &'a str) {
+        self.bindings.bind_pat(pat, DropBinding::FieldPtr(field));
+    }
+
+    fn bind_pat_to_loop_elem(&mut self, pat: &Pat, field: &'a str) {
+        self.bindings.bind_pat(pat, DropBinding::LoopElem(field));
+    }
+
+    fn bind_pat_to_loop_index(&mut self, pat: &Pat, field: &'a str) {
+        self.bindings.bind_pat(pat, DropBinding::LoopIndex(field));
     }
 
     fn bind_pat_to_len(&mut self, pat: &Pat, field: &'a str) {
@@ -329,7 +473,7 @@ impl<'a> DropEnv<'a> {
         self.expr_is_field_len(end)
     }
 
-    fn while_cond_full_field(&self, cond: &Expr) -> Option<&'a str> {
+    fn while_cond_full_field(&self, cond: &Expr) -> Option<(String, &'a str)> {
         let Expr::Binary(eb) = unwrap_expr(cond) else {
             return None;
         };
@@ -340,7 +484,8 @@ impl<'a> DropEnv<'a> {
         if !self.is_zero_init_local(&lhs_id) {
             return None;
         }
-        self.expr_is_field_len(&eb.right)
+        let field = self.expr_is_field_len(&eb.right)?;
+        Some((lhs_id, field))
     }
 
     fn bind_destructured_pat(&mut self, pat: &Pat) {

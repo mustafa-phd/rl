@@ -1,150 +1,28 @@
-//! توسيع العناصر المملوكة والكتل والماكروهات والملفات الخارجية أثناء بناء [`ExpandedFileIndex`].
+//! توسيع الكتل والماكروهات والملفات الخارجية أثناء بناء [`ExpandedFileIndex`].
 
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::rc::Rc;
 
-use syn::{Block, ImplItem, Item, Stmt, TraitItem};
+use syn::{Block, Stmt};
 
 use super::builder::{IndexBuilder, MAX_TOTAL_EXPANDED_FILES};
+use super::builder_expr::block_has_items_or_macros;
 use super::{BlockOwner, ItemRef, ScopeMeta};
 use crate::ast::cfg::attrs_is_test_only;
 use crate::ast::item_walker::MAX_FILE_EXPANSION_DEPTH;
 use crate::ast::item_walker_helpers::{
-    collect_items_from_macro_token, extract_path_attr, is_include_macro_path, item_is_cfg_test,
+    collect_items_from_macro_token, is_include_macro_path, item_is_cfg_test,
     resolve_contained_external_file,
 };
 use crate::ast::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroWalkOptions, is_non_executing_builtin_macro,
     parse_macro_rules_arms_from_stream, walk_macro_tokens_from_depth, walk_macro_tokens_owned,
 };
-use crate::shared::strip_raw_ident;
+use crate::shared::{strip_raw_ident, with_stripped_ident};
 
-impl IndexBuilder {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn descend_into_owned_item(
-        &mut self,
-        owned_idx: usize,
-        entry_idx: usize,
-        scope: ScopeMeta,
-        file_idx: Option<usize>,
-        alias_idx: usize,
-        macro_depth: usize,
-        file_depth: usize,
-    ) {
-        enum OwnedAction {
-            None,
-            ModInline(String, ScopeMeta, Vec<Item>),
-            ModExternal(String, ScopeMeta),
-            Macro(syn::Macro),
-            Blocks(Vec<(BlockOwner, Block)>),
-        }
-
-        let action = match &self.owned_items[owned_idx] {
-            Item::Mod(m) => {
-                let (clean_name, child_scope) =
-                    make_mod_child_scope(&mut self.next_scope_id, m, scope);
-                if let Some((_, inner)) = &m.content {
-                    OwnedAction::ModInline(clean_name, child_scope, inner.clone())
-                } else if let Some(rel_path) = extract_path_attr(&m.attrs) {
-                    OwnedAction::ModExternal(rel_path, child_scope)
-                } else {
-                    OwnedAction::None
-                }
-            }
-            Item::Macro(im) => OwnedAction::Macro(im.mac.clone()),
-            Item::Fn(f) if block_has_items_or_macros(&f.block) => {
-                OwnedAction::Blocks(vec![(BlockOwner::Fn, (*f.block).clone())])
-            }
-            Item::Impl(imp) => {
-                let mut blocks = Vec::new();
-                for (ii_idx, ii) in imp.items.iter().enumerate() {
-                    if let ImplItem::Fn(m) = ii
-                        && !(self.skip_cfg_test && attrs_is_test_only(&m.attrs))
-                        && block_has_items_or_macros(&m.block)
-                    {
-                        blocks.push((BlockOwner::ImplFn(ii_idx), m.block.clone()));
-                    }
-                }
-                if blocks.is_empty() {
-                    OwnedAction::None
-                } else {
-                    OwnedAction::Blocks(blocks)
-                }
-            }
-            Item::Trait(tr) => {
-                let mut blocks = Vec::new();
-                for (ti_idx, ti) in tr.items.iter().enumerate() {
-                    if let TraitItem::Fn(m) = ti
-                        && !(self.skip_cfg_test && attrs_is_test_only(&m.attrs))
-                        && let Some(blk) = &m.default
-                        && block_has_items_or_macros(blk)
-                    {
-                        blocks.push((BlockOwner::TraitFn(ti_idx), blk.clone()));
-                    }
-                }
-                if blocks.is_empty() {
-                    OwnedAction::None
-                } else {
-                    OwnedAction::Blocks(blocks)
-                }
-            }
-            _ => OwnedAction::None,
-        };
-
-        match action {
-            OwnedAction::None => {}
-            OwnedAction::ModInline(clean_name, child_scope, inner) => {
-                self.mod_dir_stack.push(clean_name);
-                self.walk_owned_items(
-                    inner,
-                    child_scope,
-                    file_idx,
-                    alias_idx,
-                    macro_depth,
-                    file_depth,
-                );
-                self.mod_dir_stack.pop();
-            }
-            OwnedAction::ModExternal(rel_path, child_scope) => {
-                self.expand_external_file(
-                    &rel_path,
-                    true,
-                    child_scope,
-                    file_idx,
-                    alias_idx,
-                    macro_depth,
-                    file_depth,
-                );
-            }
-            OwnedAction::Macro(mac) => {
-                self.expand_macro_invocation(
-                    &mac,
-                    scope,
-                    file_idx,
-                    alias_idx,
-                    macro_depth,
-                    file_depth,
-                );
-            }
-            OwnedAction::Blocks(blocks) => {
-                for (owner, block) in blocks {
-                    self.walk_block_items(
-                        &block,
-                        entry_idx,
-                        owner,
-                        scope,
-                        file_idx,
-                        alias_idx,
-                        macro_depth,
-                        file_depth,
-                    );
-                }
-            }
-        }
-    }
-
+impl IndexBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn walk_block_items(
         &mut self,
@@ -216,7 +94,40 @@ impl IndexBuilder {
                         file_depth,
                     );
                 }
-                _ => {}
+                Stmt::Expr(expr, _) => {
+                    self.walk_expr_items(
+                        expr,
+                        block_scope,
+                        file_idx,
+                        alias_idx,
+                        macro_depth,
+                        file_depth,
+                    );
+                }
+                Stmt::Local(local) => {
+                    if !(self.skip_cfg_test && attrs_is_test_only(&local.attrs))
+                        && let Some(init) = &local.init
+                    {
+                        self.walk_expr_items(
+                            &init.expr,
+                            block_scope,
+                            file_idx,
+                            alias_idx,
+                            macro_depth,
+                            file_depth,
+                        );
+                        if let Some((_, diverge)) = &init.diverge {
+                            self.walk_expr_items(
+                                diverge,
+                                block_scope,
+                                file_idx,
+                                alias_idx,
+                                macro_depth,
+                                file_depth,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -245,13 +156,13 @@ impl IndexBuilder {
             }
             return;
         }
-        if mac.tokens.is_empty()
-            || macro_depth >= MAX_MACRO_RECURSION_DEPTH
-            || is_non_executing_builtin_macro(&mac.path)
-        {
+        if macro_depth >= MAX_MACRO_RECURSION_DEPTH || is_non_executing_builtin_macro(&mac.path) {
             return;
         }
         if mac.path.is_ident("macro_rules") {
+            if mac.tokens.is_empty() {
+                return;
+            }
             let Ok(arms) = mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
                 return;
             };
@@ -277,6 +188,39 @@ impl IndexBuilder {
                     );
                 }
             }
+            return;
+        }
+        if let Some(last) = mac.path.segments.last() {
+            let macro_index = self.parsed.macro_index();
+            let matches_user_macro = with_stripped_ident(&last.ident, |name| {
+                macro_index.contains(name) && !self.active_macros.iter().any(|s| s == name)
+            });
+            if matches_user_macro {
+                let macro_name = strip_raw_ident(&last.ident);
+                self.active_macros.push(macro_name);
+                let mut produced_any = false;
+                for stream in macro_index.expand_invocation_streams(mac) {
+                    if let Ok(file) = syn::parse2::<syn::File>(stream)
+                        && !file.items.is_empty()
+                    {
+                        produced_any = true;
+                        self.walk_owned_items(
+                            file.items,
+                            scope,
+                            file_idx,
+                            alias_idx,
+                            macro_depth + 1,
+                            file_depth,
+                        );
+                    }
+                }
+                self.active_macros.pop();
+                if produced_any {
+                    return;
+                }
+            }
+        }
+        if mac.tokens.is_empty() {
             return;
         }
         let mut extracted = Vec::new();
@@ -388,11 +332,4 @@ pub(super) fn make_mod_child_scope(
         in_fn_block: scope.in_fn_block,
     };
     (clean_name, child_scope)
-}
-
-fn block_has_items_or_macros(block: &Block) -> bool {
-    block
-        .stmts
-        .iter()
-        .any(|s| matches!(s, Stmt::Item(_) | Stmt::Macro(_)))
 }

@@ -81,6 +81,7 @@ pub(super) fn is_genuine_catch_unwind(
     mod_path: &[String],
     sh: UnwindShadow,
 ) -> bool {
+    use ex_ast_core::shared::ident_eq_raw;
     let (1, Expr::Path(ep)) = (ec.args.len(), unwrap_pg(&ec.func)) else {
         return false;
     };
@@ -90,21 +91,25 @@ pub(super) fn is_genuine_catch_unwind(
     let (mod_sh, extern_std_shadowed) = ctx.mod_shadow_flags(mod_path);
     let std_shadowed = sh.std_mod || mod_sh.std_mod;
     let panic_shadowed = sh.panic || mod_sh.panic;
-    let segs: Vec<String> = ep
-        .path
-        .segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect();
-    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-    match seg_refs.as_slice() {
-        ["catch_unwind"] if ep.path.leading_colon.is_none() => {
+    let mut segs = ep.path.segments.iter();
+    match (segs.next(), segs.next(), segs.next(), segs.next()) {
+        (Some(s0), None, None, None)
+            if ep.path.leading_colon.is_none() && ident_eq_raw(&s0.ident, "catch_unwind") =>
+        {
             !sh.catch_unwind && !mod_sh.catch_unwind && !std_shadowed
         }
-        ["panic", "catch_unwind"] if ep.path.leading_colon.is_none() => {
+        (Some(s0), Some(s1), None, None)
+            if ep.path.leading_colon.is_none()
+                && ident_eq_raw(&s0.ident, "panic")
+                && ident_eq_raw(&s1.ident, "catch_unwind") =>
+        {
             !panic_shadowed && !std_shadowed
         }
-        ["std", "panic", "catch_unwind"] => {
+        (Some(s0), Some(s1), Some(s2), None)
+            if ident_eq_raw(&s0.ident, "std")
+                && ident_eq_raw(&s1.ident, "panic")
+                && ident_eq_raw(&s2.ident, "catch_unwind") =>
+        {
             if ep.path.leading_colon.is_some() {
                 !extern_std_shadowed
             } else {

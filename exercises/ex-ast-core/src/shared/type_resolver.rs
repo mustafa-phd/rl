@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::Type;
 
-use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, ModArena, own_local_items};
+use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, ModArena, ModId, own_local_items};
 use super::{
     ident_eq_raw, strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups,
     with_stripped_ident,
@@ -27,8 +27,8 @@ pub type LocalItemFields<'s, 'a> = (usize, &'s [String], &'s [Cow<'a, Type>]);
 pub struct LocalTypeResolver<'a> {
     mods: ModArena,
     type_aliases: AliasScope<'a>,
-    struct_fields: HashMap<String, LocalItemEntry<'a>>,
-    enum_fields: HashMap<String, LocalItemEntry<'a>>,
+    struct_fields: HashMap<ModId, HashMap<String, LocalItemEntry<'a>>>,
+    enum_fields: HashMap<ModId, HashMap<String, LocalItemEntry<'a>>>,
 }
 
 impl std::fmt::Debug for LocalTypeResolver<'_> {
@@ -74,17 +74,33 @@ impl<'a> LocalTypeResolver<'a> {
             .map(|def| def.target.as_ref())
     }
 
+    fn lookup_entry_in_mod(&self, mod_id: ModId, name: &str) -> Option<&LocalItemEntry<'a>> {
+        self.struct_fields
+            .get(&mod_id)
+            .and_then(|m| m.get(name))
+            .or_else(|| self.enum_fields.get(&mod_id).and_then(|m| m.get(name)))
+    }
+
+    fn lookup_entry_unqualified_fallback(&self, name: &str) -> Option<&LocalItemEntry<'a>> {
+        let clean = strip_raw_ident_str(name);
+        if let Some(root) = self.lookup_entry_in_mod(ModId::ROOT, clean) {
+            return Some(root);
+        }
+        self.struct_fields
+            .values()
+            .chain(self.enum_fields.values())
+            .filter_map(|m| m.get(clean))
+            .min_by_key(|e| e.id)
+    }
+
     /// يتحقق مما إذا كان النوع المحلي يشتق `#[derive(ZeroizeOnDrop)]`.
     #[must_use]
     pub fn has_derive_zeroize_on_drop(&self, name: &str) -> bool {
-        let key = strip_raw_ident_str(name);
-        self.struct_fields
-            .get(key)
+        self.lookup_entry_unqualified_fallback(name)
             .is_some_and(|e| e.derives_zeroize)
-            || self.enum_fields.get(key).is_some_and(|e| e.derives_zeroize)
     }
 
-    /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد.
+    /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد (مع تفضيل النطاق الجذري أولًا).
     #[must_use]
     pub fn local_item_fields(&self, name: &str) -> Option<&[Cow<'a, Type>]> {
         self.local_item_fields_with_mod(name)
@@ -101,11 +117,42 @@ impl<'a> LocalTypeResolver<'a> {
     /// يعيد المعرّف الفريد ومسار الوحدة المُعرِّفة وحقول بنية أو تعداد محلي بالاسم إن وُجد.
     #[must_use]
     pub fn local_item_fields_with_id_and_mod(&self, name: &str) -> Option<LocalItemFields<'_, 'a>> {
-        let key = strip_raw_ident_str(name);
-        self.struct_fields
-            .get(key)
-            .or_else(|| self.enum_fields.get(key))
+        self.lookup_entry_unqualified_fallback(name)
             .map(|e| (e.id, self.mods.path_of(e.mod_id), e.fields.as_slice()))
+    }
+
+    /// يبحث عن بنية أو تعداد محلي بوعي كامل بالنطاق المعجمي (`mod_path`) والمسار المؤهَّل
+    /// (`crate::`, `super::`, `self::`, أو مسار نسبي مثل `inner::Foo`).
+    #[must_use]
+    pub fn lookup_local_item_in_scope(
+        &self,
+        path: &syn::Path,
+        mod_path: &[String],
+    ) -> Option<LocalItemFields<'_, 'a>> {
+        let last = path.segments.last()?;
+        with_stripped_ident(&last.ident, |name| {
+            if path.segments.len() == 1 && path.leading_colon.is_none() {
+                let mut cur = Some(self.mods.deepest_mod_for_path(mod_path));
+                while let Some(mid) = cur {
+                    if let Some(entry) = self.lookup_entry_in_mod(mid, name) {
+                        return Some((
+                            entry.id,
+                            self.mods.path_of(entry.mod_id),
+                            entry.fields.as_slice(),
+                        ));
+                    }
+                    cur = self.mods.parent_of(mid);
+                }
+                return None;
+            }
+            let target_mod = self.mods.resolve_path_prefix(path, mod_path)?;
+            let entry = self.lookup_entry_in_mod(target_mod, name)?;
+            Some((
+                entry.id,
+                self.mods.path_of(entry.mod_id),
+                entry.fields.as_slice(),
+            ))
+        })
     }
 
     /// يفكّ سلسلة أسماء مستعارة محلية غير معامَلة (`type A = B;`) بأمان مع كشف الدورات.
@@ -333,11 +380,7 @@ impl<'a> LocalTypeResolver<'a> {
         visiting: &mut HashSet<usize>,
         predicate: &mut impl FnMut(&Type, &mut HashSet<usize>) -> bool,
     ) -> Option<bool> {
-        let key = strip_raw_ident_str(name);
-        let entry = self
-            .struct_fields
-            .get(key)
-            .or_else(|| self.enum_fields.get(key))?;
+        let entry = self.lookup_entry_unqualified_fallback(name)?;
         if !visiting.insert(entry.id) {
             return Some(false);
         }

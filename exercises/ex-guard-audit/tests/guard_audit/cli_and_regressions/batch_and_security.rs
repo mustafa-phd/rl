@@ -288,14 +288,14 @@ mod tests {
 
 fn test_cyclic_typestate_alias_termination() {
     let cyclic_alias_src = r#"
-use crate::b as a;
-use crate::c as b;
-use crate::a as c;
-use core::marker::PhantomData as Pd1;
-use Pd1 as Pd2;
-use Pd2 as Pd1;
-
 mod m {
+    use crate::b as a;
+    use crate::c as b;
+    use crate::a as c;
+    use core::marker::PhantomData as Pd1;
+    use Pd1 as Pd2;
+    use Pd2 as Pd1;
+
     pub struct CyclicMachine<S> {
         _marker: Pd2<S>,
     }

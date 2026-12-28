@@ -86,11 +86,9 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
+                    let mod_map = self.struct_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
-                        || self
-                            .struct_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
+                        || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
                     let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
@@ -99,18 +97,16 @@ impl<'a> LocalTypeResolver<'a> {
                         fields,
                     };
                     if local_fn_scope {
-                        self.struct_fields.entry(name).or_insert(entry);
+                        mod_map.entry(name).or_insert(entry);
                     } else {
-                        self.struct_fields.insert(name, entry);
+                        mod_map.insert(name, entry);
                     }
                 }
                 Item::Enum(en) if !pub_aliases_only => {
                     let name = strip_raw_ident(&en.ident);
+                    let mod_map = self.enum_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
-                        || self
-                            .enum_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
+                        || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
                     let fields = en
                         .variants
                         .iter()
@@ -123,9 +119,9 @@ impl<'a> LocalTypeResolver<'a> {
                         fields,
                     };
                     if local_fn_scope {
-                        self.enum_fields.entry(name).or_insert(entry);
+                        mod_map.entry(name).or_insert(entry);
                     } else {
-                        self.enum_fields.insert(name, entry);
+                        mod_map.insert(name, entry);
                     }
                 }
                 Item::Mod(m) => {
@@ -332,11 +328,9 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
+                    let mod_map = self.struct_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
-                        || self
-                            .struct_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
+                        || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
                     let fields = st.fields.into_iter().map(|f| Cow::Owned(f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
@@ -345,18 +339,16 @@ impl<'a> LocalTypeResolver<'a> {
                         fields,
                     };
                     if local_fn_scope {
-                        self.struct_fields.entry(name).or_insert(entry);
+                        mod_map.entry(name).or_insert(entry);
                     } else {
-                        self.struct_fields.insert(name, entry);
+                        mod_map.insert(name, entry);
                     }
                 }
                 Item::Enum(en) if !pub_aliases_only => {
                     let name = strip_raw_ident(&en.ident);
+                    let mod_map = self.enum_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
-                        || self
-                            .enum_fields
-                            .get(&name)
-                            .is_some_and(|e| e.derives_zeroize);
+                        || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
                     let fields = en
                         .variants
                         .into_iter()
@@ -369,9 +361,9 @@ impl<'a> LocalTypeResolver<'a> {
                         fields,
                     };
                     if local_fn_scope {
-                        self.enum_fields.entry(name).or_insert(entry);
+                        mod_map.entry(name).or_insert(entry);
                     } else {
-                        self.enum_fields.insert(name, entry);
+                        mod_map.insert(name, entry);
                     }
                 }
                 Item::Mod(m) => {

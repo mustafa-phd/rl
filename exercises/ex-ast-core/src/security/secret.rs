@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use syn::{GenericArgument, PathArguments, Type, TypeParamBound};
+use syn::{GenericArgument, PathArguments, ReturnType, Type, TypeParamBound};
 
 use crate::ast::alias_resolves_to;
 use crate::shared::{
@@ -127,11 +127,8 @@ impl<'a> SecretTypeClassifier<'a> {
         let TypeParamBound::Trait(tb) = bound else {
             return false;
         };
-        tb.path.segments.iter().any(|seg| {
-            let PathArguments::AngleBracketed(ab) = &seg.arguments else {
-                return false;
-            };
-            ab.args.iter().any(|arg| match arg {
+        tb.path.segments.iter().any(|seg| match &seg.arguments {
+            PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
                 GenericArgument::Type(inner) => {
                     self.check_raw_secret(inner, aliases, mod_path, visited)
                 }
@@ -143,7 +140,18 @@ impl<'a> SecretTypeClassifier<'a> {
                     .iter()
                     .any(|b| self.bound_contains_raw_secret(b, aliases, mod_path, visited)),
                 _ => false,
-            })
+            }),
+            PathArguments::Parenthesized(p) => {
+                p.inputs
+                    .iter()
+                    .any(|i| self.check_raw_secret(i, aliases, mod_path, visited))
+                    || matches!(
+                        &p.output,
+                        ReturnType::Type(_, ret)
+                            if self.check_raw_secret(ret, aliases, mod_path, visited)
+                    )
+            }
+            PathArguments::None => false,
         })
     }
 
@@ -168,6 +176,7 @@ impl<'a> SecretTypeClassifier<'a> {
         }
         match inner {
             Type::Reference(r) => self.check_raw_secret(&r.elem, aliases, mod_path, visited),
+            Type::Ptr(p) => self.check_raw_secret(&p.elem, aliases, mod_path, visited),
             Type::Array(arr) => {
                 self.type_is_u8(&arr.elem, aliases, mod_path, visited)
                     || self.check_raw_secret(&arr.elem, aliases, mod_path, visited)
@@ -180,6 +189,16 @@ impl<'a> SecretTypeClassifier<'a> {
                 .elems
                 .iter()
                 .any(|e| self.check_raw_secret(e, aliases, mod_path, visited)),
+            Type::BareFn(bf) => {
+                bf.inputs
+                    .iter()
+                    .any(|a| self.check_raw_secret(&a.ty, aliases, mod_path, visited))
+                    || matches!(
+                        &bf.output,
+                        ReturnType::Type(_, ret)
+                            if self.check_raw_secret(ret, aliases, mod_path, visited)
+                    )
+            }
             Type::ImplTrait(it) => it
                 .bounds
                 .iter()
@@ -216,13 +235,13 @@ impl<'a> SecretTypeClassifier<'a> {
             }
             // Check local struct/enum definitions BEFORE trusting safe wrapper names so a shadowed
             // local `pub struct Secret(pub String)` is inspected instead of blindly exempted.
-            if let Some((item_id, _, fields)) =
-                self.resolver.local_item_fields_with_id_and_mod(ident)
+            if let Some((item_id, item_mod, fields)) =
+                self.resolver.lookup_local_item_in_scope(&tp.path, mod_path)
             {
                 if visited.items.insert(item_id) {
                     let hit = fields
                         .iter()
-                        .any(|f| self.check_raw_secret(f.as_ref(), aliases, mod_path, visited));
+                        .any(|f| self.check_raw_secret(f.as_ref(), aliases, item_mod, visited));
                     visited.items.remove(&item_id);
                     if hit {
                         return true;
@@ -256,13 +275,27 @@ impl<'a> SecretTypeClassifier<'a> {
                         })
                 );
             }
-            if let PathArguments::AngleBracketed(ab) = &last.arguments
-                && ab
-                    .args
-                    .iter()
-                    .any(|arg| self.check_secret_arg(arg, false, aliases, mod_path, visited))
-            {
-                return true;
+            match &last.arguments {
+                PathArguments::AngleBracketed(ab)
+                    if ab.args.iter().any(|arg| {
+                        self.check_secret_arg(arg, false, aliases, mod_path, visited)
+                    }) =>
+                {
+                    return true;
+                }
+                PathArguments::Parenthesized(p)
+                    if p.inputs
+                        .iter()
+                        .any(|i| self.check_raw_secret(i, aliases, mod_path, visited))
+                        || matches!(
+                            &p.output,
+                            ReturnType::Type(_, ret)
+                                if self.check_raw_secret(ret, aliases, mod_path, visited)
+                        ) =>
+                {
+                    return true;
+                }
+                _ => {}
             }
             if TRANSPARENT_SECRET_CONTAINERS
                 .iter()
@@ -329,11 +362,8 @@ impl<'a> SecretTypeClassifier<'a> {
         let TypeParamBound::Trait(tb) = bound else {
             return false;
         };
-        tb.path.segments.iter().any(|seg| {
-            let PathArguments::AngleBracketed(ab) = &seg.arguments else {
-                return false;
-            };
-            ab.args.iter().any(|arg| match arg {
+        tb.path.segments.iter().any(|seg| match &seg.arguments {
+            PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
                 GenericArgument::Type(inner) => {
                     self.check_raw_string(inner, aliases, mod_path, crate_resolver, visiting)
                 }
@@ -344,7 +374,17 @@ impl<'a> SecretTypeClassifier<'a> {
                     self.bound_contains_raw_string(b, aliases, mod_path, crate_resolver, visiting)
                 }),
                 _ => false,
-            })
+            }),
+            PathArguments::Parenthesized(p) => {
+                p.inputs.iter().any(|i| {
+                    self.check_raw_string(i, aliases, mod_path, crate_resolver, visiting)
+                }) || matches!(
+                    &p.output,
+                    ReturnType::Type(_, ret)
+                        if self.check_raw_string(ret, aliases, mod_path, crate_resolver, visiting)
+                )
+            }
+            PathArguments::None => false,
         })
     }
 
@@ -360,6 +400,9 @@ impl<'a> SecretTypeClassifier<'a> {
             Type::Reference(r) => {
                 self.check_raw_string(&r.elem, aliases, mod_path, crate_resolver, visiting)
             }
+            Type::Ptr(p) => {
+                self.check_raw_string(&p.elem, aliases, mod_path, crate_resolver, visiting)
+            }
             Type::Slice(s) => {
                 self.check_raw_string(&s.elem, aliases, mod_path, crate_resolver, visiting)
             }
@@ -370,6 +413,15 @@ impl<'a> SecretTypeClassifier<'a> {
                 .elems
                 .iter()
                 .any(|e| self.check_raw_string(e, aliases, mod_path, crate_resolver, visiting)),
+            Type::BareFn(bf) => {
+                bf.inputs.iter().any(|a| {
+                    self.check_raw_string(&a.ty, aliases, mod_path, crate_resolver, visiting)
+                }) || matches!(
+                    &bf.output,
+                    ReturnType::Type(_, ret)
+                        if self.check_raw_string(ret, aliases, mod_path, crate_resolver, visiting)
+                )
+            }
             Type::ImplTrait(it) => it.bounds.iter().any(|b| {
                 self.bound_contains_raw_string(b, aliases, mod_path, crate_resolver, visiting)
             }),
@@ -410,29 +462,51 @@ impl<'a> SecretTypeClassifier<'a> {
                         return true;
                     }
                 }
-                if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                    return ab.args.iter().any(|arg| match arg {
-                        GenericArgument::Type(t) => {
-                            self.check_raw_string(t, aliases, mod_path, crate_resolver, visiting)
-                        }
-                        GenericArgument::AssocType(at) => self.check_raw_string(
-                            &at.ty,
-                            aliases,
-                            mod_path,
-                            crate_resolver,
-                            visiting,
-                        ),
-                        GenericArgument::Constraint(c) => c.bounds.iter().any(|b| {
-                            self.bound_contains_raw_string(
-                                b,
+                match &last.arguments {
+                    PathArguments::AngleBracketed(ab) => {
+                        return ab.args.iter().any(|arg| match arg {
+                            GenericArgument::Type(t) => self.check_raw_string(
+                                t,
                                 aliases,
                                 mod_path,
                                 crate_resolver,
                                 visiting,
-                            )
-                        }),
-                        _ => false,
-                    });
+                            ),
+                            GenericArgument::AssocType(at) => self.check_raw_string(
+                                &at.ty,
+                                aliases,
+                                mod_path,
+                                crate_resolver,
+                                visiting,
+                            ),
+                            GenericArgument::Constraint(c) => c.bounds.iter().any(|b| {
+                                self.bound_contains_raw_string(
+                                    b,
+                                    aliases,
+                                    mod_path,
+                                    crate_resolver,
+                                    visiting,
+                                )
+                            }),
+                            _ => false,
+                        });
+                    }
+                    PathArguments::Parenthesized(p) => {
+                        return p.inputs.iter().any(|i| {
+                            self.check_raw_string(i, aliases, mod_path, crate_resolver, visiting)
+                        }) || matches!(
+                            &p.output,
+                            ReturnType::Type(_, ret)
+                                if self.check_raw_string(
+                                    ret,
+                                    aliases,
+                                    mod_path,
+                                    crate_resolver,
+                                    visiting,
+                                )
+                        );
+                    }
+                    PathArguments::None => {}
                 }
                 false
             }

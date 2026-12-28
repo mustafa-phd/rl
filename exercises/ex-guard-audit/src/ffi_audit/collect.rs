@@ -1,14 +1,15 @@
-//! جمع عناصر FFI المحلية (البنى والتعدادات والاتحادات والدوال وظلال `catch_unwind`) مع توسيع الماكرو.
+//! جمع عناصر FFI المحلية (البنى والتعدادات والاتحادات والدوال وظلال `catch_unwind`) عبر [`ex_ast_core::index::ExpandedFileIndex`].
 
 use std::borrow::Cow;
 
 use ex_ast_core::ast::cfg::CfgPolarity;
-use ex_ast_core::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
-use ex_ast_core::ast::{attrs_is_false_in_prod, attrs_is_test_only};
+use ex_ast_core::ast::{
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+};
 use ex_ast_core::shared::{ident_eq_raw, strip_raw_ident};
+use syn::Item;
 use syn::spanned::Spanned;
-use syn::{Item, Type};
 
 use super::context::{FileFfiContext, ModId};
 use super::effects;
@@ -24,29 +25,16 @@ const FFI_ENUM_REPRS: &[&str] = &[
 ];
 
 impl<'a> FileFfiContext<'a> {
-    pub(super) fn collect_ffi_items(
-        &mut self,
-        items: &'a [Item],
-        current_mod: ModId,
-        skip_cfg_test: bool,
-    ) {
-        let mut active_macros = Vec::new();
-        self.collect_items_borrowed(items, current_mod, skip_cfg_test, &mut active_macros, 0);
-    }
-
-    fn collect_items_borrowed(
-        &mut self,
-        items: &'a [Item],
-        current_mod: ModId,
-        skip_cfg_test: bool,
-        active_macros: &mut Vec<String>,
-        macro_depth: usize,
-    ) {
-        for item in items {
+    pub(super) fn collect_ffi_items(&mut self, parsed: &'a ParsedSource, skip_cfg_test: bool) {
+        let opts = ItemWalkOptions::default()
+            .with_skip_cfg_test(skip_cfg_test)
+            .with_fn_blocks(false);
+        walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
             let a = ex_ast_core::shared::item_attrs(item);
             if attrs_is_false_in_prod(a) || (skip_cfg_test && attrs_is_test_only(a)) {
-                continue;
+                return;
             }
+            let current_mod = self.intern_mod_path(walk_ctx.mod_path);
             match item {
                 Item::Struct(st) => {
                     let name = strip_raw_ident(&st.ident);
@@ -57,7 +45,7 @@ impl<'a> FileFfiContext<'a> {
                         false,
                         CfgPolarity::MustHoldInProd,
                     );
-                    let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
+                    let fields = st.fields.iter().map(|f| Cow::Owned(f.ty.clone())).collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
                 Item::Enum(en) => {
@@ -72,7 +60,7 @@ impl<'a> FileFfiContext<'a> {
                     let fields = en
                         .variants
                         .iter()
-                        .flat_map(|v| v.fields.iter().map(|f| Cow::Borrowed(&f.ty)))
+                        .flat_map(|v| v.fields.iter().map(|f| Cow::Owned(f.ty.clone())))
                         .collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
@@ -89,158 +77,16 @@ impl<'a> FileFfiContext<'a> {
                         .fields
                         .named
                         .iter()
-                        .map(|f| Cow::Borrowed(&f.ty))
+                        .map(|f| Cow::Owned(f.ty.clone()))
                         .collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
                 Item::Mod(m) => {
-                    let mn = self.record_mod_shadow(current_mod, &m.ident);
-                    if let Some((_, sub)) = &m.content {
-                        let child_mod = self.intern_child_mod(current_mod, mn);
-                        self.collect_items_borrowed(
-                            sub,
-                            child_mod,
-                            skip_cfg_test,
-                            active_macros,
-                            macro_depth,
-                        );
-                    }
-                }
-                Item::Macro(im) => {
-                    self.collect_macro_ffi_items(
-                        &im.mac,
-                        current_mod,
-                        skip_cfg_test,
-                        active_macros,
-                        macro_depth,
-                    );
+                    let _ = self.record_mod_shadow(current_mod, &m.ident);
                 }
                 other => self.collect_non_type_item(other, current_mod),
             }
-        }
-    }
-
-    fn collect_items_owned(
-        &mut self,
-        items: Vec<Item>,
-        current_mod: ModId,
-        skip_cfg_test: bool,
-        active_macros: &mut Vec<String>,
-        macro_depth: usize,
-    ) {
-        for item in items {
-            let a = ex_ast_core::shared::item_attrs(&item);
-            if attrs_is_false_in_prod(a) || (skip_cfg_test && attrs_is_test_only(a)) {
-                continue;
-            }
-            match item {
-                Item::Struct(st) => {
-                    let name = strip_raw_ident(&st.ident);
-                    let repr_ok = attrs_match(
-                        &st.attrs,
-                        "repr",
-                        &["C", "transparent"],
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields = st.fields.into_iter().map(|f| Cow::Owned(f.ty)).collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Enum(en) => {
-                    let name = strip_raw_ident(&en.ident);
-                    let repr_ok = attrs_match(
-                        &en.attrs,
-                        "repr",
-                        FFI_ENUM_REPRS,
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields = en
-                        .variants
-                        .into_iter()
-                        .flat_map(|v| v.fields.into_iter().map(|f| Cow::Owned(f.ty)))
-                        .collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Union(un) => {
-                    let name = strip_raw_ident(&un.ident);
-                    let repr_ok = attrs_match(
-                        &un.attrs,
-                        "repr",
-                        &["C", "transparent"],
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields: Vec<Cow<'a, Type>> = un
-                        .fields
-                        .named
-                        .into_iter()
-                        .map(|f| Cow::Owned(f.ty))
-                        .collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Mod(m) => {
-                    let mn = self.record_mod_shadow(current_mod, &m.ident);
-                    if let Some((_, sub)) = m.content {
-                        let child_mod = self.intern_child_mod(current_mod, mn);
-                        self.collect_items_owned(
-                            sub,
-                            child_mod,
-                            skip_cfg_test,
-                            active_macros,
-                            macro_depth,
-                        );
-                    }
-                }
-                Item::Macro(im) => {
-                    self.collect_macro_ffi_items(
-                        &im.mac,
-                        current_mod,
-                        skip_cfg_test,
-                        active_macros,
-                        macro_depth,
-                    );
-                }
-                other => self.collect_non_type_item(&other, current_mod),
-            }
-        }
-    }
-
-    fn collect_macro_ffi_items(
-        &mut self,
-        mac: &syn::Macro,
-        current_mod: ModId,
-        skip_cfg_test: bool,
-        active_macros: &mut Vec<String>,
-        macro_depth: usize,
-    ) {
-        if mac.path.is_ident("macro_rules") || macro_depth >= MAX_MACRO_RECURSION_DEPTH {
-            return;
-        }
-        let Some(parsed) = self.parsed else {
-            return;
-        };
-        let Some(last) = mac.path.segments.last() else {
-            return;
-        };
-        let macro_index = parsed.macro_index();
-        let macro_name = strip_raw_ident(&last.ident);
-        if !macro_index.contains(&macro_name) || active_macros.iter().any(|s| s == &macro_name) {
-            return;
-        }
-        active_macros.push(macro_name);
-        for stream in macro_index.expand_invocation_streams(mac) {
-            if let Ok(file) = syn::parse2::<syn::File>(stream) {
-                self.collect_items_owned(
-                    file.items,
-                    current_mod,
-                    skip_cfg_test,
-                    active_macros,
-                    macro_depth + 1,
-                );
-            }
-        }
-        active_macros.pop();
+        });
     }
 
     fn record_mod_shadow(&mut self, current_mod: ModId, ident: &syn::Ident) -> String {

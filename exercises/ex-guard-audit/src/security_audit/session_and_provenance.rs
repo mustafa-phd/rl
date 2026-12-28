@@ -415,10 +415,10 @@ pub fn audit_newtype_privacy(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
 #[must_use]
 pub fn audit_newtype_privacy_with_cfg(
     parsed: &ParsedSource,
-    _skip_cfg_test: bool,
+    skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(true);
+    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {
         let Item::Struct(st) = item else {
             return;

@@ -8,26 +8,29 @@ use syn::{ImplItem, Item, TraitItem, UseTree};
 
 use super::builder_expand::make_mod_child_scope;
 use super::{BlockOwner, ExpandedItemEntry, ItemRef, ScopeMeta, UseAliasTable};
+use crate::ast::ParsedSource;
 use crate::ast::cfg::attrs_is_test_only;
 use crate::ast::item_walker_helpers::{extract_path_attr, item_is_cfg_test};
 
 pub(super) const MAX_TOTAL_EXPANDED_FILES: usize = 128;
 
-pub(super) struct IndexBuilder {
+pub(super) struct IndexBuilder<'src> {
+    pub(super) parsed: &'src ParsedSource,
     pub(super) skip_cfg_test: bool,
     pub(super) crate_root: Option<PathBuf>,
     pub(super) active_files: HashSet<Rc<Path>>,
+    pub(super) active_macros: Vec<String>,
     pub(super) expanded_file_count: usize,
     pub(super) next_scope_id: usize,
     pub(super) mod_dir_stack: Vec<String>,
     pub(super) entries: Vec<ExpandedItemEntry>,
-    pub(super) owned_items: Vec<Item>,
+    pub(super) owned_slices: Vec<Rc<[Item]>>,
     pub(super) alias_tables: Vec<UseAliasTable>,
     pub(super) mod_paths: Vec<Vec<String>>,
     pub(super) files: Vec<PathBuf>,
 }
 
-impl IndexBuilder {
+impl IndexBuilder<'_> {
     pub(super) fn alloc_scope_id(&mut self) -> usize {
         let id = self.next_scope_id;
         self.next_scope_id += 1;
@@ -152,22 +155,25 @@ impl IndexBuilder {
     ) {
         let alias_idx = self.extend_aliases(parent_alias_idx, items.iter());
         let mod_path_idx = self.intern_mod_path();
-        let start = self.owned_items.len();
-        self.owned_items.extend(items);
-        let end = self.owned_items.len();
-        for owned_idx in start..end {
-            if self.skip_cfg_test && item_is_cfg_test(&self.owned_items[owned_idx]) {
+        let slab: Rc<[Item]> = Rc::from(items);
+        let slab_idx = self.owned_slices.len();
+        self.owned_slices.push(Rc::clone(&slab));
+        for (idx, item) in slab.iter().enumerate() {
+            if self.skip_cfg_test && item_is_cfg_test(item) {
                 continue;
             }
             let entry_idx = self.push_entry(
-                ItemRef::Owned(owned_idx),
+                ItemRef::Owned {
+                    slab: slab_idx,
+                    idx,
+                },
                 scope,
                 file_idx,
                 mod_path_idx,
                 alias_idx,
             );
-            self.descend_into_owned_item(
-                owned_idx,
+            self.descend_into_item(
+                item,
                 entry_idx,
                 scope,
                 file_idx,
@@ -224,7 +230,7 @@ impl IndexBuilder {
                         entry_idx,
                         child_scope,
                         file_idx,
-                        alias_idx,
+                        0,
                         macro_depth,
                         file_depth,
                     );
@@ -235,7 +241,7 @@ impl IndexBuilder {
                         true,
                         child_scope,
                         file_idx,
-                        alias_idx,
+                        0,
                         macro_depth,
                         file_depth,
                     );
@@ -251,6 +257,12 @@ impl IndexBuilder {
                     file_depth,
                 );
             }
+            Item::Const(c) => {
+                self.walk_expr_items(&c.expr, scope, file_idx, alias_idx, macro_depth, file_depth);
+            }
+            Item::Static(s) => {
+                self.walk_expr_items(&s.expr, scope, file_idx, alias_idx, macro_depth, file_depth);
+            }
             Item::Fn(f) => {
                 self.walk_block_items(
                     &f.block,
@@ -265,34 +277,15 @@ impl IndexBuilder {
             }
             Item::Impl(imp) => {
                 for (ii_idx, ii) in imp.items.iter().enumerate() {
-                    if let ImplItem::Fn(m) = ii {
-                        if self.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                            continue;
-                        }
-                        self.walk_block_items(
-                            &m.block,
-                            entry_idx,
-                            BlockOwner::ImplFn(ii_idx),
-                            scope,
-                            file_idx,
-                            alias_idx,
-                            macro_depth,
-                            file_depth,
-                        );
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for (ti_idx, ti) in tr.items.iter().enumerate() {
-                    if let TraitItem::Fn(m) = ti {
-                        if self.skip_cfg_test && attrs_is_test_only(&m.attrs) {
-                            continue;
-                        }
-                        if let Some(blk) = &m.default {
+                    match ii {
+                        ImplItem::Fn(m) => {
+                            if self.skip_cfg_test && attrs_is_test_only(&m.attrs) {
+                                continue;
+                            }
                             self.walk_block_items(
-                                blk,
+                                &m.block,
                                 entry_idx,
-                                BlockOwner::TraitFn(ti_idx),
+                                BlockOwner::ImplFn(ii_idx),
                                 scope,
                                 file_idx,
                                 alias_idx,
@@ -300,6 +293,59 @@ impl IndexBuilder {
                                 file_depth,
                             );
                         }
+                        ImplItem::Const(c) => {
+                            if self.skip_cfg_test && attrs_is_test_only(&c.attrs) {
+                                continue;
+                            }
+                            self.walk_expr_items(
+                                &c.expr,
+                                scope,
+                                file_idx,
+                                alias_idx,
+                                macro_depth,
+                                file_depth,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for (ti_idx, ti) in tr.items.iter().enumerate() {
+                    match ti {
+                        TraitItem::Fn(m) => {
+                            if self.skip_cfg_test && attrs_is_test_only(&m.attrs) {
+                                continue;
+                            }
+                            if let Some(blk) = &m.default {
+                                self.walk_block_items(
+                                    blk,
+                                    entry_idx,
+                                    BlockOwner::TraitFn(ti_idx),
+                                    scope,
+                                    file_idx,
+                                    alias_idx,
+                                    macro_depth,
+                                    file_depth,
+                                );
+                            }
+                        }
+                        TraitItem::Const(c) => {
+                            if self.skip_cfg_test && attrs_is_test_only(&c.attrs) {
+                                continue;
+                            }
+                            if let Some((_, expr)) = &c.default {
+                                self.walk_expr_items(
+                                    expr,
+                                    scope,
+                                    file_idx,
+                                    alias_idx,
+                                    macro_depth,
+                                    file_depth,
+                                );
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
