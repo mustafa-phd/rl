@@ -358,9 +358,11 @@
 - RFC 9111 (HTTP Caching) — https://datatracker.ietf.org/doc/html/rfc9111
 - RFC 5861 (HTTP Cache-Control Extensions for Stale Content) — https://datatracker.ietf.org/doc/html/rfc5861
 - RFC 9293 (Transmission Control Protocol — TCP) — https://datatracker.ietf.org/doc/html/rfc9293
+- RFC 9438 (CUBIC for Fast Long-Distance Networks) — https://datatracker.ietf.org/doc/html/rfc9438
 - RFC 768 (User Datagram Protocol — UDP) — https://datatracker.ietf.org/doc/html/rfc768
 - RFC 8470 (Using Early Data in HTTP — 0-RTT) — https://datatracker.ietf.org/doc/html/rfc8470
 - RFC 7239 (Forwarded HTTP Extension) — https://datatracker.ietf.org/doc/html/rfc7239
+- RFC 6066 (Transport Layer Security (TLS) Extensions: Extension Definitions — SNI) — https://datatracker.ietf.org/doc/html/rfc6066
 - RFC 4303 (IP Encapsulating Security Payload — IPsec ESP) — https://datatracker.ietf.org/doc/html/rfc4303
 - RFC 7296 (Internet Key Exchange Protocol Version 2 — IKEv2) — https://datatracker.ietf.org/doc/html/rfc7296
 - RFC 9298 (Proxying UDP in HTTP — MASQUE) — https://datatracker.ietf.org/doc/html/rfc9298
