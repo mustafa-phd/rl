@@ -127,25 +127,27 @@ pub fn multi_stmt_closure() -> u32 {
 }
 
 #[test]
-fn rule_d_rejects_multi_mut_tuple_initializers() {
+fn rule_d_rejects_tuple_literal_packing_regardless_of_mut_count() {
     let cases = [
+        r#"
+pub fn tuple_lit_immutable() -> i32 {
+    let (a, b) = (1, 2);
+    a + b
+}
+"#,
+        r#"
+pub fn tuple_lit_single_mut() -> i32 {
+    let (mut a, b) = (0, 2);
+    a += b;
+    a
+}
+"#,
         r#"
 pub fn tuple_lit_muts() -> i32 {
     let (mut a, mut b) = (0, 0);
     a += 1;
     b += 2;
     a + b
-}
-"#,
-        r#"
-pub fn tuple_call_muts() -> i32 {
-    let (mut x, mut y) = make_pair();
-    x += 1;
-    y += 1;
-    x + y
-}
-fn make_pair() -> (i32, i32) {
-    (1, 2)
 }
 "#,
         r#"
@@ -156,6 +158,12 @@ pub fn tuple_three_with_two_muts() -> i32 {
     a + c
 }
 "#,
+        r#"
+pub fn tuple_typed_lit() -> i32 {
+    let (a, b): (i32, i32) = (1, 2);
+    a + b
+}
+"#,
     ];
 
     for (idx, src) in cases.iter().enumerate() {
@@ -164,8 +172,95 @@ pub fn tuple_three_with_two_muts() -> i32 {
         assert!(
             findings
                 .iter()
-                .any(|f| f.kind == "anti_golfing_multi_mut_tuple"),
-            "case {idx} must trigger anti_golfing_multi_mut_tuple, got: {findings:?}"
+                .any(|f| f.kind == "anti_golfing_tuple_literal_packing"),
+            "case {idx} must trigger anti_golfing_tuple_literal_packing, got: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn hardened_rules_reject_single_arm_match_while_mutating_if_and_chained_assert() {
+    let cases: [(&str, &str); 9] = [
+        (
+            "anti_golfing_single_line_match",
+            r#"
+pub fn single_arm_match_hack(pin: &mut Vec<bool>) {
+    match pin { p => assert!(p.is_empty()) }
+}
+"#,
+        ),
+        (
+            "anti_golfing_single_line_while",
+            r#"
+pub fn single_line_while_spin(flag: &std::sync::atomic::AtomicBool) {
+    while flag.load(std::sync::atomic::Ordering::Relaxed) { std::hint::spin_loop(); }
+}
+"#,
+        ),
+        (
+            "anti_golfing_compressed_if_else",
+            r#"
+pub fn single_line_mutating_if_semi(s: &[u32], idx: usize, best: &mut u32) {
+    if s[idx] > *best { *best = s[idx]; }
+}
+"#,
+        ),
+        (
+            "anti_golfing_compressed_if_else",
+            r#"
+pub fn single_line_mutating_if_no_semi(cond: bool, count: &mut u32) {
+    if cond { *count += 1 }
+}
+"#,
+        ),
+        (
+            "anti_golfing_compressed_if_else",
+            r#"
+pub fn single_line_side_effect_if(cond: bool, v: &mut Vec<u32>) {
+    if cond { v.push(1) }
+}
+"#,
+        ),
+        (
+            "anti_golfing_compressed_if_else",
+            r#"
+pub fn single_line_mutating_if_else(cond: bool, x: &mut u32) {
+    if cond { *x = 1 } else { *x = 2 }
+}
+"#,
+        ),
+        (
+            "anti_golfing_chained_assert",
+            r#"
+pub fn chained_assert_three(a: bool, b: bool, c: bool) {
+    assert!(!a && b && c);
+}
+"#,
+        ),
+        (
+            "anti_golfing_chained_assert",
+            r#"
+pub fn chained_debug_assert_with_msg(a: bool, b: bool, c: bool) {
+    debug_assert!(a && b && c, "all three must hold");
+}
+"#,
+        ),
+        (
+            "anti_golfing_chained_assert",
+            r#"
+pub fn chained_assert_parenthesized(a: bool, b: bool, c: bool) {
+    assert!((a && b) && c);
+}
+"#,
+        ),
+    ];
+
+    for (idx, (expected_kind, src)) in cases.iter().enumerate() {
+        let parsed = ParsedSource::parse(src).expect("parse");
+        let findings = audit_anti_golfing(&parsed);
+        assert!(
+            findings.iter().any(|f| f.kind == *expected_kind),
+            "case {idx} must trigger {expected_kind}, got: {findings:?}"
         );
     }
 }
@@ -187,14 +282,35 @@ pub fn idiomatic_all(
     };
     let valid_port = (port >= 1024).then_some(port).ok_or("bad port")?;
     let maybe_val = cond.then_some(42u32);
-    let (tx, rx) = channel();
-    let (mut sender, receiver) = channel();
-    sender += tx + rx + receiver;
+    let (tx, rx) = mpsc_channel();
+    let (mut sender, mut receiver) = mpsc_channel();
+    let (left, right) = items.split_at(items.len() / 2);
+    let (sum, overflow) = tx.overflowing_add(rx);
+    sender += sum + u32::from(overflow) + left.len() as u32 + right.len() as u32;
+    receiver += 1;
 
-    let mut total = base + u32::from(valid_port) + maybe_val.unwrap_or(0) + sender;
-    for item in items {
-        total += *item;
+    let mut total = base + u32::from(valid_port) + maybe_val.unwrap_or(0) + sender + receiver;
+    let choice = if cond { 1 } else { 2 };
+    total += choice;
+    if total > 10 {
+        total -= 1;
     }
+    let matched = match total {
+        v => v + 1,
+    };
+    total = matched;
+    for item in items {
+        let valid = if *item == 0 { continue } else { *item };
+        total += valid;
+    }
+    while total > 100 {
+        total -= 10;
+    }
+    assert!(cond && port >= 1024);
+    debug_assert!(cond && port >= 1024, "a && b && c");
+    assert!(
+        cond && port >= 1024 && total > 0
+    );
 
     let inc = |x: u32| x + 1;
     let blk_expr = |x: u32| { x + 2 };
@@ -206,7 +322,7 @@ pub fn idiomatic_all(
     Ok(inc(total) + blk_expr(1) + multiline_closure(2))
 }
 
-fn channel() -> (u32, u32) {
+fn mpsc_channel() -> (u32, u32) {
     (1, 2)
 }
 "#;
@@ -239,7 +355,7 @@ pub fn all_new_violations(cond: bool, items: &[u32]) -> Result<u32, &'static str
         "anti_golfing_then_some_guard",
         "anti_golfing_single_line_for",
         "anti_golfing_semicolon_closure",
-        "anti_golfing_multi_mut_tuple",
+        "anti_golfing_tuple_literal_packing",
     ] {
         assert!(
             kinds.contains(expected),

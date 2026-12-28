@@ -18,17 +18,30 @@ pub(super) fn stmt_has_semicolon_or_non_expr(stmt: &Stmt) -> bool {
     }
 }
 
+fn expr_is_statement_like(expr: &Expr) -> bool {
+    matches!(
+        unwrap_expr_parens_groups(expr),
+        Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_)
+    ) || expr_is_assign_or_compound(expr)
+}
+
+fn stmt_is_compressed_if_body(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Local(_) | Stmt::Item(_) | Stmt::Macro(_) => true,
+        Stmt::Expr(expr, semi) => semi.is_some() || expr_is_statement_like(expr),
+    }
+}
+
 pub(super) fn branch_is_compressed_if_else(block: &Block) -> bool {
-    block.stmts.len() >= 2
-        || block
-            .stmts
-            .first()
-            .is_some_and(stmt_has_semicolon_or_non_expr)
+    block.stmts.len() >= 2 || block.stmts.first().is_some_and(stmt_is_compressed_if_body)
 }
 
 pub(super) fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
     if !is_single_line(ei.span()) {
         return false;
+    }
+    if ei.else_branch.is_none() {
+        return !ei.then_branch.stmts.is_empty();
     }
     if branch_is_compressed_if_else(&ei.then_branch) {
         return true;
@@ -259,6 +272,11 @@ pub(super) fn is_single_line_for_loop(ef: &syn::ExprForLoop) -> bool {
     is_single_line(ef.span())
 }
 
+/// Single-line `while ... { ... }` loop whose header and body sit on the same line.
+pub(super) fn is_single_line_while_loop(ew: &syn::ExprWhile) -> bool {
+    is_single_line(ew.span())
+}
+
 /// Rule C2: closure with a single-line block body containing a semicolon or multiple statements.
 pub(super) fn is_semicolon_packed_closure(ec: &syn::ExprClosure) -> Option<usize> {
     let Expr::Block(eb) = unwrap_expr_parens_groups(&ec.body) else {
@@ -272,32 +290,46 @@ pub(super) fn is_semicolon_packed_closure(ec: &syn::ExprClosure) -> Option<usize
     has_semi_or_multi.then(|| eb.block.brace_token.span.open().start().line)
 }
 
-fn count_mut_bindings(pat: &Pat) -> usize {
-    match pat {
-        Pat::Ident(pi) => {
-            usize::from(pi.mutability.is_some())
-                + pi.subpat
-                    .as_ref()
-                    .map_or(0, |(_, sub)| count_mut_bindings(sub))
-        }
-        Pat::Tuple(pt) => pt.elems.iter().map(count_mut_bindings).sum(),
-        Pat::TupleStruct(pts) => pts.elems.iter().map(count_mut_bindings).sum(),
-        Pat::Struct(ps) => ps.fields.iter().map(|f| count_mut_bindings(&f.pat)).sum(),
-        Pat::Slice(ps) => ps.elems.iter().map(count_mut_bindings).sum(),
-        Pat::Paren(p) => count_mut_bindings(&p.pat),
-        Pat::Type(t) => count_mut_bindings(&t.pat),
-        Pat::Reference(r) => count_mut_bindings(&r.pat),
-        _ => 0,
-    }
-}
-
-/// Rule D: `let (mut a, mut b) = ...;` declaring two or more `mut` bindings in a tuple pattern.
-pub(super) fn is_multi_mut_tuple_local(local: &syn::Local) -> bool {
-    if local.init.is_none() {
+/// Rule D: `let (a, b) = (e1, e2);` packing two or more bindings with a tuple literal initializer.
+pub(super) fn is_tuple_literal_packing_local(local: &syn::Local) -> bool {
+    let Some(init) = &local.init else {
         return false;
-    }
+    };
     let Pat::Tuple(pt) = unwrap_pat_wrappers(&local.pat) else {
         return false;
     };
-    pt.elems.iter().map(count_mut_bindings).sum::<usize>() >= 2
+    let Expr::Tuple(et) = unwrap_expr_parens_groups(&init.expr) else {
+        return false;
+    };
+    pt.elems.len() >= 2 && et.elems.len() >= 2
+}
+
+fn count_and_conditions(expr: &Expr) -> usize {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Binary(eb) if matches!(eb.op, syn::BinOp::And(_)) => {
+            count_and_conditions(&eb.left) + count_and_conditions(&eb.right)
+        }
+        _ => 1,
+    }
+}
+
+/// Flags single-line `assert!` / `debug_assert!` combining 3+ independent conditions via `&&`.
+pub(super) fn chained_assert_condition_count(mac: &syn::Macro) -> Option<usize> {
+    let last = mac.path.segments.last()?;
+    if !matches!(
+        strip_raw_ident(&last.ident).as_str(),
+        "assert" | "debug_assert"
+    ) || !is_single_line(mac.span())
+    {
+        return None;
+    }
+    let cond: Expr = mac
+        .parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            let expr: Expr = input.parse()?;
+            let _ = input.parse::<proc_macro2::TokenStream>();
+            Ok(expr)
+        })
+        .ok()?;
+    let count = count_and_conditions(&cond);
+    (count >= 3).then_some(count)
 }

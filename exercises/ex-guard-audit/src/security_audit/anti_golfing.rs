@@ -1,30 +1,28 @@
 //! مدقّق أنماط ضغط الشيفرة (Anti-Golfing AST Hooks — Wave 24B + Wave 28C) عبر `syn` 2 AST وبيانات الأسطر (`Span`):
-//! - `anti_golfing_single_line_match`: تعبير `match` بذراعين أو أكثر على سطر واحد.
+//! - `anti_golfing_single_line_match`: تعبير `match` بذراع واحدة أو أكثر على سطر واحد.
 //! - `anti_golfing_multi_stmt_block`: كتلة أو إغلاق يحتوي على عبارتين أو أكثر على سطر واحد.
-//! - `anti_golfing_compressed_if_else`: تعبير `if`/`else` مضغوط على سطر واحد بفرع متعدد العبارات أو سلسلة `else if` أو فواصل منقوطة.
-//! - `anti_golfing_compressed_impl_trait`: `impl` أو `trait` غير فارغ مضغوط على سطر واحد.
-//! - `anti_golfing_compressed_item`: دالة متعددة العبارات أو `struct` بثلاثة حقول أو `enum` بثلاثة متغيرات على سطر واحد.
-//! - `anti_golfing_tuple_golf`: فهرسة صفّ حرفي `(e1, e2).N` أو وجود إسناد داخل عنصر صفّ.
-//! - `anti_golfing_bool_let_else`: حارس `let true/false = ... else { ... }` على سطر واحد (Rule A).
-//! - `anti_golfing_then_some_guard`: سلسلة حراسة `.then_some(())` أو `(!(...)).then_some(...)` (Rule B).
-//! - `anti_golfing_single_line_for` / `anti_golfing_semicolon_closure`: حلقة `for` على سطر واحد أو إغلاق بكتلة ذات فاصلة منقوطة على سطر واحد (Rule C).
-//! - `anti_golfing_multi_mut_tuple`: تهيئة صفّية تعرّف متغيّرين `mut` أو أكثر في سطر واحد (Rule D).
+//! - `anti_golfing_compressed_if_else`: عبارة `if` أحادية السطر بمحتوى معدِّل أو تعبير `if`/`else` مضغوط.
+//! - `anti_golfing_compressed_impl_trait` / `anti_golfing_compressed_item`: `impl`/`trait`/دالة/`struct`/`enum` مضغوطة.
+//! - `anti_golfing_tuple_golf` / `anti_golfing_tuple_literal_packing`: فهرسة صفّ حرفي أو تكديس `let (a, b) = (e1, e2)`.
+//! - `anti_golfing_bool_let_else` / `anti_golfing_then_some_guard`: حراس التحكم المضغوطة.
+//! - `anti_golfing_single_line_for` / `anti_golfing_single_line_while` / `anti_golfing_semicolon_closure`: حلقات أو إغلاقات أحادية السطر.
+//! - `anti_golfing_chained_assert`: استدعاء `assert!` أو `debug_assert!` يدمج 3 شروط فأكثر عبر `&&` في سطر واحد.
 
+mod event_rules;
 mod predicates;
 
 use std::collections::HashSet;
 
+use event_rules::classify_single_event;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{last_type_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::last_type_ident;
 use predicates::{
-    expr_is_assign_or_compound, find_inline_outer_attr_line, is_compressed_if_else,
-    is_destructuring_tuple_golf, is_multi_mut_tuple_local, is_semicolon_packed_closure,
-    is_single_char_err_call, is_single_char_err_method_call, is_single_line,
-    is_single_line_bool_let_else, is_single_line_for_loop, is_statement_bool_then,
-    is_then_some_guard_chain, item_decl_line_and_name,
+    find_inline_outer_attr_line, is_single_char_err_method_call, is_single_line,
+    is_single_line_bool_let_else, is_single_line_for_loop, is_single_line_while_loop,
+    is_then_some_guard_chain, is_tuple_literal_packing_local, item_decl_line_and_name,
 };
 use syn::spanned::Spanned;
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
@@ -263,16 +261,6 @@ impl AntiGolfingCollector {
 
     fn check_event(&mut self, ev: AstEvent<'_>, item_name: &str) {
         match ev {
-            AstEvent::Stmt(Stmt::Expr(expr, Some(_))) => {
-                if let Some(line) = is_statement_bool_then(expr) {
-                    self.push(
-                        "anti_golfing_then_stmt",
-                        line,
-                        item_name,
-                        "anti-golfing lint: statement-position `bool::then(|| ...);` abuses option combinators for side effects; use an explicit `if` statement instead".to_owned(),
-                    );
-                }
-            }
             AstEvent::Local(local) => {
                 if is_single_line_bool_let_else(local) {
                     self.push(
@@ -282,65 +270,37 @@ impl AntiGolfingCollector {
                         "anti-golfing lint: single-line boolean `let true/false = ... else` guard compresses control flow; use an explicit multi-line `if` statement instead".to_owned(),
                     );
                 }
-                if is_multi_mut_tuple_local(local) {
+                if is_tuple_literal_packing_local(local) {
                     self.push(
-                        "anti_golfing_multi_mut_tuple",
+                        "anti_golfing_tuple_literal_packing",
                         local.let_token.span.start().line,
                         item_name,
-                        "anti-golfing lint: tuple initializer declares multiple `mut` bindings on one line; split into separate `let mut` declarations".to_owned(),
+                        "anti-golfing lint: tuple-literal `let` binding packs multiple declarations on one line; split into separate `let` statements".to_owned(),
                     );
                 }
-            }
-            AstEvent::ExprMatch(m) if m.arms.len() >= 2 && is_single_line(m.span()) => {
-                self.push(
-                    "anti_golfing_single_line_match",
-                    m.match_token.span.start().line,
-                    item_name,
-                    format!(
-                        "anti-golfing lint: `match` expression with {} arms is compressed onto a single line; put each arm on its own line",
-                        m.arms.len()
-                    ),
-                );
             }
             AstEvent::ExprBlock(eb) => self.check_multi_stmt_block(&eb.block, item_name),
             AstEvent::Expr(
                 Expr::Unsafe(syn::ExprUnsafe { block, .. })
                 | Expr::Async(syn::ExprAsync { block, .. })
-                | Expr::Loop(syn::ExprLoop { body: block, .. })
-                | Expr::While(syn::ExprWhile { body: block, .. }),
+                | Expr::Loop(syn::ExprLoop { body: block, .. }),
             ) => self.check_multi_stmt_block(block, item_name),
-            AstEvent::Expr(Expr::ForLoop(ef)) => {
-                if is_single_line_for_loop(ef) {
-                    self.push(
-                        "anti_golfing_single_line_for",
-                        ef.for_token.span.start().line,
-                        item_name,
-                        "anti-golfing lint: `for` loop body is compressed onto a single line; expand the loop body across multiple lines".to_owned(),
-                    );
-                } else {
-                    self.check_multi_stmt_block(&ef.body, item_name);
-                }
-            }
-            AstEvent::ExprClosure(ec) => {
-                if let Some(line) = is_semicolon_packed_closure(ec) {
-                    self.push(
-                        "anti_golfing_semicolon_closure",
-                        line,
-                        item_name,
-                        "anti-golfing lint: closure packs statements/semicolons into a single-line block; expand the closure body across multiple lines".to_owned(),
-                    );
-                }
-            }
-            AstEvent::ExprCall(call) => {
-                if let Some(line) = is_single_char_err_call(call) {
-                    self.push(
-                        "anti_golfing_single_char_error",
-                        line,
-                        item_name,
-                        "anti-golfing lint: single-character string error literal obscures diagnostics; use a descriptive error message or typed error variant".to_owned(),
-                    );
-                }
-            }
+            AstEvent::Expr(Expr::ForLoop(ef)) => self.check_single_line_loop(
+                is_single_line_for_loop(ef),
+                ef.for_token.span.start().line,
+                "anti_golfing_single_line_for",
+                "for",
+                &ef.body,
+                item_name,
+            ),
+            AstEvent::Expr(Expr::While(ew)) => self.check_single_line_loop(
+                is_single_line_while_loop(ew),
+                ew.while_token.span.start().line,
+                "anti_golfing_single_line_while",
+                "while",
+                &ew.body,
+                item_name,
+            ),
             AstEvent::ExprMethodCall(mc) => {
                 if is_then_some_guard_chain(mc) {
                     self.push(
@@ -359,41 +319,34 @@ impl AntiGolfingCollector {
                     );
                 }
             }
-            AstEvent::ExprIf(ei) if is_compressed_if_else(ei) => {
-                self.push(
-                    "anti_golfing_compressed_if_else",
-                    ei.if_token.span.start().line,
-                    item_name,
-                    "anti-golfing lint: `if`/`else` expression with multi-statement or chained branches is compressed onto a single line; format across multiple lines".to_owned(),
-                );
+            other => {
+                if let Some((kind, line, detail)) = classify_single_event(other) {
+                    self.push(kind, line, item_name, detail);
+                }
             }
-            AstEvent::ExprField(ef)
-                if matches!(unwrap_expr_parens_groups(&ef.base), Expr::Tuple(_)) =>
-            {
-                self.push(
-                    "anti_golfing_tuple_golf",
-                    ef.dot_token.span.start().line,
-                    item_name,
-                    "anti-golfing lint: indexing a tuple literal `(e1, e2).N` compresses multiple expressions into a single expression; use separate statements instead".to_owned(),
-                );
-            }
-            AstEvent::ExprAssign(ea) if is_destructuring_tuple_golf(ea) => {
-                self.push(
-                    "anti_golfing_tuple_golf",
-                    ea.eq_token.span.start().line,
-                    item_name,
-                    "anti-golfing lint: destructuring tuple assignment `(_, ...) = (...)` or side-effecting tuple assignment is expression golfing; split into separate statements".to_owned(),
-                );
-            }
-            AstEvent::Expr(Expr::Tuple(t)) if t.elems.iter().any(expr_is_assign_or_compound) => {
-                self.push(
-                    "anti_golfing_tuple_golf",
-                    t.paren_token.span.open().start().line,
-                    item_name,
-                    "anti-golfing lint: assignment inside a tuple expression `(x = ..., ...)` is expression golfing; split into separate statements".to_owned(),
-                );
-            }
-            _ => {}
+        }
+    }
+
+    fn check_single_line_loop(
+        &mut self,
+        single_line: bool,
+        line: usize,
+        kind: &'static str,
+        kw: &str,
+        body: &Block,
+        item_name: &str,
+    ) {
+        if single_line {
+            self.push(
+                kind,
+                line,
+                item_name,
+                format!(
+                    "anti-golfing lint: `{kw}` loop body is compressed onto a single line; expand the loop body across multiple lines"
+                ),
+            );
+        } else {
+            self.check_multi_stmt_block(body, item_name);
         }
     }
 
