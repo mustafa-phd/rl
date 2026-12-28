@@ -23,7 +23,9 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-
 
 ---
 
-## خريطة المسار التدرّجي (22 اختبارًا)
+## خريطة المسار التدرّجي (23 اختبارًا)
+
+يضمّ المختبر **21 اختبار وحدة** في `src/` و**اختبارَي تكامل** (`tests/drills.rs` و`tests/allocation_budgets.rs` للتحقق من انعدام التخصيص على الكومة في الدوال الصفرية النسخ).
 
 ### 1. تمارين سريعة لكل درس (`src/lesson_drills.rs` — 4 اختبارات)
 
@@ -31,7 +33,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-
 
 | الدرس | الدالة | المفهوم المُطبَّق | أمر الاختبار السريع |
 | --- | --- | --- | --- |
-| **1.1** | `lesson_drills::kilobytes_to_bytes` | الأنواع العددية و`checked_mul` | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership lesson_1_1` |
+| **1.1** | `lesson_drills::kilobytes_to_bytes` | الأنواع العددية الصحيحة والتوسيع الآمن (`u32` إلى `u64`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership lesson_1_1` |
 | **1.2** | `lesson_drills::classify_http_status` | التعبيرات و`match` بالنطاقات (`..=`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership lesson_1_2` |
 | **1.3** | `lesson_drills::take_and_count_bytes` | الملكية ونقل `String` دون `.clone()` | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership lesson_1_3` |
 | **1.4** | `lesson_drills::sum_and_double_in_place` | الشرائح المتغيرة `&mut [i32]` وفكّ المرجع `*n` | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership lesson_1_4` |

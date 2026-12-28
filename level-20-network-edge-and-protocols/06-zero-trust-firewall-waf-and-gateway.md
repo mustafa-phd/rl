@@ -250,7 +250,11 @@ println!("sub={sub} unrelated={unrelated}");
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/zero_trust_security.rs`](../exercises/ex-20-network-edge/src/zero_trust_security.rs) للجدار الناري ذي الحالة ودرجة شذوذ `WAF` وبوابة الخروج الآمنة، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs`](../exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs) لفرض تحقق الهوية قبل تمرير الطلب للتطبيق الخاص.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) ووحدة بوابة الخروج [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
+
+- [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) — الجدار الناري ذو الحالة وتقييم شذوذ جدار تطبيقات الويب.
+- [`examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs) — آلة حالة مصافحة TCP الثلاثية الصارمة.
+- [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) — وحدة بوابة الخروج الآمنة.
 
 ---
 
