@@ -65,8 +65,8 @@ fn double_encoding_detected(raw: &str) -> bool {
     raw.as_bytes().windows(3).any(|w| w == b"%25")
 }
 
-let probe = "/files/%252e%252e/etc/passwd";
-let normal = "/files/report%202026.pdf";
+let probe = "/uploads/%252e%252e/config.toml";
+let normal = "/uploads/summary%202026.pdf";
 println!("probe={} normal={}", double_encoding_detected(probe), double_encoding_detected(normal));
 // probe=true normal=false
 ```
@@ -87,18 +87,25 @@ println!("probe={} normal={}", double_encoding_detected(probe), double_encoding_
 **أين ينكسر التشبيه:** يعمل **وسيط الوصول المعتمد على الهوية (`Identity-Aware Proxy — IAP`)** أمام التطبيقات الخاصة ويطلب في كل طلب تأكيدًا تشفيريًا قصير العمر موقّعًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** أو **رمز الويب بصيغة JSON (`JWT`)** أو شهادة **أمان طبقة النقل المتبادل (`mTLS`)** مع فحص **سلامة الجهاز (`Device Posture`)** وتطبيق **أقل امتياز (`Least Privilege`)**.
 
 ```rust
-let sig_valid = true;
-let not_expired = true;
-let disk_encrypted = false;
-let access_granted = sig_valid && not_expired && disk_encrypted;
-println!("access_granted={access_granted}");
-// access_granted=false
+fn is_device_posture_compliant(
+    now_secs: u64,
+    expires_at_secs: u64,
+    disk_encrypted: bool,
+    role: &str,
+) -> bool {
+    now_secs < expires_at_secs && disk_encrypted && role == "ops"
+}
+
+let unencrypted_laptop = is_device_posture_compliant(1_000, 1_300, false, "ops");
+let compliant_laptop = is_device_posture_compliant(1_000, 1_300, true, "ops");
+println!("unencrypted={unencrypted_laptop} compliant={compliant_laptop}");
+// unencrypted=false compliant=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. لا يكفي نجاح التوقيع التشفيري وبقاء التأكيد ضمن مدة صلاحيته القصيرة.
-2. فشل فحص سلامة الجهاز (`disk_encrypted=false`) يوقف الطلب فورًا عند وسيط `Access`.
-3. ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security.rs) تحققًا حقيقيًا بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/) مع فحص الصلاحية والدور وحالة الجهاز.
+**لماذا لا يكفي التوقيع الصالح وحده؟**
+بعد التحقق التشفيري من التوقيع، يجب أن تجتمع بقاء صلاحية الرمز (`now_secs < expires_at_secs`) وسلامة الجهاز (`disk_encrypted`) والدور المخوَّل (`ops`)؛ وسقوط شرط واحد يغلق الباب فورًا.
+
+ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security.rs) التحقق التشفيري وسياسة الجهاز بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/).
 
 ---
 
@@ -111,26 +118,23 @@ println!("access_granted={access_granted}");
 **أين ينكسر التشبيه:** تفرض البوابة سياسات موحّدة على `DNS` و`HTTP` والطبقة الرابعة (`L4`) مع **منع فقدان البيانات (`DLP`)**؛ ويجب عند فحص النطاقات **توحيد حالة الأحرف وإزالة النقطة اللاحقة** في **اسم النطاق المؤهّل بالكامل (`FQDN`)** مع التحقق من حدّ النقطة (`.`) **بصفر تخصيص على الكومة**.
 
 ```rust
-fn matches_zone(host: &str, zone: &str) -> bool {
-    let h = host.trim_end_matches('.');
-    if h.eq_ignore_ascii_case(zone) {
-        return true;
-    }
-    let Some(dot_idx) = h.len().checked_sub(zone.len() + 1) else {
-        return false;
-    };
-    h.as_bytes()[dot_idx] == b'.' && h[dot_idx + 1..].eq_ignore_ascii_case(zone)
+fn is_valid_egress_target(fqdn: &str, port: u16) -> bool {
+    let trimmed = fqdn.trim_end_matches('.');
+    let valid_host = !trimmed.is_empty()
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    valid_host && matches!(port, 443 | 853)
 }
-let upper = matches_zone("API.Corp.Internal.", "corp.internal");
-let lookalike = matches_zone("notcorp.internal", "corp.internal");
-println!("upper={upper} lookalike={lookalike}");
-// upper=true lookalike=false
+
+let https_ok = is_valid_egress_target("API.Corp.Internal.", 443);
+let raw_tcp_denied = is_valid_egress_target("API.Corp.Internal.", 4444);
+println!("https_ok={https_ok} raw_tcp_denied={raw_tcp_denied}");
+// https_ok=true raw_tcp_denied=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُزيل `trim_end_matches('.')` النقطة اللاحقة وتقارن النطاق بـ `eq_ignore_ascii_case` دون أي تخصيص (`format!` أو `to_ascii_lowercase`).
-2. يتحقق فحص `h.as_bytes()[dot_idx] == b'.'` من وجود فاصل نقطة حقيقي قبل اللاحقة، فيُطابق `API.Corp.Internal.` (`true`) ويرفض النطاق المشابه `notcorp.internal` (`false`).
-3. يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
+**لماذا نتحقّق من صيغة `FQDN` والمنفذ بصفر تخصيص؟**
+تُزيل `trim_end_matches('.')` النقطة الجذرية اللاحقة وتفحص المحارف المسموحة وقائمة المنافذ الصادرة (`443` لـ `HTTPS` و`853` لـ `DoT`) مباشرةً على الشريحة الأصلية دون أي `String` جديد، وعند مطابقة النطاقات المحظورة يجب التحقق من فاصل النقطة (`.`) قبل اللاحقة لمنع الحجب الخاطئ.
+
+يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
 
 ### مقارنة سريعة بين طبقات حماية الحافة
 
@@ -182,6 +186,9 @@ let granted = authorize_buggy(true, false);
 assert!(!granted, "لا يجوز منح الوصول بناءً على عنوان LAN وحده دون تحقق تشفيري!");
 ```
 
+**لماذا فشل هذا الكود؟**
+استخدمت الدالة عامل `||` فسمحت بمرور الطلب فور كون مصدره داخل الشبكة المحلية (`is_lan_ip == true`) رغم فشل التحقق التشفيري (`hmac_verified == false`). هذا يكسر المبدأ الجوهري للثقة الصفرية (لا ثقة ضمنية بالموقع الشبكي) ويسمح لأي جهاز مخترق داخل الشبكة بالتحرك أفقيًا دون مصادقة.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -194,22 +201,19 @@ assert!(!granted, "لا يجوز منح الوصول بناءً على عنوا�
 
 ## توقّع النتيجة
 
-ما نتيجة مطابقة النطاق `notevil.example` ضد اللاحقة المحظورة `evil.example` باستخدام فحص حدّ النقطة صفري التخصيص؟
+لدى بوابة `WAF` عتبة حظر قدرها `5` نقاط شذوذ؛ إذا حمل الطلب ترميزًا مضاعفًا (`+3` نقاط) ومحرفًا محظورًا (`+2` نقطتان)، ماذا تطبع الشيفرة التالية؟
 
 ```rust
-let domain = "notevil.example";
-let suffix = "evil.example";
-let blocked = domain.eq_ignore_ascii_case(suffix)
-    || domain.len() > suffix.len()
-        && domain.as_bytes()[domain.len() - suffix.len() - 1] == b'.'
-        && domain[domain.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
+let anomaly_score = 3u32 + 2u32;
+let block_threshold = 5u32;
+let blocked = anomaly_score >= block_threshold;
 println!("blocked={blocked}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `blocked=false`؛ لأن المطابقة تشترط تساوي النطاق تمامًا مع `evil.example` أو سبق اللاحقة بنقطة `.` صريحة، مما يمنع الحجب الخاطئ لنطاقات بريئة تشترك في الأحرف الأخيرة فقط، وذلك بصفر تخصيص على الكومة.
+تطبع `blocked=true`؛ لأن مجموع درجات الشذوذ (`5`) بلغ عتبة الحظر (`>= 5`). تجمع بوابات `WAF` الحديثة درجات الشذوذ بدل الاعتماد على قاعدة واحدة منفردة، مما يقلل الإنذارات الكاذبة للطلبات السليمة ويوقف محاولات التمويه المركّبة فور بلوغ العتبة.
 
 </details>
 

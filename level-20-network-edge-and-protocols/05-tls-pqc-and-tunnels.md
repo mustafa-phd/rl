@@ -113,16 +113,26 @@ println!("v4_mss={} v6_mss={}", tcp_mss_from_mtu(1_420, false), tcp_mss_from_mtu
 **أين ينكسر التشبيه:** يفصل `OpenVPN` قناة التحكم بـ `TLS` عن قناة البيانات، لكن عند تشغيله فوق `TCP` تتداخل مؤقتات إعادة الإرسال لـ `TCP` الداخلي والخارجي معًا؛ لذا يُفضَّل دائمًا وضع **بروتوكول حزم البيانات الخفيف (`UDP`)** ولا يُلجأ إلى `TCP 443` إلا كخيار طوارئ عند حجب `UDP`.
 
 ```rust
-let udp_blocked = false;
-let openvpn_transport = if udp_blocked { "tcp-fallback" } else { "udp" };
-println!("openvpn_mode={openvpn_transport}");
-// openvpn_mode=udp
+fn select_openvpn_transport(udp_reachable: bool, allow_tcp_fallback: bool) -> &'static str {
+    if udp_reachable {
+        "udp"
+    } else if allow_tcp_fallback {
+        "tcp-fallback"
+    } else {
+        "blocked"
+    }
+}
+
+println!(
+    "normal={} restricted={}",
+    select_openvpn_transport(true, true),
+    select_openvpn_transport(false, true)
+);
+// normal=udp restricted=tcp-fallback
 ```
 
-**شرح خطوةً بخطوة:**
-1. يختار الإعداد الافتراضي وضع `udp` لتجنّب مضاعفة مؤقتات إعادة الإرسال والتحكم في الازدحام.
-2. لا يُستخدم وضع `tcp-fallback` إلا في الشبكات المقيدة التي تحجب حركة `UDP` بالكامل.
-3. يُنصح بتفعيل خيار التفاوض الآمن وضبط `MSS Clamping` في كلتا الحالتين.
+**لماذا نُفضّل `UDP` على `TCP` في الأنفاق؟**
+يختار الإعداد الافتراضي وضع `udp` لتجنّب مضاعفة مؤقتات إعادة الإرسال والتحكم في الازدحام، ولا يُلجأ إلى `tcp-fallback` إلا في الشبكات المقيدة التي تحجب حركة `UDP` بالكامل. وفي كلتا الحالتين يُنصح بتفعيل خيار التفاوض الآمن وضبط **تقييد الحد الأقصى للمقطع (`MSS Clamping`)** لمنع تجزئة حزم `TCP` الداخلية.
 
 ---
 
@@ -152,23 +162,33 @@ println!("direct={} nat_t={}", ipsec_udp_port(false), ipsec_udp_port(true));
 
 ## 6. معمارية `Cloudflare WARP` وتغليف الأنفاق `MASQUE`
 
-**المشكلة:** كيف يصل جهاز موظف من مقهى أو شبكة فندق تحجب منافذ `VPN` التقليدية إلى أقرب نقطة حضور **`Anycast PoP`** بأمان؟
+**المشكلة:** كيف يصل جهاز موظف من مقهى أو شبكة فندق تحجب منافذ `VPN` التقليدية إلى أقرب **نقطة حضور بالإرسال الأقرب (`Anycast PoP`)** بأمان؟
 
-**التشبيه:** يشبه `Cloudflare WARP` ممرًا سريعًا يأخذك إلى أقرب بوابة حافة، وحين يُغلق الممر الجانبي (`WireGuard`) يرتدي النفق زيّ حركة ويب عادية عبر **تعدد الأنفاق فوق `HTTP/3` وبروتوكول النقل السريع المشفّر `QUIC` (`MASQUE` — `RFC 9298`)** على منفذ `UDP 443`.
+**التشبيه:** يشبه `Cloudflare WARP` ممرًا سريعًا يأخذك إلى أقرب بوابة حافة، وحين يُغلق الممر الجانبي (`WireGuard`) يرتدي النفق زيّ حركة ويب عادية عبر **تعدد الأنفاق فوق `HTTP/3` وبروتوكول النقل السريع المشفّر فوق UDP (`QUIC`) (`MASQUE`)** على منفذ `UDP 443`؛ وذلك باستخدام **تغليف حزم `IP` فوق `HTTP` (`connect-ip` — `RFC 9484`)** لنقل حركة الشبكة الكاملة (على خلاف **`CONNECT-UDP` — `RFC 9298`** المخصّص لتمرير حزم `UDP` فقط).
 
 **أين ينكسر التشبيه:** تغليف `MASQUE` يضيف عبء ترويسات `HTTP/3` و`QUIC` فوق حزم `IP` الداخلية، لكنه يوفّر عبورًا سلسًا في الشبكات المقيدة وتكاملًا مباشرًا مع بوابات **الثقة الصفرية (`Zero-Trust`)**.
 
 ```rust
-let wg_port_open = false;
-let warp_proto = if wg_port_open { "wireguard" } else { "masque-http3" };
-println!("warp_proto={warp_proto}");
-// warp_proto=masque-http3
+fn select_warp_transport(wireguard_open: bool, http3_udp_443_open: bool) -> &'static str {
+    if wireguard_open {
+        "wireguard"
+    } else if http3_udp_443_open {
+        "masque-connect-ip"
+    } else {
+        "unreachable"
+    }
+}
+
+println!(
+    "open={} hotel_wifi={}",
+    select_warp_transport(true, true),
+    select_warp_transport(false, true)
+);
+// open=wireguard hotel_wifi=masque-connect-ip
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُجرّب عميل `WARP` الاتصال عبر `WireGuard` أولًا لخفّته وانخفاض عبء التغليف.
-2. عند حجب منفذ `WireGuard` يتحوّل تلقائيًا إلى `MASQUE` فوق `HTTP/3 + QUIC` على المنفذ `443`.
-3. بعد بلوغ أقرب نقطة `PoP` تُطبّق سياسات الخروج والوصول قبل التوجيه عبر العمود الفقري.
+**لماذا يجمع `WARP` بين `WireGuard` و`MASQUE`؟**
+يجرّب العميل `WireGuard` أولًا لخفّته وانخفاض عبء التغليف، وعند حجب منفذه يتحوّل تلقائيًا إلى `MASQUE` (`RFC 9484 connect-ip`) فوق `HTTP/3 + QUIC` على المنفذ `443`، ثم تُطبّق سياسات الخروج والوصول عند أقرب نقطة `PoP` قبل التوجيه عبر العمود الفقري.
 
 ### مقارنة سريعة بين بروتوكولات الأنفاق
 
@@ -176,7 +196,7 @@ println!("warp_proto={warp_proto}");
 
 | البروتوكول | النقل والتغليف | المصافحة والتشفير | السلوك خلف `NAT` | ملاحظة تشغيلية |
 | --- | --- | --- | --- | --- |
-| **`WireGuard`** | `UDP` خالص (`MTU` افتراضي `1420` لـ `IPv6`، و`1440` لـ `IPv4` فقط) | `Noise_IKpsk2` حديث ومختصر | ممتاز مع `PersistentKeepalive` | إسقاط صامت للحزم غير المصادَقة و`AllowedIPs` |
+| **`WireGuard`** | `UDP` خالص (`MTU` افتراضي `1420` لـ `IPv6`، و`1440` لـ `IPv4` فقط) | `Noise_IKpsk2` حديث ومختصر | ممتاز مع **نبض الإبقاء المستمر (`PersistentKeepalive`)** | إسقاط صامت للحزم غير المصادَقة و`AllowedIPs` |
 | **`OpenVPN`** | `UDP` (مفضّل) أو `TCP` طوارئ | `TLS` للتحكم + قناة بيانات | جيد عبر `UDP`/`TCP 443` | تجنّب `TCP` لتفادي انهيار `TCP-over-TCP` |
 | **`IPsec`** | `ESP` مع `NAT-T` (`UDP 4500`) | `IKEv2` + `ESP` (`AEAD`) | ممتاز مع `NAT-T`؛ ينكسر مع `AH` | معيار ربط الشبكات المؤسسية ومراكز البيانات |
 | **`WARP / MASQUE`** | `WireGuard` أو `HTTP/3 + QUIC` (`UDP 443`) | `Noise` أو `TLS 1.3` | ممتاز في الشبكات المقيدة | عبء تغليف أعلى قليلًا مقابل مرونة عبور عالية |
@@ -225,6 +245,9 @@ fn accept_hybrid_buggy(_x25519: &[u8; 32], mlkem: &[u8; 32]) -> bool {
 let accepted = accept_hybrid_buggy(&[0u8; 32], &[0x22u8; 32]);
 assert!(!accepted, "يجب رفض السر الصفري في الدامج الهجين!");
 ```
+
+**لماذا فشل هذا الكود؟**
+فحصت الدالة سر `ML-KEM` فقط وتجاهلت أن سر `X25519` يساوي أصفارًا بالكامل (`[0u8; 32]`)، وهو الناتج المعروف لنقاط الرتبة الصغيرة في `RFC 7748` §6.1. قبول سر صفري لأحد الطرفين يُسقط الضمان الهجين ويجعل أمان المصافحة معتمدًا على خوارزمية واحدة فقط؛ لذلك يجب رفض أي سر مشترك صفري في كلا الفرعين قبل اشتقاق مفتاح الجلسة.
 
 ---
 

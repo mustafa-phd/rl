@@ -86,17 +86,27 @@ println!("s1={} s3={}", replay_or_run(&log, "reserve_stock"), replay_or_run(&log
 **أين ينكسر التشبيه:** **إجراءات التعويض (`Compensating Actions`)** ليست تراجعًا فوريًا خفيًا مثل `ROLLBACK` في قاعدة البيانات؛ فقد يرى المستخدمون الحالة الوسيطة لحظيًا، ويجب أن يكون كل إجراء تعويض نفسه غير مكرّر الأثر (`Idempotent`) وقابلًا لإعادة المحاولة حتى ينجح.
 
 ```rust
-let steps_done = 2usize;
-let shipping_failed = true;
-let compensations_needed = if shipping_failed { steps_done } else { 0 };
-println!("compensations_to_run={compensations_needed}");
-// compensations_to_run=2
+fn count_steps_to_rollback(outcomes: &[(&str, bool)]) -> usize {
+    match outcomes.iter().position(|(_, succeeded)| !succeeded) {
+        Some(failed_idx) => failed_idx,
+        None => 0,
+    }
+}
+
+let partial_fail = [("reserve_stock", true), ("charge_card", true), ("ship", false)];
+let all_ok = [("reserve_stock", true), ("charge_card", true), ("ship", true)];
+println!(
+    "partial_rollback={} ok_rollback={}",
+    count_steps_to_rollback(&partial_fail),
+    count_steps_to_rollback(&all_ok)
+);
+// partial_rollback=2 ok_rollback=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. بعد إتمام خطوتين ناجحتين وفشل الخطوة الثالثة، يحدّد المنسّق أن هناك خطوتين تحتاجان تعويضًا.
-2. تُنفَّذ إجراءات التعويض بالترتيب العكسي (آخر خطوة مكتملة تُلغى أولًا) لتفادي تعارض التبعيات.
-3. ينفّذ [`WorkflowEngine`](../examples/level-20-network-edge/src/cloud_primitives.rs) سجل الخطوات والتعويض العكسي بصفر تخصيص عند التكرار عبر `Arc<str>`.
+**لماذا تُعكس خطوات التعويض عند أول فشل؟**
+عند فشل الخطوة الثالثة (`"ship"`) يجب تعويض الخطوتين السابقتين المكتملتين (`charge_card` ثم `reserve_stock`) بالترتيب العكسي لتفادي تعارض التبعيات، بينما لا يلزم أي تعويض إذا اكتملت جميع الخطوات بنجاح (`0`).
+
+ينفّذ [`WorkflowEngine`](../examples/level-20-network-edge/src/cloud_primitives.rs) سجل الخطوات والتعويض العكسي بصفر تخصيص عند التكرار عبر `Arc<str>`.
 
 ---
 
@@ -223,6 +233,9 @@ fn verify_order_buggy(sig_ok: bool, expired: bool) -> &'static str {
 let err = verify_order_buggy(false, true);
 assert_eq!(err, "invalid_sig", "يجب التحقق من التوقيع التشفيري أولًا قبل فحص الانتهاء!");
 ```
+
+**لماذا فشل هذا الكود؟**
+فحصت الدالة `expired` قبل التحقق من `sig_ok`، فأعادت `"expired"` لطلب يحمل توقيعًا مزوّرًا (`sig_ok == false`) بدل رفضه فورًا بـ `"invalid_sig"`. تسريب حالة انتهاء الصلاحية لطلب غير موثّق يكشف للمهاجم بيانات وصفية عن صلاحية الروابط والتوقيت؛ لذا يجب أن يسبق التحقق التشفيري ثابت الزمن لـ `SigV4` أي فحص زمني أو صلاحيات.
 
 ---
 

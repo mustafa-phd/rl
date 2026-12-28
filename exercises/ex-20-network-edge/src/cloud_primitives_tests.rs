@@ -34,6 +34,18 @@ fn queue_disposition_handles_visibility_timeout_and_dlq_cap() {
 fn saga_compensation_plan_reverses_completed_steps() {
     let plan = build_saga_compensation_plan(&["release_stock", "refund_card", "cancel_label"]);
     assert_eq!(plan, vec!["cancel_label", "refund_card", "release_stock"]);
+    assert_eq!(
+        build_saga_compensation_plan(&["unlock_inventory"]),
+        vec!["unlock_inventory"]
+    );
+    assert_eq!(
+        build_saga_compensation_plan(&["step_a", "step_b", "step_a"]),
+        vec!["step_a", "step_b", "step_a"]
+    );
+    assert_eq!(
+        build_saga_compensation_plan(&["debit_wallet", "reserve_seat", "issue_ticket", "notify"]),
+        vec!["notify", "issue_ticket", "reserve_seat", "debit_wallet"]
+    );
     assert!(build_saga_compensation_plan(&[]).is_empty());
 }
 

@@ -96,27 +96,43 @@ println!("pop={}", pick_pop(42, &pops));
 **أين ينكسر التشبيه:** في `RFC 1035` يبدأ مؤشر الضغط بالبتّين الأعلى `0xC0` ويستغرق بايتين، وتبدأ التسمية العادية بـ `0x00` بطول أقصى `63` بايتًا وطول إجمالي للاسم `<= 255` بايتًا، بينما البتّان `0x40` و`0x80` محجوزان ويجب رفضهما فورًا؛ كما يجب مواصلة الفحص بعد كل تسمية عادية حتى البايت الصفري `0`.
 
 ```rust
-fn check_dns_loop(pkt: &[u8], i: usize, t: usize, k: usize) -> Result<(), &'static str> {
-    let b = usize::from(*pkt.get(i).ok_or("trunc")?);
-    match (b & 0xC0, pkt.get(i + 1).copied()) {
-        (0, _) if b == 0 => Ok(()),
-        (0, _) if t + b < 255 && i + b < pkt.len() => check_dns_loop(pkt, i + b + 1, t + b + 1, k),
-        (0, _) => Err("bounds"),
-        (0xC0, Some(l)) if k > 0 => check_dns_loop(pkt, ((b & 0x3F) << 8) | l as usize, t, k - 1),
-        (0xC0, Some(_)) => Err("loop"),
-        (0xC0, None) => Err("trunc"),
-        _ => Err("reserved"),
+fn check_dns_loop(
+    packet: &[u8],
+    offset: usize,
+    total_bytes: usize,
+    max_jumps: usize,
+) -> Result<(), &'static str> {
+    let label_len = usize::from(*packet.get(offset).ok_or("truncated")?);
+    match (label_len & 0xC0, packet.get(offset + 1).copied()) {
+        (0, _) if label_len == 0 => Ok(()),
+        // نتحقق من `total_bytes + label_len < 254` لإبقاء بايت الجذر (0x00) ضمن 255 بايتًا
+        (0, _) if total_bytes + label_len < 254 && offset + label_len < packet.len() => {
+            check_dns_loop(packet, offset + label_len + 1, total_bytes + label_len + 1, max_jumps)
+        }
+        (0, _) => Err("name_too_long_or_truncated"),
+        (0xC0, Some(low_byte)) if max_jumps > 0 => {
+            let target = ((label_len & 0x3F) << 8) | usize::from(low_byte);
+            check_dns_loop(packet, target, total_bytes, max_jumps - 1)
+        }
+        (0xC0, Some(_)) => Err("compression_loop"),
+        (0xC0, None) => Err("truncated"),
+        _ => Err("reserved_label_type"),
     }
 }
-let pkt = [1u8, b'a', 0xC0, 0x00];
-println!("loop={:?} res={:?}", check_dns_loop(&pkt, 0, 0, 4), check_dns_loop(&[0x40], 0, 0, 4));
-// loop=Err("loop") res=Err("reserved")
+let looped_pkt = [1u8, b'a', 0xC0, 0x00];
+let reserved_pkt = [0x40u8];
+println!(
+    "loop={:?} res={:?}",
+    check_dns_loop(&looped_pkt, 0, 0, 4),
+    check_dns_loop(&reserved_pkt, 0, 0, 4)
+);
+// loop=Err("compression_loop") res=Err("reserved_label_type")
 ```
 
-**شرح خطوةً بخطوة:**
-1. يميّز `match` بين التسمية العادية (`0`) ومؤشر الضغط (`0xC0`) والبتّين المحجوزَين (`0x40` أو `0x80`) اللذين يُرفضان فورًا بـ `Err("reserved")`.
-2. عند قراءة تسمية عادية نتحقق من سقف الاسم (`255` بايتًا) وحدود الشريحة ثم نواصل الفحص لاكتشاف أي مؤشر خبيث يأتي بعد التسميات العادية (كما في `pkt`).
-3. عند استنفاد القفزات المسموحة `k` نغلق على الفشل حتميًا بـ `Err("loop")` بدل استنزاف المعالج.
+**لماذا يحمي هذا الفحص المحلّل من هجمات `DoS`؟**
+يميز `match` بين التسمية العادية (`0`) ومؤشر الضغط (`0xC0`) والبتّين المحجوزَين (`0x40` و`0x80`) اللذين يُرفضان فورًا بـ `Err("reserved_label_type")`.
+
+وعند كل تسمية عادية نتحقّق من `total_bytes + label_len < 254` قبل احتساب بايت الطول وبايت الجذر الختامي `0x00`، فيُقبل الاسم ذو `255` بايتًا سلكيًا ويُرفض `256` بايتًا وفق `RFC 1035` §2.3.4، بينما يوقف `max_jumps` حلقات المؤشرات حتميًا.
 
 ---
 
@@ -214,11 +230,14 @@ let decision = decide_cdn_buggy(10, 60, true);
 assert_eq!(decision, "bypass", "تسريب استجابة خاصة عبر الحافة!");
 ```
 
+**لماذا فشل هذا الكود؟**
+تجاهلت الدالة علم الخصوصية `_is_private` وفحصت فقط `age < max_age`، فأعادت `"fresh"` لاستجابة شخصية (`Cache-Control: private`) بدل تجاوز التخزين المؤقت (`"bypass"`). في عقدة `CDN` مشتركة يعني ذلك تسليم بيانات مستخدم (مثل ترويسة جلسة أو رصيد حساب) لمستخدمين آخرين؛ لذا يجب فحص `is_private` قبل أي قرار صلاحية وإغلاق المسار على `"bypass"` فورًا.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-يضمن الجمع بين تصفية `RPKI` وسقف قفزات `DNS` وعزل `private` في `CDN` قرارات حتمية بزمن محصور، لكنه يتوقف عن حماية الجلسات المشفّرة أو النقل متعدد التدفقات وحدها؛ لذلك تتوسّع الدروس التالية إلى `QUIC` وأمان طبقة النقل (`TLS 1.3`) والوسيط العكسي.
+يضمن الجمع بين تصفية `RPKI` وسقف قفزات `DNS` وعزل `private` في `CDN` قرارات حتمية بزمن محصور، لكنه يتوقف عن حماية الجلسات المشفّرة أو النقل متعدد التدفقات وحدها؛ لذلك تتوسّع الدروس التالية إلى **بروتوكول النقل السريع (`QUIC`)** وأمان طبقة النقل (`TLS 1.3`) والوسيط العكسي.
 
 ## خطأ شائع
 

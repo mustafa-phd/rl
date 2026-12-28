@@ -90,17 +90,25 @@ println!("reno={reno_after_loss} cubic={cubic_after_loss}");
 **أين ينكسر التشبيه:** تبقى حالة `TIME_WAIT` لدى الطرف المبادر بالإغلاق لمدة **ضعف أقصى عمر للمقطع (`2*MSL`)**؛ أما `SYN Cookies` فتشفّر معلمات المصافحة داخل `server_isn` نفسه دون حجز أي ذاكرة للاتصال قبل وصول `ACK` الصحيح.
 
 ```rust
-let msl_secs = 30u32;
-let time_wait_secs = msl_secs.saturating_mul(2);
-let stateless_syn_slots = 0usize;
-println!("time_wait={time_wait_secs}s pre_ack_slots={stateless_syn_slots}");
-// time_wait=60s pre_ack_slots=0
+fn is_in_time_wait(closed_at_secs: u64, now_secs: u64, msl_secs: u64) -> bool {
+    now_secs.saturating_sub(closed_at_secs) < msl_secs.saturating_mul(2)
+}
+
+fn verify_syn_cookie(expected_cookie: u32, ack_number: u32) -> bool {
+    ack_number == expected_cookie.wrapping_add(1)
+}
+
+let still_waiting = is_in_time_wait(100, 145, 30);
+let ack_valid = verify_syn_cookie(0x4A2B_1000, 0x4A2B_1001);
+let ack_forged = verify_syn_cookie(0x4A2B_1000, 0x4A2B_9999);
+println!("in_time_wait={still_waiting} ack_valid={ack_valid} ack_forged={ack_forged}");
+// in_time_wait=true ack_valid=true ack_forged=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. تمنع مدة `2*MSL` (`60` ثانية هنا) اختلاط مقاطع متأخرة من اتصال قديم باتصال جديد على الرباعية نفسها.
-2. مع `SYN Cookies` يظل عدد الخانات المحجوزة في الذاكرة قبل إتمام المصافحة مساويًا للصفر (`0`).
-3. في التنفيذ المرجعي [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) يولّد `SynCookieEngine` التوقيع عبر `DomainHmacVerifier` ([`secret-primitives`](../examples/secret-primitives/)) بحجب المفتاح في `Debug` وتصفيره تلقائيًا.
+**لماذا يحمي هذا النمط من فيضان `SYN` وتداخل المقاطع؟**
+تبقى الرباعية محجوزة في `TIME_WAIT` طوال `2*MSL` (`60` ثانية هنا) حتى تتلاشى أي مقاطع متأخرة من الاتصال القديم، بينما يقارن التحقق من `SYN Cookie` قيمة `ack_number` بـ `expected_cookie.wrapping_add(1)` دون حجز أي ذاكرة قبل وصول `ACK`.
+
+في التنفيذ المرجعي [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) يولّد `SynCookieEngine` التوقيع عبر `DomainHmacVerifier` ([`secret-primitives`](../examples/secret-primitives/)) بحجب المفتاح في `Debug` وتصفيره تلقائيًا.
 
 ---
 
@@ -139,19 +147,36 @@ println!("before={credit_before} after={credit_after}");
 **أين ينكسر التشبيه:** في `QUIC` يدمج النقل **أمان طبقة النقل (`TLS 1.3`)** فوق `UDP` ليحمي ترويسات النقل نفسها؛ لكن عند تبدّل عنوان العميل لا يقبل الخادم المسار الجديد عميًا بل يتحقق منه أولًا (`Path Challenge / Response`) لمنع استغلال الهجرة في توجيه التضخيم نحو ضحية.
 
 ```rust
-let cid = 0xA1B2_C3D4u32;
-let old_peer = "198.51.100.10:50000";
-let new_peer = "203.0.113.44:61000";
-let stream0_lost = true;
-let stream1_delivered = true;
-println!("cid=0x{cid:x} s0_lost={stream0_lost} s1_ok={stream1_delivered} {old_peer}->{new_peer}");
-// cid=0xa1b2c3d4 s0_lost=true s1_ok=true 198.51.100.10:50000->203.0.113.44:61000
+use std::collections::HashMap;
+
+struct QuicStreamState {
+    has_gap: bool,
+    buffered_bytes: usize,
+}
+
+fn deliverable_streams(streams: &[(u64, QuicStreamState)]) -> usize {
+    streams.iter().filter(|(_, state)| !state.has_gap && state.buffered_bytes > 0).count()
+}
+
+let streams = [
+    (0, QuicStreamState { has_gap: true, buffered_bytes: 512 }),
+    (1, QuicStreamState { has_gap: false, buffered_bytes: 1_024 }),
+];
+let mut active_peers = HashMap::from([(0xA1B2_C3D4u32, "198.51.100.10:50000")]);
+active_peers.insert(0xA1B2_C3D4u32, "203.0.113.44:61000");
+
+println!(
+    "deliverable={} migrated_peer={}",
+    deliverable_streams(&streams),
+    active_peers[&0xA1B2_C3D4u32]
+);
+// deliverable=1 migrated_peer=203.0.113.44:61000
 ```
 
-**شرح خطوةً بخطوة:**
-1. فقدان حزمة على التدفق `0` (`stream0_lost=true`) لا يمنع تسليم بيانات التدفق `1` (`stream1_delivered=true`) لأن كل تدفق معزول عن الآخر.
-2. عند انتقال الهاتف إلى عنوان جديد (`203.0.113.44:61000`)، يبقى `cid` ثابتًا فيستمر الاتصال دون إعادة مصافحة.
-3. يطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) عزل التدفقات وسقف التخزين المعلّق ورموز الاستئناف عبر [`ttl-store`](../examples/ttl-store/).
+**لماذا لا يوقف فقدان حزمة بقية التدفقات ولا يقطع الهجرة؟**
+فجوة البيانات على التدفق `0` (`has_gap: true`) تُبقيه وحده في الانتظار بينما يُسلَّم التدفق `1` فورًا لأن كل تدفق يملك طابور إعادة تجميع مستقلًا، وعند تبدّل الشبكة يُحدَّث عنوان النظير المقترن بـ `Connection ID` بعد نجاح التحقق من المسار (`Path Challenge`).
+
+يطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) عزل التدفقات وسقف التخزين المعلّق ورموز الاستئناف عبر [`ttl-store`](../examples/ttl-store/).
 
 ---
 
@@ -185,7 +210,7 @@ println!("len1={} len2={}", decode_varint_len(0x25), decode_varint_len(0x7B));
 
 **التشبيه:** مثل موظف استقبال يقبل الاستعلام السريع عبر الهاتف دون موعد (`GET`)، لكنه يطلب حضورك شخصيًا لأي تعديل مالي (`POST`) ويردّ عليك «مبكرًا جدًا — أكمل المصافحة أولًا».
 
-**أين ينكسر التشبيه:** ترويسة `Early-Data: 1` لا تمنع إعادة التشغيل وحدها، بل تمنح الخادم إشارة قياسية للردّ برمز `425 Too Early` كي يُعيد العميل إرسال الطلب تلقائيًا بعد اكتمال مصافحة `1-RTT` الكاملة.
+**أين ينكسر التشبيه:** ترويسة `Early-Data: 1` لا تمنع إعادة التشغيل وحدها، بل تمنح الخادم إشارة قياسية للردّ برمز `425 Too Early` كي يُعيد العميل إرسال الطلب تلقائيًا بعد اكتمال مصافحة **جولة ذهاب وإياب واحدة (`1-RTT`)** الكاملة.
 
 ```rust
 fn early_data_status(method: &str, early_data: bool) -> u16 {
@@ -211,26 +236,23 @@ println!(
 
 ### خطأ قريب
 
-السماح بعملية مالية غير متكافئة عبر `0-RTT` يتيح لمهاجم على الشبكة إعادة بث الحزمة وتكرار الخصم:
+تجاهل ترويسة `Early-Data` عند تنفيذ تحويل مالي عبر `0-RTT` يتيح لمهاجم على الشبكة إعادة بث الحزمة وتكرار الخصم مرتين:
 
 ```rust
-// ❌ [runtime] قبول طلب دفع غير متكافئ في 0-RTT يفتح ثغرة إعادة تشغيل مالية
-fn admit_zero_rtt_buggy(_is_idempotent: bool, nonce: u64, seen: &mut Vec<u64>) -> bool {
-    if seen.contains(&nonce) {
-        return false;
-    }
-    seen.push(nonce);
-    true
+// ❌ [runtime] تجاهل علم Early-Data على عملية سحب يضاعف الخصم عند إعادة البث
+fn apply_early_withdrawal_buggy(_early_data: bool, balance: &mut u64, amount: u64) -> u16 {
+    *balance = balance.saturating_sub(amount);
+    200
 }
-let mut seen = Vec::new();
-let admitted_payment = admit_zero_rtt_buggy(false, 42, &mut seen);
-assert!(!admitted_payment, "ثغرة إعادة تشغيل 0-RTT على عملية غير متكافئة!");
+let mut balance = 1_000u64;
+let first_status = apply_early_withdrawal_buggy(true, &mut balance, 250);
+let replayed_status = apply_early_withdrawal_buggy(true, &mut balance, 250);
+assert_eq!(first_status, 425, "يجب رفض السحب عبر 0-RTT قبل اكتمال 1-RTT!");
+assert_eq!((replayed_status, balance), (425, 1_000));
 ```
 
 **لماذا فشل هذا الكود؟**
-1. تجاهلت الدالة المعامل `_is_idempotent` تمامًا واكتفت بفحص وجود `nonce` في السجل المحلي `seen`.
-2. عند تمرير طلب دفع غير متكافئ (`is_idempotent = false`) للمرة الأولى، لم يكن `42` موجودًا في `seen` فأعادت الدالة `true` وقبلت العملية!
-3. على شبكة موزّعة بعدة خوادم حافة، يستطيع مهاجم التقاط حزمة `0-RTT` وإعادة بثها لخادم آخر لا يملك `42` في ذاكرته فيتكرّر الخصم؛ لذلك يُطلق `assert!(!admitted_payment, ...)` فشلًا فوريًا.
+تجاهلت الدالة علم `_early_data` ونفّذت الخصم فورًا (`200 OK`) في المرتين، فتناقص الرصيد من `1000` إلى `500` عند إعادة بث الحزمة نفسها على الشبكة! لأن بيانات `0-RTT` لا تحمل ضمانات منع إعادة التشغيل عبر خوادم الحافة الموزّعة، يجب رفض أي طلب مغيّر للحالة برمز `425 Too Early` حتى تكتمل مصافحة `1-RTT` الكاملة.
 
 ---
 
