@@ -35,6 +35,9 @@ use tower::ServiceExt;
 #[path = "stage_05_hardening/isolation_and_lifecycle.rs"]
 mod isolation_and_lifecycle;
 
+#[path = "stage_05_hardening/login_audit_hardening.rs"]
+mod login_audit_hardening;
+
 const TEST_PW: &str = "Strong-Passphrase-2026!";
 
 async fn read_body_string(body: Body) -> String {
@@ -264,7 +267,11 @@ async fn concurrent_idempotent_create_and_upload_prevent_duplicates_and_reject_m
         .filter(|l| l.action == "media:upload")
         .count();
     assert_eq!(upload_events, 1);
-    let stored_files = std::fs::read_dir(dir.path()).unwrap().count();
+    let mut stored_files = 0usize;
+    let mut rd = tokio::fs::read_dir(dir.path()).await.unwrap();
+    while rd.next_entry().await.unwrap().is_some() {
+        stored_files += 1;
+    }
     assert_eq!(stored_files, 1);
 }
 
