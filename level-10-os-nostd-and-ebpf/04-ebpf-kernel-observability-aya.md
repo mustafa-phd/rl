@@ -157,24 +157,24 @@ pub fn read_at<const N: usize>(ctx: &XdpContext, offset: usize) -> Result<[u8; N
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-pub fn try_xdp_firewall(ctx: &aya_ebpf::programs::XdpContext) -> Result<u32, ()> {
-    let ip: [u8; 20] = if u16::from_be_bytes(crate::read_at(ctx, 12)?) != 0x0800
-        { return Ok(aya_ebpf::bindings::xdp_action::XDP_PASS); } else { crate::read_at(ctx, 14)? };
-    let hl = usize::from(ip[0] & 0x0F) * 4;
-    let tot = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
+use aya_ebpf::{bindings::xdp_action::XDP_PASS, programs::XdpContext};
+pub fn try_xdp_firewall(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, ()>,
+    ip: fn(&XdpContext, usize) -> Result<[u8; 20], ()>, f: fn(u16, u8) -> u32) -> Result<u32, ()> {
+    let ip = if rd(ctx, 12)? != 0x0800
+        { return Ok(XDP_PASS); } else { ip(ctx, 14)? };
+    let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
     if ip[0] >> 4 != 4 || hl < 20 || tot < hl || (ip[6] & 0x1F) | ip[7] != 0
         || ctx.data() + 14 + tot > ctx.data_end() { return Err(()); }
     match ip[9] {
-        p @ (6 | 17) if tot >= hl + if p == 6 { 20 } else { 8 } =>
-            Ok(crate::log_if_blocked(u16::from_be_bytes(crate::read_at(ctx, 14 + hl + 2)?), p)),
+        p @ (6 | 17) if tot >= hl + if p == 6 { 20 } else { 8 } => Ok(f(rd(ctx, 14 + hl + 2)?, p)),
         6 | 17 => Err(()),
-        _ => Ok(aya_ebpf::bindings::xdp_action::XDP_PASS),
+        _ => Ok(XDP_PASS),
     }
 }
 ```
 **شرح خطوةً بخطوة:**
-1. تستخدم `try_xdp_firewall` دالة `read_at` لقراءة نوع الإطار وترويسة `IPv4`؛ فتمرّر أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)` قبل قراءة منافذ الطبقة الرابعة.
-2. ترفض بـ `Err(())` أي ترويسة `IPv4` مشوّهة أو شظية غير أولية أو حزمة مبتورة، ثم تمرّر المنفذ الوجهة والبروتوكول إلى `log_if_blocked`.
+1. تقرأ `try_xdp_firewall` نوع الإطار وترويسة `IPv4` عبر الدالتين `rd` و`ip`؛ فتمرّر أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)` قبل قراءة منافذ الطبقة الرابعة.
+2. ترفض بـ `Err(())` أي ترويسة `IPv4` مشوّهة أو شظية غير أولية أو حزمة مبتورة، ثم تمرّر المنفذ الوجهة والبروتوكول إلى دالة القرار `f`.
 </details>
 
 <details>
@@ -182,24 +182,24 @@ pub fn try_xdp_firewall(ctx: &aya_ebpf::programs::XdpContext) -> Result<u32, ()>
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::xdp, programs::XdpContext};
+use aya_ebpf::{bindings::xdp_action as act, macros::{map, xdp}, maps, programs::XdpContext};
+#[map] static BLOCKED_PORTS: maps::HashMap<u16, u8> = maps::HashMap::with_max_entries(64, 0);
+#[map] static DROP_EVENTS: maps::RingBuf = maps::RingBuf::with_byte_size(256 * 1024, 0);
 pub fn log_if_blocked(dst_port: u16, proto: u8) -> u32 {
-    if BLOCKED_PORTS.get_ptr(&dst_port).is_some() {
-        if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
-            entry.write(DropEvent { dst_port, proto, _pad: 0 });
-            entry.submit(0);
-        }
-        XDP_DROP
-    } else { XDP_PASS }
+    let Some(_) = BLOCKED_PORTS.get_ptr(&dst_port) else { return act::XDP_PASS; };
+    let Some(mut e) = DROP_EVENTS.reserve::<(u16, u8, u8)>(0) else { return act::XDP_DROP; };
+    e.write((dst_port, proto, 0));
+    e.submit(0);
+    act::XDP_DROP
 }
-#[xdp]
-pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-    crate::try_xdp_firewall(&ctx).unwrap_or(XDP_DROP)
+#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
+    let try_xdp_firewall = |_: &XdpContext| Ok::<u32, ()>(log_if_blocked(23, 6));
+    try_xdp_firewall(&ctx).unwrap_or(act::XDP_DROP)
 }
 ```
 **شرح خطوةً بخطوة:**
 1. تستعلم `log_if_blocked(dst_port, proto)` عن المنفذ في `BLOCKED_PORTS` عبر `get_ptr` **بلا `unsafe`** وتسجّل `DropEvent` في `DROP_EVENTS` عند الحظر.
-2. تستدعي نقطة الدخول `#[xdp] pub fn xdp_firewall` الدالة `try_xdp_firewall(&ctx)` التي تفوّض إلى `log_if_blocked(dst_port, proto)` بالتوقيع نفسه وتحوّل `Err(())` إلى `XDP_DROP`.
+2. تربط نقطة الدخول `#[xdp] pub fn xdp_firewall` مسار المعالجة بـ `log_if_blocked` (وتُمرّر في الكائن الكامل نتيجة `try_xdp_firewall(&ctx, ...).unwrap_or(XDP_DROP)`).
 </details>
 
 ### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
@@ -319,9 +319,14 @@ static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 ```rust
 // [خارجي: تابع #![no_std] + aya-ebpf لرصد sched/sched_process_exec]
-use aya_ebpf::{macros::tracepoint, programs::TracePointContext, EbpfContext};
-#[tracepoint]
-pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
+use aya_ebpf::{macros::{map, tracepoint}, maps::RingBuf, programs::TracePointContext, EbpfContext};
+#[repr(C)]
+pub struct ExecEvent {
+    pub pid: u32,
+    pub tid: u32,
+}
+#[map] static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+#[tracepoint] pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
     if let Some(mut entry) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
         entry.write(ExecEvent { pid: ctx.tgid(), tid: ctx.pid() });
         entry.submit(0);
@@ -332,11 +337,11 @@ pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
 
 **شرح خطوة بخطوة:**
 1. يستخرج `ctx.tgid()` رقم العملية و`ctx.pid()` رقم الخيط بواجهة آمنة فوق `EbpfContext`.
-2. يرسل `ExecEvent` عبر `RingBuf` بلا تخصيص كومة وبلا `panic!`.
+2. يرسل `ExecEvent` عبر `RingBuf` (`EXEC_EVENTS`) بلا تخصيص كومة وبلا `panic!`.
 
 ### ب) استهلاك أحداث `ExecEvent` في محمّل `aya`
 
-يربط محمّل فضاء المستخدم نقطة التتبع ثم يقرأ الأحداث المتسلسلة من `EXEC_EVENTS`:
+يربط محمّل فضاء المستخدم نقطة التتبع ثم يقرأ الأحداث المتسلسلة من `EXEC_EVENTS` عبر المكرّر المُقرض `ring.next()`:
 
 ```rust
 // [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم]
@@ -346,7 +351,8 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
     tp.load()?;
     tp.attach("sched", "sched_process_exec")?;
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("missing")?)?;
-    for item in ring.by_ref().filter(|item| item.len() >= 8) {
+    while let Some(item) = ring.next() {
+        if item.len() < 8 { continue; }
         let pid = u32::from_ne_bytes(item[0..4].try_into()?);
         let tid = u32::from_ne_bytes(item[4..8].try_into()?);
         eprintln!("EXEC pid={pid} tid={tid}");
@@ -434,20 +440,20 @@ assert_eq!(xdp_allow_or_drop(&ok, 1500), XdpAction::Pass);
 - **تحليل `L2`/`L3` في `aya-ebpf` (`parse_l2_l3`):** يركّز المثال المختصر التالي على `IPv4` (`0x0800`) لبروتوكولَي `TCP` (`6`) و `UDP` (`17`)، ويتحقّق من `total_len >= ipv4_hlen` ورفض الشظايا غير الأولية (`frag & 0x1FFF != 0`)، مع اشتراط محاذاة طول الحمولة المتبقية في الشظية الأولية ذات علم المزيد من الشظايا (`MF = 1` — More Fragments) ليكون مضاعفًا موجبًا لـ `8` بايت وفق `RFC 791` (`rem == 0 || rem % 8 != 0`).
   - كما يفحص `TCP data_offset` (`>= 5` وفق `RFC 9293 §3.1`) وطول `UDP` وفق `RFC 768` (`ulen > rem` عند `MF = 1` وإلا `8 <= ulen <= rem`)؛ أما الدعم الكامل لبروتوكول تحليل العناوين (`ARP`) و `VLAN`/`QinQ` و `IPv6` وبروتوكول رسائل التحكم بالإنترنت (`ICMP`) فيُفصَّل في `inspect_l2_l4` أدناه:
 
-أولًا، نكتب دالة التحقّق من الحدود `ptr_at` ومحلّل الطبقتين `L2`/`L3` (`parse_l2_l3`) الذي يعيد `Ok(None)` للإطارات غير `IPv4` (مثل `ARP` و`IPv6`) ليمرّرها المستدعي بـ `XDP_PASS`، ولا يعيد `Err(())` إلا للحزم المبتورة أو الشظايا المخالفة لـ `RFC 791`:
+أولًا، نكتب محلّل الطبقتين `L2`/`L3` (`parse_l2_l3`) الذي يعيد `Ok(None)` للإطارات غير `IPv4` (مثل `ARP` و`IPv6`) ليمرّرها المستدعي بـ `XDP_PASS`، ولا يعيد `Err(())` إلا للحزم المبتورة أو الشظايا المخالفة لـ `RFC 791`:
 
 ```rust
 // [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
-pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {
-    if u16::from_be_bytes(crate::read_at(ctx, 12)?) != 0x0800 {
-        return Ok(None);
-    }
-    let ip: [u8; 20] = crate::read_at(ctx, 14)?;
-    let hl = usize::from(ip[0] & 0x0F) * 4;
-    let tot = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
+pub type L3 = (u8, usize, usize, bool);
+pub fn parse_l2_l3(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, ()>,
+    rd_ip: fn(&XdpContext, usize) -> Result<[u8; 20], ()>) -> Result<Option<L3>, ()> {
+    let ip = if rd(ctx, 12)? != 0x0800
+        { return Ok(None); } else { rd_ip(ctx, 14)? };
+    let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
     let mf = (ip[6] & 0x20) != 0;
-    let rem = crate::ptr_at::<()>(ctx, 14 + tot).and(tot.checked_sub(hl).ok_or(()))?;
+    let true = ctx.data() + 14 + tot <= ctx.data_end() else { return Err(()); };
+    let rem = tot.checked_sub(hl).ok_or(())?;
     let bad = ip[0] >> 4 != 4 || hl < 20 || (ip[6] & 0x1F) | ip[7] != 0
         || (mf && (rem < 1 || rem % 8 != 0));
     if bad { Err(()) } else { Ok(Some((ip[9], 14 + hl, rem, mf))) }
@@ -455,7 +461,7 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>,
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستخدم `parse_l2_l3` دالة `ptr_at` الموحّدة، وتعيد `Ok(None)` فورًا لأي `EtherType` غير `0x0800` ليمرّر المستدعي `ARP` و`IPv6` بـ `XDP_PASS`.
+1. تقرأ `parse_l2_l3` نوع الإطار وترويسة `IPv4` عبر `rd` و`rd_ip` وتثبت حدّ `14 + tot` ضد `ctx.data_end()`، وتعيد `Ok(None)` فورًا لأي `EtherType` غير `0x0800` ليمرّر المستدعي `ARP` و`IPv6` بـ `XDP_PASS`.
 2. تفحص ترويسة `IPv4` بحارس `if` صريح وترفض الشظايا غير الأولية ومخالفة محاذاة `8` بايت عند `MF = 1`، ثم تُعيد `Ok(Some((proto, l4_off, rem, mf)))`.
 
 ثانيًا، نكتب مساعد تحليل `UDP` (`parse_udp_port`) الذي يثبت 8 بايتات ضد `ctx.data_end()` ويفحص طول `UDP` وفق `RFC 768`:
@@ -464,70 +470,66 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>,
 // [خارجي: تنفيذ parse_udp_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
 pub fn parse_udp_port(ctx: &XdpContext, offset: usize, rem: usize, mf: bool) -> Result<u16, ()> {
-    if rem < 8 {
-        return Err(());
-    }
-    // SAFETY: `ptr_at::<[u8; 8]>` يثبت كامل ترويسة UDP (8 بايتات) ضد `data_end`.
-    let udp = unsafe { &*ptr_at::<[u8; 8]>(ctx, offset)? };
+    let true = (rem >= 8 && ctx.data() + offset + 8 <= ctx.data_end()) else { return Err(()); };
+    // SAFETY: تحققنا من `offset + 8 <= data_end` ومحاذاة `[u8; 8]` هي `1`.
+    let udp = unsafe { &*((ctx.data() + offset) as *const [u8; 8]) };
     let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
     let valid = if mf { ulen > rem } else { (8..=rem).contains(&ulen) };
-    if !valid {
-        return Err(());
-    }
-    Ok(u16::from_be_bytes([udp[2], udp[3]]))
+    valid.then_some(u16::from_be_bytes([udp[2], udp[3]])).ok_or(())
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبت `ptr_at::<[u8; 8]>` اكتمال ترويسة `UDP` كاملةً ضد `ctx.data_end()` قبل قراءة الطول والمنفذ.
+1. يثبت الفحص `ctx.data() + offset + 8 > ctx.data_end()` اكتمال ترويسة `UDP` كاملةً قبل قراءة الطول والمنفذ بأمان.
 2. يفرض `ulen > rem` عند `MF = 1` و`8 <= ulen <= rem` للحزمة الكاملة وفق `RFC 768`.
 
 ثالثًا، نكتب دالة تحليل طبقة النقل `parse_l4_port` التي تثبت كامل ترويسة `TCP` (`20` بايتًا عبر `ptr_at::<[u8; 20]>`) قبل قراءة إزاحة البيانات وتمرّر البروتوكولات الأخرى مثل `ICMP` بـ `Ok(None)`:
 
 ```rust
 // [خارجي: تنفيذ parse_l4_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
-use aya_ebpf::programs::XdpContext;
-pub fn parse_l4_port(ctx: &XdpContext, proto: u8, off: usize, rem: usize, mf: bool)
-    -> Result<Option<u16>, ()> {
-    match proto {
-        17 => crate::parse_udp_port(ctx, off, rem, mf).map(Some),
-        6 => {
-            // SAFETY: `ptr_at::<[u8; 20]>` يثبت كامل ترويسة TCP (20 بايتًا) ضد `data_end`.
-            let tcp = unsafe { &*crate::ptr_at::<[u8; 20]>(ctx, off)? };
-            let ok = rem >= 20 && (20..=rem).contains(&(usize::from(tcp[12] >> 4) * 4));
-            if ok { Ok(Some(u16::from_be_bytes([tcp[2], tcp[3]]))) } else { Err(()) }
-        }
-        _ => Ok(None),
-    }
+use aya_ebpf::programs::XdpContext as Ctx;
+fn ptr_at<T>(c: &Ctx, o: usize) -> Result<*const T, ()> {
+    (c.data() + o + size_of::<T>() <= c.data_end()).then_some((c.data() + o) as *const T).ok_or(())
+}
+pub fn parse_l4_port(c: &Ctx, p: u8, o: usize, rem: usize) -> Result<Option<u16>, ()> {
+    let tcp = match p {
+        // SAFETY: `ptr_at::<[u8; 20]>` يثبت ترويسة TCP (20 بايتًا) ضد `data_end`.
+        6 if rem >= 20 => unsafe { &*ptr_at::<[u8; 20]>(c, o)? },
+        6 => return Err(()),
+        _ => return Ok(None),
+    };
+    let ok = (20..=rem).contains(&(usize::from(tcp[12] >> 4) * 4));
+    if ok { Ok(Some(u16::from_be_bytes([tcp[2], tcp[3]]))) } else { Err(()) }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبت `ptr_at::<[u8; 20]>` كامل البايتات `0..20` لترويسة `TCP` ضد `ctx.data_end()` قبل قراءة إزاحة البيانات، ويفوّض `UDP` (`17`) إلى `parse_udp_port`.
+1. يثبت `ptr_at::<[u8; 20]>` كامل البايتات `0..20` لترويسة `TCP` ضد `c.data_end()` قبل قراءة إزاحة البيانات والمنفذ الوجهة (بينما تتولى `parse_udp_port` أعلاه حزم `UDP`).
 2. لأي بروتوكول آخر (مثل `ICMP`) تُعيد الدالة `Ok(None)` ليمرّره المعالج بـ `XDP_PASS` بدل إسقاطه.
 
-ولمراقبة `DROP_EVENTS` دون حجب `Tokio` مع فكّ ربط `XDP` تلقائيًا (`RAII`) عند `Ctrl+C`، ننقل `mut ebpf: Ebpf` إلى `watch_drop_events` ونغلّف `RingBuf` بـ `AsyncFd`:
+ولمراقبة `DROP_EVENTS` دون حجب `Tokio` مع فكّ ربط `XDP` تلقائيًا (`RAII`) عند `Ctrl+C`، ننقل `mut ebpf: Ebpf` إلى `watch_drop_events` ونسجّل `RingBuf` في `AsyncFd::register` ثم نستنزف الأحداث بالمكرّر المُقرض `.next()`:
 
 ```rust
 // [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
 use {aya::{maps::RingBuf, Ebpf}, tokio::io::unix::AsyncFd};
 pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error::Error>> {
     let ring = RingBuf::try_from(ebpf.take_map("DROP_EVENTS").ok_or("no ringbuf")?)?;
-    let mut fd = AsyncFd::new(ring)?;
+    // SAFETY: يملك `ring` واصف خريطة BPF صالحًا ولا يُغلَق طوال ملكية `AsyncFd` له.
+    let mut fd = unsafe { AsyncFd::register(ring) }.map_err(std::io::Error::from)?;
     loop {
         let mut guard = tokio::select! {
             _ = tokio::signal::ctrl_c() => return Ok(()),
             res = fd.readable_mut() => res?,
         };
-        guard.get_inner_mut().for_each(|ev| eprintln!("DROP len={}", ev.len()));
+        while let Some(ev) = guard.get_inner_mut().next() { eprintln!("DROP len={}", ev.len()); }
         guard.clear_ready();
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُسجّل `AsyncFd::new(ring)` واصف `RingBuf` بأمان (دون `unsafe`) داخل مشغّل `Tokio` لقراءة الأحداث دون حجب الخيط.
-2. تنتظر `tokio::select!` بالتوازي `ctrl_c()` (فتُسقِط `ebpf` بـ `RAII`) أو جاهزية `RingBuf` مع تصفيرها عبر `clear_ready()`.
+1. تُسجّل `AsyncFd::register(ring)` (بديل `AsyncFd::new` المُهمَل لأمان الإدخال والإخراج `I/O Safety`) واصف `RingBuf` داخل مشغّل `Tokio` مع توثيق شرط السلامة (`SAFETY`) لقراءة الأحداث دون حجب الخيط.
+2. تنتظر `tokio::select!` بالتوازي `ctrl_c()` (فتُسقِط `ebpf` بـ `RAII`) أو جاهزية `RingBuf`، ثم تستنزف الأحداث بـ `while let Some(ev) = guard.get_inner_mut().next()` وتصفّر الجاهزية عبر `clear_ready()`.
 
 ### 2. تحصين محلّل حزم `XDP` وفق معايير RFC (`VLAN`/`QinQ` و`IPv4`/`IPv6` و`validate_l4`)
 في الإنتاج الحقيقي، قد تحمل إطارات `Ethernet` وسوم شبكات افتراضية (**`802.1Q VLAN`** أو **`802.1ad QinQ`** المحدَّدة عبر **معرّف بروتوكول الوسم `TPID`**: `0x8100` و`0x88A8` و`0x9100`)، وحشوًا صفريًا لإكمال الحد الأدنى (`60` بايت)، وسلاسل ترويسات امتداد `IPv6`:

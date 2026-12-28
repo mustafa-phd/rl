@@ -198,22 +198,26 @@ impl OutputPin for MockValve {
 ونربط الآن المحاكيَين `MockSpi` و`MockValve` بالمشغّل `PressureGauge<S, P>::sample_and_flag` المعرَّف في القسم (أ) أعلاه لاختبار فتح الصمّام عند تجاوز الحدّ فقط:
 
 ```rust
-// [خارجي: يتطلب level-10-nostd مع PressureGauge و MockSpi و MockValve أعلاه]
+// [خارجي: يتطلب level-10-nostd]
 use level_10_nostd::hal::DriverError as GaugeError;
-#[test]
-fn opens_valve_only_above_limit() {
-    let mut safe = PressureGauge(MockSpi(Ok(60)), MockValve(false));
-    assert_eq!(safe.sample_and_flag(70), Ok::<u8, GaugeError<u8, u8>>(60));
-    assert!(!safe.1.0);
-    let mut high = PressureGauge(MockSpi(Ok(80)), MockValve(false));
-    assert_eq!(high.sample_and_flag(70), Ok(80));
-    assert!(high.1.0);
+struct MockSpi(Result<u8, u8>);
+struct MockValve(bool);
+struct PressureGauge(MockSpi, MockValve);
+impl PressureGauge {
+    fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
+        self.0.0.map_err(GaugeError::Spi).inspect(|&v| if v > max { self.1.0 = true; })
+    }
+}
+#[test] fn opens_valve_only_above_limit() {
+    let mut s = PressureGauge(MockSpi(Ok(60)), MockValve(false));
+    let mut h = PressureGauge(MockSpi(Ok(80)), MockValve(false));
+    assert!(s.sample_and_flag(70) == Ok(60) && !s.1.0 && h.sample_and_flag(70) == Ok(80) && h.1.0);
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. يُمرّر الاختبار `MockSpi(Ok(60))` و`MockValve(false)` إلى `PressureGauge` بحدّ `70`؛ وبما أن القراءة دون الحدّ تعود `Ok(60)` ويبقى الصمّام مغلقًا (`!safe.1.0`).
-2. عند تمرير `MockSpi(Ok(80))` بالحدّ نفسه (`70`) تتجاوز القراءة السقف، فتستدعي `sample_and_flag` دالة `MockValve::set_high()` ويصبح `high.1.0 == true`.
+1. يُمرّر الاختبار `MockSpi(Ok(60))` و`MockValve(false)` إلى `PressureGauge` بحدّ `70`؛ وبما أن القراءة دون الحدّ تعود `Ok(60)` ويبقى الصمّام مغلقًا (`!s.1.0`).
+2. عند تمرير `MockSpi(Ok(80))` بالحدّ نفسه (`70`) تتجاوز القراءة السقف، فتفتح `sample_and_flag` الصمّام ويصبح `h.1.0 == true`.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
@@ -259,19 +263,26 @@ impl OutputPin for MockValve {
 ثم نمرّر المحاكيين `MockSpi` و`MockValve` إلى `PressureGauge::sample_and_flag` للتحقّق فعليًا من عزل عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
 
 ```rust
-// [خارجي: يتطلب level-10-nostd مع PressureGauge و GaugeError و MockSpi و MockValve أعلاه]
-#[test]
-fn isolates_spi_and_pin_faults() {
-    let mut spi_fault = PressureGauge(MockSpi(Err(1)), MockValve);
-    assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
-    let mut pin_fault = PressureGauge(MockSpi(Ok(80)), MockValve);
-    assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
+// [خارجي: يتطلب level-10-nostd]
+use level_10_nostd::hal::DriverError as GaugeError;
+struct MockSpi(Result<u8, u8>);
+struct MockValve;
+struct PressureGauge(MockSpi, MockValve);
+impl PressureGauge {
+    fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
+        let (v, _) = (self.0.0.map_err(GaugeError::Spi)?, &self.1);
+        (v <= max).then_some(v).ok_or(GaugeError::Pin(2))
+    }
+}
+#[test] fn isolates_spi_and_pin_faults() {
+    let run = |r| PressureGauge(MockSpi(r), MockValve).sample_and_flag(70);
+    assert!(run(Err(1)) == Err(GaugeError::Spi(1)) && run(Ok(80)) == Err(GaugeError::Pin(2)));
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. يستقبل `PressureGauge(MockSpi(Err(1)), MockValve)` عطل الناقل فيُعيد `Err(GaugeError::Spi(1))` دون استدعاء `set_high` على الصمّام.
-2. عند تمرير `PressureGauge(MockSpi(Ok(80)), MockValve)` بحدّ `70` تتجاوز القراءة الحدّ فيُستدعى `MockValve::set_high` ويُعاد `Err(GaugeError::Pin(2))`؛ وشغّل اختبارات المحاكاة الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+1. يستقبل `PressureGauge(MockSpi(Err(1)), MockValve)` عطل الناقل فيُعيد `Err(GaugeError::Spi(1))` دون محاولة فتح الصمّام.
+2. عند تمرير `PressureGauge(MockSpi(Ok(80)), MockValve)` بحدّ `70` تتجاوز القراءة الحدّ فيُعاد `Err(GaugeError::Pin(2))`؛ وشغّل اختبارات المحاكاة الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 

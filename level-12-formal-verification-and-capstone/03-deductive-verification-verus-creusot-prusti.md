@@ -187,7 +187,7 @@ let mut hi = 10usize;
 let mut steps = 0;
 while lo < hi {
     let mid = lo + (hi - lo) / 2;
-    hi = mid; // أصعب حالة: النطاق ينكمش دائمًا لأن mid < hi ما دام lo < hi
+    hi = mid;
     steps += 1;
 }
 println!("terminated in {steps} steps");
@@ -196,7 +196,7 @@ println!("terminated in {steps} steps");
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`terminated in 4 steps`**؛ لأن التعبير **`hi - lo`** (متغير `decreases`) يتناقص بصرامة في كل دورة (`10 -> 5 -> 2 -> 1 -> 0`)، لذا يستحيل وقوع حلقة لا نهائية.
+سيطبع **`terminated in 4 steps`**؛ لأن التعبير **`hi - lo`** (متغير `decreases`) يتناقص بصرامة في كل دورة (`10 -> 5 -> 2 -> 1 -> 0`) إذ إن `mid < hi` ما دام `lo < hi` فينكمش النطاق دائمًا حتى في أصعب حالة، لذا يستحيل وقوع حلقة لا نهائية.
 
 </details>
 

@@ -102,21 +102,23 @@ fn main() -> Result<(), &'static str> {
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-fn slsa_mac(key: &[u8], name: &str, digest: &str, issuer: &str) -> Hmac<sha2::Sha256> {
-    let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).expect("key");
-    m.update(format!("{name}\0{digest}\0{issuer}").as_bytes());
-    m
+struct SlsaVerifier(&'static [u8]);
+impl SlsaVerifier {
+    fn mac(&self, n: &str, d: &str, i: &str) -> Hmac<sha2::Sha256> {
+        Hmac::<sha2::Sha256>::new_from_slice(self.0).unwrap().chain_update(format!("{n}\0{d}\0{i}"))
+    }
 }
 #[test]
 fn slsa_rejects_forged_backdoor() {
-    let sig: [u8; 32] = slsa_mac(b"root", "edge-gw", "e3b0", "gha").finalize().into_bytes().into();
-    assert!(slsa_mac(b"root", "edge-gw", "e3b0", "gha").verify_slice(&sig).is_ok());
-    assert!(slsa_mac(b"root", "backdoor", "e3b0", "gha").verify_slice(&sig).is_err());
+    let v = SlsaVerifier(b"root");
+    let sig = v.mac("edge-gw", "e3b0", "gha").finalize().into_bytes();
+    assert!(v.mac("edge-gw", "e3b0", "gha").verify_slice(&sig).is_ok());
+    assert!(v.mac("backdoor", "e3b0", "gha").verify_slice(&sig).is_err());
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يربط وسم `HMAC-SHA256` **الثلاثي معًا** (`name` و`digest` و`issuer`) بفواصل `\0` ومفتاح التحقق المثبَّت على الخادم (`b"root"`) فلا تكفي مقارنة السلاسل وحدها ولا يمكن دمج الحقول بغموض.
+1. يحتفظ الهيكل المملوك للخادم `SlsaVerifier` بمفتاح التوقيع (`self.0`) كحقل خاص، ويربط وسم `HMAC-SHA256` **الثلاثي معًا** (`n` و`d` و`i`) بفواصل `\0` دون قبول مفتاح من المستدعي.
 2. يتحقّق الاختبار `slsa_rejects_forged_backdoor` من قبول التوقيع الصالح لـ `"edge-gw"`، وعند محاولة تمرير حزمة مزوّرة باسم `"backdoor"` بالتوقيع نفسه تفشل `verify_slice` بزمن ثابت فورًا.
 
 *(وعند تغليف نتيجة التحقق داخل بوابة النشر الإنتاجية `ReleaseBundle<SignedBundle>`، لا نشتق `Deserialize` على النوع الموثَّق أبدًا حتى يستحيل إنشاؤه من الشبكة دون المرور بدالة التحقق).*
@@ -185,25 +187,26 @@ fn deploy_release(name: &str, secret: &str) {
 
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
-mod gate {
+pub mod gate {
     use hmac::{digest::KeyInit, Hmac, Mac};
     pub struct Draft(pub &'static str);
+    #[derive(Debug)]
     pub struct Signed(&'static str);
-    pub fn attest(d: Draft, key: &[u8], sig: &[u8]) -> Result<Signed, &'static str> {
-        let m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
-        m.chain_update(d.0).verify_slice(sig)
-            .map(|()| Signed(d.0)).map_err(|_| "invalid SLSA sig")
-    }
-    pub const fn name(s: &Signed) -> &'static str {
-        s.0
+    pub struct Verifier(&'static [u8]);
+    pub const SERVER: Verifier = Verifier(b"root");
+    impl Verifier {
+        pub fn attest(&self, d: Draft, sig: &[u8]) -> Result<Signed, &'static str> {
+            let m = Hmac::<sha2::Sha256>::new_from_slice(self.0).map_err(|_| "bad key")?;
+            m.chain_update(d.0).verify_slice(sig).map(|()| Signed(d.0)).map_err(|_| "invalid sig")
+        }
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُنشئ `gate::Draft("edge-gw")` مسودةً تُستهلك بالقيمة في `gate::attest(d, key, sig)` فلا يمكن إعادة استخدامها بعد الترقية، بينما يظل حقل `gate::Signed` خاصًا داخل الوحدة.
-2. تتحقّق `m.verify_slice(sig)` من توقيع `HMAC-SHA256` بزمن ثابت؛ فأي حزمة مزوّرة مثل `"backdoor"` تُرفض فورًا بخطأ `"invalid SLSA sig"`.
-3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(d.0))` فتنفتح قراءة الاسم عبر `gate::name(&signed)` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
+1. يحتفظ الثابت المثبَّت على الخادم `gate::SERVER` (`gate::Verifier`) بمفتاح التوقيع في حقل خاص لا يمرّره المستدعي أبدًا، وتُستهلك مسودة `gate::Draft` بالقيمة في `attest(&self, d, sig)` بينما يظل حقل `gate::Signed` خاصًا داخل الوحدة.
+2. تتحقّق `m.chain_update(d.0).verify_slice(sig)` من وسم `HMAC-SHA256` بزمن ثابت فترفض أي حزمة أو توقيع مزوَّر فورًا بخطأ `"invalid sig"`.
+3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(d.0))` كدليل موثَّق لا يمكن بناؤه من خارج `gate` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -380,14 +383,14 @@ use hmac::{digest::KeyInit, Hmac, Mac};
 struct BuildPolicy<'a>(&'a str, &'a [u8]);
 impl BuildPolicy<'_> {
     fn verify(&self, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
-        (!(i != self.0)).then_some(()).ok_or("untrusted issuer")?;
+        (i == self.0).then_some(()).ok_or("untrusted issuer")?;
         let m = Hmac::<sha2::Sha256>::new_from_slice(self.1).map_err(|_| "key")?;
         m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
     }
 }
-fn demo_policy(p: &BuildPolicy<'_>) {
+#[test] fn demo_policy() {
     let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
-    let sig = m.finalize().into_bytes();
+    let (p, sig) = (BuildPolicy("gha", b"root"), m.finalize().into_bytes());
     assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());
 }
 ```
