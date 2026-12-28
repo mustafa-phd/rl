@@ -411,54 +411,46 @@ impl<const N: usize> BatchRing<N> {
 
 ### 1. الطابور الحلقي الكامل `BatchRing<const N: usize>` مع `push` والتفريغ الدفعي
 
-يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `push(&self, byte: u8)` لإتمام دورة المنتج والمستهلِك الكاملة عبر حدود الالتفاف:
-
-أولًا، نكتب بنية `BatchRing` ودالة الإنشاء الثابتة `const fn new()` التي تفرض سعة من قوى العدد `2` وقت الترجمة:
+يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `BatchRing::push(&self, byte: u8)` داخل `impl<const N: usize> BatchRing<N>` واحد متماسك لإتمام دورة المنتج والمستهلِك الخالية من الأقفال عبر حدود الالتفاف:
 
 ```rust,lib
-use core::sync::atomic::{AtomicU8, AtomicUsize};
+#![no_std]
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::*};
+
 pub struct BatchRing<const N: usize> {
     pub buf: [AtomicU8; N],
     pub head: AtomicUsize,
     pub tail: AtomicUsize,
 }
+
 impl<const N: usize> BatchRing<N> {
     pub const fn new() -> Self {
         const { assert!(N.is_power_of_two()) };
-        let head = AtomicUsize::new(0);
-        let tail = AtomicUsize::new(0);
-        Self { buf: [const { AtomicU8::new(0) }; N], head, tail }
+        Self {
+            buf: [const { AtomicU8::new(0) }; N],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn push(&self, byte: u8) -> Result<(), u8> {
+        let tail = self.tail.load(Relaxed);
+        let head = self.head.load(Acquire);
+        if tail.wrapping_sub(head) == N {
+            return Err(byte);
+        }
+        self.buf[tail & (N - 1)].store(byte, Relaxed);
+        self.tail.store(tail.wrapping_add(1), Release);
+        Ok(())
     }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفرض كتلة `const { assert!(N.is_power_of_two()); }` داخل `BatchRing::new` فحص السعة `N` وقت الترجمة.
-2. تُهيّئ المصفوفة الذرّية `[const { AtomicU8::new(0) }; N]` وفهرسَي `head` و`tail` في زمن الترجمة دون أي تخصيص على الكومة.
+**كيف يعمل هذا التصميم ولماذا يحفظ الثابت؟**
 
-ونضيف دالة المنتج `BatchRing::push` التي تفحص الامتلاء ثم تنشر `tail` بترتيب `Release`:
+تفرض كتلة `const { assert!(N.is_power_of_two()); }` داخل `BatchRing::new` أن تكون السعة `N` قوة للعدد `2` وقت الترجمة كي يظل القناع `tail & (N - 1)` صحيحًا دون قسمة باقٍ، وتُهيّئ المصفوفة الذرّية `[const { AtomicU8::new(0) }; N]` وفهرسَي `head` و`tail` بلا أي تخصيص على الكومة.
 
-```rust
-#![no_std]
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::*};
-pub struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
-pub fn push<const N: usize>(r: &BatchRing<N>, byte: u8) -> Result<(), u8> {
-    let (tail, head) = (r.tail.load(Relaxed), r.head.load(Acquire));
-    if tail.wrapping_sub(head) == N {
-        return Err(byte);
-    }
-    r.buf[tail & (N - 1)].store(byte, Relaxed);
-    Ok(r.tail.store(tail.wrapping_add(1), Release))
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تفحص `push` امتلاء الطابور عبر `tail.wrapping_sub(head) == N`، ثم تكتب البايت وتنشر `tail` بترتيب `Release`.
-2. يضمن ترتيب `Release` أن يرى المستهلِك البايت المكتوب قبل أن يلاحظ تقدّم المؤشّر `tail`، وبدمجها مع دالة المستهلِك `drain_to` التي بنيناها واختبرناها في التحدي أعلاه تكتمل دورة المنتج والمستهلِك الخالية من الأقفال عبر حدود الالتفاف.
+أما دالة المنتج `BatchRing::push` فتقرأ `head` بترتيب `Acquire` وتفحص امتلاء الطابور عبر `tail.wrapping_sub(head) == N` قبل كتابة البايت، ثم تنشر تقدّم `self.tail` بترتيب `Release` ليضمن أن يرى المستهلِك في `drain_to` البايت المكتوب قبل ملاحظة الفهرس الجديد.
 
 ### 2. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
 

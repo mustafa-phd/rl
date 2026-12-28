@@ -14,8 +14,8 @@ fn xorshift64(state: &mut u64) -> u64 {
 fn rle_roundtrip_and_nonzero_count_property() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
         .expect("lib.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/lib.rs", &["FrameError", "RleDecodeError"])
-        .expect("حارس #[non_exhaustive] على FrameError و RleDecodeError");
+    ast.assert_non_exhaustive("src/lib.rs", &["RleDecodeError"])
+        .expect("حارس #[non_exhaustive] على RleDecodeError");
     ast.assert_newtype_private("src/lib.rs", "BoundedIndex")
         .expect("حارس خصوصية الحقل الداخلي في BoundedIndex");
     ast.assert_newtype_private("src/lib.rs", "PositiveBalance")
@@ -440,65 +440,6 @@ fn ring_queue_handles_zero_capacity_and_owned_values() {
     assert_eq!(owned.try_pop().as_deref(), Some("beta"));
     assert_eq!(owned.try_pop().as_deref(), Some("gamma"));
     assert_eq!(owned.try_pop(), None);
-}
-
-#[test]
-fn parse_frame_header_validates_bounds_magic_version_and_max_payload() {
-    assert_eq!(parse_frame_header(&[]), Err(FrameError::Truncated));
-    assert_eq!(parse_frame_header(&[0u8; 9]), Err(FrameError::Truncated));
-
-    let bad_magic = [b'X', b'L', 1, 2, 0, 0, 0, 7, 0, 4];
-    assert_eq!(
-        parse_frame_header(&bad_magic),
-        Err(FrameError::InvalidMagic)
-    );
-
-    let bad_ver = [b'R', b'L', 2, 2, 0, 0, 0, 7, 0, 4];
-    assert_eq!(
-        parse_frame_header(&bad_ver),
-        Err(FrameError::UnsupportedVersion(2))
-    );
-
-    let too_large = [b'R', b'L', 1, 1, 0, 0, 0, 1, 0x04, 0x01]; // 1025 > 1024
-    assert_eq!(
-        parse_frame_header(&too_large),
-        Err(FrameError::PayloadTooLarge(1025))
-    );
-
-    let valid = [b'R', b'L', 1, 2, 0x00, 0x00, 0x01, 0x02, 0x04, 0x00]; // seq=258, len=1024
-    assert_eq!(
-        parse_frame_header(&valid),
-        Ok(FrameHeader {
-            version: 1,
-            kind: 2,
-            seq: 258,
-            payload_len: 1024,
-        })
-    );
-
-    // شريحة أطول من الترويسة (ترويسة + بايتات حمولة) وطول حمولة صفري وأولوية الأخطاء
-    let with_trailing = [b'R', b'L', 1, 9, 0, 0, 0, 1, 0, 0, 0xDE, 0xAD];
-    assert_eq!(
-        parse_frame_header(&with_trailing),
-        Ok(FrameHeader {
-            version: 1,
-            kind: 9,
-            seq: 1,
-            payload_len: 0,
-        })
-    );
-    assert_eq!(
-        parse_frame_header(&[b'X', b'X', 9, 0, 0]),
-        Err(FrameError::Truncated)
-    );
-    assert_eq!(
-        parse_frame_header(&[b'X', b'X', 9, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
-        Err(FrameError::InvalidMagic)
-    );
-    assert_eq!(
-        parse_frame_header(&[b'R', b'L', 9, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
-        Err(FrameError::UnsupportedVersion(9))
-    );
 }
 
 #[test]

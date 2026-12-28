@@ -118,12 +118,76 @@ pub enum GateError {
 }
 
 /// إيصال نشر نهائي لا يُنتَج إلا من بوابة في حالة [`Admitted`].
+///
+/// محاولة بناء حقول `DispatchReceipt` مباشرةً من خارج الوحدة تفشل وقت الترجمة:
+///
+/// ```compile_fail
+/// use ex_11_hardening::TraceparentHeader;
+/// use ex_11_hardening::milestone::DispatchReceipt;
+///
+/// fn forge(child_traceparent: TraceparentHeader) -> DispatchReceipt {
+///     // ❌ الحقول خاصة لمنع تزوير إيصال النشر من خارج وحدة بوابة الإصدار
+///     DispatchReceipt {
+///         artifact_name: "forged-gw",
+///         child_traceparent,
+///         vtable_align: 8,
+///         policy_flag: 0xFF,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchReceipt {
-    pub artifact_name: &'static str,
-    pub child_traceparent: TraceparentHeader,
-    pub vtable_align: u64,
-    pub policy_flag: u8,
+    artifact_name: &'static str,
+    child_traceparent: TraceparentHeader,
+    vtable_align: u64,
+    policy_flag: u8,
+}
+
+impl DispatchReceipt {
+    /// ينشئ إيصال نشر محقَّقًا داخل وحدة بوابة الإصدار بعد التحقق من اسم الثنائي ومحاذاة `vtable`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "مُنشئ محقَّق داخل الحزمة يُستخدم عند استكمال dispatch_with_secret وفي الاختبارات"
+        )
+    )]
+    pub(crate) fn new(
+        artifact_name: &'static str,
+        child_traceparent: TraceparentHeader,
+        vtable_align: u64,
+        policy_flag: u8,
+    ) -> Result<Self, GateError> {
+        if artifact_name.is_empty() || !vtable_align.is_power_of_two() {
+            return Err(GateError::InvalidVtableHeader);
+        }
+        Ok(Self {
+            artifact_name,
+            child_traceparent,
+            vtable_align,
+            policy_flag,
+        })
+    }
+
+    /// اسم الثنائي الذي أُرسل عبر البوابة.
+    pub const fn artifact_name(&self) -> &'static str {
+        self.artifact_name
+    }
+
+    /// ترويسة المقطع الفرعي `W3C traceparent` المربوطة بالإرسال.
+    pub const fn child_traceparent(&self) -> TraceparentHeader {
+        self.child_traceparent
+    }
+
+    /// محاذاة ترويسة `VtableHeader` بالبايتات.
+    pub const fn vtable_align(&self) -> u64 {
+        self.vtable_align
+    }
+
+    /// علم السياسة المستخرج بحماية `Spectre v1`.
+    pub const fn policy_flag(&self) -> u8 {
+        self.policy_flag
+    }
 }
 
 /// بوابة نشر وتحصين متكاملة محروسة بآلة حالة مختومة (`Pending -> Attested -> Admitted`).

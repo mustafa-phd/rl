@@ -300,6 +300,7 @@ mod interval {
     }
 }
 assert_eq!(interval::ClosedInterval::new(10, 25).unwrap().span(), 15);
+assert!(interval::ClosedInterval::new(10, 5).is_none());
 ```
 
 **شرح خطوةً بخطوة:**
