@@ -268,51 +268,51 @@ assert_eq!(
 
 رفض المحارف الخاصة (`\`، `/`، `:`) وقبول `Component::Normal` فقط يضمن بقاء المسار المركَّب داخل `base_dir`.
 
-## 4. ترميز `HTML` (`escape_html_text`) و`JavaScript` ضد `XSS`
+## 4. الترميز السياقي لـ `HTML` و`JavaScript` ضد `XSS`
 
-إدراج مدخل مستخدم داخل `HTML` دون تحويل المحارف الخمسة (`&` → `&amp;`، `<` → `&lt;`، `>` → `&gt;`، `"` → `&quot;`، `'` → `&#x27;`) يفتح `XSS`؛ كما ينهار ترميز `HTML` وحده داخل `<script>` لأن محلّل `HTML` يغلق الوسم فور رؤية `</script>` حتى داخل سلسلة `JavaScript`.
+القاعدة الذهبية ضد `XSS` هي أن **الترميز يتبع سياق المحلّل الذي سيتلقى النص، لا دالة واحدة عامة**: فداخل نص `HTML` والسمات المقتبسة تكفي كيانات `HTML` الخمس (`&`، `<`، `>`، `"`، `'`) لمنع فتح وسم جديد، أما داخل سلسلة `JavaScript` ضمن `<script>` فينهار ترميز `HTML` وحده لأن محلّل `HTML` يُغلق الوسم فور رؤية `</script>` كما تكسر فواصل الأسطر (`\u{2028}`/`\u{2029}`) السلسلة النصية.
 
-**حدّ التشبيه:** ترميز كيانات `HTML` يحمي داخل جسم الوسوم والسمات المقتبسة، لكنه لا يحمي داخل `href="javascript:..."` ولا داخل `<script>` حيث نستخدم الترميز السياقي لـ Unicode (`\u003C`/`\u003E`) أو سمة `data-*` (وللتطبيق المرجعي الصفر-تخصيص راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)):
+**حدّ القاعدة:** الترميز السياقي يخصّ المخرجات النصية داخل عقد `HTML` وسلاسل JS ولا يحمي داخل `href="javascript:..."` حيث يلزم التحقق من البروتوكول (http/https) أولًا؛ وللتطبيق المرجعي الصفر-تخصيص راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs):
 
 ```rust
-fn escape_html_text(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#x27;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
+#[derive(Copy, Clone)]
+enum OutputContext {
+    HtmlText,
+    JsString,
 }
 
-fn escape_js_string(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '\\' => escaped.push_str(r"\\"),
-            '"' => escaped.push_str(r#"\""#),
-            '\'' => escaped.push_str(r"\'"),
-            '<' => escaped.push_str(r"\u003C"),
-            '>' => escaped.push_str(r"\u003E"),
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' => escaped.push_str(r"\n"),
-            _ => escaped.push(ch),
+fn encode_for_context(context: OutputContext, raw_input: &str) -> String {
+    let mut encoded = String::with_capacity(raw_input.len());
+    for ch in raw_input.chars() {
+        match (context, ch) {
+            (OutputContext::HtmlText, '&') => encoded.push_str("&amp;"),
+            (OutputContext::HtmlText, '<') => encoded.push_str("&lt;"),
+            (OutputContext::HtmlText, '>') => encoded.push_str("&gt;"),
+            (OutputContext::HtmlText, '"') => encoded.push_str("&quot;"),
+            (OutputContext::HtmlText, '\'') => encoded.push_str("&#x27;"),
+            (OutputContext::JsString, '\\') => encoded.push_str(r"\\"),
+            (OutputContext::JsString, '"') => encoded.push_str(r#"\""#),
+            (OutputContext::JsString, '\'') => encoded.push_str(r"\'"),
+            (OutputContext::JsString, '<') => encoded.push_str(r"\u003C"),
+            (OutputContext::JsString, '>') => encoded.push_str(r"\u003E"),
+            (OutputContext::JsString, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
+                encoded.push_str(r"\n");
+            }
+            (_, safe_ch) => encoded.push(safe_ch),
         }
     }
-    escaped
+    encoded
 }
 
-let raw_input = "<script>'x' & \"y\"</script>";
-let encoded = escape_html_text(raw_input);
-assert_eq!(encoded, "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;");
+fn escape_js_string(raw_input: &str) -> String {
+    encode_for_context(OutputContext::JsString, raw_input)
+}
+let html_out = encode_for_context(OutputContext::HtmlText, "<script>'x' & \"y\"</script>");
+assert_eq!(html_out, "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;");
 assert_eq!(escape_js_string("</script>"), r"\u003C/script\u003E");
 ```
 
-ترميز كيانات `HTML` يحمي جسم الوسوم والسمات المقتبسة، بينما يمنع ترميز `<` و`>` بـ `\u003C`/`\u003E` إغلاق وسم `<script>` مبكرًا.
+ربط الترميز بتعداد صريح (`OutputContext`) يجبر المستدعي على إعلان السياق عند كل نقطة إخراج: فيحوّل `HtmlText` محارف الوسوم إلى كيانات `HTML`، ويحوّل `JsString` (وواجهة `escape_js_string`) المحرفين `<` و`>` إلى `\u003C`/`\u003E` لمنع إغلاق `<script>` مبكرًا.
 
 ## 5. منع حقن أوامر النظام (`Command Injection`) عبر `Command::arg`
 
@@ -693,7 +693,7 @@ println!("sanitized: {sanitized}");
 ---
 
 - افصل البيانات عن التعليمات دائمًا: استعلامات معلَّمة (`libsql::params!`) + `enum` لمعرّفات `SQL`، و`Command::new().arg("--")` بلا `sh -c`، ومحلّلات `XML` آمنة افتراضيًا (`quick-xml`/`roxmltree`).
-- قاوم **`XSS`** بترميز `HTML` (`escape_html_text`) والترميز السياقي لـ `JS` + فحص بروتوكول الروابط + **`ammonia`** + **`Strict Nonce-based CSP`**، واعزل الملفات المرفوعة مع `Magic Bytes` و`PNG IHDR`/`JPEG SOF` وضرب الأبعاد الآمن `checked_mul` و`attachment`/`nosniff`.
+- قاوم **`XSS`** بالترميز السياقي (`encode_for_context`) لـ `HTML` و`JS` + فحص بروتوكول الروابط + **`ammonia`** + **`Strict Nonce-based CSP`**، واعزل الملفات المرفوعة مع `Magic Bytes` و`PNG IHDR`/`JPEG SOF` وضرب الأبعاد الآمن `checked_mul` و`attachment`/`nosniff`.
 - امنع `Path Traversal`/`Zip Slip` عبر فحص مكونات المسار و`cap-std`، وسلسِل معرّفات `u64` الكبيرة كسلاسل في `JSON`، واهزم `ReDoS` بالزمن الخطي `O(n)` في حزمة **`regex`**.
 
 **المصادر:** [OWASP Injection & XSS Prevention Cheat Sheets](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)، [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)، [PortSwigger SQLi, SSTI, XSS, XXE & Path Traversal Labs](https://portswigger.net/web-security/all-labs)، [Bishop Fox — An Exploration of JSON Interoperability Vulnerabilities](https://bishopfox.com/blog/json-interoperability-vulnerabilities)، [MDN Subresource Integrity (`SRI`)](https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity)، [W3C Content Security Policy Level 3](https://www.w3.org/TR/CSP3/)، [`docs.rs/ammonia`](https://docs.rs/ammonia/)، [`docs.rs/regex`](https://docs.rs/regex/) | **السابق:** [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات](03-csrf-clickjacking-cors-and-cswsh.md) | **التالي:** [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](05-protocol-ssrf-and-request-smuggling.md) | **الدليل:** [دليل المستوى](./README.md)
