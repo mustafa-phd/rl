@@ -353,22 +353,25 @@ fn check_firewall_budgets() {
         FirewallAction, FirewallRule, PacketMeta, StatefulFirewall, TrafficDirection,
     };
 
+    let cidr = Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap();
+    let rule = |proto, dst_port| FirewallRule {
+        direction: TrafficDirection::Egress,
+        proto,
+        dst_cidr: cidr,
+        dst_port,
+        action: FirewallAction::Allow,
+    };
+    let reverse = |t: FiveTuple| FiveTuple {
+        src_ip: t.dst_ip,
+        src_port: t.dst_port,
+        dst_ip: t.src_ip,
+        dst_port: t.src_port,
+        proto: t.proto,
+    };
     let mut fw = StatefulFirewall::new(
         vec![
-            FirewallRule {
-                direction: TrafficDirection::Egress,
-                proto: TransportProto::Tcp,
-                dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
-                dst_port: 443,
-                action: FirewallAction::Allow,
-            },
-            FirewallRule {
-                direction: TrafficDirection::Egress,
-                proto: TransportProto::Udp,
-                dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
-                dst_port: 53,
-                action: FirewallAction::Allow,
-            },
+            rule(TransportProto::Tcp, 443),
+            rule(TransportProto::Udp, 53),
         ],
         60,
     );
@@ -388,16 +391,9 @@ fn check_firewall_budgets() {
     assert_eq!(fw.evaluate(syn_pkt, 10), FirewallAction::Allow);
     let syn_ack_reply = PacketMeta {
         direction: TrafficDirection::Ingress,
-        tuple: FiveTuple {
-            src_ip: syn_pkt.tuple.dst_ip,
-            src_port: syn_pkt.tuple.dst_port,
-            dst_ip: syn_pkt.tuple.src_ip,
-            dst_port: syn_pkt.tuple.src_port,
-            proto: TransportProto::Tcp,
-        },
-        tcp_syn: true,
+        tuple: reverse(syn_pkt.tuple),
         tcp_ack: true,
-        tcp_fin_or_rst: false,
+        ..syn_pkt
     };
     assert_eq!(
         ALLOC.assert_zero_allocs("StatefulFirewall::evaluate(reverse_syn_ack)", || {
@@ -417,31 +413,20 @@ fn check_firewall_budgets() {
         FirewallAction::Allow
     );
     let udp_pkt = PacketMeta {
-        direction: TrafficDirection::Egress,
         tuple: FiveTuple {
-            src_ip: Ipv4Addr::new(10, 0, 1, 5),
             src_port: 53_000,
-            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
             dst_port: 53,
             proto: TransportProto::Udp,
+            ..syn_pkt.tuple
         },
         tcp_syn: false,
-        tcp_ack: false,
-        tcp_fin_or_rst: false,
+        ..syn_pkt
     };
     assert_eq!(fw.evaluate(udp_pkt, 20), FirewallAction::Allow);
     let udp_reply = PacketMeta {
         direction: TrafficDirection::Ingress,
-        tuple: FiveTuple {
-            src_ip: udp_pkt.tuple.dst_ip,
-            src_port: udp_pkt.tuple.dst_port,
-            dst_ip: udp_pkt.tuple.src_ip,
-            dst_port: udp_pkt.tuple.src_port,
-            proto: TransportProto::Udp,
-        },
-        tcp_syn: false,
-        tcp_ack: false,
-        tcp_fin_or_rst: false,
+        tuple: reverse(udp_pkt.tuple),
+        ..udp_pkt
     };
     assert_eq!(
         ALLOC.assert_zero_allocs("StatefulFirewall::evaluate(udp_return)", || {
@@ -456,7 +441,7 @@ fn check_waf_zt_and_cloud_budgets() {
         CloudPrimitivesError, PresignedS3Request, SigV4Signer, WorkflowEngine,
         sign_presigned_s3_request, verify_presigned_s3_request,
     };
-    use level_20_network_edge::rpc_mqtt::{RpcMqttError, extract_tag_inner, parse_xmlrpc_bounded};
+    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
     use level_20_network_edge::zero_trust_security::{
         DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
     };
@@ -467,12 +452,7 @@ fn check_waf_zt_and_cloud_budgets() {
     assert!(waf_err.is_err());
     let (clean_res, clean_allocs) =
         ALLOC.measure_stats(|| inspect_waf_request("/api/v1/orders?page=2", 5, 2048));
-    assert!(clean_res.is_ok());
-    assert!(
-        clean_allocs.allocs <= 1,
-        "clean WAF request allocated {} times",
-        clean_allocs.allocs
-    );
+    assert!(clean_res.is_ok() && clean_allocs.allocs <= 1);
 
     let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     let healthy = DevicePosture {
@@ -481,7 +461,6 @@ fn check_waf_zt_and_cloud_budgets() {
         mtls_cert_valid: true,
         cert_sha256: [0x11u8; 32],
     };
-    // Warm up replay cache storage once, then assert zero allocations on steady-state allow.
     let warmup = verifier.issue("eng-0", "sre", "prod-admin", 100, 200, [0x01; 16], healthy);
     assert!(
         evaluate_zero_trust_access(&mut verifier, &warmup, healthy, "prod-admin", &["sre"], 150)
@@ -506,17 +485,10 @@ fn check_waf_zt_and_cloud_budgets() {
     assert_eq!(tag, Some("edge.ping"));
 
     let mut wf = WorkflowEngine::new();
-    let _ = wf
-        .run_step(
-            "reserve_stock",
-            "release_stock",
-            || Ok("res-77".to_string()),
-        )
+    wf.run_step("reserve_stock", "release_stock", || Ok("res-77".into()))
         .unwrap();
     let replay_res = ALLOC.assert_zero_allocs("WorkflowEngine::run_step(replay)", || {
-        wf.run_step("reserve_stock", "release_stock", || {
-            Ok("should-not-run".to_string())
-        })
+        wf.run_step("reserve_stock", "release_stock", || Ok("no-run".into()))
     });
     assert_eq!(replay_res.unwrap().as_ref(), "res-77");
 
@@ -568,7 +540,12 @@ fn check_waf_zt_and_cloud_budgets() {
     });
     assert_eq!(err_s3, Err(CloudPrimitivesError::InvalidPresignedSignature));
 
-    // parse_xmlrpc_bounded: zero allocs on pre-auth reject paths, bounded on clean call
+    // parse_xmlrpc_bounded: zero allocs on early and late reject paths, bounded on clean call
+    check_xmlrpc_budgets();
+}
+
+fn check_xmlrpc_budgets() {
+    use level_20_network_edge::rpc_mqtt::{RpcMqttError, parse_xmlrpc_bounded};
     assert_eq!(
         ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(too_large)", || {
             parse_xmlrpc_bounded("<methodCall><methodName>x</methodName></methodCall>", 16)
@@ -581,12 +558,30 @@ fn check_waf_zt_and_cloud_budgets() {
         }),
         Err(RpcMqttError::XxeOrDtdForbidden)
     );
-    assert!(matches!(
-        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(comment)", || {
-            parse_xmlrpc_bounded("<!-- comment --><methodCall/>", 256)
-        }),
-        Err(RpcMqttError::MalformedXmlRpc { .. })
-    ));
+    for (label, xml) in [
+        ("comment", "<!-- comment --><methodCall/>"),
+        (
+            "missing_closing_tag",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params>",
+        ),
+        (
+            "invalid_int",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param><param><value><int>abc</int></value></param></params></methodCall>",
+        ),
+        (
+            "invalid_boolean",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><boolean>2</boolean></value></param></params></methodCall>",
+        ),
+        (
+            "trailing_tokens",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params></methodCall><extra/>",
+        ),
+    ] {
+        assert!(matches!(
+            ALLOC.assert_zero_allocs(label, || parse_xmlrpc_bounded(xml, 512)),
+            Err(RpcMqttError::MalformedXmlRpc { .. })
+        ));
+    }
     let (xml_ok, xml_allocs) = ALLOC.measure_stats(|| {
         parse_xmlrpc_bounded(
             "<methodCall><methodName>edge.ping</methodName></methodCall>",

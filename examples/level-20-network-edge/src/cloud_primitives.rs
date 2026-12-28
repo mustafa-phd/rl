@@ -31,10 +31,7 @@ pub struct InlineBucketName {
 impl InlineBucketName {
     pub fn from_str_truncated(name: &str) -> Self {
         let mut buf = [0u8; 64];
-        let mut copy_len = name.len().min(buf.len());
-        while copy_len > 0 && !name.is_char_boundary(copy_len) {
-            copy_len -= 1;
-        }
+        let copy_len = name.floor_char_boundary(name.len().min(buf.len()));
         buf[..copy_len].copy_from_slice(&name.as_bytes()[..copy_len]);
         Self {
             buf,
@@ -334,11 +331,9 @@ impl WorkflowLimits {
     pub const fn max_steps(&self) -> usize {
         self.max_steps
     }
-
     pub const fn max_compensated_history(&self) -> usize {
         self.max_compensated_history
     }
-
     pub const fn max_payload_bytes(&self) -> usize {
         self.max_payload_bytes
     }
@@ -474,15 +469,20 @@ pub struct S3ObjectVersion {
     pub bytes: Vec<u8>,
 }
 
-/// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
-pub fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
+/// يحسب بصمة `SHA-256` سداسية عشرية داخل مخزن مكدس `[u8; 64]` بصفر تخصيص على الكومة.
+pub(crate) fn sha256_hex_bytes(data: &[u8]) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, &b) in Sha256::digest(data).iter().enumerate() {
+        out[i * 2] = HEX[usize::from(b >> 4)];
+        out[i * 2 + 1] = HEX[usize::from(b & 0x0F)];
     }
     out
+}
+
+/// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    String::from_utf8(sha256_hex_bytes(data).to_vec()).unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]

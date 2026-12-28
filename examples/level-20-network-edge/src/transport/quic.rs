@@ -11,7 +11,7 @@ use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_t
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
 
 /// الحد الأقصى لقيمة عدد صحيح متغير الطول في `QUIC` (`2^62 - 1` وفق RFC 9000 §16).
 pub use quic_varint_primitives::QUIC_VARINT_MAX;
@@ -129,7 +129,7 @@ pub struct QuicConnection {
     pending_path_challenge: Option<PendingPathChallenge>,
     streams: BoundedTtlStore<u64, QuicStreamBuffer>,
     seen_zero_rtt_nonces: BoundedTtlStore<[u8; 16], ()>,
-    last_zero_rtt_now_sec: Option<u64>,
+    zero_rtt_clock: MonotonicWatermark,
     max_stream_pending_bytes: usize,
     max_stream_pending_frames: usize,
     max_stream_delivered_bytes: usize,
@@ -205,7 +205,7 @@ impl QuicConnection {
                 max_zero_rtt_nonces,
                 OverflowPolicy::RejectOnFull,
             ),
-            last_zero_rtt_now_sec: None,
+            zero_rtt_clock: MonotonicWatermark::new(),
             max_stream_pending_bytes,
             max_stream_pending_frames: DEFAULT_QUIC_STREAM_PENDING_FRAMES,
             max_stream_delivered_bytes,
@@ -414,13 +414,8 @@ impl QuicConnection {
     /// يقلّم رموز `0-RTT` المنتهية عند الطابع الزمني `now_sec` مع تحديث علامة الساعة الرتيبة،
     /// ويعيد عدد المدخلات المزالة.
     pub fn prune_expired_zero_rtt(&mut self, now_sec: u64) -> usize {
-        let watermark = self
-            .last_zero_rtt_now_sec
-            .map_or(now_sec, |prev| prev.max(now_sec));
-        self.last_zero_rtt_now_sec = Some(watermark);
-        let before = self.seen_zero_rtt_nonces.len();
-        self.seen_zero_rtt_nonces.prune_expired(watermark);
-        before.saturating_sub(self.seen_zero_rtt_nonces.len())
+        let watermark = self.zero_rtt_clock.observe(now_sec);
+        self.seen_zero_rtt_nonces.prune_expired(watermark)
     }
 
     /// يفحص قبول طلب `0-RTT`: يقلّم الرموز المنتهية عند آخر علامة زمنية مرصودة ثم يرفض غير المتكافئ
@@ -430,7 +425,7 @@ impl QuicConnection {
         is_idempotent: bool,
         replay_nonce: [u8; 16],
     ) -> Result<(), TransportError> {
-        if let Some(now_sec) = self.last_zero_rtt_now_sec {
+        if let Some(now_sec) = self.zero_rtt_clock.current() {
             self.seen_zero_rtt_nonces.prune_expired(now_sec);
         }
         if !is_idempotent || self.seen_zero_rtt_nonces.get(&replay_nonce).is_some() {
@@ -450,10 +445,7 @@ impl QuicConnection {
         now_sec: u64,
         ttl_secs: u64,
     ) -> Result<(), TransportError> {
-        let watermark = self
-            .last_zero_rtt_now_sec
-            .map_or(now_sec, |prev| prev.max(now_sec));
-        self.last_zero_rtt_now_sec = Some(watermark);
+        let (watermark, expires_at_unix) = self.zero_rtt_clock.observe_with_ttl(now_sec, ttl_secs);
         if !is_idempotent
             || self
                 .seen_zero_rtt_nonces
@@ -463,13 +455,54 @@ impl QuicConnection {
             return Err(TransportError::ZeroRttRejected);
         }
         self.seen_zero_rtt_nonces
-            .insert(
-                replay_nonce,
-                (),
-                now_sec.saturating_add(ttl_secs.max(1)),
-                watermark,
-            )
+            .insert(replay_nonce, (), expires_at_unix, watermark)
             .map(|_| ())
             .map_err(|_| TransportError::ZeroRttRejected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_rtt_clock_rollback_blocks_replay_and_enforces_capacity() {
+        let peer: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+        let mut quic =
+            QuicConnection::with_limits([1; 8], peer, [0x77; 32], true, 4, 64, 64, 128, 2);
+
+        // Advance monotonic watermark to 1_000.
+        quic.admit_zero_rtt_at(true, [0xA1; 16], 1_000, 10)
+            .expect("first 0-RTT nonce admitted");
+        assert_eq!(quic.zero_rtt_nonce_count(), 1);
+
+        // Roll clock back to 900 with ttl=10 (raw 900 + 10 <= watermark 1_000).
+        // Nonce must still be stored with watermark-derived deadline (1_010).
+        quic.admit_zero_rtt_at(true, [0xB2; 16], 900, 10)
+            .expect("second 0-RTT nonce admitted under rollback");
+        assert_eq!(quic.zero_rtt_nonce_count(), 2);
+
+        // Replaying the rolled-back nonce must be rejected.
+        assert_eq!(
+            quic.admit_zero_rtt_at(true, [0xB2; 16], 900, 10),
+            Err(TransportError::ZeroRttRejected)
+        );
+        assert_eq!(
+            quic.admit_zero_rtt_at(true, [0xB2; 16], 1_005, 10),
+            Err(TransportError::ZeroRttRejected)
+        );
+
+        // Store is full (max_zero_rtt_nonces = 2): RejectOnFull must hold under rollback.
+        assert_eq!(
+            quic.admit_zero_rtt_at(true, [0xC3; 16], 850, 5),
+            Err(TransportError::ZeroRttRejected)
+        );
+        assert_eq!(quic.zero_rtt_nonce_count(), 2);
+
+        // Once watermark reaches 1_010, both nonces expire and new admission succeeds.
+        assert_eq!(quic.prune_expired_zero_rtt(1_010), 2);
+        quic.admit_zero_rtt_at(true, [0xC3; 16], 1_010, 10)
+            .expect("admission succeeds after expiry");
+        assert_eq!(quic.zero_rtt_nonce_count(), 1);
     }
 }

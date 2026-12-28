@@ -3,7 +3,7 @@
 
 use super::{
     CloudPrimitivesError, MultipartUpload, S3BucketStore, S3ObjectBucketEntry, S3ObjectVersion,
-    sha256_hex,
+    sha256_hex_bytes,
 };
 use secret_primitives::hmac_framing::{
     compute_hs256_mac_length_prefixed, finalize_hmac_digest, init_hmac_sha256,
@@ -424,12 +424,15 @@ impl S3BucketStore {
         if !key_exists && self.objects.len() >= max_entries {
             return Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries });
         }
-        let digest = sha256_hex(&bytes);
+        let digest_bytes = sha256_hex_bytes(&bytes);
         if let Some(expected) = expected_sha256
-            && !constant_time_eq(digest.as_bytes(), expected.as_bytes())
+            && !constant_time_eq(&digest_bytes, expected.as_bytes())
         {
             return Err(CloudPrimitivesError::ContentDigestMismatch);
         }
+        let digest = std::str::from_utf8(&digest_bytes)
+            .unwrap_or_default()
+            .to_owned();
         let version = S3ObjectVersion {
             version_id: self.next_version,
             sha256_hex: digest,

@@ -56,4 +56,14 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
             max_bytes: 8,
         })
     );
+
+    let mut digest_s3 = S3BucketStore::with_limits("digest-bucket", true, 4, 2, 1, 8);
+    let payload = b"edge-object-payload".to_vec();
+    let wrong_digest = "0".repeat(64);
+    let digest_err = ALLOC.assert_zero_allocs("S3BucketStore::put_object(digest_mismatch)", || {
+        digest_s3
+            .put_object("artifact.bin", payload, Some(wrong_digest.as_str()), false)
+            .map(|_| ())
+    });
+    assert_eq!(digest_err, Err(CloudPrimitivesError::ContentDigestMismatch));
 }

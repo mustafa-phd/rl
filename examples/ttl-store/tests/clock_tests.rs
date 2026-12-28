@@ -2,8 +2,8 @@ use std::error::Error;
 use std::time::{Duration, UNIX_EPOCH};
 
 use ttl_store::{
-    Clock, ClockError, FailingClock, FixedClock, SystemClock, current_unix_secs,
-    system_time_to_unix_secs,
+    Clock, ClockError, FailingClock, FixedClock, MonotonicWatermark, SystemClock,
+    current_unix_secs, system_time_to_unix_secs,
 };
 
 fn read_from_clock(clock: &dyn Clock) -> Result<u64, ClockError> {
@@ -69,4 +69,28 @@ fn failing_clock_propagates_fail_closed_clock_errors() {
 
     let err: &dyn Error = &ClockError::BeforeUnixEpoch;
     assert!(err.to_string().contains("Unix epoch"));
+}
+
+#[test]
+fn monotonic_watermark_enforces_non_decreasing_time_and_saturating_deadlines() {
+    let mut wm = MonotonicWatermark::new();
+    assert_eq!(wm.current(), None);
+    assert_eq!(wm.expires_at_unix(0), 1);
+
+    assert_eq!(wm.observe(1_000), 1_000);
+    assert_eq!(wm.current(), Some(1_000));
+    assert_eq!(wm.observe(900), 1_000);
+    assert_eq!(wm.observe(1_050), 1_050);
+
+    // Rolled-back timestamp derives both watermark and expires_at_unix from 1_050.
+    assert_eq!(wm.observe_with_ttl(800, 30), (1_050, 1_080));
+    assert_eq!(wm.observe_with_ttl(800, 0), (1_050, 1_051));
+    assert_eq!(wm.expires_at_unix(15), 1_065);
+
+    let mut saturated = MonotonicWatermark::with_initial(u64::MAX - 2);
+    assert_eq!(saturated.observe_with_ttl(10, 10), (u64::MAX - 2, u64::MAX));
+    assert_eq!(
+        saturated.observe_with_ttl(u64::MAX, 5),
+        (u64::MAX, u64::MAX)
+    );
 }
