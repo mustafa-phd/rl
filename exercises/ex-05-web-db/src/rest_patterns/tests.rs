@@ -209,6 +209,25 @@ fn etag_if_none_match_304_and_if_match_412_follow_rfc_9110() {
     );
     assert_eq!(EntityTag::parse("v42"), None);
 
+    // اختبار مباشر لمصفوفة المقارنة القوية والضعيفة وفق RFC 9110 §8.8.3.2
+    let strong_same = EntityTag::try_strong("v42").unwrap();
+    let strong_other = EntityTag::try_strong("v41").unwrap();
+    let weak_same = EntityTag::try_weak("v42").unwrap();
+    let weak_other = EntityTag::try_weak("v41").unwrap();
+
+    assert!(strong.strong_eq(&strong_same));
+    assert!(!strong.strong_eq(&strong_other));
+    assert!(!strong.strong_eq(&weak));
+    assert!(!weak.strong_eq(&strong));
+    assert!(!weak.strong_eq(&weak_same));
+
+    assert!(strong.weak_eq(&strong_same));
+    assert!(strong.weak_eq(&weak));
+    assert!(weak.weak_eq(&strong));
+    assert!(weak.weak_eq(&weak_same));
+    assert!(!strong.weak_eq(&strong_other));
+    assert!(!weak.weak_eq(&weak_other));
+
     // If-None-Match (304): مقارنة ضعيفة
     assert!(is_not_modified(&weak.to_header_value(), &strong));
     assert!(is_not_modified(r#""v1", "v42""#, &strong));
@@ -317,6 +336,39 @@ fn keyset_cursor_pagination_enforces_bounds_and_stays_stable_under_inserts() {
     let page2 = paginate_keyset(&events, Some(cursor), 2, 10).unwrap();
     assert_eq!(page2.items.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2]);
     assert!(page2.next_cursor.is_none());
+
+    // اختبار مباشر لـ KeysetCursor::decode: فك ترميز دائري سليم ورفض المدخلات الفاسدة
+    let roundtrip = KeysetCursor {
+        created_at_unix: 1_700_000_000,
+        id: 42,
+    };
+    assert_eq!(KeysetCursor::decode(&roundtrip.encode()), Ok(roundtrip));
+    assert_eq!(
+        KeysetCursor::decode(cursor),
+        Ok(KeysetCursor {
+            created_at_unix: 400,
+            id: 4,
+        })
+    );
+    for malformed in [
+        "",
+        "not-a-cursor",
+        "100",
+        "100:",
+        ":42",
+        "abc:42",
+        "100:xyz",
+        "-1:42",
+        "100:2:extra",
+        " 100:42",
+        "100:42 ",
+    ] {
+        assert_eq!(
+            KeysetCursor::decode(malformed),
+            Err(RestPatternError::InvalidCursor),
+            "malformed cursor {malformed:?} must be rejected"
+        );
+    }
 
     // رفض المؤشرات الفاسدة
     assert_eq!(

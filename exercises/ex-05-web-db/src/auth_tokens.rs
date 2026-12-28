@@ -559,3 +559,7 @@ impl SignedAuthToken<Verified> {
 #[cfg(test)]
 #[path = "auth_tokens_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "auth_tokens_jwks_tests.rs"]
+mod jwks_tests;
