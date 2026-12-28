@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use syn::{GenericArgument, PathArguments, Type, TypeParamBound};
 
 use crate::ast::alias_resolves_to;
-use crate::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
+use crate::shared::{
+    LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups, with_stripped_ident,
+};
 
 /// القائمة القانونية الموحّدة لمغلّفات الأسرار المحجوبة والمصفَّرة.
 pub const REDACTED_SECRET_WRAPPERS: &[&str] = &[
@@ -40,7 +42,7 @@ fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<
 #[derive(Default)]
 struct SecretVisited {
     aliases: HashSet<usize>,
-    items: HashSet<String>,
+    items: HashSet<usize>,
 }
 
 /// مصنّف موحّد لأنواع الأسرار الخام ومغلّفات الحجب المحلية مقابل الخارجية.
@@ -206,23 +208,53 @@ impl<'a> SecretTypeClassifier<'a> {
         let Some(last) = tp.path.segments.last() else {
             return false;
         };
-        let ident = strip_raw_ident(&last.ident);
-        if ident_is_or_aliases(&ident, "String", aliases)
-            || ident_is_or_aliases(&ident, "str", aliases)
-        {
-            return true;
-        }
-        // Check local struct/enum definitions BEFORE trusting safe wrapper names so a shadowed
-        // local `pub struct Secret(pub String)` is inspected instead of blindly exempted.
-        if let Some(fields) = self.resolver.local_item_fields(&ident) {
-            if visited.items.insert(ident.clone()) {
-                let hit = fields
-                    .iter()
-                    .any(|f| self.check_raw_secret(f.as_ref(), aliases, mod_path, visited));
-                visited.items.remove(&ident);
-                if hit {
+        with_stripped_ident(&last.ident, |ident| {
+            if ident_is_or_aliases(ident, "String", aliases)
+                || ident_is_or_aliases(ident, "str", aliases)
+            {
+                return true;
+            }
+            // Check local struct/enum definitions BEFORE trusting safe wrapper names so a shadowed
+            // local `pub struct Secret(pub String)` is inspected instead of blindly exempted.
+            if let Some((item_id, _, fields)) =
+                self.resolver.local_item_fields_with_id_and_mod(ident)
+            {
+                if visited.items.insert(item_id) {
+                    let hit = fields
+                        .iter()
+                        .any(|f| self.check_raw_secret(f.as_ref(), aliases, mod_path, visited));
+                    visited.items.remove(&item_id);
+                    if hit {
+                        return true;
+                    }
+                }
+                if let PathArguments::AngleBracketed(ab) = &last.arguments
+                    && ab
+                        .args
+                        .iter()
+                        .any(|arg| self.check_secret_arg(arg, false, aliases, mod_path, visited))
+                {
                     return true;
                 }
+                return false;
+            }
+            if ident_is_or_aliases(ident, "PhantomData", aliases)
+                || REDACTED_SECRET_WRAPPERS
+                    .iter()
+                    .any(|&w| ident_is_or_aliases(ident, w, aliases))
+            {
+                return false;
+            }
+            if ident_is_or_aliases(ident, "Vec", aliases)
+                || ident_is_or_aliases(ident, "VecDeque", aliases)
+            {
+                return matches!(
+                    &last.arguments,
+                    PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|arg| {
+                            self.check_secret_arg(arg, true, aliases, mod_path, visited)
+                        })
+                );
             }
             if let PathArguments::AngleBracketed(ab) = &last.arguments
                 && ab
@@ -232,41 +264,14 @@ impl<'a> SecretTypeClassifier<'a> {
             {
                 return true;
             }
-            return false;
-        }
-        if ident_is_or_aliases(&ident, "PhantomData", aliases)
-            || REDACTED_SECRET_WRAPPERS
+            if TRANSPARENT_SECRET_CONTAINERS
                 .iter()
-                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-        {
-            return false;
-        }
-        if ident_is_or_aliases(&ident, "Vec", aliases)
-            || ident_is_or_aliases(&ident, "VecDeque", aliases)
-        {
-            return matches!(
-                &last.arguments,
-                PathArguments::AngleBracketed(ab)
-                    if ab.args.iter().any(|arg| {
-                        self.check_secret_arg(arg, true, aliases, mod_path, visited)
-                    })
-            );
-        }
-        if let PathArguments::AngleBracketed(ab) = &last.arguments
-            && ab
-                .args
-                .iter()
-                .any(|arg| self.check_secret_arg(arg, false, aliases, mod_path, visited))
-        {
-            return true;
-        }
-        if TRANSPARENT_SECRET_CONTAINERS
-            .iter()
-            .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-        {
-            return false;
-        }
-        false
+                .any(|&w| ident_is_or_aliases(ident, w, aliases))
+            {
+                return false;
+            }
+            false
+        })
     }
 
     fn check_secret_arg(

@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use syn::{GenericArgument, PathArguments, Type};
 
 use super::subst::{MAX_SUBST_DEPTH, substitute_type_params};
-use crate::shared::{strip_raw_ident, strip_raw_ident_str};
+use crate::shared::{strip_raw_ident, strip_raw_ident_str, with_stripped_ident};
 
 static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -16,59 +15,79 @@ pub(super) fn next_resolver_id() -> usize {
     NEXT_RESOLVER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-pub(super) struct IdentBuf {
-    buf: [u8; 128],
-    len: usize,
-    overflow: Option<String>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct ModId(u32);
+
+impl ModId {
+    pub(super) const ROOT: Self = Self(0);
 }
 
-impl IdentBuf {
-    pub(super) fn from_ident(ident: &proc_macro2::Ident) -> Self {
-        let mut out = Self {
-            buf: [0u8; 128],
-            len: 0,
-            overflow: None,
-        };
-        let _ = write!(&mut out, "{ident}");
-        out
-    }
+#[derive(Clone, Default)]
+struct ModNode {
+    path: Vec<String>,
+    children: HashMap<String, ModId>,
+}
 
-    pub(super) fn as_clean_str(&self) -> &str {
-        let raw = if let Some(s) = &self.overflow {
-            s.as_str()
-        } else {
-            std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-        };
-        strip_raw_ident_str(raw)
+/// ساحة مسارات الوحدات المعجمية بمفاتيح `Copy` (`ModId(u32)`) لمنع استنساخ `Vec<String>` لكل عنصر.
+#[derive(Clone)]
+pub(super) struct ModArena {
+    nodes: Vec<ModNode>,
+}
+
+impl Default for ModArena {
+    fn default() -> Self {
+        Self {
+            nodes: vec![ModNode::default()],
+        }
     }
 }
 
-impl std::fmt::Write for IdentBuf {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        if let Some(ov) = &mut self.overflow {
-            ov.push_str(s);
-            return Ok(());
+impl ModArena {
+    pub(super) fn intern_child(&mut self, parent: ModId, name: String) -> ModId {
+        if let Some(&existing) = self.nodes[parent.0 as usize].children.get(&name) {
+            return existing;
         }
-        let bytes = s.as_bytes();
-        if self.len + bytes.len() <= self.buf.len() {
-            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-            self.len += bytes.len();
-        } else {
-            let mut ov = String::with_capacity(self.len + bytes.len());
-            if let Ok(prefix) = std::str::from_utf8(&self.buf[..self.len]) {
-                ov.push_str(prefix);
-            }
-            ov.push_str(s);
-            self.overflow = Some(ov);
+        let parent_path = &self.nodes[parent.0 as usize].path;
+        let mut child_path = Vec::with_capacity(parent_path.len() + 1);
+        for seg in parent_path {
+            child_path.push(seg.to_owned());
         }
-        Ok(())
+        child_path.push(name.to_owned());
+        let child_id = ModId(self.nodes.len() as u32);
+        self.nodes.push(ModNode {
+            path: child_path,
+            children: HashMap::new(),
+        });
+        self.nodes[parent.0 as usize]
+            .children
+            .insert(name, child_id);
+        child_id
+    }
+
+    pub(super) fn path_of(&self, id: ModId) -> &[String] {
+        self.nodes
+            .get(id.0 as usize)
+            .map_or(&[], |node| node.path.as_slice())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ExpandCtx<'c> {
+    pub(super) mods: &'c ModArena,
+    pub(super) mod_path: &'c [String],
+    pub(super) allow_multi_segment: bool,
+}
+
+impl<'c> ExpandCtx<'c> {
+    pub(super) const fn with_mod_path(self, mod_path: &'c [String]) -> Self {
+        Self { mod_path, ..self }
     }
 }
 
 #[derive(Clone)]
 pub(super) struct LocalItemEntry<'a> {
     pub(super) id: usize,
-    pub(super) mod_path: Vec<String>,
+    pub(super) mod_id: ModId,
     pub(super) derives_zeroize: bool,
     pub(super) fields: Vec<Cow<'a, Type>>,
 }
@@ -82,7 +101,7 @@ pub(super) fn own_local_items(
                 k,
                 LocalItemEntry {
                     id: e.id,
-                    mod_path: e.mod_path,
+                    mod_id: e.mod_id,
                     derives_zeroize: e.derives_zeroize,
                     fields: e
                         .fields
@@ -98,7 +117,7 @@ pub(super) fn own_local_items(
 #[derive(Clone)]
 pub(super) struct TypeAliasDef<'a> {
     pub(super) id: usize,
-    pub(super) mod_path: Vec<String>,
+    pub(super) mod_id: ModId,
     pub(super) params: Vec<(String, Option<Cow<'a, Type>>)>,
     pub(super) target: Cow<'a, Type>,
 }
@@ -107,7 +126,7 @@ impl TypeAliasDef<'_> {
     fn into_owned(self) -> TypeAliasDef<'static> {
         TypeAliasDef {
             id: self.id,
-            mod_path: self.mod_path,
+            mod_id: self.mod_id,
             params: self
                 .params
                 .into_iter()
@@ -211,49 +230,49 @@ impl<'a> AliasScope<'a> {
         if seg_count == 0 {
             return None;
         }
-        let last_buf = IdentBuf::from_ident(&tp.path.segments[seg_count - 1].ident);
-        let last = last_buf.as_clean_str();
-        if seg_count == 1 {
-            return self.lookup_unqualified(mod_path, last);
-        }
-
-        let prefix_len = seg_count - 1;
-        let mut resolved: Vec<Cow<'_, str>> = if tp.path.segments[0].ident == "crate" {
-            Vec::with_capacity(prefix_len)
-        } else {
-            mod_path
-                .iter()
-                .map(|s| Cow::Borrowed(strip_raw_ident_str(s)))
-                .collect()
-        };
-        let mut exact_ok = true;
-        for (idx, seg) in tp.path.segments.iter().take(prefix_len).enumerate() {
-            if (idx == 0 && seg.ident == "crate") || seg.ident == "self" {
-                continue;
+        with_stripped_ident(&tp.path.segments[seg_count - 1].ident, |last| {
+            if seg_count == 1 {
+                return self.lookup_unqualified(mod_path, last);
             }
-            if seg.ident == "super" {
-                if resolved.pop().is_none() {
-                    exact_ok = false;
-                    break;
+
+            let prefix_len = seg_count - 1;
+            let mut resolved: Vec<Cow<'_, str>> = if tp.path.segments[0].ident == "crate" {
+                Vec::with_capacity(prefix_len)
+            } else {
+                mod_path
+                    .iter()
+                    .map(|s| Cow::Borrowed(strip_raw_ident_str(s)))
+                    .collect()
+            };
+            let mut exact_ok = true;
+            for (idx, seg) in tp.path.segments.iter().take(prefix_len).enumerate() {
+                if (idx == 0 && seg.ident == "crate") || seg.ident == "self" {
+                    continue;
                 }
-                continue;
+                if seg.ident == "super" {
+                    if resolved.pop().is_none() {
+                        exact_ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                resolved.push(Cow::Owned(strip_raw_ident(&seg.ident)));
             }
-            resolved.push(Cow::Owned(strip_raw_ident(&seg.ident)));
-        }
-        if exact_ok
-            && let Some(scope) = self.scope_at(&resolved)
-            && let Some(def) = scope.aliases.get(last)
-        {
-            return Some(def);
-        }
+            if exact_ok
+                && let Some(scope) = self.scope_at(&resolved)
+                && let Some(def) = scope.aliases.get(last)
+            {
+                return Some(def);
+            }
 
-        if allow_last_segment_fallback {
-            return self
-                .aliases
-                .get(last)
-                .or_else(|| self.lookup_nested_fallback(last));
-        }
-        None
+            if allow_last_segment_fallback {
+                return self
+                    .aliases
+                    .get(last)
+                    .or_else(|| self.lookup_nested_fallback(last));
+            }
+            None
+        })
     }
 
     /// يفكّ اسمًا مستعارًا واحدًا مع توسيع الوسائط الفعلية أولًا (تتبّع الدورة على مكدس التوسيع النشط فقط)
@@ -261,11 +280,10 @@ impl<'a> AliasScope<'a> {
     pub(super) fn expand_alias_type<'s>(
         &'s self,
         ty: &Type,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
-    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+    ) -> Option<(usize, ModId, Cow<'s, Type>)> {
         if depth >= MAX_SUBST_DEPTH {
             return None;
         }
@@ -275,30 +293,25 @@ impl<'a> AliasScope<'a> {
         if tp.qself.is_some() {
             return None;
         }
-        let def = self.lookup_type_path(mod_path, tp, allow_multi_segment)?;
-        self.instantiate_alias(def, tp, mod_path, allow_multi_segment, visiting, depth)
+        let def = self.lookup_type_path(ctx.mod_path, tp, ctx.allow_multi_segment)?;
+        self.instantiate_alias(def, tp, ctx, visiting, depth)
     }
 
     fn instantiate_alias<'s>(
         &'s self,
         def: &'s TypeAliasDef<'a>,
         tp: &syn::TypePath,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
-    ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+    ) -> Option<(usize, ModId, Cow<'s, Type>)> {
         let id = def.id;
         if visiting.contains(&id) {
             return None;
         }
         if def.params.is_empty() {
             visiting.insert(id);
-            return Some((
-                id,
-                def.mod_path.as_slice(),
-                Cow::Borrowed(def.target.as_ref()),
-            ));
+            return Some((id, def.mod_id, Cow::Borrowed(def.target.as_ref())));
         }
 
         let seg = tp.path.segments.last()?;
@@ -307,13 +320,9 @@ impl<'a> AliasScope<'a> {
                 .args
                 .iter()
                 .filter_map(|arg| match arg {
-                    GenericArgument::Type(t) => Some(self.expand_aliases_in_arg(
-                        t,
-                        mod_path,
-                        allow_multi_segment,
-                        visiting,
-                        depth + 1,
-                    )),
+                    GenericArgument::Type(t) => {
+                        Some(self.expand_aliases_in_arg(t, ctx, visiting, depth + 1))
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -332,6 +341,6 @@ impl<'a> AliasScope<'a> {
 
         visiting.insert(id);
         let expanded = substitute_type_params(def.target.as_ref(), &subst, 0);
-        Some((id, def.mod_path.as_slice(), expanded))
+        Some((id, def.mod_id, expanded))
     }
 }

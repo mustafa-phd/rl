@@ -8,12 +8,12 @@ use std::collections::HashSet;
 
 use syn::{GenericArgument, Path, PathArguments, ReturnType, Type, TypeParamBound};
 
-use crate::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
+use crate::shared::{LocalTypeResolver, unwrap_type_parens_groups, with_stripped_ident};
 
 #[derive(Default)]
 struct CapabilityVisited {
     aliases: HashSet<usize>,
-    items: HashSet<String>,
+    items: HashSet<usize>,
 }
 
 /// ماسح موحّد لاكتشاف المؤشرات الخام و`unsafe fn` عبر الأسماء المستعارة والبنى المحلية.
@@ -119,14 +119,16 @@ impl<'a> TypeCapabilityScanner<'a> {
             return true;
         }
         if check_local_item && let Some(last) = path.segments.last() {
-            let ident = strip_raw_ident(&last.ident);
-            if let Some((item_mod, fields)) = self.resolver.local_item_fields_with_mod(&ident)
-                && visited.items.insert(ident.clone())
+            let entry = with_stripped_ident(&last.ident, |ident| {
+                self.resolver.local_item_fields_with_id_and_mod(ident)
+            });
+            if let Some((item_id, item_mod, fields)) = entry
+                && visited.items.insert(item_id)
             {
                 let hit = fields
                     .iter()
                     .any(|f| self.scan_raw_ptr(f.as_ref(), item_mod, visited));
-                visited.items.remove(&ident);
+                visited.items.remove(&item_id);
                 return hit;
             }
         }
@@ -235,14 +237,16 @@ impl<'a> TypeCapabilityScanner<'a> {
             return true;
         }
         if check_local_item && let Some(last) = path.segments.last() {
-            let ident = strip_raw_ident(&last.ident);
-            if let Some((item_mod, fields)) = self.resolver.local_item_fields_with_mod(&ident)
-                && visited.items.insert(ident.clone())
+            let entry = with_stripped_ident(&last.ident, |ident| {
+                self.resolver.local_item_fields_with_id_and_mod(ident)
+            });
+            if let Some((item_id, item_mod, fields)) = entry
+                && visited.items.insert(item_id)
             {
                 let hit = fields
                     .iter()
                     .any(|f| self.scan_unsafe_bare_fn(f.as_ref(), item_mod, visited));
-                visited.items.remove(&ident);
+                visited.items.remove(&item_id);
                 return hit;
             }
         }

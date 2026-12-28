@@ -14,7 +14,7 @@ use rl_alloc_counter::{AllocDelta, CountingAllocator};
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
 
-fn main() {
+fn check_shared_ident_and_taxonomy() {
     let matched = ALLOC.assert_zero_allocs("contains_ascii_case_insensitive", || {
         contains_ascii_case_insensitive("SecretTokenVerifier", "token")
     });
@@ -61,7 +61,9 @@ fn main() {
             && is_token_issuer_method_name("create_session")
     });
     assert!(issuer_hit);
+}
 
+fn check_ast_unwrappers() {
     let expr: syn::Expr = syn::parse_str("(&(*value))").expect("parse expr");
     let unwrapped = ALLOC.assert_zero_allocs("unwrap_expr", || unwrap_expr(&expr));
     assert!(matches!(unwrapped, syn::Expr::Path(_)));
@@ -77,7 +79,9 @@ fn main() {
     });
     let ty_ident = ALLOC.assert_zero_allocs("last_type_ident", || last_type_ident(inner_ty));
     assert!(ty_ident.is_some_and(|id| id == "SecretKey"));
+}
 
+fn check_parsed_and_type_resolver() -> ParsedSource {
     let sample = r#"
         pub struct ApiSecret { raw_key: String }
         impl Drop for ApiSecret {
@@ -146,46 +150,60 @@ fn main() {
     );
     assert!(generic_hit);
 
-    #[cfg(feature = "verifier-audit")]
-    {
-        let findings =
-            ALLOC.assert_max_allocs("audit_parsed_verifiers", AllocDelta::new(160, 24), || {
-                ex_ast_core::audit_parsed_verifiers(&parsed)
-            });
-        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-    }
+    parsed
+}
 
-    #[cfg(feature = "safety")]
-    {
-        let trampoline_sample = r#"
-            pub mod outer {
-                pub trait Ops<T> {
-                    fn apply(&self, v: T) -> T;
-                }
-                pub struct Boxed<T>(T);
-                impl<T> Ops<T> for Boxed<T> {
-                    fn apply(&self, v: T) -> T {
-                        fn inner_helper<U>(u: U) -> U { u }
-                        inner_helper(v)
-                    }
-                }
-                impl<T> Boxed<T> {
-                    pub fn wrap(v: T) -> Self { Self(v) }
+#[cfg(feature = "verifier-audit")]
+fn check_verifier_audit(parsed: &ParsedSource) {
+    let findings =
+        ALLOC.assert_max_allocs("audit_parsed_verifiers", AllocDelta::new(160, 24), || {
+            ex_ast_core::audit_parsed_verifiers(parsed)
+        });
+    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+}
+
+#[cfg(feature = "safety")]
+fn check_trampoline_audit() {
+    let trampoline_sample = r#"
+        pub mod outer {
+            pub trait Ops<T> {
+                fn apply(&self, v: T) -> T;
+            }
+            pub struct Boxed<T>(T);
+            impl<T> Ops<T> for Boxed<T> {
+                fn apply(&self, v: T) -> T {
+                    fn inner_helper<U>(u: U) -> U { u }
+                    inner_helper(v)
                 }
             }
-        "#;
-        let trampoline_parsed =
-            ParsedSource::parse(trampoline_sample).expect("parse trampoline_sample");
-        let trampoline_findings = ALLOC.assert_max_allocs(
-            "audit_safe_unsafe_fn_trampolines_for_parsed",
-            AllocDelta::new(96, 8),
-            || ex_ast_core::safety::audit_safe_unsafe_fn_trampolines_for_parsed(&trampoline_parsed),
-        );
-        assert!(
-            trampoline_findings.is_empty(),
-            "unexpected trampoline findings: {trampoline_findings:?}"
-        );
-    }
+            impl<T> Boxed<T> {
+                pub fn wrap(v: T) -> Self { Self(v) }
+            }
+        }
+    "#;
+    let trampoline_parsed =
+        ParsedSource::parse(trampoline_sample).expect("parse trampoline_sample");
+    let trampoline_findings = ALLOC.assert_max_allocs(
+        "audit_safe_unsafe_fn_trampolines_for_parsed",
+        AllocDelta::new(96, 8),
+        || ex_ast_core::safety::audit_safe_unsafe_fn_trampolines_for_parsed(&trampoline_parsed),
+    );
+    assert!(
+        trampoline_findings.is_empty(),
+        "unexpected trampoline findings: {trampoline_findings:?}"
+    );
+}
+
+fn main() {
+    check_shared_ident_and_taxonomy();
+    check_ast_unwrappers();
+    let _parsed = check_parsed_and_type_resolver();
+
+    #[cfg(feature = "verifier-audit")]
+    check_verifier_audit(&_parsed);
+
+    #[cfg(feature = "safety")]
+    check_trampoline_audit();
 
     println!("ex-ast-core allocation_budgets: all checks passed.");
 }
