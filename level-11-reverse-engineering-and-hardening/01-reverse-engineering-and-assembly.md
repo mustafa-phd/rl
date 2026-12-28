@@ -123,10 +123,11 @@ pub struct Packet {
     pub len: u32,
 }
 
-// SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط.
+// SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط،
+// و`catch_unwind` يمنع عبور أي ذعر (`panic`) لحدّ `extern "C"`.
 #[unsafe(no_mangle)]
 pub extern "C" fn add_len(p: Packet, extra: u32) -> u32 {
-    p.len.wrapping_add(extra)
+    std::panic::catch_unwind(|| p.len.wrapping_add(extra)).unwrap_or(0)
 }
 
 #[test]
@@ -137,7 +138,9 @@ fn abi_packet_layout() {
 }
 ```
 
-**لماذا نجمع `#[repr(C)]` مع `#[unsafe(no_mangle)]` و`extern "C"`؟** يثبّت `#[repr(C)]` ترتيب الحقول لمنع إعادة الترتيب عبر واجهة استدعاء الدوال الأجنبية (`FFI`) (`8` بايتات)، وتمنع `#[unsafe(no_mangle)]` تشويه الاسم في Rust 2024 مع تحمّل مسؤولية عدم تصادم الرموز لتفادي السلوك غير المعرَّف (`UB`)، بينما تحدّد `extern "C"` اتفاقية الاستدعاء (ومع `#[inline(never)]` تظهر الدالة مستقلةً في التجميع).
+**لماذا نجمع `#[repr(C)]` مع `#[unsafe(no_mangle)]` و`extern "C"` و`catch_unwind`؟** يثبّت `#[repr(C)]` ترتيب الحقول لمنع إعادة الترتيب عبر واجهة استدعاء الدوال الأجنبية (`FFI`) (`8` بايتات)، وتمنع `#[unsafe(no_mangle)]` تشويه الاسم في Rust 2024 مع تحمّل مسؤولية عدم تصادم الرموز لتفادي السلوك غير المعرَّف (`UB`)، بينما تحدّد `extern "C"` اتفاقية الاستدعاء (ومع `#[inline(never)]` تظهر الدالة مستقلةً في التجميع).
+
+أما إحاطة جسم الدالة بـ `std::panic::catch_unwind` فضرورية لأن تفكيك المكدس (`unwinding`) عند حدوث ذعر (`panic`) عبر حدّ `extern "C"` يُعدّ سلوكًا غير معرَّف (`UB`) في Rust 2024؛ إذ لا تفهم اتفاقية استدعاء C آلية تفكيك المكدس في Rust، فيحجز `catch_unwind` أي ذعر داخل Rust ويحوّله إلى قيمة عودة آمنة.
 
 *(تذكير سريع: في `size_of::<Packet>()` يمرّر `::<T>` النوع صراحةً وقت الترجمة؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md)).*
 

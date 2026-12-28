@@ -175,28 +175,54 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 | **`&'a T`** | مقيّد بـ `'a` مع قراءة آمنة | **`T: Sync`** | **`T: Sync`** | المعيار المرجعي للسمتين |
 
 ```rust
-use std::{marker::PhantomData, ptr::NonNull, thread};
+mod view {
+    use std::{marker::PhantomData, ptr::NonNull};
 
-struct SharedView<'a, T>(NonNull<T>, PhantomData<&'a T>);
+    pub struct SharedView<'a, T> {
+        ptr: NonNull<T>,
+        _marker: PhantomData<&'a T>,
+    }
 
-// SAFETY: يطابق `&'a T` فالنقل آمن عبر الخيوط عند `T: Sync`.
-unsafe impl<T: Sync> Send for SharedView<'_, T> {}
-// SAFETY: المشاركة عبر الخيوط آمنة عند `T: Sync` دون تعديل داخلي.
-unsafe impl<T: Sync> Sync for SharedView<'_, T> {}
+    // SAFETY: لا يُنشأ `SharedView<'a, T>` إلا من `&'a T` عبر `from_ref`،
+    // لذا يطابق دلالة `&'a T` ويكون نقله آمنًا عبر الخيوط عند `T: Sync`.
+    unsafe impl<T: Sync> Send for SharedView<'_, T> {}
+    // SAFETY: المشاركة للقراءة عبر الخيوط آمنة عند `T: Sync` دون تعديل داخلي.
+    unsafe impl<T: Sync> Sync for SharedView<'_, T> {}
 
-fn read<T: Copy>(view: &SharedView<'_, T>) -> T {
-    // SAFETY: `'a` يضمن حياة القيمة وعدم وجود كتابة متداخلة.
-    unsafe { *view.0.as_ref() }
+    impl<'a, T> SharedView<'a, T> {
+        pub fn from_ref(value: &'a T) -> Self {
+            Self {
+                ptr: NonNull::from(value),
+                _marker: PhantomData,
+            }
+        }
+
+        pub fn read(&self) -> T
+        where
+            T: Copy,
+        {
+            // SAFETY: الحقول خاصة داخل الوحدة، وكل قيمة `SharedView` مرّت عبر `from_ref(&'a T)`،
+            // فتبقى `ptr` صالحة ومحاذاة ومستعارة للقراءة المشتركة طوال `'a`.
+            unsafe { *self.ptr.as_ref() }
+        }
+    }
 }
 
-let view = SharedView(NonNull::from(&42u64), PhantomData);
-let shared = thread::scope(|s| s.spawn(|| read(&view)).join().unwrap());
-let sent = thread::scope(|s| s.spawn(move || read(&view)).join().unwrap());
+use std::thread;
+use view::SharedView;
+
+let value = 42u64;
+let view = SharedView::from_ref(&value);
+let shared = thread::scope(|s| s.spawn(|| view.read()).join().unwrap());
+let sent = thread::scope(|s| s.spawn(move || view.read()).join().unwrap());
 println!("send={sent}, sync={shared}");
 // send=42, sync=42
 ```
 
-تقييد كلٍّ من `Send` و`Sync` بشرط `T: Sync` يطابق دلالة `&'a T` تمامًا (فيرفض المترجم مثلًا `Cell<u64>`)، بينما يربط `PhantomData<&'a T>` عمر `SharedView` بعمر القيمة دون أي بايت إضافي في الذاكرة.
+**لماذا نغلف `SharedView<'a, T>` داخل وحدة خاصة (`mod view`) بحقول خاصة؟**
+حدّ السلامة في Rust هو **الوحدة (`module`)** لا كتلة `unsafe` وحدها. لو تُركت حقول `SharedView` مكشوفة في الوحدة نفسها، لاستطاع أي كود آمن إنشاء نسخة مزوّرة عبر `NonNull::dangling()` دون كتابة `unsafe`، ثم استدعاء `read()` الآمنة لتفكيك مؤشّر معلّق وإحداث سلوك غير معرَّف (`UB`) فورًا.
+
+بإخفاء `ptr` و`_marker` خلف `mod view` وحصر البناء في المُنشئ الآمن `from_ref(&'a T)`، يستحيل على المستدعي الآمن تزوير المؤشّر، فتثبت شروط `SAFETY` داخل `read()` و`unsafe impl Send/Sync` فعليًا. كذلك يطابق قيد `T: Sync` دلالة `&'a T` (فيرفض المترجم مثلًا `Cell<u64>`)، بينما يربط `PhantomData<&'a T>` عمر `SharedView` بعمر القيمة بصفر بايت إضافي.
 
 *(التنفيذ الكامل لـ `TaggedRef<'a, T>` بجميع دواله موجود في الملحق وفي [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)).*
 
