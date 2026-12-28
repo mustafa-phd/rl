@@ -127,26 +127,39 @@ ret                        ; سحب عنوان العودة
 
 ```rust
 #[repr(C)]
-struct Packet {
-    tag: u8,
-    len: u32,
+pub struct Packet {
+    pub tag: u8,
+    pub len: u32,
 }
 
+/// # Safety
+/// يجب أن يكون `p` إما مؤشرًا صفريًا أو مؤشرًا صالحًا ومُحاذًى إلى `Packet` مهيّأ.
 // SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
-pub extern "C" fn add_len(p: &Packet, extra: u32) -> u32 {
-    p.len.wrapping_add(extra)
+pub unsafe extern "C" fn add_len(p: *const Packet, extra: u32) -> u32 {
+    std::panic::catch_unwind(|| {
+        if p.is_null() {
+            return 0;
+        }
+        // SAFETY: تحققنا من عدم فراغ `p` ويضمن المستدعي صلاحية ومحاذاة `Packet`.
+        unsafe { (*p).len }.wrapping_add(extra)
+    })
+    .unwrap_or(0)
 }
 
-let pkt = Packet { tag: 1, len: 64 };
-println!("sum={} | size={}B", add_len(&pkt, 16), std::mem::size_of::<Packet>());
-// sum=80 | size=8B
+#[test]
+fn abi_layout_and_add_len() {
+    let pkt = Packet { tag: 1, len: 64 };
+    // SAFETY: `&raw const pkt` مؤشر صالح ومُحاذًى إلى `Packet` مهيّأ على المكدس.
+    let sum = unsafe { add_len(&raw const pkt, 16) };
+    assert_eq!((sum, std::mem::size_of::<Packet>()), (80, 8));
+}
 ```
 
 **شرح خطوةً بخطوة:**
 1. يمنع `#[repr(C)]` إعادة ترتيب الحقول (`Struct Field Reordering`) التي يجريها `#[repr(Rust)]` لتقليص الحشو (`Padding`) وإسقاط الأنواع الصفرية (`ZST`).
 2. تمنع `#[unsafe(no_mangle)]` (الإلزامية في **Rust 2024** لأن تصادم الرموز وقت الربط يسبّب **سلوكًا غير معرَّف `UB`**) تشويه الاسم (`Name Mangling`) فقط، بينما تثبّت `extern "C"` اتفاقية الاستدعاء (`System V AMD64` أو `AAPCS64`).
-3. لظهور الدالة مستقلّةً في التجميع داخل نفس الحزمة دون تضمين، أضف `#[inline(never)]`.
+3. عبر حدود `extern "C"` نمرّر المؤشر الخام `*const Packet` بدل المرجع `&Packet` مع وسم `unsafe` وتوثيق `/// # Safety` وفحص `p.is_null()`، ونغلّف الجسم بـ `std::panic::catch_unwind` لمنع تسرّب الذعر عبر `ABI`؛ ولظهور الدالة مستقلّةً في التجميع داخل نفس الحزمة دون تضمين، أضف `#[inline(never)]`.
 
 *(تذكير سريع: في `size_of::<Packet>()` يمرّر `::<T>` النوع صراحةً وقت الترجمة؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md)).*
 

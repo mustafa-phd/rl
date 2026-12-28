@@ -73,21 +73,32 @@ pub enum Role {
     Follower,
     Candidate,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PrevLogMatch {
+    Matched,
+    Diverged,
+}
+
 pub fn on_append_req(
-    term: &mut u64, role: &mut Role, deadline: &mut u64,
-    req_term: u64, prev_ok: bool, now: u64,
+    term: &mut u64,
+    role: &mut Role,
+    deadline: &mut u64,
+    req_term: u64,
+    prev_log: PrevLogMatch,
+    now: u64,
 ) -> bool {
     if req_term < *term {
         return false;
     }
     (*term, *role, *deadline) = (req_term, Role::Follower, now + 15);
-    prev_ok
+    prev_log == PrevLogMatch::Matched
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. إذا وصلت رسالة تحمل `req_term < *term` يتحقق الشرط `if req_term < *term` وتُرفض الرسالة فورًا بإعادة `false` دون المساس بدور العقدة أو مهلتها.
-2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تعيد الدالة `prev_ok`.
+2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تفحص الدالة نتيجة مطابقة السجل السابق عبر التعداد الدلالي `PrevLogMatch` (`Matched` مقابل `Diverged`) بدل `bool` خام لتعيد `true` فقط عند تطابق السجل (`prev_log == PrevLogMatch::Matched`).
 
 ---
 

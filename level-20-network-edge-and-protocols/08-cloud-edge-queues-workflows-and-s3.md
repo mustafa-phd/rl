@@ -271,6 +271,8 @@ println!("move_to_dlq={to_dlq}");
 
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
 
+وللتحقّق من المسارات الساخنة دون تخصيص، راجع [`examples/level-20-network-edge/tests/perf_o1_hot_paths.rs`](../examples/level-20-network-edge/tests/perf_o1_hot_paths.rs) التي تستخدم `assert_copy` من [`examples/rl-test-utils`](../examples/rl-test-utils/) لإثبات بقاء `CloudPrimitivesError` من نوع `Copy`.
+
 ---
 
 ## ملحق التحصين الإنتاجي: متانة الطوابير وسير العمل وتخزين `S3`

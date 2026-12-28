@@ -159,7 +159,7 @@ println!("ok={ok} expired={expired}");
 
 **شرح خطوةً بخطوة:**
 1. نفحص نافذة صلاحية `RRSIG` بأزمنة نسبية قبل التحقق التشفيري لرفض التوقيعات المنتهية أو المعاد تشغيلها.
-2. يربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/).
+2. يربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/) وبفحص قياسية المفاتيح العامة عبر `CanonicalEd25519Key` من [`examples/token-primitives`](../examples/token-primitives/) لرفض المفاتيح الضعيفة أو غير القياسية.
 3. فشل أي حلقة في السلسلة يُعيد حالة فشل الخادم (`SERVFAIL`) بدل تسليم عنوان مزوّر.
 
 ---
