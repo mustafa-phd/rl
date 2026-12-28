@@ -31,7 +31,7 @@ pub(super) fn collect_phantom_data_inners(
     mod_path: &[String],
     aliases: &HashMap<String, Vec<String>>,
     fallback_line: usize,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
     depth: usize,
     out: &mut Vec<(Cow<'_, Type>, usize)>,
 ) {

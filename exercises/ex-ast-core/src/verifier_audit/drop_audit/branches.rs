@@ -40,7 +40,7 @@ pub(super) fn analyze_match<'a>(em: &syn::ExprMatch, env: &mut DropEnv<'a>) -> D
                 let arm_out = analyze_expr(&arm.body, arm_env);
                 if arm.guard.is_none() {
                     let (prev_bindings, new_bindings) =
-                        arm_env.field_bindings.split_at(binding_mark);
+                        arm_env.field_bindings.entries().split_at(binding_mark);
                     for &(_, f) in new_bindings {
                         if prev_bindings.iter().any(|&(_, old)| old == f) {
                             continue;

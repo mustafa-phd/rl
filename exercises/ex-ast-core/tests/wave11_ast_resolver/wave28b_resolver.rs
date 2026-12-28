@@ -13,7 +13,7 @@ fn resolved_contains_ident(resolver: &LocalTypeResolver<'_>, ty: &Type, target: 
         resolver: &LocalTypeResolver<'_>,
         ty: &Type,
         target: &str,
-        visiting: &mut HashSet<String>,
+        visiting: &mut HashSet<usize>,
     ) -> bool {
         resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
             Type::Path(tp) => {

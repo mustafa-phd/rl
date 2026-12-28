@@ -18,7 +18,7 @@ use super::{
     FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, debug_impl_reads_secret_field,
     expr_root_ident, partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
 };
-use crate::ast::{collect_pat_idents, ident_matches_with_aliases, visit_prod_items};
+use crate::ast::{ident_matches_with_aliases, visit_prod_items};
 use crate::shared::{last_type_ident, strip_raw_ident};
 
 #[rustfmt::skip]
@@ -230,38 +230,40 @@ impl<'a> DropOutcome<'a> {
 struct DropEnv<'a> {
     info: &'a GuardedStructInfo,
     aliases: &'a HashMap<String, Vec<String>>,
-    /// أسماء متغيرات تشير إلى `self` (كدس نطاقات يُقتطع عند الخروج).
-    self_aliases: Vec<String>,
+    /// أسماء متغيرات تشير إلى `self` (مكدس نطاقات يُقتطع عند الخروج).
+    self_aliases: crate::ast::ScopeStack<()>,
     /// ربط اسم متغير محلي بحقل سري مملوك (عبر `let p = &mut self.secret` أو التفكيك).
-    field_bindings: Vec<(String, &'a str)>,
+    field_bindings: crate::ast::ScopeStack<&'a str>,
     /// ربط اسم متغير محلي بطول حقل سري (`let len = self.secret.len()`).
-    len_bindings: Vec<(String, &'a str)>,
+    len_bindings: crate::ast::ScopeStack<&'a str>,
     /// أسماء متغيرات محلية مهيَّأة بالقيمة `0` (`let mut i = 0;`).
-    zero_init_locals: Vec<String>,
+    zero_init_locals: crate::ast::ScopeStack<()>,
 }
 
 impl<'a> DropEnv<'a> {
     fn new(info: &'a GuardedStructInfo, aliases: &'a HashMap<String, Vec<String>>) -> Self {
+        let mut self_aliases = crate::ast::ScopeStack::new();
+        self_aliases.bind("self".to_owned(), ());
         Self {
             info,
             aliases,
-            self_aliases: vec!["self".to_owned()],
-            field_bindings: Vec::new(),
-            len_bindings: Vec::new(),
-            zero_init_locals: Vec::new(),
+            self_aliases,
+            field_bindings: crate::ast::ScopeStack::new(),
+            len_bindings: crate::ast::ScopeStack::new(),
+            zero_init_locals: crate::ast::ScopeStack::new(),
         }
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let alias_mark = self.self_aliases.len();
-        let binding_mark = self.field_bindings.len();
-        let len_mark = self.len_bindings.len();
-        let zero_mark = self.zero_init_locals.len();
+        let alias_mark = self.self_aliases.enter_scope();
+        let binding_mark = self.field_bindings.enter_scope();
+        let len_mark = self.len_bindings.enter_scope();
+        let zero_mark = self.zero_init_locals.enter_scope();
         let out = f(self);
-        self.self_aliases.truncate(alias_mark);
-        self.field_bindings.truncate(binding_mark);
-        self.len_bindings.truncate(len_mark);
-        self.zero_init_locals.truncate(zero_mark);
+        self.self_aliases.leave_scope(alias_mark);
+        self.field_bindings.leave_scope(binding_mark);
+        self.len_bindings.leave_scope(len_mark);
+        self.zero_init_locals.leave_scope(zero_mark);
         out
     }
 
@@ -280,27 +282,19 @@ impl<'a> DropEnv<'a> {
     }
 
     fn is_self_alias(&self, id: &str) -> bool {
-        self.self_aliases.iter().any(|alias| alias == id)
+        self.self_aliases.lookup_str(id).is_some()
     }
 
     fn is_zero_init_local(&self, id: &str) -> bool {
-        self.zero_init_locals.iter().any(|z| z == id)
+        self.zero_init_locals.lookup_str(id).is_some()
     }
 
     fn bind_pat_to_field(&mut self, pat: &Pat, field: &'a str) {
-        let mut names = Vec::new();
-        collect_pat_idents(pat, &mut names);
-        for name in names {
-            self.field_bindings.push((name, field));
-        }
+        self.field_bindings.bind_pat(pat, field);
     }
 
     fn bind_pat_to_len(&mut self, pat: &Pat, field: &'a str) {
-        let mut names = Vec::new();
-        collect_pat_idents(pat, &mut names);
-        for name in names {
-            self.len_bindings.push((name, field));
-        }
+        self.len_bindings.bind_pat(pat, field);
     }
 
     fn expr_is_field_len(&self, expr: &Expr) -> Option<&'a str> {
@@ -309,11 +303,7 @@ impl<'a> DropEnv<'a> {
                 self.expr_secret_field(&mc.receiver)
             }
             Expr::Path(ep) if ep.qself.is_none() => {
-                let id = ep.path.get_ident()?.to_string();
-                self.len_bindings
-                    .iter()
-                    .rev()
-                    .find_map(|(k, v)| (k == &id).then_some(*v))
+                self.len_bindings.lookup(ep.path.get_ident()?)
             }
             _ => None,
         }

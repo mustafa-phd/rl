@@ -109,14 +109,15 @@ pub(super) fn check_ct_closures_in_block(
             {
                 let item_name = bound_name.unwrap_or_else(|| "<closure>".to_owned());
                 let line = loc.let_token.span().start().line;
+                let detail = format!(
+                    "security-drift lint: closure-bound constant-time comparison `{item_name}` uses naive XOR-fold without `std::hint::black_box` or `subtle::ConstantTimeEq`"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "ct_eq_unhardened",
                     line,
-                    item_name: item_name.clone(),
-                    detail: format!(
-                        "security-drift lint: closure-bound constant-time comparison `{item_name}` uses naive XOR-fold without `std::hint::black_box` or `subtle::ConstantTimeEq`"
-                    ),
+                    item_name,
+                    detail,
                 });
             }
         }

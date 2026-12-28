@@ -3,6 +3,7 @@
 //! `prod_panics`, `stack_buf_zeroize`) عبر `syn::visit::Visit` و`AstWalker`.
 
 mod audit_log_rule;
+mod order_by;
 mod policy_ttl;
 mod raw_secret;
 mod rules;

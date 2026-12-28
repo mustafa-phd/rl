@@ -37,7 +37,7 @@ const TTL_HASHED_KEY_PARAMS: &[&str] = &[
 fn type_is_raw_bool_inner(
     ty: &Type,
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
         Type::Reference(r) => type_is_raw_bool_inner(&r.elem, resolver, v),
@@ -308,7 +308,7 @@ fn type_is_known_zeroizing_or_scalar(
     ty: &syn::Type,
     resolver: &LocalTypeResolver<'_>,
     manual_drop_types: &HashSet<String>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
 ) -> bool {
     match ty {
         syn::Type::Paren(p) => {

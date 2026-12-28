@@ -115,7 +115,7 @@ pub(in crate::verifier_audit) fn classify_raw_secret_type(
     ty: &Type,
     under_ref: bool,
     resolver: &LocalTypeResolver<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut HashSet<usize>,
     out: &mut RawSecretKind,
 ) {
     let inner_ty = crate::shared::unwrap_type_parens_groups(ty);

@@ -184,14 +184,15 @@ fn collect_public_slsa_key_findings(
         Item::Fn(func) if matches!(func.vis, syn::Visibility::Public(_)) => {
             if let Some((param, line)) = caller_supplied_slsa_key_param(&func.sig) {
                 let fn_name = strip_raw_ident(&func.sig.ident);
+                let detail = format!(
+                    "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "level11_slsa_gate",
                     kind: "slsa_caller_key",
                     line,
-                    item_name: fn_name.clone(),
-                    detail: format!(
-                        "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
-                    ),
+                    item_name: fn_name,
+                    detail,
                 });
             }
         }
@@ -202,14 +203,15 @@ fn collect_public_slsa_key_findings(
                     && let Some((param, line)) = caller_supplied_slsa_key_param(&m.sig)
                 {
                     let fn_name = strip_raw_ident(&m.sig.ident);
+                    let detail = format!(
+                        "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
+                    );
                     findings.push(SecurityAuditFinding {
                         audit: "level11_slsa_gate",
                         kind: "slsa_caller_key",
                         line,
-                        item_name: fn_name.clone(),
-                        detail: format!(
-                            "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
-                        ),
+                        item_name: fn_name,
+                        detail,
                     });
                 }
             }

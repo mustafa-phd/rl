@@ -1,32 +1,32 @@
 //! فحص استدعاءات الماكرو وتعريفات `macro_rules!` للوصول غير المتطاير للمؤشرات.
 
-use proc_macro2::TokenTree;
+use std::ops::ControlFlow;
+
+use syn::buffer::Cursor;
+use syn::parse::ParseStream;
 use syn::{Block, ImplItem, Item, TraitItem};
 
-use super::super::super::ParsedSource;
 use super::super::super::walker::AstEvent;
-use super::helpers::{
-    parse_token_trees, token_trees_have_non_volatile_ptr_access,
-    tokens_have_non_volatile_ptr_access,
-};
+use super::super::super::{ParsedSource, walk_macro_cursor_tokens};
+use super::helpers::cursor_has_non_volatile_ptr_access;
 
 pub(super) fn macro_rules_item_has_non_volatile_ptr_access(
     im: &syn::ItemMacro,
     in_unsafe: bool,
 ) -> bool {
-    im.mac
-        .parse_body_with(parse_token_trees)
-        .is_ok_and(|trees| {
-            trees.windows(3).any(|win| {
-                matches!(
-                    win,
-                    [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Group(body)]
-                        if p1.as_char() == '='
-                            && p2.as_char() == '>'
-                            && tokens_have_non_volatile_ptr_access(body.stream(), in_unsafe)
-                )
-            })
-        })
+    walk_macro_cursor_tokens(&im.mac, |cursor| {
+        if let Some((p1, next1)) = cursor.punct()
+            && p1.as_char() == '='
+            && let Some((p2, next2)) = next1.punct()
+            && p2.as_char() == '>'
+            && let Some((body, _, _, _)) = next2.any_group()
+            && cursor_has_non_volatile_ptr_access(body, in_unsafe)
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .is_break()
 }
 
 fn macro_rules_body_has_non_volatile_ptr_access(
@@ -79,8 +79,15 @@ pub(super) fn check_macro_invocation(
 ) -> bool {
     if in_unsafe
         && mac
-            .parse_body_with(parse_token_trees)
-            .is_ok_and(|trees| token_trees_have_non_volatile_ptr_access(&trees, true))
+            .parse_body_with(|input: ParseStream<'_>| {
+                input.step(|cursor| {
+                    Ok((
+                        cursor_has_non_volatile_ptr_access(*cursor, true),
+                        Cursor::empty(),
+                    ))
+                })
+            })
+            .unwrap_or(false)
     {
         return true;
     }

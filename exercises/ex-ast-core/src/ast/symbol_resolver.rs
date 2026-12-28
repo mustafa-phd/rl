@@ -326,7 +326,7 @@ pub fn type_resolves_to_primitive_alias_first(
         ty: &syn::Type,
         target: &str,
         resolver: &crate::shared::LocalTypeResolver<'_>,
-        visiting: &mut std::collections::HashSet<String>,
+        visiting: &mut std::collections::HashSet<usize>,
     ) -> bool {
         match ty {
             syn::Type::Group(g) => inner(&g.elem, target, resolver, visiting),

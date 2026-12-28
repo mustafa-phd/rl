@@ -31,13 +31,19 @@ const FFI_NPO_NONZERO_TYPES: &[&str] = &[
 
 const FFI_TRANSPARENT_WRAPPERS: &[&str] = &["MaybeUninit", "ManuallyDrop", "UnsafeCell"];
 
+#[derive(Default)]
+struct FfiVisiting {
+    aliases: HashSet<usize>,
+    structs: HashSet<String>,
+}
+
 pub(super) fn is_ffi_safe_type(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
     d: usize,
 ) -> bool {
-    let mut visiting = HashSet::new();
+    let mut visiting = FfiVisiting::default();
     is_ffi_safe_type_inner(ty, ctx, mod_path, &mut visiting, d)
 }
 
@@ -45,7 +51,7 @@ fn is_ffi_safe_type_inner(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -69,7 +75,7 @@ fn is_ffi_safe_bare_fn(
     bf: &syn::TypeBareFn,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     let foreign = bf
@@ -110,15 +116,15 @@ fn qualified_type_visit_key(key: &(Vec<String>, String)) -> String {
 }
 
 fn with_visit_guard(
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     key: String,
-    f: impl FnOnce(&mut HashSet<String>) -> bool,
+    f: impl FnOnce(&mut FfiVisiting) -> bool,
 ) -> bool {
-    if !visiting.insert(key.clone()) {
+    if !visiting.structs.insert(key.clone()) {
         return false;
     }
     let ok = f(visiting);
-    visiting.remove(&key);
+    visiting.structs.remove(&key);
     ok
 }
 
@@ -127,7 +133,7 @@ fn is_ffi_safe_type_path(
     tp: &syn::TypePath,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -142,10 +148,10 @@ fn is_ffi_safe_type_path(
     if tp.path.segments.len() == 1 {
         if let Some(res) = resolver
             && let Some((alias, def_mod, expanded)) =
-                res.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
+                res.resolve_alias_type_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
         {
             let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
-            visiting.remove(&alias);
+            visiting.aliases.remove(&alias);
             return ok;
         }
         if let Some(key) = &local_key
@@ -179,10 +185,10 @@ fn is_ffi_safe_type_path(
     }
     if let Some(res) = resolver
         && let Some((alias, def_mod, expanded)) =
-            res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
+            res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
     {
         let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
-        visiting.remove(&alias);
+        visiting.aliases.remove(&alias);
         return ok;
     }
     if let Some(key) = &local_key
@@ -201,7 +207,7 @@ fn is_ffi_safe_option_arg(
     args: &PathArguments,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     single_type_arg(args)
@@ -213,7 +219,7 @@ fn is_npo_eligible_ffi_type(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -234,11 +240,11 @@ fn is_npo_eligible_ffi_type(
             if tp.path.segments.len() == 1 {
                 if let Some(res) = resolver
                     && let Some((alias, def_mod, expanded)) =
-                        res.resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
+                        res.resolve_alias_type_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
                 {
                     let ok =
                         is_npo_eligible_ffi_type(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
-                    visiting.remove(&alias);
+                    visiting.aliases.remove(&alias);
                     return ok;
                 }
                 if local_key
@@ -256,11 +262,11 @@ fn is_npo_eligible_ffi_type(
             }
             if let Some(res) = resolver
                 && let Some((alias, def_mod, expanded)) =
-                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
+                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
             {
                 let ok =
                     is_npo_eligible_ffi_type(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
-                visiting.remove(&alias);
+                visiting.aliases.remove(&alias);
                 return ok;
             }
             false
@@ -274,7 +280,7 @@ fn is_ffi_safe_nonnull_arg(
     args: &PathArguments,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     single_type_arg(args)
@@ -285,7 +291,7 @@ fn is_sized_ffi_pointee(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    visiting: &mut HashSet<String>,
+    visiting: &mut FfiVisiting,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -301,16 +307,16 @@ fn is_sized_ffi_pointee(
             };
             if let Some(key) = resolve_local_ffi_key(&tp.path, mod_path)
                 && ctx.local_types.contains_key(&key)
-                && visiting.contains(&qualified_type_visit_key(&key))
+                && visiting.structs.contains(&qualified_type_visit_key(&key))
             {
                 return true;
             }
             if let Some(res) = ctx.parsed.map(|p| p.local_type_resolver())
                 && let Some((alias, def_mod, expanded)) =
-                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
+                    res.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, &mut visiting.aliases)
             {
                 let ok = is_sized_ffi_pointee(expanded.as_ref(), ctx, def_mod, visiting, d + 1);
-                visiting.remove(&alias);
+                visiting.aliases.remove(&alias);
                 return ok;
             }
             is_ffi_safe_type_path(ty, tp, ctx, mod_path, visiting, d + 1)
