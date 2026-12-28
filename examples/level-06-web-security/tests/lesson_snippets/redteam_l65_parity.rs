@@ -274,7 +274,9 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
     );
     let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5 must exist");
     assert!(
-        (lesson_src.contains("is_public_ipv4(mapped)") || lesson_src.contains("is_public_ipv4(m)"))
+        (lesson_src.contains("is_public_ipv4(mapped)")
+            || lesson_src.contains("is_public_ipv4(m)")
+            || lesson_src.contains("}, is_public_ipv4)"))
             && lesson_src.contains("parse_authority"),
         "Lesson 6.5 must delegate mapped IPv4 and enforce canonical authority parity"
     );

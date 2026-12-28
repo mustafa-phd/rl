@@ -2,22 +2,26 @@ use super::*;
 use std::path::Path;
 
 fn assert_wave9i_graphql_and_protocol_guards(level_dir: &Path) {
-    // 1) Lesson 6.5c: GraphQL preflight_depth lexes triple-quoted block strings and fails closed
+    // 1) Lesson 6.5c: GraphQL preflight_depth + scan_gql_str lex triple-quoted block strings and fail closed
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
-    let b_preflight = extract_l06_rust_block(&l05c, "fn preflight_depth(");
+    let b_scan = extract_l06_rust_block(&l05c, "fn scan_gql_str(");
+    let b_preflight = format!(
+        "{b_scan}\n{}",
+        extract_l06_rust_block(&l05c, "fn preflight_depth(")
+    );
     compile_and_run_l06_std_snippet(
         "wave9i_l05c_preflight_depth",
         &b_preflight,
         r##"
         let bypass = "query { a(s: \"\"\" \" \"\"\") { b { c { d { e } } } } }";
-        assert!(preflight_depth(bypass, 512, 1).is_err());
+        assert!(preflight_depth(bypass, 512, 1, scan_gql_str).is_err());
         let escaped = "query { a(s: \"\"\" \\\"\"\" { { { \"\"\") { id } }";
-        assert_eq!(preflight_depth(escaped, 512, 3), Ok(2));
-        assert!(preflight_depth("query { a(s: \"\"\"unterminated", 512, 3).is_err());
-        assert!(preflight_depth("query { a(s: \"unterminated", 512, 3).is_err());
-        assert!(preflight_depth("#comment\r{a{b}}\n", 512, 1).is_err());
+        assert_eq!(preflight_depth(escaped, 512, 3, scan_gql_str), Ok(2));
+        assert!(preflight_depth("query { a(s: \"\"\"unterminated", 512, 3, scan_gql_str).is_err());
+        assert!(preflight_depth("query { a(s: \"unterminated", 512, 3, scan_gql_str).is_err());
+        assert!(preflight_depth("#comment\r{a{b}}\n", 512, 1, scan_gql_str).is_err());
         "##,
     );
 
@@ -82,7 +86,7 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         "wave9i_l02_auth_issuer_verify",
         &b_auth_issuer,
         r#"
-        let issuer = vault::AuthIssuer::from_store();
+        let issuer = vault::ISSUER;
         assert!(issuer.verify("m").is_some());
         assert!(issuer.verify("a").is_some());
         assert!(issuer.verify("forged").is_none());
@@ -121,7 +125,10 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         "let _forged = vault::AuthIssuer(());",
     );
 
-    let b_static_issuer = extract_l06_rust_block(&l02, "pub struct StaticIssuer(");
+    let b_static_issuer = format!(
+        "pub mod vault {{\n{}\n}}",
+        extract_l06_rust_block(&l02, "pub struct StaticIssuer(")
+    );
     assert_l06_std_snippet_compile_fails(
         "wave9i_l02_forge_static_issuer_unit",
         &b_static_issuer,
@@ -206,6 +213,7 @@ fn assert_wave9i_l01c_to_l06_parity_guards(level_dir: &Path) {
         &b_rot,
         r#"
         assert!(!is_cookie_part("a:b") && !is_cookie_part("a;b") && !is_cookie_part("a,b") && !is_cookie_part("a\"b") && !is_cookie_part("a\\b"));
+        assert_eq!(rot(&mut HashMap::new(), ["a", "b", "c"]), Err("bad"));
         "#,
     );
     let b_rem = extract_l06_rust_block(&l01c, "RememberMeStore");
@@ -290,8 +298,8 @@ fn level_06_security_regression_guards_for_remediated_snippets() {
         r#"
         assert!(order_flow::PendingOrder(42, 0).pay("RCP-42").is_none());
         assert!(order_flow::PendingOrder(42, 100).pay("  ").is_none());
-        let shipped = order_flow::PendingOrder(42, 100).pay("RCP-42").unwrap().ship();
-        assert_eq!(order_flow::info(&shipped), (42, "RCP-42"));
+        let _shipped: order_flow::ShippedOrder =
+            order_flow::PendingOrder(42, 100).pay("RCP-42").unwrap().ship();
         "#,
     );
 
@@ -358,16 +366,18 @@ fn level_06_security_regression_guards_for_remediated_snippets() {
         let _frozen = counter_guard::PasskeyStatus::Frozen;
         "#,
     );
-    let b_counter_check = extract_l06_rust_block(&l01b, "pub fn check_counter(");
-    assert_l06_std_snippet_compile_fails(
-        "remediated_l01b_forge_counter_guard_check",
+    let b_counter_check =
+        extract_l06_rust_block(&l01b, "pub fn check_counter(st: &mut PasskeyStatus");
+    compile_and_run_l06_std_snippet(
+        "remediated_l01b_counter_guard_check_runtime",
         &b_counter_check,
         r#"
-        let _forged = counter_guard::CounterGuard {
-            sign_count: 0,
-            sync: counter_guard::SyncState::DeviceBound,
-            status: counter_guard::PasskeyStatus::Active,
-        };
+        let mut s = PasskeyStatus::Active(0);
+        assert_eq!(check_counter(&mut s, true, 0), Ok(()));
+        let mut d = PasskeyStatus::Active(1);
+        assert_eq!(check_counter(&mut d, false, 2), Ok(()));
+        assert_eq!(check_counter(&mut d, false, 2), Err("cloned"));
+        assert_eq!(check_counter(&mut d, false, 3), Err("frozen"));
         "#,
     );
 }

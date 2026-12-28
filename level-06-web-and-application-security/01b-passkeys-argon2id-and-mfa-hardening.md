@@ -477,7 +477,7 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 ### 1. البنية الكاملة لحارس عدّاد التوقيع (`CounterGuard::try_new`)
 
-أولًا، نغلق `CounterGuard` داخل وحدة `pub mod counter_guard` بحقول مسمّاة خاصة (`last` و`sync` و`status`) مع تعدادي `SyncState` و`PasskeyStatus` حتى لا يستطيع أي كود خارجي تصفير العدّاد أو فك التجميد:
+أولًا، نغلق `CounterGuard` داخل وحدة `pub mod counter_guard` بحقول خاصة مع تعدادي `SyncState` و`PasskeyStatus` حتى لا يستطيع أي كود خارجي تصفير العدّاد أو فك التجميد؛ ويرفض الباني `counter_guard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
 ```rust,lib
 pub mod counter_guard {
@@ -489,41 +489,40 @@ pub mod counter_guard {
         Active,
         Frozen,
     }
-    #[allow(dead_code)] pub struct CounterGuard {
-        last: u32,
-        sync: SyncState,
-        status: PasskeyStatus,
+    #[allow(dead_code)] pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+    pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
+        let ok = !(matches!(sync, SyncState::Synced) && last != 0);
+        ok.then_some(CounterGuard((last, sync), PasskeyStatus::Active)).ok_or("synced")
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُعرّف الوحدة تعدادَي `SyncState::{DeviceBound, Synced}` و`PasskeyStatus::{Active, Frozen}` بدل أي قيم منطقية خام، وتُبقي الحقول المسمّاة (`last` و`sync` و`status`) داخل `CounterGuard` خاصة تمامًا.
-2. بفضل الخصوصية الافتراضية في Rust، يستحيل على أي شيفرة خارج الوحدة بناء `CounterGuard` مباشرةً أو تعديل حالته من `Frozen` إلى `Active`.
+1. تُعرّف الوحدة تعدادَي `SyncState::{DeviceBound, Synced}` و`PasskeyStatus::{Active, Frozen}` بدل أي قيم منطقية خام، وتُبقي حقول `CounterGuard` خاصة تمامًا.
+2. يرفض `try_new` تسجيل مفتاح `SyncState::Synced` بعدّاد غير صفري ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active`.
 
-ولتأسيس الحارس عبر بوابة مدقَّقة من خارج الوحدة، نوفّر الباني `CounterGuard::try_new` الذي يرفض تسجيل مفتاح متزامن (`synced == true`) بعدّاد ابتدائي غير صفري ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active(last)`:
+ولتفحّص حالة الحارس من خارج الوحدة دون كشف حقول قابلة للتعديل، نوفّر الباني `CounterGuard::try_new` ومُطالِع القراءة فقط `CounterGuard::state(&self)`:
 
 ```rust,lib
 pub enum PasskeyStatus {
     Active(u32),
     Frozen,
 }
-#[allow(dead_code)]
-pub struct CounterGuard {
-    synced: bool,
-    status: PasskeyStatus,
-}
+pub struct CounterGuard(bool, PasskeyStatus);
 impl CounterGuard {
     pub fn try_new(last: u32, synced: bool) -> Result<Self, &'static str> {
         let ok = !(synced && last != 0);
-        ok.then_some(Self { synced, status: PasskeyStatus::Active(last) }).ok_or("synced")
+        ok.then_some(Self(synced, PasskeyStatus::Active(last))).ok_or("synced")
+    }
+    pub fn state(&self) -> (bool, &PasskeyStatus) {
+        (self.0, &self.1)
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يرفض `CounterGuard::try_new` بناء مفتاح متزامن بعدّاد غير صفري بإرجاع `Err("synced")`، ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active(last)`.
-2. تبقى الحقول `synced` و`status` خاصة داخل `CounterGuard` فلا يمكن تعديلها مباشرةً من خارج الوحدة.
+2. يعيد `CounterGuard::state(&self)` نسخةً من علم المزامنة ومرجعًا مشتركًا غير قابل للتعديل إلى `PasskeyStatus`، بينما تبقى الحقول محجوبة عن أي تعديل مباشر من الخارج.
 
 ثانيًا، ننفّذ `check_counter` فوق `PasskeyStatus::Active(u32)` و`PasskeyStatus::Frozen` بحيث تسمح للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`PasskeyStatus::Frozen`) عند أول ثبات أو تراجع في العدّاد:
 

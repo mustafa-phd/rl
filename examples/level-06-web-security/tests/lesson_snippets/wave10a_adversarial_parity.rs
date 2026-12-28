@@ -214,7 +214,7 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
     let level_dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
 
-    // 1) Lesson 6.5c: can_read requires sealed Issuer::from_store() + &authz::ActorContext
+    // 1) Lesson 6.5c: can_read requires sealed authz::verify() + &authz::ActorContext
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
@@ -223,10 +223,9 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "reseal_l05c_can_read_runtime",
         &b_can_read,
         r#"
-        let issuer = authz::Issuer::from_store();
-        let adm = issuer.verify("adm").unwrap();
-        let mem = issuer.verify("mem").unwrap();
-        assert!(issuer.verify("forged").is_none());
+        let adm = authz::verify("adm").unwrap();
+        let mem = authz::verify("mem").unwrap();
+        assert!(authz::verify("forged").is_none());
         assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::Public), 8));
         assert!(authz::can_read(&adm, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
         assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
@@ -236,14 +235,9 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "#,
     );
     assert_l06_std_snippet_compile_fails(
-        "reseal_l05c_forge_issuer",
-        &b_can_read,
-        r#"let _forged = authz::Issuer(());"#,
-    );
-    assert_l06_std_snippet_compile_fails(
         "reseal_l05c_forge_actor_context",
         &b_can_read,
-        r#"let _forged = authz::ActorContext(1, authz::Role::Admin);"#,
+        r#"let _forged = authz::ActorContext((1, Some(authz::Role::Admin)));"#,
     );
     assert_l06_std_snippet_compile_fails(
         "reseal_l05c_raw_role_bypass",
@@ -312,10 +306,10 @@ fn assert_wave10a_resealed_l05_to_l05b(level_dir: &Path) {
         let h2 = db.hasher().hash_one("other");
         db.insert("s1", (42, h1));
         db.insert("s2", (42, h2));
-        assert_eq!(rot(&mut db, "s1", "v1", ""), Err("bad"));
-        assert_eq!(rot(&mut db, "s1", "v1", "v1"), Err("dup"));
-        assert_eq!(rot(&mut db, "s1", "v1", "v2"), Ok(42));
-        assert_eq!(rot(&mut db, "s1", "v1", "v3"), Err("theft"));
+        assert_eq!(rot(&mut db, ["s1", "v1", ""]), Err("bad"));
+        assert_eq!(rot(&mut db, ["s1", "v1", "v1"]), Err("dup"));
+        assert_eq!(rot(&mut db, ["s1", "v1", "v2"]), Ok(42));
+        assert_eq!(rot(&mut db, ["s1", "v1", "v3"]), Err("theft"));
         assert!(db.is_empty(), "theft must revoke all sessions for compromised user");
         "#,
     );
@@ -349,21 +343,34 @@ fn assert_wave10a_resealed_l05_to_l05b(level_dir: &Path) {
         "#,
     );
 
-    // 6) Lesson 6.5b: Checkout::payable uses u128 widening without overflow or dropping discount to 0
+    // 6) Lesson 6.5b: Checkout::apply enforces no-stacking/50% cap and payable uses u128 widening
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
             .unwrap();
     let b_checkout = extract_l06_rust_block(&l05b, "struct Checkout");
-    assert!(b_checkout.contains("u128::from") && !b_checkout.contains("saturating_mul("));
     compile_and_run_l06_std_snippet(
-        "reseal_l05b_checkout_u128_widening",
+        "reseal_l05b_checkout_cap_and_stacking",
         &b_checkout,
         r#"
         let mut big = Checkout(u64::MAX, None);
+        assert_eq!(big.0, u64::MAX);
+        assert_eq!(big.apply(AppliedDiscount::Pct(51)), Err("cap"));
         assert!(big.apply(AppliedDiscount::Pct(50)).is_ok());
+        assert_eq!(big.apply(AppliedDiscount::Pct(10)), Err("stacking"));
+        let mut loy = Checkout(100, None);
+        assert!(loy.apply(AppliedDiscount::LoyaltyCents(10)).is_ok());
+        assert!(matches!(loy.1, Some(AppliedDiscount::LoyaltyCents(10))));
+        "#,
+    );
+    let b_payable = extract_l06_rust_block(&l05b, "fn payable(");
+    assert!(b_payable.contains("u128::from") && !b_payable.contains("saturating_mul("));
+    compile_and_run_l06_std_snippet(
+        "reseal_l05b_checkout_u128_widening",
+        &b_payable,
+        r#"
         let expected = u64::MAX - ((u128::from(u64::MAX) * 50) / 100) as u64;
-        assert_eq!(big.payable(), expected);
-        assert!(big.payable() < u64::MAX);
+        assert_eq!(payable(u64::MAX, Some(AppliedDiscount::Pct(50))), expected);
+        assert!(payable(u64::MAX, Some(AppliedDiscount::Pct(50))) < u64::MAX);
         "#,
     );
 }

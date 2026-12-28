@@ -577,25 +577,25 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 > **تنبيه أمني:** استخدام `std::hint::black_box` هنا توضيح تعليمي بالمكتبة القياسية فقط ولا يوفّر ضمانًا تشفيريًا للزمن الثابت؛ في الإنتاج استخدم **`subtle::ConstantTimeEq`** (انظر الملحق أدناه).
 
 ```rust
-pub struct OtpGuard {
-    code: [u8; 6],
-    failures: u8,
-}
+pub struct OtpGuard([u8; 6], u8);
 impl OtpGuard {
+    pub fn new(code: [u8; 6]) -> Self {
+        Self(code, 0)
+    }
     pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
-        (self.failures < 3).then_some(()).ok_or("locked")?;
-        let d = self.code.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+        (self.1 < 3).then_some(()).ok_or("locked")?;
+        let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        self.failures = if ok { 3 } else { self.failures + 1 };
+        self.1 = if ok { 3 } else { self.1 + 1 };
         Ok(ok)
     }
 }
-let mut g = OtpGuard { code: *b"482910", failures: 0 };
+let mut g = OtpGuard::new(*b"482910");
 assert_eq!((g.verify(b"482910"), g.verify(b"482910")), (Ok(true), Err("locked")));
 ```
 **ما يحدث خطوة خطوة:**
-1. يحفظ `OtpGuard` الرمز في `code` وعدّاد الإخفاقات في `failures` بحقول مسمّاة واضحة؛ ويرفض `verify` أي محاولة فور بلوغ `failures >= 3` بإرجاع `Err("locked")`.
-2. عند تطابق الرمز عبر `XOR` مع `std::hint::black_box` يضبط `failures = 3` لإبطاله نهائيًا ومنع إعادة الاستخدام، وإلا يرفع العدّاد بمقدار `1` حتى يُقفل نهائيًا بعد `3` إخفاقات.
+1. يهيّئ `OtpGuard::new` الرمز في `self.0` وعدّاد الإخفاقات في `self.1` عند `0`، وترفض `verify` أي محاولة فور بلوغ `self.1 >= 3` بإرجاع `Err("locked")`.
+2. عند تطابق الرمز عبر `XOR` مع `std::hint::black_box` يضبط `self.1 = 3` لإبطاله نهائيًا ومنع إعادة الاستخدام، وإلا يرفع العدّاد بمقدار `1` حتى يُقفل نهائيًا بعد `3` إخفاقات.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)

@@ -442,9 +442,13 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
     let l63 = std::fs::read_to_string(level_dir.join("03-csrf-clickjacking-cors-and-cswsh.md"))
         .expect("Lesson 6.3 must exist");
     assert!(
-        l63.contains("if h.get(\"cookie\").is_none()")
+        (l63.contains("if h.get(\"cookie\").is_none()")
+            || l63.contains(
+                "let Some(_) = h.get(\"cookie\") else { return StatusCode::UNAUTHORIZED; }"
+            ))
             && (l63.contains("nonce.is_empty() || nonce.contains('.')")
-                || l63.contains("!nonce.is_empty() && !nonce.contains('.')")),
+                || l63.contains("!nonce.is_empty() && !nonce.contains('.')")
+                || l63.contains("!n.is_empty() && !n.contains('.')")),
         "Lesson 6.3 must enforce cookie auth in /transfer and reject empty/dot nonces"
     );
 
@@ -463,7 +467,8 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         l65.contains("validate_pinned_webhook_target")
             && (l65.contains("s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8)")
                 || l65.contains("s[0]==0x2001 && (matches!(s[1], 0|0x0db8")
-                || l65.contains("s[0] == 0x2001")),
+                || l65.contains("s[0] == 0x2001")
+                || l65.contains("a == 0x2001 && (matches!(b, 0 | 0x0db8")),
         "Lesson 6.5 must delegate pinned webhook validation and block Teredo (2001::/32) bypasses"
     );
     assert!(

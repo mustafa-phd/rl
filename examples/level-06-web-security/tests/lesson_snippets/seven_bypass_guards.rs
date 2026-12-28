@@ -391,32 +391,43 @@ fn assert_seven_bypass_markdown_parity() {
         std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
             .unwrap();
     assert!(
-        l01c.contains("is_cookie_part(sel)")
+        (l01c.contains("is_cookie_part(sel)")
             && l01c.contains("is_cookie_part(cur)")
-            && l01c.contains("is_cookie_part(next)")
+            && l01c.contains("is_cookie_part(next)"))
+            || l01c.contains("p.iter().all(|s| is_cookie_part(s))")
     );
 
     let l02 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
         .unwrap();
-    assert!(l02.contains("a.ids() == (1, 1, auth::Role::Admin)"));
+    assert!(
+        l02.contains("a.ids() == (1, 1, auth::Role::Admin)")
+            || (l02.contains("pub const fn ids(a: &Actor) -> (u64, u64, Role)")
+                && l02.contains("\"a\" => Ok(Self((1, 1), Role::Admin))"))
+    );
     assert!(l02.contains("raw.chars().find(|&c| matches!(c, '\\t' | '\\r' | '\\n'))"));
 
     let l03 =
         std::fs::read_to_string(level_dir.join("03-csrf-clickjacking-cors-and-cswsh.md")).unwrap();
-    assert!(l03.contains("if s.is_empty() || nonce.is_empty() || nonce.contains('.')"));
+    assert!(
+        l03.contains("if s.is_empty() || nonce.is_empty() || nonce.contains('.')")
+            || l03.contains("!s.is_empty() && !n.is_empty() && !n.contains('.')")
+    );
     assert!(l03.contains("if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes())"));
 
     let l04 =
         std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
             .unwrap();
     assert!(l04.contains("libsql = \"0.10\"") && !l04.contains("libsql = \"0.9\""));
-    assert!(l04.matches("if matches!(m, 0x00 | 0xD8)").count() >= 3);
+    assert!(l04.matches("matches!(m, 0x00 | 0xD8)").count() >= 3);
 
     let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
         .unwrap();
     assert!(
         l05.matches("if name.is_empty() || !name.bytes().all(tchar)")
             .count()
+            + l05
+                .matches("!name.is_empty() && name.bytes().all(tchar)")
+                .count()
             >= 2
     );
     assert!(l05.contains("validate_h2_downgrade_headers"));
@@ -424,14 +435,22 @@ fn assert_seven_bypass_markdown_parity() {
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
             .unwrap();
-    assert!(l05b.contains("pub struct ShippedOrder(u64, String);"));
+    assert!(
+        l05b.contains("pub struct ShippedOrder(u64, String);")
+            || l05b.contains(
+                "pub struct ShippedOrder(#[allow(dead_code)] u64, #[allow(dead_code)] String);"
+            )
+    );
     assert!(!l05b.contains("pub struct ShippedOrder(pub u64, pub String);"));
     assert!(l05b.contains("fn decode_strict(") || l05b.contains("decode_strict: fn(&str)"));
 
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
-    assert!(l05c.contains("!matches!(b[i], b'\\n' | b'\\r')"));
+    assert!(
+        l05c.contains("!matches!(b[i], b'\\n' | b'\\r')")
+            || l05c.contains("!matches!(c, b'\\n' | b'\\r')")
+    );
 }
 
 #[test]
