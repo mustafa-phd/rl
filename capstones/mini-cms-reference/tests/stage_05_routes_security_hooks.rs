@@ -147,15 +147,20 @@ async fn login(app: &Router, username: &str, password: &str) -> (String, LoginRe
 }
 
 fn minimal_png() -> Vec<u8> {
-    let mut png = Vec::new();
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png.extend_from_slice(&13u32.to_be_bytes());
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&[0u8; 13]);
-    png.extend_from_slice(&[0u8; 4]);
-    png.extend_from_slice(&0u32.to_be_bytes());
-    png.extend_from_slice(b"IEND");
-    png.extend_from_slice(&[0u8; 4]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (tag, data) in [
+        (
+            b"IHDR",
+            [0u8, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0].as_slice(),
+        ),
+        (b"IEND", b"".as_slice()),
+    ] {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let crc_start = png.len();
+        png.extend_from_slice(tag);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&media_primitives::crc32_ieee(&png[crc_start..]).to_be_bytes());
+    }
     png
 }
 

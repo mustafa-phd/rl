@@ -1,15 +1,16 @@
 use super::tests_core::{
-    MINIMAL_IHDR_1X1, MINIMAL_SOF0, append_png_chunk, assert_malformed_jpeg_all, build_png_1x1,
-    minimal_valid_png, push_jpeg_segment,
+    MINIMAL_IHDR_1X1, MINIMAL_SOF0, MINIMAL_SOS, append_png_chunk, assert_malformed_jpeg_all,
+    build_png_1x1, minimal_valid_png, push_jpeg_segment,
 };
 use super::*;
 
 #[test]
 fn jpeg_exif_metadata_is_detected_and_stripped() {
-    // Minimal synthetic JPEG: SOI + APP1(Exif\0\0GPS) + SOF0(1x1) + EOI
+    // Minimal synthetic JPEG: SOI + APP1(Exif\0\0GPS) + SOF0(1x1) + SOS + EOI
     let mut jpeg = vec![0xFF, 0xD8];
     push_jpeg_segment(&mut jpeg, 1, 0xE1, b"Exif\0\0GPS:24.7136,46.6753");
     jpeg.extend_from_slice(&MINIMAL_SOF0);
+    jpeg.extend_from_slice(&MINIMAL_SOS);
     jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
     assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
@@ -17,6 +18,7 @@ fn jpeg_exif_metadata_is_detected_and_stripped() {
     assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
     let mut expected = vec![0xFF, 0xD8];
     expected.extend_from_slice(&MINIMAL_SOF0);
+    expected.extend_from_slice(&MINIMAL_SOS);
     expected.extend_from_slice(&[0xFF, 0xD9]);
     assert_eq!(stripped, expected);
 }
@@ -33,6 +35,7 @@ fn jpeg_handles_fill_bytes_standalone_markers_and_strips_xmp_iptc_com() {
     push_jpeg_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
     push_jpeg_segment(&mut jpeg, 1, 0xFE, b"secret-camera-comment");
     jpeg.extend_from_slice(&MINIMAL_SOF0);
+    jpeg.extend_from_slice(&MINIMAL_SOS);
     jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
     assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
@@ -42,6 +45,7 @@ fn jpeg_handles_fill_bytes_standalone_markers_and_strips_xmp_iptc_com() {
     let mut expected = vec![0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xD0];
     push_jpeg_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
     expected.extend_from_slice(&MINIMAL_SOF0);
+    expected.extend_from_slice(&MINIMAL_SOS);
     expected.extend_from_slice(&[0xFF, 0xD9]);
     assert_eq!(stripped, expected);
 }
@@ -159,6 +163,7 @@ fn build_jpeg_with_dimensions(sof_marker: u8, width: u16, height: u16) -> Vec<u8
     jpeg.extend_from_slice(&height.to_be_bytes()); // Y (height)
     jpeg.extend_from_slice(&width.to_be_bytes()); // X (width)
     jpeg.extend_from_slice(&[1, 1, 0x11, 0x00]); // Nf = 1 + component spec
+    jpeg.extend_from_slice(&MINIMAL_SOS); // SOS + entropy byte
     jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
     jpeg
 }
@@ -242,7 +247,8 @@ fn jpeg_rejects_nested_soi_exif_smuggling_while_preserving_fill_and_restart_mark
     // Valid 0xFF fill bytes + restart markers (0xD0..=0xD7) remain accepted
     let valid_with_fill_and_rst = [
         0xFF, 0xD8, 0xFF, 0xFF, 0xD0, 0xFF, 0xD7, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00,
-        0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+        0x12, 0xFF, 0xD9,
     ];
     assert_eq!(
         validate_image_upload(&valid_with_fill_and_rst, 1024).unwrap(),
@@ -346,7 +352,8 @@ fn validate_image_upload_with_limits_enforces_custom_max_pixels() {
     // 6x4 JPEG = 24 pixels
     let jpeg_6x4 = [
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04,
-        0x00, 0x06, 0x01, 0xFF, 0xD9,
+        0x00, 0x06, 0x01, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0xFF,
+        0xD9,
     ];
     assert_eq!(
         validate_image_upload_with_limits(&jpeg_6x4, 1024, 24),

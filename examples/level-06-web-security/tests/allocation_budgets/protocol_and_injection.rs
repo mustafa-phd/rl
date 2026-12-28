@@ -166,6 +166,7 @@ fn assert_strip_jpeg_exif_alloc_budgets() {
         0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0x00, 0x00, 0x01, 0x02, // APP1 Exif
         0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
         0x00, // SOF0 1x1
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, // SOS + scan
         0xFF, 0xD9, // EOI
     ];
     let stripped = assert_max_allocs(
@@ -177,8 +178,8 @@ fn assert_strip_jpeg_exif_alloc_budgets() {
         },
         || strip_jpeg_exif_metadata(&valid_exif_jpeg).unwrap(),
     );
-    assert_eq!(stripped.len(), 17);
-    assert_eq!(stripped.capacity(), 17);
+    assert_eq!(stripped.len(), 28);
+    assert_eq!(stripped.capacity(), 28);
 }
 
 fn assert_h2_downgrade_zero_allocs() {

@@ -18,6 +18,7 @@ askama = "0.16"
 axum = "0.8"
 getrandom = "0.4"
 libsql = { version = "0.10", default-features = false, features = ["core"] }
+media-primitives = { path = "../../examples/media-primitives" }
 pulldown-cmark = "0.13"
 secret-primitives = { path = "../../examples/secret-primitives", features = ["hmac-framing"] }
 serde = { version = "1", features = ["derive"] }

@@ -24,6 +24,7 @@ members = [
     "bounded-io-primitives",
     "checksum-primitives",
     "graphql-guard-primitives",
+    "media-primitives",
     "redact-primitives",
     "rl-alloc-counter",
     "rl-test-utils",
@@ -67,6 +68,7 @@ level-03-derive = { path = "level-03-derive" }
 level-09-crypto-pqc = { path = "level-09-crypto-pqc" }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 loom = "0.7"
+media-primitives = { path = "media-primitives" }
 ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 proptest = "1"

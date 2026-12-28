@@ -74,7 +74,8 @@ impl From<SessionRegistryError> for AccessError {
             SessionRegistryError::RngUnavailable => Self::RngUnavailable,
             SessionRegistryError::EmptyToken
             | SessionRegistryError::DuplicateToken
-            | SessionRegistryError::ClockUnavailable => Self::InvalidCredentials,
+            | SessionRegistryError::ClockUnavailable
+            | _ => Self::InvalidCredentials,
         }
     }
 }

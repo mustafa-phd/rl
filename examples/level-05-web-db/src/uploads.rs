@@ -2,13 +2,14 @@
 //! كشف النوع عبر البايتات السحرية (`Magic Bytes`) بدل الثقة بترويسة `Content-Type`
 //! أو امتداد الملف، ومطابقة النوع المُعلَن، وتعقيم اسم الملف ضد اجتياز المسار (`Path Traversal`).
 
+use media_primitives::{MediaFormat, MediaLimits, MediaValidationError, SafeFilename};
 use thiserror::Error;
 
 /// السقف الافتراضي لحجم الملف المرفوع (1 MiB).
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 1024 * 1024;
 
 /// السقف الأقصى لطول اسم الملف بعد التعقيم.
-pub const MAX_FILENAME_LEN: usize = 128;
+pub const MAX_FILENAME_LEN: usize = media_primitives::MAX_FILENAME_LEN;
 
 /// أنواع MIME المسموح بها بناءً على البايتات السحرية الفعلية للمحتوى.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,29 +21,32 @@ pub enum AllowedMime {
 }
 
 impl AllowedMime {
+    const fn into_media_format(self) -> MediaFormat {
+        match self {
+            Self::Png => MediaFormat::Png,
+            Self::Jpeg => MediaFormat::Jpeg,
+            Self::Pdf => MediaFormat::Pdf,
+            Self::Webp => MediaFormat::Webp,
+        }
+    }
+
+    const fn from_media_format(format: MediaFormat) -> Self {
+        match format {
+            MediaFormat::Png => Self::Png,
+            MediaFormat::Jpeg => Self::Jpeg,
+            MediaFormat::Pdf => Self::Pdf,
+            MediaFormat::Webp => Self::Webp,
+        }
+    }
+
     /// يعيد سلسلة MIME القياسية المقابلة للنوع المكتشف.
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::Jpeg => "image/jpeg",
-            Self::Pdf => "application/pdf",
-            Self::Webp => "image/webp",
-        }
+        self.into_media_format().as_mime()
     }
 
     /// يكشف نوع الملف من البايتات السحرية الفعلية (لا يعتمد على امتداد الملف أو `Content-Type`).
     pub fn sniff_magic_bytes(data: &[u8]) -> Option<Self> {
-        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Some(Self::Png)
-        } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            Some(Self::Jpeg)
-        } else if data.starts_with(b"%PDF-") {
-            Some(Self::Pdf)
-        } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-            Some(Self::Webp)
-        } else {
-            None
-        }
+        MediaFormat::sniff_magic_bytes(data).map(Self::from_media_format)
     }
 }
 
@@ -62,6 +66,37 @@ pub enum UploadError {
     ContentTypeMismatch { detected: &'static str },
     #[error("invalid or unsafe filename")]
     InvalidFilename,
+    #[error("malformed image container framing or checksum")]
+    MalformedContainer,
+    #[error("uploaded image dimensions exceed maximum allowed pixel budget")]
+    ImageDimensionsExceeded,
+    #[error("uploaded image contains disallowed HTML/SVG/script polyglot signature")]
+    PolyglotRejected,
+}
+
+impl From<MediaValidationError> for UploadError {
+    fn from(err: MediaValidationError) -> Self {
+        match err {
+            MediaValidationError::EmptyPayload => Self::EmptyPayload,
+            MediaValidationError::PayloadTooLarge { actual, max } => {
+                Self::PayloadTooLarge { actual, max }
+            }
+            MediaValidationError::InvalidFilename => Self::InvalidFilename,
+            MediaValidationError::UnsupportedFormat => Self::UnsupportedMagicBytes,
+            MediaValidationError::DisallowedFormat { detected } => Self::DisallowedMimeType {
+                detected: detected.as_mime(),
+            },
+            MediaValidationError::ContentTypeMismatch { detected } => Self::ContentTypeMismatch {
+                detected: detected.as_mime(),
+            },
+            MediaValidationError::MalformedPng
+            | MediaValidationError::MalformedJpeg
+            | MediaValidationError::MalformedWebp => Self::MalformedContainer,
+            MediaValidationError::ImageDimensionsExceeded => Self::ImageDimensionsExceeded,
+            MediaValidationError::PolyglotRejected => Self::PolyglotRejected,
+            _ => Self::MalformedContainer,
+        }
+    }
 }
 
 /// سياسة قبول الملفات المرفوعة (سقف الحجم + القائمة البيضاء للأنواع المسموحة).
@@ -94,7 +129,8 @@ impl UploadPolicy {
     }
 }
 
-/// ملف مرفوع اجتاز فحص الحجم والبايتات السحرية ومطابقة `Content-Type` وتعقيم اسم الملف.
+/// ملف مرفوع اجتاز فحص الحجم وتأطير الحاوية والأبعاد ورفض الـ Polyglots ومطابقة `Content-Type`
+/// وتعقيم اسم الملف.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedUpload<'a> {
     filename: &'a str,
@@ -108,7 +144,7 @@ impl<'a> ValidatedUpload<'a> {
         self.filename
     }
 
-    /// يعيد نوع MIME المكتشف فعليًا من البايتات السحرية.
+    /// يعيد نوع MIME المكتشف فعليًا من البايتات السحرية وتأطير الحاوية.
     pub const fn mime(&self) -> AllowedMime {
         self.mime
     }
@@ -119,66 +155,48 @@ impl<'a> ValidatedUpload<'a> {
     }
 }
 
-/// يتحقق من سلامة اسم الملف: غير فارغ، طوله <= `MAX_FILENAME_LEN`، خالٍ من فواصل المسار و`..` ومحارف التحكم.
+/// يتحقق من سلامة اسم الملف: غير فارغ، طوله <= `MAX_FILENAME_LEN`، خالٍ من فواصل المسار و`..`
+/// ومحارف التحكم، عبر [`SafeFilename::parse`].
 pub fn validate_filename(filename: &str) -> Result<&str, UploadError> {
-    if filename.is_empty()
-        || filename.len() > MAX_FILENAME_LEN
-        || filename.starts_with('.')
-        || filename.contains("..")
-        || filename.contains('/')
-        || filename.contains('\\')
-    {
-        return Err(UploadError::InvalidFilename);
-    }
-    let valid_chars = filename
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    if !valid_chars {
-        return Err(UploadError::InvalidFilename);
-    }
-    Ok(filename)
+    SafeFilename::parse(filename)
+        .map(|safe| safe.as_str())
+        .map_err(UploadError::from)
 }
 
-/// يتحقق من ملف مرفوع وفق [`UploadPolicy`]:
+/// يتحقق من ملف مرفوع وفق [`UploadPolicy`] عبر حزمة `media-primitives`:
 /// 1. يرفض الحمولات الفارغة أو المتجاوزة لـ `policy.max_bytes()`.
 /// 2. يعقّم اسم الملف ضد اجتياز المسار (`Path Traversal`).
 /// 3. يكشف النوع الحقيقي عبر البايتات السحرية (`Magic Bytes`) ويتحقق من وجوده في القائمة البيضاء.
 /// 4. يتحقق من مطابقة ترويسة `Content-Type` المُعلَنة (إن وُجدت) للنوع المكتشف فعليًا.
+/// 5. يفحص تأطير الحاوية الثنائية (`PNG`/`JPEG`/`WebP`) وسقف الأبعاد (`Pixel Flood`) ويمسح
+///    الحمولة بمسح صفري التخصيص ضد حمولات `HTML`/`SVG` متعددة الأوجه (`Polyglots`).
 pub fn validate_upload<'a>(
     filename: &'a str,
     declared_content_type: Option<&str>,
     bytes: &'a [u8],
     policy: &UploadPolicy,
 ) -> Result<ValidatedUpload<'a>, UploadError> {
-    if bytes.is_empty() {
-        return Err(UploadError::EmptyPayload);
-    }
-    if bytes.len() > policy.max_bytes {
-        return Err(UploadError::PayloadTooLarge {
-            actual: bytes.len(),
-            max: policy.max_bytes,
-        });
-    }
-    let safe_name = validate_filename(filename)?;
-    let detected =
-        AllowedMime::sniff_magic_bytes(bytes).ok_or(UploadError::UnsupportedMagicBytes)?;
-    if !policy.allowed_mimes.contains(&detected) {
-        return Err(UploadError::DisallowedMimeType {
-            detected: detected.as_str(),
-        });
-    }
-    if let Some(declared) = declared_content_type {
-        let base_mime = declared.split(';').next().map(str::trim).unwrap_or("");
-        if !base_mime.eq_ignore_ascii_case(detected.as_str()) {
-            return Err(UploadError::ContentTypeMismatch {
-                detected: detected.as_str(),
-            });
+    let mut allowed = [MediaFormat::Png; 4];
+    let mut count = 0usize;
+    for &mime in &policy.allowed_mimes {
+        let format = mime.into_media_format();
+        if !allowed[..count].contains(&format) {
+            allowed[count] = format;
+            count += 1;
         }
     }
-    Ok(ValidatedUpload {
-        filename: safe_name,
-        mime: detected,
+
+    let validated = media_primitives::validate_media(
+        filename,
+        declared_content_type,
         bytes,
+        &allowed[..count],
+        MediaLimits::new(policy.max_bytes),
+    )?;
+    Ok(ValidatedUpload {
+        filename: validated.filename().as_str(),
+        mime: AllowedMime::from_media_format(validated.format()),
+        bytes: validated.bytes(),
     })
 }
 

@@ -73,16 +73,18 @@ async fn login(app: &Router, username: &str, password: &str) -> (String, LoginRe
     (cookie_pair, parsed)
 }
 
+fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let crc_start = buf.len();
+    buf.extend_from_slice(chunk_type);
+    buf.extend_from_slice(data);
+    buf.extend_from_slice(&media_primitives::crc32_ieee(&buf[crc_start..]).to_be_bytes());
+}
+
 fn minimal_png() -> Vec<u8> {
-    let mut png = Vec::new();
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png.extend_from_slice(&13u32.to_be_bytes());
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&[0u8; 13]);
-    png.extend_from_slice(&[0u8; 4]);
-    png.extend_from_slice(&0u32.to_be_bytes());
-    png.extend_from_slice(b"IEND");
-    png.extend_from_slice(&[0u8; 4]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    append_png_chunk(&mut png, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    append_png_chunk(&mut png, b"IEND", &[]);
     png
 }
 
@@ -436,18 +438,14 @@ async fn media_upload_offload_does_not_starve_healthz_and_cleans_up_on_cancel() 
     // Build a valid 512 KiB PNG so CPU-bound metadata stripping + SHA-256 + disk save take work.
     let mut large_png = Vec::with_capacity(512 * 1024 + 128);
     large_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    large_png.extend_from_slice(&13u32.to_be_bytes());
-    large_png.extend_from_slice(b"IHDR");
-    large_png.extend_from_slice(&[0u8; 13]);
-    large_png.extend_from_slice(&[0u8; 4]);
+    append_png_chunk(
+        &mut large_png,
+        b"IHDR",
+        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+    );
     let idat = vec![0x5Au8; 512 * 1024];
-    large_png.extend_from_slice(&(idat.len() as u32).to_be_bytes());
-    large_png.extend_from_slice(b"IDAT");
-    large_png.extend_from_slice(&idat);
-    large_png.extend_from_slice(&[0u8; 4]);
-    large_png.extend_from_slice(&0u32.to_be_bytes());
-    large_png.extend_from_slice(b"IEND");
-    large_png.extend_from_slice(&[0u8; 4]);
+    append_png_chunk(&mut large_png, b"IDAT", &idat);
+    append_png_chunk(&mut large_png, b"IEND", &[]);
 
     let mut upload_tasks = Vec::new();
     for i in 0..4 {
