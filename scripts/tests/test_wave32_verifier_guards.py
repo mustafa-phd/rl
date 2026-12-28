@@ -96,6 +96,65 @@ class TestGroup1LockfileFreshness(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("failed to parse manifest at examples/Cargo.toml", errors[0])
 
+    def test_failed_to_parse_lockfile_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_minimal_ws(pathlib.Path(tmp))
+            fake_proc = subprocess.CompletedProcess(
+                args=["cargo"],
+                returncode=101,
+                stdout="",
+                stderr="error: failed to parse lock file at: /tmp/examples/Cargo.lock\n",
+            )
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.lockfile_freshness.shutil.which", return_value="/usr/bin/cargo"), \
+                 mock.patch("verifier.cargo_checks.lockfile_freshness.subprocess.run", return_value=fake_proc):
+                verify_offline_lockfile_drift(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Cargo.lock is out of sync", errors[0])
+
+    def test_offline_registry_cache_misses_do_not_false_fail(self) -> None:
+        cache_miss_stderrs = (
+            "error: failed to download `anstyle-wincon v3.0.12`\n"
+            "Caused by:\n"
+            "  attempting to make an HTTP request, but --offline was specified\n",
+            "error: no matching package named `ammonia` found\n"
+            "location searched: crates.io index\n"
+            "note: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n",
+            "error: no matching package named `argon2` found\n",
+        )
+        for stderr in cache_miss_stderrs:
+            with self.subTest(stderr=stderr.splitlines()[0]), tempfile.TemporaryDirectory() as tmp:
+                root = self._make_minimal_ws(pathlib.Path(tmp))
+                fake_proc = subprocess.CompletedProcess(
+                    args=["cargo"],
+                    returncode=101,
+                    stdout="",
+                    stderr=stderr,
+                )
+                errors: list[str] = []
+                with mock.patch("verifier.cargo_checks.lockfile_freshness.shutil.which", return_value="/usr/bin/cargo"), \
+                     mock.patch("verifier.cargo_checks.lockfile_freshness.subprocess.run", return_value=fake_proc):
+                    verify_offline_lockfile_drift(root, errors)
+                self.assertEqual(errors, [], f"Expected offline cache miss to pass, got: {errors}")
+
+    def test_stale_dependency_caught_even_when_offline_cache_is_cold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write(
+                root / "examples" / "Cargo.toml",
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[dependencies]\nserde = "1"\n',
+            )
+            _write(
+                root / "examples" / "Cargo.lock",
+                'version = 4\n\n[[package]]\nname = "demo"\nversion = "0.1.0"\n',
+            )
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.lockfile_freshness.subprocess.run") as run_mock:
+                verify_offline_lockfile_drift(root, errors)
+            self.assertEqual(run_mock.call_count, 0)
+            self.assertTrue(any("serde" in e and "lockfile-drift" in e for e in errors), errors)
+
     def test_clean_exit_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._make_minimal_ws(pathlib.Path(tmp))

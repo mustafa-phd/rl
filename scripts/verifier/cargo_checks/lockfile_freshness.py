@@ -90,6 +90,26 @@ def _check_single_lockfile_toml(
                 )
 
 
+_LOCKFILE_DRIFT_MARKERS: Tuple[str, ...] = (
+    "needs to be updated",
+    "cannot update the lock file",
+    "failed to parse lock file",
+)
+
+_OFFLINE_CACHE_MISS_MARKERS: Tuple[str, ...] = (
+    "failed to download",
+    "no matching package named",
+    "attempting to make an http request, but --offline was specified",
+    "offline mode (via `--offline`)",
+    "cannot access the network in offline mode",
+    "network access is disabled",
+)
+
+
+def _is_offline_cache_miss_stderr(stderr_lower: str) -> bool:
+    return any(marker in stderr_lower for marker in _OFFLINE_CACHE_MISS_MARKERS)
+
+
 def verify_offline_lockfile_drift(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -137,14 +157,13 @@ def verify_offline_lockfile_drift(
             lock_rel = snapshot_rel_posix(lock_path, repo_root)
             stderr_text = proc.stderr or ""
             stderr_lower = stderr_text.lower()
-            if (
-                "needs to be updated" in stderr_lower
-                or "cannot update the lock file" in stderr_lower
-            ):
+            if any(marker in stderr_lower for marker in _LOCKFILE_DRIFT_MARKERS):
                 errors.append(
                     f"{lock_rel}: lockfile-drift lint: Cargo.lock is out of sync with "
                     f"`{snapshot_rel_posix(manifest, repo_root)}` (`cargo metadata --locked --offline`)"
                 )
+            elif _is_offline_cache_miss_stderr(stderr_lower):
+                continue
             else:
                 first_line = next(
                     (ln.strip() for ln in stderr_text.splitlines() if ln.strip()),
