@@ -15,22 +15,41 @@
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct VaultKeyRef(u32, &'static str);
-struct HmacVault([u8; 32]);
-fn sign(v: &HmacVault, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-    if h.0 != 1 || h.1.is_empty() {
+
+struct VaultKeyRef {
+    slot_id: u32,
+    label: &'static str,
+}
+
+struct HmacVault {
+    secret_key: [u8; 32],
+}
+
+fn sign(
+    vault: &HmacVault,
+    key_ref: &VaultKeyRef,
+    message: &[u8],
+) -> Result<[u8; 32], &'static str> {
+    if key_ref.slot_id != 1 || key_ref.label.is_empty() {
         return Err("unknown slot");
     }
-    let m = Hmac::<sha2::Sha256>::new_from_slice(&v.0).map_err(|_| "bad key")?;
-    Ok(m.chain_update(msg).finalize().into_bytes().into())
+    let mac = Hmac::<sha2::Sha256>::new_from_slice(&vault.secret_key)
+        .map_err(|_| "bad key")?;
+    Ok(mac.chain_update(message).finalize().into_bytes().into())
 }
+
 fn main() {
-    println!("len={}", sign(&HmacVault([0x42; 32]), &VaultKeyRef(1, "tls"), b"msg").unwrap().len());
+    let vault = HmacVault { secret_key: [0x42; 32] };
+    let key_ref = VaultKeyRef { slot_id: 1, label: "tls" };
+    let tag = sign(&vault, &key_ref, b"msg").unwrap();
+    println!("len={}", tag.len());
     // len=32
 }
 ```
 
-**لماذا يبقى المفتاح حبيس `HmacVault`؟** لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone` بل يشير لرقم الفتحة والتسمية فقط، ولا تصدّر الخزنة المفتاح بل تحسب **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` (`32` بايتًا) غير قابل للعكس.
+**كيف يحقّق هذا الفصل ثابت عزل المفتاح العتادي؟** لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`، بل يقتصر على بيانات وصفية غير حساسة (`slot_id` و`label`) تشير إلى موضع المفتاح فقط.
+
+في المقابل يحتفظ `HmacVault` بحقل `secret_key` داخل حدوده ولا يوفّر أي مسار لتصديره؛ فعند استدعاء `sign(&vault, &key_ref, message)` تحسب الخزنة **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` وتعيد الناتج (`32` بايتًا) وحده دون أن يغادر المفتاح الخام الخزنة أبدًا.
 
 يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD`)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 

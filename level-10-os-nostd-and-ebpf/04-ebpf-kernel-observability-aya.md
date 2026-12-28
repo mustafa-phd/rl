@@ -424,31 +424,10 @@ pub fn parse_l2_l3(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, (
 
 **لماذا نعيد `Ok(None)` لغير `IPv4` و`Err(())` للشظايا المخالفة؟** تعيد `parse_l2_l3` القيمة `Ok(None)` لأي `EtherType` غير `0x0800` ليمرّر المستدعي `ARP` و`IPv6` بـ `XDP_PASS`، وتثبت حدّ `14 + tot` ضد `ctx.data_end()` وترفض الشظايا غير الأولية ومخالفة محاذاة `8` بايت عند `MF = 1`.
 
-ثانيًا، نكتب مساعد تحليل `UDP` (`parse_udp_port`) الذي يثبت 8 بايتات ضد `ctx.data_end()` ويفحص طول `UDP` وفق `RFC 768`:
+ثانيًا، نكتب المساعد المحمي `ptr_at` الذي يتحقق من حدود الحزمة عبر `checked_add` لمنع فيضان `usize`، ثم نستخدمه مباشرةً داخل محلّل `UDP` (`parse_udp_port`) لتثبيت 8 بايتات ضد `ctx.data_end()` وفحص طول `UDP` وفق `RFC 768`:
 
 ```rust
-// [خارجي: تنفيذ parse_udp_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
-use aya_ebpf::programs::XdpContext;
-pub fn parse_udp_port(
-    ctx: &XdpContext, offset: usize, rem: usize, is_more_fragments: bool,
-) -> Result<u16, ()> {
-    if rem < 8 || ctx.data() + offset + 8 > ctx.data_end() {
-        return Err(());
-    }
-    // SAFETY: تحققنا من `offset + 8 <= data_end` ومحاذاة `[u8; 8]` هي `1`.
-    let udp = unsafe { &*((ctx.data() + offset) as *const [u8; 8]) };
-    let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
-    let valid = if is_more_fragments { ulen > rem } else { (8..=rem).contains(&ulen) };
-    if valid { Ok(u16::from_be_bytes([udp[2], udp[3]])) } else { Err(()) }
-}
-```
-
-**لماذا نربط فحص `ulen` بعلم `is_more_fragments`؟** يثبت الفحص `ctx.data() + offset + 8 > ctx.data_end()` اكتمال ترويسة `UDP` قبل القراءة، ثم يفرض `ulen > rem` للشظية الأولية و`8 <= ulen <= rem` للحزمة الكاملة وفق `RFC 768`.
-
-ثالثًا، نكتب `ptr_at` محميةً ضد فيضان `usize` عبر `checked_add`، ثم `parse_l4_port` التي تثبت ترويسة `TCP` (`6`) وتوجّه `UDP` (`17`) إلى `parse_udp_port` بدل تجاهلها، وتمرّر البروتوكولات الأخرى مثل `ICMP` بـ `Ok(None)`:
-
-```rust
-// [خارجي: تنفيذ parse_l4_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
+// [خارجي: تنفيذ ptr_at و parse_udp_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
 
 #[inline(always)]
@@ -460,6 +439,28 @@ fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     }
     Ok(start as *const T)
 }
+
+pub fn parse_udp_port(
+    ctx: &XdpContext, offset: usize, rem: usize, is_more_fragments: bool,
+) -> Result<u16, ()> {
+    if rem < 8 {
+        return Err(());
+    }
+    // SAFETY: يثبت `ptr_at::<[u8; 8]>` ثمانية بايتات ضد `data_end` بـ `checked_add` ومحاذاة `1`.
+    let udp = unsafe { &*ptr_at::<[u8; 8]>(ctx, offset)? };
+    let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
+    let valid = if is_more_fragments { ulen > rem } else { (8..=rem).contains(&ulen) };
+    if valid { Ok(u16::from_be_bytes([udp[2], udp[3]])) } else { Err(()) }
+}
+```
+
+**لماذا نبدأ بـ `ptr_at` المحمية بـ `checked_add` قبل قراءة `UDP`؟** جمع `ctx.data() + offset + 8` دون `checked_add` قد يلتف عند إزاحات ضخمة فيخدع مقارنة `end > ctx.data_end()`؛ أما تمرير القراءة عبر `ptr_at::<[u8; 8]>(ctx, offset)?` فيثبت اكتمال ترويسة `UDP` بلا فيضان حسابي، ثم يربط `parse_udp_port` طول `ulen` بعلم `is_more_fragments` (`ulen > rem` للشظية الأولية و`8 <= ulen <= rem` للحزمة الكاملة وفق `RFC 768`).
+
+ثالثًا، نعيد استخدام `ptr_at` نفسها داخل `parse_l4_port` لتثبيت ترويسة `TCP` (`6`) وتوجيه `UDP` (`17`) إلى `parse_udp_port` بدل تجاهلها، مع تمرير البروتوكولات الأخرى مثل `ICMP` بـ `Ok(None)`:
+
+```rust
+// [خارجي: تنفيذ parse_l4_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
+use aya_ebpf::programs::XdpContext;
 
 pub fn parse_l4_port(
     ctx: &XdpContext, protocol: u8, offset: usize, remaining: usize,
@@ -484,7 +485,7 @@ pub fn parse_l4_port(
 }
 ```
 
-**لماذا تُعدّ `checked_add` وتوجيه البروتوكول `17` ضرورةً أمنية؟** جمع `ctx.data() + offset + size_of::<T>()` دون `checked_add` قد يلتف عند إزاحات ضخمة فيخدع فحص `end > ctx.data_end()`؛ كما أن إعادة `Ok(None)` للبروتوكول `17` تسقط تدقيق `UDP` صمتًا، بينما توجيهه إلى `parse_udp_port` يفرض قواعد `RFC 768` على منفذ `UDP` قبل تمرير بقية البروتوكولات (`ICMP`) بـ `Ok(None)`.
+**لماذا تُعدّ `checked_add` وتوجيه البروتوكول `17` ضرورةً أمنية؟** توحيد فحص الحدود عبر `ptr_at` (`checked_add`) في كلٍّ من `UDP` و`TCP` يغلق تمامًا ثغرة التفاف `ctx.data() + offset + size_of::<T>()` عند الإزاحات الضخمة؛ كما أن إعادة `Ok(None)` للبروتوكول `17` تسقط تدقيق `UDP` صمتًا، بينما توجيهه إلى `parse_udp_port` يفرض قواعد `RFC 768` على منفذ `UDP` قبل تمرير بقية البروتوكولات (`ICMP`) بـ `Ok(None)`.
 
 ولمراقبة `DROP_EVENTS` دون حجب `Tokio` مع فكّ ربط `XDP` تلقائيًا (`RAII`) عند `Ctrl+C`، ننقل `mut ebpf: Ebpf` إلى `watch_drop_events` ونسجّل `RingBuf` في `AsyncFd::register` ثم نستنزف الأحداث بالمكرّر المُقرض `.next()`:
 

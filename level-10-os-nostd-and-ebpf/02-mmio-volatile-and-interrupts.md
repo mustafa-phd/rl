@@ -372,7 +372,9 @@ impl<const N: usize> BatchRing<N> {
         let head = self.head.load(Relaxed);
         let count = self.tail.load(Acquire).wrapping_sub(head).min(dst.len());
         (0..count).for_each(|i| dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed));
-        let _ = (count > 0).then(|| self.head.store(head.wrapping_add(count), Release));
+        if count > 0 {
+            self.head.store(head.wrapping_add(count), Release);
+        }
         count
     }
 }
