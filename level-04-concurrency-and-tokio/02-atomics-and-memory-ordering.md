@@ -97,7 +97,8 @@ fn try_reserve(remaining: &AtomicU64, cost: u64) -> Option<u64> {
     }
 }
 let budget = AtomicU64::new(40);
-assert_eq!((try_reserve(&budget, 15), try_reserve(&budget, 30)), (Some(25), None));
+assert_eq!(try_reserve(&budget, 15), Some(25));
+assert_eq!(try_reserve(&budget, 30), None);
 ```
 
 تضمن حلقة `compare_exchange_weak` أن الخصم لا يثبت إلا إذا بقي الرصيد مطابقًا لـ `cur` الذي فحصناه بـ `checked_sub(cost)?`، فتختفي ثغرة سباق الفحص ثم التعديل دون قفل. وعند فشل المقارنة بسبب خيط آخر أو فشل عارض على `ARM64`، نحدّث `cur = observed` ونعيد الدورة فورًا؛ أمّا لمحاولة وحيدة خارج حلقة فنستخدم `compare_exchange` القوي.

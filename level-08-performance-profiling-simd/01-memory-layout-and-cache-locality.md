@@ -162,8 +162,11 @@ struct AlignedRingDesc {
 }
 
 let desc = AlignedRingDesc { dma_addr: 0x4000, len: 512, flags: 0x03 };
-assert_eq!((desc.dma_addr, desc.len, desc.flags), (0x4000, 512, 0x03));
-assert_eq!((align_of::<AlignedRingDesc>(), size_of::<AlignedRingDesc>()), (64, 64));
+assert_eq!(desc.dma_addr, 0x4000);
+assert_eq!(desc.len, 512);
+assert_eq!(desc.flags, 0x03);
+assert_eq!(align_of::<AlignedRingDesc>(), 64);
+assert_eq!(size_of::<AlignedRingDesc>(), 64);
 println!("AlignedRingDesc: size=64B, align=64B");
 // AlignedRingDesc: size=64B, align=64B
 ```
@@ -244,7 +247,8 @@ fn transpose_tiled(src: &[u32], dst: &mut [u32], dim: usize, tile: usize) {
 let src: Vec<u32> = (0..256).collect();
 let mut dst = vec![0u32; 256];
 transpose_tiled(&src, &mut dst, 16, 8);
-assert_eq!((dst[18], dst[33]), (src[33], src[18]));
+assert_eq!(dst[18], src[33]);
+assert_eq!(dst[33], src[18]);
 ```
 
 تُقيّد الحلقتان الخارجيتان (`step_by(tile)`) العمل داخل بلاطة `tile × tile` واحدة، فتبقى سطور `src` و`dst` ساخنة في `L1d` بدل طردها قبل إعادة الاستخدام؛ ويؤكد التحقق انعكاس الموضعين `(1, 2)` و`(2, 1)` بدقة.
@@ -345,11 +349,12 @@ struct DmaDescCompact {
 
 let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
 let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
-assert_eq!((raw.dma_addr, raw.byte_len, raw.flags + raw.ring_slot), (0x8000, 1500, 4));
-assert_eq!(
-    (compact.dma_addr, compact.byte_len, compact.flags + compact.ring_slot),
-    (0x8000, 1500, 4),
-);
+assert_eq!(raw.dma_addr, 0x8000);
+assert_eq!(raw.byte_len, 1500);
+assert_eq!(raw.flags + raw.ring_slot, 4);
+assert_eq!(compact.dma_addr, 0x8000);
+assert_eq!(compact.byte_len, 1500);
+assert_eq!(compact.flags + compact.ring_slot, 4);
 assert_eq!(size_of::<DmaDescRaw>(), 24);
 assert_eq!(size_of::<DmaDescCompact>(), 16);
 println!(

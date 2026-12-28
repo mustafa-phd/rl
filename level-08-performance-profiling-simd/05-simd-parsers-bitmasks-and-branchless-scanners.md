@@ -508,7 +508,11 @@ fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
     let word = u64::from_le_bytes(chunk);
     let colons = byte_lane_mask(word, b':');
     let crs = byte_lane_mask(word, b'\r');
-    let before_cr = if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
+    let before_cr = if crs == 0 {
+        0xFF
+    } else {
+        (crs & crs.wrapping_neg()) - 1
+    };
     let valid = colons & before_cr;
     (valid != 0).then_some(valid.trailing_zeros() as usize)
 }

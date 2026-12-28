@@ -88,7 +88,11 @@ println!("المخرج المستقل: {res}");
 
 ```rust
 fn packet_header(raw: &[u8], len: usize) -> &[u8] {
-    let clamped = if len < raw.len() { len } else { raw.len() };
+    let clamped = if len < raw.len() {
+        len
+    } else {
+        raw.len()
+    };
     &raw[..clamped]
 }
 

@@ -53,7 +53,11 @@ struct ValidPort(u16);
 impl TryFrom<u16> for ValidPort {
     type Error = &'static str;
     fn try_from(port: u16) -> Result<Self, Self::Error> {
-        if port >= 1024 { Ok(Self(port)) } else { Err("port must be >= 1024") }
+        if port >= 1024 {
+            Ok(Self(port))
+        } else {
+            Err("port must be >= 1024")
+        }
     }
 }
 

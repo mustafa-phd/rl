@@ -454,11 +454,13 @@ mod oidc_policy {
             leeway_secs: u64,
             max_ttl_secs: u64,
         ) -> Option<Self> {
-            let valid = !expected_iss.trim().is_empty()
-                && !expected_state.trim().is_empty()
-                && leeway_secs <= 30
-                && max_ttl_secs > 0;
-            valid.then_some(Self { expected_iss, expected_state, leeway_secs, max_ttl_secs })
+            if expected_iss.trim().is_empty() || expected_state.trim().is_empty() {
+                return None;
+            }
+            if leeway_secs > 30 || max_ttl_secs == 0 {
+                return None;
+            }
+            Some(Self { expected_iss, expected_state, leeway_secs, max_ttl_secs })
         }
         pub fn summary(&self) -> (&'a str, &'a str, u64, u64) {
             (self.expected_iss, self.expected_state, self.leeway_secs, self.max_ttl_secs)

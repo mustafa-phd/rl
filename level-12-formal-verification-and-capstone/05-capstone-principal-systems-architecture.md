@@ -221,7 +221,8 @@ fn next_step(phase: Phase, queued: usize, shutdown: bool) -> Phase {
     }
 }
 let p = next_step(Phase::Running, 3, true);
-assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::Stopped));
+assert_eq!(p, Phase::Draining);
+assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 ```
 
 تحظر مرحلة `Draining` قبول إطارات جديدة وتوقظ المنتظرين، ولا يُسمح بالانتقال إلى `Stopped` إلا بعد تفريغ جميع الإطارات المقبولة مسبقًا (`queued == 0`). يلخّص المخطط التالي دورة الحياة الكاملة في `examples/level-12-verification/src/service.rs`:

@@ -364,7 +364,8 @@ let second = 20u8;
 mem::forget(guard);
 // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
 let pair = (unsafe { first.assume_init() }, second);
-assert_eq!((pair, drops.get()), ((10, 20), 0));
+assert_eq!(pair, (10, 20));
+assert_eq!(drops.get(), 0);
 
 // 2) مسار الذعر: يُسقط الحارس `first` تلقائيًا أثناء تفريغ المكدّس
 let panicked = catch_unwind(AssertUnwindSafe(|| {

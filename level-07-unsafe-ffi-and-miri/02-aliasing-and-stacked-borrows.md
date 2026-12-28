@@ -151,7 +151,8 @@ let tagged = base.map_addr(|a| a | 0b101);
 let untagged = tagged.map_addr(|a| a & !TAG_MASK);
 // SAFETY: `untagged` يستعيد العنوان المحاذى وProvenance الأصلي لـ `node`.
 let val = unsafe { (*untagged).0 };
-assert_eq!((tagged.addr() & TAG_MASK, val), (0b101, 0xCAFE));
+assert_eq!(tagged.addr() & TAG_MASK, 0b101);
+assert_eq!(val, 0xCAFE);
 println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 // tag=0b101, value=0xCAFE
 ```

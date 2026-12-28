@@ -276,12 +276,16 @@ load_timeout_ms();
 ما ناتج تنفيذ الدالة `divide_and_double` مع المدخلات `(10, 0)`؟
 
 ```rust
-fn safe_div(a: i32, b: i32) -> Result<i32, &'static str> {
-    if b == 0 { Err("قسمة على صفر") } else { Ok(a / b) }
+fn safe_div(numerator: i32, denominator: i32) -> Result<i32, &'static str> {
+    if denominator == 0 {
+        Err("قسمة على صفر")
+    } else {
+        Ok(numerator / denominator)
+    }
 }
-fn divide_and_double(a: i32, b: i32) -> Result<i32, &'static str> {
-    let q = safe_div(a, b)?;
-    Ok(q * 2)
+fn divide_and_double(numerator: i32, denominator: i32) -> Result<i32, &'static str> {
+    let quotient = safe_div(numerator, denominator)?;
+    Ok(quotient * 2)
 }
 println!("{:?}", divide_and_double(10, 0));
 ```
@@ -289,7 +293,7 @@ println!("{:?}", divide_and_double(10, 0));
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`Err("قسمة على صفر")`**؛ لأن `?` أوقف تنفيذ `divide_and_double` فورًا عند السطر الأول وأرجع الـ `Err` دون الوصول إلى `q * 2`.
+سيطبع **`Err("قسمة على صفر")`**؛ لأن `?` أوقف تنفيذ `divide_and_double` فورًا عند السطر الأول وأرجع الـ `Err` دون الوصول إلى `quotient * 2`.
 
 </details>
 
