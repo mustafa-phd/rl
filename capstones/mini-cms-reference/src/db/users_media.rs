@@ -1,5 +1,7 @@
 //! User, media metadata, and append-only audit log queries for [`CmsStore`].
 
+use std::borrow::Cow;
+
 use libsql::params;
 use secret_primitives::SecretString;
 
@@ -16,12 +18,12 @@ impl CmsStore {
         role: &str,
     ) -> Result<UserRecord, CmsError> {
         if username.trim().is_empty() {
-            return Err(CmsError::BadRequest(
-                "username must not be empty".to_string(),
-            ));
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "username must not be empty",
+            )));
         }
         let id = generate_random_id("usr")?;
-        let now = current_unix_secs();
+        let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
         conn.execute(
             "INSERT INTO users (id, username, password_hash, role, created_at)
@@ -80,7 +82,7 @@ impl CmsStore {
         sha256_hex: &str,
     ) -> Result<MediaRecord, CmsError> {
         let id = generate_random_id("med")?;
-        let now = current_unix_secs();
+        let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
         conn.execute(
             "INSERT INTO media_assets (
@@ -147,7 +149,7 @@ impl CmsStore {
         request_id: &str,
     ) -> Result<AuditLogRecord, CmsError> {
         let id = generate_random_id("aud")?;
-        let now = current_unix_secs();
+        let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
         conn.execute(
             "INSERT INTO audit_logs (id, actor_id, action, target_id, request_id, created_at)

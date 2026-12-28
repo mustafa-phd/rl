@@ -6,12 +6,13 @@ mod content;
 mod models;
 mod users_media;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::{Builder, Connection, Database, TransactionBehavior, params};
 use tokio::sync::{Mutex, MutexGuard};
+use ttl_store::{Clock, SystemClock};
 
 use crate::error::CmsError;
 
@@ -164,6 +165,7 @@ impl CmsStore {
             }
             drop(rows);
 
+            let now = current_unix_secs()?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .await?;
@@ -171,7 +173,6 @@ impl CmsStore {
                 let _ = tx.rollback().await;
                 return Err(err.into());
             }
-            let now = current_unix_secs();
             if let Err(err) = tx
                 .execute(
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
@@ -228,10 +229,10 @@ impl CmsStore {
     }
 }
 
-pub(super) fn map_unique_error(err: libsql::Error, conflict_msg: &str) -> CmsError {
+pub(super) fn map_unique_error(err: libsql::Error, conflict_msg: &'static str) -> CmsError {
     let text = err.to_string();
     if text.contains("UNIQUE constraint failed") {
-        CmsError::Conflict(conflict_msg.to_string())
+        CmsError::Conflict(Cow::Borrowed(conflict_msg))
     } else {
         CmsError::Database(err)
     }
@@ -241,7 +242,7 @@ pub(super) fn map_unique_error(err: libsql::Error, conflict_msg: &str) -> CmsErr
 pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
     let mut hex = String::with_capacity(prefix.len() + 1 + 32);
     hex.push_str(prefix);
     hex.push('_');
@@ -252,10 +253,48 @@ pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
     Ok(hex)
 }
 
-/// Returns current Unix timestamp in seconds.
-pub fn current_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// Returns current Unix timestamp in seconds, failing closed on system clock errors.
+pub fn current_unix_secs() -> Result<i64, CmsError> {
+    unix_secs_from_clock(&SystemClock)
+}
+
+fn unix_secs_from_clock(clock: &impl Clock) -> Result<i64, CmsError> {
+    let secs = clock.now_unix_secs().map_err(|err| {
+        CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
+    })?;
+    i64::try_from(secs)
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("system clock timestamp exceeds i64::MAX")))
+}
+
+#[cfg(test)]
+mod tests {
+    use ttl_store::{ClockError, FailingClock, FixedClock};
+
+    use super::{current_unix_secs, unix_secs_from_clock};
+    use crate::error::CmsError;
+
+    #[test]
+    fn current_unix_secs_propagates_clock_errors_as_internal() {
+        let failing = FailingClock::new(ClockError::BeforeUnixEpoch);
+        assert!(matches!(
+            unix_secs_from_clock(&failing),
+            Err(CmsError::Internal(_))
+        ));
+
+        let unavailable = FailingClock::new(ClockError::Unavailable);
+        assert!(matches!(
+            unix_secs_from_clock(&unavailable),
+            Err(CmsError::Internal(_))
+        ));
+
+        let overflow = FixedClock::new(u64::MAX);
+        assert!(matches!(
+            unix_secs_from_clock(&overflow),
+            Err(CmsError::Internal(_))
+        ));
+
+        let fixed = FixedClock::new(1_700_000_000);
+        assert_eq!(unix_secs_from_clock(&fixed).unwrap(), 1_700_000_000);
+        assert!(current_unix_secs().unwrap() > 0);
+    }
 }

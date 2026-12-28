@@ -2,6 +2,7 @@
 //! (`CsrfAuthorizedActor<C>`, `AuthorizedActor<C>`), route-scoped `Idempotency-Key`
 //! caching with `ETag` replay, optimistic version checks, and zero avoidable clones.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use axum::Json;
@@ -11,12 +12,15 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 use crate::CmsAppState;
 use crate::auth::Role;
 use crate::error::CmsError;
 use crate::hooks::PublishHookContext;
-use crate::media::validate_and_prepare_media;
+use crate::media::{
+    MediaPolicy, PreparedMedia, remove_file_best_effort, validate_and_prepare_media,
+};
 use crate::routes::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
     CsrfAuthorizedActor,
@@ -56,14 +60,14 @@ pub(super) async fn admin_create_content(
                 return Ok(build_replayed_response(cached, StatusCode::CREATED));
             }
             IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(
-                    "request with this Idempotency-Key is already in progress".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "request with this Idempotency-Key is already in progress",
+                )));
             }
             IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(
-                    "Idempotency-Key reused with a different request payload".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "Idempotency-Key reused with a different request payload",
+                )));
             }
         }
     } else {
@@ -89,17 +93,17 @@ pub(super) async fn admin_create_content(
 
     let etag = content.etag();
     let etag_header = HeaderValue::from_str(&etag)
-        .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?;
 
     let payload = ContentWithRevisionResponse {
         content,
         revision,
         etag,
     };
-    let body_bytes = Bytes::from(
-        serde_json::to_vec(&payload)
-            .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
-    );
+    let body_bytes =
+        Bytes::from(serde_json::to_vec(&payload).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("serialization failed: {err}")))
+        })?);
 
     if let Some(lease) = lease {
         lease.complete(CachedIdempotentResponse {
@@ -156,7 +160,7 @@ pub(super) async fn admin_update_content(
 
     let etag = content.etag();
     let etag_header = HeaderValue::from_str(&etag)
-        .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?;
     let mut response = Json(ContentWithRevisionResponse {
         content,
         revision,
@@ -196,14 +200,14 @@ pub(super) async fn admin_publish_content(
                 return Ok(build_replayed_response(cached, StatusCode::OK));
             }
             IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(
-                    "request with this Idempotency-Key is already in progress".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "request with this Idempotency-Key is already in progress",
+                )));
             }
             IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(
-                    "Idempotency-Key reused with a different request payload".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "Idempotency-Key reused with a different request payload",
+                )));
             }
         }
     } else {
@@ -239,7 +243,7 @@ pub(super) async fn admin_publish_content(
     state
         .hooks()
         .run_before_publish(&hook_ctx)
-        .map_err(|err| CmsError::HookRejected(err.to_string()))?;
+        .map_err(|err| CmsError::HookRejected(Cow::Owned(err.to_string())))?;
 
     let (content, revision) = state
         .store()
@@ -256,17 +260,17 @@ pub(super) async fn admin_publish_content(
 
     let etag = content.etag();
     let etag_header = HeaderValue::from_str(&etag)
-        .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?;
 
     let payload = ContentWithRevisionResponse {
         content,
         revision,
         etag,
     };
-    let body_bytes = Bytes::from(
-        serde_json::to_vec(&payload)
-            .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
-    );
+    let body_bytes =
+        Bytes::from(serde_json::to_vec(&payload).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("serialization failed: {err}")))
+        })?);
 
     if let Some(lease) = lease {
         lease.complete(CachedIdempotentResponse {
@@ -332,7 +336,7 @@ pub(super) async fn admin_upload_media(
     let original_filename = headers
         .get("x-filename")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| CmsError::BadRequest("missing x-filename header".to_string()))?;
+        .ok_or_else(|| CmsError::BadRequest(Cow::Borrowed("missing x-filename header")))?;
     let declared_ct = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
 
     let lease = if let Some(key) = idempotency_key {
@@ -350,22 +354,28 @@ pub(super) async fn admin_upload_media(
                 return Ok(build_replayed_response(cached, StatusCode::CREATED));
             }
             IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(
-                    "request with this Idempotency-Key is already in progress".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "request with this Idempotency-Key is already in progress",
+                )));
             }
             IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(
-                    "Idempotency-Key reused with a different request payload".to_string(),
-                ));
+                return Err(CmsError::Conflict(Cow::Borrowed(
+                    "Idempotency-Key reused with a different request payload",
+                )));
             }
         }
     } else {
         None
     };
 
-    let prepared =
-        validate_and_prepare_media(original_filename, declared_ct, &body, state.media_policy())?;
+    let prepared = prepare_media_offloaded(
+        state.media_prepare_semaphore(),
+        original_filename.to_string(),
+        declared_ct.map(str::to_string),
+        body,
+        state.media_policy().clone(),
+    )
+    .await?;
     let saved_path = state.media_storage().save(&prepared).await?;
     let mut rollback_guard = CommittedFileGuard::new(saved_path);
 
@@ -388,10 +398,10 @@ pub(super) async fn admin_upload_media(
         .append_audit_log(actor.user_id(), "media:upload", &record.id, &req_id)
         .await?;
 
-    let body_bytes = Bytes::from(
-        serde_json::to_vec(&record)
-            .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
-    );
+    let body_bytes =
+        Bytes::from(serde_json::to_vec(&record).map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("serialization failed: {err}")))
+        })?);
 
     if let Some(lease) = lease {
         lease.complete(CachedIdempotentResponse {
@@ -459,6 +469,31 @@ fn hash_fields(fields: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+async fn prepare_media_offloaded(
+    semaphore: &Semaphore,
+    original_filename: String,
+    declared_content_type: Option<String>,
+    body: Bytes,
+    policy: MediaPolicy,
+) -> Result<PreparedMedia, CmsError> {
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("media preparation pool closed")))?;
+    tokio::task::spawn_blocking(move || {
+        validate_and_prepare_media(
+            &original_filename,
+            declared_content_type.as_deref(),
+            &body,
+            &policy,
+        )
+    })
+    .await
+    .map_err(|err| {
+        CmsError::Internal(Cow::Owned(format!("media preparation task failed: {err}")))
+    })?
+}
+
 struct CommittedFileGuard {
     path: Option<PathBuf>,
 }
@@ -476,7 +511,7 @@ impl CommittedFileGuard {
 impl Drop for CommittedFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
+            remove_file_best_effort(path);
         }
     }
 }
@@ -489,7 +524,9 @@ pub fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .ok_or_else(|| {
-            CmsError::BadRequest("If-Match header with current ETag is required".to_string())
+            CmsError::BadRequest(Cow::Borrowed(
+                "If-Match header with current ETag is required",
+            ))
         })?;
     let unquoted = raw.trim_matches('"');
     let version_str = unquoted
@@ -502,5 +539,5 @@ pub fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i
         })?;
     version_str
         .parse::<i64>()
-        .map_err(|_| CmsError::BadRequest("malformed If-Match ETag version".to_string()))
+        .map_err(|_| CmsError::BadRequest(Cow::Borrowed("malformed If-Match ETag version")))
 }

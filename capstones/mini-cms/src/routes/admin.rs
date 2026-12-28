@@ -64,9 +64,9 @@ pub(super) async fn admin_upload_media(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, CmsError> {
-    let _ = (state, actor, headers, body);
+    let _ = (state.media_prepare_semaphore(), actor, headers, body);
     todo!(
-        "Stage 5: per-actor rate limit, replay Idempotency-Key, validate_and_prepare_media, save to MediaStorage with DB-failure rollback, insert DB row, audit log"
+        "Stage 5: per-actor rate limit, replay Idempotency-Key, offload validate_and_prepare_media via semaphore-gated spawn_blocking, save to MediaStorage with async DB-failure rollback, insert DB row, audit log"
     )
 }
 

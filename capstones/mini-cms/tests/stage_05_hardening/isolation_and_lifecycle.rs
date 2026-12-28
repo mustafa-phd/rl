@@ -268,11 +268,18 @@ async fn media_upload_rolls_back_saved_file_when_db_insert_fails() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
-    let mut remaining_files = 0usize;
-    let mut dir_entries = tokio::fs::read_dir(media_dir.path()).await.unwrap();
-    while dir_entries.next_entry().await.unwrap().is_some() {
-        remaining_files += 1;
-    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let remaining_files = loop {
+        let mut count = 0usize;
+        let mut rd = tokio::fs::read_dir(media_dir.path()).await.unwrap();
+        while rd.next_entry().await.unwrap().is_some() {
+            count += 1;
+        }
+        if count == 0 || tokio::time::Instant::now() >= deadline {
+            break count;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
     assert_eq!(
         remaining_files, 0,
         "rollback guard must delete the saved media file when insert_media_asset fails"

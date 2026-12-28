@@ -5,15 +5,18 @@
 //! - Audit-log write failures propagate as `500 Internal Server Error` on both unknown-user
 //!   and existing-user wrong-password login attempts instead of being silently discarded.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request, StatusCode};
 use mini_cms::auth::{Role, hash_password};
 use mini_cms::db::CmsStore;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::routes::{UNKNOWN_LOGIN_ACTOR_ID, dummy_login_verification_count};
+use mini_cms::security::RateLimiter;
 use mini_cms::{CmsAppState, build_router};
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -147,4 +150,125 @@ async fn login_propagates_audit_log_write_errors_for_unknown_and_existing_users(
         .await
         .unwrap();
     assert_eq!(wrong_pw_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn rotating_unknown_usernames_hit_source_rate_limit_before_argon2_and_audit() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let limiter = Arc::new(RateLimiter::try_new(2, 60, 32).unwrap());
+    let state = CmsAppState::try_new(Arc::clone(&store), dir.path(), HookRegistry::new())
+        .unwrap()
+        .with_login_rate_limiter(limiter);
+    let app = build_router(state);
+
+    let attacker_ip = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42)), 54321);
+
+    // First two attempts from the same source IP with rotating unknown usernames run Argon2id
+    // and persist non-PII audit logs.
+    for i in 0..2 {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/auth/login")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-request-id", format!("req-spray-{i}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "username": format!("rotating-unknown-{i}"),
+                    "password": "wrong-password",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(attacker_ip));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let logs_before_limit = store.list_audit_logs(50).await.unwrap().len();
+    assert_eq!(logs_before_limit, 2);
+    let dummy_before_limit = dummy_login_verification_count();
+
+    // Third attempt with a brand-new unknown username from the same source IP must be rejected
+    // with 429 Too Many Requests BEFORE Argon2id or audit_logs insertion.
+    let mut blocked_req = Request::builder()
+        .method(Method::POST)
+        .uri("/auth/login")
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-request-id", "req-spray-blocked")
+        .body(Body::from(
+            serde_json::json!({
+                "username": "rotating-unknown-brand-new",
+                "password": "wrong-password",
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    blocked_req
+        .extensions_mut()
+        .insert(ConnectInfo(attacker_ip));
+    let blocked_resp = app.clone().oneshot(blocked_req).await.unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        dummy_login_verification_count(),
+        dummy_before_limit,
+        "rate-limited login must not execute dummy Argon2id verification"
+    );
+    assert_eq!(
+        store.list_audit_logs(50).await.unwrap().len(),
+        logs_before_limit,
+        "rate-limited login must not insert audit_logs rows"
+    );
+
+    // Distributed probes across distinct source IPs targeting case/whitespace variants of the
+    // same username must share the normalized username bucket and fail with 429 before Argon2id.
+    for (idx, username) in ["TargetUser", "  targetuser  "].into_iter().enumerate() {
+        let ip = SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, (idx + 1) as u8)),
+            40000,
+        );
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/auth/login")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-request-id", format!("req-norm-{idx}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "username": username,
+                    "password": "wrong-password",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(ip));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let logs_before_user_limit = store.list_audit_logs(50).await.unwrap().len();
+    let dummy_before_user_limit = dummy_login_verification_count();
+    let third_ip = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 3)), 40000);
+    let mut user_blocked_req = Request::builder()
+        .method(Method::POST)
+        .uri("/auth/login")
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-request-id", "req-norm-blocked")
+        .body(Body::from(
+            serde_json::json!({
+                "username": "TARGETUSER",
+                "password": "wrong-password",
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    user_blocked_req
+        .extensions_mut()
+        .insert(ConnectInfo(third_ip));
+    let user_blocked_resp = app.oneshot(user_blocked_req).await.unwrap();
+    assert_eq!(user_blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(dummy_login_verification_count(), dummy_before_user_limit);
+    assert_eq!(
+        store.list_audit_logs(50).await.unwrap().len(),
+        logs_before_user_limit
+    );
 }

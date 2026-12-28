@@ -1,5 +1,6 @@
 //! Domain models for Mini-CMS storage with encapsulated invariants and redacted secret Debug output.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use secret_primitives::SecretString;
@@ -27,7 +28,9 @@ impl ContentKind {
         match raw {
             "post" => Ok(Self::Post),
             "page" => Ok(Self::Page),
-            _ => Err(CmsError::BadRequest(format!("invalid content kind: {raw}"))),
+            _ => Err(CmsError::BadRequest(Cow::Owned(format!(
+                "invalid content kind: {raw}"
+            )))),
         }
     }
 }
@@ -55,7 +58,9 @@ impl ContentStatus {
             "draft" => Ok(Self::Draft),
             "published" => Ok(Self::Published),
             "archived" => Ok(Self::Archived),
-            _ => Err(CmsError::Internal(format!("unknown status in db: {raw}"))),
+            _ => Err(CmsError::Internal(Cow::Owned(format!(
+                "unknown status in db: {raw}"
+            )))),
         }
     }
 }
@@ -119,10 +124,9 @@ pub fn validate_slug_str(slug: &str) -> Result<(), CmsError> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err(CmsError::BadRequest(
-            "slug must contain only lowercase ASCII letters, digits, and single hyphens"
-                .to_string(),
-        ));
+        return Err(CmsError::BadRequest(Cow::Borrowed(
+            "slug must contain only lowercase ASCII letters, digits, and single hyphens",
+        )));
     }
     Ok(())
 }
@@ -249,9 +253,9 @@ impl UserRecord {
         self.created_at
     }
 
-    /// Consumes the user record into `(id, username, role)` without cloning.
-    pub(crate) fn into_public_identity(self) -> (String, String, String) {
-        (self.id, self.username, self.role)
+    /// Consumes the user record into `(id, username, role, password_hash)` without cloning.
+    pub(crate) fn into_login_parts(self) -> (String, String, String, SecretString) {
+        (self.id, self.username, self.role, self.password_hash)
     }
 }
 

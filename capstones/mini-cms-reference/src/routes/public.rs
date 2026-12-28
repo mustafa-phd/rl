@@ -1,5 +1,7 @@
 //! Public read-only HTML, JSON, health, and sandboxed media serving handlers.
 
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::header::{
@@ -88,7 +90,7 @@ pub(super) async fn get_public_post_html(
             response.headers_mut().insert(
                 ETAG,
                 HeaderValue::from_str(&content.etag())
-                    .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?,
+                    .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?,
             );
             response.headers_mut().insert(
                 CACHE_CONTROL,
@@ -102,7 +104,7 @@ pub(super) async fn get_public_post_html(
             response.headers_mut().insert(
                 LOCATION,
                 HeaderValue::from_str(&loc)
-                    .map_err(|_| CmsError::Internal("invalid redirect location".to_string()))?,
+                    .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid redirect location")))?,
             );
             Ok(response)
         }
@@ -143,7 +145,7 @@ pub(super) async fn get_public_content_json(
         SlugLookup::Published { content, revision } => {
             let etag = content.etag();
             let etag_header = HeaderValue::from_str(&etag)
-                .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
+                .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?;
             let mut response = Json(ContentWithRevisionResponse {
                 content: *content,
                 revision: *revision,
@@ -163,7 +165,7 @@ pub(super) async fn get_public_content_json(
             response.headers_mut().insert(
                 LOCATION,
                 HeaderValue::from_str(&loc)
-                    .map_err(|_| CmsError::Internal("invalid redirect location".to_string()))?,
+                    .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid redirect location")))?,
             );
             Ok(response)
         }
@@ -191,7 +193,7 @@ pub(super) async fn serve_media_asset(
     headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_str(&record.mime_type)
-            .map_err(|_| CmsError::Internal("invalid MIME header".to_string()))?,
+            .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid MIME header")))?,
     );
     headers.insert(
         X_CONTENT_TYPE_OPTIONS,
@@ -213,7 +215,7 @@ fn apply_html_security_headers(headers: &mut HeaderMap, nonce: &str) -> Result<(
     headers.insert(
         CONTENT_SECURITY_POLICY,
         HeaderValue::from_str(&csp)
-            .map_err(|_| CmsError::Internal("invalid CSP header".to_string()))?,
+            .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid CSP header")))?,
     );
     headers.insert(
         X_CONTENT_TYPE_OPTIONS,

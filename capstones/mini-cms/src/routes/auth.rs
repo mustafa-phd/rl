@@ -10,6 +10,10 @@ use crate::error::CmsError;
 use crate::routes::LoginRequest;
 use crate::routes::extractors::CsrfActor;
 
+/// Non-PII sentinel actor and target identifier recorded in `audit_logs` when a login
+/// attempt targets an unknown username (never logs raw unknown usernames, passwords, or cookies).
+pub const UNKNOWN_LOGIN_ACTOR_ID: &str = "usr_unknown";
+
 /// Returns how many times the unknown-username dummy Argon2id verification path executed.
 pub fn dummy_login_verification_count() -> u64 {
     todo!("Stage 5: track dummy Argon2id verification counter for unknown usernames")
@@ -23,12 +27,12 @@ pub(super) async fn login_handler(
     let _ = (
         state.password_verify_semaphore(),
         crate::db::ContentRecord::into_id_and_slug,
-        crate::db::UserRecord::into_public_identity,
+        crate::db::UserRecord::into_login_parts,
         headers,
         req,
     );
     todo!(
-        "Stage 5: rate-limit login, offload Argon2id via semaphore-gated spawn_blocking (static dummy hash on unknown user), issue signed session + CSRF"
+        "Stage 5: enforce dual-bucket (source IP + normalized username) login rate limits before DB/Argon2id/audit, offload Argon2id via semaphore-gated spawn_blocking (static dummy hash on unknown user), issue signed session + CSRF"
     )
 }
 

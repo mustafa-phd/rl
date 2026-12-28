@@ -1,6 +1,8 @@
 //! Stage 3: Compile-time checked HTML templates (`Askama`) + safe `Markdown -> HTML`
 //! rendering (`pulldown-cmark` -> `ammonia` allowlist) + per-request `CSP` nonce headers.
 
+use std::borrow::Cow;
+
 use askama::Template;
 use pulldown_cmark::{Options, Parser, html};
 use token_primitives::base64url_encode;
@@ -28,7 +30,7 @@ pub fn render_markdown_safe(markdown: &str) -> String {
 pub fn generate_csp_nonce() -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
     Ok(base64url_encode(&bytes))
 }
 
@@ -77,8 +79,9 @@ impl<'a> PostPageTemplate<'a> {
 
     /// Renders the full HTML document with Askama auto-escaping.
     pub fn render_html(&self) -> Result<String, CmsError> {
-        self.render()
-            .map_err(|err| CmsError::Internal(format!("template rendering failed: {err}")))
+        self.render().map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("template rendering failed: {err}")))
+        })
     }
 }
 
@@ -101,7 +104,8 @@ pub struct PostListTemplate<'a> {
 impl PostListTemplate<'_> {
     /// Renders the full HTML index page.
     pub fn render_html(&self) -> Result<String, CmsError> {
-        self.render()
-            .map_err(|err| CmsError::Internal(format!("template rendering failed: {err}")))
+        self.render().map_err(|err| {
+            CmsError::Internal(Cow::Owned(format!("template rendering failed: {err}")))
+        })
     }
 }

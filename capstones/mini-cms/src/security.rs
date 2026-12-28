@@ -151,10 +151,13 @@ pub struct IdempotencyStore {
 }
 
 impl IdempotencyStore {
-    /// Creates a bounded idempotency cache with `OverflowPolicy::EvictSoonest`.
+    /// Creates a bounded idempotency store with separate `inflight` (`RejectOnFull`)
+    /// and `completed` (`EvictSoonest`) tables.
     pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
         let _ = max_entries;
-        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
+        todo!(
+            "Stage 5: initialize split inflight (RejectOnFull) and completed (EvictSoonest) KeyedTtlStores"
+        )
     }
 
     /// Atomically reserves an `InFlight` lease or replays a `Completed` response for

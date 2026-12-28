@@ -1,6 +1,7 @@
 //! Authentication, RBAC/ABAC authorization, Argon2id password hashing, and signed
 //! server-side session management — Stage 2 starter stubs.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -48,7 +49,9 @@ impl Role {
             "author" => Ok(Self::Author),
             "editor" => Ok(Self::Editor),
             "admin" => Ok(Self::Admin),
-            _ => Err(CmsError::Internal(format!("unknown role: {raw}"))),
+            _ => Err(CmsError::Internal(Cow::Owned(format!(
+                "unknown role: {raw}"
+            )))),
         }
     }
 }
