@@ -1,0 +1,408 @@
+use super::ALLOC;
+use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
+use level_20_network_edge::ip_link::{FiveTuple, IpLinkError, NatMode, NatTable, TransportProto};
+use level_20_network_edge::routing_dns_edge::{
+    DnssecSigningKey, Ed25519SigningKey, EdgeCache, RoutingEdgeError, compute_ds_digest,
+    verify_dnssec_chain,
+};
+use level_20_network_edge::tls_pqc_tunnels::{TlsTunnelError, combine_hybrid_pqc_secrets};
+use level_20_network_edge::transport::{QuicConnection, TransportError};
+use level_20_network_edge::zero_trust_security::{
+    AccessDenyReason, AuditSink, DevicePosture, DomainCategory, GatewayAuditRecord,
+    OutboundGateway, SignedAccessRequest, ZeroTrustError, ZeroTrustVerifier,
+    evaluate_zero_trust_access,
+};
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr};
+
+struct NoopAuditSink;
+impl AuditSink for NoopAuditSink {
+    fn record(&mut self, _entry: GatewayAuditRecord) {}
+}
+
+pub(super) fn check_additional_zero_alloc_budgets() {
+    check_quic_retry_and_migrate_budgets();
+    check_zero_trust_all_reject_paths();
+    check_dnssec_and_vary_reject_budgets();
+    check_http2_gateway_nat_and_pqc_budgets();
+}
+
+fn check_quic_retry_and_migrate_budgets() {
+    let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+    let migrated: SocketAddr = "198.51.100.44:60000".parse().unwrap();
+    let cid = [0x12u8; 8];
+    let mut quic = QuicConnection::new(cid, client, [0x77u8; 32], false);
+
+    // 1) validate_retry_token: warm up replay store, then assert zero allocs on invalid & replay
+    let warmup_tok = quic.issue_retry_token(client, 100);
+    assert!(quic.validate_retry_token(client, &warmup_tok, 100).is_ok());
+
+    let forged_tok = quic.issue_retry_token(migrated, 100);
+    let bad_retry = ALLOC
+        .assert_zero_allocs("QuicConnection::validate_retry_token(forged)", || {
+            quic.validate_retry_token(client, &forged_tok, 100)
+        });
+    assert_eq!(bad_retry, Err(TransportError::InvalidRetryToken));
+
+    let replay_retry = ALLOC
+        .assert_zero_allocs("QuicConnection::validate_retry_token(replay)", || {
+            quic.validate_retry_token(client, &warmup_tok, 105)
+        });
+    assert_eq!(replay_retry, Err(TransportError::InvalidRetryToken));
+
+    // 2) migrate_path: zero allocs on both reject and valid migration
+    let bad_no_challenge = ALLOC
+        .assert_zero_allocs("QuicConnection::migrate_path(no_challenge)", || {
+            quic.migrate_path(cid, migrated, [0xAA; 8], 110)
+        });
+    assert_eq!(bad_no_challenge, Err(TransportError::InvalidPathResponse));
+
+    let challenge = quic.initiate_path_challenge(migrated, [0xAB; 8], 110);
+    let wrong_tok = ALLOC.assert_zero_allocs("QuicConnection::migrate_path(wrong_token)", || {
+        quic.migrate_path(cid, migrated, [0x00; 8], 115)
+    });
+    assert_eq!(wrong_tok, Err(TransportError::InvalidPathResponse));
+
+    let ok_migrate = ALLOC.assert_zero_allocs("QuicConnection::migrate_path(valid)", || {
+        quic.migrate_path(cid, migrated, challenge.challenge_token(), 115)
+    });
+    assert_eq!(ok_migrate, Ok(()));
+}
+
+fn check_zero_trust_all_reject_paths() {
+    let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
+    let healthy = DevicePosture {
+        disk_encrypted: true,
+        os_patch_current: true,
+        mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
+    };
+    let valid = verifier.issue("eng-1", "sre", "prod-admin", 100, 200, [0x09; 16], healthy);
+
+    // Warm up replay cache with one valid assertion so replay rejection is steady-state zero-alloc
+    assert!(
+        evaluate_zero_trust_access(&mut verifier, &valid, healthy, "prod-admin", &["sre"], 150)
+            .is_ok()
+    );
+
+    let forged = SignedAccessRequest::from_wire_parts(
+        "eng-1",
+        "sre",
+        "prod-admin",
+        100,
+        200,
+        [0x10; 16],
+        healthy,
+        [0xFF; 32],
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(invalid_sig)", || {
+            evaluate_zero_trust_access(&mut verifier, &forged, healthy, "prod-admin", &["sre"], 150)
+        }),
+        Err(ZeroTrustError::InvalidAssertionSignature)
+    );
+
+    let future = verifier.issue("eng-1", "sre", "prod-admin", 300, 400, [0x11; 16], healthy);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(not_yet_valid)", || {
+            evaluate_zero_trust_access(&mut verifier, &future, healthy, "prod-admin", &["sre"], 150)
+        }),
+        Err(ZeroTrustError::AssertionNotYetValid { nbf: 300, now: 150 })
+    );
+
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(expired)", || {
+            evaluate_zero_trust_access(&mut verifier, &valid, healthy, "prod-admin", &["sre"], 250)
+        }),
+        Err(ZeroTrustError::AssertionExpired {
+            expires_at: 200,
+            now: 250,
+        })
+    );
+
+    let wrong_cert = DevicePosture {
+        cert_sha256: [0x22u8; 32],
+        ..healthy
+    };
+    assert!(matches!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(posture_mismatch)", || {
+            evaluate_zero_trust_access(
+                &mut verifier,
+                &valid,
+                wrong_cert,
+                "prod-admin",
+                &["sre"],
+                150,
+            )
+        }),
+        Err(ZeroTrustError::UnhealthyDevice { .. })
+    ));
+
+    let unhealthy = DevicePosture {
+        disk_encrypted: false,
+        ..healthy
+    };
+    let unhealthy_req = verifier.issue(
+        "eng-1",
+        "sre",
+        "prod-admin",
+        100,
+        200,
+        [0x12; 16],
+        unhealthy,
+    );
+    assert!(matches!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(unhealthy)", || {
+            evaluate_zero_trust_access(
+                &mut verifier,
+                &unhealthy_req,
+                unhealthy,
+                "prod-admin",
+                &["sre"],
+                150,
+            )
+        }),
+        Err(ZeroTrustError::UnhealthyDevice { .. })
+    ));
+
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(audience_mismatch)", || {
+            evaluate_zero_trust_access(&mut verifier, &valid, healthy, "billing-api", &["sre"], 150)
+        }),
+        Err(ZeroTrustError::AccessDenied {
+            reason: AccessDenyReason::AudienceMismatch,
+        })
+    );
+
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(replayed)", || {
+            evaluate_zero_trust_access(&mut verifier, &valid, healthy, "prod-admin", &["sre"], 150)
+        }),
+        Err(ZeroTrustError::AssertionReplayed)
+    );
+}
+
+fn check_dnssec_and_vary_reject_budgets() {
+    let sk = DnssecSigningKey::from_seed([0x33u8; 32]);
+    let vk_bytes = sk.verifying_key_bytes();
+    let ds = compute_ds_digest("example.com", &vk_bytes);
+    let rdata = [93, 184, 216, 34];
+    let sig = sk.sign_rrset("example.com", 1, 100, 200, &rdata);
+
+    // 4) verify_dnssec_chain reject paths (DS mismatch, expired, bad sig, oversized RDATA & zone)
+    let bad_ds = [0xAAu8; 32];
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_dnssec_chain(ds_mismatch)", || {
+            verify_dnssec_chain(
+                "example.com",
+                &bad_ds,
+                &vk_bytes,
+                1,
+                100,
+                200,
+                150,
+                &rdata,
+                &sig,
+            )
+        }),
+        Err(RoutingEdgeError::DnssecDsMismatch)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_dnssec_chain(expired)", || {
+            verify_dnssec_chain(
+                "example.com",
+                &ds,
+                &vk_bytes,
+                1,
+                100,
+                200,
+                250,
+                &rdata,
+                &sig,
+            )
+        }),
+        Err(RoutingEdgeError::DnssecSignatureExpired)
+    );
+    let mut bad_sig = sig;
+    bad_sig[0] ^= 0xFF;
+    let rdata_10k = vec![0x42u8; 10_240];
+    let (bad_sig_res, bad_sig_stats) = ALLOC.measure_stats(|| {
+        verify_dnssec_chain(
+            "example.com",
+            &ds,
+            &vk_bytes,
+            16,
+            100,
+            200,
+            150,
+            &rdata_10k,
+            &bad_sig,
+        )
+    });
+    assert_eq!(bad_sig_res, Err(RoutingEdgeError::DnssecSignatureInvalid));
+    assert!(
+        bad_sig_stats.allocs <= 1 && bad_sig_stats.bytes_allocated <= 64,
+        "bad_sig must not allocate payload-proportional heap: {bad_sig_stats:?}"
+    );
+
+    let sig_10k = sk.sign_rrset("example.com", 16, 100, 200, &rdata_10k);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_dnssec_chain(10k_valid)", || {
+            verify_dnssec_chain(
+                "example.com",
+                &ds,
+                &vk_bytes,
+                16,
+                100,
+                200,
+                150,
+                &rdata_10k,
+                &sig_10k,
+            )
+        }),
+        Ok(())
+    );
+    let rdata_oversized = vec![0x55u8; 65_536];
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_dnssec_chain(oversized_rdata)", || {
+            verify_dnssec_chain(
+                "example.com",
+                &ds,
+                &vk_bytes,
+                16,
+                100,
+                200,
+                150,
+                &rdata_oversized,
+                &sig,
+            )
+        }),
+        Err(RoutingEdgeError::DnssecRdataTooLong)
+    );
+    let long_zone = "a".repeat(512);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_dnssec_chain(oversized_zone)", || {
+            verify_dnssec_chain(&long_zone, &ds, &vk_bytes, 1, 100, 200, 150, &rdata, &sig)
+        }),
+        Err(RoutingEdgeError::DnsNameTooLong)
+    );
+
+    // Ed25519VerifyingKey::verify_parts > 4 KiB rejects with zero heap allocations
+    let ed_sk = Ed25519SigningKey::from_bytes([0x66u8; 32]);
+    let ed_vk = ed_sk.verifying_key();
+    let chunk_a = vec![0x11u8; 3_000];
+    let chunk_b = vec![0x22u8; 2_000];
+    let ok_oversized = ALLOC
+        .assert_zero_allocs("Ed25519VerifyingKey::verify_parts(oversized)", || {
+            ed_vk.verify_parts(&[&chunk_a, &chunk_b], &[0u8; 64])
+        });
+    assert!(!ok_oversized);
+
+    // Vary: * reject path is also zero-alloc
+    let hdrs = BTreeMap::new();
+    let vary_star = ALLOC.assert_zero_allocs("EdgeCache::build_cache_key(vary_star)", || {
+        EdgeCache::build_cache_key("cdn.example", "/a", &[" * "], &hdrs)
+    });
+    assert_eq!(vary_star, Err(RoutingEdgeError::UncacheableVaryWildcard));
+}
+
+fn check_http2_gateway_nat_and_pqc_budgets() {
+    // 5) Http2ResetGuard::on_rst_stream
+    let mut h2 = Http2ResetGuard::new(100, 2, 10);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("Http2ResetGuard::on_rst_stream(ok)", || {
+            h2.on_rst_stream(100)
+        }),
+        Ok(())
+    );
+    assert_eq!(h2.on_rst_stream(101), Ok(()));
+    assert_eq!(
+        ALLOC.assert_zero_allocs("Http2ResetGuard::on_rst_stream(abuse)", || {
+            h2.on_rst_stream(102)
+        }),
+        Err(HttpEdgeError::Http2RapidResetAbuse { resets: 3 })
+    );
+
+    // 6) OutboundGateway::evaluate_egress (zero-alloc on empty invalid DNS, <=1 alloc on normal)
+    let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
+    let empty_blocked =
+        ALLOC.assert_zero_allocs("OutboundGateway::evaluate_egress(empty_reject)", || {
+            gw.evaluate_egress(
+                10,
+                Ipv4Addr::new(10, 0, 0, 1),
+                "",
+                443,
+                DomainCategory::CorporateAllowed,
+            )
+        });
+    assert!(!empty_blocked);
+    let (allowed, gw_stats) = ALLOC.measure_stats(|| {
+        gw.evaluate_egress(
+            11,
+            Ipv4Addr::new(10, 0, 0, 1),
+            "api.corp.example",
+            443,
+            DomainCategory::CorporateAllowed,
+        )
+    });
+    assert!(allowed);
+    assert!(gw_stats.allocs <= 1, "gateway allocs={}", gw_stats.allocs);
+
+    // 7) NatTable: CGNAT reject, steady-state outbound hit, and inbound hit/miss
+    let mut nat = NatTable::new(
+        Ipv4Addr::new(198, 51, 100, 1),
+        NatMode::CgnatRfc6598,
+        40_000,
+        40_010,
+        60,
+    )
+    .unwrap();
+    let bad_src = FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, 0, 5),
+        src_port: 5000,
+        dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+        dst_port: 443,
+        proto: TransportProto::Tcp,
+    };
+    assert_eq!(
+        ALLOC.assert_zero_allocs("NatTable::translate_outbound(bad_cgnat)", || {
+            nat.translate_outbound(bad_src, 100)
+        }),
+        Err(IpLinkError::DisallowedCgnatSource {
+            ip: Ipv4Addr::new(10, 0, 0, 5),
+        })
+    );
+    let cgnat_flow = FiveTuple {
+        src_ip: Ipv4Addr::new(100, 64, 0, 5),
+        ..bad_src
+    };
+    let mapped = nat.translate_outbound(cgnat_flow, 100).unwrap();
+    let steady = ALLOC.assert_zero_allocs("NatTable::translate_outbound(steady_hit)", || {
+        nat.translate_outbound(cgnat_flow, 100)
+    });
+    assert_eq!(steady, Ok(mapped));
+    let inbound_pkt = FiveTuple {
+        src_ip: mapped.dst_ip,
+        src_port: mapped.dst_port,
+        dst_ip: mapped.src_ip,
+        dst_port: mapped.src_port,
+        proto: TransportProto::Tcp,
+    };
+    let inbound = ALLOC.assert_zero_allocs("NatTable::translate_inbound(hit)", || {
+        nat.translate_inbound(inbound_pkt, 110)
+    });
+    assert_eq!(inbound.unwrap().dst_ip, cgnat_flow.src_ip);
+
+    // 8) combine_hybrid_pqc_secrets (valid + zero-secret reject)
+    let x25519 = [0x11u8; 32];
+    let mlkem = [0x22u8; 32];
+    let transcript = [0x33u8; 32];
+    let pqc_ok = ALLOC.assert_zero_allocs("combine_hybrid_pqc_secrets(valid)", || {
+        combine_hybrid_pqc_secrets(&x25519, &mlkem, &transcript)
+    });
+    assert!(pqc_ok.is_ok());
+    let pqc_err = ALLOC.assert_zero_allocs("combine_hybrid_pqc_secrets(zero_reject)", || {
+        combine_hybrid_pqc_secrets(&[0u8; 32], &mlkem, &transcript)
+    });
+    assert_eq!(pqc_err, Err(TlsTunnelError::WeakHybridSharedSecret));
+}

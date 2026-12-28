@@ -71,6 +71,49 @@ fn edge_ingress_combines_dns_bgp_pmtud_and_cdn() {
     .expect("larger PMTUD must clamp to default_mtu");
     assert_eq!(clamped.effective_mtu, 1500);
     assert_eq!(clamped.cache_action, CacheAction::BypassPrivate);
+    // Non-zero dns_offset (offset 5 -> "rust.org" via 1 pointer jump to offset 0)
+    let offset_pkt = [
+        3, b'o', b'r', b'g', 0, 4, b'r', b'u', b's', b't', 0xC0, 0x00,
+    ];
+    let at_offset = evaluate_edge_ingress(
+        local,
+        &routes,
+        &offset_pkt,
+        5,
+        None,
+        1500,
+        10,
+        60,
+        120,
+        false,
+    )
+    .expect("non-zero dns_offset must be respected");
+    assert_eq!(at_offset.hostname, "rust.org");
+
+    // 4-hop compression chain succeeds at max_jumps = 4; 5-hop chain must fail
+    // 0: [3,'c','o','m',0] (len 5)
+    // 5: [1,'d', 0xC0, 0]  (len 4, jump 4)
+    // 9: [1,'c', 0xC0, 5]  (len 4, jump 3)
+    // 13: [1,'b', 0xC0, 9] (len 4, jump 2)
+    // 17: [1,'a', 0xC0, 13] (len 4, jump 1 -> 4 total jumps)
+    // 21: [1,'x', 0xC0, 17] (5 total jumps -> exceeds max_jumps = 4)
+    let chain_pkt = [
+        3, b'c', b'o', b'm', 0, 1, b'd', 0xC0, 0, 1, b'c', 0xC0, 5, 1, b'b', 0xC0, 9, 1, b'a',
+        0xC0, 13, 1, b'x', 0xC0, 17,
+    ];
+    let four_hops = evaluate_edge_ingress(
+        local, &routes, &chain_pkt, 17, None, 1500, 10, 60, 120, false,
+    )
+    .expect("4-hop chain must succeed with max_jumps = 4");
+    assert_eq!(four_hops.hostname, "a.b.c.d.com");
+    let five_hops = evaluate_edge_ingress(
+        local, &routes, &chain_pkt, 21, None, 1500, 10, 60, 120, false,
+    )
+    .expect_err("5-hop chain must fail with CompressionLoop");
+    assert_eq!(
+        five_hops,
+        EdgeGatewayError::Protocol(EdgeProtocolError::CompressionLoop)
+    );
 }
 
 #[test]

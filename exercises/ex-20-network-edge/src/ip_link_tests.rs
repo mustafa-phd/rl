@@ -37,6 +37,17 @@ fn ipv4_cidr_contains_handles_zero_and_host_prefixes() {
         p24,
         Ipv4Addr::new(192, 0, 2, 200)
     ));
+    // Non-canonical CIDR network address with non-zero host bits must also be masked
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 99),
+        p24,
+        Ipv4Addr::new(192, 0, 2, 1)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 99),
+        p24,
+        Ipv4Addr::new(192, 0, 3, 1)
+    ));
     assert!(!ipv4_prefix_contains(
         Ipv4Addr::new(192, 0, 2, 0),
         p24,
@@ -81,9 +92,18 @@ fn parse_icmp_v4_and_v6_pmtud_packets() {
         parse_icmp_frag_needed_mtu(&[8, 0, 0, 0, 0, 0, 0x05, 0x78]),
         Err(IpLinkError::TruncatedPacket)
     );
+    // Type=3 with Code!=4 must be rejected; packets >8 bytes with Type=3 Code=4 must succeed
+    assert_eq!(
+        parse_icmp_frag_needed_mtu(&[3, 3, 0, 0, 0, 0, 0x05, 0x78]),
+        Err(IpLinkError::TruncatedPacket)
+    );
+    let v4_longer = [3u8, 4, 0, 0, 0, 0, 0x05, 0x78, 0xAA, 0xBB, 0xCC, 0xDD];
+    assert_eq!(parse_icmp_frag_needed_mtu(&v4_longer), Ok(1400));
 
     let v6_ok = [2u8, 0, 0, 0, 0, 0, 0x05, 0x00]; // MTU = 1280
     assert_eq!(parse_icmpv6_packet_too_big_mtu(&v6_ok), Ok(1280));
+    let v6_longer = [2u8, 0, 0, 0, 0, 0, 0x05, 0x00, 0x11, 0x22, 0x33, 0x44];
+    assert_eq!(parse_icmpv6_packet_too_big_mtu(&v6_longer), Ok(1280));
 
     // Full 4-byte ICMPv6 MTU > 65535 (0x0001_0000 = 65536)
     let v6_four_byte_mtu = [2u8, 0, 0, 0, 0x00, 0x01, 0x00, 0x00];
@@ -103,6 +123,11 @@ fn parse_icmp_v4_and_v6_pmtud_packets() {
     );
     assert_eq!(
         parse_icmpv6_packet_too_big_mtu(&[2, 1, 0, 0, 0, 0, 0x05, 0x00]),
+        Err(IpLinkError::TruncatedPacket)
+    );
+    // Type!=2 with Code=0 must be rejected
+    assert_eq!(
+        parse_icmpv6_packet_too_big_mtu(&[1, 0, 0, 0, 0, 0, 0x05, 0x00]),
         Err(IpLinkError::TruncatedPacket)
     );
 }
@@ -128,10 +153,18 @@ fn cgnat_port_allocation_wraps_and_reports_exhaustion() {
         Err(IpLinkError::PoolExhausted)
     );
 
+    // preferred_offset >= pool.len() must wrap via modulo without panicking
+    let mut wrap_pool = [false; 3];
+    let wrapped = allocate_cgnat_port(&mut wrap_pool, base, 5).expect("5 % 3 == slot 2");
+    assert_eq!(wrapped.get(), 40_002);
+    assert_eq!(wrap_pool, [false, false, true]);
+
     let max_base = CgnatPort::new(u16::MAX).expect("65535 valid");
     let mut overflow_pool = [true, false];
     assert_eq!(
         allocate_cgnat_port(&mut overflow_pool, max_base, 1),
         Err(IpLinkError::PoolExhausted)
     );
+    // Pool must remain unmutated on Err
+    assert_eq!(overflow_pool, [true, false]);
 }

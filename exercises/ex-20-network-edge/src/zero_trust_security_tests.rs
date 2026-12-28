@@ -64,6 +64,7 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
         score_waf_anomaly("/files/%2e%2e/etc/passwd?q=%25", 256),
         Ok(8)
     );
+    assert_eq!(score_waf_anomaly("/files/%2E%2E/etc/passwd", 256), Ok(5));
     assert_eq!(score_waf_anomaly("/files/../etc/passwd", 256), Ok(5));
     assert_eq!(score_waf_anomaly("/search?q=1 UNION SELECT 1", 256), Ok(5));
     assert_eq!(
@@ -82,6 +83,11 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
         score_waf_anomaly("abcdef", 4),
         Err(ZeroTrustDrillError::PayloadTooLarge)
     );
+    // PayloadTooLarge takes precedence over NUL-byte MalformedEncoding
+    assert_eq!(
+        score_waf_anomaly("a\0bcdef", 4),
+        Err(ZeroTrustDrillError::PayloadTooLarge)
+    );
 }
 
 #[test]
@@ -94,6 +100,19 @@ fn outbound_gateway_blocks_suffixes_and_non_https_ports() {
     assert!(!allow_gateway_egress("evil.example.", 443, &blocked));
     assert!(!allow_gateway_egress("sub.evil.example.", 443, &blocked));
     assert!(!allow_gateway_egress("SUB.EVIL.EXAMPLE.", 443, &blocked));
+    // Double trailing dots and empty/root domains must be rejected
+    assert!(!allow_gateway_egress("c2.evil.example..", 443, &blocked));
+    assert!(!allow_gateway_egress("api.corp.example..", 443, &blocked));
+    assert!(!allow_gateway_egress("", 443, &blocked));
+    assert!(!allow_gateway_egress(".", 443, &blocked));
+    // Unnormalized blocklist entries (uppercase / trailing dot) must still block
+    let unnormalized = ["EVIL.EXAMPLE.", ".C2.TEST."];
+    assert!(!allow_gateway_egress(
+        "sub.evil.example",
+        443,
+        &unnormalized
+    ));
+    assert!(!allow_gateway_egress("c2.test.", 443, &unnormalized));
     assert!(allow_gateway_egress("notevil.example", 443, &blocked));
     assert!(!allow_gateway_egress("api.corp.example", 80, &blocked));
 }

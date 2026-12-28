@@ -65,10 +65,14 @@ pub struct FirewallRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConntrackState {
     SynSent,
+    SynReceived,
     Established,
     Closing,
     Closed,
 }
+
+mod tcp_fsm;
+use tcp_fsm::{FlowDirection, TcpFlags, TtlUpdate, transition_tcp_state};
 
 /// مدخل اتصال متتبَّع في جدول `Conntrack` يتتبع الحالة واتجاه المبادر.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,90 +125,87 @@ impl StatefulFirewall {
         }
     }
 
+    fn apply_existing_flow(
+        idle_ttl_secs: u64,
+        linger_ttl_secs: u64,
+        entry_meta: &mut ConntrackEntry,
+        pkt: PacketMeta,
+        dir: FlowDirection,
+        now: u64,
+    ) -> Option<Option<u64>> {
+        let expected_match = match dir {
+            FlowDirection::InitiatorToResponder => pkt.direction == entry_meta.initiator_direction,
+            FlowDirection::ResponderToInitiator => pkt.direction != entry_meta.initiator_direction,
+        };
+        if !expected_match {
+            return None;
+        }
+        if pkt.tuple.proto == TransportProto::Tcp {
+            let flags = TcpFlags::classify(pkt)?;
+            let tr = transition_tcp_state(entry_meta.state, dir, flags)?;
+            entry_meta.state = tr.next_state;
+            let next_expiry = match tr.ttl {
+                TtlUpdate::Idle => Some(now.saturating_add(idle_ttl_secs)),
+                TtlUpdate::Linger => Some(now.saturating_add(linger_ttl_secs)),
+                TtlUpdate::Keep => None,
+            };
+            return Some(next_expiry);
+        }
+        Some(Some(now.saturating_add(idle_ttl_secs)))
+    }
+
     /// يقيّم حزمة وفق جدول `Conntrack` بفحص أحادي (`entry_live`) وصفر تخصيص على المسار الساخن،
-    /// مع رفض `SYN+FIN`/`SYN+RST`، والتحقق من اتجاه التدفق، وتجديد `TTL` لحزم `UDP` العائدة،
-    /// وإدخال `FIN`/`RST` في حالة انتظار قصيرة (`Closing`) بدل الحذف الأعمى الفوري.
+    /// مع فرض مصافحة `TCP` الثلاثية الصارمة (`SynSent -> SynReceived -> Established`)
+    /// وعدم تمديد مهلة `Closing` والانتقال إلى `Closed` المغلقة على الفشل.
     pub fn evaluate(&mut self, pkt: PacketMeta, now: u64) -> FirewallAction {
-        if pkt.tuple.proto == TransportProto::Tcp && pkt.tcp_syn && pkt.tcp_fin_or_rst {
+        if pkt.tuple.proto == TransportProto::Tcp && TcpFlags::classify(pkt).is_none() {
             return FirewallAction::Deny;
         }
 
+        let idle_ttl = self.idle_ttl_secs;
+        let linger_ttl = self.linger_ttl_secs;
         let rev = reverse_tuple(pkt.tuple);
         if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(rev, now) {
-            let meta = *entry.get();
-            if pkt.direction == meta.initiator_direction {
+            let mut meta = *entry.get();
+            let Some(next_expiry) = Self::apply_existing_flow(
+                idle_ttl,
+                linger_ttl,
+                &mut meta,
+                pkt,
+                FlowDirection::ResponderToInitiator,
+                now,
+            ) else {
                 return FirewallAction::Deny;
+            };
+            *entry.get_mut() = meta;
+            if let Some(exp) = next_expiry {
+                let _ = entry.update_expiry(Some(exp));
             }
-            if pkt.tuple.proto == TransportProto::Tcp {
-                if pkt.tcp_fin_or_rst {
-                    entry.get_mut().state = ConntrackState::Closing;
-                    let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
-                    return FirewallAction::Allow;
-                }
-                match meta.state {
-                    ConntrackState::SynSent => {
-                        if !pkt.tcp_ack {
-                            return FirewallAction::Deny;
-                        }
-                        entry.get_mut().state = ConntrackState::Established;
-                    }
-                    ConntrackState::Established => {
-                        if pkt.tcp_syn && !pkt.tcp_ack {
-                            return FirewallAction::Deny;
-                        }
-                    }
-                    ConntrackState::Closing => {
-                        if pkt.tcp_syn {
-                            return FirewallAction::Deny;
-                        }
-                        let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
-                        return FirewallAction::Allow;
-                    }
-                    ConntrackState::Closed => return FirewallAction::Deny,
-                }
-            }
-            let _ = entry.update_expiry(Some(now.saturating_add(self.idle_ttl_secs)));
             return FirewallAction::Allow;
         }
 
         if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(pkt.tuple, now) {
-            let meta = *entry.get();
-            if pkt.direction != meta.initiator_direction {
+            let mut meta = *entry.get();
+            let Some(next_expiry) = Self::apply_existing_flow(
+                idle_ttl,
+                linger_ttl,
+                &mut meta,
+                pkt,
+                FlowDirection::InitiatorToResponder,
+                now,
+            ) else {
                 return FirewallAction::Deny;
+            };
+            *entry.get_mut() = meta;
+            if let Some(exp) = next_expiry {
+                let _ = entry.update_expiry(Some(exp));
             }
-            if pkt.tuple.proto == TransportProto::Tcp {
-                if pkt.tcp_fin_or_rst {
-                    entry.get_mut().state = ConntrackState::Closing;
-                    let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
-                    return FirewallAction::Allow;
-                }
-                match meta.state {
-                    ConntrackState::SynSent => {
-                        if pkt.tcp_syn && pkt.tcp_ack {
-                            return FirewallAction::Deny;
-                        }
-                        if !pkt.tcp_syn && pkt.tcp_ack {
-                            entry.get_mut().state = ConntrackState::Established;
-                        }
-                    }
-                    ConntrackState::Established => {}
-                    ConntrackState::Closing => {
-                        if pkt.tcp_syn {
-                            return FirewallAction::Deny;
-                        }
-                        let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
-                        return FirewallAction::Allow;
-                    }
-                    ConntrackState::Closed => return FirewallAction::Deny,
-                }
-            }
-            let _ = entry.update_expiry(Some(now.saturating_add(self.idle_ttl_secs)));
             return FirewallAction::Allow;
         }
 
-        // في TCP: أي حزمة جديدة بدون SYN (أو مع ACK أو FIN/RST) تُرفض فورًا لمنع حقن الجلسات.
+        // في TCP: أي حزمة جديدة بدون SYN خالص تُرفض فورًا لمنع حقن الجلسات.
         if pkt.tuple.proto == TransportProto::Tcp
-            && (!pkt.tcp_syn || pkt.tcp_ack || pkt.tcp_fin_or_rst)
+            && TcpFlags::classify(pkt) != Some(TcpFlags::BareSyn)
         {
             return FirewallAction::Deny;
         }

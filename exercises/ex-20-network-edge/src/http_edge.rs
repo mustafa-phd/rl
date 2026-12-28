@@ -8,8 +8,10 @@ use core::net::Ipv4Addr;
 pub enum HttpEdgeDrillError {
     /// وجود `Content-Length` و`Transfer-Encoding` معًا (خطر تهريب `CL.TE`/`TE.CL`).
     ConflictingFraming,
-    /// تكرار `Content-Length` بقيمتين مختلفتين أو قيمة غير رقمية.
+    /// تكرار `Content-Length` بقيمتين مختلفتين أو قيمة غير رقمية (`1*DIGIT`).
     InvalidContentLength,
+    /// قيمة `Transfer-Encoding` غير مدعومة (غير `chunked`) أو مكررة.
+    InvalidTransferEncoding,
     /// لا يوجد خادم خلفي سليم متاح.
     NoHealthyBackend,
 }
@@ -21,6 +23,9 @@ impl core::fmt::Display for HttpEdgeDrillError {
                 f.write_str("conflicting Content-Length and Transfer-Encoding headers")
             }
             Self::InvalidContentLength => f.write_str("invalid or duplicate Content-Length header"),
+            Self::InvalidTransferEncoding => {
+                f.write_str("unsupported or duplicate Transfer-Encoding header")
+            }
             Self::NoHealthyBackend => f.write_str("no healthy backend available"),
         }
     }
@@ -37,8 +42,12 @@ pub enum Http1Framing {
 }
 
 /// التمرين 12 (درس 20.4): تحقّق بصرامة من ترويسات `HTTP/1.1` (`RFC 9112` §6.3):
-/// - ارفض وجود `Content-Length` و`Transfer-Encoding` معًا بـ `Err(HttpEdgeDrillError::ConflictingFraming)`.
-/// - ارفض قيم `Content-Length` غير الرقمية أو المتكررة بقيم مختلفة بـ `Err(HttpEdgeDrillError::InvalidContentLength)`.
+/// - ارفض وجود `Content-Length` و`Transfer-Encoding` معًا بأي ترتيب (`CL.TE` أو `TE.CL`)
+///   بـ `Err(HttpEdgeDrillError::ConflictingFraming)`.
+/// - ارفض أي قيمة `Content-Length` لا تتكون من أرقام ASCII خالصة (`1*DIGIT` — بدون `+` أو `-`)
+///   أو المتكررة بقيم مختلفة بـ `Err(HttpEdgeDrillError::InvalidContentLength)`.
+/// - ارفض أي `Transfer-Encoding` غير `chunked` (غير حساس لحالة الأحرف) أو مكررة
+///   بـ `Err(HttpEdgeDrillError::InvalidTransferEncoding)`.
 /// - أعد `Ok(Http1Framing::Chunked)` أو `Ok(Http1Framing::ContentLength(n))` أو `Ok(Http1Framing::Empty)`.
 pub fn validate_http1_framing(
     _headers: &[(&str, &str)],

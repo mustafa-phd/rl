@@ -33,7 +33,7 @@ pub(crate) mod ed25519 {
     use std::fmt;
     use token_primitives::CanonicalEd25519Key;
 
-    const STACK_MSG_CAPACITY: usize = 1_024;
+    const STACK_MSG_CAPACITY: usize = 4_096;
 
     /// مفتاح توقيع `Ed25519` سري محمي بالتصفير التلقائي (`ZeroizeOnDrop`) وحجب `Debug`.
     pub struct Ed25519SigningKey {
@@ -133,7 +133,7 @@ pub(crate) mod ed25519 {
         }
 
         /// يتحقق بصرامة (`verify_strict`) من توقيع `Ed25519` فوق شرائح متعددة بمسار مكدس
-        /// صفري التخصيص حتى 1024 بايت، مع تراجع آمن إلى الكومة للحمولات الأكبر.
+        /// صفري التخصيص حتى 4096 بايت، ويرفض الحمولات الأكبر دون أي تخصيص على الكومة.
         pub fn verify_parts(&self, parts: &[&[u8]], signature: &[u8; 64]) -> bool {
             let Some(total_len) = parts
                 .iter()
@@ -145,24 +145,19 @@ pub(crate) mod ed25519 {
             if parts.len() == 1 {
                 return self.inner.verify_strict(parts[0], &sig).is_ok();
             }
-            if total_len <= STACK_MSG_CAPACITY {
-                let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
-                let mut offset = 0usize;
-                for part in parts {
-                    let end = offset + part.len();
-                    stack_buf[offset..end].copy_from_slice(part);
-                    offset = end;
-                }
-                self.inner
-                    .verify_strict(&stack_buf[..total_len], &sig)
-                    .is_ok()
-            } else {
-                let mut heap_buf = Vec::with_capacity(total_len);
-                for part in parts {
-                    heap_buf.extend_from_slice(part);
-                }
-                self.inner.verify_strict(&heap_buf, &sig).is_ok()
+            if total_len > STACK_MSG_CAPACITY {
+                return false;
             }
+            let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
+            let mut offset = 0usize;
+            for part in parts {
+                let end = offset + part.len();
+                stack_buf[offset..end].copy_from_slice(part);
+                offset = end;
+            }
+            self.inner
+                .verify_strict(&stack_buf[..total_len], &sig)
+                .is_ok()
         }
     }
 }

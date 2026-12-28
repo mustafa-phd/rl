@@ -46,8 +46,12 @@ pub enum RoutingEdgeError {
     DnssecSignatureInvalid,
     #[error("DNSSEC RRSIG validity window expired or not yet active")]
     DnssecSignatureExpired,
+    #[error("DNSSEC RDATA payload exceeds 65535-byte protocol limit")]
+    DnssecRdataTooLong,
     #[error("unkeyed cache-poisoning header `{header}` rejected")]
     CachePoisoningHeader { header: &'static str },
+    #[error("response with Vary: * is uncacheable per RFC 9111")]
+    UncacheableVaryWildcard,
 }
 
 /// مصدر مسار `BGP` (أدنى قيمة لها الأولوية في RFC 4271).
@@ -87,11 +91,17 @@ pub struct BgpRoute {
 
 /// يتحقق من مطابقة البادئة ورقم النظام المستقل الأصل (`Origin ASN`) مع سجلات `ROA` (RFC 6811).
 pub fn validate_rpki_roa(prefix: Ipv4Cidr, origin_asn: u32, roas: &[RoaRecord]) -> RpkiState {
+    if origin_asn == 0 {
+        return RpkiState::Invalid;
+    }
     let mut covered = false;
     for roa in roas {
         if roa.prefix.prefix_len() <= prefix.prefix_len() && roa.prefix.contains(prefix.network()) {
             covered = true;
-            if prefix.prefix_len() <= roa.max_length && roa.origin_asn == origin_asn {
+            if roa.origin_asn != 0
+                && prefix.prefix_len() <= roa.max_length
+                && roa.origin_asn == origin_asn
+            {
                 return RpkiState::Valid;
             }
         }
@@ -477,42 +487,48 @@ impl EdgeCache {
         vary_headers: &[&str],
         request_headers: &BTreeMap<String, String>,
     ) -> Result<String, RoutingEdgeError> {
+        fn trim_ows(s: &str) -> &str {
+            s.trim_matches(|c| matches!(c, ' ' | '\t'))
+        }
         for key in request_headers.keys() {
-            for &poison in &POISON_HEADERS {
-                if key.eq_ignore_ascii_case(poison) {
-                    return Err(RoutingEdgeError::CachePoisoningHeader { header: poison });
-                }
-            }
-        }
-        let mut cap = 32 + host.len() + path.len();
-        for vary in vary_headers {
-            cap += 24 + vary.len();
-            if let Some((_, v)) = request_headers
+            if let Some(&p) = POISON_HEADERS
                 .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(vary))
+                .find(|&&p| key.eq_ignore_ascii_case(p))
             {
-                cap += v.trim().len();
+                return Err(RoutingEdgeError::CachePoisoningHeader { header: p });
             }
         }
-        let mut out = String::with_capacity(cap);
+        if vary_headers.iter().any(|&v| trim_ows(v) == "*") {
+            return Err(RoutingEdgeError::UncacheableVaryWildcard);
+        }
+        let mut out = String::with_capacity(32 + host.len() + path.len() + vary_headers.len() * 32);
         let _ = write!(&mut out, "{}:", host.len());
-        for ch in host.chars() {
-            out.push(ch.to_ascii_lowercase());
-        }
-        let _ = write!(&mut out, "|{}:", path.len());
-        out.push_str(path);
-        for vary in vary_headers {
-            let val = request_headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(vary))
-                .map_or("", |(_, v)| v.trim());
-            let _ = write!(&mut out, "|{}:", vary.len());
-            for ch in vary.chars() {
-                out.push(ch.to_ascii_lowercase());
+        out.extend(host.chars().map(|c| c.to_ascii_lowercase()));
+        let _ = write!(&mut out, "|{}:{path}", path.len());
+        for (idx, &raw_vary) in vary_headers.iter().enumerate() {
+            let vary = trim_ows(raw_vary);
+            if vary.is_empty()
+                || vary_headers[..idx]
+                    .iter()
+                    .any(|p| trim_ows(p).eq_ignore_ascii_case(vary))
+            {
+                continue;
             }
-            let _ = write!(&mut out, "={}:", val.len());
-            for ch in val.chars() {
-                out.push(ch.to_ascii_lowercase());
+            let _ = write!(&mut out, "|{}:", vary.len());
+            out.extend(vary.chars().map(|c| c.to_ascii_lowercase()));
+            let mut matched = false;
+            for (k, v) in request_headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(vary))
+            {
+                let _ = k;
+                matched = true;
+                let val = trim_ows(v);
+                let _ = write!(&mut out, "={}:", val.len());
+                out.extend(val.chars().map(|c| c.to_ascii_lowercase()));
+            }
+            if !matched {
+                out.push_str("=0:");
             }
         }
         Ok(out)

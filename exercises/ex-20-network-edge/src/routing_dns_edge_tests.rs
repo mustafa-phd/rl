@@ -118,22 +118,33 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         Err(EdgeProtocolError::CompressionLoop)
     );
 
-    // Self-loop pointer at offset 0 -> 0xC0 0x00
+    // Self-loop pointer at offset 0 -> 0xC0 0x00, and 2-node compression cycle (0 -> 2 -> 0)
     let loop_pkt = [0xC0, 0x00];
     assert_eq!(
         decode_dns_name_bounded(&loop_pkt, 0, 4),
         Err(EdgeProtocolError::CompressionLoop)
     );
+    let two_node_cycle = [0xC0, 0x02, 0xC0, 0x00];
+    assert_eq!(
+        decode_dns_name_bounded(&two_node_cycle, 0, 4),
+        Err(EdgeProtocolError::CompressionLoop)
+    );
 
-    // Truncated label and out-of-bounds pointer
+    // Truncated label, truncated 1-byte pointer 0xC0, and out-of-bounds pointer
     assert_eq!(
         decode_dns_name_bounded(&[5, b'a', b'b'], 0, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    assert_eq!(
+        decode_dns_name_bounded(&[0xC0], 0, 4),
         Err(EdgeProtocolError::TruncatedName)
     );
     assert_eq!(
         decode_dns_name_bounded(&[0xC0, 0x3F], 0, 4),
         Err(EdgeProtocolError::TruncatedName)
     );
+    // Invalid UTF-8 bytes inside a label must be rejected cleanly without panicking
+    assert!(decode_dns_name_bounded(&[2, 0xFF, 0xFE, 0], 0, 4).is_err());
 
     // Label length 64 (> 63) or reserved label bits (0x40) rejected
     let mut too_long_label = vec![64u8];
@@ -181,8 +192,13 @@ fn cdn_cache_action_respects_private_and_swr_window() {
         evaluate_cdn_cache_action(180, 60, 120, false),
         CacheAction::RevalidateWithOrigin
     );
+    // Exercise max_age.saturating_add(stale_while_revalidate) with age_secs >= max_age
     assert_eq!(
-        evaluate_cdn_cache_action(u32::MAX - 1, u32::MAX, 10, false),
-        CacheAction::ServeFresh
+        evaluate_cdn_cache_action(u32::MAX - 5, u32::MAX - 10, 20, false),
+        CacheAction::ServeStaleAndRevalidate
+    );
+    assert_eq!(
+        evaluate_cdn_cache_action(u32::MAX, u32::MAX - 10, 20, false),
+        CacheAction::RevalidateWithOrigin
     );
 }

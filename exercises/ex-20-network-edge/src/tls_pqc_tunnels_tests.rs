@@ -23,6 +23,14 @@ fn tls13_downgrade_sentinel_detects_forced_downgrade() {
     );
     assert_eq!(check_tls13_downgrade_sentinel(true, &rnd11), Ok(()));
     assert_eq!(check_tls13_downgrade_sentinel(false, &[0x11u8; 32]), Ok(()));
+
+    // Sentinel bytes in server_random[0..24] must NOT trigger downgrade rejection
+    let mut prefix12 = [0x42u8; 32];
+    prefix12[0..8].copy_from_slice(&TLS12_SENTINEL);
+    assert_eq!(check_tls13_downgrade_sentinel(false, &prefix12), Ok(()));
+    let mut prefix11 = [0x42u8; 32];
+    prefix11[16..24].copy_from_slice(&TLS11_SENTINEL);
+    assert_eq!(check_tls13_downgrade_sentinel(false, &prefix11), Ok(()));
 }
 
 #[test]
