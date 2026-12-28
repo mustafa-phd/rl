@@ -21,7 +21,7 @@
 
 - **ميزانية التخصيص (L1–L6):** `ex-01-ownership/tests/allocation_budgets.rs`، `ex-02-typestate/tests/allocation_budgets.rs`، `ex-03-errors-and-macros/tests/allocation_budgets.rs`، `ex-04-atomics/tests/allocation_budgets.rs`، `ex-05-web-db/tests/allocation_budgets.rs`، `ex-06-web-security/tests/allocation_budgets.rs`.
 - **ميزانية التخصيص (L7–L20):** `ex-07-unsafe-ffi/tests/allocation_budgets.rs`، `ex-08-perf-swar/tests/allocation_budgets.rs`، `ex-09-constant-time/tests/allocation_budgets.rs`، `ex-10-nostd-mmio/tests/allocation_budgets.rs`، `ex-11-hardening/tests/allocation_budgets.rs`، `ex-12-invariants/tests/allocation_budgets.rs`، `ex-20-network-edge/tests/allocation_budgets.rs`.
-- **أدوات الحراسة (`ex-ast-core` و`ex-guard-audit`):** `ex-ast-core/tests/allocation_budgets.rs`، `ex-ast-core/tests/ast_core_tests.rs`، `ex-ast-core/tests/wave11_ast_resolver.rs`، `ex-guard-audit/tests/allocation_budgets.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/wave11_audit_guards.rs`.
+- **أدوات الحراسة (`ex-ast-core` و`ex-guard-audit`):** `ex-ast-core/tests/allocation_budgets.rs`، `ex-ast-core/tests/ast_core_tests.rs`، `ex-ast-core/tests/wave11_ast_resolver.rs`، `ex-guard-audit/tests/allocation_budgets.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/soundness_regressions.rs`، `ex-guard-audit/tests/wave11_audit_guards.rs`.
 - **أدوات الحراسة (`ex-guard-kit`):** `ex-guard-kit/tests/allocation_budgets.rs`، `ex-guard-kit/tests/guard_kit_tests.rs`، `ex-guard-kit/tests/level10_cfg_alias_hardening.rs`، `ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، `ex-guard-kit/tests/wave15_ct_taint_hardening.rs`.
 
 ## أوامر التشغيل السريع

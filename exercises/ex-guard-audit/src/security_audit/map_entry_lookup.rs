@@ -45,95 +45,18 @@ fn is_map_type_name(name: &str, single_seg: bool, aliases: &HashMap<String, Vec<
                 .any(|&target| alias_resolves_to(name, target, aliases)))
 }
 
-fn type_is_map(
-    ty: &Type,
-    aliases: &HashMap<String, Vec<String>>,
-    resolver: &LocalTypeResolver<'_>,
-    local_map_aliases: &[(String, bool)],
-) -> bool {
-    let unwrapped = ex_ast_core::shared::unwrap_type_parens_groups(ty);
-    if let Type::Path(tp) = unwrapped
-        && tp.qself.is_none()
-        && tp.path.segments.len() == 1
-    {
-        let name = strip_raw_ident(&tp.path.segments[0].ident);
-        if let Some((_, is_map)) = local_map_aliases.iter().rev().find(|(k, _)| k == &name) {
-            return *is_map;
-        }
-    }
-    let mut visiting = HashSet::new();
-    resolver.type_matches_resolved(unwrapped, &mut visiting, &mut |resolved, _| {
-        let Type::Path(tp) = resolved else {
-            return false;
-        };
-        let single_seg = tp.qself.is_none() && tp.path.segments.len() == 1;
-        tp.path
-            .segments
-            .last()
-            .is_some_and(|s| is_map_type_name(&strip_raw_ident(&s.ident), single_seg, aliases))
-    })
-}
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+struct KeyId(u32);
 
-fn ident_resolves_to_map(
-    name: &str,
-    single_seg: bool,
-    aliases: &HashMap<String, Vec<String>>,
-    resolver: &LocalTypeResolver<'_>,
-    local_map_aliases: &[(String, bool)],
-) -> bool {
-    if single_seg && let Some((_, is_map)) = local_map_aliases.iter().rev().find(|(k, _)| k == name)
-    {
-        return *is_map;
-    }
-    if is_map_type_name(name, single_seg, aliases) {
-        return true;
-    }
-    if single_seg && let Some(target) = resolver.resolve_alias(name) {
-        return type_is_map(target, aliases, resolver, local_map_aliases);
-    }
-    false
-}
-
-fn ufcs_map_method(
-    ep: &syn::ExprPath,
-    aliases: &HashMap<String, Vec<String>>,
-    resolver: &LocalTypeResolver<'_>,
-    local_map_aliases: &[(String, bool)],
-) -> Option<String> {
-    let last = ep.path.segments.last()?;
-    let method = strip_raw_ident(&last.ident);
-    if method != "contains_key" && method != "insert" {
-        return None;
-    }
-    if let Some(qself) = &ep.qself {
-        if type_is_map(&qself.ty, aliases, resolver, local_map_aliases) {
-            return Some(method);
-        }
-        return None;
-    }
-    let segs: Vec<_> = ep.path.segments.iter().collect();
-    if segs.len() >= 2
-        && ident_resolves_to_map(
-            &strip_raw_ident(&segs[segs.len() - 2].ident),
-            segs.len() == 2,
-            aliases,
-            resolver,
-            local_map_aliases,
-        )
-    {
-        return Some(method);
-    }
-    None
-}
-
+#[derive(Copy, Clone)]
 enum UndoEntry {
-    Inserted((String, String)),
-    Removed((String, String), usize),
+    Inserted(KeyId),
+    Removed(KeyId, usize),
 }
 
 struct BranchDelta {
-    removed_base_keys: HashSet<(String, String)>,
-    live_entries: Vec<((String, String), usize)>,
+    removed_base_keys: HashSet<KeyId>,
+    live_entries: Vec<(KeyId, usize)>,
 }
 
 fn compact_tokens(expr: &Expr) -> String {
@@ -144,31 +67,36 @@ fn compact_tokens(expr: &Expr) -> String {
         .collect()
 }
 
+fn join_path_idents(path: &syn::Path) -> String {
+    path.segments
+        .iter()
+        .map(|s| strip_raw_ident(&s.ident))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+fn format_member(member: &Member) -> String {
+    match member {
+        Member::Named(id) => strip_raw_ident(id),
+        Member::Unnamed(idx) => idx.index.to_string(),
+    }
+}
+
 fn normalize_receiver(expr: &Expr) -> Option<String> {
-    let cur = unwrap_transparent(expr);
-    match cur {
+    match unwrap_transparent(expr) {
         Expr::Path(ep) if ep.qself.is_none() => {
-            let parts: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| strip_raw_ident(&s.ident))
-                .collect();
-            (!parts.is_empty()).then(|| parts.join("::"))
+            (!ep.path.segments.is_empty()).then(|| join_path_idents(&ep.path))
         }
-        Expr::Field(ef) => {
-            let base = normalize_receiver(&ef.base)?;
-            let member = match &ef.member {
-                Member::Named(id) => strip_raw_ident(id),
-                Member::Unnamed(idx) => idx.index.to_string(),
-            };
-            Some(format!("{base}.{member}"))
-        }
-        Expr::Index(ei) => {
-            let base = normalize_receiver(&ei.expr)?;
-            let idx = compact_tokens(&ei.index);
-            Some(format!("{base}[{idx}]"))
-        }
+        Expr::Field(ef) => Some(format!(
+            "{}.{}",
+            normalize_receiver(&ef.base)?,
+            format_member(&ef.member)
+        )),
+        Expr::Index(ei) => Some(format!(
+            "{}[{}]",
+            normalize_receiver(&ei.expr)?,
+            compact_tokens(&ei.index)
+        )),
         _ => None,
     }
 }
@@ -184,21 +112,8 @@ fn normalize_key(mut expr: &Expr) -> String {
             continue;
         }
         return match unwrapped {
-            Expr::Path(ep) if ep.qself.is_none() => ep
-                .path
-                .segments
-                .iter()
-                .map(|s| strip_raw_ident(&s.ident))
-                .collect::<Vec<_>>()
-                .join("::"),
-            Expr::Field(ef) => {
-                let base = normalize_key(&ef.base);
-                let member = match &ef.member {
-                    Member::Named(id) => strip_raw_ident(id),
-                    Member::Unnamed(idx) => idx.index.to_string(),
-                };
-                format!("{base}.{member}")
-            }
+            Expr::Path(ep) if ep.qself.is_none() => join_path_idents(&ep.path),
+            Expr::Field(ef) => format!("{}.{}", normalize_key(&ef.base), format_member(&ef.member)),
             other => compact_tokens(other),
         };
     }
@@ -208,14 +123,79 @@ struct FnProbeState<'a> {
     aliases: &'a HashMap<String, Vec<String>>,
     resolver: &'a LocalTypeResolver<'static>,
     local_map_aliases: Vec<(String, bool)>,
-    seen_contains_key: HashMap<(String, String), usize>,
+    key_to_id: HashMap<(String, String), KeyId>,
+    seen_contains_key: HashMap<KeyId, usize>,
     undo_log: Vec<UndoEntry>,
     recording_depth: usize,
-    findings: Vec<SecurityAuditFinding>,
+    findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
 impl<'a> FnProbeState<'a> {
-    fn insert_seen_key(&mut self, key: (String, String), line: usize) {
+    fn type_is_map(&self, ty: &Type) -> bool {
+        let unwrapped = ex_ast_core::shared::unwrap_type_parens_groups(ty);
+        if let Type::Path(tp) = unwrapped
+            && tp.qself.is_none()
+            && tp.path.segments.len() == 1
+        {
+            let name = strip_raw_ident(&tp.path.segments[0].ident);
+            if let Some((_, is_map)) = self
+                .local_map_aliases
+                .iter()
+                .rev()
+                .find(|(k, _)| k == &name)
+            {
+                return *is_map;
+            }
+        }
+        let mut visiting = HashSet::new();
+        self.resolver
+            .type_matches_resolved(unwrapped, &mut visiting, &mut |resolved, _| {
+                let Type::Path(tp) = resolved else {
+                    return false;
+                };
+                let single_seg = tp.qself.is_none() && tp.path.segments.len() == 1;
+                tp.path.segments.last().is_some_and(|s| {
+                    is_map_type_name(&strip_raw_ident(&s.ident), single_seg, self.aliases)
+                })
+            })
+    }
+
+    fn ident_resolves_to_map(&self, name: &str, single_seg: bool) -> bool {
+        if single_seg
+            && let Some((_, is_map)) = self.local_map_aliases.iter().rev().find(|(k, _)| k == name)
+        {
+            return *is_map;
+        }
+        if is_map_type_name(name, single_seg, self.aliases) {
+            return true;
+        }
+        single_seg
+            && self
+                .resolver
+                .resolve_alias(name)
+                .is_some_and(|target| self.type_is_map(target))
+    }
+
+    fn ufcs_map_method(&self, ep: &syn::ExprPath) -> Option<String> {
+        let method = strip_raw_ident(&ep.path.segments.last()?.ident);
+        if method != "contains_key" && method != "insert" {
+            return None;
+        }
+        if let Some(qself) = &ep.qself {
+            return self.type_is_map(&qself.ty).then_some(method);
+        }
+        let n = ep.path.segments.len();
+        (n >= 2
+            && self.ident_resolves_to_map(&strip_raw_ident(&ep.path.segments[n - 2].ident), n == 2))
+        .then_some(method)
+    }
+
+    fn intern_key(&mut self, pair: (String, String)) -> KeyId {
+        let next = KeyId(u32::try_from(self.key_to_id.len()).unwrap_or(u32::MAX));
+        *self.key_to_id.entry(pair).or_insert(next)
+    }
+
+    fn insert_seen_key(&mut self, key: KeyId, line: usize) {
         if let Some(existing) = self.seen_contains_key.get_mut(&key) {
             if line < *existing {
                 let old = *existing;
@@ -227,40 +207,37 @@ impl<'a> FnProbeState<'a> {
             return;
         }
         if self.recording_depth > 0 {
-            self.undo_log.push(UndoEntry::Inserted(key.clone()));
+            self.undo_log.push(UndoEntry::Inserted(key));
         }
         self.seen_contains_key.insert(key, line);
     }
 
-    fn remove_seen_key(&mut self, key: &(String, String)) -> Option<((String, String), usize)> {
-        let (removed_key, line) = self.seen_contains_key.remove_entry(key)?;
+    fn remove_seen_key(&mut self, key: KeyId) -> Option<usize> {
+        let line = self.seen_contains_key.remove(&key)?;
         if self.recording_depth > 0 {
-            self.undo_log
-                .push(UndoEntry::Removed(removed_key.clone(), line));
+            self.undo_log.push(UndoEntry::Removed(key, line));
         }
-        Some((removed_key, line))
+        Some(line)
     }
 
     fn rollback_branch(&mut self, mark: usize) -> BranchDelta {
         let mut removed_base_keys = HashSet::new();
         let mut touched_keys = HashSet::new();
-        for entry in &self.undo_log[mark..] {
+        for &entry in &self.undo_log[mark..] {
             match entry {
                 UndoEntry::Inserted(k) => {
-                    touched_keys.insert(k.clone());
+                    touched_keys.insert(k);
                 }
                 UndoEntry::Removed(k, _) => {
-                    removed_base_keys.insert(k.clone());
-                    touched_keys.insert(k.clone());
+                    removed_base_keys.insert(k);
+                    touched_keys.insert(k);
                 }
             }
         }
-        let mut live_entries = Vec::new();
-        for k in touched_keys {
-            if let Some(&line) = self.seen_contains_key.get(&k) {
-                live_entries.push((k, line));
-            }
-        }
+        let live_entries = touched_keys
+            .into_iter()
+            .filter_map(|k| self.seen_contains_key.get(&k).map(|&line| (k, line)))
+            .collect();
         for entry in self.undo_log.drain(mark..).rev() {
             match entry {
                 UndoEntry::Inserted(k) => {
@@ -277,19 +254,25 @@ impl<'a> FnProbeState<'a> {
         }
     }
 
+    fn record_branch(&mut self, f: impl FnOnce(&mut Self)) -> BranchDelta {
+        let mark = self.undo_log.len();
+        f(self);
+        self.rollback_branch(mark)
+    }
+
     fn apply_branch_deltas(&mut self, deltas: Vec<BranchDelta>, total_branches: usize) {
         if total_branches == 0 {
             return;
         }
-        let mut removed_counts: HashMap<(String, String), usize> = HashMap::new();
+        let mut removed_counts: HashMap<KeyId, usize> = HashMap::new();
         for delta in &deltas {
-            for k in &delta.removed_base_keys {
-                *removed_counts.entry(k.clone()).or_insert(0) += 1;
+            for &k in &delta.removed_base_keys {
+                *removed_counts.entry(k).or_insert(0) += 1;
             }
         }
         for (k, count) in removed_counts {
             if count == total_branches {
-                let _ = self.remove_seen_key(&k);
+                let _ = self.remove_seen_key(k);
             }
         }
         for delta in deltas {
@@ -300,33 +283,38 @@ impl<'a> FnProbeState<'a> {
     }
 
     fn record_contains_key(&mut self, recv_expr: &Expr, key_expr: &Expr, line: usize) {
-        if let Some(recv) = normalize_receiver(recv_expr) {
-            let key = normalize_key(key_expr);
-            if !key.is_empty()
-                && !self
-                    .seen_contains_key
-                    .contains_key(&(recv.clone(), key.clone()))
-            {
-                self.insert_seen_key((recv, key), line);
-            }
+        let Some(recv) = normalize_receiver(recv_expr) else {
+            return;
+        };
+        let key = normalize_key(key_expr);
+        if key.is_empty() {
+            return;
+        }
+        let id = self.intern_key((recv, key));
+        if !self.seen_contains_key.contains_key(&id) {
+            self.insert_seen_key(id, line);
         }
     }
 
     fn record_insert(&mut self, recv_expr: &Expr, key_expr: &Expr) {
-        if let Some(recv) = normalize_receiver(recv_expr) {
-            let key = normalize_key(key_expr);
-            if let Some(((recv, key), seen_line)) = self.remove_seen_key(&(recv, key)) {
-                let detail = format!(
-                    "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
-                );
-                self.findings.push(SecurityAuditFinding {
-                    audit: "contains_key_before_insert",
-                    kind: "contains_key_before_insert",
-                    line: seen_line,
-                    item_name: recv,
-                    detail,
-                });
-            }
+        let Some(recv) = normalize_receiver(recv_expr) else {
+            return;
+        };
+        let pair = (recv, normalize_key(key_expr));
+        if let Some(&id) = self.key_to_id.get(&pair)
+            && let Some(seen_line) = self.remove_seen_key(id)
+        {
+            let (recv, key) = pair;
+            let detail = format!(
+                "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
+            );
+            self.findings.push(SecurityAuditFinding {
+                audit: "contains_key_before_insert",
+                kind: "contains_key_before_insert",
+                line: seen_line,
+                item_name: recv,
+                detail,
+            });
         }
     }
 
@@ -353,33 +341,20 @@ impl<'a> FnProbeState<'a> {
                 }
             }
             Stmt::Expr(expr, _) => self.visit_expr(expr),
-            Stmt::Item(Item::Fn(f)) => check_fn_body(
-                &f.attrs,
-                &f.block,
-                self.aliases,
-                self.resolver,
-                &mut self.findings,
-            ),
-            Stmt::Item(Item::Impl(imp)) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        check_fn_body(
-                            &m.attrs,
-                            &m.block,
-                            self.aliases,
-                            self.resolver,
-                            &mut self.findings,
-                        );
-                    }
-                }
-            }
-            Stmt::Item(Item::Type(ty_item)) => {
-                let is_map = type_is_map(
-                    &ty_item.ty,
+            Stmt::Item(Item::Fn(f)) => {
+                check_fn_body(
+                    &f.attrs,
+                    &f.block,
                     self.aliases,
                     self.resolver,
-                    &self.local_map_aliases,
+                    self.findings,
                 );
+            }
+            Stmt::Item(Item::Impl(imp)) => {
+                check_impl_fns(imp, self.aliases, self.resolver, self.findings);
+            }
+            Stmt::Item(Item::Type(ty_item)) => {
+                let is_map = self.type_is_map(&ty_item.ty);
                 self.local_map_aliases
                     .push((strip_raw_ident(&ty_item.ident), is_map));
             }
@@ -411,20 +386,16 @@ impl<'a> FnProbeState<'a> {
                     self.record_insert(&mc.receiver, &mc.args[0]);
                 }
             }
-            Expr::Block(eb) => self.visit_block(&eb.block),
-            Expr::Unsafe(eu) => self.visit_block(&eu.block),
-            Expr::Async(ea) => self.visit_block(&ea.block),
+            Expr::Block(syn::ExprBlock { block, .. })
+            | Expr::Unsafe(syn::ExprUnsafe { block, .. })
+            | Expr::Async(syn::ExprAsync { block, .. })
+            | Expr::Loop(syn::ExprLoop { body: block, .. }) => self.visit_block(block),
             Expr::If(ei) => {
                 self.visit_expr(&ei.cond);
                 self.recording_depth += 1;
-                let then_mark = self.undo_log.len();
-                self.visit_block(&ei.then_branch);
-                let then_delta = self.rollback_branch(then_mark);
-                let mut deltas = vec![then_delta];
+                let mut deltas = vec![self.record_branch(|s| s.visit_block(&ei.then_branch))];
                 if let Some((_, eb)) = &ei.else_branch {
-                    let else_mark = self.undo_log.len();
-                    self.visit_expr(eb);
-                    deltas.push(self.rollback_branch(else_mark));
+                    deltas.push(self.record_branch(|s| s.visit_expr(eb)));
                 }
                 self.recording_depth -= 1;
                 self.apply_branch_deltas(deltas, 2);
@@ -437,33 +408,28 @@ impl<'a> FnProbeState<'a> {
                 let mut deltas = Vec::with_capacity(em.arms.len());
                 self.recording_depth += 1;
                 for arm in &em.arms {
-                    let arm_mark = self.undo_log.len();
-                    if let Some((_, g)) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                    deltas.push(self.rollback_branch(arm_mark));
+                    deltas.push(self.record_branch(|s| {
+                        if let Some((_, g)) = &arm.guard {
+                            s.visit_expr(g);
+                        }
+                        s.visit_expr(&arm.body);
+                    }));
                 }
                 self.recording_depth -= 1;
                 self.apply_branch_deltas(deltas, em.arms.len());
             }
-            Expr::While(ew) => {
-                self.visit_expr(&ew.cond);
-                self.visit_block(&ew.body);
+            Expr::While(syn::ExprWhile { cond: e, body, .. })
+            | Expr::ForLoop(syn::ExprForLoop { expr: e, body, .. }) => {
+                self.visit_expr(e);
+                self.visit_block(body);
             }
-            Expr::ForLoop(ef) => {
-                self.visit_expr(&ef.expr);
-                self.visit_block(&ef.body);
-            }
-            Expr::Loop(el) => self.visit_block(&el.body),
             Expr::Call(ec) => {
                 self.visit_expr(&ec.func);
                 for arg in &ec.args {
                     self.visit_expr(arg);
                 }
                 if let Expr::Path(ep) = unwrap_transparent(&ec.func)
-                    && let Some(method) =
-                        ufcs_map_method(ep, self.aliases, self.resolver, &self.local_map_aliases)
+                    && let Some(method) = self.ufcs_map_method(ep)
                 {
                     if method == "contains_key" && ec.args.len() == 2 {
                         let line = ep
@@ -478,40 +444,38 @@ impl<'a> FnProbeState<'a> {
                 }
             }
             Expr::Macro(em) => self.visit_macro(&em.mac),
-            Expr::Paren(ep) => self.visit_expr(&ep.expr),
-            Expr::Group(eg) => self.visit_expr(&eg.expr),
-            Expr::Unary(eu) => self.visit_expr(&eu.expr),
-            Expr::Reference(er) => self.visit_expr(&er.expr),
-            Expr::Cast(ec) => self.visit_expr(&ec.expr),
-            Expr::Try(et) => self.visit_expr(&et.expr),
-            Expr::Await(ea) => self.visit_expr(&ea.base),
-            Expr::Field(ef) => self.visit_expr(&ef.base),
-            Expr::Let(el) => self.visit_expr(&el.expr),
-            Expr::Binary(eb) => {
-                self.visit_expr(&eb.left);
-                self.visit_expr(&eb.right);
+            Expr::Paren(syn::ExprParen { expr: e, .. })
+            | Expr::Group(syn::ExprGroup { expr: e, .. })
+            | Expr::Unary(syn::ExprUnary { expr: e, .. })
+            | Expr::Reference(syn::ExprReference { expr: e, .. })
+            | Expr::Cast(syn::ExprCast { expr: e, .. })
+            | Expr::Try(syn::ExprTry { expr: e, .. })
+            | Expr::Let(syn::ExprLet { expr: e, .. })
+            | Expr::Await(syn::ExprAwait { base: e, .. })
+            | Expr::Field(syn::ExprField { base: e, .. })
+            | Expr::Closure(syn::ExprClosure { body: e, .. })
+            | Expr::Return(syn::ExprReturn { expr: Some(e), .. })
+            | Expr::Break(syn::ExprBreak { expr: Some(e), .. }) => self.visit_expr(e),
+            Expr::Binary(syn::ExprBinary {
+                left: a, right: b, ..
+            })
+            | Expr::Assign(syn::ExprAssign {
+                left: a, right: b, ..
+            })
+            | Expr::Index(syn::ExprIndex {
+                expr: a, index: b, ..
+            })
+            | Expr::Repeat(syn::ExprRepeat {
+                expr: a, len: b, ..
+            }) => {
+                self.visit_expr(a);
+                self.visit_expr(b);
             }
-            Expr::Assign(ea) => {
-                self.visit_expr(&ea.left);
-                self.visit_expr(&ea.right);
-            }
-            Expr::Index(ei) => {
-                self.visit_expr(&ei.expr);
-                self.visit_expr(&ei.index);
-            }
-            Expr::Tuple(et) => {
-                for e in &et.elems {
+            Expr::Tuple(syn::ExprTuple { elems, .. })
+            | Expr::Array(syn::ExprArray { elems, .. }) => {
+                for e in elems {
                     self.visit_expr(e);
                 }
-            }
-            Expr::Array(ea) => {
-                for e in &ea.elems {
-                    self.visit_expr(e);
-                }
-            }
-            Expr::Repeat(er) => {
-                self.visit_expr(&er.expr);
-                self.visit_expr(&er.len);
             }
             Expr::Struct(es) => {
                 for f in &es.fields {
@@ -521,18 +485,20 @@ impl<'a> FnProbeState<'a> {
                     self.visit_expr(rest);
                 }
             }
-            Expr::Return(er) => {
-                if let Some(e) = &er.expr {
-                    self.visit_expr(e);
-                }
-            }
-            Expr::Break(eb) => {
-                if let Some(e) = &eb.expr {
-                    self.visit_expr(e);
-                }
-            }
-            Expr::Closure(ec) => self.visit_expr(&ec.body),
             _ => {}
+        }
+    }
+}
+
+fn check_impl_fns(
+    imp: &syn::ItemImpl,
+    aliases: &HashMap<String, Vec<String>>,
+    resolver: &LocalTypeResolver<'static>,
+    out: &mut Vec<SecurityAuditFinding>,
+) {
+    for ii in &imp.items {
+        if let ImplItem::Fn(m) = ii {
+            check_fn_body(&m.attrs, &m.block, aliases, resolver, out);
         }
     }
 }
@@ -551,13 +517,13 @@ fn check_fn_body(
         aliases,
         resolver,
         local_map_aliases: Vec::new(),
+        key_to_id: HashMap::new(),
         seen_contains_key: HashMap::new(),
         undo_log: Vec::new(),
         recording_depth: 0,
-        findings: Vec::new(),
+        findings: out,
     };
     state.visit_block(block);
-    out.extend(state.findings);
 }
 
 /// Audits production functions for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`.
@@ -568,13 +534,7 @@ pub fn audit_contains_key_before_insert(parsed: &ParsedSource) -> Vec<SecurityAu
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
         Item::Fn(f) => check_fn_body(&f.attrs, &f.block, ctx.aliases, resolver, &mut out),
-        Item::Impl(imp) => {
-            for ii in &imp.items {
-                if let ImplItem::Fn(m) = ii {
-                    check_fn_body(&m.attrs, &m.block, ctx.aliases, resolver, &mut out);
-                }
-            }
-        }
+        Item::Impl(imp) => check_impl_fns(imp, ctx.aliases, resolver, &mut out),
         Item::Trait(tr) => {
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
