@@ -559,19 +559,18 @@ pub fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
 
 ```rust,lib
 pub fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut st = (false, false); // (in_q, esc)
+    let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
-        if b == b',' && st == (false, false) { out.push(std::mem::take(&mut cur).trim().into()); }
-        else {
-            st = (st.0 ^ (!st.1 && b == b'"'), !st.1 && st.0 && b == b'\\');
-            if !st.1 { cur.push(char::from(b)); }
+        if b == b',' && !in_q && !esc {
+            out.push(std::mem::take(&mut cur).trim().into());
+            continue;
         }
+        (in_q, esc) = (in_q ^ (!esc && b == b'"'), !esc && in_q && b == b'\\');
+        (!esc).then(|| cur.push(char::from(b)));
     }
     out.push(cur.trim().into());
-    let bad = raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127);
-    if bad || st != (false, false) || out.iter().any(String::is_empty) { Err("e") } else { Ok(out) }
+    let bad = raw.bytes().any(|b| !b.is_ascii() || (b < 32 && b != 9) || b == 127) || in_q || esc;
+    if bad || out.iter().any(String::is_empty) { Err("e") } else { Ok(out) }
 }
 ```
 

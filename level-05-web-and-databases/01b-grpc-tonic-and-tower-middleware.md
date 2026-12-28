@@ -567,7 +567,7 @@ println!("budget ok");
 
 يغطي ذلك القسم ثلاث ركائز إنتاجية متكاملة:
 - **الضغط العكسي (`poll_ready`) وتفادي التغليف المزدوج (`Double-Boxing`):** تعريف التغليف المزدوج من المبادئ الأولى (تغليف `Future` بـ `Box::pin` مرتين عبر الطبقة الخارجية والداخلية)، وكيفية استبداله بمستقبلات `enum` ملموسة بصفر تخصيص، مع تحويل أخطاء `BoxError` عبر `HandleErrorLayer`.
-- **تأطير `gRPC-Web` وسياسة `CORS`:** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
+- **تأطير `gRPC-Web` وسياسة مشاركة الموارد عبر الأصول (`CORS`):** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
 - **حدّ المصادقة وقت الترجمة في `ItemsServer` ومنع `BOLA`:** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات.
 
 ### تغليف حدود فك ترميز `gRPC-Web` (`GrpcWebDecodeLimits`)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
-from typing import Tuple
+from typing import List, Tuple
+from verifier.snapshot import get_active_snapshot, is_course_track_dir
 
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -486,3 +487,39 @@ EX05_ALG_NONE_WHITESPACE_VECTORS = (
     '" none "',
     "JwtHeaderError::AlgNoneRejected",
 )
+
+
+def is_course_track_markdown_path(
+    rel: pathlib.PurePath, *, include_readmes: bool = True
+) -> bool:
+    """Return True for any Markdown file recursively under a course track (`level-*` or `principal-judgment`)."""
+    if len(rel.parts) < 2 or rel.suffix != ".md":
+        return False
+    if not is_course_track_dir(rel.parts[0]):
+        return False
+    if not include_readmes and rel.name == "README.md":
+        return False
+    return True
+
+
+def iter_course_track_markdown_files(
+    repo_root: pathlib.Path, *, include_readmes: bool = False
+) -> List[pathlib.Path]:
+    """Recursively return sorted Markdown files across all course tracks (`level-*`, `principal-judgment/**`)."""
+    from verifier.snapshot import RepoSnapshot
+
+    snap = get_active_snapshot(repo_root)
+    if snap is None:
+        if not repo_root.is_dir():
+            return []
+        snap = RepoSnapshot.build(repo_root)
+    out: List[pathlib.Path] = []
+    for md in snap.md_files:
+        rel_str = snap.rel_posix(md)
+        if rel_str is None:
+            continue
+        if is_course_track_markdown_path(
+            pathlib.PurePosixPath(rel_str), include_readmes=include_readmes
+        ):
+            out.append(md)
+    return out

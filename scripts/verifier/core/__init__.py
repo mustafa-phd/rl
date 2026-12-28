@@ -80,7 +80,8 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'STRICT_MAX_RUST_LINE_CHARS', 'TEST_ATTR_NAME_RE', 'TYPESTATE_LINT_ALLOW_FILE_RE',
         'TYPESTATE_LINT_ALLOW_RE', 'UNSAFE_CODE_RE', 'WALKTHROUGH_MARKER_RE',
         'WEBHOOK_MAC_CALL_RE', 'WEBHOOK_MAC_UPDATE_CALL_RE', 'WEBHOOK_NONCE_IDENT_RE',
-        'WEBHOOK_NONCE_PARAM_RE', 'is_non_core_teaching_h2',
+        'WEBHOOK_NONCE_PARAM_RE', 'is_course_track_markdown_path', 'is_non_core_teaching_h2',
+        'iter_course_track_markdown_files',
     ),
     '.is_miri_compile': (
         'EXPECT_ERROR_COMMENT_RE', 'EXPECT_ERROR_FENCE_RE', 'FN_QUALIFIER_WORDS',
