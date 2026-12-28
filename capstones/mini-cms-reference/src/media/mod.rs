@@ -308,12 +308,18 @@ impl MediaStorage {
         let path = self.resolve_safe_path(prepared.storage_key())?;
         let tmp_path = self.unique_temp_path(prepared.storage_key())?;
 
-        let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
-        let std_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        let mut file = tokio::fs::File::from_std(std_file);
+        let open_path = tmp_path.clone();
+        let (mut file, mut tmp_guard) = tokio::spawn(async move {
+            let guard = TempFileGuard::new(open_path.clone());
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&open_path)
+                .await?;
+            Ok::<_, std::io::Error>((file, guard))
+        })
+        .await
+        .map_err(|err| CmsError::Internal(format!("temp file open task failed: {err}")))??;
 
         file.write_all(prepared.cleaned_bytes()).await?;
         file.flush().await?;

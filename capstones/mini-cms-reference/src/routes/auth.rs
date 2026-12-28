@@ -22,6 +22,10 @@ use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
 /// unknown-username rejection without blocking Tokio workers on lazy initialization.
 const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+/// Non-PII sentinel actor and target identifier recorded in `audit_logs` when a login
+/// attempt targets an unknown username (never logs raw unknown usernames, passwords, or cookies).
+pub const UNKNOWN_LOGIN_ACTOR_ID: &str = "usr_unknown";
+
 static DUMMY_VERIFY_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Returns how many times the unknown-username dummy Argon2id verification path executed.
@@ -80,6 +84,16 @@ pub(super) async fn login_handler(
             )
             .await;
             DUMMY_VERIFY_COUNT.fetch_add(1, Ordering::Relaxed);
+            let req_id = request_id_from_headers(&headers)?;
+            state
+                .store()
+                .append_audit_log(
+                    UNKNOWN_LOGIN_ACTOR_ID,
+                    "auth:login_failed",
+                    UNKNOWN_LOGIN_ACTOR_ID,
+                    &req_id,
+                )
+                .await?;
             return Err(CmsError::Unauthorized);
         }
     };
@@ -87,10 +101,10 @@ pub(super) async fn login_handler(
     let stored_hash = StoredHashInput::Owned(Zeroizing::new(user.password_hash().to_string()));
     if !verify_password_offloaded(state.password_verify_semaphore(), password, stored_hash).await? {
         let req_id = request_id_from_headers(&headers)?;
-        let _ = state
+        state
             .store()
             .append_audit_log(user.id(), "auth:login_failed", user.id(), &req_id)
-            .await;
+            .await?;
         return Err(CmsError::Unauthorized);
     }
 
