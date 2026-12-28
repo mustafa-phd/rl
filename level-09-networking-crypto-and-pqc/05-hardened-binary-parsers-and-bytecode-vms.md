@@ -30,10 +30,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تضمن `raw.get(..64)?` توفر `64` بايتًا كاملةً قبل أي فهرسة، فتعيد `None` بأمان على `&elf[..16]` دون أن تُسقِط البرنامج.
-2. يتحقّق الشرط من الختم `\x7fELF`، والفئة `EI_CLASS=2` (`64-bit`)، والترتيب `EI_DATA=1` (`Little-Endian`)، والإصدار `EI_VERSION=1`، وكذلك حقل نسخة الترويسة `e_version == 1` عند الإزاحة `20..24`.
-3. نقرأ حقل المعمارية `e_machine` من الإزاحة `18..20` (`0x3E` لـ `x86_64`) بصفر نسخ وبدون `unsafe`.
+**لماذا نفحص `raw.get(..64)?` قبل أي قراءة؟** يضمن ذلك توفر الترويسة كاملةً ويعيد `None` بأمان على `&elf[..16]`، ثم يتحقّق من `\x7fELF` و`EI_CLASS=2` و`EI_DATA=1` و`EI_VERSION=1` و`e_version == 1` قبل قراءة `e_machine` (`0x3E` لـ `x86_64`) بصفر نسخ وبدون `unsafe`.
 
 ---
 
@@ -83,10 +80,7 @@ println!("phdr_rx_ok={}", phdr_wx_and_nx_ok(&load_rx));
 // phdr_rx_ok=true
 ```
 
-**شرح خطوةً بخطوة:**
-1. نقرأ حقلي `p_type` (`0..4`) و `p_flags` (`4..8`) من مدخل `Elf64_Phdr` (`56` بايتًا) عبر `u32::from_le_bytes` تحت `#![forbid(unsafe_code)]`.
-2. لأي شريحة تحميل `PT_LOAD` (`1`) نرفض الجمع بين الكتابة والتنفيذ (`(p_flags & 0x3) == 0x3`) لفرض سياسة `W^X`.
-3. لمدخل المكدس `PT_GNU_STACK` (`0x6474_E551`) نتحقّق من غياب بتّ التنفيذ (`PF_X = 0x1`) لضمان مكدس غير قابل للتنفيذ (`NX`).
+**كيف يفرض هذا الفحص سياستَي `W^X` و`NX`؟** لأي شريحة `PT_LOAD` (`1`) نرفض الجمع بين الكتابة والتنفيذ (`(p_flags & 0x3) == 0x3`)، وللمكدس `PT_GNU_STACK` (`0x6474_E551`) نتحقّق من غياب بتّ التنفيذ `PF_X = 0x1` تحت `#![forbid(unsafe_code)]`.
 
 ---
 
@@ -114,10 +108,7 @@ assert_eq!(slice_phdrs(&img, 64, 56, 2).map(<[u8]>::len), Some(112));
 assert!([(64, 64), (u64::MAX, 56)].iter().all(|&(o, s)| slice_phdrs(&img, o, s, 2).is_none()));
 ```
 
-**شرح خطوةً بخطوة:**
-1. نرفض فورًا تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو أي حجم مدخل لا يساوي `56` بايتًا بالضبط (`desc_size != 56`)، وهو حجم بنية `Elf64_Phdr` القياسية.
-2. نحسب طول الجدول ونهايته بـ `checked_mul` و `checked_add`، ثم نحول إلى `usize` عبر `usize::try_from` بدل `as usize`.
-3. نقتطع الشريحة بأمان عبر `raw.get(s..e)` فتعود `None` عند أي تجاوز دون `panic!` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
+**كيف يُمنع فيضان الحساب وتداخل الترويسة؟** نرفض تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو `desc_size != 56`، ثم نحسب النهاية بـ `checked_mul`/`checked_add` و`usize::try_from` قبل `raw.get(s..e)` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
 
 ### خطأ قريب (Near-Miss): الفهرسة المباشرة بـ `u64` بدل `usize::try_from`
 
@@ -168,10 +159,7 @@ assert_eq!(host_emit(CAP_EMIT, &mut out, &mut len, 42), Ok(()));
 println!("emitted={} len={len}", out[0]); // emitted=42 len=1
 ```
 
-**شرح خطوةً بخطوة:**
-1. يتحقّق `host_emit` أولًا من وجود بتّ الصلاحية `CAP_EMIT` داخل قناع `caps`، فيرفض أي استدعاء غير مصرّح به فورًا.
-2. يكتب القيمة داخل مصفوفة ثابتة على المكدس (`[i64; 2]`) عبر `get_mut(*len)` بلا تخصيص كومة وبلا `panic!` عند امتلاء المخزن.
-3. نضمن بذلك سدَّي الصلاحيات والمخرجات محدودة السقف معًا قبل الانتقال لخطوة التنفيذ الحسابية التالية.
+**لماذا نفحص `CAP_EMIT` قبل لمس المخزن؟** يتحقّق `host_emit` من الصلاحية أولًا ثم يكتب داخل `[i64; 2]` عبر `get_mut(*len)` بلا تخصيص كومة وبلا `panic!` عند الامتلاء، فيجمع بين سدّ الصلاحيات وسدّ المخرجات المحدودة.
 
 ---
 
@@ -197,10 +185,7 @@ pub fn checked_vm_div(fuel: &mut u32, a: i64, b: i64) -> Result<i64, ArithErr> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يخصم `fuel.checked_sub(1)` وحدة وقود قبل أي عملية ويعيد `OutOfFuel` عند النفاد.
-2. يفصل فحص `b == 0` حالة القسمة على صفر (`DivisionByZero`) عن حالة فيضان `i64::MIN / -1` التي يعيد فيها `checked_div` القيمة `None` (`IntOverflow`).
-3. راجع التنفيذ الإنتاجي الكامل لـ `VerifiedProgram<'a>` و `run_vm` في [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)، والنموذج المبسّط `run_sandbox` في الملحق الاختياري أدناه.
+**لماذا نفصل `b == 0` عن `checked_div`؟** يخصم `fuel.checked_sub(1)` الوقود أولًا، ثم يفصل `b == 0` (`DivisionByZero`) عن فيضان `i64::MIN / -1` (`IntOverflow`) الذي يُعيد فيه `checked_div` القيمة `None` (راجع `VerifiedProgram<'a>` و`run_vm` في [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)).
 
 - **تطبيق عملي قابل للتشغيل:** استعرض محلّل `ELF64` وآلة الشيفرة الوسيطة في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **أهداف الاختبار العشوائي (`level-09-fuzz`):** راجع [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و [`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs) و [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
@@ -272,9 +257,7 @@ println!("PT_LOAD W^X & bounds check ok");
 // PT_LOAD W^X & bounds check ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `check_pt_load` نهاية الشريحة عبر `off.checked_add(fsz)` وتحوّلها بـ `usize::try_from` لرفض أي فيضان عددي فورًا بـ `false`.
-2. تتحقّق الدالة من سياسة `W^X` (`(flags & 0x3) != 0x3`) ومن `fsz <= msz` وبقاء النهاية ضمن `file_len`، فتقبل `5` وترفض `7` وفيضان `u64::MAX`.
+**لماذا تفشل حالة `u64::MAX` فورًا؟** تحسب `check_pt_load` النهاية عبر `off.checked_add(fsz)` و`usize::try_from` لمنع الالتفاف، وتفرض `W^X` (`(flags & 0x3) != 0x3`) و`fsz <= msz` وبقاء النهاية ضمن `file_len`.
 
 </details>
 
@@ -284,205 +267,162 @@ println!("PT_LOAD W^X & bounds check ok");
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الخمس (`Halt`/`Push`/`Jmp`/`Emit`/`Jnz`)، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
 
-### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) ومحلّل التعليمات الموحَّد
+### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`)، المحلّل الموحَّد، وحلقة `run_sandbox`
 
-يتحقّق هذا المدقّق من كل تعليمة في الشيفرة الوسيطة قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]`) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا:
+يتحقّق هذا المدقّق من كل تعليمة في الشيفرة الوسيطة قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]` لتغطية حتى `256` بايتًا) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode_instruction`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
 
-لتبسيط العرض ضمن مقاطع مركَّزة، نقسّم فكّ الترميز إلى خطوتين: نبدأ بالدالة `decode_basic` وتعداد `BasicInstr` لقراءة التعليمات الأساسية غير القافزة (`Halt` و`Push` و`Emit`) والتحقّق من بايت المعامل وحساب المؤشّر التالي:
+ولا تقبل حلقة التنفيذ `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`program: &VerifiedProgram<'_>`** الناتج حصريًا عن `verify_program`، وتفحص صلاحية `CAP_EMIT` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية.
 
-```rust,lib
-pub enum BasicInstr {
+*(التنفيذ المرجعي الكامل متاح في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)).*
+
+```rust
+const MAX_CODE_LEN: usize = 256;
+const CAP_EMIT: u32 = 1 << 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecodedInstr {
     Halt,
-    Push,
-    Emit,
-}
-pub fn decode_basic(code: &[u8], ip: usize) -> Option<(BasicInstr, usize)> {
-    let (ins, w) = match *code.get(ip)? {
-        0 => (BasicInstr::Halt, 1),
-        1 => (code.get(ip.checked_add(1)?).map(|_| BasicInstr::Push)?, 2),
-        9 => (BasicInstr::Emit, 1),
-        _ => return None,
-    };
-    Some((ins, ip.checked_add(w)?))
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تقرأ `decode_basic` رمز العملية عند `ip` للتعليمات الأساسية (`Halt` (`0`)، `Push` (`1`)، و`Emit` (`9`)) وتتحقّق من وجود بايت المعامل لـ `Push` قبل إعادة `(BasicInstr, next_ip)`.
-2. أي رمز عملية غير معروف يُرفَض فورًا بإرجاع `None` بدل تمرير تعليمات غير مصادَق عليها.
-
-أما تعليمات القفز الشرطي وغير الشرطي (`Jmp` و`Jnz`) فتستخرج عنوان الهدف المفحوص بـ `checked_add(1)` عبر `decode_jump`:
-
-```rust,lib
-pub enum JumpInstr {
+    Push(u8),
     Jmp(u8),
+    Emit,
     Jnz(u8),
 }
-pub fn decode_jump(code: &[u8], ip: usize) -> Option<(JumpInstr, usize)> {
-    let target = *code.get(ip.checked_add(1)?)?;
-    let ins = match *code.get(ip)? {
-        6 => JumpInstr::Jmp(target),
-        11 => JumpInstr::Jnz(target),
-        _ => return None,
-    };
-    Some((ins, ip.checked_add(2)?))
-}
-```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `decode_jump` وجود بايت هدف القفز `target` عند `ip + 1` قبل مطابقة `Jmp` (`6`) أو `Jnz` (`11`) وإرجاع المؤشّر التالي `ip + 2`.
-2. مشاركة قواعد فكّ الترميز نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
-
-قبل بناء المدقّق السكوني، نعرّف الدالة المساعدة `op_width` التي تحدّد عرض كل رمز عملية مسموح بالبايت (`1` أو `2`) وترفض أي رمز مجهول بإرجاع `None`:
-
-```rust,lib
-pub fn op_width(op: u8) -> Option<usize> {
-    match op {
-        0 | 9 => Some(1),
-        1 | 6 | 11 => Some(2),
+fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize)> {
+    let opcode = *code.get(ip)?;
+    match opcode {
+        0 => Some((DecodedInstr::Halt, ip.checked_add(1)?)),
+        1 => {
+            let immediate = *code.get(ip.checked_add(1)?)?;
+            Some((DecodedInstr::Push(immediate), ip.checked_add(2)?))
+        }
+        6 => {
+            let target = *code.get(ip.checked_add(1)?)?;
+            Some((DecodedInstr::Jmp(target), ip.checked_add(2)?))
+        }
+        9 => Some((DecodedInstr::Emit, ip.checked_add(1)?)),
+        11 => {
+            let target = *code.get(ip.checked_add(1)?)?;
+            Some((DecodedInstr::Jnz(target), ip.checked_add(2)?))
+        }
         _ => None,
     }
 }
-```
 
-**شرح خطوةً بخطوة:**
-1. تعيد `op_width` عرض كل تعليمة مسموحة بالبايت (`1` لـ `Halt`/`Emit` و`2` لـ `Push`/`Jmp`/`Jnz`).
-2. ترفض أي رمز عملية مجهول بـ `None` قبل حساب أهداف القفز.
+struct VerifiedProgram<'a>(&'a [u8]);
 
-بعدها نمرّر `op_width` إلى `verify_program` لبناء برهان التحقق السكوني `VerifiedProgram<'a>` عبر خريطتَي البتّات `valid` و`targets` (`u128`) على المكدس لرفض أي قفز إلى منتصف تعليمة:
-
-```rust,lib
-pub struct VerifiedProgram<'a>(#[allow(dead_code)] &'a [u8]);
-pub fn verify_program(code: &[u8], width: fn(u8) -> Option<usize>) -> Option<VerifiedProgram<'_>> {
-    let mut valid = 0u128;
-    let mut targets = 0u128;
-    let mut ip = 0usize;
-    while let Some(&op) = code.get(ip) {
-        valid |= 1u128.checked_shl(u32::try_from(ip).ok()?)?;
-        let w = width(op)?;
-        if op == 6 || op == 11 {
-            targets |= 1u128.checked_shl(u32::from(*code.get(ip.checked_add(1)?)?))?;
-        }
-        ip = ip.checked_add(w).filter(|&n| n <= code.len())?;
+fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
+    if code.len() > MAX_CODE_LEN {
+        return None;
     }
-    (code.len() <= 128 && (targets & !valid) == 0).then_some(VerifiedProgram(code))
+    let mut valid_starts = [0u64; 4];
+    let mut jump_targets = [0u64; 4];
+    let mut ip = 0usize;
+
+    while ip < code.len() {
+        valid_starts[ip / 64] |= 1u64 << (ip % 64);
+        let (instr, next_ip) = decode_instruction(code, ip)?;
+        if let DecodedInstr::Jmp(target) | DecodedInstr::Jnz(target) = instr {
+            let target_idx = usize::from(target);
+            if target_idx >= code.len() {
+                return None;
+            }
+            jump_targets[target_idx / 64] |= 1u64 << (target_idx % 64);
+        }
+        ip = next_ip;
+    }
+
+    let all_targets_valid = (0..4).all(|word| (jump_targets[word] & !valid_starts[word]) == 0);
+    all_targets_valid.then_some(VerifiedProgram(code))
 }
-```
 
-**شرح خطوةً بخطوة:**
-1. تمسح `verify_program` الشيفرة بأكملها وتعلّم حدود التعليمات في `valid` وأهداف القفز (`Jmp`/`Jnz`) في `targets` على المكدس بصفر تخصيص كومة وبقراءة مفحوصة عبر `code.get` و`checked_add`.
-2. يتحقّق الشرط `(targets & !valid) == 0` من أن كل هدف قفز يطابق بداية تعليمة فعلية، فيُرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` ويمنع تهريب `Emit` (`9`).
-
-للاطلاع على التنفيذ الكامل لـ `VerifiedProgram<'a>` بخريطتَي `[u64; 4]`، راجع [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).
-
-### 2. حلقة `run_sandbox` المقيَّدة بنوع `&VerifiedProgram<'_>` والمحلّل الموحَّد
-
-لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل شيفرة وسيطة لم تمرّ بالمدقّق السكوني. نعرّف أولًا مكدس الآلة الثابت `VmStack` على المكدس بصفر تخصيص كومة:
-
-```rust,lib
-pub struct VmStack {
+struct VmStack {
     slots: [i64; 4],
     sp: usize,
 }
+
 impl VmStack {
-    pub fn push(&mut self, v: i64) -> Result<(), &'static str> {
-        *self.slots.get_mut(self.sp).ok_or("overflow")? = v;
+    fn new() -> Self {
+        Self { slots: [0; 4], sp: 0 }
+    }
+
+    fn push(&mut self, value: i64) -> Result<(), &'static str> {
+        *self.slots.get_mut(self.sp).ok_or("stack overflow")? = value;
         self.sp += 1;
         Ok(())
     }
-    pub fn pop(&mut self) -> Result<i64, &'static str> {
-        self.sp = self.sp.checked_sub(1).ok_or("underflow")?;
-        self.slots.get(self.sp).copied().ok_or("underflow")
+
+    fn pop(&mut self) -> Result<i64, &'static str> {
+        self.sp = self.sp.checked_sub(1).ok_or("stack underflow")?;
+        self.slots.get(self.sp).copied().ok_or("stack underflow")
     }
 }
-```
 
-**شرح خطوةً بخطوة:**
-1. يقيّد `VmStack` سعة المكدس بمصفوفة ثابتة `[i64; 4]` على المكدس دون أي نمو كومة غير محدود.
-2. يعيد `push` و`pop` الأخطاء المهيكلة `"overflow"` و`"underflow"` بدل أي `panic!`.
+fn run_sandbox(
+    program: &VerifiedProgram<'_>,
+    fuel: u32,
+    capabilities: u32,
+) -> Result<(i64, usize), &'static str> {
+    let mut stack = VmStack::new();
+    let mut ip = 0usize;
+    let mut emitted_count = 0usize;
 
-بعد تعريف `VmStack`، نكتب أولًا دالة خطوة التنفيذ `step_vm` التي تنفّذ تعليمات الدفع والقفز (`Push`، `Jmp`، و`Jnz`) فوق المكدس الثابت دون تخصيص كومة:
-
-```rust
-fn step_vm(op: u8, arg: u8, s: &mut [i64; 4],
-    sp: &mut usize, pc: &mut usize) -> Result<(), &'static str> {
-    if op == 1 {
-        *s.get_mut(*sp).ok_or("overflow")? = i64::from(arg);
-        Ok(*sp += 1)
-    } else if op == 6 {
-        Ok(*pc = usize::from(arg))
-    } else if op == 11 {
-        *sp = sp.checked_sub(1).ok_or("underflow")?;
-        if s.get(*sp).copied().ok_or("underflow")? != 0 {
-            *pc = usize::from(arg);
+    for _ in 0..fuel {
+        let Some((instr, next_ip)) = decode_instruction(program.0, ip) else {
+            return Err("missing halt instruction");
+        };
+        match instr {
+            DecodedInstr::Halt => return Ok((stack.pop()?, emitted_count)),
+            DecodedInstr::Push(immediate) => {
+                stack.push(i64::from(immediate))?;
+                ip = next_ip;
+            }
+            DecodedInstr::Jmp(target) => {
+                ip = usize::from(target);
+            }
+            DecodedInstr::Jnz(target) => {
+                ip = if stack.pop()? != 0 {
+                    usize::from(target)
+                } else {
+                    next_ip
+                };
+            }
+            DecodedInstr::Emit => {
+                if (capabilities & CAP_EMIT) == 0 {
+                    return Err("capability denied");
+                }
+                let _value = stack.pop()?;
+                emitted_count += 1;
+                ip = next_ip;
+            }
         }
-        Ok(())
-    } else {
-        Err("bad-op")
     }
+
+    Err("out of fuel")
 }
-let mut s = [0; 4];
-let [mut sp, mut pc] = [0, 0];
-assert!(step_vm(1, 7, &mut s, &mut sp, &mut pc).is_ok());
-assert_eq!(s[0], 7);
-assert_eq!(sp, 1);
+
+// رفض القفز إلى منتصف معامل Push (الفهرس 3 داخل معامل التعليمة عند 2)
+assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());
+
+// برنامج صالح: Push(42), Push(7), Emit, Halt
+let Some(program) = verify_program(&[1, 42, 1, 7, 9, 0]) else {
+    return;
+};
+assert_eq!(run_sandbox(&program, 16, CAP_EMIT), Ok((42, 1)));
+assert_eq!(run_sandbox(&program, 16, 0), Err("capability denied"));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تنفّذ `step_vm` تعليمات الدفع `Push` (`1`) والقفز المباشر `Jmp` (`6`) والقفز الشرطي `Jnz` (`11`).
-2. تستخدم `get`/`get_mut` و`checked_sub` لإرجاع `"overflow"` أو `"underflow"` أو `"bad-op"` بصفر `panic!`.
+**لماذا يغلق هذا التصميم الموحَّد ثغرات تهريب التعليمات وتجاوز الصلاحيات؟**
+- **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `verify_program` و`run_sandbox` البايتات بالمحلّل نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
+- **خريطتا `[u64; 4]` بصفر تخصيص كومة:** تسجّل `verify_program` بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`).
+- **فحص الصلاحية قبل تعديل المكدس:** عند `DecodedInstr::Emit`، تفحص `run_sandbox` القناع `(capabilities & CAP_EMIT) == 0` **قبل** `stack.pop()?`، فتُرفض التعليمة فورًا بـ `"capability denied"` دون تعديل المكدس أو استهلاك قيمته. وتفرض الحلقة سقف `fuel` وتعيد `"missing halt instruction"` إذا انتهت الشيفرة دون `Halt`.
 
-ولتعليمتَي التوقّف `Halt` (`0`) والإخراج `Emit` (`9`)، تفحص `step_emit` صلاحية `caps & 1 != 0` وتقبل القيم السالبة دون إسقاطها صمتًا:
-
-```rust
-fn step_emit(op: u8, s: &mut [i64; 4], sp: &mut usize,
-    emitted: &mut usize, caps: u32) -> Result<Option<i64>, &'static str> {
-    *sp = sp.checked_sub(1).ok_or("underflow")?;
-    let val = s.get(*sp).copied().ok_or("underflow")?;
-    match op {
-        0 => Ok(Some(val)),
-        9 if caps & 1 != 0 => {
-            *emitted += 1;
-            Ok(None)
-        }
-        9 => Err("cap-denied"),
-        _ => Err("bad-op"),
-    }
-}
-assert_eq!(step_emit(9, &mut [-5, 0, 0, 0], &mut 1, &mut 0, 1), Ok(None));
-```
-
-**شرح خطوةً بخطوة:**
-1. تفحص `step_emit` صلاحية `Emit` (`caps & 1 != 0`) وتقبل القيم السالبة (مثل `-5`) دون إسقاطها صمتًا.
-2. تستخدم `get` و`checked_sub` لإرجاع `"underflow"` أو `"cap-denied"` أو `"bad-op"` بصفر `panic!`.
-
-وفوق الإثبات المختوم `&VerifiedProgram<'_>` الناتج من `verify_program`، تقود `run_sandbox` حلقة التنفيذ بمكدس ثابت تحت سقف الوقود (`fuel`) (التنفيذ الكامل في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)):
-
-```rust
-struct VerifiedProgram<'a>(&'a [u8]);
-fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
-    (code.len() <= 128 && code.get(0) == Some(&0)).then_some(VerifiedProgram(code))
-}
-type Step = fn(&[u8], &mut [i64; 4], &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
-fn run_sandbox(p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step)
-    -> Result<(i64, usize), &'static str> {
-    let mut stk = [0i64; 4];
-    let mut st = (0usize, 0usize);
-    (0..fuel).find_map(|_| step(p.0, &mut stk, &mut st, caps).transpose())
-        .transpose()?.map(|v| (v, st.1)).ok_or("out-of-fuel")
-}
-let Some(prog) = verify_program(&[0]) else { return };
-let halt: Step = |code, _, _, _| Ok(code.first().map(|&b| i64::from(b)));
-assert_eq!(run_sandbox(&prog, 4, 1, halt), Ok((0, 0)));
-```
-
-**شرح خطوةً بخطوة:**
-1. لا تقبل `run_sandbox` سوى برهان `&VerifiedProgram<'_>` الناتج من `verify_program` وتخصّص مكدسًا ثابتًا `[0i64; 4]` لتنفيذ كل دورة عبر `step`؛ وفي الحزمة المرافقة تتحقّق `VerifiedProgram::verify` سكونيًا من طول البرنامج وفكّ الترميز وفتحات الذاكرة وأهداف القفز، بينما تُعيد `VerifiedProgram::execute` الخطأ `Err(VmError::MissingHalt)` وقت التشغيل إذا بلغ التنفيذ نهاية الشيفرة دون `OP_HALT`.
-2. تخصم الحلقة وحدة وقود في كل خطوة وتعيد `"out-of-fuel"` عند نفاد `fuel`؛ وفي [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
+وفي الحزمة المرافقة [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`)، تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 
 ```rust
 // [خارجي: يتطلب level-09-crypto-pqc]
 use level_09_crypto_pqc::binary_vm::{CAP_EMIT, VerifiedProgram, VmError};
+
 pub fn run_verified_demo() -> Result<(i64, usize), VmError> {
     let prog = VerifiedProgram::verify(&[1, 42, 1, 7, 9, 0])?;
     let (top, out) = prog.execute(50, CAP_EMIT)?;
@@ -490,11 +430,9 @@ pub fn run_verified_demo() -> Result<(i64, usize), VmError> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تمرّ الشيفرة `[1, 42, 1, 7, 9, 0]` عبر المدقّق السكوني الحقيقي `VerifiedProgram::verify` قبل أي تنفيذ.
-2. تشغّل `prog.execute(50, CAP_EMIT)` الآلة بسقف `50` وحدة وقود وصلاحية `CAP_EMIT` وتعيد `(42, 1)` بأمان.
+تمرّ الشيفرة `[1, 42, 1, 7, 9, 0]` عبر المدقّق السكوني الحقيقي `VerifiedProgram::verify` قبل أي تنفيذ، ثم تشغّل `prog.execute(50, CAP_EMIT)` الآلة بسقف `50` وحدة وقود وصلاحية `CAP_EMIT` وتعيد `(42, 1)` بأمان.
 
-### 3. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
+### 2. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
 
 يقرأ المحلّل التالي ترويسة `ELF64` وجدول `Program Headers` بأسلوب صفري النسخ تحت `#![forbid(unsafe_code)]`.
 يتحقّق أولًا من `e_version == 1` ومن عدم تداخل الجدول مع الترويسة (`phoff >= 64`) وحجم المدخل `56` بايتًا بحسابات مفحوصة `checked_mul` و `checked_add`:
@@ -512,9 +450,7 @@ pub fn validate_elf64_header(raw: &[u8]) -> Option<(u64, u16, u16)> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقّق `validate_elf64_header` من الختم السحري و`e_version == 1` و`e_ehsize == 64` عبر الإغلاقات المساعدة `u16_le` و`u32_le` و`u64_le` بـ `first_chunk().copied()` دون فهرسة مباشرة.
-2. تعيد الثلاثية `(off, esz, num)` لتمريرها إلى `locate_phdr_table` لحساب شريحة الجدول:
+**لماذا نقرأ الحقول عبر `first_chunk().copied()`؟** تتجنّب `validate_elf64_header` الفهرسة المباشرة وتتحقّق من الختم السحري و`e_version == 1` و`e_ehsize == 64` قبل تمرير الثلاثية `(off, esz, num)` إلى `locate_phdr_table`:
 
 ```rust,lib
 pub fn locate_phdr_table(raw: &[u8], off: u64, esz: u16, num: u16) -> Option<&[u8]> {
@@ -529,9 +465,7 @@ pub fn locate_phdr_table(raw: &[u8], off: u64, esz: u16, num: u16) -> Option<&[u
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعيد `locate_phdr_table` شريحةً فارغةً `Some(&[])` عند `num == 0` لملفات `ET_REL` دون جدول ترويسات برنامج.
-2. عند `num > 0`، ترفض الدالة تداخل `off < 64` أو `esz != 56` وتحسب نهاية الجدول عبر `checked_mul`/`checked_add` لتقتطع الشريحة بصفر نسخ.
+**كيف تعالج `locate_phdr_table` ملفات `ET_REL` والفيضان معًا؟** تعيد `Some(&[])` بأمان عند `num == 0`، وترفض عند `num > 0` أي تداخل (`off < 64`) أو حجم مدخل خاطئ (`esz != 56`) مع حساب النهاية عبر `checked_mul`/`checked_add`.
 
 بعد استخراج شريحة جدول `Program Headers`، نفحص لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` وبقاء الشريحة ضمن حدود الملف دون أي `.unwrap()`:
 
@@ -556,9 +490,7 @@ pub fn summarize_pt_load(table: &[u8], len: usize) -> Option<(usize, u64)> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقرأ `u32_le` و`u64_le` الأعداد عبر `first_chunk()` وتعيدان `Option` بلا `.unwrap()`، وتمرّ `summarize_pt_load` على كل مدخل بطول `56` بايتًا عبر `chunks_exact(56)` متخطّيةً الشرائح غير `PT_LOAD`.
-2. تفرض لكل شريحة `PT_LOAD` سياسة `W^X` (`(fl & 0x3) != 0x3`) وشرط `fsz <= msz`، وتتحقّق من بقاء نهاية الشريحة ضمن حدود الملف عبر `off.checked_add(fsz)` المحوَّل بـ `usize::try_from` ومقارنته مع `len`، ثم تراكم الحجم الإجمالي `total` بجمع مفحوص عبر `checked_add`.
+**كيف تجمع `summarize_pt_load` كل شروط السلامة في مرور واحد؟** تفحص عبر `chunks_exact(56)` وبلا `.unwrap()` كل شريحة `PT_LOAD` لفرض `W^X` (`(fl & 0x3) != 0x3`) و`fsz <= msz` وبقاء `off.checked_add(fsz)` ضمن حدود الملف، ثم تراكم `total` بـ `checked_add`.
 
 يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ووحداته في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
 1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.

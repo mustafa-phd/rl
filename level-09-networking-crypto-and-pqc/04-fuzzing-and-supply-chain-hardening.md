@@ -30,10 +30,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقرأ `split_first()?` بايت الوسم `tag` ثم بايت الطول `len`، وتعيد `None` فورًا على المدخلات الفارغة أو المبتورة.
-2. تتحقّق `split_at_checked(usize::from(len))?` من توفر البايتات المطلوبة قبل اقتطاع الحمولة بلا نسخ وبلا `panic!`.
-3. اختبرنا أربع عينات متباينة — فارغة، بطول مبالغ فيه `200`، صفرية، وصالحة — بنجاح وصفر انهيارات.
+**لماذا لا ينهار المحلّل على المدخلات العشوائية؟** تعيد `split_first()?` و`split_at_checked(usize::from(len))?` القيمة `None` فورًا على المدخلات الفارغة أو المبتورة أو ذات الطول المبالغ فيه (`200`) بلا نسخ وبلا `panic!`.
 
 ---
 
@@ -61,10 +58,7 @@ fuzz_target!(|data: &[u8]| {
 });
 ```
 
-**شرح خطوةً بخطوة:**
-1. تلغي `#![no_main]` دالة `main` القياسية لأن `libFuzzer` يوفّر نقطة الدخول الخاصة به.
-2. يمرّر الماكرو `fuzz_target!` كل عينة مولَّدة إلى محلّلك `parse_tlv_fast(data)`.
-3. أي انهيار أو استنزاف ذاكرة يُحفظ تلقائيًا تحت `fuzz/artifacts/` لتقليصه بـ `tmin` وتحويله لاختبار `#[test]`.
+**كيف يلتقط `libFuzzer` الأعطال ويحفظها؟** تلغي `#![no_main]` نقطة الدخول القياسية ليديرها `libFuzzer` ويمرّر كل عينة عبر `fuzz_target!` إلى `parse_tlv_fast`، فيُحفظ أي انهيار تلقائيًا تحت `fuzz/artifacts/` لتقليصه بـ `tmin` وتحويله لاختبار `#[test]`.
 
 ---
 
@@ -92,10 +86,7 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يربط `impl<'a> Arbitrary<'a>` الشريحة `payload: &'a [u8]` بمخزن `Unstructured<'a>` المملوك لـ libFuzzer بصفر تخصيص كومة (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
-2. يُصفّي القناع `& 0x0F` الأعلام المحجوزة حتى يصل الفاحص إلى المنطق العميق بدل الرفض المبكر.
-3. يقيّد `u.len().min(1024)` الطول بالبايتات المتبقية فعلًا، وأعدنا تسمية `arbitrary::Result` إلى `ArbResult` كي لا تحجب `std::result::Result`.
+**لماذا يُصفّي القناع `& 0x0F` الأعلام أثناء التوليد؟** حتى يصل الفاحص إلى المنطق العميق بدل الرفض المبكر؛ ويربط `Arbitrary<'a>` الشريحة بمخزن `Unstructured<'a>` بصفر تخصيص مع تقييد الطول بـ `u.len().min(1024)` (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
 
 ---
 
@@ -123,10 +114,9 @@ println!("differential oracle matched 5 boundary samples");
 // differential oracle matched 5 boundary samples
 ```
 
-**شرح خطوةً بخطوة:**
-1. يعمل `parse_tlv_fast` بأسلوب صفري النسخ (`&[u8]`)، بينما يعمل `parse_tlv_oracle` كمرجع بسيط بحساب `2usize.checked_add(...)` يمنع الالتفاف الصامت في `--release`.
-2. نطابق النتيجتين عبر `assert_eq!` على العينات الحدودية (وعلى ملايين العينات في libFuzzer، راجع [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs)).
-3. عند توسيع المحلّل لتيار متعدد السجلات، افحص سقف `MAX_TLV_RECORDS` **قبل** قراءة السجل التالي لمنع استنزاف الذاكرة.
+**كيف يكشف الاختبار التفاضلي الأخطاء المنطقية الصامتة؟** نقارن `parse_tlv_fast` صفري النسخ بالمرجع البسيط `parse_tlv_oracle` المحمي بـ `2usize.checked_add(...)` عبر `assert_eq!`، مع فحص `MAX_TLV_RECORDS` قبل قراءة كل سجل جديد.
+
+تجد تطبيقًا تفاضليًا مماثلًا على ملايين العينات في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs).
 
 | المعيار | بايتات خام (`\|data: &[u8]\|`) | واعٍ بالبنية (`Arbitrary`) | تفاضلي (`Differential`) |
 | --- | --- | --- | --- |
@@ -170,10 +160,7 @@ cargo vet
 cargo build --release --locked
 ```
 
-**شرح خطوةً بخطوة:**
-1. يفحص `cargo audit` ملف `Cargo.lock` مقابل قاعدة `RustSec` لاكتشاف الثغرات المعروفة (`CVE`) والحزم المسحوبة.
-2. يفرض `cargo deny check` سياسات `deny.toml` الأربع: منع الحزم المسحوبة، وحظر التراخيص غير المسموحة والمصادر المجهولة.
-3. يشترط `cargo vet` تغطية كل تبعية ثالثة في `Cargo.lock` بسجلّ تدقيق بشري في `supply-chain/audits.toml` (أو استيراد موثوق عبر `config.toml`)، ثم يجمّد `cargo build --release --locked` شجرة التبعيات بالضبط كما في `Cargo.lock`.
+**لماذا نجمع الأدوات الأربع في خطّ `CI` واحد؟** يكشف `cargo audit` ثغرات `RustSec`، ويفرض `cargo deny check` سياسات التراخيص والمصادر، ويشترط `cargo vet` تدقيقًا بشريًا لكل تبعية في `supply-chain/audits.toml`، ثم يجمّد `--locked` شجرة `Cargo.lock` تمامًا.
 
 ### خطأ قريب (Near-Miss): استحالة تجاوز `#![forbid(unsafe_code)]`
 
@@ -191,9 +178,7 @@ fn bypass() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقفل السمة `#![forbid(unsafe_code)]` جذر الحزمة نهائيًا، فتفشل محاولة الدالة `bypass` استخدام `#[allow(unsafe_code)]` لقراءة المؤشّر `p` (المشير إلى `x`) داخل `_v` بخطأ الترجمة `E0453` لأن `forbid` لا يقبل التجاوز.
-2. تذكّر أن هذه السمة تحكم **جذر الحزمة الحالي فقط** (`src/lib.rs` أو `src/main.rs`) ولا تمنع التبعيات الخارجية من `unsafe`.
+**لماذا يفشل `#[allow(unsafe_code)]` هنا؟** تقفل `#![forbid(unsafe_code)]` جذر الحزمة نهائيًا بلا استثناء فتنتج `E0453`؛ وتذكّر أن هذا القفل يحكم جذر الحزمة الحالية فقط ولا يمنع التبعيات الخارجية من `unsafe`.
 
 لا تمتد السمة تلقائيًا إلى الأهداف المستقلة التي يبنيها Cargo كجذور حزم منفصلة مثل `examples/*.rs` و `benches/*.rs` و `build.rs`؛ لذا نضع `#![forbid(unsafe_code)]` صراحةً في كل هدف آمن (باستثناء أهداف واجهة استدعاء الدوال الأجنبية (`FFI`) المدقّقة مثل `c_ffi_boundary.rs`) وندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
 
@@ -255,9 +240,7 @@ println!("hardened frame parser + fuzz regressions ok");
 // hardened frame parser + fuzz regressions ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقتطع `parse_frame_safe` بايتَي الطول بـ `split_at_checked(2)?` وتقرأ `len` ثم ترفض أي طول يتجاوز السقف `1024` بايتًا بإرجاع `None`.
-2. تقتطع الحمولة عبر `rest.split_at_checked(usize::from(len))?` فترفض العيّنات المبتورة أو المتضخمة بأمان وتقبل الإطار الصالح `[0x00, 0x02, 0xAA, 0xBB]` دون أي `panic!`.
+**لماذا لا تتسبّب العينات المبتورة أو المتضخمة في `panic!`؟** تقتطع `split_at_checked(2)?` الطول وترفض تجاوز السقف `1024`، ثم تتحقّق `rest.split_at_checked(usize::from(len))?` من اكتمال الحمولة قبل إرجاعها.
 
 </details>
 
@@ -286,10 +269,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 ```
 
-**شرح خطوةً بخطوة:**
-1. يرفض قسم `[advisories]` أي إصدار مسحوب (`yanked = "deny"`) من `crates.io` مع استمرار فحص نشرات `RustSec`، وقد أزلنا `version = 2` لأنه أُلغي في `cargo-deny 0.22+`.
-2. يقيّد `[licenses]` التراخيص المسموحة بقائمة بيضاء صريحة (`MIT` و `Apache-2.0` وغيرها)، بينما ينبّه `[bans]` لتكرار نسخ الحزمة نفسها (`multiple-versions = "warn"`) ويمنع الإصدارات غير المقيّدة (`wildcards = "deny"`).
-3. يغلق `[sources]` الباب أمام أي سجلّ حزم أو مستودع `Git` خارجي غير مدرَج صراحةً في السياسة (`unknown-registry` و `unknown-git`).
+**كيف تسدّ أقسام `deny.toml` الأربعة ثغرات التبعيات؟** يرفض `[advisories]` الحزم المسحوبة (`yanked = "deny"` دون `version = 2` الملغى في `cargo-deny 0.22+`)، ويقيّد `[licenses]` التراخيص بقائمة بيضاء، ويحظر `[bans]` الإصدارات غير المقيّدة (`wildcards = "deny"`)، ويغلق `[sources]` السجلات والمستودعات المجهولة.
 
 وتجمع الأوامر التالية دورة تشغيل وتقليص `cargo-fuzz` و `cargo-afl` وفحوصات `cargo-vet` وسلسلة التوريد والبناء القابل لإعادة الإنتاج:
 
@@ -316,11 +296,7 @@ RUSTFLAGS="\
 cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 ```
 
-**شرح خطوةً بخطوة:**
-1. تشغّل أوامر `cargo +nightly fuzz` الفحص الموجَّه بالتغطية مع قاموس البروتوكول (`-dict=`)، ثم تقلّص مجموعة العينات بـ `cmin` وتقلّص كل ملف عطل إلى أصغر مدخل بـ `tmin` لتحويله إلى اختبار تراجع دائم.
-2. تبني أوامر `cargo afl build` و `cargo afl fuzz` هدف `afl::fuzz!` وتشغّله على Rust المستقر (`rustc 1.100.1+`) باستخدام `Forkserver` والوضع المستمر دون اشتراط `nightly` (إلا إذا أضفت `-Z sanitizer=address`).
-3. يستعرض `cargo vet diff` فروق الشيفرة بين نسختين قبل تسجيل المراجعة في `supply-chain/audits.toml` (عبر `cargo vet certify`)، ثم تفرض أوامر `CI` فحص `cargo audit` و `cargo deny` و `cargo vet` متبوعةً بـ `cargo build --release --locked`.
-4. يزيل الخيار `--remap-path-prefix` مسارات جهاز البناء (`$HOME` و `$PWD` و `$CARGO_HOME`) مع تثبيت نسخة المترجم والهدف و `--locked` للحصول على بصمة `sha256sum` متطابقة عبر أجهزة البناء.
+**كيف تتكامل هذه الأوامر من التطوير إلى البناء القابل للاستنساخ؟** يقلّص `cmin`/`tmin` عينات `cargo +nightly fuzz` لاختبارات تراجع دائمة بينما يعمل `cargo afl` على Rust المستقر (`rustc 1.100.1+`). ثم تتحقّق بوابة `CI` من `audit`/`deny`/`vet` ويزيل `--remap-path-prefix` مسارات الجهاز للحصول على بصمة `sha256sum` متطابقة.
 
 | المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
 | --- | --- | --- |

@@ -32,9 +32,7 @@ fn main() {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يحفظ الثابت `ALLOWED` في `.rodata` الاستدعاءين المسموحين فقط (`Read` و`Write`).
-2. تتحقّق `ALLOWED.contains(...)` من كل طلب؛ فيمرّ `Read` (`true`) ويُرفض `Execve` (`false`) افتراضيًا.
+**لماذا نُبقي القائمة البيضاء ثابتة في `.rodata`؟** يثبّت الثابت `ALLOWED` الاستدعاءين المسموحين فقط (`Read` و`Write`) في الذاكرة المقروءة فقط، فتمرّر `ALLOWED.contains` القراءة وترفض `Execve` افتراضيًا.
 
 ---
 
@@ -76,9 +74,7 @@ println!("fd valid = {}", is_valid_fd(owned.as_fd()));
 // fd valid = true
 ```
 
-**شرح خطوة بخطوة:**
-1. يحوّل `.into()` الملف المفتوح إلى `OwnedFd` يملك الواصف حصريًا ويغلقه تلقائيًا عند خروجه من النطاق.
-2. تُنتج `owned.as_fd()` (من سمة `AsFd`) إعارة مؤقتة `BorrowedFd<'_>` لا تتجاوز عمر `owned`، فتفحصها `is_valid_fd` بأمان تام بلا `unsafe`.
+**لماذا نُعير `BorrowedFd<'_>` بدل تمرير `RawFd`؟** يمتلك `OwnedFd` الواصف حصريًا ويغلقه تلقائيًا عند الخروج من النطاق، وتُنتج `owned.as_fd()` إعارةً مقيّدة بعمره تفحصها `is_valid_fd` بلا `unsafe` ولا خطر `Use-After-Close`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -127,9 +123,7 @@ impl SandboxPolicy {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يحجز الثابت `WORKER_STRICT` القائمة البيضاء (`Read` و`Write` و`Exit`) داخل `.rodata` بصفر تخصيص كومة.
-2. تُعيد `check` النتيجة `Ok(())` للاستدعاءات المسموحة فقط، وترفض أي استدعاء آخر برسالة الحظر `EPERM / SIGSYS`.
+**كيف تفرض `WORKER_STRICT` سياسة المنع الافتراضي بصفر تخصيص؟** يُثبَّت الثابت `WORKER_STRICT` في `.rodata` بثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`)، فترفض `check` أي استدعاء خارجها برسالة الحظر `EPERM / SIGSYS`.
 
 ### ب) اختبار حظر `OpenAt` و`Execve` و`Socket` عبر `SandboxPolicy::WORKER_STRICT`
 
@@ -155,9 +149,7 @@ println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Sy
 // Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
 ```
 
-**شرح خطوة بخطوة:**
-1. يستدعي الاختبار `SandboxPolicy::WORKER_STRICT.check(...)` مباشرةً فيؤكّد السماح بـ `Read` وحظر `OpenAt` و`Socket` و`Execve`.
-2. يطبع البرنامج النتيجة النهائية مبينًا قبول القراءة ورفض التشغيل بـ `EPERM / SIGSYS`.
+**ماذا يثبت هذا الاختبار قبل تفعيل النواة؟** يؤكّد استدعاء `SandboxPolicy::WORKER_STRICT.check(...)` تمرير `Read` وحظر `OpenAt` و`Socket` و`Execve` برسالة `EPERM / SIGSYS`.
 
 ---
 
@@ -197,10 +189,7 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يبني `SeccompFilter::new` برنامج `cBPF` يقتل العملية افتراضيًا (`KillProcess`) ويسمح فقط بـ `0` و`1` و`231` على `x86_64`.
-2. في البرامج متعددة الخيوط (مثل Tokio)، استخدم `apply_filter_all_threads` لتمرير علم **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح عبر جميع الخيوط ذرّيًا.
-3. في ثنائيات الإنتاج تحتاج `glibc`/`std` استدعاءات إضافية (`brk`/`mmap`/`futex`/`rt_sigreturn`)؛ استخرجها بـ `strace -f` واختبرها بـ `SECCOMP_RET_LOG` قبل `KILL_PROCESS`.
+**لماذا نجمع `KillProcess` مع `TSYNC` واكتشاف `SECCOMP_RET_LOG`؟** يبني `SeccompFilter::new` برنامج `cBPF` يقتل العملية افتراضيًا ويسمح بـ `0` و`1` و`231` فقط على `x86_64`؛ وفي البيئات متعددة الخيوط (مثل Tokio) نستخدم `apply_filter_all_threads` لمزامنة المرشّح ذرّيًا بـ **`SECCOMP_FILTER_FLAG_TSYNC`** بعد استخراج استدعاءات `glibc`/`std` (`brk`/`mmap`/`futex`/`rt_sigreturn`) عبر `strace -f` و`SECCOMP_RET_LOG`.
 
 ---
 
@@ -230,9 +219,7 @@ fn announce_sandbox() -> Result<(), Errno> {
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. تعيد `retry_on_intr` المحاولة تلقائيًا عند وصول خطأ `EINTR` من النواة.
-2. تُقدّم `buf = &buf[n..]` الشريحة بمقدار البايتات المكتوبة فعلًا، وتقطع الحلقة بخطأ `Errno::IO` عند العودة بـ `0`.
+**لماذا لا تكفي كتابة `write` واحدة دون حلقة؟** تعيد `retry_on_intr` المحاولة عند انقطاع الإشارة (`EINTR`)، وتقدّم `buf = &buf[n..]` الشريحة بعد كل كتابة جزئية، بينما يقطع الإرجاع `0` الحلقة بخطأ `Errno::IO` لمنع الدوران اللانهائي.
 
 ---
 
@@ -279,9 +266,7 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يحدّد `handle_access(AccessFs::from_all(abi))` الحقوق الخاضعة للرقابة (`handled_access_fs`) ثم يضيف `add_rule` صلاحية القراءة فقط لمجلد `pub_dir`.
-2. يفرض `restrict_self()` القواعد بلا تراجع؛ وإذا أعاد `NotEnforced` نُوقف التشغيل صراحةً بدل المتابعة بلا عزل (بينما يقبل `PartiallyEnforced` التراجع التدريجي على أنوية أقدم).
+**لماذا نوقف التشغيل صراحةً عند `RulesetStatus::NotEnforced`؟** يحدّد `handle_access` الحقوق الخاضعة للرقابة ويسمح `add_rule` بالقراءة داخل `pub_dir` فقط، ثم يفرض `restrict_self()` العزل بلا تراجع؛ لذا يحوّل فحص `NotEnforced` غياب دعم النواة إلى خطأ صريح بدل متابعة التشغيل بلا عزل.
 
 ---
 
@@ -306,9 +291,7 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يفتح `open_ambient_dir` مقبض المجلد الجذري مرة واحدة فقط عند الإقلاع.
-2. يتحقّق `dir.open(rel_path)` داخل `VFS` في النواة أن المسار وجميع روابطه الرمزية تبقى داخل `dir`.
+**لماذا يغلق `cap-std::fs::Dir` سباق `TOCTOU` والروابط الرمزية؟** يُفتح المجلد الجذري مرةً واحدةً عند الإقلاع عبر `open_ambient_dir`، ثم يفرض `dir.open(rel_path)` داخل `VFS` في النواة بقاء كل مكوّن ورابط رمزي تحت ذلك الواصف.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
@@ -398,9 +381,7 @@ mod sandbox {
 assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستهلك `drop_privileges(self)` كائن `BootstrapPolicy` بالقيمة وتُعيد `WorkerPolicy` ذي الحقل الخاص داخل `mod sandbox`.
-2. يمنع المترجم تمرير صلاحيات الإقلاع إلى `run_worker` فتتحقّق `assert!` من بقاء `Read` ورفض `OpenAt` و`Socket`.
+**لماذا يمنع نظام الأنواع إعادة استخدام صلاحيات الإقلاع؟** تستهلك `drop_privileges(self)` كائن `BootstrapPolicy` بالقيمة وتُنتج `WorkerPolicy` ذا الحقل الخاص داخل `mod sandbox`، فيستحيل تزويره أو تمرير صلاحيات الإقلاع إلى `run_worker`.
 
 </details>
 
@@ -451,9 +432,7 @@ pub fn check_aarch64_policy(arch: CpuArch, nr: u32) -> FilterAction {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يرفض الشرط الأول أي استدعاء لا يحمل المعمارية `CpuArch::AArch64` بإنهاء العملية فورًا (`KillProcess`) قبل فحص الرقم `nr`، ولذلك يسقط استدعاء `write` (`64`) القادم عبر `Arm32Compat`.
-2. تسمح القائمة البيضاء بالاستدعاءات المصرّح بها فقط (`64` ← `Allow`)، وتُرجع `ENOSYS` (`38`) لـ `clone3` (`435`) للتراجع الآمن، وترفض `execve` (`221`) بسياسة المنع الافتراضي (`Default-Deny`).
+**لماذا نفحص `CpuArch::AArch64` قبل رقم الاستدعاء `nr`؟** يقتل الشرط الأول أي استدعاء قادم عبر `Arm32Compat` فورًا (`KillProcess`) قبل مقارنة `nr` لمنع تبديل الأرقام بين المعماريات، ثم يسمح بالقائمة البيضاء (`63|64|94|278`) ويعيد `ENOSYS` (`38`) لـ `clone3` ويرفض الباقي افتراضيًا.
 
 ### 3. حدود `seccomp-bpf` ضد `TOCTOU` (`USER_NOTIF`) وتحصين المسارات النسبية
 

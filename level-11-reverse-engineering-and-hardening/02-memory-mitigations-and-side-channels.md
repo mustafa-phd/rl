@@ -24,9 +24,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحسب `index_mask(2, 5)` القناع الكامل (`0xffffffffffffffff`) لأن الفهرس داخل الحدود، فيُبقي `idx & mask` الفهرس كما هو.
-2. عند تجاوز الحدود (`idx = 5`, `len = 5`) ينتج `bad_mask = 0x0` فتُقيّد العملية `5 & bad_mask` الفهرس إلى `0` بلا أي فرع شرطي يمكن للمعالج أن يتنبّأ به خطأً. يبني هذا الدرس فوق بدائيات `subtle` و`zeroize` في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+**كيف يمنع `index_mask` التنبّؤ التخميني الخاطئ؟** يعيد `index_mask(2, 5)` القناع الكامل (`0xffffffffffffffff`) ضمن الحدود و`0x0` عند التجاوز (`idx = 5`)، فيقيّد `idx & mask` الفهرس إلى `0` بلا أي تفرّع شرطي. يبني هذا الدرس فوق بدائيات `subtle` و`zeroize` في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ---
 
@@ -63,10 +61,7 @@ fn main() {
 | **`size < idx <= isize::MAX`** | **`0`** | يلتف إلى النصف السالب، `MSB == 1` | **`1`** | **`0`** | **`0`** (مقيّد) |
 | **`idx >= isize::MAX + 1`** | **`1`** | عند `usize::MAX` يلتف إلى **`size` (`MSB == 0`!)** | **`1`** بفضل `idx \|` | **`0`** | **`0`** (مقيّد) |
 
-**شرح خطوةً بخطوة:**
-1. نستخدم `wrapping_sub` بدل `-` لنستفيد من التفاف المتمّم الثنائي (`Two's Complement`) بلا `panic!`، ولأن طول أي شريحة في Rust يحقق `size <= isize::MAX` فيكون البتّ الأعلى (`MSB`) في `size` دائمًا `0`.
-2. تُبقي العملية `idx |` بتّ الإشارة `1` عند `idx == usize::MAX`؛ لو حذفتها لالتفّ الطرح إلى `size` (`MSB == 0`) وانهارت الحماية!
-3. افحص `buf.is_empty()` أولًا، لأن `buf[0]` على شريحة فارغة `&[]` يظل خارج الحدود حتى مع قناع `0`.
+**لماذا نحتاج `wrapping_sub` و`idx |` وفحص `buf.is_empty()`؟** لأن طول الشريحة يحقّق `size <= isize::MAX` فيكون بتّها الأعلى `0`، وتُبقي `idx |` بتّ الإشارة `1` حتى عند `idx == usize::MAX` (وإلا التَفّ الطرح فانهارت الحماية)، مع وجوب فحص `buf.is_empty()` أولًا لأن `buf[0]` خارج الحدود على شريحة فارغة.
 
 ---
 
@@ -93,10 +88,7 @@ fn verify_tag_and_select(
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقارن `expected.ct_eq(actual)` جميع البايتات الـ `32` دون توقف مبكر وتعيد قيمة `Choice` محصّنة ضد التفرّع.
-2. تختار `u32::conditional_select` بين `fallback` و`secret` عبر قناع بتّي خفي بدل `if`.
-3. يتطابق مسار التنفيذ ونمط الوصول للذاكرة تمامًا سواء تطابق الوسم أم فشل.
+**كيف توحّد `subtle` مسار التنفيذ ونمط الذاكرة؟** تقارن `expected.ct_eq(actual)` جميع البايتات الـ `32` وتعيد `Choice` محصّنة ضد التفرّع، ثم تختار `u32::conditional_select` بين `fallback` و`secret` بقناع بتّي خفي بدل `if`.
 
 ---
 
@@ -121,10 +113,7 @@ impl Drop for ZeroizingLease<'_> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمنع `&'a mut [u8]` أي قراءة متوازية ويضمن استدعاء `Drop` حتميًا حتى عند العودة بـ `?` أو فك المكدس.
-2. تستدعي `volatile_zeroize` كتابة متطايرة وحاجز مترجم لا يستطيع LLVM حذفهما، كما يغيب `#[derive(Debug)]` لمنع تسريب السر في السجلات.
-3. لا يكفي `black_box` وحده لأنه تلميح تحسين بأفضل جهد وليس عقدًا رسميًا ضد `DSE`، كما يوضّح الجدول التالي:
+**لماذا نعتمد `volatile_zeroize` مع `Drop` بدل `black_box` وحده؟** يضمن `&'a mut [u8]` استدعاء `Drop` حتميًا حتى مع `?` وفك المكدّس وتمنع غياب `Debug` تسريب السر، بينما تفرض `volatile_zeroize` حاجزًا ضد `DSE` لا يكفي فيه `black_box` كعقد رسمي، كما يوضّح الجدول التالي:
 
 | الأسلوب | الآلية ضد `DSE` | حدود الضمان ومتى تستخدمه؟ |
 | --- | --- | --- |
@@ -156,9 +145,7 @@ fn secret_primitives_demo() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يغلّف **`Secret<T>`** أي نوع يطبّق `Zeroize` فيطبع `[REDACTED]` في `Debug`/`Display` ويصفّر الذاكرة تلقائيًا عند `Drop` مع حذف `PartialEq` لمنع `==` قصيرة الدائرة.
-2. يغلّف **`SecretKeyBytes<32>`** مصفوفة مفتاح ثابتة الطول، وتقارن **`constant_time_eq`** (فوق `subtle::ConstantTimeEq`) الشريحتَين بزمن ثابت دون تسريب توقيت عبر كل حزم الأمان في مساحة العمل.
+**كيف توحّد `secret-primitives` حماية الأسرار عبر مساحة العمل؟** يطبع `Secret<T>` القيمة `[REDACTED]` في `Debug`/`Display` ويصفّر عند `Drop` دون `PartialEq` لمنع `==` قصيرة الدائرة، وتغلّف `SecretKeyBytes<32>` المفاتيح الثابتة مع `constant_time_eq` فوق `subtle::ConstantTimeEq`.
 
 ---
 
@@ -187,9 +174,7 @@ println!("ct_lookup(3)=0x{:02X}", ct_lookup(&sbox, 3));
 // ct_lookup(3)=0x7B
 ```
 
-**شرح خطوةً بخطوة:**
-1. تمرّ الحلقة على كل خانات `sbox` الثماني مهما كانت قيمة `secret_idx`.
-2. يصبح `mask` مساويًا `0xFF` عند الخانة المطابقة فقط (`0u8.wrapping_sub(1)`) و`0x00` لغيرها، ثم يدمج `out |=` القيمة المختارة.
+**لماذا نمسح جميع خانات `sbox` الثماني في كل استدعاء؟** لأن الوصول لجميع الخانات يوحّد نمط الذاكرة المخبّأة بغض النظر عن `secret_idx`، فيصبح `mask` مساويًا `0xFF` عند الخانة المطابقة وحدها و`0x00` لغيرها قبل الدمج بـ `out |=`.
 
 والآن نطبّق حارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و`len` عبر `black_box`:
 
@@ -211,10 +196,7 @@ println!("{:?} {:?}", spectre_read_window(&f, 2, 0), spectre_read_window(&f, 2, 
 // Some(16) None
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقتطع `buf.get(base..)?` النافذة وتُخرج `None` فورًا إن كانت فارغة أو تجاوز `offset` الطول.
-2. يخفي `black_box` القيمتَين عن LLVM حتى لا يختزل القناع إلى `!0` بعد `if`.
-3. يحفظ التعبير `(off | diff) as isize >> (usize::BITS - 1)` بتّ الإشارة ويوسّعه حسابيًا إلى `-1` عند أي تجاوز أو قيمة ضخمة مثل `usize::MAX` وإلى `0` ضمن الحدود؛ ثم يعكسه عامل النفي `!` إلى `mask == 0` (خارج الحدود) أو `usize::MAX` (ضمن الحدود)، فتقيّد `off & mask` أي قراءة تخمينية إلى `window[0]`.
+**لماذا نخفي `offset` و`len` بـ `black_box` بعد `if`؟** تقتطع `buf.get(base..)?` النافذة، ويمنع `black_box` محسّن LLVM من اختزال القناع إلى `!0` بعد الفرع الشرطي؛ فيوسّع `(off | diff) as isize >> (usize::BITS - 1)` بتّ الإشارة ويعكسه `!` إلى `0` خارج الحدود أو `usize::MAX` داخلها، مقيّدًا أي قراءة تخمينية إلى `window[0]`.
 
 > **تنبيه إنتاجي ومختبر عملي:** القناع اليدوي المبني على `bool` في `ct_lookup` تعليمي فقط لأن LLVM قد يُعيد تحويله لفرع شرطي؛ في الإنتاج اعتمد `subtle` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)، وطبّق `array_index_mask_nospec` و`spectre_safe_get` و`SecretBuf<'a>` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -292,9 +274,7 @@ println!("ct_swap verified");
 // ct_swap verified
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `ct_swap` قناعًا بتّيًا عبر `0u64.wrapping_sub(black_box(cond as u64))` فتُنتج `0` عند `false` و`u64::MAX` عند `true` دون أي تفرّع شرطي `if`.
-2. تطبّق `^= diff` على `*a` و`*b` لتبديل القيمتين عند `true` وإبقائهما دون تغيير عند `false`، ثم تتحقّق الاختبارات من الحالتين.
+**كيف تبدّل `ct_swap` القيمتين دون أي جملة `if`؟** ينتج `0u64.wrapping_sub(black_box(cond as u64))` القناع `0` عند `false` أو `u64::MAX` عند `true`، فتطبّق `^= diff` التبديل أو تُبقي القيمتين على حالهما بمسار تنفيذ موحّد.
 
 > **تنبيه إنتاجي:** في الإنتاج اعتمد `subtle::Choice` و`ConditionallySelectable::conditional_swap` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 

@@ -103,7 +103,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 47 في `ex-09-constant-time` (**33 اختبار وحدة** و **14 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` و `tests/allocation_budgets.rs`) بالإضافة إلى اختبارات `compile_fail` التوثيقية الـ 3 دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 47 في `ex-09-constant-time` (**33 اختبار وحدة** و **14 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` و `tests/allocation_budgets.rs`) بالإضافة إلى اختبارات `compile_fail` التوثيقية الـ 4 دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع اشتقاق المفاتيح (`HKDF`) فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
