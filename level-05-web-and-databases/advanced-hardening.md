@@ -37,7 +37,7 @@ fn main() {
 
 ## 1. التغليف المزدوج (`Double-Boxing`) وترتيب طبقات `tower` (`5.1` و`5.1ب`)
 
-**المشكلة:** تغليف خدمة أو مستقبل غير متزامن داخل `Box<dyn ...>` أكثر من مرة يُضاعف التخصيصات على الكومة في كل طلب، كما أن وضع `TimeoutLayer` داخل `ConcurrencyLimitLayer` يُبقي الطلبات المنتظرة في الطابور بلا مهلة!
+**المشكلة:** تغليف خدمة أو مستقبل غير متزامن داخل `Box<dyn ...>` أكثر من مرة يضاعف التخصيصات على الكومة في كل طلب، كما أن وضع `TimeoutLayer` مباشرةً خارج `ConcurrencyLimitLayer` بلا مخزن صف يترك انتظار التصريح بلا مهلة لأن `Timeout::poll_ready` لا يشغّل أي مؤقّت!
 
 **التشبيه:** **التغليف المزدوج (`Double-Boxing`)** يشبه **وضع طرد صغير داخل صندوق كرتوني، ثم وضع ذلك الصندوق داخل صندوق ثانٍ قبل شحنه**: تدفع كلفة تغليفين ومؤشّرين غير مباشرين لكل طلب بلا داعٍ؛ ويتوقف التشبيه عند حدود المسارات الديناميكية الضرورية حيث يكفي صندوق واحد (`BoxCloneService` أو `Pin<Box<dyn Future>>`) لمرة واحدة فقط.
 
@@ -45,11 +45,11 @@ fn main() {
 
 لتجنّب ذلك في المسارات الساخنة، عرّف نوع `Future` مخصّصًا (`struct` يحقق `Future`) أو استعمل طبقات `tower`/`tower-http` المبنية مسبقًا بلا تغليف زائد.
 
-**ترتيب طبقات `tower` الإنتاجي (من الخارج إلى الداخل):**
-1. **`TraceLayer` / `RequestId`:** خارجيًا لتسجيل كل طلب حتى المرفوض منها.
-2. **`TimeoutLayer`:** **خارج** `ConcurrencyLimitLayer` ليُقاس وقت الانتظار في الطابور + وقت التنفيذ معًا.
-3. **`LoadShedLayer`:** يرفض فائض الحمل فورًا بـ `503 Service Unavailable` عندما يمتلئ الحدّ بدل تكديس طابور غير محدود.
-4. **`ConcurrencyLimitLayer`:** يضبط عدد الطلبات النشطة على مستوى الخادم عبر `ServiceBuilder::new()...service(router)` (وليس داخل `.layer(...)` التي تستنسخ المحدّد لكل مسار في `Axum`).
+**لماذا لا يكفي `TimeoutLayer -> ConcurrencyLimitLayer` وحده؟** تفوّض `Timeout::poll_ready` مباشرةً إلى الخدمة الداخلية بلا مؤقّت، ولا يبدأ `tokio::time::sleep` إلا داخل `Timeout::call` بعد نجاح `poll_ready`. وبما أن `ConcurrencyLimitLayer` تنتظر تصريح `Semaphore` داخل `poll_ready`، يبقى الطلب منتظرًا بلا مهلة ما لم تفصل بينهما **`BufferLayer`** (صفّ محدود مع مهمة خلفية يعيد `poll_ready` فور توفّر خانة وينقل انتظار التصريح إلى `call`).
+
+**النمطان الإنتاجيان المعتمدان لترتيب طبقات `tower` (من الخارج إلى الداخل، وفق [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)):**
+1. **نمط الصف المحدود بمهلة (`with_bounded_queue_middleware`):** `TraceLayer` ← `TimeoutLayer` ← `BufferLayer` ← `ConcurrencyLimitLayer` على `ServiceBuilder::new()...service(router)` بحيث يشمل المؤقّت زمن الصف وزمن التنفيذ معًا.
+2. **نمط الإسقاط الفوري للحمل (`wrap_server_wide_load_shed`):** `TraceLayer` ← `LoadShedLayer` ← `ConcurrencyLimitLayer` ← `TimeoutLayer`؛ تسقط `LoadShedLayer` الفائض فورًا برمز `503 Service Unavailable` عند امتلاء التصاريح، بينما تضبط `TimeoutLayer` الداخلية مهلة تنفيذ الطلبات المقبولة فقط.
 
 ---
 
@@ -149,8 +149,8 @@ assert!(keys.len() <= max_entries, "unbounded store exceeded cap: {}", keys.len(
 
 ## خطأ شائع
 
-- **الخطأ:** وضع `TimeoutLayer` داخل `ConcurrencyLimitLayer`، أو تخصيص `String` في أخطاء الرفض غير المصادَق، أو استخدام `HashMap` غير محدود السعة لمفاتيح API ورموز `jti`.
-- **التصحيح:** ضع `TimeoutLayer` خارج `ConcurrencyLimitLayer` مع `LoadShedLayer`، واستعمل أخطاء `Copy` على المكدس (`StackLabel`)، ومخازن محدودة السعة (`KeyedTtlStore`) مع `ZeroizeOnDrop`.
+- **الخطأ:** وضع `TimeoutLayer` مباشرةً خارج `ConcurrencyLimitLayer` دون `BufferLayer` مع افتراض أنه يحدّ زمن انتظار التصريح في `poll_ready`، أو تخصيص `String` في أخطاء الرفض غير المصادَق، أو استخدام `HashMap` غير محدود السعة لمفاتيح API ورموز `jti`.
+- **التصحيح:** اعتمد `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer` لتحديد مهلة الصف، أو `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`، مع أخطاء `Copy` على المكدس (`StackLabel`) ومخازن محدودة السعة (`KeyedTtlStore`) مع `ZeroizeOnDrop`.
 
 ## توقّع النتيجة
 
@@ -219,7 +219,7 @@ println!("bounded ok");
 
 ---
 
-- تجنّب `Double-Boxing` في المسارات الساخنة، وضع `TimeoutLayer` خارج `ConcurrencyLimitLayer` مع `LoadShedLayer` على مستوى الخادم كله.
+- تجنّب `Double-Boxing` في المسارات الساخنة، وطبّق على مستوى الخادم كله إما `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer` لصفّ محدود بمهلة أو `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`.
 - افحص الحدود قبل التخصيص أو التنفيذ: `tchar`/`CORS` في `gRPC-Web`، وسقوف العمق/التعقيد و`DataLoader::with_cache` في `GraphQL`، وتأطير `PAE` و`subtle::ConstantTimeEq` في المصادقة ومفاتيح API.
 - قيّد كل مخزن ذاكرة بسقف صريح (`KeyedTtlStore`) وتقليم دوري (`prune_expired`) وتصفير حتمي للأسرار (`ZeroizeOnDrop`).
 

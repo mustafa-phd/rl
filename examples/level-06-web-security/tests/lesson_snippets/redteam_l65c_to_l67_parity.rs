@@ -107,7 +107,8 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     assert!(l61c.contains("CVE-2026-55075") && l61c.contains("email_verified"));
     assert!(
         l61c.contains("RememberMeStore")
-            && l61c.contains("ok_part")
+            && l61c.contains("is_valid_cookie_part")
+            && l61c.contains("fn rotate_or_revoke(")
             && l61c.contains("DeviceTokenVault")
     );
 

@@ -273,6 +273,39 @@ fn test_safe_join_relative_path() {
 
 #[test]
 fn test_order_by_allowlist() {
+    // اختبار مباشر لطريقتي SortColumn::as_sql_identifier و SortDirection::as_sql لكل المتغيرات
+    assert_eq!(SortColumn::CreatedAt.as_sql_identifier(), "created_at");
+    assert_eq!(SortColumn::UpdatedAt.as_sql_identifier(), "updated_at");
+    assert_eq!(SortColumn::Email.as_sql_identifier(), "email");
+    assert_eq!(
+        SortColumn::InvoiceTotal.as_sql_identifier(),
+        "invoice_total"
+    );
+    assert_eq!(SortDirection::Asc.as_sql(), "ASC");
+    assert_eq!(SortDirection::Desc.as_sql(), "DESC");
+
+    assert_eq!(SortColumn::parse("created_at"), Ok(SortColumn::CreatedAt));
+    assert_eq!(SortColumn::parse("updated_at"), Ok(SortColumn::UpdatedAt));
+    assert_eq!(SortColumn::parse("email"), Ok(SortColumn::Email));
+    assert_eq!(
+        SortColumn::parse("invoice_total"),
+        Ok(SortColumn::InvoiceTotal)
+    );
+    assert_eq!(
+        SortColumn::parse("CREATED_AT"),
+        Err(InjectionError::DisallowedSortColumn)
+    );
+    assert_eq!(
+        SortColumn::parse("email; DROP TABLE users"),
+        Err(InjectionError::DisallowedSortColumn)
+    );
+    assert_eq!(SortDirection::parse("asc"), Ok(SortDirection::Asc));
+    assert_eq!(SortDirection::parse("DESC"), Ok(SortDirection::Desc));
+    assert_eq!(
+        SortDirection::parse("sideways"),
+        Err(InjectionError::DisallowedSortDirection)
+    );
+
     let ok = OrderByClause::parse("created_at", "desc").expect("valid order by");
     assert_eq!(ok.to_sql(), "ORDER BY created_at DESC");
 

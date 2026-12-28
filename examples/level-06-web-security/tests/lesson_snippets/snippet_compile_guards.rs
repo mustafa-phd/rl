@@ -203,7 +203,14 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "l5_01b_sealed_auth",
         &b5_01b,
         r#"
-        assert_eq!(dispatch("/level05.Items/GetItem", Some("Bearer bad"), 9), Err("unauthenticated"));
+        assert_eq!(
+            dispatch("/evil/Probe", None, 9),
+            Err(DispatchError::UnimplementedMethod)
+        );
+        assert_eq!(
+            dispatch("/level05.Items/GetItem", Some("Bearer bad"), 9),
+            Err(DispatchError::Unauthenticated)
+        );
         assert_eq!(
             dispatch("/level05.Items/GetItem", Some("Bearer valid-jwt"), 9),
             Ok("owner=alice item=9".to_string())
@@ -252,12 +259,14 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "E0616",
     );
 
-    // 3) Lesson 6.1c: DeviceTokenVault enforces RFC 6265 ok_part and delegates RememberMeStore
+    // 3) Lesson 6.1c: DeviceTokenVault enforces RFC 6265 is_valid_cookie_part and delegates RememberMeStore
     let l6_01c = read_l06_lesson("01c-account-recovery-and-enterprise-identity.md");
     let b6_01c = extract_l06_rust_block(&l6_01c, "struct DeviceTokenVault");
     assert!(
-        b6_01c.contains("ok_part(") && b6_01c.contains("fn rot(") && b6_01c.contains("hash_one("),
-        "Lesson 6.1c DeviceTokenVault must enforce ok_part, rot, and hash internally"
+        b6_01c.contains("is_valid_cookie_part(")
+            && b6_01c.contains("fn rotate_or_revoke(")
+            && b6_01c.contains("hash_one("),
+        "Lesson 6.1c DeviceTokenVault must enforce is_valid_cookie_part, rotate_or_revoke, and hash internally"
     );
     assert!(
         l6_01c.contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}"),

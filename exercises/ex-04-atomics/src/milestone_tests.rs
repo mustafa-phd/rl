@@ -75,6 +75,45 @@ fn milestone_bounded_permits_enforce_cap_and_release_on_drop_under_contention() 
 
 #[test]
 fn milestone_cancel_safe_command_stream_survives_mid_flight_drop() {
+    // اختبار مباشر لطريقتي MilestoneFrameBuffer::push_bytes و try_decode_next:
+    // التخزين الجزئي (< 4 بايت يعيد None)، وفكّ Big-Endian، والحفاظ على البايتات الفائضة
+    let mut direct_buf = MilestoneFrameBuffer::new();
+    assert_eq!(direct_buf.buffered_len(), 0);
+    assert_eq!(direct_buf.try_decode_next(), None);
+
+    direct_buf.push_bytes(&[0x01, 0x02]);
+    assert_eq!(direct_buf.buffered_len(), 2);
+    assert_eq!(direct_buf.try_decode_next(), None);
+
+    direct_buf.push_bytes(&[0x03]);
+    assert_eq!(direct_buf.buffered_len(), 3);
+    assert_eq!(direct_buf.try_decode_next(), None);
+
+    // إكمال الإطار الأول (0x0102, 0x0304) مع 3 بايت فائضة من الإطار الثاني
+    direct_buf.push_bytes(&[0x04, 0x00, 0x07, 0x12]);
+    assert_eq!(direct_buf.buffered_len(), 7);
+    assert_eq!(
+        direct_buf.try_decode_next(),
+        Some(DecodedCommand {
+            term: 0x0102,
+            task_id: 0x0304,
+        })
+    );
+    assert_eq!(direct_buf.buffered_len(), 3);
+    assert_eq!(direct_buf.try_decode_next(), None);
+
+    // استكمال البايت الأخير للإطار الثاني والتحقق من إفراغ المخزن تمامًا
+    direct_buf.push_bytes(&[0x34]);
+    assert_eq!(
+        direct_buf.try_decode_next(),
+        Some(DecodedCommand {
+            term: 7,
+            task_id: 0x1234,
+        })
+    );
+    assert_eq!(direct_buf.buffered_len(), 0);
+    assert_eq!(direct_buf.try_decode_next(), None);
+
     let mut stream = ChunkedStream::new();
     let mut buffer = MilestoneFrameBuffer::new();
     let mut cx = Context::from_waker(Waker::noop());

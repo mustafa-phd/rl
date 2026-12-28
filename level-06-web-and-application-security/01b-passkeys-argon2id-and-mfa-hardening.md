@@ -503,17 +503,26 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 fn verify_login_equalized(
-    stored_phc: Option<&str>,
-    dummy_phc: &str,
-    candidate_password: &str,
-    pepper_key: &[u8],
+    stored_phc: Option<&str>, dummy_phc: &str, candidate_password: &str, pepper_key: &[u8],
 ) -> bool {
-    let parsed_hash = PasswordHash::new(stored_phc.unwrap_or(dummy_phc)).expect("valid phc");
-    let mut mac = Hmac::<Sha256>::new_from_slice(pepper_key).expect("valid pepper key");
+    if pepper_key.len() < 32 {
+        return false;
+    }
+    let Ok(dummy_hash) = PasswordHash::new(dummy_phc) else {
+        return false;
+    };
+    let parsed_stored = stored_phc.and_then(|raw| PasswordHash::new(raw).ok());
+    let (target_hash, has_valid_stored) = match parsed_stored {
+        Some(hash) => (hash, true),
+        None => (dummy_hash, false),
+    };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(pepper_key) else {
+        return false;
+    };
     mac.update(candidate_password.as_bytes());
     let digest: [u8; 32] = mac.finalize().into_bytes().into();
-    let verified = Argon2::default().verify_password(&digest, &parsed_hash).is_ok();
-    stored_phc.is_some() && verified
+    let verified = Argon2::default().verify_password(&digest, &target_hash).is_ok();
+    has_valid_stored && verified
 }
 ```
 
@@ -613,40 +622,33 @@ pub mod counter_guard {
         DeviceBound,
         Synced,
     }
-
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub enum PasskeyStatus {
         Active(u32),
         Frozen,
     }
-
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub enum CounterGuardError {
         SyncedMustStartAtZero,
         KeyFrozen,
         ClonedKeyDetected,
     }
-
     pub struct CounterGuard {
         sync_state: SyncState,
         status: PasskeyStatus,
     }
-
     impl CounterGuard {
         pub fn try_new(
-            initial_count: u32,
-            sync_state: SyncState,
+            initial_count: u32, sync_state: SyncState,
         ) -> Result<Self, CounterGuardError> {
             if sync_state == SyncState::Synced && initial_count != 0 {
                 return Err(CounterGuardError::SyncedMustStartAtZero);
             }
             Ok(Self { sync_state, status: PasskeyStatus::Active(initial_count) })
         }
-
         pub fn state(&self) -> (SyncState, PasskeyStatus) {
             (self.sync_state, self.status)
         }
-
         pub fn check_counter(&mut self, incoming_count: u32) -> Result<(), CounterGuardError> {
             let PasskeyStatus::Active(last_count) = self.status else {
                 return Err(CounterGuardError::KeyFrozen);
