@@ -373,23 +373,38 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 // [أداة: يتطلب Verus — allocate_seq في formal/verus_ring_buffer.rs]
 verus! {
 pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
-    requires old(self).well_formed(), permit.id() == old(self).id_spec(),
-    ensures final(self).well_formed(), match res {
-        Some(s) => s as nat == old(self).next_seq_spec() && final(self).next_seq_spec() == s + 1,
-        None => old(self).next_seq_spec() == u64::MAX as nat, }, {
-    if self.next_seq >= u64::MAX {
-        return None;
+    requires
+        old(self).well_formed(),
+        permit.id() == old(self).id_spec(),
+    ensures
+        final(self).well_formed(),
+        final(self).cap_spec() == old(self).cap_spec(),
+        final(self).id_spec() == old(self).id_spec(),
+        final(self).view() == old(self).view(),
+        match res {
+            Some(seq) => {
+                &&& seq as nat == old(self).next_seq_spec()
+                &&& final(self).next_seq_spec() == old(self).next_seq_spec() + 1
+            }
+            None => {
+                &&& old(self).next_seq_spec() == u64::MAX as nat
+                &&& final(self).next_seq_spec() == old(self).next_seq_spec()
+            }
+        },
+{
+    if self.next_seq == u64::MAX {
+        None
+    } else {
+        let current = self.next_seq;
+        self.next_seq = current + 1;
+        Some(current)
     }
-    let current = self.next_seq;
-    self.next_seq = current + 1;
-    Some(current)
 }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تشترط `allocate_seq` تمرير الإذن الخطّي المطابق `Tracked(permit)` في `requires`، وتعيد `None` فورًا إذا وصل `self.next_seq` إلى `u64::MAX`.
-2. عند تحقق `self.next_seq < u64::MAX`، تحفظ `current` وترفع `self.next_seq = current + 1` دون فيضان، فيبرهن Z3 تطابق النتيجة `Some(current)` مع عقد `ensures`.
+**لماذا نحتاج شروط الإطار (`Frame Conditions`) كاملةً هنا؟**
+لا يكفي أن نُثبت زيادة `next_seq_spec()` فحسب؛ فلو أغفلنا شروط الإطار `cap_spec()` و`id_spec()` و`view()` في `ensures` لسمح العقد المنقوص للدالة بمسح محتوى الطابور أو تبديل معرّفه دون اعتراض من Z3. ومع اكتمال الفرعين `Some(seq)` و`None` (بما في ذلك ثبات `next_seq_spec()` عند الوصول إلى `u64::MAX`)، يبرهن Z3 استحالة الفيضان وسلامة الطابور معًا.
 
 ### 2. مُحفّزات المكمّمات (`#[trigger]`) وتشخيص مهلة Z3 (`--rlimit` / `--profile`)
 
@@ -476,12 +491,22 @@ impl BoundedCounter {
 // [أداة: يتطلب Creusot v0.16.0 — تكملة formal/creusot_bounded_counter.rs]
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
-#[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
+#[ensures((^src).limit_spec() == (*src).limit_spec()
+    && (^dst).limit_spec() == (*dst).limit_spec())]
+#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@
+    && (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec()
     == (*src).used_spec() + (*dst).used_spec())]
-#[ensures(!result ==> (^src) == (*src) && (^dst) == (*dst))]
+#[ensures(!result ==> (amount@ > (*src).used_spec()
+    || (*dst).used_spec() + amount@ > (*dst).limit_spec())
+    && (^src).used_spec() == (*src).used_spec()
+    && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
-    if amount > src.used || amount > dst.limit - dst.used {
+    if amount > src.used {
+        return false;
+    }
+    let dst_remaining = dst.limit - dst.used;
+    if amount > dst_remaining {
         return false;
     }
     src.used -= amount;
@@ -490,9 +515,11 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `transfer_usage` الشرط `amount > src.used || amount > dst.limit - dst.used` عبر حارس `if` صريح، فتعيد `false` دون أي تعديل عند تعذّر التحويل.
-2. عند النجاح، تنقص `src.used -= amount` وتزيد `dst.used += amount`، فيبرهن Creusot عقود `#[ensures]` فوق قيمتَي النهاية `(^src)` و`(^dst)` وحفظ المجموع الكلي بفضل حصرية المرجعين `&mut`.
+**لماذا لا يكفي إثبات حفظ المجموع وحده؟**
+
+لو اكتفينا بشرط `(^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec()` فقط، لنجح تنفيذ لا ينقل شيئًا أو ينقل في الاتجاه العكسي في اجتياز البرهان!
+
+لذلك يفرض العقد الكامل التحديث الدقيق لكل عدّاد على حدة (`(*src).used_spec() - amount@` و`(*dst).used_spec() + amount@`) عند النجاح، كما يُثبت عند الرفض (`!result`) أن سبب الرفض حقيقي وأن كلا العدّادين بقيا دون أي تعديل، مستفيدًا من حصرية المرجعين `&mut src` و`&mut dst` في Rust.
 
 أما **Prusti** (فوق **Viper / Silicon**) فيوفّر عقودًا قريبة جدًا من Rust الآمن عبر `#[pure]` و `body_invariant!`:
 

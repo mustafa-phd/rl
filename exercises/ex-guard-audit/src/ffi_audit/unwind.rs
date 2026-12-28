@@ -3,7 +3,7 @@
 use ex_ast_core::shared::strip_raw_ident;
 use syn::{Expr, Item, Stmt, UseTree};
 
-use super::FileFfiContext;
+use super::{FileFfiContext, resolve_local_ffi_key};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct UnwindShadow {
@@ -120,6 +120,7 @@ const MEM_HELPER_PREFIXES: &[&[&str]] = &[&[], &["mem"], &["core", "mem"], &["st
 pub(super) fn call_is_safe_helper(
     ec: &syn::ExprCall,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     local_shadows: &[String],
 ) -> bool {
     let Expr::Path(ep) = unwrap_pg(&ec.func) else {
@@ -132,9 +133,14 @@ pub(super) fn call_is_safe_helper(
         return false;
     };
     let n = strip_raw_ident(&last.ident);
-    if ep.path.segments.len() == 1
-        && !local_shadows.iter().any(|s| s == &n)
-        && ctx.local_infallible_fns.contains(&n)
+    let first_shadowed = ep
+        .path
+        .segments
+        .first()
+        .is_some_and(|s| local_shadows.iter().any(|sh| sh == &strip_raw_ident(&s.ident)));
+    if !first_shadowed
+        && let Some(key) = resolve_local_ffi_key(&ep.path, mod_path)
+        && ctx.local_infallible_fns.contains(&key)
     {
         return true;
     }
@@ -259,6 +265,7 @@ pub(super) fn catch_unwind_wraps_closure(
 pub(super) fn block_is_unwind_safe(
     block: &syn::Block,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     parent_sh: UnwindShadow,
     local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
 ) -> bool {
@@ -271,7 +278,7 @@ pub(super) fn block_is_unwind_safe(
             }
         }
         !ex_ast_core::ast::walk_reachable_block(block, 0, |ev, _| {
-            unwind_event_action(ev, ctx, &mut sh, ls)
+            unwind_event_action(ev, ctx, mod_path, &mut sh, ls)
         })
     })
 }
@@ -279,6 +286,7 @@ pub(super) fn block_is_unwind_safe(
 fn unwind_event_action(
     ev: ex_ast_core::ast::ReachableEvent<'_>,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     sh: &mut UnwindShadow,
     local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
 ) -> ex_ast_core::ast::walker::WalkAction {
@@ -297,7 +305,7 @@ fn unwind_event_action(
         }
         ReachableEvent::Expr(e) => match e {
             Expr::Block(b) if b.block.stmts.iter().any(stmt_adds_any_shadow) => so(
-                block_is_unwind_safe(&b.block, ctx, *sh, local_shadows),
+                block_is_unwind_safe(&b.block, ctx, mod_path, *sh, local_shadows),
                 WalkAction::Break,
             ),
             Expr::Closure(c) => {
@@ -307,7 +315,7 @@ fn unwind_event_action(
                         ls.push_pat(pat);
                     }
                     ex_ast_core::ast::walk_reachable_expr(&c.body, 0, |ce, _| {
-                        unwind_event_action(ce, ctx, &mut csh, ls)
+                        unwind_event_action(ce, ctx, mod_path, &mut csh, ls)
                     })
                 });
                 so(!bad, WalkAction::Break)
@@ -323,7 +331,7 @@ fn unwind_event_action(
                 catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows.as_slice()),
                 WalkAction::Continue,
             ),
-            Expr::Call(ec) if call_is_safe_helper(ec, ctx, local_shadows.as_slice()) => {
+            Expr::Call(ec) if call_is_safe_helper(ec, ctx, mod_path, local_shadows.as_slice()) => {
                 WalkAction::Continue
             }
             Expr::MethodCall(mc) if super::infallible::method_name_is_infallible(mc) => {

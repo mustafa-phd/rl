@@ -178,7 +178,10 @@ fn use_tree_shadows_std_ident(
                 shadowed
             }
         }
-        UseTree::Glob(_) => false,
+        UseTree::Glob(_) => !matches!(
+            prefix.first().map(String::as_str),
+            Some("std" | "core" | "alloc")
+        ),
     }
 }
 

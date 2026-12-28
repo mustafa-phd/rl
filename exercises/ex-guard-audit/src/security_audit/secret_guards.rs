@@ -46,6 +46,7 @@ impl<'a> CrateStringAliasContext<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct IssuerAliasCtx<'a> {
     use_aliases: &'a HashMap<String, Vec<String>>,
     local_resolver: &'a LocalTypeResolver<'static>,
@@ -53,19 +54,28 @@ struct IssuerAliasCtx<'a> {
     crate_aliases: Option<&'a CrateStringAliasContext<'a>>,
 }
 
+impl<'a> IssuerAliasCtx<'a> {
+    const fn with_mod_path(self, mod_path: &'a [String]) -> Self {
+        Self { mod_path, ..self }
+    }
+}
+
 fn resolve_alias_in_ctx<'a>(
     ty: &Type,
     ctx: &'a IssuerAliasCtx<'a>,
     visiting: &mut HashSet<String>,
-) -> Option<(String, Cow<'a, Type>)> {
+) -> Option<(String, &'a [String], Cow<'a, Type>)> {
     if let Some(hit) = ctx
         .local_resolver
-        .resolve_alias_type_in_scope(ty, ctx.mod_path, visiting)
+        .resolve_alias_type_in_scope_with_mod(ty, ctx.mod_path, visiting)
     {
         return Some(hit);
     }
-    ctx.crate_aliases
-        .and_then(|c| c.resolver.resolve_alias_last_segment(ty, visiting))
+    ctx.crate_aliases.and_then(|c| {
+        c.resolver
+            .resolve_alias_last_segment(ty, visiting)
+            .map(|(k, t)| (k, &[][..], t))
+    })
 }
 
 fn unwrap_result_ok_type<'a>(
@@ -87,8 +97,9 @@ fn unwrap_result_ok_type<'a>(
         {
             return unwrap_result_ok_type(ok_ty, ctx, visiting);
         }
-        if let Some((alias_key, target)) = resolve_alias_in_ctx(inner, ctx, visiting) {
-            let res = unwrap_result_ok_type(target.as_ref(), ctx, visiting).into_owned();
+        if let Some((alias_key, def_mod, target)) = resolve_alias_in_ctx(inner, ctx, visiting) {
+            let next_ctx = ctx.with_mod_path(def_mod);
+            let res = unwrap_result_ok_type(target.as_ref(), &next_ctx, visiting).into_owned();
             visiting.remove(&alias_key);
             return Cow::Owned(res);
         }
@@ -169,10 +180,12 @@ fn type_contains_raw_string_inner(
                 {
                     return true;
                 }
-                if let Some((alias_key, target)) = resolve_alias_in_ctx(ty, ctx, visiting) {
+                if let Some((alias_key, def_mod, target)) = resolve_alias_in_ctx(ty, ctx, visiting)
+                {
+                    let next_ctx = ctx.with_mod_path(def_mod);
                     let hit = type_contains_raw_string_inner(
                         target.as_ref(),
-                        ctx,
+                        &next_ctx,
                         visiting,
                         include_str_slice,
                     );
@@ -263,7 +276,17 @@ pub fn audit_token_issuer_secret_with_context(
     parsed: &ParsedSource,
     crate_aliases: Option<&CrateStringAliasContext<'_>>,
 ) -> Vec<SecurityAuditFinding> {
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
+    audit_token_issuer_secret_with_context_and_cfg(parsed, crate_aliases, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_token_issuer_secret_with_context`].
+#[must_use]
+pub fn audit_token_issuer_secret_with_context_and_cfg(
+    parsed: &ParsedSource,
+    crate_aliases: Option<&CrateStringAliasContext<'_>>,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let local_resolver = parsed.local_type_resolver();
 
     let mut findings = Vec::new();
@@ -280,23 +303,18 @@ pub fn audit_token_issuer_secret_with_context(
             }
             Item::Impl(imp) => {
                 let impl_ty = last_type_ident(&imp.self_ty).map(strip_raw_ident);
-                let trait_name = imp.trait_.as_ref().and_then(|(_, path, _)| {
-                    path.segments.last().map(|s| strip_raw_ident(&s.ident))
-                });
+                let trait_name = imp
+                    .trait_
+                    .as_ref()
+                    .and_then(|(_, p, _)| p.segments.last().map(|s| strip_raw_ident(&s.ident)));
                 let is_trait_impl = imp.trait_.is_some();
                 for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        if attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
+                    if let ImplItem::Fn(m) = ii
+                        && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
+                    {
                         check_issuer_fn(
-                            &m.vis,
-                            is_trait_impl,
-                            &m.sig,
-                            impl_ty.as_deref(),
-                            trait_name.as_deref(),
-                            &ctx,
-                            &mut findings,
+                            &m.vis, is_trait_impl, &m.sig, impl_ty.as_deref(),
+                            trait_name.as_deref(), &ctx, &mut findings,
                         );
                     }
                 }
@@ -304,18 +322,11 @@ pub fn audit_token_issuer_secret_with_context(
             Item::Trait(tr) if !matches!(tr.vis, Visibility::Inherited) => {
                 let trait_name = strip_raw_ident(&tr.ident);
                 for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti {
-                        if attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
+                    if let TraitItem::Fn(m) = ti
+                        && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
+                    {
                         check_issuer_fn(
-                            &tr.vis,
-                            true,
-                            &m.sig,
-                            None,
-                            Some(&trait_name),
-                            &ctx,
-                            &mut findings,
+                            &tr.vis, true, &m.sig, None, Some(&trait_name), &ctx, &mut findings,
                         );
                     }
                 }
@@ -359,8 +370,9 @@ fn resolve_protected_secret_type(
             return Some(protected);
         }
     }
-    if let Some((alias_key, target)) = resolve_alias_in_ctx(inner, ctx, visiting) {
-        let res = resolve_protected_secret_type(target.as_ref(), ctx, visiting);
+    if let Some((alias_key, def_mod, target)) = resolve_alias_in_ctx(inner, ctx, visiting) {
+        let next_ctx = ctx.with_mod_path(def_mod);
+        let res = resolve_protected_secret_type(target.as_ref(), &next_ctx, visiting);
         visiting.remove(&alias_key);
         if res.is_some() {
             return res;
@@ -371,10 +383,7 @@ fn resolve_protected_secret_type(
 
 /// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
 #[must_use]
-pub fn audit_invariant_zeroize_guard(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_invariant_zeroize_guard(parsed: &ParsedSource, skip_cfg_test: bool) -> Vec<SecurityAuditFinding> {
     audit_invariant_zeroize_guard_with_context(parsed, skip_cfg_test, None)
 }
 
@@ -390,12 +399,7 @@ pub fn audit_invariant_zeroize_guard_with_context(
     let local_resolver = parsed.local_type_resolver();
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         let aliases = walk_ctx.aliases;
-        let ctx = IssuerAliasCtx {
-            use_aliases: aliases,
-            local_resolver,
-            mod_path: walk_ctx.mod_path,
-            crate_aliases,
-        };
+        let ctx = IssuerAliasCtx { use_aliases: aliases, local_resolver, mod_path: walk_ctx.mod_path, crate_aliases };
         match item {
             Item::Impl(imp) => {
                 if let Some((None, trait_path, _)) = &imp.trait_
@@ -411,15 +415,12 @@ pub fn audit_invariant_zeroize_guard_with_context(
                             resolve_protected_secret_type(&imp.self_ty, &ctx, &mut visiting)
                     {
                         let type_name = protected_name.to_owned();
-                        let detail = format!(
-                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                        );
                         findings.push(SecurityAuditFinding {
                             audit: "security",
                             kind: "invariant_zeroize_impl",
                             line: imp.impl_token.span.start().line,
+                            detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
                             item_name: type_name,
-                            detail,
                         });
                     }
                 }
@@ -430,15 +431,12 @@ pub fn audit_invariant_zeroize_guard_with_context(
                 if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
                 {
-                    let detail = format!(
-                        "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                    );
                     findings.push(SecurityAuditFinding {
                         audit: "security",
                         kind: "invariant_zeroize_derive",
                         line: ident.span().start().line,
+                        detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
                         item_name: type_name,
-                        detail,
                     });
                 }
             }

@@ -53,6 +53,27 @@ const BENIGN_OUTER_MACROS: &[&str] = &[
     "error",
 ];
 
+fn local_stmt_uses_tainted_in_unsafe(
+    loc: &syn::Local,
+    in_unsafe: bool,
+    scope: &mut TaintScope,
+    parsed: &ParsedSource,
+    resolver: &LocalTypeResolver<'_>,
+) -> bool {
+    let expr_hit = loc.init.as_ref().is_some_and(|init| {
+        expr_uses_tainted_in_unsafe(&init.expr, in_unsafe, scope, parsed, resolver)
+            || init.diverge.as_ref().is_some_and(|(_, d)| {
+                expr_uses_tainted_in_unsafe(d, in_unsafe, scope, parsed, resolver)
+            })
+    });
+    let init_tainted = loc
+        .init
+        .as_ref()
+        .is_some_and(|init| scope.expr_references_tainted(&init.expr));
+    scope.bind_pat(&loc.pat, init_tainted);
+    expr_hit
+}
+
 fn macro_uses_tainted_in_unsafe(
     mac: &syn::Macro,
     in_unsafe: bool,
@@ -77,6 +98,9 @@ fn macro_uses_tainted_in_unsafe(
                 block_uses_tainted_in_unsafe(&b, false, scope, parsed, resolver)
             }
             MacroTokenItem::Stmt(s) => match s.as_ref() {
+                Stmt::Local(loc) => {
+                    local_stmt_uses_tainted_in_unsafe(loc, false, scope, parsed, resolver)
+                }
                 Stmt::Expr(e, _) => expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver),
                 _ => false,
             },
@@ -92,9 +116,6 @@ fn macro_uses_tainted_in_unsafe(
     if hit {
         return true;
     }
-    if BENIGN_OUTER_MACROS.contains(&name.as_str()) {
-        return false;
-    }
     let macro_index = parsed.macro_index();
     if macro_index.contains(&name) {
         let mut expanded_hit = false;
@@ -107,6 +128,9 @@ fn macro_uses_tainted_in_unsafe(
                     block_uses_tainted_in_unsafe(&b, false, scope, parsed, resolver)
                 }
                 MacroTokenItem::Stmt(s) => match s.as_ref() {
+                    Stmt::Local(loc) => {
+                        local_stmt_uses_tainted_in_unsafe(loc, false, scope, parsed, resolver)
+                    }
                     Stmt::Expr(e, _) => {
                         expr_uses_tainted_in_unsafe(e, false, scope, parsed, resolver)
                     }
@@ -126,6 +150,9 @@ fn macro_uses_tainted_in_unsafe(
         });
         return expanded_hit;
     }
+    if BENIGN_OUTER_MACROS.contains(&name.as_str()) {
+        return false;
+    }
     scope.macro_has_tainted(mac)
 }
 
@@ -140,18 +167,7 @@ fn block_uses_tainted_in_unsafe(
         for stmt in &block.stmts {
             let hit = match stmt {
                 Stmt::Local(loc) => {
-                    let expr_hit = loc.init.as_ref().is_some_and(|init| {
-                        expr_uses_tainted_in_unsafe(&init.expr, in_unsafe, sub, parsed, resolver)
-                            || init.diverge.as_ref().is_some_and(|(_, d)| {
-                                expr_uses_tainted_in_unsafe(d, in_unsafe, sub, parsed, resolver)
-                            })
-                    });
-                    let init_tainted = loc
-                        .init
-                        .as_ref()
-                        .is_some_and(|init| sub.expr_references_tainted(&init.expr));
-                    sub.bind_pat(&loc.pat, init_tainted);
-                    expr_hit
+                    local_stmt_uses_tainted_in_unsafe(loc, in_unsafe, sub, parsed, resolver)
                 }
                 Stmt::Expr(expr, _) => {
                     expr_uses_tainted_in_unsafe(expr, in_unsafe, sub, parsed, resolver)

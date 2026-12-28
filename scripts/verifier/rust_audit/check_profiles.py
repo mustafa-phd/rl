@@ -95,6 +95,14 @@ def is_non_prod_test_or_drill_rel(rel_posix: Optional[str]) -> bool:
     return "tests" in parts and "ui" in parts
 
 
+def is_structural_only_rs_file(
+    rel_posix: Optional[str],
+    crate_id: Optional[str],
+) -> bool:
+    """Return True if a workspace `.rs` file receives only `STRUCTURAL_CHECKS` (no security/typestate AST checks)."""
+    return is_internal_tooling_crate(crate_id) or is_non_prod_test_or_drill_rel(rel_posix)
+
+
 def resolve_rs_batch_checks(
     rel_posix: Optional[str],
     crate_id: Optional[str],
@@ -102,7 +110,7 @@ def resolve_rs_batch_checks(
     full_rs_checks: Tuple[str, ...],
 ) -> List[str]:
     """Resolve the minimal sound set of `ex-guard-audit` checks for a workspace `.rs` file."""
-    if is_internal_tooling_crate(crate_id) or is_non_prod_test_or_drill_rel(rel_posix):
+    if is_structural_only_rs_file(rel_posix, crate_id):
         return list(STRUCTURAL_CHECKS)
     run_slsa = needs_slsa_gate_check(source)
     if rel_posix and "/tests/" in f"/{rel_posix}":

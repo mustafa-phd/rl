@@ -92,7 +92,7 @@ class TestExemptionCacheReuse(unittest.TestCase):
                     stripped = rust_audit.strip_cfg_test_via_audit(text)
                     _ = rust_audit.lex_rust2024_via_audit(stripped)
                     _ = rust_audit.audit_ast_checks_via_audit(
-                        stripped, ["stack_buf_zeroize"], skip_cfg_test=True
+                        text, ["stack_buf_zeroize"], skip_cfg_test=True
                     )
 
                     self.assertEqual(

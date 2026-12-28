@@ -286,20 +286,28 @@ struct CgroupV2 {
 }
 impl CgroupV2 {
     fn try_alloc(&mut self, kb: u64) -> bool {
-        self.mem_used_kb.checked_add(kb).is_some_and(|t| t <= self.mem_max_kb)
+        match self.mem_used_kb.checked_add(kb) {
+            Some(next_used) if next_used <= self.mem_max_kb => {
+                self.mem_used_kb = next_used;
+                true
+            }
+            _ => false,
+        }
     }
     fn release(&mut self, kb: u64) {
         self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
     }
 }
 let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
+assert!(!cg.try_alloc(30));
 cg.release(50);
-assert!(cg.try_alloc(30) && cg.mem_used_kb == 30);
+assert_eq!(cg.mem_used_kb, 30);
+assert!(cg.try_alloc(30));
+assert_eq!(cg.mem_used_kb, 60);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تطرح `release` عبر `saturating_sub` بلا فيضان سفلي، فيسمح تحرير `50KB` بقبول طلب `30KB` اللاحق ضمن سقف `100KB`.
-2. تؤكّد `assert!` نزول `cg.mem_used_kb` إلى `30` بعد التحرير وقبول طلب `30KB` ضمن السقف.
+**لماذا يحفظ هذا التنفيذ المحاسبة الدقيقة؟**
+عندما يكون الاستهلاك `80KB` ضمن سقف `100KB` يرفض `try_alloc(30)` الطلب دون تعديل الحالة. بعد تحرير `50KB` عبر `release` (باستخدام `saturating_sub` لمنع الفيضان السفلي) ينخفض الاستهلاك إلى `30KB`، فيقبل `try_alloc(30)` الطلب ويُحدّث `cg.mem_used_kb` فعليًا إلى `60KB` عبر `checked_add`.
 
 </details>
 

@@ -16,13 +16,15 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, walk_expanded_items,
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::{last_type_ident, unwrap_expr_parens_groups};
 use predicates::{
-    expr_is_assign_or_compound, is_compressed_if_else, is_destructuring_tuple_golf,
-    is_multi_mut_tuple_local, is_semicolon_packed_closure, is_single_line,
-    is_single_line_bool_let_else, is_single_line_for_loop, is_then_some_guard_chain,
+    expr_is_assign_or_compound, find_inline_outer_attr_line, is_compressed_if_else,
+    is_destructuring_tuple_golf, is_multi_mut_tuple_local, is_semicolon_packed_closure,
+    is_single_char_err_call, is_single_char_err_method_call, is_single_line,
+    is_single_line_bool_let_else, is_single_line_for_loop, is_statement_bool_then,
+    is_then_some_guard_chain, item_decl_line_and_name,
 };
 use syn::spanned::Spanned;
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
@@ -30,15 +32,34 @@ use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 use super::SecurityAuditFinding;
 
 struct AntiGolfingCollector {
+    skip_cfg_test: bool,
     seen: HashSet<(&'static str, usize)>,
     findings: Vec<SecurityAuditFinding>,
 }
 
 impl AntiGolfingCollector {
-    fn new() -> Self {
+    fn new(skip_cfg_test: bool) -> Self {
         Self {
+            skip_cfg_test,
             seen: HashSet::new(),
             findings: Vec::new(),
+        }
+    }
+
+    fn is_skipped(&self, attrs: &[syn::Attribute]) -> bool {
+        attrs_is_false_in_prod(attrs) || (self.skip_cfg_test && attrs_is_test_only(attrs))
+    }
+
+    fn check_inline_attrs(&mut self, attrs: &[syn::Attribute], decl_line: usize, item_name: &str) {
+        if let Some(line) = find_inline_outer_attr_line(attrs, decl_line) {
+            self.push(
+                "anti_golfing_inline_attr",
+                line,
+                item_name,
+                format!(
+                    "anti-golfing lint: outer attribute on `{item_name}` is placed inline on the same line as the item declaration; put attributes on their own line"
+                ),
+            );
         }
     }
 
@@ -53,6 +74,33 @@ impl AntiGolfingCollector {
                 detail,
             });
         }
+    }
+
+    fn check_fn_body(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        block: &Block,
+        span: proc_macro2::Span,
+        label: &str,
+    ) {
+        if self.is_skipped(attrs) {
+            return;
+        }
+        let mname = sig.ident.to_string();
+        self.check_inline_attrs(attrs, sig.fn_token.span.start().line, &mname);
+        if block.stmts.len() >= 2 && is_single_line(span) {
+            self.push(
+                "anti_golfing_compressed_item",
+                sig.ident.span().start().line,
+                &mname,
+                format!(
+                    "anti-golfing lint: {label} `{mname}` packs {} statements onto a single line; format across multiple lines",
+                    block.stmts.len()
+                ),
+            );
+        }
+        self.scan_block(block, &mname);
     }
 
     fn check_impl_item(&mut self, imp: &syn::ItemImpl) {
@@ -72,29 +120,19 @@ impl AntiGolfingCollector {
         for ii in &imp.items {
             match ii {
                 ImplItem::Fn(m) => {
-                    if attrs_is_false_in_prod(&m.attrs) {
-                        continue;
-                    }
-                    let mname = m.sig.ident.to_string();
-                    if m.block.stmts.len() >= 2 && is_single_line(m.span()) {
-                        self.push(
-                            "anti_golfing_compressed_item",
-                            m.sig.ident.span().start().line,
-                            &mname,
-                            format!(
-                                "anti-golfing lint: method `{mname}` packs {} statements onto a single line; format across multiple lines",
-                                m.block.stmts.len()
-                            ),
-                        );
-                    }
-                    self.scan_block(&m.block, &mname);
+                    self.check_fn_body(&m.attrs, &m.sig, &m.block, m.span(), "method");
                 }
-                ImplItem::Const(c) => {
-                    if attrs_is_false_in_prod(&c.attrs) {
-                        continue;
-                    }
+                ImplItem::Const(c) if !self.is_skipped(&c.attrs) => {
                     let cname = c.ident.to_string();
+                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, &cname);
                     self.scan_expr(&c.expr, &cname);
+                }
+                ImplItem::Type(t) if !self.is_skipped(&t.attrs) => {
+                    self.check_inline_attrs(
+                        &t.attrs,
+                        t.type_token.span.start().line,
+                        &t.ident.to_string(),
+                    );
                 }
                 _ => {}
             }
@@ -117,58 +155,69 @@ impl AntiGolfingCollector {
         for ti in &tr.items {
             match ti {
                 TraitItem::Fn(m) => {
-                    if attrs_is_false_in_prod(&m.attrs) {
-                        continue;
-                    }
                     if let Some(blk) = &m.default {
-                        let mname = m.sig.ident.to_string();
-                        if blk.stmts.len() >= 2 && is_single_line(m.span()) {
-                            self.push(
-                                "anti_golfing_compressed_item",
-                                m.sig.ident.span().start().line,
-                                &mname,
-                                format!(
-                                    "anti-golfing lint: default trait method `{mname}` packs {} statements onto a single line; format across multiple lines",
-                                    blk.stmts.len()
-                                ),
-                            );
-                        }
-                        self.scan_block(blk, &mname);
+                        self.check_fn_body(
+                            &m.attrs,
+                            &m.sig,
+                            blk,
+                            m.span(),
+                            "default trait method",
+                        );
+                    } else if !self.is_skipped(&m.attrs) {
+                        self.check_inline_attrs(
+                            &m.attrs,
+                            m.sig.fn_token.span.start().line,
+                            &m.sig.ident.to_string(),
+                        );
                     }
                 }
-                TraitItem::Const(c) => {
-                    if attrs_is_false_in_prod(&c.attrs) {
-                        continue;
-                    }
+                TraitItem::Const(c) if !self.is_skipped(&c.attrs) => {
+                    let cname = c.ident.to_string();
+                    self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, &cname);
                     if let Some((_, expr)) = &c.default {
-                        let cname = c.ident.to_string();
                         self.scan_expr(expr, &cname);
                     }
+                }
+                TraitItem::Type(t) if !self.is_skipped(&t.attrs) => {
+                    self.check_inline_attrs(
+                        &t.attrs,
+                        t.type_token.span.start().line,
+                        &t.ident.to_string(),
+                    );
                 }
                 _ => {}
             }
         }
     }
 
-    fn check_item(&mut self, item: &Item) {
-        if attrs_is_false_in_prod(ex_ast_core::shared::item_attrs(item)) {
+    fn check_nested_item(&mut self, item: &Item) {
+        if self.is_skipped(ex_ast_core::shared::item_attrs(item)) {
             return;
+        }
+        if let Item::Mod(m) = item {
+            let name = m.ident.to_string();
+            self.check_inline_attrs(&m.attrs, m.mod_token.span.start().line, &name);
+            if let Some((_, items)) = &m.content {
+                for sub in items {
+                    self.check_nested_item(sub);
+                }
+            }
+            return;
+        }
+        self.check_item(item);
+    }
+
+    fn check_item(&mut self, item: &Item) {
+        let attrs = ex_ast_core::shared::item_attrs(item);
+        if self.is_skipped(attrs) {
+            return;
+        }
+        if let Some((decl_line, item_name)) = item_decl_line_and_name(item) {
+            self.check_inline_attrs(attrs, decl_line, &item_name);
         }
         match item {
             Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
-                if f.block.stmts.len() >= 2 && is_single_line(f.span()) {
-                    self.push(
-                        "anti_golfing_compressed_item",
-                        f.sig.ident.span().start().line,
-                        &name,
-                        format!(
-                            "anti-golfing lint: function `{name}` packs {} statements onto a single line; format across multiple lines for readability",
-                            f.block.stmts.len()
-                        ),
-                    );
-                }
-                self.scan_block(&f.block, &name);
+                self.check_fn_body(&f.attrs, &f.sig, &f.block, f.span(), "function");
             }
             Item::Impl(imp) => self.check_impl_item(imp),
             Item::Trait(tr) => self.check_trait_item(tr),
@@ -203,23 +252,32 @@ impl AntiGolfingCollector {
                     );
                 }
             }
-            Item::Const(c) => {
-                let name = c.ident.to_string();
-                self.scan_expr(&c.expr, &name);
-            }
-            Item::Static(s) => {
-                let name = s.ident.to_string();
-                self.scan_expr(&s.expr, &name);
-            }
+            Item::Const(c) => self.scan_expr(&c.expr, &c.ident.to_string()),
+            Item::Static(s) => self.scan_expr(&s.expr, &s.ident.to_string()),
             _ => {}
         }
     }
 
     fn handle_event(&mut self, ev: AstEvent<'_>, item_name: &str) -> WalkAction {
+        if let AstEvent::Stmt(Stmt::Item(it)) = ev {
+            self.check_nested_item(it);
+            return WalkAction::SkipChildren;
+        }
+        self.check_event(ev, item_name);
+        WalkAction::Continue
+    }
+
+    fn check_event(&mut self, ev: AstEvent<'_>, item_name: &str) {
         match ev {
-            AstEvent::Stmt(Stmt::Item(it)) => {
-                self.check_item(it);
-                WalkAction::SkipChildren
+            AstEvent::Stmt(Stmt::Expr(expr, Some(_))) => {
+                if let Some(line) = is_statement_bool_then(expr) {
+                    self.push(
+                        "anti_golfing_then_stmt",
+                        line,
+                        item_name,
+                        "anti-golfing lint: statement-position `bool::then(|| ...);` abuses option combinators for side effects; use an explicit `if` statement instead".to_owned(),
+                    );
+                }
             }
             AstEvent::Local(local) => {
                 if is_single_line_bool_let_else(local) {
@@ -238,42 +296,25 @@ impl AntiGolfingCollector {
                         "anti-golfing lint: tuple initializer declares multiple `mut` bindings on one line; split into separate `let mut` declarations".to_owned(),
                     );
                 }
-                WalkAction::Continue
             }
-            AstEvent::ExprMatch(m) => {
-                if m.arms.len() >= 2 && is_single_line(m.span()) {
-                    self.push(
-                        "anti_golfing_single_line_match",
-                        m.match_token.span.start().line,
-                        item_name,
-                        format!(
-                            "anti-golfing lint: `match` expression with {} arms is compressed onto a single line; put each arm on its own line",
-                            m.arms.len()
-                        ),
-                    );
-                }
-                WalkAction::Continue
+            AstEvent::ExprMatch(m) if m.arms.len() >= 2 && is_single_line(m.span()) => {
+                self.push(
+                    "anti_golfing_single_line_match",
+                    m.match_token.span.start().line,
+                    item_name,
+                    format!(
+                        "anti-golfing lint: `match` expression with {} arms is compressed onto a single line; put each arm on its own line",
+                        m.arms.len()
+                    ),
+                );
             }
-            AstEvent::ExprBlock(eb) => {
-                self.check_multi_stmt_block(&eb.block, item_name);
-                WalkAction::Continue
-            }
-            AstEvent::Expr(Expr::Unsafe(eu)) => {
-                self.check_multi_stmt_block(&eu.block, item_name);
-                WalkAction::Continue
-            }
-            AstEvent::Expr(Expr::Async(ea)) => {
-                self.check_multi_stmt_block(&ea.block, item_name);
-                WalkAction::Continue
-            }
-            AstEvent::Expr(Expr::Loop(el)) => {
-                self.check_multi_stmt_block(&el.body, item_name);
-                WalkAction::Continue
-            }
-            AstEvent::Expr(Expr::While(ew)) => {
-                self.check_multi_stmt_block(&ew.body, item_name);
-                WalkAction::Continue
-            }
+            AstEvent::ExprBlock(eb) => self.check_multi_stmt_block(&eb.block, item_name),
+            AstEvent::Expr(
+                Expr::Unsafe(syn::ExprUnsafe { block, .. })
+                | Expr::Async(syn::ExprAsync { block, .. })
+                | Expr::Loop(syn::ExprLoop { body: block, .. })
+                | Expr::While(syn::ExprWhile { body: block, .. }),
+            ) => self.check_multi_stmt_block(block, item_name),
             AstEvent::Expr(Expr::ForLoop(ef)) => {
                 if is_single_line_for_loop(ef) {
                     self.push(
@@ -285,7 +326,6 @@ impl AntiGolfingCollector {
                 } else {
                     self.check_multi_stmt_block(&ef.body, item_name);
                 }
-                WalkAction::Continue
             }
             AstEvent::ExprClosure(ec) => {
                 if let Some(line) = is_semicolon_packed_closure(ec) {
@@ -296,7 +336,16 @@ impl AntiGolfingCollector {
                         "anti-golfing lint: closure packs statements/semicolons into a single-line block; expand the closure body across multiple lines".to_owned(),
                     );
                 }
-                WalkAction::Continue
+            }
+            AstEvent::ExprCall(call) => {
+                if let Some(line) = is_single_char_err_call(call) {
+                    self.push(
+                        "anti_golfing_single_char_error",
+                        line,
+                        item_name,
+                        "anti-golfing lint: single-character string error literal obscures diagnostics; use a descriptive error message or typed error variant".to_owned(),
+                    );
+                }
             }
             AstEvent::ExprMethodCall(mc) => {
                 if is_then_some_guard_chain(mc) {
@@ -307,53 +356,50 @@ impl AntiGolfingCollector {
                         "anti-golfing lint: `.then_some(...)` control-flow guard chain obscures branching; use an explicit multi-line `if` statement instead".to_owned(),
                     );
                 }
-                WalkAction::Continue
-            }
-            AstEvent::ExprIf(ei) => {
-                if is_compressed_if_else(ei) {
+                if let Some(line) = is_single_char_err_method_call(mc) {
                     self.push(
-                        "anti_golfing_compressed_if_else",
-                        ei.if_token.span.start().line,
+                        "anti_golfing_single_char_error",
+                        line,
                         item_name,
-                        "anti-golfing lint: `if`/`else` expression with multi-statement or chained branches is compressed onto a single line; format across multiple lines".to_owned(),
+                        "anti-golfing lint: single-character string error literal obscures diagnostics; use a descriptive error message or typed error variant".to_owned(),
                     );
                 }
-                WalkAction::Continue
             }
-            AstEvent::ExprField(ef) => {
-                if matches!(unwrap_expr_parens_groups(&ef.base), Expr::Tuple(_)) {
-                    self.push(
-                        "anti_golfing_tuple_golf",
-                        ef.dot_token.span.start().line,
-                        item_name,
-                        "anti-golfing lint: indexing a tuple literal `(e1, e2).N` compresses multiple expressions into a single expression; use separate statements instead".to_owned(),
-                    );
-                }
-                WalkAction::Continue
+            AstEvent::ExprIf(ei) if is_compressed_if_else(ei) => {
+                self.push(
+                    "anti_golfing_compressed_if_else",
+                    ei.if_token.span.start().line,
+                    item_name,
+                    "anti-golfing lint: `if`/`else` expression with multi-statement or chained branches is compressed onto a single line; format across multiple lines".to_owned(),
+                );
             }
-            AstEvent::ExprAssign(ea) => {
-                if is_destructuring_tuple_golf(ea) {
-                    self.push(
-                        "anti_golfing_tuple_golf",
-                        ea.eq_token.span.start().line,
-                        item_name,
-                        "anti-golfing lint: destructuring tuple assignment `(_, ...) = (...)` or side-effecting tuple assignment is expression golfing; split into separate statements".to_owned(),
-                    );
-                }
-                WalkAction::Continue
+            AstEvent::ExprField(ef)
+                if matches!(unwrap_expr_parens_groups(&ef.base), Expr::Tuple(_)) =>
+            {
+                self.push(
+                    "anti_golfing_tuple_golf",
+                    ef.dot_token.span.start().line,
+                    item_name,
+                    "anti-golfing lint: indexing a tuple literal `(e1, e2).N` compresses multiple expressions into a single expression; use separate statements instead".to_owned(),
+                );
             }
-            AstEvent::Expr(Expr::Tuple(t)) => {
-                if t.elems.iter().any(expr_is_assign_or_compound) {
-                    self.push(
-                        "anti_golfing_tuple_golf",
-                        t.paren_token.span.open().start().line,
-                        item_name,
-                        "anti-golfing lint: assignment inside a tuple expression `(x = ..., ...)` is expression golfing; split into separate statements".to_owned(),
-                    );
-                }
-                WalkAction::Continue
+            AstEvent::ExprAssign(ea) if is_destructuring_tuple_golf(ea) => {
+                self.push(
+                    "anti_golfing_tuple_golf",
+                    ea.eq_token.span.start().line,
+                    item_name,
+                    "anti-golfing lint: destructuring tuple assignment `(_, ...) = (...)` or side-effecting tuple assignment is expression golfing; split into separate statements".to_owned(),
+                );
             }
-            _ => WalkAction::Continue,
+            AstEvent::Expr(Expr::Tuple(t)) if t.elems.iter().any(expr_is_assign_or_compound) => {
+                self.push(
+                    "anti_golfing_tuple_golf",
+                    t.paren_token.span.open().start().line,
+                    item_name,
+                    "anti-golfing lint: assignment inside a tuple expression `(x = ..., ...)` is expression golfing; split into separate statements".to_owned(),
+                );
+            }
+            _ => {}
         }
     }
 
@@ -383,8 +429,19 @@ impl AntiGolfingCollector {
 /// يرصد أنماط ضغط الشيفرة (Anti-Golfing) البنيوية عبر `syn` 2 AST وبيانات الأسطر.
 #[must_use]
 pub fn audit_anti_golfing(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let mut collector = AntiGolfingCollector::new();
-    let opts = ItemWalkOptions::default().with_fn_blocks(false);
+    audit_anti_golfing_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_anti_golfing`].
+#[must_use]
+pub fn audit_anti_golfing_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
+    let mut collector = AntiGolfingCollector::new(skip_cfg_test);
+    let opts = ItemWalkOptions::default()
+        .with_fn_blocks(false)
+        .with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _ctx| {
         collector.check_item(item);
     });

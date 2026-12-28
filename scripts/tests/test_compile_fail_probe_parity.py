@@ -31,7 +31,7 @@ EXPECTED_FLOORS = {
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),
     "ex-12-invariants": (9, 2),
-    "ex-20-network-edge": (2, 2),
+    "ex-20-network-edge": (21, 10),
 }
 
 
@@ -79,6 +79,7 @@ class TestCompileFailProbeParity(unittest.TestCase):
             "ex-07-unsafe-ffi",
             "ex-09-constant-time",
             "ex-12-invariants",
+            "ex-20-network-edge",
         )
         for crate in targets:
             expected_ext, expected_forbid = EXPECTED_FLOORS[crate]
@@ -105,6 +106,7 @@ class TestCompileFailProbeParity(unittest.TestCase):
             "ex-07-unsafe-ffi",
             "ex-09-constant-time",
             "ex-12-invariants",
+            "ex-20-network-edge",
         )
         for crate in targets:
             expected_ext, expected_forbid = EXPECTED_FLOORS[crate]

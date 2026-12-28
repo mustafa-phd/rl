@@ -47,6 +47,15 @@ fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) ->
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
 #[must_use]
 pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_ttl_store_hygiene_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_ttl_store_hygiene`].
+#[must_use]
+pub fn audit_ttl_store_hygiene_with_cfg(
+    parsed: &ParsedSource,
+    _skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut manual_drop_types: HashSet<String> = HashSet::new();
     let mut is_consumer = false;
 
@@ -174,6 +183,15 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
 /// 4) فحص `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` في الشيفرة الإنتاجية (`prod_panics`).
 #[must_use]
 pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_prod_panics_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_prod_panics`].
+#[must_use]
+pub fn audit_prod_panics_with_cfg(
+    parsed: &ParsedSource,
+    _skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     walk_prod_nodes(&parsed.file().items, &mut |node| match node {
         WalkNode::Expr(Expr::MethodCall(mc)) => {

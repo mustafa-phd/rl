@@ -104,12 +104,12 @@ fn main() {
 **تشبيه ملموس وحدوده:** تخيّل حارس بوابة يفتّش شاحنات البضائع (`IPv4` + `TCP`/`UDP`) فقط: إذا وصلت سيارة إسعاف (`ARP` لاكتشاف الجيران أو `IPv6` أو `ICMP`) مرّرها فورًا (`XDP_PASS`)، ولا يُسقط إلا الشاحنة المشوّهة أو التي تحمل منفذًا محظورًا. **أين ينكسر التشبيه؟** في `XDP` يؤدي خطأ واحد يُسقط `ARP` إلى قطع الاتصال بالخادم البعيد فورًا؛ لذلك نضع `#[inline(always)]` على دوال فحص الحدود ونختبر البرنامج دائمًا على واجهة افتراضية معزولة أولًا.
 ### أ) برنامج `XDP` الموحّد القابل للتشغيل (تمرير `ARP` و `IPv6` و `ICMP`)
 
-بدل تشتيت المنطق عبر مقتطفات منفصلة واستيرادات وهمية، يجمع الملف الكامل التالي خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS`، ودوال فحص الحدود `ptr_at` و`read_at` و`read_be_u16` المضمّنة بـ `#[inline(always)]` على سجل `PTR_TO_PACKET` نفسه، وتحليل `Ethernet`/`IPv4`/`TCP`/`UDP`، وقرار `XDP_DROP`/`XDP_PASS` في معالج واحد متماسك يحترم قاعدة السلامة التشغيلية (**تمرير غير المفحوص، وإسقاط المشوّه أو المحظور فقط**).
-
-لماذا نعرّف `DropEvent` بسمة `#[repr(C)]` مع حقل حشو صريح `_pad: u8` بدل كتابة صفٍّ مثل `(u16, u8, u8)` داخل `RingBuf`؟ لأن المترجم حرٌّ في إعادة ترتيب حقول الصفوف (`#[repr(Rust)]`)، فإذا قرأ فضاء المستخدم البايتات بتخطيط مختلف تلف الحدث بصمت؛ كما أن تصفير `_pad: 0` صراحةً يمنع تسرّب أي بايت حشو غير مهيّأ من ذاكرة النواة إلى فضاء المستخدم.
+بدل تشتيت المنطق عبر مقتطفات منفصلة، يجمع الملف الكامل التالي خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS`، ودالة فحص الحدود `ptr_at` على سجل `PTR_TO_PACKET` نفسه، وتحليل `Ethernet`/`IPv4`/`TCP`/`UDP`، وقرار `XDP_DROP`/`XDP_PASS` في معالج واحد متماسك يحترم قاعدة السلامة التشغيلية (**تمرير غير المفحوص، وإسقاط المشوّه أو المحظور فقط**):
 
 <details>
-<summary>البرنامج الموحّد: xdp-fw-ebpf/src/main.rs (الخرائط، فحص الحدود، والتحليل الكامل)</summary>
+<summary>برنامج XDP الموحّد الكامل في xdp-fw-ebpf/src/main.rs (الخرائط، فحص الحدود، try_xdp_firewall، ونقطة الدخول #[xdp])</summary>
+
+لماذا نعرّف `DropEvent` بتخطيط `#[repr(C)]` وحقل حشو صريح `_pad: u8` بدل صفّ `(u16, u8, u8)`؟ لأن المترجم حرٌّ في إعادة ترتيب حقول الصفوف (`#[repr(Rust)]`)، فإذا قرأ فضاء المستخدم البايتات بتخطيط مختلف تلف الحدث بصمت، كما أن ترك أي بايت حشو غير مهيّأ قد يسرّب بايتات من ذاكرة النواة. نضع الآن الخرائط وفحص الحدود `ptr_at`/`read_at`/`read_be_u16` والمعالج `try_xdp_firewall` وتسجيل الحظر `log_if_blocked` ونقطة الدخول `#[xdp]` في ملف واحد مكتفٍ بذاته:
 
 ```rust
 // [خارجي: xdp-fw-ebpf/src/main.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
@@ -150,7 +150,8 @@ pub fn read_at<const N: usize>(ctx: &XdpContext, offset: usize) -> Result<[u8; N
 
 #[inline(always)]
 pub fn read_be_u16(ctx: &XdpContext, offset: usize) -> Result<u16, ()> {
-    read_at::<2>(ctx, offset).map(u16::from_be_bytes)
+    let bytes = read_at::<2>(ctx, offset)?;
+    Ok(u16::from_be_bytes(bytes))
 }
 
 pub fn try_xdp_firewall(
@@ -162,23 +163,30 @@ pub fn try_xdp_firewall(
     if read_u16(ctx, 12)? != 0x0800 {
         return Ok(XDP_PASS);
     }
-    let ip = read_ip(ctx, 14)?;
-    let hl = usize::from(ip[0] & 0x0F) * 4;
-    let tot = u16::from_be_bytes([ip[2], ip[3]]) as usize;
-    let non_initial_frag = ((ip[6] & 0x1F) | ip[7]) != 0;
-    if ip[0] >> 4 != 4
+    let ip_hdr = read_ip(ctx, 14)?;
+    let ihl = ip_hdr[0] & 0x0F;
+    let hl = usize::from(ihl) * 4;
+    let tot = u16::from_be_bytes([ip_hdr[2], ip_hdr[3]]) as usize;
+    let frag_offset_nonzero = ((ip_hdr[6] & 0x1F) | ip_hdr[7]) != 0;
+    if ip_hdr[0] >> 4 != 4
+        || ihl < 5
         || hl < 20
         || tot < hl
-        || non_initial_frag
+        || frag_offset_nonzero
         || ctx.data() + 14 + tot > ctx.data_end()
     {
         return Err(());
     }
-    match ip[9] {
-        p @ (6 | 17) if tot >= hl + if p == 6 { 20 } else { 8 } => {
-            Ok(decide(read_u16(ctx, 14 + hl + 2)?, p))
+    let proto = ip_hdr[9];
+    match proto {
+        6 | 17 => {
+            let min_l4_len = if proto == 6 { 20 } else { 8 };
+            if tot < hl + min_l4_len {
+                return Err(());
+            }
+            let dst_port = read_u16(ctx, 14 + hl + 2)?;
+            Ok(decide(dst_port, proto))
         }
-        6 | 17 => Err(()),
         _ => Ok(XDP_PASS),
     }
 }
@@ -188,11 +196,7 @@ pub fn log_if_blocked(dst_port: u16, proto: u8) -> u32 {
         return XDP_PASS;
     }
     if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
-        entry.write(DropEvent {
-            dst_port,
-            proto,
-            _pad: 0,
-        });
+        entry.write(DropEvent { dst_port, proto, _pad: 0 });
         entry.submit(0);
     }
     XDP_DROP
@@ -204,9 +208,10 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 }
 ```
 
-- **فحص الحدود المضمّن:** تحصر `ptr_at` كل وصول للذاكرة داخل `ctx.data_end()` على سجل `PTR_TO_PACKET` نفسه بـ `#[inline(always)]`، وتبني فوقها `read_at` و`read_be_u16` قراءة آمنة وموحّدة دون تكرار `unsafe`.
-- **الفشل المفتوح لحركة الشبكة الأساسية والمغلق للتشويه:** تمرّر `try_xdp_firewall` أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)`، لكنها تعيد `Err(())` (التي تحوّلها `xdp_firewall` إلى `XDP_DROP`) عند أي إصدار خاطئ أو ترويسة مبتورة أو شظية غير أولية.
-- **الاستعلام الآمن والتسجيل بلا تسريب:** تستعلم `log_if_blocked` عن `BLOCKED_PORTS.get_ptr(&dst_port)` **بلا `unsafe`**، وعند الحظر تكتب `DropEvent` بتخطيط `#[repr(C)]` و`_pad: 0` داخل `DROP_EVENTS` قبل إرجاع `XDP_DROP`.
+**كيف تحمي هذه البنية النواة والشبكة معًا؟**
+- تثبت `ptr_at` حدود القراءة مباشرةً على سجل `PTR_TO_PACKET` ضد `ctx.data_end()` بـ `#[inline(always)]`، وتبني `read_at` و`read_be_u16` فوقها قراءات خالية من `panic!` دون تكرار كتل `unsafe`.
+- تمرّر `try_xdp_firewall` أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)`، وترفض بـ `Err(())` أي ترويسة `IPv4` مشوّهة أو شظية غير أولية أو حزمة مبتورة قبل قراءة منفذ الوجهة.
+- تستعلم `log_if_blocked` عن `BLOCKED_PORTS.get_ptr(&dst_port)` بلا `unsafe`، وعند الحظر تسجّل `DropEvent { dst_port, proto, _pad: 0 }` في `DROP_EVENTS` وتُعيد `XDP_DROP`، بينما يحوّل `.unwrap_or(XDP_DROP)` في `xdp_firewall` أي خطأ فحص إلى إسقاط مغلق.
 </details>
 
 ### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
@@ -313,8 +318,11 @@ pub struct ExecEvent {
     pub pid: u32,
     pub tid: u32,
 }
-#[map] static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-#[tracepoint] pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
+#[map]
+static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+
+#[tracepoint]
+pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
     if let Some(mut entry) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
         entry.write(ExecEvent { pid: ctx.tgid(), tid: ctx.pid() });
         entry.submit(0);

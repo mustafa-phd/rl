@@ -313,25 +313,24 @@ println!("late={late_submit:?}, drained={buffered}");
 3. **تسوية بلا معاملات منفصلة وذرية الثوابت:** دالة `SettlementCore::settle(&mut self, order: Order<Authorized>)` لا تقبل أي `seq` أو `amt` من المستدعي، وتفرض رتابة التسلسل (`seq > last_seq`) وسقف الحصة (`used <= limit` عبر `checked_add`) دون أي تعديل جزئي عند الفشل.
 4. **مسار تدقيق مغلق على الفشل (`Fail-Closed Audit Trail`):** سجل تدقيق محدود السعة (`audit_cap`) يرفض التسوية صراحةً عند امتلائه قبل تعديل أي عدّاد.
 
-**متطلبات الفشل والأمن الإلزامية:** اختبر رفض الوسم الصفري، وتبديل المبلغ بوسم صالح لمبلغ آخر (`Cross-Parameter Tampering`)، وإعادة تشغيل تسلسل قديم، وتجاوز الحصة، وتشبّع سجل التدقيق. ثم نفّذ المشروع الكامل في [`exercises/ex-12-invariants/src/milestone.rs`](../exercises/ex-12-invariants/src/milestone.rs) وقارنه بـ [`examples/level-12-verification/`](../examples/level-12-verification/).
+**متطلبات الفشل والأمن الإلزامية:** اختبر رفض الوسم الصفري، وتبديل المبلغ بوسم صالح لمبلغ آخر (`Cross-Parameter Tampering`)، وإعادة تشغيل تسلسل قديم، وتجاوز الحصة، وتشبّع سجل التدقيق.
+
+ثم نفّذ محلّل ترويسة الإطار في [`exercises/ex-12-invariants/src/frame.rs`](../exercises/ex-12-invariants/src/frame.rs) والمشروع الكامل في [`exercises/ex-12-invariants/src/milestone.rs`](../exercises/ex-12-invariants/src/milestone.rs) وقارنه بـ [`examples/level-12-verification/`](../examples/level-12-verification/).
 
 <details>
 <summary>الحل المقترح</summary>
 
-نجمع النظام بأكمله داخل وحدة واحدة مختومة `pub mod capstone_gate` تحت `#![forbid(unsafe_code)]` و`#![cfg_attr(not(test), no_std)]` حتى لا تتسرب أي ثغرة عبر حدود الوحدات:
+نجمع بوابة التسوية كاملةً في وحدة واحدة مكتفية بذاتها `pub mod capstone_gate` تحت `#![forbid(unsafe_code)]` دون تقطيع آلة الحالة المختومة عبر كتل متفرّقة.
 
-- **ختم الحالات وربط الحمولة:** تغلق `mod sealed` و`pub trait State: sealed::Sealed` دائرة الحالات على `Pending(())` و`Authorized(())` فقط، وتُبقي حقول `Order<S>` (`seq` و`amt` و`_state`) خاصةً تمامًا؛ فلا يمكن بناء `Order<Authorized>` إلا عبر `ServerGate::verify` بعد نجاح التحقق التشفيري، ويُثبت الفحص الثابت أن علامة الحالة لا تضيف أي بايت فوق الحمولة.
-- **المصادقة المملوكة للخادم وتصفير المفتاح:** يحتفظ `ServerGate` بمفتاحه السري داخل حقل خاص مشتق عليه `#[derive(ZeroizeOnDrop)]`، ويربط `CAPSTONE_DOMAIN` و`seq` و`amt` داخل `HMAC-SHA256` بزمن ثابت لمنع تبديل المبلغ أو إعادة استخدام الوسم عبر سياقات أخرى.
-- **التسوية الذرّية بلا معاملات منفصلة:** تقبل `SettlementCore::settle` الأمر المختوم `Order<Authorized>` وحده وتقرأ `order.seq()` و`order.amt()` مباشرةً، وتتحقق من رتابة التسلسل وسقف سجل التدقيق وسقف الحصة عبر `checked_add` قبل تعديل أي عدّاد.
+تضمن `mod sealed` حصر الحالات في `Pending(())` و`Authorized(())` فقط، وتحمل `Order<S: State>` الحقلين الخاصين `seq` و`amt` مع إثبات وقت الترجمة أن `PhantomData<fn() -> S>` لا يضيف أي بايت، بينما يصفّر `ServerGate` مفتاحه تلقائيًا عبر `#[derive(ZeroizeOnDrop)]` وتقبل `SettlementCore::settle` الأمر `Order<Authorized>` فقط:
 
 ```rust
-// [خارجي: يتطلب hmac و sha2 و zeroize]
-#![forbid(unsafe_code)]
+// [خارجي: يتطلب حزم hmac و sha2 و zeroize]
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 pub mod capstone_gate {
     use core::marker::PhantomData;
-    use core::mem::size_of;
     use hmac::{digest::KeyInit, Hmac, Mac};
     use zeroize::ZeroizeOnDrop;
 
@@ -340,6 +339,7 @@ pub mod capstone_gate {
     }
 
     pub trait State: sealed::Sealed {}
+
     pub struct Pending(());
     pub struct Authorized(());
 
@@ -353,15 +353,9 @@ pub mod capstone_gate {
         _state: PhantomData<fn() -> S>,
     }
 
-    const _: () = assert!(size_of::<Order<Authorized>>() == size_of::<Order<Pending>>());
-
     impl Order<Pending> {
         pub const fn new(seq: u64, amt: u32) -> Self {
-            Self {
-                seq,
-                amt,
-                _state: PhantomData,
-            }
+            Self { seq, amt, _state: PhantomData }
         }
     }
 
@@ -374,6 +368,10 @@ pub mod capstone_gate {
             self.amt
         }
     }
+
+    const _: () = assert!(
+        core::mem::size_of::<Order<Authorized>>() == core::mem::size_of::<Order<Pending>>()
+    );
 
     pub const CAPSTONE_DOMAIN: &[u8] = b"capstone-order-v1";
 
@@ -392,17 +390,13 @@ pub mod capstone_gate {
             order: Order<Pending>,
             tag: &[u8],
         ) -> Result<Order<Authorized>, &'static str> {
-            let mut mac =
-                Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad_key")?;
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
+                .map_err(|_| "invalid hmac key")?;
             mac.update(CAPSTONE_DOMAIN);
             mac.update(&order.seq.to_be_bytes());
             mac.update(&order.amt.to_be_bytes());
-            mac.verify_slice(tag).map_err(|_| "bad_tag")?;
-            Ok(Order {
-                seq: order.seq,
-                amt: order.amt,
-                _state: PhantomData,
-            })
+            mac.verify_slice(tag).map_err(|_| "invalid order tag")?;
+            Ok(Order { seq: order.seq, amt: order.amt, _state: PhantomData })
         }
     }
 
@@ -416,43 +410,36 @@ pub mod capstone_gate {
 
     impl SettlementCore {
         pub const fn new(limit: u32, audit_cap: usize) -> Self {
-            Self {
-                used: 0,
-                limit,
-                last_seq: 0,
-                audit_len: 0,
-                audit_cap,
-            }
+            Self { used: 0, limit, last_seq: 0, audit_len: 0, audit_cap }
         }
 
         pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, &'static str> {
-            let seq = order.seq();
-            let amt = order.amt();
+            let (seq, amt) = (order.seq(), order.amt());
             if seq <= self.last_seq {
                 return Err("replay");
             }
             if self.audit_len >= self.audit_cap {
                 return Err("audit_full");
             }
-            let next = self
+            let next_used = self
                 .used
                 .checked_add(amt)
-                .filter(|&u| u <= self.limit)
+                .filter(|&updated| updated <= self.limit)
                 .ok_or("quota")?;
-            self.used = next;
+            self.used = next_used;
             self.last_seq = seq;
             self.audit_len += 1;
-            Ok(next)
+            Ok(next_used)
         }
     }
 }
 
-#[cfg(test)]
-fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
-    use hmac::{digest::KeyInit, Hmac, Mac};
+use capstone_gate::{CAPSTONE_DOMAIN, Order, ServerGate, SettlementCore};
+use hmac::{digest::KeyInit, Hmac, Mac};
 
+pub fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap();
-    mac.update(capstone_gate::CAPSTONE_DOMAIN);
+    mac.update(CAPSTONE_DOMAIN);
     mac.update(&seq.to_be_bytes());
     mac.update(&amt.to_be_bytes());
     mac.finalize().into_bytes().into()
@@ -460,34 +447,33 @@ fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
 
 #[test]
 fn verify_capstone_invariants() {
-    use capstone_gate::{Order, ServerGate, SettlementCore};
-
     let key = [7u8; 32];
     let gate = ServerGate::new(key);
     let sig = sign_order(&key, 1, 60);
 
-    // رفض الوسم الصفري وتبديل المبلغ (Cross-Parameter Tampering)
-    assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some("bad_tag"));
-    assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some("bad_tag"));
+    assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some("invalid order tag"));
+    assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some("invalid order tag"));
 
-    // نجاح التسوية الصالحة ورفض إعادة التشغيل
-    let auth = gate.verify(Order::new(1, 60), &sig).unwrap();
+    let authorized = gate.verify(Order::new(1, 60), &sig).unwrap();
     let mut core = SettlementCore::new(100, 1);
-    assert_eq!(core.settle(auth), Ok(60));
+    assert_eq!(core.settle(authorized), Ok(60));
+
     let replay = gate.verify(Order::new(1, 10), &sign_order(&key, 1, 10)).unwrap();
     assert_eq!(core.settle(replay), Err("replay"));
 
-    // رفض امتلاء سجل التدقيق وتجاوز سقف الحصة دون تعديل جزئي
-    let second = gate.verify(Order::new(2, 10), &sign_order(&key, 2, 10)).unwrap();
-    assert_eq!(core.settle(second), Err("audit_full"));
+    let audit_overflow = gate.verify(Order::new(2, 10), &sign_order(&key, 2, 10)).unwrap();
+    assert_eq!(core.settle(audit_overflow), Err("audit_full"));
 
-    let mut tight = SettlementCore::new(50, 2);
-    let over = gate.verify(Order::new(1, 60), &sign_order(&key, 1, 60)).unwrap();
-    assert_eq!(tight.settle(over), Err("quota"));
+    let mut tight_core = SettlementCore::new(50, 2);
+    let over_quota = gate.verify(Order::new(1, 60), &sig).unwrap();
+    assert_eq!(tight_core.settle(over_quota), Err("quota"));
 }
 ```
 
-يُثبت اختبار `verify_capstone_invariants` جميع شروط الفشل المغلق عبر المسار الحقيقي نفسه (`Order::new` ← `ServerGate::verify` ← `SettlementCore::settle`): رفض الوسم الصفري، ورفض تبديل المبلغ، ورفض إعادة التسلسل، ورفض تشبّع سجل التدقيق، ورفض تجاوز سقف الحصة دون أي تعديل جزئي في الحالة.
+**لماذا تغلق هذه الوحدة الثغرات المعمارية الأربع معًا؟**
+- **آلة حالة مختومة ومربوطة بالحمولة:** وجود `mod sealed` والحقول الخاصة داخل `pub mod capstone_gate` يجعل بناء `Order<Authorized>` أو تزوير حالة ثالثة مستحيلًا خارجيًا، ويُثبت التأكيد الثابت أن `PhantomData<fn() -> S>` صفري الكلفة.
+- **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` عند الخروج من النطاق، ويربط `HMAC-SHA256` تسمية `CAPSTONE_DOMAIN` مع بايتات `seq` و`amt` بترتيب Big-Endian لمنع تبديل المعاملات.
+- **ذرية التسوية وإغلاق التدقيق على الفشل:** تقرأ `SettlementCore::settle` القيم مباشرةً من `order: Order<Authorized>` وتفحص الرتابة (`"replay"`) وسعة التدقيق (`"audit_full"`) وسقف الحصة (`"quota"`) قبل أي تعديل للحالة، وهو ما يثبته الاختبار `verify_capstone_invariants`.
 </details>
 
 ---

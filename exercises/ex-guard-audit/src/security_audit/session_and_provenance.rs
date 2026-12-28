@@ -14,7 +14,8 @@ use super::helpers::{
     audit_session_and_actor_impl, is_auth_fn_name, is_auth_transition_fn_name,
     is_scope_authz_fn_name, matches_expected_secret_suffix, pat_simple_ident,
     type_is_ident_resolved, type_is_refcell_vec_string, type_is_string_slice_or_vec,
-    visit_all_fn_sigs, visit_impls, visit_structs,
+    type_mentions_any_ident, visit_all_fn_sigs_with_cfg, visit_impls_with_cfg,
+    visit_structs_with_cfg,
 };
 
 pub(super) const CALLER_EXPECTED_SECRET_SUFFIXES: &[&str] = &[
@@ -60,17 +61,126 @@ const CALLER_SCOPE_PARAMS: &[&str] = &[
     "grants",
 ];
 
+const AUTH_DOMAIN_TYPES: &[&str] = &[
+    "Session",
+    "AuthSession",
+    "MfaSession",
+    "Actor",
+    "ActorContext",
+    "Role",
+    "ActorRole",
+    "ScopedToken",
+    "Claims",
+    "Principal",
+    "Identity",
+];
+
+const AUTH_DOMAIN_PREFIXES: &[&str] = &[
+    "Authenticated",
+    "Verified",
+    "Validated",
+    "Authorized",
+    "Elevated",
+];
+
+fn type_mentions_auth_domain(
+    ty: &syn::Type,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    if type_mentions_any_ident(ty, AUTH_DOMAIN_TYPES, aliases) {
+        return true;
+    }
+    match ty {
+        syn::Type::Group(g) => type_mentions_auth_domain(&g.elem, aliases),
+        syn::Type::Paren(p) => type_mentions_auth_domain(&p.elem, aliases),
+        syn::Type::Reference(r) => type_mentions_auth_domain(&r.elem, aliases),
+        syn::Type::Slice(s) => type_mentions_auth_domain(&s.elem, aliases),
+        syn::Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| type_mentions_auth_domain(e, aliases)),
+        syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+            let id = strip_raw_ident(&seg.ident);
+            AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
+                || matches!(
+                    &seg.arguments,
+                    syn::PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|a| matches!(
+                            a,
+                            syn::GenericArgument::Type(inner)
+                                if type_mentions_auth_domain(inner, aliases)
+                        ))
+                )
+        }),
+        _ => false,
+    }
+}
+
+fn sig_returns_decision_or_auth(
+    sig: &syn::Signature,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    let syn::ReturnType::Type(_, ret_ty) = &sig.output else {
+        return false;
+    };
+    type_is_ident_resolved(ret_ty, "bool", aliases)
+        || type_mentions_any_ident(ret_ty, &["Result", "Option"], aliases)
+        || type_mentions_auth_domain(ret_ty, aliases)
+}
+
+fn sig_inputs_mention_auth_domain(
+    sig: &syn::Signature,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    sig.inputs.iter().any(|arg| {
+        matches!(arg, FnArg::Typed(pt) if type_mentions_auth_domain(&pt.ty, aliases))
+    })
+}
+
+fn is_auth_bool_param_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    [
+        "mfa", "auth", "verif", "valid", "ok", "pass", "admin", "elevat", "trust", "grant",
+        "allow", "permit", "confirm", "is_",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn is_caller_scope_param_name(stripped: &str) -> bool {
+    CALLER_SCOPE_PARAMS.contains(&stripped)
+        || stripped.ends_with("_scopes")
+        || stripped.ends_with("_permissions")
+        || stripped.ends_with("_grants")
+}
+
 /// يدقّق حواجز انحراف مصادقة الجلسة والهوية والصلاحيات.
 #[must_use]
 pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_session_auth_drift_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_session_auth_drift`].
+#[must_use]
+pub fn audit_session_auth_drift_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
 
     // 1 & 5: All functions (free, impl, trait) for expected-secret params & caller scope slices
-    visit_all_fn_sigs(parsed, &mut |sig, ctx| {
+    visit_all_fn_sigs_with_cfg(parsed, skip_cfg_test, &mut |sig, ctx| {
         let aliases = ctx.aliases;
         let fn_name = strip_raw_ident(&sig.ident);
         let line = sig.ident.span().start().line;
-        if is_auth_fn_name(&fn_name) {
+        let returns_decision_or_auth = sig_returns_decision_or_auth(sig, aliases);
+        let returns_auth_domain = matches!(
+            &sig.output,
+            syn::ReturnType::Type(_, ret_ty) if type_mentions_auth_domain(ret_ty, aliases)
+        );
+        let inputs_have_auth_domain = sig_inputs_mention_auth_domain(sig, aliases);
+
+        if is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && let Some(pname) = pat_simple_ident(&pt.pat)
@@ -91,32 +201,40 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                 }
             }
         }
-        if is_auth_transition_fn_name(&fn_name) {
+        let named_transition = is_auth_transition_fn_name(&fn_name);
+        if named_transition || returns_auth_domain || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && type_is_ident_resolved(&pt.ty, "bool", aliases)
                 {
                     let pname = pat_simple_ident(&pt.pat).unwrap_or_else(|| "flag".to_owned());
-                    findings.push(SecurityAuditFinding {
-                        audit: "security",
-                        kind: "auth_raw_bool_transition",
-                        line,
-                        item_name: sig.ident.to_string(),
-                        detail: format!(
-                            "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
-                        ),
-                    });
-                    break;
+                    let structural_hit = returns_auth_domain
+                        || (inputs_have_auth_domain && is_auth_bool_param_name(&pname));
+                    if named_transition || structural_hit {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "auth_raw_bool_transition",
+                            line,
+                            item_name: sig.ident.to_string(),
+                            detail: format!(
+                                "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
+                            ),
+                        });
+                        break;
+                    }
                 }
             }
         }
-        if is_scope_authz_fn_name(&fn_name) {
+        if is_scope_authz_fn_name(&fn_name)
+            || returns_decision_or_auth
+            || inputs_have_auth_domain
+        {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && let Some(pname) = pat_simple_ident(&pt.pat)
                 {
                     let stripped = pname.strip_prefix('_').unwrap_or(&pname);
-                    if CALLER_SCOPE_PARAMS.contains(&stripped)
+                    if is_caller_scope_param_name(stripped)
                         && type_is_string_slice_or_vec(&pt.ty, aliases)
                     {
                         findings.push(SecurityAuditFinding {
@@ -135,12 +253,12 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     });
 
     // 2 & 4: `impl Session` & `impl Actor`/`ActorContext` (inherent + From/TryFrom/Default)
-    visit_impls(parsed, &mut |imp, ctx| {
+    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
         audit_session_and_actor_impl(imp, ctx.aliases, &mut findings);
     });
 
     // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs
-    visit_structs(parsed, &mut |st, ctx| {
+    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         let name = strip_raw_ident(&st.ident);
         if !name.ends_with("Session") {
@@ -172,9 +290,18 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 /// يرفض البنى المشتقّة أو المطبّقة يدويًا لـ `Deserialize` التي تضم حقل `trusted_builder`.
 #[must_use]
 pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_provenance_structs_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_provenance_structs`].
+#[must_use]
+pub fn audit_provenance_structs_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let resolver = parsed.local_type_resolver();
     let mut manual_deserialize_types: HashSet<String> = HashSet::new();
-    visit_impls(parsed, &mut |imp, ctx| {
+    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
         let aliases = ctx.aliases;
         if let Some((None, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
@@ -211,7 +338,7 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     });
 
     let mut findings = Vec::new();
-    visit_structs(parsed, &mut |st, ctx| {
+    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         let name = strip_raw_ident(&st.ident);
         let is_deserializable =
@@ -246,6 +373,15 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 /// يرفض البنى الصفّية العامة أحادية الحقل (Newtype) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
 #[must_use]
 pub fn audit_newtype_privacy(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_newtype_privacy_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_newtype_privacy`].
+#[must_use]
+pub fn audit_newtype_privacy_with_cfg(
+    parsed: &ParsedSource,
+    _skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(true);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {

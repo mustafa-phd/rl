@@ -428,37 +428,34 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # With a simulated ratchet entry (rel_path baseline 1) and --no-strict-pedagogy-all, CLI passes.
-            with mock.patch.dict(
-                verify_course.CURRICULUM_PEDAGOGY_RATCHET, {rel_path: 1}, clear=True
-            ):
-                rc_ratcheted = verify_course.main(
-                    [
-                        "--root",
-                        str(root),
-                        "--skip-compile",
-                        "--no-check-starter-fail",
-                        "--no-strict-pedagogy-all",
-                    ]
-                )
-                self.assertEqual(rc_ratcheted, 0)
+            # With an explicit ratchet_table (baseline 1), verify_curriculum_pedagogy passes.
+            ratchet_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(
+                lesson_file,
+                lesson_md,
+                root,
+                ratchet_errors,
+                strict_all=False,
+                ratchet_table={rel_path: 1},
+            )
+            self.assertEqual(ratchet_errors, [])
 
-                # With --strict-pedagogy-all, CLI fails on the ratcheted violation and leaves file intact.
-                rc_strict = verify_course.main(
-                    [
-                        "--root",
-                        str(root),
-                        "--skip-compile",
-                        "--no-check-starter-fail",
-                        "--strict-pedagogy-all",
-                    ]
-                )
-                self.assertEqual(rc_strict, 1)
-                self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
+            # With --strict-pedagogy-all, CLI fails on the violation and leaves file intact.
+            rc_strict = verify_course.main(
+                [
+                    "--root",
+                    str(root),
+                    "--skip-compile",
+                    "--no-check-starter-fail",
+                    "--strict-pedagogy-all",
+                ]
+            )
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
 
     def test_curriculum_pedagogy_ratchet_is_empty_and_all_82_lessons_pass_strict(self) -> None:
-        self.assertEqual(verify_course.CURRICULUM_PEDAGOGY_RATCHET, {})
-        self.assertEqual(verify_course.LEGACY_MAX_LESSON_LINES_RATCHET, {})
+        self.assertFalse(hasattr(verify_course, "CURRICULUM_PEDAGOGY_RATCHET"))
+        self.assertFalse(hasattr(verify_course, "LEGACY_MAX_LESSON_LINES_RATCHET"))
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         lessons = sorted(
             p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"

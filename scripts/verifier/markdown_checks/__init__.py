@@ -106,7 +106,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_heading_table_spacing', 'verify_post_table_duplication',
     ),
     '.markdown_bold_delimiters': (
-        'DEFAULT_MAX_LESSON_LINES', 'LEGACY_MAX_LESSON_LINES_RATCHET',
+        'DEFAULT_MAX_LESSON_LINES',
         '_check_ignored_rust_block_governance', '_check_skipped_rust_block_governance',
         '_unsafe_fn_has_safety_doc', 'verify_len_structure', 'verify_lesson_line_count',
         'verify_markdown_bold_delimiters',
@@ -158,9 +158,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_has_trailing_output_comment',
     ),
     '.pedagogical_ordering': (
-        'CURRICULUM_PEDAGOGY_RATCHET', 'DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES',
+        'DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES',
         '_ALL_LEVEL_PREFIXES', '_FNV1A_BAN_RE',
-        '_FNV1A_BENIGN_ALLOWLIST', '_JAMMED_MULTI_FN_RE', '_L10_CRATE_SRC_DIRS',
+        '_JAMMED_MULTI_FN_RE', '_L10_CRATE_SRC_DIRS',
         '_L10_EXTERNAL_AND_KERNEL_SYMBOLS', '_L10_PROSE_BACKTICK_FN_RE', '_L10_RUST_IDENT_RE',
         '_L1_1_CARGO_CLOSING_HEADING_RE', '_L1_1_CAST_PITFALL_HEADING_RE',
         '_L1_1_CLEAN_CAST_HEADING_RE', '_L1_1_PREMATURE_CARGO_RE', '_LEVEL_10_DIR_NAME',

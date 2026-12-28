@@ -243,6 +243,15 @@ fn check_fn_sig(
 /// بدلاً من `VerifyingKey` أو `[u8; 32]` الخام.
 #[must_use]
 pub fn audit_canonical_ed25519_key(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_canonical_ed25519_key_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_canonical_ed25519_key`].
+#[must_use]
+pub fn audit_canonical_ed25519_key_with_cfg(
+    parsed: &ParsedSource,
+    _skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {

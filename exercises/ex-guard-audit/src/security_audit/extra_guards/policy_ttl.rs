@@ -131,13 +131,12 @@ fn check_sig_raw_bool_params(
 
 pub(super) fn audit_policy_bool_and_issuer_expect(
     parsed: &ParsedSource,
+    skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let resolver = parsed.local_type_resolver();
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, _ctx| match item {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
             Item::Struct(st) => {
                 let name = st.ident.to_string();
                 if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {

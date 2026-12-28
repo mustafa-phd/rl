@@ -1,12 +1,90 @@
 //! تدقيق انتقالات typestate الثنائية غير العامة ووسوم الحالة المختومة القابلة للإنشاء العام.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use syn::{Fields, GenericArgument, ImplItem, Item, PathArguments, ReturnType, Type, Visibility};
+use syn::spanned::Spanned;
+use syn::{
+    Fields, GenericArgument, ImplItem, Item, Path, PathArguments, ReturnType, Type, Visibility,
+};
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
+use ex_ast_core::shared::LocalTypeResolver;
 
 use super::{CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, simple_type_ident};
+
+fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {
+    let Some(last) = path.segments.last() else {
+        return false;
+    };
+    last.ident == "PhantomData"
+        || (path.segments.len() == 1
+            && alias_resolves_to(&last.ident.to_string(), "PhantomData", aliases))
+}
+
+const MAX_PHANTOM_DEPTH: usize = 16;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_phantom_data_inners(
+    ty: &Type,
+    resolver: &LocalTypeResolver<'static>,
+    mod_path: &[String],
+    aliases: &HashMap<String, Vec<String>>,
+    fallback_line: usize,
+    visiting: &mut HashSet<String>,
+    depth: usize,
+    out: &mut Vec<(Cow<'_, Type>, usize)>,
+) {
+    if depth >= MAX_PHANTOM_DEPTH {
+        return;
+    }
+    match ty {
+        Type::Group(g) => collect_phantom_data_inners(
+            &g.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+        ),
+        Type::Paren(p) => collect_phantom_data_inners(
+            &p.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+        ),
+        Type::Tuple(t) => {
+            for elem in &t.elems {
+                collect_phantom_data_inners(
+                    elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+                );
+            }
+        }
+        Type::Array(a) => collect_phantom_data_inners(
+            &a.elem, resolver, mod_path, aliases, fallback_line, visiting, depth + 1, out,
+        ),
+        Type::Path(tp) if is_phantom_data_path(&tp.path, aliases) => {
+            if let Some(last) = tp.path.segments.last()
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                for arg in &ab.args {
+                    if let GenericArgument::Type(inner) = arg {
+                        let span_line = inner.span().start().line;
+                        let line = if span_line > 0 { span_line } else { fallback_line };
+                        out.push((Cow::Owned(inner.clone()), line));
+                    }
+                }
+            }
+        }
+        Type::Path(tp) if tp.qself.is_none() => {
+            let expanded = resolver
+                .resolve_alias_type_in_scope_with_mod(ty, mod_path, visiting)
+                .or_else(|| {
+                    resolver.resolve_alias_last_segment_in_scope_with_mod(ty, mod_path, visiting)
+                });
+            if let Some((alias_key, def_mod, target)) = expanded {
+                collect_phantom_data_inners(
+                    target.as_ref(), resolver, def_mod, aliases, fallback_line, visiting, depth + 1,
+                    out,
+                );
+                visiting.remove(&alias_key);
+            }
+        }
+        _ => {}
+    }
+}
 
 struct SimpleStructInfo {
     in_non_sealed_mod: bool,
@@ -17,10 +95,12 @@ struct SimpleStructInfo {
 pub(super) fn check_paired_transitions(
     parsed: &ParsedSource,
     require_inline_mod: bool,
+    skip_cfg_test: bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let mut simple_structs: HashMap<String, SimpleStructInfo> = HashMap::new();
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item
             && st.generics.params.is_empty()
             && let Fields::Named(named) = &st.fields
@@ -43,7 +123,7 @@ pub(super) fn check_paired_transitions(
         return;
     }
     let mut reported: HashSet<(&str, &str)> = HashSet::new();
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Impl(imp) = item
             && imp.trait_.is_none()
         {
@@ -144,10 +224,12 @@ fn unwrap_result_or_option_ident(
 pub(super) fn check_sealed_markers(
     parsed: &ParsedSource,
     crate_ctx: Option<&CrateTypestateContext>,
+    skip_cfg_test: bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let mut local_sealed_traits: HashSet<String> = HashSet::new();
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Trait(tr) = item
             && ctx.in_sealed_mod
         {
@@ -156,7 +238,7 @@ pub(super) fn check_sealed_markers(
     });
 
     let mut local_sealed_impl_types: HashSet<String> = HashSet::new();
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+    walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Impl(imp) = item
             && let Some((_, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()

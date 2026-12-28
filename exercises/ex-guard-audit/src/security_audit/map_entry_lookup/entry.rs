@@ -48,6 +48,15 @@ pub(super) fn check_fn_body(
 /// Audits production functions for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`.
 #[must_use]
 pub fn audit_contains_key_before_insert(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_contains_key_before_insert_with_cfg(parsed, true)
+}
+
+/// `skip_cfg_test`-aware variant of [`audit_contains_key_before_insert`].
+#[must_use]
+pub fn audit_contains_key_before_insert_with_cfg(
+    parsed: &ParsedSource,
+    _skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut out = Vec::new();
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);

@@ -29,6 +29,12 @@ class _AuditWorker:
         self.bin_path = bin_path
         self.proc: Optional[subprocess.Popen[str]] = None
         self._lock = threading.Lock()
+        self._next_request_id: int = 0
+
+    def alloc_request_id(self) -> int:
+        with self._lock:
+            self._next_request_id += 1
+            return self._next_request_id
 
     def _start(self) -> subprocess.Popen[str]:
         proc = subprocess.Popen(
@@ -88,7 +94,12 @@ class _AuditWorker:
             return ""
         return ""
 
-    def request(self, payload_str: str) -> str:
+    def request(
+        self,
+        payload_str: str,
+        *,
+        expected_request_id: Optional[int] = None,
+    ) -> str:
         with self._lock:
             last_error = ""
             for attempt in range(2):
@@ -112,6 +123,9 @@ class _AuditWorker:
                     raise RuntimeError(
                         f"ex-guard-audit --serve-ndjson pipe failed after retry: {last_error}"
                     ) from exc
+                except BaseException:
+                    self._close_unlocked()
+                    raise
                 if not line:
                     rc = proc.poll()
                     stderr_text = self._read_stderr_snippet(proc)
@@ -124,6 +138,23 @@ class _AuditWorker:
                     raise RuntimeError(
                         f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
                     )
+                if expected_request_id is not None:
+                    try:
+                        parsed_head = json.loads(line)
+                    except json.JSONDecodeError:
+                        parsed_head = None
+                    if isinstance(parsed_head, dict) and parsed_head.get("request_id") is not None:
+                        resp_id = parsed_head.get("request_id")
+                        if resp_id != expected_request_id:
+                            last_error = (
+                                f"request_id mismatch (expected {expected_request_id!r}, got {resp_id!r})"
+                            )
+                            self._close_unlocked()
+                            if attempt == 0:
+                                continue
+                            raise RuntimeError(
+                                f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
+                            )
                 return line
             raise RuntimeError(f"ex-guard-audit --serve-ndjson failed: {last_error}")
 
@@ -225,18 +256,19 @@ def run_ex_guard_audit_batch(
         and subprocess.Popen is _REAL_SUBPROCESS_POPEN
     ):
         return run_parallel_batch_shards(bin_path, requests, workers)
-    payload_str = json.dumps(
-        {"requests": list(requests)},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
     if _should_use_persistent_worker(snap):
         worker = (
             _get_snapshot_worker(snap, bin_path)
             if snap is not None
             else _get_fallback_worker(bin_path)
         )
-        raw_stdout = worker.request(payload_str)
+        req_id = worker.alloc_request_id()
+        ndjson_payload = json.dumps(
+            {"request_id": req_id, "requests": list(requests)},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        raw_stdout = worker.request(ndjson_payload, expected_request_id=req_id)
         try:
             parsed = json.loads(raw_stdout)
         except json.JSONDecodeError as exc:
@@ -244,6 +276,11 @@ def run_ex_guard_audit_batch(
                 f"ex-guard-audit --serve-ndjson emitted invalid JSON: {exc}: {raw_stdout[:500]!r}"
             ) from exc
     else:
+        payload_str = json.dumps(
+            {"requests": list(requests)},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         proc = subprocess.run(
             [str(bin_path), "--batch-stdin"],
             input=payload_str,

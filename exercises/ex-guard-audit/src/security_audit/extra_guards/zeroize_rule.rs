@@ -309,11 +309,18 @@ fn check_fn_stack_buf_zeroize(
 /// 5) فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
 #[must_use]
 pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_stack_buf_zeroize_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_stack_buf_zeroize`].
+#[must_use]
+pub fn audit_stack_buf_zeroize_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, _ctx| match item {
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
             Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
                 check_fn_stack_buf_zeroize(
                     parsed,

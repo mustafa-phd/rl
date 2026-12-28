@@ -131,10 +131,10 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertNotIn("USED_ALIASED_RE", errors[0])
 
     def test_rejects_stale_frozen_mask_rust_caller_allowlist_entry(self) -> None:
-        from unittest import mock
         from verifier import meta_lint
 
-        self.assertEqual(meta_lint._FROZEN_MASK_RUST_CALLERS, {})
+        self.assertFalse(hasattr(meta_lint, "_FROZEN_MASK_RUST_CALLERS"))
+        self.assertFalse(hasattr(meta_lint, "_FROZEN_LEGACY_UNUSED_REGEXES"))
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             vdir = root / "scripts" / "verifier"
@@ -142,24 +142,15 @@ class VerifierMetaLintTests(unittest.TestCase):
             mc_dir = vdir / "markdown_checks"
             mc_dir.mkdir(parents=True)
             (mc_dir / "concept_first_opening.py").write_text(
-                "def verify_level10_prose_function_parity() -> None:\n"
-                "    return None\n",
+                "def verify_level10_prose_function_parity(code: str) -> str:\n"
+                "    return _mask_rust_strings_and_comments(code)\n",
                 encoding="utf-8",
             )
             errors: list[str] = []
-            with mock.patch.dict(
-                meta_lint._FROZEN_MASK_RUST_CALLERS,
-                {
-                    "scripts/verifier/markdown_checks/concept_first_opening.py": frozenset(
-                        {"verify_level10_prose_function_parity"}
-                    )
-                },
-                clear=True,
-            ):
-                verify_verifier_meta_lint(root, errors)
+            verify_verifier_meta_lint(root, errors)
             self.assertTrue(
                 any(
-                    "stale `_FROZEN_MASK_RUST_CALLERS` entry" in e
+                    "forbidden new `_mask_rust_strings_and_comments` caller" in e
                     and "verify_level10_prose_function_parity" in e
                     for e in errors
                 ),

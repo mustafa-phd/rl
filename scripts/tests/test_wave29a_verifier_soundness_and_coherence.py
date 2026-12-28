@@ -169,10 +169,13 @@ class VerifierSoundnessAndCoherenceTests(unittest.TestCase):
                     self.assertEqual(len(batch_calls), 2)
                     self.assertEqual(batch_calls[1][0]["checks"], ["prod_panics"])
 
+                    from verifier.rust_audit.ast_cache import canonical_ast_cache_key_for_check
                     # Cache entry now records `prod_panics` in `executed_checks`, so a repeat
                     # query hits the cache with zero additional IPC.
                     entry = _SNAPSHOT_AST_FINDINGS_CACHE[snap][
-                        (canon, False, True, True, "exercises/ex-demo")
+                        canonical_ast_cache_key_for_check(
+                            canon, "prod_panics", False, True, True, "exercises/ex-demo"
+                        )
                     ]
                     self.assertIsInstance(entry, _AstFindingsCacheEntry)
                     self.assertIn("prod_panics", entry.executed_checks)

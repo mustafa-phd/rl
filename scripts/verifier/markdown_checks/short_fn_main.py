@@ -173,7 +173,7 @@ def verify_short_fn_main_wrappers(
                 decl_window = "\n".join(
                     raw_lines[sig_start : min(fn_end, sig_start + 3)]
                 )
-                if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(decl_window):
+                if re.search(r"\b(?:async\s+)?fn\s+main\s*\(\s*\)\s*\{", decl_window):
                     flagged_kind = "unit"
                     break
                 if fn.is_infallible_result_main:

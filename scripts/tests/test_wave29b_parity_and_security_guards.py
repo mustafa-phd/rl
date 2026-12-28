@@ -86,7 +86,8 @@ class Wave29bSecurityAntiRegressionTests(unittest.TestCase):
             "#![forbid(unsafe_code)]\n"
             "mod capstone_gate {\n"
             "    mod sealed { pub trait Sealed {} }\n"
-            "    pub struct Order<S> { seq: u64, _s: core::marker::PhantomData<S> }\n"
+            "    pub trait State: sealed::Sealed {}\n"
+            "    pub struct Order<S: State> { seq: u64, _s: core::marker::PhantomData<fn() -> S> }\n"
             "    pub struct SettlementCore;\n"
             "    impl SettlementCore { pub fn settle(&mut self, _o: Order<Authorized>) {} }\n"
             "}\n"
@@ -110,10 +111,35 @@ class Wave29bSecurityAntiRegressionTests(unittest.TestCase):
         self.assertIn("level12-capstone-zeroize lint", joined)
         self.assertIn("level12-capstone-invariants lint", joined)
 
-        good = (
+        unsealed_private = (
             valid_details
             + "```rust\n"
             "pub struct Order<S> { seq: u64, amt: u32, _s: core::marker::PhantomData<fn() -> S> }\n"
+            "#[derive(ZeroizeOnDrop)]\n"
+            "pub struct ServerGate { key: [u8; 32] }\n"
+            "#[test]\n"
+            "fn verify_capstone_invariants() {\n"
+            "    let gate = ServerGate::new([7u8; 32]);\n"
+            "    let auth = gate.verify(Order::new(1, 60), &[0u8; 32]).unwrap();\n"
+            "    let mut core = SettlementCore::new(100, 1);\n"
+            "    assert_eq!(core.settle(auth), Ok(60));\n"
+            "}\n"
+            "```\n"
+        )
+        unsealed_errors = self._run_md_guard(
+            rel, unsealed_private, verify_level08_level12_markdown_regression_guards
+        )
+        self.assertTrue(
+            any("level12-capstone-typestate lint" in e for e in unsealed_errors),
+            unsealed_errors,
+        )
+
+        good = (
+            valid_details
+            + "```rust\n"
+            "mod sealed { pub trait Sealed {} }\n"
+            "pub trait State: sealed::Sealed {}\n"
+            "pub struct Order<S: State> { seq: u64, amt: u32, _s: core::marker::PhantomData<fn() -> S> }\n"
             "#[derive(ZeroizeOnDrop)]\n"
             "pub struct ServerGate { key: [u8; 32] }\n"
             "#[test]\n"

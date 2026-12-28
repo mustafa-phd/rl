@@ -202,7 +202,7 @@ def verify_intro_paragraph_symbol_parity(
                 tname, size_str = ms.group(1), ms.group(2)
                 if (
                     tname in blk.body
-                    and f"[u8; {size_str}]" not in blk.body
+                    and not re.search(rf"\[u8;\s*{re.escape(size_str)}\]", blk.body)
                     and re.search(r"\[u8;\s*\d+\]", blk.body)
                 ):
                     errors.append(

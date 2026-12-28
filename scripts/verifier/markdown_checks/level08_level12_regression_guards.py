@@ -19,7 +19,6 @@ Enforces three accuracy & security invariants from external review findings:
 
 from __future__ import annotations
 
-import hashlib
 import pathlib
 import re
 from typing import List, Tuple
@@ -75,15 +74,9 @@ _L12_05_ZEROIZE_DERIVE_RE = re.compile(
 )
 _L12_05_VERIFY_INVARIANTS_FN_RE = re.compile(r"\bfn\s+verify_capstone_invariants\s*\(")
 _L12_05_ORDER_STRUCT_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>\s*([({])"
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<([^>]+)>([^{;(]*)([({])"
 )
 _L12_05_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:[A-Za-z_]\w*\s*:|[A-Za-z_(])")
-# Exact verbatim pre-existing `main` block in untouched Lesson 12.5 (strict file lock).
-_PREEXISTING_L12_05_KEY_XOR_PIN = frozenset(
-    {
-        ("level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md", "ee22388695ff"),
-    }
-)
 
 _BUGGY_NORMALIZE_SPLIT_FILTER_RE = re.compile(
     r"\.\s*split\s*\(\s*(?:'/'|\"/\")\s*\)\s*\.\s*filter\s*\([^)]*is_empty\s*\(\s*\)",
@@ -162,9 +155,9 @@ def _extract_fn_param_names(masked_lines: List[str], start_line: int, fn_name: s
         return ()
 
     close_idx = find_matching_paren_end(window, pos)
-    if close_idx is None:
+    if close_idx is None or close_idx <= pos + 1:
         return ()
-    params_raw = window[pos + 1 : close_idx]
+    params_raw = window[pos + 1 : close_idx - 1]
     names: List[str] = []
     for part in split_top_level_commas(params_raw):
         stripped = part.strip()
@@ -351,17 +344,32 @@ def _check_level12_05_capstone_block(
 ) -> None:
     """Enforce Lesson 12.5 sealed `Order`, `#[derive(ZeroizeOnDrop)]` on `ServerGate`,
     and non-tautological `verify_capstone_invariants` test."""
+    has_mod_sealed = MOD_SEALED_RE.search(masked_l12) is not None
     for ord_m in _L12_05_ORDER_STRUCT_RE.finditer(masked_l12):
-        delim = ord_m.group(2)
+        generics_inner, where_tail, delim = ord_m.group(1), ord_m.group(2), ord_m.group(3)
+        type_params = [
+            p.strip()
+            for p in split_top_level_commas(generics_inner)
+            if p.strip() and not p.strip().startswith("'") and not p.strip().startswith("const ")
+        ]
+        has_bound = bool(type_params) and all(
+            ":" in p or bool(re.search(rf"\bwhere\b[^;{{(]*\b{re.escape(p.split('=')[0].strip())}\s*:", where_tail))
+            for p in type_params
+        )
         if delim == "(":
             close_idx = find_matching_paren_end(masked_l12, ord_m.end() - 1)
-            body = masked_l12[ord_m.end() : close_idx] if close_idx is not None else ""
+            body = (
+                masked_l12[ord_m.end() : close_idx - 1]
+                if close_idx is not None and close_idx > ord_m.end()
+                else ""
+            )
         else:
             body = extract_brace_body(masked_l12, ord_m.end() - 1) or ""
-        if "PhantomData" not in body or _L12_05_PUB_FIELD_RE.search(body):
+        if "PhantomData" not in body or _L12_05_PUB_FIELD_RE.search(body) or not has_bound or not has_mod_sealed:
             errors.append(
                 f"{loc}: level12-capstone-typestate lint: Lesson 12.5 `struct Order<...>` must "
-                "remain sealed with private fields and `PhantomData` (never an unsealed tuple or public fields)"
+                "remain sealed with `mod sealed`, a sealed trait bound (e.g., `S: State`), private "
+                "fields, and `PhantomData` (never an unsealed struct or public fields)"
             )
 
     for sg_m in _L12_05_SERVER_GATE_STRUCT_RE.finditer(masked_l12):
@@ -421,19 +429,17 @@ def verify_level08_level12_markdown_regression_guards(
         if is_l12_05:
             masked_l12 = lex_rust2024_via_audit(block.body).masked_code
             _check_level12_05_capstone_block(masked_l12, loc, errors)
-            block_hash = hashlib.sha256(block.body.encode("utf-8")).hexdigest()[:12]
-            if (rel_posix, block_hash) not in _PREEXISTING_L12_05_KEY_XOR_PIN:
-                if _L12_05_CALLER_KEY_PARAM_RE.search(masked_l12):
-                    errors.append(
-                        f"{loc}: level12-capstone-crypto lint: Lesson 12.5 verifier must not "
-                        "accept a caller-supplied `key`/`secret` parameter; store the key inside "
-                        "a server-owned verifier struct"
-                    )
-                if _L12_05_XOR_TOY_MAC_RE.search(masked_l12):
-                    errors.append(
-                        f"{loc}: level12-capstone-crypto lint: Lesson 12.5 must not use a toy "
-                        "XOR MAC (`key[0] ^ seq as u8`); use `hmac` / `secret-primitives` keyed MAC"
-                    )
+            if _L12_05_CALLER_KEY_PARAM_RE.search(masked_l12):
+                errors.append(
+                    f"{loc}: level12-capstone-crypto lint: Lesson 12.5 verifier must not "
+                    "accept a caller-supplied `key`/`secret` parameter; store the key inside "
+                    "a server-owned verifier struct"
+                )
+            if _L12_05_XOR_TOY_MAC_RE.search(masked_l12):
+                errors.append(
+                    f"{loc}: level12-capstone-crypto lint: Lesson 12.5 must not use a toy "
+                    "XOR MAC (`key[0] ^ seq as u8`); use `hmac` / `secret-primitives` keyed MAC"
+                )
 
 
 def verify_level08_level12_repo_regression_guards(

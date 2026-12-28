@@ -39,20 +39,25 @@ impl<'a> RawSecretTypeIndex<'a> {
         &self,
         ty: &Type,
         aliases: &HashMap<String, Vec<String>>,
+        mod_path: &[String],
     ) -> bool {
         let mut visited = HashSet::new();
-        self.check_type(ty, aliases, &mut visited)
+        self.check_type(ty, aliases, mod_path, &mut visited)
     }
 
     fn type_is_u8(
         &self,
         ty: &Type,
         aliases: &HashMap<String, Vec<String>>,
+        mod_path: &[String],
         visited: &mut HashSet<String>,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, target)) = self.resolver.resolve_alias_type(inner, visited) {
-            let hit = self.type_is_u8(target.as_ref(), aliases, visited);
+        if let Some((alias, def_mod, target)) =
+            self.resolver
+                .resolve_alias_type_in_scope_with_mod(inner, mod_path, visited)
+        {
+            let hit = self.type_is_u8(target.as_ref(), aliases, def_mod, visited);
             visited.remove(&alias);
             return hit;
         }
@@ -70,6 +75,7 @@ impl<'a> RawSecretTypeIndex<'a> {
         &self,
         bound: &TypeParamBound,
         aliases: &HashMap<String, Vec<String>>,
+        mod_path: &[String],
         visited: &mut HashSet<String>,
     ) -> bool {
         let TypeParamBound::Trait(tb) = bound else {
@@ -80,8 +86,10 @@ impl<'a> RawSecretTypeIndex<'a> {
                 return false;
             };
             ab.args.iter().any(|arg| match arg {
-                GenericArgument::Type(inner) => self.check_type(inner, aliases, visited),
-                GenericArgument::AssocType(at) => self.check_type(&at.ty, aliases, visited),
+                GenericArgument::Type(inner) => self.check_type(inner, aliases, mod_path, visited),
+                GenericArgument::AssocType(at) => {
+                    self.check_type(&at.ty, aliases, mod_path, visited)
+                }
                 _ => false,
             })
         })
@@ -91,36 +99,43 @@ impl<'a> RawSecretTypeIndex<'a> {
         &self,
         ty: &Type,
         aliases: &HashMap<String, Vec<String>>,
+        mod_path: &[String],
         visited: &mut HashSet<String>,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, target)) = self.resolver.resolve_alias_type(inner, visited) {
-            let hit = self.check_type(target.as_ref(), aliases, visited);
+        if let Some((alias, def_mod, target)) =
+            self.resolver
+                .resolve_alias_type_in_scope_with_mod(inner, mod_path, visited)
+        {
+            let hit = self.check_type(target.as_ref(), aliases, def_mod, visited);
             visited.remove(&alias);
             if hit {
                 return true;
             }
         }
         match inner {
-            Type::Reference(r) => self.check_type(&r.elem, aliases, visited),
+            Type::Reference(r) => self.check_type(&r.elem, aliases, mod_path, visited),
             Type::Array(arr) => {
-                self.type_is_u8(&arr.elem, aliases, visited)
-                    || self.check_type(&arr.elem, aliases, visited)
+                self.type_is_u8(&arr.elem, aliases, mod_path, visited)
+                    || self.check_type(&arr.elem, aliases, mod_path, visited)
             }
             Type::Slice(s) => {
-                self.type_is_u8(&s.elem, aliases, visited)
-                    || self.check_type(&s.elem, aliases, visited)
+                self.type_is_u8(&s.elem, aliases, mod_path, visited)
+                    || self.check_type(&s.elem, aliases, mod_path, visited)
             }
-            Type::Tuple(t) => t.elems.iter().any(|e| self.check_type(e, aliases, visited)),
+            Type::Tuple(t) => t
+                .elems
+                .iter()
+                .any(|e| self.check_type(e, aliases, mod_path, visited)),
             Type::ImplTrait(it) => it
                 .bounds
                 .iter()
-                .any(|b| self.bound_contains_raw_secret(b, aliases, visited)),
+                .any(|b| self.bound_contains_raw_secret(b, aliases, mod_path, visited)),
             Type::TraitObject(to) => to
                 .bounds
                 .iter()
-                .any(|b| self.bound_contains_raw_secret(b, aliases, visited)),
-            Type::Path(tp) => self.check_path_type(tp, aliases, visited),
+                .any(|b| self.bound_contains_raw_secret(b, aliases, mod_path, visited)),
+            Type::Path(tp) => self.check_path_type(tp, aliases, mod_path, visited),
             _ => false,
         }
     }
@@ -129,10 +144,11 @@ impl<'a> RawSecretTypeIndex<'a> {
         &self,
         tp: &syn::TypePath,
         aliases: &HashMap<String, Vec<String>>,
+        mod_path: &[String],
         visited: &mut HashSet<String>,
     ) -> bool {
         if let Some(qself) = &tp.qself
-            && self.check_type(&qself.ty, aliases, visited)
+            && self.check_type(&qself.ty, aliases, mod_path, visited)
         {
             return true;
         }
@@ -155,12 +171,12 @@ impl<'a> RawSecretTypeIndex<'a> {
             |arg: &GenericArgument, allow_u8: bool, visited: &mut HashSet<String>| -> bool {
                 match arg {
                     GenericArgument::Type(inner) => {
-                        (allow_u8 && self.type_is_u8(inner, aliases, visited))
-                            || self.check_type(inner, aliases, visited)
+                        (allow_u8 && self.type_is_u8(inner, aliases, mod_path, visited))
+                            || self.check_type(inner, aliases, mod_path, visited)
                     }
                     GenericArgument::AssocType(at) => {
-                        (allow_u8 && self.type_is_u8(&at.ty, aliases, visited))
-                            || self.check_type(&at.ty, aliases, visited)
+                        (allow_u8 && self.type_is_u8(&at.ty, aliases, mod_path, visited))
+                            || self.check_type(&at.ty, aliases, mod_path, visited)
                     }
                     _ => false,
                 }
@@ -190,7 +206,7 @@ impl<'a> RawSecretTypeIndex<'a> {
         {
             let hit = fields
                 .iter()
-                .any(|f| self.check_type(f.as_ref(), aliases, visited));
+                .any(|f| self.check_type(f.as_ref(), aliases, mod_path, visited));
             visited.remove(&ident);
             return hit;
         }

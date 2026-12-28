@@ -399,6 +399,104 @@ class TestLevel09AndToolchainGuards(unittest.TestCase):
             [],
         )
 
+    def test_cross_block_signature_arity_zero_arg_and_self_receivers(self) -> None:
+        # 1. 0-arg function called with 1 arg must fail
+        bad_zero_call = (
+            "### 1. فحص الاتصال\n\n"
+            "```rust\n"
+            "pub fn ping_peer() -> bool { true }\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn run() -> bool { ping_peer(42) }\n"
+            "```\n"
+        )
+        errs_zero = self._run_check(
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            bad_zero_call,
+            verify_cross_block_signature_arity,
+        )
+        self.assertEqual(len(errs_zero), 1, errs_zero)
+        self.assertIn("ping_peer", errs_zero[0])
+
+        # 2. 0-arg function used as 1-arg fn pointer must fail
+        bad_zero_fp = (
+            "### 2. فحص المؤشر\n\n"
+            "```rust\n"
+            "pub fn ping_peer() -> bool { true }\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn run(ping_peer: fn(u32) -> bool) -> bool { let _ = ping_peer; true }\n"
+            "```\n"
+        )
+        errs_fp = self._run_check(
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            bad_zero_fp,
+            verify_cross_block_signature_arity,
+        )
+        self.assertEqual(len(errs_fp), 1, errs_fp)
+        self.assertIn("ping_peer", errs_fp[0])
+
+        # 3. Valid 0-arg call must pass
+        good_zero = (
+            "### 3. استدعاء سليم\n\n"
+            "```rust\n"
+            "pub fn ping_peer() -> bool { true }\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn run() -> bool { ping_peer() }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+                good_zero,
+                verify_cross_block_signature_arity,
+            ),
+            [],
+        )
+
+        # 4. Methods with &self, &mut self, and self must be excluded from free-function arity map
+        self_methods = (
+            "### 4. توابع self\n\n"
+            "```rust\n"
+            "struct Conn;\n"
+            "impl Conn {\n"
+            "    pub fn reset_state(&self) {}\n"
+            "    pub fn flush_buf(&mut self) {}\n"
+            "    pub fn close_conn(self) {}\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn helper() { reset_state(1, 2); flush_buf(1, 2); close_conn(1, 2); }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+                self_methods,
+                verify_cross_block_signature_arity,
+            ),
+            [],
+        )
+
+    def test_walkthrough_intro_u8_array_whitespace_tolerance(self) -> None:
+        from verifier.markdown_checks import verify_walkthrough_identifier_parity
+
+        md_with_spaced_array = (
+            "# 9.1\n\n"
+            "## 1. توقيع المفتاح\n\n"
+            "نمرّر مصفوفة بطول `[u8; 64]` للتحقق.\n\n"
+            "```rust\n"
+            "pub fn check_sig(sig: &[u8;  64]) -> bool { sig.len() == 64 }\n"
+            "```\n"
+        )
+        errs = self._run_check(
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            md_with_spaced_array,
+            verify_walkthrough_identifier_parity,
+        )
+        self.assertEqual(errs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

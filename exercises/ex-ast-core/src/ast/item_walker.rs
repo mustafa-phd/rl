@@ -276,10 +276,16 @@ impl ItemWalkerState {
             match item {
                 Item::Mod(m) => {
                     let mod_name = m.ident.to_string();
-                    let sealed_kind = match mod_name.as_str() {
-                        "sealed" => Some("sealed"),
-                        "private" => Some("private"),
-                        _ => None,
+                    let clean_name = mod_name.strip_prefix("r#").unwrap_or(&mod_name);
+                    let is_non_public = !matches!(m.vis, syn::Visibility::Public(_));
+                    let sealed_kind = if is_non_public {
+                        match clean_name {
+                            "sealed" => Some("sealed"),
+                            "private" => Some("private"),
+                            _ => None,
+                        }
+                    } else {
+                        None
                     };
                     let is_sealed = sealed_kind.is_some();
                     let child_scope = ScopeMeta {

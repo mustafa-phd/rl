@@ -4,8 +4,10 @@ mod closure_ct;
 mod mac_verifier;
 mod raw_headers;
 mod scan_helpers;
-pub use mac_verifier::audit_mac_verifier_ct;
-pub use raw_headers::audit_from_request_parts_raw_headers;
+pub use mac_verifier::{audit_mac_verifier_ct, audit_mac_verifier_ct_with_cfg};
+pub use raw_headers::{
+    audit_from_request_parts_raw_headers, audit_from_request_parts_raw_headers_with_cfg,
+};
 use scan_helpers::{
     CtImports, ShadowFlags, block_is_pure_stub, call_is_black_box_path, expr_is_pure_literal,
     item_shadow_flags, pat_discards_value, walk_ct_use,
@@ -317,127 +319,117 @@ fn check_ct_item_fn(
 /// يدقّق دوال الزمن الثابت (`ct_eq*`, `constant_time_eq`, `ct_select*`, `ct_swap*`, `ct_lookup*`).
 #[must_use]
 pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_constant_time_helpers_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_constant_time_helpers`].
+#[must_use]
+pub fn audit_constant_time_helpers_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut imports = CtImports::default();
     let mut ct_eq_count = 0usize;
     let mut constant_time_eq_count = 0usize;
+    let walk_opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
 
-    let count_fn = |ident: &syn::Ident,
-                    attrs: &[Attribute],
-                    ct_eq_count: &mut usize,
-                    constant_time_eq_count: &mut usize| {
+    let mut count_fn = |ident: &syn::Ident, attrs: &[Attribute]| {
         if !attrs_have_test_fn_attr(attrs) {
             let clean = strip_raw_ident(ident);
             if clean == "ct_eq" {
-                *ct_eq_count += 1;
+                ct_eq_count += 1;
             } else if clean == "constant_time_eq" {
-                *constant_time_eq_count += 1;
+                constant_time_eq_count += 1;
             }
         }
     };
 
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, _ctx| match item {
-            Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
-            Item::Fn(f) => {
-                if strip_raw_ident(&f.sig.ident) == "black_box" {
-                    imports.black_box_shadowed = true;
-                }
-                count_fn(
-                    &f.sig.ident,
-                    &f.attrs,
-                    &mut ct_eq_count,
-                    &mut constant_time_eq_count,
-                );
+    walk_expanded_items(parsed, walk_opts, &mut |item, _ctx| match item {
+        Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
+        Item::Fn(f) => {
+            if strip_raw_ident(&f.sig.ident) == "black_box" {
+                imports.black_box_shadowed = true;
             }
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        count_fn(
-                            &m.sig.ident,
-                            &m.attrs,
-                            &mut ct_eq_count,
-                            &mut constant_time_eq_count,
-                        );
-                    }
+            count_fn(&f.sig.ident, &f.attrs);
+        }
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    count_fn(&m.sig.ident, &m.attrs);
                 }
             }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti
-                        && m.default.is_some()
-                    {
-                        count_fn(
-                            &m.sig.ident,
-                            &m.attrs,
-                            &mut ct_eq_count,
-                            &mut constant_time_eq_count,
-                        );
-                    }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && m.default.is_some()
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    count_fn(&m.sig.ident, &m.attrs);
                 }
             }
-            other => {
-                let sf = item_shadow_flags(other);
-                imports.black_box_shadowed |= sf.black_box;
-                imports.std_shadowed |= sf.std_mod;
-                imports.core_shadowed |= sf.core_mod;
-                imports.hint_shadowed |= sf.hint_mod;
-            }
-        },
-    );
+        }
+        other => {
+            let sf = item_shadow_flags(other);
+            imports.black_box_shadowed |= sf.black_box;
+            imports.std_shadowed |= sf.std_mod;
+            imports.core_shadowed |= sf.core_mod;
+            imports.hint_shadowed |= sf.hint_mod;
+        }
+    });
 
     let mut findings = Vec::new();
-    walk_expanded_items(
-        parsed,
-        ItemWalkOptions::default(),
-        &mut |item, ctx| match item {
-            Item::Fn(f) => check_ct_item_fn(
-                &f.sig.ident,
-                &f.attrs,
-                &f.block,
-                ctx.aliases,
-                &imports,
-                ct_eq_count,
-                constant_time_eq_count,
-                &mut findings,
-            ),
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        check_ct_item_fn(
-                            &m.sig.ident,
-                            &m.attrs,
-                            &m.block,
-                            ctx.aliases,
-                            &imports,
-                            ct_eq_count,
-                            constant_time_eq_count,
-                            &mut findings,
-                        );
-                    }
+    walk_expanded_items(parsed, walk_opts, &mut |item, ctx| match item {
+        Item::Fn(f) => check_ct_item_fn(
+            &f.sig.ident,
+            &f.attrs,
+            &f.block,
+            ctx.aliases,
+            &imports,
+            ct_eq_count,
+            constant_time_eq_count,
+            &mut findings,
+        ),
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    check_ct_item_fn(
+                        &m.sig.ident,
+                        &m.attrs,
+                        &m.block,
+                        ctx.aliases,
+                        &imports,
+                        ct_eq_count,
+                        constant_time_eq_count,
+                        &mut findings,
+                    );
                 }
             }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti
-                        && let Some(blk) = &m.default
-                    {
-                        check_ct_item_fn(
-                            &m.sig.ident,
-                            &m.attrs,
-                            blk,
-                            ctx.aliases,
-                            &imports,
-                            ct_eq_count,
-                            constant_time_eq_count,
-                            &mut findings,
-                        );
-                    }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && let Some(blk) = &m.default
+                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                {
+                    check_ct_item_fn(
+                        &m.sig.ident,
+                        &m.attrs,
+                        blk,
+                        ctx.aliases,
+                        &imports,
+                        ct_eq_count,
+                        constant_time_eq_count,
+                        &mut findings,
+                    );
                 }
             }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
     findings
 }

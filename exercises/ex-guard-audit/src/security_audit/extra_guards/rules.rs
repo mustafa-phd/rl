@@ -117,12 +117,21 @@ fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::TokenStream) ->
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_app_state_and_order_by_with_cfg(parsed, true)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_app_state_and_order_by`].
+#[must_use]
+pub fn audit_app_state_and_order_by_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let type_index = RawSecretTypeIndex::from_parsed(parsed);
 
     walk_expanded_items(
         parsed,
-        ItemWalkOptions::default().with_skip_cfg_test(true),
+        ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
         &mut |item, ctx| {
             if let Item::Struct(node) = item {
                 let name = strip_raw_ident(&node.ident);
@@ -137,7 +146,11 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                             let is_secret_name =
                                 ex_ast_core::secret_taxonomy::is_secret_field_name(&fname);
                             if is_secret_name
-                                && type_index.type_contains_raw_secret(&f.ty, ctx.aliases)
+                                && type_index.type_contains_raw_secret(
+                                    &f.ty,
+                                    ctx.aliases,
+                                    ctx.mod_path,
+                                )
                             {
                                 let ty_str = f.ty.to_token_stream().to_string();
                                 findings.push(SecurityAuditFinding {
@@ -332,26 +345,33 @@ fn audit_issuer_struct_item(
 
 fn resolve_impl_target_names(
     ty: &syn::Type,
+    mod_path: &[String],
     resolver: &LocalTypeResolver<'static>,
     aliases: &std::collections::HashMap<String, Vec<String>>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     let mut visiting = HashSet::new();
-    let _ = resolver.type_matches_resolved(ty, &mut visiting, &mut |resolved, _| {
-        if let Some(id) = last_type_ident(resolved) {
-            let clean = strip_raw_ident(id);
-            for cand in collect_alias_candidates(&clean, aliases) {
-                out.push(cand.to_owned());
+    let _ = resolver.type_matches_resolved_in_scope(
+        ty,
+        mod_path,
+        &mut visiting,
+        &mut |resolved, _| {
+            if let Some(id) = last_type_ident(resolved) {
+                let clean = strip_raw_ident(id);
+                for cand in collect_alias_candidates(&clean, aliases) {
+                    out.push(cand.to_owned());
+                }
+                out.push(clean);
             }
-            out.push(clean);
-        }
-        false
-    });
+            false
+        },
+    );
     out
 }
 
 fn audit_policy_or_issuer_impl(
     imp: &syn::ItemImpl,
+    mod_path: &[String],
     resolver: &LocalTypeResolver<'static>,
     aliases: &std::collections::HashMap<String, Vec<String>>,
     findings: &mut Vec<SecurityAuditFinding>,
@@ -371,7 +391,7 @@ fn audit_policy_or_issuer_impl(
     if !is_deserialize && !is_clone {
         return;
     }
-    let mut targets = resolve_impl_target_names(&imp.self_ty, resolver, aliases);
+    let mut targets = resolve_impl_target_names(&imp.self_ty, mod_path, resolver, aliases);
     let line = line_of(imp.impl_token.span);
     if is_deserialize
         && let Some(pos) = targets
@@ -401,21 +421,27 @@ fn audit_policy_or_issuer_impl(
 /// 2) فحص تعدادات السياسة الأمنية المغلقة (`#[non_exhaustive]`, `Serialize/Deserialize`) وتفادي أسرار `Issuer`.
 #[must_use]
 pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    audit_primitive_policy_enums_with_cfg(parsed, false)
+}
+
+/// نسخة تقبل `skip_cfg_test` من [`audit_primitive_policy_enums`].
+#[must_use]
+pub fn audit_primitive_policy_enums_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let resolver = parsed.local_type_resolver();
-    ex_ast_core::ast::walk_expanded_items(
-        parsed,
-        ex_ast_core::ast::ItemWalkOptions::default(),
-        &mut |item, ctx| match item {
-            Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
-            Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),
-            Item::Impl(imp) => {
-                audit_policy_or_issuer_impl(imp, resolver, ctx.aliases, &mut findings)
-            }
-            _ => {}
-        },
-    );
+    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
+        Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
+        Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),
+        Item::Impl(imp) => {
+            audit_policy_or_issuer_impl(imp, ctx.mod_path, resolver, ctx.aliases, &mut findings);
+        }
+        _ => {}
+    });
 
-    audit_policy_bool_and_issuer_expect(parsed, &mut findings);
+    audit_policy_bool_and_issuer_expect(parsed, skip_cfg_test, &mut findings);
     findings
 }

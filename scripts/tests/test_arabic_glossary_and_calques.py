@@ -28,7 +28,7 @@ from verifier.markdown_checks.arabic_term_glossing import (
     verify_prose_acronym_coverage,
 )
 from verifier.markdown_checks.let_underscore_drop import verify_arabic_terminology_hygiene
-from verifier.markdown_checks.web_and_level09_guards import _TOKEN_LOANWORD_LEGACY_CEILINGS
+from verifier.markdown_checks import web_and_level09_guards
 
 
 class TestArabicGlossaryAndCalques(unittest.TestCase):
@@ -254,7 +254,7 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             self.assertIn("`NX`", elf_errors[0])
 
     def test_token_loanword_legacy_ceilings_are_ratcheted_to_zero(self) -> None:
-        self.assertEqual(_TOKEN_LOANWORD_LEGACY_CEILINGS, {})
+        self.assertFalse(hasattr(web_and_level09_guards, "_TOKEN_LOANWORD_LEGACY_CEILINGS"))
         self.assertGreaterEqual(len(TRACKED_GLOSSARY_TERMS), 25)
 
     def test_cookie_calque_detects_variants_and_allows_culinary_analogies_and_quotes(self) -> None:
