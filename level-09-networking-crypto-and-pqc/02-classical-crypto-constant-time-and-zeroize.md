@@ -71,7 +71,7 @@ pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, MacEr
 }
 ```
 
-**لماذا نؤجّل التحويل إلى `bool` حتى الحدّ النهائي؟** تقارن `ct_eq` البايتات الـ `32` كافةً وتعيد `subtle::Choice` لمنع بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) من توليد تفرّع شرطي يسرّب التوقيت، وتختار `conditional_select` بعمليات بتّية بحتة قبل التحويل بـ `bool::from(eq)`.
+**لماذا نؤجّل التحويل إلى `bool` حتى الحدّ النهائي؟** تقارن `ct_eq` البايتات الـ `32` كافةً وتعيد `subtle::Choice` لمنع بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) من توليد تفرّع شرطي يسرّب التوقيت، وتختار `conditional_select` بعمليات بتّية بحتة قبل التحويل بـ `bool::from(is_equal)`.
 
 ## 2. تصفير الأسرار حتميًا عبر `zeroize`
 
@@ -191,28 +191,31 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 يبني المقطع التالي ترويسة `AAD` مسبوقة الطول تربط الإصدار والاتجاه والرقم التسلسلي والمستأجر لمنع تبديل السجلات:
 
 ```rust
-fn build_record_aad(ver: u8, dir: u8, seq: u64, tenant: &[u8]) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(14 + tenant.len());
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AadError { LengthOverflow }
+
+fn build_record_aad(ver: u8, dir: u8, seq: u64, tenant: &[u8]) -> Result<Vec<u8>, AadError> {
+    let tenant_len = u32::try_from(tenant.len()).map_err(|_| AadError::LengthOverflow)?;
+    let total_len = 14usize.checked_add(tenant.len()).ok_or(AadError::LengthOverflow)?;
+    let mut aad = Vec::with_capacity(total_len);
     aad.extend_from_slice(&[ver, dir]);
     aad.extend_from_slice(&seq.to_be_bytes());
-    aad.extend_from_slice(&(tenant.len() as u32).to_be_bytes());
+    aad.extend_from_slice(&tenant_len.to_be_bytes());
     aad.extend_from_slice(tenant);
-    aad
+    Ok(aad)
 }
 
-let c2s = build_record_aad(1, 0, 7, b"acme");
-let s2c = build_record_aad(1, 1, 7, b"acme");
+let Ok(c2s) = build_record_aad(1, 0, 7, b"acme") else { return };
+let Ok(s2c) = build_record_aad(1, 1, 7, b"acme") else { return };
 assert_ne!(c2s, s2c);
 println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 // aad_len=18 distinct_dir=true
 ```
 
-**كيف يمنع هذا التأطير هجوم الانعكاس وغموض اللصق؟** إدراج `ver` و`dir` و`seq` بترتيب `Big-Endian` مع تسبيق `tenant` بطوله `u32` يجعل إعادة إرسال سجلّ في الاتجاه المعاكس (`s2c` بدل `c2s`) تنتج `AAD` مختلفًا فينهار الوسم فورًا.
+**كيف يمنع هذا التأطير هجوم الانعكاس وفيضان الطول؟** تتحقّق `u32::try_from` و`checked_add` من عدم فيضان طول `tenant` وتُعيدان `AadError::LengthOverflow` بفشل مغلق، بينما يجعل إدراج `ver` و`dir` و`seq` بترتيب `Big-Endian` مع تسبيق `tenant` بطوله `u32` أي سجلّ معكوس الاتجاه (`s2c` بدل `c2s`) ينتج `AAD` مختلفًا فينهار الوسم فورًا.
 
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` ([`oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs))، و `SecretKey`/`SecretBuffer` ([`primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs))، و `AeadSealer`/`AeadOpener` ([`session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
-
----
 
 ## 5. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
 
@@ -336,7 +339,8 @@ pub fn demo_kek_handle() -> Result<(u32, u32), KekHandleError> {
     assert_eq!(KekHandle::new(0, 1), Err(KekHandleError::ZeroSlotId));
     assert_eq!(KekHandle::new(2, 0), Err(KekHandleError::ZeroKeyVersion));
     let handle = KekHandle::new(2, 5)?;
-    assert_eq!((handle.slot_id(), handle.key_version()), (2, 5));
+    assert_eq!(handle.slot_id(), 2);
+    assert_eq!(handle.key_version(), 5);
     Ok((handle.slot_id(), handle.key_version()))
 }
 ```
@@ -383,8 +387,7 @@ assert!(!format!("{config:?}").contains(&config.bearer_secret));
 println!("{config:?}");
 ```
 
-<details>
-<summary>تحقق من توقعك</summary>
+<details><summary>تحقق من توقعك</summary>
 
 سيطبع **`GatewayConfig { endpoint: "https://api.internal", timeout_ms: 2500, .. }`** فيُظهر الحقول التشخيصية الآمنة ويحجب `bearer_secret` بالكامل دون كشف `"sk_live_999"`.
 
@@ -394,8 +397,7 @@ println!("{config:?}");
 
 اكتب هيكلًا `SecretKeyWords(Vec<u64>)` يطبّق `Drop` لتصفير كل كلماته عبر `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)`، ويطبّق `Debug` عبر `DebugStruct::finish_non_exhaustive()` مع عرض عدد الكلمات فقط دون قيمها.
 
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 use std::{fmt, ptr, sync::atomic::{compiler_fence, Ordering}};

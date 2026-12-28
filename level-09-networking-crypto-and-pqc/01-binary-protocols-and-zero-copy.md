@@ -309,8 +309,6 @@ assert_eq!(n, 7, "read أعادت {n} بايت فقط بدل الإطار الك
 - **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` و `parse_tlv` و `decode_quic_varint` و `read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
----
-
 ## 7. مكدّس الشبكة وميزانية `MTU`/`MSS` وحدود النقل الآمن
 
 **المشكلة:** وضع محلّل إطارات فوق مقبس خام دون احترام طبقات النقل الآمن وميزانية حجم الحزمة يعرّض الاتصال للتنصّت أو التجزئة وفقدان الحزم.
@@ -341,28 +339,39 @@ println!("ipv4_mss=1460 ipv6_mss=1440");
 
 ---
 
-## 8. ميزانية رزم `QUIC` الابتدائية (`RFC 9000 §14.1`) واكتشاف `DPLPMTUD`
+## 8. ميزانية رزم `QUIC` الابتدائية (`RFC 9000 §14.1`) ومعلمة `max_udp_payload_size`
 
-**المشكلة:** إذا أرسل عميل **`QUIC`** (نقل مشفّر فوق `UDP`) رزمة ابتدائية أصغر من `1200` بايتًا فُتحت ثغرة تضخيم (`Amplification`)، وإذا تجاوزت سقف `UDP` على المسار تجزّأت الرزمة أو سقطت.
+**المشكلة:** يخلط كثيرون في **`QUIC`** بين حدَّين مختلفين تمامًا: **الحدّ الأدنى الإلزامي** لرزم `UDP` الحاملة لرزمة ابتدائية (`1200` بايتًا)، و**السقف الأقصى** لحمولة `UDP` المسموح بها على المسار. فإرسال رزمة ابتدائية أصغر من `1200` بايتًا يفتح ثغرة تضخيم (`Amplification`) ولا يثبت صلاحية المسار، بينما تجاوز السقف الأقصى يؤدي إلى تجزئة `IP` أو إسقاط الرزمة.
 
-**التشبيه:** رزمة `QUIC` الابتدائية تشبه **حقيبة سفر لها حدّ أدنى وحدّ أقصى صارمان**: يجب ألّا تقلّ عن `1200` بايتًا وألّا تتجاوز سعة `UDP` القصوى بعد خصم ترويستَي `IP` و `UDP` (`1472` بايتًا على `IPv4` و `1452` على `IPv6` عند `MTU = 1500`)؛ ويتوقف التشبيه لأن `QUIC` يوسّع الحدّ ديناميكيًا عبر **اكتشاف أقصى وحدة نقل للمسار عبر طبقة الرزم (`DPLPMTUD` — Datagram Packetization Layer Path MTU Discovery)**.
+**التشبيه:** رزمة `QUIC` الابتدائية تشبه **حقيبة سفر لها أرضية دنيا وسقف أعلى مستقلّان**: تفرض المواصفة `RFC 9000 §14.1` **أرضية دنيا (`Minimum Floor`) قدرها `1200` بايتًا** لمنع التضخيم والتأكّد من دعم المسار لأدنى `MTU`.
+
+أما **السقف الأقصى (`Maximum Ceiling`)** فيحدّده الأصغر بين معلمة النقل **`max_udp_payload_size`** وسعة المسار الفعلية (`1472` على `IPv4` و`1452` على `IPv6` عند `MTU = 1500`) لمنع التجزئة؛ ويتوقف التشبيه لأن `QUIC` يختبر رفع السقف لاحقًا عبر **اكتشاف أقصى وحدة نقل للمسار عبر طبقة الرزم (`DPLPMTUD` — Datagram Packetization Layer Path MTU Discovery)**.
 
 ```rust
-fn valid_quic_initial(udp_payload: u16, path_mtu: u16, ip_hdr: u16, udp_hdr: u16) -> bool {
-    path_mtu
-        .checked_sub(ip_hdr)
-        .and_then(|n| n.checked_sub(udp_hdr))
-        .is_some_and(|max_udp| (1200..=max_udp).contains(&udp_payload))
+const MIN_INITIAL_UDP_PAYLOAD: u16 = 1_200; // RFC 9000 §14.1: الحدّ الأدنى لرزمة Initial
+
+fn valid_quic_initial(
+    udp_payload: u16, path_mtu: u16, ip_header: u16, udp_header: u16, max_udp_payload_size: u16,
+) -> bool {
+    let Some(path_ceiling) = path_mtu.checked_sub(ip_header).and_then(|n| n.checked_sub(udp_header))
+    else {
+        return false;
+    };
+    let effective_ceiling = path_ceiling.min(max_udp_payload_size);
+    (MIN_INITIAL_UDP_PAYLOAD..=effective_ceiling).contains(&udp_payload)
 }
 
-assert!(valid_quic_initial(1472, 1500, 20, 8) && !valid_quic_initial(1473, 1500, 20, 8));
-assert!(valid_quic_initial(1452, 1500, 40, 8) && !valid_quic_initial(1453, 1500, 40, 8));
-assert!(valid_quic_initial(1200, 1500, 40, 8) && !valid_quic_initial(1199, 1500, 40, 8));
-println!("quic_max_udp=(1472, 1452)");
-// quic_max_udp=(1472, 1452)
+assert!(valid_quic_initial(1472, 1500, 20, 8, 1500));
+assert!(!valid_quic_initial(1473, 1500, 20, 8, 1500));
+assert!(valid_quic_initial(1350, 1500, 40, 8, 1350));
+assert!(!valid_quic_initial(1351, 1500, 40, 8, 1350));
+assert!(valid_quic_initial(1200, 1500, 40, 8, 1500));
+assert!(!valid_quic_initial(1199, 1500, 40, 8, 1500));
+println!("quic_initial_floor=1200 ipv4_ceiling=1472 ipv6_ceiling=1452");
+// quic_initial_floor=1200 ipv4_ceiling=1472 ipv6_ceiling=1452
 ```
 
-**كيف يمنع النطاق `1200..=max_udp` التضخيم والتجزئة معًا؟** تطرح `valid_quic_initial` ترويستَي `IP` و`UDP` (`8` بايتات) عبر `checked_sub` لحساب السقف الأقصى (`1472` على `IPv4` و`1452` على `IPv6`)، وتفرض الحدّ الأدنى `1200` بايتًا وفق `RFC 9000 §14.1` لمنع تجزئة `IP`.
+**لماذا نفرّق بين الأرضية الدنيا والسقف الأقصى؟** يفرض `MIN_INITIAL_UDP_PAYLOAD = 1_200` الحدّ الأدنى الإلزامي لرزم `UDP` الحاملة لـ `Initial` وفق `RFC 9000 §14.1` (لمنع التضخيم وإثبات أرضية `MTU` للمسار)، بينما يحسب `path_ceiling.min(max_udp_payload_size)` السقف الأقصى الفعلي بعد طرح ترويستَي `IP` و`UDP` عبر `checked_sub` وتقييده بمعلمة النقل `max_udp_payload_size` لمنع تجزئة `IP`.
 
 ---
 
@@ -396,8 +405,7 @@ let le = u16::from_le_bytes([0x01, 0x02]);
 println!("BE={be} | LE={le}");
 ```
 
-<details>
-<summary>تحقق من توقعك</summary>
+<details><summary>تحقق من توقعك</summary>
 
 سيطبع **`BE=258 | LE=513`**.
 في `Big-Endian` البايت الأعلى قيمةً يأتي أولًا (`1 * 256 + 2 = 258`)، بينما في `Little-Endian` البايت الأدنى قيمةً أولًا (`2 * 256 + 1 = 513`).
@@ -408,8 +416,7 @@ println!("BE={be} | LE={le}");
 
 اكتب دالة `parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])>` تحلّل إطار **TLV** (`[tag: u8][len: u8][value: len bytes]`) بأمان صفري النسخ باستخدام `split_at_checked` دون أي `panic!`، وتحقّق من رفض الإطار المبتور.
 
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 fn parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])> {
@@ -677,7 +684,7 @@ println!("deadline budget and reader verified");
 
 **كيف تُحبط هذه الحلقة هجوم `Slowloris`؟** تعيد `remaining_budget(deadline)` المدة المتبقية بدقة أو خطأ `ErrorKind::TimedOut` بصفر تخصيصات كومة إذا انقضى الموعد النهائي أو بلغ الصفر، فتُحدّث `read_exact_with_deadline` مهلة القراءة في كل دورة فلا يتمكّن المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة. وتعيد الحلقة المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا عند `UnexpectedEof` أو `TimedOut`.
 
-*(للاطلاع على تأطير `QUIC Varint` دون تخصيص كومة، راجع [`examples/level-09-crypto-pqc/src/framing/quic_varint.rs`](../examples/level-09-crypto-pqc/src/framing/quic_varint.rs)).*
+*(للاطلاع على تأطير `QUIC Varint` دون تخصيص كومة، راجع [`examples/quic-varint-primitives/src/lib.rs`](../examples/quic-varint-primitives/src/lib.rs)).*
 
 ---
 

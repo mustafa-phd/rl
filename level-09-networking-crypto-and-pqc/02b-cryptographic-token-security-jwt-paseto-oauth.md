@@ -16,22 +16,26 @@
 
 ```rust
 // [خارجي: يتطلب حزمة token-primitives في مساحة العمل]
-use token_primitives as tp;
+use token_primitives::{
+    PasetoLocalKey, PasetoLocalOutboundNonce, open_paseto_v4_local, seal_paseto_v4_local,
+};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let key = tp::PasetoLocalKey::new([0x42u8; 32]); // في الإنتاج: OsRng
-    let nonce = tp::PasetoLocalOutboundNonce::generate()?;
-    let tok = tp::seal_paseto_v4_local(&key, nonce, b"user-42", b"k1", b"acme")?;
-    let (pt, ftr) = tp::open_paseto_v4_local(&key, tok.as_str(), b"acme")?;
-    println!("sub={} kid={}", str::from_utf8(pt.as_slice())?, str::from_utf8(&ftr)?);
+    let local_key = PasetoLocalKey::new([0x42u8; 32]); // في الإنتاج: OsRng
+    let outbound_nonce = PasetoLocalOutboundNonce::generate()?;
+    let token = seal_paseto_v4_local(&local_key, outbound_nonce, b"user-42", b"k1", b"acme")?;
+    let (plaintext, footer) = open_paseto_v4_local(&local_key, token.as_str(), b"acme")?;
+    let subject = std::str::from_utf8(plaintext.as_slice())?;
+    let key_id = std::str::from_utf8(&footer)?;
+    println!("sub={subject} kid={key_id}");
     // sub=user-42 kid=k1
-    let bad = tp::open_paseto_v4_local(&key, tok.as_str(), b"evil").is_err();
-    println!("tampered_rejected={bad}");
-    // tampered_rejected=true
+    let wrong_context = open_paseto_v4_local(&local_key, token.as_str(), b"evil");
+    println!("wrong_context_rejected={}", wrong_context.is_err());
+    // wrong_context_rejected=true
     Ok(())
 }
 ```
 
-**كيف يمنع هذا التصميم إعادة الاستخدام وتبديل السياق؟** يُستهلك `nonce` بالنقل (`move`) داخل `seal_paseto_v4_local` لمنع تكراره تحت المفتاح نفسه، ويُربط `b"acme"` كسياق خفي (`Implicit Assertion`) فينهار الفتح فورًا عند تمرير `b"evil"`.
+**كيف يمنع هذا التصميم إعادة الاستخدام وتبديل السياق؟** يُستهلك `outbound_nonce` بالنقل (`move`) داخل `seal_paseto_v4_local` لمنع تكراره تحت المفتاح نفسه، ويُربط `b"acme"` كسياق خفي (`Implicit Assertion`) فينهار الفتح فورًا عند تمرير `b"evil"`.
 
 **حدود الملكية والمختبر العملي المرافق:**
 - **نطاق `9.2ب`:** يمتلك صيغة النقل الشبكية للرموز التشفيرية وتأطير `PAE` (رموز JSON الموقّعة `JWS` والمشفّرة `JWE` ضمن `JOSE`، و`PASETO v4`، و`PKCE S256`/`DPoP`/`mTLS`).
@@ -291,10 +295,10 @@ println!("sender-constrained at+jwt check ok");
 fn is_expired(now: u64, exp: u64, leeway: u64) -> bool {
     now >= exp.saturating_add(leeway)
 }
-let a = is_expired(1_050, 1_000, 30);
-let b = is_expired(1_030, 1_000, 30);
-let c = is_expired(1_000, u64::MAX, 30);
-println!("{a} {b} {c}");
+let past_leeway = is_expired(1_050, 1_000, 30);
+let at_boundary = is_expired(1_030, 1_000, 30);
+let max_expiry = is_expired(1_000, u64::MAX, 30);
+println!("{past_leeway} {at_boundary} {max_expiry}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -370,21 +374,18 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
         })
         .is_some_and(|typ| typ.eq_ignore_ascii_case("at+jwt"));
     let kid_ok = header.kid.as_deref().is_none_or(|kid| {
-        !kid.is_empty()
-            && kid.len() <= 128
+        (1..=128).contains(&kid.len())
             && kid != "."
             && !kid.contains("..")
-            && kid
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            && kid.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     });
-    if header.jku.is_some()
-        || header.jwk.is_some()
-        || header.x5u.is_some()
-        || header.x5c.is_some()
-        || !typ_ok
-        || !kid_ok
-    {
+    if header.jku.is_some() || header.x5u.is_some() {
+        return Err(Error::from(ErrorKind::InvalidToken));
+    }
+    if header.jwk.is_some() || header.x5c.is_some() {
+        return Err(Error::from(ErrorKind::InvalidToken));
+    }
+    if !typ_ok || !kid_ok {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(())
