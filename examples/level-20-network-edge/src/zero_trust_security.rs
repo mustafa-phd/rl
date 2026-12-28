@@ -354,9 +354,10 @@ fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
     let mut read = 0usize;
     let mut write = 0usize;
     let mut prev_space = false;
+    let mut no_more_close_comment = false;
 
     while read < len {
-        if read + 1 < len && buf[read] == b'/' && buf[read + 1] == b'*' {
+        if !no_more_close_comment && read + 1 < len && buf[read] == b'/' && buf[read + 1] == b'*' {
             let mut close = read + 2;
             while close + 1 < len && !(buf[close] == b'*' && buf[close + 1] == b'/') {
                 close += 1;
@@ -370,6 +371,7 @@ fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
                 }
                 continue;
             }
+            no_more_close_comment = true;
         }
         let b = buf[read];
         read += 1;

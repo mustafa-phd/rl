@@ -75,6 +75,94 @@ fn ed25519_matches_rfc8032_official_test_vectors() {
 }
 
 #[test]
+fn ed25519_rejects_small_order_keys_non_canonical_encodings_and_malleable_sigs() {
+    // All 8 small-order torsion points on Ed25519 must be rejected by from_bytes
+    let small_order_points: [[u8; 32]; 8] = [
+        // Order 1: identity point A = I
+        decode_hex::<32>("0100000000000000000000000000000000000000000000000000000000000000"),
+        // Order 2: y = -1 mod p
+        decode_hex::<32>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+        // Order 4: y = 0 (sign 0 and sign 1)
+        [0u8; 32],
+        decode_hex::<32>("0000000000000000000000000000000000000000000000000000000000000080"),
+        // Order 8 torsion points
+        decode_hex::<32>("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
+        decode_hex::<32>("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"),
+        decode_hex::<32>("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+        decode_hex::<32>("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"),
+    ];
+    for pt in &small_order_points {
+        assert!(
+            Ed25519VerifyingKey::from_bytes(*pt).is_none(),
+            "small-order point must be rejected: {pt:02x?}"
+        );
+    }
+
+    // Non-canonical y >= p encodings must be rejected
+    let y_eq_p =
+        decode_hex::<32>("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+    assert!(Ed25519VerifyingKey::from_bytes(y_eq_p).is_none());
+    assert!(Ed25519VerifyingKey::from_bytes([0xFF; 32]).is_none());
+
+    // Identity key A = I with forged (R = I, s = 0) must be rejected by verify_dnssec_chain
+    let identity_key = small_order_points[0];
+    let ds_for_identity = compute_ds_digest("evil.example", &identity_key);
+    let mut forged_id_sig = [0u8; 64];
+    forged_id_sig[0] = 1; // R = I, s = 0
+    assert_eq!(
+        verify_dnssec_chain(
+            "evil.example",
+            &ds_for_identity,
+            &identity_key,
+            1,
+            100,
+            200,
+            150,
+            b"rdata",
+            &forged_id_sig,
+        ),
+        Err(RoutingEdgeError::DnssecSignatureInvalid)
+    );
+
+    // Valid key must reject small-order R = I with s = 0, tampered sig, and non-canonical s >= L
+    let sk = Ed25519SigningKey::from_bytes([0x33u8; 32]);
+    let vk = sk.verifying_key();
+    let msg = b"strict-ed25519-check";
+    let valid_sig = sk.sign(msg);
+    assert!(vk.verify(msg, &valid_sig));
+    assert!(!vk.verify(msg, &forged_id_sig));
+    assert!(!vk.verify_parts(&[b"strict-", b"ed25519-check"], &forged_id_sig));
+
+    // Tampered signature byte rejected
+    let mut tampered = valid_sig;
+    tampered[63] ^= 0x01;
+    assert!(!vk.verify(msg, &tampered));
+
+    // Non-canonical s = L rejected
+    let l_bytes =
+        decode_hex::<32>("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
+    let mut non_canon_sig = valid_sig;
+    non_canon_sig[32..].copy_from_slice(&l_bytes);
+    assert!(!vk.verify(msg, &non_canon_sig));
+
+    // Multi-part payloads > 1024 bytes exercise the heap fallback path cleanly
+    let part_a = vec![0xAAu8; 600];
+    let part_b = vec![0xBBu8; 700];
+    let part_c = vec![0xCCu8; 748];
+    let parts: [&[u8]; 3] = [&part_a, &part_b, &part_c];
+    let large_sig = sk.sign_parts(&parts);
+    assert!(vk.verify_parts(&parts, &large_sig));
+    let mut flat = Vec::with_capacity(2048);
+    flat.extend_from_slice(&part_a);
+    flat.extend_from_slice(&part_b);
+    flat.extend_from_slice(&part_c);
+    assert!(vk.verify(&flat, &large_sig));
+    let mut bad_part_c = part_c;
+    bad_part_c[0] ^= 0xFF;
+    assert!(!vk.verify_parts(&[&part_a, &part_b, &bad_part_c], &large_sig));
+}
+
+#[test]
 fn dnssec_blocks_public_key_forgery_inverted_window_and_null_framing_collisions() {
     let sk = DnssecSigningKey::from_seed([0x7Au8; 32]);
     let vk = sk.verifying_key_bytes();
