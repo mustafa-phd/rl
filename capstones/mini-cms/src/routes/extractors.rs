@@ -1,15 +1,93 @@
 //! Typestate Axum extractors enforcing session-bound CSRF verification and RBAC capabilities
-//! at compile time (`CsrfActor`, `AuthorizedActor<C>`, `CsrfAuthorizedActor<C>`) — Stage 5 stubs.
+//! at compile time (`CsrfActor`, `AuthorizedActor<C>`, `CsrfAuthorizedActor<C>`), plus
+//! [`ClientSourceIp`] for zero-allocation per-IP rate limiting — Stage 5 stubs.
 
+use std::convert::Infallible;
 use std::marker::PhantomData;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{FromRef, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRef, FromRequestParts};
 use axum::http::request::Parts;
 
 use crate::auth::{Action, AuthContext, AuthenticatedActor, Role};
 use crate::error::CmsError;
-use crate::security::CsrfProtector;
+use crate::security::{CsrfProtector, RateLimiter};
+
+/// Best-effort peer IP extracted from `ConnectInfo<SocketAddr>` when available.
+///
+/// Normalizes IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1`) to IPv4 so dual-stack
+/// clients cannot double their quota, and never trusts spoofable `X-Forwarded-For` headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientSourceIp(Option<IpAddr>);
+
+impl ClientSourceIp {
+    /// Creates a normalized [`ClientSourceIp`] from an optional peer IP address.
+    pub fn new(ip: Option<IpAddr>) -> Self {
+        Self(ip.map(Self::normalize_ip))
+    }
+
+    /// Returns the normalized peer IP address, or `None` when `ConnectInfo<SocketAddr>` is absent.
+    pub fn ip(self) -> Option<IpAddr> {
+        self.0
+    }
+
+    /// Enforces a per-IP rate limit on `limiter` scoped by `(namespace, scope)` using
+    /// [`RateLimiter::check_parts`] with zero heap allocations.
+    pub fn check_rate_limit(
+        self,
+        limiter: &RateLimiter,
+        namespace: &str,
+        scope: &str,
+    ) -> Result<(), CmsError> {
+        match self.0 {
+            Some(IpAddr::V4(v4)) => {
+                let octets = v4.octets();
+                limiter.check_parts(&[namespace.as_bytes(), scope.as_bytes(), b"v4", &octets])
+            }
+            Some(IpAddr::V6(v6)) => {
+                let octets = v6.octets();
+                limiter.check_parts(&[namespace.as_bytes(), scope.as_bytes(), b"v6", &octets])
+            }
+            None => limiter.check_parts(&[namespace.as_bytes(), scope.as_bytes(), b"unknown"]),
+        }
+    }
+
+    /// Enforces a per-IP rate limit on `limiter` for a public route label (e.g. `"posts"`,
+    /// `"post"`, `"api:list"`, `"api:get"`, `"media"`) with zero heap allocations.
+    pub fn check_public_rate_limit(
+        self,
+        limiter: &RateLimiter,
+        route: &str,
+    ) -> Result<(), CmsError> {
+        self.check_rate_limit(limiter, "public", route)
+    }
+
+    fn normalize_ip(ip: IpAddr) -> IpAddr {
+        match ip {
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V6(v6)),
+            v4 @ IpAddr::V4(_) => v4,
+        }
+    }
+}
+
+impl<S> FromRequestParts<S> for ClientSourceIp
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip());
+        Ok(Self::new(ip))
+    }
+}
 
 /// Axum extractor proving the caller has a valid session cookie AND a matching
 /// session-bound `x-csrf-token` header.
