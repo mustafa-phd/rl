@@ -139,7 +139,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool
 | **`Editor`** | `Action::ReadPublished` وجميع عمليات المحتوى والوسائط والتصنيفات (`CreatePost`، `EditPost` لأي مؤلف، `DeletePost` لأي مؤلف، `PublishPost`، `UploadMedia`، `ManageTaxonomy`) | `Action::ManageUsers` و`Action::ReadAuditLogs` |
 | **`Admin`** | جميع أفعال `Action` دون استثناء | لا شيء (مع التزام المسارات بتسجيل العمليات الحساسة في `audit_logs`) |
 
-> **تلميح التحقّق:** بعد كتابة التنفيذ داخل `src/auth.rs`، شغّل `cargo test --locked --test stage_02_auth_rbac` للتحقّق من كامل مصفوفة الصلاحيات واختبار منع تعديل مسودة كاتب آخر (`IDOR`)، ثم شغّل `cargo test --locked --test allocation_budgets` للتأكد من أن `can_perform` لا يخصّص أي بايت على الكومة.
+> **تلميح التحقّق:** بعد كتابة التنفيذ داخل `src/auth.rs`، شغّل `cargo test --locked --test stage_02_auth_rbac` للتحقّق من كامل مصفوفة الصلاحيات واختبار منع ثغرة المرجع المباشر غير الآمن للكائنات (`IDOR`) عند محاولة تعديل مسودة كاتب آخر، ثم شغّل `cargo test --locked --test allocation_budgets` للتأكد من أن `can_perform` لا يخصّص أي بايت على الكومة.
 
 ### لماذا نستخدم المكتبات الأمنية المشتركة ومستخلصات الحالة النوعية؟ (4 خطوات)
 

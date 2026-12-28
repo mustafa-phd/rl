@@ -1765,9 +1765,11 @@ dependencies = [
  "authority-primitives",
  "ed25519-dalek",
  "rl-alloc-counter",
+ "rl-test-utils",
  "secret-primitives",
  "sha2 0.11.3",
  "thiserror 2.0.21",
+ "token-primitives",
  "ttl-store",
 ]
 

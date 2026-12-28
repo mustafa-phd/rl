@@ -268,8 +268,8 @@ fn bgp_selection_scales_linearly_across_large_tables_and_over_64_neighbors() {
 #[test]
 fn cloud_primitives_error_implements_copy() {
     use level_20_network_edge::cloud_primitives::CloudPrimitivesError;
+    use rl_test_utils::assert_copy;
 
-    fn assert_copy<T: Copy>() {}
     assert_copy::<CloudPrimitivesError>();
 
     let err = CloudPrimitivesError::InvalidPresignedSignature;

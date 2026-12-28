@@ -31,21 +31,9 @@ pub(crate) mod ed25519 {
     use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
     use secret_primitives::SecretKeyBytes;
     use std::fmt;
+    use token_primitives::CanonicalEd25519Key;
 
     const STACK_MSG_CAPACITY: usize = 1_024;
-
-    fn is_canonical_ed25519_y(bytes: &[u8; 32]) -> bool {
-        // في Ed25519 (RFC 8032)، الإحداثي y بترميز little-endian (مع تجاهل بت الإشارة 255)
-        // يجب أن يكون أصغر تمامًا من p = 2^255 - 19 (= [0xed, 0xff, ..., 0xff, 0x7f]).
-        let top = bytes[31] & 0x7f;
-        if top < 0x7f {
-            return true;
-        }
-        if bytes[1..31].iter().any(|&b| b != 0xff) {
-            return true;
-        }
-        bytes[0] < 0xed
-    }
 
     /// مفتاح توقيع `Ed25519` سري محمي بالتصفير التلقائي (`ZeroizeOnDrop`) وحجب `Debug`.
     pub struct Ed25519SigningKey {
@@ -91,26 +79,31 @@ pub(crate) mod ed25519 {
             if parts.len() == 1 {
                 return self.inner.sign(parts[0]).to_bytes();
             }
-            let total_len = parts
+            if let Some(total_len) = parts
                 .iter()
                 .try_fold(0usize, |acc, part| acc.checked_add(part.len()))
-                .expect("Ed25519 message parts length overflow");
-            if total_len <= STACK_MSG_CAPACITY {
-                let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
-                let mut offset = 0usize;
-                for part in parts {
-                    let end = offset + part.len();
-                    stack_buf[offset..end].copy_from_slice(part);
-                    offset = end;
+            {
+                if total_len <= STACK_MSG_CAPACITY {
+                    let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
+                    let mut offset = 0usize;
+                    for part in parts {
+                        let end = offset + part.len();
+                        stack_buf[offset..end].copy_from_slice(part);
+                        offset = end;
+                    }
+                    return self.inner.sign(&stack_buf[..total_len]).to_bytes();
                 }
-                self.inner.sign(&stack_buf[..total_len]).to_bytes()
-            } else {
                 let mut heap_buf = Vec::with_capacity(total_len);
                 for part in parts {
                     heap_buf.extend_from_slice(part);
                 }
-                self.inner.sign(&heap_buf).to_bytes()
+                return self.inner.sign(&heap_buf).to_bytes();
             }
+            let mut heap_buf = Vec::new();
+            for part in parts {
+                heap_buf.extend_from_slice(part);
+            }
+            self.inner.sign(&heap_buf).to_bytes()
         }
     }
 
@@ -123,14 +116,11 @@ pub(crate) mod ed25519 {
 
     impl Ed25519VerifyingKey {
         pub fn from_bytes(bytes: [u8; 32]) -> Option<Self> {
-            if !is_canonical_ed25519_y(&bytes) {
-                return None;
-            }
-            let inner = VerifyingKey::from_bytes(&bytes).ok()?;
-            if inner.is_weak() {
-                return None;
-            }
-            Some(Self { inner, bytes })
+            let canonical = CanonicalEd25519Key::try_from_bytes(&bytes).ok()?;
+            Some(Self {
+                inner: *canonical.verifying_key(),
+                bytes: *canonical.as_bytes(),
+            })
         }
 
         pub const fn as_bytes(&self) -> &[u8; 32] {
