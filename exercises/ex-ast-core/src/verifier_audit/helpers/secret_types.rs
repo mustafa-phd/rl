@@ -5,20 +5,15 @@ use std::collections::HashSet;
 use syn::{Fields, GenericArgument, ItemEnum, ItemStruct, PathArguments, Type};
 
 use super::super::{
-    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
-    NON_SECRET_STRUCT_SUFFIXES, RawSecretKind, SECRET_STRUCT_KEYWORDS,
+    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, RawSecretKind,
 };
 use super::collect_field_type_refs;
+use crate::secret_taxonomy::{is_non_secret_type_name, is_secret_type_name};
 use crate::security::secret::SecretTypeClassifier;
-use crate::shared::{
-    LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident, type_is_option,
-};
+use crate::shared::{LocalTypeResolver, strip_raw_ident, type_is_option};
 
 fn name_looks_secret(name: &str) -> bool {
-    SECRET_STRUCT_KEYWORDS
-        .iter()
-        .any(|kw| contains_ascii_case_insensitive(name, kw))
-        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s))
+    is_secret_type_name(name)
 }
 
 pub(super) fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
@@ -90,9 +85,7 @@ pub(in crate::verifier_audit) fn enum_raw_secret_info(
     resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
     let enum_name = strip_raw_ident(&node.ident);
-    let is_non_secret = NON_SECRET_STRUCT_SUFFIXES
-        .iter()
-        .any(|s| enum_name.ends_with(s));
+    let is_non_secret = is_non_secret_type_name(&enum_name);
     let enum_looks_secret = !is_non_secret && name_looks_secret(&enum_name);
     let mut info = GuardedStructInfo::default();
     for variant in &node.variants {

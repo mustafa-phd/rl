@@ -25,6 +25,10 @@ required-features = ["safety", "verifier-audit"]
 name = "hardening_regressions"
 required-features = ["safety"]
 
+[[test]]
+name = "wave33a_ast_core_regressions"
+required-features = ["verifier-audit"]
+
 [features]
 default = ["cfg-normalize", "quote-display"]
 cfg-normalize = ["syn/visit-mut"]

@@ -4,6 +4,9 @@
 //! (`secret_guards` و`extra_guards`) لتفادي تكرار قوائم الأسرار وتوحيد رصد
 //! `password_hash` و`csrf_token` و`session_id` و`session_token` و`create_session`.
 
+mod type_names;
+pub use type_names::{is_non_secret_type_name, is_secret_type_name};
+
 use crate::shared::{contains_ascii_case_insensitive, strip_raw_ident_str};
 
 const SINGLE_WORD_SECRET_ROOTS: &[&str] = &[
@@ -103,6 +106,10 @@ const NON_SECRET_METADATA_SUFFIXES: &[&str] = &[
     "expires",
     "expiry",
     "exp",
+    "origin",
+    "context",
+    "sha256",
+    "principal",
 ];
 
 const SECRET_KEY_QUALIFIERS: &[&str] = &[
@@ -314,6 +321,8 @@ const NON_SECRET_SINGLE_WORDS: &[&str] = &[
     "tenant",
     "description",
     "fingerprint",
+    "principal",
+    "origin",
 ];
 
 /// يتحقق دون تخصيص مما إذا كان اسم الحقل يمثّل بيانات وصفية غير سرية أو مفتاحًا عامًا
@@ -324,10 +333,12 @@ pub fn is_non_secret_metadata_or_public_field(name: &str) -> bool {
     let ident = strip_raw_ident_str(name);
     let mut count = 0usize;
     let mut prev: Option<&str> = None;
+    let mut prev2: Option<&str> = None;
     let mut last = "";
     let mut has_public = false;
     for seg in ident.split('_').filter(|s| !s.is_empty()) {
         if count > 0 {
+            prev2 = prev;
             prev = Some(last);
         }
         has_public |= seg.eq_ignore_ascii_case("public")
@@ -343,6 +354,12 @@ pub fn is_non_secret_metadata_or_public_field(name: &str) -> bool {
         return true;
     }
     if eq_any_ascii_ci(last, NON_SECRET_METADATA_SUFFIXES) {
+        return true;
+    }
+    if last.eq_ignore_ascii_case("hash")
+        && prev.is_some_and(|p| p.eq_ignore_ascii_case("id"))
+        && prev2.is_some_and(|p| p.eq_ignore_ascii_case("rp"))
+    {
         return true;
     }
     if last.eq_ignore_ascii_case("id") {

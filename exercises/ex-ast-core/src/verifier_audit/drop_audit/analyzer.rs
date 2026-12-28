@@ -361,5 +361,22 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
     {
         out.mark_pending_volatile(field);
     }
+    if ec.args.len() == 1
+        && ep.path.segments.len() >= 2
+        && ep.path.segments.last().is_some_and(|s| s.ident == "new")
+        && ep.path.segments.iter().rev().nth(1).is_some_and(|s| {
+            matches!(
+                strip_raw_ident(&s.ident).as_str(),
+                "SecretString" | "SecretBuffer" | "Secret" | "Zeroizing"
+            )
+        })
+        && let Expr::Call(take_call) = unwrap_expr(&ec.args[0])
+        && take_call.args.len() == 1
+        && let Expr::Path(take_path) = unwrap_expr(&take_call.func)
+        && env.path_matches(&take_path.path, "take")
+        && let Some(field) = env.expr_secret_field(&take_call.args[0])
+    {
+        out.mark_scrubbed(field);
+    }
     out
 }

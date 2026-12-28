@@ -113,9 +113,9 @@ impl<'a> SecretBuf<'a> {
 
 impl fmt::Debug for SecretBuf<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
-        // المطلوب: حجب المحتوى بالكامل بالصيغة "SecretBuf([REDACTED])".
-        f.debug_tuple("SecretBuf").field(&self.bytes).finish()
+        // ثابت مكسور عمدًا: لا يحجب المحتوى بالصيغة المطلوبة بعد!
+        // المطلوب: حجب المحتوى بالكامل بالصيغة "SecretBuf([REDACTED])" دون قراءة `self.bytes`.
+        f.write_str("SecretBuf(TODO)")
     }
 }
 

@@ -406,3 +406,116 @@ pub fn outer(flag: bool) {
         );
     }
 }
+
+#[test]
+fn word_boundary_secret_taxonomy_exempts_non_secret_domain_types_and_fields() {
+    let non_secret_src = r#"
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token<'a> { pub raw: &'a str }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreToken<'a> { pub lexeme: &'a str }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlToken<'a> { pub text: &'a str }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifierUseScan { pub source: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheKeyRequest<'a> { pub path: &'a str }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedIdempotencyKey { pub joined: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey(pub String);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyRecord { pub body: Vec<u8> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyConfig { pub prefix: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyStore { pub name: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyLease { pub scoped_key: ScopedIdempotencyKey }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenClaims { pub sub: String, pub iss: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedToken { pub claims: TokenClaims }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAuthnVerifier {
+    pub expected_origin: String,
+    pub expected_rp_id_hash: [u8; 32],
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyingKey([u8; 32]);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanonicalEd25519Key { pub bytes: [u8; 32] }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyUrlHost { Dns { buf: [u8; 64], len: u8 } }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyUrlProvenance { pub host: KeyUrlHost }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedJwtHeader<'a> { pub header_b64: &'a str, pub jku: Option<KeyUrlProvenance> }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZeroTrustAccessToken<'a> {
+    pub principal: &'a str,
+    pub cert_sha256: [u8; 32],
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HybridKeyBinding<'a> {
+    Suite { transcript_context: &'a [u8] },
+}
+"#;
+    let parsed = ParsedSource::parse(non_secret_src).expect("parse");
+    let findings = audit_parsed_verifiers(&parsed);
+    assert!(
+        findings.is_empty(),
+        "non-secret domain types/fields must produce 0 findings, got: {findings:?}"
+    );
+}
+
+#[test]
+fn word_boundary_secret_taxonomy_still_flags_genuine_secret_types_and_fields() {
+    let cases = [
+        (
+            "SigningKey",
+            "#[derive(Debug)] pub struct SigningKey([u8; 32]);",
+        ),
+        (
+            "PrivateKey",
+            "#[derive(Debug)] pub struct PrivateKey { bytes: [u8; 32] }",
+        ),
+        (
+            "BearerToken",
+            "#[derive(Debug)] pub struct BearerToken(String);",
+        ),
+        (
+            "PasswordHolder",
+            "#[derive(Debug)] pub struct LoginReq { password: String }",
+        ),
+        ("HmacKey", "#[derive(Debug)] pub struct HmacKey([u8; 32]);"),
+        (
+            "SessionSecret",
+            "#[derive(Debug)] pub struct SessionSecret { value: Vec<u8> }",
+        ),
+        (
+            "OAuthState",
+            "#[derive(Debug)] pub struct PendingOAuthState { session_id: String }",
+        ),
+        (
+            "OtpVerifier",
+            "#[derive(Debug)] pub struct OtpVerifier { expected_code: String }",
+        ),
+    ];
+    for (label, src) in cases {
+        let parsed = ParsedSource::parse(src).expect("parse");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::ForbiddenSecretDerive),
+            "genuine secret `{label}` must trigger ForbiddenSecretDerive, got: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::MissingSecretDropScrubbing),
+            "genuine secret `{label}` must trigger MissingSecretDropScrubbing, got: {findings:?}"
+        );
+    }
+}

@@ -1,20 +1,45 @@
 //! نقطة الدخول وفحص الدوال الآمنة لمدقّق `safe_raw_ptr_write`.
 
+use std::collections::HashMap;
+
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::security::pointer::TypeResolutionCtx;
-use ex_ast_core::shared::{LocalTypeResolver, attrs_have_test_fn_attr};
+use ex_ast_core::shared::{
+    LocalTypeResolver, attrs_have_test_fn_attr, last_type_ident, strip_raw_ident,
+};
 use syn::{Block, ImplItem, Item, TraitItem};
 
 use super::taint_scope::TaintScope;
-use super::{block_uses_tainted_in_unsafe, sig_raw_ptr_params};
+use super::type_params::struct_raw_ptr_fields_are_private;
+use super::{block_uses_tainted_in_unsafe, is_drop_impl, sig_raw_ptr_params};
 use crate::security_audit::SecurityAuditFinding;
 
 fn fn_is_skipped(attrs: &[syn::Attribute], skip_cfg_test: bool) -> bool {
     attrs_is_false_in_prod(attrs)
         || attrs_have_test_fn_attr(attrs)
         || (skip_cfg_test && attrs_is_test_only(attrs))
+}
+
+fn impl_self_has_private_raw_ptr_fields(
+    self_ty: &syn::Type,
+    mod_path: &[String],
+    private_structs: &HashMap<(Vec<String>, String), bool>,
+) -> bool {
+    let Some(name) = last_type_ident(self_ty).map(strip_raw_ident) else {
+        return false;
+    };
+    let mut depth = mod_path.len();
+    loop {
+        if let Some(&is_priv) = private_structs.get(&(mod_path[..depth].to_vec(), name.clone())) {
+            return is_priv;
+        }
+        if depth == 0 {
+            return false;
+        }
+        depth -= 1;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -25,6 +50,7 @@ fn check_safe_fn(
     attrs: &[syn::Attribute],
     block: &Block,
     skip_cfg_test: bool,
+    exempt_receiver: bool,
     parsed: &ParsedSource,
     resolver: &LocalTypeResolver<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
@@ -32,7 +58,7 @@ fn check_safe_fn(
     if sig.unsafety.is_some() || fn_is_skipped(attrs, skip_cfg_test) {
         return;
     }
-    let raw_ptr_params = sig_raw_ptr_params(sig, enclosing, type_ctx, resolver);
+    let raw_ptr_params = sig_raw_ptr_params(sig, enclosing, type_ctx, resolver, exempt_receiver);
     if raw_ptr_params.is_empty() {
         return;
     }
@@ -59,6 +85,16 @@ pub fn audit_safe_raw_ptr_write(
 ) -> Vec<SecurityAuditFinding> {
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    let mut private_structs: HashMap<(Vec<String>, String), bool> = HashMap::new();
+    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
+        if let Item::Struct(st) = item {
+            let is_priv = struct_raw_ptr_fields_are_private(st, walk_ctx.mod_path, resolver);
+            private_structs.insert(
+                (walk_ctx.mod_path.to_vec(), strip_raw_ident(&st.ident)),
+                is_priv,
+            );
+        }
+    });
     let mut findings = Vec::new();
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| match item {
         Item::Fn(f) => check_safe_fn(
@@ -68,14 +104,24 @@ pub fn audit_safe_raw_ptr_write(
             &f.attrs,
             &f.block,
             skip_cfg_test,
+            false,
             parsed,
             resolver,
             &mut findings,
         ),
         Item::Impl(imp) => {
             let impl_ctx = TypeResolutionCtx::new(walk_ctx.mod_path, Some(&imp.self_ty));
+            let drop_impl = is_drop_impl(imp);
+            let exempt_receiver = impl_self_has_private_raw_ptr_fields(
+                &imp.self_ty,
+                walk_ctx.mod_path,
+                &private_structs,
+            );
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
+                    if drop_impl && strip_raw_ident(&m.sig.ident) == "drop" {
+                        continue;
+                    }
                     check_safe_fn(
                         &m.sig,
                         &[&imp.generics],
@@ -83,6 +129,7 @@ pub fn audit_safe_raw_ptr_write(
                         &m.attrs,
                         &m.block,
                         skip_cfg_test,
+                        exempt_receiver,
                         parsed,
                         resolver,
                         &mut findings,
@@ -103,6 +150,7 @@ pub fn audit_safe_raw_ptr_write(
                         &m.attrs,
                         block,
                         skip_cfg_test,
+                        false,
                         parsed,
                         resolver,
                         &mut findings,

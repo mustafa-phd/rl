@@ -7,7 +7,7 @@ use ex_guard_audit::{
     ParsedSource, audit_anti_golfing, audit_canonical_ed25519_key_with_cfg,
     audit_contains_key_before_insert_with_cfg, audit_ebpf_unchecked_data_add,
     audit_ebpf_unchecked_data_add_with_cfg, audit_extern_c_requires_catch_unwind,
-    audit_extern_c_requires_catch_unwind_with_cfg, audit_foreign_mod_ffi,
+    audit_extern_c_requires_catch_unwind_with_cfg, audit_foreign_mod_ffi, audit_mac_verifier_ct,
     audit_newtype_privacy_with_cfg, audit_prod_panics_with_cfg, audit_safe_raw_ptr_write,
     audit_ttl_store_hygiene_with_cfg,
 };
@@ -37,7 +37,7 @@ mod inner {
 
     let self_receiver_src = r#"
 pub struct RawBuf {
-    ptr: *mut u8,
+    pub ptr: *mut u8,
 }
 impl RawBuf {
     pub fn write_self(&mut self) {
@@ -53,12 +53,12 @@ impl RawBuf {
     assert_eq!(
         findings.len(),
         2,
-        "safe &mut self and &Self methods on raw-ptr struct must produce 2 findings, got: {findings:?}"
+        "safe &mut self and &Self methods on public raw-ptr struct must produce 2 findings, got: {findings:?}"
     );
 
     let nested_impl_src = r#"
 pub fn host() {
-    struct LocalPtr(*mut u8);
+    struct LocalPtr(pub *mut u8);
     impl LocalPtr {
         pub fn poke(&mut self) {
             unsafe { *self.0 = 9; }
@@ -71,7 +71,107 @@ pub fn host() {
     assert_eq!(
         findings.len(),
         1,
-        "nested impl method inside fn body must be flagged, got: {findings:?}"
+        "nested impl method inside fn body with pub raw-ptr field must be flagged, got: {findings:?}"
+    );
+}
+
+#[test]
+fn safe_raw_ptr_write_exempts_drop_and_private_field_receivers_but_flags_caller_ptrs() {
+    let exempted_src = r#"
+use std::pin::Pin;
+use std::ptr::NonNull;
+
+pub struct OwnedRawBox<T> {
+    ptr: NonNull<T>,
+}
+
+impl<T> OwnedRawBox<T> {
+    pub fn as_ref_val(&self) -> &T {
+        unsafe { self.ptr.as_ref() }
+    }
+    pub fn as_mut_val(&mut self) -> &mut T {
+        unsafe { self.ptr.as_mut() }
+    }
+    pub fn into_raw_val(self) -> T {
+        unsafe { self.ptr.as_ptr().read() }
+    }
+    pub fn as_pinned(self: Pin<&Self>) -> &T {
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T> Drop for OwnedRawBox<T> {
+    fn drop(&mut self) {
+        unsafe { std::ptr::drop_in_place(self.ptr.as_ptr()); }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(exempted_src).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert!(
+        findings.is_empty(),
+        "Drop::drop and receiver methods on private raw-ptr struct must be exempted, got: {findings:?}"
+    );
+
+    let caller_ptr_src = r#"
+pub struct OwnedRawBox {
+    ptr: *mut u8,
+}
+
+impl OwnedRawBox {
+    pub fn write_caller(&mut self, caller: *mut u8) {
+        unsafe { *caller = 7; }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(caller_ptr_src).expect("parse");
+    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    assert_eq!(
+        findings.len(),
+        1,
+        "safe method accepting caller-supplied raw ptr must still be flagged, got: {findings:?}"
+    );
+    assert_eq!(findings[0].item_name, "write_caller");
+}
+
+#[test]
+fn mac_verifier_ct_choice_and_short_circuit_rules() {
+    let choice_pass = r#"
+pub fn verify_mac_pair(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
+    bool::from(constant_time_eq_choice(a, b) & constant_time_eq_choice(c, d))
+}
+"#;
+    let parsed = ParsedSource::parse(choice_pass).expect("parse");
+    let findings = audit_mac_verifier_ct(&parsed);
+    assert!(
+        findings.is_empty(),
+        "constant_time_eq_choice combined with bitwise & must pass, got: {findings:?}"
+    );
+
+    let short_circuit_fail = r#"
+pub fn verify_mac_short_circuit(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
+    constant_time_eq(a, b) && constant_time_eq(c, d)
+}
+"#;
+    let parsed = ParsedSource::parse(short_circuit_fail).expect("parse");
+    let findings = audit_mac_verifier_ct(&parsed);
+    assert_eq!(
+        findings.len(),
+        1,
+        "constant_time_eq && constant_time_eq must be flagged, got: {findings:?}"
+    );
+    assert_eq!(findings[0].audit, "mac_verifier_ct");
+
+    let expiry_pass = r#"
+pub fn verify_mac_with_expiry(expected: &[u8], provided: &[u8], now_unix: u64, expires_at: u64) -> bool {
+    constant_time_eq(expected, provided) && now_unix < expires_at
+}
+"#;
+    let parsed = ParsedSource::parse(expiry_pass).expect("parse");
+    let findings = audit_mac_verifier_ct(&parsed);
+    assert!(
+        findings.is_empty(),
+        "constant_time_eq && expiry check must pass, got: {findings:?}"
     );
 }
 
