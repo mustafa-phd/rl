@@ -45,18 +45,18 @@ struct NonCloneRecord {
 #[test]
 fn dataloader_borrowed_views_support_non_clone_values_and_negative_caching() {
     let mut loader = DataLoader::with_cache(
-        |ids: &[String]| {
+        |ids: &[&'static str]| {
             ids.iter()
-                .filter_map(|id| match id.as_str() {
+                .filter_map(|&id| match id {
                     "u1" => Some((
-                        id.clone(),
+                        id,
                         NonCloneRecord {
                             id: 1,
                             label: "Alice".into(),
                         },
                     )),
                     "u2" => Some((
-                        id.clone(),
+                        id,
                         NonCloneRecord {
                             id: 2,
                             label: "Bob".into(),
@@ -69,9 +69,9 @@ fn dataloader_borrowed_views_support_non_clone_values_and_negative_caching() {
         HashMapCache::default(),
     );
 
-    let k1 = String::from("u1");
-    let k2 = String::from("u2");
-    let k_missing = String::from("u99");
+    let k1 = "u1";
+    let k2 = "u2";
+    let k_missing = "u99";
 
     // Miss populates cache and returns borrowed reference without V: Clone.
     let first = loader.load_one_ref(&k1).unwrap().unwrap();
@@ -90,7 +90,7 @@ fn dataloader_borrowed_views_support_non_clone_values_and_negative_caching() {
     assert_eq!(loader.batch_calls(), 2);
 
     // load_many_refs_into fills caller buffer with borrowed views for hits, misses, and negative hits.
-    let batch = [k1.clone(), k2.clone(), k_missing.clone(), k2.clone()];
+    let batch = [k1, k2, k_missing, k2];
     let mut out = Vec::with_capacity(batch.len());
     loader.load_many_refs_into(&batch, &mut out).unwrap();
     assert_eq!(out.len(), 4);

@@ -3,8 +3,8 @@
 
 mod matcher;
 use matcher::{
-    MatcherElem, collect_nested_macro_calls, parse_matcher_elems, substitute_indexed_arm,
-    token_stream_to_vec,
+    MatcherElem, collect_nested_macro_calls_from_trees, parse_matcher_elems,
+    substitute_indexed_arm_trees, token_stream_to_vec,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -75,10 +75,12 @@ impl MacroIndex {
         let mut out = Vec::with_capacity(arms.len());
         let call_vec = token_stream_to_vec(&mac.tokens);
         for arm in arms {
-            if let Some(expanded) =
-                substitute_indexed_arm(arm.matcher_elems.as_deref(), &arm.transcriber, &call_vec)
-            {
-                out.push(expanded);
+            if let Some(expanded) = substitute_indexed_arm_trees(
+                arm.matcher_elems.as_deref(),
+                &arm.transcriber,
+                &call_vec,
+            ) {
+                out.push(expanded.into_iter().collect());
             }
         }
         out
@@ -101,13 +103,14 @@ impl MacroIndex {
         };
         let name = last.ident.to_string();
         let mut active = HashSet::new();
-        self.walk_named_invocation(&name, &mac.tokens, 0, &mut active, f)
+        let call_vec = token_stream_to_vec(&mac.tokens);
+        self.walk_named_invocation(&name, &call_vec, 0, &mut active, f)
     }
 
     fn walk_named_invocation<F>(
         &self,
         name: &str,
-        arg_tokens: &TokenStream,
+        call_vec: &[proc_macro2::TokenTree],
         depth: usize,
         active: &mut HashSet<String>,
         f: &mut F,
@@ -120,25 +123,27 @@ impl MacroIndex {
         }
         let result = if let Some(arms) = self.defs.get(name) {
             let mut flow = ControlFlow::Continue(());
-            let call_vec = token_stream_to_vec(arg_tokens);
             for arm in arms {
-                let Some(expanded) = substitute_indexed_arm(
+                let Some(expanded_trees) = substitute_indexed_arm_trees(
                     arm.matcher_elems.as_deref(),
                     &arm.transcriber,
-                    &call_vec,
+                    call_vec,
                 ) else {
                     continue;
                 };
-                let nested_calls = collect_nested_macro_calls(&expanded);
+                let nested_calls = collect_nested_macro_calls_from_trees(&expanded_trees);
+                let expanded: TokenStream = expanded_trees.into_iter().collect();
                 flow = walk_macro_tokens_owned(expanded, MacroWalkOptions::FULL, depth + 1, f);
                 if flow.is_break() {
                     break;
                 }
                 for (nested_name, nested_args) in nested_calls {
                     if self.defs.contains_key(&nested_name) {
+                        let nested_vec: Vec<proc_macro2::TokenTree> =
+                            nested_args.into_iter().collect();
                         flow = self.walk_named_invocation(
                             &nested_name,
-                            &nested_args,
+                            &nested_vec,
                             depth + 1,
                             active,
                             f,
@@ -171,7 +176,7 @@ impl MacroIndex {
             return;
         };
         let indexed = arms.into_iter().map(|arm: MacroRuleArm| IndexedMacroArm {
-            matcher_elems: parse_matcher_elems(&arm.matcher),
+            matcher_elems: parse_matcher_elems(arm.matcher),
             transcriber: arm.transcriber,
         });
         self.defs
