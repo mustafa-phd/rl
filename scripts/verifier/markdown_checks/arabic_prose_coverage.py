@@ -29,7 +29,9 @@ from .arabic_glossary_registry import (
 
 _MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
 _FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
-_SLASH_ACRONYM_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:/[A-Z][A-Z0-9]*)+$")
+_SLASH_ACRONYM_RE = re.compile(
+    r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)+$"
+)
 _ESCAPE_SEQ_RE = re.compile(r"\\[nrt0]")
 _ARABIC_WORD_RE = ARABIC_WORD_RE
 _SINGLE_FILE_GLOSS_RADIUS = 80
@@ -304,14 +306,27 @@ def _build_combined_glossary_regex(
                 continue
         fallback.append((idx, pat))
     parts: List[str] = []
+    min_by_first_pat_len = (
+        min(len(terms[idx].pattern.pattern) for items in by_first.values() for idx, _ in items)
+        if by_first
+        else 0
+    )
+    sorted_fallback = sorted(fallback, key=lambda item: (-len(item[1]), item[0]))
     if by_first:
+        for idx, pat in sorted_fallback:
+            if len(pat) > min_by_first_pat_len:
+                parts.append(f"(?P<g{idx}>{pat})")
         grouped = [
             f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in sorted(items, key=lambda item: (-len(item[1]), item[0])))})"
             for ch, items in sorted(by_first.items())
         ]
         parts.append(r"(?<![A-Za-z0-9_-])(?:" + "|".join(grouped) + r")(?![A-Za-z0-9_-])")
-    for idx, pat in sorted(fallback, key=lambda item: (-len(item[1]), item[0])):
-        parts.append(f"(?P<g{idx}>{pat})")
+        for idx, pat in sorted_fallback:
+            if len(pat) <= min_by_first_pat_len:
+                parts.append(f"(?P<g{idx}>{pat})")
+    else:
+        for idx, pat in sorted_fallback:
+            parts.append(f"(?P<g{idx}>{pat})")
     return re.compile("|".join(parts))
 
 

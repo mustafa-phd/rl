@@ -18,9 +18,12 @@ from verifier.core import (
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_markdown_view, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
+from .artifact_graph import select_required_workspace_packages
 from .rust_block import (
-    LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, OPTIONAL_NON_WORKSPACE_CRATES,
-    _collect_declared_examples_deps,
+    LEVEL10_HOST_EXTERNAL_CRATES, OPTIONAL_NON_WORKSPACE_CRATES,
+    _CRATE_ROOT_ATTR_PATH_RE, _CRATE_ROOT_EXTERN_CRATE_RE, _CRATE_ROOT_PATH_PREFIX_RE,
+    _CRATE_ROOT_USE_PREFIX_RE, _CRATE_ROOT_USE_STMT_RE, _EXT_IDENT_RE,
+    _RUST_NON_CRATE_ROOT_KEYWORDS, _collect_declared_examples_deps,
 )
 from .classify_external_rust import (
     _compile_one_external_block, _resolve_single_workspace_externs,
@@ -123,21 +126,40 @@ def verify_external_rust_blocks(
         return
 
     has_runnable_blocks = False
+    referenced_crates: Set[str] = set()
     for block, ctype in prospective_with_types:
-        if ctype == "test":
-            has_runnable_blocks = True
-            break
-        if ctype == "bin":
-            rel_posix = snapshot_rel_posix(block.file_path, repo_root)
-            masked = lex_rust2024_via_audit(block.body).masked_code
-            used_idents = set(_EXT_IDENT_RE.findall(masked))
-            if _should_execute_external_bin(block, rel_posix, masked, used_idents):
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        for m in _CRATE_ROOT_USE_PREFIX_RE.finditer(masked):
+            ident = m.group(1)
+            if ident not in _RUST_NON_CRATE_ROOT_KEYWORDS and ident not in _STD_CRATE_ROOTS:
+                referenced_crates.add(ident)
+        non_use_masked = _CRATE_ROOT_USE_STMT_RE.sub(" ", masked)
+        for pat in (_CRATE_ROOT_EXTERN_CRATE_RE, _CRATE_ROOT_ATTR_PATH_RE, _CRATE_ROOT_PATH_PREFIX_RE):
+            for m in pat.finditer(non_use_masked):
+                ident = m.group(1)
+                if ident not in _RUST_NON_CRATE_ROOT_KEYWORDS and ident not in _STD_CRATE_ROOTS:
+                    referenced_crates.add(ident)
+        if not has_runnable_blocks:
+            if ctype == "test":
                 has_runnable_blocks = True
-                break
+            elif ctype == "bin":
+                rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+                used_idents = set(_EXT_IDENT_RE.findall(masked))
+                if _should_execute_external_bin(block, rel_posix, masked, used_idents):
+                    has_runnable_blocks = True
+
+    selected_packages = select_required_workspace_packages(repo_root, referenced_crates)
+    resolver = sys.modules["verifier.cargo_checks"].resolve_examples_workspace_externs
     try:
-        extern_map, dep_dirs = sys.modules["verifier.cargo_checks"].resolve_examples_workspace_externs(
-            repo_root, need_rlib=has_runnable_blocks
-        )
+        if selected_packages is not None:
+            try:
+                extern_map, dep_dirs = resolver(
+                    repo_root, need_rlib=has_runnable_blocks, packages=selected_packages
+                )
+            except TypeError:
+                extern_map, dep_dirs = resolver(repo_root, need_rlib=has_runnable_blocks)
+        else:
+            extern_map, dep_dirs = resolver(repo_root, need_rlib=has_runnable_blocks)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
         return
@@ -162,9 +184,12 @@ def verify_external_rust_blocks(
     primary_dep_dirs = dep_dirs
     harness_ctx = None
     if snapshot_is_file(harness_manifest) and any(str(harness_dir) in d for d in dep_dirs):
-        primary_extern_map, primary_dep_dirs = _resolve_single_workspace_externs(
-            manifest, need_rlib=has_runnable_blocks
-        )
+        if selected_packages is not None and len(selected_packages) == 0:
+            primary_extern_map, primary_dep_dirs = {}, ()
+        else:
+            primary_extern_map, primary_dep_dirs = _resolve_single_workspace_externs(
+                manifest, need_rlib=has_runnable_blocks, packages=selected_packages or None
+            )
         h_extern_map, h_dep_dirs = _resolve_single_workspace_externs(
             harness_manifest, need_rlib=has_runnable_blocks
         )

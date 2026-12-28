@@ -71,6 +71,7 @@ from verifier.markdown_checks import (
     verify_level09_quic_varint_and_vm_guards,
     verify_level09_security_helper_and_vm_invariants,
     verify_level09_structure_and_anti_stub_guardrails,
+    verify_ebpf_unchecked_ctx_data_add_guard,
     verify_level10_mmio_bitmask_add_guard,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
@@ -244,6 +245,7 @@ def _run_lesson_or_readme_checks(
         verify_no_duplicate_pub_mod_in_challenge_solution(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_first_use_term_glossing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_ebpf_unchecked_ctx_data_add_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level10_mmio_bitmask_add_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_level11_re_lab_regression_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)

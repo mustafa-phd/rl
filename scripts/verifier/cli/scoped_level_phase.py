@@ -12,6 +12,7 @@ from typing import List, Optional, Set, Tuple
 from verifier.cargo_checks import (
     verify_authority_primitives_boundaries,
     verify_canonical_auth_ownership,
+    verify_offline_lockfile_drift,
     verify_protocol_struct_encapsulation,
 )
 from verifier.core import (
@@ -103,6 +104,14 @@ def _matching_example_crate_dirs(
                 matched.append(companion_dir)
                 seen.add(hint)
     return matched
+
+
+def _run_scoped_lockfile_freshness(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify offline Cargo.lock freshness during `--only-level` runs."""
+    verify_offline_lockfile_drift(repo_root, errors)
 
 
 def _run_scoped_exercise_static_guards(

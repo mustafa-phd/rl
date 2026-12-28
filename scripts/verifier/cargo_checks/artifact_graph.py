@@ -6,9 +6,17 @@ import dataclasses
 import json
 import pathlib
 import re
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
+from verifier.core import first_diagnostic_line
+from verifier.snapshot import (
+    TOMLDecodeError,
+    load_manifest,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iterdir,
+    snapshot_read_text,
+)
 
 _ARTIFACT_HASH_RE = re.compile(r"-([0-9a-f]{16})(?:\.(?:rlib|rmeta|so|dylib))?$")
 
@@ -207,3 +215,112 @@ def select_coherent_workspace_externs(
             break
 
     return {name: cand.artifact_path for name, cand in selected.items()}
+
+
+def extract_cargo_json_error_detail(stdout: str, stderr: str) -> str:
+    """Extract the first structured Cargo JSON compiler error, falling back to plain stderr/stdout."""
+    for line in (stdout or "").splitlines():
+        raw = line.strip()
+        if not raw or not raw.startswith("{"):
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-message":
+            continue
+        inner = msg.get("message")
+        if not isinstance(inner, dict) or inner.get("level") != "error":
+            continue
+        code_obj = inner.get("code")
+        code = code_obj.get("code") if isinstance(code_obj, dict) else None
+        text = str(inner.get("message") or "").strip()
+        if text:
+            return f"error[{code}]: {text}" if isinstance(code, str) and code else f"error: {text}"
+        rendered = str(inner.get("rendered") or "").strip()
+        if rendered:
+            first_rendered = next((ln.strip() for ln in rendered.splitlines() if ln.strip()), "")
+            if first_rendered:
+                return first_rendered
+    return first_diagnostic_line(stderr or stdout)
+
+
+def _manifest_declared_crate_names(mdata: Mapping[str, object]) -> Set[str]:
+    names: Set[str] = set()
+    for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = mdata.get(sec)
+        if not isinstance(tbl, dict):
+            continue
+        for key, spec in tbl.items():
+            if isinstance(key, str):
+                names.add(key.replace("-", "_"))
+            if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+                names.add(spec["package"].replace("-", "_"))
+    return names
+
+
+def select_required_workspace_packages(
+    repo_root: pathlib.Path,
+    referenced_crates: Set[str],
+) -> Optional[Tuple[str, ...]]:
+    """Map referenced external crate roots to the minimal `examples/` package set, or `None` to build all."""
+    if not referenced_crates:
+        return None
+    examples_dir = repo_root / "examples"
+    examples_manifest = examples_dir / "Cargo.toml"
+    if not snapshot_is_file(examples_manifest):
+        return None
+    try:
+        ws_data = load_manifest(examples_manifest)
+    except TOMLDecodeError:
+        return None
+    ws_table = ws_data.get("workspace")
+    members_raw = ws_table.get("members") if isinstance(ws_table, dict) else None
+    if isinstance(members_raw, list) and members_raw:
+        member_dirs = [
+            examples_dir / str(m)
+            for m in members_raw
+            if isinstance(m, str) and "*" not in m
+        ]
+    else:
+        member_dirs = [p for p in sorted(snapshot_iterdir(examples_dir)) if snapshot_is_dir(p)]
+
+    lib_to_pkg: Dict[str, str] = {}
+    dep_to_pkgs: Dict[str, List[str]] = {}
+    for mdir in member_dirs:
+        mpath = mdir / "Cargo.toml"
+        if not snapshot_is_file(mpath):
+            continue
+        try:
+            mdata = load_manifest(mpath)
+        except TOMLDecodeError:
+            continue
+        pkg = mdata.get("package")
+        if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str):
+            continue
+        pkg_name = pkg["name"]
+        lib_tbl = mdata.get("lib")
+        lib_raw = lib_tbl.get("name") if isinstance(lib_tbl, dict) and isinstance(lib_tbl.get("name"), str) else pkg_name
+        lib_to_pkg[lib_raw.replace("-", "_")] = pkg_name
+        for dep_crate in _manifest_declared_crate_names(mdata):
+            dep_to_pkgs.setdefault(dep_crate, []).append(pkg_name)
+
+    harness_crates: Set[str] = set()
+    harness_manifest = repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml"
+    if snapshot_is_file(harness_manifest):
+        try:
+            harness_crates = _manifest_declared_crate_names(load_manifest(harness_manifest))
+        except TOMLDecodeError:
+            harness_crates = set()
+
+    selected: Set[str] = set()
+    for crate in sorted(referenced_crates):
+        if crate in lib_to_pkg:
+            selected.add(lib_to_pkg[crate])
+        elif crate in dep_to_pkgs:
+            selected.add(sorted(dep_to_pkgs[crate])[0])
+        elif crate in harness_crates:
+            continue
+        else:
+            return None
+    return tuple(sorted(selected))

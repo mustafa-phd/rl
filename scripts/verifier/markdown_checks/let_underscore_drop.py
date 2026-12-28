@@ -123,6 +123,10 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
         re.compile(r"بشكل\s+أعمى"),
         "awkward calque `بشكل أعمى`; use `دون تحقق` / `تلقائيًا دون فحص`",
     ),
+    (
+        re.compile(r"هلع\s+ال[إا]زاحة\s+المفرطة"),
+        "awkward calque `هلع الإزاحة المفرطة`; use `توقّف طارئ بسبب تجاوز الإزاحة` / `تجاوز حدود الإزاحة (Out-of-Bounds Panic)`",
+    ),
 )
 
 

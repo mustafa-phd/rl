@@ -167,6 +167,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_exercises_clippy_matrix',
     ),
     '.ffi_c_interop': ('verify_ffi_c_interop_crates',),
+    '.lockfile_freshness': ('verify_offline_lockfile_drift',),
     '.toml_block_split': (
         '_COMPILE_FAIL_E0451_FENCE_RE', '_ENCAPSULATED_PROTOCOL_STRUCTS',
         '_extract_preceding_doc_block', 'verify_capstone_manifest_hygiene',

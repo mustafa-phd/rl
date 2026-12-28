@@ -16,6 +16,7 @@ from verifier.core import (
     skip_balanced,
     split_top_level_commas,
 )
+from verifier.core.shared_patterns import RUST_IDENT_WORD_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
     classify_block,
@@ -78,6 +79,10 @@ _BITMASK_CONST_OR_FLAG_RE = re.compile(
 _ADD_OP_RE = re.compile(r"(?<!\+)\+(?![+=])")
 _LET_BINDING_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)(?:\s*:[^=;]+)?\s*=\s*([^;]+);")
 _IDENT_ONLY_RE = re.compile(r"^[A-Za-z_]\w*$")
+_CTX_DATA_UNCHECKED_ADD_RE = re.compile(r"\bctx\s*\.\s*data\s*\(\s*\)\s*\+\s*([^;)\n,}>=<]+)")
+_CTX_OFFSET_IGNORED_IDENTS = frozenset(
+    {"as", "usize", "u8", "u16", "u32", "u64", "mem", "size_of", "core", "std"}
+)
 
 
 def _preceding_attr_lines(masked: str, pos: int) -> str:
@@ -317,6 +322,59 @@ def verify_level10_mmio_bitmask_add_guard(
                     f"{rel_posix}:{block.line_no}: level10-mmio-bitmask-add lint: "
                     "`ptr::write_volatile` value argument combines bitmask/flag operand with arithmetic `+`; "
                     "use bitwise OR `|` to prevent carry-into-adjacent-bit corruption"
+                )
+                break
+
+
+def _is_ctx_offset_ident_bounded(ident: str, masked: str) -> bool:
+    """Return True if `ident` has an explicit upper bound or u8/u16 narrowing in `masked`."""
+    esc = re.escape(ident)
+    if re.search(
+        rf"(?:^|[\s(|&!{{;,]){esc}\s*(?:>|>=|<|<=)\s*(?!ctx\s*\.\s*data_end\b)",
+        masked,
+        re.M,
+    ):
+        return True
+    if re.search(rf"\blet\s+(?:mut\s+)?{esc}\b[^;]*=\s*(?:u8|u16)::", masked):
+        return True
+    if re.search(rf"\blet\s+(?:mut\s+)?{esc}\s*:\s*(?:u8|u16)\b", masked):
+        return True
+    return False
+
+
+def verify_ebpf_unchecked_ctx_data_add_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Flag unchecked `ctx.data() + ...` pointer arithmetic in non-vulnerable Rust blocks."""
+    if "ctx.data()" not in text:
+        return
+    rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
+            continue
+        if "ctx.data()" not in block.body:
+            continue
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        for m in _CTX_DATA_UNCHECKED_ADD_RE.finditer(masked):
+            rhs = m.group(1).strip()
+            idents = [
+                tok
+                for tok in RUST_IDENT_WORD_RE.findall(rhs)
+                if tok not in _CTX_OFFSET_IGNORED_IDENTS
+            ]
+            if not idents or any(not _is_ctx_offset_ident_bounded(tok, masked) for tok in idents):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: ebpf-unchecked-ctx-data-add lint: "
+                    "unchecked `ctx.data() + ...` arithmetic can wrap on large offsets and bypass "
+                    "`ctx.data_end()` bounds checks; use `ctx.data().checked_add(...)` or prove "
+                    "explicit upper bounds on every offset operand"
                 )
                 break
 
