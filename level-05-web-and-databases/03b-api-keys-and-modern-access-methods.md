@@ -46,10 +46,7 @@ curl -i -H "X-API-Key: sk_live_k01_wrong_secret" http://127.0.0.1:3000/orders
 # HTTP/1.1 401 Unauthorized
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يقرأ المعالج `orders` ترويسة `"x-api-key"` من `HeaderMap` ويحوّلها بأمان إلى `Option<&str>` عبر `.and_then(|v| v.to_str().ok())`.
-2. يقارن القيمة بـ `Some(EXPECTED_KEY)`؛ فإن تطابقت أعاد `Ok("orders: [101, 102]")` (`200 OK`)، وإلا أعاد `Err(StatusCode::UNAUTHORIZED)` (`401`).
-3. يربط `main` المسار `/orders` بالمعالج `orders` ويشغّل الخادم على `127.0.0.1:3000` عبر `axum::serve`.
+قراءة ترويسة `"x-api-key"` ومطابقتها مع `EXPECTED_KEY` قبل إرجاع قائمة الطلبات تحجب المسار `/orders` خلف `401 Unauthorized` لكل طلب بلا مفتاح صالح.
 
 هذا الخادم يعمل فورًا ويوضح نقطة الدخول الحقيقية، لكن فيه مشكلتين خطيرتين: فهو يحفظ المفتاح كنص خام داخل الشيفرة، وإذا تسرّب مفتاح عميل من قاعدة البيانات أو السجلات فلن تستطيع حتى تمييز أي بيئة يخصّها أو البحث عنه بسرعة دون كشف السرّ! لنحلّ ذلك خطوةً بخطوة.
 
@@ -85,10 +82,7 @@ println!("live={:?}", parse_key("sk_live_k01_sec99"));
 // live=Some((Live, "k01", "sec99"))
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفصل `strip_prefix` بادئة البيئة وتحوّلها فورًا إلى التعداد المغلق `EnvPrefix::{Live, Test}`.
-2. تفصل `split_once('_')` المعرّف العلني `key_id` عن السرّ `secret` كشرائح `&str` بصفر تخصيص على الكومة.
-3. أي بادئة غير معروفة تعيد `None` فورًا قبل لمس المخزن.
+تحويل البادئة فورًا إلى التعداد المغلق `EnvPrefix` وتقطيع `key_id` و`secret` كشرائح `&str` يرفض أي بادئة مجهولة بـ `None` بصفر تخصيص على الكومة قبل لمس المخزن.
 
 فصلنا المفتاح بنظافة إلى بيئة ومعرّف وسرّ؛ والسؤال التالي هو: **كيف يتحقق الخادم من صحة `<secret>` دون أن يخزّنه كنص خام في قاعدة البيانات؟**
 
@@ -137,25 +131,41 @@ println!("live={:?}", parse_key("sk_live_k01_sec99"));
 
 ```rust
 // [خارجي: يتطلب token-primitives]
-use token_primitives as tp;
+use token_primitives::{ApiKeyPepper, CtDigest32, compute_hs256_mac_pae, constant_time_eq};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacErr {
     InvalidKey,
 }
-fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str)
--> Result<(), MacErr> {
-    let (id, s) = raw.strip_prefix("sk_live_")
-        .and_then(|r| r.split_once('_')).ok_or(MacErr::InvalidKey)?;
-    let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
-    let ok = tp::constant_time_eq(id.as_bytes(), wid.as_bytes())
-        && tp::constant_time_eq(got.as_slice(), want.as_slice());
-    if ok { Ok(()) } else { Err(MacErr::InvalidKey) }
+
+struct KeyVerifier<'a> {
+    pepper: &'a ApiKeyPepper,
+    stored_id: &'a str,
+    stored_mac: &'a CtDigest32,
+}
+
+impl KeyVerifier<'_> {
+    fn verify_mac(&self, raw: &str) -> Result<(), MacErr> {
+        let (key_id, secret) = raw
+            .strip_prefix("sk_live_")
+            .and_then(|rest| rest.split_once('_'))
+            .ok_or(MacErr::InvalidKey)?;
+        let computed = compute_hs256_mac_pae(
+            self.pepper,
+            &[b"sk_live", key_id.as_bytes(), secret.as_bytes()],
+        );
+        let valid = constant_time_eq(key_id.as_bytes(), self.stored_id.as_bytes())
+            && constant_time_eq(computed.as_slice(), self.stored_mac.as_slice());
+        if valid {
+            Ok(())
+        } else {
+            Err(MacErr::InvalidKey)
+        }
+    }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقتطع `verify_mac` بادئة `sk_live_` وتفصل المعرّف `id` عن السر `s` ثم تحسب وسم `HMAC-SHA256` المؤطّر بـ `PAE`.
-2. تقارن المعرّف والوسم بزمن ثابت عبر `constant_time_eq` وتعيد خطأً معتمًا واحدًا `MacErr::InvalidKey` عند أي فشل.
+إخفاء كل أسباب فشل التحقق خلف خطأ معتم واحد `MacErr::InvalidKey` مع تأطير `compute_hs256_mac_pae` ومقارنة `constant_time_eq` يمنع كشف وجود `key_id` أو تسريب بايتات البصمة عبر التوقيت.
 
 ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
 
@@ -166,20 +176,29 @@ pub enum StateErr {
     Expired,
     MissingScope,
 }
-pub fn check_state(rev: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
-    if rev {
+
+pub fn check_state(
+    revoked: bool,
+    expires_at: u64,
+    now: u64,
+    scope: &str,
+    required_scope: &str,
+) -> Result<(), StateErr> {
+    if revoked {
         return Err(StateErr::Revoked);
     }
-    if now >= exp {
+    if now >= expires_at {
         return Err(StateErr::Expired);
     }
-    if scope == req { Ok(()) } else { Err(StateErr::MissingScope) }
+    if scope == required_scope {
+        Ok(())
+    } else {
+        Err(StateErr::MissingScope)
+    }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope == req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص فور فشل أول شرط.
-2. عند `now == exp` يتحقّق شرط `now >= exp` فتُرفض الصلاحية فورًا بـ `Err(StateErr::Expired)`، بينما يُعيد اختلاف النطاق `Err(StateErr::MissingScope)`.
+الترتيب الصارم داخل `check_state` (`revoked` ثم `now >= expires_at` ثم `scope == required_scope`) يضمن أن المفتاح الملغى أو المنتهي عند `now == expires_at` لا يصل أبدًا إلى فحص النطاق، مع إعادة `StateErr` من نوع `Copy` بصفر تخصيص.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من وسم المصادقة `MAC` (كاشف حالة `State Oracle`)
 
@@ -304,26 +323,30 @@ println!("{active:?} | {revoked:?}");
 نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
 
 ```rust
-fn extract_and_redact_bearer(header: &str, env: &str) -> Result<String, &'static str> {
-    let tok = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
-    if tok.chars().any(char::is_whitespace) {
+fn extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str> {
+    let token = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
+    if token.chars().any(char::is_whitespace) {
         return Err("whitespace in token");
     }
-    let rest = tok.strip_prefix(&format!("{env}_")).ok_or("env mismatch")?;
-    let (id, sec) = rest.split_once('_').ok_or("malformed key")?;
-    if id.is_empty() || sec.len() < 16 {
+    let rest = token
+        .strip_prefix(&format!("{expected_env}_"))
+        .ok_or("env mismatch")?;
+    let (key_id, secret) = rest.split_once('_').ok_or("malformed key")?;
+    if key_id.is_empty() || secret.len() < 16 {
         return Err("short secret");
     }
-    Ok(format!("{env}_{id}_***"))
+    Ok(format!("{expected_env}_{key_id}_***"))
 }
+
 let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
 assert_eq!(ok, Ok("sk_live_k01_***".into()));
-assert_eq!(extract_and_redact_bearer("Bearer sk_a\tb", "sk"), Err("whitespace in token"));
+assert_eq!(
+    extract_and_redact_bearer("Bearer sk_a\tb", "sk"),
+    Err("whitespace in token")
+);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تنزع `extract_and_redact_bearer` بادئة `Bearer ` ثم ترفض أي محرف فراغ عبر `char::is_whitespace` قبل التحقق من البيئة وطول السر.
-2. تُخفي الجزء السري بـ `***` وتؤكد الاختبارات قبول المفتاح السليم ورفض المفتاح المحتوي على علامة جدولة `\t`.
+رفض أي محرف فراغ قبل التقطيع يمنع حقن السجلات (`Log Injection`) عبر `\t` أو `\n`، كما يضمن استبدال `secret` بـ `***` ألا يتسرب الجزء السري إلى السجلات أبدًا.
 
 </details>
 
@@ -344,84 +367,87 @@ assert_eq!(extract_and_redact_bearer("Bearer sk_a\tb", "sk"), Err("whitespace in
 
 **التشبيه:** تغليف المخزن داخل وحدة `mod vault` يشبه **خزنة بنك لا تُفتح إلا عبر أمين الصندوق**: لا يمكنك حشر أوراق إضافية داخل الدرج بيدك مباشرةً، بل تسلّم الطلب لأمين الصندوق الذي يتحقق من السعة المتبقية أولًا؛ وحدود التشبيه أن الخزنة الحقيقية تطبّق أيضًا تقليم المفاتيح المنتهية (`prune_expired`) وتصفير الذاكرة عند الإسقاط.
 
-عندما تكون السعة قابلةً للضبط وقت التشغيل، نُغلق حقلي `max` و`records` داخل `pub mod vault` فلا تنشأ `MiniVault` إلا عبر `with_capacity` ولا يُفحص توفّر المساحة إلا عبر `has_room`، بينما يرفض المترجم (`E0616`) أي محاولة خارجية للمساس بـ `records` مباشرةً:
-
-```rust,lib
-pub mod vault {
-    use std::collections::HashMap;
-
-    pub struct MiniVault {
-        max: usize,
-        records: HashMap<&'static str, Option<u64>>,
-    }
-
-    impl MiniVault {
-        pub fn with_capacity(max: usize) -> Self {
-            Self {
-                max,
-                records: HashMap::new(),
-            }
-        }
-
-        pub fn has_room(&self) -> bool {
-            self.records.len() < self.max
-        }
-    }
-}
-```
-
-وعندما نعرف سقف المفاتيح ثابتًا وقت الترجمة، نثبّت الحدّ عبر معامل ثابت `const MAX: usize` مع حقل داخلي خاص وخطأ سعة صريح `CapErr`، فتقبل `issue` المفتاح الأول `k01` وترفض الثاني `k02` فور بلوغ السقف دون تخصيص غير محدود:
+نُغلق حقلَي `max_entries` و`records` داخل وحدة `mod vault` في هيكل واحد متماسك `MiniVault` يجمع دورة حياة المفتاح كاملةً — الإصدار المقيَّد بالسعة (`issue`)، والإلغاء الصريح (`revoke`)، وتقليم المفاتيح المنتهية (`prune_expired`)، وفحص الصلاحية (`is_usable`) — بينما يمنع المترجم (`E0616`) أي وصول خارجي مباشر إلى `records`:
 
 ```rust
 mod vault {
     use std::collections::HashMap;
 
-    pub struct CapErr;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum VaultError {
+        CapacityExceeded,
+    }
 
-    #[derive(Default)]
-    pub struct MiniVault<const MAX: usize>(HashMap<&'static str, Option<u64>>);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum KeyStatus {
+        Active { expires_at: Option<u64> },
+        Revoked,
+    }
 
-    impl<const MAX: usize> MiniVault<MAX> {
-        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
-            if self.0.len() >= MAX {
-                return Err(CapErr);
+    pub struct MiniVault {
+        max_entries: usize,
+        records: HashMap<&'static str, KeyStatus>,
+    }
+
+    impl MiniVault {
+        pub fn with_capacity(max_entries: usize) -> Self {
+            Self {
+                max_entries,
+                records: HashMap::new(),
             }
-            self.0.insert(id, exp);
+        }
+
+        pub fn issue(
+            &mut self,
+            key_id: &'static str,
+            expires_at: Option<u64>,
+        ) -> Result<(), VaultError> {
+            if self.records.len() >= self.max_entries && !self.records.contains_key(key_id) {
+                return Err(VaultError::CapacityExceeded);
+            }
+            self.records.insert(key_id, KeyStatus::Active { expires_at });
             Ok(())
+        }
+
+        pub fn revoke(&mut self, key_id: &str) -> bool {
+            let Some(status) = self.records.get_mut(key_id) else {
+                return false;
+            };
+            *status = KeyStatus::Revoked;
+            true
+        }
+
+        pub fn prune_expired(&mut self, now: u64) -> usize {
+            let before = self.records.len();
+            self.records.retain(|_, status| !matches!(
+                status,
+                KeyStatus::Active { expires_at: Some(exp) } if now >= *exp
+            ));
+            before - self.records.len()
+        }
+
+        pub fn is_usable(&self, key_id: &str, now: u64) -> bool {
+            match self.records.get(key_id) {
+                Some(KeyStatus::Active { expires_at: Some(exp) }) => now < *exp,
+                Some(KeyStatus::Active { expires_at: None }) => true,
+                Some(KeyStatus::Revoked) | None => false,
+            }
         }
     }
 }
 
-let mut store = vault::MiniVault::<1>::default();
-assert!(store.issue("k01", Some(1300)).is_ok());
-assert!(matches!(store.issue("k02", None), Err(vault::CapErr)));
+let mut store = vault::MiniVault::with_capacity(2);
+assert_eq!(store.issue("k01", Some(1300)), Ok(()));
+assert_eq!(store.issue("k02", None), Ok(()));
+assert_eq!(store.issue("k03", None), Err(vault::VaultError::CapacityExceeded));
+assert!(store.revoke("k02"));
+assert!(!store.is_usable("k02", 1200));
+assert!(!store.is_usable("k01", 1300));
+assert_eq!(store.prune_expired(1300), 1);
+assert_eq!(store.issue("k03", None), Ok(()));
 ```
 
-يفرض التغليف في الصورتين القاعدة الأمنية نفسها: لا توجد أي بوابة خلفية للإدراج خارج `issue`، ويُرفض أي وصول مباشر إلى الخريطة الداخلية وقت الترجمة (`E0616`).
-
-ثانيًا، نميّز بين انتهاء الصلاحية الزمني والإلغاء الصريح في دورة حياة المفتاح عبر دالة تقييم صافية، بينما تُترك عملية تقليم السجلات المنتهية وإرجاع عدد المُزال منها (`prune_expired`) لتطبيقها عمليًا في مختبر المستوى:
-
-```rust
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyStatus {
-    Active { exp: Option<u64> },
-    Revoked,
-}
-fn is_usable(status: KeyStatus, now: u64) -> bool {
-    match status {
-        KeyStatus::Active { exp: Some(e) } => now < e,
-        KeyStatus::Active { exp: None } => true,
-        KeyStatus::Revoked => false,
-    }
-}
-assert!(!is_usable(KeyStatus::Active { exp: Some(1300) }, 1300));
-assert!(is_usable(KeyStatus::Active { exp: None }, 1300));
-assert!(!is_usable(KeyStatus::Revoked, 1300));
-```
-
-**ما يحدث خطوة خطوة:**
-1. تقارن `is_usable` الطابع الزمني `now` بحدّ الانتهاء `exp` بحيث يصبح المفتاح غير صالح فور بلوغ `now >= e`، بينما تبقى المفاتيح الدائمة (`exp: None`) فعّالة حتى إلغائها صراحةً (`KeyStatus::Revoked`).
-2. عند بناء مخزن محدود السعة في مختبر `ex-05-web-db`، تحرّر عملية التقليم الدوري السجلات المنتهية فقط دون المساس بالمفاتيح السارية أو الدائمة؛ وللتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db api_keys`.
+بإغلاق `records` داخل `mod vault` تصبح كل عملية مقيدة بثوابتها: ترفض `issue` تجاوز `max_entries` بـ `CapacityExceeded`، وتبطل `revoke` المفتاح فورًا مع إبقاء أثره، وتُحرّر `prune_expired` السجلات المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).

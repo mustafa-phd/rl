@@ -12,13 +12,20 @@
 
 ```rust
 use std::slice::from_raw_parts_mut;
-fn split_pair(s: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
-    assert!(mid <= s.len(), "mid خارج حدود الشريحة");
-    let len = s.len();
-    let ptr = s.as_mut_ptr();
+
+fn split_pair(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
+    assert!(mid <= slice.len(), "mid خارج حدود الشريحة");
+    let len = slice.len();
+    let ptr = slice.as_mut_ptr();
     // SAFETY: `mid <= len` مثبَت، والنطاقان `[0..mid)` و`[mid..len)` غير متداخلين.
-    unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), len - mid)) }
+    unsafe {
+        (
+            from_raw_parts_mut(ptr, mid),
+            from_raw_parts_mut(ptr.add(mid), len - mid),
+        )
+    }
 }
+
 fn main() {
     let mut nums = [10, 20, 30, 40];
     let (left, right) = split_pair(&mut nums, 2);
@@ -29,10 +36,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `assert!(mid <= s.len())` الحدود قبل دخول `unsafe` فتمنع أي قراءة أو كتابة خارج المصفوفة.
-2. تشتق `s.as_mut_ptr()` مؤشّرًا خامًا في كود آمن، ثم تبني `from_raw_parts_mut` شريحتين منفصلتين `[0..mid)` و`[mid..len)` داخل كتلة `unsafe` قصيرة مسبوقة بتعليق `// SAFETY:`.
-3. نعدّل `left[0]` و`right[1]` بأمان كامل وتطبع الدالة `left=[15, 20], right=[30, 45]`؛ الآن نفكّك كل قاعدة من قواعد السلامة بتدرّج.
+يُثبت فحص `assert!(mid <= slice.len())` حدود النطاقين قبل دخول كتلة `unsafe` القصيرة؛ فلا تتداخل الشريحتان `[0..mid)` و`[mid..len)` أبدًا، وبذلك يصبح تعديل `left[0]` و`right[1]` متزامنًا وآمنًا تمامًا. الآن نفكّك كل قاعدة من قواعد السلامة بتدرّج.
 
 ---
 
@@ -75,10 +79,7 @@ println!("value={value}");
 // value=50
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشتق `&raw mut value` مؤشّرًا خامًا `*mut i32` مباشرةً في كود آمن بلا مرجع وسيط.
-2. نحصر تفكيك المؤشّر (`*ptr += 8`) في سطر واحد داخل `unsafe` مسبوقًا بتعليق `// SAFETY:` يثبت صلاحيته ومحاذاة `value`.
-3. بعد انتهاء كتلة `unsafe` نعود إلى الكود الآمن وتصبح قيمة `value` مساوية `50`.
+اشتقاق `*mut i32` عبر `&raw mut value` آمن لأنه لا يُنشئ مرجعًا وسيطًا يفرض شروط الترادف أو المحاذاة؛ بينما ينحصر `unsafe` في لحظة التفكيك (`*ptr += 8`) فقط حيث يوثّق `// SAFETY:` حياة `value` ومحاذاته.
 
 ---
 
@@ -101,10 +102,7 @@ println!("third={third}");
 // third=30
 ```
 
-**شرح خطوةً بخطوة:**
-1. نشتق المؤشّر الأساسي `base` لكامل المصفوفة عبر `arr.as_ptr()`.
-2. تحسب `base.add(2)` الإزاحة `2 * 4 = 8` بايت تلقائيًا داخل نفس التخصيص، ثم نفكّها داخل `unsafe` لقراءة `30`.
-3. لا نضرب في `size_of::<i32>()` يدويًا، ولا نلمس أي عنصر خارج النطاق `[0..3)`.
+تحسب `base.add(2)` الإزاحة بعناصر `i32` (`2 * 4 = 8` بايتات) تلقائيًا داخل التخصيص نفسه، فتتجنّب أخطاء الضرب اليدوي في `size_of::<i32>()` وتبقى القراءة محصورةً ضمن `[0..3)`.
 
 ---
 
@@ -137,10 +135,7 @@ println!("nums={nums:?}");
 // nums=[1, 99, 3]
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقبل `as_mut_view` مرجعًا حيًا `slice: &mut [i32]` وتعيد `&mut [i32]`، فيربط المترجم عمر الناتج بعمر `slice` تلقائيًا.
-2. نستخرج الطول والمؤشّر الخام ثم نعيد بناء الشريحة داخل `unsafe` مع تعليق `// SAFETY:` يثبت الصلاحية والمحاذاة وربط العمر.
-3. التعديل `as_mut_view(&mut nums)[1] = 99` يغيّر `nums` بأمان دون إمكانية تهريب مرجع معلّق خارج عمر `nums`.
+لأن `as_mut_view` تستقبل مرجعًا مدخلًا `slice: &mut [i32]`، يربط المترجم عمر الشريحة المُرجَعة بعمر `slice` تلقائيًا عبر حذف المدد؛ وبذلك يستحيل تهريب مرجع معلّق يتجاوز عمر `nums`.
 
 ---
 
@@ -180,10 +175,7 @@ println!("single_slot_ok");
 // single_slot_ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحجز `MaybeUninit::uninit()` مساحة محاذية لـ `String` على المكدّس دون تهيئة.
-2. تكتب `slot.write(...)` القيمة بأمان دون محاولة إسقاط محتوى قديم غير مهيّأ.
-3. داخل `unsafe` نعدّل النص بـ `assume_init_mut()` ثم نُسقطه صراحةً بـ `assume_init_drop()` لمنع تسريب ذاكرة الكومة.
+تكتب `slot.write(...)` فوق الخانة دون محاولة إسقاط محتوى قديم غير مهيّأ، ويصبح استدعاء `slot.assume_init_drop()` إلزاميًا قبل الخروج لأن `MaybeUninit<String>` لا يُشغّل `Drop` تلقائيًا وإغفاله يسرّب ذاكرة الكومة.
 
 ## مثال عملي: التهيئة الجزئية الآمنة بـ `MaybeUninit<T>`
 
@@ -208,10 +200,7 @@ println!("prefix={}", std::str::from_utf8(initialized).unwrap());
 // prefix=rust-uninit
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحسب الطول الآمن `n = buf.len().min(src.len())` ثم نكتب كل بايت عبر `slot.write(byte)` داخل `buf[..n]`.
-2. نعيد شريحة `&'a [u8]` بطول `n` فقط عبر `from_raw_parts` مع ربط عمرها بعمر `buf` وترك الذيل `n..` غير ملموس.
-3. نختبر الدالة على مصفوفة مكدّس مبنية بـ `[const { MaybeUninit::uninit() }; 16]` فتطبع `prefix=rust-uninit` بلا UB.
+تقتصر `from_raw_parts` على البادئة `0..n` التي كُتبت فيها بايتات مهيّأة عبر `slot.write(byte)` وتترك الذيل `n..` غير ملموس؛ وبفضل `[const { MaybeUninit::uninit() }; 16]` تُبنى المصفوفة على المكدّس دون اشتراط `Copy` ودون أي `UB`.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت مُفسّر كشف السلوك غير المعرّف **Miri** في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
@@ -298,14 +287,18 @@ println!(
 ```rust
 use std::mem::MaybeUninit;
 
-fn copy_prefix_into_uninit<'a>(dst: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a mut [u8] {
-    let n = dst.len().min(src.len());
-    for (slot, &b) in dst[..n].iter_mut().zip(&src[..n]) {
-        slot.write(b);
+fn copy_prefix_into_uninit<'a>(
+    dst: &'a mut [MaybeUninit<u8>],
+    src: &[u8],
+) -> &'a mut [u8] {
+    let count = dst.len().min(src.len());
+    for (slot, &byte) in dst[..count].iter_mut().zip(&src[..count]) {
+        slot.write(byte);
     }
-    // SAFETY: الخانات `0..n` مهيّأة عبر `slot.write(b)`، وعمر الناتج مربوط بـ `dst`.
-    unsafe { dst[..n].assume_init_mut() }
+    // SAFETY: الخانات `0..count` مهيّأة عبر `slot.write(byte)`، وعمر الناتج مربوط بـ `dst`.
+    unsafe { dst[..count].assume_init_mut() }
 }
+
 let mut buf = [const { MaybeUninit::<u8>::uninit() }; 8];
 let out = copy_prefix_into_uninit(&mut buf, b"hello");
 out[0] = b'H';
@@ -313,9 +306,7 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 // verified: Hello
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `copy_prefix_into_uninit` الحد الأدنى للطول `n = dst.len().min(src.len())` ثم تكتب كل بايت في `dst[..n]` عبر `slot.write(b)` دون قراءة أي ذاكرة غير مهيّأة.
-2. بعد تهيئة الخانات `0..n` بالكامل، تستدعي `unsafe { dst[..n].assume_init_mut() }` لإرجاع شريحة `&'a mut [u8]` صالحة مربوطة بعمر `dst` وتعديل أول حرف فيها بأمان.
+إبقاء الكتابة على `dst[..count]` عبر `slot.write(byte)` قبل استدعاء `assume_init_mut()` يمنع نشوء `&mut [u8]` فوق أي بايت غير مهيّأ، ويربط عمر الشريحة القابلة للتعديل بعمر `dst` تلقائيًا.
 
 </details>
 
@@ -371,30 +362,27 @@ println!("nonnull_num={num}");
 // nonnull_num=50
 ```
 
-**شرح خطوةً بخطوة:**
-1. يؤكّد السطران الأولان أن `Option<NonNull<u64>>` يطابق حجم مؤشّر واحد بفضل **تحسين الفجوة الصفرية (`NPO`)** بينما يكبر `Option<*mut u64>` عنه، وأن `NonNull::new(ptr::null_mut())` يعيد `None` بأمان.
-2. يشتق `NonNull::from(&mut num)` مؤشّرًا غير صفري `nn` ثم يعدّل `num` عبر `*nn.as_mut() += 8` لتصبح `50`.
+لأن `NonNull<u64>` يستبعد القيمة الصفرية من تمثيله، يستغل المترجم القيمة `0` لتمثيل `None` داخل `Option<NonNull<u64>>` (تحسين `NPO`) فلا يضيف بايت وسم إضافي، بينما يشتق `NonNull::from(&mut num)` مؤشّرًا محاذًى وغير صفري للتعديل الآمن.
 
 ونتحقّق أولًا من التغاير المشترك (`Covariant`) لـ `NonNull<T>` بتقليص عمر `&'static str` إلى عمر محلي `'a`:
 
 ```rust
 use std::ptr::NonNull;
 
-fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
-    p
+fn shrink_nonnull<'a>(ptr: NonNull<&'static str>) -> NonNull<&'a str> {
+    ptr
 }
+
 let static_ref: &'static str = "principal-rust";
 let nn_static: NonNull<&'static str> = NonNull::from(&static_ref);
 let local_view: NonNull<&str> = shrink_nonnull(nn_static);
 // SAFETY: `static_ref` حيّ ولا توجد كتابة متداخلة أثناء القراءة.
-let s: &str = unsafe { *local_view.as_ref() };
-println!("s={s}");
-// s=principal-rust
+let text: &str = unsafe { *local_view.as_ref() };
+println!("text={text}");
+// text=principal-rust
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) بتقليص عمر `nn_static` (`NonNull<&'static str>`) إلى `local_view`.
-2. نقرأ القيمة `s` بأمان عبر `*local_view.as_ref()` ما دام `static_ref` حيًّا بلا كتابة متداخلة.
+تنجح `shrink_nonnull` دون أي تحويل صريح لأن `NonNull<T>` متغاير مشترك (`Covariant`) فوق `T`؛ وهو ما يسمح بتقليص عمر `&'static str` إلى `'a` مع بقاء القراءة عبر `as_ref()` آمنة ما دام `static_ref` حيًا.
 
 وفي الخطوة التالية نستخدم `NonNull::dangling()` لبناء شريحة فارغة وقراءة نوع صفري الحجم (`ZST`) بلا أي تخصيص على الكومة:
 
@@ -411,9 +399,7 @@ println!("empty={}", empty.len());
 // empty=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. ينشئ `empty_ptr = NonNull::dangling()` مؤشّرًا غير صفري ومحاذًى لبناء الشريحة الفارغة `empty` بطول `0` بلا تخصيص.
-2. يُثبت `zst_ptr` صلاحية قراءة النوع صفري الحجم `()` عبر `read()` لأنه لا يقرأ أي بايت فعلي من الذاكرة.
+يُنتج `NonNull::dangling()` مؤشّرًا غير صفري ومحاذًى بلا تخصيص كومة؛ وذلك يكفي لبناء شريحة فارغة بطول `0` ولقراءة نوع صفري الحجم (`()`) لأن أيًّا منهما لا يصل إلى بايت فعلي في الذاكرة.
 
 وعند محاولة تقليص العمر في `*mut T` يرفض المترجم الشيفرة فورًا لكون `*mut T` غير متغاير (`Invariant`):
 

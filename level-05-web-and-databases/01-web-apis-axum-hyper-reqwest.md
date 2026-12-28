@@ -37,17 +37,22 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{extract::Path, routing::get, Router};
+
 async fn health() -> &'static str {
     "ok"
 }
+
 async fn hello(Path(name): Path<String>) -> String {
     format!("Hello, {name}!")
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/health", get(health)).route("/hello/{name}", get(hello));
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(tcp, app).await
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/hello/{name}", get(hello));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, app).await
 }
 ```
 
@@ -68,10 +73,7 @@ content-length: 13
 Hello, Nadia!
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يفتح `TcpListener::bind("127.0.0.1:3000")` منفذ الاستماع المحلي، ويبدأ `axum::serve(tcp, app)` استقبال الطلبات غير المتزامنة.
-2. يطابق `Router` المسار `/hello/{name}` ويستخرج `"Nadia"` تلقائيًا عبر `Path<String>`.
-3. يضبط `Axum` رمز الحالة `200 OK`، ويحسب طول النص (`13` بايتًا)، ويضيف ترويسة `content-type: text/plain; charset=utf-8` تلقائيًا لأن الدالة أعادت `String`.
+يفصل هذا الهيكل بين قبول الاتصالات (`TcpListener::bind` + `axum::serve`) وبين منطق المسارات داخل `Router`؛ وبمجرد أن تعيد `hello` قيمة `String`، يتولّى `Axum` تلقائيًا ضبط `200 OK` و`content-type: text/plain; charset=utf-8` وحساب `content-length` دون أي تلاعب يدوي بالترويسات.
 
 الآن بعد أن رأينا الصورة الكاملة تعمل أمامنا، لنفكّك كل لبنة بهدوء ونتقنها واحدةً تلو الأخرى، بدءًا من كيفية فهم الخادم لنية كل طلب عبر التوجيه وأفعال `HTTP`.
 
@@ -106,10 +108,7 @@ fn notes_router() -> Router {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يربط `.route("/notes", get(list_notes).post(create_note))` المسار نفسه بدالتين مختلفتين حسب فعل الطلب (`GET` أو `POST`).
-2. تعيد `create_note` الزوج `(StatusCode::CREATED, "created")` ليحمل الرد رمز `201 Created` مع النص.
-3. تعيد `remove_note` رمز `204 No Content` فقط دون جسم رد، وإذا أرسل العميل فعلًا غير مسجّل مثل `PUT /notes` يردّ `Axum` تلقائيًا بـ `405 Method Not Allowed`.
+تجميع `get(list_notes).post(create_note)` على المسار نفسه يربط دلالة الفعل بمسار المورد دون تكرار؛ وإرجاع `(StatusCode::CREATED, "created")` أو `StatusCode::NO_CONTENT` يضبط رمز الحالة بدقة، بينما يردّ `Axum` تلقائيًا بـ `405 Method Not Allowed` لأي فعل غير مسجّل مثل `PUT /notes`.
 
 جميل! الآن يستطيع خادمنا التمييز بين المسارات والأفعال. لكن في تطبيقات الواقع، نحتاج إلى قراءة قيم متغيّرة يضعها العميل داخل الرابط نفسه مثل رقم المستخدم `42` أو رقم الصفحة `?page=2`. كيف نستخرجها بأمان دون تقطيع نصوص يدوي معرّض للأخطاء؟ هنا يأتي دور **المستخرجات (`Extractors`)**.
 
@@ -136,10 +135,7 @@ fn user_by_id_router() -> Router {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يربط `user_by_id_router` المسار `/users/{id}` بمعالج `get_user` عبر صياغة الأقواس المعقوفة في `Axum 0.8`.
-2. يقتطع المستخرج `Path<u64>` المقطع `"42"` ويحوّله إلى عدد `u64` قبل استدعاء `get_user`، أو يردّ فورًا بـ `400 Bad Request` لمسار مثل `/users/abc`.
-3. تُنسّق `get_user` القيمة `id` داخل `format!("user #{id}")` وتُعيدها كاستجابة `200 OK` بنوع `text/plain`.
+ينقل المستخرج `Path<u64>` تحويل المقطع النصي والتحقق من صلاحيته إلى ما قبل استدعاء `get_user`؛ فالمسار `/users/abc` يُرفض تلقائيًا بـ `400 Bad Request` قبل أن تعمل دالتك أصلًا.
 
 ثانيًا، لاستخراج معاملات الاستعلام الاختيارية بعد `?` (مثل `/users?page=2&limit=10`)، نعرّف هيكلًا بحقول `Option<u32>` مع `#[derive(Deserialize)]` ونستلمه عبر **`Query<Pagination>`**:
 
@@ -147,23 +143,25 @@ fn user_by_id_router() -> Router {
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
 use axum::{extract::Query, routing::get, Router};
 use serde::Deserialize;
+
 #[derive(Deserialize)]
 struct Pagination {
     page: Option<u32>,
     limit: Option<u32>,
 }
-async fn list_users(Query(q): Query<Pagination>) -> String {
-    format!("page={}, limit={}", q.page.unwrap_or(1), q.limit.unwrap_or(20))
+
+async fn list_users(Query(pagination): Query<Pagination>) -> String {
+    let page = pagination.page.unwrap_or(1);
+    let limit = pagination.limit.unwrap_or(20);
+    format!("page={page}, limit={limit}")
 }
+
 fn users_query_router() -> Router {
     Router::new().route("/users", get(list_users))
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يفكّ المستخرج `Query<Pagination>` معاملات الرابط بعد `?` عبر `#[derive(Deserialize)]` ويملأ حقلَي `q.page` و`q.limit` كـ `Option<u32>`.
-2. عند غياب أي معامل (مثل `GET /users`)، تُعيد `unwrap_or(1)` و`unwrap_or(20)` القيم الافتراضية الآمنة دون خطأ.
-3. يربط `users_query_router` المسار `/users` بمعالج `list_users`؛ وإذا أرسل العميل قيمة غير رقمية مثل `?page=abc` يرفض `Axum` الطلب تلقائيًا بـ `400 Bad Request`.
+لأن حقلَي `Pagination` اختياريان (`Option<u32>`)، ينجح طلب `GET /users` بالقيم الافتراضية (`1` و`20`) بينما يرفض `Axum` تلقائيًا أي قيمة غير رقمية مثل `?page=abc` برمز `400 Bad Request` قبل دخول `list_users`.
 
 العناوين والاستعلامات مثالية للأرقام والمرشّحات القصيرة، لكن ماذا لو أراد العميل إنشاء عنصر جديد يحمل عنوانًا ووصفًا وعشرات الحقول؟ لا نضع بيانات كبيرة أو حساسة داخل الرابط؛ بل نرسلها في **جسم الطلب** بصيغة **`JSON`**.
 
@@ -181,25 +179,27 @@ fn users_query_router() -> Router {
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
-use {axum::{http::StatusCode, Json}, serde::{Deserialize, Serialize}};
+use axum::{http::StatusCode, Json};
+use serde::{Deserialize, Serialize};
+
 #[derive(Deserialize)]
 struct CreateItem {
     title: String,
 }
+
 #[derive(Serialize)]
 struct ItemReply {
     id: u64,
     title: String,
 }
+
 async fn create_item(Json(input): Json<CreateItem>) -> (StatusCode, Json<ItemReply>) {
-    (StatusCode::CREATED, Json(ItemReply { id: 1, title: input.title }))
+    let reply = ItemReply { id: 1, title: input.title };
+    (StatusCode::CREATED, Json(reply))
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يقرأ `Json(input)` جسم الطلب الوارد ويفكّه عبر `serde` إلى `CreateItem` قبل دخول جسم `create_item`.
-2. تبني الدالة `ItemReply { id: 1, title: input.title }` وتعيده مع `StatusCode::CREATED` (`201`).
-3. يحوّل `Axum` الهيكل إلى نص `JSON` ويضيف ترويسة `content-type: application/json` تلقائيًا.
+يضمن غلاف `Json` تناظر العقد على الطرفين: يرفض الأجسام غير الصالحة قبل دخول `create_item`، ويضبط `content-type: application/json` مع رمز `201 Created` تلقائيًا عند الإرجاع.
 
 لنجرّب إرسال طلب `POST` حقيقي يحمل جسم `JSON` إلى المسار `/items` مع ترويسة `content-type`:
 
@@ -237,24 +237,27 @@ content-type: application/json
 ```rust
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{extract::State, routing::get, Router};
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
 struct VisitCounter {
     hits: AtomicU64,
 }
+
 async fn count_hit(State(state): State<Arc<VisitCounter>>) -> String {
-    let n = state.hits.fetch_add(1, Ordering::Relaxed) + 1;
-    format!("visits={n}")
+    let visits = state.hits.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("visits={visits}")
 }
+
 fn stateful_router() -> Router {
     let state = Arc::new(VisitCounter { hits: AtomicU64::new(0) });
     Router::new().route("/visits", get(count_hit)).with_state(state)
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُنشئ `stateful_router` نسخة واحدة فقط من `VisitCounter` داخل `Arc` ويثبّتها في الموجّه عبر `.with_state(state)`.
-2. مع كل طلب `GET /visits`، يستنسخ `Axum` المؤشّر `Arc` (لا البيانات) ويمرّره إلى `count_hit`.
-3. تزيد `fetch_add(1, Ordering::Relaxed)` العدّاد المشترك ذرّيًا دون ضياع أي زيارة مهما بلغ التزامن، فتعيد `visits=1` ثم `visits=2`.
+يستنسخ `Axum` مؤشّر `Arc` فقط لكل طلب دون نسخ البيانات، فتزيد `fetch_add` العدّاد المشترك ذرّيًا عبر كل خيوط `Tokio` دون حاجة إلى قفل `Mutex` ودون ضياع أي زيارة.
 
 ### خطأ قريب (Near-Miss): استخدام `Rc<T>` بدل `Arc<T>` للحالة المشتركة
 
@@ -294,9 +297,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يضبط `reqwest::Client::builder().timeout(Duration::from_secs(3))` مهلةً صريحةً لمنع تعليق الطلبات الصادرة إلى الأبد.
-2. يُنشئ `.build()` عميلًا واحدًا بحوض اتصالات داخلي يُشارَك عبر `State<Arc<...>>` طوال عمر التطبيق بدل إعادة بنائه في كل طلب.
+تمنع مهلة `Duration::from_secs(3)` تعليق المهام إلى الأبد عند صمت الخادم البعيد، بينما يتيح بناء `reqwest::Client` مرةً واحدةً ومشاركته عبر `State<Arc<...>>` إعادة استخدام حوض الاتصالات المفتوحة.
 
 بعد ذلك تمرّ قراءة الاستجابة بمرحلتَي `.await` واضحتين: `.send().await?` لإرسال الطلب واستلام الترويسات، ثم `.json::<ItemReply>().await?` لفكّ جسم الرد عبر `serde`:
 
@@ -311,16 +312,14 @@ struct ItemReply {
 }
 
 async fn fetch_item(client: &reqwest::Client) -> Result<ItemReply, reqwest::Error> {
-    let resp = client.get("http://127.0.0.1:3000/items/1").send().await?;
-    println!("status={}", resp.status());
+    let response = client.get("http://127.0.0.1:3000/items/1").send().await?;
+    println!("status={}", response.status());
     // status=200 OK
-    resp.json::<ItemReply>().await
+    response.json::<ItemReply>().await
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تستعير `fetch_item` العميل الجاهز `client: &reqwest::Client`، فترسل طلب `GET` وتستلم رمز الحالة وتطبع `status=200 OK` بعد أول `.await`.
-2. تفكّ `.json::<ItemReply>().await` جسم `JSON` وتُرجِع قيمة `ItemReply { id: 1, title: "Learn Axum" }` إلى المستدعي (دون طباعة سطر ثانٍ داخل الدالة).
+يفصل `reqwest` بين استلام الترويسات (`.send().await?`) وقراءة الجسم وفكّه (`.json::<ItemReply>().await`) حتى يمكنك فحص `response.status()` أولًا قبل استهلاك جسم الرد.
 
 عند استدعاء `fetch_item(&client).await?` أمام خادم يردّ بـ `{"id":1,"title":"Learn Axum"}`، تطبع الدالة سطر الحالة فقط وتُعيد الهيكل `ItemReply { id: 1, title: "Learn Axum" }` كقيمة إرجاع:
 
@@ -372,70 +371,86 @@ status=200 OK
 
 ```rust
 use std::collections::HashMap;
-type Store = HashMap<&'static str, (&'static str, &'static str)>;
-fn charge(s: &mut Store, k: &'static str, body: &'static str) -> (u16, &'static str) {
-    if let Some(&(old, r)) = s.get(k) {
-        return if old == body { (200, r) } else { (409, "mismatch") };
+
+type IdempotencyStore = HashMap<&'static str, (&'static str, &'static str)>;
+
+fn charge(
+    store: &mut IdempotencyStore,
+    idempotency_key: &'static str,
+    body: &'static str,
+) -> (u16, &'static str) {
+    if let Some(&(saved_body, saved_reply)) = store.get(idempotency_key) {
+        return if saved_body == body {
+            (200, saved_reply)
+        } else {
+            (409, "payload mismatch")
+        };
     }
-    s.insert(k, (body, "ok:$20"));
+    store.insert(idempotency_key, (body, "ok:$20"));
     (201, "ok:$20")
 }
-let mut s = Store::new();
-let a = charge(&mut s, "k1", "20");
-let b = charge(&mut s, "k1", "20");
-let c = charge(&mut s, "k1", "99");
-println!("{a:?} | {b:?} | {c:?}");
-// (201, "ok:$20") | (200, "ok:$20") | (409, "mismatch")
+
+let mut store = IdempotencyStore::new();
+let first = charge(&mut store, "key-1", "20");
+let replay = charge(&mut store, "key-1", "20");
+let conflict = charge(&mut store, "key-1", "99");
+println!("{first:?} | {replay:?} | {conflict:?}");
+// (201, "ok:$20") | (200, "ok:$20") | (409, "payload mismatch")
 ```
 
-**ما يحدث خطوة خطوة:**
-1. في الاستدعاء الأول لـ `"k1"` تحفظ `charge` الحمولة `"20"` والنتيجة وتعيد `(201, "ok:$20")`.
-2. عند تكرار `"k1"` بالحمولة نفسها تعيد النتيجة المحفوظة برمز `200` دون خصم ثانٍ، وعند اختلاف الحمولة (`"99"`) ترفض الطلب برمز `409`.
+ربط `idempotency_key` ببصمة الحمولة (`saved_body`) يحمي من خطأين متعاكسين: إعادة الإرسال الشرعية بالحمولة نفسها تعيد النتيجة المحفوظة برمز `200` دون خصم مزدوج، بينما يُرفض إعادة استخدام المفتاح لحمولة مختلفة فورًا برمز `409`.
 
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
 
 ```rust
-fn cond_get(cur: &str, inm: Option<&str>) -> u16 {
-    if inm == Some(cur) { 304 } else { 200 }
+fn conditional_get(current_etag: &str, if_none_match: Option<&str>) -> u16 {
+    if if_none_match == Some(current_etag) {
+        304
+    } else {
+        200
+    }
 }
-fn cond_put(cur: &str, im: Option<&str>) -> u16 {
-    match im {
-        Some(t) if !t.starts_with("W/") && t == cur => 200,
+
+fn conditional_put(current_etag: &str, if_match: Option<&str>) -> u16 {
+    match if_match {
+        Some(tag) if !tag.starts_with("W/") && tag == current_etag => 200,
         _ => 412,
     }
 }
-let g = cond_get("v3", Some("v3"));
-let w = cond_put("v3", Some("W/v3"));
-let s = cond_put("v3", Some("v3"));
-println!("get={g} weak={w} strong={s}");
+
+let get_status = conditional_get("v3", Some("v3"));
+let weak_put = conditional_put("v3", Some("W/v3"));
+let strong_put = conditional_put("v3", Some("v3"));
+println!("get={get_status} weak={weak_put} strong={strong_put}");
 // get=304 weak=412 strong=200
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تعيد `cond_get` الرمز `304` فور تطابق `If-None-Match` مع الوسم الحالي `"v3"` لتوفير إعادة نقل الجسم.
-2. ترفض `cond_put` الوسم الضعيف `"W/v3"` برمز `412` وتقبل التطابق القوي `"v3"` فقط لمنع الكتابة فوق تعديل متزامن.
+تختصر `conditional_get` نقل الجسم برمز `304` عند تطابق `If-None-Match`، بينما تشترط `conditional_put` وسمًا قويًا غير مبدوء بـ `"W/"` لتمنع الكتابة فوق تعديل متزامن بـ `412 Precondition Failed`.
 
 ثالثًا، يستبدل ترقيم المؤشر (**`Keyset Cursor`**) بترقيم الإزاحة البطيء **البحث الثنائي (`Binary Search`)** عبر `partition_point` على شريحة مرتّبة تنازليًا بـ `(created_at_unix, id)` لتحديد نقطة البداية بتعقيد $O(\log N)$، ثم يحجز السعة الدقيقة عبر `Vec::with_capacity` لبناء الصفحة بصفر إعادة تخصيص (`reallocs: 0`):
 
 ```rust
-fn keyset_page(desc: &[(u64, u64)], after: Option<(u64, u64)>, limit: usize) -> Vec<(u64, u64)> {
-    let start = after.map_or(0, |c| desc.partition_point(|&ev| ev >= c));
-    let slice = &desc[start..];
-    let take = slice.len().min(limit);
+fn keyset_page(
+    desc_rows: &[(u64, u64)],
+    after: Option<(u64, u64)>,
+    limit: usize,
+) -> Vec<(u64, u64)> {
+    let start = after.map_or(0, |cursor| desc_rows.partition_point(|&row| row >= cursor));
+    let remaining = &desc_rows[start..];
+    let take = remaining.len().min(limit);
     let mut page = Vec::with_capacity(take);
-    page.extend_from_slice(&slice[..take]);
+    page.extend_from_slice(&remaining[..take]);
     page
 }
+
 let rows = [(50, 5), (40, 4), (30, 3), (20, 2), (10, 1)];
-let p1 = keyset_page(&rows, None, 2);
-let p2 = keyset_page(&rows, p1.last().copied(), 2);
-println!("page1={p1:?} | page2={p2:?}");
+let page1 = keyset_page(&rows, None, 2);
+let page2 = keyset_page(&rows, page1.last().copied(), 2);
+println!("page1={page1:?} | page2={page2:?}");
 // page1=[(50, 5), (40, 4)] | page2=[(30, 3), (20, 2)]
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحدّد `keyset_page` موضع ما بعد المؤشر `after` عبر البحث الثنائي `desc.partition_point(|&ev| ev >= c)` بتعقيد $O(\log N)$ بدل المسح الخطي.
-2. تحجز `Vec::with_capacity(take)` السعة الدقيقة مرةً واحدةً وتنسخ الشريحة عبر `extend_from_slice` دون أي إعادة تخصيص، فتُنتج الصفحتين `p1` و`p2` بالتتابع.
+تقفز `partition_point` مباشرةً إلى ما بعد آخر عنصر شوهد بتعقيد $O(\log N)$ دون مسح الصفحات السابقة، ويضمن `Vec::with_capacity(take)` بناء الصفحة في تخصيص واحد فقط.
 
 ## مثال عملي: نمذجة موجّه `HTTP` وحالة مشتركة بـ `std` فقط
 
@@ -449,27 +464,31 @@ println!("page1={p1:?} | page2={p2:?}");
 fn route_path(method: &str, path: &str) -> (u16, String) {
     match (method, path) {
         ("GET", "/health") => (200, "ok".into()),
-        ("GET", p) => p.strip_prefix("/hello/").filter(|s| !s.is_empty())
-            .map_or((404, "not found".into()), |n| (200, format!("Hello, {n}!"))),
+        ("GET", other_path) => other_path
+            .strip_prefix("/hello/")
+            .filter(|name| !name.is_empty())
+            .map_or((404, "not found".into()), |name| (200, format!("Hello, {name}!"))),
         _ => (404, "not found".into()),
     }
 }
+
 println!("{:?} | {:?}", route_path("GET", "/health"), route_path("GET", "/hello/Nadia"));
 // (200, "ok") | (200, "Hello, Nadia!")
 ```
 
-**شرح خطوةً بخطوة:**
-1. تطابق `route_path` الزوج `(method, path)` لتعيد `(200, "ok")` للمسار `/health` وتستخرج الاسم بعد `/hello/` عبر `strip_prefix` مع رفض السلسلة الفارغة.
-2. يسقط أي مسار أو فعل غير مسجّل في الذراع `_` ليعيد `(404, "not found")`.
+تجمع `route_path` بين المطابقة الصارمة للفعل والمسار ورفض الأسماء الفارغة عبر `.filter(|name| !name.is_empty())`، فتسقط أي حالة غير مسجّلة تلقائيًا إلى `404` بفشل مغلق.
 
 ثانيًا، نضيف **الحالة المشتركة عبر `Arc<AtomicU64>`** لحساب الزيارات بأمان عبر الطلبات المتزامنة:
 
 ```rust
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {
-    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
-    format!("Hello, {name}! (visit #{n})")
+    let visit_number = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("Hello, {name}! (visit #{visit_number})")
 }
 
 let hits = Arc::new(AtomicU64::new(0));
@@ -479,9 +498,7 @@ println!("{}", record_visit(&hits, "Tariq"));
 // Hello, Tariq! (visit #2)
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تزيد `record_visit` العدّاد المشترك `counter` داخل `Arc<AtomicU64>` ذرّيًا عبر `fetch_add(1, Ordering::Relaxed)` ثم تضيف `1` للحصول على رقم الزيارة الحالي، مما يحاكي `State<Arc<VisitCounter>>` في `Axum`.
-2. تعيد الدالة رسالة الترحيب المنسّقة لكل استدعاء (`visit #1` لـ `Nadia` ثم `visit #2` لـ `Tariq`) دون الحاجة إلى قفل `Mutex`.
+تعطي `fetch_add(1, Ordering::Relaxed) + 1` كل زيارة رقمًا فريدًا ذرّيًا دون قفل `Mutex`، وهو بالضبط ما يفعله `State<Arc<VisitCounter>>` داخل `Axum` تحت التزامن.
 
 > **حزمة عملية:** راجع تطبيق `Axum` الكامل مع الاختبارات في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) ووحدة أنماط `REST` في [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs).
 
@@ -540,9 +557,7 @@ println!("content-type extractor ok");
 // content-type extractor ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقتطع `require_json_content_type` الجزء الأول قبل `;` وتُزيل المسافات عبر `str::trim` لتجاهل معاملات مثل `charset=utf-8`.
-2. تقارن نوع الوسائط عبر `eq_ignore_ascii_case("application/json")` فتعيد `Ok(())` للـ JSON و`Err(415)` لغيره.
+تقتطع `split(';').next()` نوع الوسائط الأساسي قبل معاملات مثل `charset=utf-8` ثم تقارنه بـ `eq_ignore_ascii_case("application/json")`؛ فلا يرفض التباين المشروع في حالة الأحرف أو الترميز، بينما يغلق أي نوع آخر بـ `Err(415)`.
 
 </details>
 

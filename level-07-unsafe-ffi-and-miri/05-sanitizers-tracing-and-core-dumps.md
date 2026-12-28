@@ -37,11 +37,10 @@ fn main() -> std::process::ExitCode {
  "target":"tracing_spans","span":{"id":9042,"req_id":"9042","name":"handle_request"}}
 ```
 
-**شرح خطوةً بخطوة:**
-1. يولّد **`#[tracing::instrument(skip(secret_key, payload), fields(req_id = %id))]`** مدى زمنيًا (`Span`) يحمل `req_id` عبر `Display` (`%`) ويحجب كلًّا من `secret_key` و`payload` تمامًا عن السجل.
-2. يُسجّل `tracing::info!` حقولًا مهيكَلة (`bytes` و`secret_len`) قابلة للفرز والفهرسة بدل نص مبعثر.
-3. يهيّئ `tracing_subscriber::fmt().json()` مخرج JSON، ولتشغيل المثال التطبيقي الكامل من مساحة عمل الحزم راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
-   `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
+يربط `#[tracing::instrument(skip(secret_key, payload), fields(req_id = %id))]` كل حدث `tracing::info!` بمعرّف الطلب في مخرج JSON مع حجب `secret_key` و`payload` عن السجل.
+
+لتشغيل المثال التطبيقي الكامل من مساحة عمل الحزم راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
+`cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
 ---
 
@@ -120,9 +119,7 @@ println!("{buf:?}");
 // [10, 20, 30, 255]
 ```
 
-**شرح خطوةً بخطوة:**
-1. يتحقّق `buf.get_mut(3)` من وقوع الفهرس داخل النطاق الصالح `[0..4)` قبل الكتابة ويعيد `Some(slot)` بأمان تام.
-2. تُحدَّث الخانة الأخيرة إلى `0xFF` فيجتاز البرنامج فحص `ASan` بصفر أخطاء ويطبع `[10, 20, 30, 255]`.
+يتحقّق `buf.get_mut(3)` من وقوع الفهرس داخل `[0..4)` قبل الكتابة؛ فلا يلمس أي منطقة حمراء لـ `ASan` ويحدّث الخانة الأخيرة إلى `0xFF` بأمان.
 
 ---
 
@@ -140,26 +137,27 @@ println!("{buf:?}");
 // [أداة: مثال data race للتحقق بـ TSan — لا يصحّ تشغيله]
 #[derive(Clone, Copy)]
 struct RawCounter(*mut u64);
+
 // SAFETY: (غير متحقق عمدًا — سباق بيانات متعمّد لتجربة TSan)
 unsafe impl Send for RawCounter {}
-fn bump(p: RawCounter) {
+
+fn bump(counter: RawCounter) {
     for _ in 0..10_000 {
         // SAFETY: (غير متحقق عمدًا — كتابة متنافسة بلا مزامنة لتجربة TSan)
-        unsafe { *p.0 += 1; }
+        unsafe { *counter.0 += 1; }
     }
 }
+
 let mut val = Box::new(0u64);
-let p = RawCounter(&raw mut *val);
-let t1 = std::thread::spawn(move || bump(p));
-let t2 = std::thread::spawn(move || bump(p));
+let counter = RawCounter(&raw mut *val);
+let t1 = std::thread::spawn(move || bump(counter));
+let t2 = std::thread::spawn(move || bump(counter));
 t1.join().unwrap();
 t2.join().unwrap();
 println!("val={}", *val); // مثال فعلي فاسد: val=15951 بدل 20000!
 ```
 
-**شرح خطوةً بخطوة:**
-1. يلتفّ `unsafe impl Send for RawCounter` على حماية المترجم ليُمرّر المؤشّر الخام `*mut u64` نفسه إلى خيطَين متوازيَين (`t1` و`t2`).
-2. يقرأ كل خيط `*p.0` ويكتبه `10_000` مرة دون قفل أو ذرّية، فيقع سباق بيانات وتُفقَد تحديثات عشوائيًا (مثل `15951` بدل `20000`).
+يلتفّ `unsafe impl Send` على حماية المترجم ليمرّر `*mut u64` نفسه إلى خيطين متوازيين يقرآن ويكتبان بلا قفل أو ذرّية، فتُفقَد تحديثات عشوائيًا ويصيده `TSan` كسباق بيانات (`UB`).
 
 نفّذه على `nightly` مع إعادة بناء `std` عبر `-Zbuild-std` (يتطلب مكوّن `rust-src`):
 
@@ -214,9 +212,7 @@ for handle in handles {
 println!("val={}", counter.load(Ordering::Relaxed)); // val=20000
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشارك `Arc<AtomicU64>` العدّاد الذرّي بأمان بين الخيطين المتوازيين عبر `handles` دون أي كتلة `unsafe` أو مؤشّر خام.
-2. تُنفّذ `fetch_add(1, Ordering::Relaxed)` كل زيادة ذرّيًا، فيجتاز البرنامج `TSan` بصفر تحذيرات وتُطبع النتيجة الحتمية `val=20000`.
+تحوّل `fetch_add(1, Ordering::Relaxed)` كل زيادة إلى عملية ذرّية غير قابلة للتقطيع فوق `Arc<AtomicU64>` دون أي `unsafe`، فيجتاز البرنامج `TSan` بصفر تحذيرات وبنتيجة حتمية `val=20000`.
 
 ---
 
@@ -238,10 +234,7 @@ println!("valid={:?}, overflow={:?}", check_range(4, 1, 2), check_range(4, usize
 // valid=Some(3), overflow=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحسب `offset.checked_add(len)?` نهاية النطاق ويعيد `None` فورًا إذا وقع فيضان عددي.
-2. يتحقق `(end <= cap).then_some(end)` أن النهاية لا تتجاوز سعة الحزمة `cap`.
-3. ينجح النطاق `1..3` داخل سعة `4` ويُرفض `(usize::MAX, 1)` فورًا بلا `panic!`.
+يقطع `offset.checked_add(len)?` التفاف الجمع قبل مقارنة `end <= cap`، فيُرفض `(usize::MAX, 1)` فورًا بـ `None` دون `panic!` ودون السماح بفيضان مخزن.
 
 ### خطأ قريب (Near-Miss): مشاركة `RefCell` عبر الخيوط (`E0277`)
 
@@ -333,16 +326,18 @@ fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8
     buf.get(offset..end)
 }
 
-let pkt = [0x10u8, 0x20, 0x30, 0x40];
-assert_eq!(checked_slice(&pkt, 1, 2), Some(&[0x20, 0x30][..]));
-assert_eq!(checked_slice(&pkt, usize::MAX, 1), None);
-println!("ok={:?}, oob={:?}", checked_slice(&pkt, 1, 2), checked_slice(&pkt, usize::MAX, 1));
+let packet = [0x10u8, 0x20, 0x30, 0x40];
+assert_eq!(checked_slice(&packet, 1, 2), Some(&[0x20, 0x30][..]));
+assert_eq!(checked_slice(&packet, usize::MAX, 1), None);
+println!(
+    "ok={:?}, oob={:?}",
+    checked_slice(&packet, 1, 2),
+    checked_slice(&packet, usize::MAX, 1)
+);
 // ok=Some([32, 48]), oob=None
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `checked_slice` نهاية الشريحة عبر `offset.checked_add(len)?` فتُعيد `None` فورًا عند فيضان الجمع (مثل `usize::MAX + 1`).
-2. تفحص `buf.get(offset..end)` حدود المصفوفة وتُعيد الشريحة المطلوبة `[0x20, 0x30]` عند النجاح أو `None` عند تجاوز الحدود دون أي `panic!`.
+يجمع `checked_slice` بين `checked_add` لمنع التفاف `usize::MAX + 1` وبين `buf.get(offset..end)` لفحص حدود المصفوفة، فيعيد `None` بأمان بدل `panic!` أو تجاوز الحدود.
 
 </details>
 

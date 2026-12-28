@@ -14,26 +14,28 @@
 
 ```rust
 #![forbid(unsafe_code)]
+
 fn main() {
     let a = [10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100];
     let b = [1i32; 10];
     let mut out = [0i32; 10];
-    let (ac, ar) = a.as_chunks::<8>();
-    let (bc, br) = b.as_chunks::<8>();
-    let (oc, or) = out.as_chunks_mut::<8>();
-    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-        dst.iter_mut().enumerate().for_each(|(i, d)| *d = x[i] + y[i]);
+    let (a_chunks, a_tail) = a.as_chunks::<8>();
+    let (b_chunks, b_tail) = b.as_chunks::<8>();
+    let (out_chunks, out_tail) = out.as_chunks_mut::<8>();
+    for ((x, y), dst) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        for i in 0..8 {
+            dst[i] = x[i] + y[i];
+        }
     }
-    or.iter_mut().zip(ar).zip(br).for_each(|((d, &x), &y)| *d = x + y);
+    for ((dst, &x), &y) in out_tail.iter_mut().zip(a_tail).zip(b_tail) {
+        *dst = x + y;
+    }
     println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
     // first4=[11, 21, 31, 41], tail=[91, 101]
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسّم `as_chunks::<8>()` كل مصفوفة بطول `10` إلى كتلة ثابتة `&[[i32; 8]]` وذيل بطول `2` تحت `#![forbid(unsafe_code)]`.
-2. تجمع الحلقة الداخلية أول `8` عناصر بلا فحوصات حدود متكررة، مما يمكّن محرّك التحسين `LLVM` من توليد تعليمة جمع متجهية واحدة، ثم يعالج الذيل العنصرين المتبقيين (`91` و`101`).
-3. الآن نفهم السبب الدقيق وراء تفوّق `as_chunks::<N>()` ثم نضيف مجمّعات عمودية للأعداد العشرية.
+يُثبت نوع الكتلة الثابت `&[[i32; 8]]` الناتج عن `as_chunks::<8>()` وجود 8 عناصر بالضبط في كل دورة، فيحذف محرّك التحسين (`LLVM`) فحوصات الحدود داخل الحلقة الساخنة ويولّد تعليمة جمع متجهية واحدة تحت `#![forbid(unsafe_code)]` قبل معالجة الذيل القصير (`91` و`101`). الآن نفهم السبب الدقيق وراء تفوّق `as_chunks::<N>()` ثم نضيف مجمّعات عمودية للأعداد العشرية.
 
 ## 1. كيف تجعل الكود صديقًا لـ `Auto-Vectorization`؟
 
@@ -82,27 +84,27 @@ fn main() {
 
 ```rust
 #![forbid(unsafe_code)]
+
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let mut acc = [0.0f32; 8];
-    let (ac, ar) = a[..n].as_chunks::<8>();
-    let (bc, br) = b[..n].as_chunks::<8>();
-    for (x, y) in ac.iter().zip(bc) {
+    let (a_chunks, a_tail) = a[..n].as_chunks::<8>();
+    let (b_chunks, b_tail) = b[..n].as_chunks::<8>();
+    for (x, y) in a_chunks.iter().zip(b_chunks) {
         for i in 0..8 {
             acc[i] += x[i] * y[i];
         }
     }
-    acc.into_iter().sum::<f32>() + ar.iter().zip(br).map(|(x, y)| x * y).sum::<f32>()
+    let tail_sum: f32 = a_tail.iter().zip(b_tail).map(|(x, y)| x * y).sum();
+    acc.into_iter().sum::<f32>() + tail_sum
 }
+
 let dot = dot_product_auto_simd(&[1.0f32; 10], &[2.0f32; 10]);
 println!("dot={dot}");
 // dot=20
 ```
 
-**شرح خطوةً بخطوة:**
-1. نقلّم الشريحتين إلى الطول المشترك `n = a.len().min(b.len())` ثم نقطّعهما بـ `as_chunks::<8>()` لحذف فحوصات الحدود.
-2. نجمع 8 مسارات عموديًا داخل `acc = [0.0f32; 8]` ليكسر LLVM التبعية المتسلسلة ويولّد `mulps`/`addps` افتراضيًا أو `vmulps`/`vaddps` مع `+avx2` (ولـ `vfmadd231ps` استبدلها بـ `x[i].mul_add(y[i], acc[i])` مع `+avx2,+fma`).
-3. نجمع الذيل المتبقي (`ar`, `br`) ونُجري اختزالًا أفقيًا واحدًا لـ `acc` فيطبع `dot=20`.
+يضمن التقليم إلى `n = a.len().min(b.len())` تطابق الكتل والذيل، وتكسر المجمّعات الثمانية `acc = [0.0f32; 8]` التبعية المتسلسلة للفاصلة العائمة ليولّد `LLVM` تعليمات `mulps`/`addps` افتراضيًا أو `vmulps`/`vaddps` مع `+avx2` (ولـ `vfmadd231ps` استبدلها بـ `x[i].mul_add(y[i], acc[i])` مع `+avx2,+fma`) قبل اختزال أفقي واحد في النهاية.
 
 ## 2. الطبقة الثانية: `std::simd` المحمول
 
@@ -124,9 +126,7 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحوّل `f32x8::from_array` كل مصفوفة من 8 أعداد `f32` إلى متجه محمول دون أي `unsafe` (يُترجَم إلى سجلَّي `xmm` بـ `SSE2` افتراضيًا على `x86_64`، أو سجل `ymm` واحد عند تفعيل `AVX2`).
-2. يجمع المعامل `+` المسارات الثمانية بالتوازي (`addps` × 2 افتراضيًا أو `vaddps` واحدة مع `+avx2`)، ثم يُعيد `to_array()` النتيجة كمصفوفة قياسية.
+يُترجَم جمع `f32x8` بلا أي `unsafe` إلى سجلَّي `xmm` بـ `SSE2` افتراضيًا على `x86_64` (`addps` × 2)، أو إلى سجل `ymm` واحد (`vaddps`) عند تفعيل `AVX2`، ثم يُعيد `to_array()` مصفوفة قياسية دون تغيير الشيفرة لكل معمارية.
 
 ## 3. الطبقة الثالثة: `std::arch` بـ `#[target_feature]` الآمن ورموز القدرات
 
@@ -161,25 +161,28 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 
 ```rust,lib
 #![cfg(target_arch = "x86_64")]
+
 pub struct Avx2Token(());
+
 pub fn summon() -> Option<Avx2Token> {
     std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
 }
+
 #[target_feature(enable = "avx2")]
-fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 {
-    v.into_iter().sum()
+fn sum4_inner(_token: Avx2Token, values: [i32; 4]) -> i32 {
+    values.into_iter().sum()
 }
+
 #[inline(always)]
-pub fn sum4(t: Avx2Token, v: [i32; 4]) -> i32 {
-    // SAFETY: `t: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
-    unsafe { sum4_inner(t, v) }
+pub fn sum4(token: Avx2Token, values: [i32; 4]) -> i32 {
+    // SAFETY: `token: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
+    unsafe { sum4_inner(token, values) }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. الحقل الخاص `()` في `Avx2Token(())` يمنع صنع الرمز إلا عبر `summon()` بعد فحص العتاد.
-2. لا يقبل `sum4` أي مؤشر `unsafe fn`، بل يستدعي `sum4_inner` مباشرةً ويرفض المترجم أي رمز غير مطابق (`E0308`) بصفر عبء تشغيلي (`#[inline(always)]`).
-3. في الإنتاج، تربط ماكروز `define_avx2_kernel!` و `define_avx2_pclmul_kernel!` و `define_neon_kernel!` و `define_neon_pmull_kernel!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) كل نواة بواجهة تغليفها المطبّعة داخل [`simd_ops_kernels.rs`](../examples/level-08-performance/src/simd_ops_kernels.rs) (`simd_ops::kernels`)، فتعمل وحدات `gigatoken` و `scanner` و `simdxml` و `utf8` بـ `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
+يمنع الحقل الخاص `()` في `Avx2Token(())` إنشاء الرمز إلا عبر `summon()` بعد فحص العتاد، ولا تقبل `sum4` أي مؤشر `unsafe fn` عشوائي بل تربط نفسها بـ `sum4_inner` مباشرةً بصفر عبء (`#[inline(always)]`).
+
+في الإنتاج، تربط ماكروز `define_avx2_kernel!` و`define_avx2_pclmul_kernel!` و`define_neon_kernel!` و`define_neon_pmull_kernel!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) كل نواة بمغلّفها داخل [`simd_ops_kernels.rs`](../examples/level-08-performance/src/simd_ops_kernels.rs)، فتعمل وحدات `gigatoken` و`scanner` و`simdxml` و`utf8` تحت `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### ب. رفع الفحص (`Dispatch Hoisting`) وتقليم الشرائح قبل `as_chunks::<8>()`
 
@@ -205,10 +208,7 @@ println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
 // trimmed=[-2147483648, 11, 22], untouched=[-1, -1]
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحسب `n = a.len().min(b.len()).min(out.len())` مرة واحدة قبل أي تقطيع لضمان تطابق الكتل والذيل وعدم لمس ما بعد `n`.
-2. نفحص `is_x86_feature_detected!("avx2")` مرة واحدة خارج الحلقة لتوجيه الشريحة المقلمة كلها نحو النواة السريعة أو المسار القياسي.
-3. نتحقق من تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`) وبقاء الذيل غير المستخدم `[-1, -1]` سليمًا. *(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
+يُوحّد التقليم `n = a.len().min(b.len()).min(out.len())` أطوال الشرائح الثلاث قبل أي تقطيع فلا يُسقط الذيل ولا يُمسّ ما بعد `n`، بينما يرفع `is_x86_feature_detected!("avx2")` فحص العتاد مرةً واحدة خارج الحلقة مع تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`). *(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
 
 > **تطبيق عملي قابل للتشغيل:** قارن بين التنفيذ القياسي المفرد (Scalar) و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
@@ -287,25 +287,27 @@ println!("chunks={}, remainder={remainder:?}", chunks.len());
 
 ```rust
 #![forbid(unsafe_code)]
+
 fn xor_slices_fast(dst: &mut [u8], mask: &[u8]) {
     let n = dst.len().min(mask.len());
-    let (dc, dr) = dst[..n].as_chunks_mut::<16>();
-    let (mc, mr) = mask[..n].as_chunks::<16>();
-    for (d, m) in dc.iter_mut().zip(mc) {
+    let (dst_chunks, dst_tail) = dst[..n].as_chunks_mut::<16>();
+    let (mask_chunks, mask_tail) = mask[..n].as_chunks::<16>();
+    for (dst_block, mask_block) in dst_chunks.iter_mut().zip(mask_chunks) {
         for i in 0..16 {
-            d[i] ^= m[i];
+            dst_block[i] ^= mask_block[i];
         }
     }
-    dr.iter_mut().zip(mr).for_each(|(d, m)| *d ^= *m);
+    for (d, m) in dst_tail.iter_mut().zip(mask_tail) {
+        *d ^= *m;
+    }
 }
+
 let mut buf = [0xAAu8; 19];
 xor_slices_fast(&mut buf, &[0xFFu8; 19]);
 assert_eq!(buf, [0x55u8; 19]);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقلّم `xor_slices_fast` الشريحتين إلى الطول المشترك `n` ثم تقطّعهما عبر `as_chunks::<16>()` ليولّد المحسّن تعليمات `SIMD` بلا فحوصات حدود متكررة.
-2. تعالج `for_each` البايتات الثلاثة المتبقية في الذيل (`dr` و`mr`)، فتثبت `assert_eq!` قلب جميع البايتات الـ `19` إلى `0x55`.
+يزيل التقطيع الثابت `as_chunks::<16>()` بعد التقليم إلى `n` فحوصات الحدود داخل الحلقة ليولّد المحسّن تعليمات `SIMD` بعرض 16 بايت، بينما تعالج الحلقة الثانية البايتات الثلاثة المتبقية في الذيل فتُقلب جميع البايتات الـ `19` إلى `0x55`.
 
 </details>
 
@@ -335,32 +337,34 @@ mod io {
 let _ = (io::summon(), io::load as unsafe fn(&[i32; 8]) -> _);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تثبت `io::summon()` دعم `avx2` وقت التشغيل وتُعيد الرمز الخاص `Avx2Token` مرةً واحدة قبل دخول الحلقة.
-2. تحصر وحدة `io` هنا كتلة `unsafe` داخل `load` (بينما يضيف التنفيذ المرجعي الكامل في `simd_ops.rs` بدائية التخزين ومغلّفات `simd_ops::kernels` المربوطة برمز القدرة دون أي بوابة `unsafe fn`).
+تُصدر `io::summon()` الرمز `Avx2Token` مرةً واحدة قبل دخول الحلقة، وتحصر وحدة `io` كتلة `unsafe` داخل `load` وحدها (بينما يضيف التنفيذ المرجعي في `simd_ops.rs` بدائية التخزين ومغلّفات `simd_ops::kernels` المربوطة برمز القدرة دون أي بوابة `unsafe fn`).
 
 ثم تعمل وحدة النواة بالكامل تحت `#[forbid(unsafe_code)]` فتقطع الشرائح بـ `as_chunks::<8>()` وتجمع الذيل بـ `wrapping_add`:
 
 ```rust
 #![forbid(unsafe_code)]
+
 fn add_chunks8(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
-    let (ac, ar) = a[..n].as_chunks::<8>();
-    let (bc, br) = b[..n].as_chunks::<8>();
-    let (oc, or) = out[..n].as_chunks_mut::<8>();
-    for ((x, y), d) in ac.iter().zip(bc).zip(oc) {
-        d.iter_mut().enumerate().for_each(|(i, dst)| *dst = x[i].wrapping_add(y[i]));
+    let (a_chunks, a_tail) = a[..n].as_chunks::<8>();
+    let (b_chunks, b_tail) = b[..n].as_chunks::<8>();
+    let (out_chunks, out_tail) = out[..n].as_chunks_mut::<8>();
+    for ((x, y), dst) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        for i in 0..8 {
+            dst[i] = x[i].wrapping_add(y[i]);
+        }
     }
-    ar.iter().zip(br).zip(or).for_each(|((&x, &y), d)| *d = x.wrapping_add(y));
+    for ((&x, &y), dst) in a_tail.iter().zip(b_tail).zip(out_tail) {
+        *dst = x.wrapping_add(y);
+    }
 }
+
 let mut out = [-1i32; 16];
 add_chunks8(&[1; 10], &[2; 16], &mut out);
 assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعمل النواة `add_chunks8` بالكامل تحت `#![forbid(unsafe_code)]` وتُقلّم الشرائح إلى `n` عبر `as_chunks::<8>()` و`as_chunks_mut::<8>()` قبل معالجة الكتل الثمانية ثم الذيل بـ `wrapping_add`.
-2. تؤكّد `assert_eq!` تحديث أول `10` عناصر فقط دون المساس بما بعد `n`، بينما يُبدَّل جسم الحلقة الداخلية في النسخة المتجهة بعمليات `AVX2` كما في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
+تعمل `add_chunks8` بالكامل تحت `#![forbid(unsafe_code)]` فتحدّث أول `10` عناصر فقط دون المساس بما بعد `n`، وفي النسخة المتجهة يُستبدل جسم الحلقة الداخلية بعمليات `AVX2` كما في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
 
 ### 1. مقارنة معمارية شاملة: `AVX2` مقابل `AVX-512` مقابل `NEON` مقابل `SVE/SVE2`
 

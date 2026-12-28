@@ -17,14 +17,20 @@
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = libsql::Builder::new_local(":memory:").build().await?.connect()?;
-    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT)", ()).await?;
-    let ins = "INSERT INTO users (name, role) VALUES (?1, ?2)";
-    conn.execute(ins, libsql::params!["Sara", "member"]).await?;
-    let q = "SELECT id, name, role FROM users WHERE name = ?1";
-    if let Some(r) = conn.query(q, libsql::params!["Sara"]).await?.next().await? {
-        let id: i64 = r.get(0)?;
-        let name: String = r.get(1)?;
-        let role: String = r.get(2)?;
+    conn.execute(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT)",
+        (),
+    )
+    .await?;
+
+    let insert_sql = "INSERT INTO users (name, role) VALUES (?1, ?2)";
+    conn.execute(insert_sql, libsql::params!["Sara", "member"]).await?;
+
+    let select_sql = "SELECT id, name, role FROM users WHERE name = ?1";
+    if let Some(row) = conn.query(select_sql, libsql::params!["Sara"]).await?.next().await? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let role: String = row.get(2)?;
         println!("id={id}, name={name}, role={role}");
         // id=1, name=Sara, role=member
     }
@@ -39,10 +45,7 @@ Query : SELECT id, name, role FROM users WHERE name = ?1   -- ?1 = "Sara"
 Output: id=1, name=Sara, role=member
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يفتح `libsql::Builder::new_local(":memory:")` قاعدة بيانات سريعة في الذاكرة ويُنشئ جدول `users` عبر `CREATE TABLE`.
-2. تُرسل `INSERT` و `SELECT` قيم المستخدم منفصلةً عبر المعاملات المربوطة (`?1` و `?2`) بدل دمجها داخل نص `SQL`.
-3. تقرأ `r.get(0)?` إلى `r.get(2)?` الأعمدة بأنواع Rust صريحة (`i64` و `String`) وتطبع `id=1, name=Sara, role=member`.
+فصل قالب `SQL` الثابت عن قيم المستخدم عبر `?1` و`?2` يمنع المحرّك من تفسير أي مدخل كأمر `SQL`، بينما تحقّق قراءة الأعمدة بأنواع صريحة (`i64` و`String`) تطابق المخطط مبكرًا.
 
 الآن سنبني الفهم العميق لكل فكرة من هذه الأفكار واحدةً تلو الأخرى.
 
@@ -117,9 +120,7 @@ println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
 // vulnerable_rows=3 (["alice", "bob", "admin"])
 ```
 
-**شرح خطوةً بخطوة:**
-1. تدمج `query_vulnerable` مدخل المستخدم مباشرةً في نص `SQL` عبر `format!` فيحوّل المدخل `' OR '1'='1` الشرط إلى صائب دائمًا.
-2. نتيجة ذلك تتسرّب جميع الصفوف الثلاثة (`alice` و`bob` و`admin`) بدلًا من رفض البحث.
+دمج المدخل في جملة `SQL` عبر `format!` يسمح لـ `' OR '1'='1` بكسر حدود النص وتحويل شرط `WHERE` إلى صائب دائمًا، فتتسرّب جميع الصفوف الثلاثة بدلًا من رفض البحث.
 
 ثانيًا، في **المسار المعلَّم** يُقارن المحرّك المدخل كقيمة بيانات خام فقط فيعيد **`0` صفوف**:
 
@@ -135,9 +136,7 @@ println!("parameterized_rows={} ({:?})", safe.len(), safe);
 // parameterized_rows=0 ([])
 ```
 
-**ما يحدث خطوة خطوة:**
-1. في `query_parameterized`، يبقى القالب ثابتًا وتُقارن الدالة `u == param` كقيمة بيانات خام داخل `filter` دون تفسيرها كأمر `SQL`.
-2. يعيد المسار المعلَّم `parameterized_rows=0 ([])` لأن لا مستخدم في `table` اسمه الحرفي `' OR '1'='1`.
+في المسار المعلَّم يبقى القالب ثابتًا وتُقارَن `param` كبيانات خام فقط، فيبحث المحرّك عن مستخدم اسمه الحرفي `' OR '1'='1` ويعيد `0` صفوف.
 
 ### خطأ قريب (Near-Miss): منع `format!` وقت الترجمة عبر `&'static str`
 
@@ -318,31 +317,7 @@ Tx2: UPDATE -> تعارض لقطة قديمة!                Tx2: تحصل عل
 
 **التشبيه:** تخيّل **قفل أمان تلقائيًا على خزنة بنكية** يلغي التحويل تلقائيًا إذا غادر الموظّف الغرفة قبل الضغط على زر «تأكيد» — وحدود التشبيه أن `Drop` يعمل بشكل متزامن ولا ينفّذ `.await` مباشرةً، لذلك يُستخدم لجدولة التراجع أو تعيين راية الإلغاء دون `panic!`. في Rust، نستغل دالة **`Drop::drop`** لتحقيق ذلك تلقائيًا عند خروج المتغير من النطاق.
 
-أولًا، نعرّف حارس المعاملة `TxGuard` الذي يسجّل تراجعًا (`ROLLBACK`) تلقائيًا في `Drop` إذا سقط قبل استدعاء `commit(self)`:
-
-```rust
-struct TxGuard<'a> {
-    rollbacks: &'a mut usize,
-    committed: bool,
-}
-impl Drop for TxGuard<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            *self.rollbacks += 1; // تراجع تلقائي عند الخروج المبكر
-        }
-    }
-}
-let mut rollbacks = 0;
-let tx = TxGuard { rollbacks: &mut rollbacks, committed: false };
-drop(tx);
-println!("after_early_exit: rollbacks={rollbacks}"); // after_early_exit: rollbacks=1
-```
-
-**ما يحدث خطوة خطوة:**
-1. يسقط الحارس `tx` عبر `drop(tx)` بينما `committed == false` فيستدعي المترجم `Drop::drop` تلقائيًا.
-2. يتحقق `drop` من `!self.committed` ويزيد عدّاد `rollbacks` إلى `1` لضمان التراجع الحتمي عند أي خروج مبكر.
-
-ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop::drop` أي تراجع ولا يستدعي أي `panic!` أو `assert!`:
+نعرّف حارس المعاملة `TxGuard` الذي يستهلك نفسه بالملكية عند `commit(mut self)`، ويسجّل تراجعًا (`ROLLBACK`) تلقائيًا في `Drop::drop` عند أي خروج مبكر قبل التثبيت دون أي `panic!` أو `assert!` داخل `Drop`:
 
 ```rust
 struct TxGuard<'a> {
@@ -368,6 +343,19 @@ impl Drop for TxGuard<'_> {
 
 let mut rollbacks = 0;
 let mut committed_ops = 0;
+
+// مسار خروج مبكر (مثلاً بعد ?): يسقط الحارس قبل commit فيُنفَّذ ROLLBACK تلقائيًا
+{
+    let _tx = TxGuard {
+        rollbacks: &mut rollbacks,
+        committed_ops: &mut committed_ops,
+        committed: false,
+    };
+}
+println!("after_early_exit: rollbacks={rollbacks}, committed={committed_ops}");
+// after_early_exit: rollbacks=1, committed=0
+
+// مسار ناجح: تستهلك commit() الحارس بالملكية وتضبط committed = true
 let tx = TxGuard {
     rollbacks: &mut rollbacks,
     committed_ops: &mut committed_ops,
@@ -375,13 +363,10 @@ let tx = TxGuard {
 };
 tx.commit();
 assert_eq!(committed_ops, 1);
-assert_eq!(rollbacks, 0);
+assert_eq!(rollbacks, 1);
 ```
 
-**ما يحدث خطوة خطوة:**
-1. في المثال الأول، أُسقط الحارس `tx` عبر `drop(tx)` بينما `committed == false`، فاستدعى المترجم `Drop::drop` تلقائيًا وزاد عدّاد `rollbacks` إلى `1` دون أي ذعر.
-2. في المثال الثاني، استهلكت `tx.commit()` الحارس `TxGuard` بالملكية وزادت `committed_ops` إلى `1` وضبطت `self.committed = true`.
-3. عند انتهاء `commit`، يجد `Drop::drop` أن `self.committed == true` فيخرج بهدوء بلا تراجع (`rollbacks == 0`) وبلا أي ذعر داخل `Drop`، وتمنع الملكية إعادة استخدام `tx` بعد تثبيته.
+أخذ `mut self` بالملكية في `commit` يمنع استخدام المعاملة بعد تثبيتها، وفحص `!self.committed` داخل `Drop::drop` يضمن أن كل خروج مبكر (بما فيه عامل `?`) يُسجّل تراجعًا حتميًا دون الحاجة لتذكّر استدعاء `rollback()` يدويًا.
 
 قاعدة ذهبية: لا تضع `panic!` أو `unwrap()` داخل `Drop` أبدًا؛ لأن حدوث `panic` ثانٍ أثناء التراجع عن `panic` أول يُجهض البرنامج فورًا (`Double-Panic`).
 
@@ -411,10 +396,7 @@ async fn fetch_user_name(pool: &sqlx::PgPool, uid: i64) -> Result<String, sqlx::
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يتحقق الماكرو `sqlx::query!` وقت الترجمة من صياغة `SELECT name FROM users WHERE id = $1` ومن توافق نوع `uid: i64` مع العمود `id`.
-2. تنفّذ `.fetch_one(pool).await?` الاستعلام غير المتزامن على حوض الاتصالات `PgPool` وتُعيد صفًا مجهّز الأنواع (`row.name: String`).
-3. **متى تختارها؟** لخدمات الويب غير المتزامنة فوق قواعد البيانات العلائقية (**PostgreSQL** أو **MySQL**) عندما تريد تحكّمًا كاملًا في SQL واكتشاف أخطاء المخطط قبل النشر.
+يكتشف `sqlx::query!` أخطاء صياغة `SQL` وتعارض أنواع الأعمدة (مثل توافق `uid: i64` مع `id`) وقت الترجمة لا وقت التشغيل؛ اختر `sqlx` لخدمات الويب غير المتزامنة فوق قواعد البيانات العلائقية (**PostgreSQL** أو **MySQL**) عندما تريد تحكّمًا كاملًا في `SQL` الصريح.
 
 ### 5.2 `libsql` و Turso: SQLite حديث غير متزامن ونسخ طرفية مضمَّنة
 
@@ -436,10 +418,7 @@ async fn insert_user(conn: &libsql::Connection, name: &str) -> libsql::Result<(i
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تنفّذ `insert_user` استعلام `INSERT ... RETURNING id, name` مع ربط `name` عبر `libsql::params![name]` في رحلة واحدة ذرّية.
-2. تستدعي `rows.next().await?` وتستخدم `.ok_or(libsql::Error::QueryReturnedNoRows)?` للتعامل الآمن مع غياب الصف، ثم تقرأ العمودين عبر `row.get(0)?` و`row.get(1)?`.
-3. **متى تختارها؟** للتخزين المدمج محليًا بواجهة `async` أو لبناء خدمات طرفية عالية القراءة تحتاج استجابة فورية دون إدارة خادم PostgreSQL منفصل.
+يجمع `INSERT ... RETURNING id, name` الإدراج وقراءة المعرّف المولَّد في رحلة واحدة ذرّية، وتحوّل `.ok_or(libsql::Error::QueryReturnedNoRows)?` غياب الصف إلى خطأ صريح؛ اختر `libsql` للتخزين المدمج غير المتزامن أو القراءات الطرفية فائقة السرعة دون خادم PostgreSQL منفصل.
 
 ### 5.3 `Diesel`: باني استعلامات و `ORM` مقيّد بمخطط `schema.rs`
 
@@ -459,10 +438,7 @@ fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResul
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يولّد ماكرو `diesel::table!` وحدة `users` بأنواع Rust صريحة للأعمدة (`id -> BigInt` و`name -> Text`) تُفحص محليًا وقت الترجمة.
-2. تركّب `fetch_diesel` الاستعلام برمجيًا عبر `.filter(users::id.eq(uid)).select(users::name)` ثم تنفّذه بـ `.first(conn)` لإرجاع `QueryResult<String>`.
-3. **متى تختارها؟** للأنظمة ذات النماذج العلائقية المتشعبة التي تبني فلاتر ديناميكية متكررة وتفضّل فحص الأنواع محليًا دون الحاجة لقاعدة حيّة أثناء الترجمة.
+يحوّل `diesel::table!` المخطط إلى أنواع Rust محلية فلا يحتاج فحص الاستعلام إلى قاعدة حيّة وقت الترجمة؛ اختر `Diesel` للنماذج العلائقية المتشعبة التي تركّب شروط تصفية ديناميكية برمجيًا.
 
 ### 5.4 `redb`: مخزن مفتاح-قيمة (`ACID`) بلغة Rust نقية بأشجار `B-Tree` بنمط النسخ عند الكتابة
 
@@ -486,10 +462,7 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يثبّت الثابت `USERS_KV` اسم الجدول `"users"` ونوعَي المفتاح (`u64`) والقيمة (`&str`) وقت الترجمة.
-2. تفتح `db.begin_write()?` معاملة كتابة ذرّية، وتُدرج الزوج `(uid, name)` عبر `open_table(USERS_KV)?.insert(...)` داخل نطاق فرعي `{ ... }`.
-3. يُغلق مقبض الجدول تلقائيًا عند نهاية النطاق الفرعي قبل استدعاء `tx.commit()?` لتثبيت الكتابة بضمانات `ACID`.
+يثبّت `USERS_KV` نوعَي المفتاح والقيمة وقت الترجمة، ويكفل النطاق الفرعي `{ ... }` إسقاط مقبض الجدول قبل `tx.commit()?` لتجنّب تعارض الاستعارة الحصرية مع `tx` وضمان تثبيت `ACID`.
 
 ### مقارنة سريعة بين الفئات الأربع
 
@@ -554,23 +527,27 @@ println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout())
 fn build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
-    if let Some(a) = min_age {
-        params.push(a.to_string());
+    if let Some(age) = min_age {
+        params.push(age.to_string());
         clauses.push(format!("age >= ${}", params.len()));
     }
-    if let Some(r) = role {
-        params.push(r.to_string());
+    if let Some(role_name) = role {
+        params.push(role_name.to_string());
         clauses.push(format!("role = ${}", params.len()));
     }
     (clauses.join(" AND "), params)
 }
-let (q, p) = build_filter(Some(21), Some("u"));
-assert_eq!((q.as_str(), p), ("age >= $1 AND role = $2", vec!["21".into(), "u".into()]));
+
+let (both_sql, both_params) = build_filter(Some(21), Some("member"));
+assert_eq!(both_sql, "age >= $1 AND role = $2");
+assert_eq!(both_params, vec!["21".to_string(), "member".to_string()]);
+
+let (role_only_sql, role_only_params) = build_filter(None, Some("admin"));
+assert_eq!(role_only_sql, "role = $1");
+assert_eq!(role_only_params, vec!["admin".to_string()]);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تضيف `build_filter` كل معامل متوفر إلى `params` وتولّد عنصر نائب مرقّمًا ديناميكيًا (`$1` ثم `$2`) دون حقن أي قيمة في نص `SQL`.
-2. تجمع الشروط عبر `clauses.join(" AND ")` وتعيد الاستعلام المعلَّم مع مصفوفة القيم المنفصلة.
+ربط رقم العنصر النائب بـ `params.len()` يضمن تسلسلًا صحيحًا (`$1` ثم `$2` عند وجود الشرطين، أو `$1` فقط عند وجود `role` وحده) دون أن يدخل أي مدخل مستخدم إلى نص `SQL` نفسه.
 
 </details>
 

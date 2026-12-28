@@ -28,10 +28,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يغلّف `UnsafeCell::new(10i32)` القيمة بعلامة التعديل الداخلي الوحيدة المعترف بها في لغة Rust.
-2. تعيد `cell.get()` مؤشّرًا خامًا `*mut i32` من مرجع مشترك `&cell`، فنقرأ القيمة الأولى (`10`) ثم نزيدها بمقدار `5` في خيط واحد بلا تداخل مراجع.
-3. تستهلك `cell.into_inner()` الخلية وتعيد القيمة النهائية `15`، والآن نفكّك القواعد التي تحكم الترادف وأصل المؤشّر خطوةً بخطوة.
+يُوقف `UnsafeCell` افتراض ثبات `&T` لدى محسّن LLVM، وتسمح `cell.get()` بالقراءة ثم التعديل في خيط واحد دون تداخل مراجع `&mut`، قبل أن تستعيد `into_inner()` الملكية النهائية (`15`). الآن نفكّك القواعد التي تحكم الترادف وأصل المؤشّر.
 
 ---
 
@@ -66,10 +63,7 @@ println!("arr={arr:?}");
 // arr=[11, 22]
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشتق `arr.as_mut_ptr()` مؤشّرًا واحدًا يملك صلاحية `Provenance` لكامل `[i32; 2]`.
-2. نعدّل العنصرين `0` و`1` عبر `base.add(0)` و`base.add(1)` دون إنشاء مراجع `&mut` متداخلة.
-3. بعد انتهاء كتلة `unsafe` تعود القراءة الآمنة وتطبع `arr=[11, 22]`.
+اشتقاق `base` عبر `arr.as_mut_ptr()` يمنحه `Provenance` يغطّي المصفوفة `[i32; 2]` بأكملها، فينجح الوصول إلى الإزاحتين `0` و`1` دون خرق حدود الاستعارة ودون إنشاء مرجعَي `&mut` متداخلَين.
 
 ---
 
@@ -81,7 +75,9 @@ println!("arr={arr:?}");
 
 ```rust
 use std::cell::UnsafeCell;
+
 struct LocalGauge(UnsafeCell<i64>);
+
 impl LocalGauge {
     fn record_delta(&self, delta: i64) -> i64 {
         // SAFETY: `LocalGauge` ليس `Sync` فيصل إليه خيط واحد فقط، ولا نُخرج مرجعًا طويل العمر.
@@ -92,15 +88,13 @@ impl LocalGauge {
         }
     }
 }
-let g = LocalGauge(UnsafeCell::new(10));
-println!("1) {}, 2) {}", g.record_delta(5), g.record_delta(-3));
+
+let gauge = LocalGauge(UnsafeCell::new(10));
+println!("1) {}, 2) {}", gauge.record_delta(5), gauge.record_delta(-3));
 // 1) 15, 2) 12
 ```
 
-**شرح خطوةً بخطوة:**
-1. نغلّف `i64` داخل `UnsafeCell<i64>` في هيكل `LocalGauge` فتسقط سمة `Sync` تلقائيًا.
-2. تستخرج `self.0.get()` مؤشّرًا خامًا `*mut i64` من `&self`، فنعدّل القيمة ونعيد نسخة `i64` فقط دون تسريب مرجع.
-3. نستدعي `record_delta(5)` ثم `record_delta(-3)` عبر مرجع مشترك فيطبع `1) 15, 2) 12` بأمان كامل تحت Miri.
+إسقاط سمة `Sync` تلقائيًا بسبب `UnsafeCell` يضمن أن `record_delta` لا يُستدعى إلا من خيط واحد، وإرجاع نسخة `i64` بدل مرجع داخلي يمنع أي تداخل استعارة عبر النداءات المتتالية.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و`TaggedPtr` و`TaggedRef<'a, T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs):
 > `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
@@ -162,10 +156,7 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 // tag=0b101, value=0xCAFE
 ```
 
-**شرح خطوةً بخطوة:**
-1. نشتق `base` بـ `ptr::from_ref(&node)` مع ضمان أن البتّات الثلاث الدنيا صفرية بفضل `#[repr(align(8))]`.
-2. نضيف الوسم `0b101` عبر `base.map_addr(|a| a | 0b101)` ثم نمسحه قبل التفكيك عبر `tagged.map_addr(|a| a & !TAG_MASK)` بحفظ `Provenance`.
-3. نفكّ `untagged` داخل `unsafe` لنقرأ `0xCAFE` بأمان حتى تحت `-Zmiri-strict-provenance`.
+تضمن السمة `#[repr(align(8))]` أن البتّات الثلاث الدنيا صفرية، ويسمح `map_addr` بدمج الوسم `0b101` ثم مسحه بقناع `!TAG_MASK` دون قطع `Provenance`، فتجتاز القراءة اختبار `-Zmiri-strict-provenance` بلا تحذير.
 
 > **قابلية النقل (`TaggedPtr` في [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) — معمارية المؤشّرات الموثّقة عتاديًا `CHERI 128-bit`):** تكفي `addr()` لقراءة الوسم، أما تعديل العنوان عبر `map_addr`/`with_addr` فهو السبيل المحمول لحفظ وسم القدرة العتادي (`capability tag`) على معماريات مثل CHERI.
 
@@ -185,26 +176,29 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull, thread};
+
 struct SharedView<'a, T>(NonNull<T>, PhantomData<&'a T>);
+
 // SAFETY: يطابق `&'a T` فالنقل آمن عبر الخيوط عند `T: Sync`.
 unsafe impl<T: Sync> Send for SharedView<'_, T> {}
 // SAFETY: المشاركة عبر الخيوط آمنة عند `T: Sync` دون تعديل داخلي.
 unsafe impl<T: Sync> Sync for SharedView<'_, T> {}
-fn read<T: Copy>(v: &SharedView<'_, T>) -> T {
+
+fn read<T: Copy>(view: &SharedView<'_, T>) -> T {
     // SAFETY: `'a` يضمن حياة القيمة وعدم وجود كتابة متداخلة.
-    unsafe { *v.0.as_ref() }
+    unsafe { *view.0.as_ref() }
 }
-let v = SharedView(NonNull::from(&42u64), PhantomData);
-let b = thread::scope(|s| s.spawn(|| read(&v)).join().unwrap());
-let a = thread::scope(|s| s.spawn(move || read(&v)).join().unwrap());
-println!("send={a}, sync={b}");
+
+let view = SharedView(NonNull::from(&42u64), PhantomData);
+let shared = thread::scope(|s| s.spawn(|| read(&view)).join().unwrap());
+let sent = thread::scope(|s| s.spawn(move || read(&view)).join().unwrap());
+println!("send={sent}, sync={shared}");
 // send=42, sync=42
 ```
 
-**شرح خطوةً بخطوة:**
-1. يربط `PhantomData<&'a T>` عمر `SharedView<'a, T>` بعمر القيمة `42u64` دون زيادة حجمه فوق حجم مؤشّر واحد.
-2. نقيد كلًا من `Send` و`Sync` بشرط `T: Sync`؛ فلو مرّرت `Cell<u64>` لرفضه المترجم فورًا.
-3. داخل `thread::scope` نختبر النقل (`move ||` عبر `Send`) والمشاركة (`||` عبر `Sync`) فيطبع `send=42, sync=42`. *(التنفيذ الكامل لـ `TaggedRef<'a, T>` بجميع دواله موجود في الملحق وفي [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)).*
+تقييد كلٍّ من `Send` و`Sync` بشرط `T: Sync` يطابق دلالة `&'a T` تمامًا (فيرفض المترجم مثلًا `Cell<u64>`)، بينما يربط `PhantomData<&'a T>` عمر `SharedView` بعمر القيمة دون أي بايت إضافي في الذاكرة.
+
+*(التنفيذ الكامل لـ `TaggedRef<'a, T>` بجميع دواله موجود في الملحق وفي [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)).*
 
 ---
 
@@ -243,10 +237,7 @@ unsafe {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشتق `&raw mut x` مؤشّرًا خامًا `p` ويضع بطاقة `SharedReadWrite` بوسم `<519>` أعلى مكدّس الاستعارة.
-2. تكتب الجملة `x = 20;` عبر المالك الأصلي أسفل المكدّس، فتُطرَد بطاقة `<519>` وتبطل صلاحية `p` نهائيًا رغم بقاء العنوان نفسه.
-3. يُترجَم الكود بنجاح كامل دون تحذير من `rustc`، لكن تشغيله تحت `cargo +nightly miri run` يتوقف فورًا عند `*p = 30;` كاشفًا السلوك غير المعرّف.
+رغم أن العنوان العددي لم يتغيّر وأن `rustc` يترجم الشيفرة بلا تحذير، فإن الكتابة المباشرة `x = 20;` تطرد وسم `<519>` (`SharedReadWrite`) من مكدّس الاستعارة؛ فيتوقّف `cargo +nightly miri run` فورًا عند `*p = 30;` بوصفه سلوكًا غير معرّف.
 
 ### الخطوة 2 — تقرير Miri الحقيقي وكيف تقرأه؟
 
@@ -294,9 +285,7 @@ println!("x={x}");
 // x=30
 ```
 
-**شرح خطوةً بخطوة:**
-1. يشتقّ `&raw mut x` المؤشّر الخام `p` ويضع وسمه `SharedReadWrite` في أعلى مكدّس الاستعارة دون أي كتابة متداخلة عبر `x`.
-2. تنجز الكتلة `unsafe` الكتابة `*p = 30;` بينما الوسم ما يزال صالحًا، ثم تقرأ `println!` القيمة المحدَّثة `x=30` بصفر أخطاء تحت Stacked Borrows وTree Borrows.
+إنجاز الكتابة `*p = 30;` قبل أي كتابة أخرى عبر `x` يُبقي وسم `SharedReadWrite` في أعلى المكدّس، فيجتاز البرنامج نموذجي Stacked Borrows وTree Borrows بصفر أخطاء.
 
 ---
 
@@ -350,21 +339,23 @@ struct RawPair {
     a: i32,
     b: i32,
 }
+
 impl RawPair {
     fn swap_fields(&mut self) {
         let base: *mut Self = self;
         // SAFETY: `a` و`b` حقلان متباعدان داخل نفس الكائن الصالح والمحاذى `self`.
-        unsafe { std::ptr::swap(&raw mut (*base).a, &raw mut (*base).b); }
+        unsafe {
+            std::ptr::swap(&raw mut (*base).a, &raw mut (*base).b);
+        }
     }
 }
-let mut p = RawPair { a: 1, b: 9 };
-p.swap_fields();
-assert_eq!((p.a, p.b), (9, 1));
+
+let mut pair = RawPair { a: 1, b: 9 };
+pair.swap_fields();
+assert_eq!((pair.a, pair.b), (9, 1));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تشتق `swap_fields` مؤشّرًا خامًا واحدًا `base: *mut Self` من `self` دون إنشاء مرجعَين مترادفَين (`&mut`) متزامنَين في آن واحد.
-2. تستخرج عنوانَي الحقلين المتباعدين عبر `&raw mut (*base).a` و`&raw mut (*base).b` ثم تبدّل قيمتيهما بـ `std::ptr::swap` بما يجتاز `Miri` دون انتهاك الترادف.
+اشتقاق مؤشّر خام واحد `base` ثم أخذ عنوانَي الحقلين بـ `&raw mut` يمنع نشوء مرجعَي `&mut` مترادفَين متزامنَين، فتجتاز `std::ptr::swap` فحص `Miri` دون انتهاك الترادف.
 
 </details>
 
@@ -395,9 +386,7 @@ assert_eq!(update_and_read(&mut x, &y), 2);
 assert_eq!(x, 42);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تستقبل `update_and_read` مرجعًا حصريًا `a: &mut u64` ومرجعًا مشتركًا `b: &u64`، فتكتب `42` في `*a` ثم تعيد `*b` مباشرةً.
-2. عند استدعائها على `x` و`y` يضمن مدقّق الاستعارة عدم تداخل المرجعين، فيتحقق `assert_eq!` من عودة `2` وتحديث `x` إلى `42`.
+يضمن مدقّق الاستعارة عدم تداخل `a: &mut u64` مع `b: &u64`، وبناءً على هذا العقد يرفق المترجم سمة `noalias` بهما ليُجيز لمحسّن LLVM إعادة ترتيب القراءة والكتابة بحرّية.
 
 ويولّد لها **التمثيل الوسيط لمحرّك التحسين (`LLVM IR` — *Intermediate Representation*)** التالي حرفيًا:
 
@@ -443,9 +432,9 @@ let p = frame.as_ref().peak_ptr.get().expect("initialized");
 assert_eq!(unsafe { *p.as_ptr() }, 47);
 ```
 
-**شرح خطوةً بخطوة:**
-1. يجمع `PinnedSensorFrame` العيّنات داخل `UnsafeCell<[i32; 4]>` ومؤشّرًا داخليًا `peak_ptr` وعلامة `_pin: PhantomPinned` لإسقاط `Unpin`.
-2. نثبّت الكائن في الكومة عبر `Rc::pin` ثم نشتق المؤشّر الداخلي `raw` من `samples.get()` بعد التثبيت ونقرأ القيمة `47` بأمان (التنفيذ المرجعي الكامل في [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).
+التثبيت عبر `Rc::pin` مع `_pin: PhantomPinned` يمنع تحريك `PinnedSensorFrame` أو استخراج `&mut Self` بعد اشتقاق `raw` من `samples.get()`، فيظل `peak_ptr` صالحًا طوال عمر الكائن.
+
+*(التنفيذ المرجعي الكامل في [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).*
 
 وعند استنساخ `Pin<Rc<Self>>` يبقى العنوان المثبّت على الكومة ثابتًا تمامًا:
 
@@ -467,9 +456,7 @@ println!("peak_sample={val}");
 // peak_sample=47
 ```
 
-**شرح خطوةً بخطوة:**
-1. نثبّت `PinnedVal` على الكومة بـ `Rc::pin` ونربط `ptr` بعنوان `data.get()` بعد التثبيت مباشرةً.
-2. تستنسخ `frame.clone()` عدّاد المراجع فقط دون تحريك الكائن المثبّت، فتقرأ `*cloned.as_ref().ptr.get().expect("initialized").as_ptr()` القيمة `47` بأمان.
+لا تُحرّك `frame.clone()` الكائن المثبّت على الكومة بل تزيد عدّاد مراجع `Rc` فقط؛ لذلك يبقى العنوان المخزّن في `ptr` مطابقًا لعنوان `data` وتعود القراءة `47` بأمان.
 
 ومحاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` تُرفض وقت الترجمة (`E0599`) لأن `Rc<T>` لا يطبّق `DerefMut`:
 
@@ -519,9 +506,7 @@ impl IntrusiveNode {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يغلّف الهيكل `IntrusiveNode` حقله `value: UnsafePinned<u64>` لإسقاط `Unpin` وتعطيل سمة `noalias` عن `&mut` و`Pin<&mut Self>` صراحةً دون الاعتماد على الحلّ المؤقت.
-2. تستخرج الدالة `get_mut_raw` المرجع الداخلي `this` عبر `self.get_unchecked_mut()` دون نقل `Self`، ثم تعيد `this.value.get_mut_unchecked()` مؤشّرًا خامًا `*mut u64` قابلًا للترادف الآمن في القوائم المتداخلة.
+يُسقط `UnsafePinned<u64>` سمة `Unpin` ويعطّل `noalias` عن `&mut` و`Pin<&mut Self>` صراحةً؛ فتعطي `get_mut_unchecked()` مؤشّرًا خامًا `*mut u64` قابلًا للترادف المشروع في القوائم المتداخلة دون الاعتماد على حلول مؤقتة.
 
 ### 4. التنفيذ الكامل لـ `TaggedRef<'a, T>` (`Strict Provenance` الآمن + `T: Sync`)
 
@@ -547,33 +532,36 @@ let target: &u64 = unsafe { &*clean };
 assert_eq!((recovered_tag, *target), (5, 42));
 ```
 
-**شرح خطوةً بخطوة:**
-1. يربط `TaggedRef<'a, T>` بين `NonNull<T>` و`PhantomData<&'a T>`، ويدمج `map_addr(|a| a | tag)` الوسم في بتّات المحاذاة الدنيا بلا `unsafe`.
-2. يستخرج `addr() & mask` الوسم بينما يمسحه `map_addr(|a| a & !mask)` لاستعادة `&u64` مع الحفاظ على مصدر المؤشّر (Provenance؛ التنفيذ الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).
+يدمج `map_addr(|a| a | tag)` الوسم في بتّات المحاذاة الدنيا بلا `unsafe`، ثم يمسحه `map_addr(|a| a & !mask)` مع حفظ `Provenance` لاستعادة `&u64` بأمان تام.
+
+*(التنفيذ الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).*
 
 ولإتاحة النقل والمشاركة عبر الخيوط بأمان، نُعيد `Send` و`Sync` بشرط `T: Sync` فقط (تطابقًا مع `&'a T`) ونختبره داخل `thread::scope`:
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull, thread};
+
 #[derive(Clone, Copy)]
 struct SharedTag<'a, T>(NonNull<T>, PhantomData<&'a T>);
+
 // SAFETY: يطابق `&'a T` (قراءة مشتركة مقيّدة بـ `'a`) فالنقل آمن عند `T: Sync`.
 unsafe impl<T: Sync> Send for SharedTag<'_, T> {}
 // SAFETY: مشاركة `&SharedTag` لا تمنح إلا قراءة مشتركة `&T` بلا تعديل.
 unsafe impl<T: Sync> Sync for SharedTag<'_, T> {}
-let bits = |t: SharedTag<'_, u64>| t.0.as_ptr().addr() & 7;
+
+let extract_tag = |tagged: SharedTag<'_, u64>| tagged.0.as_ptr().addr() & 7;
 let val = 42u64;
-let tag = SharedTag(NonNull::from(&val).map_addr(|a| a | 0b101), PhantomData);
-let (t1, t2) = thread::scope(|s| {
-    (s.spawn(move || bits(tag)).join().unwrap(), s.spawn(|| bits(tag)).join().unwrap())
+let tagged = SharedTag(NonNull::from(&val).map_addr(|a| a | 0b101), PhantomData);
+let (sent_tag, shared_tag) = thread::scope(|s| {
+    let sent = s.spawn(move || extract_tag(tagged)).join().unwrap();
+    let shared = s.spawn(|| extract_tag(tagged)).join().unwrap();
+    (sent, shared)
 });
-println!("send_tag={t1}, sync_tag={t2}");
+println!("send_tag={sent_tag}, sync_tag={shared_tag}");
 // send_tag=5, sync_tag=5
 ```
 
-**شرح خطوةً بخطوة:**
-1. نقيّد `Send` و`Sync` لـ `SharedTag<'_, T>` بشرط `T: Sync` لأن كلًا من النقل والمشاركة لا يمنح إلا قراءة مشتركة `&'a T` ووسمًا ثابتًا.
-2. يُثبت الاختبار داخل `thread::scope` سلامة النقل (`move ||`) والمشاركة (`||`) لـ `val = 42` والوسم `0b101` فيطبع `send_tag=5, sync_tag=5`.
+لأن `SharedTag<'a, T>` لا يمنح إلا قراءة مشتركة `&'a T` ووسمًا ثابتًا، يكفي قيد `T: Sync` لكلٍّ من `Send` و`Sync`، وتؤكّد `thread::scope` سلامة النقل والمشاركة معًا للوسم `0b101`.
 
 ---
 

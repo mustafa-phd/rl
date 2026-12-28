@@ -19,14 +19,31 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, Router};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    routing::get,
+};
+
 fn now_unix() -> u64 {
     std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
 }
-async fn me(State(exp): State<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let ok = h.get(header::AUTHORIZATION).is_some_and(|v| v == "Bearer tok_live_sara");
-    (ok && now_unix() < exp).then_some("authenticated user: sara").ok_or(StatusCode::UNAUTHORIZED)
+
+async fn me(
+    State(expires_at): State<u64>,
+    headers: HeaderMap,
+) -> Result<&'static str, StatusCode> {
+    let valid_token = headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|value| value == "Bearer tok_live_sara");
+    if valid_token && now_unix() < expires_at {
+        Ok("authenticated user: sara")
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/me", get(me)).with_state(now_unix() + 600);
@@ -37,7 +54,7 @@ async fn main() -> std::io::Result<()> {
 إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
 
 ```bash
-# 1) رمز صالح (now_unix() < exp):
+# 1) رمز صالح (now_unix() < expires_at):
 curl -i -H "Authorization: Bearer tok_live_sara" http://127.0.0.1:3000/me
 # HTTP/1.1 200 OK
 # authenticated user: sara
@@ -47,10 +64,7 @@ curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 # HTTP/1.1 401 Unauthorized
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `main` وقت الانتهاء `now_unix() + 600` وتحقنه في المسار `/me` عبر `.with_state(...)`.
-2. يقرأ المعالج `me` ترويسة `header::AUTHORIZATION` من `HeaderMap` ويتحقّق من تطابق الرمز الحيّ `Bearer tok_live_sara` وكون `now_unix() < exp`.
-3. يعيد الخادم `200 OK` مع `authenticated user: sara` للرمز الصالح، ويطرد أي رمز منتهٍ أو مزوّر فورًا بـ `StatusCode::UNAUTHORIZED` (`401`).
+ربط التحقق من الترويسة `header::AUTHORIZATION` بشرط `now_unix() < expires_at` يضمن ألا يمرّ أي رمز منتهٍ أو مزوّر إلى مسار `/me`، فيُرفض فورًا برمز `401 Unauthorized` قبل إرجاع بيانات المستخدم.
 
 **حدود الملكية في مسار المصادقة والرموز:**
 - **هذا الدرس (`5.3`):** يمتلك **تدفقات مصادقة الويب ودورة حياة الرموز**: تفويض `OAuth 2.0` مع **إثبات المفتاح لتبادل الشيفرة (`PKCE` — Proof Key for Code Exchange)**، وطبقة الهوية `OIDC` (*OpenID Connect*)، وتدوير **مجموعة مفاتيح الويب (`JWKS` — JSON Web Key Set)**، وإلغاء `jti` في `Axum`.
@@ -107,9 +121,7 @@ println!("encoded={encoded}");
 // encoded=20:sara@example.com|ops6:member
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تحسب `field.len()` طول كل مطالبة بالبايتات وتُلحقها بصيغة `<len>:<value>` داخل `out`.
-2. يبقى المحرف `|` داخل `"sara@example.com|ops"` محميًا بطول الحقل `20` فلا ينكسر فصل الحقول لاحقًا.
+سبق كل مطالبة بطولها بالبايتات (`field.len()`) يعزل المحتوى عن الفواصل تمامًا، فيبقى المحرف `|` داخل `"sara@example.com|ops"` محميًا بطول الحقل `20` دون أي غموض في الحدود.
 
 ثانيًا، عند القراءة نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` ونرفض أي بايتات دخيلة (`Trailing Garbage`):
 
@@ -119,19 +131,21 @@ fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str>
     for _ in 0..count {
         let (len_str, after) = rest.split_once(':').ok_or("missing length")?;
         let len: usize = len_str.parse().map_err(|_| "bad length")?;
-        let (val, tail) = after.split_at_checked(len).ok_or("truncated")?;
-        fields.push(val);
+        let (value, tail) = after.split_at_checked(len).ok_or("truncated")?;
+        fields.push(value);
         rest = tail;
     }
-    rest.is_empty().then_some(fields).ok_or("trailing garbage")
+    if rest.is_empty() {
+        Ok(fields)
+    } else {
+        Err("trailing garbage")
+    }
 }
 println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 // ok=Ok(["sara@example.com|ops", "member"])
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تقرأ `parse_claims` طول كل حقل عبر `split_once(':')` و`len_str.parse()` ثم تقتطع بالضبط `len` بايتًا عبر `split_at_checked(len)` دون ذعر، فلا يؤثّر وجود `@` أو `|` داخل القيمة.
-2. بعد استخراج `count` حقول، يفحص الشرط `rest.is_empty().then_some(fields).ok_or("trailing garbage")` غياب أي بايتات زائدة قبل إرجاع `Ok(fields)`.
+الاعتماد على `split_at_checked(len)` يمنع الذعر عند القطع في منتصف محرف `UTF-8` أو تجاوز الطول، وشرط `rest.is_empty()` في النهاية يغلق حقن أي بايتات دخيلة بعد آخر مطالبة.
 
 لكن التأطير يحمي **حدود الحقول** فقط، لا **سلامتها من التزوير**: ما يزال بإمكان المهاجم تعديل `6:member` إلى `5:admin` بيده، كما قد ينسى مطوّر مستعجل استدعاء دالة التحقق أصلًا! فكيف نغلق الثغرتين معًا؟
 
@@ -156,48 +170,66 @@ println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 ```rust
 // [خارجي: يتطلب token-primitives]
 use token_primitives::{CtDigest32, Hs256Key, compute_hs256_mac_pae, constant_time_eq};
-fn sign(k: &Hs256Key, sub: &str, exp: u64) -> CtDigest32 {
-    compute_hs256_mac_pae(k, &[sub.as_bytes(), b"idp", b"api", &exp.to_be_bytes()])
+
+fn sign_claims(key: &Hs256Key, subject: &str, expires_at: u64) -> CtDigest32 {
+    compute_hs256_mac_pae(key, &[subject.as_bytes(), b"idp", b"api", &expires_at.to_be_bytes()])
 }
-fn check(k: &Hs256Key, s: &CtDigest32, sub: &str, exp: u64, now: u64) -> bool {
-    constant_time_eq(s.as_slice(), sign(k, sub, exp).as_slice()) && now < exp
+
+fn verify_claims(
+    key: &Hs256Key,
+    signature: &CtDigest32,
+    subject: &str,
+    expires_at: u64,
+    now_unix: u64,
+) -> bool {
+    let expected = sign_claims(key, subject, expires_at);
+    constant_time_eq(signature.as_slice(), expected.as_slice()) && now_unix < expires_at
 }
+
 fn demo() {
-    let k = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
-    let u = "sara@example.com";
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let s = sign(&k, u, t + 300);
-    println!("{} | {}", check(&k, &s, u, t + 300, t), check(&k, &s, u, t - 1, t));
+    let key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
+    let subject = "sara@example.com";
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let signature = sign_claims(&key, subject, now_unix + 300);
+    let active_ok = verify_claims(&key, &signature, subject, now_unix + 300, now_unix);
+    let expired_ok = verify_claims(&key, &signature, subject, now_unix - 1, now_unix);
+    println!("{active_ok} | {expired_ok}");
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `sign` وسم `HMAC-SHA256` فوق حقول المطالبات المؤطّرة بـ `PAE` وتقارن `check` الوسم بزمن ثابت مع فحص `now < exp`.
-2. في `demo` نستخدم ساعة النظام الحية `SystemTime::now()` فينجح الرمز الصالح (`t + 300`) ويُرفض المنتهي (`t - 1`).
+استخدام `compute_hs256_mac_pae` يثبّت حدود كل مطالبة تشفيريًا فلا تتصادم الحقول، بينما يجمع `verify_claims` بين المقارنة ثابتة الزمن `constant_time_eq` وساعة النظام الحية `SystemTime::now()` ليقبل الرمز الساري ويرفض المنتهي فورًا.
 
-ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** عبر سمة عامة مختومة **`pub trait Stage: sealed::Sealed`** وعلامتَي حالة بحقل خاص **`Raw(())`** و **`Checked(())`** (لتفادي تحذير `private_bounds` ومنع تزوير الحالة)، بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256`:
+ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** عبر سمة عامة مختومة **`pub trait Stage: sealed::Sealed`** وعلامتَي حالة بحقل خاص **`Raw(())`** و **`Checked(())`** (لتفادي تحذير `private_bounds` ومنع تزوير الحالة)، بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256` المؤطَّر بـ **`PAE`**:
 
 ```rust
 // [خارجي: يتطلب token-primitives]
 mod auth {
-    use token_primitives::{Hs256Key as K, compute_hs256_mac as mac, constant_time_eq as eq};
-    mod sealed { pub trait Sealed {} }
+    use std::marker::PhantomData;
+    use token_primitives::{Hs256Key, compute_hs256_mac_pae, constant_time_eq};
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait Stage: sealed::Sealed {}
     impl<T: sealed::Sealed> Stage for T {}
     pub struct Raw(());
     pub struct Checked(());
     impl sealed::Sealed for Raw {}
     impl sealed::Sealed for Checked {}
-    pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
-    pub fn verify(_: TokenEnvelope<Raw>, p: (&K, &[u8], &[u8])) -> Option<TokenEnvelope<Checked>> {
-        eq(p.2, mac(p.0, p.1).as_slice()).then_some(TokenEnvelope(Default::default()))
+    pub struct TokenEnvelope<S: Stage>(PhantomData<fn() -> S>);
+    pub fn verify(
+        _raw: TokenEnvelope<Raw>,
+        key: &Hs256Key,
+        payload: &[u8],
+        mac: &[u8],
+    ) -> Option<TokenEnvelope<Checked>> {
+        let expected = compute_hs256_mac_pae(key, &[b"token-envelope-v1", payload]);
+        constant_time_eq(mac, expected.as_slice()).then_some(TokenEnvelope(PhantomData))
     }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة فلا يمكن تزوير حالة جديدة من خارج الوحدة.
-2. لا يتحوّل `TokenEnvelope<Raw>` إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` والمقارنة ثابتة الزمن `constant_time_eq`، فيُرفَض أي توقيع مزوّر فورًا قبل الوصول إلى المعالج المحمي.
+إخفاء حقول `Raw(())` و`Checked(())` خلف `mod auth` وختم `Stage: sealed::Sealed` يحوّل التحقق التشفيري إلى شرط ترجمة: لا طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `verify` بعد مطابقة وسم `compute_hs256_mac_pae` عبر `constant_time_eq`.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 
@@ -272,18 +304,18 @@ pub struct Claims {
     pub sub: String,
     pub jti: String,
 }
-pub fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
-    if c.jti == denied {
+pub fn check_revoked(claims: ClaimsRef<'_>, denied_jti: &str) -> Result<Claims, &'static str> {
+    if claims.jti == denied_jti {
         return Err("revoked");
     }
-    Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
+    Ok(Claims {
+        sub: claims.sub.to_owned(),
+        jti: claims.jti.to_owned(),
+    })
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحمل الهيكل `ClaimsRef<'a>` شرائح `&'a str` مستعارة مباشرةً من مخزن فك الترميز على المكدّس دون أي تخصيص كومة.
-2. تفحص `check_revoked` معرّف `c.jti` أمام القائمة المرفوضة وتُعيد `Err("revoked")` فورًا بصفر تخصيصات عند التطابق.
-3. لا يُستدعى `.to_owned()` لبناء `Claims` المملوك إلا بعد اجتياز فحص الإلغاء (كما في `verify_jwt_hs256_with_claims_hook` و `verify_eddsa_signature_and_claims_with_hook` داخل `token-primitives`).
+استعارة الحقول في `ClaimsRef<'a>` تفصل فحص الإلغاء عن تخصيص الذاكرة: يُرفض الرمز الملغى بـ `Err("revoked")` بصفر تخصيصات، ولا يُستدعى `.to_owned()` إلا بعد اجتياز الفحص (كما في `verify_jwt_hs256_with_claims_hook` داخل `token-primitives`).
 
 هذا يقودنا لسؤال منطقي: **أليس هناك صيغة رموز حديثة تُغلق باب ثغرات `alg` من الأساس بدل أن تطلب من كل مطوّر أن يتذكر تثبيتها؟**
 
@@ -331,19 +363,23 @@ pub fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static 
 أولًا، نتحقّق من شروط **`RFC 7636`** في `code_verifier` (طول بين `43` و `128` محرفًا من أحرف `unreserved` الآمنة في الروابط):
 
 ```rust
-fn is_valid_verifier(v: &str) -> bool {
-    (43..=128).contains(&v.len())
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+fn is_valid_verifier(verifier: &str) -> bool {
+    (43..=128).contains(&verifier.len())
+        && verifier
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
-let ok = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-println!("valid={} | short={}", is_valid_verifier(ok), is_valid_verifier("short"));
+let valid_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+println!(
+    "valid={} | short={}",
+    is_valid_verifier(valid_verifier),
+    is_valid_verifier("short")
+);
 // valid=true | short=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يتحقق `(43..=128).contains(&v.len())` من وقوع طول `code_verifier` ضمن الحدود القياسية في `RFC 7636`.
-2. يفحص `v.bytes().all(...)` اقتصار كل بايت على محارف `unreserved` الآمنة في الروابط فيرفض `"short"` بـ `false`.
+فرض نطاق الطول `(43..=128)` وقصر البايتات على محارف `unreserved` يطابق `RFC 7636` ويمنع قبول `code_verifier` ضعيف الإنتروبيا أو يحوي محارف غير آمنة للروابط.
 
 ثانيًا، نوضّح فكرة تراكم فروق البايتات بين `got` و`expected` بالمكتبة القياسية عبر `black_box` كوسيلة إيضاح تعليمية فقط (بلا ضمان تشفيري أو ضمان مترجم لثبات الزمن؛ وفي الإنتاج نستخدم التجزئة التشفيرية **`SHA-256`** مع **`subtle::ConstantTimeEq`**):
 
@@ -351,19 +387,23 @@ println!("valid={} | short={}", is_valid_verifier(ok), is_valid_verifier("short"
 use std::hint::black_box;
 
 fn ct_match(got: &str, expected: &str) -> bool {
-    let diff = got.bytes().zip(expected.bytes()).fold(0u8, |d, (x, y)| d | black_box(x ^ y));
+    let diff = got
+        .bytes()
+        .zip(expected.bytes())
+        .fold(0u8, |acc, (lhs, rhs)| acc | black_box(lhs ^ rhs));
     got.len() == expected.len() && black_box(diff) == 0
 }
 
-let c = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
+let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+println!(
+    "match={} | wrong={}",
+    ct_match(challenge, challenge),
+    ct_match(challenge, "wrong")
+);
 // match=true | wrong=false
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تمرّ `ct_match` على أزواج البايتات عبر `got.bytes().zip(expected.bytes())` وتراكم فروق `x ^ y` داخل `black_box` كتوضيح تعليمي بالمكتبة القياسية فقط (دون ضمان تشفيري ضد تحسينات المترجم أو المعالج).
-2. يفحص الشرط `got.len() == expected.len() && black_box(diff) == 0` تساوي الطولين أولًا (ويختصر التنفيذ فورًا عند اختلاف الطول، كما يتوقف `zip` عند الأقصر) ثم يتحقق من `diff == 0` ليعيد `true` فقط عند التطابق التام.
-3. في شيفرة الإنتاج، يجب حساب التجزئة التشفيرية **`SHA-256`** للبصمة ومقارنة البايتات عبر **`subtle::ConstantTimeEq`** لمقاومة هجمات التوقيت.
+تراكم `lhs ^ rhs` داخل `black_box` يشرح فكرة عدم التوقف عند أول بايت مختلف بالمكتبة القياسية فقط، لكنه لا يمنح ضمان ثبات زمن ضد تحسينات المترجم (كما أن `zip` يتوقف عند الأقصر)؛ لذا يعتمد الإنتاج دائمًا على `SHA-256` و`subtle::ConstantTimeEq`.
 
 أعطانا `OAuth 2.0 + PKCE` طريقة آمنة لتفويض الصلاحيات؛ لكن ماذا لو أردنا أيضًا **تسجيل دخول المستخدم** ومعرفة «من هو هذا الشخص بالضبط»؟
 
@@ -390,25 +430,37 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 ```rust
 mod oidc_policy {
     pub struct OidcValidationPolicy<'a> {
-        _iss: &'a str,
-        _state: &'a str,
-        _leeway: u64,
-        _ttl: u64,
+        expected_iss: &'a str,
+        expected_state: &'a str,
+        leeway_secs: u64,
+        max_ttl_secs: u64,
     }
     impl<'a> OidcValidationPolicy<'a> {
-        pub fn strict(iss: &'a str, state: &'a str, leeway: u64, ttl: u64) -> Option<Self> {
-            let ok = !iss.trim().is_empty() && !state.trim().is_empty() && leeway <= 30 && ttl > 0;
-            ok.then_some(Self { _iss: iss, _state: state, _leeway: leeway, _ttl: ttl })
+        pub fn strict(
+            expected_iss: &'a str,
+            expected_state: &'a str,
+            leeway_secs: u64,
+            max_ttl_secs: u64,
+        ) -> Option<Self> {
+            let valid = !expected_iss.trim().is_empty()
+                && !expected_state.trim().is_empty()
+                && leeway_secs <= 30
+                && max_ttl_secs > 0;
+            valid.then_some(Self { expected_iss, expected_state, leeway_secs, max_ttl_secs })
+        }
+        pub fn summary(&self) -> (&'a str, &'a str, u64, u64) {
+            (self.expected_iss, self.expected_state, self.leeway_secs, self.max_ttl_secs)
         }
     }
 }
-assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300).is_some());
+let policy = oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300).unwrap();
+assert_eq!(policy.summary(), ("https://idp", "st1", 15, 300));
+assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 45, 300).is_none());
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تُبقي وحدة `mod oidc_policy` جميع حقول `OidcValidationPolicy` خاصة فتمنع تزوير سياسة فارغة أو تعديل حقولها مباشرةً (`E0451`).
-2. يتحقق الباني `strict` من عدم فراغ `state` و `iss` (و `nonce` و `aud` في التنفيذ الكامل) ومن سقف `leeway_secs <= 30` ومن كون `max_ttl_secs > 0`.
-3. راجع التنفيذ المرجعي الكامل بجميع الحقول الثمانية وأخطاء `OidcError` الصفرية التخصيص في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
+إخفاء الحقول الأربعة (`expected_iss` و`expected_state` و`leeway_secs` و`max_ttl_secs`) داخل `mod oidc_policy` يمنع بناء سياسة فارغة أو هامش ساعة مفرط مباشرةً (`E0451`)، ويفرض الباني `strict` ثوابت الأمان (`leeway_secs <= 30` و`max_ttl_secs > 0`) قبل إتاحة السياسة.
+
+راجع التنفيذ المرجعي الكامل بجميع الحقول الثمانية في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
 
 لكن ماذا لو لم يكن هناك متصفح أصلًا — كخادم يتحدث مع خادم آخر أو سكربت سطر أوامر؟ لنجمع الصورة الكاملة في مصفوفة اختيار واضحة.
 
@@ -501,9 +553,7 @@ println!("scope guard ok");
 // scope guard ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `check_scope` أولًا فراغ `granted` فتعيد `Err(401)` للجلسة غير المصادَقة.
-2. تبحث بعدها عن `required` عبر `granted.contains(&required)` فتعيد `Ok(())` عند وجودها أو `Err(403)` عند غياب الصلاحية.
+فصل فحص فراغ `granted` (`Err(401)`) عن غياب الصلاحية `required` (`Err(403)`) يحفظ التمييز القياسي بين غياب المصادقة وقصور التفويض.
 
 </details>
 

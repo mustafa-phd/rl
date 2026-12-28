@@ -15,11 +15,12 @@
 ```rust
 const LO: u64 = 0x0101_0101_0101_0101;
 const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+
 fn main() {
     let word = u64::from_le_bytes(*b"[1,-2,3]");
-    let x = word ^ (LO * u64::from(b','));
-    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-    let mut mask = (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8;
+    let diff = word ^ (LO * u64::from(b','));
+    let zero_lanes = !(((diff & MASK_7F) + MASK_7F) | diff | MASK_7F);
+    let mut mask = (zero_lanes.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8;
     let mut hits = Vec::new();
     while mask != 0 {
         hits.push(mask.trailing_zeros());
@@ -30,9 +31,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحوّل `XOR` مع `b','` كل فاصلة إلى `0x00`، وتجمّع صيغة `MASK_7F` النتيجة في قناع بتّي `u8` بلا أي إيجابية كاذبة على `-`.
-2. تقفز `trailing_zeros()` مباشرةً إلى موضعَي الفاصلتَين `[2, 5]` وتمسح `mask &= mask - 1` أدنى بت مضاء في كل دورة؛ والآن نوسّع النمط إلى ماسح `HTTP/1.1`.
+تحوّل العملية البتّية الحصرية (`XOR`) مع `b','` كل فاصلة إلى `0x00`، وتجمّع صيغة `MASK_7F` الخالية من الاستلاف المسارات المطابقة في قناع `u8` بلا إيجابية كاذبة على `-`، ثم تقفز `trailing_zeros()` مباشرةً إلى `[2, 5]` وتمسح `mask &= mask - 1` أدنى بت مضاء في كل دورة؛ والآن نوسّع النمط إلى ماسح `HTTP/1.1`.
 
 ## مثال عملي: خط الأساس بـ SWAR (`u64`) لمسح أسطر ترويسات `HTTP/1.1` بلا تفرّع
 
@@ -44,27 +43,26 @@ fn main() {
 
 ```rust
 #![forbid(unsafe_code)]
-fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
+
+fn byte_lane_mask_u64(word: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let x = w ^ (LO * u64::from(target));
-    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+    let diff = word ^ (LO * u64::from(target));
+    let zero_lanes = !(((diff & MASK_7F) + MASK_7F) | diff | MASK_7F);
+    (zero_lanes.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
+
 let mut prev_cr = 0u8;
-let w0 = u64::from_le_bytes(*b"Host:a\r\n");
-let cr = byte_lane_mask_u64(w0, b'\r');
-let lf = byte_lane_mask_u64(w0, b'\n');
+let first_word = u64::from_le_bytes(*b"Host:a\r\n");
+let cr = byte_lane_mask_u64(first_word, b'\r');
+let lf = byte_lane_mask_u64(first_word, b'\n');
 let crlf = lf & ((cr << 1) | prev_cr);
 prev_cr = cr >> 7;
 println!("crlf_bit={}, carry={prev_cr}", crlf.trailing_zeros());
 // crlf_bit=7, carry=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `byte_lane_mask_u64` قناع 8-بت خاليًا من الاستلاف لكل من `\r` و`\n` داخل كلمة 8 بايت واحدة.
-2. تُزيح `(cr << 1) | prev_cr` مواضع `\r` خطوةً واحدة ليتقاطع مع `lf` فيُضيء البت 7 (موضع `\n`).
-3. يحفظ `prev_cr = cr >> 7` حالة البت 7 للكتلة التالية فيطبع `crlf_bit=7, carry=0`.
+تُنتج `byte_lane_mask_u64` قناعَين خاليَين من الاستلاف لـ `\r` و`\n` داخل كلمة 8 بايت واحدة، فتُزيح `(cr << 1) | prev_cr` مواضع `\r` خانةً واحدة لتتقاطع مع `lf` عند البت 7، فيما يُرحّل `prev_cr = cr >> 7` حالة البت الأخير إلى الكتلة التالية بلا أي تفرّع.
 
 ### ب. المرحلة 2: القفز إلى البتات المضاءة واستخراج شرائح صفرية النسخ
 
@@ -89,10 +87,7 @@ println!("http_lines={}", lines.len());
 // http_lines=2
 ```
 
-**شرح خطوةً بخطوة:**
-1. نستخرج موضع `\n` التالي عبر `trailing_zeros()` ثم نُطفئ أدنى بت مضاء بتعليمة واحدة (`crlf_mask &= crlf_mask - 1`).
-2. ندفع شريحة `&hdrs[start..lf_pos - 1]` (مستبعدين `\r\n`) بصفر نسخ ونحدّث `start = lf_pos + 1`.
-3. نتحقق من استخراج السطرين كاملين فيطبع `http_lines=2`. *(تجد النسخة متعددة الكتل `crlf_positions` في الملحق).*
+تقفز `trailing_zeros()` مباشرةً إلى موضع `\n` التالي وتمسحه `crlf_mask &= crlf_mask - 1` بتعليمة واحدة (`blsr`)، فتدفع `&hdrs[start..lf_pos - 1]` كل سطر بصفر نسخ دون تفحّص البايتات البينية *(وتجد النسخة متعددة الكتل `crlf_positions` في الملحق)*.
 
 - **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` و **`scan_simd`** (64 بايت `AVX2`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `delim_pair_mask_u64` و `prefix_or_u8` و `count_structural_commas` و `comment_span_mask_u64` و `validate_http_token_2lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
@@ -203,10 +198,7 @@ fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحمّل 32 بايت عبر `_mm256_loadu_si256` ونستخرج النصف السفلي (`v & 0x0F`) والعلوي (`(v >> 4) & 0x0F`).
-2. نبحث في `lo_t` و`hi_t` بتعليمتَي `_mm256_shuffle_epi8` ثم نقاطعهما بـ `AND`؛ أي بايت غير صفري يعني تطابقًا هيكليًا.
-3. نضغط النتيجة بـ `_mm256_movemask_epi8` مع تحويل `as u32` ثم نعكسها بـ `!` لنحصل على قناع 32-بت للرموز الهيكلية.
+يستخرج القناع `0x0F` النصفَين السفلي والعلوي لكل بايت من الـ 32 بايت، وتُقاطِع `_mm256_shuffle_epi8` نتيجتَي `lo_t` و`hi_t` بـ `AND` بحيث يبقى أي بايت هيكلي غير صفري؛ ثم يضغط `_mm256_movemask_epi8` مع التحويل الآمن `as u32` والعكس `!` النتيجةَ في قناع 32-بت واحد.
 
 للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
@@ -226,9 +218,7 @@ println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 // struct_mask=0xc000000180008001
 ```
 
-**شرح خطوةً بخطوة:**
-1. تمرّ `classify_struct_64_portable` على البايتات الـ 64 وتُضيء البت `i` لكل رمز هيكلي عبر `u64::from(hit) << i`.
-2. ينتج القناع `0xc000000180008001` المطابق للبتات `0` و`15` و`31` و`32` و`62` و`63`، ونستخدمه كمرجع لاختبار تطابق نوى `AVX2` و`NEON`.
+تُضيء `classify_struct_64_portable` البت `i` لكل رمز هيكلي عبر `u64::from(hit) << i` فتنتج القناع المرجعي `0xc000000180008001` للبتات `0` و`15` و`31` و`32` و`62` و`63`؛ وهو المعيار الذي نختبر عليه تطابق نوى `AVX2` و`NEON`.
 
 ## 2. قناع التهريب بلا تفرّع عبر حدود 64 بايت (`compute_escaped_mask_u64`)
 
@@ -246,26 +236,25 @@ println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 
 ```rust
 #![forbid(unsafe_code)]
+
 fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
     let even = 0x5555_5555_5555_5555;
     let odd = 0xAAAA_AAAA_AAAA_AAAA;
     let prev = *prev_escaped;
     let bs = bs_mask & !prev;
     let starts = bs & !(bs << 1);
-    let even_c = bs.wrapping_add(starts & even);
-    let (odd_c, odd_ovf) = bs.overflowing_add(starts & odd);
-    *prev_escaped = u64::from(odd_ovf);
-    (((even_c ^ bs) & odd) | ((odd_c ^ bs) & even)) | prev
+    let even_carry = bs.wrapping_add(starts & even);
+    let (odd_carry, odd_overflow) = bs.overflowing_add(starts & odd);
+    *prev_escaped = u64::from(odd_overflow);
+    (((even_carry ^ bs) & odd) | ((odd_carry ^ bs) & even)) | prev
 }
+
 let mut carry = 0u64;
 let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry); // 3 شرطات `\\\` عند الحد 64
 assert_eq!((carry, compute_escaped_mask_u64(1, &mut carry)), (1, 0b1));
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحوّل أي `prev_escaped` مرحَّل إلى تحييد للبت 0 (`bs_mask & !prev`) ثم نعزل بدايات سلاسل `\` بـ `bs & !(bs << 1)`.
-2. نجمع البدايات الزوجية والفردية مع `bs` لنستخلص البايتات المُهرَّبة عبر `even_c ^ bs` و`odd_c ^ bs` مع حفظ `odd_ovf` للكتلة التالية.
-3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry = 1` وتُهرّب البت 0 في الكتلة التالية (`0b1`).
+يُحيّد `bs_mask & !prev` البت 0 إن كان مُهرَّبًا من الكتلة السابقة، ويُطلق الجمع مع البدايات الزوجية والفردية انتشار الحمل ليضيء البايت التالي لكل سلسلة فردية الطول فقط، بينما يرحّل `odd_overflow` حالة ثلاث شرطات عند `61..=63` إلى البت 0 من الكتلة التالية (`0b1`).
 
 ## 3. قناع النصوص: الضرب بلا حمل (`PCLMULQDQ` / `PMULL`) مقابل `prefix_xor_u64`
 
@@ -307,10 +296,7 @@ println!("string_mask={mask:#018x}, carry={carry:#x}");
 // string_mask=0xf00000000000003c, carry=0xffffffffffffffff
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `prefix_xor_u64` التراكم بـ `XOR` عبر 6 إزاحات متضاعفة بصفر `unsafe` على أي معمارية.
-2. نطبّق `^ prev` لقلب الحالة إذا بدأت الكتلة ونحن أصلًا داخل نص، ثم نستخرج الترحيل `carry` من البت 63 بإزاحة حسابية موقّعة.
-3. لأن البت 60 فتح نصًا لم يُغلق بعد، يصبح `carry = 0xffffffffffffffff` لقلب الكتلة التالية بالكامل.
+تُراكم الإزاحات المتضاعفة الست (`1..=32`) عملية `XOR` عبر 64 بتًا بصفر `unsafe`، ويقلب `^ prev` الكتلة إذا بدأت داخل نص مفتوح؛ ولأن البت 60 فتح نصًا لم يُغلَق بعد، تنسخ الإزاحة الحسابية `((mask as i64) >> 63) as u64` البت 63 إلى `0xffffffffffffffff` لقلب الكتلة التالية بالكامل.
 
 وعند توفر العتاد (تعليمة PCLMULQDQ على `x86_64` أو تعليمة PMULL على `aarch64`) تُستبدل `prefix_xor_u64` بنواة `#[target_feature]` آمنة من سطر واحد داخل البوابة المرفوعة (راجع [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
@@ -331,9 +317,7 @@ fn prefix_xor_pmull(mask: u64) -> u64 {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. على `x86_64` تضرب `_mm_clmulepi64_si128` القناع في القيمة `-1` (جميع البتات `1`) بلا حمل فتنتج `prefix_xor` كاملًا في تعليمة واحدة.
-2. على `aarch64` تنفّذ `vmull_p64(mask, !0u64)` العملية نفسها في سجل `NEON` ثم تقتطع أدنى 64 بتًا.
+يختزل الضرب بلا حمل في `GF(2)` الإزاحات الست إلى تعليمة عتادية واحدة: ضرب `mask` في `-1` (`!0u64`) عبر `_mm_clmulepi64_si128` على `x86_64` أو `vmull_p64` على `aarch64` يملأ المسافات بين أزواج الاقتباسات فورًا.
 
 ## 4. تطبيق خط الأنابيب نفسه في `gigatoken` و `simdxml`
 
@@ -347,6 +331,7 @@ fn prefix_xor_pmull(mask: u64) -> u64 {
 
 ```rust
 #![forbid(unsafe_code)]
+
 let input = "مرحبا 2026!".as_bytes();
 let mut cont = 0u64;
 let mut word = 0u64;
@@ -354,19 +339,17 @@ for (i, &b) in input.iter().enumerate() {
     cont |= u64::from((b as i8) < -64) << i;
     word |= u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i;
 }
-let mut bnd = ((word ^ (word << 1)) & !cont & ((1u64 << input.len()) - 1)) | 1;
+let valid = (1u64 << input.len()) - 1;
+let mut boundaries = ((word ^ (word << 1)) & !cont & valid) | 1;
 let mut cuts = Vec::new();
-while bnd != 0 {
-    cuts.push(bnd.trailing_zeros() as usize);
-    bnd &= bnd - 1;
+while boundaries != 0 {
+    cuts.push(boundaries.trailing_zeros() as usize);
+    boundaries &= boundaries - 1;
 }
 assert_eq!(cuts, vec![0, 10]); // "مرحبا" (10B) ثم " 2026!" بلا تمزيق UTF-8
 ```
 
-**شرح خطوةً بخطوة:**
-1. يبني الشرط `(b as i8) < -64` قناع `cont` (الذي يُحسب بـ `_mm256_cmpgt_epi8(neg64, v)` في `AVX2`) لتمييز كل بايتات الاستمرار.
-2. يكشف `word ^ (word << 1)` نقاط الانتقال بين الحروف وغير الحروف، ويحجب `& !cont` أي قطع داخل محرف متعدد البايتات.
-3. نجمع مواضع القطع عبر `trailing_zeros()` فتظهر `[0, 10]` بالضبط بين `"مرحبا"` (10 بايت) و`" 2026!"`.
+يميّز الشرط `(b as i8) < -64` (المكافئ لـ `_mm256_cmpgt_epi8(neg64, v)` في `AVX2`) جميع بايتات استمرار UTF-8، فيحجب `& !cont` أي قطع يلتقطه `word ^ (word << 1)` داخل محرف متعدد البايتات، وتُخرج `trailing_zeros()` مواضع القطع `[0, 10]` بدقة بين `"مرحبا"` و`" 2026!"`.
 
 ### ب. معمارية `simdxml` (أقنعة الوسوم ومقاطع البيانات الحرفية `CDATA` على شريط مسطّح)
 
@@ -391,10 +374,7 @@ println!("cdata_end_bit={}", end_mask.trailing_zeros());
 // cdata_end_bit=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُزيح `cdata_end_mask` قناع `]` خانةً وخانتين وتُدخل أعلى بتّين مُرحَّلين من الكتلة السابقة (`prev_hi2`).
-2. يُضيء التقاطع `gt & rb1 & rb2` موضع `>` المسبوق مباشرةً بـ `]]` ثم يحفظ `rbracket >> 62` للكتلة التالية.
-3. ينجح الاختبار عبر حدّ 64 بايت بالضبط (`]]` في نهاية الكتلة 0 و`>` عند البت 0 في الكتلة 1) فيطبع `cdata_end_bit=0`.
+تُدخل الإزاحتان `rb1` و`rb2` آخر بتّين مُرحَّلين من الكتلة السابقة (`prev_hi2`) ليضيء التقاطع `gt & rb1 & rb2` موضع `>` المسبوق بـ `]]` حتى عبر حدّ 64 بايت (`]]` عند `62..=63` و`>` عند البت 0 في الكتلة التالية)، ثم يحفظ `rbracket >> 62` الترحيل للكتلة اللاحقة.
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
@@ -452,22 +432,22 @@ struct SpanEntry<K> {
     pos: usize,
     len: usize,
 }
-fn slice<'a, K>(e: &SpanEntry<K>, s: &'a [u8]) -> &'a [u8] {
-    &s[e.pos..e.pos + e.len]
+
+fn slice<'a, K>(entry: &SpanEntry<K>, input: &'a [u8]) -> &'a [u8] {
+    &input[entry.pos..entry.pos + entry.len]
 }
-fn scan_into(out: &mut Vec<SpanEntry<u8>>, n: usize) {
+
+fn scan_into(out: &mut Vec<SpanEntry<u8>>, len: usize) {
     out.clear();
-    out.push(SpanEntry { _kind: 1, pos: 0, len: n });
+    out.push(SpanEntry { _kind: 1, pos: 0, len });
 }
+
 let mut out = Vec::with_capacity(4);
 scan_into(&mut out, 3);
 assert_eq!(slice(&out[0], b"abcde"), b"abc");
 ```
 
-**شرح خطوةً بخطوة:**
-1. يخلو `SpanEntry<K>` من أي عمر `'a`، وتستعيد الدالة الحرة `slice<'a, K>(e: &SpanEntry<K>, s: &'a [u8])` الشريحة الأصلية عند الطلب بزمن `O(1)`.
-2. تستدعي `scan_into` الدالة `out.clear()` لتصفير الطول مع إبقاء سعة المخزن المحجوزة دون إعادة تخصيص.
-3. بإعادة تمرير المخزن نفسه عبر إطارات محلية قصيرة العمر، تتجنّب `scan_into` أي تخصيص كومة إضافي مع بقاء التنفيذ خاليًا من `unsafe`.
+لأن `SpanEntry<K>` يخلو تمامًا من أي معامل عمر `'a`، لا يفرض `&mut Vec<SpanEntry<u8>>` أي قيد تباين على الإطارات المحلية؛ فتُفرّغ `scan_into` الطول بـ `out.clear()` مع الاحتفاظ بالسعة المحجوزة بصفر تخصيصات وبلا `unsafe`، وتستعيد `slice` الشريحة الأصلية عند الطلب بزمن `O(1)`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -506,26 +486,28 @@ println!("first={first}, next={}", m.trailing_zeros());
 
 ```rust
 #![forbid(unsafe_code)]
-fn byte_lane_mask(w: u64, target: u8) -> u8 {
-    const M7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let x = w ^ (0x0101_0101_0101_0101 * u64::from(target));
-    let z = !(((x & M7F) + M7F) | x | M7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+
+fn byte_lane_mask(word: u64, target: u8) -> u8 {
+    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let diff = word ^ (0x0101_0101_0101_0101 * u64::from(target));
+    let zero_lanes = !(((diff & MASK_7F) + MASK_7F) | diff | MASK_7F);
+    (zero_lanes.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
+
 fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
-    let w = u64::from_le_bytes(chunk);
-    let colons = byte_lane_mask(w, b':');
-    let crs = byte_lane_mask(w, b'\r');
-    let valid = colons & if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
+    let word = u64::from_le_bytes(chunk);
+    let colons = byte_lane_mask(word, b':');
+    let crs = byte_lane_mask(word, b'\r');
+    let before_cr = if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
+    let valid = colons & before_cr;
     (valid != 0).then_some(valid.trailing_zeros() as usize)
 }
+
 assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
 assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحسب `byte_lane_mask` قناع مواضع `:` و`\r` في كلمة `u64` واحدة بـ `SWAR` دون حلقات أو `unsafe`.
-2. يعزل `(crs & crs.wrapping_neg()) - 1` جميع المواضع التي تسبق أول `\r`، فتلتقط `trailing_zeros()` أول `:` صالح (`Some(4)`) أو `None` إن سبقه `\r`.
+يُنتج `crs & crs.wrapping_neg()` أدنى بتّ مضاء لـ `\r`، وطرح `1` منه يضيء جميع البتات التي تسبقه فقط؛ فتُعيد `trailing_zeros()` أول `:` قبل `\r` (`Some(4)`) أو `None` إذا ظهر `\r` أولًا، بصفر حلقات أو `unsafe`.
 
 </details>
 
@@ -540,8 +522,14 @@ pub fn crlf_positions(input: &[u8]) -> Vec<usize> {
     let mut ends = Vec::new();
     let mut prev_cr = 0u8;
     for (idx, chunk) in input.chunks(8).enumerate() {
-        let cr = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\r') << i));
-        let lf = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\n') << i));
+        let cr = chunk
+            .iter()
+            .enumerate()
+            .fold(0u8, |mask, (i, &b)| mask | (u8::from(b == b'\r') << i));
+        let lf = chunk
+            .iter()
+            .enumerate()
+            .fold(0u8, |mask, (i, &b)| mask | (u8::from(b == b'\n') << i));
         let mut crlf = lf & ((cr << 1) | prev_cr);
         prev_cr = cr >> 7;
         while crlf != 0 {
@@ -553,9 +541,7 @@ pub fn crlf_positions(input: &[u8]) -> Vec<usize> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يلتقط `lf & ((cr << 1) | prev_cr)` تسلسل `\r\n` داخل كل كتلة 8 بايت وعبر حدود الكتل.
-2. تقفز `trailing_zeros()` مع `crlf &= crlf - 1` إلى مواضع نهاية كل سطر (الماسح الإنتاجي الكامل في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`).
+يلتقط `lf & ((cr << 1) | prev_cr)` تسلسل `\r\n` داخل كل كتلة 8 بايت وعبر حدود الكتل، وتقفز `trailing_zeros()` مع `crlf &= crlf - 1` إلى مواضع نهاية كل سطر (الماسح الإنتاجي الكامل في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`).
 
 ### عزل `unsafe` في `simd_ops` وحماية الماسحات الأربعة بـ `#[forbid(unsafe_code)]`
 
@@ -577,9 +563,7 @@ fn scanner_runs_under_forbid_unsafe() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعمل دالة الاختبار بالكامل تحت `#[forbid(unsafe_code)]` وتستدعي `scan_simd` من حزمة [`level-08-performance`](../examples/level-08-performance/src/simd_ops.rs).
-2. تحصر `simd_ops.rs` جميع كتل `unsafe` داخل `load_u8x64` وواجهات تغليف `simd_ops::kernels` المربوطة برموز القدرات الملموسة، ويستدعيها `dispatch_simd!` و `dispatch_simd_clmul!` مباشرةً دون أي مؤشر `unsafe fn`.
+تعمل دالة الاختبار بالكامل تحت `#![forbid(unsafe_code)]` لأن [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) تحصر جميع كتل `unsafe` داخل `load_u8x64` ومغلّفات `simd_ops::kernels` المربوطة برموز القدرات الملموسة، فيستدعيها `dispatch_simd!` و`dispatch_simd_clmul!` مباشرةً دون أي مؤشر `unsafe fn`.
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
@@ -595,25 +579,32 @@ fn scanner_runs_under_forbid_unsafe() {
 
 ```rust
 #![forbid(unsafe_code)]
+
 const B1H: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 128, 128, 128, 128, 33, 1, 21, 73];
-const B1L: [u8; 16] = [231,163,131,131,139,203,203,203,203,203,203,203,203,219,203,203];
+const B1L: [u8; 16] = [
+    231, 163, 131, 131, 139, 203, 203, 203, 203, 203, 203, 203, 203, 219, 203, 203,
+];
 const B2H: [u8; 16] = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1];
+
 fn validate_utf8_3lut(input: &[u8]) -> bool {
-    let mut p = [0u8; 3];
+    let mut prev = [0u8; 3];
     let mut err = 0u8;
-    for &c in input {
-        let must23 = u8::from(p[1] >= 0xE0 || p[2] >= 0xF0) << 7;
-        err |= (B1H[p[0] as usize >> 4] & B1L[p[0] as usize & 15] & B2H[c as usize >> 4]) ^ must23;
-        p = [c, p[0], p[1]];
+    for &byte in input {
+        let must23 = u8::from(prev[1] >= 0xE0 || prev[2] >= 0xF0) << 7;
+        let lookup = B1H[prev[0] as usize >> 4]
+            & B1L[prev[0] as usize & 15]
+            & B2H[byte as usize >> 4];
+        err |= lookup ^ must23;
+        prev = [byte, prev[0], prev[1]];
     }
-    err == 0 && p[0] < 0xC0 && p[1] < 0xE0 && p[2] < 0xF0
+    err == 0 && prev[0] < 0xC0 && prev[1] < 0xE0 && prev[2] < 0xF0
 }
-assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()) && !validate_utf8_3lut(&[0xC0, 0x80]));
+
+assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
+assert!(!validate_utf8_3lut(&[0xC0, 0x80]));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تصنّف الجداول الثلاثة (`B1H` و`B1L` و`B2H`) فئات الخطأ الثمانية (`O2`/`O3`/`O4B` و`SUR` و`BIG` و`TS`/`TL`/`TC`) وتقارن تقاطعها عبر `XOR` مع `must23`.
-2. يكشف الشرط النهائي `err == 0 && p[0] < 0xC0 && p[1] < 0xE0 && p[2] < 0xF0` أي رمز مبتور عند نهاية الدفق فيقبل النص الصالح ويرفض الترميزات المفرطة والبدائل.
+تصنّف الجداول الثلاثة (`B1H` و`B1L` و`B2H`) فئات الخطأ الثمانية (`O2`/`O3`/`O4B` و`SUR` و`BIG` و`TS`/`TL`/`TC`) وتقارن تقاطعها عبر `XOR` مع `must23`، ثم يكشف الفحص النهائي (`prev[0] < 0xC0 && prev[1] < 0xE0 && prev[2] < 0xF0`) أي تسلسل مبتور عند نهاية الدفق.
 
 - **تسليم الذيل المشترك (`Utf8State::finish_from_tail`):** بدل تكرار شيفرة نهاية الكتلة بين `AVX2` و `NEON`، يستدعي المساران دالة واحدة `Utf8State::finish_from_tail(chunks.last().map(|c| c.as_slice()), remainder)` تنسخ آخر 3 بايتات من آخر كتلة 64 بايت إلى `prev3`/`prev2`/`prev1` (لإكمال أي رمز مقسوم عبر الحد 64) ثم تفحص الباقي عبر `check_block_portable`.
 - **المسار المحمول السريع بـ SWAR (8 بايت لكل كلمة `u64`):** بدل فحص ASCII بايتًا فبايت، تقسّم `Utf8State::check_block_portable` الكتلة عبر `block.as_chunks::<8>()` وتختبر 8 بايتات دفعةً واحدة بالقناع `0x8080_8080_8080_8080` قبل فحص الذيل الأقصر من 8 بايت:
@@ -631,9 +622,7 @@ println!("swar_ascii_ok");
 // swar_ascii_ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تقسّم `as_chunks::<8>()` الشريحة إلى كلمات 8 بايت وذيل قصير، ويختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة.
-2. يفحص الذيل كل بايت متبقٍ بشرط `b < 0x80`، فتنجح الجملة الإنجليزية وتُرفض الشريحة التي تحتوي على محارف عربية متعددة البايتات.
+يختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة فوق `as_chunks::<8>()` قبل فحص الذيل القصير بشرط `b < 0x80`، فتُقبَل ترويسة ASCII وتُرفَض الشريحة التي تحوي محارف عربية متعددة البايتات.
 
 تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلّفات النوى المربوطة برموز القدرات (`simd_ops::kernels`) وبدائية `load_u8x64` المطبّعة دون أي بوابات `unsafe fn`، فتُجمَّع جميعها تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 

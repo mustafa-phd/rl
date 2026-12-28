@@ -13,26 +13,25 @@
 ```rust
 #[derive(Copy, Clone)]
 struct StackLabel([u8; 16], usize);
+
 impl StackLabel {
-    fn from_trunc(s: &str) -> Self {
-        let mut b = [0u8; 16];
-        let n = s.floor_char_boundary(s.len().min(16));
-        b[..n].copy_from_slice(&s.as_bytes()[..n]);
-        Self(b, n)
+    fn from_trunc(text: &str) -> Self {
+        let mut buf = [0u8; 16];
+        let len = text.floor_char_boundary(text.len().min(16));
+        buf[..len].copy_from_slice(&text.as_bytes()[..len]);
+        Self(buf, len)
     }
 }
+
 fn main() {
-    let lbl = StackLabel::from_trunc("alg:none_attack");
-    let s = std::str::from_utf8(&lbl.0[..lbl.1]).unwrap();
-    println!("label={s}");
+    let label = StackLabel::from_trunc("alg:none_attack");
+    let text = std::str::from_utf8(&label.0[..label.1]).unwrap();
+    println!("label={text}");
     // label=alg:none_attack
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يحجز `StackLabel` مصفوفة ثابتة `[u8; 16]` على المكدس بصفر تخصيص على الكومة ويطبّق `Copy`.
-2. يبتر `floor_char_boundary` أي نص طويل عند حدّ `UTF-8` صالح قبل نسخه إلى المصفوفة.
-3. تقرأ `std::str::from_utf8(&lbl.0[..lbl.1])` شريحة صالحة للطباعة أو التسجيل دون أي استنساخ إضافي.
+يحفظ `StackLabel` النص داخل مصفوفة ثابتة `[u8; 16]` على المكدس بصفر تخصيص على الكومة، ويضمن `floor_char_boundary` البتر عند حدّ `UTF-8` صالح دائمًا فتنجح `std::str::from_utf8` دون ذعر أو استنساخ.
 
 ---
 
@@ -97,9 +96,7 @@ println!("distinct={} left={left} right={right}", left != right);
 // distinct=true left=2:k1|1:s right=1:k|2:1s
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تسبق `frame_audit_pair` كل حقل بطوله الصريح (`2:k1|1:s` مقابل `1:k|2:1s`) فيستحيل تصادم الحقول المتجاورة.
-2. في البروتوكولات الثنائية (رموز أمنية مستقلة عن المنصة (`PASETO`) ومفاتيح API)، يعمّم `PAE` الفكرة بترميز عدد الحقول وطول كل شريحة بايتات؛ وفي الإنتاج استعمل `token_primitives::pae_encode` مع `subtle::ConstantTimeEq`.
+سبق كل حقل بطوله الصريح (`2:k1|1:s` مقابل `1:k|2:1s`) يلغي أي تصادم حدود بين الحقول المتجاورة؛ وفي البروتوكولات الثنائية (رموز أمنية مستقلة عن المنصة (`PASETO`) ومفاتيح API) يعمّم `PAE` المبدأ نفسه، لذا استعمل في الإنتاج `token_primitives::pae_encode` مع `subtle::ConstantTimeEq`.
 
 - **تدوير المفاتيح وإلغاء `jti` (`5.3`):** اعتمد إثبات الترويسة أحادي التحليل **`ValidatedJwtHeader`** (`SafeJwtHeader::eddsa()`), وبوابة فحص مسبقة (`Pre-Lookup Gate`), ولقطة بلا أقفال عبر `tokio::sync::watch`, وتحديث `Single-Flight` آمن للإلغاء (`Cancel-Safety`)، واحتفظ بقيد إلغاء `jti` حتى `exp + leeway` (`leeway <= 30s`).
 - **تحصين القوالب والملفات والجلسات (`5.4`):** أضف ترويسات `Content-Security-Policy` و`X-Content-Type-Options: nosniff`، واضبط `DefaultBodyLimit` في `Axum` مع مهلتَين لكل جلسة (خمول ومطلقة).
@@ -127,10 +124,7 @@ println!("admit={admit} overlap={overlap}");
 // admit=true overlap=true
 ```
 
-**ما يحدث خطوة خطوة:**
-1. تفحص `can_admit` بقاء عدد السجلات النشطة دون `max_entries` قبل قبول مفتاح جديد، ما يمنع استنزاف الذاكرة (`Memory DoS`) حتى قبل استدعاء التقليم الدوري للمفاتيح المنتهية.
-2. تتحقق `in_rotation_window` من وجودنا داخل فترة التداخل (`new_start <= now < old_exp`) حيث يعمل المفتاح القديم والجديد معًا دون انقطاع للعملاء.
-3. يثبت التشغيل قبول الإصدار ضمن السقف واستمرار نافذة التدوير (`admit=true overlap=true`).
+الجمع بين `can_admit` (قبل أي إدراج لمنع `Memory DoS`) و`in_rotation_window` (`new_start <= now < old_exp`) يضمن استمرارية التدوير دون انقطاع العملاء ودون السماح بتضخم المخزن.
 
 ### خطأ قريب (Near-Miss): تجاهل سقف المخزن (`Memory DoS`)
 
@@ -181,31 +175,33 @@ println!("same={}", pae(&[b"ab", b"c"]) == pae(&[b"a", b"bc"]));
 
 ## تحدي
 
-اكتب دالة `try_insert_bounded(keys: &mut Vec<&'static str>, cap: usize, id: &'static str) -> Result<(), &'static str>` ترفض الإدراج بخطأ `"cap"` عند بلوغ السقف `cap`.
+اكتب دالة `try_insert_bounded(keys: &mut Vec<&'static str>, capacity: usize, key_id: &'static str) -> Result<(), &'static str>` ترفض الإدراج بخطأ `"capacity exceeded"` عند بلوغ السقف `capacity`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 fn try_insert_bounded(
     keys: &mut Vec<&'static str>,
-    cap: usize,
-    id: &'static str,
+    capacity: usize,
+    key_id: &'static str,
 ) -> Result<(), &'static str> {
-    if keys.len() >= cap {
-        return Err("cap");
+    if keys.len() >= capacity {
+        return Err("capacity exceeded");
     }
-    keys.push(id);
+    keys.push(key_id);
     Ok(())
 }
-let mut k = vec!["k1"];
-assert_eq!(try_insert_bounded(&mut k, 1, "k2"), Err("cap"));
+
+let mut keys = vec!["k1"];
+assert_eq!(
+    try_insert_bounded(&mut keys, 1, "k2"),
+    Err("capacity exceeded")
+);
 println!("bounded ok");
 // bounded ok
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `try_insert_bounded` بلوغ المتجه السقف `cap` فتعيد `Err("cap")` فورًا قبل أي تخصيص إضافي.
-2. نختبرها على متجه ممتلئ (`cap = 1`) فنؤكد رفض الإدراج الزائد وطباعة `bounded ok`.
+فحص `keys.len() >= capacity` قبل `keys.push` يفرض سقف الذاكرة حتميًا ويرفض أي إدراج زائد بخطأ صريح `"capacity exceeded"` دون تخصيص إضافي.
 
 </details>
 

@@ -27,10 +27,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تثبّت السمة `#[repr(C)]` ترتيب حقلَي `status` و`tag_ptr` وفق تخطيط C باستخدام أنواع `std::ffi` المحمولة (`c_int` و`c_char`).
-2. ننهي البايتات صراحةً ببايت الصفر `\0` ثم نلفّ المؤشّر عبر `CStr::from_ptr` داخل `unsafe` موثّق.
-3. يحوّل `.to_str()` النص إلى `&str` صالح وتُطبع النتيجة `status=0, text=rust-ffi`؛ والآن نفصّل كل لبنة من لبنات الواجهة الثنائية (`ABI`) على حدة.
+تثبّت السمة `#[repr(C)]` موضعَي `status` و`tag_ptr` وفق تخطيط C بنوعَي `c_int` و`c_char` المحمولَين، ويضمن البايت الصفري `\0` أن `CStr::from_ptr` لا تتجاوز نهاية النص قبل فحص `UTF-8` عبر `.to_str()`. الآن نفصّل كل لبنة من لبنات الواجهة الثنائية (`ABI`).
 
 ---
 
@@ -87,9 +84,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُبلّغ توجيهات `cargo::rerun-if-changed` أداة Cargo بألّا تعيد ترجمة ملف C إلا عند تعديل `csrc/ffi_demo.c` أو الترويسة `csrc/ffi_demo.h`.
-2. يترجم `cc::Build` الملف مع تحويل التحذيرات إلى أخطاء (`warnings_into_errors(true)`) ويربط المكتبة الثابتة `ffi_demo` تلقائيًا بحزمة Rust.
+تمنع توجيهات `cargo::rerun-if-changed` إعادة ترجمة C دون تعديل، ويضمن `warnings_into_errors(true)` عدم تسرب تحذيرات C صامتة إلى المكتبة الساكنة `ffi_demo` المربوطة بـ Rust.
 
 **لماذا `#[repr(C)]` إلزامي هنا؟** قارن حجم وإزاحات نفس الحقول الثلاثة (`u8`، `u32`، `u16`) بين `#[repr(C)]` وتخطيط Rust الافتراضي (`#[repr(Rust)]`):
 
@@ -110,9 +105,7 @@ println!(
 // tag=7 | repr(C)=12B (len@4, flags@8)
 ```
 
-**شرح خطوةً بخطوة:**
-1. يُلزم `#[repr(C)]` المترجم بالحفاظ على ترتيب الحقول `tag` ثم `length` ثم `flags` مع حشو المحاذاة المطابق لـ C.
-2. يُظهر `size_of` و `offset_of!` أن الحجم الكلي هو 12 بايتًا مع إزاحة `length` عند 4 و `flags` عند 8.
+يفرض `#[repr(C)]` الترتيب الحرفي للحقول مع حشو المحاذاة القياسي، فتبلغ المساحة الكلية 12 بايتًا (`length` عند 4 و`flags` عند 8) مطابقةً تمامًا لـ `sizeof` و`offsetof` في C.
 
 وبالمقابل، انظر كيف يعيد التخطيط الافتراضي **`#[repr(Rust)]`** ترتيب الحقول لتقليص الحشو إلى **8 بايتات** فقط:
 
@@ -127,10 +120,9 @@ println!("repr(Rust)={}B", size_of::<RustFrameHeader>());
 // repr(Rust)=8B
 ```
 
-**شرح خطوةً بخطوة:**
-1. في `CFrameHeader` (`#[repr(C)]`) يحافظ المترجم على الترتيب الحرفي: `tag` عند `0` (+ 3 بايتات حشو) ثم `length` عند `4` ثم `flags` عند `8` (+ 2 بايت حشو نهائي) = **12 بايتًا** تطابق `c_frame_header_size()` في C.
-2. في `RustFrameHeader` يعيد Rust ترتيب الحقول (`length` ثم `flags` ثم `tag`) ليقلّص الحجم إلى **8 بايتات** — تمرير هذا الهيكل أو أي نوع Rust غير مضمون التخطيط (`String`، `Vec`، `Result`، أو `struct` عادي) عبر `extern "C" fn` يفسد الذاكرة فورًا، ولذلك يقتصر التوقيع المصدَّر على الأوليّات والمؤشرات الخام و`Option<extern "C" fn(...)>` والأنواع الموسومة بـ `#[repr(C)]` أو `#[repr(transparent)]`.
-3. في [`src/c_bridge.rs`](../examples/level-07-unsafe-miri/src/c_bridge.rs) نعلن دوال `ffi_demo.c` داخل `unsafe extern "C"` ونثبت تطابق الحجم والإزاحات مع مترجم C الحقيقي عبر `c_frame_header_size` و`c_frame_header_offset_length`.
+بالمقابل، يعيد تخطيط Rust الافتراضي ترتيب الحقول لتقليص الحشو إلى 8 بايتات؛ لذلك يفسد تمرير أي هيكل غير موسوم بـ `#[repr(C)]` أو `#[repr(transparent)]` (أو أنواع مثل `String`/`Vec`/`Result`) الذاكرة عبر `extern "C" fn` فورًا.
+
+في [`src/c_bridge.rs`](../examples/level-07-unsafe-miri/src/c_bridge.rs) نعلن دوال `ffi_demo.c` داخل `unsafe extern "C"` ونثبت تطابق الحجم والإزاحات مع مترجم C الحقيقي عبر `c_frame_header_size` و`c_frame_header_offset_length`.
 
 ---
 
@@ -151,10 +143,7 @@ println!("len={}", borrowed.to_bytes().len());
 // len=7
 ```
 
-**شرح خطوةً بخطوة:**
-1. يبني `CString::new("node-v7")` نص C مملوكًا يلحق البايت `\0` تلقائيًا ويرفض أي `\0` داخلي.
-2. تقرأ `CStr::from_ptr(owned.as_ptr())` النص كشريحة مستعارة داخل `unsafe` مع ضمان بقاء `owned` حيًا.
-3. تُعيد `borrowed.to_bytes()` البايتات دون `\0` فيطبع `len=7`.
+يرفض `CString::new` أي بايت `\0` داخلي ويُلحق البايت الصفري في النهاية، بينما يضمن ربط `owned` بمتغيّر محلي بقاء الذاكرة حيّة طوال قراءة `CStr::from_ptr(owned.as_ptr())`.
 
 وعند استيراد دالة من مكتبة C القياسية (`libc::abs`) في **Rust 2024** نكتبها داخل كتلة **`unsafe extern "C"`** لتوثيق صحة توقيع الـ ABI صراحةً (وتبقى `abs` دالة `unsafe` لأن `abs(c_int::MIN)` يسبّب فيضانًا موقّعًا):
 
@@ -173,10 +162,7 @@ println!("abs={positive}");
 // abs=7
 ```
 
-**شرح خطوةً بخطوة:**
-1. نُعلن دالة `abs` داخل `unsafe extern "C"` بنوع `c_int` المحمول من `std::ffi`.
-2. نُثبت في تعليق `// SAFETY:` أن `-7 != c_int::MIN` قبل استدعائها داخل `unsafe`.
-3. تعود النتيجة `7` دون أي تحويل نوع يدوي خطِر.
+يُلزمك Rust 2024 بكتلة `unsafe extern "C"` لتوثيق تطابق توقيع الـ ABI، ويُبقي استدعاء `abs` داخل `unsafe` لأن تمرير `c_int::MIN` يسبّب فيضانًا موقّعًا غير معرّف في C.
 
 ## مثال عملي: حدود C FFI محمية بفحص `null` والمحاذاة و`catch_unwind`
 
@@ -206,10 +192,7 @@ pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونستخدم أنواع C المحمولة (`*const c_char` و`c_int`) مع عقد `/// # Safety` وتعليق `// SAFETY:` الصريحَين.
-2. نفحص `if ptr.is_null()` أولًا لنعيد `-1` فورًا قبل لمس الذاكرة، ثم نغلّف القراءة والحساب داخل `catch_unwind` لتحويل أي `panic!` محتمل إلى `-2`.
-3. نقرأ البايتات عبر `CStr::from_ptr(ptr).to_bytes()` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**) عبر `is_ascii_digit()`، ثم نُعيد العدد بوصفه `c_int` إلى المستدعي.
+فحص `ptr.is_null()` يوقف المؤشّرات الفارغة قبل لمس الذاكرة (`-1`)، ويحتجز `catch_unwind` أي ذعر ليحوّله إلى `-2` بدل عبوره حدّ `extern "C"` وإجهاض العملية، بينما تحفظ `#[unsafe(no_mangle)]` اسم الرمز الثنائي.
 
 ### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
@@ -218,48 +201,44 @@ pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
 **التشبيه:** تخيّل حدود C كـ **بوابة مطار** ودالة ردّ النداء كـ **قاعة داخلية**: الواجهة **`extern "C"`** باب طوارئ يُجهض العملية (`abort`) فور وصول أي ذعر إليه، بينما تعمل **`extern "C-unwind"`** كممرّ تفريغ موثَّق يسمح لذعر `FfiCallback` ببلوغ جدار الحريق `catch_unwind` داخل `ffi_invoke_callback` ليُترجم إلى `FFI_ERR_PANIC` قبل البوابة؛ **ويتوقف التشبيه** عند البناء بـ **`panic = "abort"`** إذ يُجهض البرنامج فورًا ولا يعترضه `catch_unwind`.
 
 ```rust
-use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+use std::{
+    ffi::c_int,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+const FFI_ERR_NULL: c_int = -1;
+const FFI_ERR_PANIC: c_int = -2;
+
 type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
+
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط.
 #[unsafe(no_mangle)]
-pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
-    let Some(func) = cb else { return -1; };
-    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(-2)
+pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
+    let Some(func) = cb else {
+        return FFI_ERR_NULL;
+    };
+    catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
 }
+
 extern "C-unwind" fn double_ok(x: c_int) -> c_int {
     x.saturating_mul(2)
 }
-println!("ok={}", ffi_invoke_callback(Some(double_ok), 21));
-// ok=42
-```
 
-**شرح خطوةً بخطوة:**
-1. يقبل `ffi_invoke_callback` ردّ نداء اختياري من نوع `extern "C-unwind" fn(c_int) -> c_int` ويرفض المؤشّر الصفري (`None`) بإرجاع `-1` فورًا.
-2. يغلّف `catch_unwind(AssertUnwindSafe(|| func(v)))` تنفيذ ردّ النداء فيعيد نتيجته (`42`) عند النجاح أو يحوّل أي ذعر إلى رمز الخطأ `-2` دون إجهاض العملية.
-
-أما عند وقوع ذعر داخل ردّ النداء **`panic_cb`**، فيمرّ التفريغ عبر `extern "C-unwind"` ليحتويه `catch_unwind` ويحوّله إلى رمز الخطأ `-2` (`FFI_ERR_PANIC`):
-
-```rust
-use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
-const FFI_ERR_NULL: c_int = -1;
-const FFI_ERR_PANIC: c_int = -2;
-type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
-pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
-    let Some(func) = cb else { return FFI_ERR_NULL; };
-    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(FFI_ERR_PANIC)
-}
 /// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind` على الجانب المضيف.
 extern "C-unwind" fn panic_cb(_: c_int) -> c_int {
     panic!("callback failure")
 }
+
+let ok = ffi_invoke_callback(Some(double_ok), 21);
 let null_err = ffi_invoke_callback(None, 21);
 let panic_err = ffi_invoke_callback(Some(panic_cb), 21);
-println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
+println!("ok={ok} | null={null_err} | panic={panic_err}");
+// ok=42 | null=-1 | panic=-2
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعرّف الشيفرة الثابتين الصريحين `FFI_ERR_NULL` (`-1`) و`FFI_ERR_PANIC` (`-2`)، ثم تعرّف ردّ النداء `panic_cb` بواجهة **`extern "C-unwind"`** التي تسمح بالتفريغ عبر حدّها بدل الإجهاض الفوري في `extern "C"` (`nounwind`).
-2. يعيد استدعاء `None` الرمز `FFI_ERR_NULL` (`-1`) في `null_err`، بينما يُحتوى ذعر `panic_cb` في `panic_err` ليعود `FFI_ERR_PANIC` (`-2`) بأمان؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
+تسمح `extern "C-unwind"` على ردّ النداء بتفريغ ذعر `panic_cb` حتى يلتقطه `catch_unwind` ويحوّله إلى `FFI_ERR_PANIC` (`-2`) قبل بلوغ بوابة `extern "C"`، بينما يعيد `None` الرمز `FFI_ERR_NULL` (`-1`) فورًا؛ وتذكّر أن البناء بـ `panic = "abort"` يعطّل التفريغ كليًا.
+
+*(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 ### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
 
@@ -285,9 +264,7 @@ pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_i
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. نفحص `if out.is_null()` أولًا (لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا)، ثم نفحص `if !out.is_aligned()` لنعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا دون أي كتابة.
-2. نغلّف الحساب والكتابة داخل `catch_unwind` ونستخدم `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة ولحجز أي ذعر بـ `FFI_ERR_PANIC`.
+ترتيب الفحصين حاسم: لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا، يجب رفض `out.is_null()` أولًا ثم `!out.is_aligned()` (`FFI_ERR_UNALIGNED`)، مع استخدام `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة مخرج غير مهيّأة.
 
 ولاختبار كشف المؤشّر غير المحاذى بأمان تحت مُفسّر **Miri**، نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` فتعطّل `is_aligned()` الكتابة قبل وقوعها:
 
@@ -300,9 +277,9 @@ println!("aligned={}", unaligned.is_aligned());
 // aligned=false
 ```
 
-**شرح خطوةً بخطوة:**
-1. نزيح مؤشّر البداية بايتًا واحدًا داخل `[0u64; 1]` لإنتاج `*mut c_int` غير محاذٍ بطريقة سليمة تحت **Miri** دون لمس الذاكرة.
-2. تعيد `unaligned.is_aligned()` القيمة `false`، وهو الشرط ذاته الذي يدفع دالة الجمع المحميّة أعلاه لإرجاع `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
+إزاحة المؤشّر بايتًا واحدًا داخل تخصيص `buf` دون تفكيكه تظل سليمة تحت **Miri**، فتُثبت أن `is_aligned()` تكشف عدم المحاذاة (`false`) قبل أن تصل أي كتابة إلى الذاكرة.
+
+*(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
@@ -381,9 +358,7 @@ pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تتحقّق `rust_add_checked` من عدم صفرية المؤشّر `out.is_null()` ومحاذاته `out.is_aligned()` ومن عدم فيضان الجمع عبر `a.checked_add(b)`، وتعيد رموز خطأ صريحة (`-1`، `-4`، `-3`) قبل أي كتابة.
-2. تحتجز `catch_unwind` أي ذعر محتمل وتكتب الناتج عبر `out.write(sum)` (لتفادي تشغيل `Drop` على قيمة غير مهيّأة) ثم تُعيد `0` عند النجاح.
+تفحص الدالة الصفرية والمحاذاة والفيضان (`checked_add`) وتعيد رموز خطأ صريحة قبل أي كتابة، ثم تحجز الذعر بـ `catch_unwind` وتكتب الناتج عبر `out.write(sum)` دون تشغيل `Drop` على ذاكرة غير مهيّأة.
 
 </details>
 
@@ -410,45 +385,48 @@ pub enum CodecMode {
     Fast = 0,
     Verified = 1,
 }
+
 impl TryFrom<std::ffi::c_int> for CodecMode {
     type Error = std::ffi::c_int;
-    fn try_from(v: std::ffi::c_int) -> Result<Self, Self::Error> {
-        match v {
+
+    fn try_from(raw: std::ffi::c_int) -> Result<Self, Self::Error> {
+        match raw {
             0 => Ok(Self::Fast),
             1 => Ok(Self::Verified),
-            _ => Err(v),
+            _ => Err(raw),
         }
     }
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C عبر `match v` صريح إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى بـ `Err(v)` بدل قبول `enum` مباشرةً.
-2. ولتحويل قيمة `bool` خام من C نستخدم `raw != 0` بدل التحويل المباشر لتفادي UB مع أي بايت يختلف عن `0` أو `1`.
+استقبال `c_int` وتحويله عبر `TryFrom` يغلق باب `UB` عند وصول قيمة غير معروفة من C؛ وللسبب نفسه نُحوّل `bool` الخام من C عبر `raw != 0` بدل افتراض أن البايت يقتصر على `0` أو `1`.
 
 وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:
 
 ```rust,lib
 use std::{mem::size_of, slice};
-/// # Safety: عند `count > 0` يشير `ptr` لـ `count` عنصر `u16` ثابت طوال `f`.
+
+/// # Safety: عند `count > 0` يشير `ptr` لـ `count` عنصر `u16` ثابت طوال `callback`.
 pub unsafe fn with_c_u16_samples<R>(
-    ptr: *const u16, count: usize, f: impl for<'a> FnOnce(&'a [u16]) -> R,
+    ptr: *const u16,
+    count: usize,
+    callback: impl for<'a> FnOnce(&'a [u16]) -> R,
 ) -> Result<R, &'static str> {
     if count == 0 {
-        return Ok(f(&[]));
+        return Ok(callback(&[]));
     }
-    let valid_len = count.checked_mul(size_of::<u16>()).is_some_and(|b| b <= isize::MAX as usize);
+    let valid_len = count
+        .checked_mul(size_of::<u16>())
+        .is_some_and(|bytes| bytes <= isize::MAX as usize);
     if ptr.is_null() || !ptr.is_aligned() || !valid_len {
         return Err("invalid-slice");
     }
-    // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `f`.
-    Ok(f(unsafe { slice::from_raw_parts(ptr, count) }))
+    // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `callback`.
+    Ok(callback(unsafe { slice::from_raw_parts(ptr, count) }))
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا فتمرّر `&[]` دون استدعاء `from_raw_parts` على مؤشّر صفري.
-2. تتحقّق الدالة بعد ذلك من `is_null()` و`is_aligned()` وفيضان `checked_mul(size_of::<u16>())` ثم تحصر الشريحة داخل إغلاق `for<'a>` لمنع تهريبها خارج عمرها.
+اعتراض `count == 0` أولًا يمنع تمرير `NULL` إلى `slice::from_raw_parts`، بينما يحصر الإغلاق `for<'a>` عمر الشريحة داخل `callback` فيرفض المترجم تهريبها إلى الخارج.
 
 4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
@@ -471,9 +449,7 @@ assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
 assert!(NonNull::new(ptr::null_mut::<OpaqueTimer>()).map(TimerGuard).is_none());
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمنع `OpaqueTimer` النقل والمشاركة والتلاعب الداخلي عبر `PhantomData<(*mut u8, PhantomPinned)>`.
-2. يغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO).
+يسقط `PhantomData<(*mut u8, PhantomPinned)>` سمات `Send`/`Sync`/`Unpin` عن `OpaqueTimer`، بينما يمنح `#[repr(transparent)]` حول `NonNull<OpaqueTimer>` تحسين الفجوة الصفرية لـ `Option<TimerGuard>` فيطابق حجم مؤشّر C واحد.
 
 ثم نربط الفتح المقيّد بـ `catch_unwind` والتحرير التلقائي عبر `Drop` (التنفيذ المرجعي الكامل في [`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)):
 
@@ -494,9 +470,7 @@ impl Drop for TimerGuard {
 let _timer = NonNull::new(sim_timer_open()).map(TimerGuard).expect("non-null");
 ```
 
-**شرح خطوةً بخطوة:**
-1. يحتوي `sim_timer_open` أي ذعر عبر `catch_unwind` ويعيد `null_mut()` بدل عبور حدود C-ABI.
-2. يستعيد `TimerGuard::drop` الملكية عبر `Box::from_raw` ويحرّر `_timer` تلقائيًا عند خروجه من النطاق.
+يحول `catch_unwind` دون عبور أي ذعر من `sim_timer_open` إلى C (فيعيد `null_mut()` بدلًا من ذلك)، ويضمن `TimerGuard::drop` استعادة الملكية عبر `Box::from_raw` مرةً واحدةً عند الخروج من النطاق.
 
 وفي المقطع التالي نعرض ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`) ونوع الحرف المحمول `c_char`:
 
@@ -515,9 +489,7 @@ println!("cb={}", cb.map_or(-1, |f| f(21)));
 // cb=42
 ```
 
-**شرح خطوةً بخطوة:**
-1. يطابق `NullableCb` مؤشّر دالة C قابلًا للفراغ عبر NPO (`NULL` ↔ `None`)، وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب.
-2. يحافظ النوع `c_char` على التوافق بين `x86_64` و`aarch64`، ويطبع الاستدعاء `cb=42`.
+يطابق `Option<extern "C" fn(...)>` مؤشّر دالة C القابل للفراغ عبر `NPO` (`NULL` ↔ `None`)، وتتفادى `wrapping_mul(2)` ذعر الفيضان، بينما يحفظ `c_char` قابلية النقل بين `x86_64` و`aarch64`.
 
 ### 2. توليد الروابط آليًا (`bindgen` و`cbindgen`)
 
@@ -546,10 +518,7 @@ fn generate_bindings() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُبلّغ `generate_bindings` أداة Cargo بإعادة البناء عند تعديل `wrapper.h` (`cargo::rerun-if-changed`) وبربط المكتبة `mylib` (`cargo::rustc-link-lib`).
-2. يقيّد `bindgen::Builder` التوليد بالدوال المطابقة لـ `mylib_.*` والنوع المعتم `MyLibCtx` (`allowlist_function`/`allowlist_type`/`opaque_type`) مع تسجيل `bindgen::CargoCallbacks` لتتبّع الترويسات المضمَّنة.
-3. تُكتب النتيجة في `$OUT_DIR/bindings.rs` عبر `write_to_file` لتُضمَّن لاحقًا في `src/lib.rs` بـ `include!`.
+حصر التوليد بـ `allowlist_function`/`allowlist_type` مع `opaque_type` يمنع تضخّم ملف الروابط وانكشاف تفاصيل C الداخلية، بينما تضمن `CargoCallbacks` إعادة التوليد تلقائيًا عند تغيّر أي ترويسة مضمَّنة.
 
 ولتوليد ترويسة C عبر `cbindgen`:
 

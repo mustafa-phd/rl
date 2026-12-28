@@ -12,13 +12,18 @@
 
 ```rust
 use std::ffi::c_int;
+
 // SAFETY: اسم الرمز `rl_clamp_pct` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(export_name = "rl_clamp_pct")]
-pub extern "C" fn clamp_impl(v: c_int) -> c_int {
-    v.clamp(0, 100)
+pub extern "C" fn clamp_impl(value: c_int) -> c_int {
+    value.clamp(0, 100)
 }
+
 // SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
-unsafe extern "C" { safe fn rl_clamp_pct(v: c_int) -> c_int; }
+unsafe extern "C" {
+    safe fn rl_clamp_pct(value: c_int) -> c_int;
+}
+
 fn main() {
     let raw_input: c_int = 140;
     // SAFETY: `raw_input` حيّ على المكدس والمؤشّر محاذٍ وصالح للقراءة.
@@ -28,10 +33,7 @@ fn main() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحيط `#[unsafe(export_name = "rl_clamp_pct")]` تصدير الرمز بوسم أمان صريح، وتُعلن `unsafe extern "C"` عن الدالة كـ `safe fn` لأنها كلّية بلا شروط مسبقة.
-2. يشتق `&raw const raw_input` مؤشّرًا خامًا دون إنشاء مرجع وسيط، ثم يُقرأ داخل `unsafe` موثّق وتُستدعى `rl_clamp_pct` كدالة آمنة.
-3. تُطبع النتيجة `input=140, clamped=100` مع إبقاء كل موضع خطر مرئيًا للمدقّقين؛ والآن نفصّل كل بوابة تدقيق على حدة.
+تجعل البوابات الثلاث كل موضع خطر مرئيًا للمدقّقين: `#[unsafe(export_name = ...)]` عند تصدير الرمز، و`unsafe extern "C"` لتوثيق تطابق الواجهة الثنائية للتطبيق (`ABI`) مع استيراد الدالة الكلّية كـ `safe fn`، و`&raw const` لاشتقاق المؤشّر بلا مرجع وسيط. الآن نفصّل كل بوابة على حدة.
 
 ---
 
@@ -67,10 +69,7 @@ println!("sat={}", add_saturating_c(c_int::MAX, 10));
 // sat=2147483647
 ```
 
-**شرح خطوةً بخطوة:**
-1. تُصدّر الوحدة `c_abi` الدالة بسمة `#[unsafe(export_name = "rl_add_saturating_c")]` الإلزامية في Rust 2024.
-2. تُستورَد داخل `unsafe extern "C"` بسمة `#[link_name = ...]` كـ `safe fn` لأنها كلية بلا أي شرط مسبق.
-3. نستدعيها مباشرةً في كود آمن دون كتلة `unsafe` فيطبع `sat=2147483647`.
+لأن `add_sat` دالة كلّية (`saturating_add`) لا تحمل أي شرط مسبق ولا تُطلق ذعرًا، يجوز استيرادها كـ `safe fn` داخل `unsafe extern "C"` واستدعاؤها في كود آمن بعد توثيق فرادة الاسم بـ `#[unsafe(export_name = ...)]`.
 
 ### ب. دوال `unsafe fn` المشروطة وحرفيات نصوص C (`c"..."`)
 
@@ -95,10 +94,7 @@ println!("mag={mag} | c_len={c_len}");
 // mag=9 | c_len=8
 ```
 
-**شرح خطوةً بخطوة:**
-1. تبقى `abs` و`strlen` موسومتين بـ `unsafe fn` داخل `unsafe extern "C"` لوجود شروط مسبقة صارمة.
-2. تُنتج الحرفية `c"rust2024"` مرجع `&'static CStr` منتهيًا بـ `\0` وقت الترجمة بصفر تخصيص.
-3. نوثّق تعليق `// SAFETY:` فوق كل استدعاء فيطبع `mag=9 | c_len=8`.
+تبقى `abs` و`strlen` بصيغة `unsafe fn` لأن لكلٍّ منهما شرطًا مسبقًا (`x != c_int::MIN` ونهاية `\0`)، بينما توفر حرفية `c"rust2024"` نص C ثابتًا منتهيًا بـ `\0` وقت الترجمة بصفر تخصيص كومة.
 
 ---
 
@@ -126,10 +122,7 @@ let raw = unsafe { bump_raw() };
 assert_eq!((SAFE_REQUESTS.load(Ordering::Relaxed), raw), (1, 1));
 ```
 
-**شرح خطوةً بخطوة:**
-1. يمثّل `SAFE_REQUESTS: AtomicU64` البديل الآمن المفضّل للحالة العالمية دون أي `unsafe`.
-2. داخل `unsafe fn bump_raw()` نحصر الوصول إلى `RAW_COUNTER` داخل كتلة `unsafe { ... }` صريحة التزامًا بـ `unsafe_op_in_unsafe_fn`.
-3. نشتق المؤشّرين بـ `&raw mut` و`&raw const` بدل `&mut RAW_COUNTER` التزامًا بقاعدة `static_mut_refs`.
+يبقى `AtomicU64` هو الخيار الآمن المفضّل للحالة العالمية، بينما يُلزمك Rust 2024 عند التعامل مع `static mut` بحصر التفكيك داخل كتلة `unsafe` صريحة (`unsafe_op_in_unsafe_fn`) واشتقاق مؤشّر خام بـ `&raw mut`/`&raw const` بدل `&mut RAW_COUNTER` (`static_mut_refs`).
 
 ---
 
@@ -160,9 +153,7 @@ let _ = unsafe { abs(-1) };
 let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يرفض Rust 2024 السمة العارية `#[no_mangle]` على `bad_export` وكتلة الاستيراد `extern "C"` لـ `abs` ما لم تُوسم صراحةً بـ `#[unsafe(no_mangle)]` و`unsafe extern "C"`.
-2. يحظر فحص `static_mut_refs` إنشاء مرجع `&mut GLOBAL_STATE` لأن المرجع الحصري يَعد محسّن المترجم **LLVM** بتفرد عالمي (`noalias`) يسهل خرقه عبر الخيوط.
+**لماذا يفشل؟** يرفض Rust 2024 السمة العارية `#[no_mangle]` وكتلة `extern "C"` بلا `unsafe` لأن خطأهما يُحدث سلوكًا غير معرّف صامتًا، كما يحظر فحص `static_mut_refs` إنشاء مرجع `&mut GLOBAL_STATE` لأنه يَعد محسّن **LLVM** بتفرد عالمي (`noalias`) يسهل خرقه.
 
 ### خطأ قريب 2: استدعاء `std::env::set_var` بلا `unsafe` (`E0133`)
 
@@ -235,9 +226,7 @@ println!("updated={updated:#06b}, observed={observed:#06b}");
 // updated=0b0110, observed=0b0110
 ```
 
-**شرح خطوةً بخطوة:**
-1. تحصر `toggle_flag_bit` عملية فكّ الإشارة والتعديل `*flags ^= mask` داخل كتلة `unsafe` صريحة امتثالًا لقواعد `unsafe_op_in_unsafe_fn` في Rust 2024.
-2. يشتق المستدعي مؤشّرات خامًا عبر `&raw mut reg` للتعديل و`&raw const reg` للقراءة دون إنشاء مراجع وسيطة، فتتحوّل القيمة من `0b0101` إلى `0b0110`.
+حصر `*flags ^= mask` داخل كتلة `unsafe { ... }` يلتزم بقاعدة `unsafe_op_in_unsafe_fn`، واشتقاق المؤشّرين عبر `&raw mut reg` و`&raw const reg` يتفادى إنشاء مراجع وسيطة قبل تحويل `0b0101` إلى `0b0110`.
 
 </details>
 
@@ -294,9 +283,7 @@ println!("port={port}, zeroed={zeroed_u32}");
 // port=8080, zeroed=0
 ```
 
-**شرح خطوةً بخطوة:**
-1. تعيد الدالة `abort_protocol(code: i32) -> !` النوع المتباعد `!` لأنها تُطلق `panic!` ولا تعود أبدًا، فيتحوّل `!` تلقائيًا إلى `u16` في ذراع `Err` داخل `parse_port`.
-2. نثبّت معامل النوع صراحةً بـ `MaybeUninit::<u32>::zeroed().assume_init()` لإنتاج `zeroed_u32 = 0` دون السماح بارتداد ضمني إلى `!`.
+لأن `abort_protocol` لا تعود أبدًا (`-> !`) يتحوّل `!` تلقائيًا إلى `u16` في ذراع `Err`، بينما يمنع تثبيت النوع `MaybeUninit::<u32>::zeroed()` أي ارتداد ضمني إلى `!` داخل `unsafe`.
 
 **لماذا يهمّ هذا في `unsafe` داخل Rust 2024؟** في **Rust 2024** ترتدّ التعبيرات المتباعدة غير المقيّدة إلى **`!`** بدل `()`. فإذا استدعيت دالة خطرة معمّمة مثل `std::mem::zeroed()` أو `ptr.read()` في فرع غير مقيّد النوع يرتدّ إلى `!`، فإن تصنيع قيمة من `!` يُعدّ **UB فوريًا** (أو ذعرًا في `zeroed::<!>()`). راجع تحذير `never_type_fallback_flowing_into_unsafe` عند الترقية وثبّت معامل النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
 
