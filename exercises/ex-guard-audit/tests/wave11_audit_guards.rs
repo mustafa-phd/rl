@@ -5,6 +5,8 @@
 mod wave24_soundness;
 #[path = "wave11_audit_guards/wave28b_hardening.rs"]
 mod wave28b_hardening;
+#[path = "wave11_audit_guards/wave28c_anti_golfing.rs"]
+mod wave28c_anti_golfing;
 
 use ex_guard_audit::{
     ParsedSource, audit_blocking_in_async, audit_constant_time_helpers, audit_discarded_audit_log,

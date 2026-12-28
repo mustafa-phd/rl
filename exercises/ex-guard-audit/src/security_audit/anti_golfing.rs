@@ -1,10 +1,16 @@
-//! مدقّق أنماط ضغط الشيفرة (Anti-Golfing AST Hooks — Wave 24B) عبر `syn` 2 AST وبيانات الأسطر (`Span`):
+//! مدقّق أنماط ضغط الشيفرة (Anti-Golfing AST Hooks — Wave 24B + Wave 28C) عبر `syn` 2 AST وبيانات الأسطر (`Span`):
 //! - `anti_golfing_single_line_match`: تعبير `match` بذراعين أو أكثر على سطر واحد.
 //! - `anti_golfing_multi_stmt_block`: كتلة أو إغلاق يحتوي على عبارتين أو أكثر على سطر واحد.
 //! - `anti_golfing_compressed_if_else`: تعبير `if`/`else` مضغوط على سطر واحد بفرع متعدد العبارات أو سلسلة `else if` أو فواصل منقوطة.
 //! - `anti_golfing_compressed_impl_trait`: `impl` أو `trait` غير فارغ مضغوط على سطر واحد.
 //! - `anti_golfing_compressed_item`: دالة متعددة العبارات أو `struct` بثلاثة حقول أو `enum` بثلاثة متغيرات على سطر واحد.
 //! - `anti_golfing_tuple_golf`: فهرسة صفّ حرفي `(e1, e2).N` أو وجود إسناد داخل عنصر صفّ.
+//! - `anti_golfing_bool_let_else`: حارس `let true/false = ... else { ... }` على سطر واحد (Rule A).
+//! - `anti_golfing_then_some_guard`: سلسلة حراسة `.then_some(())` أو `(!(...)).then_some(...)` (Rule B).
+//! - `anti_golfing_single_line_for` / `anti_golfing_semicolon_closure`: حلقة `for` على سطر واحد أو إغلاق بكتلة ذات فاصلة منقوطة على سطر واحد (Rule C).
+//! - `anti_golfing_multi_mut_tuple`: تهيئة صفّية تعرّف متغيّرين `mut` أو أكثر في سطر واحد (Rule D).
+
+mod predicates;
 
 use std::collections::HashSet;
 
@@ -12,83 +18,16 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_e
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, walk_expanded_items,
 };
-use ex_ast_core::shared::{is_compound_assign_op, last_type_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{last_type_ident, unwrap_expr_parens_groups};
+use predicates::{
+    expr_is_assign_or_compound, is_compressed_if_else, is_destructuring_tuple_golf,
+    is_multi_mut_tuple_local, is_semicolon_packed_closure, is_single_line,
+    is_single_line_bool_let_else, is_single_line_for_loop, is_then_some_guard_chain,
+};
 use syn::spanned::Spanned;
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
-
-fn is_single_line(sp: proc_macro2::Span) -> bool {
-    let start = sp.start().line;
-    let end = sp.end().line;
-    start > 0 && start == end
-}
-
-fn stmt_has_semicolon_or_non_expr(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Local(_) | Stmt::Item(_) => true,
-        Stmt::Expr(_, semi) => semi.is_some(),
-        Stmt::Macro(m) => m.semi_token.is_some(),
-    }
-}
-
-fn branch_is_compressed_if_else(block: &Block) -> bool {
-    block.stmts.len() >= 2
-        || block
-            .stmts
-            .first()
-            .is_some_and(stmt_has_semicolon_or_non_expr)
-}
-
-fn is_compressed_if_else(ei: &syn::ExprIf) -> bool {
-    if !is_single_line(ei.span()) {
-        return false;
-    }
-    if branch_is_compressed_if_else(&ei.then_branch) {
-        return true;
-    }
-    let Some((_, else_expr)) = &ei.else_branch else {
-        return false;
-    };
-    match unwrap_expr_parens_groups(else_expr) {
-        Expr::If(_) => true,
-        Expr::Block(eb) => branch_is_compressed_if_else(&eb.block),
-        _ => false,
-    }
-}
-
-fn expr_is_assign_or_compound(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Assign(_) => true,
-        Expr::Binary(eb) => is_compound_assign_op(&eb.op),
-        _ => false,
-    }
-}
-
-fn expr_is_side_effect_golf(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Call(_) | Expr::MethodCall(_) | Expr::Macro(_) | Expr::Assign(_) => true,
-        Expr::Binary(eb) => is_compound_assign_op(&eb.op),
-        _ => false,
-    }
-}
-
-fn is_destructuring_tuple_golf(ea: &syn::ExprAssign) -> bool {
-    let Expr::Tuple(lhs_tup) = unwrap_expr_parens_groups(&ea.left) else {
-        return false;
-    };
-    if lhs_tup
-        .elems
-        .iter()
-        .any(|e| matches!(unwrap_expr_parens_groups(e), Expr::Infer(_)))
-    {
-        return true;
-    }
-    if let Expr::Tuple(rhs_tup) = unwrap_expr_parens_groups(&ea.right) {
-        return rhs_tup.elems.iter().any(expr_is_side_effect_golf);
-    }
-    false
-}
 
 struct AntiGolfingCollector {
     seen: HashSet<(&'static str, usize)>,
@@ -282,6 +221,25 @@ impl AntiGolfingCollector {
                 self.check_item(it);
                 WalkAction::SkipChildren
             }
+            AstEvent::Local(local) => {
+                if is_single_line_bool_let_else(local) {
+                    self.push(
+                        "anti_golfing_bool_let_else",
+                        local.let_token.span.start().line,
+                        item_name,
+                        "anti-golfing lint: single-line boolean `let true/false = ... else` guard compresses control flow; use an explicit multi-line `if` statement instead".to_owned(),
+                    );
+                }
+                if is_multi_mut_tuple_local(local) {
+                    self.push(
+                        "anti_golfing_multi_mut_tuple",
+                        local.let_token.span.start().line,
+                        item_name,
+                        "anti-golfing lint: tuple initializer declares multiple `mut` bindings on one line; split into separate `let mut` declarations".to_owned(),
+                    );
+                }
+                WalkAction::Continue
+            }
             AstEvent::ExprMatch(m) => {
                 if m.arms.len() >= 2 && is_single_line(m.span()) {
                     self.push(
@@ -317,7 +275,38 @@ impl AntiGolfingCollector {
                 WalkAction::Continue
             }
             AstEvent::Expr(Expr::ForLoop(ef)) => {
-                self.check_multi_stmt_block(&ef.body, item_name);
+                if is_single_line_for_loop(ef) {
+                    self.push(
+                        "anti_golfing_single_line_for",
+                        ef.for_token.span.start().line,
+                        item_name,
+                        "anti-golfing lint: `for` loop body is compressed onto a single line; expand the loop body across multiple lines".to_owned(),
+                    );
+                } else {
+                    self.check_multi_stmt_block(&ef.body, item_name);
+                }
+                WalkAction::Continue
+            }
+            AstEvent::ExprClosure(ec) => {
+                if let Some(line) = is_semicolon_packed_closure(ec) {
+                    self.push(
+                        "anti_golfing_semicolon_closure",
+                        line,
+                        item_name,
+                        "anti-golfing lint: closure packs statements/semicolons into a single-line block; expand the closure body across multiple lines".to_owned(),
+                    );
+                }
+                WalkAction::Continue
+            }
+            AstEvent::ExprMethodCall(mc) => {
+                if is_then_some_guard_chain(mc) {
+                    self.push(
+                        "anti_golfing_then_some_guard",
+                        mc.method.span().start().line,
+                        item_name,
+                        "anti-golfing lint: `.then_some(...)` control-flow guard chain obscures branching; use an explicit multi-line `if` statement instead".to_owned(),
+                    );
+                }
                 WalkAction::Continue
             }
             AstEvent::ExprIf(ei) => {
