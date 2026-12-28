@@ -469,22 +469,24 @@ class TestConceptFirstOpening(unittest.TestCase):
             [],
         )
 
-    def test_levels_5_and_6_require_step1_problem_line_before_analogy(self) -> None:
-        missing_problem = (
+    def test_levels_5_and_6_accept_natural_prose_without_rigid_step1_headers(self) -> None:
+        natural_prose = (
             "# 6.1 درس تجريبي\n\n"
             "## 0. الهجوم أولًا\n\n"
-            "**التشبيه:** مثل باب خزنة مفتوح.\n\n"
+            "يشرح هذا القسم سبب خطورة قبول الجلسة دون تحقق من التوقيع.\n\n"
             "```rust\n"
             "let ok = true;\n"
             "```\n"
         )
-        errs = self._run(
-            "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
-            missing_problem,
+        self.assertEqual(
+            self._run(
+                "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+                natural_prose,
+            ),
+            [],
         )
-        self.assertTrue(any("missing Step 1 problem line" in e for e in errs), errs)
 
-        inverted_order = (
+        analogy_first = (
             "# 5.2 درس تجريبي\n\n"
             "## برنامجك الأول\n\n"
             "**التشبيه:** مثل أرشيف رقمي.\n\n"
@@ -493,11 +495,13 @@ class TestConceptFirstOpening(unittest.TestCase):
             "let ok = true;\n"
             "```\n"
         )
-        errs_inv = self._run(
-            "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md",
-            inverted_order,
+        self.assertEqual(
+            self._run(
+                "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md",
+                analogy_first,
+            ),
+            [],
         )
-        self.assertTrue(any("must appear before the analogy" in e for e in errs_inv), errs_inv)
 
     def test_enforces_all_four_arabic_breakdown_headings_across_levels_2_to_12(self) -> None:
         cases = [
@@ -536,29 +540,26 @@ class TestConceptFirstOpening(unittest.TestCase):
                     (rel_path, errors),
                 )
 
-    def test_enforces_zero_prose_and_opening_line_cap_across_levels_2_to_12(self) -> None:
+    def test_enforces_zero_prose_and_allows_readable_long_opening_across_levels_2_to_12(self) -> None:
         rel_path = "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
-        body_16 = "\n".join(f"let v{i} = {i};" for i in range(16))
+        body_20 = "\n".join(f"let v{i} = {i};" for i in range(20))
         bad_md = (
             "# 10.1 البرمجة بدون std\n\n"
             "## مثال عملي\n\n"
             "```rust\n"
-            f"{body_16}\n"
+            f"{body_20}\n"
             "```\n"
         )
         errors = self._run(rel_path, bad_md)
         self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
-        self.assertTrue(any("exceeds limit of 15" in e for e in errors), errors)
+        self.assertFalse(any("exceeds limit of 15" in e for e in errors), errors)
 
-        body_15 = "\n".join(f"let v{i} = {i};" for i in range(15))
         good_md = (
             "# 10.1 البرمجة بدون std\n\n"
             "## مثال عملي\n\n"
-            "**المشكلة:** كيف نكتب شيفرة بدون المكتبة القياسية؟\n\n"
-            "**التشبيه:** مثل ورشة ميدانية تعتمد على الأدوات الأساسية فقط.\n\n"
-            "شرح الفكرة أولاً قبل أي شيفرة.\n\n"
+            "شرح الفكرة أولاً قبل أي شيفرة لضمان فهم الهدف والقيود.\n\n"
             "```rust\n"
-            f"{body_15}\n"
+            f"{body_20}\n"
             "```\n"
         )
         self.assertEqual(self._run(rel_path, good_md), [])

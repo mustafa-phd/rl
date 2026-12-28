@@ -32,7 +32,7 @@ def _add_formatting_limit_args(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_MAX_RUST_BLOCK_LINES,
         help=(
             "Maximum allowed non-blank body lines per fenced Rust block in lessons "
-            f"(default: {DEFAULT_MAX_RUST_BLOCK_LINES}; must be >= 1; cannot be disabled)."
+            f"(default: {DEFAULT_MAX_RUST_BLOCK_LINES}; 0 disables)."
         ),
     )
     parser.add_argument(

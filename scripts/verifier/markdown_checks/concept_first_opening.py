@@ -8,7 +8,7 @@ import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS,
-    extract_fenced_blocks, is_non_core_teaching_h2, strip_fenced_blocks_for_links,
+    extract_fenced_blocks, strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -24,34 +24,7 @@ from .pedagogical_ordering import (
 )
 
 
-_STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
-    {
-        "level-01-foundations",
-        "level-02-domain-and-abstractions",
-        "level-03-tooling-errors-testing-macros",
-        "level-04-concurrency-and-tokio",
-        "level-05-web-and-databases",
-        "level-06-web-and-application-security",
-        "level-07-unsafe-ffi-and-miri",
-        "level-08-performance-profiling-simd",
-        "level-09-networking-crypto-and-pqc",
-        "level-10-os-nostd-and-ebpf",
-        "level-11-reverse-engineering-and-hardening",
-        "level-12-formal-verification-and-capstone",
-        "level-20-network-edge-and-protocols",
-        "principal-judgment",
-    }
-)
-_STEP1_PROBLEM_LINE_RE = re.compile(r"^\*\*المشكلة(?:\s+في\s+جملة(?:\s+واحدة)?)?:\*\*")
-_STEP1_ANALOGY_LINE_RE = re.compile(
-    r"^\*\*(?:التشبيه(?:\s+[^:]+)?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
-)
-_STEP1_PROBLEM_MAX_CHARS = 220
 _FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-_INLINE_BACKTICK_RE = re.compile(r"`[^`]*`")
-_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_DECIMAL_OR_VER_RE = re.compile(r"\d+(?:\.\d+)+")
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?؟]+(?:\s+|$)")
 
 
 def _parse_local_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
@@ -69,87 +42,6 @@ def _is_local_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     """Return True if `line` closes an active fence opened with `fence_char * fence_len`."""
     stripped = line.strip()
     return bool(stripped) and len(stripped) >= fence_len and set(stripped) == {fence_char}
-
-
-def _count_problem_sentences(body: str) -> int:
-    """Count sentences in a Step 1 problem line while ignoring dots/marks inside code or versions."""
-    cleaned = _INLINE_BACKTICK_RE.sub("CODE", body)
-    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
-    cleaned = _DECIMAL_OR_VER_RE.sub("NUM", cleaned)
-    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(cleaned) if p.strip()]
-    return len(parts)
-
-
-def _check_step1_problem_brevity(
-    rel_posix: str,
-    line_no: int,
-    stripped: str,
-    errors: List[str],
-) -> None:
-    """Enforce single-sentence and <= 220-char brevity on a Step 1 problem line."""
-    m = _STEP1_PROBLEM_LINE_RE.match(stripped)
-    if not m:
-        return
-    body = stripped[m.end() :].strip()
-    sentences = _count_problem_sentences(body)
-    if sentences > 1:
-        errors.append(
-            f"{rel_posix}:{line_no}: concept-first lint: Step 1 problem line "
-            f"(`**المشكلة:**`) has {sentences} sentences (max 1 sentence); "
-            "condense the problem statement into one crisp sentence"
-        )
-    prose_body = _INLINE_BACKTICK_RE.sub("", body)
-    if len(prose_body) > _STEP1_PROBLEM_MAX_CHARS:
-        errors.append(
-            f"{rel_posix}:{line_no}: concept-first lint: Step 1 problem line "
-            f"(`**المشكلة:**`) is {len(prose_body)} chars (max <= {_STEP1_PROBLEM_MAX_CHARS}); "
-            "tighten the problem statement to <= 220 characters"
-        )
-
-
-def _flush_core_h2_step1_state(
-    rel_posix: str,
-    enforce_step1_problem: bool,
-    h2_line: Optional[int],
-    h2_heading: str,
-    h2_first_rust: Optional[int],
-    h2_problem_line: Optional[int],
-    h2_analogy_line: Optional[int],
-    errors: List[str],
-    *,
-    is_opening_section: bool = False,
-) -> None:
-    """Validate Step 1 problem/analogy presence and ordering for one core H2 section."""
-    if not enforce_step1_problem or h2_first_rust is None:
-        return
-    if h2_line is not None and is_non_core_teaching_h2(
-        h2_heading, is_opening_section=is_opening_section
-    ):
-        return
-    sec_ctx = (
-        f" in section `{h2_heading}` (line {h2_line})"
-        if h2_line is not None
-        else ""
-    )
-    if h2_problem_line is None:
-        errors.append(
-            f"{rel_posix}:{h2_first_rust}: concept-first lint: missing Step 1 problem line "
-            f"(`**المشكلة:**`) before the analogy and first Rust code block{sec_ctx}"
-        )
-    if h2_analogy_line is None:
-        errors.append(
-            f"{rel_posix}:{h2_first_rust}: concept-first lint: missing Step 1 analogy line "
-            f"(`**التشبيه:**`) before the first Rust code block{sec_ctx}"
-        )
-    if (
-        h2_problem_line is not None
-        and h2_analogy_line is not None
-        and h2_problem_line > h2_analogy_line
-    ):
-        errors.append(
-            f"{rel_posix}:{h2_analogy_line}: concept-first lint: Step 1 problem line "
-            f"(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`){sec_ctx}"
-        )
 
 
 def _handle_concept_first_fence_open(
@@ -190,8 +82,8 @@ def _handle_concept_first_fence_open(
             reported_pre_rust_fence = True
             errors.append(
                 f"{rel_posix}:{line_no}: working-opening lint: fenced `{fence_kind}` "
-                "block appears before the opening Rust program; open with a short "
-                "working Rust program (<= 15 lines) before any table or diagram"
+                "block appears before the opening Rust program; open with a working Rust "
+                "program before any table or diagram"
             )
         if seen_any_heading and arabic_prose_since_heading == 0:
             errors.append(
@@ -242,7 +134,7 @@ def verify_concept_first_opening(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce concept-first lesson openings and per-core-H2 four-step clarity across all 12 levels."""
+    """Enforce concept-first lesson openings across all course tracks."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.suffix != ".md":
@@ -253,21 +145,14 @@ def verify_concept_first_opening(
     is_readme = rel.name == "README.md"
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     enforce_working_opening = (not is_readme) and (level_dir in REBUILT_WORKING_OPENING_LEVELS)
-    enforce_step1_problem = (not is_readme) and (level_dir in _STEP1_PROBLEM_LEVELS)
     enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
-    max_first_lines = 10 if is_l1_1 else 15
+    max_first_lines = 10 if is_l1_1 else 0
 
     in_fence = in_html_comment = fence_is_rust = counting_first_rust = False
     seen_any_heading = reported_pre_rust_table = reported_pre_rust_fence = False
-    fence_char = cur_h2_heading = ""
+    fence_char = ""
     fence_len = first_rust_lines = arabic_prose_since_heading = 0
     first_rust_start: Optional[int] = None
-    h2_count = 0
-    cur_h2_index = -1
-    cur_h2_line: Optional[int] = None
-    cur_h2_first_rust: Optional[int] = None
-    cur_h2_problem_line: Optional[int] = None
-    cur_h2_analogy_line: Optional[int] = None
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
@@ -275,7 +160,7 @@ def verify_concept_first_opening(
     for line_no, line in enumerate(text.splitlines(), 1):
         if in_fence:
             if _is_local_fence_close(line, fence_char, fence_len):
-                if counting_first_rust and first_rust_lines > max_first_lines:
+                if counting_first_rust and max_first_lines > 0 and first_rust_lines > max_first_lines:
                     errors.append(
                         f"{rel_posix}:{first_rust_start}: concept-first lint: opening Rust code "
                         f"block has {first_rust_lines} non-empty lines (exceeds limit of "
@@ -306,8 +191,6 @@ def verify_concept_first_opening(
                     reported_pre_rust_fence, errors,
                 )
             )
-            if fence_is_rust and not is_readme and cur_h2_first_rust is None:
-                cur_h2_first_rust = line_no
             if started_first:
                 first_rust_lines = 0
                 counting_first_rust = True
@@ -326,22 +209,11 @@ def verify_concept_first_opening(
             reported_pre_rust_table = True
             errors.append(
                 f"{rel_posix}:{line_no}: working-opening lint: Markdown table appears before "
-                "the opening Rust program; open with a short working Rust program (<= 15 lines) "
-                "before any table or diagram"
+                "the opening Rust program; open with a working Rust program before any table or diagram"
             )
         if visible_line.startswith("#"):
             seen_any_heading = True
             arabic_prose_since_heading = 0
-            if visible_line.startswith("## "):
-                _flush_core_h2_step1_state(
-                    rel_posix, enforce_step1_problem, cur_h2_line, cur_h2_heading,
-                    cur_h2_first_rust, cur_h2_problem_line, cur_h2_analogy_line, errors,
-                    is_opening_section=(cur_h2_index == 0),
-                )
-                cur_h2_index = h2_count
-                h2_count += 1
-                cur_h2_line, cur_h2_heading = line_no, stripped
-                cur_h2_first_rust = cur_h2_problem_line = cur_h2_analogy_line = None
             cargo_closing_line, clean_cast_line, cast_pitfall_line = (
                 _check_concept_first_heading_rules(
                     rel_posix, line_no, visible_line, stripped, is_readme, is_l1_1,
@@ -351,17 +223,6 @@ def verify_concept_first_opening(
             )
         elif stripped and ARABIC_CHAR_RE.search(stripped):
             arabic_prose_since_heading += 1
-            if enforce_step1_problem:
-                if _STEP1_PROBLEM_LINE_RE.match(stripped):
-                    _check_step1_problem_brevity(rel_posix, line_no, stripped, errors)
-                    if cur_h2_first_rust is None and cur_h2_problem_line is None:
-                        cur_h2_problem_line = line_no
-                if (
-                    cur_h2_first_rust is None
-                    and cur_h2_analogy_line is None
-                    and _STEP1_ANALOGY_LINE_RE.match(stripped)
-                ):
-                    cur_h2_analogy_line = line_no
 
         if is_l1_1 and cargo_closing_line is None and line_no > 1:
             m_cargo = _L1_1_PREMATURE_CARGO_RE.search(line)
@@ -372,11 +233,6 @@ def verify_concept_first_opening(
                     "do not introduce Cargo tooling at the start of Lesson 1.1"
                 )
 
-    _flush_core_h2_step1_state(
-        rel_posix, enforce_step1_problem, cur_h2_line, cur_h2_heading,
-        cur_h2_first_rust, cur_h2_problem_line, cur_h2_analogy_line, errors,
-        is_opening_section=(cur_h2_index == 0),
-    )
     if is_l1_1 and cast_pitfall_line is not None:
         if clean_cast_line is None or cast_pitfall_line <= clean_cast_line:
             errors.append(

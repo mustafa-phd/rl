@@ -187,7 +187,9 @@ class Wave28cSeat95Workstream2Tests(unittest.TestCase):
 class Wave28cSeat95Workstream3Tests(unittest.TestCase):
     """Tests for insight ac9240b8: practical-example walkthroughs, H3 analogies, Step 1 framing, L3-L4 tables."""
 
-    def test_practical_example_walkthrough_required_on_non_final_positive_blocks(self) -> None:
+    def test_practical_example_allows_natural_prose_while_post_code_prose_still_enforced(self) -> None:
+        from verifier.markdown_checks.core_snippet_line import verify_post_code_walkthroughs
+
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-05-web-and-databases" / "01-test.md"
@@ -195,20 +197,17 @@ class Wave28cSeat95Workstream3Tests(unittest.TestCase):
 
             opening = (
                 "# درس\n\n"
-                "**التشبيه:** مثل بوابة فحص أولية للطلبات؛ ويتوقف التشبيه لأن البوابة البرمجية تطبق قواعد ثابتة.\n\n"
+                "يوضّح هذا المثال التهيئة الأولية قبل فحص المنفذ.\n\n"
                 "```rust\n"
                 "let init = 1u8;\n"
                 "println!(\"{init}\");\n"
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نهيّئ قيمة `init` الأولية.\n"
-                "2. نطبع القيمة للتأكد من سلامة التنفيذ.\n\n"
+                "نطبع القيمة الأولية للتأكد من سلامة التنفيذ.\n\n"
             )
 
-            missing_first_walkthrough = opening + (
+            missing_first_prose = opening + (
                 "## 2. مثال عملي: التحقق من المنفذ\n\n"
-                "**المشكلة:** كيف نتحقق من صحة المدخلات قبل تمريرها إلى الخدمة؟\n\n"
-                "**التشبيه:** مثل بوابة تفتيش عند مدخل المطار؛ ويتوقف التشبيه لأن البوابة البشرية لا تُجري فحصًا حتميًا.\n\n"
+                "نتحقق من صحة المنفذ قبل تمرير الطلب إلى الخدمة.\n\n"
                 "```rust\n"
                 "let port = 8080u16;\n"
                 "println!(\"{port}\");\n"
@@ -217,103 +216,55 @@ class Wave28cSeat95Workstream3Tests(unittest.TestCase):
                 "let host = \"127.0.0.1\";\n"
                 "println!(\"{host}\");\n"
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف عنوان `host` المحلي.\n"
-                "2. نطبع العنوان بعد التحقق من المنفذ.\n"
+                "نعرض العنوان بعد التحقق من المنفذ.\n"
             )
-            errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, missing_first_walkthrough, root, errs)
+            post_errs: list[str] = []
+            verify_post_code_walkthroughs(lesson, missing_first_prose, root, post_errs)
             self.assertTrue(
-                any("walkthrough before the next positive block" in e for e in errs),
-                errs,
+                any("post-code-walkthrough lint" in e for e in post_errs),
+                post_errs,
             )
 
-            both_walked = opening + (
+            both_explained_naturally = opening + (
                 "## 2. مثال عملي: التحقق من المنفذ\n\n"
-                "**المشكلة:** كيف نتحقق من صحة المدخلات قبل تمريرها إلى الخدمة؟\n\n"
-                "**التشبيه:** مثل بوابة تفتيش عند مدخل المطار؛ ويتوقف التشبيه لأن البوابة البشرية لا تُجري فحصًا حتميًا.\n\n"
+                "نتحقق من صحة المنفذ قبل تمرير الطلب إلى الخدمة.\n\n"
                 "```rust\n"
                 "let port = 8080u16;\n"
                 "println!(\"{port}\");\n"
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف رقم المنفذ `port`.\n"
-                "2. نطبع الرقم للتحقق من صحته.\n\n"
+                "يضبط هذا الجزء رقم المنفذ للتحقق من صحته.\n\n"
                 "```rust\n"
                 "let host = \"127.0.0.1\";\n"
                 "println!(\"{host}\");\n"
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف عنوان `host` المحلي.\n"
-                "2. نطبع العنوان بعد التحقق من المنفذ.\n"
+                "نعرّف عنوان الخادم المحلي ونعرضه بعد التحقق.\n"
             )
             errs_ok: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, both_walked, root, errs_ok)
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, both_explained_naturally, root, errs_ok)
+            verify_post_code_walkthroughs(lesson, both_explained_naturally, root, errs_ok)
             self.assertEqual(errs_ok, [])
 
-    def test_pre_appendix_h3_teaching_subsection_requires_grounded_analogy(self) -> None:
+    def test_pre_appendix_h3_teaching_subsection_allows_natural_prose_without_rigid_analogy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-06-web-and-application-security" / "01-test.md"
             lesson.parent.mkdir(parents=True)
 
-            missing_h3_analogy = (
+            natural_h3 = (
                 "# درس\n\n"
                 "## 1. التحقق من الجلسة\n\n"
-                "**المشكلة:** كيف نمنع تزوير رمز الجلسة عند استقبال كل طلب وارد؟\n\n"
-                "**التشبيه:** يشبه الختم المائي على جواز السفر؛ ويتوقف التشبيه لأن التوقيع الرقمي يُفحص رياضيًا.\n\n"
+                "نمنع تزوير رمز الجلسة بالتحقق الرياضي من التوقيع عند كل طلب وارد.\n\n"
                 "### 1.1 تدوير الرمز\n\n"
                 "نعيد توليد الرمز عند تسجيل الدخول لحماية الجلسة من الاختطاف.\n\n"
                 "```rust\n"
                 "let token = 42u64;\n"
                 "println!(\"{token}\");\n"
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نولّد قيمة `token` جديدة.\n"
-                "2. نطبع القيمة للتحقق من تدوير الرمز.\n"
+                "نولّد قيمة `token` جديدة ونطبعها للتحقق من التدوير.\n"
             )
             errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, missing_h3_analogy, root, errs)
-            self.assertTrue(
-                any("missing a grounded '**التشبيه:**' analogy" in e and "line 9" in e for e in errs),
-                errs,
-            )
-
-            with_h3_analogy_and_appendix = (
-                "# درس\n\n"
-                "## 1. التحقق من الجلسة\n\n"
-                "**المشكلة:** كيف نمنع تزوير رمز الجلسة عند استقبال كل طلب وارد؟\n\n"
-                "**التشبيه:** يشبه الختم المائي على جواز السفر؛ ويتوقف التشبيه لأن التوقيع الرقمي يُفحص رياضيًا.\n\n"
-                "### 1.1 تدوير الرمز\n\n"
-                "**التشبيه:** مثل تبديل مفتاح الغرفة عند كل نزيل جديد؛ ويتوقف التشبيه لأن الرمز يُبطَل فوريًا في الذاكرة.\n\n"
-                "```rust\n"
-                "let token = 42u64;\n"
-                "println!(\"{token}\");\n"
-                "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نولّد قيمة `token` جديدة.\n"
-                "2. نطبع القيمة للتحقق من تدوير الرمز.\n\n"
-                "### تحدي إضافي\n\n"
-                "```rust\n"
-                "let check = 1u8;\n"
-                "println!(\"{check}\");\n"
-                "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف المتغير `check`.\n"
-                "2. نطبع قيمته للتحقق.\n\n"
-                "## ملحق التحصين\n\n"
-                "### 1. تفاصيل إضافية\n\n"
-                "```rust\n"
-                "let extra = 2u8;\n"
-                "println!(\"{extra}\");\n"
-                "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف المتغير الإضافي `extra`.\n"
-                "2. نطبع القيمة للتوثيق.\n"
-            )
-            errs_ok: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, with_h3_analogy_and_appendix, root, errs_ok)
-            self.assertEqual(errs_ok, [])
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, natural_h3, root, errs)
+            self.assertEqual(errs, [])
 
     def test_per_section_four_step_flow_requires_explicit_step1_framing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

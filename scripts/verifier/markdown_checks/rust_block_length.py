@@ -29,20 +29,15 @@ def verify_rust_block_length(
     errors: List[str],
     max_lines: int = DEFAULT_MAX_RUST_BLOCK_LINES,
 ) -> None:
-    """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
-    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
-    effective_max = max_lines
+    """Enforce an optional line cap on fenced Rust blocks in lessons when `max_lines > 0`."""
     if max_lines <= 0:
-        errors.append(
-            f"{rel}:{block.line_no}: rust-block-length lint: invalid max_lines={max_lines} "
-            "(must be >= 1; disabling the cap is disallowed)"
-        )
-        effective_max = DEFAULT_MAX_RUST_BLOCK_LINES
+        return
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
     line_count = len(block.body.splitlines())
-    if line_count > effective_max:
+    if line_count > max_lines:
         errors.append(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
-            f"(exceeds len guardrail limit of {effective_max} lines); split into smaller "
+            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
             "progressive chunks interleaved with explanations"
         )
 

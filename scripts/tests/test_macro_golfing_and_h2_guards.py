@@ -122,7 +122,8 @@ class MacroGolfingAndH2GuardTests(unittest.TestCase):
                 "    input ^ 0x55\n"
                 "}\n"
                 "```\n\n"
-                "هذا شرح بدون ذكر أي معرّف من الكود.\n"
+                "**ما يحدث خطوة خطوة:**\n"
+                "1. نستدعي الدالة `ghost_unseal` دون وجودها في الشيفرة.\n"
             )
             step_errors: list[str] = []
             verify_per_section_four_step_flow(lesson, md, root, step_errors)

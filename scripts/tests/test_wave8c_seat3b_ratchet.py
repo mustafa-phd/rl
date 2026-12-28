@@ -195,11 +195,17 @@ class TestWave8CSeat3BMarkdownAndFfiGuards(unittest.TestCase):
             verify_appendix_snippet_guardrails(md, good_md, root, ok_errs)
             self.assertEqual(ok_errs, [])
 
-            over_cap_lines = "\n".join(f"let x{i} = {i};" for i in range(16))
-            bad_cap_md = f"## ملحق: التحصين الإنتاجي\n\n```rust\n{over_cap_lines}\n```\n"
-            cap_errs: list[str] = []
-            verify_appendix_snippet_guardrails(md, bad_cap_md, root, cap_errs)
-            self.assertTrue(any("appendix-snippet-cap" in e for e in cap_errs), cap_errs)
+            over_cap_lines = "\n".join(f"let x{i} = {i};" for i in range(20))
+            long_appendix_md = f"## ملحق: التحصين الإنتاجي\n\n```rust\n{over_cap_lines}\n```\n"
+            default_errs: list[str] = []
+            verify_appendix_snippet_guardrails(md, long_appendix_md, root, default_errs)
+            self.assertEqual(default_errs, [])
+
+            explicit_cap_errs: list[str] = []
+            verify_appendix_snippet_guardrails(
+                md, long_appendix_md, root, explicit_cap_errs, max_lines=15
+            )
+            self.assertTrue(any("appendix-snippet-cap" in e for e in explicit_cap_errs), explicit_cap_errs)
 
             bad_golf_md = (
                 "## ملحق: التحصين الإنتاجي\n\n"

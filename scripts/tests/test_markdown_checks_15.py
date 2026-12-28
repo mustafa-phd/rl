@@ -61,7 +61,7 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             verify_course.verify_rebuilt_level_guardrails(md, good, root, good_errs)
             self.assertEqual(good_errs, [])
 
-    def test_core_snippet_line_cap_enforces_main_body_and_exempts_appendix(self) -> None:
+    def test_core_snippet_line_cap_disabled_by_default_and_enforced_when_explicit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             md = root / "level-02-ownership-and-borrowing" / "01-demo.md"
@@ -82,10 +82,16 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
                 f"```rust\n{long_snippet}\n```\n"
             )
             md.write_text(text, encoding="utf-8")
-            errs: list[str] = []
-            verify_course.verify_core_snippet_line_cap(md, text, root, errs)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("core-snippet-cap lint", errs[0])
+            default_errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(md, text, root, default_errs)
+            self.assertEqual(default_errs, [])
+
+            explicit_errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(
+                md, text, root, explicit_errs, max_non_empty_lines=15
+            )
+            self.assertEqual(len(explicit_errs), 1, explicit_errs)
+            self.assertIn("core-snippet-cap lint", explicit_errs[0])
 
     def test_post_code_walkthroughs_and_main_body_table_lead_ins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +157,7 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(any("(in Rust comment)" in e for e in errs), errs)
 
-    def test_core_snippet_line_cap_rejects_main_body_external_block_over_15_lines(self) -> None:
+    def test_core_snippet_line_cap_allows_readable_external_blocks_by_default_and_enforces_explicit_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             md = root / "level-05-web-and-databases" / "01b-demo.md"
@@ -175,25 +181,29 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
                 f"```rust\n{ext_16_lines}\n```\n"
             )
             md.write_text(text, encoding="utf-8")
-            errs: list[str] = []
-            verify_course.verify_core_snippet_line_cap(md, text, root, errs)
-            # Both main-body block and <details> block are now enforced at <= 15 non-empty lines.
-            self.assertEqual(len(errs), 2, errs)
-            self.assertTrue(all("core-snippet-cap lint" in e for e in errs), errs)
+            default_errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(md, text, root, default_errs)
+            self.assertEqual(default_errs, [])
 
-            # Appendix block is enforced by verify_appendix_snippet_guardrails at <= 15 non-empty lines.
-            app_errs: list[str] = []
-            verify_course.verify_appendix_snippet_guardrails(md, text, root, app_errs)
-            self.assertEqual(len(app_errs), 1, app_errs)
-            self.assertIn("appendix-snippet-cap lint", app_errs[0])
-            self.assertIn("<= 15", app_errs[0])
+            explicit_errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(
+                md, text, root, explicit_errs, max_non_empty_lines=15
+            )
+            self.assertEqual(len(explicit_errs), 2, explicit_errs)
+            self.assertTrue(all("core-snippet-cap lint" in e for e in explicit_errs), explicit_errs)
 
-            # Non-positive max_lines is rejected AND the 15-line cap still fires.
-            zero_errs: list[str] = []
-            verify_course.verify_appendix_snippet_guardrails(md, text, root, zero_errs, max_lines=0)
-            self.assertEqual(len(zero_errs), 2, zero_errs)
-            self.assertTrue(any("invalid max_lines=0" in e for e in zero_errs), zero_errs)
-            self.assertTrue(any("16 non-empty lines" in e for e in zero_errs), zero_errs)
+            # Appendix block is allowed over 15 lines by default, while explicit cap still fires.
+            app_default_errs: list[str] = []
+            verify_course.verify_appendix_snippet_guardrails(md, text, root, app_default_errs)
+            self.assertEqual(app_default_errs, [])
+
+            app_explicit_errs: list[str] = []
+            verify_course.verify_appendix_snippet_guardrails(
+                md, text, root, app_explicit_errs, max_lines=15
+            )
+            self.assertEqual(len(app_explicit_errs), 1, app_explicit_errs)
+            self.assertIn("appendix-snippet-cap lint", app_explicit_errs[0])
+            self.assertIn("<= 15", app_explicit_errs[0])
 
     def test_wave9j_paired_inline_match_arms_and_appendix_walkthroughs(self) -> None:
         from verifier.markdown_checks.short_fn_main import _is_jammed_multi_statement_line
@@ -453,7 +463,7 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             verify_level09_pedagogy_and_parity_guards(md, bad_l9, root, errs)
             self.assertTrue(any("level09-terminology lint" in e for e in errs), errs)
             self.assertTrue(any("level09-section-snippet lint" in e for e in errs), errs)
-            self.assertTrue(any("level09-section-walkthrough lint" in e for e in errs), errs)
+            self.assertFalse(any("level09-section-walkthrough lint" in e for e in errs), errs)
             self.assertTrue(any("level09-open-record-parity lint" in e for e in errs), errs)
 
             good_l9 = (

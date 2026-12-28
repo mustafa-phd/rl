@@ -72,80 +72,64 @@ class TestFourStepBodySections(unittest.TestCase):
         self.assertEqual(cf_errs, [])
         self.assertEqual(wt_errs, [])
 
-    def test_body_h2_missing_problem_analogy_and_walkthrough_rejected(self) -> None:
+    def test_body_h2_with_natural_prose_without_rigid_step1_or_step4_headers_passes(self) -> None:
         md = (
             "# 7.6 درس تجريبي\n\n"
             "## 1. القسم الافتتاحي السليم\n\n"
-            "**المشكلة:** كيف نحمي الاستيراد الخارجي من السلوك غير المعرّف؟\n\n"
-            "**التشبيه:** مثل عقد موقّع يوضح مسؤولية كل طرف عند البوابة.\n\n"
+            "نوضح هنا كيف نحمي الاستيراد الخارجي من السلوك غير المعرّف.\n\n"
             "```rust\n"
             "let ok = true;\n"
             'println!("{ok}");\n'
             "// true\n"
             "```\n\n"
-            "**ما يحدث خطوة خطوة:**\n"
-            "1. نعرّف المتغير `ok` بالقيمة `true`.\n"
-            "2. نطبع النتيجة للتحقق.\n\n"
-            "## 2. قسم أساسي ناقص في جسم الدرس\n\n"
-            "هذا شرح عام دون سطر مشكلة ودون تشبيه ودون شرح خطوة بخطوة.\n\n"
+            "يؤكّد هذا المثال أن القيمة `ok` تُطبع بوضوح دون تسرّب.\n\n"
+            "## 2. قسم أساسي بشرح طبيعي\n\n"
+            "هذا شرح طبيعي يوضّح لماذا نختار النوع `u32` للعداد قبل كتابة الشيفرة.\n\n"
             "```rust\n"
             "let count = 7u32;\n"
             'println!("{count}");\n'
             "// 7\n"
-            "```\n"
+            "```\n\n"
+            "نحافظ هنا على قراءة مباشرة لقيمة `count`.\n"
         )
         cf_errs, wt_errs = self._run_both(
             "level-07-unsafe-ffi-and-miri/06-demo.md", md
         )
-        self.assertTrue(
-            any("missing Step 1 problem line" in e and "قسم أساسي ناقص" in e for e in cf_errs),
-            cf_errs,
-        )
-        self.assertTrue(
-            any("missing Step 1 analogy line" in e and "قسم أساسي ناقص" in e for e in cf_errs),
-            cf_errs,
-        )
-        self.assertTrue(
-            any("missing a Step 4 walkthrough" in e and "قسم أساسي ناقص" in e for e in wt_errs),
-            wt_errs,
-        )
+        self.assertEqual(cf_errs, [])
+        self.assertEqual(wt_errs, [])
 
-    def test_body_h2_analogy_before_problem_rejected(self) -> None:
+    def test_walkthrough_identifier_parity_still_enforced_when_walkthrough_present(self) -> None:
         md = (
             "# 2.1 درس\n\n"
-            "## 1. قسم بترتيب معكوس\n\n"
-            "**التشبيه:** مثل مفتاح يفتح بابًا واحدًا فقط.\n\n"
-            "**المشكلة:** كيف نمنع تمرير قيمة خاطئة إلى الدالة؟\n\n"
+            "## 1. قسم بشرح خطوة بخطوة\n\n"
+            "نوضح القيمة الأولية قبل الشيفرة.\n\n"
             "```rust\n"
-            "let x = 1;\n"
+            "let actual_count = 1;\n"
             "```\n\n"
             "**شرح خطوةً بخطوة:**\n"
-            "1. نُهيّئ المتغير `x` بالقيمة `1`.\n"
+            "1. نُهيّئ المتغير `wrong_name` بالقيمة `1`.\n"
             "2. ننتقل إلى الخطوة التالية.\n"
         )
         cf_errs, wt_errs = self._run_both(
             "level-02-domain-and-abstractions/01-demo.md", md
         )
+        self.assertEqual(cf_errs, [])
         self.assertTrue(
-            any("must appear before the analogy" in e for e in cf_errs),
-            cf_errs,
+            any("walkthrough-identifier-parity" in e and "wrong_name" in e for e in wt_errs),
+            wt_errs,
         )
-        self.assertEqual(wt_errs, [])
 
-    def test_excluded_h2_sections_are_exempt_from_four_step_requirements(self) -> None:
+    def test_excluded_h2_sections_pass_without_rigid_templates(self) -> None:
         md = (
             "# 8.1 درس\n\n"
             "## 1. القسم الأساسي\n\n"
-            "**المشكلة:** كيف نرتّب الحقول في الذاكرة لتقليل الفجوات؟\n\n"
-            "**التشبيه:** مثل ترتيب الصناديق على رف واحد حسب الحجم.\n\n"
+            "نرتّب الحقول في الذاكرة لتقليل الفجوات وتحسين التوافق مع ذاكرة التخزين المؤقت.\n\n"
             "```rust\n"
             "let n = 8usize;\n"
             'println!("{n}");\n'
             "// 8\n"
             "```\n\n"
-            "**ما يحدث خطوة خطوة:**\n"
-            "1. نحفظ الحجم في `n`.\n"
-            "2. نطبع الحجم المتوقع.\n\n"
+            "نطبع الحجم `n` للتحقق من المحاذاة.\n\n"
             "## توقّع النتيجة\n\n"
             "توقّع مخرج الشيفرة التالية قبل التشغيل:\n\n"
             "```rust\n"
@@ -178,41 +162,28 @@ class TestFourStepBodySections(unittest.TestCase):
         self.assertEqual(cf_errs, [])
         self.assertEqual(wt_errs, [])
 
-    def test_problem_line_brevity_rejects_multi_sentence_and_over_220_chars(self) -> None:
+    def test_multi_sentence_or_long_problem_prose_is_allowed(self) -> None:
         long_problem = "عندما " + ("نكرّر التحقق في المسار الساخن " * 10) + "تضيع الدورات."
         self.assertGreater(len(long_problem), 220)
         md = (
             "# 1.8 التباين\n\n"
-            "## 1. جملتان في المشكلة\n\n"
+            "## 1. جملتان في المقدمة\n\n"
             "**المشكلة في جملة:** هل يسمح المترجم بتقصير عمر الثابت؟ وماذا لو مرّرنا دالةً؟\n\n"
-            "**التشبيه:** مثل متجر يسلّمك سلعة صالحة لسنة حين تطلب يومًا.\n\n"
             "```rust\n"
             "let a = 1;\n"
             "```\n\n"
-            "**ما يحدث خطوة خطوة:**\n"
-            "1. نعرّف `a`.\n"
-            "2. ننهي المثال.\n\n"
-            "## 2. مشكلة طويلة جدًا\n\n"
+            "يوضح المثال كيف يحتفظ المترجم بالنوع.\n\n"
+            "## 2. مقدمة مفصّلة\n\n"
             f"**المشكلة:** {long_problem}\n\n"
-            "**التشبيه:** مثل صف طويل عند بوابة واحدة.\n\n"
             "```rust\n"
             "let b = 2;\n"
             "```\n\n"
-            "**ما يحدث خطوة خطوة:**\n"
-            "1. نعرّف `b`.\n"
-            "2. ننهي المثال.\n"
+            "نوضح هنا الثابت التصميمي دون قيد طول جامد.\n"
         )
         cf_errs, wt_errs = self._run_both(
             "level-01-foundations/08-demo.md", md
         )
-        self.assertTrue(
-            any("has 2 sentences (max 1 sentence)" in e for e in cf_errs),
-            cf_errs,
-        )
-        self.assertTrue(
-            any("max <= 220" in e for e in cf_errs),
-            cf_errs,
-        )
+        self.assertEqual(cf_errs, [])
         self.assertEqual(wt_errs, [])
 
     def test_problem_line_ignores_dots_and_question_marks_inside_backticks_and_versions(

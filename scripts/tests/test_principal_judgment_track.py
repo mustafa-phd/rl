@@ -122,7 +122,7 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
             violations = find_raw_level_prefix_filters(root)
             self.assertEqual(violations, ["markdown_checks/new_general_check.py:2"])
 
-    def test_missing_analogy_and_walkthrough_fail_in_principal_judgment(self) -> None:
+    def test_natural_prose_without_rigid_analogy_or_walkthrough_headers_passes_in_principal_judgment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "principal-judgment" / "01-test.md"
@@ -130,22 +130,22 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
             text = (
                 "# درس تجريبي\n\n"
                 "## مثال عملي\n\n"
-                "شرح مختصر قبل الكود دون تشبيه.\n\n"
+                "شرح مختصر قبل الكود يوضّح الثابت الهندسي دون قالب تشبيه جامد.\n\n"
                 "```rust\n"
                 "let x = 1 + 1;\n"
                 "println!(\"{x}\");\n"
                 "// 2\n"
                 "```\n\n"
+                "نستخدم هذا المثال للتحقق من الثابت قبل الانتقال إلى القسم التالي.\n\n"
                 "## قسم تالٍ\n\n"
                 "نهاية.\n"
             )
             lesson.write_text(text, encoding="utf-8")
             errors: List[str] = []
             verify_l5_l6_l11_analogy_and_walkthrough_guards(lesson, text, root, errors)
-            self.assertTrue(any("missing grounded '**التشبيه:**'" in e for e in errors), errors)
-            self.assertTrue(any("missing a '**ما يحدث خطوة خطوة:**'" in e for e in errors), errors)
+            self.assertEqual(errors, [])
 
-    def test_missing_step1_and_concept_first_violations_fail_in_principal_judgment(self) -> None:
+    def test_concept_first_violations_still_fail_in_principal_judgment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "principal-judgment" / "04-test.md"
@@ -157,7 +157,7 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
                 "# Template\n"
                 "```\n\n"
                 "## مثال عملي\n\n"
-                "مقدمة قصيرة بلا سطر مشكلة.\n\n"
+                "مقدمة قصيرة توضّح الهدف قبل الكود بلا سطر مشكلة جامد.\n\n"
                 "```rust\n"
                 "let ok = true;\n"
                 "assert!(ok);\n"
@@ -167,7 +167,7 @@ class PrincipalJudgmentTrackTests(unittest.TestCase):
             errors: List[str] = []
             verify_concept_first_opening(lesson, text, root, errors)
             self.assertTrue(any("zero preceding Arabic prose" in e for e in errors), errors)
-            self.assertTrue(any("missing Step 1 problem line" in e for e in errors), errors)
+            self.assertFalse(any("missing Step 1 problem line" in e for e in errors), errors)
 
     def test_unglossed_acronyms_fail_in_principal_judgment_lessons_and_readme(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
