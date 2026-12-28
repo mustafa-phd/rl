@@ -175,8 +175,8 @@ pub trait MacVerifier {
 }
 pub struct CsrfGuard<'a, M: MacVerifier>(&'a str, M);
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
-    pub fn new(origin: &'a str, mac: M) -> Self {
-        Self(origin, mac)
+    pub fn new(allowed_origin: &'a str, mac: M) -> Self {
+        Self(allowed_origin, mac)
     }
     pub fn issue(&self, s: &str, n: &str) -> Result<String, &'static str> {
         let f = |x: &str| [&(x.len() as u64).to_be_bytes()[..], x.as_bytes()].concat();
@@ -187,7 +187,7 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `origin` عبر الباني `CsrfGuard::new` دون نسخ.
+1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `allowed_origin` عبر الباني `CsrfGuard::new` دون نسخ.
 2. ترفض `issue` أي أصل أو معرّف جلسة فارغ أو رمز `n` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
 3. تؤطّر الدالة `s` و`n` بطوليهما ثم تستدعي `self.1.sign(...)` وتعيد الصيغة `"{n}.{tag}"` بلا تصادم حدود (`g.issue("a|b", "c") != g.issue("a", "b|c")`).
 

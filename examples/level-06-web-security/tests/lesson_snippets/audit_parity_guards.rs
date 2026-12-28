@@ -152,42 +152,52 @@ fn level_06_audit_all_seven_rust_lib_blocks_externally_constructable() {
     let level_dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
 
-    // 1 & 2) Lesson 6.1b: both CounterGuard rust,lib blocks
+    // 1 & 2) Lesson 6.1b: CounterGuard try_new, state, and check_counter rust,lib blocks
     let l01b =
         std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md"))
             .unwrap();
+    let b_cg_mod = extract_l06_rust_block(&l01b, "pub mod counter_guard");
+    compile_and_run_l06_lib_consumer(
+        "l01b_counter_guard_mod",
+        &b_cg_mod,
+        r#"
+        use l06_snippet::counter_guard::{SyncState, try_new};
+        assert!(try_new(5, SyncState::Synced).is_err());
+        assert!(try_new(0, SyncState::Synced).is_ok());
+        assert!(try_new(2, SyncState::DeviceBound).is_ok());
+        "#,
+    );
     let b_cg_state = extract_l06_rust_block(&l01b, "pub fn state(&self)");
     compile_and_run_l06_lib_consumer(
         "l01b_counter_guard_state",
         &b_cg_state,
         r#"
-        use l06_snippet::{CounterGuard, PasskeyStatus, SyncState};
-        assert!(CounterGuard::try_new(5, SyncState::Synced).is_err());
-        let g = CounterGuard::try_new(0, SyncState::Synced).unwrap();
-        let (cnt, sync, st) = g.state();
-        assert_eq!(cnt, 0);
-        assert!(matches!(sync, SyncState::Synced));
-        assert!(matches!(st, PasskeyStatus::Active));
-        let d = CounterGuard::try_new(2, SyncState::DeviceBound).unwrap();
-        assert_eq!(d.state().0, 2);
+        use l06_snippet::{CounterGuard, PasskeyStatus};
+        assert!(CounterGuard::try_new(5, true).is_err());
+        let g = CounterGuard::try_new(0, true).unwrap();
+        let (sync, st) = g.state();
+        assert!(sync);
+        assert!(matches!(st, PasskeyStatus::Active(0)));
+        let d = CounterGuard::try_new(2, false).unwrap();
+        assert!(matches!(d.state(), (false, PasskeyStatus::Active(2))));
         "#,
     );
-    let b_cg_check = extract_l06_rust_block(&l01b, "pub fn check_counter(g: &mut CounterGuard");
+    let b_cg_check = extract_l06_rust_block(&l01b, "pub fn check_counter(st: &mut PasskeyStatus");
     compile_and_run_l06_lib_consumer(
         "l01b_counter_guard_check",
         &b_cg_check,
         r#"
-        use l06_snippet::counter_guard::{SyncState, check_counter, try_new};
-        let mut s = try_new(0, SyncState::Synced).unwrap();
-        assert_eq!(check_counter(&mut s, 0), Ok(()));
-        let mut d = try_new(1, SyncState::DeviceBound).unwrap();
-        assert_eq!(check_counter(&mut d, 2), Ok(()));
-        assert_eq!(check_counter(&mut d, 2), Err("cloned"));
-        assert_eq!(check_counter(&mut d, 3), Err("frozen"));
+        use l06_snippet::{PasskeyStatus, check_counter};
+        let mut s = PasskeyStatus::Active(0);
+        assert_eq!(check_counter(&mut s, true, 0), Ok(()));
+        let mut d = PasskeyStatus::Active(1);
+        assert_eq!(check_counter(&mut d, false, 2), Ok(()));
+        assert_eq!(check_counter(&mut d, false, 2), Err("cloned"));
+        assert_eq!(check_counter(&mut d, false, 3), Err("frozen"));
         "#,
     );
 
-    // 3 & 4) Lesson 6.2: vault::StaticIssuer (SessionVerifier) and fetch_invoice
+    // 3 & 4) Lesson 6.2: StaticIssuer (SessionVerifier) and fetch_invoice
     let l02 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
         .unwrap();
     let b_static = extract_l06_rust_block(&l02, "pub struct StaticIssuer(");
@@ -195,7 +205,7 @@ fn level_06_audit_all_seven_rust_lib_blocks_externally_constructable() {
         "l02_static_issuer_session_verifier",
         &b_static,
         r#"
-        use l06_snippet::vault::{ISSUER, SessionVerifier};
+        use l06_snippet::{ISSUER, SessionVerifier};
         assert!(ISSUER.verify("adm").is_some());
         assert!(ISSUER.verify("mem").is_some());
         assert!(ISSUER.verify("forged").is_none());
@@ -206,14 +216,14 @@ fn level_06_audit_all_seven_rust_lib_blocks_externally_constructable() {
         "l02_fetch_invoice_constructable",
         &b_fetch,
         r#"
-        use l06_snippet::{fetch_invoice, scoped_invoice, verify_actor};
+        use l06_snippet::{fetch_invoice, verify_actor};
         let adm = verify_actor("adm").unwrap();
         let mem = verify_actor("mem").unwrap();
         assert!(verify_actor("forged").is_none());
-        let data = [scoped_invoice(1, 50, 10), scoped_invoice(2, 50, 10)];
-        assert!(fetch_invoice(&data, &mem, 50).is_some());
-        assert!(fetch_invoice(&data, &adm, 50).is_some());
-        let other = [scoped_invoice(2, 50, 10)];
+        let data = [(1, 50, 10), (2, 50, 10)];
+        assert_eq!(fetch_invoice(&data, &mem, 50), Some((1, 50, 10)));
+        assert_eq!(fetch_invoice(&data, &adm, 50), Some((1, 50, 10)));
+        let other = [(2, 50, 10)];
         assert!(fetch_invoice(&other, &adm, 50).is_none());
         "#,
     );
@@ -246,20 +256,33 @@ fn level_06_audit_all_seven_rust_lib_blocks_externally_constructable() {
         "#,
     );
 
-    // 7) Lesson 6.7: container_proof::HardenedRelease with verify_proofs
+    // 7) Lesson 6.7: container_proof::HardenedRelease paired with verify_proofs
     let l07 =
         std::fs::read_to_string(level_dir.join("07-owasp-2020-2026-matrix-and-rust-defenses.md"))
             .unwrap();
+    let b_vp = extract_l06_rust_block(&l07, "pub fn verify_proofs");
     let b_rel = extract_l06_rust_block(&l07, "pub struct HardenedRelease");
+    let rel_items = b_rel
+        .lines()
+        .filter(|l| {
+            !l.trim().starts_with("pub mod container_proof")
+                && !l.trim().starts_with("pub struct TenantId")
+                && !l.trim().starts_with("pub struct Sha256Digest")
+                && !l.trim().starts_with("pub struct NonRootContainer")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let combined_rel = format!("{}\n{}", b_vp.trim_end().trim_end_matches('}'), rel_items);
     compile_and_run_l06_lib_consumer(
         "l07_hardened_release_approve",
-        &b_rel,
+        &combined_rel,
         r#"
-        use l06_snippet::container_proof::{HardenedRelease, verify_proofs};
+        use l06_snippet::container_proof::{HardenedRelease, RootFsPolicy, verify_proofs};
         let hex64 = "a".repeat(64);
-        assert!(verify_proofs(0, &hex64, 1000).is_none());
-        assert!(verify_proofs(7, &hex64, 0).is_none());
-        let (t, s, c) = verify_proofs(7, &hex64, 1000).unwrap();
+        assert!(verify_proofs(0, &hex64, 1000, RootFsPolicy::ReadOnly).is_none());
+        assert!(verify_proofs(7, &hex64, 0, RootFsPolicy::ReadOnly).is_none());
+        assert!(verify_proofs(7, &hex64, 1000, RootFsPolicy::Writable).is_none());
+        let (t, s, c) = verify_proofs(7, &hex64, 1000, RootFsPolicy::ReadOnly).unwrap();
         let _release = HardenedRelease::approve(t, s, c);
         "#,
     );
@@ -287,7 +310,7 @@ fn level_06_audit_challenges_and_walkthrough_parity() {
         "#,
     );
 
-    // 2) Lesson 6.1c: DeviceTokenVault::rotate_or_revoke rotation, reuse, theft revocation
+    // 2) Lesson 6.1c: rotate_or_revoke rotation, reuse, theft revocation
     let l01c =
         std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
             .unwrap();
@@ -297,13 +320,13 @@ fn level_06_audit_challenges_and_walkthrough_parity() {
         &b_vault,
         r#"
         let fnv = |s: &str| s.bytes().fold(0x811c9dc5usize, |a, b| (a ^ b as usize).wrapping_mul(0x01000193));
-        let mut vault = DeviceTokenVault([("sel1", (7, fnv("v1"))), ("sel2", (7, fnv("other")))].into());
-        assert_eq!(vault.rotate_or_revoke(["sel1", "v1", ""], fnv), Err(E::Bad));
-        assert_eq!(vault.rotate_or_revoke(["sel1", "v1", "a;b"], fnv), Err(E::Bad));
-        assert_eq!(vault.rotate_or_revoke(["sel1", "v1", "v2"], fnv), Ok(7));
-        assert_eq!(vault.rotate_or_revoke(["sel1", "v2", "v2"], fnv), Err(E::ValidatorReused));
-        assert_eq!(vault.rotate_or_revoke(["sel1", "v1", "v3"], fnv), Err(E::TheftDetected(7)));
-        assert!(vault.0.is_empty());
+        let mut db = std::collections::HashMap::from([("sel1", (7, fnv("v1"))), ("sel2", (7, fnv("other")))]);
+        assert_eq!(rotate_or_revoke(&mut db, ["sel1", "v1", ""], fnv), Err("bad"));
+        assert_eq!(rotate_or_revoke(&mut db, ["sel1", "v1", "a;b"], fnv), Err("bad"));
+        assert_eq!(rotate_or_revoke(&mut db, ["sel1", "v1", "v2"], fnv), Ok(7));
+        assert_eq!(rotate_or_revoke(&mut db, ["sel1", "v2", "v2"], fnv), Err("reused"));
+        assert_eq!(rotate_or_revoke(&mut db, ["sel1", "v1", "v3"], fnv), Err("theft"));
+        assert!(db.is_empty());
         "#,
     );
 
