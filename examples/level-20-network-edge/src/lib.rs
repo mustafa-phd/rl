@@ -26,7 +26,7 @@ pub mod zero_trust_security;
 
 pub(crate) mod ed25519 {
     //! غلاف `Ed25519` القياسي فوق `ed25519-dalek` (`RFC 8032`) مع التحقق الصارم `verify_strict`،
-    //! ورفض النقاط الضعيفة والتمثيلات غير القياسية، ومسار مكدس صفري التخصيص حتى 1024 بايت.
+    //! ورفض النقاط الضعيفة والتمثيلات غير القياسية، ومسار مكدس صفري التخصيص حتى 4096 بايت.
 
     use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
     use secret_primitives::SecretKeyBytes;
@@ -73,37 +73,26 @@ pub(crate) mod ed25519 {
             self.inner.sign(message).to_bytes()
         }
 
-        /// يوقّع رسالة مجزّأة إلى شرائح متعددة بمسار مكدس صفري التخصيص حتى 1024 بايت،
-        /// مع تراجع آمن إلى الكومة للحمولات الأكبر.
-        pub fn sign_parts(&self, parts: &[&[u8]]) -> [u8; 64] {
+        /// يوقّع رسالة مجزّأة إلى شرائح متعددة بمسار مكدس صفري التخصيص حتى 4096 بايت،
+        /// ويُعيد `None` للحمولات متعددة الشرائح الأكبر دون أي تخصيص على الكومة.
+        pub fn sign_parts(&self, parts: &[&[u8]]) -> Option<[u8; 64]> {
             if parts.len() == 1 {
-                return self.inner.sign(parts[0]).to_bytes();
+                return Some(self.inner.sign(parts[0]).to_bytes());
             }
-            if let Some(total_len) = parts
+            let total_len = parts
                 .iter()
-                .try_fold(0usize, |acc, part| acc.checked_add(part.len()))
-            {
-                if total_len <= STACK_MSG_CAPACITY {
-                    let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
-                    let mut offset = 0usize;
-                    for part in parts {
-                        let end = offset + part.len();
-                        stack_buf[offset..end].copy_from_slice(part);
-                        offset = end;
-                    }
-                    return self.inner.sign(&stack_buf[..total_len]).to_bytes();
-                }
-                let mut heap_buf = Vec::with_capacity(total_len);
-                for part in parts {
-                    heap_buf.extend_from_slice(part);
-                }
-                return self.inner.sign(&heap_buf).to_bytes();
+                .try_fold(0usize, |acc, part| acc.checked_add(part.len()))?;
+            if total_len > STACK_MSG_CAPACITY {
+                return None;
             }
-            let mut heap_buf = Vec::new();
+            let mut stack_buf = [0u8; STACK_MSG_CAPACITY];
+            let mut offset = 0usize;
             for part in parts {
-                heap_buf.extend_from_slice(part);
+                let end = offset + part.len();
+                stack_buf[offset..end].copy_from_slice(part);
+                offset = end;
             }
-            self.inner.sign(&heap_buf).to_bytes()
+            Some(self.inner.sign(&stack_buf[..total_len]).to_bytes())
         }
     }
 
