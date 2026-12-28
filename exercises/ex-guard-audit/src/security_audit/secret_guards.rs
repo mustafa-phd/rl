@@ -49,6 +49,7 @@ impl<'a> CrateStringAliasContext<'a> {
 struct IssuerAliasCtx<'a> {
     use_aliases: &'a HashMap<String, Vec<String>>,
     local_resolver: &'a LocalTypeResolver<'static>,
+    mod_path: &'a [String],
     crate_aliases: Option<&'a CrateStringAliasContext<'a>>,
 }
 
@@ -57,7 +58,10 @@ fn resolve_alias_in_ctx<'a>(
     ctx: &'a IssuerAliasCtx<'a>,
     visiting: &mut HashSet<String>,
 ) -> Option<(String, Cow<'a, Type>)> {
-    if let Some(hit) = ctx.local_resolver.resolve_alias_type(ty, visiting) {
+    if let Some(hit) = ctx
+        .local_resolver
+        .resolve_alias_type_in_scope(ty, ctx.mod_path, visiting)
+    {
         return Some(hit);
     }
     ctx.crate_aliases
@@ -267,6 +271,7 @@ pub fn audit_token_issuer_secret_with_context(
         let ctx = IssuerAliasCtx {
             use_aliases: walk_ctx.aliases,
             local_resolver,
+            mod_path: walk_ctx.mod_path,
             crate_aliases,
         };
         match item {
@@ -388,6 +393,7 @@ pub fn audit_invariant_zeroize_guard_with_context(
         let ctx = IssuerAliasCtx {
             use_aliases: aliases,
             local_resolver,
+            mod_path: walk_ctx.mod_path,
             crate_aliases,
         };
         match item {

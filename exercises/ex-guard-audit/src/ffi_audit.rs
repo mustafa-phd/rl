@@ -103,16 +103,30 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
     ctx.collect_ffi_items(&parsed.file().items);
     let mut out = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
-    walk_expanded_items(parsed, opts, &mut |it, _| match it {
-        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, &mut out),
-        Item::Fn(f) => audit_outbound_ffi_fn(&f.attrs, &f.sig, Some(&f.block), &ctx, &mut out),
+    walk_expanded_items(parsed, opts, &mut |it, walk_ctx| match it {
+        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, walk_ctx.mod_path, &mut out),
+        Item::Fn(f) => audit_outbound_ffi_fn(
+            &f.attrs,
+            &f.sig,
+            Some(&f.block),
+            &ctx,
+            walk_ctx.mod_path,
+            &mut out,
+        ),
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !attrs_is_false_in_prod(&m.attrs)
                     && !attrs_is_test_only(&m.attrs)
                 {
-                    audit_outbound_ffi_fn(&m.attrs, &m.sig, Some(&m.block), &ctx, &mut out);
+                    audit_outbound_ffi_fn(
+                        &m.attrs,
+                        &m.sig,
+                        Some(&m.block),
+                        &ctx,
+                        walk_ctx.mod_path,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -122,7 +136,14 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
                     && !attrs_is_false_in_prod(&m.attrs)
                     && !attrs_is_test_only(&m.attrs)
                 {
-                    audit_outbound_ffi_fn(&m.attrs, &m.sig, m.default.as_ref(), &ctx, &mut out);
+                    audit_outbound_ffi_fn(
+                        &m.attrs,
+                        &m.sig,
+                        m.default.as_ref(),
+                        &ctx,
+                        walk_ctx.mod_path,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -150,12 +171,13 @@ fn push(
 fn check_ffi_sig_types(
     sig: &Signature,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     direction: &str,
     out: &mut Vec<SecurityAuditFinding>,
 ) {
     let name = &sig.ident;
     let mut check_ty = |ty: &Type, is_ret: bool| {
-        if !is_ffi_safe_type(ty, ctx, 0) {
+        if !is_ffi_safe_type(ty, ctx, mod_path, 0) {
             let (s, tl) = (
                 ty.to_token_stream().to_string(),
                 ty.span().start().line.max(1),
@@ -183,6 +205,7 @@ fn check_ffi_sig_types(
 fn audit_foreign_mod_item(
     fm: &syn::ItemForeignMod,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     out: &mut Vec<SecurityAuditFinding>,
 ) {
     let ln = fm.abi.extern_token.span.start().line.max(1);
@@ -215,7 +238,7 @@ fn audit_foreign_mod_item(
                     );
                     push(out, "ffi_variadic_extern_fn", fl, n, d);
                 }
-                check_ffi_sig_types(&f.sig, ctx, "inbound", out);
+                check_ffi_sig_types(&f.sig, ctx, mod_path, "inbound", out);
             }
             ForeignItem::Static(s) => {
                 let sl = s.span().start().line.max(1);
@@ -226,7 +249,7 @@ fn audit_foreign_mod_item(
                     );
                     push(out, "ffi_extern_mut_static", sl, n, d);
                 }
-                if !is_ffi_safe_type(&s.ty, ctx, 0) {
+                if !is_ffi_safe_type(&s.ty, ctx, mod_path, 0) {
                     let n = s.ident.to_string();
                     let ty_str = s.ty.to_token_stream().to_string();
                     let d = format!(

@@ -8,13 +8,13 @@ use syn::{GenericArgument, PathArguments, ReturnType, Type, TypeParamBound};
 
 use crate::shared::strip_raw_ident;
 
-const MAX_SUBST_DEPTH: usize = 16;
+pub(super) const MAX_SUBST_DEPTH: usize = 16;
 
 /// يستبدل معاملات النوع العام داخل `ty` وفق خريطة `subst` بعمق محدود.
 /// يعيد `Cow::Borrowed(ty)` دون أي تخصيص على الكومة إذا لم يحدث أي استبدال.
 pub(super) fn substitute_type_params<'a>(
     ty: &'a Type,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Cow<'a, Type> {
     if depth >= MAX_SUBST_DEPTH || subst.is_empty() {
@@ -164,7 +164,7 @@ fn substitute_punctuated<'a, T: Clone, P: Copy>(
 
 fn substitute_return_type(
     output: &ReturnType,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Option<ReturnType> {
     let ReturnType::Type(arrow, ret) = output else {
@@ -179,7 +179,7 @@ fn substitute_return_type(
 fn substitute_type_path<'a>(
     orig: &'a Type,
     tp: &'a syn::TypePath,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Cow<'a, Type> {
     if tp.qself.is_none()
@@ -188,8 +188,8 @@ fn substitute_type_path<'a>(
         && matches!(tp.path.segments[0].arguments, PathArguments::None)
     {
         let name = strip_raw_ident(&tp.path.segments[0].ident);
-        if let Some(&replacement) = subst.get(name.as_str()) {
-            return Cow::Owned(replacement.clone());
+        if let Some(replacement) = subst.get(name.as_str()) {
+            return Cow::Owned(replacement.as_ref().clone());
         }
         return Cow::Borrowed(orig);
     }
@@ -223,7 +223,7 @@ fn substitute_type_path<'a>(
 
 fn substitute_path_cow(
     path: &syn::Path,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Option<syn::Path> {
     if depth >= MAX_SUBST_DEPTH {
@@ -246,7 +246,7 @@ fn substitute_path_cow(
 
 fn substitute_path_args_cow(
     arguments: &PathArguments,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Option<PathArguments> {
     match arguments {
@@ -312,7 +312,7 @@ fn substitute_path_args_cow(
 
 fn substitute_bounds_cow(
     bounds: &Punctuated<TypeParamBound, syn::Token![+]>,
-    subst: &HashMap<&str, &Type>,
+    subst: &HashMap<&str, Cow<'_, Type>>,
     depth: usize,
 ) -> Option<Punctuated<TypeParamBound, syn::Token![+]>> {
     if depth >= MAX_SUBST_DEPTH {
@@ -331,7 +331,7 @@ fn substitute_bounds_cow(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "quote-display", feature = "verifier-audit")))]
 mod tests {
     use super::*;
     use quote::ToTokens;
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn no_substitution_returns_borrowed_for_all_compound_variants() {
         let replacement = parse_ty("u64");
-        let subst = HashMap::from([("T", &replacement)]);
+        let subst = HashMap::from([("T", Cow::Borrowed(&replacement))]);
 
         let cases = [
             "Vec<String>",
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn matching_substitution_returns_owned_with_replaced_types() {
         let replacement = parse_ty("u64");
-        let subst = HashMap::from([("T", &replacement)]);
+        let subst = HashMap::from([("T", Cow::Borrowed(&replacement))]);
 
         let cases = [
             ("Vec<T>", "Vec < u64 >"),

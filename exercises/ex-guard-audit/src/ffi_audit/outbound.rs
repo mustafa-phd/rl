@@ -16,6 +16,7 @@ pub(super) fn audit_outbound_ffi_fn(
     sig: &Signature,
     block: Option<&Block>,
     ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
     out: &mut Vec<SecurityAuditFinding>,
 ) {
     let abi = sig
@@ -66,7 +67,7 @@ pub(super) fn audit_outbound_ffi_fn(
             push(out, "ffi_missing_catch_unwind", ln, name.to_string(), d);
         }
     }
-    check_ffi_sig_types(sig, ctx, "outbound", out);
+    check_ffi_sig_types(sig, ctx, mod_path, "outbound", out);
     if sig.unsafety.is_some() && !attrs_doc_matches(attrs, &["# safety", "safety:"]) {
         let d = format!(
             "FFI lint: `unsafe extern \"C\" fn {name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
@@ -88,9 +89,21 @@ fn parse_nested_keys(
 ) -> syn::Result<()> {
     if keys.iter().any(|k| m.path.is_ident(k)) {
         *found = true;
-        if m.input.peek(syn::Token![=]) {
-            let _: Expr = m.value()?.parse()?;
-        }
+    }
+    if m.input.peek(syn::Token![=]) {
+        let _: Expr = m.value()?.parse()?;
+    } else if m.input.peek(syn::token::Paren) {
+        let content;
+        syn::parenthesized!(content in m.input);
+        let _: proc_macro2::TokenStream = content.parse()?;
+    } else if m.input.peek(syn::token::Bracket) {
+        let content;
+        syn::bracketed!(content in m.input);
+        let _: proc_macro2::TokenStream = content.parse()?;
+    } else if m.input.peek(syn::token::Brace) {
+        let content;
+        syn::braced!(content in m.input);
+        let _: proc_macro2::TokenStream = content.parse()?;
     }
     Ok(())
 }

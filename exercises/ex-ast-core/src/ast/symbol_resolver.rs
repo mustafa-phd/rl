@@ -315,7 +315,7 @@ impl LexicalShadowScope {
 }
 
 /// يتحقق مما إذا كان النوع يؤول إلى النوع الأولي `target` (مثل `"bool"`)
-/// مع فك الأسماء المستعارة المحلية أولًا وإزالة بادئة `r#`، وتجاهل `&T`/`&mut T`/`(T)`.
+/// مع فك الأسماء المستعارة المحلية (بما فيها العامة) أولًا وإزالة بادئة `r#`، وتجاهل `&T`/`&mut T`/`(T)`.
 #[must_use]
 pub fn type_resolves_to_primitive_alias_first(
     ty: &syn::Type,
@@ -326,36 +326,33 @@ pub fn type_resolves_to_primitive_alias_first(
         ty: &syn::Type,
         target: &str,
         resolver: &crate::shared::LocalTypeResolver<'_>,
-        visiting: &mut Vec<String>,
+        visiting: &mut std::collections::HashSet<String>,
     ) -> bool {
         match ty {
             syn::Type::Group(g) => inner(&g.elem, target, resolver, visiting),
             syn::Type::Paren(p) => inner(&p.elem, target, resolver, visiting),
             syn::Type::Reference(r) => inner(&r.elem, target, resolver, visiting),
             syn::Type::Path(tp) if tp.qself.is_none() => {
+                if let Some((alias, resolved)) = resolver.resolve_alias_type(ty, visiting) {
+                    let ok = inner(resolved.as_ref(), target, resolver, visiting);
+                    visiting.remove(&alias);
+                    return ok;
+                }
                 let Some(last) = tp.path.segments.last() else {
                     return false;
                 };
                 let name = crate::shared::strip_raw_ident(&last.ident);
-                if tp.path.segments.len() == 1 {
-                    if let Some(aliased) = resolver.resolve_alias(&name) {
-                        if visiting.iter().any(|v| v == &name) {
-                            return false;
-                        }
-                        visiting.push(name);
-                        let ok = inner(aliased, target, resolver, visiting);
-                        visiting.pop();
-                        return ok;
-                    }
-                    if resolver.local_item_fields(&name).is_some() {
-                        return false;
-                    }
+                if tp.path.segments.len() == 1
+                    && (resolver.resolve_alias(&name).is_some()
+                        || resolver.local_item_fields(&name).is_some())
+                {
+                    return false;
                 }
                 name == target
             }
             _ => false,
         }
     }
-    let mut visiting = Vec::new();
+    let mut visiting = std::collections::HashSet::new();
     inner(ty, target, resolver, &mut visiting)
 }

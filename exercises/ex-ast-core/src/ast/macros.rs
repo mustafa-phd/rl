@@ -9,7 +9,9 @@ use rules::{split_token_trees_on_separators, token_trees_contain_sequence};
 
 use std::ops::ControlFlow;
 
-use proc_macro2::{Ident, TokenStream, TokenTree};
+#[cfg(feature = "safety")]
+use proc_macro2::Ident;
+use proc_macro2::{TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, File, Stmt, Token};
