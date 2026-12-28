@@ -16,10 +16,7 @@ pub use graphql_guard_primitives::{
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 
-mod request_batch_loader;
-pub use request_batch_loader::RequestBatchLoader;
-
-pub(crate) const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
+const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
 
 /// السقف الافتراضي لعدد المفاتيح الفريدة المخزّنة في ذاكرة تخزين مؤقت الطلب الواحد لمنع استنزاف الذاكرة (`OOM`).
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
@@ -61,6 +58,11 @@ pub trait DataLoaderCache<K, V> {
 
     /// يحجز سعة مسبقة اختياريًا لتقليل إعادة التخصيص عند إدراج دفعة مفاتيح.
     fn reserve(&mut self, _additional: usize) {}
+
+    /// يعيد السعة المتبقية للمفاتيح الجديدة إن كان التخزين المؤقت مقيّدًا (`usize::MAX` إن كان غير مقيّد).
+    fn remaining_capacity(&self) -> usize {
+        usize::MAX
+    }
 
     /// يعيد عدد المفاتيح المخزّنة حاليًا في ذاكرة التخزين المؤقت.
     fn len(&self) -> usize;
@@ -151,8 +153,12 @@ where
     }
 
     fn reserve(&mut self, additional: usize) {
-        let remaining = self.max_entries.saturating_sub(self.entries.len());
-        self.entries.reserve(additional.min(remaining));
+        self.entries
+            .reserve(additional.min(self.remaining_capacity()));
+    }
+
+    fn remaining_capacity(&self) -> usize {
+        self.max_entries.saturating_sub(self.entries.len())
     }
 
     fn len(&self) -> usize {
@@ -187,39 +193,6 @@ impl<F, C> DataLoader<F, C> {
         }
     }
 
-    /// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) عبر إزالة التكرار
-    /// بالمراجع المستعارة (`&K`) بحيث لا تُستنسَخ المفاتيح المكرّرة داخل الدفعة.
-    fn collect_missing_keys<K, V>(&self, tail: &[K]) -> Vec<K>
-    where
-        K: Eq + Hash + Clone,
-        C: DataLoaderCache<K, V>,
-    {
-        let first_miss = &tail[0];
-        if tail.len() <= LINEAR_MISSING_DEDUP_LIMIT {
-            let mut stack_refs = [first_miss; LINEAR_MISSING_DEDUP_LIMIT];
-            let mut stack_len = 1usize;
-            for key in &tail[1..] {
-                if self.cache.contains_key(key) || stack_refs[..stack_len].contains(&key) {
-                    continue;
-                }
-                stack_refs[stack_len] = key;
-                stack_len += 1;
-            }
-            return stack_refs[..stack_len].iter().copied().cloned().collect();
-        }
-
-        let mut seen = HashSet::with_capacity(tail.len());
-        let mut missing = Vec::with_capacity(tail.len());
-        seen.insert(first_miss);
-        missing.push(first_miss.clone());
-        for key in &tail[1..] {
-            if !self.cache.contains_key(key) && seen.insert(key) {
-                missing.push(key.clone());
-            }
-        }
-        missing
-    }
-
     /// يضمن تخزين جميع المفاتيح المطلوبة في ذاكرة التخزين المؤقت بمسار سريع صفري التخصيص عند الإصابة الكاملة.
     fn ensure_cached<K, V>(&mut self, keys: &[K]) -> Result<(), BatchLoaderError>
     where
@@ -230,7 +203,11 @@ impl<F, C> DataLoader<F, C> {
         let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
             return Ok(());
         };
-        let missing = self.collect_missing_keys(&keys[first_miss_idx..]);
+        let missing = collect_missing_keys_bounded(
+            &keys[first_miss_idx..],
+            self.cache.remaining_capacity(),
+            |k| self.cache.contains_key(k),
+        )?;
         self.batch_calls += 1;
         let mut loaded = (self.batch_fn)(&missing);
         self.cache.reserve(missing.len());
@@ -253,6 +230,9 @@ impl<F, C> DataLoader<F, C> {
             return Err(BatchLoaderError::CacheDisabled);
         }
         if !self.cache.contains_key(key) {
+            if self.cache.remaining_capacity() == 0 {
+                return Err(BatchLoaderError::CacheCapacityExceeded);
+            }
             self.batch_calls += 1;
             let owned_key = key.clone();
             let mut loaded = (self.batch_fn)(std::slice::from_ref(&owned_key));
@@ -406,6 +386,10 @@ impl<F, C> DataLoader<F, C> {
         if missing_refs.is_empty() {
             return Ok(());
         }
+        if missing_refs.len() > self.cache.remaining_capacity() {
+            out.clear();
+            return Err(BatchLoaderError::CacheCapacityExceeded);
+        }
 
         let missing: Vec<K> = missing_refs.iter().copied().cloned().collect();
         self.batch_calls += 1;
@@ -461,31 +445,134 @@ impl<F, C> DataLoader<F, C> {
     }
 }
 
+/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + ذاكرة تخزين مؤقت مقيَّد داخل الطلب لمنع N+1 وOOM).
+pub struct RequestBatchLoader<K, V, F> {
+    inner: DataLoader<F, HashMapCache<K, V>>,
+}
+
+impl<K, V, F> RequestBatchLoader<K, V, F>
+where
+    K: Eq + Hash + Clone,
+    F: FnMut(&[K]) -> HashMap<K, V>,
+{
+    /// ينشئ `DataLoader` جديدًا معزولًا لطلب HTTP/GraphQL واحد بالسقف الافتراضي [`DEFAULT_MAX_CACHE_ENTRIES`].
+    pub fn new(batch_fn: F) -> Self {
+        Self::with_max_cache_entries(batch_fn, DEFAULT_MAX_CACHE_ENTRIES)
+    }
+
+    /// ينشئ `DataLoader` معزولًا بسقف مخصّص لعدد المفاتيح الفريدة المخزَّنة في ذاكرة التخزين المؤقت.
+    pub fn with_max_cache_entries(batch_fn: F, max_cache_entries: usize) -> Self {
+        Self {
+            inner: DataLoader::with_cache(
+                batch_fn,
+                HashMapCache::with_max_entries(max_cache_entries),
+            ),
+        }
+    }
+
+    /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في ذاكرة تخزين مؤقت الطلب.
+    pub fn max_cache_entries(&self) -> usize {
+        self.inner.cache.max_entries
+    }
+
+    /// عدد المفاتيح الفريدة المخزّنة حاليًا في ذاكرة التخزين المؤقت (بما فيها نتائج التخزين السلبي `None`).
+    pub fn cached_len(&self) -> usize {
+        self.inner.cached_len()
+    }
+
+    /// يجلب مجموعة مفاتيح ويملأ مخزن المستدعي `out` بمراجع مستعارة (`Option<&V>`)
+    /// بصفر تخصيص عند الإصابة الكاملة وإعادة استخدام `out` ودون اشتراط `V: Clone`.
+    pub fn load_many_refs_into<'a>(
+        &'a mut self,
+        keys: &[K],
+        out: &mut Vec<Option<&'a V>>,
+    ) -> Result<(), BatchLoaderError> {
+        self.inner.load_many_refs_into(keys, out)
+    }
+
+    /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
+    pub fn load_many_refs(&mut self, keys: &[K]) -> Result<Vec<Option<&V>>, BatchLoaderError> {
+        self.inner.load_many_refs(keys)
+    }
+
+    /// عدد الاستدعاءات الفعلية لقاعدة البيانات (يثبت القضاء على N+1).
+    pub fn batch_calls(&self) -> usize {
+        self.inner.batch_calls()
+    }
+}
+
+impl<K, V, F> RequestBatchLoader<K, V, F>
+where
+    K: Eq + Hash + Clone,
+    V: Clone,
+    F: FnMut(&[K]) -> HashMap<K, V>,
+{
+    /// يجلب مجموعة مفاتيح في تمريرة واحدة (`single-pass`) داخل مخزن المستدعي `out`،
+    /// مع تفادي إعادة التجزئة عند الإصابة الكاملة أو للمفاتيح المصابة قبل أول فقدان.
+    pub fn load_many_into(
+        &mut self,
+        keys: &[K],
+        out: &mut Vec<Option<V>>,
+    ) -> Result<(), BatchLoaderError> {
+        self.inner.load_many_into(keys, out)
+    }
+
+    /// يجلب مجموعة مفاتيح مع إزالة التكرار والتخزين المؤقت المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
+    pub fn load_many(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
+        self.inner.load_many(keys)
+    }
+}
+
+/// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) عبر مراجع مستعارة (`&K`)
+/// بمخزن مكدس صفري التخصيص للدفعات الصغيرة و`HashSet` للدفعات الأكبر ودون استنساخ أي مفتاح عند تجاوز السعة.
+fn collect_missing_keys_bounded<K: Eq + Hash + Clone>(
+    tail: &[K],
+    remaining_capacity: usize,
+    mut is_cached: impl FnMut(&K) -> bool,
+) -> Result<Vec<K>, BatchLoaderError> {
+    if remaining_capacity == 0 {
+        return Err(BatchLoaderError::CacheCapacityExceeded);
+    }
+    let first_miss = &tail[0];
+    let cap = tail.len().min(remaining_capacity);
+    if cap <= LINEAR_MISSING_DEDUP_LIMIT {
+        let mut stack_refs = [first_miss; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_len = 1usize;
+        for key in &tail[1..] {
+            if is_cached(key) || stack_refs[..stack_len].contains(&key) {
+                continue;
+            }
+            if stack_len >= remaining_capacity {
+                return Err(BatchLoaderError::CacheCapacityExceeded);
+            }
+            stack_refs[stack_len] = key;
+            stack_len += 1;
+        }
+        return Ok(stack_refs[..stack_len].iter().copied().cloned().collect());
+    }
+    let mut seen = HashSet::with_capacity(cap);
+    let mut refs = Vec::with_capacity(cap);
+    seen.insert(first_miss);
+    refs.push(first_miss);
+    for key in &tail[1..] {
+        if is_cached(key) || !seen.insert(key) {
+            continue;
+        }
+        if refs.len() >= remaining_capacity {
+            return Err(BatchLoaderError::CacheCapacityExceeded);
+        }
+        refs.push(key);
+    }
+    Ok(refs.into_iter().cloned().collect())
+}
+
 /// يزيل تكرار المفاتيح مع الحفاظ على ترتيب الظهور الأول باستخدام مكدس صفري التخصيص للدفعات الصغيرة
 /// و`HashSet` ذات كلفة O(1) للدفعات الأكبر.
 fn dedup_keys<K: Eq + Hash + Clone>(keys: &[K]) -> Vec<K> {
     if keys.is_empty() {
         return Vec::new();
     }
-    if keys.len() <= LINEAR_MISSING_DEDUP_LIMIT {
-        let mut stack_refs = [&keys[0]; LINEAR_MISSING_DEDUP_LIMIT];
-        let mut stack_len = 1usize;
-        for key in &keys[1..] {
-            if !stack_refs[..stack_len].contains(&key) {
-                stack_refs[stack_len] = key;
-                stack_len += 1;
-            }
-        }
-        return stack_refs[..stack_len].iter().copied().cloned().collect();
-    }
-    let mut seen = HashSet::with_capacity(keys.len());
-    let mut unique = Vec::with_capacity(keys.len());
-    for key in keys {
-        if seen.insert(key) {
-            unique.push(key.clone());
-        }
-    }
-    unique
+    collect_missing_keys_bounded(keys, usize::MAX, |_| false).unwrap_or_default()
 }
 
 #[cfg(test)]
