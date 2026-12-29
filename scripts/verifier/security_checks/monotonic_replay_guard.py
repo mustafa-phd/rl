@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 from typing import List, Tuple
 
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
@@ -10,10 +11,18 @@ from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_t
 _TTL_STORE_CLOCK_REL = "examples/ttl-store/src/clock.rs"
 _TTL_STORE_REPLAY_REL = "examples/ttl-store/src/replay.rs"
 _TTL_STORE_LIB_REL = "examples/ttl-store/src/lib.rs"
+_LEVEL05_API_KEYS_REL = "examples/level-05-web-db/src/api_keys.rs"
+_LEVEL05_REVOCATION_REL = "examples/level-05-web-db/src/auth/revocation.rs"
 
+# Allowlist / active-TTL / replay-protection consumers MUST clamp clocks upward via
+# MonotonicWatermark or MonotonicReplayStore so clock rollbacks cannot extend validity
+# or resurrect expired nonces/sessions/keys.
+# Denylist stores (such as JWT `RevocationList`) are intentionally excluded here and
+# verified by `verify_revocation_tombstone_and_denylist_clock_guard` instead, because
+# clamping a denylist clock upward causes fail-open revocation bypasses on rollback.
 _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
-    ("examples/level-05-web-db/src/auth/revocation.rs", "MonotonicWatermark"),
-    ("examples/level-05-web-db/src/sessions.rs", "MonotonicWatermark"),
+    ("examples/level-05-web-db/src/sessions.rs", "BlindedSessionRegistry"),
+    ("examples/session-primitives/src/registry.rs", "MonotonicKeyedTtlStore"),
     ("examples/level-05-web-db/src/api_keys.rs", "MonotonicWatermark"),
     ("examples/level-06-web-security/src/protocol/webhook.rs", "MonotonicReplayStore"),
     ("examples/level-20-network-edge/src/transport/quic.rs", "MonotonicReplayStore"),
@@ -34,10 +43,15 @@ _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
     ("examples/level-20-network-edge/src/ip_link.rs", "NeighborCache", "MonotonicWatermark"),
 )
 
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 
-def _extract_struct_body(text: str, struct_name: str) -> str | None:
-    """Return the `{ ... }` field body of `pub struct <struct_name>`, or None if absent."""
-    marker = f"pub struct {struct_name}"
+
+def _strip_line_comments(text: str) -> str:
+    return _LINE_COMMENT_RE.sub("", text)
+
+
+def _extract_brace_block(text: str, marker: str) -> str | None:
+    """Return the `{ ... }` body following `marker`, or None if absent."""
     start = text.find(marker)
     if start == -1:
         return None
@@ -54,6 +68,77 @@ def _extract_struct_body(text: str, struct_name: str) -> str | None:
             if depth == 0:
                 return text[brace_open : idx + 1]
     return None
+
+
+def _extract_struct_body(text: str, struct_name: str) -> str | None:
+    """Return the `{ ... }` field body of `pub struct <struct_name>`, or None if absent."""
+    return _extract_brace_block(text, f"pub struct {struct_name}")
+
+
+def verify_revocation_tombstone_and_denylist_clock_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Anti-regression guard for Level 5 fail-closed revocation invariants:
+    1. `ApiKeyStore::revoke` must detach TTL expiry via `occupied_entry` + `update_expiry(None)`
+       so revoked keys become permanent tombstones never evicted by `prune_expired`.
+    2. `RevocationList` (JWT denylist) must NOT clamp timestamps upward with `MonotonicWatermark`,
+       and must evaluate `is_revoked_at` / `revoke_until_inner` against unclamped `now_unix`."""
+    full_workspace = snapshot_is_file(repo_root / _TTL_STORE_LIB_REL)
+    l5_crate_dir = repo_root / "examples" / "level-05-web-db"
+
+    # 1) ApiKeyStore::revoke tombstone detachment guard.
+    api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
+    if snapshot_is_file(api_keys_path):
+        api_keys_code = _strip_line_comments(snapshot_read_text(api_keys_path))
+        revoke_body = _extract_brace_block(api_keys_code, "pub fn revoke(")
+        if (
+            revoke_body is None
+            or "occupied_entry(" not in revoke_body
+            or "ApiKeyStatus::Revoked" not in revoke_body
+            or "update_expiry(None)" not in revoke_body
+        ):
+            errors.append(
+                f"{_LEVEL05_API_KEYS_REL}:1: revocation-tombstone-guard lint: "
+                "`ApiKeyStore::revoke` must acquire the record via `occupied_entry(...)`, set "
+                "`ApiKeyStatus::Revoked`, and call `update_expiry(None)` so revoked keys remain "
+                "permanent tombstones that `prune_expired` never evicts"
+            )
+
+    # 2) RevocationList denylist non-clamping clock guard.
+    revocation_path = repo_root / _LEVEL05_REVOCATION_REL
+    if not snapshot_is_file(revocation_path):
+        if full_workspace or snapshot_is_dir(l5_crate_dir):
+            errors.append(
+                f"{_LEVEL05_REVOCATION_REL}:1: revocation-denylist-clock-guard lint: "
+                "required JWT revocation denylist file is missing or renamed"
+            )
+        return
+
+    rev_code = _strip_line_comments(snapshot_read_text(revocation_path))
+    if (
+        "MonotonicWatermark" in rev_code
+        or "observe_now(" in rev_code
+        or "effective_now(" in rev_code
+    ):
+        errors.append(
+            f"{_LEVEL05_REVOCATION_REL}:1: revocation-denylist-clock-guard lint: "
+            "`RevocationList` is a denylist and must NOT clamp wall-clock timestamps upward "
+            "with `MonotonicWatermark`/`observe_now`/`effective_now` (upward clamping causes "
+            "fail-open revocation bypasses on clock rollback)"
+        )
+
+    is_revoked_body = _extract_brace_block(rev_code, "pub fn is_revoked_at(")
+    if (
+        is_revoked_body is None
+        or "get_live(" not in is_revoked_body
+        or "now_unix" not in is_revoked_body
+    ):
+        errors.append(
+            f"{_LEVEL05_REVOCATION_REL}:1: revocation-denylist-clock-guard lint: "
+            "`RevocationList::is_revoked_at` must evaluate denylist liveness via `get_live` "
+            "against unclamped `now_unix`"
+        )
 
 
 def verify_monotonic_replay_watermark_guard(
@@ -128,3 +213,5 @@ def verify_monotonic_replay_watermark_guard(
                 f"{rel_path}:1: monotonic-replay-guard lint: `pub struct {struct_name}` must "
                 f"embed a `{required_field_type}` field to prevent clock-rollback resurrection"
             )
+
+    verify_revocation_tombstone_and_denylist_clock_guard(repo_root, errors)

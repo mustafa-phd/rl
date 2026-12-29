@@ -209,7 +209,7 @@ fn temporary_saturation_recovers_via_revoke_until_at_and_revoke_at() {
 }
 
 #[test]
-fn clock_rollback_never_clears_saturation_early_or_reverts_monotonic_watermark() {
+fn clock_rollback_stays_fail_closed_for_saturation_and_denylist_entries() {
     let leeway = DEFAULT_JWT_MAX_LEEWAY_SECS;
     let list = RevocationList::try_with_max_entries(1).unwrap();
 
@@ -218,34 +218,119 @@ fn clock_rollback_never_clears_saturation_early_or_reverts_monotonic_watermark()
     list.revoke_until_at("jti-2", 1_200, 950);
     assert!(list.is_saturated());
 
-    // Advance time to 1_100 (prunes jti-1, watermark = 1_100, still saturated until 1_200 + leeway).
+    // Advance time to 1_100 (prunes jti-1, still saturated until 1_200 + leeway).
     assert_eq!(list.prune_expired(1_100), 1);
     assert!(list.is_saturated());
 
-    // Step wall clock backward to 800: saturation must remain active and watermark must not regress.
+    // Step wall clock backward to 800: temporary saturation must remain active.
     assert_eq!(list.prune_expired(800), 0);
     assert!(list.is_saturated());
     assert!(list.is_revoked_at("jti-1", 800));
     assert!(list.is_revoked_at("jti-2", 800));
 
-    // Only real forward time reaching 1_200 + leeway clears temporary saturation.
+    // Only forward time reaching 1_200 + leeway clears temporary saturation.
     let saturation_deadline = 1_200 + leeway;
     assert_eq!(list.prune_expired(saturation_deadline - 1), 0);
     assert!(list.is_saturated());
     assert_eq!(list.prune_expired(saturation_deadline), 0);
     assert!(!list.is_saturated());
 
-    // After watermark reached saturation_deadline, stepping clock backward to 900 and calling
-    // revoke_until_at for an already-expired jti must not insert or consume capacity.
+    // After time reached saturation_deadline, stepping wall clock backward to 900 and revoking
+    // a token with exp = 1_000 (live at now = 900) MUST insert it (fail-closed denylist).
     list.revoke_until_at("jti-old-rollback", 1_000, 900);
-    assert!(list.is_empty());
+    assert_eq!(list.len(), 1);
     assert!(!list.is_saturated());
+    assert!(list.is_revoked_at("jti-old-rollback", 900));
 
-    // Live revocation evaluated under rolled-back read timestamp stays revoked via effective_now.
-    let list2 = RevocationList::try_with_max_entries(2).unwrap();
-    list2.revoke_until_at("jti-live", 2_000, 1_500);
-    assert_eq!(list2.prune_expired(1_900), 0);
-    assert!(list2.is_revoked_at("jti-live", 1_000));
-    assert_eq!(list2.prune_expired(2_000 + leeway), 1);
-    assert!(!list2.is_revoked_at("jti-live", 1_000));
+    // Pre-existing revocation stays rejected when clock steps backward after observing a higher timestamp.
+    let list2 = RevocationList::try_with_max_entries(4).unwrap();
+    list2.revoke_until_at("jti-live", 1_500, 1_000);
+    // Another call observes a higher timestamp beyond 1_500 + leeway without pruning jti-live.
+    list2.revoke_until_at("jti-later", 2_000, 1_600);
+    assert!(list2.is_revoked_at("jti-live", 1_400));
+    assert_eq!(list2.prune_expired(1_500 + leeway), 1);
+    assert!(!list2.is_revoked_at("jti-live", 1_400));
+}
+
+#[test]
+fn verify_jwt_hs256_with_revocation_stays_fail_closed_under_clock_rollback() {
+    use super::super::AuthError;
+    use super::super::jwt::{sign_jwt_hs256, verify_jwt_hs256_with_revocation};
+    use token_primitives::{Hs256Key, JwtAudience, JwtClaims, JwtValidationPolicy};
+
+    let key = Hs256Key::new([0x4Bu8; 32]);
+    let revocations = RevocationList::try_with_max_entries(8).unwrap();
+
+    let make_claims = |jti: &str, exp: u64| JwtClaims {
+        sub: "user-rollback".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some(jti.to_string()),
+        iat: Some(1_000),
+        exp,
+        nbf: Some(1_000),
+    };
+
+    // 1) Pre-existing revocation must remain rejected after a backward wall-clock step.
+    let preexisting_token = sign_jwt_hs256(&key, &make_claims("jti-preexisting", 1_500)).unwrap();
+    revocations.revoke_until_at("jti-preexisting", 1_500, 1_000);
+
+    // Advance wall-clock observation past 1_500 + leeway via an unrelated revocation (store not full).
+    revocations.revoke_until_at("jti-unrelated", 2_000, 1_600);
+
+    // Wall clock steps backward to 1_400: token exp (1_500) is valid at 1_400, so denylist MUST reject it.
+    let policy_1400 = JwtValidationPolicy::try_strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_400,
+        DEFAULT_JWT_MAX_LEEWAY_SECS,
+        3_600,
+    )
+    .unwrap();
+    let err_preexisting = verify_jwt_hs256_with_revocation(
+        preexisting_token.as_str(),
+        &key,
+        &policy_1400,
+        &revocations,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err_preexisting,
+            AuthError::Revocation(RevocationError::TokenRevoked(_))
+        ),
+        "expected TokenRevoked for pre-existing revocation after rollback, got: {err_preexisting:?}"
+    );
+
+    // 2) Newly revoked token during a backward wall-clock step must be inserted and rejected.
+    let rollback_token = sign_jwt_hs256(&key, &make_claims("jti-new-rollback", 1_400)).unwrap();
+    revocations.revoke_until_at("jti-new-rollback", 1_400, 1_200);
+
+    let policy_1200 = JwtValidationPolicy::try_strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_200,
+        DEFAULT_JWT_MAX_LEEWAY_SECS,
+        3_600,
+    )
+    .unwrap();
+    let err_new =
+        verify_jwt_hs256_with_revocation(rollback_token.as_str(), &key, &policy_1200, &revocations)
+            .unwrap_err();
+    assert!(
+        matches!(
+            err_new,
+            AuthError::Revocation(RevocationError::TokenRevoked(_))
+        ),
+        "expected TokenRevoked for newly revoked token during rollback, got: {err_new:?}"
+    );
+
+    // 3) Unrevoked token at the rolled-back timestamp still verifies cleanly (not falsely saturated).
+    let valid_token = sign_jwt_hs256(&key, &make_claims("jti-valid-other", 1_400)).unwrap();
+    let verified =
+        verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy_1200, &revocations)
+            .unwrap();
+    assert_eq!(verified.jti.as_deref(), Some("jti-valid-other"));
 }
