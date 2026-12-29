@@ -35,11 +35,34 @@ fn signed_session_cookies_detect_tampering_rotate_and_revoke() {
     let sessions = SessionManager::try_new(3600).unwrap();
     let (sid1, cookie1) = sessions.create_session("user-42").unwrap();
 
-    let set_cookie = sessions.format_set_cookie(cookie1.as_str());
-    assert!(set_cookie.starts_with(&format!("{SESSION_COOKIE_NAME}=")));
-    assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("Secure"));
-    assert!(set_cookie.contains("SameSite=Lax"));
+    let set_cookie = sessions.format_set_cookie(cookie1.as_str()).unwrap();
+    assert!(
+        set_cookie
+            .as_str()
+            .starts_with(&format!("{SESSION_COOKIE_NAME}="))
+    );
+    assert!(set_cookie.as_str().contains("HttpOnly"));
+    assert!(set_cookie.as_str().contains("Secure"));
+    assert!(set_cookie.as_str().contains("SameSite=Lax"));
+    let set_cookie_dbg = format!("{set_cookie:?}");
+    assert!(set_cookie_dbg.contains("[REDACTED]"));
+    assert!(!set_cookie_dbg.contains(cookie1.as_str()));
+
+    for bad in [
+        "",
+        "tok\r\nSet-Cookie: evil=1",
+        "tok\nX-Injected: 1",
+        "tok\0null",
+        "tok; Domain=evil.com",
+        "tok with space",
+        "tok\"quote",
+        "tok\\backslash",
+    ] {
+        assert!(
+            sessions.format_set_cookie(bad).is_err(),
+            "format_set_cookie must reject injection payload {bad:?}"
+        );
+    }
 
     let verified = sessions.verify_session_cookie(cookie1.as_str()).unwrap();
     assert_eq!(verified.user_id(), "user-42");

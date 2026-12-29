@@ -410,3 +410,84 @@ fn blinded_session_registry_blocks_read_only_rollback_revival_and_u64_max_overfl
     assert_eq!(registry.watermark(), Some(1_210));
     assert_eq!(registry.effective_now(500), 1_210);
 }
+
+#[test]
+fn cookie_value_and_format_set_cookie_header_enforce_rfc6265_and_redaction() {
+    use session_primitives::{
+        CookieFormatError, CookieSameSite, CookieValue, format_set_cookie_header,
+    };
+
+    let parsed = CookieValue::parse("sid_abc123.mac_XYZ-09").unwrap();
+    assert_eq!(parsed.as_str(), "sid_abc123.mac_XYZ-09");
+    let parsed_dbg = format!("{parsed:?}");
+    assert!(parsed_dbg.contains("[REDACTED]"));
+    assert!(!parsed_dbg.contains("sid_abc123"));
+
+    assert_eq!(
+        CookieValue::parse("").unwrap_err(),
+        CookieFormatError::EmptyCookieValue
+    );
+    for bad in [
+        "tok\r\nSet-Cookie: evil=1",
+        "tok\nX-Split: 1",
+        "tok\rX-Split: 1",
+        "tok\0null",
+        "tok; Domain=evil.com",
+        "tok with space",
+        "tok\"quote",
+        "tok\\backslash",
+        "tok,comma",
+        "tok\ttab",
+        "tok\u{007F}del",
+        "tok_عربي",
+    ] {
+        assert_eq!(
+            CookieValue::parse(bad).unwrap_err(),
+            CookieFormatError::InvalidCookieOctet,
+            "CookieValue::parse must reject {bad:?}"
+        );
+        assert_eq!(
+            format_set_cookie_header("__Host-session", bad, CookieSameSite::Lax, true, 3600)
+                .unwrap_err(),
+            CookieFormatError::InvalidCookieOctet,
+            "format_set_cookie_header must reject {bad:?}"
+        );
+    }
+
+    assert_eq!(
+        format_set_cookie_header("", "ok_val", CookieSameSite::Lax, true, 3600).unwrap_err(),
+        CookieFormatError::InvalidCookieName
+    );
+    assert_eq!(
+        format_set_cookie_header("bad;name", "ok_val", CookieSameSite::Lax, true, 3600)
+            .unwrap_err(),
+        CookieFormatError::InvalidCookieName
+    );
+    assert_eq!(
+        format_set_cookie_header("__Host-session", "ok_val", CookieSameSite::Lax, false, 3600)
+            .unwrap_err(),
+        CookieFormatError::InvalidHostPrefix
+    );
+    assert_eq!(
+        format_set_cookie_header("__Host-session", "ok_val", CookieSameSite::Lax, true, 0)
+            .unwrap_err(),
+        CookieFormatError::InvalidMaxAge
+    );
+
+    let header = format_set_cookie_header(
+        "__Host-session",
+        "signed.tok",
+        CookieSameSite::Strict,
+        true,
+        900,
+    )
+    .unwrap();
+    assert_eq!(
+        header.as_str(),
+        "__Host-session=signed.tok; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=900"
+    );
+    let hdr_dbg = format!("{header:?}");
+    assert!(hdr_dbg.contains("[REDACTED]"));
+    assert!(!hdr_dbg.contains("signed.tok"));
+    assert_zeroize_on_drop::<secret_primitives::SecretString>();
+}

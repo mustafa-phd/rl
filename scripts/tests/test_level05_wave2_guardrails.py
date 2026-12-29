@@ -135,6 +135,31 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
         )
         self.assertEqual(cfg_test_errors, [])
 
+    def test_rejects_plain_string_or_infallible_format_set_cookie(self) -> None:
+        for bad_sig in (
+            "pub fn format_set_cookie(&self, val: &str) -> String { format!(\"sid={val}\") }\n",
+            "pub fn format_set_cookie(&self, val: &str) -> Result<String, SessionError> { Ok(val.into()) }\n",
+            "pub fn format_set_cookie(&self, val: &str) -> SecretString { SecretString::new(val) }\n",
+        ):
+            errors: list[str] = []
+            verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
+                bad_sig,
+                "examples/level-05-web-db/src/sessions.rs",
+                errors,
+            )
+            self.assertTrue(
+                any("plaintext-secret-cookie lint" in e for e in errors),
+                f"expected plaintext-secret-cookie error for {bad_sig!r}, got {errors}",
+            )
+
+        ok_errors: list[str] = []
+        verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
+            "pub fn format_set_cookie(&self, val: &str) -> Result<SecretString, SessionError> { todo!() }\n",
+            "examples/level-05-web-db/src/sessions.rs",
+            ok_errors,
+        )
+        self.assertEqual(ok_errors, [])
+
 
 class Test256BitUniverseAtomsMythGuard(unittest.TestCase):
     """Tests for the 2^256 universe-atoms myth guardrail across all 12 levels."""

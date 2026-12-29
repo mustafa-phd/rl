@@ -135,7 +135,7 @@ pub(super) async fn login_handler(
 
     let (session_id, signed_cookie) = state.sessions().rotate_session(previous_cookie, &user_id)?;
     let csrf_token = state.csrf().issue_for_session(session_id.as_str())?;
-    let set_cookie = Zeroizing::new(state.sessions().format_set_cookie(signed_cookie.as_str()));
+    let set_cookie = state.sessions().format_set_cookie(signed_cookie.as_str())?;
 
     let mut response = Json(LoginResponse {
         user_id,

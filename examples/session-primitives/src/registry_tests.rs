@@ -1,0 +1,122 @@
+use super::*;
+
+ttl_store::define_key_domains! {
+    HmacCountDomain => b"session_primitives.test.hmac_count.v1",
+}
+
+fn reset_hmac_count() {
+    TEST_HMAC_BLIND_COUNT.with(|c| c.set(0));
+}
+
+fn hmac_count() -> usize {
+    TEST_HMAC_BLIND_COUNT.with(std::cell::Cell::get)
+}
+
+#[test]
+fn verify_status_executes_at_most_one_hmac_for_live_expired_and_unknown_tokens() {
+    let mut registry =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_with_capacity(4, 60).unwrap();
+    registry.register("tok-live", 7, 1_000).unwrap();
+
+    reset_hmac_count();
+    assert_eq!(
+        registry.verify_status("tok-live", 1_030),
+        SessionStatus::Live(&7)
+    );
+    assert_eq!(
+        hmac_count(),
+        1,
+        "live verify_status must compute exactly 1 HMAC"
+    );
+
+    reset_hmac_count();
+    assert_eq!(
+        registry.verify_status("tok-live", 1_060),
+        SessionStatus::Expired
+    );
+    assert_eq!(
+        hmac_count(),
+        1,
+        "expired verify_status must compute exactly 1 HMAC"
+    );
+
+    reset_hmac_count();
+    assert_eq!(
+        registry.verify_status("tok-missing", 1_060),
+        SessionStatus::Unknown
+    );
+    assert_eq!(
+        hmac_count(),
+        1,
+        "unknown verify_status must compute exactly 1 HMAC"
+    );
+
+    reset_hmac_count();
+    assert_eq!(registry.verify_status("   ", 1_060), SessionStatus::Unknown);
+    assert_eq!(hmac_count(), 0, "whitespace token must reject before HMAC");
+}
+
+#[test]
+fn rotate_with_ttl_executes_at_most_two_hmacs_and_blinded_methods_execute_zero() {
+    let mut registry =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_with_capacity(2, 60).unwrap();
+    registry.register("tok-old", 10, 1_000).unwrap();
+
+    reset_hmac_count();
+    assert_eq!(
+        registry.rotate_with_ttl("tok-old", "tok-old", 1_010, 60, |c| c + 1),
+        Err(SessionRegistryError::DuplicateToken)
+    );
+    assert_eq!(hmac_count(), 0, "equal tokens must be rejected before HMAC");
+
+    reset_hmac_count();
+    registry
+        .rotate_with_ttl("tok-old", "tok-new", 1_010, 60, |c| c + 1)
+        .unwrap();
+    assert_eq!(
+        hmac_count(),
+        2,
+        "rotate_with_ttl must compute at most 2 HMACs for two tokens"
+    );
+    assert_eq!(registry.verify("tok-old", 1_010), None);
+    assert_eq!(registry.verify("tok-new", 1_010), Some(&11));
+
+    // Detached split registry runs zero HMACs internally.
+    let (blinder, mut split_reg) =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_split_with_capacity(2, 60).unwrap();
+    assert!(split_reg.blinder().is_none());
+    assert_eq!(
+        split_reg.register("raw", 1, 1_000),
+        Err(SessionRegistryError::BlinderDetached)
+    );
+    assert_eq!(split_reg.verify("raw", 1_000), None);
+    assert_eq!(
+        split_reg.verify_status("raw", 1_000),
+        SessionStatus::Unknown
+    );
+    assert!(!split_reg.revoke("raw"));
+
+    let k1 = blinder.blind("split-1");
+    let k2 = blinder.blind("split-2");
+    reset_hmac_count();
+    split_reg.register_blinded(&k1, 55, 1_000).unwrap();
+    assert_eq!(split_reg.verify_blinded(&k1, 1_010), Some(&55));
+    assert_eq!(
+        split_reg.verify_status_blinded(&k1, 1_010),
+        SessionStatus::Live(&55)
+    );
+    split_reg
+        .rotate_blinded(&k1, &k2, 1_020, |v| v + 5)
+        .unwrap();
+    assert_eq!(
+        split_reg.verify_status_blinded(&k1, 1_020),
+        SessionStatus::Unknown
+    );
+    assert_eq!(split_reg.verify_blinded(&k2, 1_020), Some(&60));
+    assert!(split_reg.revoke_blinded(&k2));
+    assert_eq!(
+        hmac_count(),
+        0,
+        "blinded registry methods must run zero HMACs"
+    );
+}

@@ -173,10 +173,13 @@ impl SessionManager {
         todo!("Stage 2: revoke session_id via BlindedSessionRegistry::revoke")
     }
 
-    /// Formats a hardened `Set-Cookie` header value.
-    pub fn format_set_cookie(&self, signed_value: &str) -> String {
-        let _ = signed_value;
-        todo!("Stage 2: format HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=... cookie")
+    /// Formats a hardened `Set-Cookie` header value after validating `signed_value`
+    /// against RFC 6265 `cookie-octet` rules via `session_primitives::format_set_cookie_header`.
+    pub fn format_set_cookie(&self, signed_value: &str) -> Result<SecretString, CmsError> {
+        let _ = (signed_value, session_primitives::format_set_cookie_header);
+        todo!(
+            "Stage 2: validate cookie-octet and format HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=... into SecretString"
+        )
     }
 
     /// Formats a `Set-Cookie` header that immediately clears the session cookie.

@@ -443,23 +443,54 @@ fn session_cookie_policy_enforces_host_prefix_and_security_flags() {
 
     let host_policy =
         SessionCookiePolicy::try_new("__Host-sid", CookieSameSite::Lax, true, 1800).unwrap();
-    let host_header = host_policy.format_set_cookie("opaque_token_123456");
-    assert!(host_header.starts_with("__Host-sid=opaque_token_123456;"));
-    assert!(host_header.contains("Path=/"));
-    assert!(host_header.contains("HttpOnly"));
-    assert!(host_header.contains("Secure"));
-    assert!(host_header.contains("SameSite=Lax"));
-    assert!(host_header.contains("Max-Age=1800"));
+    let host_header = host_policy
+        .format_set_cookie("opaque_token_123456")
+        .unwrap();
+    assert!(
+        host_header
+            .as_str()
+            .starts_with("__Host-sid=opaque_token_123456;")
+    );
+    assert!(host_header.as_str().contains("Path=/"));
+    assert!(host_header.as_str().contains("HttpOnly"));
+    assert!(host_header.as_str().contains("Secure"));
+    assert!(host_header.as_str().contains("SameSite=Lax"));
+    assert!(host_header.as_str().contains("Max-Age=1800"));
+    let host_dbg = format!("{host_header:?}");
+    assert!(host_dbg.contains("[REDACTED]"));
+    assert!(!host_dbg.contains("opaque_token_123456"));
+
+    for bad_val in [
+        "",
+        "tok\r\nSet-Cookie: evil=1",
+        "tok\nX-Injected: 1",
+        "tok\0null",
+        "tok; Domain=evil.com",
+        "tok with space",
+        "tok\"quote",
+        "tok\\backslash",
+        "tok,comma",
+    ] {
+        assert_eq!(
+            host_policy.format_set_cookie(bad_val).unwrap_err(),
+            SessionStoreError::InvalidSessionId,
+            "format_set_cookie must reject injection vector {bad_val:?}"
+        );
+    }
 
     let dev_policy =
         SessionCookiePolicy::try_new("dev_sid", CookieSameSite::Strict, false, 900).unwrap();
-    let dev_header = dev_policy.format_set_cookie("opaque_token_dev_01");
-    assert!(dev_header.starts_with("dev_sid=opaque_token_dev_01;"));
-    assert!(dev_header.contains("Path=/"));
-    assert!(dev_header.contains("HttpOnly"));
-    assert!(!dev_header.contains("Secure"));
-    assert!(dev_header.contains("SameSite=Strict"));
-    assert!(dev_header.contains("Max-Age=900"));
+    let dev_header = dev_policy.format_set_cookie("opaque_token_dev_01").unwrap();
+    assert!(
+        dev_header
+            .as_str()
+            .starts_with("dev_sid=opaque_token_dev_01;")
+    );
+    assert!(dev_header.as_str().contains("Path=/"));
+    assert!(dev_header.as_str().contains("HttpOnly"));
+    assert!(!dev_header.as_str().contains("Secure"));
+    assert!(dev_header.as_str().contains("SameSite=Strict"));
+    assert!(dev_header.as_str().contains("Max-Age=900"));
 }
 
 #[test]

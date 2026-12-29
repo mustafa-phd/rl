@@ -126,56 +126,93 @@ assert_eq!(
 
 ## 3. الجلسات الخادمية وملفات تعريف الارتباط الآمنة وتدوير المعرّف عند الدخول
 
-**المشكلة:** حفظ بيانات الجلسة أو صلاحياتها داخل ملف تعريف ارتباط قابل للقراءة من `JavaScript` يفتحه لسرقة `XSS`، وإبقاء معرّف الجلسة نفسه قبل تسجيل الدخول وبعده يسمح بهجوم **تثبيت الجلسة (`Session Fixation`)**.
+**المشكلة:** حفظ بيانات الجلسة أو صلاحياتها داخل ملف تعريف ارتباط قابل للقراءة من `JavaScript` يفتحه لسرقة `XSS`، وإبقاء معرّف الجلسة نفسه قبل تسجيل الدخول وبعده يسمح بهجوم **تثبيت الجلسة (`Session Fixation`)**. لكن حتى مع وجود معرّف عشوائي، يظهر خطران إضافيان عند بناء ترويسة `Set-Cookie`:
+- **تقسيم استجابة `HTTP` (`HTTP Response Splitting`) وتزوير السمات (`Attribute Tampering`):** إذا مرّرت سلسلة نصية غير مفحوصة إلى `format!("sid={value}; HttpOnly; ...")` واحتوت على `\r\n`، يستطيع المهاجم حقن ترويسة `HTTP` جديدة بالكامل، وإذا احتوت على فاصلة منقوطة `;` يستطيع حقن سمات خبيثة مثل `; Domain=evil.com` أو تجاوز `Path=/`.
+- **بقاء الأسرار حيّة في الذاكرة وتسريبها في السجلات:** إعادة ترويسة `Set-Cookie` داخل `String` عادي تترك قيمة الجلسة الحية مبعثرة في ذاكرة الكومة بعد تحريرها وتطبعها كاملةً عند استدعاء `{:?}` في السجلات؛ بينما يفرض تغليفها في `SecretString` حجب مخرجات `Debug` وتصفير البايتات تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
 
-**التشبيه:** **معرّف الجلسة المعتم (`Opaque Session ID`)** يشبه **تذكرة إيداع معطف برقم عشوائي طويل**: التذكرة نفسها لا تحتوي اسمك ولا أغراضك (التي تبقى بأمان داخل الخزانة الخادمية)، وعند ترقيتك من زائر إلى عضو مسجَّل يستبدل الموظّف تذكرتك القديمة بتذكرة جديدة تمامًا ويمزّق القديمة فورًا؛ ويتوقف التشبيه لأن ملف تعريف الارتباط في المتصفح يُرسَل تلقائيًا مع الطلبات، فيحتاج إلى سمات حماية صارمة ضد `XSS` و**تزوير الطلبات عبر المواقع (`CSRF`)**.
+**التشبيه:** **معرّف الجلسة المعتم (`Opaque Session ID`)** يشبه **تذكرة إيداع معطف برقم عشوائي طويل**: التذكرة نفسها لا تحتوي اسمك ولا أغراضك (التي تبقى داخل الخزانة الخادمية)، وعند ترقيتك إلى عضو مسجَّل يستبدل الموظّف التذكرة القديمة بجديدة ويمزّق القديمة فورًا، كما يفحص صيغة الرقم قبل طباعته كي لا يتسلّل سطر جديد إلى الترويسة.
 
-لبناء جلسات خادمية آمنة نطبّق أربع قواعد ثابتة:
+**حدّ التشبيه:** ملف تعريف الارتباط في المتصفح يُرسَل تلقائيًا مع الطلبات، لذا يحتاج إلى سمات حماية صارمة ضد `XSS` و**تزوير الطلبات عبر المواقع (`CSRF`)**.
+
+لبناء جلسات خادمية آمنة نطبّق خمس قواعد ثابتة:
 1. **معرّف عشوائي معتم بـ `256-bit`:** يُولَّد من مولّد نظام التشغيل التشفيري (`OsRng` / `getrandom`) ولا يحمل أي بيانات داخلية؛ تُحفَظ بيانات المستخدم (`user_id` و`role` و`expires_at`) في مخزن الخادم (قاعدة بيانات أو Redis).
-2. **سمات ملف تعريف الارتباط الإلزامية (`Set-Cookie`):**
+2. **التحقّق الصارم من بايتات القيمة وفق `RFC 6265` (`cookie-octet`):** لا تُدرَج أي قيمة في `Set-Cookie` قبل التأكّد من عدم فراغها ومن أن كل بايت فيها ينتمي حصرًا إلى النطاقات المسموحة في `RFC 6265 §4.1.1` (`0x21`، `0x23..=0x2B`، `0x2D..=0x3A`، `0x3C..=0x5B`، `0x5D..=0x7E`)، ما يرفض تلقائيًا `\r` و`\n` و`\0` و`;` و`"` و`\` و`,` والمسافات والمحارف غير `ASCII`.
+3. **سمات ملف تعريف الارتباط الإلزامية (`Set-Cookie`) وتصفير الذاكرة:**
    - **`HttpOnly`:** يمنع `document.cookie` في `JavaScript` من قراءة ملف تعريف الارتباط عند وقوع `XSS`.
-   - **`Secure`:** يمنع إرسال ملف تعريف الارتباط إلا عبر `HTTPS` المشفّر.
+   - **`Secure`:** يمنع إرسال ملف تعريف الارتباط إلا عبر `HTTPS` المشفّر (وهي إلزامية مع بادئة `__Host-`).
    - **`SameSite=Lax` (أو `Strict`):** يمنع إرسال ملف تعريف الارتباط مع طلبات التعديل العابرة للمواقع (`POST` من موقع خارجي) فيصدّ معظم هجمات `CSRF`.
-3. **تدوير المعرّف عند تسجيل الدخول (`Session Rotation`):** فور نجاح المصادقة، احذف معرّف الجلسة القديم من المخزن وأصدر معرّفًا عشوائيًا جديدًا؛ بذلك تفشل محاولة المهاجم الذي زرع معرّفًا مسبقًا في متصفح الضحية.
-4. **إلغاء فوري عند الخروج:** حذف القيد من المخزن الخادمي يبطل الجلسة في اللحظة نفسها، بخلاف الرموز عديمة الحالة.
+   - **إرجاع `Result<SecretString, ...>`:** يضمن الفشل المغلق عند أي بايت محقون وتصفير ترويسة الجلسة في الذاكرة فور إسقاطها.
+4. **تدوير المعرّف عند تسجيل الدخول (`Session Rotation`):** فور نجاح المصادقة، احذف معرّف الجلسة القديم من المخزن وأصدر معرّفًا عشوائيًا جديدًا؛ بذلك تفشل محاولة المهاجم الذي زرع معرّفًا مسبقًا في متصفح الضحية.
+5. **إلغاء فوري عند الخروج:** حذف القيد من المخزن الخادمي يبطل الجلسة في اللحظة نفسها، بخلاف الرموز عديمة الحالة.
+
+في المثال التالي نجمع التحقّق الصارم من `cookie-octet` مع بناء ترويسة `Set-Cookie` وتدوير الجلسة عند الدخول:
 
 ```rust
 use std::collections::HashMap;
 
-fn rotate_on_login(
-    sessions: &mut HashMap<String, String>,
-    old_sid: &str,
-    new_sid: &str,
-    user: &str,
-) {
-    sessions.remove(old_sid);
-    sessions.insert(new_sid.into(), user.into());
+#[derive(Debug, PartialEq, Eq)]
+enum CookieError {
+    EmptyValue,
+    InvalidOctet,
 }
 
-fn cookie_header(sid: &str) -> String {
-    format!("sid={sid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600")
+fn is_rfc6265_cookie_octet(byte: u8) -> bool {
+    matches!(byte, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
+}
+
+fn build_set_cookie(session_value: &str) -> Result<String, CookieError> {
+    if session_value.is_empty() {
+        return Err(CookieError::EmptyValue);
+    }
+    if !session_value.bytes().all(is_rfc6265_cookie_octet) {
+        return Err(CookieError::InvalidOctet);
+    }
+    Ok(format!(
+        "__Host-session={session_value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600"
+    ))
+}
+
+fn rotate_on_login(
+    sessions: &mut HashMap<String, String>,
+    old_session_id: &str,
+    new_session_id: &str,
+    username: &str,
+) {
+    sessions.remove(old_session_id);
+    sessions.insert(new_session_id.into(), username.into());
 }
 
 let mut sessions = HashMap::from([("pre_a1".into(), "guest".into())]);
 rotate_on_login(&mut sessions, "pre_a1", "post_b9", "sara");
+let valid_header = build_set_cookie("post_b9").unwrap();
+let split_attempt = build_set_cookie("post_b9\r\nSet-Cookie: admin=1");
+let attr_attempt = build_set_cookie("post_b9; Domain=evil.example");
 println!(
-    "old={:?} new={:?} | {}",
+    "old={:?} new={:?} | split={split_attempt:?} attr={attr_attempt:?}",
     sessions.get("pre_a1"),
     sessions.get("post_b9"),
-    cookie_header("post_b9")
 );
-// old=None new=Some("sara") | sid=post_b9; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
+// old=None new=Some("sara") | split=Err(InvalidOctet) attr=Err(InvalidOctet)
+assert!(valid_header.starts_with("__Host-session=post_b9; Path=/; HttpOnly; Secure;"));
 ```
 
-حذف `old_sid` قبل إدراج `new_sid` داخل `rotate_on_login` يضمن أن أي معرّف زرعه مهاجم قبل الدخول يموت لحظيًا (`old=None`)، وتُغلق ترويسة `cookie_header` سرقة الجلسة بسمات `HttpOnly; Secure; SameSite=Lax`.
+حذف `old_session_id` قبل إدراج `new_session_id` داخل `rotate_on_login` يقتل أي معرّف زرعه مهاجم قبل الدخول (`old=None`)، بينما تقطع `build_set_cookie` الطريق أمام تقسيم استجابة `HTTP` (`\r\n`) وتزوير السمات (`;`) قبل أن تُبنى الترويسة أصلًا. وفي الإنتاج نُغلّف الترويسة الناتجة في `SecretString` عبر `session_primitives::format_set_cookie_header` حتى لا تبقى في الذاكرة بعد الإسقاط.
 
-### من `HashMap` التعليمي إلى حدّ الجلسات المختوم المشترك (`session-primitives`)
+### من `HashMap` التعليمي إلى حدّ الجلسات المختوم وفصل التعمية خارج القفل (`session-primitives`)
 
-يوضّح `HashMap<String, String>` فكرة التدوير بوضوح، لكنه يترك أربع فجوات حرجة في الإنتاج: تخزين رموز الجلسة الخام في الذاكرة دون تعمية برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) يفضحها عند تفريغ الذاكرة، وغياب سقف السعة ومدة الصلاحية (`TTL`) يفتح باب استنزاف الذاكرة، وتراجع ساعة النظام (`NTP`) قد يُحيي جلسة منتهية، وتكرار منطق التحقق المختوم بين الحزم يخلق انحرافًا أمنيًا يصعب تدقيقه.
+يوضّح `HashMap<String, String>` فكرة التدوير بوضوح، لكنه يترك فجوات حرجة في الإنتاج: تخزين رموز الجلسة الخام في الذاكرة يفضحها عند تفريغ الذاكرة، وغياب سقف السعة ومدة الصلاحية (`TTL`) يفتح باب استنزاف الذاكرة، وتراجع ساعة النظام (`NTP`) قد يُحيي جلسة منتهية.
+
+الأخطر تحت الضغط المتزامن هو **تزاحم الأقفال (`Lock Contention`)**: تخيّل موظف خزينة يغلق الباب على الجميع ثم يبدأ داخلها بحساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) لكل زائر، حتى مع البطاقات المزوّرة! حين يعمل `HMAC-SHA256` **داخل** `RwLock<BlindedSessionRegistry>`، يتعطّل القارئون والكاتبون بانتظار عمل تشفيري لا يحتاج القفل.
+
+وزد على ذلك أن تكرار البحث (`get_live` ثم `get`) أو أخذ قفلَي كتابة منفصلَين عند التدوير وتخصيص `SecretString` جديد في كل طلب يضاعف كلفة المعالج والذاكرة في المسار الساخن.
+
+الحل المعماري النظيف هو **فصل معمّي المفاتيح غير القابل للتعديل (`KeyBlinder`) خارج القفل**: تحسب كل مهمة خيطية البصمة المُعمّاة `BlindedKey` على المكدس **قبل** لمس `RwLock` (بصفر تخصيصات كومة وبالتوازي الكامل بين كل الأنوية)، ثم تدخل القفل لأقصر زمن ممكن لإجراء بحث واحد `O(1)` أو تدوير ذرّي داخل قفل كتابة واحد، بينما تتشارك الاستجابات معرّف الجلسة عبر `Arc<SecretString>` مُخصَّص مرة واحدة عند إنشاء الجلسة.
 
 لهذا السبب توحّد مساحة العمل طبقة الجلسات في [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) تحت `#![forbid(unsafe_code)]` لتشترك فيها `level-05-web-db` و`level-06-web-security` و`graphql-guard-primitives` ومشروع `mini-cms` عبر حدّ أمني واحد مختوم:
-- **سجل الجلسات المُعمّى ([`BlindedSessionRegistry`](../examples/session-primitives/src/registry.rs)):** لا يخزّن رمز الجلسة الخام في الذاكرة أبدًا؛ بل يعمّيه على المكدس عبر HMAC-SHA256 فوق `MonotonicKeyedTtlStore` (من `ttl-store`)، ويحقّق التحقق بزمن `O(1)` وبصفر تخصيصات كومة، مع علامة مائية زمنية رتيبة ضد تراجع الساعة، وتدوير ذرّي (`1:1`)، وسقف سعة، وحجب `Debug`، وتصفير الذاكرة عند الإسقاط (`ZeroizeOnDrop`).
-- **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `SessionAuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة، بينما يتيح لكل حزمة تعريف اسم مستعار مباشر (`pub type AuthIssuer = SessionAuthIssuer<...Adapter>;`) بنطاق مفاتيحها الخاص (`KeyDomain`) ونوع مطالباتها (`C`) دون إعادة كتابة منطق الختم أو التعمية أو حجب `Debug`.
+- **التحقّق القياسي من `Set-Cookie` ([`cookie.rs`](../examples/session-primitives/src/cookie.rs) — `CookieValue` و`format_set_cookie_header`):** يفحص كل بايت ضد `RFC 6265` ويعيد `Result<SecretString, CookieFormatError>` محجوبًا في `Debug` ومُصفَّرًا عند الإسقاط؛ وتفوّض إليه `SessionCookieConfig::format_set_cookie` في [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) وكذلك مدير الجلسات في [`capstones/mini-cms-reference/src/auth.rs`](../capstones/mini-cms-reference/src/auth.rs).
+- **فصل `KeyBlinder` خارج القفل ([`registry.rs`](../examples/session-primitives/src/registry.rs) — `BlindedSessionRegistry`):** يوفّر `try_split_with_capacity` لفصل `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` مع واجهات `*_blinded` (`register_blinded` و`rotate_blinded` و`verify_blinded` و`verify_status_blinded` و`revoke_blinded`) دون تشغيل التشفير داخل القفل.
+- **التمريرة الأحادية والذاكرة الآمنة ([`registry.rs`](../examples/session-primitives/src/registry.rs)):** ينفّذ `verify_status` تعمية واحدة وبحثًا واحدًا، وتنفّذ `rotate_with_ttl` عمليتَي تعمية على الأكثر، مع علامة مائية زمنية رتيبة وحجب `Debug` وتصفير عند الإسقاط (`ZeroizeOnDrop`).
+- **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `SessionAuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة دون تكرار التغليف عبر الحزم.
 
 ---
 
@@ -331,7 +368,7 @@ assert_eq!(
 لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
 
 - **القوالب والرفع:** راجع [`templates.rs`](../examples/level-05-web-db/src/templates.rs) (`HtmlEscaped`) فوق [`redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs) (`escape_html`)، ووحدة [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) التي تعيد تصدير [`media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`MediaFormat` و`SafeFilename`) و[`media-primitives/src/policy.rs`](../examples/media-primitives/src/policy.rs) (`MediaPolicy`) مباشرةً.
-- **حدّ الجلسات المشترك (`session-primitives`):** راجع [`session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs)، وتحديدًا [`registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry`) و[`adapter.rs`](../examples/session-primitives/src/adapter.rs) (`SessionAuthIssuer` و`SessionAdapter` و`SessionVerifier`).
+- **حدّ الجلسات (`session-primitives`):** راجع [`cookie.rs`](../examples/session-primitives/src/cookie.rs) (`CookieValue` و`format_set_cookie_header`)، و[`registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry` و`try_split_with_capacity`)، و[`adapter.rs`](../examples/session-primitives/src/adapter.rs) (`SessionAuthIssuer` و`SessionAdapter` و`SessionVerifier`).
 - **ملفات تعريف الارتباط ونطاقات المفاتيح:** راجع [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
 - **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 
