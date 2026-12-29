@@ -212,12 +212,29 @@ impl RebacGraph {
     }
 
     #[inline]
-    fn has_direct_grant(&self, subject: EntityRef, required: Relation, object: EntityRef) -> bool {
-        self.grants_by_object.get(&object).is_some_and(|grants| {
-            grants
-                .iter()
-                .any(|&(grant_subject, rel)| grant_subject == subject && rel.satisfies(required))
+    fn contains_tuple(&self, subject: EntityRef, relation: Relation, object: EntityRef) -> bool {
+        self.tuples.contains(&RelationTuple {
+            subject,
+            relation,
+            object,
         })
+    }
+
+    #[inline]
+    fn has_direct_grant(&self, subject: EntityRef, required: Relation, object: EntityRef) -> bool {
+        match required {
+            Relation::Owner => self.contains_tuple(subject, Relation::Owner, object),
+            Relation::Editor => {
+                self.contains_tuple(subject, Relation::Owner, object)
+                    || self.contains_tuple(subject, Relation::Editor, object)
+            }
+            Relation::Viewer => {
+                self.contains_tuple(subject, Relation::Owner, object)
+                    || self.contains_tuple(subject, Relation::Editor, object)
+                    || self.contains_tuple(subject, Relation::Viewer, object)
+            }
+            Relation::MemberOf | Relation::ParentOf => false,
+        }
     }
 
     /// يتحقق مما إذا كان `subject` يملك العلاقة `required` على `object` بميزانية قفزات موحّدة
