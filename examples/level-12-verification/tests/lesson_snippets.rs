@@ -236,13 +236,15 @@ fn l125_extracted_capstone_snippets_verify_parser_stack_lock_and_shutdown() {
         "l125_unified_state",
         UNIFIED_STATE_SNIPPET,
         r#"
-        let st = std::sync::Mutex::new(UnifiedState {
-            free_slots: vec![0],
-            queue: Vec::new(),
+        let pool = SlabPool {
+            free_slots: std::sync::Mutex::new(vec![0]),
+            slab: vec![std::sync::Mutex::new(0)].into_boxed_slice(),
+            queue: std::sync::Mutex::new(Vec::new()),
             capacity: 1,
-        });
-        assert_eq!(try_enqueue(&st, 9), Ok(()));
-        assert_eq!(try_enqueue(&st, 10), Err(EnqueueError::QueueFull));
+        };
+        assert_eq!(try_enqueue(&pool, 9), Ok(()));
+        assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::QueueFull));
+        assert_eq!(*pool.slab[0].lock().unwrap(), 9);
         "#,
     );
 

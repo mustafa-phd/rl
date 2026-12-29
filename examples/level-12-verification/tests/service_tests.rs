@@ -1,4 +1,4 @@
-use level_12_verification::protocol::{Frame, FrameKind, ProtocolError};
+use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN, ProtocolError};
 use level_12_verification::service::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,9 +65,7 @@ async fn end_to_end_fifo_processing_and_malformed_resilience() {
     ));
 
     for seq in 1..=6u32 {
-        let wire = Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
-            .expect("valid")
-            .encode();
+        let wire = encode_test_frame(FrameKind::Telemetry, seq, &[seq as u8]);
         handle.submit_raw(&wire).await.expect("accepted");
     }
 
@@ -161,10 +159,10 @@ async fn graceful_shutdown_rejects_new_frames_and_drains_existing() {
     let handle = service.handle();
 
     for seq in 0..4u32 {
-        let wire = Frame::new(FrameKind::Telemetry, seq, vec![0x55])
-            .unwrap()
-            .encode();
-        handle.submit_raw(&wire).await.unwrap();
+        handle
+            .submit_raw(&encode_test_frame(FrameKind::Telemetry, seq, &[0x55]))
+            .await
+            .unwrap();
     }
 
     let report = service.shutdown().await.unwrap();
@@ -172,9 +170,7 @@ async fn graceful_shutdown_rejects_new_frames_and_drains_existing() {
     assert_eq!(report.frames_processed, 4);
 
     // أي إرسال بعد الإغلاق يُرفض بوضوح دون جمود
-    let late = Frame::new(FrameKind::Heartbeat, 99, vec![])
-        .unwrap()
-        .encode();
+    let late = encode_test_frame(FrameKind::Heartbeat, 99, &[]);
     assert_eq!(
         handle.submit_raw(&late).await,
         Err(ServiceError::ShuttingDown)
@@ -220,9 +216,7 @@ async fn dropping_service_without_shutdown_aborts_worker_cleanly() {
         .expect("worker task must be aborted when CapstoneService is dropped");
     assert!(worker_dropped.load(std::sync::atomic::Ordering::Acquire));
 
-    let late = Frame::new(FrameKind::Heartbeat, 1, vec![])
-        .unwrap()
-        .encode();
+    let late = encode_test_frame(FrameKind::Heartbeat, 1, &[]);
     assert!(matches!(
         handle.submit_raw(&late).await,
         Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
@@ -231,11 +225,7 @@ async fn dropping_service_without_shutdown_aborts_worker_cleanly() {
 
 #[tokio::test]
 async fn dropping_service_wakes_blocked_waiters_and_rejects_new_submissions() {
-    let mk = |seq: u32| {
-        Frame::new(FrameKind::Command, seq, vec![seq as u8])
-            .unwrap()
-            .encode()
-    };
+    let mk = |seq: u32| encode_test_frame(FrameKind::Command, seq, &[seq as u8]);
 
     let worker_started = Arc::new(Notify::new());
     let worker_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -298,11 +288,7 @@ async fn dropping_service_wakes_blocked_waiters_and_rejects_new_submissions() {
 
 #[tokio::test]
 async fn cancelled_shutdown_aborts_worker_on_drop() {
-    let mk = |seq: u32| {
-        Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
-            .unwrap()
-            .encode()
-    };
+    let mk = |seq: u32| encode_test_frame(FrameKind::Telemetry, seq, &[seq as u8]);
 
     let worker_started = Arc::new(Notify::new());
     let worker_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -456,32 +442,9 @@ async fn backpressure_wait_with_max_timeout_wakes_on_shutdown_and_worker_exit() 
 
 #[tokio::test]
 async fn backpressure_wait_with_zero_timeout_empty_vs_full() {
-    let mk = |seq: u32| {
-        Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
-            .unwrap()
-            .encode()
-    };
-
-    let worker_started = Arc::new(Notify::new());
-    let worker_release = Arc::new(Notify::new());
-    let started_clone = Arc::clone(&worker_started);
-    let release_clone = Arc::clone(&worker_release);
-
-    let service = CapstoneService::<1>::spawn(
-        ServiceConfig {
-            backpressure: BackpressurePolicy::WaitWithTimeout(Duration::ZERO),
-        },
-        move |frame| {
-            let started = Arc::clone(&started_clone);
-            let release = Arc::clone(&release_clone);
-            async move {
-                if frame.seq() == 1 {
-                    started.notify_one();
-                    release.notified().await;
-                }
-            }
-        },
-    );
+    let mk = |seq: u32| encode_test_frame(FrameKind::Telemetry, seq, &[seq as u8]);
+    let (service, worker_started, worker_release) =
+        spawn_gated_service::<1>(BackpressurePolicy::WaitWithTimeout(Duration::ZERO));
     let handle = service.handle();
 
     // مع Duration::ZERO ينجح الإدراج على المسار السريع عند توفر خانة
@@ -508,9 +471,7 @@ async fn malformed_submit_after_shutdown_returns_shutting_down_without_mutating_
     let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
     let handle = service.handle();
 
-    let valid = Frame::new(FrameKind::Heartbeat, 1, vec![])
-        .unwrap()
-        .encode();
+    let valid = encode_test_frame(FrameKind::Heartbeat, 1, &[]);
     handle.submit_raw(&valid).await.unwrap();
 
     let report = service.shutdown().await.unwrap();
@@ -585,4 +546,53 @@ async fn multi_producer_saturated_backpressure_completes_without_slot_starvation
     seqs.sort_unstable();
     let expected: Vec<u32> = (0..TOTAL_FRAMES as u32).collect();
     assert_eq!(seqs, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_1kib_producers_preserve_slab_payload_integrity() {
+    const PRODUCERS: u32 = 8;
+    const FRAMES_PER_PRODUCER: u32 = 16;
+    const TOTAL: u64 = (PRODUCERS as u64) * (FRAMES_PER_PRODUCER as u64);
+
+    assert!(std::mem::size_of::<FrameLease>() <= 32);
+    let mismatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mismatch_sink = Arc::clone(&mismatches);
+
+    let service = CapstoneService::<8>::spawn(
+        ServiceConfig {
+            backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(5)),
+        },
+        move |frame| {
+            let sink = Arc::clone(&mismatch_sink);
+            async move {
+                let expected_byte = (frame.seq() & 0xFF) as u8;
+                let payload = frame.payload();
+                if payload.len() != MAX_PAYLOAD_LEN || payload.iter().any(|&b| b != expected_byte) {
+                    sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        },
+    );
+
+    let mut tasks = Vec::with_capacity(PRODUCERS as usize);
+    for producer_id in 0..PRODUCERS {
+        let handle = service.handle();
+        tasks.push(tokio::spawn(async move {
+            for offset in 0..FRAMES_PER_PRODUCER {
+                let seq = producer_id * FRAMES_PER_PRODUCER + offset;
+                let body = [(seq & 0xFF) as u8; MAX_PAYLOAD_LEN];
+                let wire = encode_test_frame(FrameKind::Telemetry, seq, &body);
+                handle.submit_raw(&wire).await.expect("1 KiB submit ok");
+            }
+        }));
+    }
+
+    for task in tasks {
+        task.await.expect("producer task must not panic");
+    }
+
+    let report = service.shutdown().await.expect("graceful shutdown");
+    assert_eq!(report.frames_accepted, TOTAL);
+    assert_eq!(report.frames_processed, TOTAL);
+    assert_eq!(mismatches.load(std::sync::atomic::Ordering::Relaxed), 0);
 }

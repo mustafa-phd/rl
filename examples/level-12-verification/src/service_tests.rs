@@ -140,9 +140,9 @@ async fn snapshot_and_malformed_rejection_are_lock_free_while_queue_mutex_is_hel
     let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
     let handle = service.handle();
 
-    // احتجاز قفل الحالة الموحّد صراحةً لإثبات أن snapshot ورفض الإطارات التالفة لا تلمس القفل
+    // احتجاز قفل الطابور صراحةً لإثبات أن snapshot ورفض الإطارات التالفة لا تلمس القفل
     {
-        let _held_state_guard = service.shared.lock_state();
+        let _held_queue_guard = service.shared.lock_queue();
         let snap_before = handle.snapshot();
         assert_eq!(snap_before.frames_rejected_protocol, 0);
 
@@ -192,10 +192,10 @@ async fn queued_len_is_lock_free_while_queue_mutex_is_held() {
     worker_started.notified().await;
     handle.submit_raw(&mk(2)).await.unwrap();
 
-    // احتجاز قفل الحالة الموحّد صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
+    // احتجاز قفل الطابور صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
     {
-        let guard = service.shared.lock_state();
-        assert_eq!(guard.queue_len(), 1);
+        let guard = service.shared.lock_queue();
+        assert_eq!(guard.len(), 1);
         assert_eq!(handle.queued_len(), 1);
     }
 
@@ -454,9 +454,9 @@ async fn blocked_waiters_hold_no_pooled_slots_across_await() {
 
     // بينما ينتظر 8 منتجين عبر `.await`: الطابور ممتلئ (2) والعامل يحمل 1 -> 0 خانات مفقودة.
     {
-        let guard = service.shared.lock_state();
-        assert_eq!(guard.queue_len(), 2);
-        assert_eq!(guard.free_slots_len(), 0);
+        let guard = service.shared.lock_queue();
+        assert_eq!(guard.len(), 2);
+        assert_eq!(service.shared.pool.free_slots_len(), 0);
     }
 
     // 3) عند تحرير العامل، يكمل جميع المنتجين الثمانية دون أي تجويع وتعود جميع الخانات الـ 3 للحوض.
@@ -474,9 +474,9 @@ async fn blocked_waiters_hold_no_pooled_slots_across_await() {
     assert_eq!(report.frames_processed, 11);
     assert_eq!(report.frames_rejected_backpressure, 0);
 
-    let guard = handle.shared.lock_state();
-    assert_eq!(guard.queue_len(), 0);
-    assert_eq!(guard.free_slots_len(), 3);
+    let guard = handle.shared.lock_queue();
+    assert_eq!(guard.len(), 0);
+    assert_eq!(handle.shared.pool.free_slots_len(), 3);
 }
 
 #[tokio::test]
@@ -494,12 +494,71 @@ async fn panicking_handler_returns_frame_lease_slot_to_unified_pool() {
         tokio::task::yield_now().await;
     }
 
-    // رغم ذعر المعالج، أعاد FrameLease::drop الخانة إلى قائمة الخانات الحرة داخل القفل الموحّد.
+    // رغم ذعر المعالج، أعاد FrameLease::drop الخانة إلى قائمة الخانات الحرة داخل حوض الشريحة.
     {
-        let guard = service.shared.lock_state();
-        assert_eq!(guard.queue_len(), 0);
-        assert_eq!(guard.free_slots_len(), 3);
+        let guard = service.shared.lock_queue();
+        assert_eq!(guard.len(), 0);
+        assert_eq!(service.shared.pool.free_slots_len(), 3);
     }
 
     assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
+}
+
+#[tokio::test]
+async fn try_enqueue_with_releases_locks_during_payload_copy() {
+    let service = CapstoneService::<4>::spawn(ServiceConfig::default(), |_frame| async {});
+    let handle = service.handle();
+    let shared = Arc::clone(&service.shared);
+    assert_eq!(shared.pool.slab_len(), 5);
+
+    let wire = mk_lazy_wire(7);
+    let frame_ref = decode_exact(&wire).unwrap();
+    let locks_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let locks_released_clone = Arc::clone(&locks_released);
+
+    handle
+        .enqueue_with(move |slot| {
+            let queue_free = shared.queue.try_lock().is_ok();
+            let free_list_free = shared.pool.try_lock_free_slots().is_ok();
+            locks_released_clone.store(queue_free && free_list_free, Ordering::Release);
+            slot.write_from(frame_ref);
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        locks_released.load(Ordering::Acquire),
+        "payload writer closure must execute outside both queue and free-list locks"
+    );
+    let report = service.shutdown().await.unwrap();
+    assert_eq!(report.frames_accepted, 1);
+    assert_eq!(report.frames_processed, 1);
+}
+
+#[tokio::test]
+async fn panicking_payload_writer_returns_slot_index_and_capacity() {
+    let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
+    let handle = service.handle();
+
+    let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut writer = Some(|_slot: &mut FrameSlot| {
+            panic!("simulated panic during lock-free payload copy");
+        });
+        let _ = service.shared.try_enqueue_with(&mut writer);
+    }));
+    assert!(panic_res.is_err());
+
+    assert_eq!(service.shared.pool.free_slots_len(), 3);
+    assert_eq!(
+        service.shared.counters.reserved_len.load(Ordering::Acquire),
+        0
+    );
+    assert_eq!(handle.queued_len(), 0);
+
+    handle.submit_raw(&mk_lazy_wire(1)).await.unwrap();
+    handle.submit_raw(&mk_lazy_wire(2)).await.unwrap();
+    let report = service.shutdown().await.unwrap();
+    assert_eq!(report.frames_accepted, 2);
+    assert_eq!(report.frames_processed, 2);
+    assert_eq!(handle.shared.pool.free_slots_len(), 3);
 }

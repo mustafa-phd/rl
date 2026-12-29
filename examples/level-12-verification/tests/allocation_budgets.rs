@@ -234,6 +234,64 @@ fn assert_fuzz_target_bytes_zero_allocs(max_payload: [u8; MAX_PAYLOAD_LEN]) {
     }
 }
 
+async fn assert_single_slab_startup_and_steady_worker_allocs(max_payload: [u8; MAX_PAYLOAD_LEN]) {
+    // التحقق من أن إنشاء الخدمة يخصص شريحة متصلة واحدة O(1) لا تعتمد على N (وليس 2 * N تخصيصات).
+    let ((svc_small, small_stats), (svc_large, large_stats)) = (
+        ALLOC.measure_stats(|| CapstoneService::<4>::spawn(ServiceConfig::default(), |_| async {})),
+        ALLOC
+            .measure_stats(|| CapstoneService::<64>::spawn(ServiceConfig::default(), |_| async {})),
+    );
+    assert_eq!(
+        small_stats.to_delta(),
+        large_stats.to_delta(),
+        "single contiguous slab startup must use O(1) allocations independent of N: N=4={:?}, N=64={:?}",
+        small_stats.to_delta(),
+        large_stats.to_delta(),
+    );
+    assert!(
+        large_stats.allocs <= 10,
+        "N=64 startup allocated {} blocks (expected O(1) single-slab startup, not 2*N)",
+        large_stats.allocs
+    );
+    assert!(
+        large_stats.bytes_allocated > small_stats.bytes_allocated + 50 * MAX_PAYLOAD_LEN,
+        "N=64 contiguous slab must inline payloads inside the single slab"
+    );
+    let _ = svc_small.shutdown().await.expect("N=4 shutdown");
+    let _ = svc_large.shutdown().await.expect("N=64 shutdown");
+
+    // التحقق من أن المسار المستقر الكامل (إدراج المنتِج + استئجار العامل + Drop لـ FrameLease)
+    // يعمل بصفر تخصيصات كومة (AllocDelta::ZERO) على خيط تشغيل واحد.
+    let done = Arc::new(Notify::new());
+    let done_clone = Arc::clone(&done);
+    let service = CapstoneService::<4>::spawn(ServiceConfig::default(), move |lease| {
+        let done = Arc::clone(&done_clone);
+        async move {
+            assert_eq!(lease.payload().len(), MAX_PAYLOAD_LEN);
+            done.notify_one();
+        }
+    });
+    let handle = service.handle();
+    let wire_full = Frame::new(FrameKind::Telemetry, 99, max_payload)
+        .unwrap()
+        .encode();
+
+    // دورة إحماء أولى لتسجيل مهمة العامل داخل المجدول قبل قياس الحالة المستقرة.
+    handle.submit_raw(&wire_full).await.expect("warmup frame");
+    done.notified().await;
+
+    let (_, steady_delta) = ALLOC.measure_allocs(|| {
+        let poll = poll_zero_allocs("steady submit_raw 1024B", handle.submit_raw(&wire_full));
+        assert_eq!(poll, Poll::Ready(Ok(())));
+    });
+    assert_eq!(steady_delta, rl_alloc_counter::AllocDelta::ZERO);
+
+    done.notified().await;
+    let report = service.shutdown().await.expect("steady shutdown");
+    assert_eq!(report.frames_accepted, 2);
+    assert_eq!(report.frames_processed, 2);
+}
+
 /// Runs all level-12-verification allocation budget assertions on a single-threaded Tokio
 /// runtime so the global `CountingAllocator` observes deterministic zero-allocation counts
 /// on `FrameRef::to_owned_frame`, `ServiceHandle::submit_raw`, and `fuzz_target_bytes`.
@@ -248,6 +306,9 @@ fn level_12_submit_raw_zero_heap_allocations() {
         .expect("build current_thread runtime");
     rt.block_on(assert_service_submit_raw_zero_allocs(max_payload));
     rt.block_on(assert_wait_with_timeout_steady_state_zero_allocs(
+        max_payload,
+    ));
+    rt.block_on(assert_single_slab_startup_and_steady_worker_allocs(
         max_payload,
     ));
     assert_fuzz_target_bytes_zero_allocs(max_payload);
