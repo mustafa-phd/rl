@@ -335,24 +335,27 @@ println!("bad={:?}", rewrite_path("/api/v1", "example.com:443"));
 وعند نقل هذا التحقق من الدالة المساعدة `rewrite_path` (التي تُعيد `Option<String>` مع `None` للمسار الفاسد) إلى خدمة الغلاف `PrefixService::handle`، تُعيد الخدمة نوعًا صريحًا `Result<String, u16>` فترفض الطلب الفاسد فورًا بـ `Err(400)` (رمز `400 Bad Request`) دون استدعاء الخدمة الداخلية إطلاقًا:
 
 ```rust
-struct PrefixService(&'static str, usize);
+struct PrefixService {
+    prefix: &'static str,
+    call_count: usize,
+}
 impl PrefixService {
     fn handle(&mut self, uri: &str) -> Result<String, u16> {
         if !uri.starts_with('/') {
             return Err(400);
         }
-        self.1 += 1;
-        Ok(format!("{}{uri}", self.0))
+        self.call_count += 1;
+        Ok(format!("{}{uri}", self.prefix))
     }
 }
-let mut svc = PrefixService("/api/v1", 0);
+let mut svc = PrefixService { prefix: "/api/v1", call_count: 0 };
 println!("valid={:?}", svc.handle("/hello?lang=rust"));
 // valid=Ok("/api/v1/hello?lang=rust")
-println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.1);
+println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.call_count);
 // bad=Err(400) calls=1
 ```
 
-فحص `uri.starts_with('/')` قبل تعديل العدّاد `self.1` يضمن أن الطلبات الفاسدة مثل `"example.com:443"` تُرفض عند الحدّ برمز `Err(400)` دون الوصول إلى الخدمة الداخلية إطلاقًا (`calls=1`).
+فحص `uri.starts_with('/')` قبل زيادة العدّاد `self.call_count` يضمن أن الطلبات الفاسدة مثل `"example.com:443"` تُرفض عند الحدّ برمز `Err(400)` دون الوصول إلى الخدمة الداخلية إطلاقًا (`calls=1`).
 
 ### 4.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
 
@@ -603,8 +606,6 @@ println!("budget ok");
 
 </details>
 
----
-
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
 نُقلت تفاصيل التحصين العميقة لخدمات `tonic` وطبقات `tower` إلى الدليل الموحّد: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
@@ -688,7 +689,6 @@ println!("{response}");
 ```
 
 دمج حدود الوحدة `mod auth` مع دالة التوجيه `dispatch` يثبت ثابتَين متكاملَين في تدفق واحد: لا يمكن تزوير `AuthenticatedUser` خارج `verify_bearer`، وترفض `dispatch` المسارات المجهولة ثم الطلبات غير المصادَقة قبل تنفيذ الخدمة؛ راجع الخادم الكامل في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs).
-
 - **مصادقة الرمز الحامل (Bearer) الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
 - **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
 ---

@@ -12,26 +12,32 @@
 
 ```rust
 #[derive(Copy, Clone)]
-struct StackLabel([u8; 16], usize);
+struct StackLabel {
+    bytes: [u8; 16],
+    len: usize,
+}
 
 impl StackLabel {
     fn from_trunc(text: &str) -> Self {
-        let mut buf = [0u8; 16];
-        let len = text.floor_char_boundary(text.len().min(16));
-        buf[..len].copy_from_slice(&text.as_bytes()[..len]);
-        Self(buf, len)
+        let mut bytes = [0u8; 16];
+        let len = text.floor_char_boundary(text.len().min(bytes.len()));
+        bytes[..len].copy_from_slice(&text.as_bytes()[..len]);
+        Self { bytes, len }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("truncated at UTF-8 char boundary")
     }
 }
 
 fn main() {
     let label = StackLabel::from_trunc("alg:none_attack");
-    let text = std::str::from_utf8(&label.0[..label.1]).unwrap();
-    println!("label={text}");
+    println!("label={}", label.as_str());
     // label=alg:none_attack
 }
 ```
 
-يحفظ `StackLabel` النص داخل مصفوفة ثابتة `[u8; 16]` على المكدس بصفر تخصيص على الكومة، ويضمن `floor_char_boundary` البتر عند حدّ `UTF-8` صالح دائمًا فتنجح `std::str::from_utf8` دون ذعر أو استنساخ.
+يحفظ `StackLabel` النص داخل مصفوفة ثابتة `bytes: [u8; 16]` على المكدس بصفر تخصيص على الكومة، ويضمن `floor_char_boundary` البتر عند حدّ `UTF-8` صالح دائمًا فتنجح `as_str()` عبر `std::str::from_utf8` دون ذعر أو استنساخ.
 
 ---
 
