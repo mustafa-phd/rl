@@ -198,19 +198,37 @@ enum Effect {
     Allow(u32),
     Reject,
 }
+
 struct QuotaState {
     used: u32,
     limit: u32,
 }
-fn request(q: &mut QuotaState, cost: u32) -> Effect {
-    let n = q.used.checked_add(cost).filter(|&v| v <= q.limit);
-    q.used = n.unwrap_or(q.used);
-    n.map_or(Effect::Reject, |v| Effect::Allow(q.limit - v))
+
+impl QuotaState {
+    fn new(limit: u32) -> Self {
+        Self { used: 0, limit }
+    }
+
+    fn request(&mut self, cost: u32) -> Effect {
+        let next_used = self
+            .used
+            .checked_add(cost)
+            .filter(|&updated| updated <= self.limit);
+        match next_used {
+            Some(updated) => {
+                self.used = updated;
+                Effect::Allow(self.limit - updated)
+            }
+            None => Effect::Reject,
+        }
+    }
 }
-assert_eq!(request(&mut QuotaState { used: 0, limit: 100 }, 60), Effect::Allow(40));
+
+let mut quota = QuotaState::new(100);
+assert_eq!(quota.request(60), Effect::Allow(40));
 ```
 
-تمنع `checked_add` الفيضان قبل فحص `v <= q.limit` وتُعيد قرارًا صرفًا (`Effect`) بلا أي إدخال أو إخراج، فتصبح النواة جاهزةً فورًا لـ Kani و`proptest`. بعدها ينفّذ **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الأثر الجانبي استنادًا إلى `Effect` فقط:
+تمنع `checked_add` الفيضان قبل فحص `updated <= self.limit` وتُعيد قرارًا صرفًا (`Effect`) بلا أي إدخال أو إخراج، فتصبح النواة جاهزةً فورًا لـ Kani و`proptest`. بعدها ينفّذ **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الأثر الجانبي استنادًا إلى `Effect` فقط:
 
 ```rust
 enum Effect {

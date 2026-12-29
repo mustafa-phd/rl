@@ -137,14 +137,18 @@ fn prove_discount_with_reachability() {
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
 #[derive(Clone, Copy)]
-struct PacketHeader(u8, u16);
+struct PacketHeader {
+    version: u8,
+    payload_len: u16,
+}
+
 #[cfg(kani)]
 impl kani::Arbitrary for PacketHeader {
     fn any() -> Self {
         let version: u8 = kani::any();
         let payload_len: u16 = kani::any();
         kani::assume((version == 1 || version == 2) && payload_len <= 1400);
-        Self(version, payload_len)
+        Self { version, payload_len }
     }
 }
 ```
@@ -158,8 +162,8 @@ impl kani::Arbitrary for PacketHeader {
 #[cfg(kani)]
 #[kani::proof]
 fn prove_header_mtu() {
-    let hdr: PacketHeader = kani::any();
-    assert!(usize::from(hdr.1) + 20 <= 1500);
+    let header: PacketHeader = kani::any();
+    assert!(usize::from(header.payload_len) + 20 <= 1500);
 }
 ```
 

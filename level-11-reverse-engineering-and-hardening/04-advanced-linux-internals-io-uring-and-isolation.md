@@ -175,28 +175,64 @@ println!("ok={ok:?} | overflow={overflow:?}");
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CqEntry(u32, i32);
+struct SqEntry {
+    user_data: u32,
+    len: u32,
+}
 
-struct IoUringSim(Vec<(u32, u32)>, Vec<CqEntry>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CqEntry {
+    user_data: u32,
+    result: i32,
+}
+
+struct IoUringSim {
+    submission_queue: Vec<SqEntry>,
+    completion_queue: Vec<CqEntry>,
+}
 
 impl IoUringSim {
-    fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد للدفعة كاملة
-        let submitted = self.0.len();
-        let entries = self.0.drain(..).map(|(id, len)| CqEntry(id, len as i32));
-        self.1.extend(entries);
+    fn new() -> Self {
+        Self {
+            submission_queue: Vec::new(),
+            completion_queue: Vec::new(),
+        }
+    }
+
+    fn push_sqe(&mut self, user_data: u32, len: u32) {
+        self.submission_queue.push(SqEntry { user_data, len });
+    }
+
+    fn submit_batch(&mut self) -> usize {
+        let submitted = self.submission_queue.len();
+        let entries = self.submission_queue.drain(..).map(|sqe| CqEntry {
+            user_data: sqe.user_data,
+            result: sqe.len as i32,
+        });
+        self.completion_queue.extend(entries);
         submitted
+    }
+
+    fn pop_cqe(&mut self) -> Option<CqEntry> {
+        if self.completion_queue.is_empty() {
+            return None;
+        }
+        Some(self.completion_queue.remove(0))
     }
 }
 
-let mut ring = IoUringSim(vec![(1, 4096), (2, 512)], Vec::new());
+let mut ring = IoUringSim::new();
+ring.push_sqe(1, 4096);
+ring.push_sqe(2, 512);
 let submitted = ring.submit_batch();
 assert_eq!(submitted, 2);
-assert_eq!(ring.1[0], CqEntry(1, 4096));
-println!("submitted={submitted} | first={:?}", ring.1[0]);
-// submitted=2 | first=CqEntry(1, 4096)
+let first = ring.pop_cqe().expect("completion entry");
+assert_eq!(first, CqEntry { user_data: 1, result: 4096 });
+println!("submitted={submitted} | first={first:?}");
+// submitted=2 | first=CqEntry { user_data: 1, result: 4096 }
 ```
 
-**كيف يحاكي `drain(..)` إرسال دفعة `io_uring`؟** يفرّغ عناصر حلقة الإرسال (`self.0`) دفعةً واحدةً إلى نتائج `CqEntry` في حلقة الإكمال (`self.1`) ويعيد عدد العمليات (`2`)، بينما يسحبها القارئ لاحقًا بصفر استدعاءات نظام.
+**كيف يحاكي `drain(..)` إرسال دفعة `io_uring`؟** يفرّغ عناصر حلقة الإرسال (`submission_queue`) دفعةً واحدةً إلى نتائج `CqEntry` في حلقة الإكمال (`completion_queue`) ويعيد عدد العمليات (`2`)، بينما يسحبها القارئ عبر `pop_cqe` بصفر استدعاءات نظام.
 
 ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
 
@@ -214,20 +250,22 @@ struct ContainerQuota {
     pids_used: u32,
 }
 
-fn reserve(quota: &mut ContainerQuota, kb: u64, tasks: u32) -> Result<(), QuotaError> {
-    let next_mem = quota
-        .mem_used
-        .checked_add(kb)
-        .filter(|&total| total <= quota.mem_max)
-        .ok_or(QuotaError::MemoryLimitExceeded)?;
-    let next_pids = quota
-        .pids_used
-        .checked_add(tasks)
-        .filter(|&total| total <= quota.pids_max)
-        .ok_or(QuotaError::PidLimitExceeded)?;
-    quota.mem_used = next_mem;
-    quota.pids_used = next_pids;
-    Ok(())
+impl ContainerQuota {
+    fn reserve(&mut self, kb: u64, tasks: u32) -> Result<(), QuotaError> {
+        let next_mem = self
+            .mem_used
+            .checked_add(kb)
+            .filter(|&total| total <= self.mem_max)
+            .ok_or(QuotaError::MemoryLimitExceeded)?;
+        let next_pids = self
+            .pids_used
+            .checked_add(tasks)
+            .filter(|&total| total <= self.pids_max)
+            .ok_or(QuotaError::PidLimitExceeded)?;
+        self.mem_used = next_mem;
+        self.pids_used = next_pids;
+        Ok(())
+    }
 }
 
 let mut quota = ContainerQuota {
@@ -236,7 +274,7 @@ let mut quota = ContainerQuota {
     mem_used: 8192,
     pids_used: 1,
 };
-assert_eq!(reserve(&mut quota, 1024, u32::MAX), Err(QuotaError::PidLimitExceeded));
+assert_eq!(quota.reserve(1024, u32::MAX), Err(QuotaError::PidLimitExceeded));
 assert_eq!(quota.mem_used, 8192);
 ```
 

@@ -108,42 +108,58 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 ```rust
 #![forbid(unsafe_code)]
-struct BoundedStack<T, const N: usize>([Option<T>; N], usize);
+struct BoundedStack<T, const N: usize> {
+    slots: [Option<T>; N],
+    len: usize,
+}
+
 impl<T, const N: usize> BoundedStack<T, N> {
+    fn new() -> Self {
+        Self {
+            slots: core::array::from_fn(|_| None),
+            len: 0,
+        }
+    }
+
     fn push(&mut self, item: T) -> Result<(), T> {
-        if self.1 >= N {
+        if self.len >= N {
             return Err(item);
         }
-        self.0[self.1] = Some(item);
-        self.1 += 1;
+        self.slots[self.len] = Some(item);
+        self.len += 1;
         Ok(())
     }
-}
-let mut s: BoundedStack<String, 2> = BoundedStack(core::array::from_fn(|_| None), 0);
-assert!(s.push("a".into()).is_ok());
-assert!(s.push("b".into()).is_ok());
-assert!(s.push("c".into()).is_err());
-```
 
-تُهيئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون اشتراط `Copy` وتعمل حتى عند `N == 0`، وعند الامتلاء تُعيد `push` ملكية العنصر في `Err(item)` كضغط عكسي صريح. وعند سحب عنصر غير `Copy` نستخدم **`Option::take()`** لنقل الملكية بلا `unsafe`:
-
-```rust
-fn pop_slot<T>(slots: &mut [Option<T>], top: &mut usize) -> Option<T> {
-    if *top == 0 {
-        return None;
+    fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        self.slots[self.len].take() // ينقل الملكية دون اشتراط T: Copy
     }
-    *top -= 1;
-    slots[*top].take() // ينقل الملكية دون اشتراط T: Copy
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
 }
-let mut slots = [Some(String::from("f-1")), Some(String::from("f-2"))];
-let mut top = 2;
-assert_eq!(pop_slot(&mut slots, &mut top).as_deref(), Some("f-2"));
-assert_eq!(pop_slot(&mut slots, &mut top).as_deref(), Some("f-1"));
+
+let mut stack: BoundedStack<String, 2> = BoundedStack::new();
+assert!(stack.push(String::from("f-1")).is_ok());
+assert!(stack.push(String::from("f-2")).is_ok());
+assert_eq!(stack.push(String::from("f-3")), Err(String::from("f-3")));
+assert_eq!(stack.len(), 2);
+assert_eq!(stack.pop().as_deref(), Some("f-2"));
+assert_eq!(stack.pop().as_deref(), Some("f-1"));
+assert!(stack.is_empty());
 println!("bounded stack backpressure verified");
 // bounded stack backpressure verified
 ```
 
-يحرس فحص `*top == 0` الطرح من نقصان الفيضان، وتنقل `Option::take()` ملكية `String` وتُحلّ `None` مكانها دون `Clone` أو `unsafe`، مما يثبّت السعة على المكدس بضغط عكسي صريح.
+تُهيئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون اشتراط `Copy` وتعمل حتى عند `N == 0`، وعند الامتلاء تُعيد `push` ملكية العنصر في `Err(item)` كضغط عكسي صريح. وعند السحب يحرس فحص `self.len == 0` الطرح من نقصان الفيضان، بينما تنقل **`Option::take()`** ملكية `String` وتُحلّ `None` مكانها دون `Clone` أو `unsafe`.
 
 ---
 
