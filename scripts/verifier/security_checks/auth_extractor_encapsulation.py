@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import List, Optional, Set, Tuple
+from verifier.core import LEVEL06_SHARED_CRATE_HINTS
 from verifier.snapshot import RUST_WORKSPACE_ROOTS
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
@@ -407,18 +408,12 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
 
 
 _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
-    "examples/token-primitives/src/",
-    "examples/graphql-guard-primitives/src/",
     "examples/level-05-web-db/src/",
     "examples/level-06-web-security/src/",
     "examples/level-06-web-security/examples/",
     "examples/level-09-crypto-pqc/src/",
     "examples/level-20-network-edge/src/",
-    "examples/authority-primitives/src/",
-    "examples/media-primitives/src/",
-    "examples/redact-primitives/src/",
-    "examples/ttl-store/src/",
-    "examples/secret-primitives/src/",
+    *(f"examples/{crate}/src/" for crate in LEVEL06_SHARED_CRATE_HINTS),
     "exercises/ex-06-web-security/src/",
     "exercises/ex-09-constant-time/src/",
     "exercises/ex-20-network-edge/src/",

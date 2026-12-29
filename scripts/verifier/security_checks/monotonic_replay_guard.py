@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import List, Tuple
 
+from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
 _TTL_STORE_CLOCK_REL = "examples/ttl-store/src/clock.rs"
@@ -45,8 +46,9 @@ _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
 )
 
 
-def _strip_line_comments(text: str) -> str:
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+def _sanitize_production_rust(text: str) -> str:
+    """Strip `#[cfg(test)]` items, comments, and literals from Rust source."""
+    return lex_rust2024_via_audit(strip_cfg_test_via_audit(text)).masked_code
 
 
 def _extract_brace_block(text: str, marker: str) -> str | None:
@@ -89,7 +91,7 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
     # 1) ApiKeyStore::revoke tombstone detachment guard.
     api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
     if snapshot_is_file(api_keys_path):
-        api_keys_code = _strip_line_comments(snapshot_read_text(api_keys_path))
+        api_keys_code = _sanitize_production_rust(snapshot_read_text(api_keys_path))
         revoke_body = _extract_brace_block(api_keys_code, "pub fn revoke(")
         if (
             revoke_body is None
@@ -114,7 +116,7 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
             )
         return
 
-    rev_code = _strip_line_comments(snapshot_read_text(revocation_path))
+    rev_code = _sanitize_production_rust(snapshot_read_text(revocation_path))
     if (
         "MonotonicWatermark" in rev_code
         or "observe_now(" in rev_code
@@ -148,7 +150,7 @@ def verify_monotonic_replay_watermark_guard(
     auth/replay/protocol consumers enforce monotonic watermark protection against clock rollback."""
     clock_path = repo_root / _TTL_STORE_CLOCK_REL
     if snapshot_is_file(clock_path):
-        clock_text = snapshot_read_text(clock_path)
+        clock_text = _sanitize_production_rust(snapshot_read_text(clock_path))
         for struct_name in ("MonotonicWatermark", "AtomicMonotonicWatermark"):
             if f"pub struct {struct_name}" not in clock_text:
                 errors.append(
@@ -158,7 +160,7 @@ def verify_monotonic_replay_watermark_guard(
 
     replay_path = repo_root / _TTL_STORE_REPLAY_REL
     if snapshot_is_file(replay_path):
-        replay_text = snapshot_read_text(replay_path)
+        replay_text = _sanitize_production_rust(snapshot_read_text(replay_path))
         if (
             "pub struct MonotonicReplayStore" not in replay_text
             or "MonotonicWatermark" not in replay_text
@@ -170,7 +172,7 @@ def verify_monotonic_replay_watermark_guard(
 
     lib_path = repo_root / _TTL_STORE_LIB_REL
     if snapshot_is_file(lib_path):
-        lib_text = snapshot_read_text(lib_path)
+        lib_text = _sanitize_production_rust(snapshot_read_text(lib_path))
         for symbol in ("MonotonicWatermark", "AtomicMonotonicWatermark", "MonotonicReplayStore"):
             if symbol not in lib_text:
                 errors.append(
@@ -190,7 +192,7 @@ def verify_monotonic_replay_watermark_guard(
                     f"is missing or renamed (expected `{required_type}`)"
                 )
             continue
-        text = snapshot_read_text(target)
+        text = _sanitize_production_rust(snapshot_read_text(target))
         if required_type not in text:
             errors.append(
                 f"{rel_path}:1: monotonic-replay-guard lint: must enforce monotonic clock "
@@ -207,7 +209,7 @@ def verify_monotonic_replay_watermark_guard(
                     f"`{struct_name}` is missing or renamed"
                 )
             continue
-        body = _extract_struct_body(snapshot_read_text(target), struct_name)
+        body = _extract_struct_body(_sanitize_production_rust(snapshot_read_text(target)), struct_name)
         if body is None or required_field_type not in body:
             errors.append(
                 f"{rel_path}:1: monotonic-replay-guard lint: `pub struct {struct_name}` must "

@@ -43,20 +43,12 @@ _LEVEL_PREFIX_RE = re.compile(r"^(level-\d+)-")
 
 _EXERCISE_LEVEL_RE = re.compile(r"^ex-(\d+)-")
 
+_NON_PROD_SHARED_CRATES: frozenset[str] = frozenset(
+    {"rl-alloc-counter", "rl-snippet-harness", "rl-test-utils"}
+)
+
 _CORE_LEVEL_SHARED_DEP_CRATES: frozenset[str] = frozenset(
-    {
-        "authority-primitives",
-        "bounded-io-primitives",
-        "checksum-primitives",
-        "graphql-guard-primitives",
-        "media-primitives",
-        "quic-varint-primitives",
-        "redact-primitives",
-        "secret-primitives",
-        "stack-buf-primitives",
-        "token-primitives",
-        "ttl-store",
-    }
+    crate for crate in SHARED_PRIMITIVE_CRATES if crate not in _NON_PROD_SHARED_CRATES
 )
 
 _INTERNAL_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-harness"})
@@ -221,7 +213,10 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
     return level_prose
 
 
-def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
+def _parse_cargo_shared_deps(
+    manifest_path: pathlib.Path,
+    shared_dep_crates: frozenset[str] = _CORE_LEVEL_SHARED_DEP_CRATES,
+) -> Set[str]:
     """Return shared primitive crates declared in `[dependencies]`."""
     try:
         parsed = load_manifest(manifest_path)
@@ -234,9 +229,9 @@ def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
             pkg_name = (
                 dep_spec.get("package", dep_key) if isinstance(dep_spec, dict) else dep_key
             )
-            if pkg_name in _CORE_LEVEL_SHARED_DEP_CRATES:
+            if pkg_name in shared_dep_crates:
                 found.add(pkg_name)
-            elif dep_key in _CORE_LEVEL_SHARED_DEP_CRATES:
+            elif dep_key in shared_dep_crates:
                 found.add(dep_key)
     return found
 
@@ -247,13 +242,17 @@ def _verify_level_cargo_shared_crate_parity(
     errors: List[str],
 ) -> None:
     """Require each level's lessons to reference every shared primitive crate its examples depend on."""
+    discovered_shared, _ = _discover_shared_primitive_crates(examples_dir)
+    core_shared_dep_crates = frozenset(
+        crate for crate in discovered_shared if crate not in _NON_PROD_SHARED_CRATES
+    )
     required_by_level: Dict[str, Dict[str, List[str]]] = {}
     for ex_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p) and _extract_level_key(p.name) is not None):
         manifest = ex_dir / "Cargo.toml"
         lvl_key = _extract_level_key(ex_dir.name)
         if not snapshot_is_file(manifest) or not lvl_key:
             continue
-        for shared_crate in sorted(_parse_cargo_shared_deps(manifest)):
+        for shared_crate in sorted(_parse_cargo_shared_deps(manifest, core_shared_dep_crates)):
             required_by_level.setdefault(lvl_key, {}).setdefault(shared_crate, []).append(
                 ex_dir.name
             )

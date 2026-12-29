@@ -6,9 +6,9 @@ import pathlib
 import re
 from typing import List, Sequence, Optional
 
-from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields
+from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields, mask_spans
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
-from verifier.rust_audit import classify_block, lex_rust2024_via_audit, strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import is_unvalidated_pending_order_input
 
@@ -99,6 +99,11 @@ def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]
     return blocks
 
 
+def _lex_masked_and_raw(body: str) -> tuple[str, str]:
+    lex = lex_rust2024_via_audit(body)
+    return lex.masked_code, mask_spans(body, ((s.start, s.end) for s in lex.comment_spans))
+
+
 def _verify_l06_02_actor_verify(
     rel_posix: str, rust_blocks: Sequence[CodeBlock], errors: List[str],
 ) -> None:
@@ -106,7 +111,7 @@ def _verify_l06_02_actor_verify(
     found_actor = False
     found_issuer = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if _FORGEABLE_UNIT_ISSUER_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -154,7 +159,7 @@ def _verify_l06_05_ssrf_and_h2(
     found_webhook_target = False
     found_chunked_iter = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code, raw = _lex_masked_and_raw(block.body)
         if "fn is_pub_ip(" in code or "fn is_public_ip(" in code:
             found_ip_guard = True
             for req, desc in (
@@ -203,7 +208,7 @@ def _verify_l06_05_ssrf_and_h2(
                     "`is_safe_h2_pair` must validate header names with RFC 9110 `tchar` rules"
                 )
             for hop_hdr in ('"keep-alive"', '"proxy-connection"'):
-                if hop_hdr not in code:
+                if hop_hdr not in raw:
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                         f"`is_safe_h2_pair` must block hop-by-hop header `{hop_hdr}`"
@@ -211,17 +216,17 @@ def _verify_l06_05_ssrf_and_h2(
 
         if _VALIDATE_H2_FINAL_FN_RE.search(code):
             found_h2_final = True
-            if '"proxy-connection"' not in code:
+            if '"proxy-connection"' not in raw:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must block `\"proxy-connection\"`"
                 )
-            if "parse_auth(" not in code or '":authority"' not in code:
+            if "parse_auth(" not in code or '":authority"' not in raw:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must validate `:authority` structurally via `parse_auth`"
                 )
-            if '"CONNECT"' not in code or not _H2_CONNECT_PORT_RE.search(code):
+            if '"CONNECT"' not in raw or not _H2_CONNECT_PORT_RE.search(code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must enforce explicit `:port` on `CONNECT` requests"
@@ -270,11 +275,11 @@ def _verify_l06_05c_redirect_graphql_webhook(
     found_preflight = False
     found_webhook = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code, raw = _lex_masked_and_raw(block.body)
         if "fn safe_redirect_path(" in code:
             found_redirect = True
             for enc in ('"%0a"', '"%0d"'):
-                if enc not in code.lower():
+                if enc not in raw.lower():
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                         f"`safe_redirect_path` must reject encoded CRLF `{enc}`"
@@ -282,17 +287,17 @@ def _verify_l06_05c_redirect_graphql_webhook(
 
         if "fn preflight_depth(" in code:
             found_preflight = True
-            if "b'#'" not in code and "'#'" not in code:
+            if "b'#'" not in raw and "'#'" not in raw:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`preflight_depth` must handle GraphQL `#` line comments"
                 )
-            if "b'\\\\'" not in code and "'\\\\'" not in code:
+            if "b'\\\\'" not in raw and "'\\\\'" not in raw:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`preflight_depth` must handle `\\\"`/`\\\\` string escape sequences"
                 )
-            if '"""' not in code and r'\"\"\"' not in code:
+            if '"""' not in raw and r'\"\"\"' not in raw:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     '`preflight_depth` must lex GraphQL triple-quoted block strings (`"""..."""`)'
@@ -344,7 +349,7 @@ def _verify_l06_03_csrf_empty_sid(
     found_issue = False
     found_verify = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if "struct CsrfGuard" in code and "fn issue(" in code:
             found_issue = True
             if not _EMPTY_SESSION_CHECK_RE.search(code):
@@ -374,7 +379,7 @@ def _verify_l06_04_jpeg_sof_markers(
     found_jpeg = False
     found_validate_upload = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code, raw = _lex_masked_and_raw(block.body)
         if any(fn in code for fn in ("fn jpeg_sof_dims(", "fn scan_jpeg_sof(", "fn parse_jpeg_sof(")):
             found_jpeg = True
             if not _JPEG_BAD_MARKER_RE.search(code):
@@ -394,8 +399,8 @@ def _verify_l06_04_jpeg_sof_markers(
                 )
         if "fn validate_upload(" in code:
             found_validate_upload = True
-            verify_l06_04_upload_anti_regressions(rel_posix, block.line_no, code, errors)
-            if not validate_upload_uses_sof_result(code):
+            verify_l06_04_upload_anti_regressions(rel_posix, block.line_no, raw, errors)
+            if not validate_upload_uses_sof_result(block.body):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_upload` must call and use `parse_jpeg_sof`, `scan_jpeg_sof`, or `jpeg_sof_dims` instead of hardcoded/discarded dims"
@@ -418,7 +423,7 @@ def _verify_l06_05_h1_tchar(
     """Enforce RFC 9110 `tchar` header name validation in Lesson 6.5 `check_h1_framing` & `check_smuggling_headers`."""
     found_h1 = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code, raw = _lex_masked_and_raw(block.body)
         if _H1_FRAMING_FN_RE.search(code):
             found_h1 = True
             pfx = f"{rel_posix}:{block.line_no}: level06-snippet-security lint:"
@@ -426,7 +431,7 @@ def _verify_l06_05_h1_tchar(
                 errors.append(f"{pfx} HTTP/1.1 framing guard must validate header names with RFC 9110 `tchar` rules")
             if _STR_TRIM_RE.search(code):
                 errors.append(f"{pfx} HTTP/1.1 framing guard must not call `.trim()`; trim only RFC 9110 OWS (`[' ', '\\t']`)")
-            if not _H1_OWS_TRIM_RE.search(code):
+            if not _H1_OWS_TRIM_RE.search(raw):
                 errors.append(f"{pfx} HTTP/1.1 framing guard must trim only RFC 9110 OWS (`[' ', '\\t']`)")
             has_h1_ctrl = bool(
                 _H1_IS_CTRL_RE.search(code)
@@ -451,7 +456,7 @@ def _verify_l06_05b_shipped_order_and_query(
     found_query = False
     found_cache = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if "struct ShippedOrder" in code:
             found_shipped = True
         if "fn check_cache_deception(" in code:
@@ -493,20 +498,20 @@ def _verify_l06_05c_graphql_cr_comments(
     """Enforce GraphQL `#` comment termination on both `\\n` and `\\r` and string-literal lexing."""
     found_scanner = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
-        if "fn preflight_depth(" in code and _LF_CHAR_RE.search(code) and not _CR_CHAR_RE.search(code):
+        code, raw = _lex_masked_and_raw(block.body)
+        if "fn preflight_depth(" in code and _LF_CHAR_RE.search(raw) and not _CR_CHAR_RE.search(raw):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`preflight_depth` must terminate GraphQL `#` comments on both `\\n` and `\\r`"
             )
         if "fn scan_graphql_budget(" in code:
             found_scanner = True
-            if not _CR_CHAR_RE.search(code):
+            if not _CR_CHAR_RE.search(raw):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`scan_graphql_budget` must terminate GraphQL `#` comments on both `\\n` and `\\r`"
                 )
-            if not any(tok in code for tok in ("b'\"'", "'\"'", "skip_graphql_trivia(")):
+            if not (any(tok in raw for tok in ("b'\"'", "'\"'")) or "skip_graphql_trivia(" in code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`scan_graphql_budget` must lex GraphQL string literals (`\"...\"`/`\"\"\"...\"\"\"`)"
@@ -524,10 +529,9 @@ def _verify_l06_common_cross_lesson_guards(
 ) -> None:
     """Enforce cross-lesson security invariants across all 11 Level 6 lessons."""
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if re.search(r"\bstruct\s+", code) and any(s in code for s in _ORDER_PROOF_STRUCTS):
-            masked = lex_rust2024_via_audit(block.body).masked_code
-            for sname, _kind, _body in find_struct_pub_fields(masked, set(_ORDER_PROOF_STRUCTS)):
+            for sname, _kind, _body in find_struct_pub_fields(code, set(_ORDER_PROOF_STRUCTS)):
                 if sname == "PendingOrder" and is_unvalidated_pending_order_input(code):
                     continue
                 errors.append(

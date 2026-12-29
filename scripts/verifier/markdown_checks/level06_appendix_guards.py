@@ -6,7 +6,7 @@ import re
 from typing import List, Sequence
 
 from verifier.core import CodeBlock, extract_all_fn_bodies, find_struct_pub_fields, mask_spans
-from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit
 
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
@@ -41,6 +41,10 @@ _CLASSIFY_TSV_CELL_FN_RE = re.compile(r"\bfn\s+classify_tsv_cell\s*(?:<[^(){};]*
 _INDIRECT_DISCARD_STMT_RE = re.compile(
     r"\blet\s+(?:mut\s+)?_[A-Za-z0-9_]*\s*(?::[^=;{}]*)?=\s*[^;{}]*;|\bdrop\s*\([^;{}]*\)\s*;"
 )
+_LET_BINDING_STMT_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*[^;{}]*;")
+_WRAPPER_PREFIX_RE = re.compile(
+    r"(?:(?:[A-Za-z_][A-Za-z0-9_]*::)*(?:Some|Ok|Err|Box::new)\s*\(|&(?:\s*mut)?|\*|(?:[A-Za-z_][A-Za-z0-9_]*::)+)\s*$"
+)
 
 
 def _mask_comment_spans(code: str, comment_spans: Sequence[object]) -> str:
@@ -61,14 +65,45 @@ def _slice_enclosing_block_tail(masked: str, start: int) -> str:
     return masked[start:]
 
 
+def _unwrap_call_prefix(prefix: str) -> str:
+    cur = prefix.rstrip()
+    while True:
+        nxt = _WRAPPER_PREFIX_RE.sub("", cur).rstrip()
+        if nxt == cur and cur.endswith("(") and not re.search(r"\bdrop\s*\($", cur):
+            before = cur[:-1].rstrip()
+            if not before or before[-1] in "=(,;,{&|" or re.search(r"\breturn$", before):
+                nxt = before
+        if nxt == cur:
+            return cur
+        cur = nxt
+
+
+def _tail_uses_any_binding(tail: str, live_bindings: List[str]) -> bool:
+    cleaned = _INDIRECT_DISCARD_STMT_RE.sub(" ", tail)
+    while True:
+        removed = False
+        for m in _LET_BINDING_STMT_RE.finditer(cleaned):
+            pat_vars = [i for i in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(1).split(":", 1)[0]) if i not in ("Some", "Ok", "Err", "mut", "ref")]
+            if pat_vars and not any(re.search(rf"\b{re.escape(v)}\b", cleaned[m.end():]) for v in pat_vars):
+                cleaned = cleaned[:m.start()] + " " + cleaned[m.end():]
+                removed = True
+                break
+        if not removed:
+            break
+    return any(re.search(rf"\b{re.escape(b)}\b", cleaned) for b in live_bindings)
+
+
 def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
     """Return True if the call at `match` is discarded directly or indirectly via `_`/`drop`/unused binding."""
     stmt_start = max(masked.rfind(";", 0, match.start()), masked.rfind("{", 0, match.start()), masked.rfind("}", 0, match.start()))
     prefix = masked[stmt_start + 1 : match.start()]
-    if re.search(r"\bfn\s+$", prefix) or re.search(r"\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix):
+    if re.search(r"\bfn\s+$", prefix):
+        return True
+    unwrapped = _unwrap_call_prefix(prefix)
+    if re.search(r"\bdrop\s*\($", unwrapped):
         return True
     bindings: List[str] = []
-    m_let = re.search(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$", prefix)
+    m_let = re.search(r"\blet\s+(?:mut\s+)?([^=;{}]+)=$", unwrapped)
     if m_let:
         pat = m_let.group(1).split(":", 1)[0]
         bindings = [i for i in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", pat) if i not in ("Some", "Ok", "Err", "mut", "ref")]
@@ -78,16 +113,14 @@ def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
     while pos < len(masked) and depth > 0:
         depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
         pos += 1
-    tail = masked[pos:].lstrip()
-    if (tail.startswith(";") or re.match(r"^\.\s*ok\s*\(\s*\)\s*;", tail)) and not re.search(r"(?:\blet\s+|=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*$|\breturn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)*$)", prefix):
+    tail_after = re.sub(r"^(?:\s|\)|\?|\.\s*ok\s*\(\s*\))+", "", masked[pos:])
+    if tail_after.startswith(";") and not re.search(r"(?:\blet\s+|=$|\breturn$|\b(?:if|while|match)\b|\|\||&&|[(,])", unwrapped):
         return True
     live_bindings = [b for b in bindings if not b.startswith("_")]
     if live_bindings:
         semi = masked.find(";", pos)
-        if semi != -1:
-            cleaned_tail = _INDIRECT_DISCARD_STMT_RE.sub(" ", _slice_enclosing_block_tail(masked, semi + 1))
-            if not any(re.search(rf"\b{re.escape(b)}\b", cleaned_tail) for b in live_bindings):
-                return True
+        if semi != -1 and not _tail_uses_any_binding(_slice_enclosing_block_tail(masked, semi + 1), live_bindings):
+            return True
     return False
 
 
@@ -110,46 +143,25 @@ def verify_l06_04_upload_anti_regressions(
 ) -> None:
     """Reject local `jpeg_sof_dims` closure/fn shadowing and 4-byte PNG prefix checks in Lesson 6.4."""
     masked = lex_rust2024_via_audit(code).masked_code
-    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked) or any(
-        _JPEG_SOF_FN_SHADOW_RE.search(b) for b in extract_all_fn_bodies(masked, "validate_upload")
-    ):
-        errors.append(
-            f"{rel_posix}:{line_no}: level06-snippet-security lint: "
-            "`validate_upload` must not shadow `jpeg_sof_dims`/`parse_jpeg_sof`/`scan_jpeg_sof` "
-            "with a local closure or nested function"
-        )
+    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked) or any(_JPEG_SOF_FN_SHADOW_RE.search(b) for b in extract_all_fn_bodies(masked, "validate_upload")):
+        errors.append(f"{rel_posix}:{line_no}: level06-snippet-security lint: `validate_upload` must not shadow `jpeg_sof_dims`/`parse_jpeg_sof`/`scan_jpeg_sof` with a local closure or nested function")
     if _PNG_4BYTE_PREFIX_RE.search(code):
-        errors.append(
-            f"{rel_posix}:{line_no}: level06-snippet-security lint: "
-            "PNG upload validation must check the full 8-byte signature (`\\x89PNG\\r\\n\\x1a\\n`), "
-            "not only a 4-byte `b\"\\x89PNG\"` prefix"
-        )
-_COOKIE_OCTET_GUARD_RE = re.compile(
-    r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]"
-)
+        errors.append(f"{rel_posix}:{line_no}: level06-snippet-security lint: PNG upload validation must check the full 8-byte signature (`\\x89PNG\\r\\n\\x1a\\n`), not only a 4-byte `b\"\\x89PNG\"` prefix")
+
+
+_COOKIE_OCTET_GUARD_RE = re.compile(r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]")
 _COOKIE_OCTET_BROAD_RANGE_RE = re.compile(r"0x21\s*\.\.=\s*0x7[Ee]")
 _TSV_FULL_SCAN_RE = re.compile(r"\.chars\(\)\.find\s*\(")
 _RFC6265_FORBIDDEN_OCTET_BYTES = frozenset({ord(":"), ord('"'), ord(","), ord(";"), ord("\\")})
 _CLOSURE_PARAM_PREFIX_RE = re.compile(r"^\s*\|[^|;(){}]+\|")
-_NEG_BYTE_STR_CONTAINS_RE = re.compile(
-    r'!\s*b"((?:\\.|[^"\\])*)"\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)'
-)
-_NEG_RAW_BYTE_STR_CONTAINS_RE = re.compile(
-    r'!\s*br(#*)"(.*?)"\1\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)',
-    re.DOTALL,
-)
-_BYTE_LIT_PATTERN = (
-    r"b'(?:\\x[0-9A-Fa-f]{2}|\\.|[^'\\])'|0[xX][0-9A-Fa-f]+(?:_?u8)?|\b[0-9]+(?:_?u8)?\b"
-)
+_NEG_BYTE_STR_CONTAINS_RE = re.compile(r'!\s*b"((?:\\.|[^"\\])*)"\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)')
+_NEG_RAW_BYTE_STR_CONTAINS_RE = re.compile(r'!\s*br(#*)"(.*?)"\1\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)', re.DOTALL)
+_BYTE_LIT_PATTERN = r"b'(?:\\x[0-9A-Fa-f]{2}|\\.|[^'\\])'|0[xX][0-9A-Fa-f]+(?:_?u8)?|\b[0-9]+(?:_?u8)?\b"
 _BYTE_LIT_RE = re.compile(_BYTE_LIT_PATTERN)
 _NE_BYTE_LEFT_RE = re.compile(rf"\*?[A-Za-z_][A-Za-z0-9_]*\s*!=\s*({_BYTE_LIT_PATTERN})")
 _NE_BYTE_RIGHT_RE = re.compile(rf"({_BYTE_LIT_PATTERN})\s*!=\s*\*?[A-Za-z_][A-Za-z0-9_]*")
-_NEG_MATCHES_BYTE_RE = re.compile(
-    r"!\s*matches!\s*\(\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*,\s*([^)]+)\)"
-)
-_NEG_SLICE_CONTAINS_RE = re.compile(
-    r"!\s*&?\s*\[([^\]]+)\]\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)"
-)
+_NEG_MATCHES_BYTE_RE = re.compile(r"!\s*matches!\s*\(\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*,\s*([^)]+)\)")
+_NEG_SLICE_CONTAINS_RE = re.compile(r"!\s*&?\s*\[([^\]]+)\]\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)")
 
 
 def _skip_rust_literal_or_comment(code: str, pos: int) -> int:
@@ -207,14 +219,10 @@ def _skip_rust_literal_or_comment(code: str, pos: int) -> int:
 
 def _extract_cookie_octet_predicate(code: str, range_start: int, range_end: int) -> str:
     """Return only the byte-validation predicate expression enclosing `code[range_start:range_end]`."""
-    n = len(code)
-    stmt_start = 0
-    stmt_end = n
+    n, stmt_start, stmt_end, brace_depth = len(code), 0, len(code), 0
     paren_stack: list[int] = []
     enclosing_parens: list[tuple[int, int]] = []
-    brace_depth = 0
     target_brace_depth: int | None = None
-
     i = 0
     while i < n:
         nxt = _skip_rust_literal_or_comment(code, i)
@@ -399,17 +407,32 @@ def verify_l06_02_tsv_breakout(
     """Enforce full-string mid-cell `\\t`/`\\r`/`\\n` breakout scan in Lesson 6.2 `classify_tsv_cell`."""
     found_tsv = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if not _CLASSIFY_TSV_CELL_FN_RE.search(code):
             continue
         found_tsv = True
         if not _TSV_FULL_SCAN_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`classify_tsv_cell` must scan the entire cell via `.chars().find(...)` for mid-cell `\\t`/`\\r`/`\\n` breakout"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `classify_tsv_cell` must scan the entire cell via `.chars().find(...)` for mid-cell `\\t`/`\\r`/`\\n` breakout")
     if has_headings and not found_tsv:
         errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_tsv_cell` snippet")
+
+
+def _is_dead_closure_match(masked: str, match_start: int, match_end: int) -> bool:
+    stmt_start = max(masked.rfind(";", 0, match_start), masked.rfind("{", 0, match_start), masked.rfind("}", 0, match_start))
+    prefix = masked[stmt_start + 1 : match_start]
+    if re.search(r"\bdrop\s*\(\s*(?:\(\s*)*\|[^|;{}]*\|", prefix):
+        return True
+    m_let = re.search(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*(?:\(\s*)*\|[^|;{}]*\|", prefix)
+    if m_let:
+        live = [i for i in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m_let.group(1).split(":", 1)[0]) if i not in ("mut", "ref") and not i.startswith("_")]
+        if not live:
+            return True
+        semi = masked.find(";", match_end)
+        return semi != -1 and not _tail_uses_any_binding(_slice_enclosing_block_tail(masked, semi + 1), live)
+    if re.match(r"^\s*(?:\(\s*)*\|[^|;{}]*\|", prefix):
+        semi = masked.find(";", match_end)
+        return semi != -1 and not re.search(r"\)\s*\(", masked[match_end:semi])
+    return False
 
 
 def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bool:
@@ -419,13 +442,19 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
         masked, raw = lex.masked_code, _mask_comment_spans(code, lex.comment_spans)
     else:
         masked, raw = code, raw_code
-    if _COOKIE_OCTET_GUARD_RE.search(masked):
-        return True
+    guard_matches = list(_COOKIE_OCTET_GUARD_RE.finditer(masked))
+    if guard_matches:
+        return all(
+            not _is_dead_closure_match(masked, m.start(), m.end())
+            and not _has_logical_or_disjunction(_COOKIE_OCTET_GUARD_RE.sub("true", _extract_cookie_octet_predicate(raw, m.start(), m.end())))
+            for m in guard_matches
+        )
     broad_matches = list(_COOKIE_OCTET_BROAD_RANGE_RE.finditer(masked))
     if not broad_matches:
         return False
     return all(
-        _predicate_excludes_forbidden_cookie_octets(_extract_cookie_octet_predicate(raw, m.start(), m.end()))
+        not _is_dead_closure_match(masked, m.start(), m.end())
+        and _predicate_excludes_forbidden_cookie_octets(_extract_cookie_octet_predicate(raw, m.start(), m.end()))
         for m in broad_matches
     )
 
@@ -445,22 +474,15 @@ def verify_l06_01_auth_machine(
     """Reject `bool`-gated `login`/`step_up` and require sealed verifiers in Lesson 6.1."""
     found_auth_machine = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if _has_raw_otp_eq(code):
             errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`/`!=`")
         if _fn_has_bool_param(code, _LOGIN_FN_RE) or _fn_has_bool_param(code, _STEP_UP_FN_RE):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.1 `login`/`step_up` must not accept raw `bool` gates; "
-                "use sealed `PrimaryVerifier`/`StepUpVerifier` or `level_06_web_security::auth`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1 `login`/`step_up` must not accept raw `bool` gates; use sealed `PrimaryVerifier`/`StepUpVerifier` or `level_06_web_security::auth`")
         if "mod auth_machine" in code or (_LOGIN_FN_RE.search(code) and _STEP_UP_FN_RE.search(code)):
             found_auth_machine = True
             if not (("PrimaryVerifier" in code and "StepUpVerifier" in code) or "level_06_web_security::auth" in code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`auth_machine` must enforce `PrimaryVerifier` and `StepUpVerifier` or delegate to `level_06_web_security::auth`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `auth_machine` must enforce `PrimaryVerifier` and `StepUpVerifier` or delegate to `level_06_web_security::auth`")
     if has_headings and not found_auth_machine:
         errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `auth_machine` snippet")
 
@@ -471,10 +493,10 @@ def verify_l06_01b_passkey_status(
     """Reject raw `frozen: bool` and require typed `PasskeyStatus` in Lesson 6.1b."""
     found_counter = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if _RAW_FROZEN_BOOL_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1b must use typed `PasskeyStatus` instead of raw `frozen: bool`")
-        if "CounterGuard" in code and find_struct_pub_fields(lex_rust2024_via_audit(block.body).masked_code, {"CounterGuard"}):
+        if "CounterGuard" in code and find_struct_pub_fields(code, {"CounterGuard"}):
             errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1b `CounterGuard` must keep its fields private; do not expose `pub` fields")
         if "fn check_counter(" in code:
             found_counter = True
@@ -500,16 +522,9 @@ def verify_l06_01c_rotate_ok_part(
             continue
         found_rotate = True
         if ("ok_part(" not in code and "is_valid_cookie_part(" not in code) or not _has_strict_cookie_octet_guard(code, _mask_comment_spans(block.body, lex.comment_spans)):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rotate_or_revoke` must validate inputs with RFC 6265 `is_valid_cookie_part`/`ok_part` cookie-octet allowlist "
-                "(excluding `:`, `\"`, `,`, `;`, `\\`)"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `rotate_or_revoke` must validate inputs with RFC 6265 `is_valid_cookie_part`/`ok_part` cookie-octet allowlist (excluding `:`, `\"`, `,`, `;`, `\\`)")
         if "digest(" not in code:
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rotate_or_revoke` must compare and rotate hashed validators via `digest(...)`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `rotate_or_revoke` must compare and rotate hashed validators via `digest(...)`")
     if has_headings and not found_rotate:
         errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `rotate_or_revoke` or `RememberMeStore` snippet")
 
@@ -522,23 +537,13 @@ def verify_l06_02_actor_no_raw_admin(
     for block in rust_blocks:
         code = lex_rust2024_via_audit(block.body).masked_code
         if _UNAUTH_ACTOR_TID_CTOR_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.2 must not expose unauthenticated `pub fn actor(tid: u64)`; "
-                "mint `Actor` only through a sealed verifier"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.2 must not expose unauthenticated `pub fn actor(tid: u64)`; mint `Actor` only through a sealed verifier")
         if _RAW_ACTOR_ADMIN_BOOL_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "Lesson 6.2 `Actor` must not expose a raw `admin: bool` field; use `Role::Admin` and `is_admin()`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.2 `Actor` must not expose a raw `admin: bool` field; use `Role::Admin` and `is_admin()`")
         if re.search(r"\bfn\s+fetch_invoice\s*(?:<[^>]*>)?\s*\(", code):
             found_fetch = True
             if "is_admin()" not in code and "Role::Admin" not in code:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`fetch_invoice` must check `is_admin()` or `Role::Admin` instead of raw `admin: bool`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `fetch_invoice` must check `is_admin()` or `Role::Admin` instead of raw `admin: bool`")
     if has_headings and not found_fetch:
         errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fetch_invoice` snippet")
 
@@ -549,19 +554,14 @@ def verify_l06_06_classify_route_decode(
     """Require `classify_route` in Lesson 6.6 to normalize paths via `decode_ascii_path`."""
     found_classify = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if "fn classify_route(" not in code:
             continue
         found_classify = True
         if "decode_ascii_path(" not in code:
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`classify_route` must call `decode_ascii_path(...)` so `/%6detrics` never resolves to `Public`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `classify_route` must call `decode_ascii_path(...)` so `/%6detrics` never resolves to `Public`")
     if has_headings and not found_classify:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_route` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_route` snippet")
 
 
 def verify_l06_07_owasp_proofs(
@@ -571,15 +571,10 @@ def verify_l06_07_owasp_proofs(
     found_structs = {name: False for name in _L06_07_PROOF_STRUCTS}
     found_rootfs_policy = False
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if re.search(r"\bstruct\s+", code) and any(s in code for s in _L06_07_PROOF_STRUCTS):
-            for sname, _kind, _body in find_struct_pub_fields(
-                lex_rust2024_via_audit(block.body).masked_code, set(_L06_07_PROOF_STRUCT_SET)
-            ):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    f"Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields"
-                )
+            for sname, _kind, _body in find_struct_pub_fields(code, set(_L06_07_PROOF_STRUCT_SET)):
+                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields")
         for name in _L06_07_PROOF_STRUCTS:
             if re.search(rf"\bstruct\s+{name}\b", code):
                 found_structs[name] = True
@@ -587,10 +582,7 @@ def verify_l06_07_owasp_proofs(
             found_rootfs_policy = True
         if "impl NonRootContainer" in code and re.search(r"\bfn\s+verify\b", code):
             if _fn_has_bool_param(code, _VERIFY_FN_RE) or "RootFsPolicy" not in code:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`")
     if has_headings:
         for name, present in found_structs.items():
             if not present:

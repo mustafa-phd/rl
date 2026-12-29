@@ -42,7 +42,7 @@ def verify_l06_wave36_guards(
         if rel_name in ("README.md", "07-owasp-2020-2026-matrix-and-rust-defenses.md") and _STALE_27_EXERCISES_RE.search(line):
             errors.append(
                 f"{rel_posix}:{line_no}: level06-snippet-security lint: "
-                "stale `27` exercise count; `ex-06-web-security` defines 28 exercises"
+                "stale `27` exercise count; `ex-06-web-security` defines 30 exercises"
             )
         if rel_name in (
             "06-infrastructure-dos-and-patch-bypass.md",

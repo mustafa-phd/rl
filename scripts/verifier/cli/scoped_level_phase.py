@@ -39,6 +39,7 @@ from verifier.security_checks import (
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
     verify_level1_redaction_hardening,
+    verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
     verify_rust_file_concurrency_limit_per_route,
@@ -205,6 +206,7 @@ def _run_scoped_level06_parity_guards(
     verify_token_issuer_secret_string_returns(repo_root, raw_errors)
     verify_canonical_ed25519_key_guardrails(repo_root, raw_errors)
     verify_ttl_store_consumer_hygiene(repo_root, raw_errors)
+    verify_monotonic_replay_watermark_guard(repo_root, raw_errors)
     verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
     verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
     verify_protocol_struct_encapsulation(repo_root, raw_errors)
