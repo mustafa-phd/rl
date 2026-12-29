@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import multiprocessing
+import os
 import pathlib
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
@@ -74,6 +76,7 @@ from verifier.markdown_checks import (
     verify_level09_quic_varint_and_vm_guards,
     verify_level09_security_helper_and_vm_invariants,
     verify_level09_structure_and_anti_stub_guardrails,
+    verify_level09_wave37_parity_and_glosses,
     verify_ebpf_unchecked_ctx_data_add_guard,
     verify_ebpf_verifier_invariants,
     verify_level10_mmio_bitmask_add_guard,
@@ -108,6 +111,7 @@ from verifier.markdown_checks import (
     verify_w3c_traceparent_spec_guard,
     verify_walkthrough_identifier_parity,
 )
+from verifier.rust_audit import close_snapshot_audit_worker
 from verifier.security_checks import (
     verify_concurrency_limit_per_route_guardrail,
     verify_cve_factual_guardrails,
@@ -161,6 +165,7 @@ def _run_common_markdown_checks(
     verify_markdown_bold_delimiters(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_heading_table_spacing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_gfm_table_columns(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+    verify_level09_wave37_parity_and_glosses(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_level20_readme_and_snippet_harness_parity(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_root_manifest_paths(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_workspace_cargo_commands(
@@ -316,6 +321,159 @@ def _run_lesson_or_readme_checks(
             verify_post_code_walkthroughs(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
 
 
+def _verify_single_markdown_file(
+    md_file: pathlib.Path,
+    lesson_set: Set[pathlib.Path],
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    run_standard: bool,
+    run_miri: bool,
+    miri_crate_dir: Optional[pathlib.Path],
+    source_url_levels: Set[str],
+    stats: Stats,
+    errors: List[str],
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    ws_cargo_catalog: WorkspaceCargoCatalog,
+    crate_features_map: Dict[str, Set[str]],
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+    active_snap: object,
+) -> List[CodeBlock]:
+    pending_rust_blocks: List[CodeBlock] = []
+    effective_max_rust_lines = args.max_rust_block_lines
+    if active_snap is not None:
+        text = active_snap.get_parsed_markdown(md_file).text  # type: ignore[attr-defined]
+        rel_md_posix = active_snap.rel_posix(md_file)  # type: ignore[attr-defined]
+    else:
+        text = snapshot_read_text(md_file)
+        rel_md_posix = snapshot_rel_posix(md_file, repo_root)
+    is_lesson = md_file in lesson_set
+    rel_md = pathlib.PurePosixPath(rel_md_posix)
+    is_extended_teaching = is_lesson or is_extended_teaching_markdown_path(rel_md)
+    if run_standard:
+        _run_common_markdown_checks(
+            md_file, text, repo_root, args, stats, errors,
+            heading_cache, ws_cargo_catalog, crate_features_map, rel_md_posix,
+        )
+        _run_lesson_or_readme_checks(
+            md_file, text, is_lesson, repo_root, args, source_url_levels,
+            errors, exercise_symbol_cache, example_symbol_cache, rel_md_posix,
+        )
+
+    all_blocks = extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root)
+    rust_blocks: List[CodeBlock] = []
+    for block in all_blocks:
+        tokens = block.info_tokens
+        if not tokens or tokens[0] != "rust":
+            continue
+        rust_blocks.append(block)
+        if run_standard:
+            if not args.skip_compile:
+                pending_rust_blocks.append(block)
+            else:
+                block_loc = f"{rel_md_posix}:{block.line_no}"
+                disallowed = find_disallowed_block_editions(block)
+                if disallowed:
+                    errors.append(
+                        f"{block_loc}: disallowed legacy Rust edition fence tag(s) "
+                        f"{disallowed}; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+                    )
+                redundant = find_redundant_block_editions(block)
+                if redundant:
+                    errors.append(
+                        f"{block_loc}: redundant Rust edition fence tag(s) "
+                        f"{redundant}; use plain ```rust fences because "
+                        f"Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
+                    )
+            if is_lesson:
+                verify_rust_block_length(
+                    block, repo_root, errors, max_lines=effective_max_rust_lines
+                )
+                verify_typestate_compliance(block, repo_root, errors)
+                verify_security_drift_guardrails(block, repo_root, errors)
+                verify_no_hardcoded_past_clock_timestamps(block, repo_root, errors)
+                verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
+            else:
+                if is_extended_teaching:
+                    verify_rust_block_length(
+                        block, repo_root, errors, max_lines=effective_max_rust_lines
+                    )
+                if rel_md.parts and is_course_track_dir(rel_md.parts[0]):
+                    verify_security_drift_guardrails(block, repo_root, errors)
+        if run_miri and miri_crate_dir is not None:
+            verify_miri_block(
+                block, repo_root, miri_crate_dir, stats, errors, args.verbose
+            )
+
+    if run_standard:
+        if not args.skip_compile:
+            verify_fenced_c_blocks(
+                md_file, text, all_blocks, repo_root, errors, verbose=args.verbose,
+                rel_posix=rel_md_posix,
+            )
+        verify_external_snippet_hygiene(md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
+        verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors, rel_posix=rel_md_posix)
+    if run_standard and is_lesson:
+        verify_lesson_code_block_governance(md_file, text, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
+        verify_no_uncompiled_ignore_or_no_run_regressions(
+            md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix,
+        )
+        verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
+    if run_standard and is_extended_teaching:
+        verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors, rel_posix=rel_md_posix)
+        verify_consecutive_rust_block_walls(
+            md_file, text, rust_blocks, repo_root, errors,
+            max_lines=args.max_consecutive_rust_lines,
+            min_prose_lines=args.min_interleaved_prose_lines,
+            rel_posix=rel_md_posix,
+        )
+        verify_lesson_rust_line_lengths(
+            md_file, rust_blocks, repo_root, errors, max_chars=args.max_rust_line_chars,
+            rel_posix=rel_md_posix,
+        )
+    return pending_rust_blocks
+
+
+_FORK_MD_CTX: Optional[Tuple[object, ...]] = None
+
+
+def _fork_verify_markdown_file(
+    md_file: pathlib.Path,
+) -> Tuple[Stats, List[str], List[CodeBlock]]:
+    assert _FORK_MD_CTX is not None
+    (
+        lesson_set,
+        repo_root,
+        args,
+        run_standard,
+        source_url_levels,
+        ws_cargo_catalog,
+        crate_features_map,
+        active_snap,
+    ) = _FORK_MD_CTX
+    local_stats = Stats()
+    local_errors: List[str] = []
+    local_pending = _verify_single_markdown_file(
+        md_file,
+        lesson_set,  # type: ignore[arg-type]
+        repo_root,  # type: ignore[arg-type]
+        args,  # type: ignore[arg-type]
+        run_standard,  # type: ignore[arg-type]
+        False,
+        None,
+        source_url_levels,  # type: ignore[arg-type]
+        local_stats,
+        local_errors,
+        {},
+        ws_cargo_catalog,  # type: ignore[arg-type]
+        crate_features_map,  # type: ignore[arg-type]
+        {},
+        {},
+        active_snap,
+    )
+    return local_stats, local_errors, local_pending
+
+
 def run_markdown_files_phase(
     all_files: List[pathlib.Path],
     lesson_set: Set[pathlib.Path],
@@ -333,98 +491,66 @@ def run_markdown_files_phase(
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
 ) -> List[CodeBlock]:
+    global _FORK_MD_CTX
     pending_rust_blocks: List[CodeBlock] = []
-    effective_max_rust_lines = args.max_rust_block_lines
     if run_standard:
         verify_glossary_registry_parity(repo_root, errors)
         verify_prose_acronym_coverage(repo_root, all_files, errors)
 
     active_snap = get_active_snapshot(repo_root)
+    workers = min(max(1, os.cpu_count() or 1), len(all_files))
+    use_fork = (
+        os.name == "posix"
+        and workers > 1
+        and len(all_files) >= 8
+        and not run_miri
+        and not getattr(args, "only_level", None)
+        and active_snap is not None
+    )
+    if use_fork and active_snap is not None:
+        close_snapshot_audit_worker(active_snap)
+        _FORK_MD_CTX = (
+            lesson_set,
+            repo_root,
+            args,
+            run_standard,
+            source_url_levels,
+            ws_cargo_catalog,
+            crate_features_map,
+            active_snap,
+        )
+        try:
+            ctx = multiprocessing.get_context("fork")
+            with ctx.Pool(processes=workers) as pool:
+                for local_stats, local_errors, local_pending in pool.map(
+                    _fork_verify_markdown_file, all_files
+                ):
+                    stats.merge(local_stats)
+                    errors.extend(local_errors)
+                    pending_rust_blocks.extend(local_pending)
+        finally:
+            _FORK_MD_CTX = None
+        return pending_rust_blocks
+
     for md_file in all_files:
-        if active_snap is not None:
-            text = active_snap.get_parsed_markdown(md_file).text
-        else:
-            text = snapshot_read_text(md_file)
-        is_lesson = md_file in lesson_set
-        rel_md_posix = active_snap.rel_posix(md_file) if active_snap is not None else snapshot_rel_posix(md_file, repo_root)
-        rel_md = pathlib.PurePosixPath(rel_md_posix)
-        is_extended_teaching = is_lesson or is_extended_teaching_markdown_path(rel_md)
-        if run_standard:
-            _run_common_markdown_checks(
-                md_file, text, repo_root, args, stats, errors,
-                heading_cache, ws_cargo_catalog, crate_features_map, rel_md_posix,
+        pending_rust_blocks.extend(
+            _verify_single_markdown_file(
+                md_file,
+                lesson_set,
+                repo_root,
+                args,
+                run_standard,
+                run_miri,
+                miri_crate_dir,
+                source_url_levels,
+                stats,
+                errors,
+                heading_cache,
+                ws_cargo_catalog,
+                crate_features_map,
+                exercise_symbol_cache,
+                example_symbol_cache,
+                active_snap,
             )
-            _run_lesson_or_readme_checks(
-                md_file, text, is_lesson, repo_root, args, source_url_levels,
-                errors, exercise_symbol_cache, example_symbol_cache, rel_md_posix,
-            )
-
-        all_blocks = extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root)
-        rust_blocks: List[CodeBlock] = []
-        for block in all_blocks:
-            tokens = block.info_tokens
-            if not tokens or tokens[0] != "rust":
-                continue
-            rust_blocks.append(block)
-            if run_standard:
-                if not args.skip_compile:
-                    pending_rust_blocks.append(block)
-                else:
-                    block_loc = f"{rel_md_posix}:{block.line_no}"
-                    disallowed = find_disallowed_block_editions(block)
-                    if disallowed:
-                        errors.append(
-                            f"{block_loc}: disallowed legacy Rust edition fence tag(s) "
-                            f"{disallowed}; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
-                        )
-                    redundant = find_redundant_block_editions(block)
-                    if redundant:
-                        errors.append(
-                            f"{block_loc}: redundant Rust edition fence tag(s) "
-                            f"{redundant}; use plain ```rust fences because "
-                            f"Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
-                        )
-                if is_lesson:
-                    verify_rust_block_length(
-                        block, repo_root, errors, max_lines=effective_max_rust_lines
-                    )
-                    verify_typestate_compliance(block, repo_root, errors)
-                    verify_security_drift_guardrails(block, repo_root, errors)
-                    verify_no_hardcoded_past_clock_timestamps(block, repo_root, errors)
-                    verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
-                else:
-                    if is_extended_teaching:
-                        verify_rust_block_length(
-                            block, repo_root, errors, max_lines=effective_max_rust_lines
-                        )
-                    if rel_md.parts and is_course_track_dir(rel_md.parts[0]):
-                        verify_security_drift_guardrails(block, repo_root, errors)
-            if run_miri and miri_crate_dir is not None:
-                verify_miri_block(
-                    block, repo_root, miri_crate_dir, stats, errors, args.verbose
-                )
-
-        if run_standard:
-            if not args.skip_compile:
-                verify_fenced_c_blocks(
-                    md_file, text, all_blocks, repo_root, errors, verbose=args.verbose
-                , rel_posix=rel_md_posix)
-            verify_external_snippet_hygiene(md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
-            verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors, rel_posix=rel_md_posix)
-        if run_standard and is_lesson:
-            verify_lesson_code_block_governance(md_file, text, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
-            verify_no_uncompiled_ignore_or_no_run_regressions(
-                md_file, rust_blocks, repo_root, errors
-            , rel_posix=rel_md_posix)
-            verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
-        if run_standard and is_extended_teaching:
-            verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors, rel_posix=rel_md_posix)
-            verify_consecutive_rust_block_walls(
-                md_file, text, rust_blocks, repo_root, errors,
-                max_lines=args.max_consecutive_rust_lines,
-                min_prose_lines=args.min_interleaved_prose_lines,
-             rel_posix=rel_md_posix)
-            verify_lesson_rust_line_lengths(
-                md_file, rust_blocks, repo_root, errors, max_chars=args.max_rust_line_chars
-            , rel_posix=rel_md_posix)
+        )
     return pending_rust_blocks

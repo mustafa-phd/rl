@@ -234,6 +234,8 @@ def materialize_lazy_variant(
     insp_by_text: Dict[str, Dict[str, object]],
     sym_by_text: Dict[str, RustSymbolIndex],
     sec_by_key: Dict[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
+    *,
+    lex_resolver: Optional[object] = None,
 ) -> bool:
     """Materialize and memoize a lazily registered derived text variant on first cache query."""
     lazy_map = _SNAPSHOT_LAZY_VARIANTS.get(snap)
@@ -251,18 +253,30 @@ def materialize_lazy_variant(
         orig_text = recipe[1]
         orig_canon = _canonical_cache_key(orig_text)  # type: ignore[arg-type]
         if orig_canon not in lex_by_text and orig_canon in lazy_map:
-            materialize_lazy_variant(snap, orig_canon, lex_by_text, insp_by_text, sym_by_text, sec_by_key)
+            materialize_lazy_variant(
+                snap, orig_canon, lex_by_text, insp_by_text, sym_by_text, sec_by_key,
+                lex_resolver=lex_resolver,
+            )
         raw_insp = insp_by_text.get(orig_canon)
         if raw_insp is None:
             return False
+        orig_lex = (
+            lex_resolver(lex_by_text, orig_canon)  # type: ignore[operator]
+            if callable(lex_resolver)
+            else lex_by_text.get(orig_canon)
+        )
         _populate_cfg_test_stripped_cache(
-            orig_text, lex_by_text.get(orig_canon), raw_insp, lex_by_text, insp_by_text,  # type: ignore[arg-type]
+            orig_text, orig_lex, raw_insp, lex_by_text, insp_by_text,  # type: ignore[arg-type]
         )
         return canon in lex_by_text or canon in insp_by_text
     if kind == "doc_exempt":
         orig_text = recipe[1]
         orig_canon = _canonical_cache_key(orig_text)  # type: ignore[arg-type]
-        decoded_lex = lex_by_text.get(orig_canon)
+        decoded_lex = (
+            lex_resolver(lex_by_text, orig_canon)  # type: ignore[operator]
+            if callable(lex_resolver)
+            else lex_by_text.get(orig_canon)
+        )
         if decoded_lex is None:
             return False
         doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)  # type: ignore[arg-type]

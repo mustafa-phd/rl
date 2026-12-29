@@ -100,6 +100,24 @@ class StepResult:
     duration_secs: float
 
 
+def _build_default_capstone_steps() -> list[GateStep]:
+    """Build default capstone reference checks included in non-`--fast-only` local gates."""
+    return [
+        GateStep(
+            name="cargo-mini-cms-reference-fmt",
+            cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--check"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-reference-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-reference-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml"),
+        ),
+    ]
+
+
 def _build_cargo_steps() -> list[GateStep]:
     """Build baseline `--cargo` steps covering examples, exercises, capstones, and externs."""
     return [
@@ -118,18 +136,6 @@ def _build_cargo_steps() -> list[GateStep]:
         GateStep(
             name="cargo-exercises-clippy",
             cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
-        ),
-        GateStep(
-            name="cargo-mini-cms-reference-fmt",
-            cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--check"),
-        ),
-        GateStep(
-            name="cargo-mini-cms-reference-clippy",
-            cmd=("cargo", "clippy", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--all-targets", "--", "-D", "warnings"),
-        ),
-        GateStep(
-            name="cargo-mini-cms-reference-test",
-            cmd=("cargo", "test", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml"),
         ),
         GateStep(
             name="cargo-mini-cms-starter-fmt",
@@ -370,6 +376,9 @@ def build_gate_steps(
         if verbose:
             course_cmd.append("--verbose")
         steps.append(GateStep(name="verify-course", cmd=tuple(course_cmd)))
+
+    if not fast_only:
+        steps.extend(_build_default_capstone_steps())
 
     if include_cargo or full_ci:
         steps.extend(_build_cargo_steps())

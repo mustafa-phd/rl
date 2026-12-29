@@ -62,6 +62,13 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_bibliography_parity', 'verify_index_and_manifest_parity',
     ),
     '.lesson_nav_chain': ('verify_lesson_nav_chain',),
+    '.snippet_harness_coverage': (
+        'CURRICULUM_SNIPPET_HARNESS_MAP',
+        'verify_curriculum_snippet_harness_coverage',
+    ),
+    '.level09_wave37_guards': (
+        'verify_level09_wave37_parity_and_glosses',
+    ),
     '.lesson_readme_backlink': (
         'DEFAULT_CROSS_LEVEL_DUP_MIN_LINES', 'DEFAULT_CROSS_LEVEL_DUP_SIMILARITY',
         '_LESSON_INLINE_UNCODED_MARKER_RE', '_POSITIVE_BLOCK_TOKEN_RE',

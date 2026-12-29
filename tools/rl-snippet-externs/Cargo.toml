@@ -10,54 +10,122 @@ rust-version = "1.100.1"
 license = "MIT"
 publish = false
 
+[features]
+default = ["all-levels"]
+all-levels = [
+    "level-03",
+    "level-04",
+    "level-05",
+    "level-06",
+    "level-07",
+    "level-08",
+    "level-09",
+    "level-10",
+    "level-11",
+]
+level-03 = ["dep:color-eyre", "dep:miette"]
+level-04 = ["dep:tokio", "dep:turmoil"]
+level-05 = [
+    "dep:async-graphql",
+    "dep:async-graphql-axum",
+    "dep:axum",
+    "dep:diesel",
+    "dep:pq-sys",
+    "dep:prost",
+    "dep:reqwest",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:tonic",
+    "dep:tonic-build",
+    "dep:tower",
+    "dep:tower-http",
+]
+level-06 = [
+    "dep:argon2",
+    "dep:axum",
+    "dep:hmac",
+    "dep:reqwest",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:url",
+]
+level-07 = ["dep:bindgen"]
+level-08 = ["dep:compact_str"]
+level-09 = ["dep:jsonwebtoken"]
+level-10 = [
+    "dep:aya",
+    "dep:aya-ebpf",
+    "dep:cap-std",
+    "dep:critical-section",
+    "dep:embedded-hal",
+    "dep:embedded-hal-mock",
+    "dep:landlock",
+    "dep:rustix",
+    "dep:seccompiler",
+    "dep:stm32f4",
+    "dep:tokio",
+]
+level-11 = [
+    "dep:cryptoki",
+    "dep:hmac",
+    "dep:opentelemetry_sdk",
+    "dep:rustls",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:tokio-uring",
+    "dep:tracing-opentelemetry",
+]
+
 # Dedicated host-only verifier harness crate for compiling external-crate
 # lesson snippets verbatim under `rustc --edition 2024 --emit=metadata` with
 # `--locked` workspace resolution. Keeps `examples/level-10-nostd` strictly
 # `#![no_std]` and isolates snippet-only external dependencies from `examples/`.
 [dependencies]
 # Level 10 host-compilable external crates
-aya = "0.13"
-aya-ebpf = { path = "aya-ebpf" }
-cap-std = "3"
-critical-section = "1"
-embedded-hal = "1.0"
-embedded-hal-mock = { version = "0.11", features = ["eh1"] }
-landlock = "0.4"
-rustix = { version = "1", features = ["stdio"] }
-seccompiler = "0.5"
-stm32f4 = { version = "0.16", features = ["stm32f407"] }
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+aya = { version = "0.13", optional = true }
+aya-ebpf = { path = "aya-ebpf", optional = true }
+cap-std = { version = "3", optional = true }
+critical-section = { version = "1", optional = true }
+embedded-hal = { version = "1.0", optional = true }
+embedded-hal-mock = { version = "0.11", features = ["eh1"], optional = true }
+landlock = { version = "0.4", optional = true }
+rustix = { version = "1", features = ["stdio"], optional = true }
+seccompiler = { version = "0.5", optional = true }
+stm32f4 = { version = "0.16", features = ["stm32f407"], optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"], optional = true }
 
 # Host-compilable external crates referenced in Levels 3-11 snippets
-argon2 = "0.5"
-async-graphql = { version = "7", default-features = false, features = ["dataloader"] }
-async-graphql-axum = "7"
-axum = "0.8"
-bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
-color-eyre = "0.6"
-compact_str = "0.9"
-cryptoki = "0.12"
-diesel = { version = "2", default-features = false, features = ["postgres"] }
-hmac = { version = "0.13", features = ["zeroize"] }
-pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"] }
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
-miette = { version = "7", features = ["fancy"] }
-opentelemetry_sdk = "0.32"
-prost = "0.13"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rustls = { version = "0.23", default-features = false }
-sha2 = { version = "0.11", features = ["zeroize"] }
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "macros", "runtime-tokio"] }
-tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
-tonic-build = { version = "0.12", default-features = false, features = ["transport", "prost"] }
-tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"] }
-tower-http = { version = "0.6", features = ["cors", "limit", "timeout", "trace"] }
-tracing-opentelemetry = "0.29"
-turmoil = "0.6"
-url = "2"
+argon2 = { version = "0.5", optional = true }
+async-graphql = { version = "7", default-features = false, features = ["dataloader"], optional = true }
+async-graphql-axum = { version = "7", optional = true }
+axum = { version = "0.8", optional = true }
+bindgen = { version = "0.73", default-features = false, features = ["runtime"], optional = true }
+color-eyre = { version = "0.6", optional = true }
+compact_str = { version = "0.9", optional = true }
+cryptoki = { version = "0.12", optional = true }
+diesel = { version = "2", default-features = false, features = ["postgres"], optional = true }
+hmac = { version = "0.13", features = ["zeroize"], optional = true }
+pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"], optional = true }
+jsonwebtoken = { version = "10", features = ["rust_crypto"], optional = true }
+miette = { version = "7", features = ["fancy"], optional = true }
+opentelemetry_sdk = { version = "0.32", optional = true }
+prost = { version = "0.13", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+sha2 = { version = "0.11", features = ["zeroize"], optional = true }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "macros", "runtime-tokio"], optional = true }
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"], optional = true }
+tonic-build = { version = "0.12", default-features = false, features = ["transport", "prost"], optional = true }
+tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"], optional = true }
+tower-http = { version = "0.6", features = ["cors", "limit", "timeout", "trace"], optional = true }
+tracing-opentelemetry = { version = "0.29", optional = true }
+turmoil = { version = "0.6", optional = true }
+url = { version = "2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tokio-uring = "0.5"
+tokio-uring = { version = "0.5", optional = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

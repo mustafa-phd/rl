@@ -12,19 +12,22 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from verifier.rust_audit.batch_sharding import _request_weight, _shard_requests_by_crate  # noqa: E402
 from verifier.rust_audit.check_profiles import (  # noqa: E402
-    needs_slsa_gate_check,
     resolve_rs_batch_checks,
     resolve_snippet_batch_checks,
 )
-from verifier.rust_audit.crate_id_for import _RS_BATCH_CHECKS, _SNIPPET_SECURITY_CHECKS  # noqa: E402
-from verifier.rust_audit import run_ex_guard_audit_batch  # noqa: E402
+from verifier.rust_audit.crate_id_for import (  # noqa: E402
+    _RS_BATCH_CHECKS,
+    _SNIPPET_SECURITY_CHECKS,
+    _executed_ast_checks_for_request,
+)
+from verifier.rust_audit import audit_ast_checks_via_audit, run_ex_guard_audit_batch  # noqa: E402
 from verifier.snapshot import RepoSnapshot, snapshot_rel_posix, use_snapshot  # noqa: E402
 
 REPO_ROOT = _SCRIPTS_DIR.parent
 
 
 class RustAuditScopingAndShardingTests(unittest.TestCase):
-    def test_check_profiles_scope_internal_crates_tests_and_slsa_prefilter(self) -> None:
+    def test_check_profiles_scope_internal_crates_tests_and_always_include_slsa_gate(self) -> None:
         internal_checks = resolve_rs_batch_checks(
             "exercises/ex-guard-audit/src/lib.rs",
             "exercises/ex-guard-audit",
@@ -40,32 +43,42 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             _RS_BATCH_CHECKS,
         )
         self.assertIn("lex", test_file_checks)
-        self.assertNotIn("level11_slsa_gate", test_file_checks)
+        self.assertIn("level11_slsa_gate", test_file_checks)
         self.assertLess(len(test_file_checks), len(_RS_BATCH_CHECKS))
 
         plain_prod = "pub fn add(a: u64, b: u64) -> u64 { a.saturating_add(b) }\n"
-        self.assertFalse(needs_slsa_gate_check(plain_prod))
-        self.assertTrue(needs_slsa_gate_check("fn verify_provenance(att: &str) -> bool { true }\n"))
-        self.assertTrue(needs_slsa_gate_check("fn check(sig_verified: bool) {}\n"))
-
         plain_prod_checks = resolve_rs_batch_checks(
             "examples/level-01-foundations/src/lib.rs",
             "examples/level-01-foundations",
             plain_prod,
             _RS_BATCH_CHECKS,
         )
-        self.assertNotIn("level11_slsa_gate", plain_prod_checks)
+        self.assertIn("level11_slsa_gate", plain_prod_checks)
 
         snip_plain = resolve_snippet_batch_checks(
             plain_prod, _SNIPPET_SECURITY_CHECKS, include_security_checks=True
         )
-        self.assertNotIn("level11_slsa_gate", snip_plain)
+        self.assertIn("level11_slsa_gate", snip_plain)
         snip_slsa = resolve_snippet_batch_checks(
             "fn verify_artifact_signature(sig_verified: bool) {}\n",
             _SNIPPET_SECURITY_CHECKS,
             include_security_checks=True,
         )
         self.assertIn("level11_slsa_gate", snip_slsa)
+        self.assertNotIn(
+            "level11_slsa_gate",
+            _executed_ast_checks_for_request(["jwt"], plain_prod),
+        )
+
+    def test_verify_build_policy_reports_slsa_caller_key_violation(self) -> None:
+        code = "pub fn verify_build_policy(key: &[u8]) -> bool { !key.is_empty() }\n"
+        findings = audit_ast_checks_via_audit(
+            code, ["level11_slsa_gate"], repo_root=REPO_ROOT
+        )
+        self.assertTrue(
+            any(f.get("kind") == "slsa_caller_key" for f in findings),
+            f"Expected slsa_caller_key finding for verify_build_policy(key: &[u8]), got {findings}",
+        )
 
     def test_byte_weighted_lpt_sharding_balances_skewed_workloads(self) -> None:
         requests = [

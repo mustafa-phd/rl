@@ -293,12 +293,24 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         self.assertIn("--check-drill-stub-rejection", course_cmd)
         self.assertIn("--check-starter-fail", course_cmd)
         self.assertNotIn("--no-check-starter-fail", course_cmd)
+        for capstone_step in (
+            "cargo-mini-cms-reference-fmt",
+            "cargo-mini-cms-reference-clippy",
+            "cargo-mini-cms-reference-test",
+        ):
+            self.assertIn(capstone_step, by_name)
 
         fast_steps = verify_local_gate.build_gate_steps(
             python_exe=sys.executable, fast_only=True
         )
         fast_by_name = {step.name: step.cmd for step in fast_steps}
         self.assertIn("verifier-tests-fast", fast_by_name)
+        for capstone_step in (
+            "cargo-mini-cms-reference-fmt",
+            "cargo-mini-cms-reference-clippy",
+            "cargo-mini-cms-reference-test",
+        ):
+            self.assertNotIn(capstone_step, fast_by_name)
         fast_course = fast_by_name["verify-course"]
         self.assertIn("--skip-compile", fast_course)
         self.assertIn("--skip-external-compile", fast_course)
@@ -306,6 +318,13 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         self.assertIn("--no-check-drill-stub-rejection", fast_course)
         self.assertNotIn("--check-exercises-clippy-matrix", course_cmd)
         self.assertNotIn("--check-exercises-clippy-matrix", fast_course)
+
+        for extra_kwargs in ({"include_cargo": True}, {"full_ci": True}):
+            extra_steps = verify_local_gate.build_gate_steps(
+                python_exe=sys.executable, **extra_kwargs
+            )
+            names = [s.name for s in extra_steps]
+            self.assertEqual(len(names), len(set(names)), f"Duplicate step names: {names}")
 
     def test_exercises_clippy_matrix_gate_parity_and_ex_ast_core_features(self) -> None:
         import re

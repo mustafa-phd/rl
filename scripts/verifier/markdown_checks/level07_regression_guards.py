@@ -71,6 +71,16 @@ def verify_level07_regression_guards(
                 f"{rel_posix}: level07-03-regression lint: must demonstrate real C source "
                 "(` ```c `) compiled and linked via `build.rs`"
             )
+        missing_ffi_safety = [
+            tok
+            for tok in ("c_int::try_from", "checked_add", "FFI_ERR_OVERFLOW")
+            if tok not in text
+        ]
+        if missing_ffi_safety:
+            errors.append(
+                f"{rel_posix}: level07-03-regression lint: Lesson 7.3 FFI arithmetic wrapper "
+                f"must retain checked conversion/overflow guard(s): {', '.join(missing_ffi_safety)}"
+            )
         return
 
     if rel_posix == _L07_05_REL:

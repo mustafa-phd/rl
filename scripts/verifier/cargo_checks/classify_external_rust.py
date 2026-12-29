@@ -22,12 +22,13 @@ from verifier.rust_audit import (
     should_skip_block,
     symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import snapshot_is_file, snapshot_rel_posix, snapshot_resolve
 
 from .artifact_graph import (
     _CargoArtifactCandidate, extract_cargo_json_error_detail, read_cargo_fingerprint_metadata,
     select_coherent_workspace_externs,
 )
+from .externs_features import collect_ws_dep_versions
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
@@ -165,35 +166,6 @@ def classify_external_rust_block(
     return None
 
 
-def _collect_ws_dep_versions(manifest: pathlib.Path) -> Dict[str, Tuple[int, ...]]:
-    """Read preferred semver prefixes from a Cargo.toml's `[workspace.dependencies]` or `[dependencies]`."""
-    ws_dep_versions: Dict[str, Tuple[int, ...]] = {}
-    try:
-        ws_data = load_manifest(manifest)
-        for table in (
-            ws_data.get("workspace", {}).get("dependencies", {}),
-            ws_data.get("dependencies", {}),
-        ):
-            if not isinstance(table, dict):
-                continue
-            for dep_name, dep_spec in table.items():
-                cname = dep_name.replace("-", "_")
-                if cname in ws_dep_versions:
-                    continue
-                ver_str = (
-                    dep_spec
-                    if isinstance(dep_spec, str)
-                    else (dep_spec.get("version") if isinstance(dep_spec, dict) else None)
-                )
-                if isinstance(ver_str, str):
-                    parts = tuple(int(p) for p in re.findall(r"\d+", ver_str))
-                    if parts:
-                        ws_dep_versions[cname] = parts
-    except (OSError, TOMLDecodeError):
-        pass
-    return ws_dep_versions
-
-
 def _collect_cargo_artifacts(
     manifest: pathlib.Path,
     *,
@@ -202,6 +174,7 @@ def _collect_cargo_artifacts(
     dep_dirs: Set[str],
     candidates: Dict[str, List[_CargoArtifactCandidate]],
     packages: Optional[Sequence[str]] = None,
+    features: Optional[Sequence[str]] = None,
 ) -> None:
     """Run `cargo check/build --locked` on `manifest` and record compiler artifacts."""
     cargo_subcmd = "build" if need_rlib else "check"
@@ -209,6 +182,8 @@ def _collect_cargo_artifacts(
         "cargo", cargo_subcmd, "--locked", "--manifest-path", str(manifest),
         "--all-targets", "--message-format=json",
     ]
+    if features:
+        cmd.extend(["--no-default-features", "--features", ",".join(features)])
     if packages:
         for pkg in packages:
             cmd.extend(["--package", pkg])
@@ -287,7 +262,8 @@ def _collect_cargo_artifacts(
 
 
 _WORKSPACE_EXTERNS_CACHE: Dict[
-    Tuple[str, int, bool, Optional[Tuple[str, ...]]], Tuple[Dict[str, str], Tuple[str, ...]]
+    Tuple[str, int, bool, Optional[Tuple[str, ...]], Optional[Tuple[str, ...]]],
+    Tuple[Dict[str, str], Tuple[str, ...]],
 ] = {}
 
 
@@ -296,25 +272,27 @@ def _resolve_single_workspace_externs(
     *,
     need_rlib: bool = False,
     packages: Optional[Sequence[str]] = None,
+    features: Optional[Sequence[str]] = None,
 ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
     """Build/check a single Cargo workspace manifest with `--locked` and return `(extern_map, dep_dirs)`."""
     resolved = snapshot_resolve(manifest)
     lockfile = resolved.parent / "Cargo.lock"
     lock_mtime = lockfile.stat().st_mtime_ns if snapshot_is_file(lockfile) else 0
     pkg_key = tuple(sorted(packages)) if packages is not None else None
-    cache_key = (str(resolved), lock_mtime, bool(need_rlib), pkg_key)
+    feat_key = tuple(sorted(features)) if features else None
+    cache_key = (str(resolved), lock_mtime, bool(need_rlib), pkg_key, feat_key)
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         cached = _WORKSPACE_EXTERNS_CACHE.get(cache_key)
         if cached is not None:
             return cached
 
-    ws_dep_versions = _collect_ws_dep_versions(resolved)
+    ws_dep_versions = collect_ws_dep_versions(resolved)
     dep_dirs: Set[str] = set()
     candidates: Dict[str, List[_CargoArtifactCandidate]] = {}
     _collect_cargo_artifacts(
         resolved, need_rlib=need_rlib, ws_priority=1, dep_dirs=dep_dirs,
-        candidates=candidates, packages=pkg_key,
+        candidates=candidates, packages=pkg_key, features=feat_key,
     )
 
     extern_map = select_coherent_workspace_externs(candidates, ws_dep_versions)
@@ -329,6 +307,7 @@ def resolve_examples_workspace_externs(
     *,
     need_rlib: bool = False,
     packages: Optional[Sequence[str]] = None,
+    harness_features: Optional[Sequence[str]] = None,
 ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
     """Build/check `examples/` (optionally scoped to `packages`) and `tools/rl-snippet-externs/`."""
     manifest = snapshot_resolve(repo_root / "examples" / "Cargo.toml")
@@ -338,7 +317,8 @@ def resolve_examples_workspace_externs(
     harness_lockfile = harness_manifest.parent / "Cargo.lock"
     harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if snapshot_is_file(harness_lockfile) else 0
     pkg_key = tuple(sorted(packages)) if packages is not None else None
-    cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib), pkg_key)
+    feat_key = tuple(sorted(harness_features)) if harness_features else None
+    cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib), pkg_key, feat_key)
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
@@ -354,7 +334,9 @@ def resolve_examples_workspace_externs(
     merged_map = dict(ex_map)
     merged_dirs: Set[str] = set(ex_dirs)
     if snapshot_is_file(harness_manifest):
-        h_map, h_dirs = _resolve_single_workspace_externs(harness_manifest, need_rlib=need_rlib)
+        h_map, h_dirs = _resolve_single_workspace_externs(
+            harness_manifest, need_rlib=need_rlib, features=feat_key
+        )
         for cname, path in h_map.items():
             merged_map.setdefault(cname, path)
         merged_dirs.update(h_dirs)

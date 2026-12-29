@@ -17,7 +17,7 @@ from .ast_cache import (
     canonical_ast_cache_key_for_check, store_ast_findings_by_check,
 )
 from .check_profiles import (
-    mask_typestate_allow_lines, needs_safety_check, needs_slsa_gate_check,
+    mask_typestate_allow_lines, needs_safety_check,
     resolve_rs_batch_checks, resolve_snippet_batch_checks,
 )
 from .close_snapshot_audit import (
@@ -155,12 +155,37 @@ def _executed_ast_checks_for_request(checks: Sequence[str], source: str) -> froz
     ast_checks = frozenset(c for c in checks if c in _AST_CHECK_SET)
     if not ast_checks:
         return ast_checks
-    extra: set[str] = set()
-    if "level11_slsa_gate" not in ast_checks and not needs_slsa_gate_check(source):
-        extra.add("level11_slsa_gate")
     if "safety" not in ast_checks and not needs_safety_check(source):
-        extra.add("safety")
-    return ast_checks | extra if extra else ast_checks
+        return ast_checks | {"safety"}
+    return ast_checks
+
+
+def _resolve_cached_lex(
+    lex_cache: Dict[str, object],
+    canon: str,
+) -> Optional[RustLexResult]:
+    """Decode a lazily cached lex payload on first read and memoize the `RustLexResult`."""
+    entry = lex_cache.get(canon)
+    if entry is None:
+        return None
+    if isinstance(entry, RustLexResult):
+        return entry
+    if isinstance(entry, tuple) and len(entry) == 2:
+        orig_text, raw_lex = entry
+        decoded = _decode_lex_result(orig_text, raw_lex)  # type: ignore[arg-type]
+        lex_cache[canon] = decoded
+        masked_canon = _canonical_cache_key(decoded.masked_code)
+        lex_cache.setdefault(masked_canon, _make_masked_self_lex(decoded))
+        return decoded
+    if isinstance(entry, tuple) and len(entry) == 3 and entry[0] == "masked":
+        _, orig_text, raw_lex = entry
+        decoded = _decode_lex_result(orig_text, raw_lex)  # type: ignore[arg-type]
+        orig_canon = _canonical_cache_key(orig_text)  # type: ignore[arg-type]
+        lex_cache[orig_canon] = decoded
+        self_lex = _make_masked_self_lex(decoded)
+        lex_cache[canon] = self_lex
+        return self_lex
+    return None
 
 
 def _materialize_snapshot_lazy_variant(snap: RepoSnapshot, canon: str) -> bool:
@@ -172,6 +197,7 @@ def _materialize_snapshot_lazy_variant(snap: RepoSnapshot, canon: str) -> bool:
         _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {}),
         _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {}),
         _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {}),
+        lex_resolver=_resolve_cached_lex,
     )
 
 
@@ -253,19 +279,21 @@ def _store_rs_batch_results(
         if not item:
             continue
         raw_lex = item.get("lex")
-        decoded_lex: Optional[RustLexResult] = None
+        raw_masked_code: Optional[str] = None
         if isinstance(raw_lex, dict):
-            decoded_lex = _decode_lex_result(orig_text, raw_lex)
-            lex_by_text.setdefault(canon, decoded_lex)
-            lex_by_text.setdefault(_canonical_cache_key(decoded_lex.masked_code), _make_masked_self_lex(decoded_lex))
+            lex_by_text.setdefault(canon, (orig_text, raw_lex))  # type: ignore[arg-type]
+            mc = raw_lex.get("masked_code")
+            if isinstance(mc, str):
+                raw_masked_code = mc
+                lex_by_text.setdefault(_canonical_cache_key(mc), ("masked", orig_text, raw_lex))  # type: ignore[arg-type]
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
             insp_by_text.setdefault(canon, raw_insp)
-            if decoded_lex is not None:
-                insp_by_text.setdefault(_canonical_cache_key(decoded_lex.masked_code), raw_insp)
+            if raw_masked_code is not None:
+                insp_by_text.setdefault(_canonical_cache_key(raw_masked_code), raw_insp)
         raw_sym = item.get("symbol_index")
         if isinstance(raw_sym, dict):
-            sym_by_text.setdefault(canon, _decode_symbol_index(raw_sym))
+            sym_by_text.setdefault(canon, raw_sym)  # type: ignore[arg-type]
         raw_findings = item.get("findings", [])
         findings_list = [f for f in raw_findings if isinstance(f, dict)]
         req_checks = checks_by_id.get(req_id)
@@ -279,15 +307,17 @@ def _store_rs_batch_results(
             require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=cid,
         )
         raw_meta_by_canon.setdefault(canon, (cid, findings_list, exec_checks))
-        if decoded_lex is not None and ("compile_fail" in orig_text or "// ❌" in orig_text):
-            doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
-            if doc_entry is not None:
-                doc_text, doc_lex, _ = doc_entry
-                doc_canon = _canonical_cache_key(doc_text)
-                lex_by_text.setdefault(doc_canon, doc_lex)
-                lex_by_text.setdefault(
-                    _canonical_cache_key(doc_lex.masked_code), _make_masked_self_lex(doc_lex)
-                )
+        if isinstance(raw_lex, dict) and ("compile_fail" in orig_text or "// ❌" in orig_text):
+            decoded_lex = _resolve_cached_lex(lex_by_text, canon)  # type: ignore[arg-type]
+            if decoded_lex is not None:
+                doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
+                if doc_entry is not None:
+                    doc_text, doc_lex, _ = doc_entry
+                    doc_canon = _canonical_cache_key(doc_text)
+                    lex_by_text.setdefault(doc_canon, doc_lex)
+                    lex_by_text.setdefault(
+                        _canonical_cache_key(doc_lex.masked_code), _make_masked_self_lex(doc_lex)
+                    )
     if mark_full_done:
         _SNAPSHOT_RS_BATCH_DONE.add(snap)
 
@@ -364,15 +394,16 @@ def prewarm_snapshot_snippets(
             continue
         raw_lex = item.get("lex")
         if isinstance(raw_lex, dict):
-            decoded_lex = _decode_lex_result(snip, raw_lex)
-            lex_cache[canon] = decoded_lex
-            lex_cache.setdefault(_canonical_cache_key(decoded_lex.masked_code), _make_masked_self_lex(decoded_lex))
+            lex_cache[canon] = (snip, raw_lex)  # type: ignore[assignment]
+            mc = raw_lex.get("masked_code")
+            if isinstance(mc, str):
+                lex_cache.setdefault(_canonical_cache_key(mc), ("masked", snip, raw_lex))  # type: ignore[arg-type]
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
             insp_cache[canon] = raw_insp
         raw_sym = item.get("symbol_index")
         if isinstance(raw_sym, dict):
-            sym_cache[canon] = _decode_symbol_index(raw_sym)
+            sym_cache[canon] = raw_sym  # type: ignore[assignment]
         if group_sec:
             dict_findings = [f for f in item.get("findings", []) if isinstance(f, dict)]
             store_ast_findings_by_check(

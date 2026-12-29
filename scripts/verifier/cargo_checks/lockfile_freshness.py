@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import os
 import pathlib
 import shutil
 import subprocess
@@ -131,12 +133,20 @@ def verify_offline_lockfile_drift(
                 candidates.append(manifest)
 
     cargo_bin = shutil.which("cargo")
+    cargo_targets: List[Tuple[pathlib.Path, pathlib.Path]] = []
     for manifest in sorted(candidates):
         lock_path = manifest.with_name("Cargo.lock")
         before = len(errors)
         _check_single_lockfile_toml(manifest, lock_path, repo_root, errors)
         if len(errors) > before or cargo_bin is None:
             continue
+        cargo_targets.append((manifest, lock_path))
+
+    if not cargo_targets or cargo_bin is None:
+        return
+
+    def _run_cargo_metadata(pair: Tuple[pathlib.Path, pathlib.Path]) -> Optional[str]:
+        manifest, lock_path = pair
         proc = subprocess.run(
             [
                 cargo_bin,
@@ -153,26 +163,38 @@ def verify_offline_lockfile_drift(
             check=False,
             timeout=30,
         )
-        if proc.returncode != 0:
-            lock_rel = snapshot_rel_posix(lock_path, repo_root)
-            stderr_text = proc.stderr or ""
-            stderr_lower = stderr_text.lower()
-            if any(marker in stderr_lower for marker in _LOCKFILE_DRIFT_MARKERS):
-                errors.append(
-                    f"{lock_rel}: lockfile-drift lint: Cargo.lock is out of sync with "
-                    f"`{snapshot_rel_posix(manifest, repo_root)}` (`cargo metadata --locked --offline`)"
-                )
-            elif _is_offline_cache_miss_stderr(stderr_lower):
-                continue
-            else:
-                first_line = next(
-                    (ln.strip() for ln in stderr_text.splitlines() if ln.strip()),
-                    "",
-                ) or next(
-                    (ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()),
-                    f"exit code {proc.returncode}",
-                )
-                errors.append(
-                    f"{lock_rel}: lockfile-drift lint: `cargo metadata --locked --offline` failed "
-                    f"for `{snapshot_rel_posix(manifest, repo_root)}` ({first_line})"
-                )
+        if proc.returncode == 0:
+            return None
+        lock_rel = snapshot_rel_posix(lock_path, repo_root)
+        stderr_text = proc.stderr or ""
+        stderr_lower = stderr_text.lower()
+        if any(marker in stderr_lower for marker in _LOCKFILE_DRIFT_MARKERS):
+            return (
+                f"{lock_rel}: lockfile-drift lint: Cargo.lock is out of sync with "
+                f"`{snapshot_rel_posix(manifest, repo_root)}` (`cargo metadata --locked --offline`)"
+            )
+        if _is_offline_cache_miss_stderr(stderr_lower):
+            return None
+        first_line = next(
+            (ln.strip() for ln in stderr_text.splitlines() if ln.strip()),
+            "",
+        ) or next(
+            (ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()),
+            f"exit code {proc.returncode}",
+        )
+        return (
+            f"{lock_rel}: lockfile-drift lint: `cargo metadata --locked --offline` failed "
+            f"for `{snapshot_rel_posix(manifest, repo_root)}` ({first_line})"
+        )
+
+    workers = min(len(cargo_targets), max(1, os.cpu_count() or 4))
+    if workers <= 1:
+        for pair in cargo_targets:
+            err = _run_cargo_metadata(pair)
+            if err is not None:
+                errors.append(err)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for err in pool.map(_run_cargo_metadata, cargo_targets):
+                if err is not None:
+                    errors.append(err)
