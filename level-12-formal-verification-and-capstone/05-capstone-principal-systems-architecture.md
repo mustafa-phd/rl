@@ -2,13 +2,13 @@
 
 مهندس النظم الرئيسي لا يبني ميزات متناثرة؛ بل يجمع طبقات المستويات الاثني عشر في **نظام مصغّر متكامل (`capstone_system`)** يفصل النواة النقية القابلة للبرهان الصوري (`protocol` + `queue` تحت `#![forbid(unsafe_code)]`) عن غلاف التشغيل غير المتزامن (`tokio` `service` بالضغط العكسي والإغلاق المنظّم)، ويخضعها جميعًا لطبقات تحقق متدرجة (`proptest` + `fuzz` + `Kani`).
 
-**خريطة الدرس:** برنامج عملي قصير يجمع فك الإطار والضغط العكسي في خط أنابيب واحد ← فكّ الإطارات الصفري للنسخ ← المخزن المحدود على المكدس ← القفل الموحّد والانتظار الخالي من الاستئجار ودورة الإغلاق المنظّم ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** برنامج عملي قصير يجمع فك الإطار والضغط العكسي في خط أنابيب واحد ← فكّ الإطارات الصفري للنسخ ← المخزن المحدود على المكدس ← حوض الشريحة المتصلة والنسخ خارج القفل والانتظار الخالي من الاستئجار ودورة الإغلاق المنظّم ← ملحق التحصين المتقدّم للإنتاج.
 
 ## مثال عملي: خط أنابيب تخرج مصغّر (فكّ إطار + ضغط عكسي بلا `panic!`)
 
 **المشكلة:** قبول حزم شبكة غير مفحوصة أو تراكمها في طابور بلا سقف يحوّل أي مدخل مبتور أو فيضان طلبات إلى `panic!` أو استنزاف كامل للذاكرة (`OOM`).
 
-**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة وتطابق وزن الحقيبة تمامًا بلا بايتات زائدة (`split_at_checked(6)` و `rest.len() == payload_len`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if queue.len() >= capacity` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
+**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة وتطابق وزن الحقيبة تمامًا بلا بايتات زائدة (`split_at_checked(6)` و `rest.len() == payload_len`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if queue.len() >= capacity` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى حوض شريحة متصلة ونسخ خارج القفل وإغلاق منظّم.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,9 @@ fn main() {
 
 **المشكلة:** فهرسة بايتات الشبكة مباشرةً (`raw[..len]`) تحوّل أي حزمة مبتورة من مهاجم إلى `panic!` يُسقط الخدمة (**حجب الخدمة `DoS`**)، بينما نسخ كل حمولة إلى `Vec` جديد يهدر الذاكرة والأداء.
 
-**التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا. **حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا ينسخ نظام التخرج بايتات الحمولة الفعلية فقط إلى حوض خانات مخصَّص مسبقًا على الكومة ويمرّر مقبض `FrameLease` مضغوطًا عبر المهام.
+**التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا.
+
+**حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا ينسخ نظام التخرج بايتات الحمولة الفعلية فقط إلى حوض شريحة كومة متصلة (`Contiguous Slab`) ويمرّر فهرس `SlotIndex` (4 بايتات) ثم مقبض `FrameLease` ملموسًا عبر المهام.
 
 نبدأ بتفكيك الترويسة والتحقق من البصمة السحرية وسقف الحمولة عبر **`split_at_checked`** المغلقة على الفشل:
 
@@ -104,7 +106,9 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 **التشبيه:** يشبه الطابور المحدود رفّ تسليم في مطعم يتسع لصينيتين فقط؛ عندما يمتلئ الرف يُعيد الصينية الثالثة للنادل صراحةً (**ضغط عكسي — `Backpressure`**) بدل تكديس الصواني حتى تنهار الطاولة. **حدود التشبيه:** يوضّح `BoundedStack` أدناه الفكرة بترتيب **الداخل أخيرًا يخرج أولًا (`LIFO`)**، بينما يستخدم نظام التخرج (`examples/level-12-verification`) طابورًا حلقيًا بترتيب **الداخل أولًا يخرج أولًا (`FIFO`)**.
 
-نحجز مصفوفة الخانات عبر `const N: usize` ونبنيها بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما العناصر المملوكة (`String` أو مقابض الخانات) ليست `Copy`. وفي نظام التخرج الإنتاجي لا نُضمّن إطارات بحجم `1 KiB` داخل الطابور على المكدّس، بل نُخزّن مقابض خانات مضغوطة (8 بايتات) تشير إلى حوض مخصَّص مرة واحدة على الكومة، فيبقى المكدّس صغيرًا ويقتصر زمن حيازة قفل الطابور على نقل 8 بايتات فقط:
+نحجز مصفوفة الخانات عبر `const N: usize` ونبنيها بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما العناصر المملوكة (`String` أو فهارس الخانات الحصرية) ليست `Copy`.
+
+وفي نظام التخرج الإنتاجي لا نُضمّن إطارات بحجم `1 KiB` داخل الطابور على المكدّس، بل نُخزّن فهارس `SlotIndex` مضغوطة (4 بايتات) تعنون شريحة كومة متصلة واحدة مخصَّصة عند الإقلاع، فيبقى المكدّس صغيرًا ويقتصر زمن حيازة قفل الطابور على نقل 4 بايتات فقط:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -163,24 +167,26 @@ println!("bounded stack backpressure verified");
 
 ---
 
-## 3. طبقة الخدمة (`service`): القفل الموحّد، الانتظار الخالي من الاستئجار، والإغلاق المنظّم
+## 3. طبقة الخدمة (`service`): حوض الشريحة المتصلة، النسخ خارج القفل، والإغلاق المنظّم
 
-### 3.1 القفل الموحّد (`Unified Lock`) والانتظار الخالي من الاستئجار (`Lease-Free .await`)
+### 3.1 حوض الشريحة المتصلة (`Contiguous Slab`)، النسخ خارج القفل، والانتظار الخالي من الاستئجار
 
-**القاعدة الجوهرية:** دمج قائمة الخانات الحرة والطابور الحلقي تحت قفل `Mutex` واحد، مع حظر احتجاز أي مقبض خانة (`FrameLease`) عبر `.await`، يُخفّض حيازات القفل عند الإدراج إلى النصف ويلغي تجويع المنتجين (**`Slot Starvation`**) رياضيًا.
+**القاعدة الجوهرية:** تخصيص جميع الخانات في شريحة كومة متصلة واحدة (`Box<[Mutex<FrameSlot>]>` بحمولة مضمّنة `[u8; MAX_PAYLOAD_LEN]`)، وفصل سحب فهرس `SlotIndex` (4 بايتات) عن نسخ الحمولة خارج أقفال القائمة والطابور، مع حظر احتجاز أي `MutexGuard` أو `SlotIndex` عبر `.await`، يزيل التجزئة ويفكّ اختناق النسخ ويمنع تجويع المنتجين (**`Slot Starvation`**) رياضيًا.
 
-**المشكلة:** فصل قفل الحوض عن قفل الطابور يضاعف حيازات القفل وزمن الذيل (**`Tail Latency`**)، كما أن احتجاز خانة عبر `.await` أثناء امتلاء الطابور يُجوّع المنتجين النشطين.
+**المشكلة:** تغليف كل خانة بصندوقين منفصلين (`Box<FrameSlot>` و `Box<[u8]>`) يُنتج `2 * N` تخصيصات متناثرة تُضعف محلية الذاكرة المخبأة، كما أن إبقاء قفل الطابور محجوزًا أثناء نسخ حمولة `1 KiB` يعطّل جميع المنتجين الآخرين والعامل معًا، بينما يُضيف كائن السمة `Arc<dyn SlotReleaser>` إرسالًا ديناميكيًا على كل إطار.
 
-**التشبيه:** يشبه القفل الموحّد شباك استقبال يجمع سجلّ الغرف ومفاتيحها في نافذة واحدة؛ فلا يتسلّم النزيل مفتاحًا قبل تأكيد توفر غرفة شاغرة، ومن ينتظر في الصالة لا يحتفظ بمفتاح في جيبه. **حدود التشبيه:** في `CapstoneService`، عند توفر السعة، ينسخ المنتِج الحمولة (`<= 1 KiB`) ويدفع مقبض الخانة داخل القسم الحرج الموحّد نفسه ثم يحرّر القفل فورًا، بينما يحتفظ العامل وحده بمقبض `FrameLease` (بأمان `RAII` عند `Drop`) خارج القفل.
+**التشبيه:** يشبه هذا التصميم مستودع أرفف متلاصقة مرقَّمة (`SlabStorage`): يأخذ المنتِج رقم رفّ شاغر (`SlotIndex`) من مكتب التسليم في أجزاء من الميكروثانية ثم يغادر الشباك ليضع طرده على ذلك الرفّ بحرية دون تعطيل الطابور، وبعد إتمام الوضع يُسلّم الرقم فقط إلى مسار الشحن (`RingQueue<SlotIndex, N>`).
 
-| البُعد المعماري | قفلان منفصلان + استئجار عبر `.await` | قفل حالة موحّد + انتظار خالٍ من الاستئجار |
+**حدود التشبيه:** في `CapstoneService` يحرس `EnqueueSlotGuard` (عبر `Drop`) إعادة `SlotIndex` وتحرير حجز السعة تلقائيًا إذا وقع `panic!` أثناء النسخ، كما يحمل العامل مقبض `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn`) بتخصيص الموارد المرتبط بعمر الكائن (`RAII`) ليعيد الخانة تلقائيًا عند `Drop`.
+
+| البُعد المعماري | تغليف مزدوج + نسخ داخل قفل واحد + `dyn` | شريحة متصلة + نسخ خارج القفل + مقبض ملموس |
 | --- | --- | --- |
-| **حيازات القفل عند الإدراج** | حيازتان (الحوض ثم الطابور) | حيازة واحدة (حالة موحّدة) |
-| **احتجاز خانة عبر `.await`** | يحتفظ المنتِج بـ `FrameLease` أثناء الانتظار | صفر خانات محجوزة لدى المنتظرين |
-| **تجويع المنتجين (`Starvation`)** | ممكن تحت ضغط عكسي متزامن | مستحيل لثبات `free + queued + worker == N + 1` |
-| **أمان `RAII` عند `panic!`** | يُعيد الخانة عند `Drop` | يُعيد الخانة إلى الحوض الموحّد عند `Drop` |
+| **تخصيصات الحوض عند الإقلاع** | `2 * (N + 1)` صندوقًا متفرّقًا | شريحة كومة متصلة واحدة `O(1)` |
+| **نسخ الحمولة (`<= 1 KiB`)** | داخل قفل `Mutex` عام يعطّل المنتجين والعامل | خارج قفل القائمة وقفل الطابور تحت حارس ذعر |
+| **حجم عنصر `RingQueue` و `FrameLease`** | `8` بايتات للمقبض + `Arc<dyn SlotReleaser>` | `SlotIndex` (`4` بايتات) + `FrameLease` ملموس `<= 32` بايتًا |
+| **الانتظار عبر `.await` ومنع التجويع** | خالٍ من الاستئجار لكنه محصور بقفل النسخ | صفر `SlotIndex` عبر `.await` وثبات `free + in_flight + queued + worker == N + 1` |
 
-يمثّل المثال التالي نواة الحالة الموحّدة: قفل واحد يحرس قائمة الخانات الحرة والطابور معًا، ويرفض عند الامتلاء دون حجز أي خانة:
+يمثّل المثال التالي نواة الإدراج المنفصل على ثلاث مراحل: سحب فهرس خانة تحت قفل قصير، ثم تحرير قفلَي القائمة والطابور قبل الكتابة في الشريحة المتصلة، ثم نشر الفهرس في الطابور:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,32 +195,43 @@ enum EnqueueError {
     NoFreeSlot,
 }
 
-struct UnifiedState {
-    free_slots: Vec<u8>,
-    queue: Vec<u8>,
+struct SlabPool {
+    free_slots: std::sync::Mutex<Vec<u32>>,
+    slab: Box<[std::sync::Mutex<u8>]>,
+    queue: std::sync::Mutex<Vec<u32>>,
     capacity: usize,
 }
 
-fn try_enqueue(state: &std::sync::Mutex<UnifiedState>, seq: u8) -> Result<(), EnqueueError> {
-    let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if guard.queue.len() >= guard.capacity {
-        return Err(EnqueueError::QueueFull);
-    }
-    let _slot = guard.free_slots.pop().ok_or(EnqueueError::NoFreeSlot)?;
-    guard.queue.push(seq);
+fn try_enqueue(pool: &SlabPool, byte: u8) -> Result<(), EnqueueError> {
+    let slot_idx = {
+        let queue = pool.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.len() >= pool.capacity {
+            return Err(EnqueueError::QueueFull);
+        }
+        let mut free = pool.free_slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        free.pop().ok_or(EnqueueError::NoFreeSlot)?
+    };
+    // كتابة الحمولة داخل الشريحة المتصلة خارج قفل القائمة وقفل الطابور
+    let mut cell = pool.slab[slot_idx as usize]
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cell = byte;
+    drop(cell);
+    pool.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(slot_idx);
     Ok(())
 }
 
-let state = std::sync::Mutex::new(UnifiedState {
-    free_slots: vec![1, 2],
-    queue: Vec::new(),
+let pool = SlabPool {
+    free_slots: std::sync::Mutex::new(vec![0, 1]),
+    slab: vec![std::sync::Mutex::new(0), std::sync::Mutex::new(0)].into_boxed_slice(),
+    queue: std::sync::Mutex::new(Vec::new()),
     capacity: 1,
-});
-assert_eq!(try_enqueue(&state, 9), Ok(()));
-assert_eq!(try_enqueue(&state, 10), Err(EnqueueError::QueueFull));
+};
+assert_eq!(try_enqueue(&pool, 9), Ok(()));
+assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::QueueFull));
 ```
 
-**كيف يمنع هذا الترتيب تجويع الخانات (`Slot Starvation`)؟** تفحص `try_enqueue` سعة الطابور **قبل** سحب أي خانة من `free_slots` داخل القفل الموحّد نفسه، فلا تُحجز أي خانة عند الرفض ويسقط `MutexGuard` فورًا قبل أي `.await`.
+**كيف يمنع هذا التصميم كلًّا من اختناق النسخ وتجويع الخانات؟** يُسقط النطاق الداخلي قفلَي `queue` و `free_slots` قبل كتابة الحمولة في `slab[slot_idx]`، فلا يعطّل نسخ الحمولة أي منتِج آخر أو العامل؛ وعند الامتلاء تُرفض المحاولة قبل سحب أي فهرس فلا يُحتجز أي `SlotIndex` أو `MutexGuard` عبر `.await`.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
 
@@ -246,9 +263,9 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 ```text
   آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
 
-  [Running] ── submit() ──► القفل الموحّد (examples/level-12-verification: free_slots + RingQueue، سعة N)
+  [Running] ── submit() ──► حجز سعة + SlotIndex ──► نسخ خارج القفل (SlabStorage) ──► RingQueue<SlotIndex, N>
       │
-      ├── WaitWithTimeout ──► يحرّر القفل فورًا وينتظر notified.await بلا FrameLease
+      ├── WaitWithTimeout ──► يحرّر القفل فورًا وينتظر notified.await بلا SlotIndex أو FrameLease
       │
       ├── shutdown() ──► [Draining]  (يرفض الجديد بـ ShuttingDown + يوقظ المنتظرين)
       │                      │
@@ -261,7 +278,7 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 
 - البروتوكول المؤطَّر (`FrameRef` صفري النسخ و `encode_into` فوق مخازن [`stack-buf-primitives`](../examples/stack-buf-primitives/)) ومجموع `fletcher16` بتجميع `u32` مؤجّل الطيّ (بلا قسمة `% 255` لكل بايت) وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي العام `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-- خدمة `Tokio` بقفل حالة موحّد للحوض والطابور، وانتظار خالٍ من الاستئجار عبر `.await`، ومقبض `FrameLease` (`<= 32` بايتًا يعيد الخانة تلقائيًا عند `Drop`) مع `AllocDelta::ZERO`: [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، [`src/service.rs`](../examples/level-12-verification/src/service.rs)، و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
+- خدمة `Tokio` بحوض شريحة متصلة (`SlabStorage` + `SlotIndex`)، ونسخ حمولة خارج أقفال القائمة والطابور مع حارس ذعر، وانتظار خالٍ من الاستئجار عبر `.await`، ومقبض `FrameLease` ملموس (`<= 32` بايتًا بلا `dyn`) مع `AllocDelta::ZERO`: [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، [`src/service.rs`](../examples/level-12-verification/src/service.rs)، و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
 - نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` (عبر `DomainHmacVerifier` من [`secret-primitives`](../examples/secret-primitives/)) وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
 - محرك الاختبار العشوائي (Fuzzing) الحتمي صفري التخصيص (`fuzz_target_bytes` عبر `encode_into` وحلقة `try_pop` ومولّد `SplitMix64`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
@@ -291,7 +308,9 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 **لماذا يفشل؟** `decode_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
 
-لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) حوض خانات قابلًا لإعادة الاستخدام مرة واحدة على الكومة تحت قفل موحّد مع الطابور؛ فعند توفر سعة مضمونة، ينسخ `ServiceHandle::submit_raw` الحمولة الفعلية فقط ويدفع مقبضها ضمن قفل واحد بلا احتجاز `FrameLease` عبر `.await`، بينما يمرّر العامل `FrameLease` (`<= 32` بايتًا) للمعالج ليُعيد الخانة عند `Drop` بصفر تخصيصات كومة.
+لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) شريحة كومة متصلة واحدة (`SlabStorage`) بحمولة مضمّنة عند بدء التشغيل.
+
+وعند توفر سعة مضمونة، يسحب `ServiceHandle::submit_raw` فهرس `SlotIndex` (4 بايتات) وينسخ الحمولة خارج قفلَي القائمة والطابور تحت حارس ذعر ثم ينشر الفهرس في `RingQueue<SlotIndex, N>` بلا احتجاز عبر `.await`، بينما يمرّر العامل `FrameLease` ملموسًا (`<= 32` بايتًا بلا `dyn`) يعيد الخانة عند `Drop` بصفر تخصيصات كومة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -301,8 +320,8 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام قناة غير محدودة (`unbounded_channel`)، أو فهرسة مباشرة `raw[..len]`، أو الاحتفاظ بمقبض مورد مستأجر (`FrameLease`) أو قفل `MutexGuard` عبر `.await`.
-> **التصحيح:** افرض سعة محدودة وفحص حدود صريح (`split_at_checked` / `get`)، ووحّد قفل الحوض والطابور، وتأكّد من تحرير القفل وعدم استئجار أي خانة قبل الدخول في `notified.await` أو `timeout_at`.
+> **الخطأ:** استخدام قناة غير محدودة (`unbounded_channel`)، أو فهرسة مباشرة `raw[..len]`، أو نسخ حمولة كبيرة داخل قفل `Mutex` عام، أو الاحتفاظ بـ `SlotIndex` أو `FrameLease` أو `MutexGuard` عبر `.await`.
+> **التصحيح:** افرض سعة محدودة وفحص حدود صريح (`split_at_checked` / `get`)، وانسخ الحمولة في شريحة متصلة خارج أقفال القائمة والطابور تحت حارس `Drop`، وتأكّد من تحرير القفل وعدم استئجار أي خانة قبل الدخول في `notified.await` أو `timeout_at`.
 
 ## توقّع النتيجة
 
@@ -541,13 +560,13 @@ fn verify_capstone_invariants() {
   │ 1. protocol (Big-Endian Framed Codec, Zero-Panic)        │
   │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16 u32│
   └───────────────────────────┬──────────────────────────────┘
-                              │ FrameRef -> unified lock: reserve slot + copy + push
+                              │ FrameRef -> reserve SlotIndex -> lock-free copy into SlabStorage -> push index
                               ▼
   ┌──────────────────────────────────────────────────────────┐
-  │ 2. Unified State (examples/level-12-verification: Mutex<free_slots + RingQueue<slot, N>>) │
-  │    8B handle, len <= N, safe wrap-around, 0 leased across .await                          │
+  │ 2. Contiguous Slab & Queue (SlotPool + RingQueue<SlotIndex, N>) │
+  │    1 heap slab, 4B SlotIndex, len <= N, 0 leased across .await  │
   └───────────────────────────┬──────────────────────────────┘
-                              │ Lease-Free WaitWithTimeout / Worker FrameLease (RAII)
+                              │ Lease-Free WaitWithTimeout / Concrete FrameLease (RAII, no dyn)
                               ▼
   ┌──────────────────────────────────────────────────────────┐
   │ 3. service (Tokio CapstoneService + ServiceHandle)       │
@@ -565,16 +584,16 @@ fn verify_capstone_invariants() {
 | --- | --- | --- |
 | **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `FrameLease` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن مقبض استئجار RAII (`<= 32` بايتًا) وتمثيل الأخطاء بـ `enum` |
 | **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`slot_pool`/`service`/`fuzz`) |
-| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل حالة موحّد للحوض والطابور وانتظار خالٍ من استئجار `FrameLease` عبر `.await` مع `Notify` وإغلاق منظّم |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | حوض شريحة متصلة ونسخ حمولة خارج القفل وانتظار خالٍ من استئجار `SlotIndex` عبر `.await` مع `Notify` وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
-| **L7–L8 السلامة والأداء** | حوض الخانات + `RingQueue<T, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | صفر تخصيص كومة في المسار الساخن، طيّ `u32` مؤجّل بلا `% 255`، وتحت `#![forbid(unsafe_code)]` |
+| **L7–L8 السلامة والأداء** | `SlabStorage` + `RingQueue<SlotIndex, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | شريحة كومة واحدة عند الإقلاع، صفر تخصيص في المسار الساخن، مقبض `FrameLease` بلا `dyn`، وتحت `#![forbid(unsafe_code)]` |
 | **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ `AEAD` و**التشفير ما بعد الكمّي (`PQC`)** في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
 ### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
 
 - **قيود الأعمار (`T: 'a` مقابل `T: 'static`):** `F: 'static` في `spawn` لا يعني أن البيانات تعيش للأبد، بل أنها **لا تحتوي مراجع قصيرة العمر** فتستطيع مهمة `tokio::spawn` امتلاكها وإسقاطها عند الانتهاء.
-- **`Send + Sync` وعقد `FrameLease` الموحّد:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل أي `.await`، ولا يحتفظ أي منتِج بـ `FrameLease` أثناء الانتظار؛ بينما يمرّر العامل وحده `FrameLease` (`<= 32` بايتًا بصفر تخصيص إضافي) للمعالج فيُعيد الخانة للقفل الموحّد عند `Drop` حتى عند `panic!`:
+- **`Send + Sync` وعقد `FrameLease` الملموس:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل نسخ الحمولة وقبل أي `.await`، ولا يحتفظ أي منتِج بـ `SlotIndex` أثناء الانتظار؛ بينما يمرّر العامل وحده `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn` وبصفر تخصيص إضافي) للمعالج فيُعيد `SlotIndex` إلى `SlotPool` عند `Drop` حتى عند `panic!`:
 
 ```rust
 // [خارجي: توقيع من examples/level-12-verification/src/service.rs (يتطلب tokio)]

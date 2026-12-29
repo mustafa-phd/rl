@@ -1,11 +1,11 @@
 //! محرك خدمة `Tokio` غير متزامن يربط:
-//! `raw bytes -> protocol::decode_exact -> ServiceQueueState(free_slots + RingQueue<SlotHandle, N>) -> async worker(FrameLease)`
-//! بقفل حالة موحّد وانتظار خالٍ من استئجار الخانات عبر `.await`، مع ضغط عكسي صريح (`Backpressure`)
-//! وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو تجويع (`Starvation`) أو جمود (`Deadlock`).
+//! `raw bytes -> protocol::decode_exact -> SlotPool(SlabStorage + free_slots) -> lock-free payload copy -> RingQueue<SlotIndex, N> -> async worker(FrameLease)`
+//! مع حجز سعة محدود، ونسخ للحمولة خارج أقفال قائمة الخانات والطابور، وانتظار خالٍ من استئجار
+//! الخانات عبر `.await`، وضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -14,11 +14,11 @@ use tokio::time::Instant;
 
 use crate::protocol::{ProtocolError, decode_exact};
 use crate::queue::RingQueue;
-use crate::slot_pool::{FrameSlot, SlotHandle, SlotReleaser, allocate_slot_pool};
+use crate::slot_pool::{FrameSlot, SlotIndex, SlotPool};
 
 pub use crate::slot_pool::FrameLease;
 
-/// سياسة الضغط العكسي عند امتلاء الطابور الحلقي `RingQueue<Box<FrameSlot>, N>`.
+/// سياسة الضغط العكسي عند امتلاء الطابور الحلقي `RingQueue<SlotIndex, N>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackpressurePolicy {
     /// رفض فوري صريح (`ServiceError::BackpressureFull`) دون انتظار.
@@ -78,6 +78,7 @@ struct ServiceCounters {
     frames_rejected_backpressure: AtomicU64,
     frames_rejected_protocol: AtomicU64,
     queued_len: AtomicUsize,
+    reserved_len: AtomicUsize,
 }
 
 impl ServiceCounters {
@@ -102,54 +103,44 @@ impl<const N: usize> Drop for WorkerExitGuard<N> {
     fn drop(&mut self) {
         if !self.completed_cleanly {
             self.shared.mark_worker_failed();
-            self.shared.space_available.notify_waiters();
+            self.shared.pool.notify_space_waiters();
             self.shared.item_available.notify_waiters();
         }
     }
 }
 
-/// الحالة الموحّدة لقائمة الخانات الحرة والطابور الحلقي تحت قفل `Mutex` واحد.
-struct ServiceQueueState<const N: usize> {
-    free_slots: Vec<SlotHandle>,
-    queue: RingQueue<SlotHandle, N>,
+/// حارس إسقاط آمن ضد الذعر يعيد `SlotIndex` إلى قائمة الخانات الحرة ويحرر حجز السعة
+/// تلقائيًا إذا وقع `panic!` أثناء نسخ الحمولة خارج الأقفال أو أُغلقت الخدمة قبل النشر.
+struct EnqueueSlotGuard<'a, const N: usize> {
+    shared: &'a SharedState<N>,
+    slot: Option<SlotIndex>,
+    reserved: bool,
 }
 
-impl<const N: usize> ServiceQueueState<N> {
-    fn new(slot_count: usize) -> Self {
-        Self {
-            free_slots: allocate_slot_pool(slot_count),
-            queue: RingQueue::new(),
+impl<const N: usize> Drop for EnqueueSlotGuard<'_, N> {
+    fn drop(&mut self) {
+        if self.reserved {
+            self.shared
+                .counters
+                .reserved_len
+                .fetch_sub(1, Ordering::Release);
+            self.reserved = false;
         }
-    }
-
-    #[cfg(test)]
-    fn queue_len(&self) -> usize {
-        self.queue.len()
-    }
-
-    #[cfg(test)]
-    fn free_slots_len(&self) -> usize {
-        self.free_slots.len()
+        if let Some(slot) = self.slot.take() {
+            self.shared.pool.release(slot);
+        } else {
+            self.shared.pool.notify_space_available();
+        }
     }
 }
 
 struct SharedState<const N: usize> {
     lifecycle: AtomicU8,
     counters: ServiceCounters,
-    state: Mutex<ServiceQueueState<N>>,
+    pool: Arc<SlotPool>,
+    queue: Mutex<RingQueue<SlotIndex, N>>,
     item_available: Notify,
-    space_available: Notify,
     config: ServiceConfig,
-}
-
-impl<const N: usize> SlotReleaser for SharedState<N> {
-    fn release(&self, slot: SlotHandle) {
-        {
-            let mut state = self.lock_state();
-            state.free_slots.push(slot);
-        }
-        self.space_available.notify_one();
-    }
 }
 
 impl<const N: usize> SharedState<N> {
@@ -182,66 +173,74 @@ impl<const N: usize> SharedState<N> {
         self.counters.snapshot()
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, ServiceQueueState<N>> {
-        self.state
+    fn lock_queue(&self) -> MutexGuard<'_, RingQueue<SlotIndex, N>> {
+        self.queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// حجز خانة مضمونة السعة ونسخ الحمولة ودفعها في الطابور الحلقي ضمن قسم حرج موحّد واحد.
-    ///
-    /// إذا كان الطابور ممتلئًا أو الخدمة مغلقة، لا تُستهلك الدالة `writer` ولا تُحتجز أي خانة
-    /// خارج القفل، ما يمنع تجويع المنتجين ويلغي أي استئجار للخانات عبر `.await`.
+    /// حجز سعة واحدة من السقف `N` ذرّيًا دون قفل لضمان عدم استهلاك `writer` عند امتلاء الطابور.
+    fn try_reserve_capacity(&self) -> bool {
+        self.counters
+            .reserved_len
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                if current < N { Some(current + 1) } else { None }
+            })
+            .is_ok()
+    }
+
+    /// إدراج من ثلاث مراحل منفصلة:
+    /// 1. حجز سعة ذرّي + سحب `SlotIndex` تحت قفل قصير لقائمة الخانات الحرة.
+    /// 2. نسخ الحمولة داخل الشريحة المتصلة خارج قفل قائمة الخانات وقفل الطابور تحت حارس ذعر.
+    /// 3. نشر `SlotIndex` (4 بايتات) في `RingQueue<SlotIndex, N>` تحت قفل قصير للطابور.
     fn try_enqueue_with<F>(&self, writer: &mut Option<F>) -> Result<(), ServiceError>
     where
         F: FnOnce(&mut FrameSlot),
     {
-        struct SlotReturnGuard<'a> {
-            slot: Option<SlotHandle>,
-            free_slots: &'a mut Vec<SlotHandle>,
-        }
-
-        impl Drop for SlotReturnGuard<'_> {
-            fn drop(&mut self) {
-                if let Some(slot) = self.slot.take() {
-                    self.free_slots.push(slot);
-                }
-            }
-        }
-
-        let mut state = self.lock_state();
         self.check_open()?;
-        if state.queue.is_full() {
+        if !self.try_reserve_capacity() {
             return Err(ServiceError::BackpressureFull);
         }
-        let Some(slot) = state.free_slots.pop() else {
-            return Err(ServiceError::BackpressureFull);
+
+        let mut guard = EnqueueSlotGuard {
+            shared: self,
+            slot: None,
+            reserved: true,
         };
 
-        let mut guard = SlotReturnGuard {
-            slot: Some(slot),
-            free_slots: &mut state.free_slots,
+        let Some(slot) = self.pool.try_acquire() else {
+            return Err(ServiceError::BackpressureFull);
         };
+        guard.slot = Some(slot);
+
+        // نسخ الحمولة خارج قفل قائمة الخانات وقفل الطابور؛ إذا وقع ذعر يعيد `guard` الخانة تلقائيًا.
         if let (Some(slot_ref), Some(fill)) = (guard.slot.as_mut(), writer.take()) {
-            fill(slot_ref.as_mut());
+            self.pool.write_slot(slot_ref, fill);
         }
+
         let Some(filled_slot) = guard.slot.take() else {
             return Err(ServiceError::BackpressureFull);
         };
-        drop(guard);
 
-        match state.queue.try_push(filled_slot) {
+        let mut queue = self.lock_queue();
+        if let Err(err) = self.check_open() {
+            guard.slot = Some(filled_slot);
+            return Err(err);
+        }
+
+        match queue.try_push(filled_slot) {
             Ok(()) => {
+                guard.reserved = false;
                 self.counters.queued_len.fetch_add(1, Ordering::Release);
                 self.counters
                     .frames_accepted
                     .fetch_add(1, Ordering::Relaxed);
-                drop(state);
+                drop(queue);
                 self.item_available.notify_one();
                 Ok(())
             }
             Err(returned_slot) => {
-                state.free_slots.push(returned_slot);
+                guard.slot = Some(returned_slot);
                 Err(ServiceError::BackpressureFull)
             }
         }
@@ -255,8 +254,8 @@ pub struct ServiceHandle<const N: usize> {
 }
 
 impl<const N: usize> ServiceHandle<N> {
-    /// فك ترميز إطار ثنائي خام، ثم حجز خانة مضمونة السعة ونسخ الحمولة وإدراج مقبضها
-    /// ضمن قفل حالة موحّد واحد وفق سياسة الضغط العكسي دون استئجار خانات عبر `.await`.
+    /// فك ترميز إطار ثنائي خام، ثم حجز `SlotIndex` ونسخ الحمولة خارج أقفال الطابور والقائمة
+    /// ثم نشر الفهرس في `RingQueue<SlotIndex, N>` وفق سياسة الضغط العكسي دون استئجار خانات عبر `.await`.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
         self.shared.check_open()?;
 
@@ -303,8 +302,8 @@ impl<const N: usize> ServiceHandle<N> {
     {
         self.shared.check_open()?;
 
-        // مسار سريع خالٍ من القفل: تجنّب حيازة القفل أو نسخ الحمولة إذا كان الطابور ممتلئًا بوضوح.
-        if self.queued_len() >= N {
+        // مسار سريع خالٍ من القفل: تجنّب حيازة أي قفل أو نسخ الحمولة إذا كانت السعة ممتلئة بوضوح.
+        if self.shared.counters.reserved_len.load(Ordering::Acquire) >= N {
             self.shared
                 .counters
                 .frames_rejected_backpressure
@@ -338,14 +337,14 @@ impl<const N: usize> ServiceHandle<N> {
         let mut writer = Some(write_slot);
 
         loop {
-            // تسجيل إشعار الانتظار قبل الفحص والقفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
-            let notified = self.shared.space_available.notified();
+            // تسجيل إشعار الانتظار قبل الفحص لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
+            let notified = self.shared.pool.space_available().notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
             self.shared.check_open()?;
 
-            // محاولة الإدراج الذرّي تحت القفل الموحّد: لا يُحتفظ بأي FrameLease أو SlotHandle عبر `.await`.
+            // لا يُحتفظ بأي MutexGuard أو SlotIndex أو FrameLease عبر `.await`.
             match self.shared.try_enqueue_with(&mut writer) {
                 Ok(()) => return Ok(()),
                 Err(ServiceError::BackpressureFull) => {}
@@ -381,7 +380,7 @@ pub struct CapstoneService<const N: usize> {
 }
 
 impl<const N: usize> CapstoneService<N> {
-    /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler` وحوض خانات مخصَّص مسبقًا على الكومة.
+    /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler` وحوض خانات بشريحة متصلة واحدة على الكومة.
     ///
     /// تفرض السعة `N > 0` وقت الترجمة عبر `const { assert!(N > 0, ...) }`
     /// لمنع إنشاء خدمة بطابور صفري يرفض أو يعلّق جميع الطلبات:
@@ -402,13 +401,13 @@ impl<const N: usize> CapstoneService<N> {
             assert!(N > 0, "CapstoneService capacity N must be greater than 0");
         }
 
-        // N خانة للطابور الحلقي + خانة واحدة للإطار الجاري تنفيذه داخل مهمة العامل تحت قفل موحّد.
+        // N خانة للطابور الحلقي + خانة واحدة للإطار الجاري تنفيذه داخل مهمة العامل في شريحة متصلة واحدة.
         let shared = Arc::new(SharedState {
             lifecycle: AtomicU8::new(LIFECYCLE_RUNNING),
             counters: ServiceCounters::default(),
-            state: Mutex::new(ServiceQueueState::new(N + 1)),
+            pool: SlotPool::new(N + 1),
+            queue: Mutex::new(RingQueue::new()),
             item_available: Notify::new(),
-            space_available: Notify::new(),
             config,
         });
 
@@ -424,11 +423,15 @@ impl<const N: usize> CapstoneService<N> {
                 notified.as_mut().enable();
 
                 let next_slot = {
-                    let mut state = worker_shared.lock_state();
-                    if let Some(slot) = state.queue.try_pop() {
+                    let mut queue = worker_shared.lock_queue();
+                    if let Some(slot) = queue.try_pop() {
                         worker_shared
                             .counters
                             .queued_len
+                            .fetch_sub(1, Ordering::Release);
+                        worker_shared
+                            .counters
+                            .reserved_len
                             .fetch_sub(1, Ordering::Release);
                         Some(slot)
                     } else if worker_shared.is_closed() {
@@ -440,11 +443,9 @@ impl<const N: usize> CapstoneService<N> {
                 };
 
                 if let Some(slot) = next_slot {
-                    // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج مقبض الخانة من الطابور.
-                    worker_shared.space_available.notify_one();
-                    let releaser: Arc<dyn SlotReleaser> =
-                        Arc::clone(&worker_shared) as Arc<dyn SlotReleaser>;
-                    let lease = FrameLease::from_parts(slot, releaser);
+                    // إيقاظ منتِج ينتظر توفر سعة فور إخراج `SlotIndex` من الطابور.
+                    worker_shared.pool.notify_space_available();
+                    let lease = worker_shared.pool.materialize_lease(slot);
                     handler(lease).await;
                     worker_shared
                         .counters
@@ -473,7 +474,7 @@ impl<const N: usize> CapstoneService<N> {
     pub async fn shutdown(mut self) -> Result<ServiceReport, ServiceError> {
         self.shared.mark_closing();
         self.shared.item_available.notify_waiters();
-        self.shared.space_available.notify_waiters();
+        self.shared.pool.notify_space_waiters();
 
         let result = match self.worker.as_mut() {
             Some(worker) => worker.await.map_err(|_| ServiceError::WorkerExited),
@@ -488,7 +489,7 @@ impl<const N: usize> Drop for CapstoneService<N> {
     fn drop(&mut self) {
         self.shared.mark_closing();
         self.shared.item_available.notify_waiters();
-        self.shared.space_available.notify_waiters();
+        self.shared.pool.notify_space_waiters();
 
         if let Some(worker) = self.worker.take() {
             worker.abort();

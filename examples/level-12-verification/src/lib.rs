@@ -14,7 +14,7 @@
 //! - **نظام التخرج المتكامل (الدرس 12.5 — `capstone_system`):**
 //!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بـ `Fletcher-16` مؤجّل الطيّ بصفر `panic!`
 //!   - [`queue`]: طابور حلقي محدود السعة `RingQueue<T, N>` بثوابت رياضية مثبتة
-//!   - [`service`]: خدمة `Tokio` بقفل حالة موحّد لحوض الخانات والطابور الحلقي (`FrameLease` بـ RAII) وانتظار خالٍ من استئجار الخانات عبر `.await`
+//!   - [`service`]: خدمة `Tokio` بحوض شريحة كومة متصلة (`SlabStorage` + `SlotIndex`) ونسخ حمولة خارج أقفال الطابور والقائمة ومقبض `FrameLease` ملموس بـ RAII وانتظار خالٍ من الاستئجار عبر `.await`
 //!   - [`fuzz`]: محرك Fuzzing حتمي صفري التخصيص داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
 
 #![forbid(unsafe_code)]
