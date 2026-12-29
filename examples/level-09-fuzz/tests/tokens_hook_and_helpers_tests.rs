@@ -52,8 +52,8 @@ fn hs256_and_decode_borrowed_claims_hooks_cover_accept_reject_and_prehook_failur
     let hs256_key = tokens::Hs256Key::new([0x5Au8; 32]);
     let wrong_hs256_key = tokens::Hs256Key::new([0x99u8; 32]);
 
-    let tok = tokens::sign_jws_hs256_with_typ(&hs256_key, "k-2026-01", Some("at+jwt"), &claims)
-        .expect("valid sign_jws_hs256_with_typ must succeed");
+    let tok = tokens::sign_jwt_hs256(&hs256_key, Some("k-2026-01"), Some("at+jwt"), &claims)
+        .expect("valid sign_jwt_hs256 must succeed");
     let parts = token_primitives::split_jwt_parts(
         tok.as_str(),
         token_primitives::SignatureRequirement::Required,
@@ -229,53 +229,45 @@ fn fuzz_jwt_claims_hooks_runs_accept_and_reject_modes() {
 }
 
 #[test]
-fn validated_jwt_header_validate_and_sign_jws_hs256_with_typ_edges() {
+fn validated_jwt_header_validate_and_sign_jwt_hs256_edges() {
     let policy = sample_policy();
     let claims = sample_claims();
     let key = tokens::Hs256Key::new([0x21u8; 32]);
 
-    // sign_jws_hs256_with_typ rejects unsafe kid and invalid typ
+    // sign_jwt_hs256 rejects unsafe kid and invalid typ
     assert_eq!(
-        tokens::sign_jws_hs256_with_typ(&key, "../bad", Some("at+jwt"), &claims).unwrap_err(),
-        tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)
+        tokens::sign_jwt_hs256(&key, Some("../bad"), Some("at+jwt"), &claims).unwrap_err(),
+        tokens::JwtError::UnsafeKid
     );
     assert!(matches!(
-        tokens::sign_jws_hs256_with_typ(&key, "k-2026-01", Some("bad/typ/extra"), &claims),
-        Err(tokens::TokenError::Jwt(
-            tokens::JwtError::InvalidTokenType { .. }
-        ))
+        tokens::sign_jwt_hs256(&key, Some("k-2026-01"), Some("bad/typ/extra"), &claims),
+        Err(tokens::JwtError::InvalidTokenType { .. })
     ));
 
     // Valid signing with typ = Some("at+jwt") and typ = None
-    let at_tok = tokens::sign_jws_hs256_with_typ(&key, "k-2026-01", Some("at+jwt"), &claims)
+    let at_tok = tokens::sign_jwt_hs256(&key, Some("k-2026-01"), Some("at+jwt"), &claims)
         .expect("at+jwt token signs");
-    let parts = token_primitives::split_jwt_parts(
-        at_tok.as_str(),
-        token_primitives::SignatureRequirement::Required,
-    )
-    .expect("splits");
+    let parts = tokens::split_jwt_parts(at_tok.as_str(), tokens::SignatureRequirement::Required)
+        .expect("splits");
 
-    let validated =
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["HS256"], &policy)
-            .expect("HS256 header validates");
+    let validated = tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["HS256"], &policy)
+        .expect("HS256 header validates");
     assert_eq!(validated.alg(), "HS256");
     assert_eq!(validated.typ(), Some("at+jwt"));
     assert_eq!(validated.kid(), Some("k-2026-01"));
 
     // Empty or mismatched allowlist fails closed
-    assert!(
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &[], &policy).is_err()
-    );
+    assert!(tokens::ValidatedJwtHeader::validate(parts.header_b64(), &[], &policy).is_err());
     assert!(matches!(
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], &policy),
-        Err(token_primitives::JwtError::DisallowedAlgorithm(_))
+        tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], &policy),
+        Err(tokens::JwtError::DisallowedAlgorithm(_))
     ));
 
-    let no_typ_tok = tokens::sign_jws_hs256_with_typ(&key, "k-2026-01", None, &claims)
+    let no_typ_tok = tokens::sign_jwt_hs256(&key, Some("k-2026-01"), None, &claims)
         .expect("typ=None token signs");
     let no_typ_policy = policy.try_with_expected_typ(None).unwrap();
     assert_eq!(
-        tokens::verify_jws_hs256_with_typ(no_typ_tok.as_str(), &key, &no_typ_policy, None)
+        tokens::verify_jwt_hs256(no_typ_tok.as_str(), &key, &no_typ_policy)
             .expect("typ=None token verifies"),
         claims
     );
@@ -394,7 +386,7 @@ fn sign_jwt_hs256_with_unvalidated_header_forged_headers_fail_strict_verificatio
             token_primitives::sign_jwt_hs256_with_unvalidated_header(&key, hdr, &claims)
                 .expect("forged header signing must succeed without panic");
         assert!(
-            tokens::verify_jws_hs256(forged_tok.as_str(), &key, &policy).is_err(),
+            tokens::verify_jwt_hs256(forged_tok.as_str(), &key, &policy).is_err(),
             "forged header {hdr:?} must fail strict verification"
         );
     }
@@ -405,4 +397,71 @@ fn sign_jwt_hs256_with_unvalidated_header_forged_headers_fail_strict_verificatio
         seed[39] = variant;
         level_09_fuzz::fuzz_tokens(&seed);
     }
+}
+
+#[test]
+fn canonical_level09_tokens_paseto_v4_public_and_eddsa_sign_verify_roundtrips() {
+    use ed25519_dalek::SigningKey;
+
+    let paseto_sk = SigningKey::from_bytes(&[0x3Cu8; 32]);
+    let paseto_vk =
+        tokens::CanonicalEd25519Key::try_from_verifying_key(paseto_sk.verifying_key()).unwrap();
+    let message = br#"{"sub":"user-42","role":"auditor"}"#;
+    let footer = br#"{"kid":"k4.pid.2026-01"}"#;
+    let implicit = b"tenant=acme;env=prod";
+
+    let paseto_tok = tokens::sign_paseto_v4_public(&paseto_sk, message, footer, implicit).unwrap();
+    let mut tok_buf = [0u8; 512];
+    let into_tok =
+        tokens::sign_paseto_v4_public_into(&paseto_sk, message, footer, implicit, &mut tok_buf)
+            .unwrap();
+    assert_eq!(into_tok.expose_secret(), paseto_tok.as_str());
+    let (v_msg, v_ftr) =
+        tokens::verify_paseto_v4_public(&paseto_vk, paseto_tok.as_str(), implicit).unwrap();
+    assert_eq!(v_msg, message);
+    assert_eq!(v_ftr, footer);
+
+    let jwt_sk = SigningKey::from_bytes(&[0x51u8; 32]);
+    let jwt_vk =
+        tokens::CanonicalEd25519Key::try_from_verifying_key(jwt_sk.verifying_key()).unwrap();
+    let claims = tokens::JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: tokens::JwtAudience::from("billing-api"),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+        jti: None,
+    };
+    let base_policy = tokens::JwtValidationPolicy::try_strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        30,
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+    let tok = tokens::sign_jwt_eddsa(&jwt_sk, &claims).unwrap();
+    assert_eq!(
+        tokens::verify_jwt_eddsa(tok.as_str(), &jwt_vk, &base_policy),
+        Ok(claims.clone())
+    );
+    let kid_tok = tokens::sign_jwt_eddsa_with_kid(&jwt_sk, "ed-2026-01", &claims).unwrap();
+    let pinned_policy = base_policy.try_with_pinned_kid("ed-2026-01").unwrap();
+    assert_eq!(
+        tokens::verify_jwt_eddsa(kid_tok.as_str(), &jwt_vk, &pinned_policy),
+        Ok(claims.clone())
+    );
+    let safe_hdr = tokens::SafeJwtHeader::eddsa()
+        .with_kid("ed-2026-01")
+        .unwrap()
+        .with_typ("at+jwt")
+        .unwrap();
+    let at_tok = tokens::sign_jwt_eddsa_with_header(&jwt_sk, &safe_hdr, &claims).unwrap();
+    let at_policy = pinned_policy.try_with_expected_typ(Some("at+jwt")).unwrap();
+    assert_eq!(
+        tokens::verify_jwt_eddsa(at_tok.as_str(), &jwt_vk, &at_policy),
+        Ok(claims)
+    );
 }

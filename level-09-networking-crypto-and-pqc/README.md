@@ -68,7 +68,7 @@
 - مختبر التأطير الثنائي (`framing`)، `AES-256-GCM` و`subtle`/`zeroize` (`aead`)، اشتقاق `HKDF-SHA256` (`hkdf`)، `ML-KEM-768`/`ML-DSA-65` (`pqc`)، محلّل `ELF64` وآلة الشيفرة الوسيطة (`binary_vm`)، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
 - مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والمحلّلات المرجعية التفاضلية واختبارات التراجع الحتمية (`framing`، `aead`، `pqc`، `tokens`، `tokens_paseto_into`، `binary_vm` — مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
 - مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و `AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
-- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
+- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256` و`EdDSA`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local` و`PASETO v4.public`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --all-features

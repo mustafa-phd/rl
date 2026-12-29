@@ -86,13 +86,16 @@ pub(super) fn assert_jws_roundtrip(
     claims: &tokens::JwtClaims,
 ) {
     assert_eq!(
-        tokens::verify_jws_hs256(token, key, policy)
-            .expect("verify_jws_hs256 must accept signed token"),
+        tokens::verify_jwt_hs256(token, key, policy)
+            .expect("verify_jwt_hs256 must accept signed token"),
         *claims
     );
+    let typ_policy = policy
+        .try_with_expected_typ(expected_typ)
+        .expect("validated expected_typ must succeed");
     assert_eq!(
-        tokens::verify_jws_hs256_with_typ(token, key, policy, expected_typ)
-            .expect("verify_jws_hs256_with_typ must accept signed token"),
+        tokens::verify_jwt_hs256(token, key, &typ_policy)
+            .expect("verify_jwt_hs256 with expected_typ must accept signed token"),
         *claims
     );
 }
@@ -204,7 +207,6 @@ fn populate_fuzzed_jws_header_fields(
 type FuzzedJwsHeaderAndPolicy<'a> = (
     FuzzedJwsHeaderPresence,
     tokens::JwtValidationPolicy<'a>,
-    Option<&'static str>,
     bool,
 );
 
@@ -212,7 +214,7 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     u: &mut Unstructured<'_>,
     policy: &tokens::JwtValidationPolicy<'a>,
     scratch: &mut TokenFuzzScratch,
-) -> Option<Result<FuzzedJwsHeaderAndPolicy<'a>, tokens::TokenError>> {
+) -> Option<Result<FuzzedJwsHeaderAndPolicy<'a>, tokens::JwtError>> {
     let [
         alg_sel,
         kid_sel,
@@ -271,12 +273,12 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         max_token_age_secs,
     ) {
         Ok(p) => p,
-        Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+        Err(err) => return Some(Err(err)),
     };
     if pin_kid {
         fuzzed_policy = match fuzzed_policy.try_with_pinned_kid(PINNED_KID) {
             Ok(p) => p,
-            Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+            Err(err) => return Some(Err(err)),
         };
     }
     if allow_jku_hosts {
@@ -286,15 +288,10 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         fuzzed_policy = match fuzzed_policy.try_with_separate_leeways(leeway_secs, iat_leeway_secs)
         {
             Ok(p) => p,
-            Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+            Err(err) => return Some(Err(err)),
         };
     }
-    Some(Ok((
-        presence,
-        fuzzed_policy,
-        expected_typ,
-        use_structured_claims,
-    )))
+    Some(Ok((presence, fuzzed_policy, use_structured_claims)))
 }
 
 pub(super) fn fuzz_structured_jws(
@@ -302,12 +299,12 @@ pub(super) fn fuzz_structured_jws(
     jws_key: &tokens::Hs256Key,
     policy: &tokens::JwtValidationPolicy<'_>,
     scratch: &mut TokenFuzzScratch,
-) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
+) -> Option<Result<tokens::JwtClaims, tokens::JwtError>> {
     // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
     // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
     // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs الإلزامي و try_with_separate_leeways).
     let mut u = Unstructured::new(data);
-    let (presence, fuzzed_policy, expected_typ, use_structured_claims) =
+    let (presence, fuzzed_policy, use_structured_claims) =
         match build_fuzzed_jws_header_and_policy(&mut u, policy, scratch)? {
             Ok(built) => built,
             Err(err) => return Some(Err(err)),
@@ -315,12 +312,7 @@ pub(super) fn fuzz_structured_jws(
     populate_fuzzed_jws_claims(&mut u, &fuzzed_policy, use_structured_claims, scratch);
     sign_fuzzed_jws_into_scratch(jws_key, presence, scratch)?;
 
-    let outcome = tokens::verify_jws_hs256_with_typ(
-        &scratch.signed_token,
-        jws_key,
-        &fuzzed_policy,
-        expected_typ,
-    );
+    let outcome = tokens::verify_jwt_hs256(&scratch.signed_token, jws_key, &fuzzed_policy);
     if let Ok(claims) = &outcome {
         assert!(fuzzed_policy.exp_nbf_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
         assert!(fuzzed_policy.iat_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);

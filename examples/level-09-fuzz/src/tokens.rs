@@ -1,24 +1,60 @@
 //! أهداف الاختبار العشوائي لأمن الرموز (`JWS HS256`، `PASETO v4.local`، `PKCE S256`، و`PAE`).
 
-use crate::take_bounded_string;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 use std::sync::OnceLock;
 
+mod claims_hooks;
 mod jws_paseto;
+mod paseto_public;
 mod primitives_fuzz;
 #[path = "tokens_scratch.rs"]
 mod scratch;
 mod signing_and_encoding;
 
+pub use claims_hooks::fuzz_jwt_claims_hooks;
+use claims_hooks::{
+    fuzz_claims_hooks_and_header_validate_surface, fuzz_jwt_claims_hooks_with_scratch,
+};
 use jws_paseto::{
     PINNED_KID, assert_verified_jwt_claims, fuzz_pae_and_revocation, fuzz_structured_jws,
     fuzz_structured_paseto,
 };
-use primitives_fuzz::{TokenFuzzInputs, fuzz_token_primitives_extended};
-pub use scratch::fuzz_paseto_v4_public;
+pub use paseto_public::fuzz_paseto_v4_public;
+use primitives_fuzz::fuzz_token_primitives_extended;
 use scratch::{TOKEN_FUZZ_SCRATCH, TokenFuzzScratch, encode_base64url_into_buf, utf8_lossy_into};
 use signing_and_encoding::{fuzz_encoding_and_safe_header, fuzz_jws_signing_roundtrip};
+
+/// مؤشرات تغطية المسارات الفرعية المقيَّدة بالطول داخل [`fuzz_tokens`].
+///
+/// تُعيد [`fuzz_tokens_with_coverage`] هذه البنية للتحقق الحتمي في اختبارات
+/// ميزانية التخصيص من أن كل مسار فرعي مقيَّد بالطول (`>= 36` و `>= 40` بايت)
+/// قد نُفِّذ فعليًا أثناء القياس.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TokenFuzzBranchCoverage {
+    /// نُفِّذ المسار الفرعي لبناء وتحقّق `SafeJwtHeader` (`data.len() >= 36`).
+    pub encoding_safe_header_ran: bool,
+    /// نُفِّذ المسار الفرعي لخطافات المطالبات المستعارة (`data.len() >= 36`).
+    pub claims_hooks_ran: bool,
+    /// نُفِّذ المسار الفرعي لرحلات ذهاب وإياب بدائيات `token_primitives` (`data.len() >= 36`).
+    pub primitives_roundtrips_ran: bool,
+    /// نُفِّذ المسار الفرعي لرحلات ذهاب وإياب `EdDSA JWT` (`data.len() >= 36`).
+    pub eddsa_roundtrips_ran: bool,
+    /// نُفِّذ المسار الفرعي لتوقيع `JWS HS256` والترويسات المزوَّرة (`data.len() >= 40`).
+    pub jws_signing_roundtrip_ran: bool,
+}
+
+impl TokenFuzzBranchCoverage {
+    /// يعيد `true` إذا نُفِّذت جميع المسارات الفرعية الخمسة المقيَّدة بالطول.
+    #[must_use]
+    pub const fn all_gated_branches_ran(&self) -> bool {
+        self.encoding_safe_header_ran
+            && self.claims_hooks_ran
+            && self.primitives_roundtrips_ran
+            && self.eddsa_roundtrips_ran
+            && self.jws_signing_roundtrip_ran
+    }
+}
 
 static ALLOWED_HOSTS: OnceLock<
     [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4],
@@ -40,31 +76,24 @@ fn allowed_hosts()
     })
 }
 
-fn take_str(u: &mut Unstructured<'_>, max_len: usize) -> String {
-    take_bounded_string(u, max_len).unwrap_or_default()
-}
-
 fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
     let top = candidate[31] & 0x7F;
     let canonical_y =
         top < 0x7F || candidate[1..31].iter().any(|&b| b != 0xFF) || candidate[0] < 0xED;
-    match token_primitives::CanonicalEd25519Key::try_from_bytes(candidate) {
+    match tokens::CanonicalEd25519Key::try_from_bytes(candidate) {
         Ok(key) => {
             assert!(canonical_y);
             assert_eq!(key.as_bytes(), candidate);
             assert!(!key.verifying_key().is_weak());
             assert_eq!(
-                token_primitives::CanonicalEd25519Key::try_from_verifying_key(*key.verifying_key()),
+                tokens::CanonicalEd25519Key::try_from_verifying_key(*key.verifying_key()),
                 Ok(key)
             );
         }
-        Err(token_primitives::Ed25519KeyError::NonCanonicalEncoding) => {
+        Err(tokens::Ed25519KeyError::NonCanonicalEncoding) => {
             assert!(!canonical_y);
         }
-        Err(
-            token_primitives::Ed25519KeyError::InvalidCurvePoint
-            | token_primitives::Ed25519KeyError::WeakKey,
-        ) => {
+        Err(tokens::Ed25519KeyError::InvalidCurvePoint | tokens::Ed25519KeyError::WeakKey) => {
             assert!(canonical_y);
         }
         Err(other) => {
@@ -85,25 +114,25 @@ fn fuzz_canonical_ed25519_key(data: &[u8]) {
         0 => {
             k[0] = 0xED;
             k[31] = 0x7F;
-            token_primitives::Ed25519KeyError::NonCanonicalEncoding
+            tokens::Ed25519KeyError::NonCanonicalEncoding
         }
         1 => {
             k[0] = 0xED;
-            token_primitives::Ed25519KeyError::NonCanonicalEncoding
+            tokens::Ed25519KeyError::NonCanonicalEncoding
         }
-        2 => token_primitives::Ed25519KeyError::NonCanonicalEncoding,
+        2 => tokens::Ed25519KeyError::NonCanonicalEncoding,
         3 => {
             k = [0u8; 32];
             k[0] = 1;
-            token_primitives::Ed25519KeyError::WeakKey
+            tokens::Ed25519KeyError::WeakKey
         }
         _ => {
             k = [0u8; 32];
-            token_primitives::Ed25519KeyError::WeakKey
+            tokens::Ed25519KeyError::WeakKey
         }
     };
     assert_eq!(
-        token_primitives::CanonicalEd25519Key::try_from_bytes(&k),
+        tokens::CanonicalEd25519Key::try_from_bytes(&k),
         Err(expected_err)
     );
 }
@@ -114,42 +143,42 @@ pub fn fuzz_tokens(data: &[u8]) {
     let _ = fuzz_tokens_with_outcomes(data);
 }
 
-pub(crate) fn fuzz_tokens_with_outcomes(
-    data: &[u8],
-) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
+/// يُنفِّذ [`fuzz_tokens`] ويعيد مؤشرات تغطية المسارات الفرعية المقيَّدة بالطول.
+#[must_use]
+pub fn fuzz_tokens_with_coverage(data: &[u8]) -> TokenFuzzBranchCoverage {
     TOKEN_FUZZ_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
-        fuzz_tokens_with_scratch(data, &mut scratch)
+        fuzz_tokens_with_scratch(data, &mut scratch).1
     })
 }
 
-fn fuzz_tokens_with_scratch(
+pub(crate) fn fuzz_tokens_with_outcomes(
     data: &[u8],
-    scratch: &mut TokenFuzzScratch,
-) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
-    let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
-    let policy = tokens::JwtValidationPolicy::try_strict(
-        "https://auth.example.internal",
-        "billing-api",
-        None,
-        1_750_000_100,
-        30,
-        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    )
-    .expect("fixed fuzz policy must be valid")
-    .try_with_pinned_kid(PINNED_KID)
-    .expect("fixed pinned kid must be valid");
-    let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
+) -> Option<Result<tokens::JwtClaims, tokens::JwtError>> {
+    TOKEN_FUZZ_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        fuzz_tokens_with_scratch(data, &mut scratch).0
+    })
+}
 
-    utf8_lossy_into(data, &mut scratch.text);
-    let text = scratch.text.as_str();
-
-    if let Ok(claims) = tokens::verify_jws_hs256_with_typ(text, &jws_key, &policy, None) {
-        assert_verified_jwt_claims(&claims, &policy);
+#[allow(clippy::too_many_arguments)]
+fn fuzz_raw_token_surface(
+    data: &[u8],
+    text: &str,
+    raw_b64: &str,
+    jws_key: &tokens::Hs256Key,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    at_jwt_policy: &tokens::JwtValidationPolicy<'_>,
+    paseto_key: &tokens::PasetoLocalKey,
+    allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+    empty_allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+) {
+    if let Ok(claims) = tokens::verify_jwt_hs256(text, jws_key, policy) {
+        assert_verified_jwt_claims(&claims, policy);
     }
-    let _ = tokens::verify_jws_hs256_with_typ(text, &jws_key, &policy, Some("at+jwt"));
-    let _ = tokens::open_paseto_v4_local(&paseto_key, text, b"");
-    let _ = tokens::open_paseto_v4_local(&paseto_key, text, data);
+    let _ = tokens::verify_jwt_hs256(text, jws_key, at_jwt_policy);
+    let _ = tokens::open_paseto_v4_local(paseto_key, text, b"");
+    let _ = tokens::open_paseto_v4_local(paseto_key, text, data);
 
     if let Ok(matched) = tokens::verify_pkce_s256(text, text) {
         assert!(
@@ -208,23 +237,16 @@ fn fuzz_tokens_with_scratch(
         assert!(!text.contains(".."));
     }
 
-    let allowlist_policy =
-        token_primitives::JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], Some("at+jwt"))
-            .with_allowed_jku_hosts(allowed_hosts);
-    let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
-
-    let raw_b64 = encode_base64url_into_buf(data, &mut scratch.raw_b64);
-    let first_part =
-        token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::AllowEmpty)
-            .ok()
-            .map(|parts| parts.header_b64());
+    let first_part = tokens::split_jwt_parts(text, tokens::SignatureRequirement::AllowEmpty)
+        .ok()
+        .map(|parts| parts.header_b64());
     for candidate in [Some(text), Some(raw_b64), first_part]
         .into_iter()
         .flatten()
     {
         if let Ok(hdr) = token_primitives::decode_jwt_header(candidate) {
-            assert!(token_primitives::validate_jwt_header(&hdr, &empty_allowlist_policy).is_err());
-            if token_primitives::validate_jwt_header(&hdr, &allowlist_policy).is_ok() {
+            assert!(token_primitives::validate_jwt_header(&hdr, empty_allowlist_policy).is_err());
+            if token_primitives::validate_jwt_header(&hdr, allowlist_policy).is_ok() {
                 assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
                 assert!(!hdr.alg.is_empty());
                 assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
@@ -236,321 +258,83 @@ fn fuzz_tokens_with_scratch(
         }
     }
 
-    fuzz_encoding_and_safe_header(data, text);
     fuzz_claims_hooks_and_header_validate_surface(
         text,
         (data.len() >= 36).then_some(raw_b64),
         first_part,
-        &jws_key,
-        &policy,
-    );
-    if data.len() >= 36 {
-        fuzz_jwt_claims_hooks(data);
-    }
-    fuzz_token_primitives_extended(
-        TokenFuzzInputs {
-            data,
-            text,
-            raw_b64,
-            first_part,
-        },
-        &jws_key,
-        &policy,
-        &allowlist_policy,
-        &mut scratch.tampered_eddsa,
-    );
-    let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
-    fuzz_structured_paseto(data, &paseto_key, scratch);
-    crate::tokens_paseto_into::fuzz_paseto_into_stack_path(data, &paseto_key);
-    fuzz_pae_and_revocation(data);
-    fuzz_jws_signing_roundtrip(data, &policy);
-    structured_jws_outcome
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum HookFuzzError {
-    Jwt(token_primitives::JwtError),
-    Revoked,
-}
-
-impl From<token_primitives::JwtError> for HookFuzzError {
-    fn from(err: token_primitives::JwtError) -> Self {
-        Self::Jwt(err)
-    }
-}
-
-/// تمرير صفري التخصيص على المدخلات الخام لـ `ValidatedJwtHeader::validate` وخطافات المطالبات المستعارة.
-fn fuzz_claims_hooks_and_header_validate_surface(
-    text: &str,
-    raw_b64: Option<&str>,
-    first_part: Option<&str>,
-    jws_key: &tokens::Hs256Key,
-    policy: &tokens::JwtValidationPolicy<'_>,
-) {
-    for candidate in [Some(text), raw_b64, first_part].into_iter().flatten() {
-        assert!(token_primitives::ValidatedJwtHeader::validate(candidate, &[], policy).is_err());
-        if let Ok(hdr) =
-            token_primitives::ValidatedJwtHeader::validate(candidate, &["HS256", "EdDSA"], policy)
-        {
-            assert!(matches!(hdr.alg(), "HS256" | "EdDSA"));
-            assert_eq!(hdr.header_b64(), candidate);
-        }
-    }
-    for claims_candidate in [Some(text), raw_b64].into_iter().flatten() {
-        let mut saw = false;
-        let ok: Result<tokens::JwtClaims, HookFuzzError> =
-            token_primitives::decode_and_validate_jwt_claims_with_hook(
-                claims_candidate,
-                policy,
-                |c| {
-                    saw = true;
-                    assert_eq!(c.iss(), policy.expected_iss());
-                    Ok(())
-                },
-            );
-        if let Ok(claims) = ok {
-            assert!(saw);
-            assert_verified_jwt_claims(&claims, policy);
-            let rej: Result<tokens::JwtClaims, HookFuzzError> =
-                token_primitives::decode_and_validate_jwt_claims_with_hook(
-                    claims_candidate,
-                    policy,
-                    |_| Err(HookFuzzError::Revoked),
-                );
-            assert_eq!(rej, Err(HookFuzzError::Revoked));
-        }
-    }
-    let hs_ok: Result<tokens::JwtClaims, HookFuzzError> =
-        token_primitives::verify_jwt_hs256_with_claims_hook(text, jws_key, policy, |_| Ok(()));
-    if let Ok(claims) = hs_ok {
-        assert_verified_jwt_claims(&claims, policy);
-    }
-    let surface_key = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
-        ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key(),
-    )
-    .expect("fixed Ed25519 test key is canonical");
-    if let Ok(parts) =
-        token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::Required)
-        && let Ok(hdr) =
-            token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy)
-        && let Ok(claims) = token_primitives::verify_eddsa_signature_and_claims_with_hook::<
-            HookFuzzError,
-            _,
-        >(parts, hdr, &surface_key, policy, |_| Ok(()))
-    {
-        assert_verified_jwt_claims(&claims, policy);
-    }
-}
-
-fn fuzz_hs256_claims_hook_roundtrip(
-    key_bytes: [u8; 32],
-    expected_typ: Option<&str>,
-    claims: &tokens::JwtClaims,
-    policy: &tokens::JwtValidationPolicy<'_>,
-    reject_jti: bool,
-) {
-    let hs256_key = tokens::Hs256Key::new(key_bytes);
-    let tok = tokens::sign_jws_hs256_with_typ(&hs256_key, PINNED_KID, expected_typ, claims)
-        .expect("valid HS256 token must sign");
-    let parts = token_primitives::split_jwt_parts(
-        tok.as_str(),
-        token_primitives::SignatureRequirement::Required,
-    )
-    .expect("signed HS256 token must split");
-    let hdr =
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["HS256"], policy)
-            .expect("HS256 header must validate under HS256 allowlist");
-    assert_eq!(hdr.alg(), "HS256");
-    assert_eq!(hdr.kid(), Some(PINNED_KID));
-    assert!(matches!(
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy),
-        Err(token_primitives::JwtError::DisallowedAlgorithm(_))
-    ));
-    let hook = |c: &token_primitives::JwtClaimsRef<'_>| {
-        assert_eq!(c.sub(), claims.sub);
-        assert_eq!(c.iss(), claims.iss);
-        assert_eq!(c.jti(), claims.jti.as_deref());
-        if reject_jti {
-            Err(HookFuzzError::Revoked)
-        } else {
-            Ok(())
-        }
-    };
-    let dec_res = token_primitives::decode_and_validate_jwt_claims_with_hook(
-        parts.claims_b64(),
+        jws_key,
         policy,
-        hook,
     );
-    let ver_res =
-        token_primitives::verify_jwt_hs256_with_claims_hook(tok.as_str(), &hs256_key, policy, hook);
-    if reject_jti {
-        assert_eq!(dec_res, Err(HookFuzzError::Revoked));
-        assert_eq!(ver_res, Err(HookFuzzError::Revoked));
-    } else {
-        assert_eq!(dec_res.as_ref(), Ok(claims));
-        assert_eq!(ver_res.as_ref(), Ok(claims));
-    }
-    let mut wrong_bytes = key_bytes;
-    wrong_bytes[0] ^= 0xFF;
-    let mut called = false;
-    let bad: Result<tokens::JwtClaims, HookFuzzError> =
-        token_primitives::verify_jwt_hs256_with_claims_hook(
-            tok.as_str(),
-            &tokens::Hs256Key::new(wrong_bytes),
-            policy,
-            |_| {
-                called = true;
-                Ok(())
-            },
-        );
-    assert_eq!(
-        bad,
-        Err(HookFuzzError::Jwt(
-            token_primitives::JwtError::InvalidSignature
-        ))
-    );
-    assert!(!called, "hook must never run on MAC failure");
 }
 
-fn fuzz_eddsa_claims_hook_roundtrip(
-    sk: &ed25519_dalek::SigningKey,
-    vk: &token_primitives::CanonicalEd25519Key,
-    wrong_vk: Option<&token_primitives::CanonicalEd25519Key>,
-    expected_typ: Option<&str>,
-    claims: &tokens::JwtClaims,
-    policy: &tokens::JwtValidationPolicy<'_>,
-    reject_jti: bool,
+fn fuzz_tokens_with_scratch(
+    data: &[u8],
+    scratch: &mut TokenFuzzScratch,
+) -> (
+    Option<Result<tokens::JwtClaims, tokens::JwtError>>,
+    TokenFuzzBranchCoverage,
 ) {
-    let mut safe_hdr = tokens::SafeJwtHeader::eddsa()
-        .with_kid(PINNED_KID)
-        .expect("pinned kid is valid");
-    if let Some(t) = expected_typ {
-        safe_hdr = safe_hdr.with_typ(t).expect("expected typ is valid");
-    }
-    let tok = token_primitives::sign_jwt_eddsa_with_header(sk, &safe_hdr, claims)
-        .expect("valid EdDSA token must sign");
-    let parts = token_primitives::split_jwt_parts(
-        tok.as_str(),
-        token_primitives::SignatureRequirement::Required,
-    )
-    .expect("signed EdDSA token must split");
-    let proof =
-        token_primitives::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy)
-            .expect("EdDSA header must validate");
-    let res: Result<tokens::JwtClaims, HookFuzzError> =
-        token_primitives::verify_eddsa_signature_and_claims_with_hook(
-            parts,
-            proof,
-            vk,
-            policy,
-            |c| {
-                assert_eq!(c.sub(), claims.sub);
-                assert_eq!(c.jti(), claims.jti.as_deref());
-                if reject_jti {
-                    Err(HookFuzzError::Revoked)
-                } else {
-                    Ok(())
-                }
-            },
-        );
-    if reject_jti {
-        assert_eq!(res, Err(HookFuzzError::Revoked));
-    } else {
-        assert_eq!(res.as_ref(), Ok(claims));
-    }
-    if let Some(wrong_vk) = wrong_vk {
-        let mut called = false;
-        let bad: Result<tokens::JwtClaims, HookFuzzError> =
-            token_primitives::verify_eddsa_signature_and_claims_with_hook(
-                parts,
-                proof,
-                wrong_vk,
-                policy,
-                |_| {
-                    called = true;
-                    Ok(())
-                },
-            );
-        assert_eq!(
-            bad,
-            Err(HookFuzzError::Jwt(
-                token_primitives::JwtError::InvalidSignature
-            ))
-        );
-        assert!(!called, "EdDSA hook must never run on signature failure");
-    }
-}
-
-/// هدف اختبار عشوائي مخصَّص لخطافات المطالبات المستعارة (`JwtClaimsRef`) و`ValidatedJwtHeader::validate`.
-pub fn fuzz_jwt_claims_hooks(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
-        return;
-    };
-    let Ok(reject_jti) = u.arbitrary::<bool>() else {
-        return;
-    };
-    let Ok(use_multi_aud) = u.arbitrary::<bool>() else {
-        return;
-    };
-    let Ok(typ_sel) = u.arbitrary::<u8>() else {
-        return;
-    };
-    let sub = take_str(&mut u, 32);
-    let jti_str = take_str(&mut u, 24);
-    let extra_aud = take_str(&mut u, 16);
-    let now = 1_750_000_100u64;
-    let expected_typ = match typ_sel % 3 {
-        0 => None,
-        1 => Some("JWT"),
-        _ => Some("at+jwt"),
-    };
+    let mut coverage = TokenFuzzBranchCoverage::default();
+    let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
     let policy = tokens::JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
-        expected_typ,
-        now,
+        None,
+        1_750_000_100,
         30,
         tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
     .expect("fixed fuzz policy must be valid")
     .try_with_pinned_kid(PINNED_KID)
     .expect("fixed pinned kid must be valid");
-    let aud = if use_multi_aud {
-        tokens::JwtAudience::Multiple(vec![extra_aud, policy.expected_aud().to_string()])
-    } else {
-        tokens::JwtAudience::Single(policy.expected_aud().to_string())
-    };
-    let claims = tokens::JwtClaims {
-        sub,
-        iss: policy.expected_iss().to_string(),
-        aud,
-        jti: Some(jti_str),
-        iat: Some(now - 10),
-        exp: now + 300,
-        nbf: Some(now - 5),
-    };
-    fuzz_hs256_claims_hook_roundtrip(key_bytes, expected_typ, &claims, &policy, reject_jti);
-    let sk = ed25519_dalek::SigningKey::from_bytes(&key_bytes);
-    if let Ok(vk) =
-        token_primitives::CanonicalEd25519Key::try_from_verifying_key(sk.verifying_key())
+    let at_jwt_policy = policy
+        .try_with_expected_typ(Some("at+jwt"))
+        .expect("fixed at+jwt policy must be valid");
+    let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
+
+    utf8_lossy_into(data, &mut scratch.text);
+    let allowlist_policy =
+        token_primitives::JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], Some("at+jwt"))
+            .with_allowed_jku_hosts(allowed_hosts());
+    let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
+    let _ = encode_base64url_into_buf(data, &mut scratch.raw_b64);
+
     {
-        let mut wrong_bytes = key_bytes;
-        wrong_bytes[0] ^= 0xFF;
-        let wrong_vk = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
-            ed25519_dalek::SigningKey::from_bytes(&wrong_bytes).verifying_key(),
-        )
-        .ok();
-        fuzz_eddsa_claims_hook_roundtrip(
-            &sk,
-            &vk,
-            wrong_vk.as_ref(),
-            expected_typ,
-            &claims,
+        let text = scratch.text.as_str();
+        let raw_b64 = std::str::from_utf8(&scratch.raw_b64)
+            .expect("base64url-encoded scratch buffer is valid UTF-8");
+        fuzz_raw_token_surface(
+            data,
+            text,
+            raw_b64,
+            &jws_key,
             &policy,
-            reject_jti,
+            &at_jwt_policy,
+            &paseto_key,
+            &allowlist_policy,
+            &empty_allowlist_policy,
         );
     }
+
+    fuzz_encoding_and_safe_header(data, scratch, &mut coverage);
+    if data.len() >= 36 {
+        coverage.claims_hooks_ran = true;
+        fuzz_jwt_claims_hooks_with_scratch(data, scratch);
+    }
+    fuzz_token_primitives_extended(
+        data,
+        &jws_key,
+        &policy,
+        &allowlist_policy,
+        scratch,
+        &mut coverage,
+    );
+    let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
+    fuzz_structured_paseto(data, &paseto_key, scratch);
+    crate::tokens_paseto_into::fuzz_paseto_into_stack_path(data, &paseto_key);
+    fuzz_pae_and_revocation(data);
+    fuzz_jws_signing_roundtrip(data, &policy, scratch, &mut coverage);
+    (structured_jws_outcome, coverage)
 }
 
 #[cfg(test)]

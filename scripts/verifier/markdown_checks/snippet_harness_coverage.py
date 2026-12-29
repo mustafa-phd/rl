@@ -45,12 +45,18 @@ MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
     "level-06": 0.45,
     "level-07": 0.09,
     "level-08": 0.30,
-    "level-09": 0.20,
+    "level-09": 0.40,
     "level-10": 0.10,
     "level-11": 0.35,
     "level-12": 0.28,
     "level-20": 0.15,
     "principal-judgment": 0.22,
+}
+
+# Opt-in minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
+# lesson file within a track (prevents single-lesson drift masked by high track averages).
+MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-09": 0.25,
 }
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
@@ -240,3 +246,27 @@ def verify_curriculum_snippet_harness_coverage(
                 f"block-level snippet coverage {covered_blocks}/{total_runnable} "
                 f"({actual_pct:.1f}%) is below required floor {min_pct:.1f}%"
             )
+
+        min_lesson_ratio = MIN_LESSON_BLOCK_COVERAGE_RATIO.get(track_key)
+        if min_lesson_ratio is not None:
+            for lf in lesson_files:
+                lesson_runnable = _count_runnable_rust_blocks(snapshot_read_text(lf))
+                if lesson_runnable == 0:
+                    continue
+                lesson_covered = len(
+                    {
+                        name
+                        for name, lesson_arg in spec_pairs
+                        if not name.endswith("_raw")
+                        and pathlib.PurePosixPath(lesson_arg).name == lf.name
+                    }
+                )
+                if (lesson_covered / lesson_runnable) < min_lesson_ratio:
+                    actual_pct = (lesson_covered / lesson_runnable) * 100.0
+                    min_pct = min_lesson_ratio * 100.0
+                    lesson_rel = snapshot_rel_posix(lf, repo_root)
+                    errors.append(
+                        f"{test_rel}:1: snippet-harness-coverage lint: lesson `{lesson_rel}` "
+                        f"block-level snippet coverage {lesson_covered}/{lesson_runnable} "
+                        f"({actual_pct:.1f}%) is below required per-lesson floor {min_pct:.1f}%"
+                    )

@@ -72,7 +72,7 @@ fn fuzz_tokens_structured_jws_kid_pinning() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&pinned_missing_kid_case),
-        Some(Err(tokens::TokenError::Jwt(tokens::JwtError::MissingKeyId)))
+        Some(Err(tokens::JwtError::MissingKeyId))
     );
 
     let mut unpinned_unsafe_kid_case = build_structured_jws_fuzz_input(
@@ -108,7 +108,7 @@ fn fuzz_tokens_structured_jws_kid_pinning() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&unpinned_unsafe_kid_case),
-        Some(Err(tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)))
+        Some(Err(tokens::JwtError::UnsafeKid))
     );
 }
 
@@ -184,12 +184,10 @@ fn fuzz_tokens_structured_jws_max_age_none_and_separate_leeways() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&over_ceiling_policy_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::TokenLifetimeExceeded {
-                lifetime_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
-                max_token_age_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
-            }
-        )))
+        Some(Err(tokens::JwtError::TokenLifetimeExceeded {
+            lifetime_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
+            max_token_age_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+        }))
     );
 }
 
@@ -266,12 +264,10 @@ fn fuzz_tokens_structured_jws_separate_leeways() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&sep_leeway_excessive),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::ExcessiveLeeway {
-                leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
-                max_leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS,
-            }
-        )))
+        Some(Err(tokens::JwtError::ExcessiveLeeway {
+            leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            max_leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS,
+        }))
     );
 }
 
@@ -280,9 +276,7 @@ fn fuzz_tokens_structured_paseto_pae_and_revocation() {
     // مدخل قصير لا يُسبّب panic! (Unstructured يملأ القراءات البدائية بأصفار وينتج رمزًا مشوَّهًا)
     assert_eq!(
         fuzz_tokens_with_outcomes(&[0u8; 10]),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::MalformedToken
-        )))
+        Some(Err(tokens::JwtError::MalformedToken))
     );
 
     // عينة تغطي PASETO v4.local بحمولة و footer و implicit_assertion غير فارغة + pae_encode
@@ -439,7 +433,7 @@ fn fuzz_tokens_covers_eddsa_roundtrips_tampering_and_bounded_temporal_policies()
         exp: 1_750_000_600,
         nbf: Some(1_750_000_000),
     };
-    let signed = token_primitives::sign_jwt_eddsa_with_kid(&key, PINNED_KID, &claims).unwrap();
+    let signed = tokens::sign_jwt_eddsa_with_kid(&key, PINNED_KID, &claims).unwrap();
     fuzz_tokens(signed.as_str().as_bytes());
 }
 

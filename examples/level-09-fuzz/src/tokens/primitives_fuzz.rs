@@ -1,39 +1,52 @@
 //! أهداف الاختبار العشوائي الموسَّعة لبدائيات `token_primitives` و`EdDSA JWT`.
 
+use super::TokenFuzzBranchCoverage;
 use super::jws_paseto::{PINNED_KID, assert_verified_jwt_claims};
-use super::take_str;
+use super::scratch::{TokenFuzzScratch, set_str, take_bounded_str_into};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 
-pub(super) struct TokenFuzzInputs<'a> {
-    pub(super) data: &'a [u8],
-    pub(super) text: &'a str,
-    pub(super) raw_b64: &'a str,
-    pub(super) first_part: Option<&'a str>,
-}
-
 pub(super) fn fuzz_token_primitives_extended(
-    inputs: TokenFuzzInputs<'_>,
+    data: &[u8],
     jws_key: &tokens::Hs256Key,
     policy: &tokens::JwtValidationPolicy<'_>,
     allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
-    tampered_eddsa: &mut Vec<u8>,
+    scratch: &mut TokenFuzzScratch,
+    coverage: &mut TokenFuzzBranchCoverage,
 ) {
-    let bounded = &inputs.data[..inputs.data.len().min(64)];
-    let (pae_mac, pae_sha, pieces) =
-        fuzz_token_primitives_zero_alloc(inputs.data, inputs.text, bounded, jws_key);
-    fuzz_token_primitives_jwt_and_temporal(
-        inputs.data,
-        inputs.text,
-        inputs.raw_b64,
-        inputs.first_part,
-        jws_key,
-        policy,
-        allowlist_policy,
-    );
-    if inputs.data.len() >= 36 {
-        fuzz_token_primitives_roundtrips(bounded, &pieces, pae_mac, pae_sha, jws_key, policy);
-        fuzz_eddsa_jwt_roundtrips(inputs.data, policy, tampered_eddsa);
+    let bounded = &data[..data.len().min(64)];
+    let (pae_mac, pae_sha, pieces) = {
+        let text = scratch.text.as_str();
+        let raw_b64 = std::str::from_utf8(&scratch.raw_b64)
+            .expect("base64url-encoded scratch buffer is valid UTF-8");
+        let first_part = tokens::split_jwt_parts(text, tokens::SignatureRequirement::AllowEmpty)
+            .ok()
+            .map(|parts| parts.header_b64());
+        let zero_alloc = fuzz_token_primitives_zero_alloc(data, text, bounded, jws_key);
+        fuzz_token_primitives_jwt_and_temporal(
+            data,
+            text,
+            raw_b64,
+            first_part,
+            jws_key,
+            policy,
+            allowlist_policy,
+        );
+        zero_alloc
+    };
+    if data.len() >= 36 {
+        coverage.primitives_roundtrips_ran = true;
+        coverage.eddsa_roundtrips_ran = true;
+        fuzz_token_primitives_roundtrips(
+            bounded,
+            &pieces,
+            pae_mac,
+            pae_sha,
+            jws_key,
+            policy,
+            &mut scratch.primitives_rt_claims,
+        );
+        fuzz_eddsa_jwt_roundtrips(data, policy, scratch);
     }
 }
 
@@ -201,24 +214,22 @@ fn fuzz_token_primitives_jwt_and_temporal(
             let _ = val_policy.try_with_pinned_kid(PINNED_KID);
         }
     }
-    if let Ok(claims) = token_primitives::verify_jwt_hs256(text, jws_key, policy) {
+    if let Ok(claims) = tokens::verify_jwt_hs256(text, jws_key, policy) {
         assert_verified_jwt_claims(&claims, policy);
     }
 
     // 7) Zero-allocation EdDSA surface fuzzing on raw text (one-shot and split-step proof paths)
-    let surface_key = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
+    let surface_key = tokens::CanonicalEd25519Key::try_from_verifying_key(
         ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key(),
     )
     .expect("fixed Ed25519 test key is canonical");
-    if let Ok(claims) = token_primitives::verify_jwt_eddsa(text, &surface_key, policy) {
+    if let Ok(claims) = tokens::verify_jwt_eddsa(text, &surface_key, policy) {
         assert_verified_jwt_claims(&claims, policy);
     }
-    if let Ok(parts) =
-        token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::Required)
-        && let Ok(hdr) =
-            token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)
+    if let Ok(parts) = tokens::split_jwt_parts(text, tokens::SignatureRequirement::Required)
+        && let Ok(hdr) = tokens::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)
         && let Ok(claims) =
-            token_primitives::verify_eddsa_signature_and_claims(parts, hdr, &surface_key, policy)
+            tokens::verify_eddsa_signature_and_claims(parts, hdr, &surface_key, policy)
     {
         assert_verified_jwt_claims(&claims, policy);
     }
@@ -227,7 +238,7 @@ fn fuzz_token_primitives_jwt_and_temporal(
 fn fuzz_eddsa_jwt_roundtrips(
     data: &[u8],
     policy: &tokens::JwtValidationPolicy<'_>,
-    tampered_buf: &mut Vec<u8>,
+    scratch: &mut TokenFuzzScratch,
 ) {
     let mut u = Unstructured::new(data);
     let Ok(sk_bytes) = u.arbitrary::<[u8; 32]>() else {
@@ -235,31 +246,35 @@ fn fuzz_eddsa_jwt_roundtrips(
     };
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&sk_bytes);
     let Ok(verifying_key) =
-        token_primitives::CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key())
+        tokens::CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key())
     else {
         return;
     };
     let mut wrong_sk_bytes = sk_bytes;
     wrong_sk_bytes[0] ^= 0x01;
-    let Ok(wrong_verifying_key) = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
+    let Ok(wrong_verifying_key) = tokens::CanonicalEd25519Key::try_from_verifying_key(
         ed25519_dalek::SigningKey::from_bytes(&wrong_sk_bytes).verifying_key(),
     ) else {
         return;
     };
 
-    let sub = take_str(&mut u, 32);
-    let fuzzed_kid = take_str(&mut u, 24);
+    take_bounded_str_into(&mut u, 32, &mut scratch.eddsa_claims.sub);
+    take_bounded_str_into(&mut u, 24, &mut scratch.eddsa_fuzzed_kid);
     let flip_idx = u.arbitrary::<u8>().unwrap_or(0) as usize;
 
-    let rt_claims = tokens::JwtClaims {
-        sub,
-        iss: policy.expected_iss().to_string(),
-        aud: tokens::JwtAudience::Single(policy.expected_aud().to_string()),
-        jti: Some("jti-eddsa-fuzz".to_string()),
-        iat: Some(policy.now_unix().saturating_sub(10)),
-        exp: policy.now_unix().saturating_add(300),
-        nbf: Some(policy.now_unix().saturating_sub(5)),
-    };
+    set_str(&mut scratch.eddsa_claims.iss, policy.expected_iss());
+    if let tokens::JwtAudience::Single(aud) = &mut scratch.eddsa_claims.aud {
+        set_str(aud, policy.expected_aud());
+    }
+    set_str(
+        scratch.eddsa_claims.jti.get_or_insert_with(String::new),
+        "jti-eddsa-fuzz",
+    );
+    scratch.eddsa_claims.iat = Some(policy.now_unix().saturating_sub(10));
+    scratch.eddsa_claims.exp = policy.now_unix().saturating_add(300);
+    scratch.eddsa_claims.nbf = Some(policy.now_unix().saturating_sub(5));
+
+    let rt_claims = &scratch.eddsa_claims;
     let eddsa_policy = tokens::JwtValidationPolicy::try_strict(
         policy.expected_iss(),
         policy.expected_aud(),
@@ -271,95 +286,86 @@ fn fuzz_eddsa_jwt_roundtrips(
     .expect("fixed EdDSA policy must be valid");
 
     // 1) sign_jwt_eddsa roundtrip (one-shot + split-step ValidatedJwtHeader)
-    let tok = token_primitives::sign_jwt_eddsa(&signing_key, &rt_claims)
+    let tok = tokens::sign_jwt_eddsa(&signing_key, rt_claims)
         .expect("sign_jwt_eddsa must succeed for valid claims");
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &eddsa_policy)
+        tokens::verify_jwt_eddsa(tok.as_str(), &verifying_key, &eddsa_policy)
             .expect("verify_jwt_eddsa must accept valid token"),
-        rt_claims
+        *rt_claims
     );
-    let parts = token_primitives::split_jwt_parts(
-        tok.as_str(),
-        token_primitives::SignatureRequirement::Required,
-    )
-    .expect("signed EdDSA token must split cleanly");
-    let proof =
-        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &eddsa_policy)
-            .expect("signed EdDSA header must validate");
+    let parts = tokens::split_jwt_parts(tok.as_str(), tokens::SignatureRequirement::Required)
+        .expect("signed EdDSA token must split cleanly");
+    let proof = tokens::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &eddsa_policy)
+        .expect("signed EdDSA header must validate");
     assert_eq!(
-        token_primitives::verify_eddsa_signature_and_claims(
-            parts,
-            proof,
-            &verifying_key,
-            &eddsa_policy,
-        )
-        .expect("split-step EdDSA verification must succeed"),
-        rt_claims
+        tokens::verify_eddsa_signature_and_claims(parts, proof, &verifying_key, &eddsa_policy)
+            .expect("split-step EdDSA verification must succeed"),
+        *rt_claims
     );
 
     // 2) Wrong key, wrong typ, and tampered signature must fail closed
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(tok.as_str(), &wrong_verifying_key, &eddsa_policy),
-        Err(token_primitives::JwtError::InvalidSignature)
+        tokens::verify_jwt_eddsa(tok.as_str(), &wrong_verifying_key, &eddsa_policy),
+        Err(tokens::JwtError::InvalidSignature)
     );
     let wrong_typ_policy = eddsa_policy
         .try_with_expected_typ(Some("at+jwt"))
         .expect("fixed at+jwt typ must be valid");
     assert!(matches!(
-        token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &wrong_typ_policy),
-        Err(token_primitives::JwtError::InvalidTokenType { .. })
+        tokens::verify_jwt_eddsa(tok.as_str(), &verifying_key, &wrong_typ_policy),
+        Err(tokens::JwtError::InvalidTokenType { .. })
     ));
     fuzz_eddsa_split_step_cross_policy(
         &signing_key,
         &verifying_key,
-        &rt_claims,
+        rt_claims,
         &eddsa_policy,
         parts,
+        &mut scratch.eddsa_jku_header,
     );
-    tampered_buf.clear();
-    tampered_buf.extend_from_slice(tok.as_str().as_bytes());
+    scratch.tampered_eddsa.clear();
+    scratch
+        .tampered_eddsa
+        .extend_from_slice(tok.as_str().as_bytes());
     let sig_start = tok.as_str().rfind('.').map_or(0, |i| i + 1);
-    if sig_start < tampered_buf.len() {
-        let pos = sig_start + (flip_idx % (tampered_buf.len() - sig_start));
-        tampered_buf[pos] = if tampered_buf[pos] == b'A' {
+    if sig_start < scratch.tampered_eddsa.len() {
+        let pos = sig_start + (flip_idx % (scratch.tampered_eddsa.len() - sig_start));
+        scratch.tampered_eddsa[pos] = if scratch.tampered_eddsa[pos] == b'A' {
             b'B'
         } else {
             b'A'
         };
-        if let Ok(tampered_str) = std::str::from_utf8(tampered_buf) {
-            assert!(
-                token_primitives::verify_jwt_eddsa(tampered_str, &verifying_key, &eddsa_policy)
-                    .is_err()
-            );
+        if let Ok(tampered_str) = std::str::from_utf8(&scratch.tampered_eddsa) {
+            assert!(tokens::verify_jwt_eddsa(tampered_str, &verifying_key, &eddsa_policy).is_err());
         }
     }
 
     fuzz_eddsa_kid_and_header_roundtrips(
         &signing_key,
         &verifying_key,
-        &rt_claims,
+        rt_claims,
         &eddsa_policy,
         tok.as_str(),
-        &fuzzed_kid,
+        scratch.eddsa_fuzzed_kid.as_str(),
     );
 }
 
 fn fuzz_eddsa_kid_and_header_roundtrips(
     signing_key: &ed25519_dalek::SigningKey,
-    verifying_key: &token_primitives::CanonicalEd25519Key,
+    verifying_key: &tokens::CanonicalEd25519Key,
     rt_claims: &tokens::JwtClaims,
     eddsa_policy: &tokens::JwtValidationPolicy<'_>,
     tok: &str,
     fuzzed_kid: &str,
 ) {
     // 3) sign_jwt_eddsa_with_kid + sign_jwt_eddsa_with_header(SafeJwtHeader::eddsa()) + cross-alg rejection
-    let kid_tok = token_primitives::sign_jwt_eddsa_with_kid(signing_key, PINNED_KID, rt_claims)
+    let kid_tok = tokens::sign_jwt_eddsa_with_kid(signing_key, PINNED_KID, rt_claims)
         .expect("sign_jwt_eddsa_with_kid must succeed for safe kid");
     let pinned_policy = eddsa_policy
         .try_with_pinned_kid(PINNED_KID)
         .expect("fixed pinned kid must be valid");
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &pinned_policy)
+        tokens::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &pinned_policy)
             .expect("verify_jwt_eddsa must accept pinned kid"),
         *rt_claims
     );
@@ -368,11 +374,10 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
         .expect("pinned kid is valid")
         .with_typ("at+jwt")
         .expect("at+jwt is valid typ");
-    let hdr_tok =
-        token_primitives::sign_jwt_eddsa_with_header(signing_key, &safe_eddsa_hdr, rt_claims)
-            .expect("sign_jwt_eddsa_with_header must succeed for SafeJwtHeader::eddsa()");
+    let hdr_tok = tokens::sign_jwt_eddsa_with_header(signing_key, &safe_eddsa_hdr, rt_claims)
+        .expect("sign_jwt_eddsa_with_header must succeed for SafeJwtHeader::eddsa()");
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(
+        tokens::verify_jwt_eddsa(
             hdr_tok.as_str(),
             verifying_key,
             &pinned_policy
@@ -383,27 +388,22 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
         *rt_claims
     );
     assert!(matches!(
-        token_primitives::sign_jwt_eddsa_with_header(
-            signing_key,
-            &tokens::SafeJwtHeader::hs256(),
-            rt_claims,
-        ),
-        Err(token_primitives::JwtError::DisallowedAlgorithm(_))
+        tokens::sign_jwt_eddsa_with_header(signing_key, &tokens::SafeJwtHeader::hs256(), rt_claims),
+        Err(tokens::JwtError::DisallowedAlgorithm(_))
     ));
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(tok, verifying_key, &pinned_policy),
-        Err(token_primitives::JwtError::MissingKeyId)
+        tokens::verify_jwt_eddsa(tok, verifying_key, &pinned_policy),
+        Err(tokens::JwtError::MissingKeyId)
     );
     let other_pin = eddsa_policy
         .try_with_pinned_kid("other-kid")
         .expect("fixed other-kid must be valid");
     assert!(matches!(
-        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &other_pin),
-        Err(token_primitives::JwtError::UnpinnedKeyId { .. })
+        tokens::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &other_pin),
+        Err(tokens::JwtError::UnpinnedKeyId { .. })
     ));
 
-    let fuzzed_kid_res =
-        token_primitives::sign_jwt_eddsa_with_kid(signing_key, fuzzed_kid, rt_claims);
+    let fuzzed_kid_res = tokens::sign_jwt_eddsa_with_kid(signing_key, fuzzed_kid, rt_claims);
     assert_eq!(
         fuzzed_kid_res.is_ok(),
         token_primitives::validate_safe_kid(fuzzed_kid).is_ok()
@@ -412,10 +412,11 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
 
 fn fuzz_eddsa_split_step_cross_policy(
     signing_key: &ed25519_dalek::SigningKey,
-    verifying_key: &token_primitives::CanonicalEd25519Key,
+    verifying_key: &tokens::CanonicalEd25519Key,
     rt_claims: &tokens::JwtClaims,
     eddsa_policy: &tokens::JwtValidationPolicy<'_>,
-    parts: token_primitives::SplitJwtParts<'_>,
+    parts: tokens::SplitJwtParts<'_>,
+    jku_header: &mut tokens::JwtHeader,
 ) {
     let wrong_typ_policy = eddsa_policy
         .try_with_expected_typ(Some("at+jwt"))
@@ -424,17 +425,17 @@ fn fuzz_eddsa_split_step_cross_policy(
         .try_with_expected_typ(None)
         .expect("clearing expected_typ must succeed");
     let bootstrap_proof =
-        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &bootstrap_policy)
+        tokens::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &bootstrap_policy)
             .expect("bootstrap header validation must succeed");
     assert_eq!(bootstrap_proof.typ(), Some("JWT"));
     assert!(matches!(
-        token_primitives::verify_eddsa_signature_and_claims(
+        tokens::verify_eddsa_signature_and_claims(
             parts,
             bootstrap_proof,
             verifying_key,
             &wrong_typ_policy,
         ),
-        Err(token_primitives::JwtError::InvalidTokenType { .. })
+        Err(tokens::JwtError::InvalidTokenType { .. })
     ));
 
     let allowed_jku = [
@@ -443,37 +444,34 @@ fn fuzz_eddsa_split_step_cross_policy(
         )
         .expect("static authority parses"),
     ];
-    let jku_header = token_primitives::JwtHeader {
-        alg: "EdDSA".to_string(),
-        typ: Some("JWT".to_string()),
-        kid: None,
-        jku: Some("https://auth.example.internal/jwks.json".to_string()),
-        x5u: None,
-        crit: None,
-    };
-    let jku_tok = token_primitives::sign_jws_compact::<64, _, _>(&jku_header, rt_claims, |inp| {
+    set_str(&mut jku_header.alg, "EdDSA");
+    set_str(jku_header.typ.get_or_insert_with(String::new), "JWT");
+    jku_header.kid = None;
+    set_str(
+        jku_header.jku.get_or_insert_with(String::new),
+        "https://auth.example.internal/jwks.json",
+    );
+    jku_header.x5u = None;
+    jku_header.crit = None;
+    let jku_tok = token_primitives::sign_jws_compact::<64, _, _>(jku_header, rt_claims, |inp| {
         ed25519_dalek::Signer::sign(signing_key, inp).to_bytes()
     })
     .expect("sign_jws_compact with jku header must succeed");
-    let jku_parts = token_primitives::split_jwt_parts(
-        jku_tok.as_str(),
-        token_primitives::SignatureRequirement::Required,
-    )
-    .expect("jku token must split cleanly");
+    let jku_parts =
+        tokens::split_jwt_parts(jku_tok.as_str(), tokens::SignatureRequirement::Required)
+            .expect("jku token must split cleanly");
     let jku_phase1_policy = eddsa_policy.with_allowed_jku_hosts(&allowed_jku);
-    let jku_proof = token_primitives::ValidatedJwtHeader::validate_eddsa(
-        jku_parts.header_b64(),
-        &jku_phase1_policy,
-    )
-    .expect("phase-1 jku header must validate");
+    let jku_proof =
+        tokens::ValidatedJwtHeader::validate_eddsa(jku_parts.header_b64(), &jku_phase1_policy)
+            .expect("phase-1 jku header must validate");
     assert_eq!(
-        token_primitives::verify_eddsa_signature_and_claims(
+        tokens::verify_eddsa_signature_and_claims(
             jku_parts,
             jku_proof,
             verifying_key,
             eddsa_policy,
         ),
-        Err(token_primitives::JwtError::UntrustedKeyUrl)
+        Err(tokens::JwtError::UntrustedKeyUrl)
     );
 }
 
@@ -484,6 +482,7 @@ fn fuzz_token_primitives_roundtrips(
     pae_sha: [u8; 32],
     jws_key: &tokens::Hs256Key,
     policy: &tokens::JwtValidationPolicy<'_>,
+    rt_claims: &mut tokens::JwtClaims,
 ) {
     use sha2::Digest;
 
@@ -515,20 +514,20 @@ fn fuzz_token_primitives_roundtrips(
     let safe_hdr = tokens::SafeJwtHeader::hs256()
         .with_kid(PINNED_KID)
         .expect("pinned kid is valid");
-    let rt_claims = tokens::JwtClaims {
-        sub: "fuzz-sub".to_string(),
-        iss: policy.expected_iss().to_string(),
-        aud: tokens::JwtAudience::Single(policy.expected_aud().to_string()),
-        jti: None,
-        iat: Some(policy.now_unix().saturating_sub(10)),
-        exp: policy.now_unix().saturating_add(300),
-        nbf: Some(policy.now_unix().saturating_sub(5)),
-    };
-    let signed = token_primitives::sign_jwt_hs256_with_header(jws_key, &safe_hdr, &rt_claims)
+    set_str(&mut rt_claims.sub, "fuzz-sub");
+    set_str(&mut rt_claims.iss, policy.expected_iss());
+    if let tokens::JwtAudience::Single(aud) = &mut rt_claims.aud {
+        set_str(aud, policy.expected_aud());
+    }
+    rt_claims.jti = None;
+    rt_claims.iat = Some(policy.now_unix().saturating_sub(10));
+    rt_claims.exp = policy.now_unix().saturating_add(300);
+    rt_claims.nbf = Some(policy.now_unix().saturating_sub(5));
+    let signed = tokens::sign_jwt_hs256_with_header(jws_key, &safe_hdr, rt_claims)
         .expect("sign_jwt_hs256_with_header must succeed for valid SafeJwtHeader");
     assert_eq!(
-        token_primitives::verify_jwt_hs256(signed.as_str(), jws_key, policy)
+        tokens::verify_jwt_hs256(signed.as_str(), jws_key, policy)
             .expect("verify_jwt_hs256 must accept token signed by sign_jwt_hs256_with_header"),
-        rt_claims
+        *rt_claims
     );
 }

@@ -224,6 +224,51 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             self.assertTrue(any("01-intro.md" in e for e in errors), errors)
             self.assertTrue(any("below required floor" in e for e in errors), errors)
 
+    def test_per_lesson_floor_rejects_under_covered_lesson_even_when_track_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-09-networking-crypto-and-pqc"
+            track.mkdir(parents=True)
+            # Lesson 1: 1/8 covered (12.5% < 25% per-lesson floor)
+            l1_blocks = "\n".join(f"```rust\nfn a{i}() {{}}\n```\n" for i in range(8))
+            (track / "01-binary.md").write_text(f"# L1\n{l1_blocks}", encoding="utf-8")
+            # Lesson 2: 6/6 covered (100%), so track total is 7/14 = 50% >= 40% track floor
+            l2_blocks = "\n".join(f"```rust\nfn b{i}() {{}}\n```\n" for i in range(6))
+            (track / "02-crypto.md").write_text(f"# L2\n{l2_blocks}", encoding="utf-8")
+
+            ex = root / "examples" / "level-09-crypto-pqc"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            specs = ['SnippetSpec::new("l91_a0", "01-binary.md", &["fn a0()"])'] + [
+                f'SnippetSpec::new("l92_b{i}", "02-crypto.md", &["fn b{i}()"])' for i in range(6)
+            ]
+            (ex / "build.rs").write_text(
+                "fn main() {\n    let _ = [\n        "
+                + ",\n        ".join(specs)
+                + ",\n    ];\n}\n",
+                encoding="utf-8",
+            )
+            calls = ["l91_a0::a0();"] + [f"l92_b{i}::b{i}();" for i in range(6)]
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() {\n    " + "\n    ".join(calls) + "\n}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any(
+                    "01-binary.md" in e and "below required per-lesson floor" in e
+                    for e in errors
+                ),
+                f"expected per-lesson floor error for 01-binary.md, got: {errors}",
+            )
+            self.assertFalse(
+                any("02-crypto.md" in e for e in errors),
+                f"02-crypto.md meets floor and must not be flagged: {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

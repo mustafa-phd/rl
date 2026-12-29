@@ -22,7 +22,8 @@
 //! - [`tokens`] (الدرس 9.2ب — المرجع القياسي لبدائيات أمن الرموز): يُعيد تصدير البدائيات
 //!   السلكية المشتركة من حزمة `token-primitives` (ترميز `PAE`، و`PASETO v4.local` المتوافق سلكيًا
 //!   بـ `nonce` طوله 32 بايت مع اشتقاق `BLAKE2b` المفتاحي و`XChaCha20` ووسم `BLAKE2b-256`،
-//!   و`PKCE S256`، و`HMAC-SHA256` و`Base64url`) ويضيف فوقها التحقق الصارم من `JWS HS256` (رفض `alg: none` وتثبيت `kid`).
+//!   و`PASETO v4.public` بـ `Ed25519`، و`PKCE S256`، و`HMAC-SHA256` و`Base64url`، والتحقق الصارم من
+//!   `JWS HS256` و`EdDSA` عبر `verify_strict` و[`tokens::ValidatedJwtHeader`] مع رفض `alg: none` وتثبيت `kid`).
 //!
 //! ```
 //! use level_09_crypto_pqc::{

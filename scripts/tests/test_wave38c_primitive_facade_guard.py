@@ -115,6 +115,46 @@ class PrimitiveFacadeGuardTests(unittest.TestCase):
             verify_primitive_facade_guard(root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_hs256_facades_and_missing_eddsa_or_paseto_public_reexports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tokens_rs = root / "examples" / "level-09-crypto-pqc" / "src" / "tokens.rs"
+            tokens_rs.parent.mkdir(parents=True)
+            tokens_rs.write_text(
+                "pub use token_primitives::{sign_jwt_hs256, verify_jwt_hs256};\n"
+                "pub enum TokenError { Jwt(JwtError) }\n"
+                "pub fn sign_jws_hs256() {}\n"
+                "pub fn verify_jws_hs256_with_typ() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertTrue(any("sign_jws_hs256" in e for e in errors), errors)
+            self.assertTrue(any("verify_jws_hs256_with_typ" in e for e in errors), errors)
+            self.assertTrue(any("TokenError" in e for e in errors), errors)
+            self.assertTrue(any("sign_jwt_eddsa" in e for e in errors), errors)
+            self.assertTrue(any("sign_paseto_v4_public" in e for e in errors), errors)
+
+    def test_allows_canonical_level09_tokens_reexports_without_facades(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tokens_rs = root / "examples" / "level-09-crypto-pqc" / "src" / "tokens.rs"
+            tokens_rs.parent.mkdir(parents=True)
+            tokens_rs.write_text(
+                "pub use token_primitives::{\n"
+                "    ValidatedJwtHeader, sign_jwt_eddsa, sign_jwt_eddsa_with_header,\n"
+                "    sign_jwt_eddsa_with_kid, sign_paseto_v4_public, sign_paseto_v4_public_into,\n"
+                "    verify_eddsa_signature_and_claims, verify_eddsa_signature_and_claims_with_hook,\n"
+                "    verify_jwt_eddsa, verify_paseto_v4_public, verify_paseto_v4_public_into,\n"
+                "};\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

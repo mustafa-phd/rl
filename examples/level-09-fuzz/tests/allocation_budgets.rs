@@ -8,9 +8,10 @@ use level_09_crypto_pqc::binary_vm::{
     OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, PF_R, PF_W, PF_X, PT_LOAD,
 };
 use level_09_fuzz::{
-    FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation, fuzz_differential_binary,
-    fuzz_directional_and_in_place_aead, fuzz_frame_decoder, fuzz_nonce_sequence, fuzz_parse_binary,
-    fuzz_parse_raw, fuzz_paseto_v4_public, fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens,
+    FuzzKms, TokenFuzzBranchCoverage, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
+    fuzz_differential_binary, fuzz_directional_and_in_place_aead, fuzz_frame_decoder,
+    fuzz_nonce_sequence, fuzz_parse_binary, fuzz_parse_raw, fuzz_paseto_v4_public,
+    fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens_with_coverage,
 };
 use rl_alloc_counter::AllocDelta;
 fn build_minimal_valid_elf64() -> Vec<u8> {
@@ -94,19 +95,102 @@ fn assert_binary_fuzz_steady_state_zero_allocs() {
 }
 
 fn assert_tokens_fuzz_steady_state_bounded_allocs() {
-    // Warm up OnceLock ALLOWED_HOSTS + thread-local TokenFuzzScratch, then verify steady-state
-    // calls only incur bounded library return-value allocations (PASETO/PAE/JWS) with 0 reallocs.
+    // Multi-tier steady-state allocation budget probe across all length gates:
+    //   - 24B  (< 36):  raw surface + PASETO/PAE/revocation only (0/5 gated sub-harnesses)
+    //   - 36B  (36-39): triggers 4/5 gated sub-harnesses (SafeJwtHeader, claims hooks,
+    //                   primitives roundtrips, EdDSA roundtrips)
+    //   - 48B  (40-63): triggers all 5/5 gated sub-harnesses including JWS signing roundtrip
+    //   - 128B (>=128): triggers all 5/5 gated sub-harnesses with larger structured payloads
+    let sample_24 = b"https://auth.example.com";
+    assert_eq!(sample_24.len(), 24);
+
+    let sample_36 = b"https://auth.example.com/jwks.json?v";
+    assert_eq!(sample_36.len(), 36);
+
+    let mut sample_48 = [0x42u8; 48];
+    sample_48[32..36].copy_from_slice(&[0, 1, 1, 1]);
+
+    let mut sample_128 = [0x42u8; 128];
+    sample_128[32..36].copy_from_slice(&[0, 1, 1, 1]);
+
+    // Warm up OnceLock ALLOWED_HOSTS + thread-local TokenFuzzScratch across all tiers first
+    // so steady-state measurements reflect per-iteration allocations with 0 reallocs.
     for sample in [
-        b"https://auth.example.com".as_slice(),
-        b"https://auth.example.com/jwks.json".as_slice(),
+        sample_24.as_slice(),
+        sample_36.as_slice(),
+        sample_48.as_slice(),
+        sample_128.as_slice(),
     ] {
-        fuzz_tokens(sample);
-        ALLOC.assert_max_allocs(
-            "fuzz_tokens(steady-state) after warmup",
-            AllocDelta::new(8, 0),
-            || fuzz_tokens(sample),
-        );
+        let _ = fuzz_tokens_with_coverage(sample);
     }
+
+    let cases: &[(&str, &[u8], usize, TokenFuzzBranchCoverage)] = &[
+        (
+            "fuzz_tokens(24B < 36 gate) steady-state",
+            sample_24.as_slice(),
+            8,
+            TokenFuzzBranchCoverage {
+                encoding_safe_header_ran: false,
+                claims_hooks_ran: false,
+                primitives_roundtrips_ran: false,
+                eddsa_roundtrips_ran: false,
+                jws_signing_roundtrip_ran: false,
+            },
+        ),
+        (
+            "fuzz_tokens(36B >= 36 gate) steady-state",
+            sample_36.as_slice(),
+            56,
+            TokenFuzzBranchCoverage {
+                encoding_safe_header_ran: true,
+                claims_hooks_ran: true,
+                primitives_roundtrips_ran: true,
+                eddsa_roundtrips_ran: true,
+                jws_signing_roundtrip_ran: false,
+            },
+        ),
+        (
+            "fuzz_tokens(48B >= 40 gate) steady-state",
+            sample_48.as_slice(),
+            96,
+            TokenFuzzBranchCoverage {
+                encoding_safe_header_ran: true,
+                claims_hooks_ran: true,
+                primitives_roundtrips_ran: true,
+                eddsa_roundtrips_ran: true,
+                jws_signing_roundtrip_ran: true,
+            },
+        ),
+        (
+            "fuzz_tokens(128B full structured) steady-state",
+            sample_128.as_slice(),
+            96,
+            TokenFuzzBranchCoverage {
+                encoding_safe_header_ran: true,
+                claims_hooks_ran: true,
+                primitives_roundtrips_ran: true,
+                eddsa_roundtrips_ran: true,
+                jws_signing_roundtrip_ran: true,
+            },
+        ),
+    ];
+
+    let mut combined = TokenFuzzBranchCoverage::default();
+    for &(label, sample, max_allocs, expected_cov) in cases {
+        let cov = ALLOC.assert_max_allocs(label, AllocDelta::new(max_allocs, 0), || {
+            fuzz_tokens_with_coverage(sample)
+        });
+        assert_eq!(cov, expected_cov, "{label} branch coverage mismatch");
+        combined.encoding_safe_header_ran |= cov.encoding_safe_header_ran;
+        combined.claims_hooks_ran |= cov.claims_hooks_ran;
+        combined.primitives_roundtrips_ran |= cov.primitives_roundtrips_ran;
+        combined.eddsa_roundtrips_ran |= cov.eddsa_roundtrips_ran;
+        combined.jws_signing_roundtrip_ran |= cov.jws_signing_roundtrip_ran;
+    }
+    assert!(
+        combined.all_gated_branches_ran(),
+        "multi-tier token fuzz budget suite must execute all 5 gated sub-harnesses: {combined:?}"
+    );
 }
 
 fn assert_fuzz_kms_zero_allocs() {
