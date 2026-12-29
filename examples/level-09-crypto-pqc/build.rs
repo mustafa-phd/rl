@@ -17,6 +17,68 @@ fn main() {
             &["fn parse_frame("],
         ),
         SnippetSpec::new(
+            "l92_ct_tag_match_mask",
+            "02-classical-crypto-constant-time-and-zeroize.md",
+            &["fn ct_tag_match_mask("],
+        ),
+        SnippetSpec::new(
+            "l92_build_record_aad",
+            "02-classical-crypto-constant-time-and-zeroize.md",
+            &["fn build_record_aad("],
+        ),
+        SnippetSpec::new(
+            "l92_derive_counter_nonce",
+            "02-classical-crypto-constant-time-and-zeroize.md",
+            &["fn derive_counter_nonce("],
+        ),
+        SnippetSpec::new(
+            "l92b_verify_pinned_alg",
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            &["fn verify_pinned_alg("],
+        ),
+        SnippetSpec::new(
+            "l92b_is_safe_kid",
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            &["fn is_safe_kid("],
+        ),
+        SnippetSpec::new(
+            "l92b_encode_pae",
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            &["fn encode_pae("],
+        ),
+        SnippetSpec::new(
+            "l92b_is_expired",
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            &["fn is_expired("],
+        ),
+        SnippetSpec::new(
+            "l93_all_coeffs_canonical",
+            "03-quantum-threats-and-post-quantum-crypto.md",
+            &["fn all_coeffs_canonical("],
+        ),
+        SnippetSpec::new(
+            "l93_build_public_info",
+            "03-quantum-threats-and-post-quantum-crypto.md",
+            &["fn build_public_info("],
+        ),
+        SnippetSpec::new(
+            "l93_combine_hybrid",
+            "03-quantum-threats-and-post-quantum-crypto.md",
+            &["fn combine_hybrid("],
+        ),
+        SnippetSpec::new(
+            "l94_parse_tlv_differential",
+            "04-fuzzing-and-supply-chain-hardening.md",
+            &["fn parse_tlv_fast(", "fn parse_tlv_oracle("],
+        )
+        .with_replacements(&[("#![forbid(unsafe_code)]\n", "")]),
+        SnippetSpec::new(
+            "l94_parse_frame_safe",
+            "04-fuzzing-and-supply-chain-hardening.md",
+            &["fn parse_frame_safe("],
+        )
+        .with_replacements(&[("#![forbid(unsafe_code)]\n", "")]),
+        SnippetSpec::new(
             "l95_phdr_wx_and_nx_ok",
             "05-hardened-binary-parsers-and-bytecode-vms.md",
             &["fn phdr_wx_and_nx_ok("],
