@@ -53,30 +53,30 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 62 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 65 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **62 اختبارًا** (`52` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **65 اختبارًا** (`55` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
 
 #### التمارين الأساسية (1–12)
 
 قُسِّمت التمارين إلى وحدات مركّزة تحت `src/` (مع إعادة تصدير الواجهات العامة من [`src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)) لتقرأ كل مفهوم وتختبره بمعزل دون تشويش:
 
-- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (مستخرجات المسار والضغط العكسي و `/healthz`/`/readyz` و `EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي وإعادة المحاولة المتكافئة)، و [`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و `Pool`).
+- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (المستخرجات، الضغط العكسي، `/healthz`/`/readyz`، و`EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي)، و[`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و`Pool` مع حارس تخصيص الموارد المرتبط بعمر الكائن (`RAII`) `PoolGuard` عبر `Drop`).
 - **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و `AuthToken<State>`).
-- **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` و`IdempotencyLease`) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
+- **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` وتذكرة `IdempotencyLease` بنمط `RAII` التي تتراجع تلقائيًا عن القيد الجاري عبر `Drop` عند العودة المبكرة بـ `?` أو الذعر) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
 
 وتغطّي الوحدات الخمس التالية البروتوكولات وواجهات البيانات والنماذج:
 
 - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
 - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و `RequestBatchLoader`.
 - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
-- **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
+- **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، تنسيق `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` عبر `LockCoordinator` وحارس القفل `LockGuard` الذي يحرّر الأقفال ويرقّي طابور `FIFO` تلقائيًا عبر `Drop`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
 - **التمرين 12 (`web_forms` — درس 5.4):** [`../exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) — تهريب قوالب HTML التلقائي (`escape_html_text` و`HtmlSafeText`)، فحص رفع الملفات بالبايتات السحرية والسقف (`MagicMime` و`UploadGuardPolicy`)، والجلسات الخادمية وتدوير معرّف الجلسة (`SessionCookiePolicy` و`ServerSessionStore`).
 
 #### التدريبات التشخيصية ومشروع المرحلة
 
-- **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و `E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
-- **مشروع المرحلة الابتدائي (`milestone` — 6 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و `ApiKeyStore` (`MAC-First`)، و `IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
+- **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي مع التراجع التلقائي عبر `Drop`، و `E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
+- **مشروع المرحلة الابتدائي (`milestone` — 6 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و `ApiKeyStore` (`MAC-First`)، و `IdempotencyStore`/`IdempotencyLease`، و `LockCoordinator`/`LockGuard`، ومعاملات `AcidKvLog` الذرّية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db
@@ -109,7 +109,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --exam
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 62 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 65 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

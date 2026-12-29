@@ -8,14 +8,14 @@
 //!    وطبقة الوسيط الحقيقية (`PrefixLayer` فوق `MiniService`).
 //! 4. **التمرين 4 (درس 5.2):** استعلام معلَّم آمن ضد حقن SQL (`PreparedQuery`) وباني `WHERE` (`build_where_filter`)
 //!    وربط `INNER JOIN` بـ Hash Join (`hash_inner_join_orders`).
-//! 5. **التمرين 5 (درس 5.2):** مجمّع اتصالات محدود السعة (`Pool::acquire` و `Pool::release`).
+//! 5. **التمرين 5 (درس 5.2):** مجمّع اتصالات محدود السعة بحارس `RAII` (`Pool::acquire` و`PoolGuard` مع التحرير التلقائي عبر `Drop` دون تسريب فتحات عند العودة المبكرة بـ `?` أو الذعر).
 //! 6. **التمرين 6 (درس 5.3 — المصادقة والرموز):** قواعد `PKCE S256` (`validate_pkce_verifier` و `verify_pkce_challenge_ct`)،
 //!    التحقق من `OIDC` (`validate_oidc_callback`)، حارس ترويسة `JWT` وتثبيت الخوارزمية (`guard_jwt_header`)،
 //!    إلغاء/تدوير رموز التحديث مع كشف إعادة الاستخدام (`RefreshTokenStore`)،
 //!    قائمة إلغاء `jti` محدودة بـ `TTL` (`JtiRevocationStore`)،
 //!    تحديث `JWKS` الديناميكي مع حارس التبريد (`JwksCache`)،
 //!    ونمطي `Typestate` المختومَين (`AuthToken<State>` و`SignedAuthToken<State>` ببصمة MAC فوق جميع المطالبات).
-//! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر مع كشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة (`IdempotencyStore`)،
+//! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر وتذكرة `RAII` أحادية النقل (`IdempotencyStore` و`IdempotencyLease`) مع التراجع التلقائي عبر `Drop` عند العودة المبكرة بـ `?` أو الذعر، وكشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة،
 //!    وفحص `ETag` بوعي علامات الاقتباس وبايتات RFC 9110 `etagc` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
 //! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحدود `GrpcWebDecodeLimits` (`max_frame_bytes` و`max_frames` و`max_total_bytes`) والتحقق الصارم من مفاتيح `tchar` وقيم التذييلات،
 //!    وفحص `Content-Type` وسياسة `CORS` الكاملة (`allow_methods` و`allow_headers` و`expose_headers` ومنع `*` مع بيانات الاعتماد).
@@ -24,13 +24,13 @@
 //! 10. **التمرين 10 (درس 5.3ب — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وأحرف `key_id` وطول السرّ، وبصمة `PAE` المرتبطة بالبادئة،
 //!     والتحقق **MAC-first** بزمن ثابت مع خطأ معتم (`InvalidKey`)، وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
 //! 11. **التمرين 11 (درس 5.2 — `db_tx`):** ربط معاملات `libsql` الموضعية (`?1`/`?2`) دون دمج نصي (`LibsqlPositionalQuery`)،
-//!     والتحقق من ترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`)،
+//!     والتحقق من ترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` عبر `LockCoordinator` وحارس `RAII` (`LockGuard`) الذي يحرّر القفل ويرقّي الكاتب التالي في طابور `FIFO` تلقائيًا عبر `Drop`،
 //!     وسجل معاملات `ACID` في الذاكرة بالتراجع التلقائي عند الخطأ والإسقاط (`AcidKvLog`/`AcidWriteTx`).
 //! 12. **التمرين 12 (درس 5.4 — `web_forms`):** تهريب قوالب HTML التلقائي (`escape_html_text`/`HtmlSafeText`/`render_profile_badge`)،
 //!     والتحقق من رفع الملفات بالبايتات السحرية والسقف واسم الملف (`MagicMime`/`UploadGuardPolicy`/`validate_upload_payload`)،
 //!     والجلسات الخادمية وتدوير معرّف الجلسة ضد `Session Fixation` (`SessionCookiePolicy`/`ServerSessionStore`).
 //! 13. **تدريبات المترجم (`drills/`):** 4 ملفات Rust مستقلّة تفشل عمدًا تحت `rustc --edition 2024 -D warnings`
-//!     على فخاخ المستوى 5 (`Sealed Typestate`، `Send + Sync` لحالة الخادم، `Move-Only IdempotencyLease`، و`for<'r> FromRow<'r>`).
+//!     على فخاخ المستوى 5 (`Sealed Typestate`، `Send + Sync` لحالة الخادم، `Move-Only IdempotencyLease` بالتراجع التلقائي عبر `Drop`، و`for<'r> FromRow<'r>`).
 //! 14. **مشروع المرحلة (`milestone`):** بوابة الخدمة والمعاملات المحصَّنة غير المحلولة [`milestone::HardenedGateway`].
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
@@ -74,7 +74,7 @@ pub use auth_tokens::{
 };
 pub use db_tx::{
     AcidKvLog, AcidWriteTx, DbTxError, LibsqlParam, LibsqlPositionalQuery, LockCoordinator,
-    PragmaCmd, TxBehavior, TxLockState, WriterLockOutcome, build_libsql_insert_item,
+    LockGuard, PragmaCmd, TxBehavior, TxLockState, WriterLockOutcome, build_libsql_insert_item,
     validate_startup_pragmas,
 };
 pub use graphql_guard::{
@@ -102,8 +102,8 @@ pub use rest_patterns::{
 };
 pub use retry::{EchoService, MiniService, PrefixLayer, RpcError, backoff_ms, retry_idempotent};
 pub use sql_pool::{
-    CustomerRecord, JoinedOrderRecord, OrderRecord, Pool, PoolError, PreparedQuery, SqlParam,
-    build_where_filter, hash_inner_join_orders,
+    CustomerRecord, JoinedOrderRecord, OrderRecord, Pool, PoolError, PoolGuard, PreparedQuery,
+    SqlParam, build_where_filter, hash_inner_join_orders,
 };
 pub use web_forms::{
     CookieSameSite, HtmlSafeText, MAX_UPLOAD_FILENAME_LEN, MagicMime, ServerSessionStore,

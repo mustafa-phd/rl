@@ -76,48 +76,54 @@ def _lex_rs_tree_parts(dir_path: pathlib.Path) -> Optional[tuple[str, List[str]]
     return "\n".join(masked_parts), literals
 
 
-def _verify_ex09_token_lifetime_parity(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
-    ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
-    ex09_rel = (_s.rel_posix(ex09_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex09_src, repo_root))
-    ex09_lexed = _lex_rs_tree_parts(ex09_src)
-    if ex09_lexed is None:
-        errors.append(
-            f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        ex09_code = ex09_lexed[0]
-        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_code]
-        if missing_lifetime:
-            joined = ", ".join(missing_lifetime)
-            errors.append(
-                f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
-                f"vector(s): {joined}"
-            )
+_EX05_RAII_DROP_GUARD_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("rest_patterns/idempotency.rs", "IdempotencyLease", "IdempotencyStore", "abort"),
+    ("sql_pool.rs", "PoolGuard", "Pool", "release"),
+    ("db_tx.rs", "LockGuard", "LockCoordinator", "release"),
+)
 
-    ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
-    ex09_tests_rel = (_s.rel_posix(ex09_tests) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex09_tests, repo_root))
-    ex09_tests_lexed = _lex_rs_tree_parts(ex09_tests)
-    if ex09_tests_lexed is None:
-        errors.append(
-            f"{ex09_tests_rel}: security-parity lint: required exercise tests directory "
-            "is missing or contains no `.rs` files"
+
+def _verify_ex05_raii_drop_guards(ex05_src: pathlib.Path, repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Assert `IdempotencyLease`, `PoolGuard`, and `LockGuard` implement `Drop` and forbid manual release/abort."""
+    snap = get_active_snapshot(repo_root)
+    for rel_sub, guard_ty, owner_ty, forbidden_fn in _EX05_RAII_DROP_GUARD_SPECS:
+        target = ex05_src / rel_sub
+        if not snapshot_is_file(target):
+            continue
+        rel_posix = snap.rel_posix(target) if snap is not None else snapshot_rel_posix(target, repo_root)
+        sym_idx = get_rust_symbol_index(target)
+        has_drop = any(
+            not imp.in_cfg_test and not imp.in_fn_body and imp.trait_name == "Drop"
+            and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == guard_ty
+            for imp in sym_idx.impls
         )
-    else:
-        ex09_tests_code = ex09_tests_lexed[0]
-        missing_test_lifetime = [
-            vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_code
-        ]
-        if missing_test_lifetime:
-            joined = ", ".join(missing_test_lifetime)
+        if not has_drop:
             errors.append(
-                f"{ex09_tests_rel}: security-parity lint: missing JWT token lifetime bound "
-                f"parity vector(s) in tests/: {joined}"
+                f"{rel_posix}: security-parity lint: `{guard_ty}` in `ex-05-web-db` must implement `Drop` "
+                "for automatic RAII cleanup on `?` returns and panics"
             )
+        for fn in sym_idx.functions:
+            owner_base = (fn.owner or "").split("<", 1)[0].rsplit("::", 1)[-1].strip()
+            if not fn.in_trait_impl and owner_base == owner_ty and fn.name == forbidden_fn:
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: security-parity lint: manual `{owner_ty}::{forbidden_fn}` "
+                    f"is forbidden in `ex-05-web-db`; rely on `{guard_ty}` `Drop` cleanup instead"
+                )
+
+
+def _verify_ex09_token_lifetime_parity(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
+    snap = get_active_snapshot(repo_root)
+    for subdir, suffix in (("src", ""), ("tests", " in tests/")):
+        ex09_dir = repo_root / "exercises" / "ex-09-constant-time" / subdir
+        ex09_rel = snap.rel_posix(ex09_dir) if snap is not None else snapshot_rel_posix(ex09_dir, repo_root)
+        ex09_lexed = _lex_rs_tree_parts(ex09_dir)
+        if ex09_lexed is None:
+            errors.append(f"{ex09_rel}: security-parity lint: required exercise {subdir} directory is missing or contains no `.rs` files")
+            continue
+        missing = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_lexed[0]]
+        if missing:
+            errors.append(f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity vector(s){suffix}: {', '.join(missing)}")
 
 
 def verify_exercise_security_parity(
@@ -181,11 +187,11 @@ def verify_exercise_security_parity(
                 )
             missing_oidc = [vec for vec in EX05_OIDC_AZP_TEMPORAL_VECTORS if vec not in ex05_text]
             if missing_oidc:
-                joined = ", ".join(missing_oidc)
                 errors.append(
                     f"{ex05_rel}: security-parity lint: missing OIDC `azp` / temporal bound parity "
-                    f"vector(s): {joined}"
+                    f"vector(s): {', '.join(missing_oidc)}"
                 )
+            _verify_ex05_raii_drop_guards(ex05_src, repo_root, errors)
 
     if scoped_crates is None or "ex-09-constant-time" in scoped_crates:
         _verify_ex09_token_lifetime_parity(repo_root, errors)
@@ -435,18 +441,9 @@ def verify_examples_target_feature_safety(
 ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
 
 REQUIRED_ALLOC_BUDGET_EXERCISES = (
-    "ex-01-ownership",
-    "ex-02-typestate",
-    "ex-03-errors-and-macros",
-    "ex-04-atomics",
-    "ex-05-web-db",
-    "ex-06-web-security",
-    "ex-07-unsafe-ffi",
-    "ex-08-perf-swar",
-    "ex-09-constant-time",
-    "ex-10-nostd-mmio",
-    "ex-11-hardening",
-    "ex-12-invariants",
+    "ex-01-ownership", "ex-02-typestate", "ex-03-errors-and-macros", "ex-04-atomics",
+    "ex-05-web-db", "ex-06-web-security", "ex-07-unsafe-ffi", "ex-08-perf-swar",
+    "ex-09-constant-time", "ex-10-nostd-mmio", "ex-11-hardening", "ex-12-invariants",
     "ex-20-network-edge",
 )
 
