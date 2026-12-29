@@ -1,13 +1,9 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use ttl_store::{BoundedTtlStore, CapacityExceeded, Clock, FixedClock, OverflowPolicy};
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ttl_store_steady_state_and_rejection_zero_allocs() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ttl_store_steady_state_and_rejection_zero_allocs {
     let clock = FixedClock::new(1_000);
     let now = ALLOC
         .assert_zero_allocs("FixedClock::now_unix_secs", || clock.now_unix_secs())
@@ -43,4 +39,5 @@ fn ttl_store_steady_state_and_rejection_zero_allocs() {
     });
     assert!(reinserted.is_ok());
     assert_eq!(store.len(), 2);
+}
 }

@@ -18,9 +18,12 @@
 #[forbid(unsafe_code)]
 mod fixed_buf;
 #[forbid(unsafe_code)]
+mod hex;
+#[forbid(unsafe_code)]
 mod inline_label;
 
 pub use fixed_buf::FixedBuf;
+pub use hex::{hex_digit_value, is_lower_hex_len, is_non_zero_lower_hex};
 pub use inline_label::{INLINE_LABEL_CAP, InlineLabel};
 
 use core::error::Error;
@@ -33,6 +36,9 @@ use core::sync::atomic::{Ordering, compiler_fence};
 
 /// جدول محارف الترميز الست عشري صغير الأحرف (`0-9a-f`).
 pub const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+/// جدول محارف الترميز الست عشري كبير الأحرف (`0-9A-F`) للاستخدام في ترميز النسبة المئوية (`RFC 3986`).
+pub const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 /// يصفّر كل بايت في الشريحة `buf` بكتابة متطايرة (`write_volatile`) متبوعة بحاجز مترجم `SeqCst`
 /// لمنع محسّن LLVM من حذف عملية التصفير (**Dead Store Elimination**).

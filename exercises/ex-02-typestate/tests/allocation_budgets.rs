@@ -5,13 +5,8 @@ use std::borrow::Cow;
 use ex_02_typestate::{
     AccessEvent, Counter, extract_admin_id, max_metric_value, normalize_slashes, parse_endpoint,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_02_typestate_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_02_typestate_allocation_budgets {
     let anon = AccessEvent::Anonymous;
     let admin_id =
         ALLOC.assert_zero_allocs("extract_admin_id(anonymous)", || extract_admin_id(&anon));
@@ -39,4 +34,5 @@ fn ex_02_typestate_allocation_budgets() {
     ];
     let max_val = ALLOC.assert_zero_allocs("max_metric_value", || max_metric_value(&counters));
     assert_eq!(max_val, Some(12));
+}
 }

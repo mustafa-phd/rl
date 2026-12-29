@@ -37,7 +37,8 @@ pub use encoding::{
     base64_decode_into, base64_encode, base64url_decode, base64url_decode_fixed,
     base64url_decode_into, base64url_decoded_len_validated, base64url_encode,
     base64url_encode_into, base64url_encoded_len, hex_decode_fixed, hex_digit_value, hex_encode,
-    hex_encode_into, try_hex_encode,
+    hex_encode_into, is_lower_hex_len, is_non_zero_lower_hex, sha256_hex, sha256_hex_bytes,
+    try_hex_encode,
 };
 pub use error::PrimitiveError;
 pub use hmac::{
@@ -89,4 +90,5 @@ pub use secret_primitives::{
     SecretKeyBytes, SecretStr, SecretString, constant_time_eq, constant_time_eq_choice,
 };
 pub use stack_buf_primitives::StackScratch;
+pub use stack_buf_primitives::{HEX_LOWER, HEX_UPPER};
 pub use subtle::{Choice, ConstantTimeEq};

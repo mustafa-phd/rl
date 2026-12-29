@@ -11,11 +11,7 @@ use level_11_security::policy::{
     verify_artifact_provenance,
 };
 use level_11_security::telemetry::parse_traceparent;
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 fn assert_telemetry_zero_allocs() {
     let valid_header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     let invalid_header = "00-00000000000000000000000000000000-00f067aa0ba902b7-01";
@@ -421,11 +417,12 @@ fn assert_noise_into_zero_allocs() {
     assert_eq!(&pt_buf[..pt_len], plaintext);
 }
 
-/// Runs all level-11-security allocation budget assertions in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn level_11_zero_allocation_budgets() {
-    assert_telemetry_zero_allocs();
-    assert_policy_zero_allocs();
-    assert_noise_into_zero_allocs();
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all level-11-security allocation budget assertions in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    runner level_11_zero_allocation_budgets {
+        assert_telemetry_zero_allocs,
+        assert_policy_zero_allocs,
+        assert_noise_into_zero_allocs,
+    }
 }

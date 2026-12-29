@@ -1,13 +1,8 @@
 #![forbid(unsafe_code)]
 
 use ex_08_perf_swar::{count_structural_commas, delim_pair_mask_u64, prefix_or_u8};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_08_perf_swar_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_08_perf_swar_allocation_budgets {
     let word = u64::from_le_bytes(*b"a,\"b,c\",");
     let mask = ALLOC.assert_zero_allocs("delim_pair_mask_u64", || {
         delim_pair_mask_u64(word, b',', b'"')
@@ -21,4 +16,5 @@ fn ex_08_perf_swar_allocation_budgets() {
         count_structural_commas(b"a,\"b,c\",d,e")
     });
     assert_eq!(commas, 3);
+}
 }

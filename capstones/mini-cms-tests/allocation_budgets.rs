@@ -29,20 +29,17 @@ use mini_cms::security::{
     CachedIdempotentResponse, IdempotencyDecision, IdempotencyError, RateLimiter,
     new_cms_idempotency_store, reserve_cms_idempotency,
 };
-use rl_alloc_counter::CountingAllocator;
 use tempfile::tempdir;
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn hot_path_allocation_budgets() {
-    assert_auth_and_error_zero_allocs();
-    assert_media_validation_zero_allocs();
-    assert_rate_limiter_warm_zero_allocs();
-    assert_if_match_parse_zero_allocs();
-    assert_idempotency_replay_zero_allocs();
-    assert_cms_app_state_clone_zero_allocs();
+rl_alloc_counter::allocation_budget_suite! {
+    runner hot_path_allocation_budgets {
+        assert_auth_and_error_zero_allocs,
+        assert_media_validation_zero_allocs,
+        assert_rate_limiter_warm_zero_allocs,
+        assert_if_match_parse_zero_allocs,
+        assert_idempotency_replay_zero_allocs,
+        assert_cms_app_state_clone_zero_allocs,
+    }
 }
 
 fn assert_auth_and_error_zero_allocs() {

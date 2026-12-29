@@ -5,13 +5,8 @@ use level_10_nostd::sandbox::{
     AuditArch, ENOSYS, PathError, SYS_STATX, SeccompData, SeccompVerdict, WORKER_ALLOWED_SYSCALLS,
     X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn level_10_nostd_host_side_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test level_10_nostd_host_side_zero_allocation_budgets {
     let allow = ALLOC.assert_zero_allocs("eval_seccomp_filter(allow)", || {
         eval_seccomp_filter(SeccompData {
             arch: AuditArch::X86_64,
@@ -54,4 +49,5 @@ fn level_10_nostd_host_side_zero_allocation_budgets() {
         s.len()
     });
     assert_eq!(buf_len, 16);
+}
 }

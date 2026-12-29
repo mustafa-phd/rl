@@ -1,13 +1,9 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use rl_test_utils::{SplitMix64, assert_copy, assert_send_sync_static};
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn rl_test_utils_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test rl_test_utils_zero_allocation_budgets {
     assert_copy::<SplitMix64>();
     assert_send_sync_static::<SplitMix64>();
 
@@ -20,4 +16,5 @@ fn rl_test_utils_zero_allocation_budgets() {
         acc.wrapping_add(u64::from(rng.next_byte()))
     });
     assert_ne!(sum, 0);
+}
 }

@@ -5,13 +5,8 @@ use std::io::{self, ErrorKind};
 use level_03_core_lib::{
     ConfigError, FixedClock, filter_lines_bounded, is_expired, parse_port, percent,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn level_03_core_lib_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test level_03_core_lib_zero_allocation_budgets {
     let port_ok = ALLOC.assert_zero_allocs("parse_port(valid)", || parse_port("8080"));
     assert!(matches!(port_ok, Ok(8080)));
 
@@ -31,4 +26,5 @@ fn level_03_core_lib_zero_allocation_budgets() {
         })
         .unwrap_err();
     assert_eq!(oversized.kind(), ErrorKind::InvalidData);
+}
 }

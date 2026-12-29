@@ -3,7 +3,6 @@
 //! backed by `secret-primitives`, `token-primitives`, and `ttl-store`.
 
 use std::borrow::Cow;
-use std::sync::Mutex;
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
@@ -13,8 +12,7 @@ pub use idempotency_primitives::{
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{CtDigest32, SecretString};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::rate_limit::{FixedWindowLimiter, RateLimitError};
 use zeroize::Zeroizing;
 
 use crate::error::CmsError;
@@ -83,23 +81,11 @@ impl CsrfProtector {
     }
 }
 
-/// Bounded fixed-window per-key rate limiter backed by `ttl_store::BoundedTtlStore`
-/// with a lock-free `KeyBlinder` outside `std::sync::Mutex` (zero heap allocation on
-/// check/hit/rejection).
+/// Bounded fixed-window per-key rate limiter backed by `ttl_store::rate_limit::FixedWindowLimiter`
+/// with lock-free stack key blinding outside the mutex (zero heap allocation on check/hit/rejection).
 #[derive(Debug)]
 pub struct RateLimiter {
-    max_requests: u32,
-    window_secs: u64,
-    blinder: KeyBlinder<RateLimitDomain>,
-    buckets: Mutex<BoundedTtlStore<BlindedKey<RateLimitDomain>, (u64, u32)>>,
-}
-
-impl Drop for RateLimiter {
-    fn drop(&mut self) {
-        if let Ok(buckets) = self.buckets.get_mut() {
-            buckets.clear();
-        }
-    }
+    inner: FixedWindowLimiter<RateLimitDomain>,
 }
 
 impl RateLimiter {
@@ -109,16 +95,11 @@ impl RateLimiter {
         window_secs: u64,
         max_entries: usize,
     ) -> Result<Self, CmsError> {
-        let blinder = KeyBlinder::try_new().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
-        })?;
-        let store = BoundedTtlStore::new(max_entries.max(1), OverflowPolicy::EvictSoonest);
-        Ok(Self {
-            max_requests: max_requests.max(1),
-            window_secs: window_secs.max(1),
-            blinder,
-            buckets: Mutex::new(store),
-        })
+        let inner =
+            FixedWindowLimiter::try_new(max_requests, window_secs, max_entries).map_err(|err| {
+                CmsError::Internal(Cow::Owned(format!("rate limiter init failed: {err}")))
+            })?;
+        Ok(Self { inner })
     }
 
     /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`]
@@ -131,54 +112,27 @@ impl RateLimiter {
     /// with zero heap allocation by blinding the key parts on the stack before locking.
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let now = current_unix_secs_u64()?;
-        let blinded = self.blinder.blind_parts(parts);
-        let mut guard = self
-            .buckets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.prune_expired(now);
-
-        match guard.entry(blinded) {
-            TtlEntry::Occupied(mut occ) => {
-                let entry = occ.get_mut();
-                if now.saturating_sub(entry.0) >= self.window_secs {
-                    *entry = (now, 1);
-                    let _ = occ.update_expiry(Some(now.saturating_add(self.window_secs)));
-                    return Ok(());
-                }
-                if entry.1 >= self.max_requests {
-                    return Err(CmsError::RateLimited);
-                }
-                entry.1 += 1;
-                Ok(())
-            }
-            TtlEntry::Vacant(vac) => {
-                let expires_at = now.saturating_add(self.window_secs);
-                let _ = vac.insert((now, 1), expires_at);
-                Ok(())
-            }
-        }
+        self.inner
+            .check_parts_at(parts, now)
+            .map_err(|err| match err {
+                RateLimitError::LimitExceeded { .. } => CmsError::RateLimited,
+                _ => CmsError::Internal(Cow::Borrowed("rate limiter unavailable")),
+            })
     }
 
     /// Returns the number of currently tracked rate-limit keys.
     pub fn len(&self) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        self.inner.len()
     }
 
     /// Returns `true` if no rate-limit keys are currently tracked.
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.inner.is_empty()
     }
 
     /// Returns the configured maximum number of tracked rate-limit keys.
     pub fn max_entries(&self) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .max_entries()
+        self.inner.max_entries()
     }
 }
 

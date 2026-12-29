@@ -6,20 +6,15 @@ use level_02_auth_fsm::{
     AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, Role, Session, Task, TaskId, TaskIndex,
     TaskStatus, UserId,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-/// Runs all zero-allocation checks sequentially in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn level_02_auth_fsm_hot_paths_perform_zero_heap_allocations()
--> Result<(), Box<dyn std::error::Error>> {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all zero-allocation checks sequentially in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    test level_02_auth_fsm_hot_paths_perform_zero_heap_allocations -> Result<(), Box<dyn std::error::Error>> {
     audit_log_record_performs_zero_heap_allocations_when_pre_reserved()?;
     hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations()?;
     secondary_indexes_and_repeated_tag_insert_perform_zero_heap_allocations()?;
     Ok(())
+}
 }
 
 fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()

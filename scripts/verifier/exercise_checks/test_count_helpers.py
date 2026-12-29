@@ -42,7 +42,10 @@ def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, in
             rs_text = snapshot_read_text(rs_file)
             cleaned = mask_rust_literals(strip_line_comments(rs_text))
             rel = _rel_rs_file
-            counts[rel] = len(TEST_ATTR_LINE_RE.findall(cleaned))
+            count = len(TEST_ATTR_LINE_RE.findall(cleaned))
+            if "allocation_budget_suite!" in cleaned and "harness_main" not in cleaned:
+                count += 1
+            counts[rel] = count
     return counts
 
 

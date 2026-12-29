@@ -2,15 +2,11 @@
 #![forbid(unsafe_code)]
 
 use level_04_loom::{BoundedCounter, oneshot};
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-/// Runs in a dedicated integration test target guarded by `cfg(not(loom))` so
-/// `CountingAllocator` never conflicts with `loom` model-checking instrumentation.
-#[test]
-fn level_04_loom_allocation_budgets() {
+use rl_alloc_counter::AllocDelta;
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs in a dedicated integration test target guarded by `cfg(not(loom))` so
+    /// `CountingAllocator` never conflicts with `loom` model-checking instrumentation.
+    test level_04_loom_allocation_budgets {
     let counter = ALLOC.assert_zero_allocs("BoundedCounter::new", || BoundedCounter::new(3));
     let inc1 = ALLOC.assert_zero_allocs("BoundedCounter::try_increment(1)", || {
         counter.try_increment()
@@ -36,4 +32,5 @@ fn level_04_loom_allocation_budgets() {
         rx.try_recv()
     });
     assert!(matches!(received, Ok(42)));
+}
 }

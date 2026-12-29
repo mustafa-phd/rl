@@ -8,13 +8,9 @@ use level_07_unsafe_miri::{
     ffi_inspect_cstr, ffi_invoke_callback, init_array_with, is_valid_ffi_slice_len,
     split_at_mut_raw, with_ffi_bytes,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn level_07_unsafe_miri_allocation_budgets() {
+use rl_alloc_counter::AllocDelta;
+rl_alloc_counter::allocation_budget_suite! {
+    test level_07_unsafe_miri_allocation_budgets {
     let arr = ALLOC.assert_zero_allocs("init_array_with", || {
         init_array_with::<u32, 4>(|i| (i as u32) * 10)
     });
@@ -137,4 +133,5 @@ fn level_07_unsafe_miri_allocation_budgets() {
         PinnedSelfRef::new(b"alloc-budget-pin")
     });
     assert_eq!(pinned.as_ref().as_bytes(), b"alloc-budget-pin");
+}
 }

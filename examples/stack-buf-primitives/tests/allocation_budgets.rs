@@ -1,15 +1,11 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use stack_buf_primitives::{
     BufFull, FixedAscii, FixedBuf, FixedStr, InlineLabel, StackScratch, volatile_zeroize,
 };
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn stack_buf_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test stack_buf_primitives_zero_allocation_budgets {
     let bytes = ALLOC.assert_zero_allocs("FixedBuf push/clear_zeroize", || {
         let mut buf = FixedBuf::<16>::new();
         buf.push_slice(b"hello").unwrap();
@@ -49,4 +45,5 @@ fn stack_buf_primitives_zero_allocation_budgets() {
         all_zero
     });
     assert!(scratch_ok);
+}
 }

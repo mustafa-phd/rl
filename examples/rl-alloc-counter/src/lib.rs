@@ -517,3 +517,68 @@ unsafe impl GlobalAlloc for CountingAllocator {
         unsafe { System.dealloc(ptr, layout) };
     }
 }
+
+/// ماكرو تصريحي يُعلن عن `#[global_allocator] pub(crate) static ALLOC: CountingAllocator`
+/// ويربط الوحدات الفرعية اختياريًا ويولّد اختبارًا تسلسليًا وحيدًا حتميًا (`#[test]`) لميزانيات التخصيص
+/// دون تكرار شيفرة الإعداد عبر ملفات `allocation_budgets*.rs`.
+#[macro_export]
+macro_rules! allocation_budget_suite {
+    (
+        $(modules {
+            $($(#[$mod_meta:meta])* mod $mod_name:ident;)*
+        })?
+        $(#[$test_meta:meta])*
+        runner $runner_name:ident {
+            $($check:path),* $(,)?
+        }
+    ) => {
+        #[global_allocator]
+        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+
+        $($(
+            $(#[$mod_meta])*
+            mod $mod_name;
+        )*)?
+
+        $(#[$test_meta])*
+        #[test]
+        fn $runner_name() {
+            $($check();)*
+        }
+    };
+    (
+        $(modules {
+            $($(#[$mod_meta:meta])* mod $mod_name:ident;)*
+        })?
+        $(#[$test_meta:meta])*
+        test $test_name:ident $(-> $ret:ty)? $body:block
+    ) => {
+        #[global_allocator]
+        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+
+        $($(
+            $(#[$mod_meta])*
+            mod $mod_name;
+        )*)?
+
+        $(#[$test_meta])*
+        #[test]
+        fn $test_name() $(-> $ret)? $body
+    };
+    (
+        $(modules {
+            $($(#[$mod_meta:meta])* mod $mod_name:ident;)*
+        })?
+        harness_main $body:block
+    ) => {
+        #[global_allocator]
+        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+
+        $($(
+            $(#[$mod_meta])*
+            mod $mod_name;
+        )*)?
+
+        fn main() $body
+    };
+}

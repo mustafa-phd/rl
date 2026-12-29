@@ -4,13 +4,8 @@ use graphql_guard_primitives::{
     FieldSuggestionPolicy, GraphQlGuardPolicy, check_graphql_budget, sanitize_graphql_error,
     validate_graphql_batch, validate_graphql_document,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn graphql_guard_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test graphql_guard_primitives_zero_allocation_budgets {
     let policy = GraphQlGuardPolicy::default();
 
     let sanitized = ALLOC.assert_zero_allocs("sanitize_graphql_error(redact)", || {
@@ -51,4 +46,5 @@ fn graphql_guard_primitives_zero_allocation_budgets() {
         })
         .unwrap_err();
     assert!(!cycle_err.to_string().is_empty());
+}
 }

@@ -5,14 +5,10 @@ use std::borrow::Cow;
 use level_01_borrow_lab::error::{MAX_UNKNOWN_LEVEL_BYTES, ParseErrorKind, SanitizedLevelToken};
 use level_01_borrow_lab::normalize::{is_sensitive_key, redact_token};
 use level_01_borrow_lab::parser::{Level, ParserCursor, parse_event_line};
-use rl_alloc_counter::CountingAllocator;
 use rl_test_utils::assert_copy;
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn level_01_borrow_lab_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test level_01_borrow_lab_zero_allocation_budgets {
     assert_copy::<SanitizedLevelToken>();
     let sensitive = ALLOC.assert_zero_allocs("is_sensitive_key", || is_sensitive_key("api_key"));
     assert!(sensitive);
@@ -107,4 +103,5 @@ fn level_01_borrow_lab_zero_allocation_budgets() {
         panic!("expected UnknownLevel, got {:?}", smuggled_err.kind);
     };
     assert_eq!(smuggled_token.as_str(), "token=[REDACTED]");
+}
 }

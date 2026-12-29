@@ -277,7 +277,9 @@ println!("len={} cap={} reallocs=0", page.len(), page.capacity());
 
 تُطابق `Vec::with_capacity(take)` الطول النهائي بدقة فتُلغي أي إعادة تخصيص (`reallocs = 0`).
 
-في مساحة العمل، توفّر [`rl-alloc-counter`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` و`assert_zero_allocs` و`assert_max_allocs` و`AllocDelta`، وتولّد [`rl-test-utils`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) مدخلات قياس حتمية؛ وعزلها في `tests/allocation_budgets.rs` يُبقي حزم `#![no_std]` نقية ويمنع تعارض `#[global_allocator]` مع `loom`.
+لجعل حراسة الميزانيات حتمية دون تكرار إعداد `#[global_allocator]` في كل ملف اختبار، تجمع [`rl-alloc-counter`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` ودوال القياس (`assert_zero_allocs` و`assert_max_allocs` و`AllocDelta`) مع الماكرو التصريحي `allocation_budget_suite!` الذي يُعلن عن `static ALLOC` ويشغّل فحوص الحزمة تسلسليًا داخل اختبار وحيد.
+
+تولّد [`rl-test-utils`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) مدخلات قياس حتمية، بينما يُبقي عزل هذه الحراسة داخل `tests/allocation_budgets.rs` حزم `#![no_std]` نقية ويمنع تعارض `#[global_allocator]` مع `loom`.
 
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
 

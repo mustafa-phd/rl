@@ -1,13 +1,8 @@
 #![forbid(unsafe_code)]
 
 use ex_05_web_db::{admit_request, parse_user_id};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_05_web_db_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_05_web_db_allocation_budgets {
     let parsed_ok = ALLOC.assert_zero_allocs("parse_user_id(valid)", || parse_user_id("/users/42"));
     assert_eq!(parsed_ok, Ok(42));
 
@@ -29,4 +24,5 @@ fn ex_05_web_db_allocation_budgets() {
         admit_request(10, 10, "GET", "/users/42")
     });
     assert_eq!(rejected, 503);
+}
 }

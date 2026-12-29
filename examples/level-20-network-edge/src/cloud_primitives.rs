@@ -1,7 +1,6 @@
 //! وحدة الدرس 20.8: الطوابير الموثوقة (`Queues`/`DLQ`)، محرّك سير العمل الدائم (`Workflows`/`Saga`)،
 //! وتخزين الكائنات (`S3 Object Storage` + توقيع `SigV4` المسبق).
 
-use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -470,20 +469,10 @@ pub struct S3ObjectVersion {
 }
 
 /// يحسب بصمة `SHA-256` سداسية عشرية داخل مخزن مكدس `[u8; 64]` بصفر تخصيص على الكومة.
-pub(crate) fn sha256_hex_bytes(data: &[u8]) -> [u8; 64] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = [0u8; 64];
-    for (i, &b) in Sha256::digest(data).iter().enumerate() {
-        out[i * 2] = HEX[usize::from(b >> 4)];
-        out[i * 2 + 1] = HEX[usize::from(b & 0x0F)];
-    }
-    out
-}
+pub(crate) use token_primitives::sha256_hex_bytes;
 
 /// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
-pub fn sha256_hex(data: &[u8]) -> String {
-    String::from_utf8(sha256_hex_bytes(data).to_vec()).unwrap_or_default()
-}
+pub use token_primitives::sha256_hex;
 
 #[derive(Debug, Clone)]
 struct S3ObjectBucketEntry {

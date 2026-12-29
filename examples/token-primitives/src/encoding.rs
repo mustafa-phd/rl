@@ -2,7 +2,9 @@
 
 use crate::PrimitiveError;
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
-use stack_buf_primitives::HEX_LOWER;
+use sha2::{Digest, Sha256};
+use stack_buf_primitives::{FixedAscii, HEX_LOWER};
+pub use stack_buf_primitives::{hex_digit_value, is_lower_hex_len, is_non_zero_lower_hex};
 
 /// يرمّز شريحة بايتات بترميز `Base64` القياسي المبطَّن (RFC 4648 §4).
 pub fn base64_encode(input: &[u8]) -> String {
@@ -55,14 +57,18 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     try_hex_encode(bytes).unwrap_or_default()
 }
 
-/// يحوّل بايت ASCII ست عشريًا (`0-9`, `a-f`, `A-F`) إلى قيمته العددية (`0..=15`).
-pub const fn hex_digit_value(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+/// يحسب بصمة `SHA-256` ست عشرية صغيرة الأحرف داخل مصفوفة مكدّسية `[u8; 64]` بصفر تخصيص كومة.
+pub fn sha256_hex_bytes(data: &[u8]) -> [u8; 64] {
+    let digest: [u8; 32] = Sha256::digest(data).into();
+    *FixedAscii::<64>::from_lower_hex(&digest).as_bytes()
+}
+
+/// يحسب بصمة `SHA-256` ست عشرية صغيرة الأحرف (64 محرفًا) كـ `String`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest: [u8; 32] = Sha256::digest(data).into();
+    FixedAscii::<64>::from_lower_hex(&digest)
+        .as_str()
+        .to_owned()
 }
 
 /// يفك ترميز سلسلة ست عشرية بطول دقيق `2 * N` إلى مصفوفة ثابتة `[u8; N]`.
@@ -255,6 +261,23 @@ mod tests {
         assert_eq!(
             hex_encode_into(&[0xde, 0xad, 0xbe, 0xef], &mut short_dst),
             Err(PrimitiveError::MalformedToken)
+        );
+
+        assert!(is_lower_hex_len("00", 2));
+        assert!(is_lower_hex_len("0123456789abcdef", 16));
+        assert!(!is_lower_hex_len("0123456789abcdeF", 16));
+        assert!(!is_lower_hex_len("000", 2));
+        assert!(is_non_zero_lower_hex("0001", 4));
+        assert!(!is_non_zero_lower_hex("0000", 4));
+        assert!(!is_non_zero_lower_hex("000A", 4));
+
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            &sha256_hex_bytes(b"abc"),
+            b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 

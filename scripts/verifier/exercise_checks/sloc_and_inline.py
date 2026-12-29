@@ -293,10 +293,12 @@ def verify_level04_readme_parity(
             for p in snapshot_iter_rs_files(l4_examples_dir)
             if "target" not in pathlib.PurePosixPath(snapshot_rel_posix(p, l4_examples_dir)).parts
         ]
-        actual_tests = sum(
-            sum(1 for fn in get_rust_symbol_index(p).functions if fn.is_test)
-            for p in rs_files
-        )
+        actual_tests = 0
+        for p in rs_files:
+            actual_tests += sum(1 for fn in get_rust_symbol_index(p).functions if fn.is_test)
+            src_txt = snapshot_read_text(p)
+            if "allocation_budget_suite!" in src_txt and "harness_main" not in src_txt:
+                actual_tests += 1
         actual_files = len(rs_files)
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "examples/level-04-tokio" not in line:

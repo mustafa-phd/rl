@@ -29,11 +29,6 @@ use ex_20_network_edge::zero_trust_security::{
     EgressRule, ZeroTrustDrillError, allow_gateway_egress, evaluate_stateful_egress,
     score_waf_anomaly,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
 fn check_ip_link_and_routing_budgets() {
     assert!(ALLOC.assert_zero_allocs("is_rfc6598_cgnat_hit", || {
         is_rfc6598_cgnat(Ipv4Addr::new(100, 64, 1, 1))
@@ -462,9 +457,10 @@ fn check_security_rpc_cloud_budgets() {
     );
 }
 
-#[test]
-fn ex_20_network_edge_allocation_budgets() {
-    check_ip_link_and_routing_budgets();
-    check_transport_http_tls_budgets();
-    check_security_rpc_cloud_budgets();
+rl_alloc_counter::allocation_budget_suite! {
+    runner ex_20_network_edge_allocation_budgets {
+        check_ip_link_and_routing_budgets,
+        check_transport_http_tls_budgets,
+        check_security_rpc_cloud_budgets,
+    }
 }

@@ -3,13 +3,8 @@
 use ex_11_hardening::{
     array_index_mask_nospec, rotl32, spectre_safe_get, verify_pinned_fingerprint,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_11_hardening_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_11_hardening_allocation_budgets {
     let matched = ALLOC.assert_zero_allocs("verify_pinned_fingerprint(equal)", || {
         verify_pinned_fingerprint(b"sha256-pin-01", b"sha256-pin-01")
     });
@@ -27,4 +22,5 @@ fn ex_11_hardening_allocation_budgets() {
 
     let rotated = ALLOC.assert_zero_allocs("rotl32", || rotl32(0x1234_5678, 8));
     assert_eq!(rotated, 0x3456_7812);
+}
 }

@@ -4,23 +4,21 @@ use level_20_network_edge::ip_link::{
     IcmpMessage, Icmpv6Message, Ipv4Cidr, Ipv4Class, Ipv6Cidr, Ipv6Class, classify_ipv4,
     classify_ipv6, parse_icmpv4, parse_icmpv6,
 };
-use rl_alloc_counter::CountingAllocator;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[path = "allocation_budgets_extra/mod.rs"]
-mod extra;
-
-#[test]
-fn level_20_allocation_budgets_sequential() {
-    check_zero_alloc_hot_paths();
-    check_pre_auth_reject_paths();
-    check_expanded_routing_and_dns_budgets();
-    check_expanded_transport_and_tunnel_budgets();
-    check_expanded_security_and_cloud_budgets();
-    extra::check_additional_zero_alloc_budgets();
+rl_alloc_counter::allocation_budget_suite! {
+    modules {
+        #[path = "allocation_budgets_extra/mod.rs"]
+        mod extra;
+    }
+    runner level_20_allocation_budgets_sequential {
+        check_zero_alloc_hot_paths,
+        check_pre_auth_reject_paths,
+        check_expanded_routing_and_dns_budgets,
+        check_expanded_transport_and_tunnel_budgets,
+        check_expanded_security_and_cloud_budgets,
+        extra::check_additional_zero_alloc_budgets,
+    }
 }
 
 fn check_zero_alloc_hot_paths() {
