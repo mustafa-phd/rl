@@ -18,6 +18,7 @@ mod entry;
 mod eviction;
 #[cfg(feature = "keyed")]
 pub mod keyed;
+mod replay;
 mod store;
 mod store_ops;
 
@@ -30,4 +31,5 @@ pub use crate::entry::{
 };
 #[cfg(feature = "keyed")]
 pub use crate::keyed::{AuthIssuer, SessionVerifier};
+pub use crate::replay::{MonotonicReplayStore, ReplayError};
 pub use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};

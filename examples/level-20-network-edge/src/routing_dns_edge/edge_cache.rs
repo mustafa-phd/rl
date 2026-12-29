@@ -136,7 +136,7 @@ impl EdgeCache {
                 }
             }
             if !matched {
-                out.push_str("=0:");
+                out.push_str("=-");
             }
         }
         Ok(out)

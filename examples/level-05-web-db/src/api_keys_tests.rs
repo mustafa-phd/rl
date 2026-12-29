@@ -370,7 +370,7 @@ fn rotate_with_grace_guards_revoked_expired_duplicate_and_invalid_ids_without_mu
     // 3) تدوير إلى new_key_id مكرّر مرفوض دون تعديل حالة القديم
     assert_eq!(
         store
-            .rotate_with_grace("k-ok", "k-exp", &[0x13; 32], 1200, 300, Some(9000))
+            .rotate_with_grace("k-ok", "k-rev", &[0x13; 32], 1200, 300, Some(9000))
             .unwrap_err(),
         ApiKeyError::DuplicateKeyId
     );
