@@ -1,7 +1,9 @@
 use super::idempotency::{ScopedIdempotencyKey, StreamingSha256};
 use super::*;
 
-fn expect_proceed(decision: Result<IdempotencyDecision, RestPatternError>) -> IdempotencyLease {
+fn expect_proceed<'a>(
+    decision: Result<IdempotencyDecision<'a>, RestPatternError>,
+) -> IdempotencyLease<'a> {
     match decision {
         Ok(IdempotencyDecision::Proceed(lease)) => lease,
         other => panic!("expected Ok(IdempotencyDecision::Proceed(_)), got {other:?}"),
@@ -15,11 +17,11 @@ fn cached_resp(status: u16, body: &[u8]) -> CachedResponse {
     }
 }
 
-fn complete_201(store: &mut IdempotencyStore, lease: IdempotencyLease, body: &[u8]) {
-    assert_eq!(store.complete(lease, cached_resp(201, body)), Ok(()));
+fn complete_201(lease: IdempotencyLease<'_>, body: &[u8]) {
+    assert_eq!(lease.complete(cached_resp(201, body)), Ok(()));
 }
 
-fn assert_replay_201(decision: Result<IdempotencyDecision, RestPatternError>, body: &[u8]) {
+fn assert_replay_201(decision: Result<IdempotencyDecision<'_>, RestPatternError>, body: &[u8]) {
     assert_eq!(
         decision,
         Ok(IdempotencyDecision::Replay(cached_resp(201, body)))
@@ -55,7 +57,7 @@ fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_a
         IdempotencyStore::request_fingerprint("POST", "/a", b"b")
     );
 
-    let mut store = IdempotencyStore::new(600, 2);
+    let store = IdempotencyStore::new(600, 2);
     let body = br#"{"amount":500,"currency":"USD"}"#;
 
     // 1) رفض المستأجر أو المفتاح الفارغ
@@ -100,14 +102,14 @@ fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_a
 
     // 5) بعد الاكتمال: الإعادة تعيد الاستجابة المخزّنة لنفس المستأجر فقط
     let resp_body = br#"{"payment_id":"pay_42"}"#;
-    complete_201(&mut store, lease_a, resp_body);
+    complete_201(lease_a, resp_body);
     assert_replay_201(
         store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_005),
         resp_body,
     );
 
-    // 6) تحرير حجز عبر abort يفتح مكانًا في السعة
-    assert_eq!(store.abort(lease_b), Ok(()));
+    // 6) تحرير حجز عبر lease.abort() يفتح مكانًا في السعة
+    assert_eq!(lease_b.abort(), Ok(()));
     assert_eq!(store.len(), 1);
 
     // 7) بعد انتهاء TTL (1000 + 600 = 1600): يُقلَّم السجل القديم ويسمح بحجز جديد
@@ -117,7 +119,7 @@ fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_a
 
 #[test]
 fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
-    let mut store = IdempotencyStore::new(600, 4);
+    let store = IdempotencyStore::new(600, 4);
     let body = br#"{"amount":250}"#;
 
     // العامل A يحجز pay-1 ويتعثر إلى ما بعد انتهاء TTL
@@ -127,11 +129,11 @@ fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
     let lease_b1 =
         expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_601));
     let resp_body_b1 = br#"{"payment_id":"pay_b1"}"#;
-    complete_201(&mut store, lease_b1, resp_body_b1);
+    complete_201(lease_b1, resp_body_b1);
 
     // complete المتأخر من العامل A يُرفض بـ StaleLease ولا يبدّل استجابة B
     assert_eq!(
-        store.complete(lease_a1, cached_resp(500, b"stale")),
+        lease_a1.complete(cached_resp(500, b"stale")),
         Err(RestPatternError::StaleLease)
     );
     assert_replay_201(
@@ -144,13 +146,13 @@ fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
         expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_000));
     let lease_b2 =
         expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_601));
-    assert_eq!(store.abort(lease_a2), Err(RestPatternError::StaleLease));
+    assert_eq!(lease_a2.abort(), Err(RestPatternError::StaleLease));
     assert_eq!(
         store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_602),
         Err(RestPatternError::InFlightConflict)
     );
     let resp_body_b2 = br#"{"payment_id":"pay_b2"}"#;
-    complete_201(&mut store, lease_b2, resp_body_b2);
+    complete_201(lease_b2, resp_body_b2);
     assert_replay_201(
         store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_603),
         resp_body_b2,
@@ -159,18 +161,20 @@ fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
 
 #[test]
 fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_step() {
-    let mut store = IdempotencyStore::new(600, 2);
+    let store = IdempotencyStore::new(600, 2);
     let body = br#"{"amount":100}"#;
 
     // 1) الإكمال المكرر بنفس الجيل يُرفض بـ StaleLease ويُبقي الاستجابة الأولى
     let lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_000));
     let duplicate_lease_k1 = IdempotencyLease {
+        store: &store,
         scoped_key: ScopedIdempotencyKey::new("tenant-a", "k1"),
-        generation: lease_k1.generation,
+        generation: lease_k1.generation(),
+        settled: false,
     };
-    complete_201(&mut store, lease_k1, b"resp-k1");
+    complete_201(lease_k1, b"resp-k1");
     assert_eq!(
-        store.complete(duplicate_lease_k1, cached_resp(201, b"overwrite")),
+        duplicate_lease_k1.complete(cached_resp(201, b"overwrite")),
         Err(RestPatternError::StaleLease)
     );
 
@@ -183,7 +187,52 @@ fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_ste
         store.begin("tenant-a", "k1", "POST", "/payments", body, 2_200),
         b"resp-k1",
     );
-    assert_eq!(store.abort(lease_k3), Ok(()));
+    assert_eq!(lease_k3.abort(), Ok(()));
+}
+
+#[test]
+fn idempotency_lease_drop_rolls_back_on_early_return_and_panic_without_touching_newer_gen() {
+    let store = IdempotencyStore::new(600, 4);
+    let body = br#"{"amount":75}"#;
+
+    // 1) عودة مبكرة عبر `?` تسقط التذكرة تلقائيًا وتفتح المفتاح لإعادة المحاولة فورًا
+    let early_return = || -> Result<(), &'static str> {
+        let _lease = expect_proceed(store.begin("tenant-a", "k-err", "POST", "/pay", body, 1_000));
+        assert_eq!(store.len(), 1);
+        Err("downstream db error")?;
+        Ok(())
+    };
+    assert_eq!(early_return(), Err("downstream db error"));
+    assert!(store.is_empty());
+    let retry = expect_proceed(store.begin("tenant-a", "k-err", "POST", "/pay", body, 1_001));
+    complete_201(retry, b"ok-after-early-return");
+
+    // 2) ذعر (`panic`) أثناء حمل التذكرة يسقطها عبر `Drop` دون تعليق المفتاح أو Double-Panic
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _lease = expect_proceed(store.begin("tenant-a", "k-pan", "POST", "/pay", body, 1_010));
+        assert_eq!(store.len(), 2);
+        panic!("simulated handler panic");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(store.len(), 1);
+    let after_panic = expect_proceed(store.begin("tenant-a", "k-pan", "POST", "/pay", body, 1_011));
+    complete_201(after_panic, b"ok-after-panic");
+
+    // 3) إسقاط تذكرة متقادمة بعد انتهاء TTL واستيلاء عامل أحدث لا يحذف سجل العامل الأحدث
+    let stale_lease =
+        expect_proceed(store.begin("tenant-a", "k-stale", "POST", "/pay", body, 2_000));
+    let fresh_lease =
+        expect_proceed(store.begin("tenant-a", "k-stale", "POST", "/pay", body, 2_601));
+    drop(stale_lease);
+    assert_eq!(
+        store.begin("tenant-a", "k-stale", "POST", "/pay", body, 2_602),
+        Err(RestPatternError::InFlightConflict)
+    );
+    complete_201(fresh_lease, b"fresh-wins");
+    assert_replay_201(
+        store.begin("tenant-a", "k-stale", "POST", "/pay", body, 2_603),
+        b"fresh-wins",
+    );
 }
 
 #[test]

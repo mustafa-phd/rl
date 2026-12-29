@@ -1,48 +1,75 @@
-//! تدريب 3 (درس 5.1 — تذكرة التكافؤ أحادية الاستهلاك `Move-Only IdempotencyLease`، رمز خطأ المترجم `E0382`):
+//! تدريب 3 (درس 5.1 — تذكرة التكافؤ أحادية الاستهلاك مع التراجع التلقائي `Drop`، رمز خطأ المترجم `E0382`):
 //!
 //! **العقد وثوابت الملكية:**
-//! - يجب أن تبقى `IdempotencyLease` غير قابلة للنسخ أو الاستنساخ (`!Copy` و`!Clone`)
-//!   وأن تستهلك كل من `complete` و`abort` التذكرة بالملكية.
+//! - يجب أن تبقى `IdempotencyLease<'a>` غير قابلة للنسخ أو الاستنساخ (`!Copy` و`!Clone`)
+//!   وأن تستهلك `complete(mut self)` التذكرة بالملكية مع إبطال التراجع عند الاستقرار.
+//! - إذا أُسقطت التذكرة دون استدعاء `complete` (بسبب فشل أو عودة مبكرة بـ `?` أو ذعر)،
+//!   يسجّل `Drop` التراجع التلقائي في `MiniIdemStore::aborted` دون استدعاء يدوي لـ `abort`.
 //! - تسجّل `process_payment` كل محاولة دفع في `completed` عند `succeeded == true`
-//!   أو في `aborted` عند `succeeded == false` حصريًا دون استهلاك مزدوج.
+//!   أو تترك التذكرة تسقط تلقائيًا في `aborted` عند `succeeded == false` حصريًا دون استهلاك مزدوج.
 //!
 //! للتحقق عبر حارس التدريبات:
 //! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`
 #![crate_type = "lib"]
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct IdempotencyLease {
+use std::cell::RefCell;
+
+#[derive(Debug)]
+pub struct IdempotencyLease<'a> {
+    store: &'a MiniIdemStore,
     key: String,
     generation: u64,
+    settled: bool,
 }
 
-#[derive(Default)]
+impl IdempotencyLease<'_> {
+    pub fn complete(mut self) {
+        self.settled = true;
+        if let Ok(mut completed) = self.store.completed.try_borrow_mut() {
+            completed.push((std::mem::take(&mut self.key), self.generation));
+        }
+    }
+}
+
+impl Drop for IdempotencyLease<'_> {
+    fn drop(&mut self) {
+        if !self.settled
+            && let Ok(mut aborted) = self.store.aborted.try_borrow_mut()
+        {
+            aborted.push((std::mem::take(&mut self.key), self.generation));
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct MiniIdemStore {
-    pub completed: Vec<(String, u64)>,
-    pub aborted: Vec<(String, u64)>,
+    completed: RefCell<Vec<(String, u64)>>,
+    aborted: RefCell<Vec<(String, u64)>>,
 }
 
 impl MiniIdemStore {
-    pub fn begin(&self, key: &str, generation: u64) -> IdempotencyLease {
+    pub fn begin(&self, key: &str, generation: u64) -> IdempotencyLease<'_> {
         IdempotencyLease {
+            store: self,
             key: key.to_string(),
             generation,
+            settled: false,
         }
     }
 
-    pub fn complete(&mut self, lease: IdempotencyLease) {
-        self.completed.push((lease.key, lease.generation));
+    pub fn completed(&self) -> Vec<(String, u64)> {
+        self.completed.borrow().clone()
     }
 
-    pub fn abort(&mut self, lease: IdempotencyLease) {
-        self.aborted.push((lease.key, lease.generation));
+    pub fn aborted(&self) -> Vec<(String, u64)> {
+        self.aborted.borrow().clone()
     }
 }
 
-pub fn process_payment(store: &mut MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
+pub fn process_payment(store: &MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
     let lease = store.begin(key, generation);
     if succeeded {
-        store.complete(lease);
+        lease.complete();
     }
-    store.abort(lease);
+    lease.complete();
 }

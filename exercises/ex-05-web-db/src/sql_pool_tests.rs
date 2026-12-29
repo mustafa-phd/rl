@@ -95,25 +95,57 @@ fn build_where_filter_assigns_sequential_placeholders_without_injection() {
 }
 
 #[test]
-fn pool_enforces_max_connections_and_releases_without_underflow() {
-    let mut pool = Pool::new(2);
+fn pool_enforces_max_connections_and_releases_automatically_on_drop() {
+    let pool = Pool::new(2);
     assert_eq!(pool.max_connections(), 2);
     assert_eq!(pool.active(), 0);
 
-    assert_eq!(pool.acquire(), Ok(1));
-    assert_eq!(pool.acquire(), Ok(2));
-    assert_eq!(pool.acquire(), Err(PoolError::Exhausted));
+    let g1 = pool.acquire().expect("first slot must succeed");
+    assert_eq!(pool.active(), 1);
+    let g2 = pool.acquire().expect("second slot must succeed");
+    assert_eq!(pool.active(), 2);
+    assert_eq!(pool.acquire().unwrap_err(), PoolError::Exhausted);
     assert_eq!(pool.active(), 2);
 
-    pool.release();
+    drop(g1);
     assert_eq!(pool.active(), 1);
-    assert_eq!(pool.acquire(), Ok(2));
+    let g3 = pool.acquire().expect("reclaimed slot must succeed");
+    assert_eq!(pool.active(), 2);
 
-    pool.release();
-    pool.release();
-    pool.release(); // لا فيضان سالب عند التحرير الزائد
+    drop(g2);
+    drop(g3);
     assert_eq!(pool.active(), 0);
 
-    let mut zero_pool = Pool::new(0);
-    assert_eq!(zero_pool.acquire(), Err(PoolError::Exhausted));
+    let zero_pool = Pool::new(0);
+    assert_eq!(zero_pool.acquire().unwrap_err(), PoolError::Exhausted);
+}
+
+#[test]
+fn pool_guard_drop_reclaims_slot_on_early_return_and_panic() {
+    let pool = Pool::new(1);
+
+    let early_return = || -> Result<(), &'static str> {
+        let _guard = pool.acquire().expect("slot must be acquired");
+        assert_eq!(pool.active(), 1);
+        assert_eq!(pool.acquire().unwrap_err(), PoolError::Exhausted);
+        Err("query failed")?;
+        Ok(())
+    };
+    assert_eq!(early_return(), Err("query failed"));
+    assert_eq!(pool.active(), 0);
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = pool
+            .acquire()
+            .expect("slot must be available after ? error");
+        assert_eq!(pool.active(), 1);
+        panic!("simulated query panic");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(pool.active(), 0);
+
+    let _reacquired = pool
+        .acquire()
+        .expect("slot must be reclaimed automatically after panic");
+    assert_eq!(pool.active(), 1);
 }

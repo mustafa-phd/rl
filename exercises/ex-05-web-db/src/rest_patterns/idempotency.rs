@@ -1,5 +1,6 @@
 use super::RestPatternError;
 use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -293,26 +294,93 @@ impl StreamingSha256 {
     }
 }
 
-/// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد من `begin` وتُستهلك في `complete` أو `abort`
-/// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه.
+/// تذكرة ملكية `RAII` معتمة وأحادية النقل (`!Copy` و`!Clone`) تُعاد من [`IdempotencyStore::begin`]
+/// وتُستهلك في [`Self::complete`] أو [`Self::abort`] لمنع العامل المتعثر بعد انتهاء `TTL`
+/// من الكتابة فوق سجل أحدث أو حذفه.
+///
+/// إذا أُسقطت التذكرة دون تسويتها (`!settled`) بسبب عودة مبكرة بـ `?` أو ذعر (`panic`)،
+/// فإن [`Drop`] يحرّر سجل `EntryState::InFlight` المطابق لنفس المفتاح والجيل تلقائيًا دون أي `panic!`.
 ///
 /// ```compile_fail,E0382
 /// use ex_05_web_db::rest_patterns::{CachedResponse, IdempotencyDecision, IdempotencyStore};
 ///
-/// let mut store = IdempotencyStore::new(60, 16);
+/// let store = IdempotencyStore::new(60, 16);
 /// let IdempotencyDecision::Proceed(lease) =
 ///     store.begin("t1", "k1", "POST", "/pay", b"{}", 100).unwrap()
 /// else {
 ///     unreachable!();
 /// };
-/// let _ = store.complete(lease, CachedResponse { status: 200, body: Vec::new() });
+/// let _ = lease.complete(CachedResponse { status: 200, body: Vec::new() });
 /// // ❌ خطأ ترجمة E0382: تذكرة الملكية أحادية الاستهلاك (`!Copy`/`!Clone`) ولا يجوز إعادة استخدامها
-/// let _ = store.abort(lease);
+/// let _ = lease.abort();
 /// ```
-#[derive(Debug, PartialEq, Eq)]
-pub struct IdempotencyLease {
+pub struct IdempotencyLease<'a> {
+    pub(super) store: &'a IdempotencyStore,
     pub(super) scoped_key: ScopedIdempotencyKey,
     pub(super) generation: u64,
+    pub(super) settled: bool,
+}
+
+impl fmt::Debug for IdempotencyLease<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdempotencyLease")
+            .field("scoped_key", &self.scoped_key)
+            .field("generation", &self.generation)
+            .field("settled", &self.settled)
+            .finish()
+    }
+}
+
+impl PartialEq for IdempotencyLease<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.store, other.store)
+            && self.scoped_key == other.scoped_key
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for IdempotencyLease<'_> {}
+
+impl IdempotencyLease<'_> {
+    /// يعيد رقم الجيل الفريد المرتبط بهذا الحجز داخل المخزن.
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `self.scoped_key` وطابق `self.generation`
+    /// وكانت حالته `EntryState::InFlight`، ويعلّم التذكرة كمستقرّة (`self.settled = true`) حتى لا يتراجع `Drop`؛
+    /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
+    pub fn complete(mut self, _response: CachedResponse) -> Result<(), RestPatternError> {
+        self.settled = true;
+        let _ = (self.store, &self.scoped_key, self.generation, _response);
+        todo!("implement IdempotencyLease::complete")
+    }
+
+    /// يحرّر الحجز صراحةً عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `self.scoped_key`
+    /// وطابق `self.generation` وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)`.
+    pub fn abort(mut self) -> Result<(), RestPatternError> {
+        self.settled = true;
+        let _ = (self.store, &self.scoped_key, self.generation);
+        todo!("implement IdempotencyLease::abort")
+    }
+}
+
+impl Drop for IdempotencyLease<'_> {
+    /// عند إسقاط تذكرة غير مستقرّة (`!self.settled`)، يُحرّر حجز `EntryState::InFlight`
+    /// المطابق لنفس المفتاح والجيل تلقائيًا عبر `try_borrow_mut()` دون أي `panic!`.
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if let Ok(mut state) = self.store.state.try_borrow_mut() {
+            let matches_in_flight = state.entries.get(&self.scoped_key).is_some_and(|rec| {
+                rec.generation == self.generation && matches!(rec.state, EntryState::InFlight)
+            });
+            if matches_in_flight {
+                let _ = state.entries.remove(&self.scoped_key);
+            }
+        }
+    }
 }
 
 /// استجابة HTTP مخزّنة لإعادتها عند تكرار نفس `Idempotency-Key` لنفس المستأجر والحمولة.
@@ -324,9 +392,9 @@ pub struct CachedResponse {
 
 /// قرار فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة.
 #[derive(Debug, PartialEq, Eq)]
-pub enum IdempotencyDecision {
-    /// حُجز المفتاح ذرّيًا: نفّذ العملية ثم استهلك التذكرة في `complete` (أو `abort` عند فشل عابر).
-    Proceed(IdempotencyLease),
+pub enum IdempotencyDecision<'a> {
+    /// حُجز المفتاح ذرّيًا: نفّذ العملية ثم استهلك التذكرة في `complete` (أو دع `Drop` يتراجع تلقائيًا عند الفشل).
+    Proceed(IdempotencyLease<'a>),
     /// وُجدت استجابة مكتملة لنفس المستأجر والمفتاح والحمولة: أعدها فورًا دون إعادة التنفيذ.
     Replay(CachedResponse),
 }
@@ -345,14 +413,19 @@ struct IdempotencyRecord {
     state: EntryState,
 }
 
-/// مخزن `Idempotency-Key` معزول بالمستأجر (`(tenant_id, key)`) ومسيّج بتذكرة ملكية (`IdempotencyLease`)
-/// بمهلة انتهاء `TTL` وسقف سعة.
+#[derive(Debug)]
+struct IdempotencyState {
+    entries: HashMap<ScopedIdempotencyKey, IdempotencyRecord>,
+    next_generation: u64,
+}
+
+/// مخزن `Idempotency-Key` معزول بالمستأجر (`(tenant_id, key)`) ومسيّج بتذكرة ملكية `RAII`
+/// ([`IdempotencyLease`]) بمهلة انتهاء `TTL` وسقف سعة وتعديل داخلي آمن عبر `RefCell`.
 #[derive(Debug)]
 pub struct IdempotencyStore {
     ttl_secs: u64,
     max_entries: usize,
-    entries: HashMap<ScopedIdempotencyKey, IdempotencyRecord>,
-    next_generation: u64,
+    state: RefCell<IdempotencyState>,
 }
 
 impl IdempotencyStore {
@@ -361,19 +434,21 @@ impl IdempotencyStore {
         Self {
             ttl_secs,
             max_entries,
-            entries: HashMap::new(),
-            next_generation: 0,
+            state: RefCell::new(IdempotencyState {
+                entries: HashMap::new(),
+                next_generation: 0,
+            }),
         }
     }
 
     /// عدد السجلات المخزّنة حاليًا.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.state.borrow().entries.len()
     }
 
     /// يعيد `true` إذا كان المخزن فارغًا.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.state.borrow().entries.is_empty()
     }
 
     /// يحسب بصمة طلب متدفقة ثابتة الطول (`[u8; 32]`) عبر `SHA-256` مسبوق بالطول (`u64` بترتيب `Big-Endian`)
@@ -394,26 +469,27 @@ impl IdempotencyStore {
     /// - لكل زوج `(tenant_id, key)` نشط: اختلاف بصمة الطلب (`method`/`path`/`body`) يُرفَض بـ `PayloadMismatch`،
     ///   والطلب الجاري يُرفَض بـ `InFlightConflict`، والطلب المكتمل يُعاد عبر `IdempotencyDecision::Replay`.
     /// - عند غياب السجل: بلوغ السعة `max_entries` يُرفَض بـ `CapacityExceeded`، وإلا يُحجَز سجل جديد
-    ///   بجيل فريد وتنتهي صلاحيته عند `now_unix + ttl_secs` (بحساب مشبَع) وتُعاد تذكرة أحادية النقل عبر `Proceed`.
+    ///   بجيل فريد وتنتهي صلاحيته عند `now_unix + ttl_secs` (بحساب مشبَع) وتُعاد تذكرة `RAII` أحادية النقل عبر `Proceed`.
     pub fn begin(
-        &mut self,
+        &self,
         _tenant_id: &str,
         _key: &str,
         _method: &str,
         _path: &str,
         _body: &[u8],
         _now_unix: u64,
-    ) -> Result<IdempotencyDecision, RestPatternError> {
+    ) -> Result<IdempotencyDecision<'_>, RestPatternError> {
         let lookup_pair = (_tenant_id, _key);
         let lookup: &dyn ScopedKeyLookup = &lookup_pair;
+        let state = self.state.borrow();
         let _ = (
             self.ttl_secs,
             self.max_entries,
-            self.next_generation,
-            self.entries.get(lookup),
+            state.next_generation,
+            state.entries.get(lookup),
             ScopedIdempotencyKey::new,
         );
-        let _ = self.entries.values().next().map(|rec| {
+        let _ = state.entries.values().next().map(|rec| {
             (
                 rec.request_fingerprint,
                 rec.expires_at_unix,
@@ -428,24 +504,7 @@ impl IdempotencyStore {
                 body: Vec::new(),
             }),
         );
+        drop(state);
         todo!("implement IdempotencyStore::begin")
-    }
-
-    /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `lease.scoped_key` وطابق `lease.generation`
-    /// وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
-    pub fn complete(
-        &mut self,
-        _lease: IdempotencyLease,
-        _response: CachedResponse,
-    ) -> Result<(), RestPatternError> {
-        let _ = (&_lease.scoped_key, _lease.generation);
-        todo!("implement IdempotencyStore::complete")
-    }
-
-    /// يحرّر الحجز عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `lease.scoped_key`
-    /// وطابق `lease.generation` وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)`.
-    pub fn abort(&mut self, _lease: IdempotencyLease) -> Result<(), RestPatternError> {
-        let _ = (&_lease.scoped_key, _lease.generation);
-        todo!("implement IdempotencyStore::abort")
     }
 }

@@ -131,37 +131,46 @@ fn main() {
 
 const DRILL03_DRIVER: &str = r#"
 fn main() {
-    let mut store = drill_03::MiniIdemStore::default();
+    let store = drill_03::MiniIdemStore::default();
 
-    drill_03::process_payment(&mut store, "idem-1", 1, true);
-    assert_eq!(store.completed, vec![("idem-1".to_string(), 1)]);
+    drill_03::process_payment(&store, "idem-1", 1, true);
+    assert_eq!(store.completed(), vec![("idem-1".to_string(), 1)]);
     assert!(
-        store.aborted.is_empty(),
-        "المسار الناجح يجب أن يستهلك التذكرة في complete فقط دون abort"
+        store.aborted().is_empty(),
+        "المسار الناجح يجب أن يستهلك التذكرة في complete فقط دون تراجع عبر Drop"
     );
 
-    drill_03::process_payment(&mut store, "idem-2", 2, false);
-    assert_eq!(store.completed, vec![("idem-1".to_string(), 1)]);
-    assert_eq!(store.aborted, vec![("idem-2".to_string(), 2)]);
+    drill_03::process_payment(&store, "idem-2", 2, false);
+    assert_eq!(store.completed(), vec![("idem-1".to_string(), 1)]);
+    assert_eq!(store.aborted(), vec![("idem-2".to_string(), 2)]);
 
-    drill_03::process_payment(&mut store, "idem-3", 99, true);
-    drill_03::process_payment(&mut store, "idem-4", 100, false);
+    drill_03::process_payment(&store, "idem-3", 99, true);
+    drill_03::process_payment(&store, "idem-4", 100, false);
     assert_eq!(
-        store.completed,
+        store.completed(),
         vec![("idem-1".to_string(), 1), ("idem-3".to_string(), 99)]
     );
     assert_eq!(
-        store.aborted,
+        store.aborted(),
         vec![("idem-2".to_string(), 2), ("idem-4".to_string(), 100)]
     );
 
     let ok_lease = store.begin("manual-ok", 7);
-    store.complete(ok_lease);
-    let err_lease = store.begin("manual-err", 8);
-    store.abort(err_lease);
+    ok_lease.complete();
+    {
+        let _dropped_lease = store.begin("auto-drop", 8);
+    }
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _panic_lease = store.begin("panic-drop", 9);
+        panic!("simulated payment panic");
+    }));
+    assert!(panicked.is_err());
 
-    assert_eq!(store.completed.last(), Some(&("manual-ok".to_string(), 7)));
-    assert_eq!(store.aborted.last(), Some(&("manual-err".to_string(), 8)));
+    assert_eq!(store.completed().last(), Some(&("manual-ok".to_string(), 7)));
+    assert_eq!(
+        &store.aborted()[store.aborted().len() - 2..],
+        &[("auto-drop".to_string(), 8), ("panic-drop".to_string(), 9)]
+    );
 }
 "#;
 
@@ -169,10 +178,10 @@ const DRILL03_DOUBLE_USE_PROBE: &str = r#"
 extern crate drill_03;
 
 fn main() {
-    let mut store = drill_03::MiniIdemStore::default();
+    let store = drill_03::MiniIdemStore::default();
     let lease = store.begin("idem-double", 1);
-    store.complete(lease);
-    store.abort(lease);
+    lease.complete();
+    lease.complete();
 }
 "#;
 

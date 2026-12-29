@@ -9,9 +9,9 @@
 //!   أو انتهاء الصلاحية أو إلغاء `jti` (`JtiRevocationStore`).
 //! - **حراسة الحمولة قبل الحجز أو القفل:** فحص استعلام `GraphQL` (`validate_selection_tree`)
 //!   أو تأطير `gRPC-Web` (`GrpcWebContentType::parse` + `decode_grpc_web_frames`).
-//! - **التكافؤ المعزول بالمستأجر والكتابة الذرّية:** حجز `IdempotencyStore` مع `IdempotencyLease`،
-//!   ثم حجز قفل `BEGIN IMMEDIATE` في `LockCoordinator`، ثم كتابة ذرّية في `AcidKvLog::insert_batch_atomic`،
-//!   مع تحرير القفل دائمًا وإبطال تذكرة التكافؤ (`abort`) عند أي فشل قاعدة بيانات أو تزاحم على القفل.
+//! - **التكافؤ المعزول بالمستأجر والكتابة الذرّية:** حجز `IdempotencyStore` عبر تذكرة `RAII` (`IdempotencyLease`)،
+//!   ثم حجز قفل `BEGIN IMMEDIATE` في `LockCoordinator` عبر حارس `LockGuard`، ثم كتابة ذرّية في `AcidKvLog::insert_batch_atomic`،
+//!   مع تحرير القفل والتراجع التلقائي عن تذكرة التكافؤ عبر `Drop` عند أي فشل أو عودة مبكرة بـ `?` أو تزاحم على القفل.
 //!
 //! شغّل اختبارات مشروع المرحلة:
 //! ```text
@@ -21,12 +21,13 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::rc::Rc;
 
 use secret_primitives::{CtDigest32, SecretKeyBytes, SecretString};
 
 use crate::api_keys::{ApiKeyError, ApiKeyStore};
 use crate::db_tx::{
-    AcidKvLog, DbTxError, LockCoordinator, PragmaCmd, TxBehavior, WriterLockOutcome,
+    AcidKvLog, DbTxError, LockCoordinator, LockGuard, PragmaCmd, TxBehavior, WriterLockOutcome,
     validate_startup_pragmas,
 };
 use crate::graphql_guard::{
@@ -293,7 +294,7 @@ pub struct HardenedGateway {
     token_signing_key: SecretKeyBytes<32>,
     revocations: JtiRevocationStore,
     idempotency: IdempotencyStore,
-    locks: LockCoordinator,
+    locks: Rc<LockCoordinator>,
     kv_log: AcidKvLog,
     next_tx_id: u64,
     db_ready: bool,
@@ -337,9 +338,15 @@ impl HardenedGateway {
         &mut self.revocations
     }
 
-    /// وصول قابل للتعديل لمنسّق الأقفال (لمحاكاة التزاحم في الاختبارات).
-    pub fn locks_mut(&mut self) -> &mut LockCoordinator {
-        &mut self.locks
+    /// وصول مشترك للقراءة والتنسيق إلى منسّق الأقفال.
+    pub fn locks(&self) -> &LockCoordinator {
+        &self.locks
+    }
+
+    /// مقبض مشترك (`Rc<LockCoordinator>`) يتيح للاختبارات حمل [`LockGuard`] خارجي
+    /// أثناء استدعاء [`Self::execute_transactional`] لمحاكاة التزاحم على القفل.
+    pub fn locks_handle(&self) -> Rc<LockCoordinator> {
+        Rc::clone(&self.locks)
     }
 
     /// وصول للقراءة فقط إلى سجل `AcidKvLog`.
@@ -361,11 +368,11 @@ impl HardenedGateway {
     /// - **التكافؤ المعزول بالمستأجر:** يجب أن تعكس البصمة المعيارية للطلب جميع أزواج `req.writes`
     ///   بحيث يكشف المخزن أي تغيير في المفاتيح أو القيم (`RestPatternError::PayloadMismatch`)،
     ///   ويعيد الطلبات المتطابقة عبر `GatewayOutcome::Replayed` دون لمس القفل أو قاعدة البيانات.
-    /// - **الذرّية وتنظيف الموارد عند الفشل:** تتطلب الكتابة قفل `TxBehavior::Immediate` فوريًا؛
-    ///   إذا لم يُمنح القفل فورًا يجب تنظيف المعاملة وإبطال تذكرة التكافؤ وإرجاع `GatewayError::WriteLockContended`.
-    ///   عند فشل الكتابة الذرّية في `AcidKvLog` يجب تحرير القفل وإبطال تذكرة التكافؤ وإرجاع `GatewayError::Db`.
-    ///   عند النجاح تُحرَّر المعاملة وتُعتمَد استجابة مخبّأة بحالة `201` وجسم `"committed:<writes_count>"`
-    ///   عبر `GatewayOutcome::Executed`.
+    /// - **الذرّية وتنظيف الموارد تلقائيًا عبر `Drop`:** تتطلب الكتابة قفل `TxBehavior::Immediate` فوريًا؛
+    ///   إذا لم يُمنح القفل فورًا يُسقَط كل من `LockGuard` و`IdempotencyLease` تلقائيًا عبر `Drop` وتُعاد `GatewayError::WriteLockContended`.
+    ///   عند فشل الكتابة الذرّية في `AcidKvLog` يُحرَّر القفل وتُبطَل تذكرة التكافؤ تلقائيًا عبر `Drop` وتُعاد `GatewayError::Db`.
+    ///   عند النجاح تُعتمَد الاستجابة المخبّأة عبر `lease.complete(...)` بحالة `201` وجسم `"committed:<writes_count>"`
+    ///   عبر `GatewayOutcome::Executed` ويسقط حارس القفل عند نهاية النطاق.
     pub fn execute_transactional(
         &mut self,
         _req: &GatewayRequest,
@@ -382,6 +389,7 @@ impl HardenedGateway {
             self.db_ready,
             TxBehavior::Immediate,
             WriterLockOutcome::Acquired,
+            std::any::type_name::<LockGuard<'_>>,
             IdempotencyDecision::Replay(CachedResponse {
                 status: 200,
                 body: Vec::new(),

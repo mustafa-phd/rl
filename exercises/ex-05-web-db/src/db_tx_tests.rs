@@ -106,75 +106,67 @@ fn startup_pragmas_require_busy_timeout_before_wal_and_foreign_keys() {
     );
 }
 
+fn expect_acquired(outcome: Result<WriterLockOutcome<'_>, DbTxError>) -> LockGuard<'_> {
+    match outcome {
+        Ok(WriterLockOutcome::Acquired(guard)) => guard,
+        other => panic!("expected Ok(WriterLockOutcome::Acquired(_)), got {other:?}"),
+    }
+}
+
+fn expect_queued(outcome: Result<WriterLockOutcome<'_>, DbTxError>) -> LockGuard<'_> {
+    match outcome {
+        Ok(WriterLockOutcome::Queued(guard)) => guard,
+        other => panic!("expected Ok(WriterLockOutcome::Queued(_)), got {other:?}"),
+    }
+}
+
 #[test]
 fn begin_deferred_upgrade_deadlocks_while_begin_immediate_serializes() {
     // 1. معاملتان BEGIN DEFERRED تقرآن معًا: تنجح الأولى في الترقية إلى RESERVED،
     //    وتفشل الثانية فورًا بـ WriteUpgradeDeadlock حتى مع busy_timeout > 0!
-    let mut deferred_coord = LockCoordinator::new(5000);
-    assert_eq!(
-        deferred_coord.begin(1, TxBehavior::Deferred),
-        Ok(WriterLockOutcome::Acquired)
-    );
-    assert_eq!(
-        deferred_coord.begin(2, TxBehavior::Deferred),
-        Ok(WriterLockOutcome::Acquired)
-    );
+    let deferred_coord = LockCoordinator::new(5000);
+    let mut g1 = expect_acquired(deferred_coord.begin(1, TxBehavior::Deferred));
+    let mut g2 = expect_acquired(deferred_coord.begin(2, TxBehavior::Deferred));
+    assert_eq!(g1.tx_id(), 1);
+    assert_eq!(g2.tx_id(), 2);
     assert_eq!(deferred_coord.active_shared_readers(), 2);
-    assert_eq!(
-        deferred_coord.upgrade_to_write(1),
-        Ok(WriterLockOutcome::Acquired)
-    );
+    assert_eq!(g1.upgrade_to_write(), Ok(()));
     assert_eq!(deferred_coord.reserved_writer(), Some(1));
     assert_eq!(deferred_coord.active_shared_readers(), 2);
-    assert_eq!(
-        deferred_coord.upgrade_to_write(2),
-        Err(DbTxError::WriteUpgradeDeadlock)
-    );
-    deferred_coord.release(1);
+    assert_eq!(g2.upgrade_to_write(), Err(DbTxError::WriteUpgradeDeadlock));
+    drop(g1);
     assert_eq!(deferred_coord.reserved_writer(), None);
     assert_eq!(deferred_coord.active_shared_readers(), 1);
-    deferred_coord.release(2);
+    drop(g2);
     assert_eq!(deferred_coord.active_shared_readers(), 0);
 
-    // 2. BEGIN IMMEDIATE مع busy_timeout > 0 يصطف الكتّاب في طابور FIFO ويُرقّي التالي عند release
-    let mut immediate_coord = LockCoordinator::new(5000);
-    assert_eq!(
-        immediate_coord.begin(10, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Acquired)
-    );
+    // 2. BEGIN IMMEDIATE مع busy_timeout > 0 يصطف الكتّاب في طابور FIFO ويُرقّي التالي تلقائيًا عند Drop
+    let immediate_coord = LockCoordinator::new(5000);
+    let g10 = expect_acquired(immediate_coord.begin(10, TxBehavior::Immediate));
     assert_eq!(immediate_coord.reserved_writer(), Some(10));
     assert_eq!(immediate_coord.waiting_writers(), 0);
-    assert_eq!(
-        immediate_coord.begin(11, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Queued)
-    );
+    let g11 = expect_queued(immediate_coord.begin(11, TxBehavior::Immediate));
     assert_eq!(immediate_coord.reserved_writer(), Some(10));
     assert_eq!(immediate_coord.waiting_writers(), 1);
-    assert_eq!(
-        immediate_coord.begin(12, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Queued)
-    );
+    let g12 = expect_queued(immediate_coord.begin(12, TxBehavior::Immediate));
     assert_eq!(immediate_coord.waiting_writers(), 2);
 
-    immediate_coord.release(10);
+    drop(g10);
     assert_eq!(immediate_coord.reserved_writer(), Some(11));
     assert_eq!(immediate_coord.waiting_writers(), 1);
-    immediate_coord.release(11);
+    drop(g11);
     assert_eq!(immediate_coord.reserved_writer(), Some(12));
     assert_eq!(immediate_coord.waiting_writers(), 0);
-    immediate_coord.release(12);
+    drop(g12);
     assert_eq!(immediate_coord.reserved_writer(), None);
     assert_eq!(immediate_coord.waiting_writers(), 0);
 
     // 3. BEGIN IMMEDIATE مع busy_timeout == 0 يرفض الكاتب الثاني فورًا بـ WriteLockBusy
-    let mut no_wait_coord = LockCoordinator::new(0);
+    let no_wait_coord = LockCoordinator::new(0);
+    let _g20 = expect_acquired(no_wait_coord.begin(20, TxBehavior::Immediate));
     assert_eq!(
-        no_wait_coord.begin(20, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Acquired)
-    );
-    assert_eq!(
-        no_wait_coord.begin(21, TxBehavior::Immediate),
-        Err(DbTxError::WriteLockBusy)
+        no_wait_coord.begin(21, TxBehavior::Immediate).unwrap_err(),
+        DbTxError::WriteLockBusy
     );
     assert_eq!(no_wait_coord.reserved_writer(), Some(20));
     assert_eq!(no_wait_coord.waiting_writers(), 0);
@@ -182,74 +174,82 @@ fn begin_deferred_upgrade_deadlocks_while_begin_immediate_serializes() {
 
 #[test]
 fn lock_coordinator_preserves_readers_and_rejects_invalid_transitions() {
-    let mut coord = LockCoordinator::new(5000);
+    let coord = LockCoordinator::new(5000);
 
     // تداخل قارئ Deferred مع كاتب Immediate + كاتب ثانٍ في الطابور
-    assert_eq!(
-        coord.begin(1, TxBehavior::Deferred),
-        Ok(WriterLockOutcome::Acquired)
-    );
-    assert_eq!(
-        coord.begin(10, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Acquired)
-    );
-    assert_eq!(
-        coord.begin(11, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Queued)
-    );
+    let mut g1 = expect_acquired(coord.begin(1, TxBehavior::Deferred));
+    let g10 = expect_acquired(coord.begin(10, TxBehavior::Immediate));
+    let mut g11 = expect_queued(coord.begin(11, TxBehavior::Immediate));
     assert_eq!(coord.active_shared_readers(), 1);
     assert_eq!(coord.reserved_writer(), Some(10));
     assert_eq!(coord.waiting_writers(), 1);
 
     // رفض المعرّفات المكررة (سواء النشطة أو المنتظِرة في الطابور)
     assert_eq!(
-        coord.begin(1, TxBehavior::Deferred),
-        Err(DbTxError::TransactionAlreadyActive(1))
+        coord.begin(1, TxBehavior::Deferred).unwrap_err(),
+        DbTxError::TransactionAlreadyActive(1)
     );
     assert_eq!(
-        coord.begin(11, TxBehavior::Immediate),
-        Err(DbTxError::TransactionAlreadyActive(11))
+        coord.begin(11, TxBehavior::Immediate).unwrap_err(),
+        DbTxError::TransactionAlreadyActive(11)
     );
 
-    // رفض ترقية معاملة غير نشطة أو ما زالت في طابور الانتظار
+    // رفض ترقية معاملة ما زالت في طابور الانتظار
     assert_eq!(
-        coord.upgrade_to_write(999),
-        Err(DbTxError::UnknownTransaction(999))
-    );
-    assert_eq!(
-        coord.upgrade_to_write(11),
+        g11.upgrade_to_write(),
         Err(DbTxError::UnknownTransaction(11))
     );
     // ومحاولة ترقية قارئ Deferred أثناء وجود كاتب RESERVED تُفشل بـ Deadlock فوري
-    assert_eq!(
-        coord.upgrade_to_write(1),
-        Err(DbTxError::WriteUpgradeDeadlock)
-    );
+    assert_eq!(g1.upgrade_to_write(), Err(DbTxError::WriteUpgradeDeadlock));
 
-    // تحرير معرّف غير معروف لا يغيّر أي حالة (no-op)
-    coord.release(999);
-    assert_eq!(coord.active_shared_readers(), 1);
-    assert_eq!(coord.reserved_writer(), Some(10));
-    assert_eq!(coord.waiting_writers(), 1);
-
-    // تحرير الكاتب Immediate يرقّي الكاتب التالي دون المساس بعداد القراء المشتركين
-    coord.release(10);
+    // إسقاط الكاتب Immediate يرقّي الكاتب التالي دون المساس بعداد القراء المشتركين
+    drop(g10);
     assert_eq!(coord.reserved_writer(), Some(11));
     assert_eq!(coord.waiting_writers(), 0);
     assert_eq!(coord.active_shared_readers(), 1);
 
-    // إعادة تحرير المعرّف المُحرَّر مسبقًا لا تؤثر في القراء أو الكاتب الحالي
-    coord.release(10);
-    assert_eq!(coord.reserved_writer(), Some(11));
-    assert_eq!(coord.active_shared_readers(), 1);
-
-    // تحرير الكاتب 11 يبقي القارئ 1 نشطًا حتى يُحرَّر هو نفسه
-    coord.release(11);
+    // إسقاط الكاتب 11 يبقي القارئ 1 نشطًا حتى يُسقَط هو نفسه
+    drop(g11);
     assert_eq!(coord.reserved_writer(), None);
     assert_eq!(coord.active_shared_readers(), 1);
 
-    coord.release(1);
+    drop(g1);
     assert_eq!(coord.active_shared_readers(), 0);
+}
+
+#[test]
+fn lock_guard_drop_releases_and_promotes_fifo_waiter_on_early_return_and_panic() {
+    let coord = LockCoordinator::new(5000);
+
+    // 1) عودة مبكرة عبر `?` تحرّر القفل وترقّي الكاتب التالي تلقائيًا
+    let early_return = || -> Result<(), &'static str> {
+        let _active = expect_acquired(coord.begin(100, TxBehavior::Immediate));
+        let _queued = expect_queued(coord.begin(101, TxBehavior::Immediate));
+        assert_eq!(coord.reserved_writer(), Some(100));
+        assert_eq!(coord.waiting_writers(), 1);
+        Err("sql constraint violation")?;
+        Ok(())
+    };
+    assert_eq!(early_return(), Err("sql constraint violation"));
+    assert_eq!(coord.reserved_writer(), None);
+    assert_eq!(coord.waiting_writers(), 0);
+
+    // 2) ذعر (`panic`) أثناء حمل قفل RESERVED يحرّر القفل ويرقّي الكاتب التالي المنتظر في الطابور
+    let mut queued_outside: Option<LockGuard<'_>> = None;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _active = expect_acquired(coord.begin(200, TxBehavior::Immediate));
+        queued_outside = Some(expect_queued(coord.begin(201, TxBehavior::Immediate)));
+        assert_eq!(coord.reserved_writer(), Some(200));
+        assert_eq!(coord.waiting_writers(), 1);
+        panic!("simulated tx panic");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(coord.reserved_writer(), Some(201));
+    assert_eq!(coord.waiting_writers(), 0);
+
+    drop(queued_outside);
+    assert_eq!(coord.reserved_writer(), None);
+    assert_eq!(coord.waiting_writers(), 0);
 }
 
 #[test]

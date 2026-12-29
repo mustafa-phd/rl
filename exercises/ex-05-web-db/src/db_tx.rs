@@ -15,7 +15,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 
 /// أخطاء ربط الاستعلامات وتهيئة `PRAGMA` والأقفال ومعاملات `ACID`.
 #[non_exhaustive]
@@ -162,22 +164,84 @@ pub enum TxLockState {
     ImmediateReserved,
 }
 
-/// نتيجة محاولة حجز أو ترقية قفل الكتابة في المنسّق.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriterLockOutcome {
-    /// حُجز القفل المطلوب فورًا دون انتظار.
-    Acquired,
-    /// كان قفل الكتابة (`RESERVED`) محجوزًا، فاصطفّت معاملة `BEGIN IMMEDIATE` في طابور الانتظار (FIFO) ضمن `busy_timeout`.
-    Queued,
+/// حارس قفل `RAII` أحادي الملكية (`!Copy` و`!Clone`) لمعاملة داخل [`LockCoordinator`].
+///
+/// يحرّر أقفال المعاملة تلقائيًا عند الإسقاط (`Drop`) — سواء انتهت المعاملة طبيعيًا أو خرجت مبكرًا
+/// عبر `?` أو حدث ذعر (`panic`) — ويرقّي الكاتب التالي في طابور `FIFO` تلقائيًا دون أي `panic!`.
+pub struct LockGuard<'a> {
+    coordinator: &'a LockCoordinator,
+    tx_id: u64,
 }
 
-/// نموذج حتمي لأقفال القراءة/الكتابة في SQLite / `libsql` يتتبّع حالة كل معاملة في جدول أقفال
-/// (`BTreeMap<u64, TxLockState>`) وطابور انتظار FIFO لكُتّاب `BEGIN IMMEDIATE` (`VecDeque<u64>`).
+impl fmt::Debug for LockGuard<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LockGuard")
+            .field("tx_id", &self.tx_id)
+            .finish()
+    }
+}
+
+impl LockGuard<'_> {
+    /// يعيد معرّف المعاملة المرتبط بهذا الحارس.
+    pub const fn tx_id(&self) -> u64 {
+        self.tx_id
+    }
+
+    /// يحاول ترقية معاملة `BEGIN DEFERRED` نشطة من `SHARED` إلى قفل الكتابة `RESERVED`.
+    ///
+    /// **العقد وحالات الحافة:** المعاملة غير النشطة أو التي ما زالت منتظِرة في طابور الكُتّاب تُرفَض
+    /// بـ `UnknownTransaction`؛ المالكة لـ `RESERVED` أصلًا تعيد `Ok(())`؛ وإذا كانت معاملة أخرى
+    /// تملك `RESERVED` يُعاد `WriteUpgradeDeadlock` فورًا حتى عند `busy_timeout_ms > 0`،
+    /// وإلا تُرقَّى المعاملة إلى `UpgradedReserved`.
+    pub fn upgrade_to_write(&mut self) -> Result<(), DbTxError> {
+        let _ = (self.coordinator, self.tx_id);
+        todo!("implement LockGuard::upgrade_to_write")
+    }
+}
+
+impl Drop for LockGuard<'_> {
+    /// يحرّر أقفال المعاملة عند الإسقاط (`COMMIT` أو `ROLLBACK` أو عودة `?` أو ذعر)
+    /// ويرقّي الكاتب التالي في طابور FIFO تلقائيًا دون أي `panic!`.
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.coordinator.state.try_borrow_mut() {
+            let _ = state.tx_locks.remove(&self.tx_id);
+            state.writer_queue.retain(|&id| id != self.tx_id);
+            if state.reserved_writer == Some(self.tx_id) {
+                state.reserved_writer = None;
+                if let Some(next_writer) = state.writer_queue.pop_front() {
+                    state
+                        .tx_locks
+                        .insert(next_writer, TxLockState::ImmediateReserved);
+                    state.reserved_writer = Some(next_writer);
+                }
+            }
+        }
+    }
+}
+
+/// نتيجة محاولة حجز قفل المعاملة في [`LockCoordinator`].
+#[derive(Debug)]
+pub enum WriterLockOutcome<'a> {
+    /// حُجز القفل المطلوب فورًا دون انتظار؛ يُحرَّر القفل تلقائيًا عند إسقاط [`LockGuard`].
+    Acquired(LockGuard<'a>),
+    /// كان قفل الكتابة (`RESERVED`) محجوزًا، فاصطفّت معاملة `BEGIN IMMEDIATE` في طابور الانتظار (FIFO)
+    /// ضمن `busy_timeout`؛ يحرّر [`LockGuard`] المعاملة من الطابور أو بعد ترقيتها تلقائيًا عند الإسقاط.
+    Queued(LockGuard<'a>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockCoordinator {
+struct LockCoordinatorState {
     tx_locks: BTreeMap<u64, TxLockState>,
     writer_queue: VecDeque<u64>,
     reserved_writer: Option<u64>,
+}
+
+/// نموذج حتمي لأقفال القراءة/الكتابة في SQLite / `libsql` يتتبّع حالة كل معاملة في جدول أقفال
+/// (`BTreeMap<u64, TxLockState>`) وطابور انتظار FIFO لكُتّاب `BEGIN IMMEDIATE` (`VecDeque<u64>`)
+/// بتعديل داخلي آمن (`RefCell`) وحراس `RAII` ([`LockGuard`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockCoordinator {
+    state: RefCell<LockCoordinatorState>,
     busy_timeout_ms: u64,
 }
 
@@ -185,9 +249,11 @@ impl LockCoordinator {
     /// أنشئ منسّق أقفال بمهلة انتظار `busy_timeout_ms` (بالمللي ثانية).
     pub fn new(busy_timeout_ms: u64) -> Self {
         Self {
-            tx_locks: BTreeMap::new(),
-            writer_queue: VecDeque::new(),
-            reserved_writer: None,
+            state: RefCell::new(LockCoordinatorState {
+                tx_locks: BTreeMap::new(),
+                writer_queue: VecDeque::new(),
+                reserved_writer: None,
+            }),
             busy_timeout_ms,
         }
     }
@@ -195,20 +261,22 @@ impl LockCoordinator {
     /// عدد المعاملات التي تحمل قفل القراءة المشترك (`SHARED`) حاليًا
     /// (مشتقٌّ من المعاملات ذات الحالة `TxLockState::Shared` أو `TxLockState::UpgradedReserved` فقط).
     pub fn active_shared_readers(&self) -> usize {
-        self.tx_locks
+        self.state
+            .borrow()
+            .tx_locks
             .values()
             .filter(|state| matches!(state, TxLockState::Shared | TxLockState::UpgradedReserved))
             .count()
     }
 
     /// معرّف المعاملة المالكة لقفل الكتابة (`RESERVED`) حاليًا إن وُجدت.
-    pub const fn reserved_writer(&self) -> Option<u64> {
-        self.reserved_writer
+    pub fn reserved_writer(&self) -> Option<u64> {
+        self.state.borrow().reserved_writer
     }
 
     /// عدد معاملات `BEGIN IMMEDIATE` المصطفّة حاليًا في طابور انتظار قفل الكتابة (FIFO).
     pub fn waiting_writers(&self) -> usize {
-        self.writer_queue.len()
+        self.state.borrow().writer_queue.len()
     }
 
     /// مهلة الانتظار المضبوطة عبر `PRAGMA busy_timeout`.
@@ -216,40 +284,22 @@ impl LockCoordinator {
         self.busy_timeout_ms
     }
 
-    /// ابدأ معاملة جديدة بالمعرّف `_tx_id` والسلوك `_behavior`:
+    /// ابدأ معاملة جديدة بالمعرّف `_tx_id` والسلوك `_behavior` وأعد حارس [`LockGuard`] ضمن [`WriterLockOutcome`]:
     ///
     /// - إذا كان المعرّف نشطًا بالفعل أو منتظرًا في طابور الكُتّاب، أعد `TransactionAlreadyActive`.
-    /// - في حالة `TxBehavior::Deferred`: سجّل المعاملة بحالة قراءة مشتركة `Shared` وأعد `Acquired`.
+    /// - في حالة `TxBehavior::Deferred`: سجّل المعاملة بحالة قراءة مشتركة `Shared` وأعد `Acquired(guard)`.
     /// - في حالة `TxBehavior::Immediate`:
-    ///   - إذا لم يوجد كاتب محجوز حاليًا: احجز قفل الكتابة للمعاملة بحالة `ImmediateReserved` وأعد `Acquired`.
+    ///   - إذا لم يوجد كاتب محجوز حاليًا: احجز قفل الكتابة للمعاملة بحالة `ImmediateReserved` وأعد `Acquired(guard)`.
     ///   - إذا كان قفل الكتابة محجوزًا لمعاملة أخرى:
-    ///     - عند `busy_timeout_ms > 0`: أضف المعاملة إلى نهاية طابور الانتظار (FIFO) وأعد `Queued`.
+    ///     - عند `busy_timeout_ms > 0`: أضف المعاملة إلى نهاية طابور الانتظار (FIFO) وأعد `Queued(guard)`.
     ///     - عند `busy_timeout_ms == 0`: ارفض فورًا بـ `WriteLockBusy`.
     pub fn begin(
-        &mut self,
+        &self,
         _tx_id: u64,
         _behavior: TxBehavior,
-    ) -> Result<WriterLockOutcome, DbTxError> {
+    ) -> Result<WriterLockOutcome<'_>, DbTxError> {
+        let _ = (&self.state, self.busy_timeout_ms);
         todo!("implement LockCoordinator::begin")
-    }
-
-    /// يحاول ترقية معاملة `BEGIN DEFERRED` نشطة من `SHARED` إلى قفل الكتابة `RESERVED`.
-    ///
-    /// **العقد وحالات الحافة:** المعاملة غير النشطة أو المنتظِرة تُرفَض بـ `UnknownTransaction`؛
-    /// المالكة لـ `RESERVED` أصلًا تعيد `Acquired`؛ وإذا كانت معاملة أخرى تملك `RESERVED` يُعاد
-    /// `WriteUpgradeDeadlock` فورًا حتى عند `busy_timeout_ms > 0`، وإلا تُرقَّى المعاملة إلى `UpgradedReserved`.
-    pub fn upgrade_to_write(&mut self, _tx_id: u64) -> Result<WriterLockOutcome, DbTxError> {
-        todo!("implement LockCoordinator::upgrade_to_write")
-    }
-
-    /// حرّر أقفال المعاملة `_tx_id` عند الانتهاء (`COMMIT` أو `ROLLBACK`):
-    ///
-    /// - أزل المعاملة من جدول الأقفال النشطة ومن طابور الانتظار إن كانت منتظِرة فيه.
-    /// - إذا كانت المعاملة تحمل قفل الكتابة (`RESERVED`)، حرّر القفل؛ وإذا وُجد كاتب منتظر في مقدّمة طابور FIFO،
-    ///   رقّهِ فورًا ليصبح الكاتب المحجوز بحالة `ImmediateReserved`.
-    /// - استدعاء `release` لمعرّف غير معروف أو مُحرَّر مسبقًا يجب أن يكون عملية آمنة بلا أثر (no-op).
-    pub fn release(&mut self, _tx_id: u64) {
-        todo!("implement LockCoordinator::release")
     }
 }
 

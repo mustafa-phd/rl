@@ -352,7 +352,7 @@ fn gateway_executes_idempotent_tx_replays_and_detects_payload_mismatch() {
     );
     assert_eq!(gw.kv_log().len(), 2);
     assert_eq!(gw.kv_log().get("order:100"), Some("paid"));
-    assert_eq!(gw.locks_mut().reserved_writer(), None);
+    assert_eq!(gw.locks().reserved_writer(), None);
 
     // إعادة نفس الطلب بنفس المفتاح والحمولة تُعيد الاستجابة المخزّنة دون خطأ DuplicateKey
     assert_eq!(
@@ -415,9 +415,9 @@ fn gateway_rolls_back_db_and_aborts_idempotency_lease_on_duplicate_key_or_busy_l
     );
     assert_eq!(gw.kv_log().get("k2"), None);
     assert_eq!(gw.kv_log().rolled_back_count(), 1);
-    assert_eq!(gw.locks_mut().reserved_writer(), None);
+    assert_eq!(gw.locks().reserved_writer(), None);
 
-    // لأن التذكرة أُبطلت عند الفشل، يمكن إعادة استخدام نفس المفتاح "idem-dup" بحمولة سليمة
+    // لأن التذكرة أُبطلت تلقائيًا عبر Drop عند الفشل، يمكن إعادة استخدام نفس المفتاح "idem-dup" بحمولة سليمة
     let retry_ok = make_req("idem-dup", vec![("k2".into(), "clean".into())]);
     assert!(matches!(
         gw.execute_transactional(&retry_ok),
@@ -425,11 +425,14 @@ fn gateway_rolls_back_db_and_aborts_idempotency_lease_on_duplicate_key_or_busy_l
     ));
     assert_eq!(gw.kv_log().get("k2"), Some("clean"));
 
-    // 3) عند انشغال قفل الكتابة BEGIN IMMEDIATE بكاتب خارجي: رفض بـ WriteLockContended + إبطال التذكرة
-    assert_eq!(
-        gw.locks_mut().begin(9_999, TxBehavior::Immediate),
-        Ok(WriterLockOutcome::Acquired)
-    );
+    // 3) عند انشغال قفل الكتابة BEGIN IMMEDIATE بكاتب خارجي: رفض بـ WriteLockContended + تراجع تلقائي للتذكرة
+    let shared_locks = gw.locks_handle();
+    let WriterLockOutcome::Acquired(external_guard) = shared_locks
+        .begin(9_999, TxBehavior::Immediate)
+        .expect("external writer must acquire lock")
+    else {
+        panic!("expected external writer to acquire immediate lock");
+    };
     let contended_req = make_req("idem-busy", vec![("k3".into(), "v3".into())]);
     assert_eq!(
         gw.execute_transactional(&contended_req),
@@ -437,8 +440,8 @@ fn gateway_rolls_back_db_and_aborts_idempotency_lease_on_duplicate_key_or_busy_l
     );
     assert_eq!(gw.kv_log().get("k3"), None);
 
-    // تحرير الكاتب الخارجي ثم إعادة المحاولة بنفس مفتاح التكافؤ تنجح فورًا
-    gw.locks_mut().release(9_999);
+    // إسقاط حارس الكاتب الخارجي يحرّر القفل تلقائيًا عبر Drop فتنجح إعادة المحاولة بنفس مفتاح التكافؤ فورًا
+    drop(external_guard);
     assert!(matches!(
         gw.execute_transactional(&contended_req),
         Ok(GatewayOutcome::Executed(_))

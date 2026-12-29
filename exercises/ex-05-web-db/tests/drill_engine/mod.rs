@@ -111,12 +111,35 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                 Ok(())
             }),
         "03_oneshot_idempotency_lease.rs" => DrillContract::new("03_oneshot_idempotency_lease.rs")
-            .require_param_owned_type("complete", "IdempotencyLease")
-            .require_param_owned_type("abort", "IdempotencyLease")
-            .require_fn_calls("process_payment", &["begin", "complete", "abort"])
+            .require_fn_calls("process_payment", &["begin", "complete"])
             .forbid_trait_on_type("IdempotencyLease", "Copy")
             .forbid_trait_on_type("IdempotencyLease", "Clone")
-            .forbid_idents(&["Copy", "Clone"]),
+            .forbid_idents(&["Copy", "Clone"])
+            .custom(|parsed, _raw| {
+                let complete = parsed.method_body("IdempotencyLease", "complete").ok_or_else(
+                    || {
+                        "انتهاك عقد التدريب 03: يجب تعريف `IdempotencyLease::complete(mut self)` بالملكية."
+                            .to_string()
+                    },
+                )?;
+                let takes_owned_self = complete
+                    .sig()
+                    .and_then(|sig| sig.receiver())
+                    .is_some_and(|recv| recv.reference.is_none());
+                if !takes_owned_self {
+                    return Err(
+                        "انتهاك أحادية الاستهلاك في التدريب 03: يجب أن تستهلك `IdempotencyLease::complete` التذكرة بالملكية (`self`/`mut self`) لا بالاستعارة."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_trait_impl_for("Drop", "IdempotencyLease") {
+                    return Err(
+                        "انتهاك RAII في التدريب 03: يجب تطبيق `impl Drop for IdempotencyLease<'_>` للتراجع التلقائي عند الإسقاط."
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }),
         "04_hrtb_from_row_lifetime.rs" => DrillContract::new("04_hrtb_from_row_lifetime.rs")
             .require_trait_supertrait("FromRow", "Sized")
             .require_ident("UserRow")
@@ -218,17 +241,20 @@ fn assert_negative_contract_bypasses(suite: &DrillSuite) {
         pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
     "#;
     let drill03_base = r#"
-        pub struct IdempotencyLease;
+        pub struct IdempotencyLease<'a>(&'a MiniIdemStore);
+        impl IdempotencyLease<'_> {
+            pub fn complete(mut self) { todo!() }
+        }
+        impl Drop for IdempotencyLease<'_> {
+            fn drop(&mut self) {}
+        }
         pub struct MiniIdemStore;
         impl MiniIdemStore {
-            pub fn begin(&self) -> IdempotencyLease { todo!() }
-            pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
-            pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
+            pub fn begin(&self) -> IdempotencyLease<'_> { todo!() }
         }
-        pub fn process_payment(store: &mut MiniIdemStore) {
-            let _ = store.begin();
-            store.complete(todo!());
-            store.abort(todo!());
+        pub fn process_payment(store: &MiniIdemStore) {
+            let lease = store.begin();
+            lease.complete();
         }
     "#;
 
@@ -253,14 +279,14 @@ fn assert_negative_contract_bypasses(suite: &DrillSuite) {
         .extend_into(&mut mutated_cases);
     ex_guard_kit::BypassMutator::new("03_oneshot_idempotency_lease.rs", drill03_base)
         .replace(
-            "borrowed complete parameter",
-            "pub fn complete(&mut self, _lease: IdempotencyLease)",
-            "pub fn complete(&mut self, _lease: &IdempotencyLease)",
+            "borrowed complete receiver",
+            "pub fn complete(mut self)",
+            "pub fn complete(&mut self)",
         )
         .replace(
-            "borrowed abort parameter",
-            "pub fn abort(&mut self, _lease: IdempotencyLease)",
-            "pub fn abort(&mut self, _lease: &IdempotencyLease)",
+            "missing Drop impl",
+            "impl Drop for IdempotencyLease<'_> {\n            fn drop(&mut self) {}\n        }",
+            "",
         )
         .extend_into(&mut mutated_cases);
 
@@ -405,17 +431,20 @@ fn assert_positive_and_literal_variants() {
     }
 
     let drill03_owned_lease_fragment = r#"
-        pub struct IdempotencyLease;
+        pub struct IdempotencyLease<'a>(&'a MiniIdemStore);
+        impl IdempotencyLease<'_> {
+            pub fn complete(mut self) { todo!() }
+        }
+        impl Drop for IdempotencyLease<'_> {
+            fn drop(&mut self) {}
+        }
         pub struct MiniIdemStore;
         impl MiniIdemStore {
-            pub fn begin(&self) -> IdempotencyLease { todo!() }
-            pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
-            pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
+            pub fn begin(&self) -> IdempotencyLease<'_> { todo!() }
         }
-        pub fn process_payment(store: &mut MiniIdemStore) {
-            let _ = store.begin();
-            store.complete(todo!());
-            store.abort(todo!());
+        pub fn process_payment(store: &MiniIdemStore) {
+            let lease = store.begin();
+            lease.complete();
         }
     "#;
     assert!(
@@ -424,6 +453,6 @@ fn assert_positive_and_literal_variants() {
             drill03_owned_lease_fragment
         )
         .is_ok(),
-        "self-check: owned IdempotencyLease in complete/abort must be accepted"
+        "self-check: owned IdempotencyLease::complete(mut self) with Drop must be accepted"
     );
 }

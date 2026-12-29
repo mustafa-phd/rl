@@ -96,7 +96,7 @@ pub fn hash_inner_join_orders(
 }
 
 // ============================================================================
-// التمرين 5 (درس 5.2): مجمّع اتصالات محدود السعة (`Pool`)
+// التمرين 5 (درس 5.2): مجمّع اتصالات محدود السعة (`Pool`) وحارس `RAII` (`PoolGuard`)
 // ============================================================================
 
 /// خطأ مجمّع الاتصالات عند بلوغ السقف الأقصى.
@@ -107,10 +107,26 @@ pub enum PoolError {
     Exhausted,
 }
 
-/// مجمّع اتصالات محدود السعة يحمي قاعدة البيانات من الإغراق تحت الضغط العالي.
+/// حارس اتصال `RAII` أحادي الملكية (`!Copy` و`!Clone`) يعيد الفتحة تلقائيًا إلى [`Pool`]
+/// عند الإسقاط (`Drop`)، سواء انتهى الاستعلام بنجاح أو خرج مبكرًا بـ `?` أو حدث ذعر (`panic`).
+#[derive(Debug)]
+pub struct PoolGuard<'a> {
+    pool: &'a Pool,
+}
+
+impl Drop for PoolGuard<'_> {
+    /// يعيد فتحة الاتصال إلى المجمّع تلقائيًا باستخدام طرح مشبَع (`saturating_sub`) دون أي `panic!`.
+    fn drop(&mut self) {
+        let current = self.pool.active.get();
+        self.pool.active.set(current.saturating_sub(1));
+    }
+}
+
+/// مجمّع اتصالات محدود السعة يحمي قاعدة البيانات من الإغراق تحت الضغط العالي
+/// ويعتمد على حارس `RAII` ([`PoolGuard`]) لضمان تحرير الفتحات تلقائيًا عند الإسقاط.
 #[derive(Debug)]
 pub struct Pool {
-    active: usize,
+    active: std::cell::Cell<usize>,
     max_connections: usize,
 }
 
@@ -118,14 +134,14 @@ impl Pool {
     /// أنشئ مجمّع اتصالات بسقف أقصى `max_connections` وعدد نشط ابتدائي `0`.
     pub fn new(max_connections: usize) -> Self {
         Self {
-            active: 0,
+            active: std::cell::Cell::new(0),
             max_connections,
         }
     }
 
     /// عدد الاتصالات النشطة حاليًا.
-    pub const fn active(&self) -> usize {
-        self.active
+    pub fn active(&self) -> usize {
+        self.active.get()
     }
 
     /// السقف الأقصى للاتصالات المتزامنة.
@@ -133,17 +149,13 @@ impl Pool {
         self.max_connections
     }
 
-    /// احجز اتصالًا جديدًا من المجمّع.
+    /// احجز اتصالًا جديدًا من المجمّع وأعد حارس [`PoolGuard`] يحرّره تلقائيًا عند الإسقاط (`Drop`).
     ///
-    /// - إذا كان `self.active >= self.max_connections` (بما في ذلك سعة `0`)، أعد `Err(PoolError::Exhausted)`.
-    /// - وإلا زد `self.active` بمقدار `1` وأعد `Ok(self.active)`.
-    pub fn acquire(&mut self) -> Result<usize, PoolError> {
+    /// - إذا كان `self.active() >= self.max_connections` (بما في ذلك سعة `0`)، أعد `Err(PoolError::Exhausted)`.
+    /// - وإلا زد `self.active` بمقدار `1` وأعد `Ok(PoolGuard { pool: self })`.
+    pub fn acquire(&self) -> Result<PoolGuard<'_>, PoolError> {
+        let _ = (self.active.get(), self.max_connections);
         todo!("implement Pool::acquire")
-    }
-
-    /// حرّر اتصالًا عائدًا إلى المجمّع دون خطر فيضان سالب (`underflow`).
-    pub fn release(&mut self) {
-        todo!("implement Pool::release")
     }
 }
 

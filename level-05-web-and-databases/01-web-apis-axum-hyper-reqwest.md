@@ -400,10 +400,10 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 
 ربط `idempotency_key` ببصمة الحمولة (`saved_body`) يحمي من خطأين متعاكسين: إعادة الإرسال الشرعية بالحمولة نفسها تعيد النتيجة المحفوظة برمز `200` دون خصم مزدوج، بينما يُرفض إعادة استخدام المفتاح لحمولة مختلفة فورًا برمز `409`.
 
-> **التنفيذ الإنتاجي في حزمتَي `examples/` و`exercises/`:** راجع `IdempotencyStore` مع عقد الإيجار التلقائي `IdempotencyLease` بنمط تخصيص الموارد المرتبط بعمر الكائن (RAII) فوق [`examples/ttl-store/src/keyed/store.rs`](../examples/ttl-store/src/keyed/store.rs) و[`exercises/ex-05-web-db/src/rest_patterns/idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs)، حيث يُغلق التصميم الإنتاجي ثلاث فجوات:
+> **حراس `Drop` بنمط تخصيص الموارد المرتبط بعمر الكائن (RAII):** راجع `IdempotencyStore` و`IdempotencyLease` فوق [`ttl-store`](../examples/ttl-store/src/keyed/store.rs) و[`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs)، مع [`PoolGuard`](../exercises/ex-05-web-db/src/sql_pool.rs) و[`LockGuard`](../exercises/ex-05-web-db/src/db_tx.rs)، حيث يمنع هذا النمط تسرّب الموارد عبر ثلاث ضمانات:
 
 - **فصل جدول الطلبات الجارية (`inflight`) عن المكتملة (`completed`):** يُضبَط جدول `inflight` بسياسة الرفض عند الامتلاء (`RejectOnFull`) لحماية الطلبات النشطة، بينما يُضبَط جدول `completed` بسياسة إخلاء الأقرب انتهاءً (`EvictSoonest`) حتى لا تُجيع الردود المكتملة عمليات الكتابة الجديدة.
-- **عقد إيجار تلقائي التراجع عبر `Drop`:** عند حجز المفتاح يستلم المعالج عقد إيجار مرتبطًا بجيل رتيب؛ إذا خرج المعالج مبكرًا بخطأ قاعدة بيانات أو حدث ذعر قبل الاستكمال، يحذف `Drop` القيد الجاري المطابق تلقائيًا فلا يعلق المفتاح للأبد.
+- **تحرير تلقائي خالٍ من الذعر عبر `Drop`:** تسليم حارس أحادي الملكية (`!Copy` و`!Clone`) مثل `IdempotencyLease` أو `PoolGuard` أو `LockGuard` يضمن عند أي عودة مبكرة بـ `?` أو ذعر (`panic`) أن يحذف `Drop` القيد الجاري المطابق للجيل، ويعيد فتحة المجمّع، ويحرّر قفل المعاملة مع ترقية الكاتب التالي في طابور `FIFO` تلقائيًا دون استدعاء يدوي ودون تسرّب.
 - **مقارنة بصمة الحمولة بزمن ثابت (`CtDigest32`):** تُقارن بصمة `SHA-256` للحمولة عبر `subtle::ConstantTimeEq` بدل `==` العادية مع تعمية المفتاح قبل التخزين.
 
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
