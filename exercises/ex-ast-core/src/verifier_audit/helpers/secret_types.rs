@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use syn::{Fields, GenericArgument, ItemEnum, ItemStruct, PathArguments, Type};
 
 use super::super::{
-    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, RawSecretKind,
+    FIELD_MOVE_ONLY_HEAP, FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
+    RawSecretKind,
 };
 use super::collect_field_type_refs;
 use crate::secret_taxonomy::{is_non_secret_type_name, is_secret_type_name};
@@ -51,6 +52,9 @@ fn scan_fields_raw_secrets(
                 flags |= FIELD_UNWRAPPED_OWNED;
                 if type_is_option(&field.ty, resolver) {
                     flags |= FIELD_OPTION;
+                }
+                if fk.has_move_only_owned && !fk.has_copy_owned {
+                    flags |= FIELD_MOVE_ONLY_HEAP;
                 }
             }
             info.mark_field(key, flags);
@@ -114,39 +118,67 @@ pub(in crate::verifier_audit) fn classify_raw_secret_type(
     visiting: &mut HashSet<usize>,
     out: &mut RawSecretKind,
 ) {
+    classify_raw_secret_type_inner(ty, under_ref, false, resolver, visiting, out);
+}
+
+fn classify_raw_secret_type_inner(
+    ty: &Type,
+    under_ref: bool,
+    under_heap: bool,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<usize>,
+    out: &mut RawSecretKind,
+) {
     let inner_ty = crate::shared::unwrap_type_parens_groups(ty);
     if let Some((alias, target)) = resolver.resolve_alias_type(inner_ty, visiting) {
-        classify_raw_secret_type(target.as_ref(), under_ref, resolver, visiting, out);
+        classify_raw_secret_type_inner(
+            target.as_ref(),
+            under_ref,
+            under_heap,
+            resolver,
+            visiting,
+            out,
+        );
         visiting.remove(&alias);
         return;
     }
     match inner_ty {
-        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, resolver, visiting, out),
-        Type::Tuple(tt) => tt
-            .elems
-            .iter()
-            .for_each(|e| classify_raw_secret_type(e, under_ref, resolver, visiting, out)),
+        Type::Reference(tr) => {
+            classify_raw_secret_type_inner(&tr.elem, true, under_heap, resolver, visiting, out);
+        }
+        Type::Tuple(tt) => tt.elems.iter().for_each(|e| {
+            classify_raw_secret_type_inner(e, under_ref, under_heap, resolver, visiting, out);
+        }),
         Type::Slice(ts) if resolver.type_is_ident_resolved(&ts.elem, "u8", visiting) => {
-            out.record(under_ref);
+            out.record(under_ref, under_heap);
         }
         Type::Array(ta) if resolver.type_is_ident_resolved(&ta.elem, "u8", visiting) => {
-            out.record(under_ref);
+            out.record(under_ref, under_heap);
         }
         Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
             let id = strip_raw_ident(&last.ident);
-            if matches!(id.as_str(), "str" | "String") {
-                out.record(under_ref);
+            if id == "String" {
+                out.record(under_ref, true);
+            } else if id == "str" {
+                out.record(under_ref, under_heap);
             } else if matches!(id.as_str(), "Vec" | "Option" | "Box" | "Arc" | "Rc")
                 && let PathArguments::AngleBracketed(ab) = &last.arguments
             {
+                let child_heap = match id.as_str() {
+                    "Vec" | "Box" => true,
+                    "Option" => under_heap,
+                    _ => false,
+                };
                 for a in &ab.args {
                     let GenericArgument::Type(i) = a else {
                         continue;
                     };
                     if id == "Vec" && resolver.type_is_ident_resolved(i, "u8", visiting) {
-                        out.record(under_ref);
+                        out.record(under_ref, true);
                     } else {
-                        classify_raw_secret_type(i, under_ref, resolver, visiting, out);
+                        classify_raw_secret_type_inner(
+                            i, under_ref, child_heap, resolver, visiting, out,
+                        );
                     }
                 }
             }

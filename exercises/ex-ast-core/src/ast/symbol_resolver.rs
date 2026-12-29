@@ -1,6 +1,8 @@
 //! محلّل رموز وأسماء مستعارة مغلق-عند-الفشل (fail-closed) يكتشف التظليل المحلّي وإعادة التسمية المضلّلة.
 
-use syn::{ExprPath, Item};
+use std::collections::HashMap;
+
+use syn::{ExprPath, File, Item};
 
 use super::aliases::{alias_resolves_to, ident_eq, ident_name};
 use super::source::ParsedSource;
@@ -8,8 +10,8 @@ use super::walker::{AstEvent, any_in_file};
 
 /// يتحقق مما إذا كان الملف يعرّف عنصر قيمة أو نوع محليًا بالاسم `name`
 /// (بما في ذلك العناصر المتداخلة داخل الكتل والوحدات).
-pub fn parsed_shadows_value_or_type(source: &ParsedSource, name: &str) -> bool {
-    any_in_file(source.file(), |ev| match ev {
+pub(crate) fn file_shadows_value_or_type(file: &File, name: &str) -> bool {
+    any_in_file(file, |ev| match ev {
         AstEvent::Item(item) => match item {
             Item::Const(i) => ident_eq(&i.ident, name),
             Item::Static(i) => ident_eq(&i.ident, name),
@@ -26,6 +28,37 @@ pub fn parsed_shadows_value_or_type(source: &ParsedSource, name: &str) -> bool {
     })
 }
 
+/// يتحقق مما إذا كان الملف يعرّف عنصر قيمة أو نوع محليًا بالاسم `name`
+/// (بما في ذلك العناصر المتداخلة داخل الكتل والوحدات).
+pub fn parsed_shadows_value_or_type(source: &ParsedSource, name: &str) -> bool {
+    file_shadows_value_or_type(source.file(), name)
+}
+
+pub(crate) fn ident_resolves_to_unshadowed_in_file(
+    ident: &syn::Ident,
+    target: &str,
+    file_and_aliases: Option<(&File, &HashMap<String, Vec<String>>)>,
+    local_shadows: &[String],
+) -> bool {
+    let name = ident_name(ident);
+    if local_shadows.iter().any(|s| s == &name) {
+        return false;
+    }
+    let Some((file, aliases)) = file_and_aliases else {
+        return name == target;
+    };
+    if file_shadows_value_or_type(file, &name) {
+        return false;
+    }
+    if let Some(targets) = aliases.get(&name) {
+        return !targets.is_empty()
+            && targets.iter().all(|t| {
+                alias_resolves_to(t, target, aliases) && !file_shadows_value_or_type(file, t)
+            });
+    }
+    name == target
+}
+
 /// يتحقق (بشكل مغلق عند الفشل) مما إذا كان المعرّف `ident` يؤول إلى الرمز القياسي `target`
 /// دون تظليل محلي أو إعادة تسمية مضلّلة مثل `use Ordering::Acquire as SeqCst;`.
 pub fn ident_resolves_to_unshadowed(
@@ -34,30 +67,18 @@ pub fn ident_resolves_to_unshadowed(
     source: Option<&ParsedSource>,
     local_shadows: &[String],
 ) -> bool {
-    let name = ident_name(ident);
-    if local_shadows.iter().any(|s| s == &name) {
-        return false;
-    }
-    let Some(src) = source else {
-        return name == target;
-    };
-    if parsed_shadows_value_or_type(src, &name) {
-        return false;
-    }
-    if let Some(targets) = src.use_aliases().get(&name) {
-        return !targets.is_empty()
-            && targets.iter().all(|t| {
-                alias_resolves_to(t, target, src.use_aliases())
-                    && !parsed_shadows_value_or_type(src, t)
-            });
-    }
-    name == target
+    ident_resolves_to_unshadowed_in_file(
+        ident,
+        target,
+        source.map(|s| (s.file(), s.use_aliases())),
+        local_shadows,
+    )
 }
 
 fn segs_match_prefix(
     prefix: &[&syn::PathSegment],
     expected: &[&str],
-    source: Option<&ParsedSource>,
+    file_and_aliases: Option<(&File, &HashMap<String, Vec<String>>)>,
     local_shadows: &[String],
 ) -> bool {
     if prefix.len() != expected.len() {
@@ -65,7 +86,12 @@ fn segs_match_prefix(
     }
     match (prefix.first(), expected.first()) {
         (Some(first), Some(&exp_first)) => {
-            if !ident_resolves_to_unshadowed(&first.ident, exp_first, source, local_shadows) {
+            if !ident_resolves_to_unshadowed_in_file(
+                &first.ident,
+                exp_first,
+                file_and_aliases,
+                local_shadows,
+            ) {
                 return false;
             }
             prefix[1..]
@@ -78,12 +104,13 @@ fn segs_match_prefix(
     }
 }
 
-/// يتحقق مما إذا كان المسار `ep` يشير إلى `target_last` بأحد البادئات القياسية المسموح بها فقط.
-pub fn path_matches_canonical(
+/// يتحقق مما إذا كان المسار `ep` يشير إلى `target_last` بأحد البادئات القياسية المسموح بها فقط
+/// مع فحص التظليل المحلّي والأسماء المستعارة داخل `file`.
+pub(crate) fn path_matches_canonical_in_file(
     ep: &ExprPath,
     allowed_prefixes: &[&[&str]],
     target_last: &str,
-    source: Option<&ParsedSource>,
+    file_and_aliases: Option<(&File, &HashMap<String, Vec<String>>)>,
     local_shadows: &[String],
 ) -> bool {
     if ep.qself.is_some() {
@@ -95,14 +122,36 @@ pub fn path_matches_canonical(
     };
     if prefix.is_empty() {
         return allowed_prefixes.iter().any(|p| p.is_empty())
-            && ident_resolves_to_unshadowed(&last.ident, target_last, source, local_shadows);
+            && ident_resolves_to_unshadowed_in_file(
+                &last.ident,
+                target_last,
+                file_and_aliases,
+                local_shadows,
+            );
     }
     if !ident_eq(&last.ident, target_last) {
         return false;
     }
     allowed_prefixes
         .iter()
-        .any(|exp| segs_match_prefix(prefix, exp, source, local_shadows))
+        .any(|exp| segs_match_prefix(prefix, exp, file_and_aliases, local_shadows))
+}
+
+/// يتحقق مما إذا كان المسار `ep` يشير إلى `target_last` بأحد البادئات القياسية المسموح بها فقط.
+pub fn path_matches_canonical(
+    ep: &ExprPath,
+    allowed_prefixes: &[&[&str]],
+    target_last: &str,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical_in_file(
+        ep,
+        allowed_prefixes,
+        target_last,
+        source.map(|s| (s.file(), s.use_aliases())),
+        local_shadows,
+    )
 }
 
 const ATOMIC_PREFIXES: &[&[&str]] = &[
@@ -232,11 +281,11 @@ impl LexicalShadowScope {
         self.stack.lookup_str_ref(name).is_some()
     }
 
-    pub(super) fn enter_scope(&mut self) -> usize {
+    pub(crate) fn enter_scope(&mut self) -> usize {
         self.stack.enter_scope()
     }
 
-    pub(super) fn leave_scope(&mut self, checkpoint: usize) {
+    pub(crate) fn leave_scope(&mut self, checkpoint: usize) {
         self.stack.leave_scope(checkpoint);
     }
 

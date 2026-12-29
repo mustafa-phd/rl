@@ -17,7 +17,9 @@ pub(super) fn analyze_if<'a>(eif: &syn::ExprIf, env: &mut DropEnv<'a>) -> DropOu
     }
 
     let Some((_, else_expr)) = &eif.else_branch else {
-        // `if cond { ... }` بلا `else` (بما في ذلك `if std::thread::panicking()`) ليس غير مشروط.
+        // `if cond { ... }` بلا `else` (بما في ذلك `if std::thread::panicking()`) ليس غير مشروط،
+        // لكن نفحص الكتلة لتسجيل أي تسريب لأغلفة `Zeroizing` عبر `mem::forget`/`ManuallyDrop`/`Box::leak`.
+        let _ = env.in_scope(|then_env| analyze_block(&eif.then_branch, then_env));
         return DropOutcome::default();
     };
     let then_out = env.in_scope(|then_env| analyze_block(&eif.then_branch, then_env));

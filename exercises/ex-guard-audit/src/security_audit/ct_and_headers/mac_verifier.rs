@@ -8,6 +8,7 @@ use ex_ast_core::ast::{
     has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
 };
 use ex_ast_core::shared::{attrs_have_test_fn_attr, strip_raw_ident, unwrap_expr_parens_groups};
+use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Signature, Stmt, TraitItem};
 
 use super::scan_helpers::block_is_pure_stub;
@@ -62,7 +63,12 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
         Expr::Binary(eb)
             if matches!(
                 eb.op,
-                BinOp::BitAnd(_) | BinOp::BitOr(_) | BinOp::And(_) | BinOp::Or(_)
+                BinOp::BitAnd(_)
+                    | BinOp::BitOr(_)
+                    | BinOp::And(_)
+                    | BinOp::Or(_)
+                    | BinOp::Eq(_)
+                    | BinOp::Ne(_)
             ) =>
         {
             expr_is_ct_cmp_result(&eb.left, ct_calls, ct_locals)
@@ -76,64 +82,316 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
     }
 }
 
-fn expr_has_ct_short_circuit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Binary(eb) => {
-            if matches!(eb.op, BinOp::And(_) | BinOp::Or(_))
-                && expr_is_ct_cmp_result(&eb.left, ct_calls, ct_locals)
-                && expr_is_ct_cmp_result(&eb.right, ct_calls, ct_locals)
-            {
-                return true;
-            }
-            expr_has_ct_short_circuit(&eb.left, ct_calls, ct_locals)
-                || expr_has_ct_short_circuit(&eb.right, ct_calls, ct_locals)
+struct CtCallFinder<'a> {
+    ct_calls: &'a [&'a str],
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for CtCallFinder<'_> {
+    fn visit_item(&mut self, _i: &'ast Item) {}
+
+    fn visit_expr_call(&mut self, ec: &'ast syn::ExprCall) {
+        if self.found {
+            return;
         }
-        Expr::Unary(eu) => expr_has_ct_short_circuit(&eu.expr, ct_calls, ct_locals),
-        Expr::Reference(er) => expr_has_ct_short_circuit(&er.expr, ct_calls, ct_locals),
-        Expr::Cast(ec) => expr_has_ct_short_circuit(&ec.expr, ct_calls, ct_locals),
-        Expr::Return(er) => er
-            .expr
-            .as_deref()
-            .is_some_and(|e| expr_has_ct_short_circuit(e, ct_calls, ct_locals)),
-        Expr::Block(eb) => block_has_ct_short_circuit(&eb.block, ct_calls, ct_locals),
+        if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
+            && ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| self.ct_calls.contains(&strip_raw_ident(&s.ident).as_str()))
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_call(self, ec);
+    }
+
+    fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+        if self.found {
+            return;
+        }
+        if self
+            .ct_calls
+            .contains(&strip_raw_ident(&mc.method).as_str())
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_method_call(self, mc);
+    }
+}
+
+fn expr_contains_ct_call(expr: &Expr, ct_calls: &[&str]) -> bool {
+    let mut finder = CtCallFinder {
+        ct_calls,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+fn block_contains_ct_call(block: &Block, ct_calls: &[&str]) -> bool {
+    let mut finder = CtCallFinder {
+        ct_calls,
+        found: false,
+    };
+    finder.visit_block(block);
+    finder.found
+}
+
+fn stmt_contains_ct_call(stmt: &Stmt, ct_calls: &[&str]) -> bool {
+    let mut finder = CtCallFinder {
+        ct_calls,
+        found: false,
+    };
+    finder.visit_stmt(stmt);
+    finder.found
+}
+
+fn expr_has_early_exit(expr: &Expr, in_loop: bool) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Return(_) => true,
+        Expr::Break(_) | Expr::Continue(_) => !in_loop,
+        Expr::Closure(_) => false,
+        Expr::Block(eb) => block_has_early_exit(&eb.block, in_loop),
+        Expr::Unsafe(eu) => block_has_early_exit(&eu.block, in_loop),
         Expr::If(ei) => {
-            if matches!(
-                unwrap_expr_parens_groups(&ei.cond),
-                Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(b), .. }) if !b.value
-            ) {
-                return ei
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_ct_short_circuit(e, ct_calls, ct_locals));
-            }
-            expr_has_ct_short_circuit(&ei.cond, ct_calls, ct_locals)
-                || block_has_ct_short_circuit(&ei.then_branch, ct_calls, ct_locals)
+            block_has_early_exit(&ei.then_branch, in_loop)
                 || ei
                     .else_branch
                     .as_ref()
-                    .is_some_and(|(_, e)| expr_has_ct_short_circuit(e, ct_calls, ct_locals))
+                    .is_some_and(|(_, e)| expr_has_early_exit(e, in_loop))
+        }
+        Expr::Match(em) => em
+            .arms
+            .iter()
+            .any(|arm| expr_has_early_exit(&arm.body, in_loop)),
+        Expr::Loop(el) => block_has_early_exit(&el.body, true),
+        Expr::While(ew) => block_has_early_exit(&ew.body, true),
+        Expr::ForLoop(ef) => block_has_early_exit(&ef.body, true),
+        _ => false,
+    }
+}
+
+fn block_has_early_exit(block: &Block, in_loop: bool) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Expr(e, _) => expr_has_early_exit(e, in_loop),
+        Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
+            expr_has_early_exit(&init.expr, in_loop)
+                || init
+                    .diverge
+                    .as_ref()
+                    .is_some_and(|(_, d)| expr_has_early_exit(d, in_loop))
+        }),
+        _ => false,
+    })
+}
+
+fn expr_is_ct_early_exit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::If(ei) => {
+            (expr_is_ct_cmp_result(&ei.cond, ct_calls, ct_locals)
+                && (block_has_early_exit(&ei.then_branch, false)
+                    || ei
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, e)| expr_has_early_exit(e, false))))
+                || block_is_ct_early_exit(&ei.then_branch, ct_calls, ct_locals)
+                || ei
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_is_ct_early_exit(e, ct_calls, ct_locals))
         }
         Expr::Match(em) => {
-            expr_has_ct_short_circuit(&em.expr, ct_calls, ct_locals)
-                || em.arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|(_, g)| expr_has_ct_short_circuit(g, ct_calls, ct_locals))
-                        || expr_has_ct_short_circuit(&arm.body, ct_calls, ct_locals)
-                })
-        }
-        Expr::Call(ec) => ec
-            .args
-            .iter()
-            .any(|a| expr_has_ct_short_circuit(a, ct_calls, ct_locals)),
-        Expr::MethodCall(mc) => {
-            expr_has_ct_short_circuit(&mc.receiver, ct_calls, ct_locals)
-                || mc
-                    .args
+            (expr_is_ct_cmp_result(&em.expr, ct_calls, ct_locals)
+                && em
+                    .arms
                     .iter()
-                    .any(|a| expr_has_ct_short_circuit(a, ct_calls, ct_locals))
+                    .any(|arm| expr_has_early_exit(&arm.body, false)))
+                || em
+                    .arms
+                    .iter()
+                    .any(|arm| expr_is_ct_early_exit(&arm.body, ct_calls, ct_locals))
         }
+        Expr::Block(eb) => block_is_ct_early_exit(&eb.block, ct_calls, ct_locals),
+        Expr::Unsafe(eu) => block_is_ct_early_exit(&eu.block, ct_calls, ct_locals),
         _ => false,
+    }
+}
+
+fn block_is_ct_early_exit(block: &Block, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+    block
+        .stmts
+        .iter()
+        .any(|s| stmt_is_ct_early_exit(s, ct_calls, ct_locals))
+}
+
+fn stmt_is_ct_early_exit(stmt: &Stmt, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+    let Stmt::Expr(expr, _) = stmt else {
+        return false;
+    };
+    expr_is_ct_early_exit(expr, ct_calls, ct_locals)
+}
+
+struct CtShortCircuitVisitor<'a> {
+    ct_calls: &'a [&'a str],
+    ct_locals: HashSet<String>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
+    fn visit_item(&mut self, _i: &'ast Item) {}
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        if self.found {
+            return;
+        }
+        let saved_locals = self.ct_locals.clone();
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            if self.found {
+                break;
+            }
+            if stmt_is_ct_early_exit(stmt, self.ct_calls, &self.ct_locals)
+                && block.stmts[idx + 1..]
+                    .iter()
+                    .any(|s| stmt_contains_ct_call(s, self.ct_calls))
+            {
+                self.found = true;
+                break;
+            }
+            match stmt {
+                Stmt::Local(loc) => {
+                    if let Some(init) = &loc.init {
+                        self.visit_expr(&init.expr);
+                        if let Some((_, div)) = &init.diverge {
+                            self.visit_expr(div);
+                        }
+                        if self.found {
+                            break;
+                        }
+                        let mut idents = Vec::new();
+                        collect_pat_idents(&loc.pat, &mut idents);
+                        if expr_is_ct_cmp_result(&init.expr, self.ct_calls, &self.ct_locals) {
+                            self.ct_locals.extend(idents);
+                        } else {
+                            for id in idents {
+                                self.ct_locals.remove(&id);
+                            }
+                        }
+                    }
+                }
+                Stmt::Expr(expr, _) => self.visit_expr(expr),
+                Stmt::Item(_) | Stmt::Macro(_) => {}
+            }
+        }
+        self.ct_locals = saved_locals;
+    }
+
+    fn visit_expr_binary(&mut self, eb: &'ast syn::ExprBinary) {
+        if self.found {
+            return;
+        }
+        if matches!(eb.op, BinOp::And(_) | BinOp::Or(_))
+            && expr_is_ct_cmp_result(&eb.left, self.ct_calls, &self.ct_locals)
+            && expr_is_ct_cmp_result(&eb.right, self.ct_calls, &self.ct_locals)
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_binary(self, eb);
+    }
+
+    fn visit_expr_assign(&mut self, ea: &'ast syn::ExprAssign) {
+        if self.found {
+            return;
+        }
+        visit::visit_expr_assign(self, ea);
+        if self.found {
+            return;
+        }
+        if let Expr::Path(ep) = unwrap_expr_parens_groups(&ea.left)
+            && ep.qself.is_none()
+            && let Some(id) = ep.path.get_ident()
+        {
+            let name = strip_raw_ident(id);
+            if expr_is_ct_cmp_result(&ea.right, self.ct_calls, &self.ct_locals) {
+                self.ct_locals.insert(name);
+            } else {
+                self.ct_locals.remove(&name);
+            }
+        }
+    }
+
+    fn visit_expr_if(&mut self, ei: &'ast syn::ExprIf) {
+        if self.found {
+            return;
+        }
+        if matches!(
+            unwrap_expr_parens_groups(&ei.cond),
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(b), .. }) if !b.value
+        ) {
+            if let Some((_, else_expr)) = &ei.else_branch {
+                self.visit_expr(else_expr);
+            }
+            return;
+        }
+        if expr_is_ct_cmp_result(&ei.cond, self.ct_calls, &self.ct_locals) {
+            let then_has = block_contains_ct_call(&ei.then_branch, self.ct_calls);
+            let else_has = ei
+                .else_branch
+                .as_ref()
+                .is_some_and(|(_, e)| expr_contains_ct_call(e, self.ct_calls));
+            if (then_has || else_has)
+                && (then_has != else_has
+                    || block_has_early_exit(&ei.then_branch, false)
+                    || ei
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, e)| expr_has_early_exit(e, false)))
+            {
+                self.found = true;
+                return;
+            }
+        }
+        visit::visit_expr_if(self, ei);
+    }
+
+    fn visit_expr_match(&mut self, em: &'ast syn::ExprMatch) {
+        if self.found {
+            return;
+        }
+        if expr_is_ct_cmp_result(&em.expr, self.ct_calls, &self.ct_locals) {
+            let any_ct = em
+                .arms
+                .iter()
+                .any(|a| expr_contains_ct_call(&a.body, self.ct_calls));
+            let any_non_ct = em
+                .arms
+                .iter()
+                .any(|a| !expr_contains_ct_call(&a.body, self.ct_calls));
+            if any_ct && any_non_ct {
+                self.found = true;
+                return;
+            }
+        }
+        visit::visit_expr_match(self, em);
+    }
+
+    fn visit_expr_closure(&mut self, ec: &'ast syn::ExprClosure) {
+        if self.found {
+            return;
+        }
+        let saved_locals = self.ct_locals.clone();
+        for pat in &ec.inputs {
+            let mut idents = Vec::new();
+            collect_pat_idents(pat, &mut idents);
+            for id in idents {
+                self.ct_locals.remove(&id);
+            }
+        }
+        self.visit_expr(&ec.body);
+        self.ct_locals = saved_locals;
     }
 }
 
@@ -142,37 +400,13 @@ fn block_has_ct_short_circuit(
     ct_calls: &[&str],
     outer_locals: &HashSet<String>,
 ) -> bool {
-    let mut locals = outer_locals.clone();
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(loc) => {
-                if let Some(init) = &loc.init {
-                    if expr_has_ct_short_circuit(&init.expr, ct_calls, &locals)
-                        || init
-                            .diverge
-                            .as_ref()
-                            .is_some_and(|(_, d)| expr_has_ct_short_circuit(d, ct_calls, &locals))
-                    {
-                        return true;
-                    }
-                    let mut idents = Vec::new();
-                    collect_pat_idents(&loc.pat, &mut idents);
-                    if expr_is_ct_cmp_result(&init.expr, ct_calls, &locals) {
-                        locals.extend(idents);
-                    } else {
-                        for id in idents {
-                            locals.remove(&id);
-                        }
-                    }
-                }
-            }
-            Stmt::Expr(expr, _) if expr_has_ct_short_circuit(expr, ct_calls, &locals) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
+    let mut visitor = CtShortCircuitVisitor {
+        ct_calls,
+        ct_locals: outer_locals.clone(),
+        found: false,
+    };
+    visitor.visit_block(block);
+    visitor.found
 }
 
 fn is_mac_verifier_fn_name(name: &str) -> bool {

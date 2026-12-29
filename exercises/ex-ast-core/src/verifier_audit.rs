@@ -12,8 +12,8 @@ mod guarded;
 mod helpers;
 use drop_audit::{audit_drop_scrubbing, manual_secret_trait_detail, resolve_audited_secret_trait};
 use guarded::{
-    FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, RawSecretKind,
-    audit_guarded_item,
+    FIELD_MOVE_ONLY_HEAP, FIELD_OPTION, FIELD_SECRET, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
+    RawSecretKind, audit_guarded_item,
 };
 use helpers::*;
 

@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "verifier-audit")]
+#[path = "common/drop_and_taxonomy_hardening.rs"]
+mod drop_and_taxonomy_hardening;
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
 #[cfg(feature = "verifier-audit")]
@@ -185,6 +188,13 @@ fn test_secret_taxonomy_classifier() {
     assert!(!is_token_issuer_fn_name("create_user"));
     assert!(is_token_issuer_impl_type("SessionManager"));
     assert!(is_token_issuer_method_name("create_session"));
+
+    use ex_ast_core::secret_taxonomy::is_secret_type_name;
+    assert!(is_secret_type_name("SecretConfig"));
+    assert!(is_secret_type_name("HmacGuard"));
+    assert!(!is_secret_type_name("SecretError"));
+    assert!(!is_secret_type_name("PublicKeyConfig"));
+    assert!(!is_secret_type_name("VerifiedTokenInfo"));
 }
 
 fn test_hygiene() {
@@ -388,7 +398,10 @@ fn main() {
     test_core_parse_and_verifier_audit();
     test_secret_taxonomy_classifier();
     #[cfg(feature = "verifier-audit")]
-    wave21_drop_audit_bypasses::run();
+    {
+        wave21_drop_audit_bypasses::run();
+        drop_and_taxonomy_hardening::run();
+    }
     #[cfg(feature = "taint")]
     test_diverging_preconds();
     test_hygiene();

@@ -7,6 +7,7 @@
 
 mod analyzer;
 mod branches;
+mod wrapper_guards;
 use analyzer::{analyze_block, analyze_expr};
 use branches::expr_is_proven_zero;
 
@@ -15,8 +16,9 @@ use std::collections::{HashMap, HashSet};
 use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Signature};
 
 use super::{
-    FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, debug_impl_reads_secret_field,
-    expr_root_ident, partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
+    FIELD_MOVE_ONLY_HEAP, FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
+    debug_impl_reads_secret_field, expr_root_ident, partial_eq_impl_has_short_circuit_secret_cmp,
+    unwrap_expr,
 };
 use crate::ast::{ident_matches_with_aliases, visit_prod_items};
 use crate::shared::{last_type_ident, strip_raw_ident};
@@ -208,7 +210,7 @@ pub(super) fn audit_drop_scrubbing(
             if info.unwrapped_owned_fields().next().is_none() {
                 return;
             }
-            let missing = drop_impl_unscrubbed_fields(&name, node, info, aliases, &helpers);
+            let missing = drop_impl_unscrubbed_fields(file, &name, node, info, aliases, &helpers);
             if missing.is_empty() {
                 result.unscrubbed_by_type.remove(&name);
                 result.scrubbed.insert(name);
@@ -222,6 +224,7 @@ pub(super) fn audit_drop_scrubbing(
 }
 
 fn drop_impl_unscrubbed_fields(
+    file: &syn::File,
     struct_name: &str,
     node: &ItemImpl,
     info: &GuardedStructInfo,
@@ -237,12 +240,14 @@ fn drop_impl_unscrubbed_fields(
         return out;
     };
 
-    let mut env = DropEnv::new(struct_name, info, aliases, helpers);
+    let mut env = DropEnv::new(file, struct_name, info, aliases, helpers);
     let outcome = analyze_block(&drop_fn.block, &mut env);
 
     let mut missing: Vec<String> = info
         .unwrapped_owned_fields()
-        .filter(|&f| outcome.state(f) != FieldScrubState::Scrubbed)
+        .filter(|&f| {
+            outcome.state(f) != FieldScrubState::Scrubbed || env.leaked_wrapper_fields.contains(f)
+        })
         .map(str::to_owned)
         .collect();
     missing.sort();
@@ -354,9 +359,11 @@ pub(super) enum DropBinding<'a> {
     LoopIndex(&'a str),
     FieldLen(&'a str),
     ZeroInit,
+    ZeroizingWrapper(&'a str),
 }
 
 struct DropEnv<'a> {
+    file: &'a syn::File,
     struct_name: &'a str,
     info: &'a GuardedStructInfo,
     aliases: &'a HashMap<String, Vec<String>>,
@@ -364,10 +371,15 @@ struct DropEnv<'a> {
     active_helpers: Vec<String>,
     /// مكدس نطاقات معجمي موحّد لتتبّع أسماء `self` والحقول السرية وأطوالها والمتغيرات الصفرية.
     bindings: crate::ast::LexicalScopeStack<DropBinding<'a>>,
+    /// تتبّع التظليل المحلّي داخل كتل `Drop::drop` للتحقق من المسارات القياسية.
+    shadows: crate::ast::symbol_resolver::LexicalShadowScope,
+    /// الحقول التي مُرّر غلاف `Zeroizing`/`Secret*` الخاص بها إلى `mem::forget`/`ManuallyDrop::new`/`Box::leak`.
+    leaked_wrapper_fields: HashSet<&'a str>,
 }
 
 impl<'a> DropEnv<'a> {
     fn new(
+        file: &'a syn::File,
         struct_name: &'a str,
         info: &'a GuardedStructInfo,
         aliases: &'a HashMap<String, Vec<String>>,
@@ -376,20 +388,25 @@ impl<'a> DropEnv<'a> {
         let mut bindings = crate::ast::LexicalScopeStack::new();
         bindings.bind("self".to_owned(), DropBinding::SelfAlias);
         Self {
+            file,
             struct_name,
             info,
             aliases,
             helpers,
             active_helpers: Vec::new(),
             bindings,
+            shadows: crate::ast::symbol_resolver::LexicalShadowScope::new(),
+            leaked_wrapper_fields: HashSet::new(),
         }
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let mark = self.bindings.enter_scope();
-        let out = f(self);
+        let shadow_mark = self.shadows.enter_scope();
+        let result = f(self);
+        self.shadows.leave_scope(shadow_mark);
         self.bindings.leave_scope(mark);
-        out
+        result
     }
 
     fn owned_secret_field(&self, field: &str) -> Option<&'a str> {
@@ -404,6 +421,13 @@ impl<'a> DropEnv<'a> {
             .secret_fields
             .get(field)
             .is_some_and(|&f| f & FIELD_OPTION != 0)
+    }
+
+    fn field_is_move_only_heap(&self, field: &str) -> bool {
+        self.info
+            .secret_fields
+            .get(field)
+            .is_some_and(|&f| f & FIELD_MOVE_ONLY_HEAP != 0)
     }
 
     fn is_self_alias(&self, id: &str) -> bool {
