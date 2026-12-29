@@ -83,6 +83,37 @@ _LEASED_JOB_STRUCT_RE = re.compile(
     r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+LeasedJob\b\s*\{", re.S
 )
 _LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
+_PEER_ADDR_ASSIGN_RE = re.compile(r"\bself\s*\.\s*peer_addr\s*=")
+_TCP_RUNTIME_STATE_VARIANTS = frozenset({"Listen", "SynReceived", "Established", "TimeWait", "Closed"})
+_QUIC_PEER_ADDR_ALLOWED = frozenset({"new", "with_limits", "validate_retry_token", "complete_path_migration"})
+
+
+def _verify_transport_typestate_guardrails(code: str, loc: str, errors: List[str]) -> None:
+    """Reject public `QuicConnection` path-migration bypasses and runtime TCP state enums/structs."""
+    if not any(tok in code for tok in ("QuicConnection", "TcpState", "TcpHandshake", "SynReceived")):
+        return
+    sym_idx = symbol_index_via_audit(code)
+    if not sym_idx.parse_ok:
+        return
+    for en in sym_idx.enums:
+        if not en.in_cfg_test and (en.name == "TcpState" or ("Tcp" in en.name and len(_TCP_RUNTIME_STATE_VARIANTS.intersection(en.variants)) >= 3)):
+            errors.append(f"{loc}:{en.start_line}: typestate lint: runtime TCP state enum `enum {en.name}` is forbidden; use sealed `TcpConnection<S: TcpState>`")
+    for st in sym_idx.structs:
+        if not st.in_cfg_test and st.name == "TcpHandshake" and any(f.name in ("state", "next_expected_client_seq") or "TcpState" in f.ty for f in st.fields):
+            errors.append(f"{loc}:{st.start_line}: typestate lint: runtime `struct TcpHandshake` is forbidden; use sealed `TcpConnection<S: TcpState>`")
+    masked_lines: Optional[List[str]] = None
+    for fn in sym_idx.functions:
+        if fn.in_cfg_test or fn.owner != "QuicConnection" or fn.visibility == "private":
+            continue
+        if fn.name == "migrate_path":
+            errors.append(f"{loc}:{fn.start_line}: typestate lint: `QuicConnection::migrate_path` must be private; use `complete_path_migration`")
+            continue
+        if fn.name in _QUIC_PEER_ADDR_ALLOWED or any("QuicPathMigration" in pt for pt in fn.param_types):
+            continue
+        if masked_lines is None:
+            masked_lines = lex_rust2024_via_audit(code).masked_code.splitlines()
+        if _PEER_ADDR_ASSIGN_RE.search("\n".join(masked_lines[max(0, fn.start_line - 1) : fn.end_line])):
+            errors.append(f"{loc}:{fn.start_line}: typestate lint: public `QuicConnection::{fn.name}` mutates `self.peer_addr` without `QuicPathMigration<PathChallenged>`")
 
 
 def _verify_affine_leased_job_guardrails(code: str, loc: str, errors: List[str]) -> None:
@@ -304,6 +335,7 @@ def verify_rust_file_typestate_compliance(
     if is_structural_only_rs_file(rel_posix, cid):
         return
     _verify_affine_leased_job_guardrails(text, rel_posix, errors)
+    _verify_transport_typestate_guardrails(text, rel_posix, errors)
     for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(text):
         ln = text.count("\n", 0, allow_m.start()) + 1
         errors.append(f"{rel_posix}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")

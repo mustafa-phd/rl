@@ -120,6 +120,17 @@ struct PendingPathChallenge {
 
 /// نموذج اتصال `QUIC` محدود السعة عبر `BoundedTtlStore` و`DomainHmacVerifier`
 /// مع منع إعادة تشغيل `Retry` والتحقق التشفيري من `PATH_CHALLENGE`/`PATH_RESPONSE`.
+///
+/// ```compile_fail,E0624
+/// use level_20_network_edge::transport::QuicConnection;
+/// use std::net::SocketAddr;
+///
+/// let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+/// let cellular: SocketAddr = "198.51.100.44:60000".parse().unwrap();
+/// let mut quic = QuicConnection::new([1; 8], client, [0x77; 32], true);
+/// // ❌ لا يُترجم: الدالة migrate_path خاصة لمنع تجاوز مقبض QuicPathMigration<PathChallenged>
+/// let _ = quic.migrate_path([1; 8], cellular, [0xAA; 8], 100);
+/// ```
 pub struct QuicConnection {
     connection_id: [u8; 8],
     peer_addr: SocketAddr,
@@ -299,7 +310,7 @@ impl QuicConnection {
     }
 
     /// يُتمّ هجرة المسار بترقية [`QuicPathMigration<PathChallenged>`] إلى [`QuicPathMigration<PathValidated>`]
-    /// بعد التحقق بزمن ثابت من `Connection ID` و`PATH_RESPONSE`.
+    /// بعد التحقق بزمن ثابت من رمز التحدي المربوط بالمقبض و`Connection ID` و`PATH_RESPONSE`.
     pub fn complete_path_migration(
         &mut self,
         migration: QuicPathMigration<PathChallenged>,
@@ -307,12 +318,21 @@ impl QuicConnection {
         response_token: [u8; 8],
         now_sec: u64,
     ) -> Result<QuicPathMigration<PathValidated>, TransportError> {
-        self.migrate_path(
-            offered_cid,
-            migration.candidate_addr,
-            response_token,
-            now_sec,
-        )?;
+        let now = self.path_challenge_clock.observe(now_sec);
+        let Some(pending) = &self.pending_path_challenge else {
+            return Err(TransportError::InvalidPathResponse);
+        };
+        if now >= pending.expires_at {
+            self.pending_path_challenge = None;
+            return Err(TransportError::InvalidPathResponse);
+        }
+        if !constant_time_eq(
+            migration.challenge_token.as_slice(),
+            pending.token.as_slice(),
+        ) {
+            return Err(TransportError::InvalidPathResponse);
+        }
+        self.migrate_path(offered_cid, migration.candidate_addr, response_token, now)?;
         Ok(QuicPathMigration {
             candidate_addr: migration.candidate_addr,
             challenge_token: migration.challenge_token,
@@ -321,7 +341,7 @@ impl QuicConnection {
     }
 
     /// يهاجر الاتصال إلى `new_peer_addr` فقط بعد مطابقة `Connection ID` و`PATH_RESPONSE` بزمن ثابت.
-    pub fn migrate_path(
+    fn migrate_path(
         &mut self,
         offered_cid: [u8; 8],
         new_peer_addr: SocketAddr,

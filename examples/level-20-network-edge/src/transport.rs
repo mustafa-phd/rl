@@ -16,11 +16,6 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum TransportError {
-    #[error("invalid TCP state transition from {state:?} on event `{event}`")]
-    InvalidTcpTransition {
-        state: TcpState,
-        event: &'static str,
-    },
     #[error("TCP sequence or ACK number mismatch (expected {expected}, got {got})")]
     TcpSequenceMismatch { expected: u32, got: u32 },
     #[error("SYN cookie verification failed")]
@@ -58,110 +53,8 @@ pub enum TransportError {
     InvalidPathResponse,
 }
 
-/// حالات اتصال `TCP` الأساسية (RFC 9293).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TcpState {
-    Listen,
-    SynReceived,
-    Established,
-    TimeWait,
-    Closed,
-}
-
-/// آلة حالة مصافحة `TCP` الثلاثية مع تتبع أرقام التتابع والإقرار والنافذة.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TcpHandshake {
-    state: TcpState,
-    server_isn: u32,
-    next_expected_client_seq: u32,
-    recv_window: u16,
-}
-
-impl TcpHandshake {
-    /// ينشئ مستمع `TCP` جديدًا برقم تتابع ابتدائي للخادم ونافذة استقبال.
-    pub const fn listen(server_isn: u32, recv_window: u16) -> Self {
-        Self {
-            state: TcpState::Listen,
-            server_isn,
-            next_expected_client_seq: 0,
-            recv_window,
-        }
-    }
-
-    pub const fn state(&self) -> TcpState {
-        self.state
-    }
-
-    pub const fn recv_window(&self) -> u16 {
-        self.recv_window
-    }
-
-    /// يستقبل حزمة `SYN` من العميل ويعيد `(server_isn, ack_num)` لإرسال `SYN-ACK`.
-    pub fn on_syn(&mut self, client_isn: u32) -> Result<(u32, u32), TransportError> {
-        if self.state != TcpState::Listen {
-            return Err(TransportError::InvalidTcpTransition {
-                state: self.state,
-                event: "SYN",
-            });
-        }
-        self.next_expected_client_seq = client_isn.wrapping_add(1);
-        self.state = TcpState::SynReceived;
-        Ok((self.server_isn, self.next_expected_client_seq))
-    }
-
-    /// يستقبل حزمة `ACK` النهائية لإتمام المصافحة الثلاثية.
-    pub fn on_handshake_ack(
-        &mut self,
-        client_seq: u32,
-        client_ack: u32,
-    ) -> Result<(), TransportError> {
-        if self.state != TcpState::SynReceived {
-            return Err(TransportError::InvalidTcpTransition {
-                state: self.state,
-                event: "ACK",
-            });
-        }
-        if client_seq != self.next_expected_client_seq {
-            return Err(TransportError::TcpSequenceMismatch {
-                expected: self.next_expected_client_seq,
-                got: client_seq,
-            });
-        }
-        let expected_ack = self.server_isn.wrapping_add(1);
-        if client_ack != expected_ack {
-            return Err(TransportError::TcpSequenceMismatch {
-                expected: expected_ack,
-                got: client_ack,
-            });
-        }
-        self.state = TcpState::Established;
-        Ok(())
-    }
-
-    /// ينتقل إلى حالة `TIME_WAIT` عند إغلاق الاتصال لضمان تصريف الحزم المتأخرة.
-    pub fn enter_time_wait(&mut self) -> Result<(), TransportError> {
-        if self.state != TcpState::Established {
-            return Err(TransportError::InvalidTcpTransition {
-                state: self.state,
-                event: "FIN",
-            });
-        }
-        self.state = TcpState::TimeWait;
-        Ok(())
-    }
-
-    /// يغلق الاتصال بعد انقضاء مهلة `2*MSL`.
-    pub fn expire_time_wait(&mut self) -> Result<(), TransportError> {
-        if self.state != TcpState::TimeWait {
-            return Err(TransportError::InvalidTcpTransition {
-                state: self.state,
-                event: "2MSL_EXPIRE",
-            });
-        }
-        self.state = TcpState::Closed;
-        Ok(())
-    }
-}
+mod tcp;
+pub use tcp::{Closed, Established, Listen, SynReceived, TcpConnection, TcpState, TimeWait};
 
 /// متحكم ازدحام `TCP` بنمط `AIMD` (بداية بطيئة ثم زيادة جمعية وتخفيض ضربي).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

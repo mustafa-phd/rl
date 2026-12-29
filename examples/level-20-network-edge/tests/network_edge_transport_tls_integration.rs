@@ -6,21 +6,40 @@ use std::net::Ipv4Addr;
 #[test]
 fn transport_tcp_syn_cookie_udp_guard_and_quic_migration_work() {
     use level_20_network_edge::transport::{
-        CongestionController, QuicConnection, SynCookieEngine, TcpHandshake, TcpState,
-        TransportError, UdpAmplificationGuard, decode_quic_varint, encode_quic_varint,
+        Closed, CongestionController, Established, Listen, QuicConnection, SynCookieEngine,
+        SynReceived, TcpConnection, TimeWait, TransportError, UdpAmplificationGuard,
+        decode_quic_varint, encode_quic_varint,
     };
     use std::net::SocketAddr;
 
-    let mut tcp = TcpHandshake::listen(5000, 65_535);
-    let (srv_isn, ack_num) = tcp.on_syn(1000).unwrap();
+    let tcp: TcpConnection<Listen> = TcpConnection::listen(5000, 65_535);
+    assert_eq!(tcp.server_isn(), 5000);
+    assert_eq!(tcp.recv_window(), 65_535);
+    let (syn_rcvd, (srv_isn, ack_num)): (TcpConnection<SynReceived>, (u32, u32)) = tcp.on_syn(1000);
     assert_eq!((srv_isn, ack_num), (5000, 1001));
-    assert_eq!(tcp.state(), TcpState::SynReceived);
-    tcp.on_handshake_ack(1001, 5001).unwrap();
-    assert_eq!(tcp.state(), TcpState::Established);
-    tcp.enter_time_wait().unwrap();
-    assert_eq!(tcp.state(), TcpState::TimeWait);
-    tcp.expire_time_wait().unwrap();
-    assert_eq!(tcp.state(), TcpState::Closed);
+    assert_eq!(syn_rcvd.next_expected_client_seq(), 1001);
+    let established: TcpConnection<Established> = syn_rcvd.on_handshake_ack(1001, 5001).unwrap();
+    let time_wait: TcpConnection<TimeWait> = established.enter_time_wait();
+    let closed: TcpConnection<Closed> = time_wait.expire_time_wait();
+    assert_eq!(closed.recv_window(), 65_535);
+
+    // Sequence/ACK mismatch still fails cleanly in SynReceived
+    let (bad_seq_conn, _) = TcpConnection::listen(5000, 65_535).on_syn(1000);
+    assert_eq!(
+        bad_seq_conn.on_handshake_ack(1002, 5001),
+        Err(TransportError::TcpSequenceMismatch {
+            expected: 1001,
+            got: 1002,
+        })
+    );
+    let (bad_ack_conn, _) = TcpConnection::listen(5000, 65_535).on_syn(1000);
+    assert_eq!(
+        bad_ack_conn.on_handshake_ack(1001, 5002),
+        Err(TransportError::TcpSequenceMismatch {
+            expected: 5001,
+            got: 5002,
+        })
+    );
 
     let mut cc = CongestionController::new(2, 8);
     cc.on_rtt_ack();
