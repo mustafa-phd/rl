@@ -247,10 +247,40 @@ fn stmt_is_ct_early_exit(stmt: &Stmt, ct_calls: &[&str], ct_locals: &HashSet<Str
     }
 }
 
+enum CtLocalUndo {
+    Inserted(String),
+    Removed(String),
+}
+
 struct CtShortCircuitVisitor<'a> {
     ct_calls: &'a [&'a str],
     ct_locals: HashSet<String>,
+    undo_log: Vec<CtLocalUndo>,
     found: bool,
+}
+
+impl CtShortCircuitVisitor<'_> {
+    fn insert_local(&mut self, name: String) {
+        if !self.ct_locals.contains(&name) {
+            self.ct_locals.insert(name.clone());
+            self.undo_log.push(CtLocalUndo::Inserted(name));
+        }
+    }
+
+    fn remove_local(&mut self, name: &str) {
+        if let Some(removed) = self.ct_locals.take(name) {
+            self.undo_log.push(CtLocalUndo::Removed(removed));
+        }
+    }
+
+    fn rewind_locals(&mut self, mark: usize) {
+        for entry in self.undo_log.drain(mark..).rev() {
+            match entry {
+                CtLocalUndo::Inserted(name) => _ = self.ct_locals.remove(&name),
+                CtLocalUndo::Removed(name) => _ = self.ct_locals.insert(name),
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
@@ -260,7 +290,7 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         if self.found {
             return;
         }
-        let saved_locals = self.ct_locals.clone();
+        let mark = self.undo_log.len();
         for (idx, stmt) in block.stmts.iter().enumerate() {
             if self.found {
                 break;
@@ -286,11 +316,9 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
                         let mut idents = Vec::new();
                         collect_pat_idents(&loc.pat, &mut idents);
                         if expr_is_ct_cmp_result(&init.expr, self.ct_calls, &self.ct_locals) {
-                            self.ct_locals.extend(idents);
+                            idents.into_iter().for_each(|id| self.insert_local(id));
                         } else {
-                            for id in idents {
-                                self.ct_locals.remove(&id);
-                            }
+                            idents.iter().for_each(|id| self.remove_local(id));
                         }
                     }
                 }
@@ -298,7 +326,7 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
                 Stmt::Item(_) | Stmt::Macro(_) => {}
             }
         }
-        self.ct_locals = saved_locals;
+        self.rewind_locals(mark);
     }
 
     fn visit_expr_binary(&mut self, eb: &'ast syn::ExprBinary) {
@@ -329,9 +357,9 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         {
             let name = strip_raw_ident(id);
             if expr_is_ct_cmp_result(&ea.right, self.ct_calls, &self.ct_locals) {
-                self.ct_locals.insert(name);
+                self.insert_local(name);
             } else {
-                self.ct_locals.remove(&name);
+                self.remove_local(&name);
             }
         }
     }
@@ -412,16 +440,14 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         if self.found {
             return;
         }
-        let saved_locals = self.ct_locals.clone();
+        let mark = self.undo_log.len();
         for pat in &ec.inputs {
             let mut idents = Vec::new();
             collect_pat_idents(pat, &mut idents);
-            for id in idents {
-                self.ct_locals.remove(&id);
-            }
+            idents.iter().for_each(|id| self.remove_local(id));
         }
         self.visit_expr(&ec.body);
-        self.ct_locals = saved_locals;
+        self.rewind_locals(mark);
     }
 }
 
@@ -509,6 +535,7 @@ fn check_mac_verifier_fn(
         let mut ct_visitor = CtShortCircuitVisitor {
             ct_calls: &unshadowed_ct_calls,
             ct_locals: HashSet::new(),
+            undo_log: Vec::new(),
             found: false,
         };
         ct_visitor.visit_block(block);

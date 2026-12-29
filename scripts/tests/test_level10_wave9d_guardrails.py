@@ -66,7 +66,11 @@ class TestWave9DAyaHostCompilationAndRuntimeMarker(unittest.TestCase):
             [],
             f"Expected 0 skipped aya-ebpf blocks in Lesson 10.4, got skipped lines: {skipped_aya}",
         )
-        self.assertGreaterEqual(len(aya_ebpf_blocks), 6, "Expected all Lesson 10.4 aya-ebpf blocks")
+        self.assertGreaterEqual(
+            len(aya_ebpf_blocks),
+            4,
+            "Expected all 4 consolidated Lesson 10.4 aya-ebpf lib blocks",
+        )
         for blk in aya_ebpf_blocks:
             self.assertEqual(
                 classify_external_rust_block(blk, available_externs={"aya_ebpf"}),

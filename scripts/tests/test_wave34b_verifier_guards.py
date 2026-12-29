@@ -144,7 +144,10 @@ class TestWorkstream2ConstantTimeShortCircuit(unittest.TestCase):
             )
             errors: list[str] = []
             verify_constant_time_helper_guardrails(code, "demo.rs:1", errors)
-            self.assertTrue(any("short-circuiting" in e for e in errors), (op, errors))
+            self.assertTrue(
+                any("mac-verifier-ct lint" in e and "short-circuit" in e for e in errors),
+                (op, errors),
+            )
 
     def test_mac_first_expiry_check_passes(self) -> None:
         code = (
