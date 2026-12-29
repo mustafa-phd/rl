@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
 
 const DEFAULT_NEIGHBOR_CACHE_CAPACITY: usize = 4_096;
 
@@ -435,27 +435,60 @@ struct LeaseEntry {
 /// جدول عقود `DHCP`/`DHCPv6` يضمن عدم تعارض العناوين ويدير التجديد وانتهاء الصلاحية.
 #[derive(Debug)]
 pub struct DhcpLeaseTable {
-    free_ips: VecDeque<IpAddr>,
+    free_v4: VecDeque<Ipv4Addr>,
+    free_v6: VecDeque<Ipv6Addr>,
     leases_by_client: HashMap<Arc<str>, LeaseEntry>,
     expiry_heap: BinaryHeap<Reverse<(u64, u64, Arc<str>)>>,
     next_gen: u64,
+    clock: MonotonicWatermark,
 }
 
 impl DhcpLeaseTable {
     pub fn new(pool: Vec<IpAddr>) -> Self {
         let mut seen = HashSet::with_capacity(pool.len());
-        let mut free_ips = VecDeque::with_capacity(pool.len());
+        let mut free_v4 = VecDeque::new();
+        let mut free_v6 = VecDeque::new();
         for ip in pool {
             if seen.insert(ip) {
-                free_ips.push_back(ip);
+                match ip {
+                    IpAddr::V4(v4) => free_v4.push_back(v4),
+                    IpAddr::V6(v6) => free_v6.push_back(v6),
+                }
             }
         }
         Self {
-            free_ips,
+            free_v4,
+            free_v6,
             leases_by_client: HashMap::new(),
             expiry_heap: BinaryHeap::new(),
             next_gen: 0,
+            clock: MonotonicWatermark::new(),
         }
+    }
+
+    fn push_free(&mut self, ip: IpAddr) {
+        match ip {
+            IpAddr::V4(v4) => self.free_v4.push_back(v4),
+            IpAddr::V6(v6) => self.free_v6.push_back(v6),
+        }
+    }
+
+    fn pop_free_for_mode(&mut self, mode: DhcpMode) -> Result<IpAddr, IpLinkError> {
+        let (chosen, other) = match mode {
+            DhcpMode::Ipv4Dora => (
+                self.free_v4.pop_front().map(IpAddr::V4),
+                self.free_v6.front().copied().map(IpAddr::V6),
+            ),
+            DhcpMode::Ipv6SarrStateful | DhcpMode::Ipv6SlaacStateless => (
+                self.free_v6.pop_front().map(IpAddr::V6),
+                self.free_v4.front().copied().map(IpAddr::V4),
+            ),
+        };
+        chosen.ok_or_else(|| {
+            other.map_or(IpLinkError::DhcpPoolExhausted, |ip| {
+                IpLinkError::DhcpAddressFamilyMismatch { ip, mode }
+            })
+        })
     }
 
     fn evict_expired(&mut self, now_secs: u64) {
@@ -472,7 +505,7 @@ impl DhcpLeaseTable {
                 .get(&client_id)
                 .is_some_and(|entry| entry.generation == generation);
             if is_current && let Some(removed) = self.leases_by_client.remove(&client_id) {
-                self.free_ips.push_back(removed.lease.ip);
+                self.push_free(removed.lease.ip);
             }
         }
     }
@@ -481,7 +514,8 @@ impl DhcpLeaseTable {
         let bound = self
             .leases_by_client
             .len()
-            .saturating_add(self.free_ips.len())
+            .saturating_add(self.free_v4.len())
+            .saturating_add(self.free_v6.len())
             .max(1)
             .saturating_mul(4);
         if self.expiry_heap.len() > bound {
@@ -500,8 +534,9 @@ impl DhcpLeaseTable {
         now_secs: u64,
         lease_secs: u64,
     ) -> Result<DhcpLease, IpLinkError> {
-        self.evict_expired(now_secs);
-        let expires_at = now_secs.saturating_add(lease_secs);
+        let now = self.clock.observe(now_secs);
+        self.evict_expired(now);
+        let expires_at = now.saturating_add(lease_secs);
         if let Some(existing) = self.leases_by_client.get_mut(client_id) {
             if !mode.matches_ip(existing.lease.ip) {
                 return Err(IpLinkError::DhcpAddressFamilyMismatch {
@@ -521,19 +556,7 @@ impl DhcpLeaseTable {
             self.compact_expiry_heap();
             return Ok(out);
         }
-        let Some(pos) = self.free_ips.iter().position(|&ip| mode.matches_ip(ip)) else {
-            if let Some(&mismatch_ip) = self.free_ips.front() {
-                return Err(IpLinkError::DhcpAddressFamilyMismatch {
-                    ip: mismatch_ip,
-                    mode,
-                });
-            }
-            return Err(IpLinkError::DhcpPoolExhausted);
-        };
-        let chosen = self
-            .free_ips
-            .remove(pos)
-            .ok_or(IpLinkError::DhcpPoolExhausted)?;
+        let chosen = self.pop_free_for_mode(mode)?;
         self.next_gen = self.next_gen.wrapping_add(1);
         let generation = self.next_gen;
         let shared_id: Arc<str> = Arc::from(client_id);
@@ -555,7 +578,7 @@ impl DhcpLeaseTable {
 
     pub fn release(&mut self, client_id: &str) -> bool {
         if let Some(removed) = self.leases_by_client.remove(client_id) {
-            self.free_ips.push_back(removed.lease.ip);
+            self.push_free(removed.lease.ip);
             true
         } else {
             false
@@ -564,7 +587,8 @@ impl DhcpLeaseTable {
 
     pub fn active_lease(&self, client_id: &str, now_secs: u64) -> Option<&DhcpLease> {
         let entry = self.leases_by_client.get(client_id)?;
-        (now_secs < entry.lease.expires_at).then_some(&entry.lease)
+        let effective_now = self.clock.current().map_or(now_secs, |wm| wm.max(now_secs));
+        (effective_now < entry.lease.expires_at).then_some(&entry.lease)
     }
 }
 

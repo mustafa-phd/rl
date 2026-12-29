@@ -2,8 +2,9 @@
 
 use super::{IpLinkError, Ipv4Class, classify_ipv4};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::net::Ipv4Addr;
+use ttl_store::MonotonicWatermark;
 
 /// بروتوكول طبقة النقل لخماسية التدفق (`5-Tuple`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -51,17 +52,34 @@ struct ExpiryItem {
     internal: InternalEndpoint,
 }
 
+#[derive(Debug)]
+struct PortPool {
+    next_fresh: Option<u16>,
+    end: u16,
+    recycled: VecDeque<u16>,
+}
+
+impl PortPool {
+    fn allocate(&mut self) -> Result<u16, IpLinkError> {
+        if let Some(port) = self.recycled.pop_front() {
+            return Ok(port);
+        }
+        let port = self.next_fresh.ok_or(IpLinkError::PortExhausted)?;
+        self.next_fresh = (port < self.end).then(|| port + 1);
+        Ok(port)
+    }
+}
+
 /// محرّك ترجمة `NAT`/`PAT`/`CGNAT` بتعيين مستقل عن الوجهة (`RFC 4787`/`RFC 7857`)
 /// مع بحث `O(1)` في المسارين الصادر والوارد وإخلاء كسول عبر كومة انتهاء صغرى.
 #[derive(Debug)]
 pub struct NatTable {
     public_ip: Ipv4Addr,
     mode: NatMode,
-    port_start: u16,
-    port_end: u16,
     idle_ttl_secs: u64,
-    next_port: u16,
+    ports: [PortPool; 2],
     next_generation: u64,
+    clock: MonotonicWatermark,
     by_internal: HashMap<InternalEndpoint, NatBinding>,
     by_external: HashMap<(TransportProto, u16), NatBinding>,
     expiry_heap: BinaryHeap<Reverse<ExpiryItem>>,
@@ -84,11 +102,14 @@ impl NatTable {
         Ok(Self {
             public_ip,
             mode,
-            port_start,
-            port_end,
             idle_ttl_secs,
-            next_port: port_start,
+            ports: std::array::from_fn(|_| PortPool {
+                next_fresh: Some(port_start),
+                end: port_end,
+                recycled: VecDeque::new(),
+            }),
             next_generation: 0,
+            clock: MonotonicWatermark::new(),
             by_internal: HashMap::new(),
             by_external: HashMap::new(),
             expiry_heap: BinaryHeap::new(),
@@ -106,13 +127,14 @@ impl NatTable {
         {
             return Err(IpLinkError::DisallowedCgnatSource { ip: tuple.src_ip });
         }
-        self.evict_expired(now_secs);
+        let now = self.clock.observe(now_secs);
+        self.evict_expired(now);
         let key = InternalEndpoint {
             ip: tuple.src_ip,
             port: tuple.src_port,
             proto: tuple.proto,
         };
-        let expires_at = now_secs.saturating_add(self.idle_ttl_secs);
+        let expires_at = now.saturating_add(self.idle_ttl_secs);
 
         let external_port = if let Some(binding) = self.by_internal.get_mut(&key) {
             if binding.expires_at == expires_at {
@@ -123,39 +145,31 @@ impl NatTable {
                 });
             }
             self.next_generation = self.next_generation.wrapping_add(1);
-            let generation = self.next_generation;
             binding.expires_at = expires_at;
-            binding.generation = generation;
+            binding.generation = self.next_generation;
             let updated = *binding;
             self.by_external
                 .insert((tuple.proto, updated.external_port), updated);
-            self.expiry_heap.push(Reverse(ExpiryItem {
-                expires_at,
-                generation,
-                internal: key,
-            }));
-            self.compact_expiry_heap();
             updated.external_port
         } else {
-            let port = self.allocate_port(tuple.proto)?;
+            let port = self.ports[tuple.proto as usize].allocate()?;
             self.next_generation = self.next_generation.wrapping_add(1);
-            let generation = self.next_generation;
             let binding = NatBinding {
                 internal: key,
                 external_port: port,
                 expires_at,
-                generation,
+                generation: self.next_generation,
             };
             self.by_internal.insert(key, binding);
             self.by_external.insert((tuple.proto, port), binding);
-            self.expiry_heap.push(Reverse(ExpiryItem {
-                expires_at,
-                generation,
-                internal: key,
-            }));
-            self.compact_expiry_heap();
             port
         };
+        self.expiry_heap.push(Reverse(ExpiryItem {
+            expires_at,
+            generation: self.next_generation,
+            internal: key,
+        }));
+        self.compact_expiry_heap();
         Ok(FiveTuple {
             src_ip: self.public_ip,
             src_port: external_port,
@@ -165,34 +179,14 @@ impl NatTable {
 
     /// يترجم حزمة عائدة إلى العنوان الداخلي الأصلي ببحث `O(1)` واحد دون فحص جدولين.
     pub fn translate_inbound(&self, tuple: FiveTuple, now_secs: u64) -> Option<FiveTuple> {
-        if tuple.dst_ip != self.public_ip {
-            return None;
-        }
+        (tuple.dst_ip == self.public_ip).then_some(())?;
         let binding = self.by_external.get(&(tuple.proto, tuple.dst_port))?;
-        if now_secs >= binding.expires_at {
-            return None;
-        }
-        Some(FiveTuple {
+        let effective_now = self.clock.current().map_or(now_secs, |wm| wm.max(now_secs));
+        (effective_now < binding.expires_at).then_some(FiveTuple {
             dst_ip: binding.internal.ip,
             dst_port: binding.internal.port,
             ..tuple
         })
-    }
-
-    fn allocate_port(&mut self, proto: TransportProto) -> Result<u16, IpLinkError> {
-        let total = usize::from(self.port_end - self.port_start) + 1;
-        for _ in 0..total {
-            let candidate = self.next_port;
-            self.next_port = if candidate == self.port_end {
-                self.port_start
-            } else {
-                candidate + 1
-            };
-            if !self.by_external.contains_key(&(proto, candidate)) {
-                return Ok(candidate);
-            }
-        }
-        Err(IpLinkError::PortExhausted)
     }
 
     fn evict_expired(&mut self, now_secs: u64) {
@@ -208,6 +202,9 @@ impl NatTable {
                 self.by_internal.remove(&top.internal);
                 self.by_external
                     .remove(&(current.internal.proto, current.external_port));
+                self.ports[current.internal.proto as usize]
+                    .recycled
+                    .push_back(current.external_port);
             }
         }
     }

@@ -334,3 +334,207 @@ fn cloud_primitives_error_implements_copy() {
     let copy_b = err;
     assert_eq!(copy_a, copy_b);
 }
+
+#[test]
+fn dhcp_o1_ipv6_behind_thousands_of_ipv4_and_clock_rollback() {
+    use std::net::Ipv6Addr;
+
+    // 10,000 IPv4 addresses followed by 200 IPv6 addresses.
+    let v4_count = 10_000u32;
+    let v6_count = 200u16;
+    let mut pool = Vec::with_capacity(v4_count as usize + v6_count as usize);
+    for i in 0..v4_count {
+        pool.push(IpAddr::V4(Ipv4Addr::from(0x0A00_0001u32 + i)));
+    }
+    for i in 0..v6_count {
+        pool.push(IpAddr::V6(Ipv6Addr::new(
+            0x2001,
+            0x0db8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            i + 1,
+        )));
+    }
+    let v4_first = pool[0];
+    let v6_clients: Vec<String> = (0..v6_count).map(|i| format!("v6-{i}")).collect();
+    let mut dhcp = DhcpLeaseTable::new(pool);
+
+    // Allocate all 200 IPv6 leases behind 10,000 IPv4 entries in O(1) per call.
+    let t0 = Instant::now();
+    for client in &v6_clients {
+        let lease = dhcp
+            .allocate(client, DhcpMode::Ipv6SarrStateful, 100, 60)
+            .expect("v6 lease");
+        assert!(lease.ip.is_ipv6());
+        assert_eq!(lease.expires_at, 160);
+    }
+    let v6_elapsed = t0.elapsed();
+    assert!(
+        v6_elapsed.as_secs() < 1,
+        "IPv6 allocation behind 10k IPv4 took too long ({v6_elapsed:?})"
+    );
+
+    // IPv6 pool is now empty while IPv4 pool still has addresses -> DhcpAddressFamilyMismatch.
+    assert_eq!(
+        dhcp.allocate("v6-overflow", DhcpMode::Ipv6SarrStateful, 100, 60),
+        Err(IpLinkError::DhcpAddressFamilyMismatch {
+            ip: v4_first,
+            mode: DhcpMode::Ipv6SarrStateful,
+        })
+    );
+
+    // Advance clock to t=160 so all 200 IPv6 leases expire; then roll clock back to t=120.
+    // MonotonicWatermark must prevent rollback from resurrecting or delaying expiry.
+    let renewed_after_expiry = dhcp
+        .allocate("v6-fresh", DhcpMode::Ipv6SarrStateful, 160, 30)
+        .expect("expired v6 reclaimed at t=160");
+    assert!(renewed_after_expiry.ip.is_ipv6());
+    assert_eq!(renewed_after_expiry.expires_at, 190);
+    assert!(dhcp.active_lease(&v6_clients[0], 120).is_none());
+
+    // Allocation with rolled-back clock t=120 must still use watermark t=160 (expires_at=190).
+    let rollback_lease = dhcp
+        .allocate("v6-rollback", DhcpMode::Ipv6SarrStateful, 120, 30)
+        .expect("v6 allocated under rollback");
+    assert_eq!(rollback_lease.expires_at, 190);
+
+    // Exhaust both queues on a small table to verify DhcpPoolExhausted vs mismatch.
+    let mut tiny = DhcpLeaseTable::new(vec![v4_first]);
+    let _ = tiny.allocate("a", DhcpMode::Ipv4Dora, 10, 50).unwrap();
+    assert_eq!(
+        tiny.allocate("b", DhcpMode::Ipv4Dora, 10, 50),
+        Err(IpLinkError::DhcpPoolExhausted)
+    );
+    assert_eq!(
+        tiny.allocate("c", DhcpMode::Ipv6SarrStateful, 10, 50),
+        Err(IpLinkError::DhcpPoolExhausted)
+    );
+}
+
+#[test]
+fn nat_o1_port_allocation_under_near_exhaustion_and_clock_rollback() {
+    use level_20_network_edge::ip_link::{FiveTuple, NatMode, NatTable, TransportProto};
+
+    let public_ip = Ipv4Addr::new(198, 51, 100, 1);
+    let port_start = 20_000u16;
+    let port_end = 29_999u16; // 10,000 ports
+    let pool_size = usize::from(port_end - port_start) + 1;
+    let mut nat = NatTable::new(public_ip, NatMode::Pat, port_start, port_end, 60).unwrap();
+
+    let make_flow = |idx: usize, proto: TransportProto| FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, (idx >> 8) as u8, (idx & 0xFF) as u8),
+        src_port: 1024 + (idx % 60_000) as u16,
+        dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+        dst_port: 443,
+        proto,
+    };
+
+    // Fill all 10,000 TCP ports with staggered timestamps: first 500 at t=100, rest at t=150.
+    let t0 = Instant::now();
+    for i in 0..pool_size {
+        let now = if i < 500 { 100 } else { 150 };
+        let mapped = nat
+            .translate_outbound(make_flow(i, TransportProto::Tcp), now)
+            .expect("allocate tcp port");
+        assert!((port_start..=port_end).contains(&mapped.src_port));
+    }
+
+    // Pool is exhausted at t=155.
+    assert_eq!(
+        nat.translate_outbound(make_flow(pool_size, TransportProto::Tcp), 155),
+        Err(IpLinkError::PortExhausted)
+    );
+    // Independent UDP pool still allocates immediately in O(1).
+    let udp_mapped = nat
+        .translate_outbound(make_flow(0, TransportProto::Udp), 155)
+        .expect("independent udp pool");
+    assert_eq!(udp_mapped.src_port, port_start);
+
+    // At t=160, the first 500 TCP ports expire and are recycled in O(1) under near-exhaustion.
+    for i in 0..500 {
+        let mapped = nat
+            .translate_outbound(make_flow(pool_size + i, TransportProto::Tcp), 160)
+            .expect("recycled tcp port");
+        assert!((port_start..=port_end).contains(&mapped.src_port));
+    }
+    let nat_elapsed = t0.elapsed();
+    assert!(
+        nat_elapsed.as_secs() < 2,
+        "NAT O(1) near-exhaustion churn took too long ({nat_elapsed:?})"
+    );
+
+    // Clock rollback hardening: after watermark=160, a rolled-back inbound check at t=120
+    // cannot resurrect a binding that expired at t=160, and outbound at t=120 uses watermark=160.
+    let mut small = NatTable::new(public_ip, NatMode::Pat, 40_000, 40_001, 30).unwrap();
+    let f1 = make_flow(1, TransportProto::Tcp);
+    let f2 = make_flow(2, TransportProto::Tcp);
+    let out1 = small.translate_outbound(f1, 100).unwrap(); // expires at 130
+    let _out2 = small.translate_outbound(f2, 130).unwrap(); // advances watermark to 130 & evicts f1
+    let inbound_f1 = FiveTuple {
+        src_ip: out1.dst_ip,
+        src_port: out1.dst_port,
+        dst_ip: public_ip,
+        dst_port: out1.src_port,
+        proto: TransportProto::Tcp,
+    };
+    // f2 reuses port 40_000, so check a binding whose expiry is 160 after watermark reaches 160.
+    let f3 = make_flow(3, TransportProto::Tcp);
+    let out3 = small.translate_outbound(f3, 130).unwrap(); // expires at 160
+    let _ = small.translate_outbound(f2, 160).unwrap(); // watermark -> 160, f3 expires at 160
+    let inbound_f3 = FiveTuple {
+        src_ip: out3.dst_ip,
+        src_port: out3.dst_port,
+        dst_ip: public_ip,
+        dst_port: out3.src_port,
+        proto: TransportProto::Tcp,
+    };
+    assert!(small.translate_inbound(inbound_f3, 140).is_none());
+    assert!(small.translate_inbound(inbound_f1, 160).is_some());
+}
+
+#[test]
+fn edge_queue_resists_clock_rollback_and_forged_token_clock_poisoning() {
+    use level_20_network_edge::cloud_primitives::CloudPrimitivesError;
+
+    let mut q = EdgeQueue::new(8, 2, 10);
+    let id1 = q.enqueue("k1", b"p1".to_vec(), 100).unwrap().unwrap();
+    let l1 = q.lease_next(100).unwrap();
+    let tok1 = l1.lease_token;
+    assert_eq!(l1.visible_at, 110);
+
+    // Forged-token ack with far-future timestamp must NOT poison the monotonic clock.
+    assert_eq!(
+        q.ack(id1, tok1 + 99, u64::MAX),
+        Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
+    );
+    // Valid worker can still nack before t=110.
+    assert_eq!(q.nack(id1, tok1, 105), Ok(false));
+
+    // Re-lease at t=105 -> visible_at=115, watermark=105.
+    let l2 = q.lease_next(105).unwrap();
+    let tok2 = l2.lease_token;
+    assert_eq!(l2.visible_at, 115);
+
+    // Advance watermark to t=115 via lease_next (moves id1 to DLQ since attempts == max_attempts).
+    assert!(q.lease_next(115).is_none());
+    assert_eq!(q.dlq().len(), 1);
+
+    // Clock rollback to t=108 cannot ack/nack the expired lease.
+    assert_eq!(
+        q.ack(id1, tok2, 108),
+        Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
+    );
+    assert_eq!(
+        q.nack(id1, tok2, 108),
+        Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
+    );
+
+    // Clock rollback on enqueue clamps visible_at to watermark (115), not rolled-back t=50.
+    let id2 = q.enqueue("k2", b"p2".to_vec(), 50).unwrap().unwrap();
+    let l_k2 = q.lease_next(50).unwrap();
+    assert_eq!(l_k2.id, id2);
+    assert_eq!(l_k2.visible_at, 125); // watermark(115) + visibility_timeout(10)
+}

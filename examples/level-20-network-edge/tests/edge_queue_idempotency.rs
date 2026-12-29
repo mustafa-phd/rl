@@ -31,7 +31,7 @@ fn duplicate_idempotency_keys_rejected_across_active_queue_and_dlq() {
     // At t=13, lease expired and attempts == max_attempts -> lease_next moves id1 to DLQ.
     assert!(q.lease_next(13).is_none());
     assert_eq!(q.dlq().len(), 1);
-    assert_eq!(q.dlq()[0].idempotency_key, "order-1");
+    assert_eq!(q.dlq()[0].idempotency_key.as_ref(), "order-1");
     assert_eq!(q.idempotency_index_len(), 1);
 
     // Key in DLQ via lease-expiry transition must remain deduplicated.
