@@ -175,7 +175,7 @@ println!("bounded stack backpressure verified");
 
 **المشكلة:** تغليف كل خانة بصندوقين منفصلين (`Box<FrameSlot>` و `Box<[u8]>`) يُنتج `2 * N` تخصيصات متناثرة تُضعف محلية الذاكرة المخبأة، كما أن إبقاء قفل الطابور محجوزًا أثناء نسخ حمولة `1 KiB` يعطّل جميع المنتجين الآخرين والعامل معًا، بينما يُضيف كائن السمة `Arc<dyn SlotReleaser>` إرسالًا ديناميكيًا على كل إطار.
 
-**التشبيه:** يشبه هذا التصميم مستودع أرفف متلاصقة مرقَّمة (`SlabStorage`): يأخذ المنتِج رقم رفّ شاغر (`SlotIndex`) من مكتب التسليم في أجزاء من الميكروثانية ثم يغادر الشباك ليضع طرده على ذلك الرفّ بحرية دون تعطيل الطابور، وبعد إتمام الوضع يُسلّم الرقم فقط إلى مسار الشحن (`RingQueue<SlotIndex, N>`).
+**التشبيه:** يشبه هذا التصميم مستودع أرفف متلاصقة مرقَّمة (`SlabStorage`): يأخذ المنتِج رقم رفّ شاغر (`SlotIndex`) من مكتب التسليم في أجزاء من الميكروثانية ثم يغادر الشباك ليضع طرده على ذلك الرفّ بحرية دون تعطيل الطابور، وبعد إتمام الوضع يُسلّم الرقم فقط إلى مسار الشحن (`RingQueue<SlotIndex, N>` في `examples/level-12-verification/src/service.rs`).
 
 **حدود التشبيه:** في `CapstoneService` يحرس `EnqueueSlotGuard` (عبر `Drop`) إعادة `SlotIndex` وتحرير حجز السعة تلقائيًا إذا وقع `panic!` أثناء النسخ، كما يحمل العامل مقبض `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn`) بتخصيص الموارد المرتبط بعمر الكائن (`RAII`) ليعيد الخانة تلقائيًا عند `Drop`.
 
@@ -183,7 +183,7 @@ println!("bounded stack backpressure verified");
 | --- | --- | --- |
 | **تخصيصات الحوض عند الإقلاع** | `2 * (N + 1)` صندوقًا متفرّقًا | شريحة كومة متصلة واحدة `O(1)` |
 | **نسخ الحمولة (`<= 1 KiB`)** | داخل قفل `Mutex` عام يعطّل المنتجين والعامل | خارج قفل القائمة وقفل الطابور تحت حارس ذعر |
-| **حجم عنصر `RingQueue` و `FrameLease`** | `8` بايتات للمقبض + `Arc<dyn SlotReleaser>` | `SlotIndex` (`4` بايتات) + `FrameLease` ملموس `<= 32` بايتًا |
+| **حجم عنصر الطابور الحلقي و `FrameLease`** | `8` بايتات للمقبض + `Arc<dyn SlotReleaser>` | `SlotIndex` (`4` بايتات) + `FrameLease` ملموس `<= 32` بايتًا |
 | **الانتظار عبر `.await` ومنع التجويع** | خالٍ من الاستئجار لكنه محصور بقفل النسخ | صفر `SlotIndex` عبر `.await` وثبات `free + in_flight + queued + worker == N + 1` |
 
 يمثّل المثال التالي نواة الإدراج المنفصل على ثلاث مراحل: سحب فهرس خانة تحت قفل قصير، ثم تحرير قفلَي القائمة والطابور قبل الكتابة في الشريحة المتصلة، ثم نشر الفهرس في الطابور:
@@ -263,7 +263,8 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 ```text
   آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
 
-  [Running] ── submit() ──► حجز سعة + SlotIndex ──► نسخ خارج القفل (SlabStorage) ──► RingQueue<SlotIndex, N>
+  [Running] ── submit() ──► حجز سعة + SlotIndex ──► نسخ خارج القفل (SlabStorage)
+      │                         └──► RingQueue<SlotIndex, N> (examples/level-12-verification)
       │
       ├── WaitWithTimeout ──► يحرّر القفل فورًا وينتظر notified.await بلا SlotIndex أو FrameLease
       │
@@ -310,7 +311,7 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) شريحة كومة متصلة واحدة (`SlabStorage`) بحمولة مضمّنة عند بدء التشغيل.
 
-وعند توفر سعة مضمونة، يسحب `ServiceHandle::submit_raw` فهرس `SlotIndex` (4 بايتات) وينسخ الحمولة خارج قفلَي القائمة والطابور تحت حارس ذعر ثم ينشر الفهرس في `RingQueue<SlotIndex, N>` بلا احتجاز عبر `.await`، بينما يمرّر العامل `FrameLease` ملموسًا (`<= 32` بايتًا بلا `dyn`) يعيد الخانة عند `Drop` بصفر تخصيصات كومة.
+وعند توفر سعة مضمونة في `examples/level-12-verification/src/service.rs`، يسحب `ServiceHandle::submit_raw` فهرس `SlotIndex` (4 بايتات) وينسخ الحمولة خارج قفلَي القائمة والطابور تحت حارس ذعر ثم ينشر الفهرس في `RingQueue<SlotIndex, N>` بلا احتجاز عبر `.await`، بينما يمرّر العامل `FrameLease` ملموسًا (`<= 32` بايتًا بلا `dyn`) يعيد الخانة عند `Drop` بصفر تخصيصات كومة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -562,10 +563,10 @@ fn verify_capstone_invariants() {
   └───────────────────────────┬──────────────────────────────┘
                               │ FrameRef -> reserve SlotIndex -> lock-free copy into SlabStorage -> push index
                               ▼
-  ┌──────────────────────────────────────────────────────────┐
-  │ 2. Contiguous Slab & Queue (SlotPool + RingQueue<SlotIndex, N>) │
-  │    1 heap slab, 4B SlotIndex, len <= N, 0 leased across .await  │
-  └───────────────────────────┬──────────────────────────────┘
+  ┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ 2. Contiguous Slab & Queue (examples/level-12-verification: SlotPool + RingQueue<SlotIndex, N>) │
+  │    1 heap slab, 4B SlotIndex, len <= N, 0 leased across .await                                │
+  └───────────────────────────┬───────────────────────────────────────────────────────────────────┘
                               │ Lease-Free WaitWithTimeout / Concrete FrameLease (RAII, no dyn)
                               ▼
   ┌──────────────────────────────────────────────────────────┐

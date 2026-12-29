@@ -11,7 +11,7 @@
 //! - [`aead`]: أهداف الاختبار العشوائي للتشفير المصادَق (`AES-256-GCM`) ومولّد الـ `Nonce` والتشفير المغلَّف.
 //! - [`pqc`]: أهداف الاختبار العشوائي للتشفير ما بعد الكمّي (`ML-KEM-768`، `HKDF-SHA256`، و`ML-DSA-65`).
 //! - [`binary_vm`]: أهداف الاختبار العشوائي التفاضلي والمهيكَل لمحلّل `ELF64` وآلة الشيفرة الوسيطة.
-//! - [`tokens`]: أهداف الاختبار العشوائي لأمن الرموز (`JWS HS256`، `PASETO v4.local`، `PKCE S256`، و`PAE`).
+//! - [`tokens`]: أهداف الاختبار العشوائي لأمن الرموز (`JWS HS256`، `PASETO v4.local`/`v4.public`، `PKCE S256`، و`PAE`).
 //! - [`tokens_paseto_into`]: أهداف الاختبار العشوائي لواجهات `PASETO v4.local` الصفرية التخصيص (`*_into`)
 //!   ومسار التراجع إلى الكومة و[`secret_primitives::MinLenSecret::try_new`].
 //!
@@ -29,7 +29,6 @@ pub mod framing;
 pub mod pqc;
 pub mod tokens;
 pub mod tokens_paseto_into;
-pub mod tokens_paseto_public;
 
 pub use aead::{
     AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_allocating_session_parity, fuzz_aead_open,
@@ -50,9 +49,8 @@ pub use framing::{
 pub use pqc::{
     fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_ml_kem_768_decapsulate, fuzz_pqc_kdf,
 };
-pub use tokens::{fuzz_jwt_claims_hooks, fuzz_tokens};
+pub use tokens::{fuzz_jwt_claims_hooks, fuzz_paseto_v4_public, fuzz_tokens};
 pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
-pub use tokens_paseto_public::fuzz_paseto_v4_public;
 
 pub(crate) fn take_bounded_bytes<'a>(
     u: &mut Unstructured<'a>,

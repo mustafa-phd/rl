@@ -16,6 +16,7 @@ use jws_paseto::{
     fuzz_structured_paseto,
 };
 use primitives_fuzz::{TokenFuzzInputs, fuzz_token_primitives_extended};
+pub use scratch::fuzz_paseto_v4_public;
 use scratch::{TOKEN_FUZZ_SCRATCH, TokenFuzzScratch, encode_base64url_into_buf, utf8_lossy_into};
 use signing_and_encoding::{fuzz_encoding_and_safe_header, fuzz_jws_signing_roundtrip};
 

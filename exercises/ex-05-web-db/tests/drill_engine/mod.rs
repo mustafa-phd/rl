@@ -253,8 +253,8 @@ fn assert_negative_contract_bypasses(suite: &DrillSuite) {
             pub fn begin(&self) -> IdempotencyLease<'_> { todo!() }
         }
         pub fn process_payment(store: &MiniIdemStore) {
-            let lease = store.begin();
-            lease.complete();
+            let _ = store.begin();
+            IdempotencyLease::complete(todo!());
         }
     "#;
 
@@ -443,8 +443,8 @@ fn assert_positive_and_literal_variants() {
             pub fn begin(&self) -> IdempotencyLease<'_> { todo!() }
         }
         pub fn process_payment(store: &MiniIdemStore) {
-            let lease = store.begin();
-            lease.complete();
+            let _ = store.begin();
+            IdempotencyLease::complete(todo!());
         }
     "#;
     assert!(
