@@ -182,7 +182,9 @@ fn revocation_list_with_max_leeway_validates_ceiling_and_saturates_u64_max() {
     bounded.revoke_until("jti-max", u64::MAX - 5);
     assert!(bounded.is_revoked_at("jti-max", u64::MAX - 1));
     assert_eq!(bounded.prune_expired(u64::MAX - 1), 0);
-    assert_eq!(bounded.prune_expired(u64::MAX), 1);
+    assert_eq!(bounded.prune_expired(u64::MAX), 0);
+    assert!(bounded.is_revoked_at("jti-max", u64::MAX));
+    assert!(bounded.is_revoked("jti-max"));
 }
 
 #[tokio::test]

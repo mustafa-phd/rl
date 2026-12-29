@@ -334,3 +334,65 @@ fn verify_jwt_hs256_with_revocation_stays_fail_closed_under_clock_rollback() {
             .unwrap();
     assert_eq!(verified.jti.as_deref(), Some("jti-valid-other"));
 }
+
+#[test]
+fn u64_max_retention_overflow_promotes_entry_to_permanent_for_skewed_verifiers() {
+    let list =
+        RevocationList::with_max_leeway_and_capacity(DEFAULT_JWT_MAX_LEEWAY_SECS, 4).unwrap();
+
+    // Even when now_unix == u64::MAX, expires_at_unix + max_leeway_secs overflows u64,
+    // so the revocation must not be dropped and must be promoted to permanent.
+    list.revoke_until_at("jti-overflow-new", u64::MAX - 5, u64::MAX);
+    assert!(!list.is_saturated());
+    assert_eq!(list.len(), 1);
+    assert!(list.is_revoked("jti-overflow-new"));
+    assert!(list.is_revoked_at("jti-overflow-new", u64::MAX - 10));
+    assert!(list.is_revoked_at("jti-overflow-new", u64::MAX));
+    assert_eq!(list.prune_expired(u64::MAX), 0);
+    assert!(list.is_revoked_at("jti-overflow-new", u64::MAX - 10));
+    assert!(list.is_revoked_at("jti-overflow-new", u64::MAX));
+
+    // An existing temporary entry for the same jti must upgrade to permanent on overflow.
+    list.revoke_until_at("jti-upgrade", 1_000, 900);
+    assert_eq!(list.len(), 2);
+    list.revoke_until_at("jti-upgrade", u64::MAX - 5, u64::MAX);
+    assert!(!list.is_saturated());
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.prune_expired(u64::MAX), 0);
+    assert!(list.is_revoked_at("jti-upgrade", u64::MAX - 10));
+    assert!(list.is_revoked_at("jti-upgrade", u64::MAX));
+}
+
+#[test]
+fn u64_max_retention_overflow_prunes_expired_before_permanent_saturation() {
+    // 1) Full store with a genuinely expired entry: pruning frees a slot, so no saturation occurs.
+    let list =
+        RevocationList::with_max_leeway_and_capacity(DEFAULT_JWT_MAX_LEEWAY_SECS, 1).unwrap();
+    list.revoke_until_at("jti-expired-slot", 1_000, 900);
+    assert_eq!(list.len(), 1);
+
+    list.revoke_until_at("jti-overflow-after-prune", u64::MAX - 5, u64::MAX);
+    assert!(!list.is_saturated());
+    assert_eq!(list.len(), 1);
+    assert!(!list.is_revoked_at("jti-expired-slot", u64::MAX - 10));
+    assert!(list.is_revoked_at("jti-overflow-after-prune", u64::MAX - 10));
+    assert_eq!(list.prune_expired(u64::MAX), 0);
+    assert!(list.is_revoked_at("jti-overflow-after-prune", u64::MAX - 10));
+
+    // 2) Full store with a live/permanent entry: capacity exhaustion promotes to permanent saturation,
+    // which must NOT clear at prune_expired(u64::MAX) and must stay fail-closed for skewed clocks.
+    let saturated =
+        RevocationList::with_max_leeway_and_capacity(DEFAULT_JWT_MAX_LEEWAY_SECS, 1).unwrap();
+    saturated.revoke("jti-permanent-holder");
+    assert!(!saturated.is_saturated());
+
+    saturated.revoke_until_at("jti-overflow-dropped", u64::MAX - 5, u64::MAX);
+    assert!(saturated.is_saturated());
+    assert!(saturated.is_revoked_at("jti-overflow-dropped", u64::MAX - 10));
+    assert!(saturated.is_revoked_at("jti-unseen", u64::MAX - 10));
+
+    assert_eq!(saturated.prune_expired(u64::MAX), 0);
+    assert!(saturated.is_saturated());
+    assert!(saturated.is_revoked_at("jti-overflow-dropped", u64::MAX - 10));
+    assert!(saturated.is_revoked_at("jti-unseen", u64::MAX));
+}

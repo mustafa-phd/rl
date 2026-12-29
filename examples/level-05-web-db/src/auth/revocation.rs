@@ -267,8 +267,9 @@ impl RevocationList {
         self.sync_fast_state(&guard);
     }
 
-    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.saturating_add(self.max_leeway_secs)`
-    /// حتى يظل القيد فعّالًا ومحصّنًا ضد التقليم طوال نافذة هامش انحراف الساعة.
+    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.checked_add(self.max_leeway_secs)`
+    /// حتى يظل القيد فعّالًا ومحصّنًا ضد التقليم طوال نافذة هامش انحراف الساعة؛ وعند فيضان الحساب
+    /// فوق `u64::MAX` يُرقّى القيد إلى إلغاء دائم (ويتحوّل امتلاء السعة إلى تشبّع دائم).
     ///
     /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت احتفاظ سابق
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
@@ -283,8 +284,8 @@ impl RevocationList {
     }
 
     fn revoke_until_inner(&self, jti: &str, expires_at_unix: u64, prune_now_unix: Option<u64>) {
-        let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
-        if let Some(now_unix) = prune_now_unix
+        let retain_until_unix = expires_at_unix.checked_add(self.max_leeway_secs);
+        if let (Some(now_unix), Some(retain_until_unix)) = (prune_now_unix, retain_until_unix)
             && retain_until_unix <= now_unix
         {
             return;
@@ -300,19 +301,33 @@ impl RevocationList {
             }
         }
         match guard.store.entry(blinded) {
-            TtlEntry::Occupied(mut occ) => {
-                if let Some(current_retain_until) = occ.expires_at_unix() {
-                    let merged = current_retain_until.max(retain_until_unix);
-                    if merged != current_retain_until {
-                        occ.update_expiry(Some(merged));
+            TtlEntry::Occupied(mut occ) => match retain_until_unix {
+                Some(retain_until_unix) => {
+                    if let Some(current_retain_until) = occ.expires_at_unix() {
+                        let merged = current_retain_until.max(retain_until_unix);
+                        if merged != current_retain_until {
+                            occ.update_expiry(Some(merged));
+                        }
                     }
                 }
-            }
-            TtlEntry::Vacant(vac) => {
-                if vac.insert((), retain_until_unix).is_err() {
-                    guard.record_temporary_saturation(retain_until_unix);
+                None => {
+                    if occ.expires_at_unix().is_some() {
+                        occ.update_expiry(None);
+                    }
                 }
-            }
+            },
+            TtlEntry::Vacant(vac) => match retain_until_unix {
+                Some(retain_until_unix) => {
+                    if vac.insert((), retain_until_unix).is_err() {
+                        guard.record_temporary_saturation(retain_until_unix);
+                    }
+                }
+                None => {
+                    if vac.insert_permanent(()).is_err() {
+                        guard.saturation = SaturationState::Permanent;
+                    }
+                }
+            },
         }
         self.sync_fast_state(&guard);
     }
