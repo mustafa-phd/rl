@@ -235,6 +235,7 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
 
         let mut fresh = vault::MiniVault::with_capacity(1);
         assert_eq!(fresh.issue("a", Some(10)), Ok(()));
+        assert_eq!(fresh.issue("a", None), Err(vault::VaultError::DuplicateKeyId));
         assert!(fresh.is_usable("a", 9));
         assert!(!fresh.is_usable("a", 10));
         assert_eq!(fresh.issue("b", None), Err(vault::VaultError::CapacityExceeded));
@@ -242,6 +243,7 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         assert_eq!(fresh.issue("b", None), Ok(()));
         assert!(fresh.is_usable("b", 100));
         assert!(fresh.revoke("b"));
+        assert_eq!(fresh.issue("b", None), Err(vault::VaultError::DuplicateKeyId));
         assert!(!fresh.revoke("missing"));
         assert!(!fresh.is_usable("b", 100));
         "#,

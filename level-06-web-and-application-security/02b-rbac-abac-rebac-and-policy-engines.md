@@ -362,18 +362,14 @@ assert_eq!(
 
 ## 3. نموذج `ReBAC`: ثلاثيات العلاقات واجتياز الرسم البياني المقيَّد
 
-**المشكلة:** في الأنظمة التعاونية (مثل المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات غير مباشرة (`user -> team -> folder -> doc`).
+**المشكلة:** في الأنظمة التعاونية (المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات (`user -> team -> folder -> doc`).
 
-يمثّل نموذج **التحكم بالوصول المبني على العلاقات (`ReBAC`)** (المستوحى من نظام **`Zanzibar`** لدى Google) كل علاقة بثلاثية بسيطة `(subject, relation, object)`. لكن اجتياز الرسم البياني يحمل خطرًا أمنيًا مباشرًا: إذا كوّن مهاجم أو خطأ تهيئة **حلقة دائرية** (`folder:a -> parent -> folder:b -> parent -> folder:a`) أو سلسلة عميقة جدًا، يدخل الخادم في حلقة لا نهائية أو استنزاف ذاكرة (`DoS`).
-
-لذلك ننفّذ الاجتياز ببحث بالعرض ثنائي الطور (عبر `VecDeque`) مطابقٍ للوحدة المرجعية [`src/policy/rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs) المُعاد تصديرها عبر `policy.rs`:
-1. **الطور الأول (`Member`):** نوسّع من الفاعل `start_subject` عبر حواف العضوية `Relation::Member` لجمع كل الفرق والمجموعات التي ينتمي إليها في `reachable_subjects`.
-2. **الطور الثاني (`Parent` و`Viewer`):** نصعد من المورد الهدف `target_object` عبر حواف الأبوة `Relation::Parent` ونتحقق في كل مستوى هل يملك أي كيان في `reachable_subjects` علاقة `Relation::Viewer` عليه.
-
-وفي كلا الطورين نفحص مجموعة الزيارة (`contains`) **قبل** فحص حدّ العمق `depth >= max_depth`؛ فإذا عادت حافة دائرية إلى عقدة سبق زيارتها عند الحد الأقصى للعمق نتجاهلها فورًا دون إطلاق خطأ `DepthLimitExceeded` كاذب:
+يمثّل نموذج التحكم بالوصول القائم على العلاقات (المستوحى من Zanzibar) كل علاقة بثلاثية `(subject, relation, object)`. لحماية الاجتياز من الحلقات الدائرية، ومضاعفة العمق (`2 * max_depth`)، واستنزاف العقد، وتجويع المالك المباشر، يفرض [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs) أربعة ثوابت تطابق `can_view_object` أدناه:
+- **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات.
+- **خريطة أعماق وميزانية موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص `contains(...)` قبل `depth >= max_depth` وإنفاذ **`member_depth + depth <= max_depth`** وسقف **`max_visited`**، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح:
 
 ```rust
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Relation {
@@ -381,17 +377,16 @@ enum Relation {
     Parent,
     Viewer,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RelationTuple<'a> {
     subject: &'a str,
     relation: Relation,
     object: &'a str,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RebacError {
     DepthLimitExceeded,
+    NodeBudgetExceeded,
 }
 
 fn can_view_object<'a>(
@@ -399,91 +394,112 @@ fn can_view_object<'a>(
     start_subject: &'a str,
     target_object: &'a str,
     max_depth: usize,
+    max_visited: usize,
 ) -> Result<bool, RebacError> {
+    if tuples.iter().any(|t| {
+        t.subject == start_subject && t.relation == Relation::Viewer && t.object == target_object
+    }) {
+        return Ok(true);
+    }
+    if max_visited < 2 {
+        return Err(RebacError::NodeBudgetExceeded);
+    }
     let mut reachable_subjects: HashSet<&'a str> = HashSet::from([start_subject]);
+    let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
     let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
+    let mut visited_count = 1usize;
     let mut hit_depth_limit = false;
 
-    // الطور 1: توسيع عضويات المجموعات (Member) مع فحص الزيارة قبل حدّ العمق
     while let Some((current, depth)) = subject_queue.pop_front() {
         for tuple in tuples {
-            if tuple.subject != current || tuple.relation != Relation::Member {
-                continue;
+            if tuple.subject == current && tuple.relation == Relation::Member {
+                if reachable_subjects.contains(tuple.object) {
+                    continue;
+                }
+                if depth >= max_depth {
+                    hit_depth_limit = true;
+                    continue;
+                }
+                if visited_count >= max_visited {
+                    return Err(RebacError::NodeBudgetExceeded);
+                }
+                visited_count += 1;
+                reachable_subjects.insert(tuple.object);
+                subject_depths.insert(tuple.object, depth + 1);
+                subject_queue.push_back((tuple.object, depth + 1));
             }
-            if reachable_subjects.contains(tuple.object) {
-                continue;
-            }
-            if depth >= max_depth {
-                hit_depth_limit = true;
-                continue;
-            }
-            reachable_subjects.insert(tuple.object);
-            subject_queue.push_back((tuple.object, depth + 1));
         }
     }
-
-    // الطور 2: الصعود من المورد عبر حواف Parent وفحص علاقة Viewer للكيانات الموثّقة
+    if visited_count >= max_visited {
+        return Err(RebacError::NodeBudgetExceeded);
+    }
+    visited_count += 1;
     let mut visited_objects: HashSet<&'a str> = HashSet::from([target_object]);
     let mut object_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(target_object, 0)]);
 
     while let Some((current_obj, depth)) = object_queue.pop_front() {
         for tuple in tuples {
-            if tuple.object == current_obj
-                && tuple.relation == Relation::Viewer
-                && reachable_subjects.contains(tuple.subject)
-            {
-                return Ok(true);
+            if tuple.object == current_obj && tuple.relation == Relation::Viewer {
+                if let Some(&member_depth) = subject_depths.get(tuple.subject) {
+                    if member_depth + depth <= max_depth {
+                        return Ok(true);
+                    }
+                    hit_depth_limit = true;
+                }
             }
         }
         for tuple in tuples {
-            if tuple.object != current_obj || tuple.relation != Relation::Parent {
-                continue;
+            if tuple.object == current_obj && tuple.relation == Relation::Parent {
+                if visited_objects.contains(tuple.subject) {
+                    continue;
+                }
+                if depth >= max_depth {
+                    hit_depth_limit = true;
+                    continue;
+                }
+                if visited_count >= max_visited {
+                    return Err(RebacError::NodeBudgetExceeded);
+                }
+                visited_count += 1;
+                visited_objects.insert(tuple.subject);
+                object_queue.push_back((tuple.subject, depth + 1));
             }
-            if visited_objects.contains(tuple.subject) {
-                continue;
-            }
-            if depth >= max_depth {
-                hit_depth_limit = true;
-                continue;
-            }
-            visited_objects.insert(tuple.subject);
-            object_queue.push_back((tuple.subject, depth + 1));
         }
     }
-
     if hit_depth_limit {
         return Err(RebacError::DepthLimitExceeded);
     }
     Ok(false)
 }
 
-let graph = [
-    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:core" },
-    RelationTuple { subject: "team:core", relation: Relation::Viewer, object: "folder:sec" },
-    RelationTuple { subject: "folder:sec", relation: Relation::Parent, object: "doc:plan" },
+use RebacError as ErrKind;
+let combined = [
+    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:a" },
+    RelationTuple { subject: "team:a", relation: Relation::Member, object: "team:b" },
+    RelationTuple { subject: "team:b", relation: Relation::Viewer, object: "folder:root" },
+    RelationTuple { subject: "folder:root", relation: Relation::Parent, object: "folder:sub" },
+    RelationTuple { subject: "folder:sub", relation: Relation::Parent, object: "doc:plan" },
 ];
-assert_eq!(can_view_object(&graph, "user:nadia", "doc:plan", 4), Ok(true));
-assert_eq!(can_view_object(&graph, "user:guest", "doc:plan", 4), Ok(false));
-
+assert_eq!(can_view_object(&combined, "user:nadia", "doc:plan", 4, 32), Ok(true));
+let too_deep = can_view_object(&combined, "user:nadia", "doc:plan", 3, 32);
+assert_eq!(too_deep, Err(ErrKind::DepthLimitExceeded));
 let cyclic = [
     RelationTuple { subject: "folder:a", relation: Relation::Parent, object: "folder:b" },
     RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "folder:a" },
     RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "doc:secret" },
 ];
-assert_eq!(can_view_object(&cyclic, "user:nadia", "doc:secret", 2), Ok(false));
-
-let deep_chain = [
-    RelationTuple { subject: "folder:root", relation: Relation::Parent, object: "folder:mid" },
-    RelationTuple { subject: "folder:mid", relation: Relation::Parent, object: "doc:deep" },
-    RelationTuple { subject: "user:nadia", relation: Relation::Viewer, object: "folder:root" },
+assert_eq!(can_view_object(&cyclic, "user:nadia", "doc:secret", 2, 16), Ok(false));
+let fanout = [
+    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:1" },
+    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:2" },
+    RelationTuple { subject: "user:nadia", relation: Relation::Viewer, object: "doc:own" },
 ];
-assert_eq!(
-    can_view_object(&deep_chain, "user:nadia", "doc:deep", 1),
-    Err(RebacError::DepthLimitExceeded)
-);
+assert_eq!(can_view_object(&fanout, "user:nadia", "doc:own", 4, 2), Ok(true));
+let capped = can_view_object(&fanout, "user:nadia", "doc:other", 4, 2);
+assert_eq!(capped, Err(ErrKind::NodeBudgetExceeded));
 ```
 
-بفصل الطورين لم نعد نحتاج ثلاثية `Viewer` مكررة بين المجلد والمستند؛ فالصعود من `doc:plan` عبر `Parent` إلى `folder:sec` يلتقي فورًا بعضوية `user:nadia` في `team:core`. وبفحص مجموعة الزيارة قبل `depth >= max_depth` تتوقف الحلقة الدائرية `folder:a ↔ folder:b` عند `Ok(false)` حتى عند `max_depth = 2`، بينما تفشل السلسلة العميقة `deep_chain` مغلقةً بـ `DepthLimitExceeded`.
+بهذه القواعد الأربع يتطابق النموذج التعليمي مع [`RebacGraph::check_access`](../examples/level-06-web-security/src/policy/rebac.rs): يمرّ المالك المباشر فورًا بلا تجويع، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية موحّدة `member_depth + depth <= max_depth` مع سقف `max_visited`.
 
 ## 4. مقارنة النماذج الثلاثة جنبًا إلى جنب
 
@@ -529,10 +545,7 @@ fn insecure_allow_by_default(role: &str, action: &str) -> bool {
     }
 }
 
-assert!(
-    !insecure_allow_by_default("guest", "export_audit_logs"),
-    "Fail-Open granted export_audit_logs to guest!"
-);
+assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open granted export!");
 ```
 
 **لماذا يفشل؟** لأن القوائم السوداء لا تصمد أمام تطوّر النظام؛ القاعدة المعمارية الثابتة هي **الرفض الافتراضي (`_ => false`)** ولا يُسمح إلا بما ورد صراحةً في القائمة البيضاء.
@@ -580,14 +593,10 @@ println!("{case_conflict:?} | {case_empty:?}");
 
 ## تحدي
 
-تمرير ثلاثة معاملات منطقية متجاورة مثل `(bool, bool, bool)` إلى دالة تفويض خطأ تصميمي خطير؛ لأن قلب ترتيب قيمتين يمرّ صامتًا وقت الترجمة ويفتح ثغرة صلاحيات!
-
-استبدل هذا النمط بأنواع نطاق صريحة (`TenantId` و`ExportPermission` و`MfaStatus` و`DataSensitivity` داخل `ExportActor` و`ExportResource`) ثم اكتب تعداد الخطأ `PolicyEvalError` ودالة `authorize_export(actor: &ExportActor, resource: &ExportResource) -> Result<(), PolicyEvalError>` تفرض بالترتيب:
+تمرير ثلاثة معاملات منطقية متجاورة `(bool, bool, bool)` خطأ تصميمي خطير لأن قلب ترتيبها يمرّ صامتًا وقت الترجمة. استبدلها بأنواع نطاق صريحة (`TenantId` و`ExportPermission` و`MfaStatus` و`DataSensitivity` داخل `ExportActor` و`ExportResource`) واكتب `PolicyEvalError` ودالة `authorize_export(actor: &ExportActor, resource: &ExportResource) -> Result<(), PolicyEvalError>` تفرض بالترتيب وتختبر النجاح والرفض الثلاثي:
 1. عزل المستأجر (`actor.tenant == resource.tenant`).
 2. امتلاك قدرة التصدير (`ExportPermission::Allowed`).
 3. اشتراط `MfaStatus::Verified` إذا كان المورد حساسًا (`DataSensitivity::Sensitive`).
-
-اختبر حالة نجاح وحالات الرفض الثلاث.
 
 <details><summary>الحل المقترح</summary>
 
@@ -647,22 +656,16 @@ let authorized_actor = ExportActor {
     permission: ExportPermission::Allowed,
     mfa: MfaStatus::Verified,
 };
-let sensitive_report = ExportResource {
-    tenant: TenantId(10),
-    sensitivity: DataSensitivity::Sensitive,
-};
-let other_tenant_report = ExportResource {
-    tenant: TenantId(20),
-    sensitivity: DataSensitivity::Standard,
-};
+let sensitive = ExportResource { tenant: TenantId(10), sensitivity: DataSensitivity::Sensitive };
+let other = ExportResource { tenant: TenantId(20), sensitivity: DataSensitivity::Standard };
 let no_export_actor = ExportActor { permission: ExportPermission::Denied, ..authorized_actor };
 let no_mfa_actor = ExportActor { mfa: MfaStatus::Unverified, ..authorized_actor };
 
 use PolicyEvalError as E;
-assert_eq!(authorize_export(&authorized_actor, &sensitive_report), Ok(()));
-assert_eq!(authorize_export(&authorized_actor, &other_tenant_report), Err(E::TenantMismatch));
-assert_eq!(authorize_export(&no_export_actor, &sensitive_report), Err(E::MissingExportCapability));
-assert_eq!(authorize_export(&no_mfa_actor, &sensitive_report), Err(E::MfaRequired));
+assert_eq!(authorize_export(&authorized_actor, &sensitive), Ok(()));
+assert_eq!(authorize_export(&authorized_actor, &other), Err(E::TenantMismatch));
+assert_eq!(authorize_export(&no_export_actor, &sensitive), Err(E::MissingExportCapability));
+assert_eq!(authorize_export(&no_mfa_actor, &sensitive), Err(E::MfaRequired));
 ```
 
 استبدال القيم المنطقية العارية بتعدادات صريحة يجعل خلط حالة `MFA` بحساسية المورد أو بقدرة التصدير مستحيلًا وقت الترجمة، بينما يجمع ترتيب الفحوص بين `RBAC` و`ABAC` في بوابة حتمية لا تسقط أبدًا إلى السماح الافتراضي.

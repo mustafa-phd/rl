@@ -5,7 +5,7 @@
 **خريطة الدرس:** هجوم إعادة إرسال تحدّي `WebAuthn` وحدود ترويسة `Origin` في `Axum` ← حرق التحدّي ذرّيًا (`Burn-First`) ← مطابقة `clientDataJSON.origin` و`rpIdHash` الموقّعين ضد `Evilginx` ← أعلام `UP`/`UV` وربط المالك ← تحصين `StoredPasskey::try_new` وقواعد `signCount` (`0 -> 0`) ← حارس إعادة استخدام `TOTP` ← تجزئة `Argon2id` مع `Pepper` ← تحييد التوقيت عبر `Dummy Hash` ← ملحق التحصين المتقدّم.
 
 - **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) (آلة حالة الجلسة والتدوير المزدوج وفق مشروع أمان تطبيقات الويب المفتوح (`OWASP ASVS V3.2.1`))، ويمهّد لـ [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية والمختبر:** راجع `WebAuthnVerifier` و`StoredPasskey` ([`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)) و`TotpReplayGuard` ([`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs)) و`KeyedTtlStore` ([`keyed.rs`](../examples/ttl-store/src/keyed.rs))، وطبّق تمارين البداية في [`src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs).
+- **الحزمة المرجعية والمختبر:** راجع [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و[`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و[`keyed.rs`](../examples/ttl-store/src/keyed.rs) و[`replay.rs`](../examples/ttl-store/src/replay.rs)، وطبّق التمارين في [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs).
 
 ## 0. الهجوم أولًا: إعادة إرسال تحدّي `WebAuthn` وحدود فحص ترويسة `Origin` في `Axum`
 
@@ -401,13 +401,15 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 توحيد شرط `0 -> 0` لجميع المصادِقات يمنع تعطيل المستخدمين الشرعيين الذين يملكون مصادِقات عتادية أو منصّية بدون عدّاد، مع الإبقاء على التجميد الفوري فور ثبات أو تراجع أي عدّاد غير صفري.
 
-## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة
+## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة والرتابة الزمنية
 
 يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع انحراف الساعة (`clock_skew`)؛ فبدون تتبّع آخر خطوة مقبولة (`high_water`) بسقف انحراف، يمكن إعادة استخدام الرمز نفسه أو تسميم العدّاد بخطوة مستقبلية بعيدة.
 
-`high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق كل الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نضيف سقف ذاكرة وانتهاء صلاحية للخريطة (`KeyedTtlStore`).
+والأخطر في الإنتاج: إذا قُلّمت سجلات منع الإعادة المنتهية ثم تراجعت ساعة النظام عبر `NTP Clock Rollback` إلى نافذة أقدم، فإن مخزن مدة البقاء (`TTL`) الخام يقبل إعادة تشغيل رمز `TOTP` قديم سبق حذفه!
 
-نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر `TotpReplayGuard::accept_step` في [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
+`high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
+
+نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر التنفيذ الرتيب في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
 
 ```rust
 use std::collections::HashMap;

@@ -98,6 +98,6 @@ pub use self::session::{
     AuthIssuer, BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
     SessionRegistryError, SessionVerifier, current_unix_timestamp,
 };
-pub use self::store::KeyedTtlStore;
+pub use self::store::{KeyedTtlStore, MonotonicKeyedTtlStore};
 pub use crate::define_key_domains;
 pub use zeroize::ZeroizeOnDrop;

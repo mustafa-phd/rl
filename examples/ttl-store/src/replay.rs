@@ -106,6 +106,12 @@ where
         self.watermark.observe(raw_now_unix)
     }
 
+    /// يفرغ جميع السجلات المخزَّنة (ويصفّر المفاتيح التي تطبّق `ZeroizeOnDrop` عند الإسقاط)
+    /// مع **الحفاظ الصارم على العلامة المائية الرتيبة (`watermark`)** دون إرجاعها للخلف أبدًا.
+    pub fn clear(&mut self) {
+        self.store.clear();
+    }
+
     /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` ويقلّم جميع السجلات المنتهية،
     /// ويعيد عدد السجلات المُزالة.
     pub fn prune_expired(&mut self, raw_now_unix: u64) -> usize {

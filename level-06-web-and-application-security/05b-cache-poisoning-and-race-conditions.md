@@ -46,17 +46,17 @@ curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 
 ### الإصلاح المعماري في `Axum`
 
-نغلق التسميم وخداع التخزين معًا برفض ترويسات التوجيه غير المفهرَسة (`400 Bad Request`)، وعدم عكس أي مضيف قادم من العميل، وختم الاستجابة الخاصة بـ **`Cache-Control: no-store, private`**:
+نغلق التسميم وخداع التخزين معًا برفض ترويسات التوجيه غير المفهرَسة (`400 Bad Request`)، وعدم عكس أي مضيف قادم من العميل، وختم الاستجابة الخاصة بـ **`Cache-Control: no-store, private`** عبر `HeaderValue::from_static` دون أي `.parse().unwrap()` قابل للهلع في وقت التشغيل:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{Router, http::{HeaderMap, StatusCode, header}, routing::get};
+use axum::{Router, http::{HeaderMap, HeaderValue, StatusCode, header}, routing::get};
 async fn safe_account_page(headers: HeaderMap) -> Result<(HeaderMap, &'static str), StatusCode> {
     if headers.contains_key("x-forwarded-host") || headers.contains_key("x-original-url") {
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut response_headers = HeaderMap::new();
-    response_headers.insert(header::CACHE_CONTROL, "no-store, private".parse().unwrap());
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store, private"));
     Ok((response_headers, "<p>Account: sara@example.com</p>"))
 }
 #[tokio::main]
@@ -628,11 +628,7 @@ fn cache_key_rejects_deception_and_double_encoding() {
 }
 ```
 
-يُثبت هذا الاختبار أن الحارس المرجعي يفكّ الترميز ويطبّع مقاطع المسار قبل فحص الامتدادات الثابتة، فيرفض `/account/x%2ecss` و`/account/%2e%2e/admin.css`.
-
-كما يرفض الترميز المزدوج `%252e` قبل أي مقارنة نصية، مع الإبقاء على `/accountant/logo.css` مسموحًا لعدم انتمائه إلى مقطع `/account/`.
-
-بهذا نُطابق تمامًا القواعد الصارمة التي بنيناها في صلب الدرس مع الحزمة الإنتاجية.
+يُثبت هذا الاختبار أن الحارس المرجعي يفكّ الترميز ويطبّع مقاطع المسار قبل فحص الامتدادات الثابتة، فيرفض `/account/x%2ecss` و`/account/%2e%2e/admin.css`، كما يرفض الترميز المزدوج `%252e` قبل أي مقارنة نصية، مع الإبقاء على `/accountant/logo.css` مسموحًا لعدم انتمائه إلى مقطع `/account/`، مطابِقًا بذلك قواعد صلب الدرس.
 
 ### 2. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 

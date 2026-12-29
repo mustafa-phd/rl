@@ -207,3 +207,45 @@ fn temporary_saturation_recovers_via_revoke_until_at_and_revoke_at() {
     assert!(list2.is_revoked("perm-1"));
     assert!(!list2.is_revoked("other-valid"));
 }
+
+#[test]
+fn clock_rollback_never_clears_saturation_early_or_reverts_monotonic_watermark() {
+    let leeway = DEFAULT_JWT_MAX_LEEWAY_SECS;
+    let list = RevocationList::try_with_max_entries(1).unwrap();
+
+    // Fill capacity with jti-1 (retain until 1_000 + leeway) and saturate temporarily via jti-2 (1_200 + leeway).
+    list.revoke_until_at("jti-1", 1_000, 900);
+    list.revoke_until_at("jti-2", 1_200, 950);
+    assert!(list.is_saturated());
+
+    // Advance time to 1_100 (prunes jti-1, watermark = 1_100, still saturated until 1_200 + leeway).
+    assert_eq!(list.prune_expired(1_100), 1);
+    assert!(list.is_saturated());
+
+    // Step wall clock backward to 800: saturation must remain active and watermark must not regress.
+    assert_eq!(list.prune_expired(800), 0);
+    assert!(list.is_saturated());
+    assert!(list.is_revoked_at("jti-1", 800));
+    assert!(list.is_revoked_at("jti-2", 800));
+
+    // Only real forward time reaching 1_200 + leeway clears temporary saturation.
+    let saturation_deadline = 1_200 + leeway;
+    assert_eq!(list.prune_expired(saturation_deadline - 1), 0);
+    assert!(list.is_saturated());
+    assert_eq!(list.prune_expired(saturation_deadline), 0);
+    assert!(!list.is_saturated());
+
+    // After watermark reached saturation_deadline, stepping clock backward to 900 and calling
+    // revoke_until_at for an already-expired jti must not insert or consume capacity.
+    list.revoke_until_at("jti-old-rollback", 1_000, 900);
+    assert!(list.is_empty());
+    assert!(!list.is_saturated());
+
+    // Live revocation evaluated under rolled-back read timestamp stays revoked via effective_now.
+    let list2 = RevocationList::try_with_max_entries(2).unwrap();
+    list2.revoke_until_at("jti-live", 2_000, 1_500);
+    assert_eq!(list2.prune_expired(1_900), 0);
+    assert!(list2.is_revoked_at("jti-live", 1_000));
+    assert_eq!(list2.prune_expired(2_000 + leeway), 1);
+    assert!(!list2.is_revoked_at("jti-live", 1_000));
+}

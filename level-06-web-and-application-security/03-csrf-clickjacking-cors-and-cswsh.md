@@ -287,11 +287,13 @@ assert!(!verify_csrf("", &empty_sid_token, &empty_sid_token, demo_sign, stub_eq)
 
 ## 3. التوقيع الإنتاجي: `Hmac<Sha256>` مع `subtle::ConstantTimeEq`
 
-استخدام توقيع توضيحي أو مقارنة `==` عادية في الإنتاج يعرّض رموز `CSRF` للتزوير وقنوات التوقيت الجانبية.
+استخدام توقيع توضيحي أو مقارنة `==` عادية أو مفتاح `HMAC` قصير مع `.expect()` في الإنتاج يعرّض رموز `CSRF` للتزوير وقنوات التوقيت الجانبية وإسقاط الخادم بالهلع (`panic!`).
 
-استبدال `StubHmac` بـ `Hmac<Sha256>` و`subtle` يشبه استبدال قفل تدريبي بلاستيكي بقفل فولاذي معتمد دوليًا قبل افتتاح الخزنة للجمهور. **حدّ التشبيه:** يجب حفظ مفتاح `secret_key` خارج الشيفرة المصدرية وتدويره دوريًا.
+استبدال `StubHmac` بـ `Hmac<Sha256>` و`subtle` وفحص طول المفتاح يشبه استبدال قفل تدريبي بلاستيكي بقفل فولاذي معتمد يرفض أي مفتاح ناقص الأسنان قبل تركيبه. **حدّ التشبيه:** يجب حفظ مفتاح `secret_key` خارج الشيفرة المصدرية وتدويره دوريًا.
 
-نستخدم هنا `HMAC-SHA256` مسبوقًا بالطول مع مقارنة ثابتة الزمن عبر `subtle` (كما في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
+**لماذا نتحقق من `secret_key.len() < 32` ونعيد `Result` بدل `.expect()`؟** لأن `Hmac::<Sha256>::new_from_slice` تقبل تقنيًا أي طول مفتاح (حتى مفتاح فارغ!)، لذا فإن ترك فحص الإنتروبيا أو استدعاء `.expect()` يفتح بابًا إما لمفاتيح ضعيفة أو لتعطل الخادم.
+
+لذلك نرفض أي سرّ أقصر من 32 بايت (`256` بت) بخطأ `CsrfSignError::WeakSecret`، ثم نؤطّر `(session_id, nonce)` بالطول ونقارن الوسم بزمن ثابت عبر `subtle` (كما في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
 ```rust
 // [خارجي: يتطلب hmac و sha2 و subtle]
@@ -299,13 +301,28 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
-fn sign_csrf_token(secret_key: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret_key).expect("valid HMAC key");
+const MIN_CSRF_SECRET_LEN: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CsrfSignError {
+    WeakSecret,
+}
+
+fn sign_csrf_token(
+    secret_key: &[u8],
+    session_id: &str,
+    nonce: &str,
+) -> Result<Vec<u8>, CsrfSignError> {
+    if secret_key.len() < MIN_CSRF_SECRET_LEN {
+        return Err(CsrfSignError::WeakSecret);
+    }
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret_key).map_err(|_| CsrfSignError::WeakSecret)?;
     for part in [session_id.as_bytes(), nonce.as_bytes()] {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
-    mac.finalize().into_bytes().to_vec()
+    Ok(mac.finalize().into_bytes().to_vec())
 }
 
 fn verify_hmac_constant_time(expected_tag: &[u8], provided_tag: &[u8]) -> bool {
@@ -313,7 +330,7 @@ fn verify_hmac_constant_time(expected_tag: &[u8], provided_tag: &[u8]) -> bool {
 }
 ```
 
-الجمع بين التأطير المسبوق بالطول و`Hmac<Sha256>` و`subtle::ConstantTimeEq` يغلق تصادم الحدود والتزوير وقناة التوقيت الجانبية معًا.
+الجمع بين اشتراط `32` بايت على الأقل وإعادة `Result` والتأطير المسبوق بالطول و`subtle::ConstantTimeEq` يغلق المفاتيح الضعيفة والهلع وقت التشغيل وتصادم الحدود وقناة التوقيت الجانبية معًا.
 
 ---
 
@@ -323,7 +340,7 @@ fn verify_hmac_constant_time(expected_tag: &[u8], provided_tag: &[u8]) -> bool {
 
 `CorsLayer` مثل قائمة ضيوف مكتوبة بالحبر الدائم على باب القاعة: إذا كتبتَ اسمًا واحدًا صريحًا (`https://app.example.com`) لا يدخل غيره، أما إذا قلت للحارس «اسمح لكل من ينادي باسمه» فقد فتحت القاعة للجميع! **حدّ التشبيه:** `CORS` يحمي قراءة الاستجابة في المتصفح ولا يمنع إرسال الطلب نفسه؛ لذا لا يغني عن حماية `CSRF`.
 
-**صياغة Rust قبل استخدامها — `::<T>` (Turbofish):** في `"https://app.example.com".parse::<HeaderValue>()` نكتب `::<HeaderValue>` لإخبار الدالة العامة `parse` بالنوع المستهدف تحويل النص إليه.
+وعندما تكون قيمة الترويسة ثابتة معروفة مسبقًا نستخدم **`HeaderValue::from_static("https://app.example.com")`** بدل `.parse().unwrap()` لتجنّب أي تحليل قابل للهلع في وقت التشغيل:
 
 ```rust
 // [خارجي: يتطلب axum و tower_http = { version = "0.6", features = ["cors"] }]
@@ -332,7 +349,7 @@ use tower_http::cors::CorsLayer;
 
 fn strict_cors_layer() -> CorsLayer {
     CorsLayer::new()
-        .allow_origin("https://app.example.com".parse::<HeaderValue>().unwrap())
+        .allow_origin(HeaderValue::from_static("https://app.example.com"))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([
             header::CONTENT_TYPE,
@@ -342,7 +359,7 @@ fn strict_cors_layer() -> CorsLayer {
 }
 ```
 
-تثبيت أصل صريح واحد يضمن تفعيل `allow_credentials(true)` بأمان مع إضافة `tower-http` لترويسة `Vary: Origin` تلقائيًا.
+تثبيت أصل صريح واحد عبر `HeaderValue::from_static` يضمن تفعيل `allow_credentials(true)` بأمان وخلوّ التهيئة من `.unwrap()` مع إضافة `tower-http` لترويسة `Vary: Origin` تلقائيًا.
 
 ### خطأ قريب (`Near-Miss`): تمرير ترويسة `Origin` خام قبل التحقق منها
 

@@ -311,6 +311,33 @@ fn webhook_verifier_prunes_expired_nonces_via_bounded_ttl_store() {
 }
 
 #[test]
+fn webhook_verifier_rejects_replayed_nonce_after_pruning_and_ntp_clock_rollback() {
+    let verifier = WebhookVerifier::try_with_config(vec![0xABu8; 32], 60, 2).unwrap();
+    let body = br#"{"event":"transfer.settled"}"#;
+    let sig1 = verifier.sign(1_000, "n-rollback", body).unwrap();
+    assert_eq!(
+        verifier.verify(1_000, 1_000, "n-rollback", body, &sig1),
+        Ok(())
+    );
+    assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+    // Advance clock to 1_100 so n-rollback expires and is pruned.
+    let sig2 = verifier.sign(1_100, "n-fresh", body).unwrap();
+    assert_eq!(
+        verifier.verify(1_100, 1_100, "n-fresh", body, &sig2),
+        Ok(())
+    );
+    assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+    // Step wall clock back to 1_000 and replay n-rollback: must fail closed via monotonic watermark.
+    assert_eq!(
+        verifier.verify(1_000, 1_000, "n-rollback", body, &sig1),
+        Err(WebhookError::StaleTimestamp)
+    );
+    assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+}
+
+#[test]
 fn protocol_guards_implement_zeroize_on_drop() {
     rl_test_utils::assert_zeroize_on_drop::<WebhookVerifier>();
     rl_test_utils::assert_zeroize_on_drop::<IdempotentReservationGuard>();

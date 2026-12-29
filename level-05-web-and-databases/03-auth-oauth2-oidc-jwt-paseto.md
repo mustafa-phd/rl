@@ -6,38 +6,33 @@
 
 ## خادمك الأول المحمي بالمصادقة في `Axum`
 
-**المشكلة:** كيف يتحقّق خادم `Axum` عند حدود `HTTP` من بطاقة الدخول وصلاحيتها الزمنية مقابل الساعة الحية قبل تسليم بيانات المستخدم؟
+**المشكلة:** كيف يتحقّق خادم `Axum` عند حدود `HTTP` من بطاقة الدخول وصلاحيتها الزمنية مقابل الساعة الحية دون أن يسمح بمرور رموز منتهية إذا تعثّرت ساعة النظام؟
 
-**التشبيه:** بوابة `/me` في الخادم تشبه **بوابة دخول إلكترونية في قاعة مؤتمر**: تقرأ تذكرة الزائر وتقارن تاريخ انتهائها بساعة الحائط الحقيقية، فتفتح الباب (`200 OK`) للتذكرة السارية وتطرد المنتهية أو المزوّرة (`401 Unauthorized`)؛ ويتوقف التشبيه لأن الخادم الإنتاجي لا يقارن الرموز بقائمة نصوص ثابتة بل يتحقّق من توقيع تشفيري يغطي مطالبات الرمز.
+**التشبيه:** بوابة `/me` في الخادم تشبه **بوابة دخول إلكترونية في قاعة مؤتمر**: تقرأ تذكرة الزائر وتقارن تاريخ انتهائها بساعة الحائط الحقيقية، فتفتح الباب (`200 OK`) للتذكرة السارية، وتطرد المنتهية أو المزوّرة (`401 Unauthorized`)، وتغلق البوابة فورًا وفق سياسة الفشل المغلق (`Fail-Closed`) إذا تعطّلت ساعة القاعة نفسها؛ ويتوقف التشبيه لأن الخادم الإنتاجي لا يقارن الرموز بقائمة نصوص ثابتة بل يتحقّق من توقيع تشفيري يغطي مطالبات الرمز.
 
-قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة التي ستظهر فيها:
-- **`HeaderMap`:** خريطة **ترويسات طلب `HTTP`** المرفقة بالطلب (مثل نوع البيانات أو بطاقة الدخول).
-- **ترويسة `Authorization: Bearer <token>`:** الترويسة القياسية التي يرسل فيها العميل **بطاقة الدخول (`Token`)** المرفقة بالطلب؛ وكلمة `Bearer` تعني أن «حامل» هذه البطاقة يُسمح له بالمرور.
-- **`now_unix()`:** دالة صغيرة تقرأ **الساعة الحقيقية للنظام** عبر `SystemTime::now()` وتحوّلها إلى عدد الثواني منذ `1970-01-01` (توقيت `Unix`) لنقارن بها وقت انتهاء الرمز.
+- **`HeaderMap` وترويسة `Authorization: Bearer <token>`:** خريطة ترويسات الطلب التي يحمل فيها العميل بطاقة الدخول.
+- **`now_unix() -> Result<u64, StatusCode>`:** تقرأ الساعة الحية عبر `SystemTime::now().duration_since(UNIX_EPOCH)` وتعيد `Err(StatusCode::INTERNAL_SERVER_ERROR)` إذا كانت الساعة قبل `1970-01-01`.
 
-نحسب وقت انتهاء الرمز الصالح (`now_unix() + 600` أي بعد 10 دقائق) ونمرّره كحالة للخادم (`State<u64>`). عند وصول طلب إلى `/me`، يفحص المعالج تطابق الترويسة مع الرمز الحيّ والشرط **`now_unix() < exp`** ليعيد `200 OK` للرمز الصالح، أو `401 Unauthorized` للرمز المنتهي والمزوّر:
+**لماذا يُعدّ إرجاع `0` عند خطأ الساعة ثغرة فشل مفتوح (`Fail-Open`)؟** لأن `0 < expires_at` سيصبح `true` دائمًا فيقبل رموزًا منتهية! لذلك نعالج خطأ الساعة صراحةً عند التشغيل وعبر `?` داخل `/me`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    extract::State,
-    http::{HeaderMap, StatusCode, header},
-    routing::get,
-};
+use axum::{Router, extract::State, http::{HeaderMap, StatusCode, header}, routing::get};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now_unix() -> u64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+fn now_unix() -> Result<u64, StatusCode> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn me(
-    State(expires_at): State<u64>,
-    headers: HeaderMap,
-) -> Result<&'static str, StatusCode> {
+async fn me(State(expires_at): State<u64>, headers: HeaderMap) -> Result<&'static str, StatusCode> {
+    let now = now_unix()?;
     let valid_token = headers
         .get(header::AUTHORIZATION)
         .is_some_and(|value| value == "Bearer tok_live_sara");
-    if valid_token && now_unix() < expires_at {
+    if valid_token && now < expires_at {
         Ok("authenticated user: sara")
     } else {
         Err(StatusCode::UNAUTHORIZED)
@@ -46,7 +41,9 @@ async fn me(
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/me", get(me)).with_state(now_unix() + 600);
+    let started_at = now_unix()
+        .map_err(|_| std::io::Error::other("system clock before UNIX_EPOCH"))?;
+    let app = Router::new().route("/me", get(me)).with_state(started_at.saturating_add(600));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
@@ -54,7 +51,7 @@ async fn main() -> std::io::Result<()> {
 إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
 
 ```bash
-# 1) رمز صالح (now_unix() < expires_at):
+# 1) رمز صالح (now < expires_at):
 curl -i -H "Authorization: Bearer tok_live_sara" http://127.0.0.1:3000/me
 # HTTP/1.1 200 OK
 # authenticated user: sara
@@ -64,7 +61,7 @@ curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 # HTTP/1.1 401 Unauthorized
 ```
 
-ربط التحقق من الترويسة `header::AUTHORIZATION` بشرط `now_unix() < expires_at` يضمن ألا يمرّ أي رمز منتهٍ أو مزوّر إلى مسار `/me`، فيُرفض فورًا برمز `401 Unauthorized` قبل إرجاع بيانات المستخدم.
+بهذا التصميم تفشل بوابة `/me` مغلقةً في كل الحالات: الرمز المنتهي أو المزوّر يعيد `401 Unauthorized`، وتعطّل ساعة النظام عند التشغيل يمنع بدء الخادم، وتعطّلها أثناء الطلب يعيد `500 Internal Server Error` دون السماح بمرور أي رمز.
 
 **حدود الملكية في مسار المصادقة والرموز:**
 - **هذا الدرس (`5.3`):** يمتلك **تدفقات مصادقة الويب ودورة حياة الرموز**: تفويض `OAuth 2.0` مع **إثبات المفتاح لتبادل الشيفرة (`PKCE` — Proof Key for Code Exchange)**، وطبقة الهوية `OIDC` (*OpenID Connect*)، وتدوير **مجموعة مفاتيح الويب (`JWKS` — JSON Web Key Set)**، وإلغاء `jti` في `Axum`.

@@ -266,6 +266,7 @@ println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}"
 - [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) — الجدار الناري ذو الحالة وتقييم شذوذ جدار تطبيقات الويب.
 - [`examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs) — آلة حالة مصافحة TCP الثلاثية الصارمة.
 - [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) — وحدة بوابة الخروج الآمنة.
+- [`examples/ttl-store/src/replay.rs`](../examples/ttl-store/src/replay.rs) — مخزن منع إعادة التشغيل الرتيب (`MonotonicReplayStore`) الذي يحمي تذاكر الجلسات ومعرّفات الرموز من هجمات تراجع ساعة النظام عبر علامة مائية رتيبة (`MonotonicWatermark`).
 
 ---
 
@@ -273,7 +274,7 @@ println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}"
 
 - **جدار ناري بالرفض الافتراضي:** فعّل الرفض الافتراضي للدخول والخروج (`Ingress`/`Egress`)، وحدّد سقف جدول `Conntrack` ومهل الخمول لمنع استنزاف الذاكرة.
 - **تطبيع `WAF` قبل القواعد:** طبّع الترميز المئوي والمسارات وارفض بايت الصفر `%00` قبل تقييم القواعد، واجعل `WAF` طبقة مساندة لا بديلًا عن الاستعلامات المعلَّمة.
-- **تأكيدات وصول قصيرة العمر:** أصدِر تأكيدات `Access` بعمر دقائق ومقيدة بالجمهور (`Audience`) والدور ومربوطة بشهادة `mTLS` وحالة الجهاز.
+- **تأكيدات وصول قصيرة العمر ومنع الإعادة الرتيب:** أصدِر تأكيدات `Access` بعمر دقائق ومقيدة بالجمهور (`Audience`) والدور ومربوطة بشهادة `mTLS` وحالة الجهاز، واحمِ سجل منع إعادة الرموز بعلامة مائية رتيبة تمنع إحياء التذاكر المقَلَّمة عند تراجع ساعة النظام.
 - **تدقيق الخروج:** سجّل كل محاولة خروج مرفوضة مع عنوان المصدر والنطاق والمنفذ لاكتشاف تسريب البيانات مبكرًا.
 
 **المصادر:** [NIST SP 800-207 (Zero Trust Architecture)](https://csrc.nist.gov/pubs/sp/800/207/final)، [OWASP Top Ten](https://owasp.org/www-project-top-ten/)، [RFC 8705 (OAuth 2.0 mTLS)](https://datatracker.ietf.org/doc/html/rfc8705) | **السابق:** [20.5 أمان طبقة النقل، التشفير ما بعد الكمّي، والأنفاق المشفّرة](05-tls-pqc-and-tunnels.md) | **التالي:** [20.7 استدعاء الإجراء البعيد وبروتوكول النشر الخفيف (`RPC`، `XML-RPC`، `gRPC`، و`MQTT`)](07-rpc-grpc-xmlrpc-and-mqtt.md) | **الدليل:** [دليل المستوى](./README.md)

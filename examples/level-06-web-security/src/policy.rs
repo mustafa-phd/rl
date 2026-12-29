@@ -16,7 +16,7 @@ mod rebac;
 
 use thiserror::Error;
 
-pub use rebac::{EntityRef, RebacGraph, Relation, RelationTuple};
+pub use rebac::{EntityRef, RebacGraph, RebacScratch, Relation, RelationTuple};
 
 /// الحد الأقصى الافتراضي لعمق اجتياز مخطط العلاقات في `ReBAC`.
 pub const DEFAULT_MAX_TRAVERSAL_DEPTH: usize = 8;

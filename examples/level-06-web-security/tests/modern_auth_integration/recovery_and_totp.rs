@@ -209,8 +209,9 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
     // خطوة لاحقة ضمن النافذة للمستخدم الأول تُقبل
     assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
 
-    // حدود الإشباع عند 0 و u64::MAX بلا فيضان أو panic
-    assert_eq!(guard.accept_step(9, 0, 0, 1), Ok(()));
+    // حدود الإشباع عند 0 و u64::MAX بلا فيضان أو panic (بحارس جديد لحد الصفر لأن الساعة الرتيبة لا تعود للوراء)
+    let mut zero_guard = TotpReplayGuard::try_new().unwrap();
+    assert_eq!(zero_guard.accept_step(9, 0, 0, 1), Ok(()));
     assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
     // u64::MAX watermark must remain stored (permanent fallback) and block replay.
     assert_eq!(guard.last_accepted_step(10), Some(u64::MAX));
@@ -243,6 +244,43 @@ fn totp_replay_guard_enforces_capacity_and_window_pruning() {
     assert!(guard.is_empty());
     assert_eq!(guard.accept_step(3, 102, 102, 1), Ok(()));
     assert_eq!(guard.len(), 1);
+}
+
+#[test]
+fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
+    let mut guard = TotpReplayGuard::try_with_capacity(2).unwrap();
+
+    // 1. Accept user 7 at step 100 (skew=1 -> expires at 102).
+    assert_eq!(guard.accept_step(7, 100, 100, 1), Ok(()));
+    assert_eq!(guard.last_accepted_step(7), Some(100));
+
+    // 2. Advance clock to step 105 and prune user 7's expired replay record.
+    assert_eq!(guard.prune_expired(105), 1);
+    assert!(guard.is_empty());
+
+    // 3. Step server clock backward to 100 and replay step 100:
+    // monotonic watermark remains at 105, so step 100 is rejected as StepOutOfWindow.
+    assert_eq!(
+        guard.accept_step(7, 100, 100, 1),
+        Err(TotpError::StepOutOfWindow {
+            current_step: 105,
+            max_skew: 1,
+            received_step: 100,
+        })
+    );
+    assert!(guard.is_empty());
+
+    // 4. Pruning with a rolled-back clock does not drop live entries or regress the watermark.
+    assert_eq!(guard.accept_step(7, 106, 105, 1), Ok(()));
+    assert_eq!(guard.prune_expired(90), 0);
+    assert_eq!(guard.len(), 1);
+    assert_eq!(
+        guard.accept_step(7, 106, 90, 1),
+        Err(TotpError::ReplayDetected {
+            last_accepted_step: 106,
+            received_step: 106,
+        })
+    );
 }
 
 #[test]
