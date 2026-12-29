@@ -1677,6 +1677,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "wide",
 ]

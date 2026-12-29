@@ -157,16 +157,46 @@ struct RingBuffer<const N: usize> {
     head: usize,
     len: usize,
 }
-fn push<const N: usize>(rb: &mut RingBuffer<N>, v: u8) -> bool {
-    const { assert!(N > 0); }
-    if rb.len >= N {
-        return false;
+
+impl<const N: usize> RingBuffer<N> {
+    fn new() -> Self {
+        const { assert!(N > 0); }
+        Self {
+            buf: [0; N],
+            head: 0,
+            len: 0,
+        }
     }
-    rb.buf[(rb.head + rb.len) % N] = v;
-    rb.len += 1;
-    true
+
+    fn push(&mut self, value: u8) -> bool {
+        if self.len >= N {
+            return false;
+        }
+        let tail = (self.head + self.len) % N;
+        self.buf[tail] = value;
+        self.len += 1;
+        true
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        if self.len == 0 {
+            return None;
+        }
+        let value = self.buf[self.head];
+        self.head = (self.head + 1) % N;
+        self.len -= 1;
+        Some(value)
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
 }
-assert!(push(&mut RingBuffer { buf: [0; 2], head: 0, len: 0 }, 7));
+
+let mut ring: RingBuffer<2> = RingBuffer::new();
+assert!(ring.push(7));
+assert_eq!(ring.pop(), Some(7));
+assert_eq!(ring.len(), 0);
 ```
 
 تمنع `const { assert!(N > 0); }` بناء طابور صفري السعة وقت الترجمة كي لا يطلق `% N` خطأ `panic!`، وترفض `push` الإدراج عند الامتلاء. الآن نطبّق **اختبار النموذج المرجعي (`Oracle`)** بتشغيل تسلسل `Option<u8>` (`Some(v)` للإدراج و`None` للسحب) بالتوازي على المخزن الحلقي وعلى `VecDeque`:
