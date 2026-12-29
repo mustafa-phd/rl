@@ -523,9 +523,7 @@ fn is_safe_layer(path: &str) -> bool {
     let bad_second = |ch: char| ch == '/' || ch == '\\' || ch.is_control() || ch.is_whitespace();
     path.starts_with('/')
         && !path.starts_with("//")
-        && !path
-            .chars()
-            .any(|ch| ch == '\\' || ch.is_control() || (ch.is_whitespace() && ch != ' '))
+        && !path.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
         && !path.chars().nth(1).is_some_and(bad_second)
 }
 
@@ -633,33 +631,35 @@ assert_eq!(safe_relative_redirect("/%+a", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 ```
 
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`).
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` ويرفض تلقائيًا (`Fail-Closed`) أي `%` متبقٍ بعد الجولة الرابعة، كما أن اشتراط `is_ascii_hexdigit()` يغلق قبول `+` في `/%+a` و`/%+9` مطابقًا [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
 
-كما أن اشتراط `is_ascii_hexdigit()` على البايتين قبل `u8::from_str_radix` يغلق قبول `+` في `/%+a` و`/%+9` (كما في الدرسين 6.5 و6.5ب)، ليطابق الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
+### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة الرتيب
 
-### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة
+يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق الـ `nonce` داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
 
-يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`:
+**لماذا لا يكفي مخزن مدة البقاء (`TTL`) الخام لمنع إعادة تشغيل الـ `Webhooks`؟** لأنه إذا تقدّمت ساعة الخادم وقُلّمت الـ `nonces` المنتهية، ثم حدث **تراجع في ساعة النظام (`NTP Clock Rollback`)** إلى داخل نافذة الحداثة السابقة، فسيقبل المخزن الخام إعادة الطلب نفسه وكأنه جديد!
+
+أما ربط المخزن بعلامة مائية رتيبة (`MonotonicWatermark`) داخل `MonotonicReplayStore` فيجعل فحص الحداثة والتقليم يعتمدان دائمًا على أعلى طابع زمني مرصود، فيُرفض الطلب المُعاد بـ `StaleTimestamp` حتى بعد تراجع الساعة:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
 #[test]
 fn webhook_verifier_enforces_internal_hmac_and_replay() {
-    let verifier = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
-    let payment_body = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
-    let valid_sig = verifier.sign(1_000, "nonce-1", payment_body).unwrap();
-    assert!(verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).is_ok());
-    let replayed = verifier.verify(1_050, 1_000, "nonce-1", payment_body, &valid_sig).unwrap_err();
-    assert_eq!(replayed, WebhookError::ReplayedNonce);
-    let forged = verifier.verify(1_050, 1_000, "nonce-2", payment_body, "forged").unwrap_err();
-    assert_eq!(forged, WebhookError::MalformedSignature);
-    let stale = verifier.verify(2_000, 1_000, "nonce-3", payment_body, &valid_sig).unwrap_err();
-    assert_eq!(stale, WebhookError::StaleTimestamp);
+    let v = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
+    let body = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
+    let sig = v.sign(1_000, "n1", body).unwrap();
+    assert!(v.verify(1_050, 1_000, "n1", body, &sig).is_ok());
+    assert_eq!(v.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::ReplayedNonce));
+    assert_eq!(v.verify(1_050, 1_000, "n2", body, "bad"), Err(WebhookError::MalformedSignature));
+    assert_eq!(v.verify(2_000, 1_000, "n3", body, &sig), Err(WebhookError::StaleTimestamp));
+    let fresh = v.sign(2_000, "n4", body).unwrap();
+    assert!(v.verify(2_000, 2_000, "n4", body, &fresh).is_ok());
+    assert_eq!(v.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::StaleTimestamp));
 }
 ```
 
-يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي، بينما يمنع تأطير الطول تصادم حدود `nonce` مع جسم الطلب وتمنع `subtle::ConstantTimeEq` تسريب التوقيت.
+يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي وإعادة التشغيل بعد تراجع `NTP`، بينما يمنع تأطير الطول تصادم حدود `nonce` مع جسم الطلب وتمنع `subtle::ConstantTimeEq` تسريب التوقيت.
 
 ### 3. ماسح `GraphQL` الإنتاجي (`check_graphql_budget`) وبنية `graphql-guard-primitives`
 
@@ -683,9 +683,7 @@ fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
 }
 ```
 
-يُثبت هذا الاختبار أن الماسح الإنتاجي يرفض عمق 31 وتكديس الأسماء المستعارة واستبطان المخطط قبل تنفيذ أي محلّل حقل.
-
-ولمراجعة كشف دورات المقاطع (`A -> B -> A`) بمكدس صريح وبنية الحزمة المشتركة `graphql-guard-primitives`:
+يُثبت هذا الاختبار رفض عمق 31 وتكديس الأسماء المستعارة واستبطان المخطط قبل تنفيذ أي محلّل حقل؛ ولمراجعة كشف دورات المقاطع (`A -> B -> A`) بمكدس صريح وبنية الحزمة المشتركة `graphql-guard-primitives`:
 
 - **الواجهة والسياسة والمكدّس:** يصدّر [`lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`is_blocked_introspection_field`)، وتحدّد [`policy.rs`](../examples/graphql-guard-primitives/src/policy.rs) سقوف `GraphQlGuardPolicy`، وتمنع [`stack.rs`](../examples/graphql-guard-primitives/src/stack.rs) (`HybridStack`) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) فيضان المكدس ودورات المقاطع.
 - **تحليل المستند (`document/`):** تنسّق [`document/mod.rs`](../examples/graphql-guard-primitives/src/document/mod.rs) (`validate_graphql_document`) التقطيع في [`document/lexer.rs`](../examples/graphql-guard-primitives/src/document/lexer.rs) والتحليل في [`document/parser.rs`](../examples/graphql-guard-primitives/src/document/parser.rs) و[`document/parser_args.rs`](../examples/graphql-guard-primitives/src/document/parser_args.rs).

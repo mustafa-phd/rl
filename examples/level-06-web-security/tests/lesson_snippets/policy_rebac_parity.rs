@@ -99,7 +99,11 @@ fn lesson_6_2b_rebac_two_phase_and_typed_export_snippets_compile_and_pass() {
             RelationTuple { subject: "g:1", relation: Relation::Member, object: "g:2" },
             RelationTuple { subject: "g:2", relation: Relation::Member, object: "g:1" },
         ];
-        assert_eq!(can_view_object(&group_cycle, "user:a", "doc:x", 2), Ok(false));
+        assert_eq!(can_view_object(&group_cycle, "user:a", "doc:x", 2, 16), Ok(false));
+        assert_eq!(
+            can_view_object(&group_cycle, "user:a", "doc:x", 2, 1),
+            Err(RebacError::NodeBudgetExceeded)
+        );
         "#,
     );
 

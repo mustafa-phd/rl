@@ -400,3 +400,76 @@ fn rebac_deduplicates_tuples_enforces_capacity_and_visited_node_budget() {
         Err(PolicyError::GraphNodeBudgetExceeded)
     );
 }
+
+#[test]
+fn rebac_direct_grant_priority_structural_isolation_min_visited_and_scratch_reuse() {
+    use level_06_web_security::policy::RebacScratch;
+
+    // 1) max_visited == 1 is rejected as InvalidConfig; max_visited == 2 is accepted cleanly.
+    assert_eq!(
+        RebacGraph::try_with_limits(16, 1).unwrap_err(),
+        PolicyError::InvalidConfig
+    );
+    let min_graph = RebacGraph::try_with_limits(16, 2).unwrap();
+    let owner = EntityRef::try_new("user", 1).unwrap();
+    let doc = EntityRef::try_new("doc", 10).unwrap();
+    assert_eq!(
+        min_graph.check_access(owner, Relation::Viewer, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+
+    // 2) Direct 0-hop Owner grant is never starved even when group fan-out exceeds max_visited.
+    let mut fanout = RebacGraph::try_with_limits(64, 3).unwrap();
+    for gid in 1..=20u64 {
+        let g = EntityRef::try_new("group", gid).unwrap();
+        fanout.try_add_tuple(owner, Relation::MemberOf, g).unwrap();
+    }
+    fanout.try_add_tuple(owner, Relation::Owner, doc).unwrap();
+    assert!(
+        fanout
+            .check_access(owner, Relation::Owner, doc, 4)
+            .expect("direct 0-hop Owner grant must succeed despite group fan-out")
+            .is_allowed()
+    );
+    assert!(
+        fanout
+            .check_access(owner, Relation::Viewer, doc, 0)
+            .expect("direct 0-hop Owner satisfies Viewer even at max_depth=0")
+            .is_allowed()
+    );
+
+    // 3) Structural edges (MemberOf / ParentOf) are isolated from grants_by_object.
+    let folder = EntityRef::try_new("folder", 1).unwrap();
+    let group = EntityRef::try_new("group", 100).unwrap();
+    let mut structural = RebacGraph::new();
+    structural
+        .try_add_tuple(owner, Relation::MemberOf, group)
+        .unwrap();
+    structural
+        .try_add_tuple(folder, Relation::ParentOf, doc)
+        .unwrap();
+    assert_eq!(
+        structural.check_access(owner, Relation::MemberOf, group, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+    assert_eq!(
+        structural.check_access(folder, Relation::ParentOf, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+
+    // 4) Reusable RebacScratch produces identical decisions across sequential queries.
+    let mut scratch = RebacScratch::with_capacity(8);
+    structural
+        .try_add_tuple(group, Relation::Editor, folder)
+        .unwrap();
+    assert!(
+        structural
+            .check_access_with_scratch(owner, Relation::Viewer, doc, 2, &mut scratch)
+            .unwrap()
+            .is_allowed()
+    );
+    assert_eq!(
+        structural.check_access_with_scratch(owner, Relation::Owner, doc, 2, &mut scratch),
+        Err(PolicyError::DeniedByDefault)
+    );
+}

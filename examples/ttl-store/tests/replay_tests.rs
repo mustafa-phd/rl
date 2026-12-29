@@ -158,11 +158,33 @@ fn assert_zero_alloc_hot_rejection_paths() {
     assert_eq!(exp_res, Err(ReplayError::ExpiredDeadline));
 }
 
+fn assert_clear_preserves_monotonic_watermark() {
+    let mut store = MonotonicReplayStore::<[u8; 16]>::new(2);
+    assert_eq!(
+        store.check_and_record_until(&[9; 16], 1_000, 1_060),
+        Ok(1_000)
+    );
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.watermark(), Some(1_000));
+
+    store.clear();
+    assert!(store.is_empty());
+    // Watermark must NEVER reset backward after clear().
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.effective_now(500), 1_000);
+    // An expired deadline relative to the preserved watermark is still rejected.
+    assert_eq!(
+        store.check_and_record_until(&[9; 16], 500, 950),
+        Err(ReplayError::ExpiredDeadline)
+    );
+}
+
 #[test]
 fn monotonic_replay_store_invariants_and_zero_alloc_rejections() {
     assert_ttl_replay_and_clock_rollback();
     assert_explicit_deadline_rollback_rejection();
     assert_permanent_record_and_pruning();
     assert_u64_max_and_initial_watermark();
+    assert_clear_preserves_monotonic_watermark();
     assert_zero_alloc_hot_rejection_paths();
 }

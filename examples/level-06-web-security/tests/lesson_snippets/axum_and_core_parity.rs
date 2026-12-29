@@ -261,10 +261,12 @@ fn lesson_6_3_extracted_sign_csrf_token_hmac_0_13_and_u64_framing() {
         &b_hmac,
         r#"
         let secret = [0x5Au8; 32];
-        let a = sign_csrf_token(&secret, "ab", "c");
-        let b = sign_csrf_token(&secret, "a", "bc");
+        assert_eq!(sign_csrf_token(&[0x5Au8; 31], "ab", "c"), Err(CsrfSignError::WeakSecret));
+        let a = sign_csrf_token(&secret, "ab", "c").expect("32-byte secret must sign");
+        let b = sign_csrf_token(&secret, "a", "bc").expect("32-byte secret must sign");
         assert_ne!(a, b);
-        assert!(verify_hmac_constant_time(&a, &sign_csrf_token(&secret, "ab", "c")));
+        let a2 = sign_csrf_token(&secret, "ab", "c").expect("32-byte secret must sign");
+        assert!(verify_hmac_constant_time(&a, &a2));
         assert!(!verify_hmac_constant_time(&a, &b));
         "#,
         "hmac = \"0.13\"\nsha2 = \"0.11\"\nsubtle = \"2.6\"",

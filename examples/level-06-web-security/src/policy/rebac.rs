@@ -71,6 +71,44 @@ pub struct RelationTuple {
     pub object: EntityRef,
 }
 
+/// الحد الأدنى الصالح لميزانية العقد المزارة (`subject` + `object`).
+const MIN_VISITED_NODES: usize = 2;
+
+/// مخزن عمل مؤقت قابل لإعادة الاستخدام لاجتياز [`RebacGraph::check_access_with_scratch`]
+/// يحدّ من تخصيصات الكومة المتكررة ويُفرَّغ بين الاستعلامات مع الحفاظ على سعته.
+#[derive(Debug, Default, Clone)]
+pub struct RebacScratch {
+    principal_depths: HashMap<EntityRef, usize>,
+    principal_queue: VecDeque<(EntityRef, usize)>,
+    visited_objects: HashMap<EntityRef, ()>,
+    object_queue: VecDeque<(EntityRef, usize)>,
+}
+
+impl RebacScratch {
+    /// ينشئ مخزن عمل مؤقت فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// ينشئ مخزن عمل مؤقت بسعة أولية مقيَّدة بـ `capacity`.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            principal_depths: HashMap::with_capacity(capacity),
+            principal_queue: VecDeque::with_capacity(capacity),
+            visited_objects: HashMap::with_capacity(capacity),
+            object_queue: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// يفرّغ محتويات المخزن المؤقت مع الاحتفاظ بالذاكرة المحجوزة لإعادة الاستخدام.
+    pub fn clear(&mut self) {
+        self.principal_depths.clear();
+        self.principal_queue.clear();
+        self.visited_objects.clear();
+        self.object_queue.clear();
+    }
+}
+
 /// مخطط علاقات `ReBAC` مفهرس ومحدود السعة والعمق وعدد العقد المزارة (`O(|V| + |E|)`).
 #[derive(Debug, Clone)]
 pub struct RebacGraph {
@@ -101,9 +139,9 @@ impl RebacGraph {
         }
     }
 
-    /// ينشئ مخطط علاقات بحدود سعة وعقد مخصّصة (يرفض الصفر).
+    /// ينشئ مخطط علاقات بحدود سعة وعقد مخصّصة (يرفض `max_tuples == 0` أو `max_visited < 2`).
     pub fn try_with_limits(max_tuples: usize, max_visited: usize) -> Result<Self, PolicyError> {
-        if max_tuples == 0 || max_visited == 0 {
+        if max_tuples == 0 || max_visited < MIN_VISITED_NODES {
             return Err(PolicyError::InvalidConfig);
         }
         Ok(Self {
@@ -146,13 +184,16 @@ impl RebacGraph {
             relation,
             object,
         };
-        if self.tuples.contains(&tuple) {
+        if self.tuples.len() >= self.max_tuples {
+            return if self.tuples.contains(&tuple) {
+                Ok(false)
+            } else {
+                Err(PolicyError::GraphCapacityExceeded)
+            };
+        }
+        if !self.tuples.insert(tuple) {
             return Ok(false);
         }
-        if self.tuples.len() >= self.max_tuples {
-            return Err(PolicyError::GraphCapacityExceeded);
-        }
-        self.tuples.insert(tuple);
         match relation {
             Relation::MemberOf => {
                 self.member_of_adj.entry(subject).or_default().push(object);
@@ -160,13 +201,23 @@ impl RebacGraph {
             Relation::ParentOf => {
                 self.parent_of_rev.entry(object).or_default().push(subject);
             }
-            Relation::Viewer | Relation::Editor | Relation::Owner => {}
+            Relation::Viewer | Relation::Editor | Relation::Owner => {
+                self.grants_by_object
+                    .entry(object)
+                    .or_default()
+                    .push((subject, relation));
+            }
         }
-        self.grants_by_object
-            .entry(object)
-            .or_default()
-            .push((subject, relation));
         Ok(true)
+    }
+
+    #[inline]
+    fn has_direct_grant(&self, subject: EntityRef, required: Relation, object: EntityRef) -> bool {
+        self.grants_by_object.get(&object).is_some_and(|grants| {
+            grants
+                .iter()
+                .any(|&(grant_subject, rel)| grant_subject == subject && rel.satisfies(required))
+        })
     }
 
     /// يتحقق مما إذا كان `subject` يملك العلاقة `required` على `object` بميزانية قفزات موحّدة
@@ -179,22 +230,44 @@ impl RebacGraph {
         object: EntityRef,
         max_depth: usize,
     ) -> Result<PolicyDecision, PolicyError> {
+        if self.has_direct_grant(subject, required, object) {
+            return Ok(PolicyDecision::allow());
+        }
+        let bounded_cap = self.max_visited.min(self.tuples.len().saturating_add(2));
+        let mut scratch = RebacScratch::with_capacity(bounded_cap);
+        self.check_access_with_scratch(subject, required, object, max_depth, &mut scratch)
+    }
+
+    /// نسخة قابلة لإعادة استخدام الذاكرة من [`Self::check_access`] تعتمد على [`RebacScratch`]
+    /// مقيَّد بـ `max_visited`، وتفحص المنحة المباشرة (0 قفزات) قبل توسيع المجموعات لمنع التجويع.
+    pub fn check_access_with_scratch(
+        &self,
+        subject: EntityRef,
+        required: Relation,
+        object: EntityRef,
+        max_depth: usize,
+        scratch: &mut RebacScratch,
+    ) -> Result<PolicyDecision, PolicyError> {
+        // 0) أولوية المنحة المباشرة (0 قفزات) قبل توسيع المجموعات حتى لا يُجوَّع المالك المباشر
+        if self.has_direct_grant(subject, required, object) {
+            return Ok(PolicyDecision::allow());
+        }
+
         let effective_max_depth = max_depth.min(MAX_TRAVERSAL_DEPTH_CEILING);
-        let mut principal_depths = HashMap::new();
-        let mut queue = VecDeque::new();
-        principal_depths.insert(subject, 0usize);
-        queue.push_back((subject, 0usize));
+        scratch.clear();
+        scratch.principal_depths.insert(subject, 0usize);
+        scratch.principal_queue.push_back((subject, 0usize));
 
         let mut visited_count = 1usize;
         let mut hit_depth_limit = false;
 
         // 1) توسيع المجموعات عبر فهرس MemberOf (فحص الزيارة قبل حدّ العمق لمنع الإنذار الكاذب على الدورات)
-        while let Some((current, depth)) = queue.pop_front() {
+        while let Some((current, depth)) = scratch.principal_queue.pop_front() {
             let Some(groups) = self.member_of_adj.get(&current) else {
                 continue;
             };
             for &next_group in groups {
-                match principal_depths.entry(next_group) {
+                match scratch.principal_depths.entry(next_group) {
                     Entry::Occupied(_) => continue,
                     Entry::Vacant(slot) => {
                         if depth >= effective_max_depth {
@@ -206,7 +279,7 @@ impl RebacGraph {
                         }
                         visited_count += 1;
                         slot.insert(depth + 1);
-                        queue.push_back((next_group, depth + 1));
+                        scratch.principal_queue.push_back((next_group, depth + 1));
                     }
                 }
             }
@@ -217,18 +290,16 @@ impl RebacGraph {
             return Err(PolicyError::GraphNodeBudgetExceeded);
         }
         visited_count += 1;
-        let mut visited_objects = HashSet::new();
-        let mut obj_queue = VecDeque::new();
-        visited_objects.insert(object);
-        obj_queue.push_back((object, 0usize));
+        scratch.visited_objects.insert(object, ());
+        scratch.object_queue.push_back((object, 0usize));
 
-        while let Some((current_obj, obj_depth)) = obj_queue.pop_front() {
+        while let Some((current_obj, obj_depth)) = scratch.object_queue.pop_front() {
             if let Some(grants) = self.grants_by_object.get(&current_obj) {
                 for &(grant_subject, rel) in grants {
                     if !rel.satisfies(required) {
                         continue;
                     }
-                    if let Some(&member_depth) = principal_depths.get(&grant_subject) {
+                    if let Some(&member_depth) = scratch.principal_depths.get(&grant_subject) {
                         if member_depth + obj_depth <= effective_max_depth {
                             return Ok(PolicyDecision::allow());
                         }
@@ -241,19 +312,21 @@ impl RebacGraph {
                 continue;
             };
             for &parent in parents {
-                if visited_objects.contains(&parent) {
-                    continue;
+                match scratch.visited_objects.entry(parent) {
+                    Entry::Occupied(_) => continue,
+                    Entry::Vacant(slot) => {
+                        if obj_depth >= effective_max_depth {
+                            hit_depth_limit = true;
+                            continue;
+                        }
+                        if visited_count >= self.max_visited {
+                            return Err(PolicyError::GraphNodeBudgetExceeded);
+                        }
+                        visited_count += 1;
+                        slot.insert(());
+                        scratch.object_queue.push_back((parent, obj_depth + 1));
+                    }
                 }
-                if obj_depth >= effective_max_depth {
-                    hit_depth_limit = true;
-                    continue;
-                }
-                if visited_count >= self.max_visited {
-                    return Err(PolicyError::GraphNodeBudgetExceeded);
-                }
-                visited_count += 1;
-                visited_objects.insert(parent);
-                obj_queue.push_back((parent, obj_depth + 1));
             }
         }
 

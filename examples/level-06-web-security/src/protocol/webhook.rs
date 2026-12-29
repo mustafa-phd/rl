@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::{MonotonicReplayStore, ReplayError};
 use zeroize::ZeroizeOnDrop;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
@@ -39,7 +39,7 @@ pub enum WebhookError {
 
 #[derive(Debug)]
 struct WebhookNonceState {
-    store: BoundedTtlStore<BlindedKey<WebhookNonceDomain>, ()>,
+    store: MonotonicReplayStore<BlindedKey<WebhookNonceDomain>>,
 }
 
 fn i64_to_ordered_u64(ts: i64) -> u64 {
@@ -94,7 +94,7 @@ impl WebhookVerifier {
         let secret = MinLenSecret::<MIN_WEBHOOK_SECRET_LEN>::try_new(secret)
             .map_err(|_| WebhookError::WeakSecret)?;
         let blinder = KeyBlinder::try_new().map_err(|_| WebhookError::RngUnavailable)?;
-        let store = BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::RejectOnFull);
+        let store = MonotonicReplayStore::new(max_nonces.max(1));
         Ok(Self {
             secret,
             blinder,
@@ -142,23 +142,30 @@ impl WebhookVerifier {
         }
 
         let now_ordered = i64_to_ordered_u64(now_unix);
-        let expires_at_ordered = i64_to_ordered_u64(timestamp)
+        let ts_ordered = i64_to_ordered_u64(timestamp);
+        let expires_at_ordered = ts_ordered
             .checked_add(self.max_skew_secs)
             .and_then(|ts| ts.checked_add(1));
         let blinded = self.blinder.blind(nonce);
 
         let mut guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
-        match guard.store.entry_live(blinded, now_ordered) {
-            TtlEntry::Occupied(_) => Err(WebhookError::ReplayedNonce),
-            TtlEntry::Vacant(vac) => {
-                let res = match expires_at_ordered {
-                    Some(exp) => vac.insert((), exp),
-                    None => vac.insert_permanent(()),
-                };
-                res.map_err(|_| WebhookError::NonceCapacityExceeded)?;
-                Ok(())
-            }
+        let effective_now = guard.store.observe_time(now_ordered);
+        if effective_now.abs_diff(ts_ordered) > self.max_skew_secs {
+            return Err(WebhookError::StaleTimestamp);
         }
+        let res = match expires_at_ordered {
+            Some(exp) => guard
+                .store
+                .check_and_record_until(&blinded, effective_now, exp)
+                .map(|_| ()),
+            None => guard.store.check_and_record_permanent(&blinded),
+        };
+        res.map_err(|err| match err {
+            ReplayError::Replayed => WebhookError::ReplayedNonce,
+            ReplayError::CapacityExceeded => WebhookError::NonceCapacityExceeded,
+            ReplayError::ExpiredDeadline => WebhookError::StaleTimestamp,
+            _ => WebhookError::ReplayedNonce,
+        })
     }
 
     /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في ذاكرة التخزين المؤقت المحدود.
@@ -216,5 +223,49 @@ mod tests {
                 Err(WebhookError::ReplayedNonce)
             );
         }
+    }
+
+    #[test]
+    fn webhook_verifier_rejects_pruned_nonce_replay_after_ntp_clock_rollback() {
+        let verifier = WebhookVerifier::try_with_config(vec![0xCDu8; 32], 60, 2).unwrap();
+        let body = br#"{"event":"payout.created"}"#;
+        let ts_initial = 1_760_000_000i64;
+        let sig_initial = verifier.sign(ts_initial, "nonce-rollback-1", body).unwrap();
+
+        // 1. Accept initial webhook at ts_initial.
+        assert_eq!(
+            verifier.verify(
+                ts_initial,
+                ts_initial,
+                "nonce-rollback-1",
+                body,
+                &sig_initial
+            ),
+            Ok(())
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+        // 2. Advance clock past max_skew_secs so nonce-rollback-1 expires and is pruned.
+        let ts_later = ts_initial + 120;
+        let sig_later = verifier.sign(ts_later, "nonce-later", body).unwrap();
+        assert_eq!(
+            verifier.verify(ts_later, ts_later, "nonce-later", body, &sig_later),
+            Ok(())
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+        // 3. Step server wall clock backward into the original freshness window and replay.
+        // Monotonic watermark remains at ts_later, so replay must fail closed with StaleTimestamp.
+        assert_eq!(
+            verifier.verify(
+                ts_initial,
+                ts_initial,
+                "nonce-rollback-1",
+                body,
+                &sig_initial
+            ),
+            Err(WebhookError::StaleTimestamp)
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
     }
 }

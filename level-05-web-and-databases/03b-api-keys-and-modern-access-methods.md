@@ -404,11 +404,11 @@ assert_eq!(
 
 ### تغليف المخزن محدود السعة (`MiniVault`) خلف دوال `issue` و`revoke` و`prune_expired`
 
-**المشكلة:** إذا بقيت خريطة المفاتيح `records` مكشوفةً كحقل عام، يستطيع أي مستدعٍ الإدراج فيها مباشرةً وتجاوز سقف الذاكرة، مما يعرّض الخادم لهجوم استنزاف الذاكرة (`OOM`).
+**المشكلة:** إذا بقيت خريطة المفاتيح `records` مكشوفةً كحقل عام، يستطيع أي مستدعٍ الإدراج فيها مباشرةً وتجاوز سقف الذاكرة مما يسبب نفاد الذاكرة (`OOM`)؛ وإذا سمحت دالة `issue` بالكتابة فوق معرّف مفتاح سبق إصداره أو إلغاؤه، فإنها تُحيي بصمت مفتاحًا ملغًى (`KeyStatus::Revoked`) وتدمّر شاهد الإلغاء.
 
-**التشبيه:** تغليف المخزن داخل وحدة `mod vault` يشبه **خزنة بنك لا تُفتح إلا عبر أمين الصندوق**: لا يمكنك حشر أوراق إضافية داخل الدرج بيدك مباشرةً، بل تسلّم الطلب لأمين الصندوق الذي يتحقق من السعة المتبقية أولًا؛ وحدود التشبيه أن الخزنة الحقيقية تطبّق أيضًا تقليم المفاتيح المنتهية (`prune_expired`) وتصفير الذاكرة عند الإسقاط.
+**التشبيه:** تغليف المخزن داخل وحدة `mod vault` يشبه **خزنة بنك لا تُفتح إلا عبر أمين الصندوق**: لا يمكنك حشر أوراق إضافية داخل الدرج بيدك مباشرةً، وأمين الصندوق يتحقق أولًا أن رقم البطاقة لم يُستخدم من قبل (سواء أكانت البطاقة ما زالت نشطة أم أُلغيت ووضع عليها ختم الإلغاء)، ثم يتحقق من السعة المتبقية قبل قبول أي بطاقة جديدة؛ وحدود التشبيه أن الخزنة الإنتاجية تطبّق أيضًا تقليم المفاتيح المنتهية (`prune_expired`) وتصفير الذاكرة عند الإسقاط.
 
-نُغلق حقلَي `max_entries` و`records` داخل وحدة `mod vault` في هيكل واحد متماسك `MiniVault` يجمع دورة حياة المفتاح كاملةً — الإصدار المقيَّد بالسعة (`issue`)، والإلغاء الصريح (`revoke`)، وتقليم المفاتيح المنتهية (`prune_expired`)، وفحص الصلاحية (`is_usable`) — بينما يمنع المترجم (`E0616`) أي وصول خارجي مباشر إلى `records`:
+نُغلق حقلَي `max_entries` و`records` داخل وحدة `mod vault` في هيكل واحد متماسك `MiniVault` يجمع دورة حياة المفتاح كاملةً — الإصدار المقيَّد بعدم تكرار المعرّف (`DuplicateKeyId`) ثم بسقف السعة (`CapacityExceeded`)، والإلغاء الصريح الذي يترك شاهدًا (`Revoked`)، وتقليم المفاتيح المنتهية فقط (`prune_expired`)، وفحص الصلاحية (`is_usable`) — بينما يمنع المترجم (`E0616`) أي وصول خارجي مباشر إلى `records`:
 
 ```rust
 mod vault {
@@ -416,6 +416,7 @@ mod vault {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum VaultError {
+        DuplicateKeyId,
         CapacityExceeded,
     }
 
@@ -443,7 +444,11 @@ mod vault {
             key_id: &'static str,
             expires_at: Option<u64>,
         ) -> Result<(), VaultError> {
-            if self.records.len() >= self.max_entries && !self.records.contains_key(key_id) {
+            // لا يُعاد استخدام معرّف مفتاح نشط أو ملغى أبدًا لمنع إحياء شواهد الإلغاء (Tombstones)
+            if self.records.contains_key(key_id) {
+                return Err(VaultError::DuplicateKeyId);
+            }
+            if self.records.len() >= self.max_entries {
                 return Err(VaultError::CapacityExceeded);
             }
             self.records.insert(key_id, KeyStatus::Active { expires_at });
@@ -479,16 +484,20 @@ mod vault {
 
 let mut store = vault::MiniVault::with_capacity(2);
 assert_eq!(store.issue("k01", Some(1300)), Ok(()));
+assert_eq!(store.issue("k01", None), Err(vault::VaultError::DuplicateKeyId));
 assert_eq!(store.issue("k02", None), Ok(()));
 assert_eq!(store.issue("k03", None), Err(vault::VaultError::CapacityExceeded));
 assert!(store.revoke("k02"));
+assert_eq!(store.issue("k02", None), Err(vault::VaultError::DuplicateKeyId));
 assert!(!store.is_usable("k02", 1200));
 assert!(!store.is_usable("k01", 1300));
 assert_eq!(store.prune_expired(1300), 1);
 assert_eq!(store.issue("k03", None), Ok(()));
 ```
 
-بإغلاق `records` داخل `mod vault` تصبح كل عملية مقيدة بثوابتها: ترفض `issue` تجاوز `max_entries` بـ `CapacityExceeded`، وتبطل `revoke` المفتاح فورًا مع إبقاء أثره، وتُحرّر `prune_expired` السجلات المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
+بإغلاق `records` داخل `mod vault` وفحص `contains_key` قبل السعة، ترفض `issue` إعادة إصدار أي معرّف نشط أو ملغى بـ `DuplicateKeyId` حتى يبقى شاهد الإلغاء مصونًا، ثم ترفض تجاوز `max_entries` بـ `CapacityExceeded`.
+
+وتُحرّر `prune_expired` السجلات المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`ApiKeyError::DuplicateKeyId` و`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).

@@ -3,7 +3,7 @@
 use crate::key_domains::TotpReplayDomain;
 use std::fmt;
 use thiserror::Error;
-use ttl_store::keyed::KeyedTtlStore;
+use ttl_store::keyed::MonotonicKeyedTtlStore;
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -44,7 +44,7 @@ pub enum TotpError {
 /// (`current_step ± max_skew`) لمنع قفل الحساب بقيم مستقبلية.
 #[derive(ZeroizeOnDrop)]
 pub struct TotpReplayGuard {
-    last_accepted_step: KeyedTtlStore<TotpReplayDomain, Zeroizing<u64>>,
+    last_accepted_step: MonotonicKeyedTtlStore<TotpReplayDomain, Zeroizing<u64>>,
 }
 
 impl fmt::Debug for TotpReplayGuard {
@@ -64,13 +64,17 @@ impl TotpReplayGuard {
     /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
     pub fn try_with_capacity(max_entries: usize) -> Result<Self, TotpError> {
         Ok(Self {
-            last_accepted_step: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-                .map_err(|_| TotpError::RngUnavailable)?,
+            last_accepted_step: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| TotpError::RngUnavailable)?,
         })
     }
 
-    /// يقبل الخطوة الزمنية فقط إذا كانت ضمن `[current_step - max_skew, current_step + max_skew]`
-    /// (بحساب مُشبَع يمنع الفيضان) وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم.
+    /// يقبل الخطوة الزمنية فقط إذا كانت ضمن `[effective_step - max_skew, effective_step + max_skew]`
+    /// وفق العلامة المائية الرتيبة (`max(watermark, current_step)`) وبحساب مُشبَع يمنع الفيضان،
+    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم.
     pub fn accept_step(
         &mut self,
         user_id: u64,
@@ -78,11 +82,12 @@ impl TotpReplayGuard {
         current_step: u64,
         max_skew: u64,
     ) -> Result<(), TotpError> {
-        let min_step = current_step.saturating_sub(max_skew);
-        let max_step = current_step.saturating_add(max_skew);
+        let effective_step = self.last_accepted_step.observe_time(current_step);
+        let min_step = effective_step.saturating_sub(max_skew);
+        let max_step = effective_step.saturating_add(max_skew);
         if time_step < min_step || time_step > max_step {
             return Err(TotpError::StepOutOfWindow {
-                current_step,
+                current_step: effective_step,
                 max_skew,
                 received_step: time_step,
             });
@@ -95,7 +100,7 @@ impl TotpReplayGuard {
 
         match self
             .last_accepted_step
-            .entry_live(&user_key[..], current_step)
+            .entry_live(&user_key[..], effective_step)
         {
             TtlEntry::Occupied(mut occ) => {
                 let prev = **occ.get();

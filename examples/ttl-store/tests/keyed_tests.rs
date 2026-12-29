@@ -356,3 +356,53 @@ fn blinded_session_registry_defaults_and_wall_clock_helpers_work_and_fail_closed
         Err(SessionRegistryError::CapacityExceeded)
     );
 }
+
+#[test]
+fn monotonic_keyed_ttl_store_clamps_rollback_preserves_watermark_and_zeroizes() {
+    use ttl_store::keyed::MonotonicKeyedTtlStore;
+
+    assert_zeroize_on_drop::<MonotonicKeyedTtlStore<TestReplayDomain, Zeroizing<u64>>>();
+
+    let mut store = MonotonicKeyedTtlStore::<TestReplayDomain, Zeroizing<u64>>::try_new(
+        2,
+        OverflowPolicy::RejectOnFull,
+    )
+    .expect("OS CSPRNG available");
+    assert_eq!(store.watermark(), None);
+
+    // Record user-1 step=100 expiring at 102 with raw_now=100.
+    store
+        .insert("secret-user-1", Zeroizing::new(100), 102, 100)
+        .unwrap();
+    assert_eq!(store.watermark(), Some(100));
+
+    let debug_str = format!("{store:?}");
+    assert!(debug_str.contains("[REDACTED]"));
+    assert!(!debug_str.contains("secret-user-1"));
+
+    // Advance time to 105: entry expires and is pruned.
+    assert_eq!(store.prune_expired(105), 1);
+    assert!(store.is_empty());
+    assert_eq!(store.watermark(), Some(105));
+
+    // Step clock backward to 99: effective_now stays 105, so an already-expired insert is rejected
+    // as a no-op (returns Ok(0) without storing) and watermark does not regress.
+    assert_eq!(store.effective_now(99), 105);
+    assert_eq!(
+        store.insert("secret-user-1", Zeroizing::new(100), 102, 99),
+        Ok(0)
+    );
+    assert!(store.is_empty());
+    assert_eq!(store.watermark(), Some(105));
+
+    // clear() removes live entries while strictly preserving the monotonic watermark.
+    store
+        .insert("secret-user-2", Zeroizing::new(106), 120, 106)
+        .unwrap();
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.watermark(), Some(106));
+    store.clear();
+    assert!(store.is_empty());
+    assert_eq!(store.watermark(), Some(106));
+    assert_eq!(store.observe_time(50), 106);
+}
