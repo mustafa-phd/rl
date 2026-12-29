@@ -166,8 +166,13 @@ impl IdempotencyStore {
     /// Creates a bounded idempotency store delegating to `idempotency_primitives::IdempotencyStore`
     /// with separate `inflight` (`RejectOnFull`) and `completed` (`EvictSoonest`) tables.
     pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
-        let _ = (max_entries, idempotency_primitives::DEFAULT_INFLIGHT_TTL_SECS);
-        todo!("Stage 5: delegate to idempotency_primitives::IdempotencyStore with IdempotencyConfig")
+        let _ = (
+            max_entries,
+            idempotency_primitives::DEFAULT_INFLIGHT_TTL_SECS,
+        );
+        todo!(
+            "Stage 5: delegate to idempotency_primitives::IdempotencyStore with IdempotencyConfig"
+        )
     }
 
     /// Atomically reserves an `InFlight` lease or replays a `Completed` response for
