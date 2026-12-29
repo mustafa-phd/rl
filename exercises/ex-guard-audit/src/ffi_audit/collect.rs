@@ -45,7 +45,7 @@ impl<'a> FileFfiContext<'a> {
                         false,
                         CfgPolarity::MustHoldInProd,
                     );
-                    let fields = st.fields.iter().map(|f| Cow::Owned(f.ty.clone())).collect();
+                    let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
                 Item::Enum(en) => {
@@ -60,7 +60,7 @@ impl<'a> FileFfiContext<'a> {
                     let fields = en
                         .variants
                         .iter()
-                        .flat_map(|v| v.fields.iter().map(|f| Cow::Owned(f.ty.clone())))
+                        .flat_map(|v| v.fields.iter().map(|f| Cow::Borrowed(&f.ty)))
                         .collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
@@ -77,7 +77,7 @@ impl<'a> FileFfiContext<'a> {
                         .fields
                         .named
                         .iter()
-                        .map(|f| Cow::Owned(f.ty.clone()))
+                        .map(|f| Cow::Borrowed(&f.ty))
                         .collect();
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
@@ -91,7 +91,7 @@ impl<'a> FileFfiContext<'a> {
 
     fn record_mod_shadow(&mut self, current_mod: ModId, ident: &syn::Ident) -> String {
         let mn = strip_raw_ident(ident);
-        let node = &mut self.mods[current_mod.0 as usize];
+        let node = &mut self.mods[current_mod.index()];
         node.shadowed_panic |= mn == "panic";
         node.shadowed_std |= mn == "std";
         mn
@@ -110,7 +110,7 @@ impl<'a> FileFfiContext<'a> {
             Item::Fn(f) => {
                 let n = strip_raw_ident(&f.sig.ident);
                 if n == "catch_unwind" {
-                    self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
+                    self.mods[current_mod.index()].shadowed_catch_unwind = true;
                 } else {
                     let mut ls = LexicalShadowScope::new();
                     ls.push_sig_params(&f.sig);
@@ -129,21 +129,21 @@ impl<'a> FileFfiContext<'a> {
                         &mut ls,
                         &mut type_env,
                     ) {
-                        self.mods[current_mod.0 as usize]
+                        self.mods[current_mod.index()]
                             .local_infallible_fns
                             .insert(n);
                     }
                 }
             }
             Item::Const(c) if ident_eq_raw(&c.ident, "catch_unwind") => {
-                self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
+                self.mods[current_mod.index()].shadowed_catch_unwind = true;
             }
             Item::Static(s) if ident_eq_raw(&s.ident, "catch_unwind") => {
-                self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
+                self.mods[current_mod.index()].shadowed_catch_unwind = true;
             }
             Item::ExternCrate(ec) => {
                 if let Some((_, alias)) = &ec.rename {
-                    let node = &mut self.mods[current_mod.0 as usize];
+                    let node = &mut self.mods[current_mod.index()];
                     node.shadowed_panic |= ident_eq_raw(alias, "panic");
                     if ident_eq_raw(alias, "std") {
                         node.shadowed_std = true;
@@ -152,7 +152,7 @@ impl<'a> FileFfiContext<'a> {
                 }
             }
             Item::Use(u) => {
-                let node = &mut self.mods[current_mod.0 as usize];
+                let node = &mut self.mods[current_mod.index()];
                 node.shadowed_catch_unwind |= use_tree_shadows_catch_unwind(&u.tree);
                 node.shadowed_panic |= use_tree_shadows_panic(&u.tree);
                 node.shadowed_std |= use_tree_shadows_std(&u.tree);

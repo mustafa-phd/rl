@@ -15,11 +15,19 @@ pub(super) fn next_resolver_id() -> usize {
     NEXT_RESOLVER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// معرّف وحدة معجمية خفيف الوزن (`Copy`) داخل [`ModArena`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct ModId(u32);
+pub struct ModId(u32);
 
 impl ModId {
-    pub(super) const ROOT: Self = Self(0);
+    /// معرّف الوحدة الجذرية (مستوى الملف).
+    pub const ROOT: Self = Self(0);
+
+    /// يعيد الفهرس الرقمي لهذه الوحدة داخل [`ModArena`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
 }
 
 #[derive(Clone, Default)]
@@ -31,7 +39,7 @@ struct ModNode {
 
 /// ساحة مسارات الوحدات المعجمية بمفاتيح `Copy` (`ModId(u32)`) لمنع استنساخ `Vec<String>` لكل عنصر.
 #[derive(Clone)]
-pub(super) struct ModArena {
+pub struct ModArena {
     nodes: Vec<ModNode>,
 }
 
@@ -44,16 +52,55 @@ impl Default for ModArena {
 }
 
 impl ModArena {
-    pub(super) fn intern_child(&mut self, parent: ModId, name: String) -> ModId {
-        if let Some(&existing) = self.nodes[parent.0 as usize].children.get(&name) {
+    /// ينشئ ساحة وحدات جديدة تحتوي على الوحدة الجذرية [`ModId::ROOT`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يعيد عدد العقد المُسجَّلة في الساحة (بما في ذلك الجذر).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// يعيد `true` إذا كانت الساحة فارغة (نظريًا فقط؛ الساحة تبدأ دائمًا بالجذر).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// يسجّل مسار وحدة كاملًا (`&[String]`) ويعيد معرّف الوحدة الأعمق.
+    pub fn intern_mod_path(&mut self, mod_path: &[String]) -> ModId {
+        let mut cur = ModId::ROOT;
+        for seg in mod_path {
+            let clean = strip_raw_ident_str(seg);
+            if let Some(existing) = self.child_of(cur, clean) {
+                cur = existing;
+            } else {
+                cur = self.intern_child(cur, clean.to_owned());
+            }
+        }
+        cur
+    }
+
+    /// يسجّل وحدة فرعية تحت `parent` ويعيد معرّفها (مع إزالة بادئة `r#`).
+    pub fn intern_child(&mut self, parent: ModId, name: String) -> ModId {
+        let clean = strip_raw_ident_str(&name);
+        if let Some(&existing) = self.nodes[parent.0 as usize].children.get(clean) {
             return existing;
         }
+        let owned_name = if clean.len() == name.len() {
+            name
+        } else {
+            clean.to_owned()
+        };
         let parent_path = &self.nodes[parent.0 as usize].path;
         let mut child_path = Vec::with_capacity(parent_path.len() + 1);
         for seg in parent_path {
             child_path.push(seg.to_owned());
         }
-        child_path.push(name.to_owned());
+        child_path.push(owned_name.to_owned());
         let child_id = ModId(self.nodes.len() as u32);
         self.nodes.push(ModNode {
             parent: Some(parent),
@@ -62,21 +109,27 @@ impl ModArena {
         });
         self.nodes[parent.0 as usize]
             .children
-            .insert(name, child_id);
+            .insert(owned_name, child_id);
         child_id
     }
 
-    pub(super) fn parent_of(&self, id: ModId) -> Option<ModId> {
+    /// يعيد الوحدة الأب للمعرّف `id` إن وُجدت.
+    #[must_use]
+    pub fn parent_of(&self, id: ModId) -> Option<ModId> {
         self.nodes.get(id.0 as usize).and_then(|n| n.parent)
     }
 
-    pub(super) fn child_of(&self, id: ModId, name: &str) -> Option<ModId> {
+    /// يعيد الوحدة الابن بالاسم `name` تحت `id` إن وُجدت.
+    #[must_use]
+    pub fn child_of(&self, id: ModId, name: &str) -> Option<ModId> {
         self.nodes
             .get(id.0 as usize)
-            .and_then(|n| n.children.get(name).copied())
+            .and_then(|n| n.children.get(strip_raw_ident_str(name)).copied())
     }
 
-    pub(super) fn deepest_mod_for_path(&self, mod_path: &[String]) -> ModId {
+    /// يعيد أعمق معرّف وحدة مسجّل يطابق بادئة `mod_path`.
+    #[must_use]
+    pub fn deepest_mod_for_path(&self, mod_path: &[String]) -> ModId {
         let mut cur = ModId::ROOT;
         for seg in mod_path {
             let Some(next) = self.child_of(cur, strip_raw_ident_str(seg)) else {
@@ -87,11 +140,9 @@ impl ModArena {
         cur
     }
 
-    pub(super) fn resolve_path_prefix(
-        &self,
-        path: &syn::Path,
-        mod_path: &[String],
-    ) -> Option<ModId> {
+    /// يحلّ بادئة مسار `syn::Path` نسبةً إلى `mod_path` مع دعم `crate::`/`self::`/`super::` وإزالة `r#`.
+    #[must_use]
+    pub fn resolve_path_prefix(&self, path: &syn::Path, mod_path: &[String]) -> Option<ModId> {
         if path.leading_colon.is_some() || path.segments.is_empty() {
             return None;
         }
@@ -135,7 +186,9 @@ impl ModArena {
         (extra_depth == 0).then_some(cur)
     }
 
-    pub(super) fn path_of(&self, id: ModId) -> &[String] {
+    /// يعيد شريحة مسار الوحدة للمعرّف `id`.
+    #[must_use]
+    pub fn path_of(&self, id: ModId) -> &[String] {
         self.nodes
             .get(id.0 as usize)
             .map_or(&[], |node| node.path.as_slice())

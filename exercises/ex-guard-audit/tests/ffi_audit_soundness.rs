@@ -409,3 +409,57 @@ pub extern "C" fn hoist_in_loop() -> i32 {
         );
     }
 }
+
+#[test]
+fn raw_ident_mod_keyword_resolves_local_ffi_types_and_helpers() {
+    let src = r#"
+mod r#mod {
+    #[repr(C)]
+    pub struct SafePair {
+        pub a: i32,
+        pub b: i32,
+    }
+
+    pub struct BadPair {
+        pub name: String,
+    }
+
+    pub fn infallible_first(p: SafePair) -> i32 {
+        p.a
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn export_safe(p: SafePair) -> i32 {
+        infallible_first(p)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn export_qualified_safe(p: r#mod::SafePair) -> i32 {
+    r#mod::infallible_first(p)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn export_qualified_bad(p: r#mod::BadPair) -> i32 {
+    std::panic::catch_unwind(|| {
+        let _ = p;
+        0
+    })
+    .unwrap_or(0)
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("parse r#mod");
+    let findings = audit_foreign_mod_ffi(&parsed);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.item_name == "export_safe" || f.item_name == "export_qualified_safe"),
+        "expected zero findings for r#mod::SafePair and r#mod::infallible_sum, got: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.item_name == "export_qualified_bad" && f.kind == "ffi_non_repr_c_type"),
+        "expected ffi_non_repr_c_type for r#mod::BadPair, got: {findings:?}"
+    );
+}

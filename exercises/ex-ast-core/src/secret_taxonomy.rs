@@ -5,7 +5,10 @@
 //! `password_hash` و`csrf_token` و`session_id` و`session_token` و`create_session`.
 
 mod type_names;
-pub use type_names::{is_non_secret_type_name, is_secret_type_name};
+pub use type_names::{
+    has_strong_secret_type_word, is_explicit_secret_name, is_non_secret_type_name,
+    is_secret_type_name, is_unconditional_non_secret_type_name,
+};
 
 use crate::shared::{contains_ascii_case_insensitive, strip_raw_ident_str};
 

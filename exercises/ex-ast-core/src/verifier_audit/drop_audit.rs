@@ -7,13 +7,15 @@
 
 mod analyzer;
 mod branches;
+mod helpers;
 mod wrapper_guards;
 use analyzer::{analyze_block, analyze_expr};
 use branches::expr_is_proven_zero;
+use helpers::{DropHelperIndex, collect_drop_helpers};
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Signature};
+use syn::{Expr, ImplItem, Item, ItemImpl, Member, Pat};
 
 use super::{
     FIELD_MOVE_ONLY_HEAP, FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
@@ -79,114 +81,6 @@ pub(super) struct DropScrubAudit {
     pub(super) scrubbed: HashSet<String>,
     /// الأنواع التي تملك `impl Drop` لكنها تركت حقلًا سريًا واحدًا أو أكثر بلا تصفير مقاوم لـ DSE.
     pub(super) unscrubbed_by_type: HashMap<String, Vec<String>>,
-}
-
-pub(super) struct DropHelperIndex<'a> {
-    pub(super) derive_zeroize_types: HashSet<String>,
-    pub(super) inherent_zeroize_methods: HashMap<(String, String), &'a Block>,
-    pub(super) trait_zeroize_impls: HashMap<String, &'a Block>,
-    pub(super) local_free_zeroize_fns: HashMap<String, (&'a Signature, &'a Block)>,
-}
-
-fn is_zeroize_helper_name(name: &str) -> bool {
-    name == "zeroize"
-        || name == "volatile_zeroize"
-        || name.starts_with("zeroize_")
-        || name.starts_with("volatile_zeroize_")
-}
-
-fn attrs_derive_zeroize(attrs: &[syn::Attribute], aliases: &HashMap<String, Vec<String>>) -> bool {
-    let mut found = false;
-    for attr in attrs {
-        if !attr.path().is_ident("derive") {
-            continue;
-        }
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(last) = meta.path.segments.last()
-                && ident_matches_with_aliases(&last.ident, "Zeroize", aliases)
-            {
-                found = true;
-            }
-            Ok(())
-        });
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
-fn collect_drop_helpers_slice<'a>(
-    items: &'a [Item],
-    aliases: &HashMap<String, Vec<String>>,
-    idx: &mut DropHelperIndex<'a>,
-) {
-    for item in items {
-        let attrs = crate::shared::item_attrs(item);
-        if crate::ast::attrs_is_test_only(attrs) || crate::ast::attrs_is_false_in_prod(attrs) {
-            continue;
-        }
-        match item {
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_drop_helpers_slice(inner, aliases, idx);
-                }
-            }
-            Item::Struct(st) if attrs_derive_zeroize(&st.attrs, aliases) => {
-                idx.derive_zeroize_types.insert(strip_raw_ident(&st.ident));
-            }
-            Item::Enum(en) if attrs_derive_zeroize(&en.attrs, aliases) => {
-                idx.derive_zeroize_types.insert(strip_raw_ident(&en.ident));
-            }
-            Item::Fn(f) => {
-                let name = strip_raw_ident(&f.sig.ident);
-                if is_zeroize_helper_name(&name) {
-                    idx.local_free_zeroize_fns.insert(name, (&f.sig, &f.block));
-                }
-            }
-            Item::Impl(imp) => {
-                let Some(ty_name) = last_type_ident(&imp.self_ty).map(strip_raw_ident) else {
-                    continue;
-                };
-                if let Some((None, trait_path, _)) = &imp.trait_ {
-                    if let Some(last) = trait_path.segments.last()
-                        && ident_matches_with_aliases(&last.ident, "Zeroize", aliases)
-                        && let Some(m) = imp.items.iter().find_map(|ii| match ii {
-                            ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
-                            _ => None,
-                        })
-                    {
-                        idx.trait_zeroize_impls.insert(ty_name, &m.block);
-                    }
-                } else if imp.trait_.is_none() {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            let mname = strip_raw_ident(&m.sig.ident);
-                            if is_zeroize_helper_name(&mname) {
-                                idx.inherent_zeroize_methods
-                                    .insert((ty_name.clone(), mname), &m.block);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_drop_helpers<'a>(
-    file: &'a syn::File,
-    aliases: &HashMap<String, Vec<String>>,
-) -> DropHelperIndex<'a> {
-    let mut idx = DropHelperIndex {
-        derive_zeroize_types: HashSet::new(),
-        inherent_zeroize_methods: HashMap::new(),
-        trait_zeroize_impls: HashMap::new(),
-        local_free_zeroize_fns: HashMap::new(),
-    };
-    collect_drop_helpers_slice(&file.items, aliases, &mut idx);
-    idx
 }
 
 pub(super) fn audit_drop_scrubbing(
@@ -267,8 +161,10 @@ struct DropOutcome<'a> {
     fields: HashMap<&'a str, FieldScrubState>,
     /// هل ينفّذ هذا التعبير `compiler_fence(...)` دون شروط (يرقّي `PendingVolatileZero` السابقة إلى `Scrubbed`).
     has_fence: bool,
-    /// هل ينتهي هذا التعبير بإنهاء مبكر (`return`)؟
+    /// هل ينتهي هذا التعبير بإنهاء مبكر (`return`/`break`/`continue`)؟
     exits_early: bool,
+    /// هل يمكن لأي مسار داخل هذا التعبير الخروج مبكرًا من حلقة (`break`/`continue`/`return`)؟
+    may_exit_loop: bool,
 }
 
 impl<'a> DropOutcome<'a> {
@@ -317,15 +213,23 @@ impl<'a> DropOutcome<'a> {
         }
         self.has_fence |= next.has_fence;
         self.exits_early = next.exits_early;
+        self.may_exit_loop |= next.may_exit_loop;
         self
     }
 
     fn intersect(self, other: Self) -> Self {
+        let may_exit_loop = self.may_exit_loop || other.may_exit_loop;
         if self.exits_early && !other.exits_early {
-            return other;
+            return Self {
+                may_exit_loop,
+                ..other
+            };
         }
         if other.exits_early && !self.exits_early {
-            return self;
+            return Self {
+                may_exit_loop,
+                ..self
+            };
         }
         let mut fields = HashMap::new();
         for (field, st_a) in self.fields {
@@ -339,6 +243,7 @@ impl<'a> DropOutcome<'a> {
             fields,
             has_fence: self.has_fence && other.has_fence,
             exits_early: self.exits_early && other.exits_early,
+            may_exit_loop,
         }
     }
 }
@@ -491,7 +396,7 @@ impl<'a> DropEnv<'a> {
         }
         let start = er.start.as_deref()?;
         let end = er.end.as_deref()?;
-        if !expr_is_proven_zero(start) {
+        if !expr_is_proven_zero(start, self) {
             return None;
         }
         self.expr_is_field_len(end)

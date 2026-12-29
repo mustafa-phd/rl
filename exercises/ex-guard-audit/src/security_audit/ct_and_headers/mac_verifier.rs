@@ -7,11 +7,13 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, collect_pat_idents,
     has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
 };
-use ex_ast_core::shared::{attrs_have_test_fn_attr, strip_raw_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, ident_in_raw, strip_raw_ident, unwrap_expr_parens_groups,
+};
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Signature, Stmt, TraitItem};
 
-use super::scan_helpers::block_is_pure_stub;
+use super::scan_helpers::{block_has_early_exit, block_is_pure_stub, expr_has_early_exit};
 use crate::security_audit::SecurityAuditFinding;
 
 const MAC_VERIFIER_PREFIXES: &[&str] = &[
@@ -31,11 +33,35 @@ const SAFE_CT_CALLS: &[&str] = &[
     "verify_tag",
 ];
 
+const BENIGN_CT_ADAPTERS: &[&str] = &[
+    "into",
+    "unwrap_u8",
+    "is_ok",
+    "is_err",
+    "ok",
+    "err",
+    "map_err",
+    "as_ref",
+    "as_deref",
+];
+
+const LAZY_COMBINATORS: &[&str] = &[
+    "and_then",
+    "or_else",
+    "map",
+    "map_or",
+    "map_or_else",
+    "unwrap_or_else",
+    "ok_or_else",
+    "filter",
+];
+
 fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::Unary(eu) => expr_is_ct_cmp_result(&eu.expr, ct_calls, ct_locals),
         Expr::Reference(er) => expr_is_ct_cmp_result(&er.expr, ct_calls, ct_locals),
         Expr::Cast(ec) => expr_is_ct_cmp_result(&ec.expr, ct_calls, ct_locals),
+        Expr::Try(et) => expr_is_ct_cmp_result(&et.expr, ct_calls, ct_locals),
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
@@ -44,8 +70,7 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
             let direct = matches!(
                 unwrap_expr_parens_groups(&ec.func),
                 Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
-                    let name = strip_raw_ident(&s.ident);
-                    ct_calls.contains(&name.as_str())
+                    ident_in_raw(&s.ident, ct_calls)
                 })
             );
             direct
@@ -55,9 +80,9 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
                     .any(|a| expr_is_ct_cmp_result(a, ct_calls, ct_locals))
         }
         Expr::MethodCall(mc) => {
-            let m = strip_raw_ident(&mc.method);
-            ct_calls.contains(&m.as_str())
-                || (matches!(m.as_str(), "into" | "unwrap_u8" | "is_ok")
+            ident_in_raw(&mc.method, ct_calls)
+                || ((ident_in_raw(&mc.method, BENIGN_CT_ADAPTERS)
+                    || ident_in_raw(&mc.method, LAZY_COMBINATORS))
                     && expr_is_ct_cmp_result(&mc.receiver, ct_calls, ct_locals))
         }
         Expr::Binary(eb)
@@ -99,7 +124,7 @@ impl<'ast> Visit<'ast> for CtCallFinder<'_> {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| self.ct_calls.contains(&strip_raw_ident(&s.ident).as_str()))
+                .is_some_and(|s| ident_in_raw(&s.ident, self.ct_calls))
         {
             self.found = true;
             return;
@@ -111,10 +136,7 @@ impl<'ast> Visit<'ast> for CtCallFinder<'_> {
         if self.found {
             return;
         }
-        if self
-            .ct_calls
-            .contains(&strip_raw_ident(&mc.method).as_str())
-        {
+        if ident_in_raw(&mc.method, self.ct_calls) {
             self.found = true;
             return;
         }
@@ -122,70 +144,31 @@ impl<'ast> Visit<'ast> for CtCallFinder<'_> {
     }
 }
 
-fn expr_contains_ct_call(expr: &Expr, ct_calls: &[&str]) -> bool {
-    let mut finder = CtCallFinder {
-        ct_calls,
-        found: false,
-    };
-    finder.visit_expr(expr);
-    finder.found
-}
-
-fn block_contains_ct_call(block: &Block, ct_calls: &[&str]) -> bool {
-    let mut finder = CtCallFinder {
-        ct_calls,
-        found: false,
-    };
-    finder.visit_block(block);
-    finder.found
-}
-
-fn stmt_contains_ct_call(stmt: &Stmt, ct_calls: &[&str]) -> bool {
-    let mut finder = CtCallFinder {
-        ct_calls,
-        found: false,
-    };
-    finder.visit_stmt(stmt);
-    finder.found
-}
-
-fn expr_has_early_exit(expr: &Expr, in_loop: bool) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Return(_) => true,
-        Expr::Break(_) | Expr::Continue(_) => !in_loop,
-        Expr::Closure(_) => false,
-        Expr::Block(eb) => block_has_early_exit(&eb.block, in_loop),
-        Expr::Unsafe(eu) => block_has_early_exit(&eu.block, in_loop),
-        Expr::If(ei) => {
-            block_has_early_exit(&ei.then_branch, in_loop)
-                || ei
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_early_exit(e, in_loop))
+impl<'a> CtCallFinder<'a> {
+    fn new(ct_calls: &'a [&'a str]) -> Self {
+        Self {
+            ct_calls,
+            found: false,
         }
-        Expr::Match(em) => em
-            .arms
-            .iter()
-            .any(|arm| expr_has_early_exit(&arm.body, in_loop)),
-        Expr::Loop(el) => block_has_early_exit(&el.body, true),
-        Expr::While(ew) => block_has_early_exit(&ew.body, true),
-        Expr::ForLoop(ef) => block_has_early_exit(&ef.body, true),
-        _ => false,
     }
 }
 
-fn block_has_early_exit(block: &Block, in_loop: bool) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(e, _) => expr_has_early_exit(e, in_loop),
-        Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
-            expr_has_early_exit(&init.expr, in_loop)
-                || init
-                    .diverge
-                    .as_ref()
-                    .is_some_and(|(_, d)| expr_has_early_exit(d, in_loop))
-        }),
-        _ => false,
-    })
+fn expr_contains_ct_call(expr: &Expr, ct_calls: &[&str]) -> bool {
+    let mut f = CtCallFinder::new(ct_calls);
+    f.visit_expr(expr);
+    f.found
+}
+
+fn block_contains_ct_call(block: &Block, ct_calls: &[&str]) -> bool {
+    let mut f = CtCallFinder::new(ct_calls);
+    f.visit_block(block);
+    f.found
+}
+
+fn stmt_contains_ct_call(stmt: &Stmt, ct_calls: &[&str]) -> bool {
+    let mut f = CtCallFinder::new(ct_calls);
+    f.visit_stmt(stmt);
+    f.found
 }
 
 fn expr_is_ct_early_exit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
@@ -214,8 +197,30 @@ fn expr_is_ct_early_exit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
                     .iter()
                     .any(|arm| expr_is_ct_early_exit(&arm.body, ct_calls, ct_locals))
         }
-        Expr::Block(eb) => block_is_ct_early_exit(&eb.block, ct_calls, ct_locals),
-        Expr::Unsafe(eu) => block_is_ct_early_exit(&eu.block, ct_calls, ct_locals),
+        Expr::Try(et) => {
+            expr_is_ct_cmp_result(&et.expr, ct_calls, ct_locals)
+                || expr_is_ct_early_exit(&et.expr, ct_calls, ct_locals)
+        }
+        Expr::Call(ec) => ec
+            .args
+            .iter()
+            .any(|a| expr_is_ct_early_exit(a, ct_calls, ct_locals)),
+        Expr::MethodCall(mc) => {
+            expr_is_ct_early_exit(&mc.receiver, ct_calls, ct_locals)
+                || mc
+                    .args
+                    .iter()
+                    .any(|a| expr_is_ct_early_exit(a, ct_calls, ct_locals))
+        }
+        Expr::Assign(syn::ExprAssign { right: e, .. })
+        | Expr::Unary(syn::ExprUnary { expr: e, .. })
+        | Expr::Reference(syn::ExprReference { expr: e, .. })
+        | Expr::Cast(syn::ExprCast { expr: e, .. }) => {
+            expr_is_ct_early_exit(e, ct_calls, ct_locals)
+        }
+        Expr::Block(syn::ExprBlock { block, .. }) | Expr::Unsafe(syn::ExprUnsafe { block, .. }) => {
+            block_is_ct_early_exit(block, ct_calls, ct_locals)
+        }
         _ => false,
     }
 }
@@ -228,10 +233,18 @@ fn block_is_ct_early_exit(block: &Block, ct_calls: &[&str], ct_locals: &HashSet<
 }
 
 fn stmt_is_ct_early_exit(stmt: &Stmt, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
-    let Stmt::Expr(expr, _) = stmt else {
-        return false;
-    };
-    expr_is_ct_early_exit(expr, ct_calls, ct_locals)
+    match stmt {
+        Stmt::Expr(expr, _) => expr_is_ct_early_exit(expr, ct_calls, ct_locals),
+        Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
+            expr_is_ct_early_exit(&init.expr, ct_calls, ct_locals)
+                || init.diverge.as_ref().is_some_and(|(_, div)| {
+                    (expr_is_ct_cmp_result(&init.expr, ct_calls, ct_locals)
+                        && expr_has_early_exit(div, false))
+                        || expr_is_ct_early_exit(div, ct_calls, ct_locals)
+                })
+        }),
+        _ => false,
+    }
 }
 
 struct CtShortCircuitVisitor<'a> {
@@ -378,6 +391,23 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         visit::visit_expr_match(self, em);
     }
 
+    fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+        if self.found {
+            return;
+        }
+        if ident_in_raw(&mc.method, LAZY_COMBINATORS)
+            && expr_is_ct_cmp_result(&mc.receiver, self.ct_calls, &self.ct_locals)
+            && mc
+                .args
+                .iter()
+                .any(|arg| expr_contains_ct_call(arg, self.ct_calls))
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_method_call(self, mc);
+    }
+
     fn visit_expr_closure(&mut self, ec: &'ast syn::ExprClosure) {
         if self.found {
             return;
@@ -393,20 +423,6 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         self.visit_expr(&ec.body);
         self.ct_locals = saved_locals;
     }
-}
-
-fn block_has_ct_short_circuit(
-    block: &Block,
-    ct_calls: &[&str],
-    outer_locals: &HashSet<String>,
-) -> bool {
-    let mut visitor = CtShortCircuitVisitor {
-        ct_calls,
-        ct_locals: outer_locals.clone(),
-        found: false,
-    };
-    visitor.visit_block(block);
-    visitor.found
 }
 
 fn is_mac_verifier_fn_name(name: &str) -> bool {
@@ -489,18 +505,26 @@ fn check_mac_verifier_fn(
             item_name: name,
             detail,
         });
-    } else if block_has_ct_short_circuit(block, &unshadowed_ct_calls, &HashSet::new()) {
-        let line = sig.ident.span().start().line;
-        let detail = format!(
-            "mac-verifier-ct lint: `{name}` combines two constant-time equality checks with short-circuiting `&&`/`||`; combine `subtle::Choice` values with bitwise `&`/`|` (e.g. `constant_time_eq_choice(a, b) & constant_time_eq_choice(c, d)`)"
-        );
-        findings.push(SecurityAuditFinding {
-            audit: "mac_verifier_ct",
-            kind: "mac_verifier_short_circuit_ct",
-            line,
-            item_name: name,
-            detail,
-        });
+    } else {
+        let mut ct_visitor = CtShortCircuitVisitor {
+            ct_calls: &unshadowed_ct_calls,
+            ct_locals: HashSet::new(),
+            found: false,
+        };
+        ct_visitor.visit_block(block);
+        if ct_visitor.found {
+            let line = sig.ident.span().start().line;
+            let detail = format!(
+                "mac-verifier-ct lint: `{name}` short-circuits two constant-time equality checks via `&&`/`||`, `?`, `let-else`, or lazy combinators (`and_then`/`or_else`/`map`); combine `subtle::Choice` values with bitwise `&`/`|` (e.g. `constant_time_eq_choice(a, b) & constant_time_eq_choice(c, d)`)"
+            );
+            findings.push(SecurityAuditFinding {
+                audit: "mac_verifier_ct",
+                kind: "mac_verifier_short_circuit_ct",
+                line,
+                item_name: name,
+                detail,
+            });
+        }
     }
 }
 

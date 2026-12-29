@@ -13,7 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use syn::Type;
 
-use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, ModArena, ModId, own_local_items};
+use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, own_local_items};
+pub use self::scope::{ModArena, ModId};
 use super::{
     ident_eq_raw, strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups,
     with_stripped_ident,

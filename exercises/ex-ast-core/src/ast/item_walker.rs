@@ -69,9 +69,12 @@ pub struct ItemWalkContext<'a> {
 /// يجتاز جميع العناصر في [`ParsedSource`] عبر [`crate::index::ExpandedFileIndex`]
 /// (توسيع `Item::Macro` و`include!` و`#[path = "..."] mod` وكتل التعابير مرة واحدة)
 /// وتمرير خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) إلى `visitor` دون نسخ `syn::File`.
-pub fn walk_expanded_items<F>(parsed: &ParsedSource, options: ItemWalkOptions, visitor: &mut F)
-where
-    F: FnMut(&Item, &ItemWalkContext<'_>),
+pub fn walk_expanded_items<'a, F>(
+    parsed: &'a ParsedSource,
+    options: ItemWalkOptions,
+    visitor: &mut F,
+) where
+    F: FnMut(&'a Item, &ItemWalkContext<'a>),
 {
     parsed.expanded_index(options.skip_cfg_test).visit(
         parsed,

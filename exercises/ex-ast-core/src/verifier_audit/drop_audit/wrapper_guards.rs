@@ -3,9 +3,7 @@
 use syn::{Expr, Stmt};
 
 use super::{DropBinding, DropEnv};
-use crate::ast::ident_matches_with_aliases;
 use crate::ast::symbol_resolver::path_matches_canonical_in_file;
-use crate::shared::strip_raw_ident;
 use crate::verifier_audit::unwrap_expr;
 
 pub(super) const ATOMIC_PREFIXES: &[&[&str]] = &[
@@ -19,6 +17,51 @@ pub(super) const ATOMIC_PREFIXES: &[&[&str]] = &[
 pub(super) const PTR_PREFIXES: &[&[&str]] = &[&[], &["ptr"], &["core", "ptr"], &["std", "ptr"]];
 
 const MEM_PREFIXES: &[&[&str]] = &[&[], &["mem"], &["core", "mem"], &["std", "mem"]];
+
+const MANUALLY_DROP_PREFIXES: &[&[&str]] = &[
+    &["ManuallyDrop"],
+    &["mem", "ManuallyDrop"],
+    &["core", "mem", "ManuallyDrop"],
+    &["std", "mem", "ManuallyDrop"],
+];
+
+const MAYBE_UNINIT_PREFIXES: &[&[&str]] = &[
+    &["MaybeUninit"],
+    &["mem", "MaybeUninit"],
+    &["core", "mem", "MaybeUninit"],
+    &["std", "mem", "MaybeUninit"],
+];
+
+const BOX_PREFIXES: &[&[&str]] = &[
+    &["Box"],
+    &["boxed", "Box"],
+    &["alloc", "boxed", "Box"],
+    &["std", "boxed", "Box"],
+];
+
+const ARC_PREFIXES: &[&[&str]] = &[
+    &["Arc"],
+    &["sync", "Arc"],
+    &["alloc", "sync", "Arc"],
+    &["std", "sync", "Arc"],
+];
+
+const RC_PREFIXES: &[&[&str]] = &[
+    &["Rc"],
+    &["rc", "Rc"],
+    &["alloc", "rc", "Rc"],
+    &["std", "rc", "Rc"],
+];
+
+const WEAK_PREFIXES: &[&[&str]] = &[
+    &["Weak"],
+    &["sync", "Weak"],
+    &["alloc", "sync", "Weak"],
+    &["std", "sync", "Weak"],
+    &["rc", "Weak"],
+    &["alloc", "rc", "Weak"],
+    &["std", "rc", "Weak"],
+];
 
 const ZEROIZING_NEW_PREFIXES: &[&[&str]] = &[&["Zeroizing"], &["zeroize", "Zeroizing"]];
 
@@ -64,21 +107,14 @@ impl<'a> DropEnv<'a> {
     }
 
     pub(super) fn is_drop_suppressing_call(&self, ep: &syn::ExprPath) -> bool {
-        if self.path_matches(&ep.path, "forget") {
-            return true;
-        }
-        let segs: Vec<&syn::PathSegment> = ep.path.segments.iter().collect();
-        if segs.len() >= 2 {
-            let last = strip_raw_ident(&segs[segs.len() - 1].ident);
-            let prev = &segs[segs.len() - 2].ident;
-            if last == "new" && ident_matches_with_aliases(prev, "ManuallyDrop", self.aliases) {
-                return true;
-            }
-            if last == "leak" && ident_matches_with_aliases(prev, "Box", self.aliases) {
-                return true;
-            }
-        }
-        false
+        self.path_matches_canonical(ep, MEM_PREFIXES, "forget")
+            || self.path_matches_canonical(ep, MANUALLY_DROP_PREFIXES, "new")
+            || self.path_matches_canonical(ep, MAYBE_UNINIT_PREFIXES, "new")
+            || self.path_matches_canonical(ep, BOX_PREFIXES, "leak")
+            || self.path_matches_canonical(ep, BOX_PREFIXES, "into_raw")
+            || self.path_matches_canonical(ep, ARC_PREFIXES, "into_raw")
+            || self.path_matches_canonical(ep, RC_PREFIXES, "into_raw")
+            || self.path_matches_canonical(ep, WEAK_PREFIXES, "into_raw")
     }
 
     pub(super) fn zeroizing_take_move_only_field(&self, ec: &syn::ExprCall) -> Option<&'a str> {

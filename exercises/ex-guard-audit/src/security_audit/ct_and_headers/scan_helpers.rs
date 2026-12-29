@@ -275,3 +275,43 @@ pub(super) fn pat_discards_value(pat: &Pat) -> bool {
         _ => false,
     }
 }
+
+pub(super) fn expr_has_early_exit(expr: &Expr, in_loop: bool) -> bool {
+    match ex_ast_core::shared::unwrap_expr_parens_groups(expr) {
+        Expr::Return(_) => true,
+        Expr::Break(_) | Expr::Continue(_) => !in_loop,
+        Expr::Closure(_) => false,
+        Expr::Block(syn::ExprBlock { block, .. }) | Expr::Unsafe(syn::ExprUnsafe { block, .. }) => {
+            block_has_early_exit(block, in_loop)
+        }
+        Expr::If(ei) => {
+            block_has_early_exit(&ei.then_branch, in_loop)
+                || ei
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_has_early_exit(e, in_loop))
+        }
+        Expr::Match(em) => em
+            .arms
+            .iter()
+            .any(|arm| expr_has_early_exit(&arm.body, in_loop)),
+        Expr::Loop(syn::ExprLoop { body, .. })
+        | Expr::While(syn::ExprWhile { body, .. })
+        | Expr::ForLoop(syn::ExprForLoop { body, .. }) => block_has_early_exit(body, true),
+        _ => false,
+    }
+}
+
+pub(super) fn block_has_early_exit(block: &Block, in_loop: bool) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Expr(e, _) => expr_has_early_exit(e, in_loop),
+        Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
+            expr_has_early_exit(&init.expr, in_loop)
+                || init
+                    .diverge
+                    .as_ref()
+                    .is_some_and(|(_, d)| expr_has_early_exit(d, in_loop))
+        }),
+        _ => false,
+    })
+}

@@ -2,10 +2,14 @@
 
 use syn::{Block, Expr, FnArg, Member, Stmt};
 
-use super::branches::{analyze_for_loop, analyze_if, analyze_match, expr_is_proven_zero};
+use super::branches::{
+    analyze_for_loop, analyze_if, analyze_match, block_unconditionally_advances_index,
+    expr_is_proven_zero,
+};
 use super::wrapper_guards::{ATOMIC_PREFIXES, PTR_PREFIXES};
 use super::{DropBinding, DropEnv, DropOutcome, VolatileTargetGranularity};
 use crate::ast::ident_matches_with_aliases;
+use crate::ast::symbol_resolver::file_shadows_value_or_type;
 use crate::shared::strip_raw_ident;
 use crate::verifier_audit::{expr_root_ident, unwrap_expr};
 
@@ -152,7 +156,7 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
                         }
                     } else if let Some(field) = env.expr_is_field_len(&init.expr) {
                         env.bind_pat_to_len(&local.pat, field);
-                    } else if expr_is_proven_zero(&init.expr) {
+                    } else if expr_is_proven_zero(&init.expr, env) {
                         env.bindings.bind_pat(&local.pat, DropBinding::ZeroInit);
                     }
                     if let Some((_, div)) = &init.diverge {
@@ -175,8 +179,29 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
 
 pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     match unwrap_expr(expr) {
-        Expr::Return(_) => DropOutcome {
+        Expr::Return(er) => {
+            if let Some(e) = &er.expr {
+                env.scan_expr_for_leaks(e);
+            }
+            DropOutcome {
+                exits_early: true,
+                may_exit_loop: true,
+                ..DropOutcome::default()
+            }
+        }
+        Expr::Break(eb) => {
+            if let Some(e) = &eb.expr {
+                env.scan_expr_for_leaks(e);
+            }
+            DropOutcome {
+                exits_early: true,
+                may_exit_loop: true,
+                ..DropOutcome::default()
+            }
+        }
+        Expr::Continue(_) => DropOutcome {
             exits_early: true,
+            may_exit_loop: true,
             ..DropOutcome::default()
         },
         Expr::Block(eb) => env.in_scope(|sub| analyze_block(&eb.block, sub)),
@@ -188,10 +213,14 @@ pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcom
             let Some((idx_name, field)) = env.while_cond_full_field(&ew.cond) else {
                 return DropOutcome::default();
             };
+            let advances_idx = block_unconditionally_advances_index(&ew.body, &idx_name);
             let body_out = env.in_scope(|sub| {
                 sub.bindings.bind(idx_name, DropBinding::LoopIndex(field));
                 analyze_block(&ew.body, sub)
             });
+            if body_out.may_exit_loop || body_out.exits_early || !advances_idx {
+                return DropOutcome::default();
+            }
             let mut out = DropOutcome::default();
             out.set_state(field, body_out.state(field));
             out
@@ -229,7 +258,9 @@ fn analyze_self_zeroize_method<'a>(method_name: &str, env: &mut DropEnv<'a>) -> 
                 sub.bindings.bind("self".to_owned(), DropBinding::SelfAlias);
                 analyze_block(block, sub)
             })
-        } else if env.helpers.derive_zeroize_types.contains(env.struct_name) {
+        } else if env.helpers.derive_zeroize_types.contains(env.struct_name)
+            && !file_shadows_value_or_type(env.file, "Zeroize")
+        {
             let mut out = DropOutcome::default();
             for f in env.info.unwrapped_owned_fields() {
                 out.mark_scrubbed(f);
@@ -292,6 +323,56 @@ fn analyze_free_zeroize_call<'a>(
     out
 }
 
+fn analyze_field_zeroize_method<'a>(
+    method_name: &str,
+    field: &'a str,
+    env: &mut DropEnv<'a>,
+) -> DropOutcome<'a> {
+    let zeroize_shadowed = method_name == "zeroize"
+        && (file_shadows_value_or_type(env.file, "Zeroize") || env.shadows.contains("Zeroize"));
+    let has_local_trait = env
+        .helpers
+        .local_zeroize_trait_methods
+        .contains(method_name);
+    let local_impls = env.helpers.local_field_zeroize_impls.get(method_name);
+
+    if !zeroize_shadowed && !has_local_trait && local_impls.is_none() {
+        let mut out = DropOutcome::default();
+        out.mark_scrubbed(field);
+        return out;
+    }
+
+    let Some(blocks) = local_impls else {
+        return DropOutcome::default();
+    };
+    if blocks.is_empty() || env.active_helpers.len() >= MAX_HELPER_RECURSION_DEPTH {
+        return DropOutcome::default();
+    }
+    let key = format!("field::{method_name}");
+    if env.active_helpers.iter().any(|k| k == &key) {
+        return DropOutcome::default();
+    }
+    env.active_helpers.push(key);
+    let mut combined: Option<DropOutcome<'a>> = None;
+    for &block in blocks {
+        let block_out = env.in_scope(|sub| {
+            sub.bindings
+                .bind("self".to_owned(), DropBinding::Field(field));
+            analyze_block(block, sub)
+        });
+        combined = Some(match combined {
+            None => block_out,
+            Some(prev) => prev.intersect(block_out),
+        });
+    }
+    env.active_helpers.pop();
+    let mut out = DropOutcome::default();
+    if let Some(res) = combined {
+        out.set_state(field, res.state(field));
+    }
+    out
+}
+
 fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     let mut out = analyze_expr(&mc.receiver, env);
     for arg in &mc.args {
@@ -305,13 +386,13 @@ fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> D
         && (m.starts_with("zeroize_") || m.starts_with("volatile_zeroize_")))
     {
         if let Some(field) = env.expr_secret_field(&mc.receiver) {
-            out.mark_scrubbed(field);
+            out = out.seq(analyze_field_zeroize_method(&m, field, env));
         } else if env.expr_is_self(&mc.receiver) {
             out = out.seq(analyze_self_zeroize_method(&m, env));
         }
     } else if m == "write_volatile"
         && mc.args.len() == 1
-        && expr_is_proven_zero(&mc.args[0])
+        && expr_is_proven_zero(&mc.args[0], env)
         && let Some((field, gran)) = env.expr_volatile_target(&mc.receiver)
         && gran != VolatileTargetGranularity::FixedElement
     {
@@ -371,7 +452,7 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
     }
     if env.path_matches_canonical(ep, PTR_PREFIXES, "write_volatile")
         && ec.args.len() == 2
-        && expr_is_proven_zero(&ec.args[1])
+        && expr_is_proven_zero(&ec.args[1], env)
         && let Some((field, gran)) = env.expr_volatile_target(&ec.args[0])
         && gran != VolatileTargetGranularity::FixedElement
     {
