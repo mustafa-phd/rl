@@ -114,6 +114,7 @@ from verifier.markdown_checks import (
     verify_w3c_traceparent_spec_guard,
     verify_walkthrough_identifier_parity,
 )
+from verifier.markdown_checks.details_spacing import verify_details_spacing
 from verifier.rust_audit import close_snapshot_audit_worker
 from verifier.security_checks import (
     verify_concurrency_limit_per_route_guardrail,
@@ -167,6 +168,7 @@ def _run_common_markdown_checks(
     verify_deny_toml_blocks(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_markdown_bold_delimiters(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_heading_table_spacing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+    verify_details_spacing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_gfm_table_columns(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_level09_wave37_parity_and_glosses(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_stale_ttl_store_paths(md_file, text, repo_root, errors, rel_posix=rel_md_posix)

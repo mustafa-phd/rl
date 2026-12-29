@@ -17,7 +17,10 @@ use std::sync::Mutex;
 
 use secret_primitives::CtDigest32;
 use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
-use ttl_store::{BoundedTtlStore, Clock, MonotonicWatermark, OverflowPolicy, TtlEntryRef};
+use ttl_store::{
+    BoundedTtlStore, Clock, ClockError, FutureDeadline, MonotonicWatermark, OverflowPolicy,
+    TtlEntryRef,
+};
 use zeroize::ZeroizeOnDrop;
 
 pub use self::config::{
@@ -126,7 +129,10 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let effective_now = guard.watermark.observe(now_unix);
+        let effective_now = guard.watermark.effective_now(now_unix);
+        let deadline = FutureDeadline::after(effective_now, self.config.inflight_ttl_secs().max(1))
+            .ok_or(ClockError::ClockOverflow)?;
+        guard.watermark.observe(effective_now);
         guard.completed.prune_expired(effective_now);
 
         if let Some(existing) = guard.completed.get_live(&blinded_key, effective_now) {
@@ -136,9 +142,6 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             return Err(IdempotencyError::PayloadMismatch);
         }
 
-        let deadline = guard
-            .watermark
-            .try_expires_at_unix(self.config.inflight_ttl_secs())?;
         match guard.inflight.entry_live_ref(&blinded_key, effective_now) {
             TtlEntryRef::Occupied(occ) => {
                 if occ.get().request_fingerprint == request_fingerprint {

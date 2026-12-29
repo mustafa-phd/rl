@@ -134,14 +134,14 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
     {
-        let (watermark, expires_at_unix) = self.watermark.observe_with_ttl(raw_now_unix, ttl_secs);
-        if expires_at_unix <= watermark {
-            return Err(ReplayError::ExpiredDeadline);
-        }
+        let (watermark, deadline) = self
+            .watermark
+            .try_observe_with_ttl(raw_now_unix, ttl_secs)
+            .map_err(|_| ReplayError::ExpiredDeadline)?;
         match self.store.entry_live_ref(key, watermark) {
             TtlEntryRef::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntryRef::Vacant(vacant) => vacant
-                .insert((), expires_at_unix)
+                .insert_deadline((), deadline)
                 .map(|_| watermark)
                 .map_err(|_| ReplayError::CapacityExceeded),
         }
@@ -161,10 +161,11 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
     {
-        let watermark = self.watermark.observe(raw_now_unix);
-        if expires_at_unix <= watermark {
+        let candidate = self.watermark.effective_now(raw_now_unix);
+        if expires_at_unix <= candidate {
             return Err(ReplayError::ExpiredDeadline);
         }
+        let watermark = self.watermark.observe(candidate);
         match self.store.entry_live_ref(key, watermark) {
             TtlEntryRef::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntryRef::Vacant(vacant) => vacant
@@ -192,5 +193,37 @@ where
                 .map(|_| ())
                 .map_err(|_| ReplayError::CapacityExceeded),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overflow_and_expired_deadlines_do_not_poison_replay_watermark_or_live_entries() {
+        let mut store: MonotonicReplayStore<String> = MonotonicReplayStore::new(4);
+        assert_eq!(store.check_and_record_with_ttl("live", 1_000, 60), Ok(1_000));
+        assert_eq!(store.watermark(), Some(1_000));
+
+        assert_eq!(
+            store.check_and_record_with_ttl("overflow", u64::MAX, 60),
+            Err(ReplayError::ExpiredDeadline)
+        );
+        assert_eq!(store.watermark(), Some(1_000));
+        assert_eq!(store.len(), 1);
+
+        assert_eq!(
+            store.check_and_record_until("expired", u64::MAX, u64::MAX),
+            Err(ReplayError::ExpiredDeadline)
+        );
+        assert_eq!(store.watermark(), Some(1_000));
+        assert_eq!(store.len(), 1);
+
+        // The live entry must still block replay at a valid timestamp.
+        assert_eq!(
+            store.check_and_record_with_ttl("live", 1_010, 60),
+            Err(ReplayError::Replayed)
+        );
     }
 }

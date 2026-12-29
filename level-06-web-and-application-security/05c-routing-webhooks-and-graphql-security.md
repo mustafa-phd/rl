@@ -168,9 +168,9 @@ assert_eq!(
 );
 assert!(build_reset_link("x&host=evil.com").is_none());
 assert_eq!(safe_redirect_path("/dashboard"), Some("/dashboard"));
-assert!(safe_redirect_path("/%5cevil.com").is_none());
-assert!(safe_redirect_path("/%0a/evil.com").is_none());
-assert!(safe_redirect_path("/%0d%0aSet-Cookie:a=b").is_none());
+for bad in ["/%5cevil.com", "/%0a/evil.com", "/%0d%0aSet-Cookie:a=b", "/dashboard evil"] {
+    assert!(safe_redirect_path(bad).is_none());
+}
 ```
 بناء رابط الاستعادة من ثابت `CANONICAL_BASE_URL` يقطع حقن ترويسة `Host` من جذوره مهما أرسل المهاجم. وتفكّ `safe_redirect_path` الترميز النِّسبي تكراريًا حتى أربع طبقات بشرط `is_ascii_hexdigit()` وفحص `is_whitespace()` و`is_control()` ورفض أي `%` متبقٍ، فتغلق المسافات المرمَّزة ومحارف التحكم وحقن محرفَي إرجاع السطر (`CRLF`) والهروب التالف مثل `/%+a` و`/%2`. بذلك يبقى المستخدم داخل نطاق التطبيق الأصلي.
 ### خطأ قريب (`Near-Miss`): فحص `Open Redirect` سطحي يتجاهل `%5c`
@@ -525,22 +525,30 @@ assert_eq!(
 > **الخطأ:** تمرير `expected_sig` من المستدعي إلى مدقّق الـ `Webhook`، أو عدّ `{` الخام في `GraphQL` دون تخطي السلاسل وتعليقات `#`، أو تمرير `is_admin: bool` خام إلى محلّل الحقل.
 > **التصحيح:** احسب `HMAC-SHA256` داخليًا من السرّ المخزَّن، استخدم ماسح `GraphQL` واعيًا بالسلاسل والتعليقات يرفض عمق 31، ومرّر `&ActorContext` المختوم.
 ## توقّع النتيجة
-ما نتيجة فحص الروابط التالية عبر `is_safe_layer` (التي ترفض `\` و`//` وأحرف التحكم كالجدولة `\t` والمسافات الخفية)؟
+ما نتيجة فحص الروابط التالية عبر `is_safe_layer` (التي ترفض `\` و`//` وأحرف التحكم كالجدولة `\t` وجميع المسافات البيضاء بما فيها المسافة الخام ` ` مطابقًا القسمين 0 و1)؟
 ```rust
 fn is_safe_layer(path: &str) -> bool {
-    let bad_second = |ch: char| ch == '/' || ch == '\\' || ch.is_control() || ch.is_whitespace();
     path.starts_with('/')
         && !path.starts_with("//")
-        && !path.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
-        && !path.chars().nth(1).is_some_and(bad_second)
+        && !path
+            .chars()
+            .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
 }
-for path in ["/dashboard", "//evil.com", "/\tevil.com", "/\\evil.com"] {
+for path in [
+    "/dashboard",
+    "/dashboard evil",
+    "//evil.com",
+    "/\tevil.com",
+    "/\\evil.com",
+] {
     println!("{path:?} => {}", is_safe_layer(path));
 }
 ```
+
 <details><summary>تحقق من توقعك</summary>
 
-يقبل `"/dashboard"` فقط (`true`) ويرفض `//evil.com` و`/\tevil.com` و`/\evil.com` (`false`)؛ وتجد دالة `safe_relative_redirect` التكرارية الكاملة ذات الجولات الأربع في الملحق.
+يقبل `"/dashboard"` فقط (`true`) ويرفض `"/dashboard evil"` و`//evil.com` و`/\tevil.com` و`/\evil.com` (`false`)؛ وتجد دالة `safe_relative_redirect` التكرارية الكاملة ذات الجولات الأربع في الملحق.
+
 </details>
 
 ## تحدي
@@ -569,11 +577,12 @@ assert_eq!(check_graphql_limits(31, 1, 3, 10), Err(GraphqlLimitError::DepthExcee
 assert_eq!(check_graphql_limits(2, 11, 3, 10), Err(GraphqlLimitError::AliasesExceeded));
 ```
 فحص كل قيد على حدة عبر خطأ نوعي محدد يسهّل التشخيص في سجلات المراقبة مع منع تجاوز أي من الحدّين.
+
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (`safe_relative_redirect`، `WebhookVerifier`، و`check_graphql_budget`)
 ### 1. حارس إعادة التوجيه التكراري (`safe_relative_redirect`) حتى 4 طبقات
-تكرّر `safe_relative_redirect` فكّ الترميز حتى 4 جولات وتتحقق من أمان كل طبقة وترفض أي `%` متبقٍ بعد الجولة الرابعة كما في [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs):
+تكرّر `safe_relative_redirect` فكّ الترميز حتى 4 جولات وتتحقق في كل طبقة من رفض `\` وأحرف التحكم وجميع المسافات البيضاء (`c.is_whitespace()`) وأي `%` متبقٍ بعد الجولة الرابعة كما في القسمين 0 و1 و[`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs):
 ```rust
 fn safe_relative_redirect(
     next_path: &str, decode_once: fn(&str) -> Option<(String, bool)>,
@@ -581,8 +590,9 @@ fn safe_relative_redirect(
     let safe_layer = |path: &str| {
         path.starts_with('/')
             && !path.starts_with("//")
-            && !path.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
-            && !path.chars().nth(1).is_some_and(|c| matches!(c, '/' | '\\') || c.is_whitespace())
+            && !path
+                .chars()
+                .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
     };
     if !safe_layer(next_path) {
         return None;
@@ -625,12 +635,13 @@ fn decode_percent_once(input: &str) -> Option<(String, bool)> {
     Some((String::from_utf8(out).ok()?, changed))
 }
 assert_eq!(safe_relative_redirect("/dashboard", decode_percent_once), Some("/dashboard"));
+assert_eq!(safe_relative_redirect("/dashboard evil", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/\\evil.com", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%255cevil.com", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%+a", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 ```
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` ويرفض تلقائيًا (`Fail-Closed`) أي `%` متبقٍ بعد الجولة الرابعة، كما أن اشتراط `is_ascii_hexdigit()` يغلق قبول `+` في `/%+a` و`/%+9` مطابقًا [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` ويرفض المسافات الخام مثل `/dashboard evil` وأي `%` متبقٍ بعد الجولة الرابعة، كما أن اشتراط `is_ascii_hexdigit()` يغلق قبول `+` في `/%+a` و`/%+9` مطابقًا [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة الرتيب
 
 يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق الـ `nonce` داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
@@ -638,7 +649,6 @@ assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 **لماذا لا يكفي مخزن مدة البقاء (`TTL`) الخام لمنع إعادة تشغيل الـ `Webhooks`؟** لأنه إذا تقدّمت ساعة الخادم وقُلّمت الـ `nonces` المنتهية، ثم حدث **تراجع في ساعة النظام (`NTP Clock Rollback`)** إلى داخل نافذة الحداثة السابقة، فسيقبل المخزن الخام إعادة الطلب نفسه وكأنه جديد!
 
 أما ربط المخزن بعلامة مائية رتيبة (`MonotonicWatermark`) داخل `MonotonicReplayStore` فيجعل فحص الحداثة والتقليم يعتمدان دائمًا على أعلى طابع زمني مرصود، فيُرفض الطلب المُعاد بـ `StaleTimestamp` حتى بعد تراجع الساعة:
-
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
@@ -657,13 +667,11 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
     assert_eq!(verifier.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::StaleTimestamp));
 }
 ```
-
 يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي وإعادة التشغيل بعد تراجع `NTP`، بينما يمنع تأطير الطول تصادم حدود `nonce` مع جسم الطلب وتمنع `subtle::ConstantTimeEq` تسريب التوقيت.
 
 ### 3. ماسح `GraphQL` الإنتاجي (`check_graphql_budget`) وبنية `graphql-guard-primitives`
 
 يتخطى [`check_graphql_budget`](../examples/level-06-web-security/src/protocol/graphql.rs) السلاسل النصية وتعليقات `#`، ويرفض استعلام عمق 31 عند `max_depth = 3` وتكديس الأسماء المستعارة واستكشاف المخطط:
-
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{GraphQlGuardPolicy, check_graphql_budget};
@@ -681,17 +689,12 @@ fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
     }
 }
 ```
-
 يُثبت هذا الاختبار رفض عمق 31 وتكديس الأسماء المستعارة واستبطان المخطط قبل تنفيذ أي محلّل حقل؛ ولمراجعة كشف دورات المقاطع (`A -> B -> A`) بمكدس صريح وبنية الحزمة المشتركة `graphql-guard-primitives`:
-
 - **الواجهة والسياسة والمكدّس:** يصدّر [`lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`is_blocked_introspection_field`)، وتحدّد [`policy.rs`](../examples/graphql-guard-primitives/src/policy.rs) سقوف `GraphQlGuardPolicy`، وتمنع [`stack.rs`](../examples/graphql-guard-primitives/src/stack.rs) (`HybridStack`) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) فيضان المكدس ودورات المقاطع.
 - **تحليل المستند (`document/`):** تنسّق [`document/mod.rs`](../examples/graphql-guard-primitives/src/document/mod.rs) (`validate_graphql_document`) التقطيع في [`document/lexer.rs`](../examples/graphql-guard-primitives/src/document/lexer.rs) والتحليل في [`document/parser.rs`](../examples/graphql-guard-primitives/src/document/parser.rs) و[`document/parser_args.rs`](../examples/graphql-guard-primitives/src/document/parser_args.rs).
 - **الساحة والشجرة والتفويض:** تخزّن [`document/arena.rs`](../examples/graphql-guard-primitives/src/document/arena.rs) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) العقد وتقيّمها [`document/eval.rs`](../examples/graphql-guard-primitives/src/document/eval.rs) (`evaluate_document`)، وتُعرّف [`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) الاسم المستعار `AuthIssuer` فوق `SessionAuthIssuer` لإصدار `ActorContext`.
-
 ---
-
 - ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط، وافحص طبقات فكّ الترميز لصدّ `/%5cevil.com` و`/%255cevil.com` و`/%09evil.com`.
 - احسب توقيع `Webhook` (`HMAC-SHA256`) **داخليًا من السرّ المخزَّن** على الحمولة المؤطّرة بالطول `(timestamp, nonce, raw_body)` دون قبول التوقيع المتوقَّع من المستدعي.
 - حصّن **`GraphQL`** بماسح واعٍ بالسلاسل والتعليقات يرفض استعلام عمق 31، وكشف دورات المقاطع بمكدس صريح، والتكلفة الضربية، وتفويض كل حقل عبر `ActorContext`.
-
 **المصادر:** [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html)، [WHATWG URL Standard](https://url.spec.whatwg.org/)، [PortSwigger Server-Side Parameter Pollution](https://portswigger.net/web-security/api-testing/server-side-parameter-pollution)، [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ (`Cache`, `Race` & `Idempotency`)](05b-cache-poisoning-and-race-conditions.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md) | **الدليل:** [دليل المستوى](./README.md)

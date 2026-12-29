@@ -63,7 +63,6 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
-
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SOI_PREFIX: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 
@@ -591,6 +590,7 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع `Some("https://example.com")` ثم `None` ثم `None`. لأن `javascript:alert(1)` لا يحوي `<` أو `>` أو `"` فلا يغيّره ترميز كيانات `HTML`؛ فقط قائمة بيضاء صريحة للبروتوكولات تمنع `XSS` في `href` و`src`.
+
 </details>
 
 ## تحدي
@@ -657,6 +657,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 ```
 
 راجع التنفيذ الموحد الكامل لرفع الصور الآمن في [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
+
 </details>
 
 ## ملحق: التحصين المتقدّم للتحليل ومعالجة الوسائط (Advanced Parsing Appendix)

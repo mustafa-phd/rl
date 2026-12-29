@@ -19,12 +19,10 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, extract::Path, http::{HeaderMap, StatusCode}, routing::get};
-
 const INVOICES: &[(u64, u64, &str)] = &[
     (101, 1, "invoice #101 | tenant=1 | amount=$48,500 | IBAN=DE89-3704-0044"),
     (202, 2, "invoice #202 | tenant=2 | amount=$1,200 | IBAN=DE11-9900-1122"),
 ];
-
 async fn get_invoice(Path(id): Path<u64>, headers: HeaderMap) -> Result<&'static str, StatusCode> {
     let session = headers.get("x-session").and_then(|v| v.to_str().ok());
     if !matches!(session, Some("sess-tenant-1" | "sess-tenant-2")) {
@@ -489,6 +487,7 @@ println!(
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`true false false false false`**؛ تقسيم المسار على `/` و`\` مع فحص البادئة `.` يمنع تسريب `.git/HEAD` و`.env`، وفحص اللواحق المحظورة يمنع تسريب `db-backup.tar.gz` — مع تذكّر أن الدفاع الأساسي هو عدم وضع هذه الملفات في مجلد النشر العام أصلًا.
+
 </details>
 
 ## تحدي
@@ -527,6 +526,7 @@ println!("PageLimit verified");
 ```
 
 إخفاء الحقل وتقليص الحدّ الأعلى داخل `try_new` يمنعان تمرير طلب غير مقيّد إلى قاعدة البيانات، وتجد مُجرّد `strip_jpeg_app1_segments` الكامل في القسم 3 من **الملحق** أدناه.
+
 </details>
 
 ## ملحق: التحصين المتقدّم لعزل المستأجرين وحماية البيانات (Production Hardening Appendix)

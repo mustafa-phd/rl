@@ -3,8 +3,10 @@
 use crate::key_domains::{LoginAccountRateLimitDomain, LoginIpRateLimitDomain};
 use thiserror::Error;
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::rate_limit::{LockoutPolicy, LockoutWindowState, SplitLockoutStore};
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::rate_limit::{
+    LockoutPolicy, LockoutWindowState, RateLimitError as TtlRateLimitError, SplitLockoutStore,
+};
+use ttl_store::{AtomicMonotonicWatermark, FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::ZeroizeOnDrop;
 
 #[allow(unused_imports)]
@@ -31,6 +33,8 @@ pub enum RateLimitError {
     IpRateLimited { unlock_at: u64 },
     #[error("OS CSPRNG unavailable while initializing login rate limiter")]
     RngUnavailable,
+    #[error("clock timestamp or deadline overflowed u64::MAX")]
+    ClockOverflow,
 }
 
 /// محدِّد محاولات الدخول ثنائي الطبقة (IP/Subnet منفصل عن الحسابات) مع نافذة قفل زمني
@@ -50,6 +54,7 @@ pub enum RateLimitError {
 #[derive(Debug)]
 pub struct LoginRateLimiter {
     account_policy: LockoutPolicy,
+    watermark: AtomicMonotonicWatermark,
     records: KeyedTtlStore<LoginAccountRateLimitDomain, LockoutWindowState>,
     ip_records: SplitLockoutStore<LoginIpRateLimitDomain>,
 }
@@ -121,15 +126,40 @@ impl LoginRateLimiter {
             .map_err(|_| RateLimitError::RngUnavailable)?;
         Ok(Self {
             account_policy,
+            watermark: AtomicMonotonicWatermark::new(),
             records,
             ip_records,
         })
     }
 
+    fn map_ttl_rate_limit_error(err: TtlRateLimitError) -> RateLimitError {
+        match err {
+            TtlRateLimitError::ClockOverflow => RateLimitError::ClockOverflow,
+            TtlRateLimitError::LimitExceeded { retry_after_unix } => {
+                RateLimitError::IpRateLimited {
+                    unlock_at: retry_after_unix,
+                }
+            }
+            _ => RateLimitError::RngUnavailable,
+        }
+    }
+
+    fn validate_policy_deadlines(
+        effective_now: u64,
+        policy: LockoutPolicy,
+    ) -> Result<(), RateLimitError> {
+        FutureDeadline::after(effective_now, policy.window_secs())
+            .ok_or(RateLimitError::ClockOverflow)?;
+        FutureDeadline::after(effective_now, policy.lockout_secs())
+            .ok_or(RateLimitError::ClockOverflow)?;
+        Ok(())
+    }
+
     /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP بزمن `O(k log n)`.
     pub fn prune_expired(&mut self, now_unix: u64) {
-        self.records.prune_expired(now_unix);
-        self.ip_records.prune_expired(now_unix);
+        let effective_now = self.watermark.observe(now_unix);
+        self.records.prune_expired(effective_now);
+        self.ip_records.prune_expired(effective_now);
     }
 
     /// يعيد عدد مفاتيح الحسابات المتتبَّعة حاليًا.
@@ -158,18 +188,22 @@ impl LoginRateLimiter {
         account_presence: AccountPresence,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
-        if let Some(unlock_at) = self.ip_records.active_lockout(client_ip, now_unix) {
+        let effective_now = self.watermark.effective_now(now_unix);
+        Self::validate_policy_deadlines(effective_now, self.ip_records.policy())?;
+        Self::validate_policy_deadlines(effective_now, self.account_policy)?;
+
+        if let Some(unlock_at) = self.ip_records.active_lockout(client_ip, effective_now) {
             return Err(RateLimitError::IpRateLimited { unlock_at });
         }
         if account_presence == AccountPresence::Existing
             && let Some(acct_state) = self.records.get(account)
         {
-            if let Some(unlock_at) = acct_state.active_lockout(now_unix) {
+            if let Some(unlock_at) = acct_state.active_lockout(effective_now) {
                 return Err(RateLimitError::AccountLocked { unlock_at });
             }
             return Ok(());
         }
-        if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+        if let Some(unlock_at) = self.saturated_unlock_at(effective_now)? {
             return Err(RateLimitError::AccountLocked { unlock_at });
         }
         Ok(())
@@ -191,15 +225,23 @@ impl LoginRateLimiter {
         account_presence: AccountPresence,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
-        let ip_locked = self.ip_records.record_failure(client_ip, now_unix);
+        let effective_now = self.watermark.effective_now(now_unix);
+        Self::validate_policy_deadlines(effective_now, self.ip_records.policy())?;
+        Self::validate_policy_deadlines(effective_now, self.account_policy)?;
+        let effective_now = self.watermark.observe(effective_now);
+
+        let ip_locked = self
+            .ip_records
+            .record_failure(client_ip, effective_now)
+            .map_err(Self::map_ttl_rate_limit_error)?;
 
         let acct_locked = match account_presence {
-            AccountPresence::Existing => match self.record_failure(account, now_unix) {
+            AccountPresence::Existing => match self.record_failure(account, effective_now) {
                 Ok(()) => None,
                 Err(RateLimitError::AccountLocked { unlock_at }) => Some(unlock_at),
                 Err(e) => return Err(e),
             },
-            AccountPresence::NonExistent => self.saturated_unlock_at(now_unix),
+            AccountPresence::NonExistent => self.saturated_unlock_at(effective_now)?,
         };
 
         if let Some(unlock_at) = ip_locked {
@@ -217,26 +259,36 @@ impl LoginRateLimiter {
         self.records.remove(account);
     }
 
-    fn saturated_unlock_at(&self, now_unix: u64) -> Option<u64> {
+    fn saturated_unlock_at(&self, now_unix: u64) -> Result<Option<u64>, RateLimitError> {
+        let effective_now = self.watermark.effective_now(now_unix);
         if self.records.len() < self.records.max_entries() {
-            return None;
+            return Ok(None);
         }
         match self.records.earliest_live_expiry() {
-            Some(earliest) if earliest <= now_unix => None,
-            Some(earliest) => Some(earliest),
-            None => Some(now_unix.saturating_add(self.account_policy.lockout_secs())),
+            Some(earliest) if earliest <= effective_now => Ok(None),
+            Some(earliest) => Ok(Some(earliest)),
+            None => {
+                let unlock_at =
+                    FutureDeadline::after(effective_now, self.account_policy.lockout_secs())
+                        .ok_or(RateLimitError::ClockOverflow)?
+                        .as_unix();
+                Ok(Some(unlock_at))
+            }
         }
     }
 
     /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
     pub fn check_allowed(&self, key: &str, now_unix: u64) -> Result<(), RateLimitError> {
+        let effective_now = self.watermark.effective_now(now_unix);
+        Self::validate_policy_deadlines(effective_now, self.account_policy)?;
+
         if let Some(state) = self.records.get(key) {
-            if let Some(unlock_at) = state.active_lockout(now_unix) {
+            if let Some(unlock_at) = state.active_lockout(effective_now) {
                 return Err(RateLimitError::AccountLocked { unlock_at });
             }
             return Ok(());
         }
-        if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+        if let Some(unlock_at) = self.saturated_unlock_at(effective_now)? {
             return Err(RateLimitError::AccountLocked { unlock_at });
         }
         Ok(())
@@ -244,32 +296,52 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), RateLimitError> {
+        let effective_now = self.watermark.effective_now(now_unix);
+        Self::validate_policy_deadlines(effective_now, self.account_policy)?;
+        let effective_now = self.watermark.observe(effective_now);
+
         let blinded = self.records.blinder().blind(key);
         let locked = match self.records.entry(&blinded) {
             TtlEntry::Occupied(mut occ) => {
-                let locked = occ.get_mut().record_failure(now_unix, self.account_policy);
-                let new_exp = occ.get().expires_at(self.account_policy);
+                let locked = occ
+                    .get_mut()
+                    .record_failure(effective_now, self.account_policy)
+                    .map_err(|_| RateLimitError::ClockOverflow)?;
+                let new_exp = occ
+                    .get()
+                    .expires_at(self.account_policy)
+                    .map_err(|_| RateLimitError::ClockOverflow)?;
                 occ.update_expiry(Some(new_exp));
                 locked
             }
             TtlEntry::Vacant(vac) => {
-                let mut state = LockoutWindowState::new(now_unix);
-                let locked = state.record_failure(now_unix, self.account_policy);
-                let exp = state.expires_at(self.account_policy);
+                let mut state = LockoutWindowState::new(effective_now);
+                let locked = state
+                    .record_failure(effective_now, self.account_policy)
+                    .map_err(|_| RateLimitError::ClockOverflow)?;
+                let exp = state
+                    .expires_at(self.account_policy)
+                    .map_err(|_| RateLimitError::ClockOverflow)?;
                 let retry_state = state.clone();
                 if vac.insert(state, exp).is_err() {
-                    self.prune_expired(now_unix);
-                    if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+                    self.prune_expired(effective_now);
+                    if let Some(unlock_at) = self.saturated_unlock_at(effective_now)? {
                         return Err(RateLimitError::AccountLocked { unlock_at });
                     }
                     if self
                         .records
-                        .insert(&blinded, retry_state, exp, now_unix)
+                        .insert(&blinded, retry_state, exp, effective_now)
                         .is_err()
                     {
-                        let unlock_at = self.saturated_unlock_at(now_unix).unwrap_or_else(|| {
-                            now_unix.saturating_add(self.account_policy.lockout_secs())
-                        });
+                        let unlock_at = match self.saturated_unlock_at(effective_now)? {
+                            Some(unlock_at) => unlock_at,
+                            None => FutureDeadline::after(
+                                effective_now,
+                                self.account_policy.lockout_secs(),
+                            )
+                            .ok_or(RateLimitError::ClockOverflow)?
+                            .as_unix(),
+                        };
                         return Err(RateLimitError::AccountLocked { unlock_at });
                     }
                 }

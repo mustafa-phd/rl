@@ -127,14 +127,17 @@ impl NatTable {
         {
             return Err(IpLinkError::DisallowedCgnatSource { ip: tuple.src_ip });
         }
-        let now = self.clock.observe(now_secs);
+        let (now, deadline) = self
+            .clock
+            .try_observe_with_ttl(now_secs, self.idle_ttl_secs)
+            .map_err(|_| IpLinkError::PortExhausted)?;
         self.evict_expired(now);
         let key = InternalEndpoint {
             ip: tuple.src_ip,
             port: tuple.src_port,
             proto: tuple.proto,
         };
-        let expires_at = now.saturating_add(self.idle_ttl_secs);
+        let expires_at = deadline.as_unix();
 
         let external_port = if let Some(binding) = self.by_internal.get_mut(&key) {
             if binding.expires_at == expires_at {
@@ -257,5 +260,31 @@ mod tests {
         }
         assert_eq!(nat.by_internal.len(), 1);
         assert!(nat.expiry_heap.len() <= 4);
+    }
+
+    #[test]
+    fn nat_table_fails_closed_on_clock_overflow_without_poisoning_clock() {
+        let mut nat = NatTable::new(
+            Ipv4Addr::new(198, 51, 100, 1),
+            NatMode::Pat,
+            10_000,
+            10_010,
+            60,
+        )
+        .expect("valid nat table");
+        let flow = FiveTuple {
+            src_ip: Ipv4Addr::new(10, 0, 0, 2),
+            src_port: 40_000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 443,
+            proto: TransportProto::Tcp,
+        };
+
+        let first = nat.translate_outbound(flow, 1_000).expect("first packet");
+        assert!(nat.translate_outbound(flow, u64::MAX).is_err());
+        let next = nat
+            .translate_outbound(flow, 1_010)
+            .expect("valid timestamp still works");
+        assert_eq!(next.src_port, first.src_port);
     }
 }

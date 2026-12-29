@@ -359,6 +359,7 @@ println!("{:?} {:?} {:?}", results.0, results.1, results.2);
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`Allow Deny Deny`**؛ عند انقطاع قاعدة البيانات (`Err(PolicyDbError::Timeout)`) يغلق النظام الباب (`Deny` — **Fail-Closed**) بدل السماح بالمرور أو الانهيار بـ `unwrap()`.
+
 </details>
 
 ## تحدي

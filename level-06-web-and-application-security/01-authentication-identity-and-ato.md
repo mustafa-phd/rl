@@ -23,7 +23,6 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::post};
 use std::sync::{Arc, Mutex};
-
 async fn rotate_signing_key(
     State(key_version): State<Arc<Mutex<u32>>>,
     headers: HeaderMap,
@@ -36,7 +35,6 @@ async fn rotate_signing_key(
     }
     Err(StatusCode::UNAUTHORIZED)
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new()
@@ -546,6 +544,7 @@ println!("naive={} strict={}", is_safe_naive(attacker), is_safe_strict(attacker,
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`naive=true strict=false`**؛ لأن `starts_with` يقبل مسارًا إضافيًا خبيثًا أو اجتياز مسار (`/callback/../open-redirect`) ما يسرّب رمز `OAuth` للمهاجم. المطابقة الحرفية التامة ضد قائمة مسجّلة مسبقًا إلزامية في `RFC 6749`.
+
 </details>
 
 ## تحدي
@@ -602,6 +601,7 @@ assert_eq!(brute.verify(b"482910"), Err(OtpGuardError::LockedOrConsumed));
 ```
 
 بفصل حالتي الاستهلاك (`consumed`) وبلوغ سقف الإخفاقات (`failed_attempts >= 3`) يضمن `OtpGuard` أن الرمز الصحيح لا يُعاد استخدامه أبدًا وأن المحاولة الرابعة تُرفض حتى لو حملت الرمز السليم.
+
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)

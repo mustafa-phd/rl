@@ -296,12 +296,18 @@ impl QuicConnection {
         challenge_token: [u8; 8],
         now_sec: u64,
     ) -> QuicPathMigration<PathChallenged> {
-        let now = self.path_challenge_clock.observe(now_sec);
-        self.pending_path_challenge = Some(PendingPathChallenge {
-            candidate_addr: new_peer_addr,
-            token: SecretKeyBytes::new(challenge_token),
-            expires_at: now.saturating_add(QUIC_PATH_CHALLENGE_TTL_SECS),
-        });
+        if let Ok((_now, deadline)) = self
+            .path_challenge_clock
+            .try_observe_with_ttl(now_sec, QUIC_PATH_CHALLENGE_TTL_SECS)
+        {
+            self.pending_path_challenge = Some(PendingPathChallenge {
+                candidate_addr: new_peer_addr,
+                token: SecretKeyBytes::new(challenge_token),
+                expires_at: deadline.as_unix(),
+            });
+        } else {
+            self.pending_path_challenge = None;
+        }
         QuicPathMigration {
             candidate_addr: new_peer_addr,
             challenge_token: SecretKeyBytes::new(challenge_token),
@@ -318,10 +324,10 @@ impl QuicConnection {
         response_token: [u8; 8],
         now_sec: u64,
     ) -> Result<QuicPathMigration<PathValidated>, TransportError> {
-        let now = self.path_challenge_clock.observe(now_sec);
         let Some(pending) = &self.pending_path_challenge else {
             return Err(TransportError::InvalidPathResponse);
         };
+        let now = self.path_challenge_clock.observe(now_sec);
         if now >= pending.expires_at {
             self.pending_path_challenge = None;
             return Err(TransportError::InvalidPathResponse);
@@ -348,10 +354,10 @@ impl QuicConnection {
         response_token: [u8; 8],
         now_sec: u64,
     ) -> Result<(), TransportError> {
-        let now = self.path_challenge_clock.observe(now_sec);
         let Some(pending) = &self.pending_path_challenge else {
             return Err(TransportError::InvalidPathResponse);
         };
+        let now = self.path_challenge_clock.observe(now_sec);
         if now >= pending.expires_at {
             self.pending_path_challenge = None;
             return Err(TransportError::InvalidPathResponse);
@@ -502,5 +508,26 @@ mod tests {
         quic.admit_zero_rtt_at(true, [0xC3; 16], 1_010, 10)
             .expect("admission succeeds after expiry");
         assert_eq!(quic.zero_rtt_nonce_count(), 1);
+    }
+
+    #[test]
+    fn path_challenge_fails_closed_on_clock_overflow_without_poisoning_clock() {
+        let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+        let cellular: SocketAddr = "198.51.100.44:60000".parse().unwrap();
+        let mut quic = QuicConnection::new([1; 8], client, [0x77; 32], true);
+
+        let overflow_mig = quic.initiate_path_challenge(cellular, [0xAA; 8], u64::MAX);
+        assert_eq!(
+            quic.complete_path_migration(overflow_mig, [1; 8], [0xAA; 8], u64::MAX)
+                .unwrap_err(),
+            TransportError::InvalidPathResponse
+        );
+
+        // Clock was not poisoned, so a subsequent valid challenge succeeds.
+        let valid_mig = quic.initiate_path_challenge(cellular, [0xBB; 8], 1_000);
+        let validated = quic
+            .complete_path_migration(valid_mig, [1; 8], [0xBB; 8], 1_005)
+            .expect("valid migration succeeds after rejected overflow");
+        assert_eq!(validated.validated_peer_addr(), cellular);
     }
 }

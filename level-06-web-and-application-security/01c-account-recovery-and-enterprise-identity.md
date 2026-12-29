@@ -462,6 +462,7 @@ println!(
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`missing: buggy=true strict=false | non_bool: buggy=true strict=false | ok: strict=true`**؛ لأن الفحص السلبي (`!= false`) يقبل غياب `email_verified` (`None`) وأي قيمة غير منطقية كأنها موثَّقة، ومع ربط الحساب بالبريد الإلكتروني يستولي المهاجم على حساب الضحية فورًا! الفحص الصارم `matches!(claim, Some(JsonValue::Bool(true)))` يفشل مغلقًا في كلتا الحالتين.
+
 </details>
 
 ## تحدي
