@@ -571,3 +571,27 @@ fn stored_api_key_digest_is_one_way_never_contains_raw_secret_and_verifies_ct() 
             .is_ok()
     );
 }
+
+#[test]
+fn revoked_expiring_key_tombstone_survives_prune_and_blocks_resurrection() {
+    let mut s = ApiKeyStore::try_new(ApiKeyPepper::new([0xD4; 32])).unwrap();
+    let k = issue_live(&mut s, "k-rev", "svc", &[0x11; 32], "r", Some(2_000)).unwrap();
+    let src = issue_live(&mut s, "k-src", "svc", &[0x22; 32], "r", Some(10_000)).unwrap();
+    s.revoke("k-rev").unwrap();
+    assert_eq!(s.prune_expired(5_000), 0);
+    assert_eq!(s.len(), 2);
+    let v = s.verify(k.expose_once(), "r", 5_000);
+    assert_eq!(v, Err(ApiKeyError::Revoked));
+    let (e, id, own, d, sc) = (
+        EnvPrefix::Live,
+        kid("k-rev"),
+        owner("a"),
+        [0x44; 32],
+        [scope("r")],
+    );
+    let re = s.issue_at(e, &id, &own, &d, &sc, Some(9_000), 5_000);
+    assert_eq!(re.unwrap_err(), ApiKeyError::DuplicateKeyId);
+    let rot = s.rotate_with_grace("k-src", "k-rev", &[0x66; 32], 5_000, 300, Some(9_000));
+    assert_eq!(rot.unwrap_err(), ApiKeyError::DuplicateKeyId);
+    assert!(s.verify(src.expose_once(), "r", 5_500).is_ok());
+}

@@ -7,7 +7,7 @@ use thiserror::Error;
 use token_primitives::InlineLabel;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::ZeroizeOnDrop;
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist) بصفر تخصيصات كومة (`Copy`).
@@ -105,25 +105,12 @@ enum SaturationState {
 struct RevocationState {
     store: BoundedTtlStore<BlindedKey<JwtRevocationDomain>, ()>,
     saturation: SaturationState,
-    watermark: MonotonicWatermark,
 }
 
 impl RevocationState {
     #[inline]
     fn is_saturated(&self) -> bool {
         !matches!(self.saturation, SaturationState::Normal)
-    }
-
-    #[inline]
-    fn observe_now(&mut self, raw_now_unix: u64) -> u64 {
-        self.watermark.observe(raw_now_unix)
-    }
-
-    #[inline]
-    fn effective_now(&self, raw_now_unix: u64) -> u64 {
-        self.watermark
-            .current()
-            .map_or(raw_now_unix, |prev| prev.max(raw_now_unix))
     }
 
     #[inline]
@@ -138,8 +125,7 @@ impl RevocationState {
     }
 
     #[inline]
-    fn clear_expired_temporary_saturation(&mut self, raw_now_unix: u64) {
-        let now_unix = self.observe_now(raw_now_unix);
+    fn clear_expired_temporary_saturation(&mut self, now_unix: u64) {
         if let SaturationState::TemporaryUntil(until) = self.saturation
             && now_unix >= until
         {
@@ -148,14 +134,9 @@ impl RevocationState {
     }
 
     #[inline]
-    fn prune_expired_and_clear_saturation(&mut self, raw_now_unix: u64) -> usize {
-        let now_unix = self.observe_now(raw_now_unix);
+    fn prune_expired_and_clear_saturation(&mut self, now_unix: u64) -> usize {
         let removed = self.store.prune_expired(now_unix);
-        if let SaturationState::TemporaryUntil(until) = self.saturation
-            && now_unix >= until
-        {
-            self.saturation = SaturationState::Normal;
-        }
+        self.clear_expired_temporary_saturation(now_unix);
         removed
     }
 }
@@ -206,7 +187,6 @@ impl RevocationList {
             state: RwLock::new(RevocationState {
                 store,
                 saturation: SaturationState::Normal,
-                watermark: MonotonicWatermark::new(),
             }),
             fast_state: AtomicU64::new(0),
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
@@ -226,7 +206,6 @@ impl RevocationList {
             state: RwLock::new(RevocationState {
                 store,
                 saturation: SaturationState::Normal,
-                watermark: MonotonicWatermark::new(),
             }),
             fast_state: AtomicU64::new(0),
             max_leeway_secs,
@@ -313,17 +292,11 @@ impl RevocationList {
         let blinded = self.blinder.blind(jti);
         let mut guard = self.write_state();
         if let Some(now_unix) = prune_now_unix {
-            let effective_now = guard.observe_now(now_unix);
-            if retain_until_unix <= effective_now {
-                guard.clear_expired_temporary_saturation(effective_now);
-                self.sync_fast_state(&guard);
-                return;
-            }
             if guard.store.len() >= guard.store.max_entries() && guard.store.get(&blinded).is_none()
             {
-                guard.prune_expired_and_clear_saturation(effective_now);
+                guard.prune_expired_and_clear_saturation(now_unix);
             } else {
-                guard.clear_expired_temporary_saturation(effective_now);
+                guard.clear_expired_temporary_saturation(now_unix);
             }
         }
         match guard.store.entry(blinded) {
@@ -371,8 +344,7 @@ impl RevocationList {
         }
         let blinded = self.blinder.blind(jti);
         let guard = self.read_state();
-        let effective_now = guard.effective_now(now_unix);
-        guard.is_saturated() || guard.store.get_live(&blinded, effective_now).is_some()
+        guard.is_saturated() || guard.store.get_live(&blinded, now_unix).is_some()
     }
 
     /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)

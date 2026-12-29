@@ -577,13 +577,15 @@ impl ApiKeyStore {
         Ok(issued)
     }
 
-    /// يُبطِل مفتاحًا فورًا عند الاشتباه بتسريبه.
+    /// يُبطِل مفتاحًا فورًا عند الاشتباه بتسريبه ويحوّله إلى شاهد قبر دائم (`update_expiry(None)`)
+    /// حتى لا يزيله `prune_expired` ولا يُعاد إصدار نفس `key_id`.
     pub fn revoke(&mut self, key_id: &str) -> Result<(), ApiKeyError> {
-        let rec = self
+        let mut occ = self
             .records
-            .get_mut(key_id)
+            .occupied_entry(key_id)
             .ok_or(ApiKeyError::UnknownKeyId)?;
-        rec.status = ApiKeyStatus::Revoked;
+        occ.get_mut().status = ApiKeyStatus::Revoked;
+        occ.update_expiry(None);
         Ok(())
     }
 }
