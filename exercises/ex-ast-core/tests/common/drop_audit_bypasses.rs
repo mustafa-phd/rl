@@ -7,6 +7,8 @@ pub fn run() {
     drop_audit_accepts_honest_option_secret_scrubbing();
     drop_audit_rejects_ordered_state_machine_bypasses();
     drop_audit_accepts_ordered_volatile_and_full_loop_controls();
+    drop_audit_rejects_partial_slices_and_block_local_zeroize_stubs();
+    drop_audit_accepts_full_range_slice_and_valid_block_use();
 }
 
 fn drop_audit_rejects_guarded_match_arms_and_non_option_wildcard_bypasses() {
@@ -260,6 +262,227 @@ fn drop_audit_accepts_ordered_volatile_and_full_loop_controls() {
             impl Drop for GoodManualZod {
                 fn drop(&mut self) {
                     self.raw_key.zeroize();
+                }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in valid_cases {
+        let parsed = ParsedSource::parse(src).expect("parse valid");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings.is_empty(),
+            "drop_audit must accept ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+fn drop_audit_rejects_partial_slices_and_block_local_zeroize_stubs() {
+    let bypasses = [
+        (
+            "single-element index self.key[0].zeroize()",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    self.key[0].zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "zero-length slice self.key[0..0].zeroize()",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    self.key[0..0].zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "partial slice free call zeroize(&mut self.key[0..1])",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    zeroize(&mut self.key[0..1]);
+                }
+            }
+            "#,
+        ),
+        (
+            "partial slice for loop for b in &mut self.key[0..1]",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    for b in &mut self.key[0..1] {
+                        unsafe { core::ptr::write_volatile(b, 0); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local no-op fn zeroize before call",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    fn zeroize(_: &mut [u8]) {}
+                    zeroize(&mut self.key);
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local no-op fn zeroize declared after call",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    zeroize(&mut self.key);
+                    fn zeroize(_: &mut [u8]) {}
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local trait Zeroize no-op stub",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    trait Zeroize { fn zeroize(&mut self) {} }
+                    impl Zeroize for [u8; 32] {}
+                    self.key.zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local custom trait with no-op .zeroize() method",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    trait FakeScrub { fn zeroize(&mut self); }
+                    impl FakeScrub for [u8; 32] {
+                        fn zeroize(&mut self) {}
+                    }
+                    self.key.zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local use alias shadowing zeroize",
+            r#"
+            mod fake { pub fn nop(_: &mut [u8]) {} }
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    use fake::nop as zeroize;
+                    zeroize(&mut self.key);
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local mod std shadowing write_volatile",
+            r#"
+            pub struct SecretKey { key: [u8; 32] }
+            impl Drop for SecretKey {
+                fn drop(&mut self) {
+                    mod std {
+                        pub mod ptr { pub unsafe fn write_volatile<T>(_: *mut T, _: T) {} }
+                    }
+                    for b in &mut self.key {
+                        unsafe { std::ptr::write_volatile(b, 0); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse bypass");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::MissingSecretDropScrubbing),
+            "drop_audit must reject ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+fn drop_audit_accepts_full_range_slice_and_valid_block_use() {
+    let valid_cases = [
+        (
+            "full range slice self.key[..].zeroize()",
+            r#"
+            pub struct GoodSlice { key: [u8; 32] }
+            impl Drop for GoodSlice {
+                fn drop(&mut self) {
+                    self.key[..].zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "as_mut_slice().zeroize()",
+            r#"
+            pub struct GoodMutSlice { key: Vec<u8> }
+            impl Drop for GoodMutSlice {
+                fn drop(&mut self) {
+                    self.key.as_mut_slice().zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local canonical use zeroize::Zeroize",
+            r#"
+            pub struct GoodBlockUse { key: [u8; 32] }
+            impl Drop for GoodBlockUse {
+                fn drop(&mut self) {
+                    use zeroize::Zeroize;
+                    self.key.zeroize();
+                }
+            }
+            "#,
+        ),
+        (
+            "block-local helper fn that genuinely scrubs full slice",
+            r#"
+            pub struct GoodBlockHelper { key: [u8; 32] }
+            impl Drop for GoodBlockHelper {
+                fn drop(&mut self) {
+                    fn zeroize_buf(buf: &mut [u8]) {
+                        buf.zeroize();
+                    }
+                    zeroize_buf(&mut self.key[..]);
+                }
+            }
+            "#,
+        ),
+        (
+            "loop-indexed write_volatile with compiler_fence",
+            r#"
+            pub struct GoodLoopVolatile { key: [u8; 32] }
+            impl Drop for GoodLoopVolatile {
+                fn drop(&mut self) {
+                    for i in 0..self.key.len() {
+                        unsafe { core::ptr::write_volatile(&mut self.key[i], 0); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
                 }
             }
             "#,

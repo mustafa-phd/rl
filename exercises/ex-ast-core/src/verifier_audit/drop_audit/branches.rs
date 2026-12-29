@@ -4,7 +4,7 @@ use syn::Block;
 
 use super::*;
 
-pub(super) fn analyze_if<'a>(eif: &syn::ExprIf, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
+pub(super) fn analyze_if<'a>(eif: &'a syn::ExprIf, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     // دعم `if let Some(x) = &mut self.secret { x.zeroize(); }` لحقول `Option<Secret>`.
     if let Expr::Let(el) = unwrap_expr(&eif.cond)
         && let Some(field) = env.expr_secret_field(&el.expr)
@@ -47,7 +47,7 @@ fn collect_or_subpats<'p>(pat: &'p Pat, out: &mut Vec<&'p Pat>) {
     }
 }
 
-pub(super) fn analyze_match<'a>(em: &syn::ExprMatch, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
+pub(super) fn analyze_match<'a>(em: &'a syn::ExprMatch, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     if em.arms.is_empty() {
         return DropOutcome::default();
     }
@@ -146,7 +146,7 @@ fn pat_is_option_none(pat: &Pat, allow_wild: bool) -> bool {
 }
 
 pub(super) fn analyze_for_loop<'a>(
-    ef: &syn::ExprForLoop,
+    ef: &'a syn::ExprForLoop,
     env: &mut DropEnv<'a>,
 ) -> DropOutcome<'a> {
     let direct_field = env.expr_secret_field(&ef.expr);

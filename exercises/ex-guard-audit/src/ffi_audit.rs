@@ -8,11 +8,12 @@ mod outbound;
 mod resolver;
 mod shadows;
 mod type_layout;
-mod unwind;
+pub(crate) mod unwind;
 
 use std::sync::Arc;
 
-use context::{FileFfiContext, LocalTypeInfo, ModId};
+pub(crate) use context::FileFfiContext;
+use context::{LocalTypeInfo, ModId};
 use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,

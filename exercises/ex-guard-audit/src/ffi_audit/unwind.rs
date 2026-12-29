@@ -447,3 +447,85 @@ fn is_infallible_expr(
 pub(super) fn stmt_adds_any_shadow(s: &Stmt) -> bool {
     matches!(s, Stmt::Local(_) | Stmt::Item(_))
 }
+
+fn block_has_reachable_catch_unwind(
+    block: &syn::Block,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+    parent_sh: UnwindShadow,
+    local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+) -> bool {
+    use ex_ast_core::ast::ReachableEvent;
+    use ex_ast_core::ast::walker::WalkAction;
+
+    let mut sh = parent_sh;
+    local_shadows.in_scope(|ls| {
+        for stmt in &block.stmts {
+            stmt_shadow_update(stmt, &mut sh);
+            if let Stmt::Item(item) = stmt {
+                ls.push_item_shadows(item);
+            }
+        }
+        ex_ast_core::ast::walk_reachable_block(block, 0, |ev, _| match ev {
+            ReachableEvent::Stmt(s) => {
+                stmt_shadow_update(s, &mut sh);
+                if let Stmt::Local(l) = s {
+                    sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&l.pat, "catch_unwind");
+                    ls.push_pat(&l.pat);
+                }
+                WalkAction::Continue
+            }
+            ReachableEvent::Expr(Expr::Block(b))
+                if b.block.stmts.iter().any(stmt_adds_any_shadow) =>
+            {
+                if block_has_reachable_catch_unwind(&b.block, ctx, mod_path, sh, ls) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            ReachableEvent::Expr(Expr::Call(ec))
+                if is_genuine_catch_unwind(ec, ctx, mod_path, sh)
+                    && catch_unwind_wraps_closure(&ec.args[0], ctx, ls.as_slice()) =>
+            {
+                WalkAction::Break
+            }
+            _ => WalkAction::Continue,
+        })
+    })
+}
+
+/// يتحقق من أن جسم الدالة محروس بالكامل ضد الفك (`block_is_unwind_safe`)
+/// ويحتوي فعلًا على استدعاء `catch_unwind` حقيقي وقابل للوصول يغلّف إغلاقًا.
+pub(crate) fn block_is_guarded_by_catch_unwind(
+    sig: &syn::Signature,
+    block: &syn::Block,
+    ctx: &FileFfiContext<'_>,
+    mod_path: &[String],
+) -> bool {
+    let param_sh = UnwindShadow {
+        catch_unwind: sig.inputs.iter().any(|a| {
+            matches!(
+                a,
+                syn::FnArg::Typed(p) if ex_ast_core::ast::pat_binds_ident(&p.pat, "catch_unwind")
+            )
+        }),
+        ..UnwindShadow::default()
+    };
+    let mut local_shadows = ex_ast_core::ast::symbol_resolver::LexicalShadowScope::new();
+    local_shadows.push_sig_params(sig);
+    let mut type_env = LocalTypeEnv::from_sig(sig, ctx, mod_path);
+    if !block_is_unwind_safe(
+        block,
+        ctx,
+        mod_path,
+        param_sh,
+        &mut local_shadows,
+        &mut type_env,
+    ) {
+        return false;
+    }
+    let mut reach_shadows = ex_ast_core::ast::symbol_resolver::LexicalShadowScope::new();
+    reach_shadows.push_sig_params(sig);
+    block_has_reachable_catch_unwind(block, ctx, mod_path, param_sh, &mut reach_shadows)
+}
