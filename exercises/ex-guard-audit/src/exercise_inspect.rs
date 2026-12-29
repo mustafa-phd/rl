@@ -139,15 +139,18 @@ fn collect_recursive(
     for item in items {
         match item {
             Item::Fn(f) => {
-                let name = ex_ast_core::shared::ident_to_owned(&f.sig.ident);
-                let is_test = f
-                    .attrs
-                    .iter()
-                    .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
-                if !is_test && is_ct_equality_helper_name(&name) {
-                    ct_eq_defs.push((name.clone(), f.sig.ident.span().start().line));
-                }
-                free_fns.insert(name);
+                ex_ast_core::shared::with_raw_ident(&f.sig.ident, |name| {
+                    let is_test = f
+                        .attrs
+                        .iter()
+                        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
+                    if !is_test && is_ct_equality_helper_name(name) {
+                        ct_eq_defs.push((name.to_owned(), f.sig.ident.span().start().line));
+                    }
+                    if !free_fns.contains(name) {
+                        free_fns.insert(name.to_owned());
+                    }
+                });
                 collect_block_items_and_strings(
                     &f.block,
                     raw_src,
@@ -196,24 +199,21 @@ fn collect_recursive(
                     .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
-                        let mname = ex_ast_core::shared::ident_to_owned(&m.sig.ident);
-                        let is_test = m
-                            .attrs
-                            .iter()
-                            .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
-                        if !is_test && is_ct_equality_helper_name(&mname) {
-                            ct_eq_defs.push((mname.clone(), m.sig.ident.span().start().line));
-                        }
-                        if let Some(target) = target_opt {
-                            impl_methods.insert((
-                                ex_ast_core::shared::ident_to_owned(target),
-                                mname.clone(),
-                            ));
-                        }
-                        if let Some(tname) = trait_opt {
-                            trait_methods
-                                .insert((ex_ast_core::shared::ident_to_owned(tname), mname));
-                        }
+                        ex_ast_core::shared::with_raw_ident(&m.sig.ident, |mname| {
+                            let is_test = m.attrs.iter().any(|a| {
+                                a.path().segments.last().is_some_and(|s| s.ident == "test")
+                            });
+                            if !is_test && is_ct_equality_helper_name(mname) {
+                                ct_eq_defs
+                                    .push((mname.to_owned(), m.sig.ident.span().start().line));
+                            }
+                            if let Some(target) = target_opt {
+                                impl_methods.insert((ident_to_owned(target), mname.to_owned()));
+                            }
+                            if let Some(tname) = trait_opt {
+                                trait_methods.insert((ident_to_owned(tname), mname.to_owned()));
+                            }
+                        });
                         collect_block_items_and_strings(
                             &m.block,
                             raw_src,

@@ -31,30 +31,25 @@ impl<'a> EarlyReturnState<'a> {
     }
 
     pub(super) fn after_prefix(
-        self,
+        mut self,
         prefix_fields: &HashMap<&'a str, FieldScrubState>,
         prefix_has_fence: bool,
     ) -> Self {
-        let mut combined = prefix_fields.clone();
-        if self.has_fence {
-            for st in combined.values_mut() {
-                if *st == FieldScrubState::PendingVolatileZero {
-                    *st = FieldScrubState::Scrubbed;
-                }
-            }
-        }
-        for (field, st) in self.fields {
-            if st != FieldScrubState::Unscrubbed {
-                combined
+        for (&field, &st) in prefix_fields {
+            let promoted = if self.has_fence && st == FieldScrubState::PendingVolatileZero {
+                FieldScrubState::Scrubbed
+            } else {
+                st
+            };
+            if promoted != FieldScrubState::Unscrubbed {
+                self.fields
                     .entry(field)
-                    .and_modify(|cur| *cur = (*cur).max(st))
-                    .or_insert(st);
+                    .and_modify(|cur| *cur = (*cur).max(promoted))
+                    .or_insert(promoted);
             }
         }
-        Self {
-            fields: combined,
-            has_fence: prefix_has_fence || self.has_fence,
-        }
+        self.has_fence |= prefix_has_fence;
+        self
     }
 }
 
@@ -124,7 +119,7 @@ impl<'a> DropOutcome<'a> {
 
     pub(super) fn record_return_exit(&mut self) {
         let ret_state = EarlyReturnState {
-            fields: self.fields.clone(),
+            fields: std::mem::take(&mut self.fields),
             has_fence: self.has_fence,
         };
         self.early_return = merge_early_returns(self.early_return.take(), Some(ret_state));

@@ -235,7 +235,7 @@ fn test_mac_verifier_ct_rule() {
     for rel in [
         "examples/secret-primitives/src/hmac_framing.rs",
         "examples/level-10-nostd/src/frame.rs",
-        "examples/level-06-web-security/tests/lesson_snippets/axum_and_core_parity.rs",
+        "examples/level-06-web-security/tests/lesson_snippets/webhooks_graphql_and_infra.rs",
     ] {
         let src = std::fs::read_to_string(repo_root.join(rel)).expect(rel);
         let parsed = ParsedSource::parse(&src).expect(rel);

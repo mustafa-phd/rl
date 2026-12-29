@@ -67,6 +67,39 @@ class GuardStackHygieneTests(unittest.TestCase):
             self.assertTrue(any("bad_scope_usage.rs:2:" in e and "enter_scope" in e for e in errors), errors)
             self.assertFalse(any("src/ast/scope.rs" in e and e.startswith("exercises/ex-ast-core/src/ast/scope.rs") for e in errors), errors)
 
+    def test_rejects_nonexistent_repo_relative_paths_in_guard_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            existing = root / "examples" / "demo" / "src" / "lib.rs"
+            existing.parent.mkdir(parents=True, exist_ok=True)
+            existing.write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            test_file = root / "exercises" / "ex-guard-audit" / "tests" / "path_check.rs"
+            test_file.parent.mkdir(parents=True, exist_ok=True)
+            test_file.write_text(
+                'const OK_PATH: &str = "examples/demo/src/lib.rs";\n'
+                'const MISSING_RS: &str = "examples/demo/src/missing.rs";\n'
+                'const MISSING_MD: &str = "level-06-web-security/99-ghost.md";\n'
+                'const MISSING_TOML: &str = "capstones/ghost/Cargo.toml";\n',
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_guard_stack_hygiene(root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(
+                any("path_check.rs:2:" in e and "examples/demo/src/missing.rs" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("path_check.rs:3:" in e and "level-06-web-security/99-ghost.md" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("path_check.rs:4:" in e and "capstones/ghost/Cargo.toml" in e for e in errors),
+                errors,
+            )
+
     def test_allows_clean_raii_scope_and_topic_tests_in_real_repo(self) -> None:
         errors: list[str] = []
         verify_guard_stack_hygiene(_REPO_ROOT, errors)
