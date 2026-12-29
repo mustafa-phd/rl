@@ -529,7 +529,7 @@ fn assert_raft_broadcast_append_entries_alloc_budget() {
     let appended_idx = ALLOC.assert_exact_allocs(
         "replicating shared suffix to 4 peers (single Arc<[LogEntry]>)",
         AllocDelta::new(1, 0),
-        || node.append_client_command(Arc::clone(&shared_cmd), &clock, &mut net),
+        || node.append_client_command(Arc::clone(&shared_cmd), &clock, &mut net, &mut trace),
     );
     assert_eq!(appended_idx, Some(last_idx + 1));
     assert_eq!(net.sent.len(), 4);

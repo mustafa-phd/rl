@@ -196,7 +196,12 @@ impl SimCluster {
     pub fn submit_command(&mut self, command: impl Into<Arc<str>>) -> Option<(NodeId, usize)> {
         let leader_id = self.current_leader()?;
         let node = self.nodes.get_mut(leader_id.get())?;
-        let idx = node.append_client_command(command.into(), &self.clock, &mut self.network)?;
+        let idx = node.append_client_command(
+            command.into(),
+            &self.clock,
+            &mut self.network,
+            &mut self.trace,
+        )?;
         Some((leader_id, idx))
     }
 
