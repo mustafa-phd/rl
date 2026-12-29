@@ -22,6 +22,7 @@ from .level06_wave10a_guards import (
     is_l05_black_box_target, verify_l05_black_box_disclaimer,
     verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards,
 )
+from .level06_wave36_guards import verify_l06_wave36_guards
 from verifier.snapshot import snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
@@ -543,25 +544,20 @@ def _verify_l06_common_cross_lesson_guards(
 
 
 def verify_level06_snippet_security_guards(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path,
+    errors: List[str], *, rel_posix: Optional[str] = None,
 ) -> None:
     """Enforce permanent anti-regression checks for all hardened Level 6 lesson snippet invariants."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if is_l05_black_box_target(rel):
         verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text), errors)
         return
-
     if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_06_DIR or rel.suffix != ".md":
         return
-    if rel.name == "README.md":
-        return
-
     rel_posix = rel.as_posix()
+    if rel.name == "README.md":
+        verify_l06_wave36_guards(rel.name, rel_posix, text, (), errors)
+        return
     has_headings = bool(_HEADING_RE.search(text))
     rust_blocks = _positive_rust_blocks(file_path, text)
 
@@ -596,3 +592,4 @@ def verify_level06_snippet_security_guards(
         verify_l06_07_owasp_proofs(rel_posix, rust_blocks, has_headings, errors)
 
     _verify_l06_common_cross_lesson_guards(rel_posix, file_path, text, rust_blocks, errors)
+    verify_l06_wave36_guards(rel.name, rel_posix, text, rust_blocks, errors)

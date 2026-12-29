@@ -327,12 +327,12 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
             by_name = {step.name: step.cmd for step in steps}
             self.assertIn("--check-exercises-clippy-matrix", by_name["verify-course"])
             if flag_kwargs.get("full_ci"):
-                self.assertIn("cargo-exercises-ex-ast-core-default-clippy", by_name)
-                ex_ast_cmd = by_name["cargo-exercises-ex-ast-core-default-clippy"]
-                self.assertIn("-p", ex_ast_cmd)
-                self.assertIn("ex-ast-core", ex_ast_cmd)
-                self.assertNotIn("--all-features", ex_ast_cmd)
-                self.assertNotIn("--no-default-features", ex_ast_cmd)
+                self.assertIn("cargo-exercises-clippy", by_name)
+                ex_ws_cmd = by_name["cargo-exercises-clippy"]
+                self.assertIn("--workspace", ex_ws_cmd)
+                self.assertNotIn("--all-features", ex_ws_cmd)
+                self.assertNotIn("--no-default-features", ex_ws_cmd)
+                self.assertNotIn("cargo-exercises-ex-ast-core-default-clippy", by_name)
 
         for flag_kwargs in (
             {"include_cargo": True, "fast_only": True},

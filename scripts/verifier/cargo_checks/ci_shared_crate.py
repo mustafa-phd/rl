@@ -10,7 +10,7 @@ from verifier.rust_audit import classify_block, should_skip_block, strip_line_co
 from verifier.parsers import YamlParseError, parse_yaml_workflow
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
-from .ci_example_parity import _extract_workflow_step_runs
+from .ci_example_parity import _extract_workflow_step_runs, _load_local_gate_commands
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _iter_step_cargo_commands_with_env,
     _split_shell_logical_commands, discover_helper_exercise_crates,
@@ -153,6 +153,94 @@ def verify_ci_shared_crate_parity(
         featured_std_crates, featured_std_exercise_crates,
         helper_crates, miri_crates, nostd_crates, errors,
     )
+    _verify_externs_workspace_parity(repo_root, workflow_rel, all_cargo_commands, errors)
+    _verify_local_gate_shared_crate_parity(
+        repo_root, has_examples_workspace, has_exercises_workspace,
+        featured_std_crates, featured_std_exercise_crates,
+        helper_crates, miri_crates, nostd_crates, errors,
+    )
+
+
+def _verify_local_gate_shared_crate_parity(
+    repo_root: pathlib.Path,
+    has_examples_workspace: bool,
+    has_exercises_workspace: bool,
+    featured_std_crates: List[Tuple[str, pathlib.Path]],
+    featured_std_exercise_crates: List[Tuple[str, pathlib.Path]],
+    helper_crates: List[Tuple[str, pathlib.Path]],
+    miri_crates: List[Tuple[str, pathlib.Path]],
+    nostd_crates: List[Tuple[str, str, pathlib.Path, bool]],
+    errors: List[str],
+) -> None:
+    """Validate `scripts/verify_local_gate.py` full-CI parity for shared/matrix crates."""
+    loaded_gate = _load_local_gate_commands(repo_root / "scripts" / "verify_local_gate.py")
+    if loaded_gate is None:
+        return
+    _, gate_cargo_commands = loaded_gate
+    gate_rel = "scripts/verify_local_gate.py"
+    if has_examples_workspace:
+        if not any(_cargo_command_matches_examples_workspace_test(c, all_features=False) for _, c in gate_cargo_commands):
+            errors.append(
+                f"{gate_rel}: ci-parity lint: missing default-features workspace test step "
+                "`cargo test --locked --manifest-path examples/Cargo.toml --workspace`"
+            )
+        if not any(_cargo_command_matches_examples_workspace_test(c, all_features=True) for _, c in gate_cargo_commands):
+            errors.append(
+                f"{gate_rel}: ci-parity lint: missing all-features workspace test step "
+                "`cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features`"
+            )
+        if not any(_cargo_command_matches_workspace_clippy(c, "examples", all_features=False) for _, c in gate_cargo_commands):
+            errors.append(
+                f"{gate_rel}: ci-parity lint: missing default-features Clippy step "
+                "`cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets -- -D warnings`"
+            )
+    if has_exercises_workspace:
+        if not any(_cargo_command_matches_workspace_clippy(c, "exercises", all_features=False) for _, c in gate_cargo_commands):
+            errors.append(
+                f"{gate_rel}: ci-parity lint: missing default-features Clippy step "
+                "`cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets -- -D warnings`"
+            )
+        if not any(_cargo_command_matches_exercises_workspace_doc(c, all_features=False) for _, c in gate_cargo_commands):
+            errors.append(
+                f"{gate_rel}: ci-parity lint: missing default-features exercises doctest step "
+                "`cargo test --locked --manifest-path exercises/Cargo.toml --workspace --doc`"
+            )
+    _verify_ci_per_crate_matrix_parity(
+        repo_root, gate_rel, gate_cargo_commands,
+        featured_std_crates, featured_std_exercise_crates,
+        helper_crates, miri_crates, nostd_crates, errors,
+    )
+    _verify_externs_workspace_parity(repo_root, gate_rel, gate_cargo_commands, errors)
+
+
+def _verify_externs_workspace_parity(
+    repo_root: pathlib.Path,
+    source_rel: str,
+    cargo_commands: List[Tuple[Dict[str, str], List[str]]],
+    errors: List[str],
+) -> None:
+    """Require `tools/rl-snippet-externs/Cargo.toml` check/clippy/fmt steps to cover all workspace members."""
+    manifest_rel = "tools/rl-snippet-externs/Cargo.toml"
+    if not snapshot_is_file(repo_root / manifest_rel):
+        return
+    for _, cargo_args in cargo_commands:
+        subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+        if len(cargo_args) <= subcmd_idx:
+            continue
+        subcmd = cargo_args[subcmd_idx]
+        sub_args = cargo_args[subcmd_idx + 1 :]
+        if not _cargo_args_has_option_value(sub_args, ("--manifest-path",), manifest_rel):
+            continue
+        if subcmd in ("check", "clippy") and "--workspace" not in sub_args:
+            errors.append(
+                f"{source_rel}: ci-parity lint: `cargo {subcmd} --manifest-path {manifest_rel}` "
+                "must pass `--workspace` so every externs workspace member is checked"
+            )
+        elif subcmd == "fmt" and "--all" not in sub_args:
+            errors.append(
+                f"{source_rel}: ci-parity lint: `cargo fmt --manifest-path {manifest_rel}` "
+                "must pass `--all` so every externs workspace member is checked"
+            )
 
 
 def _extract_yaml_on_triggers(workflow_text: str) -> Set[str]:

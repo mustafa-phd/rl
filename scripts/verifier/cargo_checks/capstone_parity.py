@@ -100,3 +100,10 @@ def verify_mini_cms_starter_parity(
             f"capstones/mini-cms/src/routes/mod.rs: mini-cms-starter-parity lint: "
             f"required public re-export `{req_sym}` is missing from starter `src/routes/mod.rs`"
         )
+
+    starter_security = starter_root / "src" / "security.rs"
+    if snapshot_is_file(starter_security) and "KeyedTtlStore" in snapshot_read_text(starter_security):
+        errors.append(
+            "capstones/mini-cms/src/security.rs: mini-cms-starter-parity lint: "
+            "stale `KeyedTtlStore` reference; use `ttl_store::TtlStore` to match `capstones/mini-cms-reference`"
+        )

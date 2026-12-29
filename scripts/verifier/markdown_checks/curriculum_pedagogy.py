@@ -83,6 +83,44 @@ def verify_curriculum_pedagogy(
         )
 
 
+_OBSOLETE_LINE_CAP_RE = re.compile(
+    r"(?:(?:<=|≤)\s*15\b[^\n]{0,40}(?:سطر[ً]?ا?|أسطر|\blines?\b)"
+    r"|(?:سطر[ً]?ا?|أسطر|\blines?\b)[^\n]{0,40}(?:<=|≤)\s*15\b)",
+    re.IGNORECASE,
+)
+
+
+def verify_readme_no_obsolete_line_cap(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Reject obsolete `<= 15` / `≤ 15` snippet line-cap claims in root and level READMEs."""
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
+    rel_posix = rel.as_posix()
+    is_target = rel_posix == "README.md" or (
+        len(rel.parts) == 2 and rel.name == "README.md" and rel.parts[0].startswith(_ALL_LEVEL_PREFIXES)
+    )
+    if not is_target:
+        return
+    in_fence = False
+    for line_no, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if _OBSOLETE_LINE_CAP_RE.search(line):
+            errors.append(
+                f"{rel_posix}:{line_no}: readme-line-cap lint: obsolete `<= 15` snippet line-cap claim; "
+                "use the current verifier cap (`<= 40` lines)"
+            )
+
+
 def verify_l10_l12_no_typestate_allow_pragmas(
     file_path: pathlib.Path,
     text: str,

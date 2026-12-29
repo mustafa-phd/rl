@@ -82,6 +82,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_core_snippet_line_cap', 'verify_main_body_table_lead_ins',
         'verify_post_code_walkthroughs', 'verify_rebuilt_level_guardrails',
         'verify_curriculum_pedagogy', 'verify_l10_l12_no_typestate_allow_pragmas',
+        'verify_readme_no_obsolete_line_cap',
         'verify_arabic_terminology_hygiene', 'verify_let_underscore_drop_myth',
         'verify_level09_crate_symbol_parity',
         'verify_level09_structure_and_anti_stub_guardrails', 'verify_excluded_platform_domains',

@@ -3,13 +3,14 @@
 
 Runs the course verifier (`scripts/verify_course.py`) and both tiers of the
 Python verifier test suite (`scripts/run_verifier_tests.py`) locally before
-pushing or opening a PR, with optional `--cargo` / `--full-ci` parity checks
-matching `.github/workflows/verify-lessons.yml`.
+pushing or opening a PR, with optional `--cargo` / `--miri` / `--full-ci`
+parity checks matching `.github/workflows/verify-lessons.yml`.
 
 Usage:
   python3 scripts/verify_local_gate.py               # fast + slow tests + verify_course
   python3 scripts/verify_local_gate.py --fast-only   # fast tests + lint-only verify_course
   python3 scripts/verify_local_gate.py --cargo       # include examples/exercises Cargo checks
+  python3 scripts/verify_local_gate.py --miri        # include nightly Miri unsafe checks
   python3 scripts/verify_local_gate.py --full-ci     # full verify-lessons.yml local parity
   python3 scripts/verify_local_gate.py --dry-run     # print planned commands and exit 0
 
@@ -44,7 +45,7 @@ _CI_EXAMPLES_NO_DEFAULT_TESTS: tuple[str, ...] = (
     "level-03-core-lib",
 )
 
-# All 19 `cargo run` binary and example targets executed by verify-lessons.yml.
+# `cargo run` binary and example targets executed by verify-lessons.yml (plus level-03-cli JSON smoke).
 _CI_EXAMPLE_RUN_TARGETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cargo-run-level01-basics", ("-p", "level-01-basics")),
     ("cargo-run-level01-ownership-slices", ("-p", "level-01-basics", "--bin", "ownership_and_slices")),
@@ -68,6 +69,18 @@ _CI_EXAMPLE_RUN_TARGETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cargo-run-level12-capstone-system", ("-p", "level-12-verification", "--example", "capstone_system")),
 )
 
+_CI_MIRI_TEST_CRATES: tuple[str, ...] = (
+    "level-04-loom",
+    "level-07-unsafe-miri",
+    "level-10-nostd",
+    "rl-alloc-counter",
+    "stack-buf-primitives",
+)
+
+_MIRI_TREE_BORROWS_ENV: tuple[tuple[str, str], ...] = (
+    ("MIRIFLAGS", "-Zmiri-tree-borrows -Zmiri-strict-provenance"),
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class GateStep:
@@ -87,6 +100,220 @@ class StepResult:
     duration_secs: float
 
 
+def _build_cargo_steps() -> list[GateStep]:
+    """Build baseline `--cargo` steps covering examples, exercises, capstones, and externs."""
+    return [
+        GateStep(
+            name="cargo-examples-test-all-features",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml", "--workspace", "--all-features"),
+        ),
+        GateStep(
+            name="cargo-examples-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-exercises-doctests",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-features", "--doc"),
+        ),
+        GateStep(
+            name="cargo-exercises-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-reference-fmt",
+            cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--check"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-reference-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-reference-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-starter-fmt",
+            cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms/Cargo.toml", "--check"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-starter-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "capstones/mini-cms/Cargo.toml", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-starter-compile",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "capstones/mini-cms/Cargo.toml", "--no-run"),
+        ),
+        GateStep(
+            name="cargo-rl-snippet-externs-fmt",
+            cmd=("cargo", "fmt", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--all", "--", "--check"),
+        ),
+        GateStep(
+            name="cargo-rl-snippet-externs-check",
+            cmd=("cargo", "check", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--workspace"),
+        ),
+        GateStep(
+            name="cargo-rl-snippet-externs-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
+        ),
+    ]
+
+
+def _build_full_ci_steps(python_exe: str) -> list[GateStep]:
+    """Build extended `--full-ci` steps matching `.github/workflows/verify-lessons.yml`."""
+    loom_env = (("RUSTFLAGS", "--cfg loom"),)
+    return [
+        *(
+            GateStep(name=name, cmd=("cargo", "fmt", "--manifest-path", manifest, "--all", "--", "--check"))
+            for name, manifest in _CI_FMT_MANIFESTS
+        ),
+        GateStep(
+            name="cargo-examples-test-default",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml", "--workspace"),
+        ),
+        GateStep(
+            name="cargo-examples-clippy-default",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
+        ),
+        *(
+            GateStep(
+                name=f"cargo-examples-{pkg}-no-default",
+                cmd=("cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", pkg, "--no-default-features"),
+            )
+            for pkg in _CI_EXAMPLES_NO_DEFAULT_TESTS
+        ),
+        *(
+            GateStep(name=name, cmd=("cargo", "run", "--locked", "--manifest-path", "examples/Cargo.toml", *extra_args))
+            for name, extra_args in _CI_EXAMPLE_RUN_TARGETS
+        ),
+        GateStep(
+            name="cargo-run-level03-cli-json-smoke",
+            cmd=(
+                python_exe,
+                "-c",
+                "import json, subprocess; "
+                "p = subprocess.run("
+                "['cargo', 'run', '--locked', '--manifest-path', 'examples/Cargo.toml', "
+                "'-p', 'level-03-cli', '--', '--pattern', 'ERROR', '--json'], "
+                "input='INFO ok\\nERROR disk full\\nERROR timeout\\n', "
+                "text=True, capture_output=True, check=True); "
+                "data = json.loads(p.stdout); "
+                "assert data['matched'] == 2, f'unexpected report: {data}'",
+            ),
+        ),
+        GateStep(
+            name="cargo-examples-loom-test",
+            cmd=("cargo", "test", "--locked", "--release", "--manifest-path", "examples/Cargo.toml", "-p", "level-04-loom"),
+            env=loom_env,
+        ),
+        GateStep(
+            name="cargo-examples-loom-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", "level-04-loom", "--all-targets", "--", "-D", "warnings"),
+            env=loom_env,
+        ),
+        GateStep(
+            name="cargo-examples-level08-benches",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", "level-08-performance", "--benches"),
+        ),
+        GateStep(
+            name="cargo-examples-nostd-check",
+            cmd=("cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", "stack-buf-primitives", "-p", "checksum-primitives", "-p", "level-10-nostd"),
+        ),
+        GateStep(
+            name="cargo-examples-rl-test-utils-no-default",
+            cmd=("cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", "rl-test-utils", "--no-default-features"),
+        ),
+        GateStep(
+            name="cargo-exercises-nostd-mmio-check",
+            cmd=("cargo", "check", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", "ex-10-nostd-mmio"),
+        ),
+        GateStep(
+            name="cargo-exercises-tooling-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", "ex-ast-core", "-p", "ex-guard-kit", "--all-features"),
+        ),
+        GateStep(
+            name="cargo-exercises-audit-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", "ex-guard-audit"),
+        ),
+        GateStep(
+            name="cargo-exercises-workspace-no-run",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--no-run"),
+        ),
+        GateStep(
+            name="cargo-exercises-workspace-all-features-no-run",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-features", "--no-run"),
+        ),
+        *(
+            step
+            for pkg in ("ex-ast-core", "ex-guard-kit", "ex-01-ownership", "ex-03-errors-and-macros")
+            for step in (
+                GateStep(
+                    name=f"cargo-exercises-{pkg}-no-default-compile",
+                    cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", pkg, "--no-default-features", "--no-run"),
+                ),
+                GateStep(
+                    name=f"cargo-exercises-{pkg}-no-default-doctests",
+                    cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", pkg, "--no-default-features", "--doc"),
+                ),
+                GateStep(
+                    name=f"cargo-exercises-{pkg}-no-default-clippy",
+                    cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", pkg, "--no-default-features", "--all-targets", "--", "-D", "warnings"),
+                ),
+            )
+        ),
+        GateStep(
+            name="cargo-exercises-loom-compile",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", "ex-04-atomics", "--no-run"),
+            env=loom_env,
+        ),
+        GateStep(
+            name="cargo-exercises-loom-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "-p", "ex-04-atomics", "--all-targets", "--", "-D", "warnings"),
+            env=loom_env,
+        ),
+        GateStep(
+            name="cargo-exercises-doctests-default",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--doc"),
+        ),
+        GateStep(
+            name="cargo-exercises-clippy-all-features",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"),
+        ),
+    ]
+
+
+def _build_miri_steps(python_exe: str) -> list[GateStep]:
+    """Build `miri-unsafe-check` steps matching `.github/workflows/verify-lessons.yml`."""
+    steps: list[GateStep] = [
+        GateStep(
+            name="miri-course-unsafe-blocks",
+            cmd=(python_exe, "scripts/verify_course.py", "--miri-only", "--verbose"),
+        ),
+        GateStep(
+            name="miri-course-unsafe-blocks-tree-borrows",
+            cmd=(python_exe, "scripts/verify_course.py", "--miri-only", "--verbose"),
+            env=_MIRI_TREE_BORROWS_ENV,
+        ),
+    ]
+    for pkg in _CI_MIRI_TEST_CRATES:
+        cmd = ("cargo", "+nightly", "miri", "test", "--locked", "--manifest-path", "examples/Cargo.toml", "-p", pkg)
+        steps.append(GateStep(name=f"miri-{pkg}-test", cmd=cmd))
+        steps.append(GateStep(name=f"miri-{pkg}-test-tree-borrows", cmd=cmd, env=_MIRI_TREE_BORROWS_ENV))
+        if pkg == "level-07-unsafe-miri":
+            ex_cmd = (
+                "cargo", "+nightly", "miri", "run", "--locked", "--manifest-path",
+                "examples/Cargo.toml", "-p", "level-07-unsafe-miri", "--example", "counting_allocator",
+            )
+            steps.append(GateStep(name="miri-level-07-counting-allocator", cmd=ex_cmd))
+            steps.append(
+                GateStep(
+                    name="miri-level-07-counting-allocator-tree-borrows",
+                    cmd=ex_cmd,
+                    env=_MIRI_TREE_BORROWS_ENV,
+                )
+            )
+    return steps
+
+
 def build_gate_steps(
     *,
     python_exe: str,
@@ -94,6 +321,7 @@ def build_gate_steps(
     skip_slow: bool = False,
     skip_course: bool = False,
     include_cargo: bool = False,
+    include_miri: bool = False,
     full_ci: bool = False,
     workers: int | None = None,
     verbose: bool = False,
@@ -101,37 +329,21 @@ def build_gate_steps(
     """Build the ordered list of local verification steps."""
     steps: list[GateStep] = []
 
-    worker_args: list[str] = []
-    if workers is not None:
-        worker_args = ["--workers", str(workers)]
-    verbose_args: list[str] = ["-v"] if verbose else []
+    worker_args = ["--workers", str(workers)] if workers is not None else []
+    verbose_args = ["-v"] if verbose else []
 
     if fast_only or skip_slow:
         steps.append(
             GateStep(
                 name="verifier-tests-fast",
-                cmd=(
-                    python_exe,
-                    "scripts/run_verifier_tests.py",
-                    "--tier",
-                    "fast",
-                    *worker_args,
-                    *verbose_args,
-                ),
+                cmd=(python_exe, "scripts/run_verifier_tests.py", "--tier", "fast", *worker_args, *verbose_args),
             )
         )
     else:
         steps.append(
             GateStep(
                 name="verifier-tests-all",
-                cmd=(
-                    python_exe,
-                    "scripts/run_verifier_tests.py",
-                    "--tier",
-                    "all",
-                    *worker_args,
-                    *verbose_args,
-                ),
+                cmd=(python_exe, "scripts/run_verifier_tests.py", "--tier", "all", *worker_args, *verbose_args),
             )
         )
 
@@ -160,366 +372,13 @@ def build_gate_steps(
         steps.append(GateStep(name="verify-course", cmd=tuple(course_cmd)))
 
     if include_cargo or full_ci:
-        steps.extend(
-            [
-                GateStep(
-                    name="cargo-examples-test-all-features",
-                    cmd=(
-                        "cargo",
-                        "test",
-                        "--locked",
-                        "--manifest-path",
-                        "examples/Cargo.toml",
-                        "--workspace",
-                        "--all-features",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-examples-clippy",
-                    cmd=(
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--manifest-path",
-                        "examples/Cargo.toml",
-                        "--workspace",
-                        "--all-targets",
-                        "--all-features",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-doctests",
-                    cmd=(
-                        "cargo",
-                        "test",
-                        "--locked",
-                        "--manifest-path",
-                        "exercises/Cargo.toml",
-                        "--workspace",
-                        "--all-features",
-                        "--doc",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-clippy",
-                    cmd=(
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--manifest-path",
-                        "exercises/Cargo.toml",
-                        "--workspace",
-                        "--all-targets",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-reference-fmt",
-                    cmd=(
-                        "cargo",
-                        "fmt",
-                        "--manifest-path",
-                        "capstones/mini-cms-reference/Cargo.toml",
-                        "--check",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-reference-clippy",
-                    cmd=(
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--manifest-path",
-                        "capstones/mini-cms-reference/Cargo.toml",
-                        "--all-targets",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-reference-test",
-                    cmd=(
-                        "cargo",
-                        "test",
-                        "--locked",
-                        "--manifest-path",
-                        "capstones/mini-cms-reference/Cargo.toml",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-starter-fmt",
-                    cmd=(
-                        "cargo",
-                        "fmt",
-                        "--manifest-path",
-                        "capstones/mini-cms/Cargo.toml",
-                        "--check",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-starter-clippy",
-                    cmd=(
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--manifest-path",
-                        "capstones/mini-cms/Cargo.toml",
-                        "--all-targets",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-mini-cms-starter-compile",
-                    cmd=(
-                        "cargo",
-                        "test",
-                        "--locked",
-                        "--manifest-path",
-                        "capstones/mini-cms/Cargo.toml",
-                        "--no-run",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-rl-snippet-externs-fmt",
-                    cmd=(
-                        "cargo",
-                        "fmt",
-                        "--manifest-path",
-                        "tools/rl-snippet-externs/Cargo.toml",
-                        "--check",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-rl-snippet-externs-check",
-                    cmd=(
-                        "cargo",
-                        "check",
-                        "--locked",
-                        "--manifest-path",
-                        "tools/rl-snippet-externs/Cargo.toml",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-rl-snippet-externs-clippy",
-                    cmd=(
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--manifest-path",
-                        "tools/rl-snippet-externs/Cargo.toml",
-                        "--all-targets",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ),
-                ),
-            ]
-        )
+        steps.extend(_build_cargo_steps())
 
     if full_ci:
-        loom_env = (("RUSTFLAGS", "--cfg loom"),)
-        steps.extend(
-            [
-                *(
-                    GateStep(
-                        name=name,
-                        cmd=("cargo", "fmt", "--manifest-path", manifest, "--all", "--", "--check"),
-                    )
-                    for name, manifest in _CI_FMT_MANIFESTS
-                ),
-                GateStep(
-                    name="cargo-examples-test-default",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "--workspace",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-examples-clippy-default",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "--workspace", "--all-targets", "--", "-D", "warnings",
-                    ),
-                ),
-                *(
-                    GateStep(
-                        name=f"cargo-examples-{pkg}-no-default",
-                        cmd=(
-                            "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
-                            "-p", pkg, "--no-default-features",
-                        ),
-                    )
-                    for pkg in _CI_EXAMPLES_NO_DEFAULT_TESTS
-                ),
-                *(
-                    GateStep(
-                        name=name,
-                        cmd=("cargo", "run", "--locked", "--manifest-path", "examples/Cargo.toml", *extra_args),
-                    )
-                    for name, extra_args in _CI_EXAMPLE_RUN_TARGETS
-                ),
-                GateStep(
-                    name="cargo-run-level03-cli-json-smoke",
-                    cmd=(
-                        python_exe,
-                        "-c",
-                        "import json, subprocess; "
-                        "p = subprocess.run("
-                        "['cargo', 'run', '--locked', '--manifest-path', 'examples/Cargo.toml', "
-                        "'-p', 'level-03-cli', '--', '--pattern', 'ERROR', '--json'], "
-                        "input='INFO ok\\nERROR disk full\\nERROR timeout\\n', "
-                        "text=True, capture_output=True, check=True); "
-                        "data = json.loads(p.stdout); "
-                        "assert data['matched'] == 2, f'unexpected report: {data}'",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-examples-loom-test",
-                    cmd=(
-                        "cargo", "test", "--locked", "--release", "--manifest-path",
-                        "examples/Cargo.toml", "-p", "level-04-loom",
-                    ),
-                    env=loom_env,
-                ),
-                GateStep(
-                    name="cargo-examples-loom-clippy",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "-p", "level-04-loom", "--all-targets", "--", "-D", "warnings",
-                    ),
-                    env=loom_env,
-                ),
-                GateStep(
-                    name="cargo-examples-level08-benches",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "-p", "level-08-performance", "--benches",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-examples-nostd-check",
-                    cmd=(
-                        "cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "-p", "stack-buf-primitives", "-p", "checksum-primitives",
-                        "-p", "level-10-nostd",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-examples-rl-test-utils-no-default",
-                    cmd=(
-                        "cargo", "check", "--locked", "--manifest-path", "examples/Cargo.toml",
-                        "-p", "rl-test-utils", "--no-default-features",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-nostd-mmio-check",
-                    cmd=(
-                        "cargo", "check", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-10-nostd-mmio",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-tooling-test",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-ast-core", "-p", "ex-guard-kit", "--all-features",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-audit-test",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-guard-audit",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-workspace-no-run",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "--workspace", "--no-run",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-workspace-all-features-no-run",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "--workspace", "--all-features", "--no-run",
-                    ),
-                ),
-                *(
-                    step
-                    for pkg in ("ex-ast-core", "ex-guard-kit", "ex-01-ownership", "ex-03-errors-and-macros")
-                    for step in (
-                        GateStep(
-                            name=f"cargo-exercises-{pkg}-no-default-compile",
-                            cmd=(
-                                "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                                "-p", pkg, "--no-default-features", "--no-run",
-                            ),
-                        ),
-                        GateStep(
-                            name=f"cargo-exercises-{pkg}-no-default-doctests",
-                            cmd=(
-                                "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                                "-p", pkg, "--no-default-features", "--doc",
-                            ),
-                        ),
-                        GateStep(
-                            name=f"cargo-exercises-{pkg}-no-default-clippy",
-                            cmd=(
-                                "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                                "-p", pkg, "--no-default-features", "--all-targets", "--", "-D", "warnings",
-                            ),
-                        ),
-                    )
-                ),
-                GateStep(
-                    name="cargo-exercises-ex-ast-core-default-clippy",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-ast-core", "--all-targets", "--", "-D", "warnings",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-loom-compile",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-04-atomics", "--no-run",
-                    ),
-                    env=loom_env,
-                ),
-                GateStep(
-                    name="cargo-exercises-loom-clippy",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "-p", "ex-04-atomics", "--all-targets", "--", "-D", "warnings",
-                    ),
-                    env=loom_env,
-                ),
-                GateStep(
-                    name="cargo-exercises-doctests-default",
-                    cmd=(
-                        "cargo", "test", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "--workspace", "--doc",
-                    ),
-                ),
-                GateStep(
-                    name="cargo-exercises-clippy-all-features",
-                    cmd=(
-                        "cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml",
-                        "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings",
-                    ),
-                ),
-            ]
-        )
+        steps.extend(_build_full_ci_steps(python_exe))
+
+    if include_miri or full_ci:
+        steps.extend(_build_miri_steps(python_exe))
 
     return steps
 
@@ -589,9 +448,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include examples/ and exercises/ Cargo test, doctest, clippy, and exercise Clippy matrix checks.",
     )
     parser.add_argument(
+        "--miri",
+        action="store_true",
+        help="Include nightly Miri unsafe checks (default and Tree Borrows + Strict Provenance).",
+    )
+    parser.add_argument(
         "--full-ci",
         action="store_true",
-        help="Run full verify-lessons.yml local parity (starter-fail, drill-stub, exercise Clippy matrix, Cargo checks).",
+        help="Run full verify-lessons.yml local parity (starter-fail, drill-stub, exercise Clippy matrix, Cargo, and Miri checks).",
     )
     parser.add_argument(
         "--workers",
@@ -631,6 +495,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         skip_slow=args.skip_slow,
         skip_course=args.skip_course,
         include_cargo=args.cargo,
+        include_miri=args.miri,
         full_ci=args.full_ci,
         workers=args.workers,
         verbose=args.verbose,

@@ -97,6 +97,7 @@ from verifier.markdown_checks import (
     verify_post_code_walkthroughs,
     verify_post_table_duplication,
     verify_predict_section_no_comment_spoilers,
+    verify_readme_no_obsolete_line_cap,
     verify_readme_table_row_length,
     verify_relative_links,
     verify_rust_block_length,
@@ -286,6 +287,8 @@ def _run_lesson_or_readme_checks(
     else:
         verify_concept_first_opening(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_first_use_term_glossing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_readme_no_obsolete_line_cap(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_level06_snippet_security_guards(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_readme_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_readme_table_row_chars
         , rel_posix=rel_md_posix)

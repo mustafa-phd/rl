@@ -123,13 +123,28 @@ def _has_crammed_multi_close_braces(code: str) -> bool:
     return False
 
 
-_L06_02B_DELETE_SAFE_RE = re.compile(r"\bfn\s+delete_deployment_safe\b")
+_L06_02B_DELETE_SAFE_RE = re.compile(r"\bfn\s+delete_deployment_safe\s*(?:<[^>]*>)?\s*\(")
 _L06_02B_AUTH_EXPORT_RE = re.compile(r"\bfn\s+authorize_export\s*(?:<[^>]*>)?\s*\(")
 _L06_02B_BOOL_PARAM_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*:\s*bool\b")
 _L06_02B_CAN_VIEW_RE = re.compile(r"\bfn\s+can_view_object\b")
+_L06_02B_LOOP_HEADER_RE = re.compile(r"\b(?:while|loop|for)\b")
 _L06_02B_DEPTH_CHECK_RE = re.compile(r"\bdepth\s*>=\s*max_depth\b")
 _L06_02B_VISITED_CHECK_RE = re.compile(r"\b(?:visited[A-Za-z0-9_]*|reachable_subjects)\s*\.\s*contains\s*\(")
-_L06_02B_X_ROLE_HEADER_RE = re.compile(r'"x-role"', re.I)
+_L06_02B_RAW_HEADER_LOOKUP_RE = re.compile(
+    r'(?:"x-role"|\bheaders\s*\.\s*get\s*\(|\bHeaderMap\b)', re.I
+)
+_IF_PLAIN_IDENT_CMP_RE = re.compile(
+    r"\bif\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:==|!=)\s*([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+
+def _extract_balanced_parens(code: str, open_paren_end: int) -> str:
+    """Return substring inside balanced `(...)` starting right after `(` at `open_paren_end`."""
+    depth, pos, n = 1, open_paren_end, len(code)
+    while pos < n and depth > 0:
+        depth += 1 if code[pos] == "(" else (-1 if code[pos] == ")" else 0)
+        pos += 1
+    return code[open_paren_end : max(open_paren_end, pos - 1)]
 
 
 def verify_l06_02b_policy_and_rebac(
@@ -145,29 +160,27 @@ def verify_l06_02b_policy_and_rebac(
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         masked = lex_rust2024_via_audit(block.body).masked_code
-        if _L06_02B_DELETE_SAFE_RE.search(masked):
+        del_matches = list(_L06_02B_DELETE_SAFE_RE.finditer(masked))
+        if del_matches:
             found_delete_safe = True
-            for body in extract_all_fn_bodies(code, "delete_deployment_safe"):
-                if _L06_02B_X_ROLE_HEADER_RE.search(body):
+            for m_del in del_matches:
+                params = _extract_balanced_parens(masked, m_del.end())
+                if "VerifiedPrincipal" not in params:
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                        "`delete_deployment_safe` must not authorize via raw `x-role` header; "
+                        "`delete_deployment_safe` must require `VerifiedPrincipal` in its parameter list"
+                    )
+            for body in extract_all_fn_bodies(code, "delete_deployment_safe"):
+                if _L06_02B_RAW_HEADER_LOOKUP_RE.search(body):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        "`delete_deployment_safe` must not authorize via raw header lookup (`x-role`/`headers.get`); "
                         "extract a cryptographically verified `VerifiedPrincipal`"
                     )
-            if "VerifiedPrincipal" not in masked:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`delete_deployment_safe` must require `VerifiedPrincipal` extractor"
-                )
-        m_exp = _L06_02B_AUTH_EXPORT_RE.search(masked)
-        if m_exp:
+        for m_exp in _L06_02B_AUTH_EXPORT_RE.finditer(masked):
             found_auth_export = True
-            depth, pos, n = 1, m_exp.end(), len(masked)
-            while pos < n and depth > 0:
-                depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
-                pos += 1
-            params = masked[m_exp.end() : max(m_exp.end(), pos - 1)]
-            if len(_L06_02B_BOOL_PARAM_RE.findall(params)) >= 2:
+            params = _extract_balanced_parens(masked, m_exp.end())
+            if _L06_02B_BOOL_PARAM_RE.search(params):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`authorize_export` must use typed domain enums/structs rather than raw `bool` parameters"
@@ -183,8 +196,9 @@ def verify_l06_02b_policy_and_rebac(
                     )
                     continue
                 for dm in depth_matches:
-                    loop_start = body.rfind("while ", 0, dm.start())
-                    segment = body[max(0, loop_start) : dm.start()]
+                    loop_matches = list(_L06_02B_LOOP_HEADER_RE.finditer(body, 0, dm.start()))
+                    loop_start = loop_matches[-1].start() if loop_matches else 0
+                    segment = body[loop_start : dm.start()]
                     if not _L06_02B_VISITED_CHECK_RE.search(segment):
                         errors.append(
                             f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -283,22 +297,26 @@ def verify_l06_wave10a_guards(
                     break
         if re.search(r"\bfn\s+(?:rot|rotate_or_revoke)\b", code):
             masked_rot = lex_rust2024_via_audit(block.body).masked_code
-            has_ct_rot = (
-                _has_black_box_ct_expr(masked_rot)
-                or "subtle::ConstantTimeEq" in masked_rot
-                or "ConstantTimeEq" in masked_rot
-                or "ct_eq(" in masked_rot
-            )
-            rot_m = re.search(r"\bfn\s+(rot|rotate_or_revoke)\b", masked_rot)
-            if rot_m:
-                fn_name = rot_m.group(1)
-                needs_ct = (
-                    _PLAIN_NE_TOKEN_CHECK_RE.search(masked_rot)
-                    or (fn_name == "rot" and not has_ct_rot)
-                )
-                if needs_ct:
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                        f"`{fn_name}` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
-                        "or `std::hint::black_box` rather than plain `!=`"
+            for fn_name in ("rot", "rotate_or_revoke"):
+                for fn_body in extract_all_fn_bodies(masked_rot, fn_name):
+                    has_ct_rot = (
+                        _has_black_box_ct_expr(fn_body)
+                        or "subtle::ConstantTimeEq" in fn_body
+                        or "ConstantTimeEq" in fn_body
+                        or "ct_eq(" in fn_body
                     )
+                    has_plain_cmp = bool(_PLAIN_NE_TOKEN_CHECK_RE.search(fn_body)) or any(
+                        m.group(1) not in ("owner_id", "user_id", "uid")
+                        and m.group(2) not in ("owner_id", "user_id", "uid", "true", "false")
+                        for m in _IF_PLAIN_IDENT_CMP_RE.finditer(fn_body)
+                    )
+                    needs_ct_check = has_plain_cmp or bool(
+                        re.search(r"(?:==|!=|\.eq\s*\(|\.cmp\s*\(|\bstored\b|\bexpected\b|\bvalidator\b|\bmatch\b)", fn_body)
+                    )
+                    if has_plain_cmp or (needs_ct_check and not has_ct_rot):
+                        errors.append(
+                            f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                            f"`{fn_name}` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
+                            "or `std::hint::black_box` rather than plain `==`/`!=`"
+                        )
+                        break

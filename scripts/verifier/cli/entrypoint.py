@@ -47,11 +47,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         policy_extra_files = list(snapshot.policy_extra_files)
         only_levels = parse_source_url_levels(args.only_level) if args.only_level else set()
         if only_levels:
+            from verifier.cli.scoped_level_phase import (
+                _matching_example_crate_dirs,
+                _matching_exercise_crate_dirs,
+            )
+
             doc_files = [p for p in doc_files if _matches_only_levels(p, repo_root, only_levels)]
             lesson_files = [
                 p for p in lesson_files if _matches_only_levels(p, repo_root, only_levels)
             ]
-            policy_extra_files = []
+            scoped_crate_prefixes = tuple(
+                f"{snapshot_rel_posix(d, repo_root)}/"
+                for d in (
+                    *_matching_example_crate_dirs(repo_root, only_levels),
+                    *_matching_exercise_crate_dirs(repo_root, only_levels),
+                )
+            )
+            policy_extra_files = [
+                p
+                for p in policy_extra_files
+                if _matches_only_levels(p, repo_root, only_levels)
+                or snapshot_rel_posix(p, repo_root).startswith(scoped_crate_prefixes)
+            ]
 
         if not lesson_files and not doc_files:
             print(
