@@ -828,6 +828,83 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             verify_ex10_nostd_mmio_parity(root, errs_v6)
             self.assertTrue(any("v6_telnet" in e for e in errs_v6), errs_v6)
 
+    def test_level10_02_mmio_word_bounds_and_hwcell_repr_transparent(self) -> None:
+        # 1. Rejects MmioReg<T: Copy>
+        bad_mmio_reg = (
+            "# 10.2\n\n```rust,lib\n"
+            "#[repr(transparent)]\n"
+            "pub struct MmioReg<T: Copy>(*mut T);\n"
+            "impl<T: Copy> MmioReg<T> {\n"
+            "    pub fn read(&self) -> T { unsafe { core::ptr::read_volatile(self.0) } }\n"
+            "}\n```\n"
+        )
+        errs_mmio_reg = self._run_l10("02-mmio-volatile-and-interrupts.md", bad_mmio_reg)
+        self.assertTrue(
+            any("level10-mmio-bound" in e and "MmioReg" in e and "MmioWord" in e for e in errs_mmio_reg),
+            errs_mmio_reg,
+        )
+
+        # 2. Rejects HwCell with T: Copy and missing #[repr(transparent)]
+        bad_hwcell = (
+            "# 10.2\n\n```rust,lib\n"
+            "pub struct HwCell<T, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);\n"
+            "impl<T: Copy, M> HwCell<T, M> {\n"
+            "    pub fn load(&self) -> T { unsafe { core::ptr::read_volatile(self.0.get()) } }\n"
+            "}\n```\n"
+        )
+        errs_hwcell = self._run_l10("02-mmio-volatile-and-interrupts.md", bad_hwcell)
+        self.assertTrue(
+            any("level10-mmio-bound" in e and "HwCell" in e and "MmioWord" in e for e in errs_hwcell),
+            errs_hwcell,
+        )
+        self.assertTrue(
+            any("level10-mmio-bound" in e and "HwCell" in e and "repr(transparent)" in e for e in errs_hwcell),
+            errs_hwcell,
+        )
+
+        # 3. Rejects HwCell missing #[repr(transparent)] even when T: MmioWord is present
+        bad_hwcell_no_repr = (
+            "# 10.2\n\n```rust,lib\n"
+            "pub struct HwCell<T: MmioWord, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);\n"
+            "impl<T: MmioWord, M> HwCell<T, M> {}\n```\n"
+        )
+        errs_no_repr = self._run_l10("02-mmio-volatile-and-interrupts.md", bad_hwcell_no_repr)
+        self.assertTrue(
+            any("level10-mmio-bound" in e and "repr(transparent)" in e for e in errs_no_repr),
+            errs_no_repr,
+        )
+        self.assertFalse(
+            any("level10-mmio-bound" in e and "T: Copy" in e for e in errs_no_repr),
+            errs_no_repr,
+        )
+
+        # 4. Accepts MmioReg<T: MmioWord> and #[repr(transparent)] HwCell<T: MmioWord, M>
+        good = (
+            "# 10.2\n\n```rust,lib\n"
+            "#[repr(transparent)]\n"
+            "pub struct MmioReg<T: MmioWord>(*mut T);\n"
+            "impl<T: MmioWord> MmioReg<T> {\n"
+            "    pub fn read(&self) -> T { unsafe { core::ptr::read_volatile(self.0) } }\n"
+            "}\n```\n\n```rust,lib\n"
+            "#[repr(transparent)]\n"
+            "pub struct HwCell<T: MmioWord, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);\n"
+            "impl<T: MmioWord, M> HwCell<T, M> {\n"
+            "    pub fn load(&self) -> T { unsafe { core::ptr::read_volatile(self.0.get()) } }\n"
+            "}\n```\n"
+        )
+        errs_good = self._run_l10("02-mmio-volatile-and-interrupts.md", good)
+        self.assertFalse(any("level10-mmio-bound" in e for e in errs_good), errs_good)
+
+        # 5. Skips compile_fail blocks
+        cf_block = (
+            "# 10.2\n\n```rust,compile_fail\n"
+            "pub struct MmioReg<T: Copy>(*mut T);\n"
+            "pub struct HwCell<T: Copy, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);\n"
+            "```\n"
+        )
+        errs_cf = self._run_l10("02-mmio-volatile-and-interrupts.md", cf_block)
+        self.assertFalse(any("level10-mmio-bound" in e for e in errs_cf), errs_cf)
+
 
 if __name__ == "__main__":
     unittest.main()
