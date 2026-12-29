@@ -287,16 +287,24 @@ assert_eq!(alloc_aligned64::<()>(), NonNull::dangling());
 ونبني الآن حارس التحرير **`DeallocGuard`** ودالة الإسقاط الآمن **`drop_slot<T>`** لضمان استدعاء `dealloc` حتى عند اندلاع ذعر داخل `Drop` (وللمقارنة مع التنفيذ المرجعي الكامل الداعم للأنواع صفرية الحجم ZST راجع الحزمة المرافقة عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
 
 ```rust
-struct DeallocGuard(std::ptr::NonNull<u8>, std::alloc::Layout);
+struct DeallocGuard {
+    ptr: std::ptr::NonNull<u8>,
+    layout: std::alloc::Layout,
+}
+
 impl Drop for DeallocGuard {
     fn drop(&mut self) {
-        // SAFETY: خُصّص `self.0` بنفس `self.1` وأُسقطت القيمة قبل الحارس.
-        unsafe { std::alloc::dealloc(self.0.as_ptr(), self.1) };
+        // SAFETY: خُصّص `self.ptr` بنفس `self.layout` وأُسقطت القيمة قبل الحارس.
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
     }
 }
+
 /// # Safety: `ptr` مهيَّأ ومخصَّص بـ `layout` (أو معلَّق لنوع صفري الحجم).
 unsafe fn drop_slot<T>(ptr: std::ptr::NonNull<T>, layout: std::alloc::Layout) {
-    let _guard = (layout.size() > 0).then(|| DeallocGuard(ptr.cast(), layout));
+    let _guard = (layout.size() > 0).then(|| DeallocGuard {
+        ptr: ptr.cast(),
+        layout,
+    });
     // SAFETY: يضمن المستدعي صلاحية `ptr` ويضمن `_guard` استدعاء `dealloc`.
     unsafe { std::ptr::drop_in_place(ptr.as_ptr()) };
 }
@@ -345,13 +353,18 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-struct StageGuard<'a, A>(&'a mut MaybeUninit<A>, &'a Cell<usize>);
+struct StageGuard<'a, A> {
+    slot: &'a mut MaybeUninit<A>,
+    drop_count: &'a Cell<usize>,
+}
 
 impl<A> Drop for StageGuard<'_, A> {
     fn drop(&mut self) {
-        // SAFETY: كُتبت قيمة صالحة داخل `self.0` قبل إنشاء الحارس.
-        unsafe { self.0.assume_init_drop(); }
-        self.1.set(self.1.get() + 1);
+        // SAFETY: كُتبت قيمة صالحة داخل `self.slot` قبل إنشاء الحارس.
+        unsafe {
+            self.slot.assume_init_drop();
+        }
+        self.drop_count.set(self.drop_count.get() + 1);
     }
 }
 
@@ -359,7 +372,10 @@ let drops = Cell::new(0usize);
 
 // 1) مسار النجاح: يُبطَل الحارس بـ mem::forget فلا يقع إسقاط مزدوج
 let mut first = MaybeUninit::new(10u8);
-let guard = StageGuard(&mut first, &drops);
+let guard = StageGuard {
+    slot: &mut first,
+    drop_count: &drops,
+};
 let second = 20u8;
 mem::forget(guard);
 // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
@@ -367,10 +383,13 @@ let pair = (unsafe { first.assume_init() }, second);
 assert_eq!(pair, (10, 20));
 assert_eq!(drops.get(), 0);
 
-// 2) مسار الذعر: يُسقط الحارس `first` تلقائيًا أثناء تفريغ المكدّس
+// 2) مسار الذعر: يُسقط الحارس `staged` تلقائيًا أثناء تفريغ المكدّس
 let panicked = catch_unwind(AssertUnwindSafe(|| {
     let mut staged = MaybeUninit::new(42u8);
-    let _guard = StageGuard(&mut staged, &drops);
+    let _guard = StageGuard {
+        slot: &mut staged,
+        drop_count: &drops,
+    };
     panic!("فشل متعمد");
 }));
 assert!(panicked.is_err() && drops.get() == 1);

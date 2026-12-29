@@ -14,25 +14,33 @@
 
 ```rust
 use core::fmt::{self, Write};
-struct LineBuf([u8; 16], usize);
+struct LineBuf {
+    buf: [u8; 16],
+    len: usize,
+}
+impl LineBuf {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).expect("valid UTF-8")
+    }
+}
 impl Write for LineBuf {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let dst = self.0.get_mut(self.1..).and_then(|s| s.get_mut(..text.len())).ok_or(fmt::Error)?;
+        let dst = self.buf.get_mut(self.len..)
+            .and_then(|rest| rest.get_mut(..text.len())).ok_or(fmt::Error)?;
         dst.copy_from_slice(text.as_bytes());
-        self.1 += text.len();
+        self.len += text.len();
         Ok(())
     }
 }
 fn main() {
-    let mut line = LineBuf([0; 16], 0);
+    let mut line = LineBuf { buf: [0; 16], len: 0 };
     write!(&mut line, "boot: cpu={}", 0).unwrap();
-    println!("{}", core::str::from_utf8(&line.0[..line.1]).unwrap()); // boot: cpu=0
+    println!("{}", line.as_str());
+    // boot: cpu=0
 }
 ```
 
-**كيف ينسّق `LineBuf` النص دون `Heap` أو `panic!`؟** يستورد `core::fmt::Write` وحدها ويفحص المساحة عبر `get_mut(self.1..)` و`get_mut(..text.len())` ليعيد `Err(fmt::Error)` عند الامتلاء بدل التجاوز، ثم ينسخ البايتات ويحدّث العداد على المكدّس.
-
----
+**كيف ينسّق `LineBuf` النص دون `Heap` أو `panic!`؟** يستورد `core::fmt::Write` وحدها ويفحص المساحة عبر `self.buf.get_mut(self.len..)` و`get_mut(..text.len())` ليعيد `Err(fmt::Error)` عند الامتلاء بدل التجاوز، ثم ينسخ البايتات ويحدّث العدّاد `self.len` على المكدّس.
 
 ## 1. الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 
@@ -545,7 +553,7 @@ pub fn next_aligned_slot(
 
 **كيف تلتزم `next_aligned_slot` بعقد `GlobalAlloc`؟** ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`)، ثم تحسب الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` لمنع أي فيضان حسابي.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ثم يفصل حساب المحاذاة عبر `checked_next_multiple_of` وحساب النهاية عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(aligned_offset)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل الحقل الأول `arena: UnsafeCell<[u8; ARENA_CAPACITY]>` مع `#[repr(C, align(16))]` لضمان بقاء `arena` عند الإزاحة `0` محاذًى على `16` بايت، ثم يفصل حساب المحاذاة عبر `checked_next_multiple_of` وحساب النهاية عبر `checked_add` داخل التحديث الذرّي `self.cursor.try_update` مع اشتقاق المؤشّر العائد من `self.arena.get().cast::<u8>().add(aligned_offset)`:
 
 ```rust,lib
 use core::alloc::{GlobalAlloc, Layout};
@@ -557,8 +565,15 @@ const ARENA_CAPACITY: usize = 512;
 const MAX_ALIGN: usize = 16;
 
 #[repr(C, align(16))]
-pub struct BumpAlloc(UnsafeCell<[u8; ARENA_CAPACITY]>, AtomicUsize);
-
+pub struct BumpAlloc {
+    arena: UnsafeCell<[u8; ARENA_CAPACITY]>,
+    cursor: AtomicUsize,
+}
+impl BumpAlloc {
+    pub const fn new() -> Self {
+        Self { arena: UnsafeCell::new([0; ARENA_CAPACITY]), cursor: AtomicUsize::new(0) }
+    }
+}
 // SAFETY: يعيد `alloc` شرائح غير متداخلة محاذاة (<= 16B) ضمن 512B أو `null_mut()`.
 unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -567,32 +582,25 @@ unsafe impl GlobalAlloc for BumpAlloc {
             return null_mut();
         }
         let size = layout.size();
-        let reserved = self.1.try_update(Ordering::AcqRel, Ordering::Relaxed, |cursor| {
+        let reserved = self.cursor.try_update(Ordering::AcqRel, Ordering::Relaxed, |cursor| {
             let aligned_offset = cursor.checked_next_multiple_of(align)?;
             let next_cursor = aligned_offset.checked_add(size)?;
-            if next_cursor <= ARENA_CAPACITY {
-                Some(next_cursor)
-            } else {
-                None
-            }
+            (next_cursor <= ARENA_CAPACITY).then_some(next_cursor)
         });
-        let Ok(previous_cursor) = reserved else {
-            return null_mut();
-        };
+        let Ok(previous_cursor) = reserved else { return null_mut(); };
         let Some(aligned_offset) = previous_cursor.checked_next_multiple_of(align) else {
             return null_mut();
         };
         // SAFETY: الشريحة ضمن `ARENA_CAPACITY` وبمحاذاة <= 16B مع `repr(C)` عند الإزاحة 0.
-        unsafe { self.0.get().cast::<u8>().add(aligned_offset) }
+        unsafe { self.arena.get().cast::<u8>().add(aligned_offset) }
     }
-
     unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
         // المخصّص الخطّي (Bump Allocator) لا يحرّر الكتل الفردية.
     }
 }
 ```
 
-**كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` المخزن عند الإزاحة `0` بمحاذاة `16` بايت، وترفض الدالة فورًا أي محاذاة تتجاوز `MAX_ALIGN` قبل الدخول في `try_update`، ثم تحجز شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add` وتشتق المؤشّر من `self.0.get().cast::<u8>().add(aligned_offset)` أو تعيد `null_mut()` عند الامتلاء.
+**كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` الحقل الأول `arena` عند الإزاحة `0` بمحاذاة `16` بايت، وترفض الدالة فورًا أي محاذاة تتجاوز `MAX_ALIGN` قبل الدخول في `try_update`، ثم تحجز شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add` وتشتق المؤشّر من `self.arena.get().cast::<u8>().add(aligned_offset)` أو تعيد `null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نهيّئ `BumpAlloc::new()` (مع `unsafe impl Sync`) ونستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -600,17 +608,23 @@ unsafe impl GlobalAlloc for BumpAlloc {
 #![no_std]
 extern crate alloc;
 use alloc::{collections::TryReserveError, vec::Vec};
-pub struct BumpAlloc(pub core::cell::UnsafeCell<[u8; 512]>, pub core::sync::atomic::AtomicUsize);
+use core::{cell::UnsafeCell, sync::atomic::AtomicUsize};
+#[repr(C, align(16))]
+pub struct BumpAlloc {
+    pub arena: UnsafeCell<[u8; 512]>,
+    pub cursor: AtomicUsize,
+}
 // SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
 unsafe impl Sync for BumpAlloc {}
 impl BumpAlloc {
     pub const fn new() -> Self {
-        Self(core::cell::UnsafeCell::new([0; 512]), core::sync::atomic::AtomicUsize::new(0))
+        Self { arena: UnsafeCell::new([0; 512]), cursor: AtomicUsize::new(0) }
     }
 }
 pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveError> {
     buf.try_reserve(chunk.len())?;
-    Ok(buf.extend_from_slice(chunk))
+    buf.extend_from_slice(chunk);
+    Ok(())
 }
 ```
 

@@ -16,8 +16,12 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thr
 tokio-util = { workspace = true }
 ttl-store = { workspace = true }
 
+[build-dependencies]
+rl-snippet-harness = { workspace = true }
+
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-snippet-harness = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

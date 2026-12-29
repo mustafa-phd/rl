@@ -124,30 +124,39 @@ pub enum GaugeError<S, P> {
     Spi(S),
     Pin(P),
 }
-pub struct PressureGauge<S, P>(pub S, pub P);
+
+pub struct PressureGauge<S, P> {
+    pub spi: S,
+    pub valve: P,
+}
 ```
 
 **لماذا نُبقي `PressureGauge<S, P>` بلا قيود ونفصل فروع `GaugeError<S, P>`؟** عزل خطأ `SPI` عن خطأ `Pin` يحفظ مصدر العطل للمستدعي دون محوه، وإبقاء قيود السمات على `impl` فقط يُبقي الهيكل مرنًا عند البناء.
 
-ثم نضيف دالة `sample_and_flag` على `PressureGauge<S, P>` نفسه فتقرأ عبر `self.0.transfer` وتفتح الصمّام عبر `self.1.set_high`:
+ثم نضيف دالة `sample_and_flag` على `PressureGauge<S, P>` نفسه فتقرأ عبر `self.spi.transfer` وتفتح الصمّام عبر `self.valve.set_high`:
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-pub struct PressureGauge<S, P>(pub S, pub P);
+
+pub struct PressureGauge<S, P> {
+    pub spi: S,
+    pub valve: P,
+}
+
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
-        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
         if rx[1] > max {
-            self.1.set_high().map_err(GaugeError::Pin)?;
+            self.valve.set_high().map_err(GaugeError::Pin)?;
         }
         Ok(rx[1])
     }
 }
 ```
 
-**كيف تحفظ `sample_and_flag` مصدر كل عطل؟** تقرأ بايتين عبر `self.0.transfer` وتحوّل أي عطل ناقل بـ `map_err(GaugeError::Spi)`، وإذا تجاوزت `rx[1]` الحدّ `max` تفتح الصمّام وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
+**كيف تحفظ `sample_and_flag` مصدر كل عطل؟** تقرأ بايتين عبر `self.spi.transfer` وتحوّل أي عطل ناقل بـ `map_err(GaugeError::Spi)`، وإذا تجاوزت `rx[1]` الحدّ `max` تفتح الصمّام وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
 
 ### ب) محاكاة `MockSpi` و `MockValve` واختبار فتح الصمّام عند تجاوز الحدّ
 
@@ -159,60 +168,73 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
 
-pub struct PressureGauge<S, P>(pub S, pub P);
+pub struct PressureGauge<S, P> {
+    pub spi: S,
+    pub valve: P,
+}
 
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
-        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
         if rx[1] > max {
-            self.1.set_high().map_err(GaugeError::Pin)?;
+            self.valve.set_high().map_err(GaugeError::Pin)?;
         }
         Ok(rx[1])
     }
 }
 
-pub struct MockSpi(pub Result<u8, u8>);
+pub struct MockSpi {
+    pub reading: Result<u8, u8>,
+}
 
 impl SpiDevice for MockSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
         if tx == [4, 0] {
-            self.0.map(|reading| rx[1] = reading)
+            self.reading.map(|reading| rx[1] = reading)
         } else {
             Err(9)
         }
     }
 }
 
-pub struct MockValve(pub bool);
+pub struct MockValve {
+    pub is_open: bool,
+}
 
 impl OutputPin for MockValve {
     type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
-        self.0 = true;
+        self.is_open = true;
         Ok(())
     }
     fn set_low(&mut self) -> Result<(), u8> {
-        self.0 = false;
+        self.is_open = false;
         Ok(())
     }
 }
 
 #[test]
 fn opens_valve_only_above_limit() {
-    let mut safe_gauge = PressureGauge(MockSpi(Ok(60)), MockValve(false));
+    let mut safe_gauge = PressureGauge {
+        spi: MockSpi { reading: Ok(60) },
+        valve: MockValve { is_open: false },
+    };
     assert_eq!(safe_gauge.sample_and_flag(70), Ok(60));
-    assert!(!safe_gauge.1.0);
+    assert!(!safe_gauge.valve.is_open);
 
-    let mut high_gauge = PressureGauge(MockSpi(Ok(80)), MockValve(false));
+    let mut high_gauge = PressureGauge {
+        spi: MockSpi { reading: Ok(80) },
+        valve: MockValve { is_open: false },
+    };
     assert_eq!(high_gauge.sample_and_flag(70), Ok(80));
-    assert!(high_gauge.1.0);
+    assert!(high_gauge.valve.is_open);
 }
 ```
 
 **لماذا يعمل الاختبار دون عتاد حقيقي؟**
-لأن `PressureGauge<S, P>` يعتمد على سمتَي `SpiDevice` و`OutputPin` فقط، يُحقن فيه `MockSpi` (الذي يتحقق من أمر القراءة `[4, 0]` قبل ملء `rx[1]`) و`MockValve` (الذي يسجّل حالة الفتح والإغلاق في `bool`). عند قراءة `60` تحت الحدّ `70` لا يُستدعى `set_high` ويبقى `!safe_gauge.1.0`، أما عند قراءة `80` فوق الحدّ فيُفتح الصمّام ويصبح `high_gauge.1.0` صحيحًا.
+لأن `PressureGauge<S, P>` يعتمد على سمتَي `SpiDevice` و`OutputPin` فقط، يُحقن فيه `MockSpi` (الذي يتحقق من أمر القراءة `[4, 0]` قبل ملء `rx[1]`) و`MockValve` (الذي يسجّل حالة الفتح والإغلاق في `is_open: bool`). عند قراءة `60` تحت الحدّ `70` لا يُستدعى `set_high` ويبقى `!safe_gauge.valve.is_open`، أما عند قراءة `80` فوق الحدّ فيُفتح الصمّام ويصبح `high_gauge.valve.is_open` صحيحًا.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
@@ -224,26 +246,31 @@ fn opens_valve_only_above_limit() {
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
 
-pub struct PressureGauge<S, P>(pub S, pub P);
+pub struct PressureGauge<S, P> {
+    pub spi: S,
+    pub valve: P,
+}
 
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
-        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
         if rx[1] > max {
-            self.1.set_high().map_err(GaugeError::Pin)?;
+            self.valve.set_high().map_err(GaugeError::Pin)?;
         }
         Ok(rx[1])
     }
 }
 
-pub struct MockSpi(pub Result<u8, u8>);
+pub struct MockSpi {
+    pub reading: Result<u8, u8>,
+}
 
 impl SpiDevice for MockSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
         if tx == [4, 0] {
-            self.0.map(|reading| rx[1] = reading)
+            self.reading.map(|reading| rx[1] = reading)
         } else {
             Err(9)
         }
@@ -264,10 +291,16 @@ impl OutputPin for MockValve {
 
 #[test]
 fn isolates_spi_and_pin_faults() {
-    let mut spi_fault = PressureGauge(MockSpi(Err(1)), MockValve);
+    let mut spi_fault = PressureGauge {
+        spi: MockSpi { reading: Err(1) },
+        valve: MockValve,
+    };
     assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
 
-    let mut pin_fault = PressureGauge(MockSpi(Ok(80)), MockValve);
+    let mut pin_fault = PressureGauge {
+        spi: MockSpi { reading: Ok(80) },
+        valve: MockValve,
+    };
     assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
 }
 ```

@@ -22,6 +22,31 @@ fn main() {
 
     let specs = [
         SnippetSpec::new(
+            "l71_copy_prefix_into_uninit",
+            "01-raw-pointers-and-soundness.md",
+            &["fn copy_prefix_into_uninit<"],
+        ),
+        SnippetSpec::new(
+            "l72_tagged_ref",
+            "02-aliasing-and-stacked-borrows.md",
+            &["struct TaggedRef<'a, T> {"],
+        ),
+        SnippetSpec::new(
+            "l73_codec_mode",
+            "03-c-ffi-and-abi.md",
+            &["pub enum CodecMode"],
+        ),
+        SnippetSpec::new(
+            "l74_dealloc_guard",
+            "04-custom-allocators-and-miri.md",
+            &["struct DeallocGuard {"],
+        ),
+        SnippetSpec::new(
+            "l74_stage_guard",
+            "04-custom-allocators-and-miri.md",
+            &["struct StageGuard<'a, A> {"],
+        ),
+        SnippetSpec::new(
             "l75_check_range",
             "05-sanitizers-tracing-and-core-dumps.md",
             &["fn check_range("],

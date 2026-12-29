@@ -567,15 +567,21 @@ impl IntrusiveNode {
 use std::{marker::PhantomData, ptr::NonNull};
 
 #[derive(Clone, Copy)]
-struct TaggedRef<'a, T>(NonNull<T>, PhantomData<&'a T>);
+struct TaggedRef<'a, T> {
+    ptr: NonNull<T>,
+    _marker: PhantomData<&'a T>,
+}
 
 let val = 42u64;
 let mask = align_of::<u64>() - 1;
 let tag = 0b101usize;
 assert!(tag <= mask);
-let tr = TaggedRef(NonNull::from(&val).map_addr(|a| a | tag), PhantomData);
-let recovered_tag = tr.0.as_ptr().addr() & mask;
-let clean = tr.0.as_ptr().map_addr(|a| a & !mask);
+let tagged = TaggedRef {
+    ptr: NonNull::from(&val).map_addr(|addr| addr | tag),
+    _marker: PhantomData,
+};
+let recovered_tag = tagged.ptr.as_ptr().addr() & mask;
+let clean = tagged.ptr.as_ptr().map_addr(|addr| addr & !mask);
 // SAFETY: بُني من `&val` الحيّ واستُعيد العنوان المحاذى مع Provenance.
 let target: &u64 = unsafe { &*clean };
 assert_eq!(recovered_tag, 5);

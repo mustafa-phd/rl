@@ -1520,6 +1520,7 @@ version = "0.1.0"
 dependencies = [
  "redact-primitives",
  "rl-alloc-counter",
+ "rl-snippet-harness",
 ]
 
 [[package]]
@@ -1545,6 +1546,7 @@ name = "level-02-auth-fsm"
 version = "0.1.0"
 dependencies = [
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "secret-primitives",
 ]
@@ -1568,6 +1570,7 @@ version = "0.1.0"
 dependencies = [
  "bounded-io-primitives",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1600,6 +1603,7 @@ dependencies = [
  "bytes",
  "checksum-primitives",
  "rl-alloc-counter",
+ "rl-snippet-harness",
  "rl-test-utils",
  "thiserror 2.0.21",
  "tokio",
