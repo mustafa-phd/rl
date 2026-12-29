@@ -168,7 +168,10 @@ impl<'a> GatewayPolicy<'a> {
         {
             return Err(GatewayError::Token(TokenValidationError::UnsafeKid));
         }
-        if expected_pkce_digest.iter().all(|&b| b == 0) {
+        let digest_or = expected_pkce_digest
+            .iter()
+            .fold(0u8, |acc, &byte| acc | byte);
+        if digest_or == 0 {
             return Err(GatewayError::ZeroPkceDigest);
         }
         Ok(Self {

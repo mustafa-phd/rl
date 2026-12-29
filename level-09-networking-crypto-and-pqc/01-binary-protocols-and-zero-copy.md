@@ -335,7 +335,7 @@ println!("ipv4_mss=1460 ipv6_mss=1440");
 // ipv4_mss=1460 ipv6_mss=1440
 ```
 
-**لماذا نستخدم `checked_sub` لحساب `MSS`؟** طرح ترويستَي `IP` (`20` أو `40`) و`TCP` (`20`) عبر `checked_sub` يعيد `None` بدل الالتفاف إذا كان `MTU` أصغر من الترويسات. ويبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` أو `QUIC` مع بتّ `DF`) كما نفصّله في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+**لماذا نستخدم `checked_sub` لحساب `MSS`؟** طرح ترويستَي `IP` (`20` أو `40`) و`TCP` (`20`) عبر `checked_sub` يعيد `None` بدل الالتفاف إذا كان `MTU` أصغر من الترويسات. ويبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` أو `QUIC` مع **بتّ منع التجزئة `DF` — *Don't Fragment*** لمنع تقطيع الحزم على المسار) كما نفصّله في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ---
 
@@ -448,7 +448,7 @@ println!("tlv zero-copy parser ok");
 
 - **أولوية الترويسة (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs`)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات `Truncated` بحتمية موحّدة.
 - **قاعدة `QUIC Varint` الدقيقة في `RFC 9000 §16`:** يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات بترتيب `Big-Endian`). يسمح المعيار صراحةً بالترميزات غير الدنيا للأعداد المتغيّرة العامة (فالقيمة `37` مقبولة في بايت واحد `0x25` **وكذلك** في بايتين `0x4025`).
-- **استثناء نوع الإطار والبروتوكولات الموقَّعة:** يشترط `RFC 9000 §12.4` لـ **حقل نوع الإطار (`Frame Type`)** أقصر تمثيل قياسي، كما تفرض البروتوكولات الموقَّعة (`DER`/`CBOR`) أقصر تمثيل لمنع التمثيلات المتعددة.
+- **استثناء نوع الإطار والبروتوكولات الموقَّعة:** يشترط `RFC 9000 §12.4` لـ **حقل نوع الإطار (`Frame Type`)** أقصر تمثيل قياسي، كما تفرض البروتوكولات الموقَّعة مثل قواعد الترميز المميّزة (`DER`) و**التمثيل الثنائي الموجز للكائنات (`CBOR` — *Concise Binary Object Representation*)** أقصر تمثيل لمنع التمثيلات المتعددة.
 - **حالات `TLV` العدوانية:** امنع الوسوم الأحادية المكرّرة بـ `seen_mask`، وافرض سقف تداخل **`MAX_DEPTH`** (مثل `8`)، وارفض أي وسم حرج مجهول (`Critical Bit`) فورًا.
 
 ```rust
@@ -541,76 +541,69 @@ pub fn try_decode_zero_copy(
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (إصدار غير مدعوم، أعلام محجوزة غير صالحة، حمولة تتجاوز السقف، أو تجاوز `8` إطارات فارغة متتالية)، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة عبر `Err(DecodeError::Poisoned)` سواء في `validate_header` أو `finish`.
+تعمل آلة الحالة الفعلية في الحزمة المرافقة عبر ثلاث عمليات: `push` لتغذية المخزن بسقف `DecodeError::BufferOverflow`، و `next_frame` لاستخراج الإطار التالي وفحص الترويسة (`DecodeError::UnsupportedVersion` و `DecodeError::InvalidFlags` و `DecodeError::PayloadTooLarge`) وسقف الإطارات الفارغة (`DecodeError::EmptyFrameFlood`)، و `finish` لرفض أي بايتات مبتورة عند `EOF` بـ `DecodeError::Truncated`.
 
-لتمثيل آلة الحالة هذه في وحدة واحدة متماسكة، يجمع `FrameDecoder` المخزن التراكمي وحالة التسمّم وعدّاد الإطارات الفارغة المتتالية؛ فأي خطأ قاتل في الترويسة أو فيضان الإطارات الفارغة أو البتر عند نهاية التدفق يفرّغ المخزن ويغلق الآلة نهائيًا.
+وبعد أي خطأ قاتل أو بتر عند نهاية التدفق، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`)، فتُرفض جميع الاستدعاءات اللاحقة على `push` و `next_frame` و `finish` عبر `Err(DecodeError::Poisoned)` لمنع تهريب الإطارات.
 
-*(التنفيذ الكامل متاح في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).*
+*(يعرض المقطع التالي نموذجًا تعليميًا مبسّطًا لآلة التسمّم وعدّاد الإطارات الفارغة، بينما يتوفّر التنفيذ التراكمي الكامل بواجهات `push`/`next_frame`/`finish` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).*
 
 ```rust,lib
 const MAX_PAYLOAD: usize = 1024;
 const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecoderState {
+pub enum MiniState {
     ReadingHeader,
     Poisoned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeError {
+pub enum MiniError {
     Poisoned,
-    UnsupportedVersion,
+    BadVersion,
     ReservedFlagsSet,
-    PayloadTooLarge,
+    BodyTooLarge,
     EmptyFrameFlood,
     TruncatedAtEof,
 }
 
-pub struct FrameDecoder {
+pub struct MiniDecoder {
     buf: Vec<u8>,
     pos: usize,
     empty_run: usize,
-    state: DecoderState,
+    state: MiniState,
 }
 
-impl FrameDecoder {
+impl MiniDecoder {
     pub fn new() -> Self {
-        Self {
-            buf: Vec::new(),
-            pos: 0,
-            empty_run: 0,
-            state: DecoderState::ReadingHeader,
-        }
+        Self { buf: Vec::new(), pos: 0, empty_run: 0, state: MiniState::ReadingHeader }
     }
 
-    fn poison(&mut self, error: DecodeError) -> DecodeError {
+    fn poison(&mut self, error: MiniError) -> MiniError {
         self.buf.clear();
         self.pos = 0;
-        self.state = DecoderState::Poisoned;
+        self.state = MiniState::Poisoned;
         error
     }
 
-    pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, DecodeError> {
-        if self.state == DecoderState::Poisoned {
-            return Err(DecodeError::Poisoned);
+    pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, MiniError> {
+        if self.state == MiniState::Poisoned {
+            return Err(MiniError::Poisoned);
         }
-        let version = header[0];
-        let flags = header[1];
         let payload_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
-        if version != 1 {
-            return Err(self.poison(DecodeError::UnsupportedVersion));
+        if header[0] != 1 {
+            return Err(self.poison(MiniError::BadVersion));
         }
-        if (flags & !0x0F) != 0 {
-            return Err(self.poison(DecodeError::ReservedFlagsSet));
+        if (header[1] & !0x0F) != 0 {
+            return Err(self.poison(MiniError::ReservedFlagsSet));
         }
         if payload_len > MAX_PAYLOAD {
-            return Err(self.poison(DecodeError::PayloadTooLarge));
+            return Err(self.poison(MiniError::BodyTooLarge));
         }
         if payload_len == 0 {
             self.empty_run += 1;
             if self.empty_run > MAX_CONSECUTIVE_EMPTY_FRAMES {
-                return Err(self.poison(DecodeError::EmptyFrameFlood));
+                return Err(self.poison(MiniError::EmptyFrameFlood));
             }
         } else {
             self.empty_run = 0;
@@ -618,19 +611,19 @@ impl FrameDecoder {
         Ok(payload_len)
     }
 
-    pub fn finish(&mut self) -> Result<(), DecodeError> {
-        if self.state == DecoderState::Poisoned {
-            return Err(DecodeError::Poisoned);
+    pub fn finish(&mut self) -> Result<(), MiniError> {
+        if self.state == MiniState::Poisoned {
+            return Err(MiniError::Poisoned);
         }
         if self.pos == self.buf.len() {
             return Ok(());
         }
-        Err(self.poison(DecodeError::TruncatedAtEof))
+        Err(self.poison(MiniError::TruncatedAtEof))
     }
 }
 ```
 
-**لماذا نجمع هذه القواعد في آلة حالة واحدة؟** توحيد `DecoderState` داخل `FrameDecoder` يمنع تباين الحالة بين فحص الترويسة وعدّاد الإطارات الفارغة ونهاية التدفق: فكل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
+**لماذا نجمع قواعد التسمّم في آلة حالة واحدة؟** توحيد الحالة داخل `FrameDecoder` (ونموذجه التعليمي `MiniDecoder`) يمنع تباين الحالة بين فحص الترويسة وعدّاد الإطارات الفارغة ونهاية التدفق: فكل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 

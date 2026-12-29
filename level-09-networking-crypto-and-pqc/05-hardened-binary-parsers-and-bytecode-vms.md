@@ -114,10 +114,12 @@ fn slice_phdrs(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Option<&[u8]
 }
 let img = [0u8; 176];
 assert_eq!(slice_phdrs(&img, 64, 56, 2).map(<[u8]>::len), Some(112));
-assert!([(64, 64), (u64::MAX, 56)].iter().all(|&(o, s)| slice_phdrs(&img, o, s, 2).is_none()));
+assert!([(64, 64), (u64::MAX, 56)]
+    .iter()
+    .all(|&(offset, desc_size)| slice_phdrs(&img, offset, desc_size, 2).is_none()));
 ```
 
-**كيف يُمنع فيضان الحساب وتداخل الترويسة؟** نرفض تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو `desc_size != 56`، ثم نحسب النهاية بـ `checked_mul`/`checked_add` و`usize::try_from` قبل `raw.get(s..e)` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
+**كيف يُمنع فيضان الحساب وتداخل الترويسة؟** نرفض تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو `desc_size != 56`، ثم نحسب النهاية `end` عبر `checked_mul`/`checked_add` ونحوّل `off` و`end` بـ `usize::try_from` قبل استدعاء `raw.get(...)` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
 
 ### خطأ قريب (Near-Miss): الفهرسة المباشرة بـ `u64` بدل `usize::try_from`
 
@@ -196,7 +198,7 @@ println!("emitted={} len={output_len}", output[0]); // emitted=42 len=1
 
 **المشكلة:** كيف تكتب خطوة قسمة حسابية في آلة شيفرة وسيطة تضمن عدم حدوث `panic!` سواء نفد الوقود أو كان المقسوم عليه صفرًا أو قُسِم `i64::MIN` على `-1`؟
 
-**التشبيه:** خطوة القسمة الحسابية تعمل كـ **معاملة بنكية محكومة بثلاثة فحوصات متسلسلة**: خصم وحدة الوقود أولًا (`fuel.checked_sub(1)`)، ثم فحص المقسوم عليه `b == 0`، وأخيرًا استخدام `checked_div` لالتقاط فيضان `i64::MIN / -1`؛ ويتوقف التشبيه عند حلقة التنفيذ الكاملة وسحب المعاملات من المكدس والقفز الشرطي (`OP_JNZ`)، التي يعرضها الملحق الاختياري في `run_sandbox`.
+**التشبيه:** خطوة القسمة الحسابية تعمل كـ **معاملة بنكية محكومة بثلاثة فحوصات متسلسلة**: خصم وحدة الوقود أولًا (`fuel.checked_sub(1)`)، ثم فحص المقسوم عليه `divisor == 0`، وأخيرًا استخدام `checked_div` لالتقاط فيضان `i64::MIN / -1`؛ ويتوقف التشبيه عند حلقة التنفيذ الكاملة وسحب المعاملات من المكدس والقفز الشرطي (`OP_JNZ`)، التي يعرضها الملحق الاختياري في `run_sandbox`.
 
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

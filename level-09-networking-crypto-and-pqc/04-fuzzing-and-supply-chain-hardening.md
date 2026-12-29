@@ -114,7 +114,9 @@ println!("differential oracle matched 5 boundary samples");
 // differential oracle matched 5 boundary samples
 ```
 
-**كيف يكشف الاختبار التفاضلي الأخطاء المنطقية الصامتة؟** نقارن `parse_tlv_fast` صفري النسخ بالمرجع البسيط `parse_tlv_oracle` المحمي بـ `2usize.checked_add(...)` عبر `assert_eq!`، مع فحص `MAX_TLV_RECORDS` قبل قراءة كل سجل جديد.
+**كيف يكشف الاختبار التفاضلي الأخطاء المنطقية الصامتة؟** يقارن المقطع سجلًا واحدًا بين `parse_tlv_fast` صفري النسخ والمرجع البسيط `parse_tlv_oracle` المحمي بـ `2usize.checked_add(...)` عبر `assert_eq!` للتأكد من تطابق النتيجة على جميع حالات الحدود.
+
+وعند التوسّع لتحليل تيار متعدد السجلات في مختبر البداية [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs)، يُضاف سقف السجلات `MAX_TLV_RECORDS` قبل قراءة كل سجل جديد لمنع استنزاف الذاكرة.
 
 تجد تطبيقًا تفاضليًا مماثلًا على ملايين العينات في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs).
 

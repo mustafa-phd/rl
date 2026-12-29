@@ -224,7 +224,7 @@ fn read_exact_until_deadline<R: Read>(
             }
             Ok(n) => {
                 dst = &mut dst[n..];
-                if !dst.is_empty() && Instant::now() > deadline {
+                if !dst.is_empty() && Instant::now() >= deadline {
                     return Err(io::Error::from(ErrorKind::TimedOut));
                 }
             }
