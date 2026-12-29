@@ -168,6 +168,34 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         decode_dns_name_bounded(&too_long_total_name, 0, 4),
         Err(EdgeProtocolError::NameTooLong)
     );
+
+    // 14-bit compression pointer (0xC1 0x00 -> offset 256) with decoy at offset 0
+    let mut pkt_14bit = vec![0u8; 267];
+    pkt_14bit[0..5].copy_from_slice(&[3, b'c', b'o', b'm', 0]);
+    pkt_14bit[256..261].copy_from_slice(&[3, b'o', b'r', b'g', 0]);
+    pkt_14bit[261..267].copy_from_slice(&[3, b'a', b'p', b'i', 0xC1, 0x00]);
+    assert_eq!(
+        decode_dns_name_bounded(&pkt_14bit, 261, 4),
+        Ok("api.org".to_string())
+    );
+
+    // Unterminated label sequence at EOF and out-of-bounds / empty packet start_offset
+    assert_eq!(
+        decode_dns_name_bounded(&[3, b'o', b'r', b'g'], 0, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    assert_eq!(
+        decode_dns_name_bounded(&[], 0, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    assert_eq!(
+        decode_dns_name_bounded(&valid_pkt, valid_pkt.len(), 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    assert_eq!(
+        decode_dns_name_bounded(&valid_pkt, valid_pkt.len() + 10, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
 }
 
 #[test]

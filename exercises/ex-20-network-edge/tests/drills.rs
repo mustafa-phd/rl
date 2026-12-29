@@ -5,13 +5,15 @@ mod drills_self_checks;
 use drills_self_checks::fixtures::{
     DRILL01_DRIVER, DRILL01_PRIVATE_CTOR_PROBE, DRILL02_DRIVER, DRILL02_INVALID_TRANSITION_PROBE,
     DRILL02_PRIVATE_FIELD_PROBE, DRILL02_PRIVATE_PERMIT_PROBE, DRILL02_SEALED_TRAIT_PROBE,
-    DRILL03_DRIVER, DRILL03_INVALID_TRANSITION_PROBE, DRILL03_PRIVATE_FIELD_PROBE,
-    DRILL03_PRIVATE_TOKEN_PROBE, DRILL03_SEALED_TRAIT_PROBE, DRILL04_DRIVER,
-    DRILL04_INVALID_TRANSITION_PROBE, DRILL04_PRIVATE_FIELD_PROBE, DRILL04_PRIVATE_PROOF_PROBE,
-    DRILL04_SEALED_TRAIT_PROBE, DRILL05_DRIVER, DRILL05_INVALID_TRANSITION_PROBE,
+    DRILL02_USE_AFTER_MOVE_PROBE, DRILL03_DRIVER, DRILL03_INVALID_TRANSITION_PROBE,
+    DRILL03_PRIVATE_FIELD_PROBE, DRILL03_PRIVATE_TOKEN_PROBE, DRILL03_SEALED_TRAIT_PROBE,
+    DRILL03_USE_AFTER_MOVE_PROBE, DRILL04_DRIVER, DRILL04_INVALID_TRANSITION_PROBE,
+    DRILL04_PRIVATE_FIELD_PROBE, DRILL04_PRIVATE_PROOF_PROBE, DRILL04_SEALED_TRAIT_PROBE,
+    DRILL04_USE_AFTER_MOVE_PROBE, DRILL05_DRIVER, DRILL05_INVALID_TRANSITION_PROBE,
     DRILL05_PRIVATE_FIELD_PROBE, DRILL05_PRIVATE_PROOF_PROBE, DRILL05_SEALED_TRAIT_PROBE,
-    DRILL06_DRIVER, DRILL06_INVALID_TRANSITION_PROBE, DRILL06_PRIVATE_FIELD_PROBE,
-    DRILL06_PRIVATE_GRANT_PROBE, DRILL06_SEALED_TRAIT_PROBE,
+    DRILL05_USE_AFTER_MOVE_PROBE, DRILL06_DRIVER, DRILL06_INVALID_TRANSITION_PROBE,
+    DRILL06_PRIVATE_FIELD_PROBE, DRILL06_PRIVATE_GRANT_PROBE, DRILL06_SEALED_TRAIT_PROBE,
+    DRILL06_USE_AFTER_MOVE_PROBE,
 };
 use ex_guard_kit::{DrillContract, DrillSuite};
 
@@ -195,6 +197,13 @@ fn add_wave1_probes(suite: DrillSuite) -> DrillSuite {
             DRILL02_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `RouteStage` على نوع خارجي.",
         )
+        .expect_external_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "E0382",
+            "advertise",
+            DRILL02_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `advertise` مرتين على `BgpRoute<RoaVerified>`.",
+        )
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Copy")
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Clone")
         .forbid_trait_compile_fail(
@@ -249,6 +258,13 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             DRILL03_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `RequestStage` على نوع خارجي.",
         )
+        .expect_external_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "E0382",
+            "dispatch",
+            DRILL03_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `dispatch` مرتين على `ZeroRttRequest<ReplayChecked>`.",
+        )
         .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Copy")
         .forbid_trait_compile_fail(
             "03_quic_zero_rtt_typestate.rs",
@@ -302,6 +318,13 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "Sealed",
             DRILL04_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `SessionStage` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "E0382",
+            "forward",
+            DRILL04_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `forward` مرتين على `WgSession<Authenticated>`.",
         )
         .forbid_trait_compile_fail(
             "04_wireguard_cryptokey_typestate.rs",
@@ -365,6 +388,13 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             DRILL05_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `AccessStage` على نوع خارجي.",
         )
+        .expect_external_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "E0382",
+            "forward_to_app",
+            DRILL05_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `forward_to_app` مرتين على `AccessRequest<Verified>`.",
+        )
         .forbid_trait_compile_fail(
             "05_zero_trust_access_typestate.rs",
             "access::AccessProof",
@@ -422,6 +452,13 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             "Sealed",
             DRILL06_SEALED_TRAIT_PROBE,
             "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `SignStage` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "E0382",
+            "stream_object",
+            DRILL06_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `stream_object` مرتين على `S3ObjectReq<Authorized>`.",
         )
         .forbid_trait_compile_fail(
             "06_s3_presigned_typestate.rs",

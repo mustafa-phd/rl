@@ -264,3 +264,48 @@ struct ForgedStage;
 impl drill::s3_sigv4::SignStage for ForgedStage {}
 fn main() {}
 "#;
+
+pub(crate) const DRILL02_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(route: drill::bgp::BgpRoute<drill::bgp::RoaVerified>) {
+    let _ = route.advertise();
+    let _ = route.advertise();
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL03_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(req: drill::quic::ZeroRttRequest<drill::quic::ReplayChecked>) {
+    let _ = req.dispatch();
+    let _ = req.dispatch();
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL04_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(session: drill::wireguard::WgSession<drill::wireguard::Authenticated>) {
+    let _ = session.forward();
+    let _ = session.forward();
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL05_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(req: drill::access::AccessRequest<drill::access::Verified>) {
+    let _ = req.forward_to_app();
+    let _ = req.forward_to_app();
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL06_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(req: drill::s3_sigv4::S3ObjectReq<drill::s3_sigv4::Authorized>) {
+    let _ = req.stream_object();
+    let _ = req.stream_object();
+}
+fn main() { let _ = reuse; }
+"#;

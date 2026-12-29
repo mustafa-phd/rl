@@ -323,19 +323,56 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             ex20_nested = root / "exercises" / "ex-20-network-edge" / "src" / "edge" / "mod.rs"
             ex20_nested.parent.mkdir(parents=True, exist_ok=True)
             ex20_nested.write_text(
+                "pub fn is_rfc6598_cgnat() {}\n"
+                "pub fn ipv4_prefix_contains() {}\n"
+                "pub fn parse_icmp_frag_needed_mtu() {}\n"
+                "pub fn parse_icmpv6_packet_too_big_mtu() {}\n"
+                "pub fn allocate_cgnat_port() {}\n"
+                "pub fn select_bgp_best_route() {}\n"
+                "pub fn decode_dns_name_bounded() {}\n"
+                "pub fn evaluate_cdn_cache_action() {}\n"
+                "pub fn parse_quic_varint() {}\n"
+                "pub fn check_udp_amplification() {}\n"
+                "pub fn admit_quic_zero_rtt() {}\n"
                 "pub fn validate_http1_framing() {}\n"
                 "pub fn sanitize_forwarded_for() {}\n"
+                "pub fn select_p2c_backend() {}\n"
                 "pub fn check_tls13_downgrade_sentinel() {}\n"
                 "pub fn lookup_wireguard_peer() {}\n"
+                "pub fn compute_tunnel_inner_mtu() {}\n"
                 "pub fn evaluate_stateful_egress() {}\n"
                 "pub fn score_waf_anomaly() {}\n"
-                "pub fn allow_gateway_egress() {}\n",
+                "pub fn allow_gateway_egress() {}\n"
+                "pub fn validate_xmlrpc_no_xxe() {}\n"
+                "pub fn decode_proto_varint() {}\n"
+                "pub fn mqtt_topic_matches() {}\n"
+                "pub fn decide_queue_disposition() {}\n"
+                "pub fn build_saga_compensation_plan() {}\n"
+                "pub fn check_s3_presigned_scope() {}\n"
+                "pub fn evaluate_edge_ingress() {}\n",
                 encoding="utf-8",
             )
 
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
             self.assertEqual(errors, [])
+
+            # Commented-out symbol in ex-20-network-edge must not satisfy lexed parity check.
+            ex20_nested.write_text(
+                ex20_nested.read_text(encoding="utf-8").replace(
+                    "pub fn evaluate_edge_ingress() {}",
+                    "// pub fn evaluate_edge_ingress() {}",
+                ),
+                encoding="utf-8",
+            )
+            comment_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(
+                root, comment_errors, scoped_crates={"ex-20-network-edge"}
+            )
+            self.assertTrue(
+                any("evaluate_edge_ingress" in e for e in comment_errors),
+                comment_errors,
+            )
 
     def test_missing_or_empty_exercise_src_dirs_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

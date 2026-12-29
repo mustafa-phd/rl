@@ -117,6 +117,8 @@ fn p2c_load_balancer_picks_least_loaded_healthy_candidate() {
         },
     ];
     assert_eq!(select_p2c_backend(&nodes, 0, 1), Ok(2));
+    // a.inflight < b.inflight must pick a (id 2 over id 1)
+    assert_eq!(select_p2c_backend(&nodes, 1, 0), Ok(2));
     assert_eq!(select_p2c_backend(&nodes, 0, 2), Ok(1));
     assert_eq!(select_p2c_backend(&nodes, 2, 1), Ok(2));
     // Equal inflight picks idx_a's backend id

@@ -1,15 +1,9 @@
 use super::*;
 use crate::routing_dns_edge::RpkiStatus;
+use crate::tls_pqc_tunnels::TLS12_SENTINEL;
 
-#[test]
-fn edge_ingress_combines_dns_bgp_pmtud_and_cdn() {
-    let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
-        .expect("milestone.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/milestone.rs", &["EdgeGatewayError"])
-        .expect("حارس #[non_exhaustive] على EdgeGatewayError");
-
-    let local = Asn::new(65_100).expect("non-zero ASN");
-    let routes = vec![
+fn valid_routes() -> Vec<BgpCandidate> {
+    vec![
         BgpCandidate {
             local_pref: 300,
             as_path: vec![64_500],
@@ -24,110 +18,203 @@ fn edge_ingress_combines_dns_bgp_pmtud_and_cdn() {
             rpki: RpkiStatus::Valid,
             next_hop_id: 2,
         },
-    ];
+    ]
+}
+
+fn valid_backends() -> [BackendLoad; 2] {
+    [
+        BackendLoad {
+            id: 10,
+            healthy: true,
+            inflight: 25,
+        },
+        BackendLoad {
+            id: 20,
+            healthy: true,
+            inflight: 4,
+        },
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_request<'a>(
+    local_asn: Asn,
+    routes: &'a [BgpCandidate],
+    dns_packet: &'a [u8],
+    icmp_pmtud: Option<&'a [u8]>,
+    server_random: &'a [u8; 32],
+    http_headers: &'a [(&'a str, &'a str)],
+    backends: &'a [BackendLoad],
+    blocked_suffixes: &'a [&'a str],
+) -> EdgeIngressRequest<'a> {
+    EdgeIngressRequest {
+        local_asn,
+        routes,
+        dns_packet,
+        dns_offset: 0,
+        icmp_pmtud,
+        default_mtu: 1500,
+        udp_request_bytes: 400,
+        udp_response_bytes: 1200,
+        udp_max_mtu_payload: 1200,
+        udp_max_factor: 3,
+        peer_address_validated: false,
+        negotiated_tls13: true,
+        server_random,
+        tunnel_kind: TunnelKind::WireGuard,
+        http_headers,
+        backends,
+        p2c_idx_a: 0,
+        p2c_idx_b: 1,
+        raw_http_target: "/api/v1/items",
+        waf_max_bytes: 256,
+        waf_block_threshold: 5,
+        egress_port: 443,
+        blocked_suffixes,
+        xmlrpc_body: "<methodCall><methodName>ping</methodName></methodCall>",
+        xmlrpc_max_bytes: 256,
+        s3_signed_method: "GET",
+        s3_signed_bucket: "edge-assets",
+        s3_signed_key: "releases/v1.bin",
+        s3_expires_at: 2_000,
+        s3_req_method: "GET",
+        s3_req_bucket: "edge-assets",
+        s3_req_key: "releases/v1.bin",
+        now_secs: 1_500,
+        age_secs: 45,
+        max_age: 60,
+        swr_secs: 120,
+        is_private: false,
+    }
+}
+
+#[test]
+fn edge_ingress_combines_all_level_20_lessons() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+        .expect("milestone.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/milestone.rs", &["EdgeGatewayError"])
+        .expect("حارس #[non_exhaustive] على EdgeGatewayError");
+
+    let local = Asn::new(65_100).expect("non-zero ASN");
+    let routes = valid_routes();
     let dns_pkt = [3, b'c', b'd', b'n', 4, b'e', b'd', b'g', b'e', 0];
     let icmp_mtu = [3u8, 4, 0, 0, 0, 0, 0x05, 0x78]; // MTU 1400
+    let server_random = [0x11u8; 32];
+    let headers = [("Content-Length", "64")];
+    let backends = valid_backends();
+    let blocked = ["evil.example"];
 
-    let decision = evaluate_edge_ingress(
+    let req = sample_request(
         local,
         &routes,
         &dns_pkt,
-        0,
         Some(&icmp_mtu),
-        1500,
-        45,
-        60,
-        120,
-        false,
-    )
-    .expect("valid edge ingress decision");
-
+        &server_random,
+        &headers,
+        &backends,
+        &blocked,
+    );
+    let decision = evaluate_edge_ingress(&req).expect("valid full-pipeline edge ingress decision");
     assert_eq!(decision.hostname, "cdn.edge");
     assert_eq!(decision.selected_route_idx, 1);
     assert_eq!(decision.effective_mtu, 1400);
+    assert_eq!(decision.tunnel_inner_mtu, 1340); // 1400 - 60 (WireGuard)
+    assert_eq!(decision.http_framing, Http1Framing::ContentLength(64));
+    assert_eq!(decision.selected_backend_id, 20);
+    assert_eq!(decision.waf_score, 0);
     assert_eq!(decision.cache_action, CacheAction::ServeFresh);
 
-    // None PMTUD preserves default_mtu without error
-    let no_pmtud =
-        evaluate_edge_ingress(local, &routes, &dns_pkt, 0, None, 1500, 70, 60, 120, false)
-            .expect("None PMTUD must keep default_mtu");
+    // None PMTUD preserves default_mtu and feeds it into tunnel MTU computation
+    let mut no_pmtud_req = req;
+    no_pmtud_req.icmp_pmtud = None;
+    no_pmtud_req.tunnel_kind = TunnelKind::WarpMasque;
+    no_pmtud_req.age_secs = 70;
+    let no_pmtud = evaluate_edge_ingress(&no_pmtud_req).expect("None PMTUD must keep default_mtu");
     assert_eq!(no_pmtud.effective_mtu, 1500);
+    assert_eq!(no_pmtud.tunnel_inner_mtu, 1416); // 1500 - 84 (WarpMasque)
     assert_eq!(no_pmtud.cache_action, CacheAction::ServeStaleAndRevalidate);
 
-    // Larger ICMP MTU (1600) must clamp down to default_mtu (1500)
-    let icmp_larger = [3u8, 4, 0, 0, 0, 0, 0x06, 0x40]; // MTU 1600
-    let clamped = evaluate_edge_ingress(
-        local,
-        &routes,
-        &dns_pkt,
-        0,
-        Some(&icmp_larger),
-        1500,
-        10,
-        60,
-        120,
-        true,
-    )
-    .expect("larger PMTUD must clamp to default_mtu");
+    // Larger ICMP MTU (1600) clamps down to default_mtu (1500)
+    let icmp_larger = [3u8, 4, 0, 0, 0, 0, 0x06, 0x40];
+    let mut clamped_req = req;
+    clamped_req.icmp_pmtud = Some(&icmp_larger);
+    clamped_req.is_private = true;
+    let clamped =
+        evaluate_edge_ingress(&clamped_req).expect("larger PMTUD must clamp to default_mtu");
     assert_eq!(clamped.effective_mtu, 1500);
+    assert_eq!(clamped.tunnel_inner_mtu, 1440);
     assert_eq!(clamped.cache_action, CacheAction::BypassPrivate);
-    // Non-zero dns_offset (offset 5 -> "rust.org" via 1 pointer jump to offset 0)
+
+    // Non-zero dns_offset and 4-hop vs 5-hop DNS compression boundary
     let offset_pkt = [
         3, b'o', b'r', b'g', 0, 4, b'r', b'u', b's', b't', 0xC0, 0x00,
     ];
-    let at_offset = evaluate_edge_ingress(
-        local,
-        &routes,
-        &offset_pkt,
-        5,
-        None,
-        1500,
-        10,
-        60,
-        120,
-        false,
-    )
-    .expect("non-zero dns_offset must be respected");
-    assert_eq!(at_offset.hostname, "rust.org");
+    let mut offset_req = req;
+    offset_req.dns_packet = &offset_pkt;
+    offset_req.dns_offset = 5;
+    offset_req.icmp_pmtud = None;
+    assert_eq!(
+        evaluate_edge_ingress(&offset_req)
+            .expect("non-zero dns_offset must be respected")
+            .hostname,
+        "rust.org"
+    );
 
-    // 4-hop compression chain succeeds at max_jumps = 4; 5-hop chain must fail
-    // 0: [3,'c','o','m',0] (len 5)
-    // 5: [1,'d', 0xC0, 0]  (len 4, jump 4)
-    // 9: [1,'c', 0xC0, 5]  (len 4, jump 3)
-    // 13: [1,'b', 0xC0, 9] (len 4, jump 2)
-    // 17: [1,'a', 0xC0, 13] (len 4, jump 1 -> 4 total jumps)
-    // 21: [1,'x', 0xC0, 17] (5 total jumps -> exceeds max_jumps = 4)
     let chain_pkt = [
         3, b'c', b'o', b'm', 0, 1, b'd', 0xC0, 0, 1, b'c', 0xC0, 5, 1, b'b', 0xC0, 9, 1, b'a',
         0xC0, 13, 1, b'x', 0xC0, 17,
     ];
-    let four_hops = evaluate_edge_ingress(
-        local, &routes, &chain_pkt, 17, None, 1500, 10, 60, 120, false,
-    )
-    .expect("4-hop chain must succeed with max_jumps = 4");
-    assert_eq!(four_hops.hostname, "a.b.c.d.com");
-    let five_hops = evaluate_edge_ingress(
-        local, &routes, &chain_pkt, 21, None, 1500, 10, 60, 120, false,
-    )
-    .expect_err("5-hop chain must fail with CompressionLoop");
+    let mut four_hop_req = offset_req;
+    four_hop_req.dns_packet = &chain_pkt;
+    four_hop_req.dns_offset = 17;
     assert_eq!(
-        five_hops,
-        EdgeGatewayError::Protocol(EdgeProtocolError::CompressionLoop)
+        evaluate_edge_ingress(&four_hop_req)
+            .expect("4-hop chain must succeed with max_jumps = 4")
+            .hostname,
+        "a.b.c.d.com"
+    );
+    let mut five_hop_req = four_hop_req;
+    five_hop_req.dns_offset = 21;
+    assert_eq!(
+        evaluate_edge_ingress(&five_hop_req),
+        Err(EdgeGatewayError::Protocol(
+            EdgeProtocolError::CompressionLoop
+        ))
     );
 }
 
 #[test]
-fn edge_ingress_rejects_compression_loop_and_invalid_only_routes() {
+fn edge_ingress_fails_closed_at_routing_link_and_transport_stages() {
     let local = Asn::new(65_100).expect("non-zero ASN");
-    let loop_pkt = [0xC0, 0x00];
-    let err = evaluate_edge_ingress(local, &[], &loop_pkt, 0, None, 1500, 0, 60, 60, false)
-        .expect_err("DNS loop must fail");
-    assert_eq!(
-        err,
-        EdgeGatewayError::Protocol(EdgeProtocolError::CompressionLoop)
+    let routes = valid_routes();
+    let dns_pkt = [3, b'c', b'd', b'n', 4, b'e', b'd', b'g', b'e', 0];
+    let server_random = [0x11u8; 32];
+    let headers = [("Content-Length", "64")];
+    let backends = valid_backends();
+    let blocked = ["evil.example"];
+    let base = sample_request(
+        local,
+        &routes,
+        &dns_pkt,
+        None,
+        &server_random,
+        &headers,
+        &backends,
+        &blocked,
     );
 
-    let dns_pkt = [3, b'c', b'd', b'n', 4, b'e', b'd', b'g', b'e', 0];
+    // 20.2 DNS loop
+    let loop_pkt = [0xC0, 0x00];
+    let mut dns_loop = base;
+    dns_loop.dns_packet = &loop_pkt;
+    assert_eq!(
+        evaluate_edge_ingress(&dns_loop),
+        Err(EdgeGatewayError::Protocol(
+            EdgeProtocolError::CompressionLoop
+        ))
+    );
+
+    // 20.2 BGP invalid/looped routes take precedence over PMTUD
     let invalid_only = vec![
         BgpCandidate {
             local_pref: 300,
@@ -144,83 +231,164 @@ fn edge_ingress_rejects_compression_loop_and_invalid_only_routes() {
             next_hop_id: 2,
         },
     ];
-    let no_route = evaluate_edge_ingress(
-        local,
-        &invalid_only,
-        &dns_pkt,
-        0,
-        None,
-        1500,
-        0,
-        60,
-        60,
-        false,
-    )
-    .expect_err("invalid and looped routes must yield NoValidRoute");
-    assert_eq!(no_route, EdgeGatewayError::NoValidRoute);
-
-    let empty_routes = evaluate_edge_ingress(local, &[], &dns_pkt, 0, None, 1500, 0, 60, 60, false)
-        .expect_err("empty route slice must yield NoValidRoute");
-    assert_eq!(empty_routes, EdgeGatewayError::NoValidRoute);
-
-    // BGP route selection runs before PMTUD: invalid routes + broken ICMP must yield NoValidRoute
     let trunc_icmp = [3u8, 4, 0];
-    let bgp_before_pmtud = evaluate_edge_ingress(
-        local,
-        &invalid_only,
-        &dns_pkt,
-        0,
-        Some(&trunc_icmp),
-        1500,
-        0,
-        60,
-        60,
-        false,
-    )
-    .expect_err("BGP NoValidRoute must take precedence over PMTUD error");
-    assert_eq!(bgp_before_pmtud, EdgeGatewayError::NoValidRoute);
-
-    let valid_routes = vec![BgpCandidate {
-        local_pref: 150,
-        as_path: vec![64_501],
-        med: 20,
-        rpki: RpkiStatus::Valid,
-        next_hop_id: 2,
-    }];
-    let link_trunc = evaluate_edge_ingress(
-        local,
-        &valid_routes,
-        &dns_pkt,
-        0,
-        Some(&trunc_icmp),
-        1500,
-        0,
-        60,
-        60,
-        false,
-    )
-    .expect_err("truncated ICMP packet must fail with Link(TruncatedPacket)");
+    let mut no_route = base;
+    no_route.routes = &invalid_only;
+    no_route.icmp_pmtud = Some(&trunc_icmp);
     assert_eq!(
-        link_trunc,
-        EdgeGatewayError::Link(IpLinkError::TruncatedPacket)
+        evaluate_edge_ingress(&no_route),
+        Err(EdgeGatewayError::NoValidRoute)
     );
 
-    let bad_mtu_icmp = [3u8, 4, 0, 0, 0, 0, 0x00, 0x30]; // MTU = 48 < 68
-    let link_mtu = evaluate_edge_ingress(
-        local,
-        &valid_routes,
-        &dns_pkt,
-        0,
-        Some(&bad_mtu_icmp),
-        1500,
-        0,
-        60,
-        60,
-        false,
-    )
-    .expect_err("sub-68 ICMP MTU must fail with Link(InvalidMtu(48))");
+    // 20.1 PMTUD errors
+    let mut link_trunc = base;
+    link_trunc.icmp_pmtud = Some(&trunc_icmp);
     assert_eq!(
-        link_mtu,
-        EdgeGatewayError::Link(IpLinkError::InvalidMtu(48))
+        evaluate_edge_ingress(&link_trunc),
+        Err(EdgeGatewayError::Link(IpLinkError::TruncatedPacket))
+    );
+
+    let bad_mtu_icmp = [3u8, 4, 0, 0, 0, 0, 0x00, 0x30];
+    let mut link_mtu = base;
+    link_mtu.icmp_pmtud = Some(&bad_mtu_icmp);
+    assert_eq!(
+        evaluate_edge_ingress(&link_mtu),
+        Err(EdgeGatewayError::Link(IpLinkError::InvalidMtu(48)))
+    );
+
+    // 20.3 UDP amplification & MTU exceeded
+    let mut udp_amp = base;
+    udp_amp.udp_request_bytes = 100;
+    udp_amp.udp_response_bytes = 600;
+    assert_eq!(
+        evaluate_edge_ingress(&udp_amp),
+        Err(EdgeGatewayError::Transport(
+            TransportDrillError::AmplificationBlocked
+        ))
+    );
+
+    let mut udp_mtu = base;
+    udp_mtu.udp_response_bytes = 1400;
+    udp_mtu.peer_address_validated = true;
+    assert_eq!(
+        evaluate_edge_ingress(&udp_mtu),
+        Err(EdgeGatewayError::Transport(
+            TransportDrillError::MtuExceeded
+        ))
+    );
+}
+
+#[test]
+fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
+    let local = Asn::new(65_100).expect("non-zero ASN");
+    let routes = valid_routes();
+    let dns_pkt = [3, b'c', b'd', b'n', 4, b'e', b'd', b'g', b'e', 0];
+    let server_random = [0x11u8; 32];
+    let headers = [("Content-Length", "64")];
+    let backends = valid_backends();
+    let blocked = ["evil.example"];
+    let base = sample_request(
+        local,
+        &routes,
+        &dns_pkt,
+        None,
+        &server_random,
+        &headers,
+        &backends,
+        &blocked,
+    );
+
+    // 20.5 TLS 1.3 downgrade sentinel & tunnel MTU too small
+    let mut downgrade_rnd = [0x42u8; 32];
+    downgrade_rnd[24..32].copy_from_slice(&TLS12_SENTINEL);
+    let mut tls_downgrade = base;
+    tls_downgrade.negotiated_tls13 = false;
+    tls_downgrade.server_random = &downgrade_rnd;
+    assert_eq!(
+        evaluate_edge_ingress(&tls_downgrade),
+        Err(EdgeGatewayError::TlsTunnel(
+            TlsTunnelDrillError::DowngradeDetected
+        ))
+    );
+
+    let mut small_tunnel_mtu = base;
+    small_tunnel_mtu.default_mtu = 100;
+    small_tunnel_mtu.tunnel_kind = TunnelKind::WarpMasque;
+    assert_eq!(
+        evaluate_edge_ingress(&small_tunnel_mtu),
+        Err(EdgeGatewayError::TlsTunnel(
+            TlsTunnelDrillError::MtuTooSmall
+        ))
+    );
+
+    // 20.4 HTTP/1.1 CL.TE smuggling & P2C no healthy backend
+    let bad_headers = [("Content-Length", "10"), ("Transfer-Encoding", "chunked")];
+    let mut http_smuggle = base;
+    http_smuggle.http_headers = &bad_headers;
+    assert_eq!(
+        evaluate_edge_ingress(&http_smuggle),
+        Err(EdgeGatewayError::Http(
+            HttpEdgeDrillError::ConflictingFraming
+        ))
+    );
+
+    let unhealthy = [BackendLoad {
+        id: 1,
+        healthy: false,
+        inflight: 0,
+    }];
+    let mut no_backend = base;
+    no_backend.backends = &unhealthy;
+    assert_eq!(
+        evaluate_edge_ingress(&no_backend),
+        Err(EdgeGatewayError::Http(HttpEdgeDrillError::NoHealthyBackend))
+    );
+
+    // 20.6 Egress gateway denied, WAF malformed encoding, WAF threshold block
+    let blocked_all = ["cdn.edge"];
+    let mut egress_denied = base;
+    egress_denied.blocked_suffixes = &blocked_all;
+    assert_eq!(
+        evaluate_edge_ingress(&egress_denied),
+        Err(EdgeGatewayError::EgressDenied)
+    );
+
+    let mut waf_malformed = base;
+    waf_malformed.raw_http_target = "/img%00.png";
+    assert_eq!(
+        evaluate_edge_ingress(&waf_malformed),
+        Err(EdgeGatewayError::ZeroTrust(
+            ZeroTrustDrillError::MalformedEncoding
+        ))
+    );
+
+    let mut waf_blocked = base;
+    waf_blocked.raw_http_target = "/files/../etc/passwd";
+    assert_eq!(
+        evaluate_edge_ingress(&waf_blocked),
+        Err(EdgeGatewayError::WafBlocked(5))
+    );
+
+    // 20.7 XML-RPC XXE guard
+    let mut rpc_xxe = base;
+    rpc_xxe.xmlrpc_body = "<!DOCTYPE foo><methodCall/>";
+    assert_eq!(
+        evaluate_edge_ingress(&rpc_xxe),
+        Err(EdgeGatewayError::Rpc(RpcMqttDrillError::XxeForbidden))
+    );
+
+    // 20.8 S3 presigned URL expired & scope mismatch
+    let mut s3_expired = base;
+    s3_expired.now_secs = 2_000;
+    assert_eq!(
+        evaluate_edge_ingress(&s3_expired),
+        Err(EdgeGatewayError::Cloud(CloudDrillError::PresignedExpired))
+    );
+
+    let mut s3_mismatch = base;
+    s3_mismatch.s3_req_bucket = "other-bucket";
+    assert_eq!(
+        evaluate_edge_ingress(&s3_mismatch),
+        Err(EdgeGatewayError::Cloud(CloudDrillError::ScopeMismatch))
     );
 }
