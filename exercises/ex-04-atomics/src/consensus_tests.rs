@@ -247,6 +247,29 @@ fn assert_voter_term_log_and_quorum_rules() {
 }
 
 #[test]
+fn election_voter_single_node_cluster_promotes_immediately_to_leader() {
+    let mut voter = ElectionVoter::new(0, 1, 0, 0);
+    assert_eq!(voter.role(), Role::Follower);
+    assert_eq!(voter.current_term(), 0);
+    assert_eq!(voter.voted_for(), None);
+    assert_eq!(voter.votes_received(), 0);
+
+    let req = voter.start_election();
+    assert_eq!(req.term, 1);
+    assert_eq!(req.candidate_id, 0);
+    assert_eq!(req.last_log_index, 0);
+    assert_eq!(req.last_log_term, 0);
+    assert_eq!(
+        voter.role(),
+        Role::Leader,
+        "عنقود العقدة الواحدة يجب أن يُرقّي ElectionVoter مباشرةً إلى Leader عند start_election"
+    );
+    assert_eq!(voter.current_term(), 1);
+    assert_eq!(voter.voted_for(), Some(0));
+    assert_eq!(voter.votes_received(), 1);
+}
+
+#[test]
 fn seeded_dst_election_trace_is_deterministic_and_preserves_election_safety() {
     assert_voter_term_log_and_quorum_rules();
 

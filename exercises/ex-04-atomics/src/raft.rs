@@ -272,9 +272,11 @@ impl<S: RaftStorage> RaftNode<S> {
     ///
     /// - ارفع `current_term` بمقدار 1، حوّل الدور إلى `Role::Candidate`، صوّت لنفسك
     ///   (`voted_for = Some(self.id)`)، واحفظ الحالة الدائمة في `storage`.
-    /// - هيّئ `votes_received` لتحتوي على `self.id` فقط (وإذا كان العنقود من عقدة واحدة
-    ///   يمكن ترقيتها مباشرة إلى قائد).
-    /// - أعد قائمة `(peer_id, RequestVoteArgs)` لجميع الأقران الآخرين بترتيب تصاعدي.
+    /// - هيّئ `votes_received` لتحتوي على `self.id` فقط.
+    /// - إذا بلغ عدد الأصوات النصاب فورًا (`cluster_size == 1`، أي `votes_received.len() >= self.majority()`):
+    ///   يجب ترقية العقدة مباشرةً إلى `Role::Leader` وتهيئة `next_index` بقيمة `last_log_index + 1`
+    ///   و `match_index` بـ `0` (ولنفسك بـ `last_log_index`)، ثم إعادة قائمة فارغة (`Vec::new()`).
+    /// - وإلا أعد قائمة `(peer_id, RequestVoteArgs)` لجميع الأقران الآخرين بترتيب تصاعدي.
     pub fn start_election(&mut self) -> Vec<(NodeId, RequestVoteArgs)> {
         let _ = (&self.votes_received, &self.next_index, &self.match_index);
         todo!("ارفع الدورة وصوّت لنفسك واحفظ الحالة الدائمة وأرسل طلبات RequestVote للأقران")
@@ -308,7 +310,10 @@ impl<S: RaftStorage> RaftNode<S> {
     ///
     /// - إذا لم تكن العقدة `Role::Leader`، أعد `None`.
     /// - وإلا ألحق `LogEntry { term: self.current_term, command }` بالسجل، احفظ الحالة الدائمة،
-    ///   حدّث `match_index[self.id]` و `next_index[self.id]`، وأعد `Some(new_index)`.
+    ///   وحدّث `match_index[self.id]` و `next_index[self.id]`.
+    /// - إذا كان القائد وحده يحقّق نصاب الأغلبية (`self.majority() == 1`): يجب رفع `commit_index`
+    ///   فورًا إلى `new_index` (دون انتظار ردود `AppendEntriesReply` من أقران غير موجودين).
+    /// - أعد `Some(new_index)`.
     pub fn propose(&mut self, _command: u64) -> Option<u64> {
         todo!("ألحق الأمر بسجل القائد واحفظ الحالة الدائمة وأعد الفهرس الجديد")
     }
