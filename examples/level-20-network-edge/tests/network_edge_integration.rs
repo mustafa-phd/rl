@@ -65,11 +65,6 @@ fn neighbor_cache_enforces_ttl_and_rejects_pinned_mac_spoofing() {
         cache.upsert_dynamic(gw_ip, fake_mac, 10, 60),
         Err(IpLinkError::SpoofedNeighbor { ip: gw_ip })
     );
-    assert_eq!(
-        cache.lookup(gw_ip, 9999),
-        Some((real_mac, NeighborState::StaticPinned))
-    );
-
     let host_ip = IpAddr::V6("fe80::2".parse().unwrap());
     cache.upsert_dynamic(host_ip, fake_mac, 100, 30).unwrap();
     assert_eq!(
@@ -78,6 +73,10 @@ fn neighbor_cache_enforces_ttl_and_rejects_pinned_mac_spoofing() {
     );
     assert_eq!(cache.lookup(host_ip, 130), None);
     assert_eq!(cache.prune_expired(130), 1);
+    assert_eq!(
+        cache.lookup(gw_ip, 9999),
+        Some((real_mac, NeighborState::StaticPinned))
+    );
 }
 
 #[test]

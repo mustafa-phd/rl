@@ -1,5 +1,6 @@
 //! بوابة الخروج الآمنة (`Secure Web / DNS Gateway`) ومصرف التدقيق الحلقي محدود السعة.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 
@@ -16,7 +17,7 @@ pub enum DomainCategory {
 pub struct GatewayAuditRecord {
     pub timestamp: u64,
     pub src_ip: Ipv4Addr,
-    pub domain: String,
+    pub domain: Cow<'static, str>,
     pub dst_port: u16,
     pub allowed: bool,
     pub reason: &'static str,
@@ -98,11 +99,19 @@ impl<S: AuditSink> OutboundGateway<S> {
         category: DomainCategory,
     ) -> bool {
         let stripped = domain.strip_suffix('.').unwrap_or(domain);
-        let valid_dns = authority_primitives::is_valid_dns_name(stripped);
+        if !authority_primitives::is_valid_dns_name(stripped) {
+            self.audit_sink.record(GatewayAuditRecord {
+                timestamp,
+                src_ip,
+                domain: Cow::Borrowed("<invalid-dns-name>"),
+                dst_port,
+                allowed: false,
+                reason: "invalid_dns_name",
+            });
+            return false;
+        }
         let normalized = stripped.to_ascii_lowercase();
-        let (allowed, reason) = if !valid_dns {
-            (false, "invalid_dns_name")
-        } else if !self.allowed_ports.contains(&dst_port) {
+        let (allowed, reason) = if !self.allowed_ports.contains(&dst_port) {
             (false, "disallowed_egress_port")
         } else if category != DomainCategory::CorporateAllowed {
             (false, "blocked_domain_category")
@@ -115,7 +124,7 @@ impl<S: AuditSink> OutboundGateway<S> {
         self.audit_sink.record(GatewayAuditRecord {
             timestamp,
             src_ip,
-            domain: normalized,
+            domain: Cow::Owned(normalized),
             dst_port,
             allowed,
             reason,

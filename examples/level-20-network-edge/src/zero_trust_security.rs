@@ -3,7 +3,7 @@
 
 use crate::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_CONNTRACK_CAPACITY: usize = 4_096;
 const DEFAULT_CLOSING_LINGER_SECS: u64 = 5;
@@ -98,6 +98,7 @@ pub struct StatefulFirewall {
     conntrack: BoundedTtlStore<FiveTuple, ConntrackEntry>,
     idle_ttl_secs: u64,
     linger_ttl_secs: u64,
+    clock: MonotonicWatermark,
 }
 
 impl StatefulFirewall {
@@ -122,6 +123,7 @@ impl StatefulFirewall {
             conntrack: BoundedTtlStore::new(max_connections, policy),
             idle_ttl_secs: idle,
             linger_ttl_secs: DEFAULT_CLOSING_LINGER_SECS.min(idle),
+            clock: MonotonicWatermark::new(),
         }
     }
 
@@ -158,6 +160,7 @@ impl StatefulFirewall {
     /// مع فرض مصافحة `TCP` الثلاثية الصارمة (`SynSent -> SynReceived -> Established`)
     /// وعدم تمديد مهلة `Closing` والانتقال إلى `Closed` المغلقة على الفشل.
     pub fn evaluate(&mut self, pkt: PacketMeta, now: u64) -> FirewallAction {
+        let now = self.clock.observe(now);
         if pkt.tuple.proto == TransportProto::Tcp && TcpFlags::classify(pkt).is_none() {
             return FirewallAction::Deny;
         }
@@ -237,6 +240,7 @@ impl StatefulFirewall {
     }
 
     pub fn prune_expired(&mut self, now: u64) -> usize {
+        let now = self.clock.observe(now);
         self.conntrack.prune_expired(now)
     }
 
@@ -287,28 +291,30 @@ pub struct WafVerdict {
 }
 
 const MAX_WAF_DECODE_ROUNDS: usize = 4;
+const WAF_STACK_SCRATCH_BYTES: usize = 4_096;
 
-fn canonicalize_waf_internal(
-    raw: &str,
-    max_bytes: usize,
-) -> Result<(String, usize, bool), ZeroTrustError> {
-    if raw.len() > max_bytes {
-        return Err(ZeroTrustError::PayloadTooLarge { max_bytes });
-    }
-    validate_percent_bytes(raw.as_bytes())?;
-    let mut buf = raw.as_bytes().to_vec();
+fn canonicalize_waf_slice(
+    buf: &mut [u8],
+    len: &mut usize,
+    reject_residual: bool,
+) -> Result<(usize, bool), ZeroTrustError> {
     let mut decode_rounds = 0usize;
     for round in 0..MAX_WAF_DECODE_ROUNDS {
-        if !percent_decode_in_place(&mut buf, round == 0)? {
+        let (new_len, changed) = percent_decode_in_place(&mut buf[..*len], round == 0)?;
+        *len = new_len;
+        if !changed {
             break;
         }
         decode_rounds += 1;
     }
-    let residual_encoding = contains_percent_encoding(&buf);
+    let residual_encoding = contains_percent_encoding(&buf[..*len]);
+    if reject_residual && residual_encoding {
+        return Err(ZeroTrustError::MalformedEncoding);
+    }
 
     // تحويل '+' إلى مسافة داخل سياق الاستعلام (بعد '?' أو عند تمرير استعلام خام) وتوحيد '\' والأحرف الصغيرة
-    let mut in_query = !buf.starts_with(b"/");
-    for byte in &mut buf {
+    let mut in_query = !buf[..*len].starts_with(b"/");
+    for byte in &mut buf[..*len] {
         if *byte == b'?' {
             in_query = true;
         } else if in_query && *byte == b'+' {
@@ -321,18 +327,44 @@ fn canonicalize_waf_internal(
     }
 
     // إزالة تعليقات SQL المضمنة (/*...*/) واستبدالها بمسافة ثم ضغط المسافات المتتالية موضعيًا
-    normalize_sql_comments_and_whitespace(&mut buf);
+    *len = normalize_sql_comments_and_whitespace(&mut buf[..*len]);
+    let _ = std::str::from_utf8(&buf[..*len]).map_err(|_| ZeroTrustError::MalformedEncoding)?;
+    Ok((decode_rounds, residual_encoding))
+}
 
+fn canonicalize_waf_internal(
+    raw: &str,
+    max_bytes: usize,
+    reject_residual: bool,
+) -> Result<(String, usize, bool), ZeroTrustError> {
+    if raw.len() > max_bytes {
+        return Err(ZeroTrustError::PayloadTooLarge { max_bytes });
+    }
+    validate_percent_bytes(raw.as_bytes())?;
+    if raw.len() <= WAF_STACK_SCRATCH_BYTES {
+        let mut scratch = [0u8; WAF_STACK_SCRATCH_BYTES];
+        let mut len = raw.len();
+        scratch[..len].copy_from_slice(raw.as_bytes());
+        let (decode_rounds, residual_encoding) =
+            canonicalize_waf_slice(&mut scratch, &mut len, reject_residual)?;
+        let canonical = std::str::from_utf8(&scratch[..len])
+            .map_err(|_| ZeroTrustError::MalformedEncoding)?
+            .to_owned();
+        return Ok((canonical, decode_rounds, residual_encoding));
+    }
+
+    let mut buf = raw.as_bytes().to_vec();
+    let mut len = buf.len();
+    let (decode_rounds, residual_encoding) =
+        canonicalize_waf_slice(&mut buf, &mut len, reject_residual)?;
+    buf.truncate(len);
     let canonical = String::from_utf8(buf).map_err(|_| ZeroTrustError::MalformedEncoding)?;
     Ok((canonical, decode_rounds, residual_encoding))
 }
 
 /// يفكّ ترميز النسبة المئوية (`%XX`) حتى 4 جولات مع تطبيع `+` وتعليقات `SQL` والمسافات موضعيًا.
 pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, ZeroTrustError> {
-    let (canonical, _, residual) = canonicalize_waf_internal(raw, max_bytes)?;
-    if residual {
-        return Err(ZeroTrustError::MalformedEncoding);
-    }
+    let (canonical, _, _) = canonicalize_waf_internal(raw, max_bytes, true)?;
     Ok(canonical)
 }
 
@@ -350,7 +382,7 @@ fn contains_percent_encoding(bytes: &[u8]) -> bool {
     false
 }
 
-fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
+fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
     let len = buf.len();
     let mut read = 0usize;
     let mut write = 0usize;
@@ -419,7 +451,7 @@ fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
             prev_space = false;
         }
     }
-    buf.truncate(write);
+    write
 }
 
 fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
@@ -445,7 +477,7 @@ fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
     Ok(())
 }
 
-fn percent_decode_in_place(buf: &mut Vec<u8>, strict: bool) -> Result<bool, ZeroTrustError> {
+fn percent_decode_in_place(buf: &mut [u8], strict: bool) -> Result<(usize, bool), ZeroTrustError> {
     let mut read = 0;
     let mut write = 0;
     let mut changed = false;
@@ -482,8 +514,7 @@ fn percent_decode_in_place(buf: &mut Vec<u8>, strict: bool) -> Result<bool, Zero
             read += 1;
         }
     }
-    buf.truncate(write);
-    Ok(changed)
+    Ok((write, changed))
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -502,7 +533,7 @@ pub fn inspect_waf_request(
     max_bytes: usize,
 ) -> Result<WafVerdict, ZeroTrustError> {
     let (canonical, decode_rounds, residual_encoding) =
-        canonicalize_waf_internal(raw_target, max_bytes)?;
+        canonicalize_waf_internal(raw_target, max_bytes, false)?;
     let mut score = 0u16;
     let mut matched = Vec::new();
 

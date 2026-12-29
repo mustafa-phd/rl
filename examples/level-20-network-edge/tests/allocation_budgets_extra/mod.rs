@@ -12,7 +12,7 @@ use level_20_network_edge::transport::{QuicConnection, QuicStreamBuffer, Transpo
 use level_20_network_edge::zero_trust_security::{
     AccessDenyReason, AuditSink, DevicePosture, DomainCategory, GatewayAuditRecord,
     OutboundGateway, SignedAccessRequest, ZeroTrustError, ZeroTrustVerifier,
-    evaluate_zero_trust_access,
+    canonicalize_waf_input, evaluate_zero_trust_access,
 };
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -378,19 +378,31 @@ fn check_http2_gateway_nat_and_pqc_budgets() {
         Err(HttpEdgeError::Http2RapidResetAbuse { resets: 3 })
     );
 
-    // 6) OutboundGateway::evaluate_egress (zero-alloc on empty invalid DNS, <=1 alloc on normal)
+    // 6) OutboundGateway::evaluate_egress (zero-alloc on invalid DNS incl. 64 KiB, <=1 alloc on valid)
     let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
-    let empty_blocked =
-        ALLOC.assert_zero_allocs("OutboundGateway::evaluate_egress(empty_reject)", || {
+    let oversized_dns = "a".repeat(65_536);
+    for (label, bad_domain) in [
+        ("OutboundGateway::evaluate_egress(empty_reject)", ""),
+        (
+            "OutboundGateway::evaluate_egress(bad_dots_reject)",
+            "bad..domain",
+        ),
+        (
+            "OutboundGateway::evaluate_egress(64k_invalid_dns)",
+            oversized_dns.as_str(),
+        ),
+    ] {
+        let blocked = ALLOC.assert_zero_allocs(label, || {
             gw.evaluate_egress(
                 10,
                 Ipv4Addr::new(10, 0, 0, 1),
-                "",
+                bad_domain,
                 443,
                 DomainCategory::CorporateAllowed,
             )
         });
-    assert!(!empty_blocked);
+        assert!(!blocked);
+    }
     let (allowed, gw_stats) = ALLOC.measure_stats(|| {
         gw.evaluate_egress(
             11,
@@ -402,6 +414,16 @@ fn check_http2_gateway_nat_and_pqc_budgets() {
     });
     assert!(allowed);
     assert!(gw_stats.allocs <= 1, "gateway allocs={}", gw_stats.allocs);
+
+    // 6b) canonicalize_waf_input multi-round error paths are zero-alloc
+    for (label, payload) in [
+        ("canonicalize_waf_input(%2500)", "/a/%2500"),
+        ("canonicalize_waf_input(%ff)", "/a/%ff"),
+        ("canonicalize_waf_input(5_round)", "/a/%252525252e"),
+    ] {
+        let err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
+        assert_eq!(err, Err(ZeroTrustError::MalformedEncoding));
+    }
 
     // 7) NatTable: CGNAT reject, steady-state outbound hit, and inbound hit/miss
     let mut nat = NatTable::new(

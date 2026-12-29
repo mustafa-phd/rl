@@ -220,6 +220,7 @@ struct NeighborEntry {
 #[derive(Debug)]
 pub struct NeighborCache {
     entries: BoundedTtlStore<IpAddr, NeighborEntry>,
+    clock: MonotonicWatermark,
 }
 
 impl Default for NeighborCache {
@@ -239,6 +240,7 @@ impl NeighborCache {
     pub fn with_capacity(max_entries: usize, policy: OverflowPolicy) -> Self {
         Self {
             entries: BoundedTtlStore::new(max_entries, policy),
+            clock: MonotonicWatermark::new(),
         }
     }
 
@@ -255,18 +257,15 @@ impl NeighborCache {
     }
 
     pub fn pin_static(&mut self, ip: IpAddr, mac: MacAddr) -> Result<(), IpLinkError> {
+        let max_entries = self.entries.max_entries();
+        let entry = NeighborEntry {
+            mac,
+            state: NeighborState::StaticPinned,
+        };
         self.entries
-            .insert_permanent(
-                ip,
-                NeighborEntry {
-                    mac,
-                    state: NeighborState::StaticPinned,
-                },
-            )
+            .insert_permanent(ip, entry)
             .map(|_| ())
-            .map_err(|_| IpLinkError::TableCapacityExceeded {
-                max_entries: self.entries.max_entries(),
-            })
+            .map_err(|_| IpLinkError::TableCapacityExceeded { max_entries })
     }
 
     pub fn upsert_dynamic(
@@ -285,30 +284,27 @@ impl NeighborCache {
                 Ok(())
             };
         }
-        let expires_at = now_secs.saturating_add(ttl_secs);
+        let now = self.clock.observe(now_secs);
+        let max_entries = self.entries.max_entries();
+        let entry = NeighborEntry {
+            mac,
+            state: NeighborState::Reachable,
+        };
         self.entries
-            .insert(
-                ip,
-                NeighborEntry {
-                    mac,
-                    state: NeighborState::Reachable,
-                },
-                expires_at,
-                now_secs,
-            )
+            .insert(ip, entry, now.saturating_add(ttl_secs), now)
             .map(|_| ())
-            .map_err(|_| IpLinkError::TableCapacityExceeded {
-                max_entries: self.entries.max_entries(),
-            })
+            .map_err(|_| IpLinkError::TableCapacityExceeded { max_entries })
     }
 
-    pub fn lookup(&self, ip: IpAddr, now_secs: u64) -> Option<(MacAddr, NeighborState)> {
-        let entry = self.entries.get_live(&ip, now_secs)?;
+    pub fn lookup(&mut self, ip: IpAddr, now_secs: u64) -> Option<(MacAddr, NeighborState)> {
+        let now = self.clock.observe(now_secs);
+        let entry = self.entries.get_live(&ip, now)?;
         Some((entry.mac, entry.state))
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {
-        self.entries.prune_expired(now_secs)
+        let now = self.clock.observe(now_secs);
+        self.entries.prune_expired(now)
     }
 }
 

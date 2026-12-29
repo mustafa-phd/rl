@@ -22,6 +22,7 @@ use level_20_network_edge::zero_trust_security::{
 };
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 #[test]
 fn quic_reassembler_trims_overlaps_bounds_empty_floods_and_keeps_total_pending_atomic() {
@@ -182,14 +183,27 @@ fn dns_qname_and_cdn_cache_enforce_label_pointer_directive_and_swr_invariants() 
     assert!(cache.store("mr".into(), b"v1".to_vec(), mr, 100));
     assert_eq!(cache.lookup("mr", 115), CacheDecision::MissFetchOrigin);
 
-    // SWR coalesces concurrent background refreshes via in_flight
+    // SWR serves stale body while coalescing concurrent background refreshes (RFC 5861 §3)
     let swr = CacheDirectives::parse("public, max-age=10, stale-while-revalidate=30");
-    assert!(cache.store("swr".into(), b"v1".to_vec(), swr, 100));
-    assert!(matches!(
-        cache.lookup("swr", 115),
-        CacheDecision::HitStaleWhileRevalidate(_)
-    ));
-    assert_eq!(cache.lookup("swr", 115), CacheDecision::CoalescedInFlight);
+    assert!(cache.store("swr".into(), b"v1".to_vec(), swr, 120));
+    let in_flight_before = cache.in_flight_len();
+    assert_eq!(
+        cache.lookup("swr", 135),
+        CacheDecision::HitStaleWhileRevalidate(Arc::from(b"v1".as_slice()))
+    );
+    assert_eq!(cache.in_flight_len(), in_flight_before + 1);
+    assert_eq!(
+        cache.lookup("swr", 135),
+        CacheDecision::HitStaleWhileRevalidateCoalesced(Arc::from(b"v1".as_slice()))
+    );
+    assert_eq!(cache.in_flight_len(), in_flight_before + 1);
+
+    // proxy-revalidate disables SWR on shared edge caches (RFC 9111 §5.2.2.8)
+    let pr =
+        CacheDirectives::parse("public, max-age=10, stale-while-revalidate=30, proxy-revalidate");
+    assert!(pr.proxy_revalidate);
+    assert!(cache.store("pr".into(), b"v1".to_vec(), pr, 200));
+    assert_eq!(cache.lookup("pr", 215), CacheDecision::MissFetchOrigin);
 }
 
 #[test]
