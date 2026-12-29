@@ -442,3 +442,14 @@ fn fuzz_tokens_covers_eddsa_roundtrips_tampering_and_bounded_temporal_policies()
     let signed = token_primitives::sign_jwt_eddsa_with_kid(&key, PINNED_KID, &claims).unwrap();
     fuzz_tokens(signed.as_str().as_bytes());
 }
+
+#[test]
+fn fuzz_paseto_v4_public_handles_empty_raw_and_structured_inputs() {
+    super::fuzz_paseto_v4_public(&[]);
+    super::fuzz_paseto_v4_public(b"v4.public.not-valid");
+    let mut structured = vec![0x2Au8; 32];
+    structured.extend_from_slice(&[
+        5, b'h', b'e', b'l', b'l', b'o', 3, b'f', b't', b'r', 0, 7, 0,
+    ]);
+    super::fuzz_paseto_v4_public(&structured);
+}

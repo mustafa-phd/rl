@@ -61,9 +61,9 @@
 
 قُسِّمت التمارين إلى وحدات مركّزة تحت `src/` (مع إعادة تصدير الواجهات العامة من [`src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)) لتقرأ كل مفهوم وتختبره بمعزل دون تشويش:
 
-- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (المستخرجات، الضغط العكسي، `/healthz`/`/readyz`، و`EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي)، و[`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و`Pool` مع حارس تخصيص الموارد المرتبط بعمر الكائن (`RAII`) `PoolGuard` عبر `Drop`).
+- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (المستخرجات، الضغط العكسي، `/healthz`/`/readyz`، و`EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي)، و[`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و`Pool` مع حارس `PoolGuard` لتخصيص الموارد المرتبط بعمر الكائن (RAII) عبر `Drop`).
 - **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و `AuthToken<State>`).
-- **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` وتذكرة `IdempotencyLease` بنمط `RAII` التي تتراجع تلقائيًا عن القيد الجاري عبر `Drop` عند العودة المبكرة بـ `?` أو الذعر) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
+- **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` وتذكرة `IdempotencyLease` بنمط RAII التي تتراجع تلقائيًا عن القيد الجاري عبر `Drop` عند العودة المبكرة بـ `?` أو الذعر) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
 
 وتغطّي الوحدات الخمس التالية البروتوكولات وواجهات البيانات والنماذج:
 
