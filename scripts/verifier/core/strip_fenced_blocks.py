@@ -15,9 +15,11 @@ from .is_miri_compile import FN_QUALIFIER_WORDS
 LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
     "authority-primitives",
     "graphql-guard-primitives",
+    "idempotency-primitives",
     "media-primitives",
     "redact-primitives",
     "secret-primitives",
+    "session-primitives",
     "token-primitives",
     "ttl-store",
 )
