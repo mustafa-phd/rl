@@ -113,18 +113,18 @@ impl GraphQlGuardError {
     }
 }
 
-impl From<ttl_store::keyed::SessionRegistryError> for GraphQlGuardError {
+impl From<session_primitives::SessionRegistryError> for GraphQlGuardError {
     #[inline]
-    fn from(err: ttl_store::keyed::SessionRegistryError) -> Self {
+    fn from(err: session_primitives::SessionRegistryError) -> Self {
         match err {
-            ttl_store::keyed::SessionRegistryError::InvalidTtl => Self::InvalidSessionTtl,
-            ttl_store::keyed::SessionRegistryError::CapacityExceeded => {
+            session_primitives::SessionRegistryError::InvalidTtl => Self::InvalidSessionTtl,
+            session_primitives::SessionRegistryError::CapacityExceeded => {
                 Self::SessionCapacityExceeded
             }
-            ttl_store::keyed::SessionRegistryError::RngUnavailable => Self::RngUnavailable,
-            ttl_store::keyed::SessionRegistryError::EmptyToken
-            | ttl_store::keyed::SessionRegistryError::DuplicateToken
-            | ttl_store::keyed::SessionRegistryError::ClockUnavailable
+            session_primitives::SessionRegistryError::RngUnavailable => Self::RngUnavailable,
+            session_primitives::SessionRegistryError::EmptyToken
+            | session_primitives::SessionRegistryError::DuplicateToken
+            | session_primitives::SessionRegistryError::ClockUnavailable
             | _ => Self::FieldUnauthorized,
         }
     }

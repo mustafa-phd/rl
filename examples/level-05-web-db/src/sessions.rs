@@ -1,17 +1,17 @@
 //! الدرس 5.4: الجلسات الخادمية والموقَّعة (`Signed Server-Side Sessions`) —
 //! ملفات تعريف ارتباط محصَّنة بسمات `HttpOnly` و`SameSite` (`Lax`/`Strict`) و`Secure`، توقيع `HMAC-SHA256`
-//! فوق `PAE` مع تحقق ثابت الزمن (`subtle::ConstantTimeEq`)، مخزن خادمي محدود السعة بـ `TTL`
-//! (`KeyedTtlStore`)، تدوير الجلسة لمنع تثبيت الجلسة (`Session Fixation`)، وإلغاء فوري عند تسجيل الخروج.
+//! فوق `PAE` مع تحقق ثابت الزمن (`subtle::ConstantTimeEq`)، سجل جلسات خادمي مُعمّى محدود السعة بـ `TTL`
+//! (`BlindedSessionRegistry`)، تدوير الجلسة لمنع تثبيت الجلسة (`Session Fixation`)، وإلغاء فوري عند تسجيل الخروج.
 
 use std::fmt;
 use std::sync::Arc;
 
 use secret_primitives::{CtDigest32, SecretString};
+use session_primitives::{BlindedSessionRegistry, SessionRegistryError, SessionStatus};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{Hs256Key, base64url_decode_fixed, base64url_encode, compute_hs256_mac_pae};
-use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::MonotonicWatermark;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::key_domains::SessionKeyDomain;
@@ -22,7 +22,7 @@ const SESSION_COOKIE_DOMAIN: &[u8] = b"level-05:session-cookie:v1";
 pub const SESSION_ID_ENTROPY_BYTES: usize = 32;
 
 /// السقف الافتراضي لعدد الجلسات النشطة في [`SessionStore`].
-pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
+pub use session_primitives::DEFAULT_MAX_SESSIONS;
 
 /// سياسة `SameSite` لملف تعريف ارتباط الجلسة (ترفض `None` افتراضيًا لحماية CSRF).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,11 +242,11 @@ fn verify_signed_session_id<'a>(
     Ok(sid_b64)
 }
 
-/// مخزن جلسات خادمي محدود السعة بمفاتيح مُعمّاة (`KeyedTtlStore`) وملفات تعريف الارتباط موقَّعة بـ `HMAC-SHA256`.
+/// مخزن جلسات خادمي محدود السعة بمفاتيح مُعمّاة ([`BlindedSessionRegistry`]) وملفات تعريف الارتباط موقَّعة بـ `HMAC-SHA256`.
 pub struct SessionStore {
     signing_key: Hs256Key,
     config: SessionCookieConfig,
-    records: KeyedTtlStore<SessionKeyDomain, SessionRecord>,
+    records: BlindedSessionRegistry<SessionKeyDomain, SessionRecord>,
     clock_watermark: MonotonicWatermark,
 }
 
@@ -278,14 +278,17 @@ impl SessionStore {
         Self::try_with_capacity(signing_key, config, DEFAULT_MAX_SESSIONS)
     }
 
-    /// ينشئ مخزن جلسات بسقف سعة صريح تحت سياسة [`OverflowPolicy::RejectOnFull`].
+    /// ينشئ مخزن جلسات بسقف سعة صريح تحت سياسة الرفض عند الامتلاء (`RejectOnFull`).
     pub fn try_with_capacity(
         signing_key: Hs256Key,
         config: SessionCookieConfig,
         max_entries: usize,
     ) -> Result<Self, SessionError> {
-        let records = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-            .map_err(|_| SessionError::RngUnavailable)?;
+        let records = BlindedSessionRegistry::try_with_capacity(max_entries, config.ttl_secs())
+            .map_err(|err| match err {
+                SessionRegistryError::InvalidTtl => SessionError::InvalidCookieConfig,
+                _ => SessionError::RngUnavailable,
+            })?;
         Ok(Self {
             signing_key,
             config,
@@ -327,14 +330,12 @@ impl SessionStore {
             subject: Arc::from(trimmed),
             expires_at_unix,
         };
-        match self.records.entry_live(sid_b64.as_str(), effective_now) {
-            TtlEntry::Occupied(_) => return Err(SessionError::InvalidCookie),
-            TtlEntry::Vacant(vacant) => {
-                vacant
-                    .insert(record, expires_at_unix)
-                    .map_err(|_| SessionError::CapacityExceeded)?;
-            }
-        }
+        self.records
+            .register(sid_b64.as_str(), record, effective_now)
+            .map_err(|err| match err {
+                SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
+                _ => SessionError::InvalidCookie,
+            })?;
         let signed = sign_session_id(&self.signing_key, &self.config.name, &sid_b64);
         let header = self.config.format_set_cookie(&signed);
         Ok(IssuedSessionCookie {
@@ -354,17 +355,14 @@ impl SessionStore {
             .clock_watermark
             .current()
             .map_or(now_unix, |prev| prev.max(now_unix));
-        let record = self
-            .records
-            .get(sid_b64)
-            .ok_or(SessionError::UnknownSession)?;
-        if effective_now >= record.expires_at_unix {
-            return Err(SessionError::Expired);
+        match self.records.verify_status(sid_b64, effective_now) {
+            SessionStatus::Live(record) => Ok(VerifiedSession {
+                subject: &record.subject,
+                expires_at_unix: record.expires_at_unix,
+            }),
+            SessionStatus::Expired => Err(SessionError::Expired),
+            SessionStatus::Unknown => Err(SessionError::UnknownSession),
         }
-        Ok(VerifiedSession {
-            subject: &record.subject,
-            expires_at_unix: record.expires_at_unix,
-        })
     }
 
     /// يدوّر الجلسة بعد تسجيل الدخول أو ترقية الصلاحيات (يلغي القديمة ويُصدر معرّفًا جديدًا لمنع Session Fixation).
@@ -380,44 +378,25 @@ impl SessionStore {
             .clock_watermark
             .current()
             .map_or(now_unix, |prev| prev.max(now_unix));
-        let old_expires_at = self
-            .records
-            .get(old_sid)
-            .ok_or(SessionError::UnknownSession)?
-            .expires_at_unix;
-        if effective_now >= old_expires_at {
-            return Err(SessionError::Expired);
+        match self.records.verify_status(old_sid, effective_now) {
+            SessionStatus::Live(_) => {}
+            SessionStatus::Expired => return Err(SessionError::Expired),
+            SessionStatus::Unknown => return Err(SessionError::UnknownSession),
         }
-
         let new_sid = base64url_encode(new_entropy);
-        if new_sid.as_str() == old_sid
-            || self
-                .records
-                .get_live(new_sid.as_str(), effective_now)
-                .is_some()
-        {
-            return Err(SessionError::InvalidCookie);
-        }
-
-        let old = self
-            .records
-            .occupied_entry(old_sid)
-            .ok_or(SessionError::UnknownSession)?
-            .remove();
-        let effective_now = self.clock_watermark.observe(now_unix);
         let expires_at_unix = effective_now.saturating_add(self.config.ttl_secs);
-        let new_record = SessionRecord {
-            subject: old.subject,
-            expires_at_unix,
-        };
-        match self.records.entry_live(new_sid.as_str(), effective_now) {
-            TtlEntry::Occupied(_) => return Err(SessionError::InvalidCookie),
-            TtlEntry::Vacant(vacant) => {
-                vacant
-                    .insert(new_record, expires_at_unix)
-                    .map_err(|_| SessionError::CapacityExceeded)?;
-            }
-        }
+        self.records
+            .rotate(old_sid, new_sid.as_str(), effective_now, |mut old| {
+                old.expires_at_unix = expires_at_unix;
+                old
+            })
+            .map_err(|err| match err {
+                SessionRegistryError::UnknownToken => SessionError::UnknownSession,
+                SessionRegistryError::ExpiredToken => SessionError::Expired,
+                SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
+                _ => SessionError::InvalidCookie,
+            })?;
+        let _ = self.clock_watermark.observe(now_unix);
         let signed = sign_session_id(&self.signing_key, &self.config.name, &new_sid);
         let header = self.config.format_set_cookie(&signed);
         Ok(IssuedSessionCookie {
@@ -429,11 +408,9 @@ impl SessionStore {
     /// يلغي الجلسة فورًا من الخادم عند تسجيل الخروج.
     pub fn revoke_cookie(&mut self, cookie_value: &str) -> Result<(), SessionError> {
         let sid_b64 = verify_signed_session_id(&self.signing_key, &self.config.name, cookie_value)?;
-        let occ = self
-            .records
-            .occupied_entry(sid_b64)
-            .ok_or(SessionError::UnknownSession)?;
-        occ.remove();
+        if !self.records.revoke(sid_b64) {
+            return Err(SessionError::UnknownSession);
+        }
         Ok(())
     }
 

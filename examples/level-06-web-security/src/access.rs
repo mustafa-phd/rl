@@ -7,10 +7,16 @@
 //! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
 
 use crate::key_domains::AccessSessionDomain;
+pub use session_primitives::{
+    CapabilityVerifier as SessionVerifier, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
+};
+use session_primitives::{
+    SessionAdapter, SessionAuthIssuer, SessionIssuerRef, SessionRegistryError,
+};
 use std::borrow::Cow;
+use std::fmt;
+use std::ops::{Deref, DerefMut};
 use thiserror::Error;
-use ttl_store::keyed::SessionRegistryError;
-pub use ttl_store::keyed::{DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
@@ -86,11 +92,6 @@ pub enum Role {
     Admin,
 }
 
-mod sealed {
-    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
-    pub trait Sealed {}
-}
-
 /// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة.
 fn mint_actor(tenant_id: u64, user_id: u64, role: Role) -> Actor {
     Actor {
@@ -100,18 +101,50 @@ fn mint_actor(tenant_id: u64, user_id: u64, role: Role) -> Actor {
     }
 }
 
-/// سمة مختومة (`Sealed Trait`) للتحقق من الجلسة وإصدار رمز قدرة [`Actor`] موثَّق.
+#[doc(hidden)]
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct StoredActorSession {
+    tenant_id: u64,
+    user_id: u64,
+    #[zeroize(skip)]
+    role: Role,
+}
+
+#[doc(hidden)]
+pub enum AccessSessionAdapter {}
+
+impl SessionAdapter for AccessSessionAdapter {
+    type Domain = AccessSessionDomain;
+    type Claims = StoredActorSession;
+    type Error = AccessError;
+    type Capability<'a> = Actor;
+
+    #[inline]
+    fn unauthorized() -> Self::Error {
+        AccessError::InvalidCredentials
+    }
+
+    #[inline]
+    fn mint<'a>(claims: &'a Self::Claims) -> Result<Self::Capability<'a>, Self::Error> {
+        Ok(mint_actor(claims.tenant_id, claims.user_id, claims.role))
+    }
+}
+
+/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`]،
+/// مبني كغلاف رقيق فوق [`SessionAuthIssuer`] المشترك من `session-primitives`.
 ///
-/// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق مزوّر يتجاوز التحقق:
+/// يمنع الختم الموحّد لـ [`SessionVerifier`] في `session-primitives` أي حزمة خارجية من تنفيذ مدقّق مزوّر يتجاوز التحقق:
 ///
 /// ```compile_fail,E0277
-/// use level_06_web_security::access::{AccessError, Actor, SessionVerifier};
+/// use level_06_web_security::access::{AccessError, AccessSessionAdapter, Actor, SessionVerifier};
 ///
 /// struct FakeVerifier;
 ///
-/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// // ❌ خطأ ترجمة E0277: SessionVerifier مختومة عبر session-primitives
 /// impl SessionVerifier for FakeVerifier {
-///     fn verify_session_at(
+///     type Adapter = AccessSessionAdapter;
+///
+///     fn verify_capability_at(
 ///         &self,
 ///         _session_token: &str,
 ///         _now_unix: u64,
@@ -119,35 +152,53 @@ fn mint_actor(tenant_id: u64, user_id: u64, role: Role) -> Actor {
 ///         Err(AccessError::InvalidCredentials)
 ///     }
 ///
-///     fn verify_session(&self, _session_token: &str) -> Result<Actor, AccessError> {
+///     fn verify_capability(&self, _session_token: &str) -> Result<Actor, AccessError> {
 ///         Err(AccessError::InvalidCredentials)
 ///     }
 /// }
 /// ```
-pub trait SessionVerifier: sealed::Sealed {
-    /// يتحقق من رمز الجلسة عند اللحظة الزمنية الصريحة `now_unix` ويعيد [`Actor`] موثَّقًا.
-    fn verify_session_at(&self, session_token: &str, now_unix: u64) -> Result<Actor, AccessError>;
-
-    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويعيد [`Actor`] يحمل الهوية والدور المرجعيَّين من الخادم.
-    fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError>;
-}
-
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct StoredActorSession {
-    tenant_id: u64,
-    user_id: u64,
-    #[zeroize(skip)]
-    role: Role,
-}
-
-/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`]،
-/// مبني كغلاف رقيق فوق [`ttl_store::AuthIssuer`] المشترك.
 #[derive(ZeroizeOnDrop)]
-pub struct AuthIssuer(ttl_store::AuthIssuer<AccessSessionDomain, StoredActorSession>);
+pub struct AuthIssuer(SessionAuthIssuer<AccessSessionAdapter>);
 
-ttl_store::impl_auth_issuer_delegation!(AuthIssuer, AccessError);
+impl fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthIssuer([REDACTED])")
+    }
+}
+
+impl Deref for AuthIssuer {
+    type Target = SessionAuthIssuer<AccessSessionAdapter>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for AuthIssuer {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl AuthIssuer {
+    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
+    pub fn try_new() -> Result<Self, AccessError> {
+        Ok(Self(SessionAuthIssuer::try_new()?))
+    }
+
+    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
+    pub fn try_with_capacity(
+        max_sessions: usize,
+        default_ttl_secs: u64,
+    ) -> Result<Self, AccessError> {
+        Ok(Self(SessionAuthIssuer::try_with_capacity(
+            max_sessions,
+            default_ttl_secs,
+        )?))
+    }
+
     /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
     pub fn register_session(
         &mut self,
@@ -156,15 +207,14 @@ impl AuthIssuer {
         user_id: u64,
         role: Role,
     ) -> Result<(), AccessError> {
-        self.0.register_session(
+        self.0.register_claims(
             session_token,
             StoredActorSession {
                 tenant_id,
                 user_id,
                 role,
             },
-        )?;
-        Ok(())
+        )
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
@@ -177,7 +227,7 @@ impl AuthIssuer {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), AccessError> {
-        self.0.register_session_at(
+        self.0.register_claims_at(
             session_token,
             StoredActorSession {
                 tenant_id,
@@ -186,8 +236,7 @@ impl AuthIssuer {
             },
             now_unix,
             ttl_secs,
-        )?;
-        Ok(())
+        )
     }
 
     /// يتحقق من رمز الجلسة عند اللحظة `now_unix` بزمن `O(1)` وبصفر تخصيصات كومة.
@@ -197,27 +246,16 @@ impl AuthIssuer {
         session_token: &str,
         now_unix: u64,
     ) -> Result<Actor, AccessError> {
-        let Some(entry) = self.0.verify_claims_at(session_token, now_unix) else {
-            return Err(AccessError::InvalidCredentials);
-        };
-        Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
+        self.0.verify_at(session_token, now_unix)
     }
 }
 
-impl sealed::Sealed for AuthIssuer {}
-
-impl SessionVerifier for AuthIssuer {
-    #[inline]
-    fn verify_session_at(&self, session_token: &str, now_unix: u64) -> Result<Actor, AccessError> {
-        AuthIssuer::verify_session_at(self, session_token, now_unix)
-    }
+impl SessionIssuerRef for AuthIssuer {
+    type Adapter = AccessSessionAdapter;
 
     #[inline]
-    fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError> {
-        let Some(entry) = self.0.verify_claims(session_token)? else {
-            return Err(AccessError::InvalidCredentials);
-        };
-        Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
+    fn as_session_issuer(&self) -> &SessionAuthIssuer<AccessSessionAdapter> {
+        &self.0
     }
 }
 
@@ -271,19 +309,19 @@ impl Actor {
     #[inline]
     pub fn authenticate(
         session_token: &str,
-        verifier: &impl SessionVerifier,
+        verifier: &impl SessionVerifier<Adapter = AccessSessionAdapter>,
     ) -> Result<Self, AccessError> {
-        verifier.verify_session(session_token)
+        verifier.verify_capability(session_token)
     }
 
     /// يُصدِر رمز قدرة [`Actor`] بعد التحقق من رمز الجلسة عند اللحظة الزمنية الصريحة `now_unix` عبر مدقّق مختوم ([`SessionVerifier`]).
     #[inline]
     pub fn authenticate_at(
         session_token: &str,
-        verifier: &impl SessionVerifier,
+        verifier: &impl SessionVerifier<Adapter = AccessSessionAdapter>,
         now_unix: u64,
     ) -> Result<Self, AccessError> {
-        verifier.verify_session_at(session_token, now_unix)
+        verifier.verify_capability_at(session_token, now_unix)
     }
 
     /// يعيد معرّف المستأجر للقراءة فقط.

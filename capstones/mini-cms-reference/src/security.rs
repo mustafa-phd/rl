@@ -7,14 +7,14 @@ use std::sync::Mutex;
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
+use idempotency_primitives::{
+    IdempotencyConfig, IdempotencyDecision, IdempotencyError,
+    IdempotencyLease as KeyedIdempotencyLease, IdempotencyStore as KeyedIdempotencyStore,
+};
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{CtDigest32, SecretString};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::keyed::{
-    BlindedKey, IdempotencyConfig, IdempotencyDecision, IdempotencyError,
-    IdempotencyLease as KeyedIdempotencyLease, IdempotencyStore as KeyedIdempotencyStore,
-    KeyBlinder,
-};
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::Zeroizing;
 
@@ -206,7 +206,7 @@ pub enum IdempotencyReservation<'a> {
 }
 
 /// RAII lease guard for an in-flight idempotent request, delegating to
-/// [`ttl_store::keyed::IdempotencyLease`].
+/// [`idempotency_primitives::IdempotencyLease`].
 ///
 /// Both [`Self::complete`] and automatic rollback on `Drop` perform zero heap allocations.
 #[derive(Debug)]
@@ -231,7 +231,7 @@ impl IdempotencyLease<'_> {
 }
 
 /// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
-/// backed by [`ttl_store::keyed::IdempotencyStore`]:
+/// backed by [`idempotency_primitives::IdempotencyStore`]:
 /// - `inflight` uses [`OverflowPolicy::RejectOnFull`] so active leases are never evicted.
 /// - `completed` uses [`OverflowPolicy::EvictSoonest`] for bounded response replay.
 ///

@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::clock::ClockError;
+use ttl_store::ClockError;
 
 /// السقف الافتراضي لعدد الطلبات الجارية (`InFlight`) المتزامنة.
 pub const DEFAULT_MAX_INFLIGHT_IDEMPOTENCY: usize = 1_024;
@@ -17,13 +17,13 @@ pub const DEFAULT_INFLIGHT_TTL_SECS: u64 = 60;
 /// المهلة الافتراضية بالثواني للاحتفاظ باستجابة مكتملة في `Completed`.
 pub const DEFAULT_COMPLETED_TTL_SECS: u64 = 600;
 
-/// إعدادات السعة والمهل الزمنية لمخزن [`super::IdempotencyStore`].
+/// إعدادات السعة والمهل الزمنية لمخزن [`crate::IdempotencyStore`].
 ///
 /// جميع الحقول خاصة لمنع البناء المباشر بقيم صفرية أو غير صالحة؛ استخدم [`Self::try_new`]
 /// ومُعدِّلات `try_with_*` التي تفرض أن تكون السعات والمهل أكبر من صفر.
 ///
 /// ```compile_fail,E0451
-/// use ttl_store::keyed::IdempotencyConfig;
+/// use idempotency_primitives::IdempotencyConfig;
 ///
 /// let _forged = IdempotencyConfig {
 ///     max_inflight: 0,
@@ -134,7 +134,7 @@ impl IdempotencyConfig {
     }
 }
 
-/// أخطاء عمليات مخزن [`super::IdempotencyStore`].
+/// أخطاء عمليات مخزن [`crate::IdempotencyStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IdempotencyError {

@@ -2,7 +2,8 @@
 
 ttl_store::define_key_domains! {
     /// نطاق جلسات الفاعلين في `level-06-web-security::access`.
-    pub(crate) AccessSessionDomain => b"level06.access.actor_session",
+    #[doc(hidden)]
+    pub AccessSessionDomain => b"level06.access.actor_session",
     /// نطاق قيم `nonce` لمدقّق `WebhookVerifier` في `level-06-web-security::protocol::webhook`.
     pub(crate) WebhookNonceDomain => b"level06.protocol.webhook_nonce",
     /// نطاق مفاتيح الحجز المتكافئ في `level-06-web-security::protocol::concurrency`.

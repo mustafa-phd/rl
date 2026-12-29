@@ -3,14 +3,12 @@
 use std::fmt;
 
 use secret_primitives::CtDigest32;
+use ttl_store::keyed::{BlindedKey, KeyDomain};
+use ttl_store::{Clock, TtlEntryRef};
 use zeroize::Zeroize;
 
-use crate::clock::Clock;
-use crate::entry::TtlEntryRef;
-use crate::keyed::blinder::{BlindedKey, KeyDomain};
-
-use super::config::IdempotencyError;
-use super::{CompletedEntry, IdempotencyStore};
+use crate::config::IdempotencyError;
+use crate::{CompletedEntry, IdempotencyStore};
 
 /// نتيجة فحص مفتاح التكافؤ قبل تنفيذ عملية غير متكافئة.
 pub enum IdempotencyDecision<'a, D: KeyDomain, V> {
@@ -47,11 +45,11 @@ impl<D: KeyDomain, V: Eq> Eq for IdempotencyDecision<'_, D, V> {}
 /// (بسبب عودة مبكرة بـ `?` أو `panic`) فإنها تحرّر حجز `InFlight` تلقائيًا بشرط تطابق رقم الجيل،
 /// وبصفر تخصيص كومة.
 pub struct IdempotencyLease<'a, D: KeyDomain, V> {
-    pub(super) store: &'a IdempotencyStore<D, V>,
-    pub(super) blinded_key: BlindedKey<D>,
-    pub(super) request_fingerprint: CtDigest32,
-    pub(super) generation: u64,
-    pub(super) settled: bool,
+    pub(crate) store: &'a IdempotencyStore<D, V>,
+    pub(crate) blinded_key: BlindedKey<D>,
+    pub(crate) request_fingerprint: CtDigest32,
+    pub(crate) generation: u64,
+    pub(crate) settled: bool,
 }
 
 impl<D: KeyDomain, V> fmt::Debug for IdempotencyLease<'_, D, V> {

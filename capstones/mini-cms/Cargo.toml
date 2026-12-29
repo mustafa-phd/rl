@@ -17,6 +17,7 @@ argon2 = "0.5"
 askama = "0.16"
 axum = "0.8"
 getrandom = "0.4"
+idempotency-primitives = { path = "../../examples/idempotency-primitives" }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 media-primitives = { path = "../../examples/media-primitives" }
 pulldown-cmark = "0.13"
