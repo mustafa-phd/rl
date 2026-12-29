@@ -1,9 +1,11 @@
 //! التشفير المصادَق المتوافق سلكيًا مع مواصفة `PASETO v4.local`.
 
-use crate::encoding::{
-    base64url_decode_into, base64url_decoded_len_exact, base64url_encode_into,
-    base64url_encoded_len,
+use super::{
+    DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
+    PASETO_BODY_STACK_SCRATCH_BYTES, PASETO_FOOTER_STACK_SCRATCH_BYTES, PasetoScratchBuf,
+    PasetoTokenLengths, compute_paseto_token_lengths, parse_paseto_v4_token,
 };
+use crate::encoding::{base64url_decode_into, base64url_encode_into};
 use crate::hmac::pae_update;
 use crate::{
     CtDigest32, PasetoLocalInboundNonce, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
@@ -33,12 +35,6 @@ pub const PASETO_V4_LOCAL_HEADER: &str = "v4.local.";
 /// طول الـ `nonce` العشوائي في `PASETO v4.local` (32 بايت = 256-bit).
 pub const PASETO_V4_LOCAL_NONCE_LEN: usize = 32;
 
-/// السقف الأقصى الافتراضي لطول جسم `PASETO v4.local` المرمَّز بـ `Base64url` قبل فك الترميز (64 KiB).
-pub const DEFAULT_MAX_PASETO_BODY_BYTES: usize = 64 * 1024;
-
-/// السقف الأقصى الافتراضي لطول تذييل `PASETO v4.local` المرمَّز بـ `Base64url` قبل فك الترميز (4 KiB).
-pub const DEFAULT_MAX_PASETO_FOOTER_BYTES: usize = 4 * 1024;
-
 /// السقف الأقصى الافتراضي لطول رمز `PASETO v4.local` كاملًا قبل التقسيم (`v4.local.<body>` أو `v4.local.<body>.<footer>`).
 pub const DEFAULT_MAX_PASETO_TOKEN_BYTES: usize = PASETO_V4_LOCAL_HEADER.len()
     + DEFAULT_MAX_PASETO_BODY_BYTES
@@ -47,18 +43,6 @@ pub const DEFAULT_MAX_PASETO_TOKEN_BYTES: usize = PASETO_V4_LOCAL_HEADER.len()
 
 /// طول وسم المصادقة `BLAKE2b-256` في `PASETO v4.local` (32 بايت = 256-bit).
 const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
-
-/// المسار السريع على المكدس لجسم `PASETO v4.local` المفكوك (2 KiB) مع التراجع التلقائي إلى `Zeroizing<Vec<u8>>`.
-const PASETO_BODY_STACK_SCRATCH_BYTES: usize = 2048;
-
-/// المسار السريع على المكدس لتذييل `PASETO v4.local` المفكوك (512 B) مع التراجع التلقائي إلى `Zeroizing<Vec<u8>>`.
-const PASETO_FOOTER_STACK_SCRATCH_BYTES: usize = 512;
-
-/// السقف الأقصى لطول جسم `PASETO v4.local` بعد فك `Base64url` (48 KiB = 49,152 بايت).
-const MAX_DECODED_PASETO_BODY_BYTES: usize = (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3;
-
-/// السقف الأقصى لطول تذييل `PASETO v4.local` بعد فك `Base64url` (3 KiB = 3,072 بايت).
-const MAX_DECODED_PASETO_FOOTER_BYTES: usize = (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3;
 
 /// سياق فصل النطاق الرسمي لاشتقاق مفتاح التشفير `Ek` (32 بايت) و `n2` (24 بايت) في `v4.local`.
 const PASETO_V4_LOCAL_ENC_DOMAIN: &[u8] = b"paseto-encryption-key";
@@ -72,73 +56,10 @@ type PasetoV4LocalSubkeys = (
     Zeroizing<[u8; 32]>,
 );
 
-/// مخزن مؤقت هجين يصفّر نفسه عند الإسقاط: يستخدم المكدس (`StackScratch<N>`) لرموز الجلسات القياسية
-/// ويتراجع إلى `Zeroizing<Vec<u8>>` على الكومة فقط عند تجاوز `N` ضمن الحدود المعتمدة.
-enum PasetoScratchBuf<'a> {
-    Stack(&'a mut [u8]),
-    Heap(Zeroizing<Vec<u8>>),
-}
-
-impl<'a> PasetoScratchBuf<'a> {
-    fn alloc<const N: usize>(
-        stack: &'a mut StackScratch<N>,
-        len: usize,
-        on_err: PrimitiveError,
-    ) -> Result<Self, PrimitiveError> {
-        if len <= N {
-            let buf = stack.init_prefix_zeroed(len).map_err(|_| on_err)?;
-            Ok(Self::Stack(buf))
-        } else {
-            let mut heap = Vec::new();
-            heap.try_reserve_exact(len).map_err(|_| on_err)?;
-            heap.resize(len, 0u8);
-            Ok(Self::Heap(Zeroizing::new(heap)))
-        }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        match self {
-            Self::Stack(buf) => buf,
-            Self::Heap(vec) => vec.as_mut_slice(),
-        }
-    }
-}
-
-struct PasetoSealLengths {
-    body_len: usize,
-    body_b64_len: usize,
-    total_len: usize,
-}
-
-struct ParsedPasetoToken<'a> {
-    body_b64: &'a str,
-    footer_b64: Option<&'a str>,
-    body_decoded_len: usize,
-    footer_decoded_len: usize,
-}
-
-fn check_encoded_cap(
-    raw_len: usize,
-    max_raw: usize,
-    max_b64: usize,
-) -> Result<usize, PrimitiveError> {
-    let encoded_len = base64url_encoded_len(raw_len).ok_or(PrimitiveError::TokenTooLarge {
-        actual: usize::MAX,
-        max: max_b64,
-    })?;
-    if raw_len > max_raw || encoded_len > max_b64 {
-        return Err(PrimitiveError::TokenTooLarge {
-            actual: encoded_len,
-            max: max_b64,
-        });
-    }
-    Ok(encoded_len)
-}
-
 fn compute_paseto_seal_lengths(
     plaintext_len: usize,
     footer_len: usize,
-) -> Result<PasetoSealLengths, PrimitiveError> {
+) -> Result<PasetoTokenLengths, PrimitiveError> {
     let body_len = PASETO_V4_LOCAL_NONCE_LEN
         .checked_add(plaintext_len)
         .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
@@ -146,94 +67,12 @@ fn compute_paseto_seal_lengths(
             actual: usize::MAX,
             max: DEFAULT_MAX_PASETO_BODY_BYTES,
         })?;
-    let body_b64_len = check_encoded_cap(
+    compute_paseto_token_lengths(
+        PASETO_V4_LOCAL_HEADER.len(),
         body_len,
-        MAX_DECODED_PASETO_BODY_BYTES,
-        DEFAULT_MAX_PASETO_BODY_BYTES,
-    )?;
-    let footer_b64_len = if footer_len == 0 {
-        0
-    } else {
-        check_encoded_cap(
-            footer_len,
-            MAX_DECODED_PASETO_FOOTER_BYTES,
-            DEFAULT_MAX_PASETO_FOOTER_BYTES,
-        )?
-    };
-    let total_len = PASETO_V4_LOCAL_HEADER
-        .len()
-        .checked_add(body_b64_len)
-        .and_then(|n| {
-            if footer_len == 0 {
-                Some(n)
-            } else {
-                n.checked_add(1)?.checked_add(footer_b64_len)
-            }
-        })
-        .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
-
-    Ok(PasetoSealLengths {
-        body_len,
-        body_b64_len,
-        total_len,
-    })
-}
-
-fn parse_paseto_v4_local_token(token: &str) -> Result<ParsedPasetoToken<'_>, PrimitiveError> {
-    if token.len() > DEFAULT_MAX_PASETO_TOKEN_BYTES {
-        return Err(PrimitiveError::TokenTooLarge {
-            actual: token.len(),
-            max: DEFAULT_MAX_PASETO_TOKEN_BYTES,
-        });
-    }
-
-    let rest = token
-        .strip_prefix(PASETO_V4_LOCAL_HEADER)
-        .ok_or(PrimitiveError::InvalidPasetoHeader)?;
-
-    let mut parts = rest.split('.');
-    let body_b64 = parts.next().ok_or(PrimitiveError::MalformedToken)?;
-    let footer_b64 = parts.next();
-    if parts.next().is_some() || body_b64.is_empty() {
-        return Err(PrimitiveError::MalformedToken);
-    }
-    if body_b64.len() > DEFAULT_MAX_PASETO_BODY_BYTES {
-        return Err(PrimitiveError::TokenTooLarge {
-            actual: body_b64.len(),
-            max: DEFAULT_MAX_PASETO_BODY_BYTES,
-        });
-    }
-    if let Some(encoded) = footer_b64 {
-        if encoded.is_empty() {
-            return Err(PrimitiveError::MalformedToken);
-        }
-        if encoded.len() > DEFAULT_MAX_PASETO_FOOTER_BYTES {
-            return Err(PrimitiveError::TokenTooLarge {
-                actual: encoded.len(),
-                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
-            });
-        }
-    }
-
-    let footer_decoded_len = match footer_b64 {
-        Some(encoded) => {
-            base64url_decoded_len_exact(encoded.len()).ok_or(PrimitiveError::InvalidBase64Url)?
-        }
-        None => 0,
-    };
-    let body_decoded_len =
-        base64url_decoded_len_exact(body_b64.len()).ok_or(PrimitiveError::InvalidBase64Url)?;
-    // 32 بايت للـ nonce + 32 بايت لوسم BLAKE2b-256 كحد أدنى (64 بايت) قبل لمس المخازن
-    if body_decoded_len < PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN {
-        return Err(PrimitiveError::PasetoPayloadTooShort);
-    }
-
-    Ok(ParsedPasetoToken {
-        body_b64,
-        footer_b64,
-        body_decoded_len,
-        footer_decoded_len,
-    })
+        footer_len,
+        PrimitiveError::PasetoEncryptionFailed,
+    )
 }
 
 fn with_verified_paseto_v4_local<T>(
@@ -242,7 +81,12 @@ fn with_verified_paseto_v4_local<T>(
     implicit_assertion: &[u8],
     on_verified: impl FnOnce(&[u8], &[u8], &[u8; 32], &[u8; 24]) -> Result<T, PrimitiveError>,
 ) -> Result<T, PrimitiveError> {
-    let parsed = parse_paseto_v4_local_token(token)?;
+    let parsed = parse_paseto_v4_token(
+        token,
+        PASETO_V4_LOCAL_HEADER,
+        DEFAULT_MAX_PASETO_TOKEN_BYTES,
+        PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN,
+    )?;
 
     let mut footer_stack = StackScratch::<PASETO_FOOTER_STACK_SCRATCH_BYTES>::new();
     let mut footer_scratch = if parsed.footer_b64.is_some() {
@@ -535,8 +379,6 @@ mod tests {
         use blake2::digest::CtOutput;
         use rl_test_utils::assert_zeroize_on_drop;
 
-        // `blake2 0.11` with `zeroize` implements `ZeroizeOnDrop` directly on
-        // `Blake2bMac` instances and their `CtOutput` wrappers.
         assert_zeroize_on_drop::<Blake2bMac256>();
         assert_zeroize_on_drop::<Blake2bMac448>();
         assert_zeroize_on_drop::<CtOutput<Blake2bMac256>>();
@@ -547,8 +389,6 @@ mod tests {
     fn seal_paseto_v4_local_enforces_body_and_footer_caps() {
         let key = PasetoLocalKey::new([0x33u8; 32]);
 
-        // Max raw body bytes that encode within 64 KiB = (65536 / 4) * 3 = 49152 bytes.
-        // Subtract 32 (nonce) + 32 (tag) = 49088 bytes max plaintext.
         let max_plaintext = vec![0xAAu8; (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3 - 64];
         let max_footer = vec![0xBBu8; (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3];
         let nonce_ok = PasetoLocalOutboundNonce::generate().unwrap();
@@ -558,7 +398,6 @@ mod tests {
         assert_eq!(opened.as_slice(), max_plaintext.as_slice());
         assert_eq!(opened_footer, max_footer);
 
-        // One byte over the encoded body cap must fail with TokenTooLarge.
         let oversized_plaintext = vec![0xAAu8; (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3 - 63];
         let nonce_big_body = PasetoLocalOutboundNonce::generate().unwrap();
         assert!(matches!(
@@ -569,7 +408,6 @@ mod tests {
             })
         ));
 
-        // One byte over the encoded footer cap must fail with TokenTooLarge.
         let oversized_footer = vec![0xBBu8; (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3 + 1];
         let nonce_big_footer = PasetoLocalOutboundNonce::generate().unwrap();
         assert!(matches!(

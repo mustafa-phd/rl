@@ -127,15 +127,17 @@ fn fuzz_tokens_with_scratch(
     scratch: &mut TokenFuzzScratch,
 ) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
     let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
-    let policy = tokens::JwtValidationPolicy::strict(
+    let policy = tokens::JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         None,
         1_750_000_100,
         30,
-        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid(PINNED_KID);
+    .expect("fixed fuzz policy must be valid")
+    .try_with_pinned_kid(PINNED_KID)
+    .expect("fixed pinned kid must be valid");
     let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
 
     utf8_lossy_into(data, &mut scratch.text);
@@ -502,15 +504,17 @@ pub fn fuzz_jwt_claims_hooks(data: &[u8]) {
         1 => Some("JWT"),
         _ => Some("at+jwt"),
     };
-    let policy = tokens::JwtValidationPolicy::strict(
+    let policy = tokens::JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         expected_typ,
         now,
         30,
-        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid(PINNED_KID);
+    .expect("fixed fuzz policy must be valid")
+    .try_with_pinned_kid(PINNED_KID)
+    .expect("fixed pinned kid must be valid");
     let aud = if use_multi_aud {
         tokens::JwtAudience::Multiple(vec![extra_aud, policy.expected_aud().to_string()])
     } else {

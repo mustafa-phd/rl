@@ -133,7 +133,9 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     .unwrap();
 
     let claims = sample_jwt_claims();
-    let pinned_policy = sample_jwt_policy(1_700_000_100).with_pinned_kid("kid-v1");
+    let pinned_policy = sample_jwt_policy(1_700_000_100)
+        .try_with_pinned_kid("kid-v1")
+        .unwrap();
 
     // 1. الرمز الموقّع بالمفتاح المثبّت ينجح.
     let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
@@ -187,10 +189,14 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
             actual: "../evil".into(),
         }))
     );
-    let unsafe_pinned_policy = sample_jwt_policy(1_700_000_100).with_pinned_kid("../evil");
+    assert_eq!(
+        sample_jwt_policy(1_700_000_100).try_with_pinned_kid("../evil"),
+        Err(JwtError::UnsafeKid)
+    );
+    let unpinned_check = sample_jwt_policy(1_700_000_100);
     assert_eq!(
         verifier
-            .verify_jwt(&tok_unsafe, &unsafe_pinned_policy, None)
+            .verify_jwt(&tok_unsafe, &unpinned_check, None)
             .await,
         Err(AuthError::Jwt(JwtError::UnsafeKid))
     );

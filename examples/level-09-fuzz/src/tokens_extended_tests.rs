@@ -114,8 +114,8 @@ fn fuzz_tokens_structured_jws_kid_pinning() {
 
 #[test]
 fn fuzz_tokens_structured_jws_max_age_none_and_separate_leeways() {
-    // 4) max_token_age_secs = None مع عمر طويل للرمز
-    let mut no_max_age_case = build_structured_jws_fuzz_input(
+    // 4) max_token_age_secs عند السقف الأعلى (86_400 ثانية = 24 ساعة) يقبل الرمز ضمن السقف ويرفض ما يتجاوزه
+    let mut max_ceiling_age_case = build_structured_jws_fuzz_input(
         0,
         1,
         1,
@@ -131,26 +131,70 @@ fn fuzz_tokens_structured_jws_max_age_none_and_separate_leeways() {
         false,
         true,
         15,
-        false, // has_max_age = false
+        false, // use_custom_max_age = false -> MAX_ALLOWED_JWT_TOKEN_AGE_SECS (86_400)
         true,
         0,
         true,
     );
     append_structured_claims(
-        &mut no_max_age_case,
+        &mut max_ceiling_age_case,
         true,
         0,
         None,
         b"u-long",
         Some(1_750_000_000),
-        1_750_100_000,
+        1_750_086_400,
         None,
     );
     assert!(matches!(
-        fuzz_tokens_with_outcomes(&no_max_age_case),
+        fuzz_tokens_with_outcomes(&max_ceiling_age_case),
         Some(Ok(claims)) if claims.sub == "u-long"
     ));
 
+    let mut over_ceiling_policy_case = build_structured_jws_fuzz_input(
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        true,
+        false,
+        1_750_000_100,
+        true,
+        15,
+        false,
+        true,
+        15,
+        true,
+        false, // raw_max_age not clamped
+        tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
+        true,
+    );
+    append_structured_claims(
+        &mut over_ceiling_policy_case,
+        true,
+        0,
+        None,
+        b"u-over-cap",
+        Some(1_750_000_000),
+        1_750_000_600,
+        None,
+    );
+    assert_eq!(
+        fuzz_tokens_with_outcomes(&over_ceiling_policy_case),
+        Some(Err(tokens::TokenError::Jwt(
+            tokens::JwtError::TokenLifetimeExceeded {
+                lifetime_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
+                max_token_age_secs: tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+            }
+        )))
+    );
+}
+
+#[test]
+fn fuzz_tokens_structured_jws_separate_leeways() {
     // 5) with_separate_leeways: exp_nbf_leeway=5 و iat_leeway=25 (يقبل iat=now+20)
     // وحالة iat_leeway=31 تتجاوز السقف (ExcessiveLeeway)
     let mut sep_leeway_ok = build_structured_jws_fuzz_input(

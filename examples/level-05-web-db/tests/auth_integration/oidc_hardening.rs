@@ -358,7 +358,9 @@ async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
     .unwrap();
 
     let now = 1_700_000_100;
-    let policy = sample_jwt_policy(now).with_separate_leeways(5, 5);
+    let policy = sample_jwt_policy(now)
+        .try_with_separate_leeways(5, 5)
+        .unwrap();
 
     let future_iat = now + 6;
     let claims = JwtClaims {

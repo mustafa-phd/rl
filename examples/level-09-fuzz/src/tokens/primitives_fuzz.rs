@@ -140,22 +140,20 @@ fn fuzz_token_primitives_jwt_and_temporal(
     }
 
     // 6) decode_and_validate_jwt_claims, validate_jwt_leeway, validate_jwt_temporal_claims, verify_jwt_hs256
-    let empty_iss_policy = policy.with_expected_iss("");
-    let empty_aud_policy = policy.with_expected_aud("");
+    assert!(matches!(
+        policy.try_with_expected_iss(""),
+        Err(token_primitives::JwtError::InvalidIssuer { .. })
+    ));
+    assert!(matches!(
+        policy.try_with_expected_aud(""),
+        Err(token_primitives::JwtError::InvalidAudience { .. })
+    ));
     for claims_candidate in [text, raw_b64] {
         if let Ok(claims) =
             token_primitives::decode_and_validate_jwt_claims(claims_candidate, policy)
         {
             assert_verified_jwt_claims(&claims, policy);
         }
-        assert!(matches!(
-            token_primitives::decode_and_validate_jwt_claims(claims_candidate, &empty_iss_policy),
-            Err(token_primitives::JwtError::InvalidIssuer { .. })
-        ));
-        assert!(matches!(
-            token_primitives::decode_and_validate_jwt_claims(claims_candidate, &empty_aud_policy),
-            Err(token_primitives::JwtError::InvalidAudience { .. })
-        ));
     }
     let mut u = Unstructured::new(data);
     if let (Ok(now), Ok(exp), Ok(exp_nbf_leeway), Ok(iat_leeway)) = (
@@ -171,21 +169,16 @@ fn fuzz_token_primitives_jwt_and_temporal(
         );
         let iat = u.arbitrary::<Option<u64>>().ok().flatten();
         let nbf = u.arbitrary::<Option<u64>>().ok().flatten();
-        let max_age = if u.arbitrary::<bool>().unwrap_or(false) {
-            u.int_in_range(0..=token_primitives::DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 5)
-                .ok()
-        } else {
-            None
-        };
+        let max_age = u
+            .int_in_range(0..=token_primitives::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 5)
+            .unwrap_or(token_primitives::DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
         let temporal_claims = token_primitives::JwtTemporalClaims { iat, nbf, exp };
         if let Ok(temporal_policy) =
             token_primitives::JwtTemporalPolicy::new(now, exp_nbf_leeway, iat_leeway, max_age)
         {
             assert!(exp_nbf_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
             assert!(iat_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
-            if let Some(cap) = max_age {
-                assert!((1..=token_primitives::DEFAULT_JWT_MAX_TOKEN_AGE_SECS).contains(&cap));
-            }
+            assert!((1..=token_primitives::MAX_ALLOWED_JWT_TOKEN_AGE_SECS).contains(&max_age));
             if token_primitives::validate_jwt_temporal_claims(&temporal_claims, &temporal_policy)
                 .is_ok()
             {
@@ -267,14 +260,15 @@ fn fuzz_eddsa_jwt_roundtrips(
         exp: policy.now_unix().saturating_add(300),
         nbf: Some(policy.now_unix().saturating_sub(5)),
     };
-    let eddsa_policy = tokens::JwtValidationPolicy::strict(
+    let eddsa_policy = tokens::JwtValidationPolicy::try_strict(
         policy.expected_iss(),
         policy.expected_aud(),
         Some("JWT"),
         policy.now_unix(),
         30,
-        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .expect("fixed EdDSA policy must be valid");
 
     // 1) sign_jwt_eddsa roundtrip (one-shot + split-step ValidatedJwtHeader)
     let tok = token_primitives::sign_jwt_eddsa(&signing_key, &rt_claims)
@@ -308,7 +302,9 @@ fn fuzz_eddsa_jwt_roundtrips(
         token_primitives::verify_jwt_eddsa(tok.as_str(), &wrong_verifying_key, &eddsa_policy),
         Err(token_primitives::JwtError::InvalidSignature)
     );
-    let wrong_typ_policy = eddsa_policy.with_expected_typ(Some("at+jwt"));
+    let wrong_typ_policy = eddsa_policy
+        .try_with_expected_typ(Some("at+jwt"))
+        .expect("fixed at+jwt typ must be valid");
     assert!(matches!(
         token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &wrong_typ_policy),
         Err(token_primitives::JwtError::InvalidTokenType { .. })
@@ -359,7 +355,9 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
     // 3) sign_jwt_eddsa_with_kid + sign_jwt_eddsa_with_header(SafeJwtHeader::eddsa()) + cross-alg rejection
     let kid_tok = token_primitives::sign_jwt_eddsa_with_kid(signing_key, PINNED_KID, rt_claims)
         .expect("sign_jwt_eddsa_with_kid must succeed for safe kid");
-    let pinned_policy = eddsa_policy.with_pinned_kid(PINNED_KID);
+    let pinned_policy = eddsa_policy
+        .try_with_pinned_kid(PINNED_KID)
+        .expect("fixed pinned kid must be valid");
     assert_eq!(
         token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &pinned_policy)
             .expect("verify_jwt_eddsa must accept pinned kid"),
@@ -377,7 +375,9 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
         token_primitives::verify_jwt_eddsa(
             hdr_tok.as_str(),
             verifying_key,
-            &pinned_policy.with_expected_typ(Some("at+jwt")),
+            &pinned_policy
+                .try_with_expected_typ(Some("at+jwt"))
+                .expect("fixed at+jwt typ must be valid"),
         )
         .expect("verify_jwt_eddsa must accept SafeJwtHeader::eddsa() token"),
         *rt_claims
@@ -394,7 +394,9 @@ fn fuzz_eddsa_kid_and_header_roundtrips(
         token_primitives::verify_jwt_eddsa(tok, verifying_key, &pinned_policy),
         Err(token_primitives::JwtError::MissingKeyId)
     );
-    let other_pin = eddsa_policy.with_pinned_kid("other-kid");
+    let other_pin = eddsa_policy
+        .try_with_pinned_kid("other-kid")
+        .expect("fixed other-kid must be valid");
     assert!(matches!(
         token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &other_pin),
         Err(token_primitives::JwtError::UnpinnedKeyId { .. })
@@ -415,8 +417,12 @@ fn fuzz_eddsa_split_step_cross_policy(
     eddsa_policy: &tokens::JwtValidationPolicy<'_>,
     parts: token_primitives::SplitJwtParts<'_>,
 ) {
-    let wrong_typ_policy = eddsa_policy.with_expected_typ(Some("at+jwt"));
-    let bootstrap_policy = eddsa_policy.with_expected_typ(None);
+    let wrong_typ_policy = eddsa_policy
+        .try_with_expected_typ(Some("at+jwt"))
+        .expect("fixed at+jwt typ must be valid");
+    let bootstrap_policy = eddsa_policy
+        .try_with_expected_typ(None)
+        .expect("clearing expected_typ must succeed");
     let bootstrap_proof =
         token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &bootstrap_policy)
             .expect("bootstrap header validation must succeed");

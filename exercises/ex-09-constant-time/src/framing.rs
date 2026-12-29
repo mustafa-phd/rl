@@ -6,6 +6,9 @@
 /// إصدار البروتوكول المدعوم حاليًا.
 pub const PROTOCOL_VERSION: u8 = 1;
 
+/// قناع البتات المسموح بها في حقل `flags` (البتات الدنيا `0..=3` فقط؛ البتات العليا `0xF0` محجوزة وتُرفض).
+pub const ALLOWED_FLAGS_MASK: u8 = 0x0F;
+
 /// السقف الأمني الأقصى لطول الحمولة بالبايتات (يُفحص قبل أي اقتطاع أو تخصيص).
 pub const MAX_PAYLOAD: u16 = 1024;
 
@@ -38,10 +41,13 @@ pub struct BoundedFrame<'a> {
 }
 
 impl<'a> BoundedFrame<'a> {
-    /// ينشئ إطارًا محدودًا بعد التحقّق من الإصدار وسقف الطول وتطابق طول الحمولة مع الترويسة.
+    /// ينشئ إطارًا محدودًا بعد التحقّق من الإصدار والأعلام المسموح بها وسقف الطول وتطابق طول الحمولة مع الترويسة.
     pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
         if header.version != PROTOCOL_VERSION {
             return Err(FrameError::UnsupportedVersion(header.version));
+        }
+        if header.flags & !ALLOWED_FLAGS_MASK != 0 {
+            return Err(FrameError::InvalidFlags(header.flags));
         }
         if header.len > MAX_PAYLOAD {
             return Err(FrameError::PayloadTooLarge(header.len));
@@ -71,6 +77,8 @@ pub enum FrameError {
     Truncated,
     /// إصدار البروتوكول لا يطابق [`PROTOCOL_VERSION`].
     UnsupportedVersion(u8),
+    /// بايت الأعلام `flags` يحتوي بتات محجوزة خارج [`ALLOWED_FLAGS_MASK`].
+    InvalidFlags(u8),
     /// طول الحمولة المعلَن يتجاوز [`MAX_PAYLOAD`].
     PayloadTooLarge(u16),
 }
@@ -84,9 +92,10 @@ pub enum FrameError {
 ///    أعد `Err(FrameError::Truncated)`.
 /// 2. افحص بايت الإصدار: إذا لم يطابق [`PROTOCOL_VERSION`]،
 ///    أعد `Err(FrameError::UnsupportedVersion(version))`.
-/// 3. اقرأ بايت الأعلام وطول الحمولة بترتيب `Big-Endian` (بايتان).
-/// 4. افحص السقف قبل اقتطاع الحمولة: إذا تجاوز الطول [`MAX_PAYLOAD`]،
-///    أعد `Err(FrameError::PayloadTooLarge(len))`.
+/// 3. افحص بايت الأعلام `flags`: إذا كانت هناك أي بتات محجوزة (`flags & !ALLOWED_FLAGS_MASK != 0`)،
+///    أعد `Err(FrameError::InvalidFlags(flags))`.
+/// 4. اقرأ طول الحمولة بترتيب `Big-Endian` (بايتان) وافحص السقف قبل اقتطاع الحمولة:
+///    إذا تجاوز الطول [`MAX_PAYLOAD`]، أعد `Err(FrameError::PayloadTooLarge(len))`.
 /// 5. اقتطع الحمولة بالعدد المعلَن من البايتات المتبقية دون نسخ؛ إن كانت ناقصة
 ///    أعد `Err(FrameError::Truncated)`.
 /// 6. أعد `Ok((BoundedFrame::new(header, payload)?, remaining))`.

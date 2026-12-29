@@ -302,8 +302,8 @@ use std::io::{Cursor, Read};
 
 let mut partial = Cursor::new([0x01u8, 0x04]); // وصل بايتان فقط من إطار بطول 7 بايتات
 let mut buf = [0u8; 16];
-let n = partial.read(&mut buf).unwrap();
-assert_eq!(n, 7, "read أعادت {n} بايت فقط بدل الإطار الكامل (7 بايت)");
+let bytes_read = partial.read(&mut buf).unwrap();
+assert_eq!(bytes_read, 7, "read أعادت {bytes_read} بايت فقط بدل الإطار الكامل (7 بايت)");
 ```
 
 - **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` و `parse_tlv` و `decode_quic_varint` و `read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
@@ -320,7 +320,7 @@ assert_eq!(n, 7, "read أعادت {n} بايت فقط بدل الإطار الك
 | **IP (الطبقة 3)** | توجيه الحزم (`IPv4`/`IPv6`) ضمن `MTU` | تجاوز الحد يسبّب تجزئة (`Fragmentation`) ترفع الفقدان والتأخير |
 | **المنافذ (`Ports`)** | توجيه الحركة للعملية (`443` HTTPS، `53` DNS) | اربط `127.0.0.1:0` في الاختبارات لمنع تعارض المنافذ |
 | **TCP مقابل UDP (الطبقة 4)** | **TCP**: تدفّق بايتات موثوق؛ **UDP**: حزم مستقلة سريعة | على TCP يلزم تأطير + مهل؛ وعلى UDP افحص الحجم وتحمّل الفقدان |
-| **النقل الآمن (`TLS 1.3` / `QUIC` / `Noise`)** | تشفير ومصادقة النقل (`rustls` / `quinn` / `snow`) | يحمي القناة قبل وصول البايتات لمحلّل الإطارات |
+| **النقل الآمن (`TLS 1.3` / `QUIC` — نقل سريع مشفّر فوق `UDP` / `Noise` — إطار مصافحة وتشفير)** | تشفير ومصادقة النقل (`rustls` / `quinn` / `snow`) | يحمي القناة قبل وصول البايتات لمحلّل الإطارات |
 | **الإطار الثنائي (`Frame`)** | ترويسة طول ثابت + حمولة `Big-Endian` وسقف `MAX_PAYLOAD` | استخدم `from_be_bytes` و `split_at_checked` دائمًا |
 
 ```rust
@@ -353,7 +353,9 @@ const MIN_INITIAL_UDP_PAYLOAD: u16 = 1_200; // RFC 9000 §14.1: الحدّ ال�
 fn valid_quic_initial(
     udp_payload: u16, path_mtu: u16, ip_header: u16, udp_header: u16, max_udp_payload_size: u16,
 ) -> bool {
-    let Some(path_ceiling) = path_mtu.checked_sub(ip_header).and_then(|n| n.checked_sub(udp_header))
+    let Some(path_ceiling) = path_mtu
+        .checked_sub(ip_header)
+        .and_then(|after_ip| after_ip.checked_sub(udp_header))
     else {
         return false;
     };
@@ -483,7 +485,9 @@ fn decode_quic_frame_type(input: &[u8]) -> Option<(u64, &[u8])> {
         _ => (8, 0x4000_0000),
     };
     let (raw, rest) = input.split_at_checked(width)?;
-    let val = raw[1..].iter().fold(u64::from(raw[0] & 0x3F), |acc, &b| (acc << 8) | u64::from(b));
+    let val = raw[1..]
+        .iter()
+        .fold(u64::from(raw[0] & 0x3F), |acc, &byte| (acc << 8) | u64::from(byte));
     (val >= min_val).then_some((val, rest))
 }
 assert_eq!(decode_quic_frame_type(&[0x25]), Some((37, &[][..])));
@@ -541,7 +545,7 @@ pub fn try_decode_zero_copy(
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-تعمل آلة الحالة الفعلية في الحزمة المرافقة عبر ثلاث عمليات: `push` لتغذية المخزن بسقف `DecodeError::BufferOverflow`، و `next_frame` لاستخراج الإطار التالي وفحص الترويسة (`DecodeError::UnsupportedVersion` و `DecodeError::InvalidFlags` و `DecodeError::PayloadTooLarge`) وسقف الإطارات الفارغة (`DecodeError::EmptyFrameFlood`)، و `finish` لرفض أي بايتات مبتورة عند `EOF` بـ `DecodeError::Truncated`.
+تعمل آلة الحالة الفعلية في الحزمة المرافقة عبر ثلاث عمليات: `push` لتغذية المخزن بسقف `DecodeError::BufferOverflow`، و `next_frame` لاستخراج الإطار التالي وفحص الترويسة (`DecodeError::UnsupportedVersion` و `DecodeError::InvalidFlags` و `DecodeError::PayloadTooLarge`) وسقف الإطارات الفارغة (`DecodeError::EmptyFrameFlood`)، و `finish` لرفض أي بايتات مبتورة عند **نهاية التدفق (`EOF` — End of File)** بـ `DecodeError::Truncated`.
 
 وبعد أي خطأ قاتل أو بتر عند نهاية التدفق، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`)، فتُرفض جميع الاستدعاءات اللاحقة على `push` و `next_frame` و `finish` عبر `Err(DecodeError::Poisoned)` لمنع تهريب الإطارات.
 

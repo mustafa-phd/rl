@@ -2,8 +2,8 @@
 
 use super::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
-    InlineLabel, JwtError, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_string,
-    deserialize_non_null_u64, normalize_jwt_typ, validate_safe_kid,
+    InlineLabel, JwtError, MAX_ALLOWED_JWT_TOKEN_AGE_SECS, MAX_DECODED_JWT_CLAIMS_BYTES,
+    deserialize_non_null_string, deserialize_non_null_u64, normalize_jwt_typ, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use authority_primitives::{HttpsUrl, ValidatedAuthority};
@@ -123,7 +123,7 @@ pub struct JwtClaims {
 ///     now_unix: 1_700_000_000,
 ///     exp_nbf_leeway_secs: u64::MAX,
 ///     iat_leeway_secs: u64::MAX,
-///     max_token_age_secs: None,
+///     max_token_age_secs: 0,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,21 +139,27 @@ pub struct JwtValidationPolicy<'a> {
     now_unix: u64,
     exp_nbf_leeway_secs: u64,
     iat_leeway_secs: u64,
-    /// السقف الأقصى لعمر الرمز بالثواني (`None` لتعطيل السقف صراحةً).
-    max_token_age_secs: Option<u64>,
+    /// السقف الأقصى الإلزامي لعمر الرمز بالثواني (`1..=MAX_ALLOWED_JWT_TOKEN_AGE_SECS`).
+    max_token_age_secs: u64,
 }
 
 impl<'a> JwtValidationPolicy<'a> {
-    /// سياسة صارمة بهامش ساعة موحّد (`leeway_secs`) لـ `exp`/`nbf`/`iat` بلا روابط `jku`/`x5u`.
-    pub const fn strict(
+    /// مُنشئ مُتحقَّق منه وقت البناء يفرض حدود `iss`/`aud` غير الفارغة، وسلامة `typ` إن وُجد،
+    /// وسقف هامش الساعة (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`)، وسقف عمر الرمز
+    /// (`1..=MAX_ALLOWED_JWT_TOKEN_AGE_SECS`، والافتراضي الموصى به `DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+    pub fn try_strict(
         expected_iss: &'a str,
         expected_aud: &'a str,
         expected_typ: Option<&'a str>,
         now_unix: u64,
         leeway_secs: u64,
-        max_token_age_secs: Option<u64>,
-    ) -> Self {
-        Self {
+        max_token_age_secs: u64,
+    ) -> Result<Self, JwtError> {
+        validate_expected_iss_aud(expected_iss, expected_aud)?;
+        validate_optional_expected_typ(expected_typ)?;
+        validate_jwt_leeway(leeway_secs)?;
+        validate_max_token_age(max_token_age_secs)?;
+        Ok(Self {
             expected_iss,
             expected_aud,
             expected_typ,
@@ -163,44 +169,7 @@ impl<'a> JwtValidationPolicy<'a> {
             exp_nbf_leeway_secs: leeway_secs,
             iat_leeway_secs: leeway_secs,
             max_token_age_secs,
-        }
-    }
-
-    /// مُنشئ مُتحقَّق منه وقت البناء يفرض حدود `iss`/`aud` غير الفارغة، وسلامة `typ` إن وُجد،
-    /// وسقف هامش الساعة (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`)، وسقف عمر الرمز (`<= DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
-    pub fn try_strict(
-        expected_iss: &'a str,
-        expected_aud: &'a str,
-        expected_typ: Option<&'a str>,
-        now_unix: u64,
-        leeway_secs: u64,
-        max_token_age_secs: Option<u64>,
-    ) -> Result<Self, JwtError> {
-        validate_expected_iss_aud(expected_iss, expected_aud)?;
-        if let Some(typ) = expected_typ
-            && normalize_jwt_typ(typ).is_none()
-        {
-            return Err(JwtError::InvalidTokenType {
-                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
-                actual: Some(InlineLabel::from_str_trunc(typ)),
-            });
-        }
-        validate_jwt_leeway(leeway_secs)?;
-        validate_max_token_age(max_token_age_secs)?;
-        Ok(Self::strict(
-            expected_iss,
-            expected_aud,
-            expected_typ,
-            now_unix,
-            leeway_secs,
-            max_token_age_secs,
-        ))
-    }
-
-    /// يثبّت معرّف المفتاح المتوقّع (`kid`) على سياسة التحقق.
-    pub const fn with_pinned_kid(mut self, pinned_kid: &'a str) -> Self {
-        self.pinned_kid = Some(pinned_kid);
-        self
+        })
     }
 
     /// يثبّت معرّف المفتاح المتوقّع (`kid`) بعد التحقق من أمان محارفه عبر [`validate_safe_kid`].
@@ -219,38 +188,33 @@ impl<'a> JwtValidationPolicy<'a> {
         self
     }
 
-    /// يضبط نوع الرمز المتوقّع (`expected_typ`) على سياسة التحقق.
-    pub const fn with_expected_typ(mut self, expected_typ: Option<&'a str>) -> Self {
+    /// يضبط نوع الرمز المتوقّع (`expected_typ`) بعد التحقق من صلاحية صيغته وفق RFC 7515/9068.
+    pub fn try_with_expected_typ(
+        mut self,
+        expected_typ: Option<&'a str>,
+    ) -> Result<Self, JwtError> {
+        validate_optional_expected_typ(expected_typ)?;
         self.expected_typ = expected_typ;
-        self
+        Ok(self)
     }
 
-    /// يضبط المصدِر المتوقّع (`expected_iss`) على سياسة التحقق.
-    pub const fn with_expected_iss(mut self, expected_iss: &'a str) -> Self {
+    /// يضبط المصدِر المتوقّع (`expected_iss`) بعد التحقق من أنه غير فارغ.
+    pub fn try_with_expected_iss(mut self, expected_iss: &'a str) -> Result<Self, JwtError> {
+        validate_expected_iss_aud(expected_iss, self.expected_aud)?;
         self.expected_iss = expected_iss;
-        self
+        Ok(self)
     }
 
-    /// يضبط الجمهور المتوقّع (`expected_aud`) على سياسة التحقق.
-    pub const fn with_expected_aud(mut self, expected_aud: &'a str) -> Self {
+    /// يضبط الجمهور المتوقّع (`expected_aud`) بعد التحقق من أنه غير فارغ.
+    pub fn try_with_expected_aud(mut self, expected_aud: &'a str) -> Result<Self, JwtError> {
+        validate_expected_iss_aud(self.expected_iss, expected_aud)?;
         self.expected_aud = expected_aud;
-        self
+        Ok(self)
     }
 
     /// يضبط الطابع الزمني الحالي (`now_unix`) على سياسة التحقق.
     pub const fn with_now_unix(mut self, now_unix: u64) -> Self {
         self.now_unix = now_unix;
-        self
-    }
-
-    /// يضبط هامشي انحراف ساعة منفصلَين لـ `exp`/`nbf` و `iat`.
-    pub const fn with_separate_leeways(
-        mut self,
-        exp_nbf_leeway_secs: u64,
-        iat_leeway_secs: u64,
-    ) -> Self {
-        self.exp_nbf_leeway_secs = exp_nbf_leeway_secs;
-        self.iat_leeway_secs = iat_leeway_secs;
         self
     }
 
@@ -267,11 +231,8 @@ impl<'a> JwtValidationPolicy<'a> {
         Ok(self)
     }
 
-    /// يضبط السقف الأقصى لعمر الرمز بعد التحقق من أنه ضمن النطاق الآمن (`1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
-    pub fn try_with_max_token_age(
-        mut self,
-        max_token_age_secs: Option<u64>,
-    ) -> Result<Self, JwtError> {
+    /// يضبط السقف الأقصى لعمر الرمز بعد التحقق من أنه ضمن النطاق الآمن (`1..=MAX_ALLOWED_JWT_TOKEN_AGE_SECS`).
+    pub fn try_with_max_token_age(mut self, max_token_age_secs: u64) -> Result<Self, JwtError> {
         validate_max_token_age(max_token_age_secs)?;
         self.max_token_age_secs = max_token_age_secs;
         Ok(self)
@@ -318,23 +279,36 @@ impl<'a> JwtValidationPolicy<'a> {
     }
 
     /// يعيد السقف الأقصى لعمر الرمز بالثواني للقراءة فقط.
-    pub const fn max_token_age_secs(&self) -> Option<u64> {
+    pub const fn max_token_age_secs(&self) -> u64 {
         self.max_token_age_secs
     }
 }
 
 use super::claims_ref::validate_expected_iss_aud;
-fn validate_max_token_age(max_token_age_secs: Option<u64>) -> Result<(), JwtError> {
-    match max_token_age_secs {
-        Some(0) => Err(JwtError::InvalidMaxTokenAge),
-        Some(max_age) if max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS => {
-            Err(JwtError::TokenLifetimeExceeded {
-                lifetime_secs: max_age,
-                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-            })
-        }
-        _ => Ok(()),
+
+fn validate_optional_expected_typ(expected_typ: Option<&str>) -> Result<(), JwtError> {
+    if let Some(typ) = expected_typ
+        && normalize_jwt_typ(typ).is_none()
+    {
+        return Err(JwtError::InvalidTokenType {
+            expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+            actual: Some(InlineLabel::from_str_trunc(typ)),
+        });
     }
+    Ok(())
+}
+
+fn validate_max_token_age(max_token_age_secs: u64) -> Result<(), JwtError> {
+    if max_token_age_secs == 0 {
+        return Err(JwtError::InvalidMaxTokenAge);
+    }
+    if max_token_age_secs > MAX_ALLOWED_JWT_TOKEN_AGE_SECS {
+        return Err(JwtError::TokenLifetimeExceeded {
+            lifetime_secs: max_token_age_secs,
+            max_token_age_secs: MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+        });
+    }
+    Ok(())
 }
 
 /// يتحقق من أن هامش انحراف الساعة `leeway_secs` لا يتجاوز السقف القياسي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
@@ -369,7 +343,7 @@ pub struct JwtTemporalClaims {
 ///     now_unix: 1_750_000_000,
 ///     exp_nbf_leeway_secs: 999,
 ///     iat_leeway_secs: 0,
-///     max_token_age_secs: Some(0),
+///     max_token_age_secs: 0,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,17 +351,17 @@ pub struct JwtTemporalPolicy {
     now_unix: u64,
     exp_nbf_leeway_secs: u64,
     iat_leeway_secs: u64,
-    max_token_age_secs: Option<u64>,
+    max_token_age_secs: u64,
 }
 
 impl JwtTemporalPolicy {
     /// ينشئ سياسة زمنية متحقَّقًا منها تفرض `exp_nbf_leeway_secs <= 30s` و`iat_leeway_secs <= 30s`
-    /// وتمنع `max_token_age_secs == Some(0)` بفشل مغلق.
+    /// وتفرض `max_token_age_secs` ضمن `1..=MAX_ALLOWED_JWT_TOKEN_AGE_SECS` بفشل مغلق.
     pub fn new(
         now_unix: u64,
         exp_nbf_leeway_secs: u64,
         iat_leeway_secs: u64,
-        max_token_age_secs: Option<u64>,
+        max_token_age_secs: u64,
     ) -> Result<Self, JwtError> {
         validate_jwt_leeway(exp_nbf_leeway_secs)?;
         validate_jwt_leeway(iat_leeway_secs)?;
@@ -406,22 +380,17 @@ impl JwtTemporalPolicy {
             now_unix,
             leeway_secs,
             leeway_secs,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
         )
     }
 
     /// سياسة زمنية صارمة بهامش صفري لـ `exp`/`nbf` وهامش مخصّص (`<= 30s`) لـ `iat` فقط مع سقف عمر افتراضي (`3_600s`).
     pub fn strict_exp_nbf(now_unix: u64, iat_leeway_secs: u64) -> Result<Self, JwtError> {
-        Self::new(
-            now_unix,
-            0,
-            iat_leeway_secs,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        )
+        Self::new(now_unix, 0, iat_leeway_secs, DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
     }
 
-    /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) ضمن `1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS` بفشل مغلق.
-    pub fn with_max_token_age(mut self, max_token_age_secs: Option<u64>) -> Result<Self, JwtError> {
+    /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) ضمن `1..=MAX_ALLOWED_JWT_TOKEN_AGE_SECS` بفشل مغلق.
+    pub fn with_max_token_age(mut self, max_token_age_secs: u64) -> Result<Self, JwtError> {
         validate_max_token_age(max_token_age_secs)?;
         self.max_token_age_secs = max_token_age_secs;
         Ok(self)
@@ -442,8 +411,8 @@ impl JwtTemporalPolicy {
         self.iat_leeway_secs
     }
 
-    /// يعيد السقف الأقصى لعمر الرمز بالثواني إن كان مفعّلًا.
-    pub const fn max_token_age_secs(&self) -> Option<u64> {
+    /// يعيد السقف الأقصى لعمر الرمز بالثواني.
+    pub const fn max_token_age_secs(&self) -> u64 {
         self.max_token_age_secs
     }
 }
@@ -498,22 +467,21 @@ pub fn validate_jwt_temporal_claims(
         });
     }
 
-    if let Some(max_age) = policy.max_token_age_secs {
-        let check_max = |lifetime_secs: u64| {
-            if lifetime_secs > max_age {
-                return Err(JwtError::TokenLifetimeExceeded {
-                    lifetime_secs,
-                    max_token_age_secs: max_age,
-                });
-            }
-            Ok(())
-        };
-        if let Some(iat) = claims.iat {
-            check_max(claims.exp.saturating_sub(iat))?;
-            check_max(policy.now_unix.saturating_sub(iat))?;
-        } else {
-            check_max(claims.exp.saturating_sub(policy.now_unix))?;
+    let max_age = policy.max_token_age_secs;
+    let check_max = |lifetime_secs: u64| {
+        if lifetime_secs > max_age {
+            return Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs: max_age,
+            });
         }
+        Ok(())
+    };
+    if let Some(iat) = claims.iat {
+        check_max(claims.exp.saturating_sub(iat))?;
+        check_max(policy.now_unix.saturating_sub(iat))?;
+    } else {
+        check_max(claims.exp.saturating_sub(policy.now_unix))?;
     }
 
     Ok(())

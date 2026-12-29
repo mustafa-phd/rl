@@ -29,6 +29,7 @@ pub mod framing;
 pub mod pqc;
 pub mod tokens;
 pub mod tokens_paseto_into;
+pub mod tokens_paseto_public;
 
 pub use aead::{
     AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_allocating_session_parity, fuzz_aead_open,
@@ -51,6 +52,7 @@ pub use pqc::{
 };
 pub use tokens::{fuzz_jwt_claims_hooks, fuzz_tokens};
 pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
+pub use tokens_paseto_public::fuzz_paseto_v4_public;
 
 pub(crate) fn take_bounded_bytes<'a>(
     u: &mut Unstructured<'a>,

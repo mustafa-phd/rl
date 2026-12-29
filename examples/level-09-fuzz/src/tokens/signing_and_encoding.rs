@@ -20,16 +20,19 @@ fn assert_sign_jws_hs256_variants(
         pinned_kid: Option<&'a str>,
         base_now: u64,
     ) -> tokens::JwtValidationPolicy<'a> {
-        let p = tokens::JwtValidationPolicy::strict(
+        let p = tokens::JwtValidationPolicy::try_strict(
             policy.expected_iss(),
             policy.expected_aud(),
             expected_typ,
             base_now,
             30,
-            Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        );
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        )
+        .expect("validated policy inputs must succeed");
         match pinned_kid {
-            Some(k) => p.with_pinned_kid(k),
+            Some(k) => p
+                .try_with_pinned_kid(k)
+                .expect("validated kid must succeed"),
             None => p,
         }
     }
@@ -131,16 +134,19 @@ pub(super) fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValida
     };
 
     let make_policy = |expected_typ, pinned_kid| {
-        let p = tokens::JwtValidationPolicy::strict(
+        let p = tokens::JwtValidationPolicy::try_strict(
             policy.expected_iss(),
             policy.expected_aud(),
             expected_typ,
             base_now,
             30,
-            Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        );
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        )
+        .expect("validated policy inputs must succeed");
         match pinned_kid {
-            Some(k) => p.with_pinned_kid(k),
+            Some(k) => p
+                .try_with_pinned_kid(k)
+                .expect("validated kid must succeed"),
             None => p,
         }
     };
@@ -281,15 +287,17 @@ fn fuzz_forged_jwt_header(
         },
     };
 
-    let strict_policy = tokens::JwtValidationPolicy::strict(
+    let strict_policy = tokens::JwtValidationPolicy::try_strict(
         policy.expected_iss(),
         policy.expected_aud(),
         Some("JWT"),
         base_now,
         30,
-        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid(PINNED_KID);
+    .expect("fixed strict policy must be valid")
+    .try_with_pinned_kid(PINNED_KID)
+    .expect("fixed pinned kid must be valid");
 
     if let Ok(forged_token) =
         token_primitives::sign_jwt_hs256_with_unvalidated_header(sign_key, &forged_header, claims)

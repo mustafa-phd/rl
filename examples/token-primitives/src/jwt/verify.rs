@@ -434,15 +434,17 @@ mod tests {
         let key = Hs256Key::new([0x5Au8; 32]);
         let claims = sample_hs256_claims();
         let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
-        let policy = JwtValidationPolicy::strict(
+        let policy = JwtValidationPolicy::try_strict(
             "https://auth.example.test",
             "api.example.test",
             Some("JWT"),
             1_700_000_100,
             0,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
         )
-        .with_pinned_kid("k-2026-01");
+        .unwrap()
+        .try_with_pinned_kid("k-2026-01")
+        .unwrap();
 
         // MAC-first: unsigned or forged alg: none is rejected before header decoding
         let dummy_sig = base64url_encode(b"forged-signature");
@@ -543,15 +545,17 @@ mod tests {
         let key = Hs256Key::new([0x5Au8; 32]);
         let mut claims = sample_hs256_claims();
         claims.sub = "u".repeat(JWS_SIGN_STACK_SCRATCH_BYTES + 512);
-        let policy = JwtValidationPolicy::strict(
+        let policy = JwtValidationPolicy::try_strict(
             "https://auth.example.test",
             "api.example.test",
             Some("JWT"),
             1_700_000_100,
             0,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
         )
-        .with_pinned_kid("k-big");
+        .unwrap()
+        .try_with_pinned_kid("k-big")
+        .unwrap();
 
         let token = sign_jwt_hs256(&key, Some("k-big"), Some("JWT"), &claims)
             .expect("oversized claims should succeed via zeroized heap fallback");

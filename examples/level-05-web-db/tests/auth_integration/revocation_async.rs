@@ -32,7 +32,8 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     // طوال [claims.exp, claims.exp + 30) يظل الرمز الملغى مرفوضًا بـ TokenRevoked
     for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
         let policy = sample_jwt_policy(now)
-            .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
+            .try_with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS)
+            .unwrap();
 
         assert_eq!(
             verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &policy, &revocations),
@@ -52,7 +53,8 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
 
     // عند claims.exp + 30 تنتهي الصلاحية كليًا ويُقلَّم القيد بأمان
     let expired_policy = sample_jwt_policy(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS)
-        .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
+        .try_with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS)
+        .unwrap();
     assert_eq!(
         verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &expired_policy, &revocations),
         Err(AuthError::Jwt(JwtError::TokenExpired {
@@ -113,7 +115,8 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
 
     for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
         let policy = sample_jwt_policy(now)
-            .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
+            .try_with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS)
+            .unwrap();
 
         assert_eq!(
             verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &policy, &raw_store),
@@ -149,7 +152,8 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
         entries: small_entries,
     };
     let small_policy = sample_jwt_policy(10)
-        .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
+        .try_with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS)
+        .unwrap();
     assert_eq!(
         verify_jwt_hs256_with_revocation(small_tok.as_str(), &hs_key, &small_policy, &small_store),
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
@@ -222,7 +226,9 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     zero_store.revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
     assert_eq!(zero_store.prune_expired(claims.exp), 1);
 
-    let leeway_policy = sample_jwt_policy(claims.exp + 10).with_separate_leeways(30, 30);
+    let leeway_policy = sample_jwt_policy(claims.exp + 10)
+        .try_with_separate_leeways(30, 30)
+        .unwrap();
     let expected_err = Err(AuthError::Revocation(RevocationError::LeewayMismatch {
         store_leeway_secs: 0,
         policy_leeway_secs: 30,
@@ -244,7 +250,9 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
         leeway_secs: 5,
         lookup_calls: AtomicUsize::new(0),
     };
-    let active_policy = sample_jwt_policy(1_700_000_100).with_separate_leeways(10, 10);
+    let active_policy = sample_jwt_policy(1_700_000_100)
+        .try_with_separate_leeways(10, 10)
+        .unwrap();
     let expected_spy_err = Err(AuthError::Revocation(RevocationError::LeewayMismatch {
         store_leeway_secs: 5,
         policy_leeway_secs: 10,
@@ -282,7 +290,9 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     // تطابق تام: store_leeway_secs == policy.exp_nbf_leeway_secs == 5
     let exact_store = RevocationList::with_max_leeway(5).unwrap();
     assert_eq!(exact_store.retention_leeway_secs(), 5);
-    let active_policy = sample_jwt_policy(1_700_000_100).with_separate_leeways(5, 5);
+    let active_policy = sample_jwt_policy(1_700_000_100)
+        .try_with_separate_leeways(5, 5)
+        .unwrap();
 
     assert_eq!(
         verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &active_policy, &exact_store),
@@ -299,7 +309,9 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     let jti = claims.jti.as_deref().unwrap();
     exact_store.revoke_until(jti, claims.exp);
     assert_eq!(exact_store.prune_expired(claims.exp), 0);
-    let leeway_policy = sample_jwt_policy(claims.exp + 4).with_separate_leeways(5, 5);
+    let leeway_policy = sample_jwt_policy(claims.exp + 4)
+        .try_with_separate_leeways(5, 5)
+        .unwrap();
 
     assert_eq!(
         verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &leeway_policy, &exact_store),

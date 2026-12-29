@@ -112,14 +112,15 @@ pub(crate) fn assert_eddsa_oversized_rejects_with_zero_allocs() {
     assert_eq!(v1.cached_key_count(), 1);
     assert_eq!(v4.cached_key_count(), 4);
 
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         Some("JWT"),
         1_750_000_100,
         0,
-        Some(3_600),
-    );
+        3_600,
+    )
+    .unwrap();
 
     let oversized_sig_tok = format!(
         "AAAA.BBBB.{}",
@@ -323,15 +324,16 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
         exp: 1_750_000_600,
         nbf: Some(1_750_000_000),
     };
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         Some("JWT"),
         1_750_000_100,
         0,
-        Some(3_600),
-    );
-    let pinned_policy = policy.with_pinned_kid("ed-k1");
+        3_600,
+    )
+    .unwrap();
+    let pinned_policy = policy.try_with_pinned_kid("ed-k1").unwrap();
 
     let other_kid_tok = sign_jwt_eddsa_with_kid(&signing_key, "ed-other", &claims).unwrap();
     let unpinned_err = assert_zero_allocs(&ALLOC, "jwks preauth UnpinnedKeyId", || {

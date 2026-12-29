@@ -17,14 +17,13 @@ pub(super) fn assert_verified_jwt_claims(
 ) {
     assert_eq!(claims.iss, policy.expected_iss());
     assert!(claims.aud.contains(policy.expected_aud()));
+    let max_age = policy.max_token_age_secs();
     if let Some(iat) = claims.iat {
         assert!(iat < claims.exp);
         assert!(iat <= policy.now_unix().saturating_add(policy.iat_leeway_secs()));
-        if let Some(max_age) = policy.max_token_age_secs() {
-            assert!(claims.exp.saturating_sub(iat) <= max_age);
-            assert!(policy.now_unix().saturating_sub(iat) <= max_age);
-        }
-    } else if let Some(max_age) = policy.max_token_age_secs() {
+        assert!(claims.exp.saturating_sub(iat) <= max_age);
+        assert!(policy.now_unix().saturating_sub(iat) <= max_age);
+    } else {
         assert!(claims.exp.saturating_sub(policy.now_unix()) <= max_age);
     }
     assert!(policy.now_unix() < claims.exp.saturating_add(policy.exp_nbf_leeway_secs()));
@@ -202,16 +201,18 @@ fn populate_fuzzed_jws_header_fields(
     }
 }
 
-fn build_fuzzed_jws_header_and_policy<'a>(
-    u: &mut Unstructured<'_>,
-    policy: &tokens::JwtValidationPolicy<'a>,
-    scratch: &mut TokenFuzzScratch,
-) -> Option<(
+type FuzzedJwsHeaderAndPolicy<'a> = (
     FuzzedJwsHeaderPresence,
     tokens::JwtValidationPolicy<'a>,
     Option<&'static str>,
     bool,
-)> {
+);
+
+fn build_fuzzed_jws_header_and_policy<'a>(
+    u: &mut Unstructured<'_>,
+    policy: &tokens::JwtValidationPolicy<'a>,
+    scratch: &mut TokenFuzzScratch,
+) -> Option<Result<FuzzedJwsHeaderAndPolicy<'a>, tokens::TokenError>> {
     let [
         alg_sel,
         kid_sel,
@@ -229,7 +230,7 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     let use_separate_leeways = u.arbitrary::<bool>().ok()?;
     let iat_leeway_in_bounds = u.arbitrary::<bool>().ok()?;
     let raw_iat_leeway = u.arbitrary::<u64>().ok()?;
-    let has_max_age = u.arbitrary::<bool>().ok()?;
+    let use_custom_max_age = u.arbitrary::<bool>().ok()?;
     let max_age_in_bounds = u.arbitrary::<bool>().ok()?;
     let raw_max_age = u.arbitrary::<u64>().ok()?;
     let use_structured_claims = u.arbitrary::<bool>().ok()?;
@@ -252,29 +253,48 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         raw_iat_leeway,
         tokens::DEFAULT_JWT_MAX_LEEWAY_SECS,
     );
-    let max_token_age_secs = has_max_age.then_some(clamp(
-        max_age_in_bounds,
-        raw_max_age,
-        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    ));
-    let mut fuzzed_policy = tokens::JwtValidationPolicy::strict(
+    let max_token_age_secs = if use_custom_max_age {
+        clamp(
+            max_age_in_bounds,
+            raw_max_age,
+            tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+        )
+    } else {
+        tokens::MAX_ALLOWED_JWT_TOKEN_AGE_SECS
+    };
+    let mut fuzzed_policy = match tokens::JwtValidationPolicy::try_strict(
         policy.expected_iss(),
         policy.expected_aud(),
         expected_typ,
         now_unix,
         leeway_secs,
         max_token_age_secs,
-    );
+    ) {
+        Ok(p) => p,
+        Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+    };
     if pin_kid {
-        fuzzed_policy = fuzzed_policy.with_pinned_kid(PINNED_KID);
+        fuzzed_policy = match fuzzed_policy.try_with_pinned_kid(PINNED_KID) {
+            Ok(p) => p,
+            Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+        };
     }
     if allow_jku_hosts {
         fuzzed_policy = fuzzed_policy.with_allowed_jku_hosts(allowed_hosts());
     }
     if use_separate_leeways {
-        fuzzed_policy = fuzzed_policy.with_separate_leeways(leeway_secs, iat_leeway_secs);
+        fuzzed_policy = match fuzzed_policy.try_with_separate_leeways(leeway_secs, iat_leeway_secs)
+        {
+            Ok(p) => p,
+            Err(err) => return Some(Err(tokens::TokenError::Jwt(err))),
+        };
     }
-    Some((presence, fuzzed_policy, expected_typ, use_structured_claims))
+    Some(Ok((
+        presence,
+        fuzzed_policy,
+        expected_typ,
+        use_structured_claims,
+    )))
 }
 
 pub(super) fn fuzz_structured_jws(
@@ -285,10 +305,13 @@ pub(super) fn fuzz_structured_jws(
 ) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
     // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
     // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
-    // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs: None و with_separate_leeways).
+    // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs الإلزامي و try_with_separate_leeways).
     let mut u = Unstructured::new(data);
     let (presence, fuzzed_policy, expected_typ, use_structured_claims) =
-        build_fuzzed_jws_header_and_policy(&mut u, policy, scratch)?;
+        match build_fuzzed_jws_header_and_policy(&mut u, policy, scratch)? {
+            Ok(built) => built,
+            Err(err) => return Some(Err(err)),
+        };
     populate_fuzzed_jws_claims(&mut u, &fuzzed_policy, use_structured_claims, scratch);
     sign_fuzzed_jws_into_scratch(jws_key, presence, scratch)?;
 

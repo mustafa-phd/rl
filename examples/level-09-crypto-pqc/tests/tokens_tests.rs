@@ -5,15 +5,17 @@ use zeroize::Zeroize;
 const PINNED_KID: &str = "hs256-key-2026-q1";
 
 fn sample_policy() -> JwtValidationPolicy<'static> {
-    JwtValidationPolicy::strict(
+    JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         None,
         1_750_000_100,
         30,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid(PINNED_KID)
+    .unwrap()
+    .try_with_pinned_kid(PINNED_KID)
+    .unwrap()
 }
 
 fn sample_claims() -> JwtClaims {

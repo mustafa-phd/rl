@@ -541,3 +541,15 @@ def load_tracked_glossary_terms(
 
 # Single-source registry of technical acronyms loaded directly from `glossary.json`.
 TRACKED_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = load_tracked_glossary_terms()
+
+# Level 9 domain-specific terms requiring inline Arabic glossing on first prose use.
+LEVEL09_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = (
+    GlossaryTermSpec("QUIC", _term_re("QUIC"), "بروتوكول نقل سريع فوق UDP", ("نقل", "UDP", "سريع", "اتصالات")),
+    GlossaryTermSpec("Noise", _term_re("Noise"), "إطار بروتوكول مصافحة وتشفير", ("مصافحة", "تشفير", "بروتوكول", "ضوضاء")),
+    GlossaryTermSpec("EOF", _term_re("EOF"), "نهاية الملف أو الدفق", ("نهاية", "ملف", "دفق")),
+    GlossaryTermSpec("Nonce", _term_re("Nonce"), "رقم يُستخدم مرة واحدة", ("مرة", "واحدة", "رقم")),
+    GlossaryTermSpec("AES-NI", _term_re(r"AES-NI"), "تعليمات عتادية لتسريع AES", ("تعليمات", "عتاد", "معالج", "تسريع")),
+    GlossaryTermSpec("ARMv8", _term_re("ARMv8"), "معمارية معالجات ARM الحديثة", ("معمارية", "معالج", "عتاد", "تعليمات")),
+    GlossaryTermSpec("X-Wing", _term_re(r"X-Wing"), "تركيب هجين قياسي بين X25519 وML-KEM-768", ("هجين", "تركيب", "تغليف", "ML-KEM")),
+    GlossaryTermSpec("KMAC256", _term_re("KMAC256"), "دالة مصادقة مشتقة من Keccak", ("مصادقة", "تجزئة", "اشتقاق", "مفتاح", "Keccak")),
+)

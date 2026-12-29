@@ -9,14 +9,16 @@
 
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
-    AlgorithmPolicy, CtDigest32, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    AlgorithmPolicy, CanonicalEd25519Key, CtDigest32, DEFAULT_JWT_MAX_LEEWAY_SECS,
+    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
-    DEFAULT_MAX_PASETO_FOOTER_BYTES, DEFAULT_MAX_PASETO_TOKEN_BYTES, HmacKey, Hs256Key,
-    JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, KidValidationMode, MIN_OAUTH_STATE_ENTROPY_BITS,
-    MinLenSecret, MinLenSecretError, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
+    DEFAULT_MAX_PASETO_FOOTER_BYTES, DEFAULT_MAX_PASETO_PUBLIC_TOKEN_BYTES,
+    DEFAULT_MAX_PASETO_TOKEN_BYTES, Ed25519KeyError, HmacKey, Hs256Key, JwtAudience, JwtClaims,
+    JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+    JwtValidationPolicy, KidValidationMode, MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+    MIN_OAUTH_STATE_ENTROPY_BITS, MinLenSecret, MinLenSecretError, PASETO_V4_LOCAL_HEADER,
+    PASETO_V4_LOCAL_NONCE_LEN, PASETO_V4_PUBLIC_HEADER, PASETO_V4_PUBLIC_SIGNATURE_LEN,
     PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalInboundNonce, PasetoLocalKey,
     PasetoLocalOutboundNonce, PrimitiveError, SafeJwtHeader, SecretBuffer, SecretKeyBytes,
     SecretStr, SecretString, SignatureRequirement, SplitJwtParts, base64url_decode,
@@ -25,8 +27,9 @@ pub use token_primitives::{
     derive_pkce_s256_challenge, deserialize_non_null_crit, deserialize_non_null_string,
     deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local, open_paseto_v4_local_into,
     pae_encode, pae_update, seal_paseto_v4_local, seal_paseto_v4_local_into, sign_jwt_hs256,
-    sign_jwt_hs256_with_header, validate_jwt_temporal_claims, validate_pkce_verifier,
-    verify_jwt_hs256, verify_pkce_s256,
+    sign_jwt_hs256_with_header, sign_paseto_v4_public, sign_paseto_v4_public_into,
+    validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256,
+    verify_paseto_v4_public, verify_paseto_v4_public_into, verify_pkce_s256,
 };
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.
@@ -108,7 +111,7 @@ pub fn verify_jws_hs256_with_typ(
     policy: &JwtValidationPolicy<'_>,
     expected_typ: Option<&str>,
 ) -> Result<JwtClaims, TokenError> {
-    let effective_policy = policy.with_expected_typ(expected_typ);
+    let effective_policy = policy.try_with_expected_typ(expected_typ)?;
     Ok(token_primitives::verify_jwt_hs256(
         token,
         key,

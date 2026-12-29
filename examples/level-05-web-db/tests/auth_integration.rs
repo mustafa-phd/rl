@@ -20,14 +20,15 @@ pub(crate) fn sample_jwt_claims() -> JwtClaims {
 }
 
 pub(crate) fn sample_jwt_policy(now_unix: u64) -> JwtValidationPolicy<'static> {
-    JwtValidationPolicy::strict(
+    JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "level-05-api",
         Some("JWT"),
         now_unix,
         0,
-        Some(3_600),
+        3_600,
     )
+    .unwrap()
 }
 
 pub(crate) struct ManualClock {

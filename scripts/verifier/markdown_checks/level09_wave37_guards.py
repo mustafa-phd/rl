@@ -8,6 +8,10 @@ from typing import List, Optional, Tuple
 
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.core.shared_patterns import ARABIC_CHAR_RE
+from verifier.markdown_checks.arabic_glossary_registry import (
+    LEVEL09_GLOSSARY_TERMS,
+    normalize_arabic_diacritics,
+)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
@@ -28,6 +32,17 @@ _L09_REQUIRED_GLOSSED_TERMS: Tuple[str, ...] = (
     "x5c",
     "PRK",
 )
+
+# Standard loop-index identifiers exempt from the Level 9 descriptive-binding guard.
+_ALLOWED_SINGLE_LETTER_INDICES = frozenset({"i", "j", "k"})
+
+_SINGLE_LETTER_LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z])\s*(?::[^=;\n]+)?=")
+_SINGLE_LETTER_FOR_RE = re.compile(r"\bfor\s+(?:&?\s*)?(?:mut\s+)?([a-z])\s+in\b")
+_CLOSURE_PARAMS_RE = re.compile(r"(?:[(,=]|=>)\s*(?:move\s+)?\|([^|\n;{}]+)\|")
+_CLOSURE_BINDING_RE = re.compile(r"(?:^|[,(\s])(?:&+\s*)?(?:mut\s+)?([a-z])(?=\s*(?:[,):]|$))")
+_BINARY_OP_IN_BARS_RE = re.compile(r"(?:==|!=|\|\||>>|<<|\^|\+|[A-Za-z0-9_]\s*&&)")
+_FN_SIG_PARAMS_RE = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>{}\n]*>)?\s*\(([^){}]*)\)")
+_FN_PARAM_NAME_RE = re.compile(r"(?:^|,)\s*(?:mut\s+)?([a-z])\s*:")
 
 # Stale single-letter bindings fixed in Lesson 9.2b (commit 91d0ec63).
 _L09_02B_STALE_SINGLE_LETTER_RES: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -73,6 +88,30 @@ def _verify_english_glossary_column_no_arabic(
             )
 
 
+def _find_disallowed_single_letter_bindings(masked_rust: str) -> List[str]:
+    """Return sorted single-letter non-index bindings (`let`/`for`/closure/fn param) in masked Rust."""
+    found: set[str] = set()
+    for pat in (_SINGLE_LETTER_LET_RE, _SINGLE_LETTER_FOR_RE):
+        for match in pat.finditer(masked_rust):
+            ident = match.group(1)
+            if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
+                found.add(ident)
+    for match in _CLOSURE_PARAMS_RE.finditer(masked_rust):
+        params = match.group(1)
+        if _BINARY_OP_IN_BARS_RE.search(params):
+            continue
+        for param_match in _CLOSURE_BINDING_RE.finditer(params):
+            ident = param_match.group(1)
+            if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
+                found.add(ident)
+    for match in _FN_SIG_PARAMS_RE.finditer(masked_rust):
+        for param_match in _FN_PARAM_NAME_RE.finditer(match.group(1)):
+            ident = param_match.group(1)
+            if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
+                found.add(ident)
+    return sorted(found)
+
+
 def verify_level09_wave37_parity_and_glosses(
     file_path: pathlib.Path,
     text: str,
@@ -82,7 +121,7 @@ def verify_level09_wave37_parity_and_glosses(
     rel_posix: Optional[str] = None,
 ) -> None:
     """Guard Level 9 crate-signature parity, descriptive bindings, Arabic term glosses,
-    and clean English glossary columns (Wave 37A commit `91d0ec63`)."""
+    and clean English glossary columns (Wave 37A + Wave 38A)."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
     _verify_english_glossary_column_no_arabic(text, rel, errors)
 
@@ -106,8 +145,22 @@ def verify_level09_wave37_parity_and_glosses(
                 "must include an inline Arabic gloss within 150 characters"
             )
 
-    if rel not in (_L09_01_REL, _L09_02B_REL):
-        return
+    for spec in LEVEL09_GLOSSARY_TERMS:
+        m = spec.pattern.search(prose_only)
+        if m is None:
+            continue
+        win_start = max(0, m.start() - 160)
+        win_end = min(len(prose_only), m.end() + 160)
+        window = normalize_arabic_diacritics(prose_only[win_start:win_end])
+        has_arabic = bool(_ARABIC_GLOSS_WINDOW_RE.search(window))
+        has_stem = any(stem in window for stem in spec.gloss_stems)
+        if not (has_arabic and has_stem):
+            idx = prose_only.count("\n", 0, m.start())
+            line_no = prose_lines[idx][0] if idx < len(prose_lines) else 1
+            errors.append(
+                f"{rel}:{line_no}: level09-term-gloss lint: first prose occurrence of "
+                f"`{spec.term}` must include an inline Arabic gloss (e.g. `{spec.canonical_gloss}`)"
+            )
 
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
         if not is_rust_fence_info(block.info) or is_vulnerable_demo_block(block):
@@ -115,6 +168,13 @@ def verify_level09_wave37_parity_and_glosses(
         if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
             continue
         masked = lex_rust2024_via_audit(block.body).masked_code
+        bad_bindings = _find_disallowed_single_letter_bindings(masked)
+        if bad_bindings:
+            joined = ", ".join(f"`{name}`" for name in bad_bindings)
+            errors.append(
+                f"{rel}:{block.line_no}: level09-binding-clarity lint: replace single-letter "
+                f"non-index Rust binding(s) {joined} with descriptive identifier(s)"
+            )
         if rel == _L09_01_REL and _L09_SHADOW_FRAME_DECODER_RE.search(masked):
             errors.append(
                 f"{rel}:{block.line_no}: level09-api-parity lint: Lesson 9.1 simplified inline "

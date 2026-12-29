@@ -28,14 +28,15 @@ fn sample_claims(jti: Option<&str>) -> JwtClaims {
 }
 
 fn sample_policy() -> JwtValidationPolicy<'static> {
-    JwtValidationPolicy::strict(
+    JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         Some("JWT"),
         1_750_000_100,
         0,
-        Some(3_600),
+        3_600,
     )
+    .expect("sample policy must be valid")
 }
 
 pub(crate) fn assert_sign_jwt_hs256_constant_allocs() {
@@ -180,7 +181,7 @@ pub(crate) fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
     let key = Hs256Key::new([0x5Au8; 32]);
     let wrong_key = Hs256Key::new([0x5Bu8; 32]);
     let claims = sample_claims(Some("jti-001"));
-    let policy = sample_policy().with_pinned_kid("hs256-k1");
+    let policy = sample_policy().try_with_pinned_kid("hs256-k1").unwrap();
 
     let valid_token = sign_jwt_hs256(&key, Some("hs256-k1"), Some("JWT"), &claims)
         .expect("sign_jwt_hs256 should succeed");
@@ -239,10 +240,9 @@ pub(crate) fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
 pub(crate) fn assert_decode_and_validate_jwt_claims_stack_decode_budget() {
     let policy = sample_policy();
 
-    let empty_iss_policy = policy.with_expected_iss("");
     assert_eq!(
-        ALLOC.assert_zero_allocs("decode_and_validate_jwt_claims(empty_iss)", || {
-            decode_and_validate_jwt_claims("not!valid!b64", &empty_iss_policy)
+        ALLOC.assert_zero_allocs("JwtValidationPolicy::try_with_expected_iss(empty)", || {
+            policy.try_with_expected_iss("")
         }),
         Err(JwtError::InvalidIssuer {
             expected: "non-empty issuer".into(),
@@ -250,10 +250,9 @@ pub(crate) fn assert_decode_and_validate_jwt_claims_stack_decode_budget() {
         })
     );
 
-    let empty_aud_policy = policy.with_expected_aud("");
     assert_eq!(
-        ALLOC.assert_zero_allocs("decode_and_validate_jwt_claims(empty_aud)", || {
-            decode_and_validate_jwt_claims("not!valid!b64", &empty_aud_policy)
+        ALLOC.assert_zero_allocs("JwtValidationPolicy::try_with_expected_aud(empty)", || {
+            policy.try_with_expected_aud("")
         }),
         Err(JwtError::InvalidAudience {
             expected: "non-empty audience".into(),
@@ -379,7 +378,7 @@ pub(crate) fn assert_jwt_preauth_error_rejections_zero_allocs() {
 
     let key = Hs256Key::new([0x5Au8; 32]);
     let base_claims = sample_claims(Some("jti-1"));
-    let pinned_policy = sample_policy().with_pinned_kid("hs256-k1");
+    let pinned_policy = sample_policy().try_with_pinned_kid("hs256-k1").unwrap();
     let unpinned_tok = sign_jwt_hs256(&key, Some("hs256-other"), Some("JWT"), &base_claims)
         .expect("sign should succeed");
     assert_eq!(
@@ -465,7 +464,7 @@ pub(crate) fn assert_sign_jwt_eddsa_constant_allocs() {
     let proof =
         token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
 
-    let wrong_pin = policy.with_pinned_kid("ed-other");
+    let wrong_pin = policy.try_with_pinned_kid("ed-other").unwrap();
     assert_eq!(
         assert_zero_allocs(&ALLOC, "phase2 eddsa UnpinnedKeyId", || {
             token_primitives::verify_eddsa_signature_and_claims(
@@ -481,7 +480,7 @@ pub(crate) fn assert_sign_jwt_eddsa_constant_allocs() {
         })
     );
 
-    let wrong_typ = policy.with_expected_typ(Some("at+jwt"));
+    let wrong_typ = policy.try_with_expected_typ(Some("at+jwt")).unwrap();
     assert_eq!(
         assert_zero_allocs(&ALLOC, "phase2 eddsa InvalidTokenType", || {
             token_primitives::verify_eddsa_signature_and_claims(

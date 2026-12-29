@@ -18,15 +18,18 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     let key = SigningKey::from_bytes(&[0x77u8; 32]);
     let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
     let claims = sample_hs256_claims();
-    let bootstrap_policy = JwtValidationPolicy::strict(
+    let bootstrap_policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         None,
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
-    let strict_at_policy = bootstrap_policy.with_expected_typ(Some("at+jwt"));
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+    let strict_at_policy = bootstrap_policy
+        .try_with_expected_typ(Some("at+jwt"))
+        .unwrap();
 
     // 1. typ="JWT" validated in step 1 with expected_typ=None fails step 2 expecting "at+jwt".
     let jwt_tok = sign_jwt_eddsa(&key, &claims).unwrap();
@@ -145,14 +148,15 @@ fn eddsa_rejects_forged_claims_paired_with_valid_header_and_signature() {
     let key = SigningKey::from_bytes(&[0x88u8; 32]);
     let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
     let original_claims = sample_hs256_claims();
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
 
     let valid_tok = sign_jwt_eddsa(&key, &original_claims).unwrap();
     let valid_parts = split_jwt_parts(valid_tok.as_str(), SignatureRequirement::Required).unwrap();
@@ -205,14 +209,15 @@ fn sign_and_verify_jwt_eddsa_roundtrip_and_safe_header() {
     assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
     assert!(!format!("{token:?}").contains(token.as_str()));
 
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
     assert_eq!(
         verify_jwt_eddsa(token.as_str(), &verifying_key, &policy).unwrap(),
         claims
@@ -235,8 +240,10 @@ fn sign_and_verify_jwt_eddsa_roundtrip_and_safe_header() {
     assert_eq!(safe_eddsa.alg(), "EdDSA");
     let header_tok = sign_jwt_eddsa_with_header(&key, &safe_eddsa, &claims).unwrap();
     let at_pinned_policy = policy
-        .with_expected_typ(Some("at+jwt"))
-        .with_pinned_kid("kid-eddsa-1");
+        .try_with_expected_typ(Some("at+jwt"))
+        .unwrap()
+        .try_with_pinned_kid("kid-eddsa-1")
+        .unwrap();
     assert_eq!(
         verify_jwt_eddsa(header_tok.as_str(), &verifying_key, &at_pinned_policy).unwrap(),
         claims
@@ -259,7 +266,7 @@ fn sign_and_verify_jwt_eddsa_roundtrip_and_safe_header() {
         JwtError::UnsafeKid
     );
     let token_with_kid = sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
-    let pinned_policy = policy.with_pinned_kid("kid-eddsa-1");
+    let pinned_policy = policy.try_with_pinned_kid("kid-eddsa-1").unwrap();
     assert_eq!(
         verify_jwt_eddsa(token_with_kid.as_str(), &verifying_key, &pinned_policy).unwrap(),
         claims
@@ -301,14 +308,15 @@ fn phase2_eddsa_enforces_x5u_ipv6_provenance_and_pinned_kid_without_reparse() {
     let tok = sign_jws_compact::<64, _, _>(&hdr, &claims, |inp| key.sign(inp).to_bytes()).unwrap();
     let parts = split_jwt_parts(tok.as_str(), SignatureRequirement::Required).unwrap();
 
-    let base_policy = JwtValidationPolicy::strict(
+    let base_policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
     let phase1_policy = base_policy.with_allowed_jku_hosts(&allowed_ipv6);
     let proof = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &phase1_policy).unwrap();
 
@@ -324,7 +332,7 @@ fn phase2_eddsa_enforces_x5u_ipv6_provenance_and_pinned_kid_without_reparse() {
         Err(JwtError::UntrustedKeyUrl)
     );
     // Phase 2 pinned_kid tightening rejects mismatched kid
-    let wrong_pin = phase1_policy.with_pinned_kid("kid-v2");
+    let wrong_pin = phase1_policy.try_with_pinned_kid("kid-v2").unwrap();
     assert_eq!(
         verify_eddsa_signature_and_claims(parts, proof, &vk, &wrong_pin),
         Err(JwtError::UnpinnedKeyId {
@@ -332,10 +340,9 @@ fn phase2_eddsa_enforces_x5u_ipv6_provenance_and_pinned_kid_without_reparse() {
             actual: "kid-v1".into(),
         })
     );
-    // Phase 2 excessive leeway fails closed
-    let bad_leeway = phase1_policy.with_separate_leeways(31, 0);
+    // Excessive leeway fails closed at policy construction
     assert_eq!(
-        verify_eddsa_signature_and_claims(parts, proof, &vk, &bad_leeway),
+        phase1_policy.try_with_separate_leeways(31, 0),
         Err(JwtError::ExcessiveLeeway {
             leeway_secs: 31,
             max_leeway_secs: 30,

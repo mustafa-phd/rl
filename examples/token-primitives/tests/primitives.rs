@@ -1,18 +1,23 @@
 #![forbid(unsafe_code)]
 
+use ed25519_dalek::SigningKey;
 use hmac::digest::{KeyInit, Mac};
 use rl_test_utils::assert_zeroize_on_drop;
 use subtle::ConstantTimeEq;
 use token_primitives::{
-    ApiKeyPepper, CtDigest32, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
+    ApiKeyPepper, CanonicalEd25519Key, CtDigest32, DEFAULT_MAX_PASETO_BODY_BYTES,
+    DEFAULT_MAX_PASETO_FOOTER_BYTES, DEFAULT_MAX_PASETO_PUBLIC_TOKEN_BYTES,
     DEFAULT_MAX_PASETO_TOKEN_BYTES, HmacSha256, Hs256Key, MinLenSecret, MinLenSecretError,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PasetoLocalKey, PasetoLocalOutboundNonce,
-    PrimitiveError, SecretBuffer, SecretKeyBytes, SecretString, base64_decode_into, base64_encode,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PASETO_V4_PUBLIC_HEADER,
+    PASETO_V4_PUBLIC_SIGNATURE_LEN, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
+    SecretBuffer, SecretKeyBytes, SecretString, base64_decode_into, base64_encode,
     base64url_decode, base64url_decode_fixed, base64url_decode_into, base64url_encode,
     compute_hs256_mac, compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
     compute_hs256_mac_pae, constant_time_dummy_digest_eq, constant_time_dummy_work,
     constant_time_eq, derive_pkce_s256_challenge, hex_decode_fixed, hex_encode,
-    open_paseto_v4_local, pae_encode, pae_update, seal_paseto_v4_local, verify_pkce_s256,
+    open_paseto_v4_local, pae_encode, pae_update, seal_paseto_v4_local, sign_paseto_v4_public,
+    sign_paseto_v4_public_into, verify_paseto_v4_public, verify_paseto_v4_public_into,
+    verify_pkce_s256,
 };
 use zeroize::Zeroize;
 
@@ -325,6 +330,206 @@ fn hex_and_base64_helpers_roundtrip_and_reject_malformed_inputs() {
     assert_eq!(
         base64url_decode_into(&url_encoded, &mut tiny_buf),
         Err(PrimitiveError::InvalidBase64Url)
+    );
+}
+
+#[test]
+fn paseto_v4_public_matches_official_spec_test_vectors() {
+    // متجهات اختبار مواصفة PASETO Version 4 الرسمية (4-S-1، 4-S-2، 4-S-5، 4-S-6)
+    let seed =
+        hex_decode_fixed::<32>("b4cbfb43df4ce210727d953e4a713307fa19bb7d9f85041438d9e11b942a3774")
+            .expect("valid official Ed25519 seed");
+    let expected_pk =
+        hex_decode_fixed::<32>("1eb9dbbbbc047c03fd70604e0071f0987e16b28b757225c11f00415d0e20b1a2")
+            .expect("valid official Ed25519 public key");
+
+    let signing_key = SigningKey::from_bytes(&seed);
+    assert_eq!(signing_key.verifying_key().to_bytes(), expected_pk);
+    let verifying_key =
+        CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key()).unwrap();
+
+    // 4-S-1: رسالة فارغة بلا تذييل ولا ادعاء ضمني
+    let expected_4s1 = "v4.public.bdBfv2AnJ9PBhCa0qKew-fWIcpZ61c3NobCVvNVrWi1ZY7oRJPzeqH3VU4pYjrwbqdPDxOS97oTdRlFX3DKgAw";
+    let tok_4s1 = sign_paseto_v4_public(&signing_key, b"", b"", b"").unwrap();
+    assert_eq!(tok_4s1.as_str(), expected_4s1);
+    let (msg_4s1, footer_4s1) = verify_paseto_v4_public(&verifying_key, expected_4s1, b"").unwrap();
+    assert!(msg_4s1.is_empty());
+    assert!(footer_4s1.is_empty());
+
+    // 4-S-2: رسالة فارغة مع تذييل وبدون ادعاء ضمني
+    let footer_2 = b"Cuon Alpinus";
+    let expected_4s2 = "v4.public.QgY3HuGJRnCr-I96pkEc2L2YyiZnxX0W3i671hOH7sqt2yqT9SMtLFgUHaLcbKkFjotj5xDNKrg7m9es1ASiAg.Q3VvbiBBbHBpbnVz";
+    let tok_4s2 = sign_paseto_v4_public(&signing_key, b"", footer_2, b"").unwrap();
+    assert_eq!(tok_4s2.as_str(), expected_4s2);
+    let (msg_4s2, footer_4s2) = verify_paseto_v4_public(&verifying_key, expected_4s2, b"").unwrap();
+    assert!(msg_4s2.is_empty());
+    assert_eq!(footer_4s2, footer_2);
+
+    // 4-S-5: رسالة JSON مع تذييل وبدون ادعاء ضمني
+    let payload_5 = br#"{"data":"this is a signed message","exp":"2022-01-01T00:00:00+00:00"}"#;
+    let footer_5 = br#"{"kid":"zVhMiPBP9fQp2RzvjOrientohQCrpa16vcnAeroGJwRt"}"#;
+    let expected_4s5 = "v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ94skLjAXSZoErdgLSFcn3PTgZcbFND32RosohzncLoe0cK1s1IXHeyXBegd6Og71hZECOfPv_FBSxFC_gf9O6CQ.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
+    let tok_4s5 = sign_paseto_v4_public(&signing_key, payload_5, footer_5, b"").unwrap();
+    assert_eq!(tok_4s5.as_str(), expected_4s5);
+    let (msg_4s5, footer_4s5) = verify_paseto_v4_public(&verifying_key, expected_4s5, b"").unwrap();
+    assert_eq!(msg_4s5, payload_5);
+    assert_eq!(footer_4s5, footer_5);
+
+    // 4-S-6: رسالة JSON مع تذييل وادعاء ضمني
+    let implicit_6 = br#"{"test-vector":"4-S-6"}"#;
+    let expected_4s6 = "v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9htjg78pSBEoaU663lRjVoMspnj6WL4mo5PAzZys6FQWgd32BlMEDxT0jauc1pUxsubBf6FG_5GdzP4HFwTIzAQ.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
+    let tok_4s6 = sign_paseto_v4_public(&signing_key, payload_5, footer_5, implicit_6).unwrap();
+    assert_eq!(tok_4s6.as_str(), expected_4s6);
+    let (msg_4s6, footer_4s6) =
+        verify_paseto_v4_public(&verifying_key, expected_4s6, implicit_6).unwrap();
+    assert_eq!(msg_4s6, payload_5);
+    assert_eq!(footer_4s6, footer_5);
+}
+
+#[test]
+fn paseto_v4_public_rejects_tamper_wrong_key_short_body_and_preserves_output_on_failure() {
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let verifying_key =
+        CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key()).unwrap();
+    let wrong_key = CanonicalEd25519Key::try_from_verifying_key(
+        SigningKey::from_bytes(&[0x43u8; 32]).verifying_key(),
+    )
+    .unwrap();
+
+    let message = br#"{"sub":"user-99","role":"auditor"}"#;
+    let footer = br#"{"kid":"k4.pid.1"}"#;
+    let implicit = b"tenant=acme";
+
+    let token = sign_paseto_v4_public(&signing_key, message, footer, implicit).unwrap();
+    assert!(token.as_str().starts_with(PASETO_V4_PUBLIC_HEADER));
+    assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+
+    // 1. Wrong verifying key
+    assert_eq!(
+        verify_paseto_v4_public(&wrong_key, token.as_str(), implicit),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+
+    // 2. Wrong implicit assertion
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, token.as_str(), b"tenant=other"),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+
+    // 3. Wrong header
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, "v4.local.aaaa", implicit),
+        Err(PrimitiveError::InvalidPasetoHeader)
+    );
+
+    // 4. Short body (< 64-byte Ed25519 signature)
+    for len in [1usize, 32, PASETO_V4_PUBLIC_SIGNATURE_LEN - 1] {
+        let short_body = vec![0xAAu8; len];
+        let short_tok = format!("{PASETO_V4_PUBLIC_HEADER}{}", base64url_encode(&short_body));
+        assert_eq!(
+            verify_paseto_v4_public(&verifying_key, &short_tok, b""),
+            Err(PrimitiveError::PasetoPayloadTooShort)
+        );
+    }
+
+    // 5. Tampered payload byte & tampered signature byte & tampered footer byte
+    let rest = token
+        .as_str()
+        .strip_prefix(PASETO_V4_PUBLIC_HEADER)
+        .unwrap();
+    let (body_b64, footer_b64) = rest.split_once('.').unwrap();
+    let mut body = base64url_decode(body_b64).unwrap();
+    body[0] ^= 0x01;
+    let tampered_msg = format!(
+        "{PASETO_V4_PUBLIC_HEADER}{}.{footer_b64}",
+        base64url_encode(&body)
+    );
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, &tampered_msg, implicit),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+
+    body[0] ^= 0x01;
+    let last = body.len() - 1;
+    body[last] ^= 0x01;
+    let tampered_sig = format!(
+        "{PASETO_V4_PUBLIC_HEADER}{}.{footer_b64}",
+        base64url_encode(&body)
+    );
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, &tampered_sig, implicit),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+
+    let mut bad_footer = base64url_decode(footer_b64).unwrap();
+    bad_footer[0] ^= 0x01;
+    let tampered_footer = format!(
+        "{PASETO_V4_PUBLIC_HEADER}{body_b64}.{}",
+        base64url_encode(&bad_footer)
+    );
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, &tampered_footer, implicit),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+
+    // 6. _into zero-write-before-verify & OutputBufferTooSmall & exact-cap boundary
+    let mut msg_sentinel = [0xA5u8; 64];
+    let mut ftr_sentinel = [0x5Au8; 32];
+    assert_eq!(
+        verify_paseto_v4_public_into(
+            &verifying_key,
+            &tampered_sig,
+            implicit,
+            &mut msg_sentinel,
+            &mut ftr_sentinel,
+        ),
+        Err(PrimitiveError::PasetoVerificationFailed)
+    );
+    assert_eq!(msg_sentinel, [0xA5u8; 64]);
+    assert_eq!(ftr_sentinel, [0x5Au8; 32]);
+
+    let mut sign_out = [0u8; 256];
+    let signed_into =
+        sign_paseto_v4_public_into(&signing_key, message, footer, implicit, &mut sign_out).unwrap();
+    assert_eq!(signed_into.expose_secret(), token.as_str());
+    let (v_msg, v_ftr) = verify_paseto_v4_public_into(
+        &verifying_key,
+        signed_into.expose_secret(),
+        implicit,
+        &mut msg_sentinel,
+        &mut ftr_sentinel,
+    )
+    .unwrap();
+    assert_eq!(v_msg, message);
+    assert_eq!(v_ftr, footer);
+
+    let mut tiny = [0u8; 4];
+    assert!(matches!(
+        sign_paseto_v4_public_into(&signing_key, message, footer, implicit, &mut tiny),
+        Err(PrimitiveError::OutputBufferTooSmall { .. })
+    ));
+    assert!(matches!(
+        verify_paseto_v4_public_into(
+            &verifying_key,
+            token.as_str(),
+            implicit,
+            &mut tiny,
+            &mut ftr_sentinel
+        ),
+        Err(PrimitiveError::OutputBufferTooSmall { .. })
+    ));
+
+    // 7. Oversized token cap check
+    let oversized_token = format!(
+        "{PASETO_V4_PUBLIC_HEADER}{}",
+        "A".repeat(DEFAULT_MAX_PASETO_PUBLIC_TOKEN_BYTES)
+    );
+    assert_eq!(
+        verify_paseto_v4_public(&verifying_key, &oversized_token, b""),
+        Err(PrimitiveError::TokenTooLarge {
+            actual: oversized_token.len(),
+            max: DEFAULT_MAX_PASETO_PUBLIC_TOKEN_BYTES,
+        })
     );
 }
 

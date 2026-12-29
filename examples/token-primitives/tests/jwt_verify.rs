@@ -60,15 +60,17 @@ fn hs256_sign_and_verify_roundtrip_and_tamper_rejection() {
     let key = Hs256Key::new([0x5Au8; 32]);
     let wrong_key = Hs256Key::new([0x5Bu8; 32]);
     let claims = sample_hs256_claims();
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid("k-2026-01");
+    .unwrap()
+    .try_with_pinned_kid("k-2026-01")
+    .unwrap();
 
     let token = sign_jwt_hs256(&key, Some("k-2026-01"), Some("JWT"), &claims).unwrap();
     assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
@@ -113,14 +115,15 @@ fn hs256_sign_and_verify_roundtrip_and_tamper_rejection() {
 fn verify_jwt_hs256_rejects_duplicate_json_keys_explicit_nulls_and_claim_mismatches() {
     let key = Hs256Key::new([0x5Au8; 32]);
     let claims = sample_hs256_claims();
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
 
     // Duplicate JSON keys in header
     let dup_hdr_b64 = base64url_encode(br#"{"alg":"HS256","alg":"none","typ":"JWT"}"#);
@@ -201,14 +204,15 @@ fn sign_jwt_hs256_rejects_unsafe_kid() {
 #[test]
 fn jwt_decoders_and_verifier_reject_oversized_segments_before_decode() {
     let key = Hs256Key::new([0x5Au8; 32]);
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
 
     let oversized_hdr = "A".repeat(DEFAULT_MAX_JWT_HEADER_BYTES + 1);
     assert_eq!(
@@ -250,14 +254,15 @@ fn jwt_decoders_and_verifier_reject_oversized_segments_before_decode() {
 fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
     assert_eq!(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, 43);
     let key = Hs256Key::new([0x5Au8; 32]);
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         Some("JWT"),
         1_750_000_100,
         30,
-        Some(3_600),
-    );
+        3_600,
+    )
+    .unwrap();
 
     // 1 MiB signature suffix rejected before split_jwt_parts
     let one_mib_sig = format!("AAAA.BBBB.{}", "C".repeat(1024 * 1024));
@@ -291,75 +296,50 @@ fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
 }
 
 #[test]
-fn verifiers_reject_empty_expected_iss_and_aud_even_when_claims_match() {
-    let hs256_key = Hs256Key::new([0x5Au8; 32]);
-    let eddsa_key = ed25519_dalek::SigningKey::from_bytes(&[0x66u8; 32]);
-    let eddsa_vk = CanonicalEd25519Key::try_from_verifying_key(eddsa_key.verifying_key()).unwrap();
-
-    // 1. Empty issuer in both claims and const-built policy must fail closed.
-    let mut empty_iss_claims = sample_hs256_claims();
-    empty_iss_claims.iss = String::new();
-    let empty_iss_b64 = base64url_encode(&serde_json::to_vec(&empty_iss_claims).unwrap());
-    let empty_iss_policy = JwtValidationPolicy::strict(
-        "",
-        "api.example.test",
-        Some("JWT"),
-        1_700_000_100,
-        0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
+fn policy_builders_reject_empty_expected_iss_and_aud_at_construction() {
     let expected_iss_err = Err(JwtError::InvalidIssuer {
         expected: "non-empty issuer".into(),
         actual: "".into(),
     });
     assert_eq!(
-        decode_and_validate_jwt_claims(&empty_iss_b64, &empty_iss_policy),
-        expected_iss_err
-    );
-    let hs256_empty_iss_tok =
-        sign_jwt_hs256(&hs256_key, None, Some("JWT"), &empty_iss_claims).unwrap();
-    assert_eq!(
-        verify_jwt_hs256(hs256_empty_iss_tok.as_str(), &hs256_key, &empty_iss_policy),
-        expected_iss_err
-    );
-    let eddsa_empty_iss_tok = sign_jwt_eddsa(&eddsa_key, &empty_iss_claims).unwrap();
-    assert_eq!(
-        verify_jwt_eddsa(eddsa_empty_iss_tok.as_str(), &eddsa_vk, &empty_iss_policy),
+        JwtValidationPolicy::try_strict(
+            "",
+            "api.example.test",
+            Some("JWT"),
+            1_700_000_100,
+            0,
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        ),
         expected_iss_err
     );
 
-    // 2. Empty audience in both claims and const-built policy (including via with_expected_aud) must fail closed.
-    let mut empty_aud_claims = sample_hs256_claims();
-    empty_aud_claims.aud = JwtAudience::from("");
-    let empty_aud_b64 = base64url_encode(&serde_json::to_vec(&empty_aud_claims).unwrap());
-    let empty_aud_policy = JwtValidationPolicy::strict(
+    let base_policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_expected_aud("");
+    .unwrap();
+    assert_eq!(base_policy.try_with_expected_iss(""), expected_iss_err);
+
     let expected_aud_err = Err(JwtError::InvalidAudience {
         expected: "non-empty audience".into(),
         actual: "".into(),
     });
     assert_eq!(
-        decode_and_validate_jwt_claims(&empty_aud_b64, &empty_aud_policy),
+        JwtValidationPolicy::try_strict(
+            "https://auth.example.test",
+            "",
+            Some("JWT"),
+            1_700_000_100,
+            0,
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        ),
         expected_aud_err
     );
-    let hs256_empty_aud_tok =
-        sign_jwt_hs256(&hs256_key, None, Some("JWT"), &empty_aud_claims).unwrap();
-    assert_eq!(
-        verify_jwt_hs256(hs256_empty_aud_tok.as_str(), &hs256_key, &empty_aud_policy),
-        expected_aud_err
-    );
-    let eddsa_empty_aud_tok = sign_jwt_eddsa(&eddsa_key, &empty_aud_claims).unwrap();
-    assert_eq!(
-        verify_jwt_eddsa(eddsa_empty_aud_tok.as_str(), &eddsa_vk, &empty_aud_policy),
-        expected_aud_err
-    );
+    assert_eq!(base_policy.try_with_expected_aud(""), expected_aud_err);
 }
 
 #[path = "jwt_verify/eddsa.rs"]

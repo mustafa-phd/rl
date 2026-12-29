@@ -3,9 +3,9 @@
 التشفير الآمن في Rust لا يقتصر على اختيار خوارزمية قوية، بل يجمع ثلاث ركائز متكاملة: **التشفير المصادَق مع بيانات مرتبطة (`AEAD` — Authenticated Encryption with Associated Data)** الذي يحمي السرية والسلامة معًا، و**العمليات ثابتة الزمن (`Constant-Time`)** التي تمنع كشف الأسرار بقياس زمن التنفيذ، و**تصفير الذاكرة الحتمي (`Zeroize`)** الذي يمسح المفاتيح فور انتهاء استخدامها دون أن يحذفه المحسّن.
 
 > **حدود الملكية والترابط المنهجي:**
-> - **نطاق `9.2`:** التشفير ثابت الزمن (`subtle`)، تصفير الأسرار (`zeroize`)، وهندسة `AEAD`/`Nonce` واشتقاق المفاتيح (`HKDF`) ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`).
+> - **نطاق `9.2`:** التشفير ثابت الزمن (`subtle`)، التصفير (`zeroize`)، `AEAD`، الـ `Nonce` (**رقم يُستخدم مرة واحدة**)، اشتقاق المفاتيح (`HKDF`)، والتشفير المغلَّف.
 > - **دفاعات الذاكرة و `Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
-> - **داخليات وحدة الأمن العتادية (`HSM` — Hardware Security Module) ووحدة النظام الأساسي الموثوق (`TPM 2.0`) ومعيار `PKCS#11`:** مرجعها القياسي في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+> - **وحدة الأمن العتادية (`HSM`) ووحدة المنصة الموثوقة (`TPM 2.0`) و `PKCS#11`:** راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 **خريطة الدرس:** جولة التشفير المصادَق (`AEAD`) ← القنوات الجانبية والمقارنة ثابتة الزمن (`subtle`) ← تصفير الأسرار (`zeroize`) ← القناع ثابت الزمن ← تصفير `Drop` وحجب `Debug` ← هندسة `AEAD` وربط البيانات المرتبطة (`AAD`) ← رياضيات `Nonce` وحدّ عيد الميلاد ← اشتقاق المفاتيح `HKDF` والسرية الأمامية (`PFS`) ← حدّ الثقة العتادي والتشفير المغلَّف ← ملحق التحصين الإنتاجي الاختياري.
 
@@ -18,13 +18,11 @@
 ```rust
 // [خارجي: يتطلب حزمة aes-gcm = "0.11"]
 use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit, Payload}};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AeadDemoError {
     SealFailed,
     OpenFailed,
 }
-
 fn main() -> Result<(), AeadDemoError> {
     let cipher = Aes256Gcm::new(&[0x42u8; 32].into()); // في الإنتاج: OsRng + Zeroizing
     let nonce = Nonce::from([0x24u8; 12]);
@@ -51,7 +49,9 @@ fn main() -> Result<(), AeadDemoError> {
 
 **المشكلة:** حتى مع خوارزمية قوية، تتوقف المقارنة العادية بـ `==` عند أول بايت مختلف، فتكشف رمز المصادقة (**`HMAC` — Hash-based Message Authentication Code**) بقياس زمن الاستجابة.
 
-**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه؛ ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI`/`ARMv8` أو خوارزمية `ChaCha20` القائمة على **عمليات الجمع والتدوير والعملية البتّية الحصرية (`XOR`، `ARX` — Add-Rotate-XOR)**.
+**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه.
+
+ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI` (**تعليمات تسريع `AES` العتادية**) أو `ARMv8` (**تعليمات التشفير في معمارية `ARM`**) أو `ChaCha20` القائمة على **عمليات الجمع والتدوير و`XOR` (`ARX` — Add-Rotate-XOR)**.
 
 ```rust
 // [خارجي: يتطلب حزمة subtle]
@@ -104,8 +104,8 @@ pub fn zeroize_demo() -> (usize, usize) {
 ```rust
 fn ct_tag_match_mask(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
     let mut diff = 0u8;
-    for (&x, &y) in expected.iter().zip(actual.iter()) {
-        diff |= std::hint::black_box(x ^ y); // يراكم كل الاختلافات دون خروج مبكر
+    for (&expected_byte, &actual_byte) in expected.iter().zip(actual.iter()) {
+        diff |= std::hint::black_box(expected_byte ^ actual_byte); // يراكم الاختلافات دون خروج مبكر
     }
     ((u16::from(std::hint::black_box(diff)).wrapping_sub(1)) >> 8) as u8
 }
@@ -116,7 +116,7 @@ println!("mask_eq=0x{:02X}", ct_tag_match_mask(&[0xAA; 16], &[0xAA; 16]));
 // mask_eq=0xFF
 ```
 
-**كيف ننتج القناع دون أي تفرّع `if`؟** تراكم الحلقة `diff |= x ^ y` عبر البايتات الـ `16` كاملةً، فإذا كان `diff == 0` يلتفّ `u16::from(diff).wrapping_sub(1)` إلى `0xFFFF` وتنتج الإزاحة `>> 8` القناع `0xFF` وإلا `0x00`.
+**كيف ننتج القناع دون أي تفرّع `if`؟** تراكم الحلقة `diff |= expected_byte ^ actual_byte` عبر البايتات الـ `16` كاملةً، فإذا كان `diff == 0` يلتفّ `u16::from(diff).wrapping_sub(1)` إلى `0xFFFF` وتنتج الإزاحة `>> 8` القناع `0xFF` وإلا `0x00`.
 
 ## مثال عملي: تصفير الأسرار حتميًا عند `Drop` وحجب `Debug`
 
@@ -141,7 +141,7 @@ println!("secret word active={} (will zeroize on drop)", word.0 != 0);
 // secret word active=true (will zeroize on drop)
 ```
 
-**لماذا نجمع بين منع الاشتقاق و`write_volatile`؟** غياب `Debug`/`Clone`/`Copy` يمنع تسريب `SecretWord` أو نسخه، وتجبر `ptr::write_volatile` مع `compiler_fence(Ordering::SeqCst)` المحسّن على تنفيذ التصفير وعدم إعادة ترتيبه عند `Drop`.
+**لماذا نجمع بين منع الاشتقاق و`write_volatile`؟** غياب `Debug`/`Clone`/`Copy` يمنع تسريب `SecretWord` أو نسخه، وتجبر `ptr::write_volatile` مع `compiler_fence(Ordering::SeqCst)` المحسّن على تنفيذ التصفير وعدم إعادة ترتيبه عند `Drop`؛ وفي الإنتاج استبدل هذا الغلاف اليدوي بـ `zeroize::Zeroizing` (أو `#[derive(ZeroizeOnDrop)]`) لتفادي `unsafe` تمامًا.
 
 ### خطأ قريب (Near-Miss): منع طباعة مفتاح سري في `Debug`
 
@@ -237,8 +237,8 @@ fn derive_counter_nonce(static_iv: [u8; 12], seq: u64, limit: u64) -> Option<[u8
         return None; // إيقاف الجلسة وطلب تدوير المفتاح قبل السقف
     }
     let mut nonce = static_iv;
-    for (dst, b) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
-        *dst ^= b;
+    for (dst, seq_byte) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        *dst ^= seq_byte;
     }
     Some(nonce)
 }
@@ -258,9 +258,8 @@ println!("monotonic nonce derivation ok");
 ```rust
 // ❌ [runtime] تكرار نفس keystream (بسبب تكرار Nonce مع نفس المفتاح) يكشف P1 ^ P2 فورًا!
 fn xor_bytes(left: &[u8], right: &[u8]) -> Vec<u8> {
-    left.iter().zip(right.iter()).map(|(&x, &y)| x ^ y).collect()
+    left.iter().zip(right).map(|(&left_byte, &right_byte)| left_byte ^ right_byte).collect()
 }
-
 let keystream = *b"0123456789abcdef"; // ناتج (Key, Nonce) واحد أُعيد استخدامه
 let p1 = b"TRANSFER:0010USD";
 let p2 = b"TRANSFER:9999USD";

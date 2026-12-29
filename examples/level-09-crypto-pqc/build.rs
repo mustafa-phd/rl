@@ -47,6 +47,11 @@ fn main() {
             &["fn encode_pae("],
         ),
         SnippetSpec::new(
+            "l92b_split_paseto_v4_public",
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            &["fn split_paseto_v4_public<"],
+        ),
+        SnippetSpec::new(
             "l92b_is_expired",
             "02b-cryptographic-token-security-jwt-paseto-oauth.md",
             &["fn is_expired("],

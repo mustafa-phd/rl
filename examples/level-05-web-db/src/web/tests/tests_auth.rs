@@ -283,14 +283,15 @@ async fn axum_extractor_with_leeway_rejects_revoked_token_across_leeway_window()
             state: &Arc<LeewayState>,
         ) -> Result<Self, Self::Rejection> {
             let raw = bearer_from_parts(parts)?;
-            let policy = JwtValidationPolicy::strict(
+            let policy = JwtValidationPolicy::try_strict(
                 "https://auth.example.test",
                 "level-05-api",
                 Some("JWT"),
                 state.now_unix.load(Ordering::Relaxed),
                 DEFAULT_JWT_MAX_LEEWAY_SECS,
-                Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-            );
+                DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            )
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
             verify_jwt_hs256_with_revocation(raw, &state.auth_key, &policy, &state.revocations)
                 .map(Self)
                 .map_err(|_| StatusCode::UNAUTHORIZED)

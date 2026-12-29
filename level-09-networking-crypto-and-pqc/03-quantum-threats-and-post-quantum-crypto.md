@@ -137,7 +137,7 @@ println!("lwe_b={public_b:?}");
 const ML_KEM_Q: u16 = 3329; // 3329 - 1 = 2^8 * 13 لتوفير جذور وحدة لـ NTT
 
 fn all_coeffs_canonical(coeffs: &[u16]) -> bool {
-    coeffs.iter().all(|&c| c < ML_KEM_Q) // FIPS 203 §7.2: رفض [3329..4095]
+    coeffs.iter().all(|&coeff| coeff < ML_KEM_Q) // FIPS 203 §7.2: رفض [3329..4095]
 }
 
 assert!(all_coeffs_canonical(&[0, 128, 3328]));
@@ -159,7 +159,7 @@ println!("fips203_canonical_check=ok");
 ```rust
 fn accept_sig_coeffs(z_coeffs: &[i32], gamma1: i32, beta: i32) -> bool {
     let bound = gamma1 - beta;
-    z_coeffs.iter().all(|&c| c.abs() < bound)
+    z_coeffs.iter().all(|&coeff| coeff.abs() < bound)
 }
 
 assert!(accept_sig_coeffs(&[0, -120, 4_000], 1 << 19, 196));
@@ -312,7 +312,9 @@ pub fn assemble_hybrid_ikm(
 }
 ```
 
-**لماذا نستخدم `ct_eq` مع `|` غير المختصر بدل `||`؟** لأن `||` يسمح لبنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) بتوليد تفرّع يسرّب عبر التوقيت أيّ السرَّين كان صفريًا؛ بينما يدمج `assemble_hybrid_ikm` السرَّين داخل `Zeroizing<[u8; 64]>` للتصفير التلقائي (وفي `TLS 1.3` تربط **تجزئة سجل المصافحة (`Transcript Hash`)** الحقول، ويعتمد **`X-Wing`** صيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`).
+**لماذا نستخدم `ct_eq` مع `|` غير المختصر بدل `||`؟** لأن `||` يسمح لبنية التحسين وتوليد الشيفرة الخلفية (`LLVM`) بتوليد تفرّع يسرّب عبر التوقيت أيّ السرَّين كان صفريًا؛ بينما يدمج `assemble_hybrid_ikm` السرَّين داخل `Zeroizing<[u8; 64]>` للتصفير التلقائي.
+
+وفي `TLS 1.3` تربط **تجزئة سجل المصافحة (`Transcript Hash`)** الحقول، ويعتمد **`X-Wing`** (**مُغلِّف مفاتيح هجين يجمع `ML-KEM-768` و `X25519`**) صيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
 
 ---
 
@@ -438,7 +440,7 @@ pub fn sign_and_verify_release() -> Result<(), MlDsaSignError> {
 ## خطأ شائع
 
 > **الخطأ:** دمج سرَّي `X25519` و `ML-KEM` بـ `XOR` خام مباشرةً دون `KDF` أو ربط للنص المشفّر، أو تأجيل هجرة `KEM` بحجة عدم وجود حاسوب كمّي اليوم.
-> **التصحيح:** استخدم `HKDF-SHA256` أو `KMAC256`/`SHA3` فوق كلا السرَّين مع ربط النصوص المشفّرة ووسم **فصل النطاقات (`Domain Separation` — وسم مميّز يمنع إعادة استخدام البصمة بين سياقات مختلفة)**، وانشر `X25519MLKEM768` اليوم ضد `HNDL`.
+> **التصحيح:** استخدم `HKDF-SHA256` أو `KMAC256` (**دالة مصادقة واشتقاق مفاتيح من عائلة `Keccak`/`SHA-3`**)/`SHA3` فوق كلا السرَّين مع ربط النصوص المشفّرة ووسم **فصل النطاقات (`Domain Separation` — وسم مميّز يمنع إعادة استخدام البصمة بين سياقات مختلفة)**، وانشر `X25519MLKEM768` اليوم ضد `HNDL`.
 
 ## توقّع النتيجة
 
