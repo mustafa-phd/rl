@@ -91,9 +91,12 @@ UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(
 
 
 PAREN_SUBCOUNT_TERM_RE = re.compile(
-    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*(?:"
-    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل)\b"
-    r"|(?:`(?:loom|milestone)`|\b(?:loom|milestone)\b)"
+    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?(?:"
+    r"\s*(?:"
+    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل|تخصيص)\b"
+    r"|(?:`(?:loom|milestone|drills/)`|\b(?:loom|milestone)\b|\bdrills/)"
+    r")"
+    r"|\s*$"
     r")"
     r"|^\s*(?:ال)?(?:تمارين|اختبارات)(?:\s+`[^`]+`)?\s+الـ\s*(\d+)\b"
 )
@@ -103,6 +106,9 @@ PAREN_SUM_PREFIX_RE = re.compile(r"^\s*(?:بمجموع|بإجمالي|مجموع
 
 
 PAREN_DRILLS_TERM_RE = re.compile(r"\bdrills/")
+
+
+_LEADING_SUBCOUNT_INT_RE = re.compile(r"^\s*(?:\*\*|`)?\d+")
 
 
 FILE_TEST_SUBCOUNT_CLAIM_RE = re.compile(
@@ -138,9 +144,9 @@ def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
 
     Strips optional colon-delimited labels (without splitting on `::`) and leading Arabic
     sum words (e.g. `بمجموع`). Returns the list of term counts when every `+`-separated
-    term resolves to either `drills_compile_and_pass` / a `drills/` breakdown term (1 test)
-    or an explicit numeric test count; returns `None` when the parenthetical is not a
-    complete numeric breakdown.
+    term resolves to either an explicit numeric test count (including numbered `N drills/`,
+    `تخصيص`, or bare integers) or unnumbered `drills_compile_and_pass` / `drills/` (1 test);
+    returns `None` when the parenthetical is not a complete numeric breakdown.
     """
     if "+" not in inner:
         return None
@@ -161,7 +167,9 @@ def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
                 return None
             counts.append(int(val_str))
             continue
-        if "drills_compile_and_pass" in part or PAREN_DRILLS_TERM_RE.search(part):
+        if "drills_compile_and_pass" in part or (
+            PAREN_DRILLS_TERM_RE.search(part) and not _LEADING_SUBCOUNT_INT_RE.match(part)
+        ):
             counts.append(1)
             continue
         return None

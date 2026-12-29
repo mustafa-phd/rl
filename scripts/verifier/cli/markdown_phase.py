@@ -105,6 +105,7 @@ from verifier.markdown_checks import (
     verify_relative_links,
     verify_rust_block_length,
     verify_scientific_claims,
+    verify_stale_ttl_store_paths,
     verify_standalone_framing,
     verify_starter_lab_no_facade_links,
     verify_toolchain_policy_prose,
@@ -166,6 +167,7 @@ def _run_common_markdown_checks(
     verify_heading_table_spacing(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_gfm_table_columns(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_level09_wave37_parity_and_glosses(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+    verify_stale_ttl_store_paths(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_level20_readme_and_snippet_harness_parity(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_root_manifest_paths(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
     verify_workspace_cargo_commands(

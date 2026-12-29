@@ -158,7 +158,7 @@ class TestExerciseLoomCiAndInventoryParityPart2(unittest.TestCase):
             exercise_checks._parse_plus_subcount_terms(
                 "39 اختبارًا: 34 وحدة + 6 `drills/` + 7 `loom`"
             ),
-            [34, 1, 7],
+            [34, 6, 7],
         )
         self.assertEqual(
             exercise_checks._parse_plus_subcount_terms(
@@ -257,7 +257,7 @@ class TestExerciseLoomCiAndInventoryParityPart2(unittest.TestCase):
             # 2. Accurate totals, per-file counts, and parenthetical sums in both READMEs pass cleanly.
             (ex_dir / "README.md").write_text(
                 "| الحزمة | المفهوم |\n| --- | --- |\n"
-                "| **`ex-04-demo`** | تمارين (9 اختبارًا: 6 وحدة + 6 `drills/` + 2 تكامل) |\n",
+                "| **`ex-04-demo`** | تمارين (9 اختبارًا: 6 وحدة + 1 `drills/` (6 ملفات) + 2 تكامل) |\n",
                 encoding="utf-8",
             )
             lvl_readme.write_text(
