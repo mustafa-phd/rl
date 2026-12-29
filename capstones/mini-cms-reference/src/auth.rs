@@ -17,7 +17,9 @@ use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{
+    AtomicMonotonicWatermark, BoundedTtlStore, FutureDeadline, OverflowPolicy, TtlEntry,
+};
 use zeroize::Zeroizing;
 
 use crate::db::CmsStore;
@@ -189,6 +191,7 @@ pub struct SessionManager {
     verifier: DomainHmacVerifier,
     ttl_secs: u64,
     blinder: KeyBlinder<SessionDomain>,
+    watermark: AtomicMonotonicWatermark,
     sessions: RwLock<BoundedTtlStore<BlindedKey<SessionDomain>, StoredSession>>,
 }
 
@@ -221,22 +224,49 @@ impl SessionManager {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
             ttl_secs: ttl_secs as u64,
             blinder,
+            watermark: AtomicMonotonicWatermark::new(),
             sessions: RwLock::new(sessions),
         })
     }
 
     /// Issues a brand-new server-side session and returns `(session_id, signed_cookie_value)`.
     pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
+        let now = current_unix_secs_u64()?;
+        self.create_session_at(user_id, now)
+    }
+
+    pub(crate) fn create_session_at(
+        &self,
+        user_id: &str,
+        now_unix: u64,
+    ) -> Result<(SecretString, SecretString), CmsError> {
+        let candidate_now = self.watermark.effective_now(now_unix);
+        let candidate_deadline =
+            FutureDeadline::after(candidate_now, self.ttl_secs).ok_or_else(|| {
+                CmsError::Internal(Cow::Borrowed(
+                    "session expiry timestamp overflowed u64::MAX",
+                ))
+            })?;
+        let _ = i64::try_from(candidate_deadline.as_unix()).map_err(|_| {
+            CmsError::Internal(Cow::Borrowed("session expiry timestamp exceeds i64::MAX"))
+        })?;
+
+        let effective_now = self.watermark.observe(candidate_now);
+        let deadline = FutureDeadline::after(effective_now, self.ttl_secs).ok_or_else(|| {
+            CmsError::Internal(Cow::Borrowed(
+                "session expiry timestamp overflowed u64::MAX",
+            ))
+        })?;
+        let expires_at = i64::try_from(deadline.as_unix()).map_err(|_| {
+            CmsError::Internal(Cow::Borrowed("session expiry timestamp exceeds i64::MAX"))
+        })?;
+
         let mut id_bytes = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *id_bytes).map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
         let session_id = SecretString::new(base64url_encode(&*id_bytes));
         let signed = self.sign_session_id(session_id.as_str());
-
-        let now = current_unix_secs_u64()?;
-        let expires_at_u64 = now.saturating_add(self.ttl_secs);
-        let expires_at = i64::try_from(expires_at_u64).unwrap_or(i64::MAX);
 
         let blinded = self.blinder.blind(session_id.as_str());
         let stored = StoredSession {
@@ -248,9 +278,16 @@ impl SessionManager {
             .sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .insert(blinded, stored, expires_at_u64, now)
-            .map_err(|_| CmsError::Internal(Cow::Borrowed("session capacity exceeded")))?;
+        match guard.entry_live(blinded, effective_now) {
+            TtlEntry::Occupied(mut occ) => {
+                *occ.get_mut() = stored;
+                let _ = occ.update_expiry(Some(deadline.as_unix()));
+            }
+            TtlEntry::Vacant(vac) => {
+                vac.insert_deadline(stored, deadline)
+                    .map_err(|_| CmsError::Internal(Cow::Borrowed("session capacity exceeded")))?;
+            }
+        }
         drop(guard);
 
         Ok((session_id, signed))
@@ -274,8 +311,17 @@ impl SessionManager {
     /// Verifies the signed cookie's HMAC-SHA256 tag in constant time and validates
     /// the server-side session record + expiration.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
-        let session_id = self.verify_cookie_signature(signed_value)?;
         let now = current_unix_secs_u64()?;
+        self.verify_session_cookie_at(signed_value, now)
+    }
+
+    pub(crate) fn verify_session_cookie_at(
+        &self,
+        signed_value: &str,
+        now_unix: u64,
+    ) -> Result<SessionRecord, CmsError> {
+        let session_id = self.verify_cookie_signature(signed_value)?;
+        let effective_now = self.watermark.observe(now_unix);
         let blinded = self.blinder.blind(session_id);
         let (user_id, expires_at) = {
             let guard = self
@@ -283,7 +329,7 @@ impl SessionManager {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let stored = guard
-                .get_live(&blinded, now)
+                .get_live(&blinded, effective_now)
                 .ok_or(CmsError::Unauthorized)?;
             (Arc::clone(&stored.user_id), stored.expires_at)
         };
@@ -447,5 +493,59 @@ where
             role,
             session_id: session.session_id,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_manager_blocks_read_only_clock_rollback_revival_and_overflow() {
+        let manager = SessionManager::try_new(60).unwrap();
+        let (_sid, cookie) = manager.create_session_at("user-1", 1_000).unwrap();
+
+        let live = manager
+            .verify_session_cookie_at(cookie.as_str(), 1_059)
+            .unwrap();
+        assert_eq!(live.user_id(), "user-1");
+        assert_eq!(live.expires_at(), 1_060);
+
+        // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+        assert!(matches!(
+            manager.verify_session_cookie_at(cookie.as_str(), 1_060),
+            Err(CmsError::Unauthorized)
+        ));
+        // Clock rollback to 1_010 must NOT revive the expired unpruned session.
+        assert!(matches!(
+            manager.verify_session_cookie_at(cookie.as_str(), 1_010),
+            Err(CmsError::Unauthorized)
+        ));
+
+        // Creating a session with a rolled-back timestamp derives its deadline from effective_now (1_060 + 60 = 1_120).
+        let (_sid2, cookie2) = manager.create_session_at("user-2", 1_000).unwrap();
+        let live2 = manager
+            .verify_session_cookie_at(cookie2.as_str(), 1_119)
+            .unwrap();
+        assert_eq!(live2.expires_at(), 1_120);
+
+        // Overflow at u64::MAX and i64::MAX must fail closed without poisoning the watermark.
+        assert!(matches!(
+            manager.create_session_at("user-u64-overflow", u64::MAX),
+            Err(CmsError::Internal(_))
+        ));
+        assert!(matches!(
+            manager.create_session_at("user-i64-overflow", i64::MAX as u64),
+            Err(CmsError::Internal(_))
+        ));
+        // Manager remains healthy after rejected overflow attempts.
+        let (_sid3, cookie3) = manager.create_session_at("user-3", 1_200).unwrap();
+        assert_eq!(
+            manager
+                .verify_session_cookie_at(cookie3.as_str(), 1_200)
+                .unwrap()
+                .user_id(),
+            "user-3"
+        );
     }
 }

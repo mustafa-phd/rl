@@ -162,16 +162,21 @@ fn blinded_session_registry_defaults_and_wall_clock_helpers_work_and_fail_closed
         None
     );
 
-    // Session registered in the distant past must be rejected by verify_now.
-    default_reg
+    // Session registered in the distant past on a fresh registry must be rejected by verify_now
+    // (and stay rejected even if a subsequent lookup passes a rolled-back timestamp).
+    let mut past_reg =
+        BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_defaults()
+            .expect("OS CSPRNG available");
+    past_reg
         .register_with_ttl("tok-past", Zeroizing::new(99), 1_000, 60)
         .expect("historical registration must succeed");
     assert_eq!(
-        default_reg
+        past_reg
             .verify_now("tok-past")
             .expect("verify_now on expired session must succeed"),
         None
     );
+    assert_eq!(past_reg.verify("tok-past", 1_010), None);
 
     assert_eq!(
         BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_capacity(2, 0)
@@ -354,4 +359,54 @@ fn auth_issuer_adapter_preserves_traits_error_mapping_and_redaction() {
     assert!(issuer.revoke_session("tok-1"));
     assert!(issuer.is_empty());
     assert_eq!(issuer.prune_expired_sessions(1_200), 0);
+}
+
+#[test]
+fn blinded_session_registry_blocks_read_only_rollback_revival_and_u64_max_overflow() {
+    assert_eq!(
+        SessionRegistryError::from(ClockError::ClockOverflow),
+        SessionRegistryError::InvalidTtl
+    );
+
+    let mut registry =
+        BlindedSessionRegistry::<TestSessionDomain, u64>::try_with_capacity(4, 60).unwrap();
+    registry.register_with_ttl("tok-1", 7, 1_000, 60).unwrap();
+
+    // Read-only verify at expiry boundary advances the atomic monotonic watermark to 1_060.
+    assert_eq!(registry.verify("tok-1", 1_060), None);
+    assert_eq!(
+        registry.verify_status("tok-1", 1_059),
+        SessionStatus::Expired
+    );
+    assert_eq!(registry.verify("tok-1", 1_001), None);
+    assert_eq!(registry.watermark(), Some(1_060));
+
+    // Registering with a rolled-back timestamp derives its deadline from effective_now (1_060 + 60 = 1_120).
+    registry.register_with_ttl("tok-2", 9, 1_000, 60).unwrap();
+    assert_eq!(registry.verify("tok-2", 1_119), Some(&9));
+    assert_eq!(
+        registry.verify_status("tok-2", 1_120),
+        SessionStatus::Expired
+    );
+
+    // Overflow at u64::MAX fails closed on register_with_ttl and rotate_with_ttl without poisoning watermark.
+    registry
+        .register_with_ttl("tok-live", 11, 1_200, 60)
+        .unwrap();
+    assert_eq!(
+        registry.register_with_ttl("tok-overflow", 12, u64::MAX, 60),
+        Err(SessionRegistryError::InvalidTtl)
+    );
+    assert_eq!(
+        registry.rotate_with_ttl("tok-live", "tok-rotated", u64::MAX, 60, |c| c + 1),
+        Err(SessionRegistryError::InvalidTtl)
+    );
+    assert_eq!(registry.watermark(), Some(1_200));
+    assert_eq!(registry.verify("tok-live", 1_210), Some(&11));
+
+    // clear() drops all sessions while strictly preserving the monotonic watermark.
+    registry.clear();
+    assert!(registry.is_empty());
+    assert_eq!(registry.watermark(), Some(1_210));
+    assert_eq!(registry.effective_now(500), 1_210);
 }

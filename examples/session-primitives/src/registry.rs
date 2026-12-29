@@ -4,8 +4,8 @@ use std::error::Error;
 use std::fmt;
 
 use secret_primitives::SecretKeyBytes;
-use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
-use ttl_store::{ClockError, FutureDeadline, OverflowPolicy, TtlEntry};
+use ttl_store::keyed::{KeyDomain, MonotonicKeyedTtlStore};
+use ttl_store::{ClockError, OverflowPolicy, TtlEntry};
 use zeroize::ZeroizeOnDrop;
 
 /// السقف الافتراضي لعدد الجلسات النشطة في [`BlindedSessionRegistry`].
@@ -68,8 +68,11 @@ impl Error for SessionRegistryError {}
 
 impl From<ClockError> for SessionRegistryError {
     #[inline]
-    fn from(_: ClockError) -> Self {
-        Self::ClockUnavailable
+    fn from(err: ClockError) -> Self {
+        match err {
+            ClockError::ClockOverflow => Self::InvalidTtl,
+            _ => Self::ClockUnavailable,
+        }
     }
 }
 
@@ -79,11 +82,13 @@ pub fn current_unix_timestamp() -> Result<u64, SessionRegistryError> {
     ttl_store::current_unix_secs().map_err(Into::into)
 }
 
-/// سجل جلسات مُعمّى عام ومحدود السعة (`BlindedSessionRegistry<D, C>`) فوق [`KeyedTtlStore<D, C>`].
+/// سجل جلسات مُعمّى عام ومحدود السعة (`BlindedSessionRegistry<D, C>`) فوق [`MonotonicKeyedTtlStore<D, C>`].
 ///
 /// - لا يخزّن رموز الجلسات الخام في الذاكرة؛ كل رمز يُعمّى على المكدس عبر `HMAC-SHA256` إلى بصمة 32 بايت.
+/// - يفرض علامة مائية زمنية رتيبة ذرّية عبر `&self` لمنع إحياء الجلسات المنتهية بعد تراجع ساعة النظام
+///   (`NTP Clock Rollback`) مع الحفاظ الصارم على العلامة المائية عند [`Self::clear`].
 /// - يتحقق من الجلسات الحية بزمن `O(1)` وبصفر تخصيصات كومة ([`Self::verify`]، [`Self::verify_status`]).
-/// - يفرض سقف السعة، ومهلة الصلاحية (`TTL`)، ورفض الرموز الفارغة أو المكرّرة، والتدوير (`1:1`)،
+/// - يفرض سقف السعة، ومهلة الصلاحية (`TTL`) المُتحقَّق منها، ورفض الرموز الفارغة أو المكرّرة، والتدوير (`1:1`)،
 ///   والإلغاء الصريح، والتقليم، وتصفير المفاتيح عند الإسقاط (`ZeroizeOnDrop` عند `C: ZeroizeOnDrop`)، وحجب `Debug`.
 ///
 /// ```compile_fail,E0277
@@ -100,7 +105,7 @@ pub fn current_unix_timestamp() -> Result<u64, SessionRegistryError> {
 /// assert_zeroize_on_drop::<BlindedSessionRegistry<TestDomain, String>>();
 /// ```
 pub struct BlindedSessionRegistry<D: KeyDomain, C> {
-    store: KeyedTtlStore<D, C>,
+    store: MonotonicKeyedTtlStore<D, C>,
     default_ttl_secs: u64,
 }
 
@@ -147,7 +152,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         if default_ttl_secs == 0 {
             return Err(SessionRegistryError::InvalidTtl);
         }
-        let store = KeyedTtlStore::try_new(max_entries, overflow_policy)
+        let store = MonotonicKeyedTtlStore::try_new(max_entries, overflow_policy)
             .map_err(|_| SessionRegistryError::RngUnavailable)?;
         Ok(Self {
             store,
@@ -166,7 +171,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
             return Err(SessionRegistryError::InvalidTtl);
         }
         Ok(Self {
-            store: KeyedTtlStore::from_key(hmac_key, max_entries, overflow_policy),
+            store: MonotonicKeyedTtlStore::from_key(hmac_key, max_entries, overflow_policy),
             default_ttl_secs,
         })
     }
@@ -196,8 +201,10 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), SessionRegistryError> {
-        let deadline =
-            FutureDeadline::after(now_unix, ttl_secs).ok_or(SessionRegistryError::InvalidTtl)?;
+        let deadline = self
+            .store
+            .try_deadline_for(now_unix, ttl_secs)
+            .map_err(|_| SessionRegistryError::InvalidTtl)?;
         if token.trim().is_empty() {
             return Err(SessionRegistryError::EmptyToken);
         }
@@ -244,8 +251,10 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
     where
         F: FnOnce(C) -> C,
     {
-        let deadline =
-            FutureDeadline::after(now_unix, ttl_secs).ok_or(SessionRegistryError::InvalidTtl)?;
+        let deadline = self
+            .store
+            .try_deadline_for(now_unix, ttl_secs)
+            .map_err(|_| SessionRegistryError::InvalidTtl)?;
         if old_token.trim().is_empty() || new_token.trim().is_empty() {
             return Err(SessionRegistryError::EmptyToken);
         }
@@ -343,5 +352,17 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
     /// يعيد مهلة الصلاحية الافتراضية بالثواني.
     pub fn default_ttl_secs(&self) -> u64 {
         self.default_ttl_secs
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.store.watermark()
+    }
+
+    /// يعيد الطابع الزمني الفعّال غير المتناقص (`max(watermark, now_unix)`) دون تعديل العلامة المائية.
+    #[inline]
+    pub fn effective_now(&self, now_unix: u64) -> u64 {
+        self.store.effective_now(now_unix)
     }
 }

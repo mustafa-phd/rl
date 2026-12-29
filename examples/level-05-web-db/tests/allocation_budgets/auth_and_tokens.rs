@@ -490,17 +490,7 @@ fn assert_session_store_rotate_and_revoke_budgets() {
         });
     assert_eq!(unknown_revoke, Err(SessionError::UnknownSession));
 
-    // 3. Expired session rejection in rotate_session must allocate zero bytes.
-    let expired_rotate = assert_zero_allocs(&ALLOC, "SessionStore::rotate_session Expired", || {
-        store.rotate_session(
-            expiring.cookie_value(),
-            &[0x46; SESSION_ID_ENTROPY_BYTES],
-            now + 600,
-        )
-    });
-    assert_eq!(expired_rotate.unwrap_err(), SessionError::Expired);
-
-    // 4. Successful rotate_session performs bounded allocations (new sid_b64, Arc<str>,
+    // 3. Successful rotate_session performs bounded allocations (new sid_b64, Arc<str>,
     //    signed cookie, and Set-Cookie header) with zero extra String allocation for old_sid.
     let rotated = assert_max_allocs(
         &ALLOC,
@@ -527,7 +517,7 @@ fn assert_session_store_rotate_and_revoke_budgets() {
         "alice@example.com"
     );
 
-    // 5. Successful revoke_cookie performs zero heap allocations.
+    // 4. Successful revoke_cookie performs zero heap allocations.
     let revoked = assert_zero_allocs(&ALLOC, "SessionStore::revoke_cookie success", || {
         store.revoke_cookie(rotated.cookie_value())
     });
@@ -536,6 +526,17 @@ fn assert_session_store_rotate_and_revoke_budgets() {
         store.verify_cookie(rotated.cookie_value(), now + 10),
         Err(SessionError::UnknownSession)
     );
+
+    // 5. Expired session rejection in rotate_session must allocate zero bytes
+    //    (evaluated at now + 600 after earlier now + 10 checks so time advances monotonically).
+    let expired_rotate = assert_zero_allocs(&ALLOC, "SessionStore::rotate_session Expired", || {
+        store.rotate_session(
+            expiring.cookie_value(),
+            &[0x46; SESSION_ID_ENTROPY_BYTES],
+            now + 600,
+        )
+    });
+    assert_eq!(expired_rotate.unwrap_err(), SessionError::Expired);
 }
 
 pub(crate) fn assert_preauth_error_rejections_zero_allocs() {

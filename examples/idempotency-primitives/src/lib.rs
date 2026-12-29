@@ -134,9 +134,9 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             return Err(IdempotencyError::PayloadMismatch);
         }
 
-        let expires_at = guard
+        let deadline = guard
             .watermark
-            .expires_at_unix(self.config.inflight_ttl_secs());
+            .try_expires_at_unix(self.config.inflight_ttl_secs())?;
         match guard.inflight.entry_live_ref(&blinded_key, effective_now) {
             TtlEntryRef::Occupied(occ) => {
                 if occ.get().request_fingerprint == request_fingerprint {
@@ -147,11 +147,11 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             }
             TtlEntryRef::Vacant(vac) => {
                 let generation = vac
-                    .insert(
+                    .insert_deadline(
                         InFlightEntry {
                             request_fingerprint: request_fingerprint.clone(),
                         },
-                        expires_at,
+                        deadline,
                     )
                     .map_err(|_| IdempotencyError::CapacityExceeded)?;
 

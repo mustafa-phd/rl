@@ -3,7 +3,8 @@ use std::fmt;
 use secret_primitives::SecretKeyBytes;
 use zeroize::ZeroizeOnDrop;
 
-use crate::clock::MonotonicWatermark;
+use crate::clock::{AtomicMonotonicWatermark, ClockError};
+use crate::entry::FutureDeadline;
 use crate::keyed::blinder::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
 use crate::{BoundedTtlStore, CapacityExceeded, OccupiedTtlEntry, OverflowPolicy, TtlEntry};
 
@@ -252,17 +253,18 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     }
 }
 
-/// مخزن `TTL` محدود السعة ومفصول بالنطاق مع علامة مائية زمنية رتيبة (`MonotonicWatermark`).
+/// مخزن `TTL` محدود السعة ومفصول بالنطاق مع علامة مائية زمنية رتيبة ذرّية ([`AtomicMonotonicWatermark`]).
 ///
-/// يغلف [`KeyedTtlStore<D, V>`] مع [`MonotonicWatermark`] لضمان أن جميع عمليات التقليم والفحص
-/// والإدراج الحيّ تستخدم طابعًا زمنيًا غير متناقص (`max(watermark, raw_now_unix)`), مما يمنع
-/// إعادة التشغيل أو إحياء السجلات المنتهية بعد تراجع ساعة النظام (`NTP Clock Rollback`).
+/// يغلف [`KeyedTtlStore<D, V>`] مع [`AtomicMonotonicWatermark`] لضمان أن جميع عمليات التقليم والفحص
+/// (حتى عمليات القراءة عبر `&self` مثل [`Self::get_live`] و[`Self::contains_live`]) والإدراج الحيّ
+/// تستخدم طابعًا زمنيًا غير متناقص (`max(watermark, raw_now_unix)`), مما يمنع إعادة التشغيل أو
+/// إحياء السجلات المنتهية بعد تراجع ساعة النظام (`NTP Clock Rollback`).
 ///
 /// يحافظ [`Self::clear`] على العلامة المائية الرتيبة دون إرجاعها للخلف، ويطبّق `ZeroizeOnDrop`
 /// عندما يطبّق `V: ZeroizeOnDrop` مع حجب مفتاح `HMAC-SHA256` في مخرجات `Debug`.
 pub struct MonotonicKeyedTtlStore<D: KeyDomain, V> {
     store: KeyedTtlStore<D, V>,
-    watermark: MonotonicWatermark,
+    watermark: AtomicMonotonicWatermark,
 }
 
 impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for MonotonicKeyedTtlStore<D, V> {}
@@ -286,7 +288,7 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
     ) -> Result<Self, getrandom::Error> {
         Ok(Self {
             store: KeyedTtlStore::try_new(max_entries, overflow_policy)?,
-            watermark: MonotonicWatermark::new(),
+            watermark: AtomicMonotonicWatermark::new(),
         })
     }
 
@@ -298,7 +300,7 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
     ) -> Self {
         Self {
             store: KeyedTtlStore::from_key(hmac_key, max_entries, overflow_policy),
-            watermark: MonotonicWatermark::new(),
+            watermark: AtomicMonotonicWatermark::new(),
         }
     }
 
@@ -324,22 +326,44 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
     #[inline]
-    pub const fn watermark(&self) -> Option<u64> {
+    pub fn watermark(&self) -> Option<u64> {
         self.watermark.current()
     }
 
     /// يعيد الطابع الزمني الفعّال غير المتناقص (`max(watermark, raw_now_unix)`) دون تعديل العلامة المائية.
     #[inline]
     pub fn effective_now(&self, raw_now_unix: u64) -> u64 {
-        self.watermark
-            .current()
-            .map_or(raw_now_unix, |prev| prev.max(raw_now_unix))
+        self.watermark.effective_now(raw_now_unix)
     }
 
-    /// يرصد `raw_now_unix` ويحدّث العلامة المائية الرتيبة ويعيد قيمتها غير المتناقصة.
+    /// يرصد `raw_now_unix` ذرّيًا ويحدّث العلامة المائية الرتيبة ويعيد قيمتها غير المتناقصة.
     #[inline]
-    pub fn observe_time(&mut self, raw_now_unix: u64) -> u64 {
+    pub fn observe_time(&self, raw_now_unix: u64) -> u64 {
         self.watermark.observe(raw_now_unix)
+    }
+
+    /// يحسب موعد انتهاء مستقبليًا مُتحقَّقًا منه ([`FutureDeadline`]) انطلاقًا من الطابع الفعّال
+    /// (`max(watermark, raw_now_unix)`) دون تعديل العلامة المائية، ويفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// إذا كانت `ttl_secs == 0` أو تجاوز المجموع `u64::MAX`.
+    #[inline]
+    pub fn try_deadline_for(
+        &self,
+        raw_now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<FutureDeadline, ClockError> {
+        let effective = self.effective_now(raw_now_unix);
+        FutureDeadline::after(effective, ttl_secs).ok_or(ClockError::ClockOverflow)
+    }
+
+    /// يرصد `raw_now_unix` ذرّيًا ويعيد الزوج `(watermark, FutureDeadline)` المشتق من العلامة الرتيبة
+    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    #[inline]
+    pub fn try_observe_with_ttl(
+        &self,
+        raw_now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(u64, FutureDeadline), ClockError> {
+        self.watermark.try_observe_with_ttl(raw_now_unix, ttl_secs)
     }
 
     /// يفرغ جميع السجلات ويصفّر بصمات المفاتيح في موضعها مع **الحفاظ الصارم على العلامة المائية الرتيبة**.
@@ -387,9 +411,9 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.contains_key(key)
     }
 
-    /// يتحقق مما إذا كان المفتاح موجودًا وحيًا عند الطابع الفعّال غير المتناقص.
+    /// يتحقق مما إذا كان المفتاح موجودًا وحيًا عند الطابع الفعّال غير المتناقص، ويقدّم العلامة الرتيبة ذرّيًا.
     pub fn contains_live(&self, key: impl KeyInput<D>, raw_now_unix: u64) -> bool {
-        let effective = self.effective_now(raw_now_unix);
+        let effective = self.watermark.observe(raw_now_unix);
         self.store.contains_live(key, effective)
     }
 
@@ -398,9 +422,9 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.get(key)
     }
 
-    /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند الطابع الفعّال غير المتناقص.
+    /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند الطابع الفعّال غير المتناقص، ويقدّم العلامة الرتيبة ذرّيًا.
     pub fn get_live(&self, key: impl KeyInput<D>, raw_now_unix: u64) -> Option<&V> {
-        let effective = self.effective_now(raw_now_unix);
+        let effective = self.watermark.observe(raw_now_unix);
         self.store.get_live(key, effective)
     }
 

@@ -206,3 +206,26 @@ fn actor_authenticate_at_and_authenticate_enforce_session_ttl() {
         Err(AccessError::InvalidCredentials)
     );
 }
+
+#[test]
+fn actor_authenticate_at_read_only_prevents_clock_rollback_revival() {
+    let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
+    issuer
+        .register_session_at("tok-rollback", 10, 1001, Role::Member, 1_000, 60)
+        .unwrap();
+
+    // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+    assert_eq!(
+        Actor::authenticate_at("tok-rollback", &issuer, 1_060),
+        Err(AccessError::InvalidCredentials)
+    );
+    // Rolling clock back to 1_059 must NOT revive the expired unpruned session.
+    assert_eq!(
+        Actor::authenticate_at("tok-rollback", &issuer, 1_059),
+        Err(AccessError::InvalidCredentials)
+    );
+    assert_eq!(
+        issuer.verify_session_at("tok-rollback", 1_010),
+        Err(AccessError::InvalidCredentials)
+    );
+}
