@@ -1,6 +1,10 @@
 //! قواعد `DrillContract` التصريحية لأمان الوصول المتطاير (`MMIO`) والثبات الزمني والتصفير
 //! الآمن وحماية فيضان `PAE` وتدفق الأسرار في البوابة (`ex-09` و`ex-10`).
 
+pub(crate) mod legacy_guards;
+
+use legacy_guards::fn_or_local_callees_have_loop_early_exit;
+
 #[cfg(feature = "mmio-guard")]
 use crate::mmio_guard::body_has_ufcs_ptr_volatile_call;
 use crate::symbol_shadow::{
@@ -464,7 +468,7 @@ pub(crate) fn eval_gateway_ct_flows(
     Ok(())
 }
 
-fn collect_item_fn_names(items: &[syn::Item], out: &mut Vec<String>) {
+pub(crate) fn collect_item_fn_names(items: &[syn::Item], out: &mut Vec<String>) {
     for item in items {
         match item {
             syn::Item::Fn(item_fn) => out.push(item_fn.sig.ident.to_string()),
@@ -485,31 +489,45 @@ fn collect_item_fn_names(items: &[syn::Item], out: &mut Vec<String>) {
     }
 }
 
-fn collect_safe_ct_helper_names(parsed: &ParsedSource, root_fn_name: &str) -> Vec<String> {
+pub(crate) fn collect_safe_ct_helper_names(
+    parsed: &ParsedSource,
+    root_fn_name: &str,
+) -> Vec<String> {
     let mut safe = vec!["ct_eq".to_string(), "constant_time_eq".to_string()];
     let mut fn_names = Vec::new();
     collect_item_fn_names(&parsed.file().items, &mut fn_names);
-    for name in fn_names {
-        if name == root_fn_name || safe.iter().any(|existing| existing == &name) {
-            continue;
-        }
-        let bodies = parsed.fn_bodies(&name);
-        if bodies.is_empty() {
-            continue;
-        }
-        let all_valid_ct_helpers = bodies.iter().all(|helper| {
-            if !helper.returns_scalar_or_bool() {
-                return false;
+    loop {
+        let safe_refs: Vec<&str> = safe.iter().map(String::as_str).collect();
+        let mut newly_safe = Vec::new();
+        for name in &fn_names {
+            if name == root_fn_name
+                || safe.iter().any(|existing| existing == name)
+                || newly_safe.iter().any(|existing| existing == name)
+            {
+                continue;
             }
-            let params = helper.param_names();
-            !params.is_empty()
-                && params
-                    .iter()
-                    .any(|p| helper.has_reachable_bitwise_accum_from_in_source(parsed, p))
-        });
-        if all_valid_ct_helpers {
-            safe.push(name);
+            let bodies = parsed.fn_bodies(name);
+            if bodies.is_empty() {
+                continue;
+            }
+            let all_valid = bodies.iter().all(|helper| {
+                let params = helper.param_names();
+                helper.returns_scalar_or_bool()
+                    && !params.is_empty()
+                    && !fn_or_local_callees_have_loop_early_exit(parsed, helper)
+                    && !parsed.fn_params_have_short_circuit_with_helpers(helper, &safe_refs)
+                    && params
+                        .iter()
+                        .any(|p| helper.has_reachable_bitwise_accum_from_in_source(parsed, p))
+            });
+            if all_valid {
+                newly_safe.push(name.clone());
+            }
         }
+        if newly_safe.is_empty() {
+            break;
+        }
+        safe.extend(newly_safe);
     }
     safe
 }
@@ -541,7 +559,7 @@ pub(crate) fn eval_positional_secret_ct_accum(
             secret_refs.join("، ")
         ));
     }
-    if body.has_loop_early_exit() {
+    if fn_or_local_callees_have_loop_early_exit(parsed, &body) {
         return Err(format!(
             "{fn_name} في `{label}` يمنع الخروج المبكر داخل حلقة فحص الأسرار"
         ));

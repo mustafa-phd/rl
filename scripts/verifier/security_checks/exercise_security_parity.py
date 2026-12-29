@@ -58,11 +58,11 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     return "\n".join(parts)
 
 
-def _lex_rs_tree_parts(dir_path: pathlib.Path) -> Optional[tuple[str, List[str]]]:
-    """Lex each `.rs` file under `dir_path` individually to reuse the snapshot lex cache."""
+def _lex_rs_tree_parts(dir_path: pathlib.Path, *, suffix: str = ".rs") -> Optional[tuple[str, List[str]]]:
+    """Lex each matching `.rs` file under `dir_path` individually to reuse the snapshot lex cache."""
     if not snapshot_is_dir(dir_path):
         return None
-    rs_files = snapshot_iter_rs_files(dir_path)
+    rs_files = [p for p in snapshot_iter_rs_files(dir_path) if p.name.endswith(suffix)]
     if not rs_files:
         return None
     masked_parts: List[str] = []
@@ -246,20 +246,21 @@ def verify_exercise_security_parity(
         "admit_quic_zero_rtt", "validate_http1_framing", "sanitize_forwarded_for", "select_p2c_backend", "check_tls13_downgrade_sentinel",
         "lookup_wireguard_peer", "compute_tunnel_inner_mtu", "evaluate_stateful_egress", "score_waf_anomaly", "allow_gateway_egress",
         "validate_xmlrpc_no_xxe", "decode_proto_varint", "mqtt_topic_matches", "decide_queue_disposition", "build_saga_compensation_plan",
-        "check_s3_presigned_scope", "evaluate_edge_ingress",
+        "check_s3_presigned_scope", "evaluate_edge_ingress", "CompressionLoop", "NameTooLong", "AmplificationBlocked", "ConflictingFraming",
+        "DowngradeDetected", "PayloadTooLarge", "XxeForbidden", "PresignedExpired", "WafBlocked", "EgressDenied",
     )
-    for crate_name, label, vectors, lex_only in (
-        ("ex-11-hardening", "Level 11 hardening", EX11_HARDENING_PARITY_VECTORS, False),
-        ("ex-20-network-edge", "Level 20 network-edge", _ex20_vectors, True),
+    for crate_name, label, vectors, test_suffix in (
+        ("ex-11-hardening", "Level 11 hardening", EX11_HARDENING_PARITY_VECTORS, None),
+        ("ex-20-network-edge", "Level 20 network-edge", _ex20_vectors, "_tests.rs"),
     ):
         if scoped_crates is not None and crate_name not in scoped_crates:
             continue
         ex_src = repo_root / "exercises" / crate_name / "src"
         ex_rel = (_s.rel_posix(ex_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex_src, repo_root))
-        lexed = _lex_rs_tree_parts(ex_src) if lex_only else None
-        ex_text = (lexed[0] if lexed is not None else None) if lex_only else _read_rs_tree_text(ex_src)
+        lexed = _lex_rs_tree_parts(ex_src, suffix=test_suffix) if test_suffix else None
+        ex_text = (lexed[0] if lexed is not None else None) if test_suffix else _read_rs_tree_text(ex_src)
         if ex_text is None:
-            errors.append(f"{ex_rel}: security-parity lint: required exercise source directory is missing or contains no `.rs` files")
+            errors.append(f"{ex_rel}: security-parity lint: required exercise source directory is missing or contains no `*{test_suffix or '.rs'}` files")
             continue
         missing = [vec for vec in vectors if vec not in ex_text]
         if missing:

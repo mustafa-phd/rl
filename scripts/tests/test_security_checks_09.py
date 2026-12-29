@@ -320,36 +320,23 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            ex20_nested = root / "exercises" / "ex-20-network-edge" / "src" / "edge" / "mod.rs"
+            ex20_nested = root / "exercises" / "ex-20-network-edge" / "src" / "edge" / "edge_tests.rs"
             ex20_nested.parent.mkdir(parents=True, exist_ok=True)
             ex20_nested.write_text(
-                "pub fn is_rfc6598_cgnat() {}\n"
-                "pub fn ipv4_prefix_contains() {}\n"
-                "pub fn parse_icmp_frag_needed_mtu() {}\n"
-                "pub fn parse_icmpv6_packet_too_big_mtu() {}\n"
-                "pub fn allocate_cgnat_port() {}\n"
-                "pub fn select_bgp_best_route() {}\n"
-                "pub fn decode_dns_name_bounded() {}\n"
-                "pub fn evaluate_cdn_cache_action() {}\n"
-                "pub fn parse_quic_varint() {}\n"
-                "pub fn check_udp_amplification() {}\n"
-                "pub fn admit_quic_zero_rtt() {}\n"
-                "pub fn validate_http1_framing() {}\n"
-                "pub fn sanitize_forwarded_for() {}\n"
-                "pub fn select_p2c_backend() {}\n"
-                "pub fn check_tls13_downgrade_sentinel() {}\n"
-                "pub fn lookup_wireguard_peer() {}\n"
-                "pub fn compute_tunnel_inner_mtu() {}\n"
-                "pub fn evaluate_stateful_egress() {}\n"
-                "pub fn score_waf_anomaly() {}\n"
-                "pub fn allow_gateway_egress() {}\n"
-                "pub fn validate_xmlrpc_no_xxe() {}\n"
-                "pub fn decode_proto_varint() {}\n"
-                "pub fn mqtt_topic_matches() {}\n"
-                "pub fn decide_queue_disposition() {}\n"
-                "pub fn build_saga_compensation_plan() {}\n"
-                "pub fn check_s3_presigned_scope() {}\n"
-                "pub fn evaluate_edge_ingress() {}\n",
+                "fn t() {\n"
+                "    is_rfc6598_cgnat(); ipv4_prefix_contains(); parse_icmp_frag_needed_mtu();\n"
+                "    parse_icmpv6_packet_too_big_mtu(); allocate_cgnat_port(); select_bgp_best_route();\n"
+                "    decode_dns_name_bounded(); evaluate_cdn_cache_action(); parse_quic_varint();\n"
+                "    check_udp_amplification(); admit_quic_zero_rtt(); validate_http1_framing();\n"
+                "    sanitize_forwarded_for(); select_p2c_backend(); check_tls13_downgrade_sentinel();\n"
+                "    lookup_wireguard_peer(); compute_tunnel_inner_mtu(); evaluate_stateful_egress();\n"
+                "    score_waf_anomaly(); allow_gateway_egress(); validate_xmlrpc_no_xxe();\n"
+                "    decode_proto_varint(); mqtt_topic_matches(); decide_queue_disposition();\n"
+                "    build_saga_compensation_plan(); check_s3_presigned_scope();\n"
+                "    evaluate_edge_ingress();\n"
+                "    let _ = (CompressionLoop, NameTooLong, AmplificationBlocked, ConflictingFraming,\n"
+                "        DowngradeDetected, PayloadTooLarge, XxeForbidden, PresignedExpired, WafBlocked, EgressDenied);\n"
+                "}\n",
                 encoding="utf-8",
             )
 
@@ -360,8 +347,8 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             # Commented-out symbol in ex-20-network-edge must not satisfy lexed parity check.
             ex20_nested.write_text(
                 ex20_nested.read_text(encoding="utf-8").replace(
-                    "pub fn evaluate_edge_ingress() {}",
-                    "// pub fn evaluate_edge_ingress() {}",
+                    "    evaluate_edge_ingress();",
+                    "    // evaluate_edge_ingress();",
                 ),
                 encoding="utf-8",
             )

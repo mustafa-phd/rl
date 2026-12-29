@@ -101,23 +101,20 @@ class TestSecurityDriftGuardrailsPart2(unittest.TestCase):
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
-            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "edge_tests.rs"
             ex20_file.parent.mkdir(parents=True, exist_ok=True)
             ex20_file.write_text(
-                "pub fn is_rfc6598_cgnat() {} pub fn ipv4_prefix_contains() {}\n"
-                "pub fn parse_icmp_frag_needed_mtu() {} pub fn parse_icmpv6_packet_too_big_mtu() {}\n"
-                "pub fn allocate_cgnat_port() {} pub fn select_bgp_best_route() {}\n"
-                "pub fn decode_dns_name_bounded() {} pub fn evaluate_cdn_cache_action() {}\n"
-                "pub fn parse_quic_varint() {} pub fn check_udp_amplification() {}\n"
-                "pub fn admit_quic_zero_rtt() {} pub fn validate_http1_framing() {}\n"
-                "pub fn sanitize_forwarded_for() {} pub fn select_p2c_backend() {}\n"
-                "pub fn check_tls13_downgrade_sentinel() {} pub fn lookup_wireguard_peer() {}\n"
-                "pub fn compute_tunnel_inner_mtu() {} pub fn evaluate_stateful_egress() {}\n"
-                "pub fn score_waf_anomaly() {} pub fn allow_gateway_egress() {}\n"
-                "pub fn validate_xmlrpc_no_xxe() {} pub fn decode_proto_varint() {}\n"
-                "pub fn mqtt_topic_matches() {} pub fn decide_queue_disposition() {}\n"
-                "pub fn build_saga_compensation_plan() {} pub fn check_s3_presigned_scope() {}\n"
-                "pub fn evaluate_edge_ingress() {}\n",
+                "fn t() { is_rfc6598_cgnat(); ipv4_prefix_contains(); parse_icmp_frag_needed_mtu(); "
+                "parse_icmpv6_packet_too_big_mtu(); allocate_cgnat_port(); select_bgp_best_route(); "
+                "decode_dns_name_bounded(); evaluate_cdn_cache_action(); parse_quic_varint(); "
+                "check_udp_amplification(); admit_quic_zero_rtt(); validate_http1_framing(); "
+                "sanitize_forwarded_for(); select_p2c_backend(); check_tls13_downgrade_sentinel(); "
+                "lookup_wireguard_peer(); compute_tunnel_inner_mtu(); evaluate_stateful_egress(); "
+                "score_waf_anomaly(); allow_gateway_egress(); validate_xmlrpc_no_xxe(); "
+                "decode_proto_varint(); mqtt_topic_matches(); decide_queue_disposition(); "
+                "build_saga_compensation_plan(); check_s3_presigned_scope(); evaluate_edge_ingress(); "
+                "let _ = (CompressionLoop, NameTooLong, AmplificationBlocked, ConflictingFraming, "
+                "DowngradeDetected, PayloadTooLarge, XxeForbidden, PresignedExpired, WafBlocked, EgressDenied); }\n",
                 encoding="utf-8",
             )
 
@@ -498,23 +495,20 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
-            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
+            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "edge_tests.rs"
             ex20_file.parent.mkdir(parents=True, exist_ok=True)
             ex20_file.write_text(
-                "pub fn is_rfc6598_cgnat() {} pub fn ipv4_prefix_contains() {}\n"
-                "pub fn parse_icmp_frag_needed_mtu() {} pub fn parse_icmpv6_packet_too_big_mtu() {}\n"
-                "pub fn allocate_cgnat_port() {} pub fn select_bgp_best_route() {}\n"
-                "pub fn decode_dns_name_bounded() {} pub fn evaluate_cdn_cache_action() {}\n"
-                "pub fn parse_quic_varint() {} pub fn check_udp_amplification() {}\n"
-                "pub fn admit_quic_zero_rtt() {} pub fn validate_http1_framing() {}\n"
-                "pub fn sanitize_forwarded_for() {} pub fn select_p2c_backend() {}\n"
-                "pub fn check_tls13_downgrade_sentinel() {} pub fn lookup_wireguard_peer() {}\n"
-                "pub fn compute_tunnel_inner_mtu() {} pub fn evaluate_stateful_egress() {}\n"
-                "pub fn score_waf_anomaly() {} pub fn allow_gateway_egress() {}\n"
-                "pub fn validate_xmlrpc_no_xxe() {} pub fn decode_proto_varint() {}\n"
-                "pub fn mqtt_topic_matches() {} pub fn decide_queue_disposition() {}\n"
-                "pub fn build_saga_compensation_plan() {} pub fn check_s3_presigned_scope() {}\n"
-                "pub fn evaluate_edge_ingress() {}\n",
+                "fn t() { is_rfc6598_cgnat(); ipv4_prefix_contains(); parse_icmp_frag_needed_mtu(); "
+                "parse_icmpv6_packet_too_big_mtu(); allocate_cgnat_port(); select_bgp_best_route(); "
+                "decode_dns_name_bounded(); evaluate_cdn_cache_action(); parse_quic_varint(); "
+                "check_udp_amplification(); admit_quic_zero_rtt(); validate_http1_framing(); "
+                "sanitize_forwarded_for(); select_p2c_backend(); check_tls13_downgrade_sentinel(); "
+                "lookup_wireguard_peer(); compute_tunnel_inner_mtu(); evaluate_stateful_egress(); "
+                "score_waf_anomaly(); allow_gateway_egress(); validate_xmlrpc_no_xxe(); "
+                "decode_proto_varint(); mqtt_topic_matches(); decide_queue_disposition(); "
+                "build_saga_compensation_plan(); check_s3_presigned_scope(); evaluate_edge_ingress(); "
+                "let _ = (CompressionLoop, NameTooLong, AmplificationBlocked, ConflictingFraming, "
+                "DowngradeDetected, PayloadTooLarge, XxeForbidden, PresignedExpired, WafBlocked, EgressDenied); }\n",
                 encoding="utf-8",
             )
 

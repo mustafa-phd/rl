@@ -4,14 +4,18 @@ use ex_guard_kit::DrillSuite;
 
 use super::fixtures::{
     DRILL01_PRIVATE_CTOR_PROBE, DRILL02_INVALID_TRANSITION_PROBE, DRILL02_PRIVATE_FIELD_PROBE,
-    DRILL02_PRIVATE_PERMIT_PROBE, DRILL02_SEALED_TRAIT_PROBE, DRILL02_USE_AFTER_MOVE_PROBE,
+    DRILL02_PRIVATE_PERMIT_PROBE, DRILL02_SEALED_TRAIT_PROBE,
+    DRILL02_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL02_USE_AFTER_MOVE_PROBE,
     DRILL03_INVALID_TRANSITION_PROBE, DRILL03_PRIVATE_FIELD_PROBE, DRILL03_PRIVATE_TOKEN_PROBE,
-    DRILL03_SEALED_TRAIT_PROBE, DRILL03_USE_AFTER_MOVE_PROBE, DRILL04_INVALID_TRANSITION_PROBE,
-    DRILL04_PRIVATE_FIELD_PROBE, DRILL04_PRIVATE_PROOF_PROBE, DRILL04_SEALED_TRAIT_PROBE,
-    DRILL04_USE_AFTER_MOVE_PROBE, DRILL05_INVALID_TRANSITION_PROBE, DRILL05_PRIVATE_FIELD_PROBE,
-    DRILL05_PRIVATE_PROOF_PROBE, DRILL05_SEALED_TRAIT_PROBE, DRILL05_USE_AFTER_MOVE_PROBE,
-    DRILL06_INVALID_TRANSITION_PROBE, DRILL06_PRIVATE_FIELD_PROBE, DRILL06_PRIVATE_GRANT_PROBE,
-    DRILL06_SEALED_TRAIT_PROBE, DRILL06_USE_AFTER_MOVE_PROBE,
+    DRILL03_SEALED_TRAIT_PROBE, DRILL03_TRANSITION_USE_AFTER_MOVE_PROBE,
+    DRILL03_USE_AFTER_MOVE_PROBE, DRILL04_INVALID_TRANSITION_PROBE, DRILL04_PRIVATE_FIELD_PROBE,
+    DRILL04_PRIVATE_PROOF_PROBE, DRILL04_SEALED_TRAIT_PROBE,
+    DRILL04_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL04_USE_AFTER_MOVE_PROBE,
+    DRILL05_INVALID_TRANSITION_PROBE, DRILL05_PRIVATE_FIELD_PROBE, DRILL05_PRIVATE_PROOF_PROBE,
+    DRILL05_SEALED_TRAIT_PROBE, DRILL05_TRANSITION_USE_AFTER_MOVE_PROBE,
+    DRILL05_USE_AFTER_MOVE_PROBE, DRILL06_INVALID_TRANSITION_PROBE, DRILL06_PRIVATE_FIELD_PROBE,
+    DRILL06_PRIVATE_GRANT_PROBE, DRILL06_SEALED_TRAIT_PROBE,
+    DRILL06_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL06_USE_AFTER_MOVE_PROBE,
 };
 
 const PROBE_NOOP_DRIVER: &str = "extern crate drill;\nfn main() {}\n";
@@ -28,6 +32,8 @@ struct TypestateProbeSpec<'a> {
     p_field: ProbeSpec,
     p_seal: ProbeSpec,
     p_move: ProbeSpec,
+    p_trans_move: ProbeSpec,
+    transition_fn: &'static str,
     terminal_fn: &'static str,
     field_private: &'static str,
     field_public: &'static str,
@@ -278,6 +284,7 @@ fn assert_typestate_drill_probes(spec: &TypestateProbeSpec<'_>) {
         ("field", spec.p_field),
         ("seal", spec.p_seal),
         ("move", spec.p_move),
+        ("trans_move", spec.p_trans_move),
     ] {
         let ok = run_single_probe_check(&format!("ex20_{tag}_ok_{name}"), file, spec.stub, probe);
         assert!(
@@ -353,23 +360,28 @@ fn assert_typestate_drill_probes(spec: &TypestateProbeSpec<'_>) {
         "{tag} unsealed stage trait must fail E0277 probe"
     );
 
-    let by_value_sig = format!("pub const fn {}(self)", spec.terminal_fn);
-    let by_ref_sig = format!("pub const fn {}(&self)", spec.terminal_fn);
-    let bad_move = spec.stub.replace(&by_value_sig, &by_ref_sig);
-    assert_ne!(
-        bad_move, spec.stub,
-        "{tag} stub must contain `{by_value_sig}`"
-    );
-    assert!(
-        !run_single_probe_check(
-            &format!("ex20_{tag}_bad_move"),
-            file,
-            &bad_move,
+    for (kind, from_sig, to_sig, probe) in [
+        (
+            "bad_move",
+            format!("pub const fn {}(self)", spec.terminal_fn),
+            format!("pub const fn {}(&self)", spec.terminal_fn),
             spec.p_move,
-        )
-        .is_empty(),
-        "{tag} &self terminal receiver must fail E0382 probe"
-    );
+        ),
+        (
+            "bad_t_move",
+            format!("pub fn {}(self,", spec.transition_fn),
+            format!("pub fn {}(&self,", spec.transition_fn),
+            spec.p_trans_move,
+        ),
+    ] {
+        let mutated = spec.stub.replace(&from_sig, &to_sig);
+        assert_ne!(mutated, spec.stub, "{tag} stub must contain `{from_sig}`");
+        let label = format!("ex20_{tag}_{kind}");
+        assert!(
+            !run_single_probe_check(&label, file, &mutated, probe).is_empty(),
+            "{tag} &self receiver ({kind}) must fail E0382 probe"
+        );
+    }
 
     assert_typestate_trait_probes(spec);
 }
@@ -388,10 +400,12 @@ struct DrillRow {
     fields: &'static str,
     field_public: &'static str,
     field_token: &'static str,
+    transition_fn: &'static str,
     terminal_fn: &'static str,
     impl_a: &'static str,
     impl_b: &'static str,
     probes: (
+        &'static str,
         &'static str,
         &'static str,
         &'static str,
@@ -415,6 +429,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
         fields: "{ asn: u32, prefix_len: u8, _stage: PhantomData<fn() -> S> }",
         field_public: "{ pub asn: u32, pub prefix_len: u8, pub _stage: PhantomData<fn() -> S> }",
         field_token: "asn",
+        transition_fn: "verify_rpki",
         terminal_fn: "advertise",
         impl_a: "pub const fn draft(_a: u32, _p: u8) -> Self { todo!() }\n        \
                  pub fn verify_rpki(self, p: RoaPermit) -> BgpRoute<RoaVerified> { let _ = (self.asn, self.prefix_len, p.0); todo!() }",
@@ -425,6 +440,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
             DRILL02_PRIVATE_FIELD_PROBE,
             DRILL02_SEALED_TRAIT_PROBE,
             DRILL02_USE_AFTER_MOVE_PROBE,
+            DRILL02_TRANSITION_USE_AFTER_MOVE_PROBE,
         ),
     },
     DrillRow {
@@ -441,6 +457,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
         fields: "{ stream_id: u64, _stage: PhantomData<fn() -> S> }",
         field_public: "{ pub stream_id: u64, pub _stage: PhantomData<fn() -> S> }",
         field_token: "stream_id",
+        transition_fn: "verify_replay",
         terminal_fn: "dispatch",
         impl_a: "pub const fn incoming(_s: u64) -> Self { todo!() }\n        \
                  pub fn verify_replay(self, t: AntiReplayToken) -> ZeroRttRequest<ReplayChecked> { let _ = (self.stream_id, t.0); todo!() }",
@@ -451,6 +468,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
             DRILL03_PRIVATE_FIELD_PROBE,
             DRILL03_SEALED_TRAIT_PROBE,
             DRILL03_USE_AFTER_MOVE_PROBE,
+            DRILL03_TRANSITION_USE_AFTER_MOVE_PROBE,
         ),
     },
     DrillRow {
@@ -467,6 +485,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
         fields: "{ peer_id: u32, _stage: PhantomData<fn() -> S> }",
         field_public: "{ pub peer_id: u32, pub _stage: PhantomData<fn() -> S> }",
         field_token: "peer_id",
+        transition_fn: "authenticate",
         terminal_fn: "forward",
         impl_a: "pub const fn new_peer(_p: u32) -> Self { todo!() }\n        \
                  pub fn authenticate(self, p: HandshakeProof) -> WgSession<Authenticated> { let _ = (self.peer_id, p.0); todo!() }",
@@ -477,6 +496,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
             DRILL04_PRIVATE_FIELD_PROBE,
             DRILL04_SEALED_TRAIT_PROBE,
             DRILL04_USE_AFTER_MOVE_PROBE,
+            DRILL04_TRANSITION_USE_AFTER_MOVE_PROBE,
         ),
     },
     DrillRow {
@@ -493,6 +513,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
         fields: "{ app_id: u32, _stage: PhantomData<fn() -> S> }",
         field_public: "{ pub app_id: u32, pub _stage: PhantomData<fn() -> S> }",
         field_token: "app_id",
+        transition_fn: "verify_access",
         terminal_fn: "forward_to_app",
         impl_a: "pub const fn incoming(_a: u32) -> Self { todo!() }\n        \
                  pub fn verify_access(self, p: AccessProof) -> AccessRequest<Verified> { let _ = (self.app_id, p.0); todo!() }",
@@ -503,6 +524,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
             DRILL05_PRIVATE_FIELD_PROBE,
             DRILL05_SEALED_TRAIT_PROBE,
             DRILL05_USE_AFTER_MOVE_PROBE,
+            DRILL05_TRANSITION_USE_AFTER_MOVE_PROBE,
         ),
     },
     DrillRow {
@@ -519,6 +541,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
         fields: "{ object_id: u64, _stage: PhantomData<fn() -> S> }",
         field_public: "{ pub object_id: u64, pub _stage: PhantomData<fn() -> S> }",
         field_token: "object_id",
+        transition_fn: "authorize",
         terminal_fn: "stream_object",
         impl_a: "pub const fn open(_o: u64) -> Self { todo!() }\n        \
                  pub fn authorize(self, g: SigV4Grant) -> S3ObjectReq<Authorized> { let _ = (self.object_id, g.0); todo!() }",
@@ -529,6 +552,7 @@ const TYPESTATE_ROWS: &[DrillRow] = &[
             DRILL06_PRIVATE_FIELD_PROBE,
             DRILL06_SEALED_TRAIT_PROBE,
             DRILL06_USE_AFTER_MOVE_PROBE,
+            DRILL06_TRANSITION_USE_AFTER_MOVE_PROBE,
         ),
     },
 ];
@@ -555,6 +579,8 @@ fn assert_typestate_drills() {
             p_field: ("E0451", row.field_token, row.probes.2, row.tag),
             p_seal: ("E0277", "Sealed", row.probes.3, row.tag),
             p_move: ("E0382", row.terminal_fn, row.probes.4, row.tag),
+            p_trans_move: ("E0382", row.transition_fn, row.probes.5, row.tag),
+            transition_fn: row.transition_fn,
             terminal_fn: row.terminal_fn,
             field_private: row.fields,
             field_public: row.field_public,

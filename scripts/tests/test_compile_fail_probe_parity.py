@@ -31,7 +31,7 @@ EXPECTED_FLOORS = {
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),
     "ex-12-invariants": (8, 2),
-    "ex-20-network-edge": (26, 31),
+    "ex-20-network-edge": (31, 31),
 }
 
 
@@ -70,7 +70,7 @@ class TestCompileFailProbeParity(unittest.TestCase):
     def test_drills_self_checks_probes_are_excluded_from_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            _populate_synthetic_repo(root, overrides={"ex-20-network-edge": (25, 25)})
+            _populate_synthetic_repo(root, overrides={"ex-20-network-edge": (30, 30)})
             sc_dir = root / "exercises" / "ex-20-network-edge" / "tests" / "drills_self_checks"
             sc_dir.mkdir(parents=True, exist_ok=True)
             (sc_dir / "probe_checks.rs").write_text(
@@ -79,8 +79,8 @@ class TestCompileFailProbeParity(unittest.TestCase):
             )
             errors: list[str] = []
             verify_exercise_compile_fail_probe_parity(root, errors)
-            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 26" in e for e in errors), errors)
-            self.assertTrue(any("ex-20-network-edge" in e and "expected at least 31" in e for e in errors), errors)
+            self.assertTrue(any("ex-20-network-edge" in e and "expect_external_compile_fail" in e and "expected at least 31" in e for e in errors), errors)
+            self.assertTrue(any("ex-20-network-edge" in e and "forbid_trait_compile_fail" in e and "expected at least 31" in e for e in errors), errors)
 
     def test_live_repo_passes_compile_fail_probe_parity(self) -> None:
         errors: list[str] = []

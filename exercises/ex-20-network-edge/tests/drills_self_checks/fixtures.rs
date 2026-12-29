@@ -309,3 +309,68 @@ fn reuse(req: drill::s3_sigv4::S3ObjectReq<drill::s3_sigv4::Authorized>) {
 }
 fn main() { let _ = reuse; }
 "#;
+
+pub(crate) const DRILL02_TRANSITION_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(
+    route: drill::bgp::BgpRoute<drill::bgp::Unverified>,
+    p1: drill::bgp::RoaPermit,
+    p2: drill::bgp::RoaPermit,
+) {
+    let _ = route.verify_rpki(p1);
+    let _ = route.verify_rpki(p2);
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL03_TRANSITION_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(
+    req: drill::quic::ZeroRttRequest<drill::quic::Unchecked>,
+    t1: drill::quic::AntiReplayToken,
+    t2: drill::quic::AntiReplayToken,
+) {
+    let _ = req.verify_replay(t1);
+    let _ = req.verify_replay(t2);
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL04_TRANSITION_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(
+    session: drill::wireguard::WgSession<drill::wireguard::Unauthenticated>,
+    p1: drill::wireguard::HandshakeProof,
+    p2: drill::wireguard::HandshakeProof,
+) {
+    let _ = session.authenticate(p1);
+    let _ = session.authenticate(p2);
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL05_TRANSITION_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(
+    req: drill::access::AccessRequest<drill::access::Unverified>,
+    p1: drill::access::AccessProof,
+    p2: drill::access::AccessProof,
+) {
+    let _ = req.verify_access(p1);
+    let _ = req.verify_access(p2);
+}
+fn main() { let _ = reuse; }
+"#;
+
+pub(crate) const DRILL06_TRANSITION_USE_AFTER_MOVE_PROBE: &str = r#"
+extern crate drill;
+fn reuse(
+    req: drill::s3_sigv4::S3ObjectReq<drill::s3_sigv4::Unsigned>,
+    g1: drill::s3_sigv4::SigV4Grant,
+    g2: drill::s3_sigv4::SigV4Grant,
+) {
+    let _ = req.authorize(g1);
+    let _ = req.authorize(g2);
+}
+fn main() { let _ = reuse; }
+"#;

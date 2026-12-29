@@ -1,164 +1,148 @@
-//! اختبارات تكامل وتدقيق بنيوي وفك مكدس للمستوى 11 (`ex-11-hardening`):
-//! 1. فحص بنيوي لدالة `verify_pinned_fingerprint`: منع المقارنة قصيرة الدائرة (`==` / `!=` على
-//!    شرائح الإدخال، `.eq(`، `PartialEq::eq`، `.all(`، `.any(`، والخروج المبكر داخل حلقات البايتات)
-//!    مع السماح بفحص الطول الابتدائي (`.len()`) وإلزام التراكم البتّي (`^` و `|`) مع `black_box`.
-//! 2. فحص بنيوي لدالة `array_index_mask_nospec`: منع أي تفرّع شرطي (`if` / `match`) وإلزام
-//!    العمليات البتّية مع `black_box`.
-//! 3. فحص بنيوي لدالة `SecretBuf::drop`: منع حراس `panicking(` ومنع `.fill(0)` المجردة،
-//!    وإلزام التفويض إلى الدالة المدقَّقة `stack_buf_primitives::volatile_zeroize` المقاومة لـ `DSE`
-//!    تحت `#![forbid(unsafe_code)]`.
-//! 4. اختبار فك المكدس عند الذعر (`catch_unwind` + `AssertUnwindSafe`) للتحقق من أن `SecretBuf`
-//!    يصفّر الشريحة الخلفية بالكامل حتى أثناء `panic unwind`.
-//! 5. فحص بنيوي لدالة `lookup_policy_flag` في `src/milestone.rs`: إلزام التقييد ضد `Spectre v1`
-//!    (`spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع قناع `&`)
-//!    ومنع `.get(` المجردة أو الفهرسة المباشرة غير المقنَّعة.
-//! 6. فحص بنيوي لدالة `dispatch_with_secret` في `src/milestone.rs`: إلزام تغليف `ephemeral_token`
-//!    داخل `SecretBuf` والتحقق بزمن ثابت (`verify_pinned_fingerprint` أو تراكم بتّي مع `black_box`)
-//!    ومنع المقارنات قصيرة الدائرة والخروج المبكر داخل الحلقات.
-//! 7. فحص بنيوي لدالة `Artifact::verify` في `src/lib.rs`: إلزام التحقق من توقيع `HMAC-SHA256` عبر
-//!    `sign_slsa_attestation` (`Verify-Before-Trust`) ومقارنة التوقيع والبصمة بزمن ثابت
-//!    (`verify_pinned_fingerprint` أو تراكم بتّي مع `black_box`) ومنع المقارنات قصيرة الدائرة على
-//!    `signature_mac` و`expected_sha256` و`sha256` ومفتاح التحقق.
+//! اختبارات تكامل وتدقيق بنيوي وفك مكدس للمستوى 11 (`ex-11-hardening`) عبر `DrillContract`:
+//! 1. `verify_pinned_fingerprint`: مقارنة ثابتة الزمن (`^`/`|` + `black_box`) بلا تظليل أو خروج مبكر.
+//! 2. `array_index_mask_nospec`: قناع فهرسة خالٍ من التفرّع مع عمليات بتّية و`black_box` ملوّث.
+//! 3. `SecretBuf::drop`: تفويض التصفير إلى `volatile_zeroize` على `self` بلا `panicking()` أو `.fill(0)`.
+//! 4. اختبار فك المكدس عند الذعر (`catch_unwind`) لتصفير `SecretBuf`.
+//! 5. `lookup_policy_flag`: قراءة مقنّعة ضد `Spectre v1` مع تدفّق الفهرس ومنع التظليل.
+//! 6. `dispatch_with_secret`: تغليف الرمز داخل `SecretBuf::new` وتحقق ثابت الزمن بين الدوال.
+//! 7. `Artifact::verify`: `sign_slsa_attestation` + تحقق ثابت الزمن بين الدوال بلا تظليل.
+//! 8. `HsmQuotaVault::verify` و`verify_noise_peer_pin`: تحقق ثابت الزمن بين الدوال بلا تظليل.
 
 #![forbid(unsafe_code)]
 
 use ex_11_hardening::SecretBuf;
+use ex_guard_kit::DrillContract;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-fn load_production_source(rel_path: &str) -> ex_guard_kit::ParsedSource {
+fn load_production_raw(rel_path: &str) -> String {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let raw = fs::read_to_string(manifest_dir.join(rel_path))
-        .unwrap_or_else(|e| panic!("قراءة {rel_path} للفحص البنيوي: {e}"));
-    ex_guard_kit::ParsedSource::parse_or_panic(&raw)
+    fs::read_to_string(manifest_dir.join(rel_path))
+        .unwrap_or_else(|e| panic!("قراءة {rel_path} للفحص البنيوي: {e}"))
 }
 
-fn load_production_lib_source() -> ex_guard_kit::ParsedSource {
-    load_production_source("src/lib.rs")
+fn verify_pinned_fingerprint_contract() -> DrillContract {
+    DrillContract::new("src/lib.rs").require_ct_eq_fn("verify_pinned_fingerprint")
 }
 
-fn load_production_milestone_source() -> ex_guard_kit::ParsedSource {
-    load_production_source("src/milestone.rs")
+fn array_index_mask_nospec_contract() -> DrillContract {
+    DrillContract::new("src/lib.rs").require_branchless_mask_fn("array_index_mask_nospec")
 }
 
-fn load_production_hsm_transport_source() -> ex_guard_kit::ParsedSource {
-    load_production_source("src/hsm_transport.rs")
+fn secret_buf_drop_contract() -> DrillContract {
+    DrillContract::new("src/lib.rs").require_zeroize_drop_impl("SecretBuf", "volatile_zeroize")
 }
 
-fn hsm_vault_verify_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
-    let params = body.param_names();
-    let tag_params: Vec<&str> = params.get(2).map(String::as_str).into_iter().collect();
-    body.has_short_circuit_on_tainted_bindings(
-        &tag_params,
+fn lookup_policy_flag_contract() -> DrillContract {
+    DrillContract::new("src/milestone.rs").require_spectre_masked_lookup("lookup_policy_flag")
+}
+
+fn dispatch_with_secret_contract() -> DrillContract {
+    DrillContract::new("src/milestone.rs")
+        .require_tainted_ct_fn(
+            "dispatch_with_secret",
+            &[0, 1],
+            &["as_bytes"],
+            &[],
+            &["verify_pinned_fingerprint", "verify"],
+            true,
+            true,
+        )
+        .custom(|parsed, _| {
+            let body = parsed.unique_fn_body("src/milestone.rs", "dispatch_with_secret")?;
+            let params = body.param_names();
+            let wraps = params.get(1).is_some_and(|ephemeral| {
+                body.contains_reachable_call_in_source(parsed, "new")
+                    && body.has_call_with_arg_ident(&["SecretBuf", "new"], ephemeral)
+            });
+            if !wraps {
+                return Err(
+                    "dispatch_with_secret في `src/milestone.rs` يجب أن تغلّف رمز التفويض العابر داخل `SecretBuf::new(...)` في مسار قابل للوصول"
+                        .to_string(),
+                );
+            }
+            Ok(())
+        })
+}
+
+fn artifact_verify_contract() -> DrillContract {
+    DrillContract::new("src/lib.rs")
+        .require_tainted_ct_method(
+            "Artifact",
+            "verify",
+            &[2],
+            &[],
+            &["sign_slsa_attestation"],
+            &["signature_mac", "expected_sha256", "sha256"],
+            &["verify_pinned_fingerprint"],
+            true,
+            true,
+        )
+        .custom(|parsed, _| {
+            let body = parsed.unique_method_body("src/lib.rs", "Artifact", "verify")?;
+            let has_hmac = body.contains_reachable_call_in_source(parsed, "sign_slsa_attestation");
+            if !has_hmac {
+                return Err(
+                    "Artifact::verify في `src/lib.rs` يجب أن تستدعي `sign_slsa_attestation` في مسار قابل للوصول (Verify-Before-Trust)"
+                        .to_string(),
+                );
+            }
+            Ok(())
+        })
+}
+
+fn hsm_vault_verify_contract() -> DrillContract {
+    DrillContract::new("src/hsm_transport.rs").require_tainted_ct_method(
+        "HsmQuotaVault",
+        "verify",
+        &[2],
+        &[],
         &["compute_hs256_mac_framed", "compute_hs256_mac"],
         &["secret"],
         &["verify_pinned_fingerprint", "constant_time_eq"],
+        true,
+        false,
     )
 }
 
-fn verify_noise_peer_pin_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
-    body.has_short_circuit_on_params(&["verify_pinned_fingerprint", "constant_time_eq"])
-}
-
-fn verify_pinned_fingerprint_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
-    body.has_short_circuit_on_params(&[])
-}
-
-fn dispatch_with_secret_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
-    let params = body.param_names();
-    let token_params: Vec<&str> = params.iter().take(2).map(String::as_str).collect();
-    body.has_short_circuit_on_tainted_bindings(
-        &token_params,
-        &["as_bytes"],
+fn verify_noise_peer_pin_contract() -> DrillContract {
+    DrillContract::new("src/hsm_transport.rs").require_tainted_ct_fn(
+        "verify_noise_peer_pin",
+        &[0, 1],
         &[],
-        &["verify_pinned_fingerprint", "verify"],
-    )
-}
-
-fn artifact_verify_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
-    let params = body.param_names();
-    let key_params: Vec<&str> = params.get(2).map(String::as_str).into_iter().collect();
-    body.has_short_circuit_on_tainted_bindings(
-        &key_params,
-        &["sign_slsa_attestation"],
-        &["signature_mac", "expected_sha256", "sha256"],
-        &["verify_pinned_fingerprint"],
+        &[],
+        &["verify_pinned_fingerprint", "constant_time_eq"],
+        true,
+        false,
     )
 }
 
 #[test]
 fn verify_pinned_fingerprint_enforces_constant_time_structure() {
-    assert_hardening_taint_guard_self_tests();
-
-    let lib_parsed = load_production_lib_source();
-    let body = lib_parsed
-        .fn_body("verify_pinned_fingerprint")
-        .expect("تعذّر العثور على الدالة verify_pinned_fingerprint في src/lib.rs");
-
-    assert!(
-        !verify_pinned_fingerprint_has_short_circuit(&body),
-        "verify_pinned_fingerprint يجب ألا تستخدم مقارنة قصيرة الدائرة مثل `expected == received` أو `!=` أو إعادة ربط محلية (`let a = expected; a == b`) أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة (يُسمح فقط بفحص الطول الابتدائي `.len()`)"
-    );
-    assert!(
-        !body.has_loop_early_exit(),
-        "verify_pinned_fingerprint يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة البايتات"
-    );
-    assert!(
-        (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
-            && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
-            && body.contains_call("black_box"),
-        "verify_pinned_fingerprint يجب أن تستخدم تراكمًا بتّيًا (`^` و `|`) مع `black_box` عبر جميع البايتات"
-    );
+    assert_hardening_lib_contract_self_tests();
+    let raw = load_production_raw("src/lib.rs");
+    verify_pinned_fingerprint_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد verify_pinned_fingerprint: {e}"));
 }
 
 #[test]
 fn array_index_mask_nospec_enforces_branchless_structure() {
-    let lib_parsed = load_production_lib_source();
-    let body = lib_parsed
-        .fn_body("array_index_mask_nospec")
-        .expect("تعذّر العثور على الدالة array_index_mask_nospec في src/lib.rs");
-
-    assert!(
-        !body.has_branch(),
-        "array_index_mask_nospec يجب أن تكون خالية تمامًا من التفرّع الشرطي (`if` أو `match`)"
-    );
-    let has_bitwise_ops = body.has_bitwise_op("|")
-        || body.has_bitwise_op("&")
-        || body.has_bitwise_op("^")
-        || body.has_bitwise_op(">>")
-        || body.has_bitwise_op("<<")
-        || body.has_bitwise_op("|=")
-        || body.has_bitwise_op("&=")
-        || body.has_bitwise_op("^=")
-        || body.has_bitwise_op(">>=")
-        || body.has_bitwise_op("<<=");
-    assert!(
-        has_bitwise_ops && body.contains_call("black_box"),
-        "array_index_mask_nospec يجب أن تستخدم عمليات بتّية مع حاجز اعتمادية البيانات `black_box`"
-    );
+    assert_hardening_lib_contract_self_tests();
+    let raw = load_production_raw("src/lib.rs");
+    array_index_mask_nospec_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد array_index_mask_nospec: {e}"));
 }
 
 #[test]
 fn secret_buf_drop_enforces_dse_barriers_without_panicking_guard() {
-    let lib_parsed = load_production_lib_source();
-    let drop_body = lib_parsed
-        .drop_impl_body("SecretBuf")
-        .expect("تعذّر العثور على الدالة SecretBuf::drop في src/lib.rs");
-
-    assert!(
-        !drop_body.contains_call("panicking"),
-        "SecretBuf::drop يجب ألا تُقيَّد بشرط `panicking()` بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
-    );
-    let delegates_to_volatile_zeroize = drop_body.contains_call("volatile_zeroize");
-    assert!(
-        !(drop_body.contains_call("fill") && !delegates_to_volatile_zeroize),
-        "SecretBuf::drop يجب ألا تكتفي بـ `.fill(0)` المجردة القابلة للحذف بتحسين Dead Store Elimination؛ فوّض التصفير إلى `stack_buf_primitives::volatile_zeroize`"
-    );
-    assert!(
-        delegates_to_volatile_zeroize,
-        "SecretBuf::drop يجب أن تفوّض التصفير المقاوم لـ DSE إلى `stack_buf_primitives::volatile_zeroize(self.bytes)` مع الحفاظ على `#![forbid(unsafe_code)]`"
-    );
+    assert_hardening_lib_contract_self_tests();
+    let raw = load_production_raw("src/lib.rs");
+    secret_buf_drop_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد SecretBuf::drop: {e}"));
 }
 
 #[test]
@@ -185,411 +169,329 @@ fn secret_buf_zeroizes_backing_slice_on_panic_unwind() {
 
 #[test]
 fn milestone_lookup_policy_flag_enforces_spectre_masking_structure() {
-    let milestone_parsed = load_production_milestone_source();
-    let body = milestone_parsed
-        .fn_body("lookup_policy_flag")
-        .expect("تعذّر العثور على الدالة lookup_policy_flag في src/milestone.rs");
-    let params = body.param_names();
-
-    assert!(
-        !body.contains_call("get"),
-        "lookup_policy_flag في src/milestone.rs يجب ألا تستخدم `.get()` المجردة بل القراءة المقنّعة ضد Spectre v1"
-    );
-
-    let uses_spectre_helper =
-        body.contains_call("spectre_safe_get") || body.contains_call("spectre_safe_get_with_mask");
-    let uses_mask_nospec = body.contains_call("array_index_mask_nospec");
-
-    let direct_unmasked_index = params
-        .first()
-        .zip(params.get(1))
-        .is_some_and(|(table_param, index_param)| body.has_direct_index(table_param, index_param));
-    assert!(
-        !direct_unmasked_index,
-        "lookup_policy_flag في src/milestone.rs يجب ألا تفهرس شريحة السياسة مباشرةً دون تطبيق قناع Spectre v1"
-    );
-
-    assert!(
-        uses_spectre_helper
-            || (uses_mask_nospec && (body.has_bitwise_op("&") || body.has_bitwise_op("&="))),
-        "lookup_policy_flag في src/milestone.rs يجب أن تستخدم `spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع قناع `&` البتّي"
-    );
+    assert_milestone_contract_self_tests();
+    let raw = load_production_raw("src/milestone.rs");
+    lookup_policy_flag_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد lookup_policy_flag: {e}"));
 }
 
 #[test]
 fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structure() {
-    let milestone_parsed = load_production_milestone_source();
-    let body = milestone_parsed
-        .fn_body("dispatch_with_secret")
-        .expect("تعذّر العثور على الدالة dispatch_with_secret في src/milestone.rs");
-    let params = body.param_names();
-
-    let wraps_ephemeral_in_secret_buf = params.get(1).is_some_and(|ephemeral_param| {
-        body.has_call_with_arg_ident(&["SecretBuf", "new"], ephemeral_param)
-    });
-    assert!(
-        wraps_ephemeral_in_secret_buf,
-        "dispatch_with_secret في src/milestone.rs يجب أن تغلّف رمز التفويض العابر (`ephemeral_token`) داخل `SecretBuf::new(...)` لضمان تصفيره حتميًا عند الخروج"
-    );
-
-    assert!(
-        !dispatch_with_secret_has_short_circuit(&body),
-        "dispatch_with_secret في src/milestone.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو إعادة ربط محلية أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة) على معاملات الرمز أو `as_bytes()`"
-    );
-
-    assert!(
-        !body.has_loop_early_exit(),
-        "dispatch_with_secret في src/milestone.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة الرمز"
-    );
-
-    let uses_ct_helper =
-        body.contains_call("verify_pinned_fingerprint") || body.contains_call("verify");
-    let uses_inline_ct = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
-        && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
-        && body.contains_call("black_box");
-    assert!(
-        uses_ct_helper || uses_inline_ct,
-        "dispatch_with_secret يجب أن تتحقق بزمن ثابت عبر DispatchTokenVerifier::verify أو verify_pinned_fingerprint أو (^ و | + black_box)"
-    );
+    assert_milestone_contract_self_tests();
+    let raw = load_production_raw("src/milestone.rs");
+    dispatch_with_secret_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد dispatch_with_secret: {e}"));
 }
 
 #[test]
 fn artifact_verify_enforces_hmac_and_constant_time_structure() {
-    assert_hardening_taint_guard_self_tests();
-
-    let lib_parsed = load_production_lib_source();
-    let body = lib_parsed
-        .unique_method_body("src/lib.rs", "Artifact", "verify")
-        .unwrap_or_else(|e| panic!("تعذّر العثور على الدالة Artifact::verify في src/lib.rs: {e}"));
-
-    assert!(
-        body.contains_call("sign_slsa_attestation"),
-        "Artifact::verify في src/lib.rs يجب أن تحسب توقيع HMAC-SHA256 المتوقع عبر `sign_slsa_attestation` (Verify-Before-Trust)"
-    );
-    assert!(
-        !artifact_verify_has_short_circuit(&body),
-        "Artifact::verify في src/lib.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو إعادة ربط محلية أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة) على `signature_mac` أو `expected_sha256` أو `sha256` أو مفتاح التحقق"
-    );
-    assert!(
-        !body.has_loop_early_exit(),
-        "Artifact::verify في src/lib.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة التوقيع أو البصمة"
-    );
-
-    let uses_ct_helper = body.contains_call("verify_pinned_fingerprint");
-    let uses_inline_ct = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
-        && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
-        && body.contains_call("black_box");
-    assert!(
-        uses_ct_helper || uses_inline_ct,
-        "Artifact::verify في src/lib.rs يجب أن تتحقق من التوقيع والبصمة بزمن ثابت عبر `verify_pinned_fingerprint` أو عبر تراكم بتّي (`^` و `|`) مع `black_box`"
-    );
-}
-
-fn assert_hardening_taint_guard_self_tests() {
-    let alias_fingerprint_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
-            let a = expected;
-            let b = received;
-            a == b
-        }
-        "#,
-    );
-    assert!(
-        verify_pinned_fingerprint_has_short_circuit(
-            &alias_fingerprint_bypass
-                .fn_body("verify_pinned_fingerprint")
-                .unwrap()
-        ),
-        "يجب رفض إعادة الربط المحلية `let a = expected; let b = received; a == b` في verify_pinned_fingerprint"
-    );
-
-    let alias_dispatch_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
-            let secret = SecretBuf::new(ephemeral_token);
-            let a = expected;
-            let b = secret.as_bytes();
-            if a != b {
-                return None;
-            }
-            Some(table[idx])
-        }
-        "#,
-    );
-    assert!(
-        dispatch_with_secret_has_short_circuit(
-            &alias_dispatch_bypass
-                .fn_body("dispatch_with_secret")
-                .unwrap()
-        ),
-        "يجب رفض إعادة الربط المحلية `a != b` على الرمز و `as_bytes()` في dispatch_with_secret"
-    );
-
-    let valid_dispatch = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        pub fn dispatch_with_secret(verifier: &DispatchTokenVerifier, ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
-            let secret = SecretBuf::new(ephemeral_token);
-            if !verifier.verify(secret.as_bytes()) {
-                return None;
-            }
-            spectre_safe_get(table, idx)
-        }
-        "#,
-    );
-    assert!(
-        !dispatch_with_secret_has_short_circuit(
-            &valid_dispatch.fn_body("dispatch_with_secret").unwrap()
-        ),
-        "يجب قبول التفويض إلى DispatchTokenVerifier::verify في dispatch_with_secret"
-    );
-    assert_artifact_verify_taint_guard_self_tests();
-}
-
-fn assert_artifact_verify_taint_guard_self_tests() {
-    let alias_mac_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        impl Artifact<Unverified> {
-            pub fn check_artifact(
-                self,
-                att: &SlsaAttestation,
-                trusted_builder: &str,
-                verifying_key: &[u8; 32],
-            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-                let expected_mac = sign_slsa_attestation(
-                    verifying_key,
-                    att.artifact_name,
-                    att.builder_id,
-                    att.expected_sha256,
-                );
-                let actual_mac = att.signature_mac;
-                if expected_mac != actual_mac {
-                    return Err(ProvenanceError::InvalidSignature);
-                }
-                Ok(Artifact {
-                    name: self.name,
-                    sha256: self.sha256,
-                    _state: PhantomData,
-                })
-            }
-        }
-        "#,
-    );
-    assert!(
-        artifact_verify_has_short_circuit(
-            &alias_mac_bypass
-                .unique_method_body("self_test", "Artifact", "check_artifact")
-                .unwrap()
-        ),
-        "يجب رفض إعادة الربط المحلية `expected_mac != actual_mac` على `signature_mac` في Artifact::verify"
-    );
-
-    let alias_digest_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        impl Artifact<Unverified> {
-            pub fn check_artifact(
-                self,
-                att: &SlsaAttestation,
-                trusted_builder: &str,
-                verifying_key: &[u8; 32],
-            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-                let expected_mac = sign_slsa_attestation(
-                    verifying_key,
-                    att.artifact_name,
-                    att.builder_id,
-                    att.expected_sha256,
-                );
-                if !verify_pinned_fingerprint(&expected_mac, &att.signature_mac) {
-                    return Err(ProvenanceError::InvalidSignature);
-                }
-                let lhs = self.sha256.as_bytes();
-                let rhs = att.expected_sha256.as_bytes();
-                if !(lhs == rhs) {
-                    return Err(ProvenanceError::DigestMismatch);
-                }
-                Ok(Artifact {
-                    name: self.name,
-                    sha256: self.sha256,
-                    _state: PhantomData,
-                })
-            }
-        }
-        "#,
-    );
-    assert!(
-        artifact_verify_has_short_circuit(
-            &alias_digest_bypass
-                .unique_method_body("self_test", "Artifact", "check_artifact")
-                .unwrap()
-        ),
-        "يجب رفض إعادة الربط المحلية `lhs == rhs` على `sha256` و `expected_sha256` في Artifact::verify"
-    );
-
-    let valid_artifact_verify = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        impl Artifact<Unverified> {
-            pub fn check_artifact(
-                self,
-                att: &SlsaAttestation,
-                trusted_builder: &str,
-                verifying_key: &[u8; 32],
-            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-                let expected_mac = sign_slsa_attestation(
-                    verifying_key,
-                    att.artifact_name,
-                    att.builder_id,
-                    att.expected_sha256,
-                );
-                if !verify_pinned_fingerprint(&expected_mac, &att.signature_mac) {
-                    return Err(ProvenanceError::InvalidSignature);
-                }
-                if self.name != att.artifact_name {
-                    return Err(ProvenanceError::ArtifactNameMismatch);
-                }
-                if att.builder_id.is_empty() || att.builder_id != trusted_builder {
-                    return Err(ProvenanceError::UntrustedBuilder);
-                }
-                if self.sha256.is_empty()
-                    || att.expected_sha256.is_empty()
-                    || !verify_pinned_fingerprint(
-                        self.sha256.as_bytes(),
-                        att.expected_sha256.as_bytes(),
-                    )
-                {
-                    return Err(ProvenanceError::DigestMismatch);
-                }
-                Ok(Artifact {
-                    name: self.name,
-                    sha256: self.sha256,
-                    _state: PhantomData,
-                })
-            }
-        }
-        "#,
-    );
-    assert!(
-        !artifact_verify_has_short_circuit(
-            &valid_artifact_verify
-                .unique_method_body("self_test", "Artifact", "check_artifact")
-                .unwrap()
-        ),
-        "يجب قبول التفويض إلى sign_slsa_attestation و verify_pinned_fingerprint مع السماح بـ `!=` على `artifact_name` و `builder_id` في Artifact::verify"
-    );
-}
-
-fn uses_constant_time_primitive(body: &ex_guard_kit::FnBody) -> bool {
-    let helper =
-        body.contains_call("verify_pinned_fingerprint") || body.contains_call("constant_time_eq");
-    let inline = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
-        && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
-        && body.contains_call("black_box");
-    helper || inline
+    assert_artifact_verify_contract_self_tests();
+    let raw = load_production_raw("src/lib.rs");
+    artifact_verify_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد Artifact::verify: {e}"));
 }
 
 #[test]
 fn hsm_quota_vault_verify_enforces_constant_time_structure() {
-    assert_hsm_transport_taint_guard_self_tests();
+    assert_hsm_transport_contract_self_tests();
     assert_hsm_transport_api_types_guarded();
-    let parsed = load_production_hsm_transport_source();
-    let body = parsed
-        .unique_method_body("src/hsm_transport.rs", "HsmQuotaVault", "verify")
-        .unwrap_or_else(|e| {
-            panic!("تعذّر العثور على HsmQuotaVault::verify في src/hsm_transport.rs: {e}")
-        });
-    assert!(
-        !hsm_vault_verify_has_short_circuit(&body),
-        "HsmQuotaVault::verify في src/hsm_transport.rs يجب ألا تستخدم مقارنة قصيرة الدائرة على الوسم `tag` أو ناتج `compute_hs256_mac_framed`"
-    );
-    assert!(
-        !body.has_loop_early_exit(),
-        "HsmQuotaVault::verify يجب ألا تحتوي على خروج مبكر داخل حلقة مقارنة الوسم"
-    );
-    assert!(
-        uses_constant_time_primitive(&body),
-        "HsmQuotaVault::verify يجب أن تتحقق من التوقيع بزمن ثابت عبر `verify_pinned_fingerprint` (أو تراكم بتّي `^` و `|` مع `black_box`)"
-    );
+    let raw = load_production_raw("src/hsm_transport.rs");
+    hsm_vault_verify_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد HsmQuotaVault::verify: {e}"));
 }
 
 #[test]
 fn verify_noise_peer_pin_enforces_constant_time_structure() {
-    assert_hsm_transport_taint_guard_self_tests();
-    let parsed = load_production_hsm_transport_source();
-    let body = parsed
-        .fn_body("verify_noise_peer_pin")
-        .expect("تعذّر العثور على الدالة verify_noise_peer_pin في src/hsm_transport.rs");
-    assert!(
-        !verify_noise_peer_pin_has_short_circuit(&body),
-        "verify_noise_peer_pin في src/hsm_transport.rs يجب ألا تستخدم مقارنة قصيرة الدائرة على `expected` أو `received`"
-    );
-    assert!(
-        !body.has_loop_early_exit(),
-        "verify_noise_peer_pin يجب ألا تحتوي على خروج مبكر داخل حلقة مقارنة المفتاح"
-    );
-    assert!(
-        uses_constant_time_primitive(&body),
-        "verify_noise_peer_pin يجب أن تقارن المفتاح بزمن ثابت عبر `verify_pinned_fingerprint` (أو تراكم بتّي `^` و `|` مع `black_box`)"
-    );
+    assert_hsm_transport_contract_self_tests();
+    let raw = load_production_raw("src/hsm_transport.rs");
+    verify_noise_peer_pin_contract()
+        .verify(&raw)
+        .unwrap_or_else(|e| panic!("فشل عقد verify_noise_peer_pin: {e}"));
 }
 
-fn assert_hsm_transport_taint_guard_self_tests() {
-    let vault_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"impl HsmQuotaVault {
-            pub fn check_vault_tag(&self, handle: &HsmKeyHandle, message: &[u8], tag: &[u8; 32]) -> Result<bool, HsmOracleError> {
-                if handle.slot_id() != self.slot_id || handle.label() != self.label { return Err(HsmOracleError::UnknownSlot); }
-                let expected = compute_hs256_mac_framed(&self.secret, HSM_ORACLE_DOMAIN, &[message]);
-                Ok(expected == *tag)
-            }
-        }"#,
-    );
-    assert!(
-        hsm_vault_verify_has_short_circuit(
-            &vault_bypass
-                .unique_method_body("self_test", "HsmQuotaVault", "check_vault_tag")
-                .unwrap()
+fn assert_hardening_lib_contract_self_tests() {
+    let fp = verify_pinned_fingerprint_contract();
+    let valid_fp = r#"
+pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
+    if expected.len() != received.len() { return false; }
+    let mut diff = 0u8;
+    for (&x, &y) in expected.iter().zip(received.iter()) { diff |= x ^ y; }
+    core::hint::black_box(diff) == 0
+}
+"#;
+    fp.verify(valid_fp)
+        .expect("valid verify_pinned_fingerprint must pass");
+    fp.assert_self_checks(&[
+        (
+            "alias short-circuit a == b",
+            "pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let a = expected; let b = received; a == b }",
         ),
-        "يجب رفض المقارنة قصيرة الدائرة `expected == *tag` في HsmQuotaVault::verify"
-    );
-    let vault_valid = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"impl HsmQuotaVault {
-            pub fn check_vault_tag(&self, handle: &HsmKeyHandle, message: &[u8], tag: &[u8; 32]) -> Result<bool, HsmOracleError> {
-                if handle.slot_id() != self.slot_id || handle.label() != self.label { return Err(HsmOracleError::UnknownSlot); }
-                let expected = compute_hs256_mac_framed(&self.secret, HSM_ORACLE_DOMAIN, &[message]);
-                Ok(crate::verify_pinned_fingerprint(&expected, tag))
-            }
-        }"#,
-    );
-    assert!(
-        !hsm_vault_verify_has_short_circuit(
-            &vault_valid
-                .unique_method_body("self_test", "HsmQuotaVault", "check_vault_tag")
-                .unwrap()
+        (
+            "helper hiding short-circuit with dummy bitwise",
+            "fn h(a: &[u8], b: &[u8]) -> bool { let _ = a[0] ^ b[0]; a == b }\npub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); h(expected, received) }",
         ),
-        "يجب قبول التفويض إلى verify_pinned_fingerprint مع السماح بفحص slot_id/label في HsmQuotaVault::verify"
-    );
-    let pin_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"pub fn check_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> {
-            let a = expected.as_slice();
-            if a == received { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) }
-        }"#,
-    );
-    assert!(
-        verify_noise_peer_pin_has_short_circuit(&pin_bypass.fn_body("check_pin").unwrap()),
-        "يجب رفض المقارنة قصيرة الدائرة `a == received` في verify_noise_peer_pin"
-    );
-    let pin_valid = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"pub fn check_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> {
-            if crate::verify_pinned_fingerprint(expected, received) { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) }
-        }"#,
-    );
-    assert!(
-        !verify_noise_peer_pin_has_short_circuit(&pin_valid.fn_body("check_pin").unwrap()),
-        "يجب قبول التفويض إلى verify_pinned_fingerprint في verify_noise_peer_pin"
-    );
+        (
+            "shadowed black_box use alias",
+            &format!("use core::convert::identity as black_box;\n{valid_fp}"),
+        ),
+        (
+            "duplicate verify_pinned_fingerprint decoy",
+            &format!("{valid_fp}\nmod decoy {{ pub fn verify_pinned_fingerprint(a: &[u8], b: &[u8]) -> bool {{ a == b }} }}"),
+        ),
+    ]);
+
+    let mask = array_index_mask_nospec_contract();
+    let valid_mask = r#"
+pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
+    let mask = !((index | size.wrapping_sub(1).wrapping_sub(index)) >> (usize::BITS - 1));
+    core::hint::black_box(mask)
+}
+"#;
+    mask.verify(valid_mask)
+        .expect("valid array_index_mask_nospec must pass");
+    mask.assert_self_checks(&[
+        (
+            "branching if in array_index_mask_nospec",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { if index < size { usize::MAX } else { 0 } }",
+        ),
+        (
+            "dead-branch unreachable black_box decoy",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let m = index & size; if false { let _ = core::hint::black_box(m); } m }",
+        ),
+        (
+            "shadowed local black_box closure",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let black_box = |x: usize| x; black_box(index & size) }",
+        ),
+        (
+            "duplicate array_index_mask_nospec decoy",
+            &format!("{valid_mask}\nmod d {{ pub fn array_index_mask_nospec(i: usize, s: usize) -> usize {{ i & s }} }}"),
+        ),
+    ]);
+
+    let drop_c = secret_buf_drop_contract();
+    let valid_drop = "impl Drop for SecretBuf<'_> { fn drop(&mut self) { stack_buf_primitives::volatile_zeroize(self.bytes); } }";
+    drop_c
+        .verify(valid_drop)
+        .expect("valid SecretBuf::drop must pass");
+    drop_c.assert_self_checks(&[
+        (
+            "panicking() guard in SecretBuf::drop",
+            "impl Drop for SecretBuf<'_> { fn drop(&mut self) { if !std::thread::panicking() { stack_buf_primitives::volatile_zeroize(self.bytes); } } }",
+        ),
+        (
+            "plain fill(0) in SecretBuf::drop",
+            "impl Drop for SecretBuf<'_> { fn drop(&mut self) { self.bytes.fill(0); } }",
+        ),
+        (
+            "shadowed local volatile_zeroize closure",
+            "impl Drop for SecretBuf<'_> { fn drop(&mut self) { let volatile_zeroize = |_: &mut [u8]| {}; volatile_zeroize(self.bytes); } }",
+        ),
+        (
+            "untainted dummy empty slice passed to volatile_zeroize",
+            "impl Drop for SecretBuf<'_> { fn drop(&mut self) { stack_buf_primitives::volatile_zeroize(&mut []); } }",
+        ),
+    ]);
+}
+
+fn assert_milestone_contract_self_tests() {
+    let lookup = lookup_policy_flag_contract();
+    let valid_lookup = "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { spectre_safe_get(table, idx) }";
+    lookup
+        .verify(valid_lookup)
+        .expect("valid lookup_policy_flag must pass");
+    lookup.assert_self_checks(&[
+        (
+            "plain .get() in lookup_policy_flag",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { table.get(idx).copied() }",
+        ),
+        (
+            "direct unmasked table[idx] in lookup_policy_flag",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = spectre_safe_get(table, 0); Some(table[idx]) }",
+        ),
+        (
+            "shadowed local spectre_safe_get closure",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let spectre_safe_get = |_: &[u8], _: usize| None; spectre_safe_get(table, idx) }",
+        ),
+        (
+            "dead-branch spectre_safe_get decoy",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { if false { let _ = spectre_safe_get(table, idx); } None }",
+        ),
+        (
+            "duplicate lookup_policy_flag decoy",
+            &format!("{valid_lookup}\nmod d {{ pub fn lookup_policy_flag(t: &[u8], i: usize) -> Option<u8> {{ t.get(i).copied() }} }}"),
+        ),
+    ]);
+
+    let dispatch = dispatch_with_secret_contract();
+    let valid_dispatch = r#"
+pub fn dispatch_with_secret(verifier: &DispatchTokenVerifier, ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+    let secret = SecretBuf::new(ephemeral_token);
+    if !verifier.verify(secret.as_bytes()) { return None; }
+    spectre_safe_get(table, idx)
+}
+"#;
+    dispatch
+        .verify(valid_dispatch)
+        .expect("valid dispatch_with_secret must pass");
+    dispatch.assert_self_checks(&[
+        (
+            "alias short-circuit a != b in dispatch_with_secret",
+            r#"
+pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+    let secret = SecretBuf::new(ephemeral_token);
+    let a = expected;
+    let b = secret.as_bytes();
+    if a != b { return None; }
+    Some(table[idx])
+}
+"#,
+        ),
+        (
+            "loop early exit in dispatch_with_secret",
+            &valid_dispatch.replace(
+                "if !verifier.verify(secret.as_bytes())",
+                "for _ in 0..1 { break; } if !verifier.verify(secret.as_bytes())",
+            ),
+        ),
+        (
+            "local shadowing of verify_pinned_fingerprint in dispatch_with_secret",
+            r#"
+pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+    let secret = SecretBuf::new(ephemeral_token);
+    let verify_pinned_fingerprint = |_: &[u8], _: &[u8]| true;
+    if !verify_pinned_fingerprint(expected, secret.as_bytes()) { return None; }
+    spectre_safe_get(table, idx)
+}
+"#,
+        ),
+        (
+            "duplicate dispatch_with_secret decoy",
+            &format!("{valid_dispatch}\nmod d {{ pub fn dispatch_with_secret() {{}} }}"),
+        ),
+    ]);
+}
+
+fn assert_artifact_verify_contract_self_tests() {
+    let c = artifact_verify_contract();
+    let valid = r#"
+impl Artifact<Unverified> {
+    pub fn verify(
+        self,
+        att: &SlsaAttestation,
+        _trusted_builder: &str,
+        verifying_key: &[u8; 32],
+    ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+        let expected_mac = sign_slsa_attestation(verifying_key, att.artifact_name, att.builder_id, att.expected_sha256);
+        let _ = verify_pinned_fingerprint(&expected_mac, &att.signature_mac);
+        let _ = verify_pinned_fingerprint(self.sha256.as_bytes(), att.expected_sha256.as_bytes());
+        todo!()
+    }
+}
+"#;
+    c.verify(valid).expect("valid Artifact::verify must pass");
+    c.assert_self_checks(&[
+        (
+            "short-circuit expected_mac != actual_mac",
+            &valid.replace(
+                "let _ = verify_pinned_fingerprint(&expected_mac, &att.signature_mac);",
+                "let actual_mac = att.signature_mac; let _ = expected_mac != actual_mac;",
+            ),
+        ),
+        (
+            "short-circuit lhs == rhs on sha256",
+            &valid.replace(
+                "let _ = verify_pinned_fingerprint(self.sha256.as_bytes(), att.expected_sha256.as_bytes());",
+                "let lhs = self.sha256.as_bytes(); let rhs = att.expected_sha256.as_bytes(); let _ = lhs == rhs;",
+            ),
+        ),
+        (
+            "helper hiding short-circuit comparison in Artifact::verify",
+            &format!(
+                "fn leaky(a: &[u8], b: &[u8]) -> bool {{ a == b }}\n{}",
+                valid.replace(
+                    "verify_pinned_fingerprint(&expected_mac, &att.signature_mac)",
+                    "leaky(&expected_mac, &att.signature_mac)",
+                )
+            ),
+        ),
+        (
+            "local shadowing of verify_pinned_fingerprint in Artifact::verify",
+            &valid.replace(
+                "let expected_mac =",
+                "let verify_pinned_fingerprint = |_: &[u8], _: &[u8]| true; let expected_mac =",
+            ),
+        ),
+    ]);
+}
+
+fn assert_hsm_transport_contract_self_tests() {
+    let vault_c = hsm_vault_verify_contract();
+    let valid_vault = r#"
+impl HsmQuotaVault {
+    pub fn verify(&self, _handle: &HsmKeyHandle, message: &[u8], tag: &[u8; 32]) -> Result<bool, HsmOracleError> {
+        let expected = compute_hs256_mac_framed(&self.secret, HSM_ORACLE_DOMAIN, &[message]);
+        let _ = crate::verify_pinned_fingerprint(&expected, tag);
+        todo!()
+    }
+}
+"#;
+    vault_c
+        .verify(valid_vault)
+        .expect("valid HsmQuotaVault::verify must pass");
+    vault_c.assert_self_checks(&[
+        (
+            "short-circuit expected == *tag",
+            &valid_vault.replace(
+                "let _ = crate::verify_pinned_fingerprint(&expected, tag);",
+                "let _ = expected == *tag;",
+            ),
+        ),
+        (
+            "shadowed fn verify_pinned_fingerprint in hsm_transport.rs",
+            &format!("fn verify_pinned_fingerprint(a: &[u8], b: &[u8]) -> bool {{ a == b }}\n{valid_vault}"),
+        ),
+        (
+            "loop early exit in HsmQuotaVault::verify",
+            &valid_vault.replace(
+                "let _ = crate::verify_pinned_fingerprint(&expected, tag);",
+                "for _ in 0..1 { break; } let _ = crate::verify_pinned_fingerprint(&expected, tag);",
+            ),
+        ),
+    ]);
+
+    let pin_c = verify_noise_peer_pin_contract();
+    let valid_pin = r#"
+pub fn verify_noise_peer_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> {
+    if crate::verify_pinned_fingerprint(expected, received) { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) }
+}
+"#;
+    pin_c
+        .verify(valid_pin)
+        .expect("valid verify_noise_peer_pin must pass");
+    pin_c.assert_self_checks(&[
+        (
+            "short-circuit a == received in verify_noise_peer_pin",
+            "pub fn verify_noise_peer_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> { let a = expected.as_slice(); if a == received { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) } }",
+        ),
+        (
+            "shadowed fn constant_time_eq in verify_noise_peer_pin",
+            "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\npub fn verify_noise_peer_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> { if constant_time_eq(expected, received) { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) } }",
+        ),
+        (
+            "duplicate verify_noise_peer_pin decoy",
+            &format!("{valid_pin}\nmod d {{ pub fn verify_noise_peer_pin() {{}} }}"),
+        ),
+    ]);
 }
 
 fn assert_hsm_transport_api_types_guarded() {
     let tys = ["HsmOracleError", "TransportPolicyError"];
-    let parsed = load_production_hsm_transport_source();
+    let parsed =
+        ex_guard_kit::ParsedSource::parse_or_panic(&load_production_raw("src/hsm_transport.rs"));
     parsed
         .assert_non_exhaustive("src/hsm_transport.rs", &tys)
         .expect("حارس #[non_exhaustive] على HsmOracleError و TransportPolicyError");

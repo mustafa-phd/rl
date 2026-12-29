@@ -94,6 +94,7 @@ pub(crate) fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[
 pub(crate) enum FnDefPolicy {
     ForbidAllFnDefs,
     AllowUniqueTopLevelFn,
+    AllowUniqueMethodOrTopLevelFn,
 }
 
 fn count_top_level_prod_fn_defs(parsed: &ParsedSource, sym: &str) -> usize {
@@ -167,6 +168,14 @@ pub(crate) fn check_symbol_shadowing(
             if forbidden_fn_shadow {
                 return Err(format!(
                     "انتهاك التظليل: يُمنع تكرار أو تظليل الدالة `{}` بدالة متداخلة أو أسلوب في `{file_label}`؛ {guidance}",
+                    symbols.join("` أو `")
+                ));
+            }
+        }
+        FnDefPolicy::AllowUniqueMethodOrTopLevelFn => {
+            if symbols.iter().any(|&sym| parsed.fn_bodies(sym).len() > 1) {
+                return Err(format!(
+                    "انتهاك التظليل: يُمنع تكرار تعريف الدالة أو الأسلوب `{}` في `{file_label}`؛ {guidance}",
                     symbols.join("` أو `")
                 ));
             }

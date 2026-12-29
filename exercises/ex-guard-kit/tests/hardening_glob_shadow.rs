@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "taint_and_typestate/ct_and_receiver_hardening.rs"]
+mod ct_and_receiver_hardening;
 #[path = "taint_and_typestate/ct_taint_hardening.rs"]
 mod ct_taint_hardening;
 #[path = "taint_and_typestate/sealed_typestate_default.rs"]
