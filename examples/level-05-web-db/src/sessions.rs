@@ -11,7 +11,6 @@ use session_primitives::{BlindedSessionRegistry, SessionRegistryError, SessionSt
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{Hs256Key, base64url_decode_fixed, base64url_encode, compute_hs256_mac_pae};
-use ttl_store::MonotonicWatermark;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::key_domains::SessionKeyDomain;
@@ -247,7 +246,6 @@ pub struct SessionStore {
     signing_key: Hs256Key,
     config: SessionCookieConfig,
     records: BlindedSessionRegistry<SessionKeyDomain, SessionRecord>,
-    clock_watermark: MonotonicWatermark,
 }
 
 impl Drop for SessionStore {
@@ -293,7 +291,6 @@ impl SessionStore {
             signing_key,
             config,
             records,
-            clock_watermark: MonotonicWatermark::new(),
         })
     }
 
@@ -324,14 +321,16 @@ impl SessionStore {
             return Err(SessionError::EmptySubject);
         }
         let sid_b64 = base64url_encode(entropy);
-        let effective_now = self.clock_watermark.observe(now_unix);
-        let expires_at_unix = effective_now.saturating_add(self.config.ttl_secs);
+        let effective_now = self.records.effective_now(now_unix);
+        let expires_at_unix = effective_now
+            .checked_add(self.config.ttl_secs)
+            .ok_or(SessionError::InvalidCookie)?;
         let record = SessionRecord {
             subject: Arc::from(trimmed),
             expires_at_unix,
         };
         self.records
-            .register(sid_b64.as_str(), record, effective_now)
+            .register(sid_b64.as_str(), record, now_unix)
             .map_err(|err| match err {
                 SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
                 _ => SessionError::InvalidCookie,
@@ -351,11 +350,7 @@ impl SessionStore {
         now_unix: u64,
     ) -> Result<VerifiedSession<'_>, SessionError> {
         let sid_b64 = verify_signed_session_id(&self.signing_key, &self.config.name, cookie_value)?;
-        let effective_now = self
-            .clock_watermark
-            .current()
-            .map_or(now_unix, |prev| prev.max(now_unix));
-        match self.records.verify_status(sid_b64, effective_now) {
+        match self.records.verify_status(sid_b64, now_unix) {
             SessionStatus::Live(record) => Ok(VerifiedSession {
                 subject: &record.subject,
                 expires_at_unix: record.expires_at_unix,
@@ -374,19 +369,18 @@ impl SessionStore {
     ) -> Result<IssuedSessionCookie, SessionError> {
         let old_sid =
             verify_signed_session_id(&self.signing_key, &self.config.name, old_cookie_value)?;
-        let effective_now = self
-            .clock_watermark
-            .current()
-            .map_or(now_unix, |prev| prev.max(now_unix));
-        match self.records.verify_status(old_sid, effective_now) {
+        let effective_now = self.records.effective_now(now_unix);
+        let expires_at_unix = effective_now
+            .checked_add(self.config.ttl_secs)
+            .ok_or(SessionError::InvalidCookie)?;
+        match self.records.verify_status(old_sid, now_unix) {
             SessionStatus::Live(_) => {}
             SessionStatus::Expired => return Err(SessionError::Expired),
             SessionStatus::Unknown => return Err(SessionError::UnknownSession),
         }
         let new_sid = base64url_encode(new_entropy);
-        let expires_at_unix = effective_now.saturating_add(self.config.ttl_secs);
         self.records
-            .rotate(old_sid, new_sid.as_str(), effective_now, |mut old| {
+            .rotate(old_sid, new_sid.as_str(), now_unix, |mut old| {
                 old.expires_at_unix = expires_at_unix;
                 old
             })
@@ -396,7 +390,6 @@ impl SessionStore {
                 SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
                 _ => SessionError::InvalidCookie,
             })?;
-        let _ = self.clock_watermark.observe(now_unix);
         let signed = sign_session_id(&self.signing_key, &self.config.name, &new_sid);
         let header = self.config.format_set_cookie(&signed);
         Ok(IssuedSessionCookie {
@@ -416,8 +409,7 @@ impl SessionStore {
 
     /// يقلّم الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        let effective_now = self.clock_watermark.observe(now_unix);
-        self.records.prune_expired(effective_now)
+        self.records.prune_expired(now_unix)
     }
 }
 

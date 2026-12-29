@@ -231,3 +231,41 @@ fn monotonic_keyed_ttl_store_clamps_rollback_preserves_watermark_and_zeroizes() 
     assert_eq!(store.watermark(), Some(106));
     assert_eq!(store.observe_time(50), 106);
 }
+
+#[test]
+fn monotonic_keyed_ttl_store_read_only_lookups_advance_watermark_and_reject_overflow() {
+    use ttl_store::ClockError;
+    use ttl_store::keyed::MonotonicKeyedTtlStore;
+
+    assert_send_sync::<MonotonicKeyedTtlStore<TestReplayDomain, Zeroizing<u64>>>();
+
+    let mut store = MonotonicKeyedTtlStore::<TestReplayDomain, Zeroizing<u64>>::try_new(
+        4,
+        OverflowPolicy::RejectOnFull,
+    )
+    .expect("OS CSPRNG available");
+    store
+        .insert("session-1", Zeroizing::new(1), 1_060, 1_000)
+        .unwrap();
+
+    // Shared `&self` lookup at expiry boundary advances the atomic watermark to 1_060.
+    assert_eq!(store.get_live("session-1", 1_060), None);
+    assert_eq!(store.watermark(), Some(1_060));
+
+    // Clock rollback to 1_010 cannot revive the unpruned expired entry via get_live or contains_live.
+    assert_eq!(store.get_live("session-1", 1_010), None);
+    assert!(!store.contains_live("session-1", 1_010));
+    assert_eq!(store.watermark(), Some(1_060));
+
+    // Checked deadline helpers fail closed on u64::MAX overflow without poisoning the watermark.
+    assert_eq!(
+        store.try_deadline_for(u64::MAX, 60),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(store.watermark(), Some(1_060));
+    assert_eq!(
+        store.try_observe_with_ttl(u64::MAX, 1),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(store.watermark(), Some(u64::MAX));
+}

@@ -82,13 +82,16 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
     /// ينقل الحجز من `inflight` إلى `completed` عند الطابع الزمني `now_unix` إذا كانت التذكرة ما زالت
     /// تملك الجيل الحي داخل `inflight`، وإلا يعيد [`IdempotencyError::StaleLease`] دون تعديل أي سجل أحدث.
     pub fn complete_at(mut self, response: V, now_unix: u64) -> Result<(), IdempotencyError> {
-        self.settled = true;
         let mut guard = self
             .store
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let effective_now = guard.watermark.observe(now_unix);
+        let deadline = guard
+            .watermark
+            .try_expires_at_unix(self.store.config().completed_ttl_secs())?;
+        self.settled = true;
         let owns_live_lease = match guard.inflight.occupied_entry(&self.blinded_key) {
             Some(occ) => {
                 let is_live = occ.expires_at_unix().is_none_or(|exp| exp > effective_now);
@@ -105,9 +108,6 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             return Err(IdempotencyError::StaleLease);
         }
 
-        let expires_at = guard
-            .watermark
-            .expires_at_unix(self.store.config().completed_ttl_secs());
         let entry_value = CompletedEntry {
             request_fingerprint: self.request_fingerprint.clone(),
             response,
@@ -118,11 +118,11 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
         {
             TtlEntryRef::Occupied(mut occ) => {
                 *occ.get_mut() = entry_value;
-                let _ = occ.update_expiry(Some(expires_at));
+                let _ = occ.update_expiry(Some(deadline.as_unix()));
             }
             TtlEntryRef::Vacant(vac) => {
                 // `completed` uses `OverflowPolicy::EvictSoonest`, so insert succeeds whenever max_completed > 0.
-                let _ = vac.insert(entry_value, expires_at);
+                let _ = vac.insert_deadline(entry_value, deadline);
             }
         }
         Ok(())

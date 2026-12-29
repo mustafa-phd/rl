@@ -2,8 +2,8 @@ use std::error::Error;
 use std::time::{Duration, UNIX_EPOCH};
 
 use ttl_store::{
-    Clock, ClockError, FailingClock, FixedClock, MonotonicWatermark, SystemClock,
-    current_unix_secs, system_time_to_unix_secs,
+    AtomicMonotonicWatermark, Clock, ClockError, FailingClock, FixedClock, FutureDeadline,
+    MonotonicWatermark, SystemClock, current_unix_secs, system_time_to_unix_secs,
 };
 
 fn read_from_clock(clock: &dyn Clock) -> Result<u64, ClockError> {
@@ -92,5 +92,57 @@ fn monotonic_watermark_enforces_non_decreasing_time_and_saturating_deadlines() {
     assert_eq!(
         saturated.observe_with_ttl(u64::MAX, 5),
         (u64::MAX, u64::MAX)
+    );
+}
+
+#[test]
+fn monotonic_watermark_checked_deadlines_fail_closed_on_overflow() {
+    let mut wm = MonotonicWatermark::with_initial(1_000);
+    assert_eq!(
+        wm.try_expires_at_unix(60),
+        FutureDeadline::after(1_000, 60).ok_or(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        wm.try_observe_with_ttl(900, 30),
+        Ok((1_000, FutureDeadline::after(1_000, 30).unwrap()))
+    );
+
+    let mut near_max = MonotonicWatermark::with_initial(u64::MAX - 5);
+    assert_eq!(
+        near_max.try_expires_at_unix(10),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        near_max.try_observe_with_ttl(u64::MAX, 1),
+        Err(ClockError::ClockOverflow)
+    );
+    assert!(ClockError::ClockOverflow.to_string().contains("u64::MAX"));
+}
+
+#[test]
+fn atomic_monotonic_watermark_advances_through_shared_ref_and_fails_closed_on_overflow() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<AtomicMonotonicWatermark>();
+
+    let wm = AtomicMonotonicWatermark::new();
+    assert_eq!(wm.current(), None);
+    assert_eq!(wm.effective_now(500), 500);
+    assert_eq!(wm.observe(1_000), 1_000);
+    assert_eq!(wm.current(), Some(1_000));
+    assert_eq!(wm.observe(900), 1_000);
+    assert_eq!(wm.effective_now(800), 1_000);
+    assert_eq!(
+        wm.try_observe_with_ttl(850, 60),
+        Ok((1_000, FutureDeadline::after(1_000, 60).unwrap()))
+    );
+
+    let near_max = AtomicMonotonicWatermark::with_initial(u64::MAX - 2);
+    assert_eq!(
+        near_max.try_expires_at_unix(5),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        near_max.try_observe_with_ttl(u64::MAX, 1),
+        Err(ClockError::ClockOverflow)
     );
 }

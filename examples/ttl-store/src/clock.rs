@@ -6,8 +6,10 @@
 
 use std::error::Error;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::entry::FutureDeadline;
 
 /// خطأ قراءة الساعة الجدارية بفشل مغلق (لا يسقط أبدًا إلى `0` ولا يسبب `panic!`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,8 @@ pub enum ClockError {
     BeforeUnixEpoch,
     /// تعذّر الحصول على وقت الساعة الجدارية من مصدر الوقت.
     Unavailable,
+    /// تجاوز حساب موعد الانتهاء أو الطابع الزمني حدود `u64::MAX` (فيضان زمني).
+    ClockOverflow,
 }
 
 impl fmt::Display for ClockError {
@@ -24,6 +28,7 @@ impl fmt::Display for ClockError {
         match self {
             Self::BeforeUnixEpoch => f.write_str("system wall clock is before the Unix epoch"),
             Self::Unavailable => f.write_str("system wall clock is unavailable"),
+            Self::ClockOverflow => f.write_str("clock timestamp or deadline overflowed u64::MAX"),
         }
     }
 }
@@ -217,6 +222,103 @@ impl MonotonicWatermark {
     pub fn observe_with_ttl(&mut self, raw_now_unix: u64, ttl_secs: u64) -> (u64, u64) {
         let watermark = self.observe(raw_now_unix);
         (watermark, watermark.saturating_add(ttl_secs.max(1)))
+    }
+
+    /// يحسب موعد انتهاء مستقبليًا مُتحقَّقًا منه ([`FutureDeadline`]) انطلاقًا من العلامة الرتيبة الحالية
+    /// باستخدام `checked_add(ttl_secs.max(1))`، ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند الفيضان.
+    #[inline]
+    pub fn try_expires_at_unix(&self, ttl_secs: u64) -> Result<FutureDeadline, ClockError> {
+        FutureDeadline::after(self.last_seen.unwrap_or(0), ttl_secs.max(1))
+            .ok_or(ClockError::ClockOverflow)
+    }
+
+    /// يرصد `raw_now_unix` ويعيد الزوج `(watermark, FutureDeadline)` المشتق من العلامة الرتيبة نفسها
+    /// عبر جمع مُتحقَّق منه، ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    #[inline]
+    pub fn try_observe_with_ttl(
+        &mut self,
+        raw_now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(u64, FutureDeadline), ClockError> {
+        let watermark = self.observe(raw_now_unix);
+        let deadline =
+            FutureDeadline::after(watermark, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)?;
+        Ok((watermark, deadline))
+    }
+}
+
+/// علامة مائية زمنية رتيبة ذرّية (`AtomicMonotonicWatermark`) مبنية فوق [`AtomicU64`]
+/// تتيح تقديم العلامة الرتيبة عبر مرجع مشترك (`&self`) باستخدام `fetch_max(..., Ordering::AcqRel)`
+/// دون الحاجة إلى `&mut self` أو ترقية أقفال القراءة.
+#[derive(Debug, Default)]
+pub struct AtomicMonotonicWatermark {
+    observed: AtomicBool,
+    last_seen: AtomicU64,
+}
+
+impl AtomicMonotonicWatermark {
+    /// ينشئ علامة مائية رتيبة ذرّية فارغة لم ترصد أي طابع زمني بعد.
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            observed: AtomicBool::new(false),
+            last_seen: AtomicU64::new(0),
+        }
+    }
+
+    /// ينشئ علامة مائية رتيبة ذرّية مبدئية مضبوطة على الطابع الزمني `initial_unix`.
+    #[inline]
+    pub const fn with_initial(initial_unix: u64) -> Self {
+        Self {
+            observed: AtomicBool::new(true),
+            last_seen: AtomicU64::new(initial_unix),
+        }
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn current(&self) -> Option<u64> {
+        if self.observed.load(Ordering::Acquire) {
+            Some(self.last_seen.load(Ordering::Acquire))
+        } else {
+            None
+        }
+    }
+
+    /// يعيد الطابع الزمني الفعّال غير المتناقص (`max(watermark, raw_now_unix)`) دون تعديل العلامة المائية.
+    #[inline]
+    pub fn effective_now(&self, raw_now_unix: u64) -> u64 {
+        self.last_seen.load(Ordering::Acquire).max(raw_now_unix)
+    }
+
+    /// يرصد `raw_now_unix` ذرّيًا عبر `fetch_max(..., Ordering::AcqRel)` ويعيد العلامة غير المتناقصة.
+    #[inline]
+    pub fn observe(&self, raw_now_unix: u64) -> u64 {
+        let prev = self.last_seen.fetch_max(raw_now_unix, Ordering::AcqRel);
+        self.observed.store(true, Ordering::Release);
+        prev.max(raw_now_unix)
+    }
+
+    /// يحسب موعد انتهاء مستقبليًا مُتحقَّقًا منه ([`FutureDeadline`]) انطلاقًا من العلامة الرتيبة الحالية
+    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    #[inline]
+    pub fn try_expires_at_unix(&self, ttl_secs: u64) -> Result<FutureDeadline, ClockError> {
+        let now = self.last_seen.load(Ordering::Acquire);
+        FutureDeadline::after(now, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)
+    }
+
+    /// يرصد `raw_now_unix` ذرّيًا ويعيد الزوج `(watermark, FutureDeadline)` المشتق من العلامة الرتيبة
+    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    #[inline]
+    pub fn try_observe_with_ttl(
+        &self,
+        raw_now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(u64, FutureDeadline), ClockError> {
+        let watermark = self.observe(raw_now_unix);
+        let deadline =
+            FutureDeadline::after(watermark, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)?;
+        Ok((watermark, deadline))
     }
 }
 

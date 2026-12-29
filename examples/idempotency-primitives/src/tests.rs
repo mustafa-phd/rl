@@ -284,3 +284,55 @@ fn cross_store_complete_and_abort_preserve_original_live_lease() {
         Err(IdempotencyError::InFlightConflict)
     );
 }
+
+#[test]
+fn reserve_at_and_complete_at_fail_closed_on_u64_max_deadline_overflow() {
+    use ttl_store::ClockError;
+
+    let cfg = IdempotencyConfig::try_new(4, 60)
+        .unwrap()
+        .try_with_inflight_ttl_secs(10)
+        .unwrap()
+        .try_with_completed_ttl_secs(100)
+        .unwrap();
+    let store = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
+
+    // Reserve near u64::MAX where inflight deadline fits (u64::MAX - 50 + 10) but completed deadline overflows.
+    let IdempotencyDecision::Proceed(lease) = store
+        .reserve_at("k-near-max", digest(0x71), u64::MAX - 50)
+        .unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    assert_eq!(store.inflight_len(), 1);
+    assert_eq!(
+        lease.complete_at(99, u64::MAX - 45),
+        Err(IdempotencyError::Clock(ClockError::ClockOverflow))
+    );
+    // Dropping the failed lease must release the inflight lock cleanly without inserting a completed entry.
+    assert_eq!(store.inflight_len(), 0);
+    assert_eq!(store.completed_len(), 0);
+
+    // Reserve at u64::MAX must fail closed with ClockOverflow instead of returning Proceed with an unstored lease.
+    assert_eq!(
+        store.reserve_at("k-max", digest(0x72), u64::MAX),
+        Err(IdempotencyError::Clock(ClockError::ClockOverflow))
+    );
+    assert_eq!(store.inflight_len(), 0);
+    assert_eq!(store.completed_len(), 0);
+
+    // Complete at u64::MAX on a fresh store must also fail closed with ClockOverflow.
+    let store2 = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
+    let IdempotencyDecision::Proceed(lease2) = store2
+        .reserve_at("k-complete-max", digest(0x73), 1_000)
+        .unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    assert_eq!(
+        lease2.complete_at(123, u64::MAX),
+        Err(IdempotencyError::Clock(ClockError::ClockOverflow))
+    );
+    assert_eq!(store2.inflight_len(), 0);
+    assert_eq!(store2.completed_len(), 0);
+}

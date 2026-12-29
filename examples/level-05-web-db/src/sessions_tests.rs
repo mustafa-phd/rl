@@ -233,3 +233,51 @@ fn rotate_session_succeeds_one_for_one_at_exact_max_entries_capacity() {
         "bob@example.com"
     );
 }
+
+#[test]
+fn verify_cookie_read_only_prevents_clock_rollback_revival_and_overflow_fails_closed() {
+    let config = SessionCookieConfig::hardened_default(60);
+    let mut store = SessionStore::try_with_capacity(Hs256Key::new([0x94; 32]), config, 4).unwrap();
+    let now = 1_750_000_000;
+
+    let alice = store
+        .create_session("alice@example.com", &[0x55; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+
+    // Read-only verify_cookie at expiry boundary advances the atomic watermark to now + 60.
+    assert_eq!(
+        store.verify_cookie(alice.cookie_value(), now + 60),
+        Err(SessionError::Expired)
+    );
+    // Subsequent clock rollback to now + 10 must NOT revive the expired unpruned session.
+    assert_eq!(
+        store.verify_cookie(alice.cookie_value(), now + 10),
+        Err(SessionError::Expired)
+    );
+
+    // Overflow at u64::MAX fails closed without poisoning the store.
+    assert_eq!(
+        store
+            .create_session(
+                "bob@example.com",
+                &[0x66; SESSION_ID_ENTROPY_BYTES],
+                u64::MAX
+            )
+            .unwrap_err(),
+        SessionError::InvalidCookie
+    );
+    let bob = store
+        .create_session(
+            "bob@example.com",
+            &[0x66; SESSION_ID_ENTROPY_BYTES],
+            now + 70,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .verify_cookie(bob.cookie_value(), now + 70)
+            .unwrap()
+            .subject(),
+        "bob@example.com"
+    );
+}

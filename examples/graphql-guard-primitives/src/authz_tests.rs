@@ -317,3 +317,33 @@ fn actor_context_authenticate_at_and_authenticate_enforce_session_ttl() {
         Err(GraphQlGuardError::FieldUnauthorized)
     );
 }
+
+#[test]
+fn actor_context_authenticate_at_read_only_prevents_clock_rollback_revival() {
+    let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
+    issuer
+        .register_session_with_scopes_at(
+            "tok-gql-rollback",
+            "user-alice",
+            ActorRole::Member,
+            ["pii:read"],
+            1_000,
+            60,
+        )
+        .unwrap();
+
+    // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+    assert_eq!(
+        ActorContext::authenticate_at("tok-gql-rollback", &issuer, 1_060),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+    // Rolling clock back to 1_059 must NOT revive the expired unpruned session.
+    assert_eq!(
+        ActorContext::authenticate_at("tok-gql-rollback", &issuer, 1_059),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+    assert_eq!(
+        issuer.verify_actor_at("tok-gql-rollback", 1_010),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+}
