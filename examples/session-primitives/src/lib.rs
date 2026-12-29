@@ -10,13 +10,19 @@
 //!   تجريد محوّل جلسات مختوم وموحّد لسكّ رموز القدرة النطاقية دون تكرار `mod sealed` أو ماكروهات التغليف.
 
 mod adapter;
+mod cookie;
 mod registry;
 
 pub use self::adapter::{
     AuthIssuer, CapabilityVerifier, SessionAdapter, SessionAuthIssuer, SessionIssuerRef,
     SessionVerifier,
 };
+pub use self::cookie::{
+    CookieFormatError, CookieSameSite, CookieValue, format_set_cookie_header,
+    is_rfc6265_cookie_octet,
+};
 pub use self::registry::{
     BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS, SessionRegistryError,
     SessionStatus, current_unix_timestamp,
 };
+pub use ttl_store::keyed::{BlindedKey, KeyBlinder};

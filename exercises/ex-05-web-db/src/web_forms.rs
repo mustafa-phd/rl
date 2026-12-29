@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use secret_primitives::SecretString;
+
 // ============================================================================
 // القسم 1: تهريب HTML التلقائي ومنع XSS في القوالب
 // ============================================================================
@@ -308,9 +310,12 @@ impl SessionCookiePolicy {
         self.ttl_secs
     }
 
-    /// يبني ترويسة `Set-Cookie` تتضمن `Path=/; HttpOnly` و`; Secure` عند التفعيل و`SameSite` و`Max-Age`.
-    pub fn format_set_cookie(&self, _session_id: &str) -> String {
-        todo!("نسّق ترويسة Set-Cookie بالسمات الأمنية المطلوبة")
+    /// يتحقق من أن `_session_id` غير فارغ ويلتزم بقواعد `cookie-octet` في RFC 6265 §4.1.1
+    /// (رافضًا `\r` و`\n` و`\0` و`;` و`"` و`\` و`,` والمسافات والمحارف غير ASCII بـ
+    /// [`SessionStoreError::InvalidSessionId`])، ثم يبني ترويسة `Set-Cookie` داخل [`SecretString`]
+    /// تتضمن `Path=/; HttpOnly` و`; Secure` عند التفعيل و`SameSite` و`Max-Age`.
+    pub fn format_set_cookie(&self, _session_id: &str) -> Result<SecretString, SessionStoreError> {
+        todo!("تحقق من بايتات RFC 6265 cookie-octet ونسّق ترويسة Set-Cookie داخل SecretString")
     }
 }
 

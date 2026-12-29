@@ -281,3 +281,34 @@ fn verify_cookie_read_only_prevents_clock_rollback_revival_and_overflow_fails_cl
         "bob@example.com"
     );
 }
+
+#[test]
+fn format_set_cookie_rejects_injection_vectors_and_returns_redacted_secret_string() {
+    let config = SessionCookieConfig::hardened_default(1_800);
+    let ok = config.format_set_cookie("sid_abc123.mac_XYZ-09").unwrap();
+    assert!(
+        ok.as_str()
+            .starts_with("__Host-session=sid_abc123.mac_XYZ-09;")
+    );
+    let dbg = format!("{ok:?}");
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("sid_abc123"));
+
+    for bad in [
+        "",
+        "tok\r\nSet-Cookie: evil=1",
+        "tok\nX-Injected: 1",
+        "tok\0null",
+        "tok; Domain=evil.com",
+        "tok with space",
+        "tok\"quote",
+        "tok\\backslash",
+        "tok,comma",
+    ] {
+        assert_eq!(
+            config.format_set_cookie(bad).unwrap_err(),
+            SessionError::InvalidCookie,
+            "format_set_cookie must reject {bad:?}"
+        );
+    }
+}

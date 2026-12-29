@@ -1,0 +1,138 @@
+//! التحقق القياسي من قيم ملفات تعريف الارتباط وفق RFC 6265 وتنسيق ترويسة `Set-Cookie`
+//! داخل غلاف [`SecretString`] محجوب في `Debug` ومُصفَّر عند الإسقاط (`ZeroizeOnDrop`).
+
+use std::error::Error;
+use std::fmt;
+
+use secret_primitives::SecretString;
+
+/// سياسة `SameSite` لملفات تعريف ارتباط الجلسة (تستبعد `None` افتراضيًا لحماية `CSRF`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieSameSite {
+    /// يُرسَل ملف تعريف الارتباط مع التنقلات العلوية الآمنة فقط ويُحجب عن طلبات التعديل العابرة للمواقع.
+    Lax,
+    /// يُرسَل ملف تعريف الارتباط للطلبات الصادرة من الموقع نفسه فقط.
+    Strict,
+}
+
+impl CookieSameSite {
+    /// يعيد التمثيل النصي القياسي لسمة `SameSite`.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lax => "Lax",
+            Self::Strict => "Strict",
+        }
+    }
+}
+
+/// أخطاء التحقق من اسم أو قيمة أو سمات ترويسة `Set-Cookie`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CookieFormatError {
+    /// اسم ملف تعريف الارتباط فارغ أو يحتوي على محارف غير مسموح بها.
+    InvalidCookieName,
+    /// بادئة `__Host-` تشترط تفعيل سمة `Secure`.
+    InvalidHostPrefix,
+    /// مدة الصلاحية (`Max-Age`) يجب أن تكون أكبر من صفر.
+    InvalidMaxAge,
+    /// قيمة ملف تعريف الارتباط فارغة.
+    EmptyCookieValue,
+    /// قيمة ملف تعريف الارتباط تحتوي على بايت خارج نطاق `cookie-octet` في RFC 6265
+    /// (مثل `\r` أو `\n` أو `\0` أو `;` أو المسافات أو علامات الاقتباس أو `\` أو `,`).
+    InvalidCookieOctet,
+}
+
+impl fmt::Display for CookieFormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCookieName => {
+                f.write_str("cookie name must be non-empty ASCII alphanumeric, '-', or '_'")
+            }
+            Self::InvalidHostPrefix => f.write_str("__Host- cookie prefix requires Secure=true"),
+            Self::InvalidMaxAge => f.write_str("cookie Max-Age must be greater than zero"),
+            Self::EmptyCookieValue => f.write_str("cookie value must not be empty"),
+            Self::InvalidCookieOctet => {
+                f.write_str("cookie value contains a byte outside RFC 6265 cookie-octet")
+            }
+        }
+    }
+}
+
+impl Error for CookieFormatError {}
+
+/// يتحقق مما إذا كان البايت `b` ينتمي إلى مجموعة `cookie-octet` القياسية في RFC 6265 §4.1.1:
+/// `0x21`, `0x23..=0x2B`, `0x2D..=0x3A`, `0x3C..=0x5B`, `0x5D..=0x7E`.
+///
+/// يرفض هذا الفحص تلقائيًا محارف التحكم (`\r`, `\n`, `\0`, `\t`), والمسافة (`0x20`),
+/// وعلامة الاقتباس (`"`), والفاصلة (`,`), والفاصلة المنقوطة (`;`), والشرطة المائلة العكسية (`\`),
+/// وكل بايت خارج نطاق ASCII.
+#[inline]
+pub const fn is_rfc6265_cookie_octet(b: u8) -> bool {
+    matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
+}
+
+/// قيمة ملف تعريف ارتباط مُتحقَّق منها وفق قواعد `cookie-octet` في RFC 6265 §4.1.1.
+///
+/// تحجب القيمة الخام في `Debug` لمنع تسريب رموز الجلسات في السجلات.
+#[derive(Clone, Copy)]
+pub struct CookieValue<'a>(&'a str);
+
+impl<'a> CookieValue<'a> {
+    /// يتحقق من أن `raw` غير فارغة وأن جميع بايتاتها تقع ضمن `cookie-octet` (RFC 6265 §4.1.1)
+    /// بصفر تخصيصات كومة.
+    #[inline]
+    pub fn parse(raw: &'a str) -> Result<Self, CookieFormatError> {
+        if raw.is_empty() {
+            return Err(CookieFormatError::EmptyCookieValue);
+        }
+        if !raw.bytes().all(is_rfc6265_cookie_octet) {
+            return Err(CookieFormatError::InvalidCookieOctet);
+        }
+        Ok(Self(raw))
+    }
+
+    /// يعير الشريحة النصية المُتحقَّق منها دون تخصيص.
+    #[inline]
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl fmt::Debug for CookieValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CookieValue([REDACTED])")
+    }
+}
+
+/// يتحقق من سلامة اسم ملف تعريف الارتباط وقواعد بادئة `__Host-` ثم ينسّق قيمة ترويسة `Set-Cookie`
+/// داخل [`SecretString`] محجوب في `Debug` ومُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
+pub fn format_set_cookie_header(
+    name: &str,
+    value: &str,
+    same_site: CookieSameSite,
+    secure: bool,
+    max_age_secs: u64,
+) -> Result<SecretString, CookieFormatError> {
+    let valid_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !valid_name {
+        return Err(CookieFormatError::InvalidCookieName);
+    }
+    if name.starts_with("__Host-") && !secure {
+        return Err(CookieFormatError::InvalidHostPrefix);
+    }
+    if max_age_secs == 0 {
+        return Err(CookieFormatError::InvalidMaxAge);
+    }
+    let validated = CookieValue::parse(value)?;
+    let secure_attr = if secure { "; Secure" } else { "" };
+    let header = format!(
+        "{name}={}; Path=/; HttpOnly{secure_attr}; SameSite={}; Max-Age={max_age_secs}",
+        validated.as_str(),
+        same_site.as_str(),
+    );
+    Ok(SecretString::new(header))
+}

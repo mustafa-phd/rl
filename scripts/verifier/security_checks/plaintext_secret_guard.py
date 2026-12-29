@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import pathlib
 import re
 from typing import List
 
 from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
+from verifier.snapshot import (
+    get_active_snapshot,
+    snapshot_is_file,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 # Length-prefixed plaintext API key / secret fingerprint format (e.g. `7:sk_live:3:k01:6:sec_v1`).
 _PLAINTEXT_LEN_PREFIXED_KEY_RE = re.compile(
@@ -53,6 +60,15 @@ _FORGEABLE_LEN_ONLY_FN_BODY_RE = re.compile(
     r"\s*\}"
 )
 
+# `fn format_set_cookie(...)` definition (captures return type up to `{` or `;`).
+_FORMAT_SET_COOKIE_FN_RE = re.compile(
+    r"\bfn\s+format_set_cookie\s*\([^)]*\)\s*(?:->\s*([^{;]+))?(?:\{|;)",
+    re.DOTALL,
+)
+_VALID_SET_COOKIE_RET_RE = re.compile(
+    r"^(?:(?:std|core)::result::)?Result\s*<\s*(?:[A-Za-z0-9_]+::)*SecretString\b"
+)
+
 
 def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     raw_code: str,
@@ -73,10 +89,29 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     )
     has_format_braces = "format!" in raw_code and "{}" in raw_code
     has_len_bytes = ".len()" in raw_code and ("_bytes" in raw_code or "fn " in raw_code or has_format_braces)
-    if not (has_secret_key_tok or has_digest_tok or has_format_braces or has_len_bytes):
+    has_format_set_cookie = "format_set_cookie" in raw_code
+    if not (
+        has_secret_key_tok
+        or has_digest_tok
+        or has_format_braces
+        or has_len_bytes
+        or has_format_set_cookie
+    ):
         return
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     code = strip_line_comments(effective)
+
+    if has_format_set_cookie:
+        for match in _FORMAT_SET_COOKIE_FN_RE.finditer(code):
+            ret_ty = " ".join((match.group(1) or "").split())
+            if not _VALID_SET_COOKIE_RET_RE.match(ret_ty):
+                shown = ret_ty or "()"
+                errors.append(
+                    f"{loc}: plaintext-secret-cookie lint: `fn format_set_cookie` must validate "
+                    f"RFC 6265 cookie values and return `Result<SecretString, ...>` (found `{shown}`); "
+                    "returning plain `String` or an infallible header allows CR/LF/semicolon "
+                    "injection and leaves session credentials unzeroized on drop"
+                )
 
     if (has_secret_key_tok and _PLAINTEXT_LEN_PREFIXED_KEY_RE.search(code)) or (
         has_format_braces and _FORMAT_LEN_PREFIXED_SECRET_RE.search(code)
@@ -111,3 +146,54 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
             "trivially forgeable by any input of equal length; compute a keyed cryptographic "
             "MAC (`HMAC-SHA256`) over canonical PAE-framed inputs instead"
         )
+
+
+_EX05_COOKIE_INJECTION_TEST_VECTORS: tuple[str, ...] = (r"\r", r"\n", r"\0", ";")
+
+
+def _verify_ex05_session_cookie_parity(
+    ex05_src: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Assert `ex-05-web-db/src/web_forms.rs` defines `format_set_cookie` returning `Result<SecretString, ...>`
+    and `web_forms_tests.rs` tests CR, LF, NUL, and semicolon injection rejection."""
+    snap = get_active_snapshot(repo_root)
+    web_forms = ex05_src / "web_forms.rs"
+    if not snapshot_is_file(web_forms):
+        return
+    rel_posix = (
+        snap.rel_posix(web_forms)
+        if snap is not None
+        else snapshot_rel_posix(web_forms, repo_root)
+    )
+    code = strip_line_comments(snapshot_read_text(web_forms))
+    matches = list(_FORMAT_SET_COOKIE_FN_RE.finditer(code))
+    if not matches:
+        errors.append(
+            f"{rel_posix}: security-parity lint: missing `fn format_set_cookie` returning "
+            "`Result<SecretString, SessionStoreError>` in `ex-05-web-db`"
+        )
+    else:
+        for m in matches:
+            ret_ty = " ".join((m.group(1) or "").split())
+            if not _VALID_SET_COOKIE_RET_RE.match(ret_ty):
+                errors.append(
+                    f"{rel_posix}: security-parity lint: `fn format_set_cookie` in `ex-05-web-db` "
+                    f"must return `Result<SecretString, ...>` (found `{ret_ty or '()'}`)"
+                )
+
+    web_forms_tests = ex05_src / "web_forms_tests.rs"
+    if snapshot_is_file(web_forms_tests):
+        tests_rel = (
+            snap.rel_posix(web_forms_tests)
+            if snap is not None
+            else snapshot_rel_posix(web_forms_tests, repo_root)
+        )
+        tests_text = snapshot_read_text(web_forms_tests)
+        missing_vecs = [v for v in _EX05_COOKIE_INJECTION_TEST_VECTORS if v not in tests_text]
+        if missing_vecs:
+            errors.append(
+                f"{tests_rel}: security-parity lint: missing `format_set_cookie` injection "
+                f"rejection vector(s): {', '.join(missing_vecs)}"
+            )

@@ -7,7 +7,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use secret_primitives::{CtDigest32, SecretString};
-use session_primitives::{BlindedSessionRegistry, SessionRegistryError, SessionStatus};
+use session_primitives::{
+    BlindedSessionRegistry, CookieFormatError, CookieSameSite, SessionRegistryError, SessionStatus,
+    format_set_cookie_header,
+};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{Hs256Key, base64url_decode_fixed, base64url_encode, compute_hs256_mac_pae};
@@ -126,15 +129,26 @@ impl SessionCookieConfig {
         self.ttl_secs
     }
 
-    /// يبني قيمة ترويسة `Set-Cookie` شاملةً `HttpOnly` و`SameSite` و`Path=/` و`Max-Age`.
-    pub fn format_set_cookie(&self, signed_value: &str) -> String {
-        let secure_attr = if self.secure { "; Secure" } else { "" };
-        format!(
-            "{}={signed_value}; Path=/; HttpOnly{secure_attr}; SameSite={}; Max-Age={}",
-            self.name,
-            self.same_site.as_str(),
-            self.ttl_secs
+    /// يبني قيمة ترويسة `Set-Cookie` بعد التحقق من `signed_value` وفق RFC 6265 داخل [`SecretString`]
+    /// محجوب في `Debug` ومُصفَّر عند الإسقاط، شاملةً `HttpOnly` و`SameSite` و`Path=/` و`Max-Age`.
+    pub fn format_set_cookie(&self, signed_value: &str) -> Result<SecretString, SessionError> {
+        let same_site = match self.same_site {
+            SameSite::Lax => CookieSameSite::Lax,
+            SameSite::Strict => CookieSameSite::Strict,
+        };
+        format_set_cookie_header(
+            &self.name,
+            signed_value,
+            same_site,
+            self.secure,
+            self.ttl_secs,
         )
+        .map_err(|err| match err {
+            CookieFormatError::InvalidCookieName
+            | CookieFormatError::InvalidHostPrefix
+            | CookieFormatError::InvalidMaxAge => SessionError::InvalidCookieConfig,
+            _ => SessionError::InvalidCookie,
+        })
     }
 
     /// يبني قيمة ترويسة `Set-Cookie` لمسح ملف تعريف الارتباط عند تسجيل الخروج (`Max-Age=0`).
@@ -336,10 +350,10 @@ impl SessionStore {
                 _ => SessionError::InvalidCookie,
             })?;
         let signed = sign_session_id(&self.signing_key, &self.config.name, &sid_b64);
-        let header = self.config.format_set_cookie(&signed);
+        let header = self.config.format_set_cookie(&signed)?;
         Ok(IssuedSessionCookie {
             cookie_value: SecretString::new(signed),
-            set_cookie_header: SecretString::new(header),
+            set_cookie_header: header,
         })
     }
 
@@ -391,10 +405,10 @@ impl SessionStore {
                 _ => SessionError::InvalidCookie,
             })?;
         let signed = sign_session_id(&self.signing_key, &self.config.name, &new_sid);
-        let header = self.config.format_set_cookie(&signed);
+        let header = self.config.format_set_cookie(&signed)?;
         Ok(IssuedSessionCookie {
             cookie_value: SecretString::new(signed),
-            set_cookie_header: SecretString::new(header),
+            set_cookie_header: header,
         })
     }
 

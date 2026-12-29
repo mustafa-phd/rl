@@ -15,9 +15,12 @@ use axum::http::request::Parts;
 use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
-use session_primitives::{BlindedSessionRegistry, SessionRegistryError};
+use session_primitives::{
+    BlindedSessionRegistry, CookieSameSite, KeyBlinder, SessionRegistryError, SessionStatus,
+    format_set_cookie_header,
+};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::db::CmsStore;
 use crate::error::CmsError;
@@ -143,9 +146,11 @@ fn build_argon2() -> Result<Argon2<'static>, CmsError> {
 
 /// Verified server-side session record returned by [`SessionManager::verify_session_cookie`].
 ///
-/// Redacts `session_id` in `Debug` output and wraps it in [`SecretString`].
+/// Redacts `session_id` in `Debug` output and shares a zeroizing `Arc<SecretString>` handle
+/// allocated once at session creation (zero heap allocations per verified request).
+#[derive(Clone)]
 pub struct SessionRecord {
-    session_id: SecretString,
+    session_id: Arc<SecretString>,
     user_id: Arc<str>,
     expires_at: i64,
 }
@@ -174,37 +179,64 @@ impl fmt::Debug for SessionRecord {
     }
 }
 
-#[derive(Debug)]
-struct StoredSession {
-    user_id: Arc<str>,
-    expires_at: i64,
-}
-
 /// Signed server-side session manager with constant-time `DomainHmacVerifier` checks,
-/// HMAC-blinded monotonic TTL registry via `session_primitives::BlindedSessionRegistry`,
-/// session rotation, and revocation.
+/// an immutable [`KeyBlinder`] held outside [`RwLock`] for lock-free HMAC blinding,
+/// single-lock atomic rotation via [`BlindedSessionRegistry`], and zero-allocation verification.
 #[derive(Debug)]
 pub struct SessionManager {
     verifier: DomainHmacVerifier,
+    blinder: KeyBlinder<SessionDomain>,
     ttl_secs: u64,
-    sessions: RwLock<BlindedSessionRegistry<SessionDomain, StoredSession>>,
+    sessions: RwLock<BlindedSessionRegistry<SessionDomain, SessionRecord>>,
+    #[cfg(test)]
+    write_lock_count: std::sync::atomic::AtomicUsize,
 }
+
+impl Drop for SessionManager {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.sessions.write() {
+            guard.clear();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for SessionManager {}
 
 impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
+        Self::try_with_capacity(DEFAULT_MAX_SESSIONS, ttl_secs)
+    }
+
+    pub(crate) fn try_with_capacity(max_sessions: usize, ttl_secs: i64) -> Result<Self, CmsError> {
         if ttl_secs <= 0 {
             return Err(SessionRegistryError::InvalidTtl.into());
         }
         let ttl_u64 = ttl_secs as u64;
         let mut key = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *key).map_err(|_| SessionRegistryError::RngUnavailable)?;
-        let sessions = BlindedSessionRegistry::try_with_capacity(DEFAULT_MAX_SESSIONS, ttl_u64)?;
+        let (blinder, sessions) =
+            BlindedSessionRegistry::try_split_with_capacity(max_sessions, ttl_u64)?;
         Ok(Self {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
+            blinder,
             ttl_secs: ttl_u64,
             sessions: RwLock::new(sessions),
+            #[cfg(test)]
+            write_lock_count: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    #[inline]
+    fn write_sessions(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, BlindedSessionRegistry<SessionDomain, SessionRecord>> {
+        #[cfg(test)]
+        self.write_lock_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Issues a brand-new server-side session and returns `(session_id, signed_cookie_value)`.
@@ -218,49 +250,72 @@ impl SessionManager {
         user_id: &str,
         now_unix: u64,
     ) -> Result<(SecretString, SecretString), CmsError> {
-        let mut id_bytes = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *id_bytes).map_err(|_| SessionRegistryError::RngUnavailable)?;
-        let session_id = SecretString::new(base64url_encode(&*id_bytes));
-        let signed = self.sign_session_id(session_id.as_str());
-        let user_id: Arc<str> = Arc::from(user_id);
-
-        let mut guard = self
-            .sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let effective_now = guard.effective_now(now_unix);
-        let deadline_unix = effective_now
-            .checked_add(self.ttl_secs)
-            .ok_or(SessionRegistryError::InvalidTtl)?;
-        let expires_at =
-            i64::try_from(deadline_unix).map_err(|_| SessionRegistryError::InvalidTtl)?;
-        let stored = StoredSession {
-            user_id,
-            expires_at,
-        };
-        guard.register(session_id.as_str(), stored, now_unix)?;
-        drop(guard);
-
-        Ok((session_id, signed))
+        self.rotate_session_at(None, user_id, now_unix)
     }
 
-    /// Rotates a session (revokes the old session ID if present and issues a fresh one)
-    /// to prevent Session Fixation attacks on login.
+    /// Rotates a session (atomically replacing any live old session or registering cleanly
+    /// inside a single write lock with lock-free HMAC blinding) to prevent Session Fixation.
     pub fn rotate_session(
         &self,
         previous_cookie: Option<&str>,
         user_id: &str,
     ) -> Result<(SecretString, SecretString), CmsError> {
-        if let Some(cookie_val) = previous_cookie
-            && let Ok(old_id) = self.verify_cookie_signature(cookie_val)
-        {
-            self.revoke_session(old_id);
+        let now = current_unix_secs_u64()?;
+        self.rotate_session_at(previous_cookie, user_id, now)
+    }
+
+    pub(crate) fn rotate_session_at(
+        &self,
+        previous_cookie: Option<&str>,
+        user_id: &str,
+        now_unix: u64,
+    ) -> Result<(SecretString, SecretString), CmsError> {
+        let old_key = previous_cookie
+            .and_then(|cookie_val| self.verify_cookie_signature(cookie_val).ok())
+            .filter(|old_id| !old_id.trim().is_empty())
+            .map(|old_id| self.blinder.blind(old_id));
+
+        let mut id_bytes = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *id_bytes).map_err(|_| SessionRegistryError::RngUnavailable)?;
+        let raw_sid = base64url_encode(&*id_bytes);
+        let signed = self.sign_session_id(&raw_sid);
+        let new_key = self.blinder.blind(&raw_sid);
+        let shared_sid = Arc::new(SecretString::new(raw_sid.as_str()));
+        let session_id = SecretString::new(raw_sid);
+        let user_id: Arc<str> = Arc::from(user_id);
+
+        let mut guard = self.write_sessions();
+        let deadline_unix = guard
+            .effective_now(now_unix)
+            .checked_add(self.ttl_secs)
+            .ok_or(SessionRegistryError::InvalidTtl)?;
+        let expires_at =
+            i64::try_from(deadline_unix).map_err(|_| SessionRegistryError::InvalidTtl)?;
+        let stored = SessionRecord {
+            session_id: shared_sid,
+            user_id,
+            expires_at,
+        };
+        match old_key.as_ref() {
+            Some(old_k) => match guard.verify_status_blinded(old_k, now_unix) {
+                SessionStatus::Live(_) => {
+                    guard.rotate_blinded(old_k, &new_key, now_unix, |_| stored)?
+                }
+                SessionStatus::Expired => {
+                    let _ = guard.revoke_blinded(old_k);
+                    guard.register_blinded(&new_key, stored, now_unix)?;
+                }
+                SessionStatus::Unknown => guard.register_blinded(&new_key, stored, now_unix)?,
+            },
+            None => guard.register_blinded(&new_key, stored, now_unix)?,
         }
-        self.create_session(user_id)
+        drop(guard);
+
+        Ok((session_id, signed))
     }
 
     /// Verifies the signed cookie's HMAC-SHA256 tag in constant time and validates
-    /// the server-side session record + expiration.
+    /// the server-side session record + expiration with lock-free blinding and zero heap allocations.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let now = current_unix_secs_u64()?;
         self.verify_session_cookie_at(signed_value, now)
@@ -272,38 +327,43 @@ impl SessionManager {
         now_unix: u64,
     ) -> Result<SessionRecord, CmsError> {
         let session_id = self.verify_cookie_signature(signed_value)?;
-        let (user_id, expires_at) = {
-            let guard = self
-                .sessions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stored = guard
-                .verify(session_id, now_unix)
-                .ok_or(CmsError::Unauthorized)?;
-            (Arc::clone(&stored.user_id), stored.expires_at)
-        };
-        Ok(SessionRecord {
-            session_id: SecretString::new(session_id),
-            user_id,
-            expires_at,
-        })
-    }
-
-    /// Immediately revokes a session on logout.
-    pub fn revoke_session(&self, session_id: &str) {
-        let mut guard = self
+        if session_id.trim().is_empty() {
+            return Err(CmsError::Unauthorized);
+        }
+        // Compute HMAC-SHA256 blinded key outside the RwLock.
+        let blinded_key = self.blinder.blind(session_id);
+        let guard = self
             .sessions
-            .write()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = guard.revoke(session_id);
+        guard
+            .verify_blinded(&blinded_key, now_unix)
+            .cloned()
+            .ok_or(CmsError::Unauthorized)
     }
 
-    /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`).
-    pub fn format_set_cookie(&self, signed_value: &str) -> String {
-        format!(
-            "{SESSION_COOKIE_NAME}={signed_value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
-            self.ttl_secs
+    /// Immediately revokes a session on logout with lock-free HMAC blinding.
+    pub fn revoke_session(&self, session_id: &str) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let blinded_key = self.blinder.blind(session_id);
+        let mut guard = self.write_sessions();
+        let _ = guard.revoke_blinded(&blinded_key);
+    }
+
+    /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`)
+    /// after validating `signed_value` against RFC 6265 `cookie-octet` rules, returning a
+    /// redacted, zeroizing [`SecretString`].
+    pub fn format_set_cookie(&self, signed_value: &str) -> Result<SecretString, CmsError> {
+        format_set_cookie_header(
+            SESSION_COOKIE_NAME,
+            signed_value,
+            CookieSameSite::Lax,
+            true,
+            self.ttl_secs,
         )
+        .map_err(|_| CmsError::BadRequest(Cow::Borrowed("invalid session cookie value")))
     }
 
     /// Formats a `Set-Cookie` header that clears the session cookie on logout.
@@ -367,7 +427,7 @@ pub struct AuthenticatedActor {
     user_id: String,
     username: String,
     role: Role,
-    session_id: SecretString,
+    session_id: Arc<SecretString>,
 }
 
 impl fmt::Debug for AuthenticatedActor {
@@ -448,46 +508,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn session_manager_blocks_read_only_clock_rollback_revival_and_overflow() {
         let manager = SessionManager::try_new(60).unwrap();
         let (_sid, cookie) = manager.create_session_at("user-1", 1_000).unwrap();
-
         let live = manager
             .verify_session_cookie_at(cookie.as_str(), 1_059)
             .unwrap();
-        assert_eq!(live.user_id(), "user-1");
-        assert_eq!(live.expires_at(), 1_060);
-
-        // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+        assert_eq!((live.user_id(), live.expires_at()), ("user-1", 1_060));
         assert!(matches!(
             manager.verify_session_cookie_at(cookie.as_str(), 1_060),
             Err(CmsError::Unauthorized)
         ));
-        // Clock rollback to 1_010 must NOT revive the expired unpruned session.
         assert!(matches!(
             manager.verify_session_cookie_at(cookie.as_str(), 1_010),
             Err(CmsError::Unauthorized)
         ));
-
-        // Creating a session with a rolled-back timestamp derives its deadline from effective_now (1_060 + 60 = 1_120).
         let (_sid2, cookie2) = manager.create_session_at("user-2", 1_000).unwrap();
-        let live2 = manager
-            .verify_session_cookie_at(cookie2.as_str(), 1_119)
-            .unwrap();
-        assert_eq!(live2.expires_at(), 1_120);
-
-        // Overflow at u64::MAX and i64::MAX must fail closed without poisoning the watermark.
+        assert_eq!(
+            manager
+                .verify_session_cookie_at(cookie2.as_str(), 1_119)
+                .unwrap()
+                .expires_at(),
+            1_120
+        );
         assert!(matches!(
-            manager.create_session_at("user-u64-overflow", u64::MAX),
+            manager.create_session_at("u1", u64::MAX),
             Err(CmsError::Session(SessionRegistryError::InvalidTtl))
         ));
         assert!(matches!(
-            manager.create_session_at("user-i64-overflow", i64::MAX as u64),
+            manager.create_session_at("u2", i64::MAX as u64),
             Err(CmsError::Session(SessionRegistryError::InvalidTtl))
         ));
-        // Manager remains healthy after rejected overflow attempts.
         let (_sid3, cookie3) = manager.create_session_at("user-3", 1_200).unwrap();
         assert_eq!(
             manager
@@ -496,5 +550,43 @@ mod tests {
                 .user_id(),
             "user-3"
         );
+    }
+
+    #[test]
+    fn verify_reuses_shared_secret_string_and_rotate_uses_single_write_lock() {
+        let manager = SessionManager::try_with_capacity(1, 60).unwrap();
+        let (sid1, cookie1) = manager.create_session_at("user-1", 1_000).unwrap();
+        let rec1 = manager
+            .verify_session_cookie_at(cookie1.as_str(), 1_010)
+            .unwrap();
+        let rec2 = manager
+            .verify_session_cookie_at(cookie1.as_str(), 1_020)
+            .unwrap();
+        assert_eq!(rec1.session_id(), sid1.as_str());
+        assert!(Arc::ptr_eq(&rec1.session_id, &rec2.session_id));
+
+        let before = manager.write_lock_count.load(Ordering::Relaxed);
+        let (sid2, cookie2) = manager
+            .rotate_session_at(Some(cookie1.as_str()), "user-1", 1_030)
+            .unwrap();
+        assert_eq!(manager.write_lock_count.load(Ordering::Relaxed) - before, 1);
+        assert_ne!(sid1.as_str(), sid2.as_str());
+        assert!(matches!(
+            manager.verify_session_cookie_at(cookie1.as_str(), 1_030),
+            Err(CmsError::Unauthorized)
+        ));
+        assert_eq!(
+            manager
+                .verify_session_cookie_at(cookie2.as_str(), 1_030)
+                .unwrap()
+                .user_id(),
+            "user-1"
+        );
+
+        let guard = manager
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(guard.blinder().is_none());
     }
 }

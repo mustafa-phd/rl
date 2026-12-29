@@ -78,5 +78,32 @@ rl_alloc_counter::allocation_budget_suite! {
             adapted.verify_capability_at("unknown-token", 1_010)
         });
     assert_eq!(cap_miss, Err(SessionRegistryError::UnknownToken));
+
+    let (blinder, mut split_reg) =
+        BlindedSessionRegistry::<AllocSessionDomain, u64>::try_split_with_capacity(8, 60).unwrap();
+    let split_key = blinder.blind("tok-split");
+    split_reg.register_blinded(&split_key, 99, 1_000).unwrap();
+
+    let blind_hit = ALLOC.assert_zero_allocs("KeyBlinder::blind + verify_blinded (hit)", || {
+        let key = blinder.blind("tok-split");
+        split_reg.verify_blinded(&key, 1_010).copied()
+    });
+    assert_eq!(blind_hit, Some(99));
+
+    let blind_status = ALLOC.assert_zero_allocs(
+        "KeyBlinder::blind + verify_status_blinded (expired)",
+        || {
+            let key = blinder.blind("tok-split");
+            split_reg.verify_status_blinded(&key, 1_060)
+        },
+    );
+    assert_eq!(blind_status, SessionStatus::Expired);
+
+    let parsed_cookie = ALLOC.assert_zero_allocs("CookieValue::parse (valid)", || {
+        session_primitives::CookieValue::parse("sid_abc123.mac_XYZ-09")
+            .unwrap()
+            .as_str()
+    });
+    assert_eq!(parsed_cookie, "sid_abc123.mac_XYZ-09");
 }
 }

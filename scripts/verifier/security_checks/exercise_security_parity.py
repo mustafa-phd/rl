@@ -25,15 +25,14 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
+from .plaintext_secret_guard import _verify_ex05_session_cookie_parity
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
     _has_rust_fn_call_site, _read_rs_tree_text,
 )
 
-
 _RUST_PATH_ATTR_PREFIX_RE = re.compile(r"#\s*\[\s*path\s*=\s*")
 _RUST_QUOTED_PATH_RE = re.compile(r'"([^"]+)"')
-
 
 def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     """Return Rust-lexed masked code for `mmio.rs` plus any `#[path = "..."]` / `mmio_tests.rs` companion."""
@@ -192,6 +191,7 @@ def verify_exercise_security_parity(
                     f"vector(s): {', '.join(missing_oidc)}"
                 )
             _verify_ex05_raii_drop_guards(ex05_src, repo_root, errors)
+            _verify_ex05_session_cookie_parity(ex05_src, repo_root, errors)
 
     if scoped_crates is None or "ex-09-constant-time" in scoped_crates:
         _verify_ex09_token_lifetime_parity(repo_root, errors)
