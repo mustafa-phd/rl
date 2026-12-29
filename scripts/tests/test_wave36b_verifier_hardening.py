@@ -199,6 +199,47 @@ class TestWave36BScopedParityAndBypasses(unittest.TestCase):
             verify_rust_file_security_drift_guardrails(rebac_rs, bad_rebac, root, errs_rebac)
             self.assertTrue(any("RebacGraph::check_access" in e for e in errs_rebac), errs_rebac)
 
+            good_entry_rebac = (
+                "impl RebacGraph {\n"
+                "    pub fn check_access(&self, max_depth: usize) -> Result<bool, RebacError> {\n"
+                "        while let Some((cur, depth)) = queue.pop_front() {\n"
+                "            for &next_group in neighbors {\n"
+                "                match principal_depths.entry(next_group) {\n"
+                "                    Entry::Occupied(_) => continue,\n"
+                "                    Entry::Vacant(slot) => {\n"
+                "                        if depth >= effective_max_depth { continue; }\n"
+                "                        slot.insert(depth + 1);\n"
+                "                    }\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "        Ok(false)\n"
+                "    }\n"
+                "}\n"
+            )
+            rebac_rs.write_text(good_entry_rebac, encoding="utf-8")
+            errs_good_entry: list[str] = []
+            verify_rust_file_security_drift_guardrails(rebac_rs, good_entry_rebac, root, errs_good_entry)
+            self.assertFalse(any("RebacGraph::check_access" in e for e in errs_good_entry), errs_good_entry)
+
+            bad_entry_rebac = (
+                "impl RebacGraph {\n"
+                "    pub fn check_access(&self, max_depth: usize) -> Result<bool, RebacError> {\n"
+                "        while let Some((cur, depth)) = queue.pop_front() {\n"
+                "            for &next_group in neighbors {\n"
+                "                if depth >= effective_max_depth { return Err(RebacError::MaxDepthExceeded); }\n"
+                "                if let Entry::Vacant(slot) = principal_depths.entry(next_group) { slot.insert(depth + 1); }\n"
+                "            }\n"
+                "        }\n"
+                "        Ok(false)\n"
+                "    }\n"
+                "}\n"
+            )
+            rebac_rs.write_text(bad_entry_rebac, encoding="utf-8")
+            errs_bad_entry: list[str] = []
+            verify_rust_file_security_drift_guardrails(rebac_rs, bad_entry_rebac, root, errs_bad_entry)
+            self.assertTrue(any("RebacGraph::check_access" in e for e in errs_bad_entry), errs_bad_entry)
+
             demo_rs = root / "examples" / "level-06-web-security" / "examples" / "web_security_demo.rs"
             demo_rs.parent.mkdir(parents=True)
             demo_src = (

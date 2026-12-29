@@ -1,5 +1,6 @@
 //! مخطط علاقات `ReBAC` المفهرس ومحدود السعة والعمق وعدد العقد المزارة.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{
@@ -193,19 +194,21 @@ impl RebacGraph {
                 continue;
             };
             for &next_group in groups {
-                if principal_depths.contains_key(&next_group) {
-                    continue;
+                match principal_depths.entry(next_group) {
+                    Entry::Occupied(_) => continue,
+                    Entry::Vacant(slot) => {
+                        if depth >= effective_max_depth {
+                            hit_depth_limit = true;
+                            continue;
+                        }
+                        if visited_count >= self.max_visited {
+                            return Err(PolicyError::GraphNodeBudgetExceeded);
+                        }
+                        visited_count += 1;
+                        slot.insert(depth + 1);
+                        queue.push_back((next_group, depth + 1));
+                    }
                 }
-                if depth >= effective_max_depth {
-                    hit_depth_limit = true;
-                    continue;
-                }
-                if visited_count >= self.max_visited {
-                    return Err(PolicyError::GraphNodeBudgetExceeded);
-                }
-                visited_count += 1;
-                principal_depths.insert(next_group, depth + 1);
-                queue.push_back((next_group, depth + 1));
             }
         }
 
