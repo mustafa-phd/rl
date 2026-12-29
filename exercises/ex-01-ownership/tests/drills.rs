@@ -1,14 +1,11 @@
 //! حارس تدريبات المترجم للمستوى 1 (`exercises/ex-01-ownership/drills/*.rs`).
 //!
-//! - في الوضع الافتراضي (`default = ["strict-guards"]`) تُفعَّل حراسة AST الكاملة عبر
-//!   `ex_guard_kit::DrillSuite` والفحوص الذاتية القياسية [`DrillSuite::assert_contract_self_checks`]
-//!   إضافةً إلى فحوص [`ex_guard_kit::ParsedSource`] لوحدات `src/`.
-//! - في الحاويات المحدودة (1GB) يمكن تعطيل الحراسة بـ `--no-default-features` لتشغيل
-//!   الوضع الخفيف دون سحب `ex-guard-kit` أو `syn`.
+//! تُفعَّل حراسة AST الكاملة دائمًا عبر `ex_guard_kit::DrillSuite` والفحوص الذاتية القياسية
+//! [`DrillSuite::assert_contract_self_checks`] إضافةً إلى فحوص [`ex_guard_kit::ParsedSource`]
+//! لوحدات `src/`.
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "strict-guards")]
 mod src_guards;
 
 const DRILL01_DRIVER: &str = r#"
@@ -128,7 +125,6 @@ fn main() {
 }
 "#;
 
-#[cfg(feature = "strict-guards")]
 mod strict {
     use super::*;
     use ex_guard_kit::{DrillContract, DrillSuite};
@@ -478,103 +474,7 @@ mod strict {
     }
 }
 
-#[cfg(not(feature = "strict-guards"))]
-mod lightweight {
-    use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    pub fn run_all() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let drills_dir = manifest_dir.join("drills");
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let work_dir = std::env::temp_dir().join(format!(
-            "ex01_lightweight_drills_{}_{}",
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&work_dir).expect("create temp drill work dir");
-
-        let drills = [
-            ("01_move_and_borrow.rs", "ex01_drill_01", DRILL01_DRIVER),
-            ("02_split_borrow.rs", "ex01_drill_02", DRILL02_DRIVER),
-            ("03_write_lifetimes.rs", "ex01_drill_03", DRILL03_DRIVER),
-            ("04_reborrow_and_nll.rs", "ex01_drill_04", DRILL04_DRIVER),
-            ("05_variance_and_hrtb.rs", "ex01_drill_05", DRILL05_DRIVER),
-        ];
-
-        let mut failures = Vec::new();
-        for (file_name, crate_name, driver_src) in drills {
-            let drill_path = drills_dir.join(file_name);
-            let rlib_path = work_dir.join(format!("lib{crate_name}.rlib"));
-            let compile_lib = Command::new("rustc")
-                .args(["--edition", "2024", "-D", "warnings", "--crate-type", "lib"])
-                .arg("--crate-name")
-                .arg(crate_name)
-                .arg(&drill_path)
-                .arg("-o")
-                .arg(&rlib_path)
-                .output()
-                .expect("failed to invoke rustc");
-            if !compile_lib.status.success() {
-                failures.push(format!(
-                    "{file_name}: rustc failed:\n{}",
-                    String::from_utf8_lossy(&compile_lib.stderr)
-                ));
-                continue;
-            }
-
-            let driver_rs = work_dir.join(format!("{crate_name}_driver.rs"));
-            let driver_bin = work_dir.join(format!("{crate_name}_driver"));
-            fs::write(&driver_rs, driver_src).expect("write driver source");
-            let compile_driver = Command::new("rustc")
-                .args(["--edition", "2024", "-D", "warnings"])
-                .arg(&driver_rs)
-                .arg("--extern")
-                .arg(format!("{crate_name}={}", rlib_path.display()))
-                .arg("-o")
-                .arg(&driver_bin)
-                .output()
-                .expect("failed to invoke rustc for driver");
-            if !compile_driver.status.success() {
-                failures.push(format!(
-                    "{file_name}: driver compile failed:\n{}",
-                    String::from_utf8_lossy(&compile_driver.stderr)
-                ));
-                continue;
-            }
-
-            let run_driver = Command::new(&driver_bin)
-                .output()
-                .expect("failed to run drill driver");
-            if !run_driver.status.success() {
-                failures.push(format!(
-                    "{file_name}: driver execution failed:\n{}",
-                    String::from_utf8_lossy(&run_driver.stderr)
-                ));
-            }
-        }
-
-        let _ = fs::remove_dir_all(&work_dir);
-        assert!(
-            failures.is_empty(),
-            "فشلت تدريبات المترجم ({} أخطاء):\n{}",
-            failures.len(),
-            failures.join("\n---\n")
-        );
-    }
-}
-
 #[test]
 fn drills_compile_and_pass() {
-    #[cfg(feature = "strict-guards")]
     strict::run_all();
-
-    #[cfg(not(feature = "strict-guards"))]
-    lightweight::run_all();
 }

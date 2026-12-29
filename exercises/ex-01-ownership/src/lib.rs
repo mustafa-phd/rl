@@ -15,9 +15,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "strict-guards")]
-use ex_guard_kit as _;
-
 pub mod lesson_drills;
 pub mod milestone;
 pub mod redaction;

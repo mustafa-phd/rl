@@ -169,24 +169,68 @@ _LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(
 )
 
 
-def _expand_default_features(features_table: Dict[str, object]) -> Set[str]:
-    """Transitively expand `[features].default` entries into the set of active feature tokens."""
-    active: Set[str] = set()
-    default_entries = features_table.get("default")
-    if not isinstance(default_entries, list):
-        return active
-    stack = [item for item in default_entries if isinstance(item, str)]
-    while stack:
-        token = stack.pop()
-        if token in active:
-            continue
-        active.add(token)
-        nested = features_table.get(token)
-        if isinstance(nested, list):
-            for child in nested:
-                if isinstance(child, str) and child not in active:
-                    stack.append(child)
-    return active
+_STARTER_LAB_CRATE_RE = re.compile(r"^ex-\d+-")
+_CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
+_QUOTED_STR_PREFIX_RE = re.compile(r'\s*"([^"]*)"')
+_AST_GUARD_SYMBOL_RE = re.compile(
+    r"\b(?:ex_guard_kit|DrillSuite|DrillContract|ParsedSource|src_guards)\b"
+)
+
+
+def _feature_token_references_guard_kit(token: str) -> bool:
+    return (
+        token == "ex-guard-kit"
+        or token == "dep:ex-guard-kit"
+        or token.startswith("ex-guard-kit/")
+        or token.startswith("ex-guard-kit?/")
+    )
+
+
+def _extract_cfg_gated_slice(masked: str, attr_start: int) -> str:
+    """Return the masked item/statement slice immediately gated by a `#[cfg(...)]` attribute."""
+    # Advance past the `#[cfg(...)]` attribute and any stacked attributes like `#[test]`.
+    idx = attr_start
+    n = len(masked)
+    while idx < n:
+        while idx < n and masked[idx].isspace():
+            idx += 1
+        if idx < n and masked[idx] == "#":
+            bracket = masked.find("[", idx)
+            if bracket == -1:
+                break
+            depth = 0
+            j = bracket
+            while j < n:
+                if masked[j] == "[":
+                    depth += 1
+                elif masked[j] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            idx = j
+        else:
+            break
+    body_start = idx
+    # Scan forward to either a terminating `;` (for `mod foo;`, `use ...;`, or a call stmt)
+    # or the matching `}` of a braced item (`fn ... { ... }`, `mod ... { ... }`).
+    brace_depth = 0
+    seen_brace = False
+    while idx < n:
+        ch = masked[idx]
+        if ch == "{":
+            brace_depth += 1
+            seen_brace = True
+        elif ch == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+                if seen_brace and brace_depth == 0:
+                    return masked[body_start : idx + 1]
+        elif ch == ";" and not seen_brace:
+            return masked[body_start : idx + 1]
+        idx += 1
+    return masked[body_start:]
 
 
 def _check_starter_guard_default_features(
@@ -194,12 +238,11 @@ def _check_starter_guard_default_features(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Fail if any exercise crate declares optional `ex-guard-kit` but disables it in `default`."""
+    """Fail if any `ex-NN-*` starter lab puts `ex-guard-kit` in `[dependencies]` or feature-gates AST guards."""
     for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
             not snapshot_is_dir(crate_dir)
-            or not crate_dir.name.startswith("ex-")
-            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
+            or not _STARTER_LAB_CRATE_RE.match(crate_dir.name)
         ):
             continue
         manifest = crate_dir / "Cargo.toml"
@@ -213,21 +256,73 @@ def _check_starter_guard_default_features(
             continue
 
         deps = data.get("dependencies")
-        if not isinstance(deps, dict):
-            continue
-        guard_spec = deps.get("ex-guard-kit")
-        if not (isinstance(guard_spec, dict) and guard_spec.get("optional") is True):
-            continue
+        if isinstance(deps, dict) and "ex-guard-kit" in deps:
+            errors.append(
+                f"{rel}: starter-guard-defaults lint: `ex-guard-kit` must be an unconditional "
+                "`[dev-dependencies]` entry, not a runtime `[dependencies]` entry"
+            )
 
         features = data.get("features")
-        features_table = features if isinstance(features, dict) else {}
-        active_defaults = _expand_default_features(features_table)
-        if "dep:ex-guard-kit" not in active_defaults and "ex-guard-kit" not in active_defaults:
-            errors.append(
-                f"{rel}: starter-guard-defaults lint: optional `ex-guard-kit` dependency is "
-                "disabled in `[features].default`; enable the guard feature by default while "
-                "preserving `--no-default-features` support"
-            )
+        if isinstance(features, dict):
+            for feat_name, feat_vals in features.items():
+                refs_guard_kit = isinstance(feat_vals, list) and any(
+                    isinstance(tok, str) and _feature_token_references_guard_kit(tok)
+                    for tok in feat_vals
+                )
+                if refs_guard_kit or "guard" in feat_name.lower():
+                    errors.append(
+                        f"{rel}: starter-guard-defaults lint: feature-gated AST guard "
+                        f"`{feat_name}` in `[features]` is forbidden; keep `ex-guard-kit` "
+                        "unconditional in `[dev-dependencies]`"
+                    )
+
+        tests_meta = data.get("test")
+        if isinstance(tests_meta, list):
+            for entry in tests_meta:
+                if not isinstance(entry, dict):
+                    continue
+                req_feats = entry.get("required-features")
+                if not (isinstance(req_feats, list) and req_feats):
+                    continue
+                test_name = str(entry.get("name", "<unnamed>"))
+                if (
+                    "drill" in test_name.lower()
+                    or "guard" in test_name.lower()
+                    or any(
+                        isinstance(f, str) and "guard" in f.lower()
+                        for f in req_feats
+                    )
+                ):
+                    errors.append(
+                        f"{rel}: starter-guard-defaults lint: `[[test]]` target `{test_name}` "
+                        "must not gate AST/drill guards behind `required-features`"
+                    )
+
+        tests_dir = crate_dir / "tests"
+        if not snapshot_is_dir(tests_dir):
+            continue
+        for _rel_rs, rs_path in snapshot_iter_rs_entries(tests_dir, exercises_dir):
+            rel_parts = pathlib.PurePosixPath(_rel_rs).parts
+            if "target" in rel_parts or ".git" in rel_parts:
+                continue
+            try:
+                raw_text = snapshot_read_text(rs_path)
+            except OSError:
+                continue
+            masked = lex_rust2024_via_audit(raw_text).masked_code
+            for m in _CFG_FEATURE_ATTR_RE.finditer(masked):
+                # Read the feature name from raw_text immediately after `feature =` (masked blanks literals).
+                raw_m = _QUOTED_STR_PREFIX_RE.match(raw_text, m.end())
+                feat_label = raw_m.group(1) if raw_m else ""
+                gated_slice = _extract_cfg_gated_slice(masked, m.start())
+                if "guard" in feat_label.lower() or _AST_GUARD_SYMBOL_RE.search(gated_slice):
+                    rs_rel = snapshot_rel_posix(rs_path, repo_root)
+                    errors.append(
+                        f"{rs_rel}: starter-guard-defaults lint: feature-gated AST guard "
+                        f"`#[cfg(...feature = \"{feat_label}\"...)]` in `tests/` is forbidden; "
+                        "run AST and drill guards unconditionally"
+                    )
+                    break
 
 
 def _check_non_exhaustive_enum_guards(

@@ -6,7 +6,7 @@
 
 كما تشمل الحزم المشتركة بدائيات النطاق والأمان: `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`graphql-guard-primitives` و`idempotency-primitives` و`media-primitives` و`quic-varint-primitives` و`redact-primitives` و`secret-primitives` و`session-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store`.
 
-> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (6 مختبرات بـ `[dependencies]` فارغ، و`ex-01-ownership` بتبعية `ex-guard-kit` اختيارية تحت `strict-guards`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
+> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (7 مختبرات بـ `[dependencies]` فارغ بما فيها `ex-01-ownership`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
 
 ## محتوى مساحة العمل (35 حزمة)
 
