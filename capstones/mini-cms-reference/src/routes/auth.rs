@@ -11,11 +11,11 @@ use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use secret_primitives::SecretString;
-use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::CmsAppState;
 use crate::auth::{extract_session_cookie_from_headers, verify_password};
+use crate::blocking::BoundedBlockingExecutor;
 use crate::error::CmsError;
 use crate::routes::extractors::{ClientSourceIp, CsrfActor};
 use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
@@ -73,21 +73,15 @@ impl StoredHashInput {
 }
 
 async fn verify_password_offloaded(
-    semaphore: &Semaphore,
+    executor: &BoundedBlockingExecutor,
     password: Zeroizing<String>,
     stored_hash: StoredHashInput,
 ) -> Result<bool, CmsError> {
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| CmsError::Internal(Cow::Borrowed("password verification pool closed")))?;
-    tokio::task::spawn_blocking(move || verify_password(password.as_str(), stored_hash.as_str()))
-        .await
-        .map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!(
-                "password verification task failed: {err}"
-            )))
-        })?
+    executor
+        .run_blocking("password verification", move || {
+            verify_password(password.as_str(), stored_hash.as_str())
+        })
+        .await?
 }
 
 pub(super) async fn login_handler(
@@ -100,13 +94,13 @@ pub(super) async fn login_handler(
 
     let password = Zeroizing::new(std::mem::take(&mut req.password));
 
-    let user = match state.store().find_user_by_username(&req.username).await? {
+    let user = match state.store().find_user_for_login(&req.username).await? {
         Some(user) => user,
         None => {
             // Execute full Argon2id verification on the blocking pool against a static dummy
             // PHC hash so missing usernames match the computational cost of existing users.
             let _ = verify_password_offloaded(
-                state.password_verify_semaphore(),
+                state.password_verify_executor(),
                 password,
                 StoredHashInput::Static(DUMMY_PASSWORD_HASH),
             )
@@ -128,7 +122,7 @@ pub(super) async fn login_handler(
 
     let (user_id, username, role, password_hash) = user.into_login_parts();
     let stored_hash = StoredHashInput::Owned(password_hash);
-    if !verify_password_offloaded(state.password_verify_semaphore(), password, stored_hash).await? {
+    if !verify_password_offloaded(state.password_verify_executor(), password, stored_hash).await? {
         let req_id = request_id_from_headers(&headers)?;
         state
             .store()

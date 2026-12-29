@@ -1,8 +1,9 @@
 //! Content, revision, optimistic publish, and slug redirect stubs for [`CmsStore`] (Stage 1).
 
 use crate::db::CmsStore;
-use crate::db::models::{ContentKind, ContentRecord, RevisionRecord, SlugLookup};
+use crate::db::models::{ContentKind, ContentRecord, PublicPostLookup, RevisionRecord, SlugLookup};
 use crate::error::CmsError;
+use crate::templates::PostSummaryItem;
 
 impl CmsStore {
     /// Creates a new draft content item alongside its initial append-only revision.
@@ -106,5 +107,26 @@ impl CmsStore {
     ) -> Result<Vec<(ContentRecord, RevisionRecord)>, CmsError> {
         let _ = limit;
         todo!("Stage 1: list published contents with limit clamped to 1..=100")
+    }
+
+    /// Lists narrow `(slug, title)` summaries for published posts without transferring `r.body_md`.
+    pub async fn list_published_post_summaries(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<PostSummaryItem>, CmsError> {
+        let _ = limit;
+        todo!("Stage 1: select only c.slug and r.title for published posts into PostSummaryItem")
+    }
+
+    /// Resolves a public HTML post view in a single `LEFT JOIN users` query returning
+    /// `users.username` (`"unknown"` fallback when `NULL`) without ever loading `password_hash`.
+    pub async fn lookup_public_post_view_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<PublicPostLookup, CmsError> {
+        let _ = slug;
+        todo!(
+            "Stage 1: resolve published post + author username in one LEFT JOIN users query or 301 redirect"
+        )
     }
 }

@@ -6,18 +6,39 @@ import pathlib
 import re
 from typing import Dict, List, Set
 
-from verifier.rust_audit import strip_line_comments
+from verifier.rust_audit import (
+    extract_fn_body_spans,
+    mask_rust_literals,
+    strip_cfg_test_via_audit,
+    strip_line_comments,
+)
 from verifier.snapshot import (
     TOMLDecodeError,
     load_manifest,
     snapshot_is_dir,
     snapshot_is_file,
+    snapshot_iter_rs_files,
     snapshot_read_text,
+    snapshot_rel_posix,
 )
 
 _PUB_USE_STMT_RE = re.compile(r"\bpub\s+use\s+([^;]+);")
 _REQUIRED_ROUTE_REEXPORTS: frozenset[str] = frozenset({"UNKNOWN_LOGIN_ACTOR_ID"})
 _SHARED_TESTS_PREFIX = "../mini-cms-tests/"
+_BORROWED_SEMAPHORE_ACQUIRE_RE = re.compile(r"\.\s*acquire\s*\(\s*\)\s*\.\s*await\b")
+_SPAWN_BLOCKING_CALL_RE = re.compile(r"\bspawn_blocking\s*\(")
+_SQL_PASSWORD_HASH_RE = re.compile(
+    r"(?:SELECT|INSERT\s+INTO|UPDATE)\b[^;]*?\bpassword_hash\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_ALLOWED_PASSWORD_HASH_SQL_FNS: frozenset[str] = frozenset(
+    {"insert_user", "find_user_for_login"}
+)
+_FORBIDDEN_PUBLIC_HTML_POST_CALLS: tuple[str, ...] = (
+    "find_user_by_id",
+    "find_user_identity_by_id",
+    "lookup_public_by_slug",
+)
 
 
 def _expand_pub_use_symbols(rust_source: str) -> Set[str]:
@@ -193,3 +214,97 @@ def verify_mini_cms_starter_parity(
             "capstones/mini-cms/src/security.rs: mini-cms-starter-parity lint: "
             "stale `KeyedTtlStore` reference; use `ttl_store::TtlStore` to match `capstones/mini-cms-reference`"
         )
+
+    verify_borrowed_semaphore_spawn_blocking_guard(repo_root, errors)
+    verify_minicms_projection_and_credential_guards(repo_root, errors)
+
+
+def _is_test_only_rs_path(rel_posix: str) -> bool:
+    """Return True for standalone integration/unit test files outside production crate sources."""
+    parts = rel_posix.split("/")
+    if "tests" in parts or "mini-cms-tests" in parts:
+        return True
+    filename = parts[-1]
+    return filename.endswith("_tests.rs") or filename == "tests.rs"
+
+
+def verify_borrowed_semaphore_spawn_blocking_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag borrowed `.acquire().await` paired with `spawn_blocking` in the same function."""
+    for tree_name in ("capstones", "examples"):
+        tree_root = repo_root / tree_name
+        if not snapshot_is_dir(tree_root):
+            continue
+        for rs_path in snapshot_iter_rs_files(tree_root):
+            rel_posix = snapshot_rel_posix(rs_path, repo_root)
+            if _is_test_only_rs_path(rel_posix):
+                continue
+            source = snapshot_read_text(rs_path)
+            if "spawn_blocking" not in source or "acquire(" not in source:
+                continue
+            stripped = strip_cfg_test_via_audit(source)
+            masked = strip_line_comments(mask_rust_literals(stripped))
+            for fn_name, start, end in extract_fn_body_spans(masked):
+                body = masked[start:end]
+                if _BORROWED_SEMAPHORE_ACQUIRE_RE.search(body) and _SPAWN_BLOCKING_CALL_RE.search(
+                    body
+                ):
+                    errors.append(
+                        f"{rel_posix}: borrowed-permit-spawn-blocking lint: "
+                        f"function `{fn_name}` acquires a borrowed semaphore permit "
+                        "(`.acquire().await`) in the same function as `spawn_blocking`; "
+                        "use `acquire_owned().await` and move `OwnedSemaphorePermit` into the closure"
+                    )
+
+
+def verify_minicms_projection_and_credential_guards(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Mini-CMS credential least-privilege SQL scope and narrow public HTML projections."""
+    ref_src = repo_root / "capstones" / "mini-cms-reference" / "src"
+    if not snapshot_is_dir(ref_src):
+        return
+
+    for rs_path in snapshot_iter_rs_files(ref_src):
+        rel_posix = snapshot_rel_posix(rs_path, repo_root)
+        if _is_test_only_rs_path(rel_posix):
+            continue
+        source = snapshot_read_text(rs_path)
+        if "password_hash" not in source:
+            continue
+        stripped = strip_line_comments(strip_cfg_test_via_audit(source))
+        for fn_name, start, end in extract_fn_body_spans(stripped):
+            body = stripped[start:end]
+            if _SQL_PASSWORD_HASH_RE.search(body) and fn_name not in _ALLOWED_PASSWORD_HASH_SQL_FNS:
+                errors.append(
+                    f"{rel_posix}: minicms-password-hash-projection lint: "
+                    f"function `{fn_name}` references `password_hash` in a SQL query; "
+                    "restrict `password_hash` SQL access strictly to `find_user_for_login` and `insert_user`"
+                )
+
+    public_rs = ref_src / "routes" / "public.rs"
+    if not snapshot_is_file(public_rs):
+        return
+    public_source = snapshot_read_text(public_rs)
+    public_stripped = strip_line_comments(
+        mask_rust_literals(strip_cfg_test_via_audit(public_source))
+    )
+    for fn_name, start, end in extract_fn_body_spans(public_stripped):
+        body = public_stripped[start:end]
+        if fn_name == "list_public_posts_html" and "list_published_contents" in body:
+            errors.append(
+                "capstones/mini-cms-reference/src/routes/public.rs: minicms-narrow-projection lint: "
+                "`list_public_posts_html` must not call `list_published_contents` (which transfers `body_md`); "
+                "use `list_published_post_summaries`"
+            )
+        if fn_name == "get_public_post_html":
+            for forbidden in _FORBIDDEN_PUBLIC_HTML_POST_CALLS:
+                if forbidden in body:
+                    errors.append(
+                        "capstones/mini-cms-reference/src/routes/public.rs: minicms-narrow-projection lint: "
+                        f"`get_public_post_html` must not call `{forbidden}`; "
+                        "use single-query `lookup_public_post_view_by_slug`"
+                    )

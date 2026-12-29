@@ -10,7 +10,8 @@
 //! - `serve_media_asset` enforces per-client rate limits (`429`) and `MediaPolicy::max_bytes()`
 //!   (`413`) without buffering oversized files past `max_bytes + 1`.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use axum::Router;
@@ -19,6 +20,7 @@ use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use mini_cms::auth::{Role, hash_password};
+use mini_cms::blocking::BoundedBlockingExecutor;
 use mini_cms::db::CmsStore;
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
@@ -41,6 +43,9 @@ mod login_audit_hardening;
 
 #[path = "stage_05_hardening/public_media_rate_limit.rs"]
 mod public_media_rate_limit;
+
+#[path = "stage_05_hardening/projections_and_credentials.rs"]
+mod projections_and_credentials;
 
 const TEST_PW: &str = "Strong-Passphrase-2026!";
 
@@ -414,6 +419,73 @@ async fn login_argon2id_offload_does_not_starve_healthz_on_current_thread_runtim
     for task in login_tasks {
         assert_eq!(task.await.unwrap(), StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_blocking_executor_retains_permit_after_outer_future_cancellation() {
+    let executor = BoundedBlockingExecutor::new(1);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_barrier = Arc::new(Barrier::new(2));
+    let finished = Arc::new(AtomicBool::new(false));
+
+    let exec_for_task = executor.clone();
+    let barrier_for_worker = Arc::clone(&release_barrier);
+    let finished_for_worker = Arc::clone(&finished);
+    let outer_task = tokio::spawn(async move {
+        exec_for_task
+            .run_blocking("cancellation-retention", move || {
+                let _ = started_tx.send(());
+                barrier_for_worker.wait();
+                finished_for_worker.store(true, Ordering::Release);
+                42u32
+            })
+            .await
+    });
+
+    started_rx.await.unwrap();
+    assert_eq!(executor.available_permits(), 0);
+
+    // Dropping/cancelling the outer future must NOT release the permit while the blocking
+    // closure is still running on Tokio's blocking thread pool.
+    outer_task.abort();
+    assert!(outer_task.await.unwrap_err().is_cancelled());
+    assert!(!finished.load(Ordering::Acquire));
+    assert_eq!(
+        executor.available_permits(),
+        0,
+        "cancelling the outer future must keep the OwnedSemaphorePermit held until the blocking closure exits"
+    );
+
+    // A second blocking request must wait rather than bypassing the concurrency cap of 1.
+    let second_probe = tokio::time::timeout(
+        Duration::from_millis(40),
+        executor.run_blocking("second-probe", || 7u32),
+    )
+    .await;
+    assert!(
+        second_probe.is_err(),
+        "second blocking task must remain queued while the cancelled task's blocking closure still runs"
+    );
+
+    // Release the blocking closure and confirm the permit returns cleanly once it finishes.
+    tokio::task::spawn_blocking(move || release_barrier.wait())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while executor.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("permit must be released after blocking closure completes");
+    assert!(finished.load(Ordering::Acquire));
+    assert_eq!(
+        executor
+            .run_blocking("after-release", || 99u32)
+            .await
+            .unwrap(),
+        99
+    );
 }
 
 #[tokio::test]

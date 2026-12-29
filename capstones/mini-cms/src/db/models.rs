@@ -208,26 +208,77 @@ pub enum SlugLookup {
     NotFound,
 }
 
-/// Persisted user account row with redacted `Debug` output and [`SecretString`] password hash.
-pub struct UserRecord {
+/// Narrow read projection for a published public HTML post view, populated in a single
+/// `LEFT JOIN users` query without loading `users.password_hash`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicPostView {
+    pub(crate) content_id: String,
+    pub(crate) slug: Slug,
+    pub(crate) version: i64,
+    pub(crate) title: String,
+    pub(crate) body_md: String,
+    pub(crate) author_username: String,
+}
+
+impl PublicPostView {
+    pub fn content_id(&self) -> &str {
+        &self.content_id
+    }
+
+    pub fn slug(&self) -> &str {
+        self.slug.as_str()
+    }
+
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn body_md(&self) -> &str {
+        &self.body_md
+    }
+
+    pub fn author_username(&self) -> &str {
+        &self.author_username
+    }
+
+    /// Formats a strong HTTP `ETag` derived from content identity and version.
+    pub fn etag(&self) -> String {
+        format!("\"cms-{}-v{}\"", self.content_id, self.version)
+    }
+}
+
+/// Result of looking up a public HTML post view by slug in a single joined query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicPostLookup {
+    /// Active published post view with joined author username (`"unknown"` fallback on `NULL`).
+    Published(Box<PublicPostView>),
+    /// Old slug that permanently redirects (`301`) to a new slug.
+    Redirect { new_slug: String },
+    /// Not found or not yet published (drafts never leak on public lookups).
+    NotFound,
+}
+
+/// Non-secret user identity projection (`id`, `username`, `role`, `created_at`)
+/// used for authenticated session extraction and display without ever selecting `password_hash`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserIdentity {
     pub(crate) id: String,
     pub(crate) username: String,
-    pub(crate) password_hash: SecretString,
     pub(crate) role: String,
     pub(crate) created_at: i64,
 }
 
-impl UserRecord {
+impl UserIdentity {
     pub fn id(&self) -> &str {
         &self.id
     }
 
     pub fn username(&self) -> &str {
         &self.username
-    }
-
-    pub fn password_hash(&self) -> &str {
-        self.password_hash.as_str()
     }
 
     pub fn role(&self) -> &str {
@@ -237,21 +288,60 @@ impl UserRecord {
     pub const fn created_at(&self) -> i64 {
         self.created_at
     }
+}
 
-    /// Consumes the user record into `(id, username, role, password_hash)` without cloning.
+/// Credential-bearing user record restricted strictly to login password verification
+/// and user creation, wrapping [`UserIdentity`] and a [`SecretString`] password hash
+/// with redacted `Debug` output.
+pub struct UserAuthRecord {
+    pub(crate) identity: UserIdentity,
+    pub(crate) password_hash: SecretString,
+}
+
+impl UserAuthRecord {
+    pub fn identity(&self) -> &UserIdentity {
+        &self.identity
+    }
+
+    pub fn id(&self) -> &str {
+        self.identity.id()
+    }
+
+    pub fn username(&self) -> &str {
+        self.identity.username()
+    }
+
+    pub fn password_hash(&self) -> &str {
+        self.password_hash.as_str()
+    }
+
+    pub fn role(&self) -> &str {
+        self.identity.role()
+    }
+
+    pub const fn created_at(&self) -> i64 {
+        self.identity.created_at()
+    }
+
+    /// Consumes the auth record into `(id, username, role, password_hash)` without cloning.
     pub(crate) fn into_login_parts(self) -> (String, String, String, SecretString) {
-        (self.id, self.username, self.role, self.password_hash)
+        (
+            self.identity.id,
+            self.identity.username,
+            self.identity.role,
+            self.password_hash,
+        )
     }
 }
 
-impl fmt::Debug for UserRecord {
+impl fmt::Debug for UserAuthRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UserRecord")
-            .field("id", &self.id)
-            .field("username", &self.username)
+        f.debug_struct("UserAuthRecord")
+            .field("id", &self.identity.id)
+            .field("username", &self.identity.username)
             .field("password_hash", &"[REDACTED]")
-            .field("role", &self.role)
-            .field("created_at", &self.created_at)
+            .field("role", &self.identity.role)
+            .field("created_at", &self.identity.created_at)
             .finish()
     }
 }
