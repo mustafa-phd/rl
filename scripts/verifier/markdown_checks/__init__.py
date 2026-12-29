@@ -69,6 +69,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.level09_wave37_guards': (
         'verify_level09_wave37_parity_and_glosses',
     ),
+    '.stale_ttl_store_paths': (
+        'verify_stale_ttl_store_paths',
+    ),
     '.lesson_readme_backlink': (
         'DEFAULT_CROSS_LEVEL_DUP_MIN_LINES', 'DEFAULT_CROSS_LEVEL_DUP_SIMILARITY',
         '_LESSON_INLINE_UNCODED_MARKER_RE', '_POSITIVE_BLOCK_TOKEN_RE',

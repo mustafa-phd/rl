@@ -646,16 +646,17 @@ assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
 #[test]
 fn webhook_verifier_enforces_internal_hmac_and_replay() {
-    let v = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
+    let verifier = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
     let body = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
-    let sig = v.sign(1_000, "n1", body).unwrap();
-    assert!(v.verify(1_050, 1_000, "n1", body, &sig).is_ok());
-    assert_eq!(v.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::ReplayedNonce));
-    assert_eq!(v.verify(1_050, 1_000, "n2", body, "bad"), Err(WebhookError::MalformedSignature));
-    assert_eq!(v.verify(2_000, 1_000, "n3", body, &sig), Err(WebhookError::StaleTimestamp));
-    let fresh = v.sign(2_000, "n4", body).unwrap();
-    assert!(v.verify(2_000, 2_000, "n4", body, &fresh).is_ok());
-    assert_eq!(v.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::StaleTimestamp));
+    let sig = verifier.sign(1_000, "n1", body).unwrap();
+    assert!(verifier.verify(1_050, 1_000, "n1", body, &sig).is_ok());
+    assert_eq!(verifier.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::ReplayedNonce));
+    let bad_sig = verifier.verify(1_050, 1_000, "n2", body, "bad");
+    assert_eq!(bad_sig, Err(WebhookError::MalformedSignature));
+    assert_eq!(verifier.verify(2_000, 1_000, "n3", body, &sig), Err(WebhookError::StaleTimestamp));
+    let fresh = verifier.sign(2_000, "n4", body).unwrap();
+    assert!(verifier.verify(2_000, 2_000, "n4", body, &fresh).is_ok());
+    assert_eq!(verifier.verify(1_050, 1_000, "n1", body, &sig), Err(WebhookError::StaleTimestamp));
 }
 ```
 
@@ -687,7 +688,7 @@ fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
 
 - **الواجهة والسياسة والمكدّس:** يصدّر [`lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`is_blocked_introspection_field`)، وتحدّد [`policy.rs`](../examples/graphql-guard-primitives/src/policy.rs) سقوف `GraphQlGuardPolicy`، وتمنع [`stack.rs`](../examples/graphql-guard-primitives/src/stack.rs) (`HybridStack`) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) فيضان المكدس ودورات المقاطع.
 - **تحليل المستند (`document/`):** تنسّق [`document/mod.rs`](../examples/graphql-guard-primitives/src/document/mod.rs) (`validate_graphql_document`) التقطيع في [`document/lexer.rs`](../examples/graphql-guard-primitives/src/document/lexer.rs) والتحليل في [`document/parser.rs`](../examples/graphql-guard-primitives/src/document/parser.rs) و[`document/parser_args.rs`](../examples/graphql-guard-primitives/src/document/parser_args.rs).
-- **الساحة والشجرة والتفويض:** تخزّن [`document/arena.rs`](../examples/graphql-guard-primitives/src/document/arena.rs) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) العقد وتقيّمها [`document/eval.rs`](../examples/graphql-guard-primitives/src/document/eval.rs) (`evaluate_document`)، بينما تُصدر [`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) سياق `ActorContext` عبر `ttl_store::AuthIssuer::try_new()`.
+- **الساحة والشجرة والتفويض:** تخزّن [`document/arena.rs`](../examples/graphql-guard-primitives/src/document/arena.rs) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) العقد وتقيّمها [`document/eval.rs`](../examples/graphql-guard-primitives/src/document/eval.rs) (`evaluate_document`)، بينما تُصدر [`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) سياق `ActorContext` عبر `graphql_guard_primitives::authz::AuthIssuer::try_new()`.
 
 ---
 
