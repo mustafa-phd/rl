@@ -334,6 +334,43 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             self.assertTrue(any("01_bin.rs" in e and "drill-stub-rejection lint" in e for e in errors_bad))
             self.assertTrue(any("02_nostd.rs" in e and "drill-stub-rejection lint" in e for e in errors_bad))
 
+    def test_verify_drill_stub_rejection_links_sibling_examples_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-05-sample"
+            (crate_dir / "drills").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text('[workspace]\nmembers = ["ex-05-sample"]\n', encoding="utf-8")
+            (crate_dir / "Cargo.toml").write_text('[package]\nname = "ex-05-sample"\n', encoding="utf-8")
+            (crate_dir / "drills" / "01_bin.rs").write_text("fn main() { panic!(); }\n", encoding="utf-8")
+            examples_dir = root / "examples" / "rl-alloc-counter"
+            examples_dir.mkdir(parents=True)
+            (examples_dir / "Cargo.toml").write_text('[package]\nname = "rl-alloc-counter"\n', encoding="utf-8")
+
+            observed_examples: list[tuple[bool, pathlib.Path, bool]] = []
+
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if "--no-run" in cmd:
+                    manifest = pathlib.Path(cmd[cmd.index("--manifest-path") + 1])
+                    tmp_examples = manifest.parent.parent / "examples"
+                    observed_examples.append((
+                        tmp_examples.is_symlink(),
+                        tmp_examples.resolve(),
+                        (tmp_examples / "rl-alloc-counter" / "Cargo.toml").is_file(),
+                    ))
+                    return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, returncode=101, stdout="[01_bin.rs] failed\n", stderr="")
+
+            errors: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run):
+                verify_course.verify_drill_stub_rejection(root, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(observed_examples), 1)
+            is_symlink, resolved_target, has_dep_manifest = observed_examples[0]
+            self.assertTrue(is_symlink)
+            self.assertEqual(resolved_target, (root / "examples").resolve())
+            self.assertTrue(has_dep_manifest)
+
     def test_verify_drill_stub_rejection_detects_single_unguarded_sibling_drill(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

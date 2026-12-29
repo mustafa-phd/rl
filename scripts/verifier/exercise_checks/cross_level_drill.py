@@ -26,7 +26,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import NONEMPTY_BACKTICK_SPAN_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
 from .extract_challenge_requested import (
@@ -232,6 +232,17 @@ def verify_drill_stub_rejection_for_crates(
             tmp_exercises,
             ignore=shutil.ignore_patterns("target"),
         )
+        examples_dir = repo_root / "examples"
+        if snapshot_is_dir(examples_dir):
+            tmp_examples = tmp_root / "examples"
+            try:
+                tmp_examples.symlink_to(snapshot_resolve(examples_dir), target_is_directory=True)
+            except OSError:
+                shutil.copytree(
+                    examples_dir,
+                    tmp_examples,
+                    ignore=shutil.ignore_patterns("target"),
+                )
         shared_target_dir = tmp_root / "target"
         tmp_manifest = tmp_exercises / "Cargo.toml"
         has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
