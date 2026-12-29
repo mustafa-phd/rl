@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::time::{Duration, UNIX_EPOCH};
 
+use rl_test_utils::assert_send_sync;
 use ttl_store::{
     AtomicMonotonicWatermark, Clock, ClockError, FailingClock, FixedClock, FutureDeadline,
     MonotonicWatermark, SystemClock, current_unix_secs, system_time_to_unix_secs,
@@ -121,7 +122,6 @@ fn monotonic_watermark_checked_deadlines_fail_closed_on_overflow() {
 
 #[test]
 fn atomic_monotonic_watermark_advances_through_shared_ref_and_fails_closed_on_overflow() {
-    fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<AtomicMonotonicWatermark>();
 
     let wm = AtomicMonotonicWatermark::new();

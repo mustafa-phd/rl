@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import List, Tuple
 
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
@@ -37,17 +36,17 @@ _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
 )
 
 _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
+    ("examples/session-primitives/src/registry.rs", "BlindedSessionRegistry", "MonotonicKeyedTtlStore"),
+    ("examples/ttl-store/src/keyed/store.rs", "MonotonicKeyedTtlStore", "AtomicMonotonicWatermark"),
     ("examples/level-20-network-edge/src/transport/quic.rs", "QuicConnection", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs", "EdgeCache", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/zero_trust_security.rs", "StatefulFirewall", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/ip_link.rs", "NeighborCache", "MonotonicWatermark"),
 )
 
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
-
 
 def _strip_line_comments(text: str) -> str:
-    return _LINE_COMMENT_RE.sub("", text)
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
 
 
 def _extract_brace_block(text: str, marker: str) -> str | None:
@@ -150,11 +149,12 @@ def verify_monotonic_replay_watermark_guard(
     clock_path = repo_root / _TTL_STORE_CLOCK_REL
     if snapshot_is_file(clock_path):
         clock_text = snapshot_read_text(clock_path)
-        if "pub struct MonotonicWatermark" not in clock_text:
-            errors.append(
-                f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
-                "`ttl-store` must define `pub struct MonotonicWatermark`"
-            )
+        for struct_name in ("MonotonicWatermark", "AtomicMonotonicWatermark"):
+            if f"pub struct {struct_name}" not in clock_text:
+                errors.append(
+                    f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
+                    f"`ttl-store` must define `pub struct {struct_name}`"
+                )
 
     replay_path = repo_root / _TTL_STORE_REPLAY_REL
     if snapshot_is_file(replay_path):
@@ -171,7 +171,7 @@ def verify_monotonic_replay_watermark_guard(
     lib_path = repo_root / _TTL_STORE_LIB_REL
     if snapshot_is_file(lib_path):
         lib_text = snapshot_read_text(lib_path)
-        for symbol in ("MonotonicWatermark", "MonotonicReplayStore"):
+        for symbol in ("MonotonicWatermark", "AtomicMonotonicWatermark", "MonotonicReplayStore"):
             if symbol not in lib_text:
                 errors.append(
                     f"{_TTL_STORE_LIB_REL}:1: monotonic-replay-guard lint: "

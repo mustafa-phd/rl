@@ -71,9 +71,9 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 46 اختبارًا: 39 قياسيًا و`Tokio` + 7 `loom`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 49 اختبارًا: 42 قياسيًا و`Tokio` + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **46 اختبارًا** (بمجموع 37 اختبار وحدة تشمل **4 اختبارات `#[tokio::test]`** + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 1 اختبار لميزانية التخصيص في [`tests/allocation_budgets.rs`](../exercises/ex-04-atomics/tests/allocation_budgets.rs) + 7 اختبارات `loom`)؛ وفُصلت وحداتها حسب نموذج التزامن حتى تختبر الذرّيات الخالية من الأقفال والدوام و`Tokio` و`Raft` كلًا على حدة:
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **49 اختبارًا** (بمجموع 40 اختبار وحدة تشمل **4 اختبارات `#[tokio::test]`** + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 1 اختبار لميزانية التخصيص في [`tests/allocation_budgets.rs`](../exercises/ex-04-atomics/tests/allocation_budgets.rs) + 7 اختبارات `loom`)؛ وفُصلت وحداتها حسب نموذج التزامن حتى تختبر الذرّيات الخالية من الأقفال والدوام و`Tokio` و`Raft` كلًا على حدة:
   - **الخيوط النطاقية والطابور الخالي من الأقفال:** تجمع [`src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) الذريات و`OnceSignal` و`Future`/`Pin`، بينما تفصل [`src/lock_free.rs`](../exercises/ex-04-atomics/src/lock_free.rs) (`LockFreeRingQueue`) الطابور الحلقي `MPMC` لتدقيق ترتيبات ذاكرته عبر `loom`.
   - **أنماط `Tokio` والطابور الدائم (4 `#[tokio::test]`):** تفصل [`src/tokio_patterns.rs`](../exercises/ex-04-atomics/src/tokio_patterns.rs) تدريبات التزامن غير المتزامن، وتفصل [`src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) (`FencedLeaseTracker`، `encode_wal_frame`، `replay_wal_and_truncate`، `drain_bounded_jobs`) سجل `WAL` وعقود الإيجار المسوَّرة.
   - **الإجماع ومشروع المرحلة:** تفصل [`src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs) عقدة `RaftNode<S>` و`SimCluster` (30 بذرة) قبل تحدي [`src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
@@ -99,7 +99,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 46 في `ex-04-atomics` (39 قياسيًا تشمل اختبارات `#[tokio::test]` الأربعة في `tokio_patterns::*` و `durable_queue::*` و `drills_compile_and_pass` و `tests/allocation_budgets.rs` و `raft::tests::*` و `milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 49 في `ex-04-atomics` (42 قياسيًا تشمل اختبارات `#[tokio::test]` الأربعة في `tokio_patterns::*` و `durable_queue::*` و `drills_compile_and_pass` و `tests/allocation_budgets.rs` و `raft::tests::*` و `milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
