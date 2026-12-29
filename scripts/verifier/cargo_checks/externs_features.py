@@ -29,15 +29,16 @@ def resolve_harness_features_for_levels(
 ) -> Optional[Tuple[str, ...]]:
     """Map `--only-level` prefixes to sorted `rl-snippet-externs` Cargo feature names.
 
-    Returns `None` when `only_levels` is empty or contains no levels that map to
-    dedicated `rl-snippet-externs` features, causing Cargo to fall back to the
-    default `all-levels` feature set.
+    Returns `None` when `only_levels` is `None` or empty (unscoped runs), causing Cargo
+    to use the default `all-levels` feature set. Returns `()` when `only_levels` is
+    non-empty and matches zero entries in `RL_SNIPPET_EXTERNS_LEVEL_FEATURES`, causing
+    Cargo to build with `--no-default-features` and no extra `--features`.
     """
     if not only_levels:
         return None
     normalized = normalize_level_prefixes(only_levels)
     matched = sorted(lv for lv in normalized if lv in RL_SNIPPET_EXTERNS_LEVEL_FEATURES)
-    return tuple(matched) if matched else None
+    return tuple(matched)
 
 
 def collect_ws_dep_versions(manifest: pathlib.Path) -> Dict[str, Tuple[int, ...]]:

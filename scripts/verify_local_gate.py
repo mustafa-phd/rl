@@ -158,8 +158,16 @@ def _build_cargo_steps() -> list[GateStep]:
             cmd=("cargo", "check", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--workspace"),
         ),
         GateStep(
+            name="cargo-rl-snippet-externs-check-no-default",
+            cmd=("cargo", "check", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--no-default-features"),
+        ),
+        GateStep(
             name="cargo-rl-snippet-externs-clippy",
             cmd=("cargo", "clippy", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-rl-snippet-externs-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--workspace"),
         ),
     ]
 

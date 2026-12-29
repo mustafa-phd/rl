@@ -219,10 +219,16 @@ def _verify_externs_workspace_parity(
     cargo_commands: List[Tuple[Dict[str, str], List[str]]],
     errors: List[str],
 ) -> None:
-    """Require `tools/rl-snippet-externs/Cargo.toml` check/clippy/fmt steps to cover all workspace members."""
+    """Require `tools/rl-snippet-externs/Cargo.toml` fmt/check/clippy/test steps to exist and cover all workspace members."""
     manifest_rel = "tools/rl-snippet-externs/Cargo.toml"
     if not snapshot_is_file(repo_root / manifest_rel):
         return
+    has_fmt_all = False
+    has_check_workspace = False
+    has_check_no_default = False
+    has_clippy_workspace = False
+    has_test_workspace = False
+
     for _, cargo_args in cargo_commands:
         subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
         if len(cargo_args) <= subcmd_idx:
@@ -231,15 +237,47 @@ def _verify_externs_workspace_parity(
         sub_args = cargo_args[subcmd_idx + 1 :]
         if not _cargo_args_has_option_value(sub_args, ("--manifest-path",), manifest_rel):
             continue
-        if subcmd in ("check", "clippy") and "--workspace" not in sub_args:
+        if subcmd == "check":
+            if "--workspace" in sub_args:
+                has_check_workspace = True
+            if "--no-default-features" in sub_args:
+                has_check_no_default = True
+            if "--workspace" not in sub_args and "--no-default-features" not in sub_args:
+                errors.append(
+                    f"{source_rel}: ci-parity lint: `cargo check --manifest-path {manifest_rel}` "
+                    "must pass `--workspace` so every externs workspace member is checked"
+                )
+        elif subcmd in ("clippy", "test"):
+            if "--workspace" in sub_args:
+                if subcmd == "clippy":
+                    has_clippy_workspace = True
+                else:
+                    has_test_workspace = True
+            else:
+                errors.append(
+                    f"{source_rel}: ci-parity lint: `cargo {subcmd} --manifest-path {manifest_rel}` "
+                    "must pass `--workspace` so every externs workspace member is checked"
+                )
+        elif subcmd == "fmt":
+            if "--all" in sub_args:
+                has_fmt_all = True
+            else:
+                errors.append(
+                    f"{source_rel}: ci-parity lint: `cargo fmt --manifest-path {manifest_rel}` "
+                    "must pass `--all` so every externs workspace member is checked"
+                )
+
+    required_steps = (
+        (has_fmt_all, f"`cargo fmt --manifest-path {manifest_rel} --all -- --check`"),
+        (has_check_workspace, f"`cargo check --locked --manifest-path {manifest_rel} --workspace`"),
+        (has_check_no_default, f"`cargo check --locked --manifest-path {manifest_rel} --no-default-features`"),
+        (has_clippy_workspace, f"`cargo clippy --locked --manifest-path {manifest_rel} --workspace --all-targets -- -D warnings`"),
+        (has_test_workspace, f"`cargo test --locked --manifest-path {manifest_rel} --workspace`"),
+    )
+    for present, expected_cmd in required_steps:
+        if not present:
             errors.append(
-                f"{source_rel}: ci-parity lint: `cargo {subcmd} --manifest-path {manifest_rel}` "
-                "must pass `--workspace` so every externs workspace member is checked"
-            )
-        elif subcmd == "fmt" and "--all" not in sub_args:
-            errors.append(
-                f"{source_rel}: ci-parity lint: `cargo fmt --manifest-path {manifest_rel}` "
-                "must pass `--all` so every externs workspace member is checked"
+                f"{source_rel}: ci-parity lint: missing required externs workspace step {expected_cmd}"
             )
 
 
