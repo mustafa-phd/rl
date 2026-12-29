@@ -43,41 +43,53 @@ pub fn audit_unbounded_unsafe_lifetimes(parsed: &ParsedSource) -> Vec<UnboundedL
         &mut |item, _ctx| match item {
             Item::Fn(ItemFn { vis, sig, .. }) => {
                 if matches!(vis, Visibility::Public(_)) && sig.unsafety.is_some() {
-                    let name = sig.ident.to_string();
-                    check_unsafe_fn_sig(&name, sig, None, None, &mut findings);
+                    crate::shared::with_raw_ident(&sig.ident, |name| {
+                        check_unsafe_fn_sig(name, sig, None, None, &mut findings);
+                    });
                 }
             }
             Item::Impl(imp) => {
                 let is_trait_impl = imp.trait_.is_some();
                 let type_name =
-                    crate::shared::last_type_ident(&imp.self_ty).map(ToString::to_string);
+                    crate::shared::last_type_ident(&imp.self_ty).map(crate::shared::ident_to_owned);
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
                         && (is_trait_impl || matches!(m.vis, Visibility::Public(_)))
                         && m.sig.unsafety.is_some()
                     {
-                        let name = match &type_name {
-                            Some(ty) => format!("{ty}::{}", m.sig.ident),
-                            None => m.sig.ident.to_string(),
-                        };
-                        check_unsafe_fn_sig(
-                            &name,
-                            &m.sig,
-                            Some(&imp.generics),
-                            Some(&imp.self_ty),
-                            &mut findings,
-                        );
+                        match &type_name {
+                            Some(ty) => {
+                                let name = format!("{ty}::{}", m.sig.ident);
+                                check_unsafe_fn_sig(
+                                    &name,
+                                    &m.sig,
+                                    Some(&imp.generics),
+                                    Some(&imp.self_ty),
+                                    &mut findings,
+                                );
+                            }
+                            None => {
+                                crate::shared::with_raw_ident(&m.sig.ident, |name| {
+                                    check_unsafe_fn_sig(
+                                        name,
+                                        &m.sig,
+                                        Some(&imp.generics),
+                                        Some(&imp.self_ty),
+                                        &mut findings,
+                                    );
+                                });
+                            }
+                        }
                     }
                 }
             }
             Item::Trait(tr) => {
-                let trait_name = tr.ident.to_string();
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti
                         && m.default.is_some()
                         && m.sig.unsafety.is_some()
                     {
-                        let name = format!("{trait_name}::{}", m.sig.ident);
+                        let name = format!("{}::{}", tr.ident, m.sig.ident);
                         check_unsafe_fn_sig(&name, &m.sig, Some(&tr.generics), None, &mut findings);
                     }
                 }

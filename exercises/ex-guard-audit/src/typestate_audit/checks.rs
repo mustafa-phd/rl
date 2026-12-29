@@ -18,7 +18,7 @@ pub(super) fn simple_type_ident(ty: &Type) -> Option<String> {
         Type::Path(tp) if tp.qself.is_none() && tp.path.segments.len() == 1 => {
             let seg = tp.path.segments.first()?;
             if matches!(seg.arguments, PathArguments::None) {
-                Some(seg.ident.to_string())
+                Some(ex_ast_core::shared::ident_to_owned(&seg.ident))
             } else {
                 None
             }
@@ -80,7 +80,7 @@ pub(super) fn collect_zst_structs(parsed: &ParsedSource) -> HashSet<String> {
                 }
             };
             if is_zst {
-                out.insert(st.ident.to_string());
+                out.insert(ex_ast_core::shared::ident_to_owned(&st.ident));
             }
         }
     });
@@ -126,8 +126,8 @@ pub(super) fn impl_has_concrete_arg_for(
         .params
         .iter()
         .filter_map(|p| match p {
-            GenericParam::Type(t) => Some(t.ident.to_string()),
-            GenericParam::Const(c) => Some(c.ident.to_string()),
+            GenericParam::Type(t) => Some(ex_ast_core::shared::ident_to_owned(&t.ident)),
+            GenericParam::Const(c) => Some(ex_ast_core::shared::ident_to_owned(&c.ident)),
             GenericParam::Lifetime(_) => None,
         })
         .collect();
@@ -182,7 +182,10 @@ pub(super) fn collect_sealed_use_imports(
         }
         UseTree::Name(n) => {
             if let Some(mk) = parent_mod {
-                out.push(SealedUseImport::Named(mk, n.ident.to_string()));
+                out.push(SealedUseImport::Named(
+                    mk,
+                    ex_ast_core::shared::ident_to_owned(&n.ident),
+                ));
             }
         }
         UseTree::Rename(r) => {
@@ -191,8 +194,8 @@ pub(super) fn collect_sealed_use_imports(
             {
                 out.push(SealedUseImport::Renamed(
                     mk,
-                    r.ident.to_string(),
-                    r.rename.to_string(),
+                    ex_ast_core::shared::ident_to_owned(&r.ident),
+                    ex_ast_core::shared::ident_to_owned(&r.rename),
                 ));
             }
         }
@@ -259,7 +262,7 @@ pub(super) fn extract_trait_bound_summaries(
             } else {
                 None
             };
-            let last_ident = last.ident.to_string();
+            let last_ident = ex_ast_core::shared::ident_to_owned(&last.ident);
             let alias_targets = if aliases.contains_key(&last_ident) {
                 ex_ast_core::ast::collect_alias_candidates(&last_ident, aliases)
                     .into_iter()
@@ -362,7 +365,7 @@ impl ScopeSealedIndex {
                             .sealed_pairs
                             .entry(mkey)
                             .or_default()
-                            .insert(tr.ident.to_string());
+                            .insert(ex_ast_core::shared::ident_to_owned(&tr.ident));
                     } else if !ctx.in_sealed_mod {
                         let bounds = extract_trait_bound_summaries(tr, ctx.aliases);
                         index
@@ -370,7 +373,7 @@ impl ScopeSealedIndex {
                             .entry(ctx.scope_id)
                             .or_default()
                             .outer_traits
-                            .push((tr.ident.to_string(), bounds));
+                            .push((ex_ast_core::shared::ident_to_owned(&tr.ident), bounds));
                     }
                 }
                 Item::Use(u) => {

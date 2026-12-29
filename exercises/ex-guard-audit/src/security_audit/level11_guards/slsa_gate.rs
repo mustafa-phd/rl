@@ -258,17 +258,24 @@ fn has_slsa_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
             return;
         }
         match item {
-            Item::Struct(s) if str_has_slsa_ctx(&s.ident.to_string()) => found = true,
-            Item::Enum(e) if str_has_slsa_ctx(&e.ident.to_string()) => found = true,
-            Item::Fn(f) if str_has_slsa_ctx(&f.sig.ident.to_string()) => found = true,
+            Item::Struct(s) if ex_ast_core::shared::with_raw_ident(&s.ident, str_has_slsa_ctx) => {
+                found = true;
+            }
+            Item::Enum(e) if ex_ast_core::shared::with_raw_ident(&e.ident, str_has_slsa_ctx) => {
+                found = true;
+            }
+            Item::Fn(f) if ex_ast_core::shared::with_raw_ident(&f.sig.ident, str_has_slsa_ctx) => {
+                found = true;
+            }
             Item::Impl(imp) => {
-                if last_type_ident(&imp.self_ty).is_some_and(|id| str_has_slsa_ctx(&id.to_string()))
+                if last_type_ident(&imp.self_ty)
+                    .is_some_and(|id| ex_ast_core::shared::with_raw_ident(id, str_has_slsa_ctx))
                 {
                     found = true;
                 }
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
-                        && str_has_slsa_ctx(&m.sig.ident.to_string())
+                        && ex_ast_core::shared::with_raw_ident(&m.sig.ident, str_has_slsa_ctx)
                     {
                         found = true;
                     }

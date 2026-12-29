@@ -36,26 +36,28 @@ fn type_is_scalar_metadata(ty: &Type) -> bool {
         Type::Group(g) => type_is_scalar_metadata(&g.elem),
         Type::Paren(p) => type_is_scalar_metadata(&p.elem),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|s| {
-            matches!(
-                s.ident.to_string().as_str(),
-                "usize"
-                    | "isize"
-                    | "u8"
-                    | "u16"
-                    | "u32"
-                    | "u64"
-                    | "u128"
-                    | "i8"
-                    | "i16"
-                    | "i32"
-                    | "i64"
-                    | "i128"
-                    | "bool"
-                    | "char"
-                    | "AtomicUsize"
-                    | "AtomicU64"
-                    | "AtomicU32"
-                    | "AtomicBool"
+            ex_ast_core::shared::ident_in_raw(
+                &s.ident,
+                &[
+                    "usize",
+                    "isize",
+                    "u8",
+                    "u16",
+                    "u32",
+                    "u64",
+                    "u128",
+                    "i8",
+                    "i16",
+                    "i32",
+                    "i64",
+                    "i128",
+                    "bool",
+                    "char",
+                    "AtomicUsize",
+                    "AtomicU64",
+                    "AtomicU32",
+                    "AtomicBool",
+                ],
             )
         }),
         _ => false,
@@ -186,8 +188,7 @@ fn type_is_byte_buf(ty: &Type) -> bool {
         Type::Array(a) => matches!(&*a.elem, Type::Path(p) if p.path.is_ident("u8")),
         Type::Slice(s) => matches!(&*s.elem, Type::Path(p) if p.path.is_ident("u8")),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|s| {
-            let id = s.ident.to_string();
-            id == "Vec" || id == "String" || id == "str"
+            ex_ast_core::shared::ident_in_raw(&s.ident, &["Vec", "String", "str"])
         }),
         _ => false,
     }

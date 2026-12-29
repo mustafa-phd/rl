@@ -6,8 +6,10 @@ use ex_ast_core::secret_taxonomy::{
     is_token_issuer_method_name,
 };
 use ex_ast_core::shared::{
-    contains_ascii_case_insensitive, ident_eq_raw, ident_in_raw, last_type_ident, pat_single_ident,
-    strip_raw_ident_str, unwrap_expr, unwrap_type_parens_groups,
+    contains_ascii_case_insensitive, ident_eq_raw, ident_in_raw, ident_in_string_set,
+    ident_to_owned, ident_to_owned_stripped, last_type_ident, pat_single_ident, push_ident,
+    push_stripped_ident, strip_raw_ident_str, unwrap_expr, unwrap_type_parens_groups,
+    with_raw_ident, with_stripped_ident,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -194,8 +196,92 @@ fn check_trampoline_audit() {
     );
 }
 
+fn check_stack_ident_buf_helpers() {
+    let raw_ident: syn::Ident = syn::parse_str("r#type").expect("parse r#type");
+    let raw_match: syn::Ident = syn::parse_str("r#match").expect("parse r#match");
+    let plain_ident: syn::Ident = syn::parse_str("unwrap").expect("parse unwrap");
+    let exact_128_str = "c".repeat(128);
+    let exact_128_ident: syn::Ident = syn::parse_str(&exact_128_str).expect("parse 128-byte ident");
+
+    let stripped_ok = ALLOC.assert_zero_allocs("with_stripped_ident(<=128)", || {
+        with_stripped_ident(&raw_ident, |s| s == "type")
+            && with_stripped_ident(&raw_match, |s| s == "match")
+            && with_stripped_ident(&plain_ident, |s| s == "unwrap")
+            && with_stripped_ident(&exact_128_ident, |s| s == exact_128_str)
+    });
+    assert!(stripped_ok);
+
+    let raw_ok = ALLOC.assert_zero_allocs("with_raw_ident(<=128)", || {
+        with_raw_ident(&raw_ident, |s| s == "r#type")
+            && with_raw_ident(&raw_match, |s| s == "r#match")
+            && with_raw_ident(&plain_ident, |s| s == "unwrap")
+            && with_raw_ident(&exact_128_ident, |s| s == exact_128_str)
+    });
+    assert!(raw_ok);
+
+    let mut set = std::collections::HashSet::with_capacity(4);
+    set.insert("r#type".to_owned());
+    set.insert("unwrap".to_owned());
+    let set_ok = ALLOC.assert_zero_allocs("ident_in_string_set(<=128)", || {
+        ident_in_string_set(&raw_ident, &set)
+            && ident_in_string_set(&plain_ident, &set)
+            && !ident_in_string_set(&raw_match, &set)
+    });
+    assert!(set_ok);
+
+    let mut raw_buf = String::with_capacity(64);
+    ALLOC.assert_zero_allocs("push_ident(pre-sized)", || {
+        push_ident(&raw_ident, &mut raw_buf);
+        raw_buf.push(':');
+        push_ident(&plain_ident, &mut raw_buf);
+    });
+    assert_eq!(raw_buf, "r#type:unwrap");
+
+    let mut stripped_buf = String::with_capacity(64);
+    ALLOC.assert_zero_allocs("push_stripped_ident(pre-sized)", || {
+        push_stripped_ident(&raw_ident, &mut stripped_buf);
+        stripped_buf.push(':');
+        push_stripped_ident(&plain_ident, &mut stripped_buf);
+    });
+    assert_eq!(stripped_buf, "type:unwrap");
+
+    assert_eq!(ident_to_owned(&raw_ident), "r#type");
+    assert_eq!(ident_to_owned(&plain_ident), "unwrap");
+    assert_eq!(ident_to_owned_stripped(&raw_ident), "type");
+    assert_eq!(ident_to_owned_stripped(&plain_ident), "unwrap");
+
+    // Overflow fallback (>128 bytes): both plain and `r#`-prefixed identifiers.
+    let long_plain_str = "a".repeat(150);
+    let long_plain: syn::Ident = syn::parse_str(&long_plain_str).expect("parse >128 plain ident");
+    let long_raw_body = "b".repeat(150);
+    let long_raw_str = format!("r#{long_raw_body}");
+    let long_raw: syn::Ident = syn::parse_str(&long_raw_str).expect("parse >128 raw ident");
+
+    assert!(with_raw_ident(&long_plain, |s| s == long_plain_str));
+    assert!(with_stripped_ident(&long_plain, |s| s == long_plain_str));
+    assert!(with_raw_ident(&long_raw, |s| s == long_raw_str));
+    assert!(with_stripped_ident(&long_raw, |s| s == long_raw_body));
+    assert!(ident_eq_raw(&long_plain, &long_plain_str));
+    assert!(ident_eq_raw(&long_raw, &long_raw_body));
+    assert_eq!(ident_to_owned(&long_raw), long_raw_str);
+    assert_eq!(ident_to_owned_stripped(&long_raw), long_raw_body);
+
+    set.insert(long_raw_str.clone());
+    assert!(ident_in_string_set(&long_raw, &set));
+    assert!(!ident_in_string_set(&long_plain, &set));
+
+    let mut overflow_raw_buf = String::with_capacity(200);
+    push_ident(&long_raw, &mut overflow_raw_buf);
+    assert_eq!(overflow_raw_buf, long_raw_str);
+
+    let mut overflow_stripped_buf = String::with_capacity(200);
+    push_stripped_ident(&long_raw, &mut overflow_stripped_buf);
+    assert_eq!(overflow_stripped_buf, long_raw_body);
+}
+
 fn main() {
     check_shared_ident_and_taxonomy();
+    check_stack_ident_buf_helpers();
     check_ast_unwrappers();
     let _parsed = check_parsed_and_type_resolver();
 

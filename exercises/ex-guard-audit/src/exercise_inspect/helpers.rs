@@ -158,7 +158,7 @@ pub(super) fn lit_str_is_raw(ls: &syn::LitStr, _raw_src: &str) -> bool {
 
 pub(super) fn pat_binding_name(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(pi.ident.to_string()),
+        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
         Pat::Type(pt) => pat_binding_name(&pt.pat),
         Pat::Reference(pr) => pat_binding_name(&pr.pat),
         Pat::Paren(pp) => pat_binding_name(&pp.pat),
@@ -251,15 +251,16 @@ pub(super) fn macro_is_stub(mac: &Macro) -> bool {
     let Some(last) = mac.path.segments.last() else {
         return false;
     };
-    let name = last.ident.to_string();
-    if name == "todo" || name == "unimplemented" {
-        return true;
-    }
-    if name == "panic" {
-        let text = mac.tokens.to_string();
-        return text_has_panic_stub_phrase(&text);
-    }
-    false
+    ex_ast_core::shared::with_raw_ident(&last.ident, |name| {
+        if name == "todo" || name == "unimplemented" {
+            return true;
+        }
+        if name == "panic" {
+            let text = mac.tokens.to_string();
+            return text_has_panic_stub_phrase(&text);
+        }
+        false
+    })
 }
 
 pub(super) fn text_has_panic_stub_phrase(text: &str) -> bool {

@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_to_owned, strip_raw_ident, unwrap_type_parens_groups, with_raw_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
 
@@ -113,7 +115,7 @@ fn check_sig_raw_bool_params(
             && type_is_raw_bool(&pt.ty, resolver)
         {
             let param_name = match pt.pat.as_ref() {
-                Pat::Ident(pi) => pi.ident.to_string(),
+                Pat::Ident(pi) => ident_to_owned(&pi.ident),
                 _ => "_".to_owned(),
             };
             findings.push(SecurityAuditFinding {
@@ -138,15 +140,15 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
         Item::Struct(st) => {
-            let name = st.ident.to_string();
-            if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {
-                for f in &st.fields {
-                    if type_is_raw_bool(&f.ty, resolver) {
-                        let fname = f
-                            .ident
-                            .as_ref()
-                            .map_or_else(|| "field".to_owned(), ToString::to_string);
-                        findings.push(SecurityAuditFinding {
+            with_raw_ident(&st.ident, |name| {
+                if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name) {
+                    for f in &st.fields {
+                        if type_is_raw_bool(&f.ty, resolver) {
+                            let fname = f
+                                .ident
+                                .as_ref()
+                                .map_or_else(|| "field".to_owned(), ToString::to_string);
+                            findings.push(SecurityAuditFinding {
                                 line: line_of(f.span()),
                                 kind: "policy_struct_raw_bool_field",
                                 item_name: format!("{name}::{fname}"),
@@ -155,15 +157,17 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                 ),
                                 audit: "primitive_policy_enums",
                             });
+                        }
                     }
                 }
-            }
+            });
         }
         Item::Fn(func) => {
-            let name = func.sig.ident.to_string();
-            if BOOL_FORBIDDEN_POLICY_FNS.contains(&name.as_str()) {
-                check_sig_raw_bool_params(&func.sig, &name, resolver, findings);
-            }
+            with_raw_ident(&func.sig.ident, |name| {
+                if BOOL_FORBIDDEN_POLICY_FNS.contains(&name) {
+                    check_sig_raw_bool_params(&func.sig, name, resolver, findings);
+                }
+            });
         }
         Item::Impl(imp) => {
             let Some(ty_name) = type_root_ident_str(&imp.self_ty) else {
@@ -174,15 +178,16 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                     if let ImplItem::Fn(m) = ii
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
-                        let mname = m.sig.ident.to_string();
-                        if CORS_BOOL_FORBIDDEN_METHODS.contains(&mname.as_str()) {
-                            check_sig_raw_bool_params(
-                                &m.sig,
-                                &format!("CorsAllowOrigin::{mname}"),
-                                resolver,
-                                findings,
-                            );
-                        }
+                        with_raw_ident(&m.sig.ident, |mname| {
+                            if CORS_BOOL_FORBIDDEN_METHODS.contains(&mname) {
+                                check_sig_raw_bool_params(
+                                    &m.sig,
+                                    &format!("CorsAllowOrigin::{mname}"),
+                                    resolver,
+                                    findings,
+                                );
+                            }
+                        });
                     }
                 }
             } else if ty_name == "HttpsIssuer" {
@@ -190,16 +195,16 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                     if let ImplItem::Fn(m) = ii
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
-                        let mname = m.sig.ident.to_string();
-                        walk_block_nodes(&m.block, true, &mut |node| {
-                            if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-                                && matches!(
-                                    mc.method.to_string().as_str(),
-                                    "expect" | "unwrap" | "unwrap_unchecked"
-                                )
-                            {
-                                let method_name = mc.method.to_string();
-                                findings.push(SecurityAuditFinding {
+                        with_raw_ident(&m.sig.ident, |mname| {
+                            walk_block_nodes(&m.block, true, &mut |node| {
+                                if let WalkNode::Expr(Expr::MethodCall(mc)) = node
+                                    && matches!(
+                                        mc.method.to_string().as_str(),
+                                        "expect" | "unwrap" | "unwrap_unchecked"
+                                    )
+                                {
+                                    let method_name = mc.method.to_string();
+                                    findings.push(SecurityAuditFinding {
                                         line: line_of(mc.method.span()),
                                         kind: "https_issuer_expect",
                                         item_name: format!("HttpsIssuer::{mname}"),
@@ -208,7 +213,8 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                         ),
                                         audit: "primitive_policy_enums",
                                     });
-                            }
+                                }
+                            });
                         });
                     }
                 }

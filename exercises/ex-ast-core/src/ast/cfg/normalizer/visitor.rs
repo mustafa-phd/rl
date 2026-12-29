@@ -84,13 +84,13 @@ impl VisitMut for CfgNormalizer {
             }
             match ti {
                 TraitItem::Fn(m) => {
-                    prod_fns.insert(m.sig.ident.to_string());
+                    prod_fns.insert(ident_to_owned(&m.sig.ident));
                 }
                 TraitItem::Const(c) => {
-                    prod_consts.insert(c.ident.to_string());
+                    prod_consts.insert(ident_to_owned(&c.ident));
                 }
                 TraitItem::Type(t) => {
-                    prod_types.insert(t.ident.to_string());
+                    prod_types.insert(ident_to_owned(&t.ident));
                 }
                 _ => {}
             }
@@ -102,31 +102,29 @@ impl VisitMut for CfgNormalizer {
             }
             match ti {
                 TraitItem::Fn(m) => {
-                    let name = m.sig.ident.to_string();
-                    if prod_fns.contains(&name) {
+                    if ident_in_string_set(&m.sig.ident, &prod_fns) {
                         self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {name}` يظلّل أسلوبًا إنتاجيًا داخل `trait`."
+                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {}` يظلّل أسلوبًا إنتاجيًا داخل `trait`.",
+                            m.sig.ident
                         ));
                         return;
                     }
                 }
                 TraitItem::Const(c) => {
-                    let name = c.ident.to_string();
-                    if prod_consts.contains(&name) {
+                    if ident_in_string_set(&c.ident, &prod_consts) {
                         self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {name}` يظلّل ثابتًا إنتاجيًا داخل `trait`."
+                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {}` يظلّل ثابتًا إنتاجيًا داخل `trait`.",
+                            c.ident
                         ));
                         return;
                     }
                 }
-                TraitItem::Type(t) => {
-                    let name = t.ident.to_string();
-                    if prod_types.contains(&name) {
-                        self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف نوع `#[cfg(test)] type {name}` يظلّل نوعًا إنتاجيًا داخل `trait`."
-                        ));
-                        return;
-                    }
+                TraitItem::Type(t) if ident_in_string_set(&t.ident, &prod_types) => {
+                    self.set_err(format!(
+                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف نوع `#[cfg(test)] type {}` يظلّل نوعًا إنتاجيًا داخل `trait`.",
+                        t.ident
+                    ));
+                    return;
                 }
                 _ => {}
             }

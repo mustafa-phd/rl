@@ -16,8 +16,8 @@ pub enum ConstVal {
     Tuple(Vec<ConstVal>),
 }
 
-fn path_last_ident(path: &syn::Path) -> Option<String> {
-    path.segments.last().map(|s| s.ident.to_string())
+fn path_last_ident(path: &syn::Path) -> Option<&syn::Ident> {
+    path.segments.last().map(|s| &s.ident)
 }
 
 fn eval_int_lit(lit: &syn::LitInt) -> Option<i128> {
@@ -52,7 +52,7 @@ pub fn expr_const_val_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Optio
                 return Some(ConstVal::Bool(b));
             }
             if ep.qself.is_none()
-                && path_last_ident(&ep.path).as_deref() == Some("None")
+                && path_last_ident(&ep.path).is_some_and(|id| id == "None")
                 && (ep.path.segments.len() == 1
                     || ep
                         .path
@@ -74,12 +74,14 @@ pub fn expr_const_val_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Optio
                 return None;
             }
             let inner = expr_const_val_in_lookup(&ec.args[0], env)?;
-            match path_last_ident(&ep.path).as_deref() {
-                Some("Some") => Some(ConstVal::Some(Box::new(inner))),
-                Some("Ok") => Some(ConstVal::Ok(Box::new(inner))),
-                Some("Err") => Some(ConstVal::Err(Box::new(inner))),
-                _ => None,
-            }
+            path_last_ident(&ep.path).and_then(|id| {
+                crate::shared::with_raw_ident(id, |name| match name {
+                    "Some" => Some(ConstVal::Some(Box::new(inner))),
+                    "Ok" => Some(ConstVal::Ok(Box::new(inner))),
+                    "Err" => Some(ConstVal::Err(Box::new(inner))),
+                    _ => None,
+                })
+            })
         }
         Expr::Tuple(et) => {
             let mut elems = Vec::with_capacity(et.elems.len());
@@ -111,7 +113,7 @@ pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
             }
         }
         Pat::Path(pp) => {
-            if pp.qself.is_none() && path_last_ident(&pp.path).as_deref() == Some("None") {
+            if pp.qself.is_none() && path_last_ident(&pp.path).is_some_and(|id| id == "None") {
                 Some(matches!(val, ConstVal::None))
             } else {
                 None
@@ -158,15 +160,17 @@ pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
             if ts.elems.len() != 1 {
                 return None;
             }
-            match (path_last_ident(&ts.path).as_deref(), val) {
-                (Some("Some"), ConstVal::Some(inner)) => pat_matches_const_val(&ts.elems[0], inner),
-                (Some("Some"), ConstVal::None) => Some(false),
-                (Some("Ok"), ConstVal::Ok(inner)) => pat_matches_const_val(&ts.elems[0], inner),
-                (Some("Ok"), ConstVal::Err(_)) => Some(false),
-                (Some("Err"), ConstVal::Err(inner)) => pat_matches_const_val(&ts.elems[0], inner),
-                (Some("Err"), ConstVal::Ok(_)) => Some(false),
-                _ => None,
-            }
+            path_last_ident(&ts.path).and_then(|id| {
+                crate::shared::with_raw_ident(id, |name| match (name, val) {
+                    ("Some", ConstVal::Some(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Some", ConstVal::None) => Some(false),
+                    ("Ok", ConstVal::Ok(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Ok", ConstVal::Err(_)) => Some(false),
+                    ("Err", ConstVal::Err(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Err", ConstVal::Ok(_)) => Some(false),
+                    _ => None,
+                })
+            })
         }
         Pat::Tuple(pt) => {
             let ConstVal::Tuple(vals) = val else {
@@ -202,7 +206,7 @@ pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &C
         Pat::Type(pt) => bind_pat_const_val_shared(env, &pt.pat, val),
         Pat::Ident(pi) => {
             if !(pi.ident == "None" && pi.by_ref.is_none() && pi.mutability.is_none()) {
-                let name = pi.ident.to_string();
+                let name = crate::shared::ident_to_owned(&pi.ident);
                 let is_mut = pi.mutability.is_some();
                 let bool_val = if is_mut && !env.is_unmutated_binding(&name) {
                     None
@@ -218,18 +222,22 @@ pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &C
             }
         }
         Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
-            match (path_last_ident(&ts.path).as_deref(), val) {
-                (Some("Some"), ConstVal::Some(inner))
-                | (Some("Ok"), ConstVal::Ok(inner))
-                | (Some("Err"), ConstVal::Err(inner)) => {
-                    bind_pat_const_val_shared(env, &ts.elems[0], inner);
-                }
-                _ => {
-                    let mut names = Vec::new();
-                    super::super::collect_pat_idents(&ts.elems[0], &mut names);
-                    for name in names {
-                        env.bind_shared(name, None);
+            let matched = path_last_ident(&ts.path).is_some_and(|id| {
+                crate::shared::with_raw_ident(id, |name| match (name, val) {
+                    ("Some", ConstVal::Some(inner))
+                    | ("Ok", ConstVal::Ok(inner))
+                    | ("Err", ConstVal::Err(inner)) => {
+                        bind_pat_const_val_shared(env, &ts.elems[0], inner);
+                        true
                     }
+                    _ => false,
+                })
+            });
+            if !matched {
+                let mut names = Vec::new();
+                super::super::collect_pat_idents(&ts.elems[0], &mut names);
+                for name in names {
+                    env.bind_shared(name, None);
                 }
             }
         }

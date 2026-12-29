@@ -36,7 +36,9 @@ pub(super) fn expr_call_matches_callee(
         && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
         && let Some(seg) = ep.path.segments.last()
     {
-        return crate::ast::alias_resolves_to(&seg.ident.to_string(), callee, parsed.use_aliases());
+        return crate::shared::with_raw_ident(&seg.ident, |name| {
+            crate::ast::alias_resolves_to(name, callee, parsed.use_aliases())
+        });
     }
     false
 }

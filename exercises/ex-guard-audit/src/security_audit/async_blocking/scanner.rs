@@ -9,27 +9,30 @@ fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope) -> boo
             if ep.qself.is_some() {
                 return false;
             }
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            match segs.as_slice() {
-                [root, mid, leaf] if mid == "task" && leaf == "spawn_blocking" => {
-                    (root == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
-                        || scope.lookup_tokio_root(root) == Some(true)
-                }
-                [first, leaf] if leaf == "spawn_blocking" => {
-                    scope.lookup_tokio_task(first) == Some(true)
-                        || (first == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
-                        || scope.lookup_tokio_root(first) == Some(true)
-                }
-                [leaf] => match scope.lookup_spawn_blocking(leaf) {
-                    Some(true) => true,
-                    Some(false) => false,
-                    None => leaf == "spawn_blocking" && scope.has_glob(GLOB_TOKIO_TASK),
-                },
+            match ep.path.segments.len() {
+                3 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |root| {
+                    ex_ast_core::shared::ident_eq_raw(&ep.path.segments[1].ident, "task")
+                        && ex_ast_core::shared::ident_eq_raw(
+                            &ep.path.segments[2].ident,
+                            "spawn_blocking",
+                        )
+                        && ((root == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
+                            || scope.lookup_tokio_root(root) == Some(true))
+                }),
+                2 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |first| {
+                    ex_ast_core::shared::ident_eq_raw(&ep.path.segments[1].ident, "spawn_blocking")
+                        && (scope.lookup_tokio_task(first) == Some(true)
+                            || (first == "tokio"
+                                && scope.lookup_tokio_root("tokio") != Some(false))
+                            || scope.lookup_tokio_root(first) == Some(true))
+                }),
+                1 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |leaf| {
+                    match scope.lookup_spawn_blocking(leaf) {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => leaf == "spawn_blocking" && scope.has_glob(GLOB_TOKIO_TASK),
+                    }
+                }),
                 _ => false,
             }
         }

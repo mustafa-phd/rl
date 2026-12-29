@@ -150,7 +150,7 @@ fn build_fn_symbol(
             .map_or_else(|| "C".to_owned(), syn::LitStr::value)
     });
     FnSymbol {
-        name: sig.ident.to_string(),
+        name: ex_ast_core::shared::ident_to_owned(&sig.ident),
         kind,
         owner,
         in_trait_impl,
@@ -249,7 +249,7 @@ fn collect_struct_item(
         Fields::Unit => ("unit", Vec::new()),
     };
     out.structs.push(StructSymbol {
-        name: st.ident.to_string(),
+        name: ex_ast_core::shared::ident_to_owned(&st.ident),
         visibility: format_visibility(&st.vis),
         start_line: adjust_line(span.start().line, line_offset),
         end_line: adjust_line(span.end().line, line_offset),
@@ -274,7 +274,7 @@ fn collect_trait_item(
 ) {
     let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&tr.attrs);
     let span = tr.span();
-    let tr_name: Arc<str> = Arc::from(tr.ident.to_string());
+    let tr_name: Arc<str> = Arc::from(ex_ast_core::shared::ident_to_owned(&tr.ident));
     let tr_is_pub = matches!(tr.vis, syn::Visibility::Public(_));
     out.traits.push(TraitSymbol {
         name: Arc::clone(&tr_name),
@@ -311,7 +311,7 @@ fn collect_trait_item(
             TraitItem::Type(t) => {
                 let ts = t.span();
                 out.type_aliases.push(TypeAliasSymbol {
-                    name: t.ident.to_string(),
+                    name: ex_ast_core::shared::ident_to_owned(&t.ident),
                     visibility: "private".to_owned(),
                     start_line: adjust_line(ts.start().line, line_offset),
                     end_line: adjust_line(ts.end().line, line_offset),
@@ -324,7 +324,7 @@ fn collect_trait_item(
             TraitItem::Const(c) => {
                 let cs = c.span();
                 out.consts.push(ConstSymbol {
-                    name: c.ident.to_string(),
+                    name: ex_ast_core::shared::ident_to_owned(&c.ident),
                     kind: "const",
                     visibility: "private".to_owned(),
                     ty: format_type(&c.ty),

@@ -331,9 +331,10 @@ pub(super) fn expr_is_safe_ref(
             let Some(seg) = ep.path.segments.last() else {
                 return false;
             };
-            let name = seg.ident.to_string();
-            !NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == name)
-                && helper_returns_safe_ref(&name, file_source)
+            crate::shared::with_raw_ident(&seg.ident, |name| {
+                !NON_VOLATILE_PTR_FREE_CALLS.contains(&name)
+                    && helper_returns_safe_ref(name, file_source)
+            })
         }
         Expr::MethodCall(mc) => {
             let name = mc.method.to_string();

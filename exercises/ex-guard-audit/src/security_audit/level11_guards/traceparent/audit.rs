@@ -62,7 +62,7 @@ pub fn audit_level11_traceparent(
         if !findings.is_empty() {
             return;
         }
-        let fn_name = sig.ident.to_string();
+        let fn_name = ex_ast_core::shared::ident_to_owned(&sig.ident);
         let mut hit_line: Option<usize> = None;
         let _ = walk_block_prunable(block, true, |ev, _| {
             if hit_line.is_some() {

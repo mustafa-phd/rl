@@ -7,8 +7,8 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{
-    LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, last_type_ident, strip_raw_ident,
-    with_stripped_ident,
+    LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, ident_to_owned, last_type_ident,
+    strip_raw_ident, with_stripped_ident,
 };
 use syn::{Block, ImplItem, Item, TraitItem};
 
@@ -66,7 +66,7 @@ fn check_safe_fn(
     }
     let mut scope = TaintScope::from_params(raw_ptr_params);
     if block_uses_tainted_in_unsafe(block, false, &mut scope, type_ctx, parsed, resolver) {
-        let name = sig.ident.to_string();
+        let name = ident_to_owned(&sig.ident);
         findings.push(SecurityAuditFinding {
             audit: "safe_raw_ptr_write",
             kind: "safe_raw_ptr_write",

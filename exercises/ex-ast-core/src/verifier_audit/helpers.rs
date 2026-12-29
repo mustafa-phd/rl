@@ -4,7 +4,7 @@ mod body_scan;
 mod secret_types;
 
 use super::*;
-use crate::shared::{LocalTypeResolver, strip_raw_ident};
+use crate::shared::{LocalTypeResolver, ident_to_owned, strip_raw_ident};
 pub(super) use body_scan::{
     debug_impl_reads_secret_field, partial_eq_impl_has_short_circuit_secret_cmp,
 };
@@ -32,12 +32,12 @@ pub(super) fn collect_guarded_structs_with_resolver(
     visit_prod_items(&file.items, &mut |item| {
         let (name, info, refs) = match item {
             Item::Struct(node) => {
-                let n = node.ident.to_string();
+                let n = ident_to_owned(&node.ident);
                 let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n), resolver);
                 (n, i, collect_field_type_refs(&node.fields, resolver))
             }
             Item::Enum(node) => {
-                let n = node.ident.to_string();
+                let n = ident_to_owned(&node.ident);
                 let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n), resolver);
                 let r = node
                     .variants
@@ -146,7 +146,7 @@ fn collect_type_idents(ty: &Type, under_ref: bool, out: &mut Vec<(String, bool)>
             .iter()
             .for_each(|e| collect_type_idents(e, under_ref, out)),
         Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            out.push((last.ident.to_string(), under_ref));
+            out.push((ident_to_owned(&last.ident), under_ref));
             if let PathArguments::AngleBracketed(ab) = &last.arguments {
                 ab.args.iter().for_each(|arg| {
                     if let GenericArgument::Type(inner) = arg {

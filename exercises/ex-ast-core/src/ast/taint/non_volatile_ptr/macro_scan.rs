@@ -93,7 +93,9 @@ pub(super) fn check_macro_invocation(
     }
     if let Some(parsed) = file_source
         && let Some(seg) = mac.path.segments.last()
-        && macro_rules_body_has_non_volatile_ptr_access(&seg.ident.to_string(), parsed, in_unsafe)
+        && crate::shared::with_raw_ident(&seg.ident, |name| {
+            macro_rules_body_has_non_volatile_ptr_access(name, parsed, in_unsafe)
+        })
     {
         return true;
     }

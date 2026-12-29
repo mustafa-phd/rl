@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{strip_raw_ident, with_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
 
@@ -104,48 +104,50 @@ pub fn audit_ttl_store_hygiene_with_cfg(
     let aliases = parsed.use_aliases();
     walk_items_with_cfg(&parsed.file().items, skip_cfg_test, &mut |item| {
         if let Item::Struct(node) = item {
-            let name = node.ident.to_string();
-            let has_zeroize_on_drop =
-                has_derive_ident(&node.attrs, "ZeroizeOnDrop") || manual_drop_types.contains(&name);
-            let fields_iter: Vec<(String, &syn::Field)> = match &node.fields {
-                syn::Fields::Named(named) => named
-                    .named
-                    .iter()
-                    .filter_map(|f| f.ident.as_ref().map(|id| (id.to_string(), f)))
-                    .collect(),
-                syn::Fields::Unnamed(unnamed) => unnamed
-                    .unnamed
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, f)| (idx.to_string(), f))
-                    .collect(),
-                syn::Fields::Unit => Vec::new(),
-            };
-            for (fname, f) in fields_iter {
-                let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], aliases);
-                if has_blinder && !has_zeroize_on_drop {
-                    findings.push(SecurityAuditFinding {
-                        line: line_of(f.span()),
-                        kind: "ttl_key_blinder_missing_zeroize_on_drop",
-                        item_name: format!("{name}::{fname}"),
-                        detail: format!(
-                            "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
-                        ),
-                        audit: "ttl_store_hygiene",
-                    });
+            with_raw_ident(&node.ident, |name| {
+                let has_zeroize_on_drop = has_derive_ident(&node.attrs, "ZeroizeOnDrop")
+                    || manual_drop_types.contains(name);
+                let fields_iter: Vec<(String, &syn::Field)> = match &node.fields {
+                    syn::Fields::Named(named) => named
+                        .named
+                        .iter()
+                        .filter_map(|f| f.ident.as_ref().map(|id| (id.to_string(), f)))
+                        .collect(),
+                    syn::Fields::Unnamed(unnamed) => unnamed
+                        .unnamed
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, f)| (idx.to_string(), f))
+                        .collect(),
+                    syn::Fields::Unit => Vec::new(),
+                };
+                for (fname, f) in fields_iter {
+                    let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], aliases);
+                    if has_blinder && !has_zeroize_on_drop {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(f.span()),
+                            kind: "ttl_key_blinder_missing_zeroize_on_drop",
+                            item_name: format!("{name}::{fname}"),
+                            detail: format!(
+                                "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
+                            ),
+                            audit: "ttl_store_hygiene",
+                        });
+                    }
+                    if matches!(f.vis, syn::Visibility::Public(_))
+                        && (has_blinder
+                            || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], aliases))
+                    {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(f.span()),
+                            kind: "ttl_store_pub_field",
+                            item_name: format!("{name}::{fname}"),
+                            detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
+                            audit: "ttl_store_hygiene",
+                        });
+                    }
                 }
-                if matches!(f.vis, syn::Visibility::Public(_))
-                    && (has_blinder || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], aliases))
-                {
-                    findings.push(SecurityAuditFinding {
-                        line: line_of(f.span()),
-                        kind: "ttl_store_pub_field",
-                        item_name: format!("{name}::{fname}"),
-                        detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
-                        audit: "ttl_store_hygiene",
-                    });
-                }
-            }
+            });
         }
     });
 

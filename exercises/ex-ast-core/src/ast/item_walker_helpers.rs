@@ -39,13 +39,16 @@ pub(crate) fn is_include_macro_path(
     let Some(last) = path.segments.last() else {
         return false;
     };
-    let name = last.ident.to_string();
-    if name == "include" {
-        return path.segments.len() == 1
-            || (path.segments.len() == 2
-                && matches!(path.segments[0].ident.to_string().as_str(), "core" | "std"));
-    }
-    path.segments.len() == 1 && alias_resolves_to(&name, "include", aliases)
+    crate::shared::with_raw_ident(&last.ident, |name| {
+        if name == "include" {
+            return path.segments.len() == 1
+                || (path.segments.len() == 2
+                    && crate::shared::with_raw_ident(&path.segments[0].ident, |first| {
+                        matches!(first, "core" | "std")
+                    }));
+        }
+        path.segments.len() == 1 && alias_resolves_to(name, "include", aliases)
+    })
 }
 
 pub(crate) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {

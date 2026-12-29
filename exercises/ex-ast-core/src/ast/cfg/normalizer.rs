@@ -22,6 +22,7 @@ use super::shadowing::{
     stmt_attrs, trait_item_attrs,
 };
 use super::{eval_attrs_cfg, foreign_item_eval_cfg, validate_single_cfg_or_cfg_attr};
+use crate::shared::{ident_in_string_set, ident_to_owned, with_raw_ident};
 
 // ============================================================================
 // ممر التطبيع الشامل لشجرة الصياغة المجردة (`syn::visit_mut::VisitMut`)
@@ -191,13 +192,13 @@ impl CfgNormalizer {
             }
             match ii {
                 ImplItem::Fn(m) => {
-                    local_prod_fns.insert(m.sig.ident.to_string());
+                    local_prod_fns.insert(ident_to_owned(&m.sig.ident));
                 }
                 ImplItem::Const(c) => {
-                    local_prod_consts.insert(c.ident.to_string());
+                    local_prod_consts.insert(ident_to_owned(&c.ident));
                 }
                 ImplItem::Type(t) => {
-                    local_prod_types.insert(t.ident.to_string());
+                    local_prod_types.insert(ident_to_owned(&t.ident));
                 }
                 _ => {}
             }
@@ -209,34 +210,35 @@ impl CfgNormalizer {
             }
             match ii {
                 ImplItem::Fn(m) => {
-                    let mname = m.sig.ident.to_string();
-                    let shadows_scope = self_ty
-                        .as_deref()
-                        .is_some_and(|st| pair_set_contains(scope_prod_methods, st, &mname));
-                    if local_prod_fns.contains(&mname) || shadows_scope {
+                    let shadows = with_raw_ident(&m.sig.ident, |mname| {
+                        local_prod_fns.contains(mname)
+                            || self_ty
+                                .as_deref()
+                                .is_some_and(|st| pair_set_contains(scope_prod_methods, st, mname))
+                    });
+                    if shadows {
                         self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {mname}` يظلّل أسلوبًا إنتاجيًا داخل `impl`."
+                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {}` يظلّل أسلوبًا إنتاجيًا داخل `impl`.",
+                            m.sig.ident
                         ));
                         return;
                     }
                 }
                 ImplItem::Const(c) => {
-                    let cname = c.ident.to_string();
-                    if local_prod_consts.contains(&cname) {
+                    if ident_in_string_set(&c.ident, &local_prod_consts) {
                         self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {cname}` يظلّل ثابتًا إنتاجيًا داخل `impl`."
+                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {}` يظلّل ثابتًا إنتاجيًا داخل `impl`.",
+                            c.ident
                         ));
                         return;
                     }
                 }
-                ImplItem::Type(t) => {
-                    let tname = t.ident.to_string();
-                    if local_prod_types.contains(&tname) {
-                        self.set_err(format!(
-                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف نوع `#[cfg(test)] type {tname}` يظلّل نوعًا إنتاجيًا داخل `impl`."
-                        ));
-                        return;
-                    }
+                ImplItem::Type(t) if ident_in_string_set(&t.ident, &local_prod_types) => {
+                    self.set_err(format!(
+                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف نوع `#[cfg(test)] type {}` يظلّل نوعًا إنتاجيًا داخل `impl`.",
+                        t.ident
+                    ));
+                    return;
                 }
                 _ => {}
             }

@@ -100,16 +100,16 @@ fn path_has_real_crypto_ident(ep: &syn::ExprPath) -> bool {
     ep.path
         .segments
         .iter()
-        .any(|s| VAULT_REAL_CRYPTO_IDENTS.contains(&strip_raw_ident_str(&s.ident.to_string())))
+        .any(|s| ex_ast_core::shared::ident_in_raw(&s.ident, VAULT_REAL_CRYPTO_IDENTS))
 }
 
 fn method_call_is_real_crypto(mc: &syn::ExprMethodCall) -> bool {
-    let raw = mc.method.to_string();
-    let m = strip_raw_ident_str(&raw);
-    VAULT_REAL_CRYPTO_IDENTS.contains(&m)
-        || (m == "sign"
-            && expr_last_ident(&mc.receiver)
-                .is_some_and(|r| r == "session" || r.contains("signing_key")))
+    ex_ast_core::shared::with_stripped_ident(&mc.method, |m| {
+        VAULT_REAL_CRYPTO_IDENTS.contains(&m)
+            || (m == "sign"
+                && expr_last_ident(&mc.receiver)
+                    .is_some_and(|r| r == "session" || r.contains("signing_key")))
+    })
 }
 
 /// يتطلب استدعاء دالة أو أسلوب تشفير حقيقي فعليًا ويرفض المسارات الوهمية (`let _ = Sha256;`)
@@ -218,7 +218,7 @@ fn call_is_bitxor(ec: &syn::ExprCall) -> bool {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| matches!(strip_raw_ident_str(&s.ident.to_string()), "bitxor" | "bitxor_assign"))
+                .is_some_and(|s| ex_ast_core::shared::ident_in_raw(&s.ident, &["bitxor", "bitxor_assign"]))
     )
 }
 
@@ -233,10 +233,15 @@ pub fn audit_level11_vault_xor(
         &parsed.file().items,
         skip_cfg_test,
         &mut |item| match item {
-            Item::Struct(s) if is_vault_or_hsm_name(&s.ident.to_string()) => has_vault_type = true,
+            Item::Struct(s)
+                if ex_ast_core::shared::with_raw_ident(&s.ident, is_vault_or_hsm_name) =>
+            {
+                has_vault_type = true;
+            }
             Item::Impl(imp)
-                if last_type_ident(&imp.self_ty)
-                    .is_some_and(|id| is_vault_or_hsm_name(&id.to_string())) =>
+                if last_type_ident(&imp.self_ty).is_some_and(|id| {
+                    ex_ast_core::shared::with_raw_ident(id, is_vault_or_hsm_name)
+                }) =>
             {
                 has_vault_type = true;
             }
@@ -269,7 +274,7 @@ pub fn audit_level11_vault_xor(
         let Some(ty_id) = last_type_ident(&imp.self_ty) else {
             return;
         };
-        if !is_vault_or_hsm_name(&ty_id.to_string()) {
+        if !ex_ast_core::shared::with_raw_ident(ty_id, is_vault_or_hsm_name) {
             return;
         }
         for ii in &imp.items {
@@ -279,10 +284,12 @@ pub fn audit_level11_vault_xor(
             if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
                 continue;
             }
-            let mname = m.sig.ident.to_string();
-            if !is_vault_signing_method(&mname) || block_has_real_crypto_sign(&m.block) {
+            if !ex_ast_core::shared::with_raw_ident(&m.sig.ident, is_vault_signing_method)
+                || block_has_real_crypto_sign(&m.block)
+            {
                 continue;
             }
+            let mname = ex_ast_core::shared::ident_to_owned(&m.sig.ident);
             let mut secret_locals: HashSet<String> = HashSet::new();
             let mut has_rotate = false;
             let mut has_xor = false;

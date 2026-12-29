@@ -42,36 +42,37 @@ pub(super) fn audit_fn_body_blocking(
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = sig.ident.to_string();
-    let is_async = sig.asyncness.is_some();
-    let mut signals = BlockingSignals::default();
-    if block_has_local_use(block) {
-        scope.in_scope(|local| {
-            populate_scope_for_block(block, local);
+    ex_ast_core::shared::with_raw_ident(&sig.ident, |name| {
+        let is_async = sig.asyncness.is_some();
+        let mut signals = BlockingSignals::default();
+        if block_has_local_use(block) {
+            scope.in_scope(|local| {
+                populate_scope_for_block(block, local);
+                scan_block_stmts_blocking(
+                    block,
+                    is_async,
+                    name,
+                    local,
+                    skip_cfg_test,
+                    &mut signals,
+                    findings,
+                );
+            });
+        } else {
             scan_block_stmts_blocking(
                 block,
                 is_async,
-                &name,
-                local,
+                name,
+                scope,
                 skip_cfg_test,
                 &mut signals,
                 findings,
             );
-        });
-    } else {
-        scan_block_stmts_blocking(
-            block,
-            is_async,
-            &name,
-            scope,
-            skip_cfg_test,
-            &mut signals,
-            findings,
-        );
-    }
-    if is_async {
-        emit_blocking_findings(&name, sig.ident.span().start().line, &signals, findings);
-    }
+        }
+        if is_async {
+            emit_blocking_findings(name, sig.ident.span().start().line, &signals, findings);
+        }
+    });
 }
 
 pub(super) fn audit_items_blocking_in_async(

@@ -327,12 +327,9 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
                 .iter()
                 .map(|arg| self.expr_references_taint(arg, env.taint))
                 .collect();
-            if same_file_helper_has_short_circuit(
-                self,
-                &callee_seg.ident.to_string(),
-                false,
-                &arg_taints,
-            ) {
+            if crate::shared::with_raw_ident(&callee_seg.ident, |name| {
+                same_file_helper_has_short_circuit(self, name, false, &arg_taints)
+            }) {
                 return true;
             }
         }

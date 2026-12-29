@@ -105,10 +105,11 @@ pub(super) fn impl_is_from_request_parts(
 ) -> bool {
     imp.trait_.as_ref().is_some_and(|(_, path, _)| {
         path.segments.last().is_some_and(|s| {
-            let name = s.ident.to_string();
-            name == "FromRequestParts"
-                || (path.segments.len() == 1
-                    && ex_ast_core::ast::alias_resolves_to(&name, "FromRequestParts", aliases))
+            ex_ast_core::shared::with_raw_ident(&s.ident, |name| {
+                name == "FromRequestParts"
+                    || (path.segments.len() == 1
+                        && ex_ast_core::ast::alias_resolves_to(name, "FromRequestParts", aliases))
+            })
         })
     })
 }
@@ -180,12 +181,12 @@ pub(super) fn type_is_string_slice_or_vec(
                         if type_is_string_or_str_ref_resolved(&s.elem, aliases, resolver, def_mod, v)
                 ),
                 Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-                    let name = seg.ident.to_string();
-                    if (name == "Vec"
-                        || (tp.path.segments.len() == 1
-                            && ex_ast_core::ast::alias_resolves_to(&name, "Vec", aliases)))
-                        && let PathArguments::AngleBracketed(ab) = &seg.arguments
-                    {
+                    let is_vec = ex_ast_core::shared::with_raw_ident(&seg.ident, |name| {
+                        name == "Vec"
+                            || (tp.path.segments.len() == 1
+                                && ex_ast_core::ast::alias_resolves_to(name, "Vec", aliases))
+                    });
+                    if is_vec && let PathArguments::AngleBracketed(ab) = &seg.arguments {
                         return ab.args.iter().any(|arg| {
                             matches!(
                                 arg,
@@ -227,10 +228,11 @@ pub(super) fn type_is_refcell_vec_string(
                 return false;
             };
             tp.path.segments.last().is_some_and(|seg| {
-                let name = seg.ident.to_string();
-                let is_refcell = name == "RefCell"
-                    || (tp.path.segments.len() == 1
-                        && ex_ast_core::ast::alias_resolves_to(&name, "RefCell", aliases));
+                let is_refcell = ex_ast_core::shared::with_raw_ident(&seg.ident, |name| {
+                    name == "RefCell"
+                        || (tp.path.segments.len() == 1
+                            && ex_ast_core::ast::alias_resolves_to(name, "RefCell", aliases))
+                });
                 if is_refcell && let PathArguments::AngleBracketed(ab) = &seg.arguments {
                     return ab.args.iter().any(|arg| {
                         matches!(
@@ -248,7 +250,7 @@ pub(super) fn type_is_refcell_vec_string(
 
 pub(super) fn pat_simple_ident(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(pi.ident.to_string()),
+        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
         Pat::Reference(r) => pat_simple_ident(&r.pat),
         Pat::Type(t) => pat_simple_ident(&t.pat),
         Pat::Paren(p) => pat_simple_ident(&p.pat),
@@ -334,46 +336,47 @@ pub(super) fn type_mentions_any_ident(
             .elems
             .iter()
             .any(|e| type_mentions_any_ident(e, targets, aliases)),
-        Type::ImplTrait(it) => {
-            it.bounds.iter().any(|b| match b {
-                syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
-                    matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
-                }),
-                _ => false,
-            })
-        }
-        Type::TraitObject(to) => {
-            to.bounds.iter().any(|b| match b {
-                syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
-                    matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
-                }),
-                _ => false,
-            })
-        }
+        Type::ImplTrait(it) => it.bounds.iter().any(|b| match b {
+            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                ex_ast_core::shared::with_raw_ident(&s.ident, |name| {
+                    matches_target(name, tb.path.segments.len() == 1)
+                })
+            }),
+            _ => false,
+        }),
+        Type::TraitObject(to) => to.bounds.iter().any(|b| match b {
+            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                ex_ast_core::shared::with_raw_ident(&s.ident, |name| {
+                    matches_target(name, tb.path.segments.len() == 1)
+                })
+            }),
+            _ => false,
+        }),
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            matches_target(&seg.ident.to_string(), tp.path.segments.len() == 1)
-                || match &seg.arguments {
-                    PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-                        GenericArgument::Type(inner) => {
-                            type_mentions_any_ident(inner, targets, aliases)
-                        }
-                        GenericArgument::AssocType(at) => {
-                            type_mentions_any_ident(&at.ty, targets, aliases)
-                        }
-                        _ => false,
-                    }),
-                    PathArguments::Parenthesized(p) => {
-                        p.inputs
-                            .iter()
-                            .any(|i| type_mentions_any_ident(i, targets, aliases))
-                            || matches!(
-                                &p.output,
-                                syn::ReturnType::Type(_, r)
-                                    if type_mentions_any_ident(r, targets, aliases)
-                            )
+            ex_ast_core::shared::with_raw_ident(&seg.ident, |name| {
+                matches_target(name, tp.path.segments.len() == 1)
+            }) || match &seg.arguments {
+                PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+                    GenericArgument::Type(inner) => {
+                        type_mentions_any_ident(inner, targets, aliases)
                     }
-                    PathArguments::None => false,
+                    GenericArgument::AssocType(at) => {
+                        type_mentions_any_ident(&at.ty, targets, aliases)
+                    }
+                    _ => false,
+                }),
+                PathArguments::Parenthesized(p) => {
+                    p.inputs
+                        .iter()
+                        .any(|i| type_mentions_any_ident(i, targets, aliases))
+                        || matches!(
+                            &p.output,
+                            syn::ReturnType::Type(_, r)
+                                if type_mentions_any_ident(r, targets, aliases)
+                        )
                 }
+                PathArguments::None => false,
+            }
         }),
         _ => false,
     }
@@ -409,10 +412,11 @@ pub(super) fn trait_path_is_resolved(
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
     path.segments.last().is_some_and(|seg| {
-        let name = seg.ident.to_string();
-        name == target
-            || (path.segments.len() == 1
-                && ex_ast_core::ast::alias_resolves_to(&name, target, aliases))
+        ex_ast_core::shared::with_raw_ident(&seg.ident, |name| {
+            name == target
+                || (path.segments.len() == 1
+                    && ex_ast_core::ast::alias_resolves_to(name, target, aliases))
+        })
     })
 }
 

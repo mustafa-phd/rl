@@ -294,10 +294,9 @@ pub fn expr_const_bool_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Opti
 
 pub(super) fn macro_is_unconditional_terminator(mac: &syn::Macro) -> bool {
     mac.path.segments.last().is_some_and(|seg| {
-        matches!(
-            seg.ident.to_string().as_str(),
-            "panic" | "unreachable" | "todo" | "unimplemented"
-        )
+        crate::shared::with_raw_ident(&seg.ident, |name| {
+            matches!(name, "panic" | "unreachable" | "todo" | "unimplemented")
+        })
     })
 }
 

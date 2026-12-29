@@ -1,6 +1,16 @@
-//! مقارنات المعرّفات صفرية التخصيص على المكدس (`ident_eq_raw` و`ident_in_raw`).
+//! أدوات فحص وتنسيق المعرّفات صفرية التخصيص على المكدس (`StackIdentBuf`).
+//!
+//! متى تستخدم كل دالة مساعدة؟
+//! - `with_raw_ident`: لتمرير النص الخام للمعرّف (مع الحفاظ على `r#`) إلى دالة فحص مؤقتة دون تخصيص.
+//! - `with_stripped_ident`: لتمرير اسم المعرّف بعد تجريد بادئة `r#` إلى دالة فحص مؤقتة دون تخصيص.
+//! - `ident_eq_raw` / `ident_in_raw`: لمقارنة المعرّف (بعد تجريد `r#`) بنص أو قائمة نصوص دون تخصيص.
+//! - `ident_in_string_set`: للتحقق من وجود المعرّف الخام داخل `&HashSet<String>` دون تخصيص.
+//! - `push_ident` / `push_stripped_ident`: لإلحاق المعرّف مباشرةً داخل `&mut String` عبر `fmt::Write` دون سلسلة وسيطة.
+//! - `ident_to_owned` / `ident_to_owned_stripped`: فقط عند الحاجة الحقيقية لامتلاك `String` طويلة الأمد (حقل بنية أو مفتاح خريطة/مجموعة).
 
+use std::collections::HashSet;
 use std::fmt::{self, Write as _};
+use std::hash::BuildHasher;
 
 use super::{strip_raw_ident, strip_raw_ident_str};
 
@@ -69,6 +79,18 @@ impl fmt::Write for StackIdentBuf {
     }
 }
 
+/// يمرّر النص الخام لـ `syn::Ident` (مع الحفاظ على بادئة `r#` إن وُجدت) إلى الدالة `f`
+/// دون تخصيص على الكومة للمعرّفات التي لا تتجاوز 128 بايت، مع تراجع آمن إلى سلسلة مملوكة عند التجاوز.
+pub fn with_raw_ident<R>(ident: &syn::Ident, f: impl FnOnce(&str) -> R) -> R {
+    let buf = StackIdentBuf::format_ident(ident);
+    if let Some(raw) = buf.as_raw_str() {
+        f(raw)
+    } else {
+        let owned = ident_to_owned(ident);
+        f(&owned)
+    }
+}
+
 /// يمرّر اسم `syn::Ident` (بعد تجريد بادئة `r#`) إلى الدالة `f` دون تخصيص على الكومة
 /// للمعرّفات التي لا تتجاوز 128 بايت، مع تراجع آمن إلى سلسلة مملوكة عند التجاوز.
 pub fn with_stripped_ident<R>(ident: &syn::Ident, f: impl FnOnce(&str) -> R) -> R {
@@ -76,7 +98,7 @@ pub fn with_stripped_ident<R>(ident: &syn::Ident, f: impl FnOnce(&str) -> R) -> 
     if let Some(stripped) = buf.as_stripped_str() {
         f(stripped)
     } else {
-        let owned = strip_raw_ident(ident);
+        let owned = ident_to_owned_stripped(ident);
         f(&owned)
     }
 }
@@ -94,4 +116,37 @@ pub fn ident_in_raw(ident: &syn::Ident, targets: &[&str]) -> bool {
     with_stripped_ident(ident, |stripped| {
         targets.iter().any(|&t| stripped == strip_raw_ident_str(t))
     })
+}
+
+/// يتحقق مما إذا كان النص الخام لـ `syn::Ident` موجودًا في `set` عبر فحص على المكدس دون تخصيص.
+#[must_use]
+pub fn ident_in_string_set<S: BuildHasher>(ident: &syn::Ident, set: &HashSet<String, S>) -> bool {
+    with_raw_ident(ident, |raw| set.contains(raw))
+}
+
+/// يُلحق النص الخام لـ `syn::Ident` مباشرةً داخل `out` عبر `fmt::Write` دون تخصيص سلسلة وسيطة.
+pub fn push_ident(ident: &syn::Ident, out: &mut String) {
+    let _ = write!(out, "{ident}");
+}
+
+/// يُلحق اسم `syn::Ident` بعد تجريد بادئة `r#` مباشرةً داخل `out` عبر `StackIdentBuf`
+/// دون تخصيص سلسلة وسيطة للمعرّفات التي لا تتجاوز 128 بايت.
+pub fn push_stripped_ident(ident: &syn::Ident, out: &mut String) {
+    with_stripped_ident(ident, |stripped| out.push_str(stripped));
+}
+
+/// يحوّل `syn::Ident` إلى `String` مملوكة (بالنص الخام مع الحفاظ على `r#`).
+///
+/// استخدم هذه الدالة الصريحة فقط عندما يلزم تخزين سلسلة مملوكة طويلة الأمد في بنية أو مفتاح خريطة.
+#[must_use]
+pub fn ident_to_owned(ident: &syn::Ident) -> String {
+    ident.to_string()
+}
+
+/// يحوّل `syn::Ident` إلى `String` مملوكة بعد تجريد بادئة `r#`.
+///
+/// استخدم هذه الدالة الصريحة فقط عندما يلزم تخزين سلسلة مملوكة طويلة الأمد بعد تجريد `r#`.
+#[must_use]
+pub fn ident_to_owned_stripped(ident: &syn::Ident) -> String {
+    strip_raw_ident(ident)
 }
