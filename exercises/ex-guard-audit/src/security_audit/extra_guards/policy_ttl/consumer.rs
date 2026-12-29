@@ -42,6 +42,113 @@ fn collect_pure_wrapper_types(
     wrappers
 }
 
+const ZEROIZE_MARKER_TRAIT_BOUNDS: &[&str] = &[
+    "ZeroizeOnDrop",
+    "KeyDomain",
+    "NonceDomain",
+    "NonEmptySecretDomain",
+    "SessionState",
+    "SessionAdapter",
+];
+
+fn bound_is_zeroize_or_marker(bound: &syn::TypeParamBound) -> bool {
+    let syn::TypeParamBound::Trait(tb) = bound else {
+        return false;
+    };
+    tb.path
+        .segments
+        .last()
+        .is_some_and(|s| ZEROIZE_MARKER_TRAIT_BOUNDS.contains(&strip_raw_ident(&s.ident).as_str()))
+}
+
+fn type_param_has_zeroize_or_marker_bound(generics: &syn::Generics, param_name: &str) -> bool {
+    for gp in &generics.params {
+        if let syn::GenericParam::Type(tp) = gp
+            && strip_raw_ident(&tp.ident) == param_name
+            && tp.bounds.iter().any(bound_is_zeroize_or_marker)
+        {
+            return true;
+        }
+    }
+    if let Some(wc) = &generics.where_clause {
+        for pred in &wc.predicates {
+            if let syn::WherePredicate::Type(pt) = pred
+                && let syn::Type::Path(tp) = &pt.bounded_ty
+                && tp.qself.is_none()
+                && tp
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|s| strip_raw_ident(&s.ident) == param_name)
+                && pt.bounds.iter().any(bound_is_zeroize_or_marker)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn type_uses_param_outside_phantom(ty: &syn::Type, param_name: &str) -> bool {
+    match ty {
+        syn::Type::Path(tp) if tp.qself.is_none() => {
+            if tp.path.is_ident(param_name) {
+                return true;
+            }
+            if let Some(last) = tp.path.segments.last() {
+                if strip_raw_ident(&last.ident) == "PhantomData" {
+                    return false;
+                }
+                if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+                    return ab.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            syn::GenericArgument::Type(inner)
+                                if type_uses_param_outside_phantom(inner, param_name)
+                        )
+                    });
+                }
+            }
+            false
+        }
+        syn::Type::Paren(p) => type_uses_param_outside_phantom(&p.elem, param_name),
+        syn::Type::Group(g) => type_uses_param_outside_phantom(&g.elem, param_name),
+        syn::Type::Reference(r) => type_uses_param_outside_phantom(&r.elem, param_name),
+        syn::Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| type_uses_param_outside_phantom(e, param_name)),
+        syn::Type::Array(a) => type_uses_param_outside_phantom(&a.elem, param_name),
+        syn::Type::Slice(s) => type_uses_param_outside_phantom(&s.elem, param_name),
+        _ => false,
+    }
+}
+
+fn struct_or_enum_stores_param(parsed: &ParsedSource, type_name: &str, param_name: &str) -> bool {
+    let mut stores = false;
+    walk_items_prod(&parsed.file().items, &mut |item| match item {
+        Item::Struct(s)
+            if strip_raw_ident(&s.ident) == type_name
+                && s.fields
+                    .iter()
+                    .any(|f| type_uses_param_outside_phantom(&f.ty, param_name)) =>
+        {
+            stores = true;
+        }
+        Item::Enum(e)
+            if strip_raw_ident(&e.ident) == type_name
+                && e.variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter())
+                    .any(|f| type_uses_param_outside_phantom(&f.ty, param_name)) =>
+        {
+            stores = true;
+        }
+        _ => {}
+    });
+    stores
+}
+
 pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_without_drop(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
@@ -64,7 +171,26 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                 && imp.items.is_empty()
                 && let Some(tname) = type_root_ident_str(&imp.self_ty)
             {
-                empty_impls.push((tname, line_of(imp.impl_token.span)));
+                let line = line_of(imp.impl_token.span);
+                empty_impls.push((tname.clone(), line));
+                for gp in &imp.generics.params {
+                    if let syn::GenericParam::Type(type_param) = gp {
+                        let pname = strip_raw_ident(&type_param.ident);
+                        if !type_param_has_zeroize_or_marker_bound(&imp.generics, &pname)
+                            && struct_or_enum_stores_param(parsed, &tname, &pname)
+                        {
+                            findings.push(SecurityAuditFinding {
+                                line,
+                                kind: "unconditional_generic_zeroize_on_drop",
+                                item_name: format!("{tname}::{pname}"),
+                                detail: format!(
+                                    "generic `impl ZeroizeOnDrop for {tname}` omits `{pname}: ZeroizeOnDrop` bound even though `{tname}` stores `{pname}`"
+                                ),
+                                audit: "ttl_store_hygiene",
+                            });
+                        }
+                    }
+                }
             }
         },
     );

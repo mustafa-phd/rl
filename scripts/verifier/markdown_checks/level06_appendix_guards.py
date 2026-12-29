@@ -27,10 +27,12 @@ _PNG_4BYTE_PREFIX_RE = re.compile(
     r'b"\\x89PNG"(?!.*\\r\\n\\x1a\\n)|&\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*\.\.\s*4\s*\]\s*==\s*b"\\x89PNG"'
 )
 _RAW_OTP_EQ_RE = re.compile(
-    r"&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?\s*(?:==|!=)\s*(?:&?\*?[A-Za-z_][A-Za-z0-9_]*)(?!\s*\.\s*len\s*\()"
-    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*\s*(?:==|!=)\s*&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?!\s*\.\s*len\s*\()"
-    r"|&?\bexpected_otp(?:\[\.\.\])?\s*(?:==|!=)\s*&?\*?[A-Za-z_][A-Za-z0-9_]*"
-    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*\s*(?:==|!=)\s*&?\bexpected_otp(?:\[\.\.\])?"
+    r"&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*(?:&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?)(?!\s*\.\s*len\s*\()"
+    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?(?!\s*\.\s*len\s*\()"
+    r"|&?\bexpected_otp(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?"
+    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\bexpected_otp(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?"
+    r"|\b(?:self\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)|expected_otp)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*\.\s*eq\s*\("
+    r"|\.\s*eq\s*\(\s*&?\s*(?:self\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)|expected_otp)\b"
 )
 _RAW_OTP_ALLOWED_RHS = frozenset({"true", "false", "None", "0", "Self"})
 _UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
@@ -40,6 +42,7 @@ _VALIDATE_UPLOAD_DELEGATE_RE = re.compile(r"\bvalidate_image_upload(?:_with_limi
 _CLASSIFY_TSV_CELL_FN_RE = re.compile(r"\bfn\s+classify_tsv_cell\s*(?:<[^(){};]*>)?\s*\(")
 _INDIRECT_DISCARD_STMT_RE = re.compile(
     r"\blet\s+(?:mut\s+)?_[A-Za-z0-9_]*\s*(?::[^=;{}]*)?=\s*[^;{}]*;|\bdrop\s*\([^;{}]*\)\s*;"
+    r"|\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(?:is_ok|is_err|is_some|is_none)\s*\(\s*\)\s*;"
 )
 _LET_BINDING_STMT_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*[^;{}]*;")
 _WRAPPER_PREFIX_RE = re.compile(
@@ -113,7 +116,7 @@ def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
     while pos < len(masked) and depth > 0:
         depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
         pos += 1
-    tail_after = re.sub(r"^(?:\s|\)|\?|\.\s*ok\s*\(\s*\))+", "", masked[pos:])
+    tail_after = re.sub(r"^(?:\s|\)|\?|\.\s*(?:ok|is_ok|is_err|is_some|is_none)\s*\(\s*\))+", "", masked[pos:])
     if tail_after.startswith(";") and not re.search(r"(?:\blet\s+|=$|\breturn$|\b(?:if|while|match)\b|\|\||&&|[(,])", unwrapped):
         return True
     live_bindings = [b for b in bindings if not b.startswith("_")]
@@ -125,17 +128,16 @@ def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
 
 
 def validate_upload_uses_sof_result(code: str) -> bool:
-    """Return True if a SOF parser call in `code` is used rather than discarded or shadowed."""
+    """Return True if a SOF parser call inside `validate_upload` is used rather than discarded or shadowed."""
     masked = lex_rust2024_via_audit(code).masked_code
-    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked):
+    bodies = extract_all_fn_bodies(masked, "validate_upload")
+    if not bodies or _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked) or any(_JPEG_SOF_FN_SHADOW_RE.search(b) for b in bodies):
         return False
-    if any(_JPEG_SOF_FN_SHADOW_RE.search(body) for body in extract_all_fn_bodies(masked, "validate_upload")):
-        return False
-    if "level_06_web_security::injection" in masked:
-        for m in _VALIDATE_UPLOAD_DELEGATE_RE.finditer(masked):
-            if not _call_result_is_discarded(masked, m):
-                return True
-    return any(not _call_result_is_discarded(masked, m) for m in _JPEG_SOF_CALL_RE.finditer(masked))
+    if "level_06_web_security::injection" in masked and any(
+        not _call_result_is_discarded(b, m) for b in bodies for m in _VALIDATE_UPLOAD_DELEGATE_RE.finditer(b)
+    ):
+        return True
+    return any(not _call_result_is_discarded(b, m) for b in bodies for m in _JPEG_SOF_CALL_RE.finditer(b))
 
 
 def verify_l06_04_upload_anti_regressions(
@@ -461,7 +463,10 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
 
 def _has_raw_otp_eq(code: str) -> bool:
     for m in _RAW_OTP_EQ_RE.finditer(code):
-        lhs, rhs = re.split(r"==|!=", m.group(0), maxsplit=1)
+        matched = m.group(0)
+        if ".eq" in matched and "==" not in matched and "!=" not in matched:
+            return True
+        lhs, rhs = re.split(r"==|!=", matched, maxsplit=1)
         if lhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS or rhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS:
             continue
         return True

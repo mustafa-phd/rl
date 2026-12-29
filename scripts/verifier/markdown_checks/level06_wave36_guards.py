@@ -6,7 +6,7 @@ import re
 from typing import List, Sequence
 
 from verifier.core import CodeBlock, extract_all_fn_bodies
-from verifier.rust_audit import strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit
 
 _EMPTY_H2_RE = re.compile(r"^##\s*$")
 _STALE_CONCURRENCY_LIMIT_RE = re.compile(r"(?<!Global)\bConcurrencyLimitLayer\b")
@@ -16,6 +16,8 @@ _STALE_27_EXERCISES_RE = re.compile(
 )
 _PEPPER_MIN_LEN_RE = re.compile(r"\bpepper_key\s*\.\s*len\s*\(\s*\)\s*(?:<\s*32|>=\s*32)")
 _USER_ID_ZERO_RE = re.compile(r"\buser_id\s*==\s*0\b|\b0\s*==\s*user_id\b|\bNonZeroU64\b")
+_CHECK_ACTION_CONTEXT_FN_RE = re.compile(r"\bfn\s+check_action_context\s*(?:<[^>]*>)?\s*\(([^)]*)\)")
+_ACTION_CONTEXT_BOOL_PARAM_RE = re.compile(r":\s*(?:&(?:\s*mut\s+)?)*(?:Option\s*<\s*)?bool\b")
 
 
 def verify_l06_wave36_guards(
@@ -27,11 +29,19 @@ def verify_l06_wave36_guards(
 ) -> None:
     """Enforce Wave 36 anti-regression invariants across Level 6 lessons and README."""
     in_fence = False
+    prev_stripped = ""
     for line_no, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
         if stripped.startswith(("```", "~~~")):
+            if not in_fence and prev_stripped.endswith("</summary>"):
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-snippet-security lint: "
+                    "insert a blank line between `</summary>` and opening fenced code blocks so CommonMark/GFM renders the code fence"
+                )
             in_fence = not in_fence
+            prev_stripped = stripped.rstrip()
             continue
+        prev_stripped = stripped.rstrip()
         if in_fence:
             continue
         if rel_name != "README.md" and _EMPTY_H2_RE.match(stripped):
@@ -58,7 +68,7 @@ def verify_l06_wave36_guards(
         return
 
     for block in rust_blocks:
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if rel_name == "05c-routing-webhooks-and-graphql-security.md":
             for body in extract_all_fn_bodies(code, "decode_percent_once"):
                 if "u8::from_str_radix" in body and "is_ascii_hexdigit()" not in body:
@@ -79,6 +89,12 @@ def verify_l06_wave36_guards(
                         "`hash_password_argon2id` must reject `pepper_key.len() < 32`"
                     )
         elif rel_name == "02b-rbac-abac-rebac-and-policy-engines.md":
+            for match in _CHECK_ACTION_CONTEXT_FN_RE.finditer(code):
+                if _ACTION_CONTEXT_BOOL_PARAM_RE.search(match.group(1)):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        "`check_action_context` must use typed domain enums (`MfaVerification`, `MaintenanceWindow`) instead of raw `bool` parameters"
+                    )
             if "FromRequestParts" in code:
                 for body in extract_all_fn_bodies(code, "from_request_parts"):
                     if "user_id" in body and not _USER_ID_ZERO_RE.search(body):

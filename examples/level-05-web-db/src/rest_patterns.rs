@@ -12,6 +12,7 @@ pub use idempotency_primitives::{
 };
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -69,6 +70,17 @@ impl CachedResponse {
         }
     }
 }
+
+impl Drop for CachedResponse {
+    fn drop(&mut self) {
+        self.status.zeroize();
+        if let Some(body) = Arc::get_mut(&mut self.body) {
+            body.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for CachedResponse {}
 
 /// الاسم المستعار المباشر لمخزن التكافؤ المُبصَّم في الدرس 5.1 فوق
 /// [`idempotency_primitives::FingerprintedIdempotencyStore`] دون أي هيكل تغليف محلي.

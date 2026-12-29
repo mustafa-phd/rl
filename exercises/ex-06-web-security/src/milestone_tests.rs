@@ -210,7 +210,7 @@ fn milestone_blocks_csrf_origin_spoofing_and_admin_patch_bypass() {
     }
 
     // دفاع متعمّق ضد تهيئة خاطئة لـ allowed_origins: حتى لو أُدرجت قيم غير صالحة في القائمة،
-    // يجب أن يرفضها validate_cors_policy(origin, true) بـ CsrfOrCorsBlocked
+    // يجب أن يرفضها validate_cors_policy(origin, CorsCredentialsMode::AllowCredentials) بـ CsrfOrCorsBlocked
     let misconfigured_origins = [
         "*",
         "null",

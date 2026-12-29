@@ -18,7 +18,6 @@ use crate::security_audit::SecurityAuditFinding;
 const BOOL_FORBIDDEN_POLICY_STRUCTS: &[&str] =
     &["CacheKeyPolicy", "JwtHeaderPolicy", "GraphQlGuardPolicy"];
 const BOOL_FORBIDDEN_POLICY_FNS: &[&str] = &["split_jwt_parts", "sanitize_graphql_error"];
-const CORS_BOOL_FORBIDDEN_METHODS: &[&str] = &["new", "allow_credentials", "with_credentials"];
 
 const TTL_HASHED_KEY_PARAMS: &[&str] = &[
     "key",
@@ -43,7 +42,24 @@ fn type_is_raw_bool_inner(
 ) -> bool {
     resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
         Type::Reference(r) => type_is_raw_bool_inner(&r.elem, resolver, v),
-        Type::Path(tp) => tp.qself.is_none() && tp.path.is_ident("bool"),
+        Type::Path(tp) if tp.qself.is_none() => {
+            if tp.path.is_ident("bool") {
+                return true;
+            }
+            if let Some(last) = tp.path.segments.last()
+                && last.ident == "Option"
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                return ab.args.iter().any(|arg| {
+                    matches!(
+                        arg,
+                        GenericArgument::Type(arg_ty)
+                            if type_is_raw_bool_inner(arg_ty, resolver, v)
+                    )
+                });
+            }
+            false
+        }
         _ => false,
     })
 }
@@ -176,17 +192,16 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
             if ty_name == "CorsAllowOrigin" {
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
+                        && matches!(m.vis, syn::Visibility::Public(_))
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
                         with_raw_ident(&m.sig.ident, |mname| {
-                            if CORS_BOOL_FORBIDDEN_METHODS.contains(&mname) {
-                                check_sig_raw_bool_params(
-                                    &m.sig,
-                                    &format!("CorsAllowOrigin::{mname}"),
-                                    resolver,
-                                    findings,
-                                );
-                            }
+                            check_sig_raw_bool_params(
+                                &m.sig,
+                                &format!("CorsAllowOrigin::{mname}"),
+                                resolver,
+                                findings,
+                            );
                         });
                     }
                 }

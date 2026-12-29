@@ -253,7 +253,9 @@ def verify_app_state_and_order_by_guardrails(
                 break
 
 
-_PRIMITIVE_RAW_BOOL_RE = re.compile(r":\s*bool\b")
+_PRIMITIVE_RAW_BOOL_RE = re.compile(
+    r":\s*(?:&(?:\s*mut\s+)?)*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:&(?:\s*mut\s+)?)*bool\s*>|bool\b)"
+)
 
 
 _TOKEN_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+JwtHeaderPolicy\b")

@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Tuple
 
+from verifier.rust_audit import strip_line_comments
 from verifier.snapshot import (
     is_course_track_dir,
     snapshot_is_dir,
@@ -191,7 +192,9 @@ def verify_curriculum_snippet_harness_coverage(
             )
             continue
 
-        build_text, test_text, _ = _read_harness_sources(crate_dir)
+        raw_build_text, raw_test_text, _ = _read_harness_sources(crate_dir)
+        build_text = strip_line_comments(raw_build_text)
+        test_text = strip_line_comments(raw_test_text)
         spec_pairs = _SNIPPET_SPEC_PAIR_RE.findall(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
