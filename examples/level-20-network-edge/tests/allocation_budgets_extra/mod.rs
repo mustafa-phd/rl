@@ -515,4 +515,60 @@ fn check_wave33_quic_and_icmpv6_budgets() {
             max_frames: 1,
         })
     );
+    check_edge_queue_budgets();
+}
+
+fn check_edge_queue_budgets() {
+    use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, EdgeQueue};
+
+    let mut q = EdgeQueue::with_limits(8, 2, 10, 4, 8);
+    for i in 0..8u64 {
+        let key = format!("warm-{i}");
+        let id = q.enqueue(&key, Vec::new(), 10).unwrap().unwrap();
+        let tok = q.lease_next(10).unwrap().lease_token;
+        q.ack(id, tok, 11).unwrap();
+    }
+
+    // Fresh steady-state enqueue allocates at most 1 heap block (single Arc<str> key).
+    let (enq_res, enq_stats) = ALLOC.measure_stats(|| q.enqueue("steady-key", Vec::new(), 12));
+    let id = enq_res.unwrap().unwrap();
+    assert!(
+        enq_stats.allocs <= 1,
+        "EdgeQueue::enqueue(steady) expected <= 1 alloc, got {}",
+        enq_stats.allocs
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(dup)", || {
+            q.enqueue("steady-key", Vec::new(), 12)
+        }),
+        Ok(None)
+    );
+    let tok = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(steady)", || {
+        q.lease_next(12).unwrap().lease_token
+    });
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::nack(steady)", || q.nack(id, tok, 13)),
+        Ok(false)
+    );
+    let tok2 = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(retry)", || {
+        q.lease_next(13).unwrap().lease_token
+    });
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::ack(steady)", || q.ack(id, tok2, 14)),
+        Ok(())
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(acked_dup)", || {
+            q.enqueue("steady-key", Vec::new(), 15)
+        }),
+        Ok(None)
+    );
+    let mut full = EdgeQueue::new(1, 1, 10);
+    let _ = full.enqueue("only-slot", Vec::new(), 0).unwrap().unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(queue_full)", || {
+            full.enqueue("overflow", Vec::new(), 0)
+        }),
+        Err(CloudPrimitivesError::QueueFull { capacity: 1 })
+    );
 }

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
 
 const DEFAULT_DLQ_CAPACITY: usize = 256;
 const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
@@ -96,7 +96,7 @@ pub enum CloudPrimitivesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueMessage {
     pub id: u64,
-    pub idempotency_key: String,
+    pub idempotency_key: Arc<str>,
     pub payload: Vec<u8>,
     pub attempts: u32,
     pub visible_at: u64,
@@ -113,11 +113,12 @@ pub struct EdgeQueue {
     next_id: u64,
     next_lease_token: u64,
     ack_seq: u64,
+    clock: MonotonicWatermark,
     messages: HashMap<u64, QueueMessage>,
     ready_heap: BinaryHeap<Reverse<(u64, u64)>>,
     dlq: VecDeque<QueueMessage>,
-    idempotency_index: HashSet<String>,
-    acked_keys: BoundedTtlStore<String, ()>,
+    idempotency_index: HashSet<Arc<str>>,
+    acked_keys: BoundedTtlStore<Arc<str>, ()>,
 }
 
 impl EdgeQueue {
@@ -146,6 +147,7 @@ impl EdgeQueue {
             next_id: 1,
             next_lease_token: 0,
             ack_seq: 0,
+            clock: MonotonicWatermark::new(),
             messages: HashMap::new(),
             ready_heap: BinaryHeap::new(),
             dlq: VecDeque::new(),
@@ -180,63 +182,60 @@ impl EdgeQueue {
                 capacity: self.capacity,
             });
         }
+        let visible_at = self.clock.current().map_or(now, |wm| wm.max(now));
         let id = self.next_id;
         self.next_id += 1;
-        self.idempotency_index.insert(idempotency_key.to_string());
+        let shared_key: Arc<str> = Arc::from(idempotency_key);
+        self.idempotency_index.insert(Arc::clone(&shared_key));
         self.messages.insert(
             id,
             QueueMessage {
                 id,
-                idempotency_key: idempotency_key.to_string(),
+                idempotency_key: shared_key,
                 payload,
                 attempts: 0,
-                visible_at: now,
+                visible_at,
                 lease_token: 0,
             },
         );
-        self.ready_heap.push(Reverse((now, id)));
+        self.ready_heap.push(Reverse((visible_at, id)));
         Ok(Some(id))
     }
 
-    fn validate_lease(&self, msg_id: u64, tok: u64, now: u64) -> Result<(), CloudPrimitivesError> {
-        let ok = self.messages.get(&msg_id).is_some_and(|m| {
-            m.attempts > 0 && tok != 0 && m.lease_token == tok && now < m.visible_at
+    fn validate(&mut self, id: u64, tok: u64, now: u64) -> Result<u64, CloudPrimitivesError> {
+        let eff = self.clock.current().map_or(now, |wm| wm.max(now));
+        let ok = self.messages.get(&id).is_some_and(|m| {
+            m.attempts > 0 && tok != 0 && m.lease_token == tok && eff < m.visible_at
         });
-        if ok {
-            Ok(())
-        } else {
-            Err(CloudPrimitivesError::InvalidLease { msg_id })
-        }
+        ok.then(|| self.clock.observe(now))
+            .ok_or(CloudPrimitivesError::InvalidLease { msg_id: id })
     }
 
     /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
     pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
+        let now = self.clock.observe(now);
         let mut leased_id = None;
-        while let Some(&Reverse((entry_visible_at, id))) = self.ready_heap.peek() {
-            if entry_visible_at > now {
+        while let Some(&Reverse((vis, id))) = self.ready_heap.peek() {
+            if vis > now {
                 break;
             }
             self.ready_heap.pop();
-            match self.messages.get(&id) {
-                None => continue,
-                Some(msg) if msg.visible_at != entry_visible_at => continue,
-                Some(msg) if msg.attempts >= self.max_attempts => {
-                    if let Some(poison) = self.messages.remove(&id) {
-                        self.push_dlq(poison);
-                    }
+            let Some(msg) = self.messages.get_mut(&id).filter(|m| m.visible_at == vis) else {
+                continue;
+            };
+            if msg.attempts >= self.max_attempts {
+                if let Some(poison) = self.messages.remove(&id) {
+                    self.push_dlq(poison);
                 }
-                Some(_) => {
-                    self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
-                    if let Some(msg) = self.messages.get_mut(&id) {
-                        msg.attempts += 1;
-                        msg.lease_token = self.next_lease_token;
-                        msg.visible_at = now.saturating_add(self.visibility_timeout);
-                        self.ready_heap.push(Reverse((msg.visible_at, id)));
-                    }
-                    leased_id = Some(id);
-                    break;
-                }
+                continue;
             }
+            self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
+            msg.attempts += 1;
+            msg.lease_token = self.next_lease_token;
+            msg.visible_at = now.saturating_add(self.visibility_timeout);
+            self.ready_heap.push(Reverse((msg.visible_at, id)));
+            leased_id = Some(id);
+            break;
         }
         if self.ready_heap.len() > self.capacity.saturating_mul(4) {
             self.ready_heap.retain(|&Reverse((vis, id))| {
@@ -253,16 +252,14 @@ impl EdgeQueue {
         lease_token: u64,
         now: u64,
     ) -> Result<(), CloudPrimitivesError> {
-        self.validate_lease(msg_id, lease_token, now)?;
-        let msg = self
-            .messages
-            .remove(&msg_id)
-            .ok_or(CloudPrimitivesError::InvalidLease { msg_id })?;
-        self.idempotency_index.remove(&msg.idempotency_key);
-        self.ack_seq = self.ack_seq.saturating_add(1);
-        let _ = self
-            .acked_keys
-            .insert(msg.idempotency_key, (), self.ack_seq, 0);
+        self.validate(msg_id, lease_token, now)?;
+        if let Some(msg) = self.messages.remove(&msg_id) {
+            self.idempotency_index.remove(&msg.idempotency_key);
+            self.ack_seq = self.ack_seq.saturating_add(1);
+            let _ = self
+                .acked_keys
+                .insert(msg.idempotency_key, (), self.ack_seq, 0);
+        }
         Ok(())
     }
 
@@ -273,19 +270,22 @@ impl EdgeQueue {
         lease_token: u64,
         now: u64,
     ) -> Result<bool, CloudPrimitivesError> {
-        self.validate_lease(msg_id, lease_token, now)?;
-        let Some(m) = self.messages.get_mut(&msg_id) else {
-            return Err(CloudPrimitivesError::InvalidLease { msg_id });
-        };
-        if m.attempts >= self.max_attempts {
+        let now = self.validate(msg_id, lease_token, now)?;
+        if self
+            .messages
+            .get(&msg_id)
+            .is_some_and(|m| m.attempts >= self.max_attempts)
+        {
             if let Some(poison) = self.messages.remove(&msg_id) {
                 self.push_dlq(poison);
             }
             return Ok(true);
         }
-        m.visible_at = now;
-        m.lease_token = 0;
-        self.ready_heap.push(Reverse((now, msg_id)));
+        if let Some(m) = self.messages.get_mut(&msg_id) {
+            m.visible_at = now;
+            m.lease_token = 0;
+            self.ready_heap.push(Reverse((now, msg_id)));
+        }
         Ok(false)
     }
 
