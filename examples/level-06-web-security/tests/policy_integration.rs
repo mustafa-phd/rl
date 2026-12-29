@@ -473,3 +473,112 @@ fn rebac_direct_grant_priority_structural_isolation_min_visited_and_scratch_reus
         Err(PolicyError::DeniedByDefault)
     );
 }
+
+#[test]
+fn rebac_direct_grant_o1_lookup_with_thousands_of_grants_and_structural_isolation() {
+    use std::time::Instant;
+
+    const GRANT_COUNT: u64 = 4_000;
+    let doc = EntityRef::try_new("doc", 9_001).unwrap();
+    let group = EntityRef::try_new("group", 9_002).unwrap();
+    let folder = EntityRef::try_new("folder", 9_003).unwrap();
+    let mut graph = RebacGraph::try_with_limits(8_192, 64).unwrap();
+
+    for uid in 1..=GRANT_COUNT {
+        let user = EntityRef::try_new("user", uid).unwrap();
+        let rel = match uid % 3 {
+            0 => Relation::Owner,
+            1 => Relation::Editor,
+            _ => Relation::Viewer,
+        };
+        graph.try_add_tuple(user, rel, doc).unwrap();
+    }
+    let owner_user = EntityRef::try_new("user", 3_999).unwrap();
+    let editor_user = EntityRef::try_new("user", 3_997).unwrap();
+    let viewer_user = EntityRef::try_new("user", 3_998).unwrap();
+    let outsider = EntityRef::try_new("user", 99_999).unwrap();
+
+    // Structural edges must remain non-direct grants even with traversal depth > 0.
+    graph
+        .try_add_tuple(owner_user, Relation::MemberOf, group)
+        .unwrap();
+    graph
+        .try_add_tuple(folder, Relation::ParentOf, doc)
+        .unwrap();
+    assert_eq!(
+        graph.check_access(owner_user, Relation::MemberOf, group, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+    assert_eq!(
+        graph.check_access(folder, Relation::ParentOf, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+
+    // Direct 0-hop hierarchy checks (Owner >= Editor >= Viewer) and denial for insufficient/outsider.
+    assert!(
+        graph
+            .check_access(owner_user, Relation::Owner, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert!(
+        graph
+            .check_access(owner_user, Relation::Editor, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert!(
+        graph
+            .check_access(owner_user, Relation::Viewer, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert!(
+        graph
+            .check_access(editor_user, Relation::Editor, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert!(
+        graph
+            .check_access(editor_user, Relation::Viewer, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert_eq!(
+        graph.check_access(editor_user, Relation::Owner, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+    assert!(
+        graph
+            .check_access(viewer_user, Relation::Viewer, doc, 0)
+            .unwrap()
+            .is_allowed()
+    );
+    assert_eq!(
+        graph.check_access(viewer_user, Relation::Editor, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+    assert_eq!(
+        graph.check_access(outsider, Relation::Viewer, doc, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+
+    let t0 = Instant::now();
+    for i in 0..20_000u64 {
+        let uid = (i % GRANT_COUNT) + 1;
+        let user = EntityRef::try_new("user", uid).unwrap();
+        assert!(
+            graph
+                .check_access(user, Relation::Viewer, doc, 0)
+                .unwrap()
+                .is_allowed()
+        );
+    }
+    let elapsed = t0.elapsed();
+    eprintln!("REBAC_4K_GRANTS_TIMING: direct_check_20k={elapsed:?}");
+    assert!(
+        elapsed.as_secs() < 1,
+        "direct grant check too slow: {elapsed:?}"
+    );
+}
