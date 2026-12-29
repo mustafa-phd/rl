@@ -36,7 +36,7 @@ http-body-util = { workspace = true, features = ["channel"] }
 libsql = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
-rl-test-utils = { workspace = true, features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["media-fixtures", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { workspace = true, features = ["limit", "load-shed", "util"] }

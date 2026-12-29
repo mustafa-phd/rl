@@ -73,20 +73,7 @@ async fn login(app: &Router, username: &str, password: &str) -> (String, LoginRe
     (cookie_pair, parsed)
 }
 
-fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let crc_start = buf.len();
-    buf.extend_from_slice(chunk_type);
-    buf.extend_from_slice(data);
-    buf.extend_from_slice(&media_primitives::crc32_ieee(&buf[crc_start..]).to_be_bytes());
-}
-
-fn minimal_png() -> Vec<u8> {
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    append_png_chunk(&mut png, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
-    append_png_chunk(&mut png, b"IEND", &[]);
-    png
-}
+use rl_test_utils::media_fixtures::{append_png_chunk, minimal_png};
 
 #[test]
 fn idempotency_store_inflight_conflict_raii_rollback_and_payload_mismatch() {

@@ -20,7 +20,7 @@
 | [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP`/`iCCP` من `JPEG`/`PNG`/`WebP` عبر `ValidatedMedia::strip_metadata()`، والتحقق من مقطعي `IHDR` و`IEND`، والتخزين المعزول بحارس `FileCleanupGuard` |
 | [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول حسب عنوان بروتوكول الإنترنت (`IP`) للعميل ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) ومخزن التكرارية (`Idempotency-Key` + `ETag`) عبر `ttl_store::keyed::IdempotencyStore` و`KeyBlinder` خارج القفل، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
 | [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` مع ربط معلومات اتصال النظير (`into_make_service_with_connect_info::<SocketAddr>()`) وإيقاف سلس يحمي الخادم عند فشل تسجيل `SIGINT` |
-| [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs)، [`tests/stage_05_hardening.rs`](tests/stage_05_hardening.rs)، [`tests/allocation_budgets.rs`](tests/allocation_budgets.rs) | 1–5 | اختبارات تكامل مرحلية، واختبارات التحصين الإنتاجي، واختبارات ميزانيات التخصيص الصفري على المسارات الساخنة |
+| [`../mini-cms-tests/stage_01_db_migrations.rs`](../mini-cms-tests/stage_01_db_migrations.rs) ← [`../mini-cms-tests/stage_05_routes_security_hooks.rs`](../mini-cms-tests/stage_05_routes_security_hooks.rs)، [`../mini-cms-tests/stage_05_hardening.rs`](../mini-cms-tests/stage_05_hardening.rs)، [`../mini-cms-tests/allocation_budgets.rs`](../mini-cms-tests/allocation_budgets.rs) | 1–5 | اختبارات تكامل مرحلية، واختبارات التحصين الإنتاجي، واختبارات ميزانيات التخصيص الصفري على المسارات الساخنة |
 
 ---
 
@@ -196,7 +196,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool
 
 ## 6. خارطة التنفيذ المرحلية وتشغيل الاختبارات لكل مرحلة
 
-نفّذ المشروع وتحقّق منه تدريجيًا في 5 مراحل مستقلة الاختبار؛ كل مرحلة مربوطة بملف اختبار تكامل حقيقي داخل [`tests/`](tests/):
+نفّذ المشروع وتحقّق منه تدريجيًا في 5 مراحل مستقلة الاختبار؛ كل مرحلة مربوطة بملف اختبار تكامل حقيقي داخل [`../mini-cms-tests/`](../mini-cms-tests/):
 
 | المرحلة | نطاق التنفيذ ومعيار القبول | أمر تشغيل اختبارات المرحلة (من داخل `capstones/mini-cms/`) |
 | --- | --- | --- |

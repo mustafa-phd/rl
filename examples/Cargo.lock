@@ -1947,6 +1947,7 @@ version = "0.1.0"
 dependencies = [
  "checksum-primitives",
  "rl-alloc-counter",
+ "rl-test-utils",
  "thiserror 2.0.21",
 ]
 
@@ -2551,6 +2552,7 @@ version = "0.1.0"
 name = "rl-test-utils"
 version = "0.1.0"
 dependencies = [
+ "checksum-primitives",
  "rl-alloc-counter",
  "zeroize",
 ]

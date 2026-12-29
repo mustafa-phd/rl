@@ -119,14 +119,7 @@ fn jpeg_scans_past_sos_handles_byte_stuffing_and_rejects_frameless_or_trailing()
 }
 
 fn build_png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
-    let mut png = Vec::from(PNG_MAGIC.as_slice());
-    append_png_chunk(&mut png, b"IHDR", &ihdr);
-    append_png_chunk(&mut png, b"IEND", &[]);
-    png
+    rl_test_utils::media_fixtures::build_png(width, height, &[])
 }
 
 #[test]
@@ -156,16 +149,7 @@ fn png_framing_rejects_zero_dimensions_pixel_flood_and_bad_ihdr_crc() {
 }
 
 fn build_jpeg_with_dimensions(sof_marker: u8, width: u16, height: u16) -> Vec<u8> {
-    let mut jpeg = vec![0xFF, 0xD8]; // SOI
-    jpeg.extend_from_slice(&[0xFF, sof_marker]);
-    jpeg.extend_from_slice(&11u16.to_be_bytes()); // Lf = 11 (8-byte header + 1 component)
-    jpeg.push(8); // 8-bit sample precision
-    jpeg.extend_from_slice(&height.to_be_bytes()); // Y (height)
-    jpeg.extend_from_slice(&width.to_be_bytes()); // X (width)
-    jpeg.extend_from_slice(&[1, 1, 0x11, 0x00]); // Nf = 1 + component spec
-    jpeg.extend_from_slice(&MINIMAL_SOS); // SOS + entropy byte
-    jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
-    jpeg
+    rl_test_utils::media_fixtures::build_jpeg_with_sof(sof_marker, width, height, &[])
 }
 
 #[test]

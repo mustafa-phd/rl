@@ -7,8 +7,6 @@
 //! - [`validate_image_upload`]: التحقق من Magic Bytes للصور (PNG/JPEG) ورفض ملفات SVG/HTML المتنكّرة.
 //! - [`has_jpeg_exif_metadata`] و [`strip_jpeg_exif_metadata`]: كشف وتجريد مقاطع EXIF/GPS من صور JPEG.
 
-#[cfg(test)]
-use checksum_primitives::crc32_ieee;
 use media_primitives::{MediaFormat, MediaLimits, MediaValidationError};
 #[cfg(test)]
 use std::borrow::Cow;

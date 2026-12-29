@@ -6,100 +6,45 @@
 
 use media_primitives::{
     MAX_ALLOWED_IMAGE_DIMENSION, MAX_ALLOWED_IMAGE_PIXELS, MAX_ALLOWED_MEDIA_BYTES, MediaLimits,
-    MediaValidationError, crc32_ieee,
+    MediaValidationError,
 };
 use mini_cms::error::CmsError;
 use mini_cms::media::{
     AllowedImageMime, MediaPolicy, MediaStorage, strip_image_metadata, strip_webp_metadata,
     validate_and_prepare_media, validate_filename,
 };
+use rl_test_utils::media_fixtures::{build_jpeg, build_png, build_webp_vp8x};
 use tempfile::tempdir;
-
-fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let crc_start = buf.len();
-    buf.extend_from_slice(chunk_type);
-    buf.extend_from_slice(data);
-    buf.extend_from_slice(&crc32_ieee(&buf[crc_start..]).to_be_bytes());
-}
-
-fn build_png(width: u32, height: u32, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    append_png_chunk(&mut png, b"IHDR", &ihdr);
-    for (tag, data) in extra_chunks {
-        append_png_chunk(&mut png, tag, data);
-    }
-    append_png_chunk(&mut png, b"IEND", &[]);
-    png
-}
 
 fn sample_png_with_text_chunk() -> Vec<u8> {
     build_png(1, 1, &[(b"tEXt", b"GPS\x0037.7749,-122.4194")])
 }
 
 fn sample_jpeg_with_exif_and_comment() -> Vec<u8> {
-    let mut jpg = Vec::new();
-    jpg.extend_from_slice(&[0xFF, 0xD8]);
-    let exif_payload = b"Exif\0\0GPS_SECRET_COORD";
-    let app1_len = (exif_payload.len() + 2) as u16;
-    jpg.extend_from_slice(&[0xFF, 0xE1]);
-    jpg.extend_from_slice(&app1_len.to_be_bytes());
-    jpg.extend_from_slice(exif_payload);
-    let comment = b"CameraSerial=99999";
-    let com_len = (comment.len() + 2) as u16;
-    jpg.extend_from_slice(&[0xFF, 0xFE]);
-    jpg.extend_from_slice(&com_len.to_be_bytes());
-    jpg.extend_from_slice(comment);
-    let jfif = b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0";
-    let app0_len = (jfif.len() + 2) as u16;
-    jpg.extend_from_slice(&[0xFF, 0xE0]);
-    jpg.extend_from_slice(&app0_len.to_be_bytes());
-    jpg.extend_from_slice(jfif);
-    // Valid 1x1 SOF0 + minimal SOS + EOI
-    jpg.extend_from_slice(&[
-        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
-    ]);
-    jpg.extend_from_slice(&[
-        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
-    ]);
-    jpg.extend_from_slice(&[0xFF, 0xD9]);
-    jpg
-}
-
-fn append_riff_chunk(buf: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
-    buf.extend_from_slice(fourcc);
-    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    buf.extend_from_slice(payload);
-    if payload.len() % 2 == 1 {
-        buf.push(0);
-    }
+    build_jpeg(
+        1,
+        1,
+        &[
+            (0xE1, b"Exif\0\0GPS_SECRET_COORD"),
+            (0xFE, b"CameraSerial=99999"),
+            (0xE0, b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0"),
+        ],
+    )
 }
 
 fn sample_webp_with_vp8x_exif_xmp_iccp() -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(b"WEBP");
     // VP8X: flags = ICCP(0x20) | ALPHA(0x10) | EXIF(0x08) | XMP(0x04) = 0x3C
-    let mut vp8x_payload = [0u8; 10];
-    vp8x_payload[0] = 0x3C;
-    append_riff_chunk(&mut body, b"VP8X", &vp8x_payload);
-    append_riff_chunk(&mut body, b"ICCP", b"ICC_PROFILE_SECRET");
-    append_riff_chunk(
-        &mut body,
-        b"VP8 ",
-        b"\x30\x01\x00\x9d\x01\x2a\x01\x00\x01\x00",
-    );
-    append_riff_chunk(&mut body, b"EXIF", b"Exif\0\0GPS_WEBP_SECRET");
-    append_riff_chunk(&mut body, b"XMP ", b"<x:xmpmeta>CREATOR_SECRET</x:xmpmeta>");
-
-    let mut riff = Vec::with_capacity(8 + body.len());
-    riff.extend_from_slice(b"RIFF");
-    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    riff.extend_from_slice(&body);
-    riff
+    build_webp_vp8x(
+        1,
+        1,
+        0x3C,
+        &[
+            (b"ICCP", b"ICC_PROFILE_SECRET"),
+            (b"VP8 ", b"\x30\x01\x00\x9d\x01\x2a\x01\x00\x01\x00"),
+            (b"EXIF", b"Exif\0\0GPS_WEBP_SECRET"),
+            (b"XMP ", b"<x:xmpmeta>CREATOR_SECRET</x:xmpmeta>"),
+        ],
+    )
 }
 
 #[test]

@@ -38,7 +38,36 @@ zeroize = { version = "1.9", features = ["derive"] }
 [dev-dependencies]
 http-body-util = "0.1"
 rl-alloc-counter = { path = "../../examples/rl-alloc-counter" }
+rl-test-utils = { path = "../../examples/rl-test-utils", features = ["media-fixtures"] }
 tempfile = "3"
+
+[[test]]
+name = "allocation_budgets"
+path = "../mini-cms-tests/allocation_budgets.rs"
+
+[[test]]
+name = "stage_01_db_migrations"
+path = "../mini-cms-tests/stage_01_db_migrations.rs"
+
+[[test]]
+name = "stage_02_auth_rbac"
+path = "../mini-cms-tests/stage_02_auth_rbac.rs"
+
+[[test]]
+name = "stage_03_templates_xss"
+path = "../mini-cms-tests/stage_03_templates_xss.rs"
+
+[[test]]
+name = "stage_04_media_uploads"
+path = "../mini-cms-tests/stage_04_media_uploads.rs"
+
+[[test]]
+name = "stage_05_hardening"
+path = "../mini-cms-tests/stage_05_hardening.rs"
+
+[[test]]
+name = "stage_05_routes_security_hooks"
+path = "../mini-cms-tests/stage_05_routes_security_hooks.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

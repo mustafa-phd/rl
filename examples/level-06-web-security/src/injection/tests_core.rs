@@ -104,46 +104,13 @@ fn safe_join_blocks_traversal_and_zip_slip() {
     }
 }
 
-pub(super) fn minimal_valid_png() -> Vec<u8> {
-    vec![
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
-        0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length=13
-        0x00, 0x00, 0x00, 0x01, // width=1
-        0x00, 0x00, 0x00, 0x01, // height=1
-        0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
-        0x90, 0x77, 0x53, 0xDE, // IHDR CRC
-        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND length=0
-        0xAE, 0x42, 0x60, 0x82, // IEND CRC
-    ]
-}
-
-pub(super) fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let crc_start = buf.len();
-    buf.extend_from_slice(chunk_type);
-    buf.extend_from_slice(data);
-    let crc = crc32_ieee(&buf[crc_start..]);
-    buf.extend_from_slice(&crc.to_be_bytes());
-}
-
-pub(super) const MINIMAL_IHDR_1X1: [u8; 13] = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+pub(super) use rl_test_utils::media_fixtures::{
+    MINIMAL_IHDR_1X1, MINIMAL_SOF0_1X1 as MINIMAL_SOF0, MINIMAL_SOS, append_png_chunk,
+    minimal_png as minimal_valid_png, push_jpeg_segment_with_fill as push_jpeg_segment,
+};
 
 pub(super) fn build_png_1x1(extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-    let mut png = Vec::from(PNG_MAGIC.as_slice());
-    append_png_chunk(&mut png, b"IHDR", &MINIMAL_IHDR_1X1);
-    for (chunk_type, data) in extra_chunks {
-        append_png_chunk(&mut png, chunk_type, data);
-    }
-    append_png_chunk(&mut png, b"IEND", &[]);
-    png
-}
-
-pub(super) fn push_jpeg_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
-    buf.extend(std::iter::repeat_n(0xFF, fill_count));
-    buf.push(marker);
-    let len = (payload.len() + 2) as u16;
-    buf.extend_from_slice(&len.to_be_bytes());
-    buf.extend_from_slice(payload);
+    rl_test_utils::media_fixtures::build_png(1, 1, extra_chunks)
 }
 
 pub(super) fn assert_malformed_jpeg_all(bytes: &[u8], check_upload: bool) {
@@ -162,14 +129,6 @@ pub(super) fn assert_malformed_jpeg_all(bytes: &[u8], check_upload: bool) {
         Err(InjectionError::MalformedJpeg)
     );
 }
-
-pub(super) const MINIMAL_SOF0: [u8; 13] = [
-    0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
-];
-
-pub(super) const MINIMAL_SOS: [u8; 11] = [
-    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
-];
 
 #[test]
 fn html_escaping_and_magic_byte_validation() {
