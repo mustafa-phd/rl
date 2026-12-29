@@ -343,13 +343,15 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
     claims.aud = Audience::Multiple(vec!["api-a".to_string(), "api-b".to_string()]);
 
     let token = sign_jwt_hs256(&key, &claims).unwrap();
-    let policy = sample_jwt_policy(1_700_000_100).with_expected_aud("api-b");
+    let policy = sample_jwt_policy(1_700_000_100)
+        .try_with_expected_aud("api-b")
+        .unwrap();
     assert_eq!(
         verify_jwt_hs256(token.as_str(), &key, &policy),
         Ok(claims.clone())
     );
 
-    let wrong_aud_policy = policy.with_expected_aud("api-c");
+    let wrong_aud_policy = policy.try_with_expected_aud("api-c").unwrap();
     assert_eq!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_aud_policy),
         Err(JwtError::InvalidAudience {

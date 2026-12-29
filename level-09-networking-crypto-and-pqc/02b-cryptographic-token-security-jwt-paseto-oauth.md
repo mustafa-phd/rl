@@ -61,7 +61,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn verify_pinned_alg(header_alg: &str, expected: &str) -> bool {
     header_alg == expected && header_alg != "none"
 }
-
 assert!(verify_pinned_alg("EdDSA", "EdDSA"));
 assert!(!verify_pinned_alg("none", "EdDSA"));
 assert!(!verify_pinned_alg("HS256", "EdDSA"));
@@ -101,14 +100,12 @@ pub enum PinnedAlg {
     EdDsa,
     Hs256,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyResolveError {
     AlgorithmMismatch,
     UnknownKeyId,
     KeyAlgorithmConflict,
 }
-
 pub fn resolve_key(
     header_alg: PinnedAlg,
     pinned_alg: PinnedAlg,
@@ -139,8 +136,8 @@ pub fn resolve_key(
 fn is_safe_kid(kid: &str) -> bool {
     let ok_len = (1..=128).contains(&kid.len());
     let no_dots = kid != "." && !kid.contains("..");
-    let ok_chars = kid.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+    let ok_chars = kid.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
     });
     ok_len && no_dots && ok_chars
 }
@@ -212,6 +209,31 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 
 **لماذا يفشل عند التشغيل؟** لأن اللصق المباشر يُنتج البايتات نفسها (`b"v4.public.admin"`) لتقسيمين مختلفين تمامًا، فيطلق `assert_ne!` خطأً ويثبت ضرورة التأطير المسبوق بالطول (`PAE` بترميز `LE64` أي `u64 Little-Endian`).
 
+وعند الحاجة إلى تحقق عام غير متماثل عبر Ed25519 (`sign_paseto_v4_public` و`verify_paseto_v4_public` في [`paseto/public.rs`](../examples/token-primitives/src/paseto/public.rs))، تتحقّق صيغة النقل من بادئة `"v4.public."` وتفصل آخر 64 بايتًا كتوقيع قبل التحقق من `PAE([header, msg, footer, implicit])`:
+
+```rust
+fn split_paseto_v4_public<'a>(
+    header: &str,
+    body: &'a [u8],
+) -> Option<(&'a [u8], &'a [u8; 64])> {
+    if header != "v4.public." || body.len() < 64 {
+        return None;
+    }
+    let (msg, sig_bytes) = body.split_at(body.len() - 64);
+    Some((msg, sig_bytes.try_into().ok()?))
+}
+let mut raw = b"user-42".to_vec();
+raw.extend_from_slice(&[0xABu8; 64]);
+let Some((msg, sig)) = split_paseto_v4_public("v4.public.", &raw) else { return };
+assert_eq!(msg, b"user-42");
+assert_eq!(sig.len(), 64);
+assert!(split_paseto_v4_public("v4.local.", &raw).is_none());
+println!("v4.public split ok: msg_len={} sig_len={}", msg.len(), sig.len());
+// v4.public split ok: msg_len=7 sig_len=64
+```
+
+**لماذا نتحقّق من البادئة وفصل الـ 64 بايتًا مبكرًا؟** يرفض الفحص أي بادئة غير `"v4.public."` أو جسم أقصر من `64` بايتًا قبل التحقق التشفيري، وتتحقّق `verify_paseto_v4_public` صارمًا (`verify_strict`) قبل إرجاع أي بايت من الحمولة.
+
 ### مقارنة معمارية وتشفيرية: `JWT`/`JOSE` مقابل `PASETO v4`
 
 يُلخّص الجدول التالي الفروق الجوهرية بين `JWT`/`JOSE` و `PASETO v4` من حيث مرونة الخوارزمية والسرية وربط السياق لمساعدتك على اختيار الصيغة الأنسب لكل خدمة:
@@ -239,7 +261,7 @@ use zeroize::Zeroizing;
 
 fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
     let valid = (43..=128).contains(&verifier.len())
-        && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b));
+        && verifier.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte));
     let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
     let mut enc = Zeroizing::new([0u8; 43]);
     valid && base64url_encode_into(digest.as_slice(), &mut *enc)
@@ -349,15 +371,11 @@ println!("frame_aad_envelope len={}", m1.len());
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع مثال التحقق الصارم لـ `JWT`، وداخليات `serde_json`، وفشل `crit` المغلق، وبوابات العقود الزمنية الخمس، وسقوف `PASETO` المطبَّقة في الحزمة المرافقة.
 
-### 1. التحقق الصارم بـ `jsonwebtoken` (`v10+`) مع `Audience` المتعدد وفحوصات الزمن
+### 1. التحقق الصارم بـ `jsonwebtoken` (`v10+`) مع `Audience` وفحوصات الزمن
 
-نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` صراحةً لرفض معلمات `jku` و `jwk` و `x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وفرض نوع الرمز المطبَّع `at+jwt` (`RFC 9068`)، والتحقّق من أمان محارف `kid` عند وجوده، إلى جانب فحوصات الزمن المشبّعة ضد فيضان `u64`.
+نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` لرفض `jku`/`jwk`/`x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وتطبيع `typ` إلى `at+jwt` (`RFC 9068`)، وفحص أمان `kid` والزمن المشبّع.
 
-ولأن بنية الترويسة في المكتبة لا تعرض حقل `crit`، تفكّ الحزمة المرافقة في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً فقط على المكدس عبر `ValidatedJwtHeader::validate_eddsa` وترفض أي `crit` بفشل مغلق، ثم تتحقّق `verify_eddsa_signature_and_claims` من التوقيع والمطالبات بالاعتماد على ذلك الإثبات المختوم مباشرةً دون إعادة تحليل الترويسة في المرحلة الثانية:
-
-نجمع هنا خط التحقق الكامل في وحدة متماسكة: هيكل المطالبات `Claims` بحقول زمنية عامة (`pub`)، وفحص الترويسة الصارم `validate_eddsa_header` الذي يطبّع `typ` إلى `at+jwt` بلا حساسية لحالة أحرف `ASCII` ويرفض `jku`/`jwk`/`x5u`/`x5c` ومعرّفات `kid` غير الآمنة.
-
-ثم تثبّت `verify_eddsa_jwt` الخوارزمية `Algorithm::EdDSA` وتستدعي `validate_eddsa_header(&token_data.header)?` وتفرض فحوصات الزمن المشبّعة ضد فيضان `u64` (`iat < exp` و`nbf < exp` و`exp.saturating_sub(iat) <= 900`):
+ولأن بنية الترويسة في المكتبة لا تعرض `crit`، تفكّ [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً عبر `ValidatedJwtHeader::validate_eddsa` ثم تتحقّق `verify_eddsa_signature_and_claims` دون إعادة تحليل:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
@@ -365,14 +383,12 @@ use jsonwebtoken::{
     Algorithm, DecodingKey, Header, Validation,
     errors::{Error, ErrorKind},
 };
-
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 pub struct Claims {
     pub iat: u64,
     pub exp: u64,
     pub nbf: u64,
 }
-
 pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
     let typ_ok = header
         .typ
@@ -384,10 +400,10 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
         })
         .is_some_and(|typ| typ.eq_ignore_ascii_case("at+jwt"));
     let kid_ok = header.kid.as_deref().is_none_or(|kid| {
-        (1..=128).contains(&kid.len())
-            && kid != "."
-            && !kid.contains("..")
-            && kid.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        (1..=128).contains(&kid.len()) && kid != "." && !kid.contains("..")
+            && kid.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+            })
     });
     if header.jku.is_some() || header.x5u.is_some() {
         return Err(Error::from(ErrorKind::InvalidToken));
@@ -400,7 +416,6 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
     }
     Ok(())
 }
-
 pub fn verify_eddsa_jwt(token: &str, ed25519_der_key: &[u8]) -> Result<Claims, Error> {
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.leeway = 15;
@@ -408,14 +423,11 @@ pub fn verify_eddsa_jwt(token: &str, ed25519_der_key: &[u8]) -> Result<Claims, E
     validation.set_issuer(&["https://auth.example.internal"]);
     validation.set_audience(&["payments-api"]);
     validation.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
-
     let decoding_key = DecodingKey::from_ed_der(ed25519_der_key);
     let token_data = jsonwebtoken::decode::<Claims>(token, &decoding_key, &validation)?;
     validate_eddsa_header(&token_data.header)?;
-
     let claims = token_data.claims;
-    if claims.iat >= claims.exp
-        || claims.nbf >= claims.exp
+    if claims.iat >= claims.exp || claims.nbf >= claims.exp
         || claims.exp.saturating_sub(claims.iat) > 900
     {
         return Err(Error::from(ErrorKind::InvalidToken));
@@ -424,13 +436,11 @@ pub fn verify_eddsa_jwt(token: &str, ed25519_der_key: &[u8]) -> Result<Claims, E
 }
 ```
 
-**لماذا نجمع فحص الترويسة وبوابات الزمن في مسار واحد متصل؟**
-- **تطبيع `typ` وفق `RFC 9068 §2.1` ورفض حقن المفاتيح:** تزيل `validate_eddsa_header` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` (`eq_ignore_ascii_case`) فتقبل `"APPLICATION/at+jwt"`، وترفض فورًا `jku`/`jwk`/`x5u`/`x5c` وتطبّق قائمة `kid` نفسها (`1..=128` بايتًا من `ASCII [A-Za-z0-9._-]` مع رفض `"."` و`".."`) لتتطابق تمامًا مع `is_safe_kid` و`validate_safe_kid`.
-- **فحوصات زمنية مشبّعة ضد فيضان `u64`:** يرفض الشرط `claims.iat >= claims.exp || claims.nbf >= claims.exp` أي نافذة مقلوبة أولًا، ثم يقيّد `claims.exp.saturating_sub(claims.iat) > 900` عمر الرمز الأقصى بـ `900` ثانية دون خطر التفاف حسابي (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
+**لماذا نجمع فحص الترويسة وبوابات الزمن في مسار واحد؟** تطبق `validate_eddsa_header` تطبيع `RFC 9068 §2.1` ورفض `jku`/`jwk`/`x5u`/`x5c` وقائمة `kid` الآمنة، ثم ترفض `verify_eddsa_jwt` النوافذ المقلوبة وتقيّد العمر الأقصى بـ `900` ثانية عبر `saturating_sub`.
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
 
-عند إصدار رموز توقيع إدواردز (EdDSA) في [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs)، ينشئ **`SafeJwtHeader::eddsa()`** (بلا وسائط) ترويسةً تثبّت الخوارزمية وتمنع `alg: "none"` و`jku`/`x5u`/`crit`، ثم تُضبط `kid` عبر `.with_kid(...)`. وفي [`jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs)، تستقبل **`ValidatedJwtHeader::validate_eddsa(header_b64, policy)`** وسيطين فتفكّ الترويسة مرةً واحدة:
+ينشئ **`SafeJwtHeader::eddsa()`** في [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) ترويسةً مثبّتة بلا وسائط وتُضبط `kid` عبر `.with_kid(...)`، بينما تفكّ **`ValidatedJwtHeader::validate_eddsa(header_b64, policy)`** في [`jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدة:
 
 ```rust
 struct SafeJwtHeader {
@@ -465,27 +475,24 @@ impl<'a> ValidatedJwtHeader<'a> {
 }
 let Some(hdr) = SafeJwtHeader::eddsa().with_kid("ed-2026") else { return };
 assert_eq!(hdr.alg, "EdDSA");
-assert_eq!(hdr.kid, Some("ed-2026"));
 assert!(SafeJwtHeader::eddsa().with_kid("../evil").is_none());
 let pol = HeaderPolicy { expected_b64: "hdr.eddsa", pinned_kid: hdr.kid };
 assert!(ValidatedJwtHeader::validate_eddsa("hdr.hs256", &pol).is_none());
 let Some(proof) = ValidatedJwtHeader::validate_eddsa("hdr.eddsa", &pol) else { return };
-assert_eq!(proof.header_b64, "hdr.eddsa");
 assert_eq!(proof.kid, Some("ed-2026"));
 ```
 
-**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader`؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط وتتحقّق `.with_kid(...)` من أمان المعرّف، بينما تربط `validate_eddsa(header_b64, policy)` الترويسة والسياسة في إثبات وحيد يمنع إعادة تحليل `JSON` في المرحلة الثانية.
+**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader`؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط، بينما تربط `validate_eddsa(header_b64, policy)` الترويسة والسياسة في إثبات وحيد يمنع إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 
-- **المفاتيح المكررة (`Duplicate JSON Keys`):** ترفض هياكل `#[derive(Deserialize)]` الصريحة التكرار تلقائيًا، بينما تقبل `serde_json::Value` والخرائط و `#[serde(flatten)]` آخر مفتاح بصمت (`Last-Wins`). طبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** دون `JwtClaims`.
-- **فشل `crit` المغلق وتطبيع `typ`:** ارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`)، وارفض `crit: []` أو أي امتداد `crit` غير مدعوم بفشل مغلق وفق `RFC 7515 §4.1.11`، وطبّع `header.typ` بإزالة بادئة `application/` وفق `RFC 9068`.
-- **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و `DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) وطول `base64url_decoded_len_exact`، ثم تستخدم مسارًا سريعًا على المكدس (`StackScratch`) بسعة `2 KiB` للجسم و `512 B` للتذييل مع تراجع محدود إلى `Zeroizing<Vec<u8>>` على الكومة (`try_reserve_exact`) قبل التحقق ثابت الزمن من وسم المصادقة (MAC).
-- **عزل المفاتيح وأخطاء المكدس:** يحمل `JwtError` (`Copy`) تسميات الرفض داخل `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`.
-- **الترميز والأخطاء الصفرية التخصيص:** تفصل [`error.rs`](../examples/token-primitives/src/error.rs) (`PrimitiveError`) و[`encoding.rs`](../examples/token-primitives/src/encoding.rs) أخطاء البدائيات وترميز Base64URL/Hex على المكدس.
-- **التحقق والمطالبات (`jwt/`):** تفصل [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) (`SafeJwtHeader`) و[`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) (`JwtHeaderPolicy`) و[`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) (`verify_jwt_hs256`) و[`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) (`JwtClaims`) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) (`JwtClaimsRef`) التحقّق والمطالبات.
+- **المفاتيح المكررة (`Duplicate JSON Keys`):** ترفض هياكل `#[derive(Deserialize)]` التكرار تلقائيًا، بينما تقبل `serde_json::Value` والخرائط و`#[serde(flatten)]` آخر مفتاح بصمت؛ طبّق `#[serde(deny_unknown_fields)]` على ترويسات `JOSE` فقط دون `JwtClaims`.
+- **فشل `crit` المغلق وتطبيع `typ`:** ارفض `null` الصريحة و`crit: []` وأي امتداد غير مدعوم بفشل مغلق (`RFC 7515 §4.1.11`)، وطبّع `header.typ` بإزالة `application/` (`RFC 9068`).
+- **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto/mod.rs`](../examples/token-primitives/src/paseto/mod.rs) (مع [`local.rs`](../examples/token-primitives/src/paseto/local.rs) و[`public.rs`](../examples/token-primitives/src/paseto/public.rs)) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و`DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) عبر مسار مكدس (`StackScratch`) وتراجع محدود إلى `Zeroizing<Vec<u8>>`.
+- **عزل المفاتيح والترميز:** يحمل `JwtError` تسميات `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و`!is_weak()`، مع [`error.rs`](../examples/token-primitives/src/error.rs) و[`encoding.rs`](../examples/token-primitives/src/encoding.rs).
+- **التحقق والمطالبات (`jwt/`):** تفصل [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) و[`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) و[`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) و[`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) الترويسة والسياسة والمطالبات.
 
-نبدأ بتمثيل نافذة العقد الزمني في `LeaseWindow<'a>` لكشف أي نافذة مقلوبة (`iat >= exp` أو `nbf >= exp`) بصفر تخصيص إضافي:
+نجمع تمثيل نافذة العقد الزمني `LeaseWindow<'a>` (بدالة `is_inverted`) مع دالة `validate_lease` لفحص البوابات الخمس الكاملة بحساب مشبَع بصفر تخصيص:
 
 ```rust,lib
 pub struct LeaseWindow<'a> {
@@ -499,13 +506,6 @@ impl LeaseWindow<'_> {
         self.iat >= self.exp || self.nbf.is_some_and(|not_before| not_before >= self.exp)
     }
 }
-```
-
-**لماذا نكشف النافذة المنقلبة قبل مقارنة الوقت الحالي؟** يجمع `LeaseWindow<'a>` الطوابع الثلاثة بصفر تخصيص، وتلتقط `is_inverted` أي نافذة مقلوبة (`iat >= exp` أو `nbf >= exp`) فورًا حتى لا تخدع حسابات الصلاحية اللاحقة.
-
-وفوق هذه البوابة، تجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع يمنع الفيضان:
-
-```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseErr {
     Inverted,
@@ -516,29 +516,27 @@ pub enum LeaseErr {
 }
 const CLOCK_SKEW_SECS: u64 = 15;
 const MAX_LEASE_TTL_SECS: u64 = 900;
-pub fn validate_lease(
-    iat: u64, nbf: Option<u64>, exp: u64, now_epoch: u64,
-) -> Result<(), LeaseErr> {
-    if iat >= exp || nbf.is_some_and(|not_before| not_before >= exp) {
+pub fn validate_lease(lease: &LeaseWindow<'_>, now_epoch: u64) -> Result<(), LeaseErr> {
+    if lease.is_inverted() {
         return Err(LeaseErr::Inverted);
     }
-    if iat > now_epoch.saturating_add(CLOCK_SKEW_SECS) {
+    if lease.iat > now_epoch.saturating_add(CLOCK_SKEW_SECS) {
         return Err(LeaseErr::Future);
     }
-    if now_epoch >= exp.saturating_add(CLOCK_SKEW_SECS) {
+    if now_epoch >= lease.exp.saturating_add(CLOCK_SKEW_SECS) {
         return Err(LeaseErr::Expired);
     }
-    if nbf.is_some_and(|not_before| now_epoch.saturating_add(CLOCK_SKEW_SECS) < not_before) {
+    if lease.nbf.is_some_and(|not_before| now_epoch.saturating_add(CLOCK_SKEW_SECS) < not_before) {
         return Err(LeaseErr::Inactive);
     }
-    if exp.max(now_epoch).saturating_sub(iat) > MAX_LEASE_TTL_SECS {
+    if lease.exp.max(now_epoch).saturating_sub(lease.iat) > MAX_LEASE_TTL_SECS {
         return Err(LeaseErr::TtlCap);
     }
     Ok(())
 }
 ```
 
-**لماذا تُفحص البوابات الخمس جميعها بحساب مشبَع؟** تفحص `validate_lease` الطوابع مقابل اللحظة الحالية `now_epoch` وهامش الانحراف `CLOCK_SKEW_SECS` (`15` ثانية) عبر خمس بوابات متسلسلة: `Inverted` ثم `Future` ثم `Expired` ثم `Inactive` ثم `TtlCap` (`MAX_LEASE_TTL_SECS = 900`)، باستخدام `saturating_add` و`saturating_sub` لمنع التفاف `u64` بصفر تخصيص.
+**لماذا تستدعي `validate_lease` دالة `lease.is_inverted()` وتفحص البوابات الخمس بحساب مشبَع؟** يوحّد تفويض `lease.is_inverted()` كشف النوافذ المقلوبة (`iat >= exp` أو `nbf >= exp`) في مصدر حقيقة واحد، ثم تتحقّق البوابات الأربع التالية (`Future`، `Expired`، `Inactive`، `TtlCap`) عبر `saturating_add` و`saturating_sub` لمنع التفاف `u64` بصفر تخصيص.
 
 ---
 

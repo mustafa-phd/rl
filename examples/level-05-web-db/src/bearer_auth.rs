@@ -195,17 +195,18 @@ impl BearerAuthenticator {
         self.authenticate_token(token)
     }
 
-    /// يتحقق من رمز `JWT` خام بفشل مغلق عبر سياسة [`JwtValidationPolicy::strict`]
+    /// يتحقق من رمز `JWT` خام بفشل مغلق عبر سياسة [`JwtValidationPolicy::try_strict`]
     /// وقائمة إلغاء `jti` ورفض `sub` الفارغ.
     pub fn authenticate_token(&self, token: &str) -> Result<AuthenticatedUser, BearerAuthError> {
-        let policy = JwtValidationPolicy::strict(
+        let policy = JwtValidationPolicy::try_strict(
             &self.auth_issuer,
             &self.auth_audience,
             Some("JWT"),
             self.now_unix(),
             0,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        );
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        )
+        .map_err(|_| BearerAuthError)?;
 
         let claims =
             verify_jwt_hs256_with_revocation(token, &self.auth_key, &policy, &self.revocations)

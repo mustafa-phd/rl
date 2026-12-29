@@ -24,7 +24,7 @@ fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8])> {
 
 fn main() {
     let samples: [&[u8]; 4] = [&[], &[1, 200, 0xAA], &[1, 0], &[0x0A, 2, 0xCA, 0xFE]];
-    let ok = samples.iter().filter(|s| parse_tlv(s).is_some()).count();
+    let ok = samples.iter().filter(|sample| parse_tlv(sample).is_some()).count();
     println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
     // tested=4, parsed_ok=2, panics=0
 }
@@ -77,11 +77,11 @@ pub struct BoundedFrameSpec<'a> {
     pub payload: &'a [u8],
 }
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
-    fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
-        let flags = u.arbitrary::<u8>()? & 0x0F; // تصفية البتّات المحجوزة
-        let max_len = u.len().min(1024);
-        let len = u.int_in_range(0..=max_len)?;
-        Ok(Self { flags, payload: u.bytes(len)? }) // استعارة &'a [u8] بلا نسخ!
+    fn arbitrary(unstructured: &mut Unstructured<'a>) -> ArbResult<Self> {
+        let flags = unstructured.arbitrary::<u8>()? & 0x0F; // تصفية البتّات المحجوزة
+        let max_len = unstructured.len().min(1024);
+        let len = unstructured.int_in_range(0..=max_len)?;
+        Ok(Self { flags, payload: unstructured.bytes(len)? }) // استعارة &'a [u8] بلا نسخ!
     }
 }
 ```
@@ -107,8 +107,11 @@ fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
     let end = 2usize.checked_add(usize::from(*input.get(1)?))?;
     Some((input[0], input.get(2..end)?.to_vec()))
 }
-for s in [&[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE]] {
-    assert_eq!(parse_tlv_fast(s).map(|(t, v)| (t, v.to_vec())), parse_tlv_oracle(s));
+for sample in [&[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE]] {
+    assert_eq!(
+        parse_tlv_fast(sample).map(|(tag, val)| (tag, val.to_vec())),
+        parse_tlv_oracle(sample),
+    );
 }
 println!("differential oracle matched 5 boundary samples");
 // differential oracle matched 5 boundary samples
@@ -174,9 +177,9 @@ cargo build --release --locked
 // ❌ محاولة تجاوز #![forbid(unsafe_code)] عبر #[allow(unsafe_code)]
 #[allow(unsafe_code)] // خطأ E0453: incompatible with previous forbid
 fn bypass() {
-    let x = 42;
-    let p = &x as *const i32;
-    let _v = unsafe { *p };
+    let value = 42;
+    let raw_ptr = &value as *const i32;
+    let _deref = unsafe { *raw_ptr };
 }
 ```
 

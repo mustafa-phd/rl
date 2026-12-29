@@ -53,7 +53,8 @@ pub use binary_vm::{
     Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError, parse_elf64_magic_and_class,
 };
 pub use framing::{
-    BoundedFrame, FrameError, FrameHeader, MAX_PAYLOAD, PROTOCOL_VERSION, parse_bounded_frame,
+    ALLOWED_FLAGS_MASK, BoundedFrame, FrameError, FrameHeader, MAX_PAYLOAD, PROTOCOL_VERSION,
+    parse_bounded_frame,
 };
 pub use fuzzing::{MAX_TLV_RECORDS, TlvError, TlvRecord, fuzz_parse_tlv};
 pub use milestone::{

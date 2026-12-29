@@ -223,21 +223,22 @@ pub fn validate_jwt_header(
     todo!("نفّذ التحقق الصارم من ترويسة JWT وفق ترتيب الأخطاء المحدد")
 }
 
-/// تحقّق بصرامة من مطالبات `JWT` وفق `policy` بترتيب فحص حتمي بفشل مغلق ودون فيضان عددي:
+/// تحقّق بصرامة من مطالبات `JWT` وفق `policy` بترتيب فحص حتمي بفشل مغلق ودون فيضان عددي
+/// (ملاحظة: حدود `expected_iss`/`expected_aud` غير الفارغة وهامش السماح `<= MAX_LEEWAY_SECS`
+/// وسقف العمر `1..=MAX_ALLOWED_TOKEN_AGE_SECS` محقَّقة مسبقًا وقت البناء في [`JwtPolicy::try_new`]):
 ///
-/// 1. سقف هامش السماح: إذا تجاوز `policy.leeway_secs` الحد [`MAX_LEEWAY_SECS`] أعد `ExcessiveLeeway`.
-/// 2. المُصدِر والجمهور: طابق `iss` (`InvalidIssuer`) ثم احتواء `aud` على `expected_aud` (`InvalidAudience`).
-/// 3. سلامة النافذة الزمنية: عند وجود `nbf` يجب أن يكون `nbf < exp` وإلا `InvalidTimeWindow`.
-/// 4. سلامة وقت الإصدار: عند وجود `iat` يجب أن يكون `iat < exp` و
-///    `iat <= policy.now_unix.saturating_add(policy.leeway_secs)` (تشبّع الجمع عند `u64::MAX`
+/// 1. المُصدِر والجمهور: طابق `iss` (`InvalidIssuer`) ثم احتواء `aud` على `expected_aud` (`InvalidAudience`).
+/// 2. سلامة النافذة الزمنية: عند وجود `nbf` يجب أن يكون `nbf < exp` وإلا `InvalidTimeWindow`.
+/// 3. سلامة وقت الإصدار: عند وجود `iat` يجب أن يكون `iat < exp` و
+///    `iat <= policy.now_unix().saturating_add(policy.leeway_secs())` (تشبّع الجمع عند `u64::MAX`
 ///    بفشل مغلق عبر `saturating_add`) وإلا `InvalidIssuedAt`.
-/// 5. انتهاء الصلاحية وبدء السريان: ارفض بـ `TokenExpired` عند
-///    `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` (مع التشبّع عند `u64::MAX`
+/// 4. انتهاء الصلاحية وبدء السريان: ارفض بـ `TokenExpired` عند
+///    `policy.now_unix() >= claims.exp.saturating_add(policy.leeway_secs())` (مع التشبّع عند `u64::MAX`
 ///    بفشل مغلق بحيث يُرفض `now_unix == u64::MAX` مع `exp == u64::MAX`)، وبـ `TokenNotYetValid`
-///    عند وجود `nbf` و `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`.
-/// 6. سقف العمر الأقصى (`policy.max_token_age_secs`): عند وجود `iat` يجب ألا يتجاوز
-///    `claims.exp.saturating_sub(iat)` ولا `policy.now_unix.saturating_sub(iat)` السقف المحدد؛
-///    وعند غياب `iat` يجب ألا يتجاوز `claims.exp.saturating_sub(policy.now_unix)` السقف
+///    عند وجود `nbf` و `policy.now_unix().saturating_add(policy.leeway_secs()) < nbf`.
+/// 5. سقف العمر الأقصى (`policy.max_token_age_secs()`): عند وجود `iat` يجب ألا يتجاوز
+///    `claims.exp.saturating_sub(iat)` ولا `policy.now_unix().saturating_sub(iat)` السقف المحدد؛
+///    وعند غياب `iat` يجب ألا يتجاوز `claims.exp.saturating_sub(policy.now_unix())` السقف
 ///    (عبر `saturating_sub` لتفادي الطرح السالب)، وإلا `TokenLifetimeExceeded`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn validate_jwt_claims(

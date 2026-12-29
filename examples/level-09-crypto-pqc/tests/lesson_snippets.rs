@@ -13,6 +13,8 @@ const VERIFY_PINNED_ALG_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l92b_verify_pinned_alg.rs"));
 const IS_SAFE_KID_SNIPPET: &str = include_str!(concat!(env!("OUT_DIR"), "/l92b_is_safe_kid.rs"));
 const ENCODE_PAE_SNIPPET: &str = include_str!(concat!(env!("OUT_DIR"), "/l92b_encode_pae.rs"));
+const SPLIT_PASETO_V4_PUBLIC_SNIPPET: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/l92b_split_paseto_v4_public.rs"));
 const IS_EXPIRED_SNIPPET: &str = include_str!(concat!(env!("OUT_DIR"), "/l92b_is_expired.rs"));
 const ALL_COEFFS_CANONICAL_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l93_all_coeffs_canonical.rs"));
@@ -139,6 +141,23 @@ fn l92b_extracted_encode_pae_matches_le64_wire_format_and_is_injective() {
         expected.extend_from_slice(b"hi");
         assert_eq!(one, expected);
         assert_ne!(encode_pae(&[b"", b"x"]), encode_pae(&[b"x", b""]));
+        "#,
+    );
+}
+
+#[test]
+fn l92b_extracted_split_paseto_v4_public_enforces_header_and_signature_len() {
+    rl_snippet_harness::compile_and_run_std_snippet(
+        "l92b_split_paseto_v4_public",
+        SPLIT_PASETO_V4_PUBLIC_SNIPPET,
+        r#"
+        let empty_msg = [0x11u8; 64];
+        let (msg, sig) = split_paseto_v4_public("v4.public.", &empty_msg)
+            .expect("64-byte body with empty message is valid");
+        assert!(msg.is_empty());
+        assert_eq!(sig, &[0x11u8; 64]);
+        assert!(split_paseto_v4_public("v4.public.", &[0x11u8; 63]).is_none());
+        assert!(split_paseto_v4_public("v4.local.", &empty_msg).is_none());
         "#,
     );
 }

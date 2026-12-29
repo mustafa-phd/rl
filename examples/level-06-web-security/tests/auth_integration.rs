@@ -3,15 +3,17 @@
 use level_06_web_security::auth::*;
 
 fn strict_hs256_policy(now_unix: u64) -> JwtValidationPolicy<'static> {
-    JwtValidationPolicy::strict(
+    JwtValidationPolicy::try_strict(
         "https://auth.example.com",
         "api.example.com",
         Some("JWT"),
         now_unix,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS)
+    .unwrap()
+    .try_with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS)
+    .unwrap()
 }
 
 #[path = "auth_integration/jwt_and_url.rs"]

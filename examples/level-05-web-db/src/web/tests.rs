@@ -133,14 +133,15 @@ impl<P: crate::auth::JwksProvider + Send + Sync + 'static> FromRequestParts<Arc<
         state: &Arc<TestJwksState<P>>,
     ) -> Result<Self, Self::Rejection> {
         let raw = bearer_from_parts(parts)?;
-        let policy = JwtValidationPolicy::strict(
+        let policy = JwtValidationPolicy::try_strict(
             "https://auth.example.test",
             "level-05-api",
             Some("JWT"),
             state.now_unix.load(Ordering::Relaxed),
             0,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        );
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        )
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
         let verified = crate::auth::AuthToken::from_raw(raw)
             .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
             .await

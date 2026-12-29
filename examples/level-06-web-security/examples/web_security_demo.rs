@@ -50,15 +50,15 @@ fn demo_auth_and_identity() -> DemoResult<String> {
     // 1) Auth & Identity (6.1)
     let email = CanonicalEmail::parse("  SecOps@Company.COM ")?;
     let jwt_key = Hs256Key::new(*b"demo-jwt-hmac-secret-32-bytes-ok");
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.com",
         "api.example.com",
         Some("JWT"),
         1_500,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    )
-    .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS);
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )?
+    .try_with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS)?;
     let header = SafeJwtHeader::hs256()
         .with_typ("JWT")?
         .with_kid("k-2026-01")?;

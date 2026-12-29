@@ -130,3 +130,44 @@ fn parse_bounded_frame_handles_incremental_truncation() {
     }
     assert!(parse_bounded_frame(&valid).is_ok());
 }
+
+#[test]
+fn parse_bounded_frame_and_constructor_reject_reserved_flags_in_priority_order() {
+    assert_eq!(ALLOWED_FLAGS_MASK, 0x0F);
+
+    // 1. جميع الأعلام المسموح بها (0x00..=0x0F) مقبولة
+    for flags in 0x00u8..=ALLOWED_FLAGS_MASK {
+        let hdr = FrameHeader {
+            version: PROTOCOL_VERSION,
+            flags,
+            len: 0,
+        };
+        assert!(BoundedFrame::new(hdr, b"").is_ok());
+        assert!(parse_bounded_frame(&[PROTOCOL_VERSION, flags, 0x00, 0x00]).is_ok());
+    }
+
+    // 2. البتات العليا المحجوزة (0x10، 0x80، 0xFF) تُرفض بـ InvalidFlags في المُنشئ والمحلّل
+    for bad_flags in [0x10u8, 0x80, 0xF0, 0xFF] {
+        assert_eq!(
+            BoundedFrame::new(
+                FrameHeader {
+                    version: PROTOCOL_VERSION,
+                    flags: bad_flags,
+                    len: MAX_PAYLOAD + 1,
+                },
+                b""
+            ),
+            Err(FrameError::InvalidFlags(bad_flags))
+        );
+        // الأولوية: InvalidFlags تسبق PayloadTooLarge و Truncated للحمولة
+        assert_eq!(
+            parse_bounded_frame(&[PROTOCOL_VERSION, bad_flags, 0xFF, 0xFF]),
+            Err(FrameError::InvalidFlags(bad_flags))
+        );
+        // الأولوية: UnsupportedVersion تسبق InvalidFlags
+        assert_eq!(
+            parse_bounded_frame(&[0x99, bad_flags, 0xFF, 0xFF]),
+            Err(FrameError::UnsupportedVersion(0x99))
+        );
+    }
+}

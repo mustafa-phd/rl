@@ -227,13 +227,15 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     );
 
     // 5. رفض iss / aud غير متطابقين
-    let wrong_iss_policy = policy.with_expected_iss("https://other.example.test");
+    let wrong_iss_policy = policy
+        .try_with_expected_iss("https://other.example.test")
+        .unwrap();
     assert!(matches!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_iss_policy),
         Err(JwtError::InvalidIssuer { .. })
     ));
 
-    let wrong_aud_policy = policy.with_expected_aud("other-api");
+    let wrong_aud_policy = policy.try_with_expected_aud("other-api").unwrap();
     assert!(matches!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_aud_policy),
         Err(JwtError::InvalidAudience { .. })

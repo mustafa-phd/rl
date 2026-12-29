@@ -10,7 +10,7 @@ use level_09_crypto_pqc::binary_vm::{
 use level_09_fuzz::{
     FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation, fuzz_differential_binary,
     fuzz_directional_and_in_place_aead, fuzz_frame_decoder, fuzz_nonce_sequence, fuzz_parse_binary,
-    fuzz_parse_raw, fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens,
+    fuzz_parse_raw, fuzz_paseto_v4_public, fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -275,6 +275,7 @@ fn level_09_fuzz_allocation_budgets() {
     assert_framing_fuzz_steady_state_budgets();
     assert_aead_fuzz_steady_state_budgets();
     assert_tokens_fuzz_steady_state_bounded_allocs();
+    assert_paseto_v4_public_fuzz_steady_state_zero_allocs();
     assert_paseto_into_stack_and_spillover_budgets();
     assert_fuzz_kms_zero_allocs();
 }
@@ -381,4 +382,47 @@ fn assert_paseto_into_stack_and_spillover_budgets() {
         .expect("heap spillover open must succeed");
     assert_eq!(hp_pt, heap_pt.as_slice());
     assert_eq!(hp_footer, heap_footer.as_slice());
+}
+
+fn assert_paseto_v4_public_fuzz_steady_state_zero_allocs() {
+    use ed25519_dalek::SigningKey;
+    use level_09_crypto_pqc::tokens::{
+        CanonicalEd25519Key, sign_paseto_v4_public_into, verify_paseto_v4_public_into,
+    };
+
+    let sk = SigningKey::from_bytes(&[0x3Cu8; 32]);
+    let vk = CanonicalEd25519Key::try_from_verifying_key(sk.verifying_key()).unwrap();
+    let mut tok_buf = [0u8; 256];
+    let mut msg_out = [0u8; 64];
+    let mut footer_out = [0u8; 32];
+
+    let tok_len = ALLOC
+        .assert_zero_allocs("sign_paseto_v4_public_into stack path", || {
+            sign_paseto_v4_public_into(&sk, b"session-payload", b"kid-1", b"ctx", &mut tok_buf)
+        })
+        .expect("stack sign_paseto_v4_public_into must succeed")
+        .expose_secret()
+        .len();
+    let tok_str = std::str::from_utf8(&tok_buf[..tok_len]).unwrap();
+
+    let (v_msg, v_ftr) = ALLOC
+        .assert_zero_allocs("verify_paseto_v4_public_into stack path", || {
+            verify_paseto_v4_public_into(&vk, tok_str, b"ctx", &mut msg_out, &mut footer_out)
+        })
+        .expect("stack verify_paseto_v4_public_into must succeed");
+    assert_eq!(v_msg, b"session-payload");
+    assert_eq!(v_ftr, b"kid-1");
+
+    let mut sample = vec![0x3Cu8; 32];
+    sample.extend_from_slice(&[
+        6, b's', b'e', b's', b's', b'i', b'n', 4, b'k', b'i', b'd', b'1', 0, 9, 0,
+    ]);
+    // Warm up thread-local PasetoPublicFuzzScratch; steady-state incurs at most 3 tiny
+    // ed25519::Error source allocations on intentionally rejected signatures and 0 reallocs.
+    fuzz_paseto_v4_public(&sample);
+    ALLOC.assert_max_allocs(
+        "fuzz_paseto_v4_public steady-state",
+        AllocDelta::new(3, 0),
+        || fuzz_paseto_v4_public(&sample),
+    );
 }

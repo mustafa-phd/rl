@@ -255,7 +255,8 @@ fn email_username_with_at_sign_succeeds_while_forged_and_wrong_key_fail() {
         exp: now + 300,
         nbf: Some(now - 10),
     };
-    let policy = JwtValidationPolicy::strict(TEST_ISS, TEST_AUD, Some("JWT"), now, 0, Some(3_600));
+    let policy =
+        JwtValidationPolicy::try_strict(TEST_ISS, TEST_AUD, Some("JWT"), now, 0, 3_600).unwrap();
     let jwt = sign_jwt_hs256(&key, &jwt_claims).unwrap();
     let verified_jwt = verify_jwt_hs256(jwt.as_str(), &key, &policy).unwrap();
     assert_eq!(verified_jwt.sub, email);

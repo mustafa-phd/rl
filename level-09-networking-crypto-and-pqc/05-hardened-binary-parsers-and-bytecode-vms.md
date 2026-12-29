@@ -283,7 +283,7 @@ println!("fuel=2 -> {:?} | fuel=4 -> {:?}", step_fuel(4, 2), step_fuel(4, 4));
 ```rust
 #![forbid(unsafe_code)]
 fn check_pt_load(flags: u32, off: u64, fsz: u64, msz: u64, file_len: usize) -> bool {
-    let Some(end) = off.checked_add(fsz).and_then(|e| usize::try_from(e).ok()) else {
+    let Some(end) = off.checked_add(fsz).and_then(|end_u64| usize::try_from(end_u64).ok()) else {
         return false;
     };
     (flags & 0x3) != 0x3 && fsz <= msz && end <= file_len

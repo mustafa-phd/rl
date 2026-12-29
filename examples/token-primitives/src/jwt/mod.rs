@@ -62,6 +62,9 @@ pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
 /// السقف الأقصى الافتراضي الموحّد لعمر رمز `JWT` بالثواني (3600 ثانية = ساعة واحدة).
 pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
+/// السقف الأعلى المطلق المسموح به لعمر رمز `JWT` بالثواني (86,400 ثانية = 24 ساعة).
+pub const MAX_ALLOWED_JWT_TOKEN_AGE_SECS: u64 = 86_400;
+
 /// الحد الأدنى الموحّد لإنتروبيا معامل `state` في `OAuth 2.0`/`OIDC` (256 بت = 32 بايت).
 pub const MIN_OAUTH_STATE_ENTROPY_BITS: usize = 256;
 
@@ -160,7 +163,7 @@ pub enum JwtError {
     TokenExpired { exp: u64, now: u64 },
     #[error("JWT not valid before {nbf} (now={now})")]
     TokenNotYetValid { nbf: u64, now: u64 },
-    #[error("JWT max_token_age_secs must be greater than zero when specified")]
+    #[error("JWT max_token_age_secs must be within 1..={MAX_ALLOWED_JWT_TOKEN_AGE_SECS}s")]
     InvalidMaxTokenAge,
     #[error("JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s")]
     TokenLifetimeExceeded {

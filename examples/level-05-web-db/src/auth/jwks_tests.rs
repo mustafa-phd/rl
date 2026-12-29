@@ -34,15 +34,18 @@ fn jwks_two_step_enforces_phase2_expected_typ_and_normalization() {
         verifying_key: CanonicalEd25519Key::try_from_verifying_key(sk.verifying_key()).unwrap(),
     };
     let claims = sample_claims();
-    let bootstrap_policy = JwtValidationPolicy::strict(
+    let bootstrap_policy = JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "orders-api",
         None,
         1_750_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-    );
-    let strict_at_policy = bootstrap_policy.with_expected_typ(Some("at+jwt"));
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+    let strict_at_policy = bootstrap_policy
+        .try_with_expected_typ(Some("at+jwt"))
+        .unwrap();
 
     // 1. typ="JWT" passes bootstrap lookup but fails step-2 policy expecting "at+jwt".
     let jwt_tok = sign_custom(

@@ -17,15 +17,17 @@ impl From<token_primitives::JwtError> for TestHookError {
 }
 
 fn sample_policy() -> tokens::JwtValidationPolicy<'static> {
-    tokens::JwtValidationPolicy::strict(
+    tokens::JwtValidationPolicy::try_strict(
         "https://auth.example.internal",
         "billing-api",
         Some("at+jwt"),
         1_750_000_100,
         30,
-        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid("k-2026-01")
+    .unwrap()
+    .try_with_pinned_kid("k-2026-01")
+    .unwrap()
 }
 
 fn sample_claims() -> tokens::JwtClaims {
@@ -271,7 +273,7 @@ fn validated_jwt_header_validate_and_sign_jws_hs256_with_typ_edges() {
 
     let no_typ_tok = tokens::sign_jws_hs256_with_typ(&key, "k-2026-01", None, &claims)
         .expect("typ=None token signs");
-    let no_typ_policy = policy.with_expected_typ(None);
+    let no_typ_policy = policy.try_with_expected_typ(None).unwrap();
     assert_eq!(
         tokens::verify_jws_hs256_with_typ(no_typ_tok.as_str(), &key, &no_typ_policy, None)
             .expect("typ=None token verifies"),

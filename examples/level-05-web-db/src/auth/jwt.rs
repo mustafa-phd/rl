@@ -37,7 +37,7 @@ pub(super) fn validate_temporal_and_max_ttl(
     max_ttl_secs: u64,
 ) -> Result<(), JwtError> {
     let policy = JwtTemporalPolicy::with_uniform_leeway(now_unix, leeway_secs)?
-        .with_max_token_age(Some(max_ttl_secs))?;
+        .with_max_token_age(max_ttl_secs)?;
     token_primitives::validate_jwt_temporal_claims(
         &JwtTemporalClaims {
             iat: Some(iat),

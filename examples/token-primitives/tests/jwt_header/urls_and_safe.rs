@@ -72,15 +72,17 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
 
     let key = Hs256Key::new([0x5Au8; 32]);
     let claims = sample_hs256_claims();
-    let policy = JwtValidationPolicy::strict(
+    let policy = JwtValidationPolicy::try_strict(
         "https://auth.example.test",
         "api.example.test",
         Some("JWT"),
         1_700_000_100,
         0,
-        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     )
-    .with_pinned_kid("k-2026-01");
+    .unwrap()
+    .try_with_pinned_kid("k-2026-01")
+    .unwrap();
     let signed = sign_jwt_hs256_with_header(&key, &safe, &claims).unwrap();
     assert_eq!(format!("{signed:?}"), "SecretString([REDACTED])");
     assert_eq!(
