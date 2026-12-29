@@ -317,7 +317,12 @@ pub mod sealed_verifier {
 }
 ```
 
-لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم.
+لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم؛ وعند تخزين الجلسات في الإنتاج تُعمّى رموزها برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) قبل الحفظ.
+
+### كيف يتوسّع الختم إلى حدّ جلسات مشترك (`session-primitives`)؟
+في الإنتاج تحتاج ثلاث حزم — `level-05-web-db` (ملفات تعريف الارتباط)، و`level-06-web-security` (سكّ الفاعلين المعزولين بالمستأجر)، و`graphql-guard-primitives` (قدرات `GraphQL`) — إلى سجل جلسات مختوم واحد بدل تكرار `mod sealed` وتعمية المفاتيح والمهلات. لذلك توحّدها [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) تحت `#![forbid(unsafe_code)]`:
+- **سجل مُعمّى ([`registry.rs`](../examples/session-primitives/src/registry.rs) — `BlindedSessionRegistry`):** يعمّي كل رمز جلسة على المكدس عبر HMAC-SHA256 فوق `MonotonicKeyedTtlStore` بتحقق `O(1)` وصفر تخصيصات، مع علامة مائية رتيبة وتدوير ذرّي وحجب `Debug` و`ZeroizeOnDrop`.
+- **الحدّ المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `AuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق `SessionVerifier` عبر `mod sealed` ضد المدقّقات المزوّرة، ويتيح للحزم الثلاث ربط نطاق مفاتيحها (`KeyDomain`) ومطالباتها بالحدّ المختوم نفسه دون تكرار التغليف.
 
 ## 5. مثال عملي: آلة حالة `Typestate` لـ `MFA` والتدوير المزدوج للجلسة
 
@@ -670,17 +675,13 @@ fn mfa_typestate_rotates_and_redacts() {
 - **حقن التعليقات وإعادة الإرسال:** ارفض تعليقات XML داخل `NameID` (مثل `victim@corp.com<!---->evil.com`) وخزّن `AssertionID` في ذاكرة تخزين مؤقت موزّعة (`Redis`/`redb`) حتى `NotOnOrAfter` لمنع الإعادة.
 - **عزل مزوّد الهوية (`IdP`) متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` مع مطابقة `idp_entity_id` (المُصدِر) **حرفيًا وبحساسية لحالة الأحرف (`==`)** حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
 
-### 4. دورة حياة الجلسة: الإنتروبيا والمهلات والإبطال الخادمي
-
-- **التوليد بـ `CSPRNG`:** ولّد معرّفات الجلسة عبر `getrandom::fill` داخل `Zeroizing<[u8; 32]>` (`256` بت / `64` محرفًا سداسيًا) عند كل انتقال امتياز.
-- **المهلات (`Idle` و`Absolute`) و`FutureDeadline`:** افرض مهلة خمول (`15–30` دقيقة للجلسات الحساسة) ومهلة مطلقة (`8–24` ساعة). في المخازن المحدودة (`ttl-store`) احسب المهلة عبر `FutureDeadline::after(now_unix, ttl_secs)` لرفض فيضان `u64::MAX`.
-- **الإبطال الخادمي الفوري:** احذف الجلسة من المخزن (أو ارفع `session_version`) فور تسجيل الخروج أو تغيير كلمة المرور أو الاشتباه بالاختراق.
-
+### 4. دورة حياة الجلسة: الإنتروبيا والمهلات والحدّ المختوم (`session-primitives`)
+- **التوليد والتخزين المُعمّى:** ولّد معرّفات الجلسة عبر `getrandom::fill` داخل `Zeroizing<[u8; 32]>` (`256` بت / `64` محرفًا سداسيًا) عند كل انتقال امتياز، وخزّنها في [`BlindedSessionRegistry`](../examples/session-primitives/src/registry.rs) ضمن [`session-primitives`](../examples/session-primitives/src/lib.rs) حتى لا يبقى أي رمز خام في الذاكرة.
+- **المهلات (`Idle` و`Absolute`) والعلامة المائية الرتيبة:** افرض مهلة خمول (`15–30` دقيقة) ومهلة مطلقة (`8–24` ساعة)، واحسب المهلة في `ttl-store` عبر `FutureDeadline::after(now_unix, ttl_secs)` لرفض فيضان `u64::MAX` مع منع إحياء الجلسات عند تراجع الساعة.
+- **الإبطال الخادمي والحدّ المختوم المشترك:** احذف الجلسة أو دوّرها ذرّيًا فور الخروج أو تغيير كلمة المرور، ووحّد مسار التحقق وسكّ القدرات عبر [`AuthIssuer`](../examples/session-primitives/src/adapter.rs) و[`SessionAdapter`](../examples/session-primitives/src/adapter.rs) و[`SessionVerifier`](../examples/session-primitives/src/adapter.rs) في `level-05-web-db` و`level-06-web-security` و`graphql-guard-primitives`.
 ### 5. حدود `jsonwebtoken::Validation::new` الافتراضية
-
 - يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
 - تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة وإعادة تصدير `JWT` (المفوَّضة إلى [`token-primitives`](../examples/token-primitives/src/lib.rs)) و[`otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) (`verify_otp_constant_time`).
-
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 
 | نمط الفشل في الإنتاج | سبب الكسر الأمني | الثابت الهندسي المطلوب في Rust |

@@ -400,11 +400,13 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 
 ربط `idempotency_key` ببصمة الحمولة (`saved_body`) يحمي من خطأين متعاكسين: إعادة الإرسال الشرعية بالحمولة نفسها تعيد النتيجة المحفوظة برمز `200` دون خصم مزدوج، بينما يُرفض إعادة استخدام المفتاح لحمولة مختلفة فورًا برمز `409`.
 
-> **حراس `Drop` بنمط تخصيص الموارد المرتبط بعمر الكائن (RAII):** راجع `IdempotencyStore` و`IdempotencyLease` فوق [`ttl-store`](../examples/ttl-store/src/keyed/store.rs) و[`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs)، مع [`PoolGuard`](../exercises/ex-05-web-db/src/sql_pool.rs) و[`LockGuard`](../exercises/ex-05-web-db/src/db_tx.rs)، حيث يمنع هذا النمط تسرّب الموارد عبر ثلاث ضمانات:
+في الإنتاج لا يكفي `HashMap` غير محدود السعة؛ لأن طلبًا جاريًا يجب ألّا يُطرَد بسبب الردود القديمة، وأي فشل عابر أو عودة مبكرة بـ `?` يجب أن يحرّر الحجز تلقائيًا بنمط تخصيص الموارد المرتبط بعمر الكائن (`RAII`).
 
-- **فصل جدول الطلبات الجارية (`inflight`) عن المكتملة (`completed`):** يُضبَط جدول `inflight` بسياسة الرفض عند الامتلاء (`RejectOnFull`) لحماية الطلبات النشطة، بينما يُضبَط جدول `completed` بسياسة إخلاء الأقرب انتهاءً (`EvictSoonest`) حتى لا تُجيع الردود المكتملة عمليات الكتابة الجديدة.
-- **تحرير تلقائي خالٍ من الذعر عبر `Drop`:** تسليم حارس أحادي الملكية (`!Copy` و`!Clone`) مثل `IdempotencyLease` أو `PoolGuard` أو `LockGuard` يضمن عند أي عودة مبكرة بـ `?` أو ذعر (`panic`) أن يحذف `Drop` القيد الجاري المطابق للجيل، ويعيد فتحة المجمّع، ويحرّر قفل المعاملة مع ترقية الكاتب التالي في طابور `FIFO` تلقائيًا دون استدعاء يدوي ودون تسرّب.
-- **مقارنة بصمة الحمولة بزمن ثابت (`CtDigest32`):** تُقارن بصمة `SHA-256` للحمولة عبر `subtle::ConstantTimeEq` بدل `==` العادية مع تعمية المفتاح قبل التخزين.
+> **حراس `Drop`:** راجع [`IdempotencyStore`](../examples/idempotency-primitives/src/lib.rs) و[`IdempotencyLease`](../examples/idempotency-primitives/src/lease.rs) فوق `ttl-store` و[`CtDigest32`](../examples/secret-primitives/src/digest.rs)، مع [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) و[`PoolGuard`](../exercises/ex-05-web-db/src/sql_pool.rs) و[`LockGuard`](../exercises/ex-05-web-db/src/db_tx.rs).
+
+- **فصل `inflight` عن `completed` داخل `Mutex` واحد:** يُضبَط `inflight` فوق `BoundedTtlStore` بسياسة `OverflowPolicy::RejectOnFull` لحماية الطلبات الجارية، بينما يُضبَط `completed` بسياسة `OverflowPolicy::EvictSoonest` مع `MonotonicWatermark` حتى لا تُجيع الردود القديمة الكتابة الجديدة.
+- **تذكرة أحادية الملكية ومرتبطة برقم الجيل (`generation`):** يعيد `IdempotencyStore::reserve_at` تذكرة `!Copy` و`!Clone` تُستهلَك عبر `complete_at` عند النجاح؛ وعند أي عودة بـ `?` أو ذعر (`panic`) يحرّر `Drop` القيد المطابق للجيل تلقائيًا، بالنهج نفسه الذي يعيد به حارس المجمّع الفتحة ويحرّر حارس القفل المعاملة.
+- **تعمية المفتاح ومقارنة البصمة بزمن ثابت:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder` من `ttl-store`، وتُقارن بصمة `SHA-256` للحمولة عبر `CtDigest32` (`subtle::ConstantTimeEq`) لصدّ قنوات التوقيت الجانبية.
 
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
 
