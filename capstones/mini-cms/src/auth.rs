@@ -124,7 +124,10 @@ impl fmt::Debug for SessionRecord {
 /// Signed server-side session manager (Stage 2).
 ///
 /// Use `secret_primitives::DomainHmacVerifier`, `token_primitives::base64url_*`,
-/// and `ttl_store::keyed::KeyedTtlStore` with `std::sync::RwLock`.
+/// and a lock-free `ttl_store::keyed::KeyBlinder` stored outside
+/// `std::sync::RwLock<ttl_store::BoundedTtlStore<...>>` so HMAC key blinding and heap
+/// allocations (`Arc::from`, `SecretString::new`) never run while holding a lock guard.
+/// Implement `Drop` to clear the `BoundedTtlStore` in place so blinded keys zeroize on drop.
 #[derive(Debug)]
 pub struct SessionManager {
     _private: (),
@@ -134,14 +137,16 @@ impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
         let _ = (ttl_secs, ttl_store::OverflowPolicy::EvictSoonest);
-        todo!("Stage 2: initialize DomainHmacVerifier and KeyedTtlStore with positive TTL")
+        todo!(
+            "Stage 2: initialize DomainHmacVerifier, KeyBlinder, and BoundedTtlStore with positive TTL"
+        )
     }
 
     /// Creates a new signed session returning `(session_id, signed_cookie_value)`.
     pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
         let _ = (user_id, token_primitives::base64url_encode);
         todo!(
-            "Stage 2: generate CSPRNG session_id, store in KeyedTtlStore, and sign with DomainHmacVerifier"
+            "Stage 2: generate CSPRNG session_id, blind and allocate outside RwLock, store in BoundedTtlStore, and sign with DomainHmacVerifier"
         )
     }
 
@@ -158,13 +163,15 @@ impl SessionManager {
     /// Verifies a signed session cookie in constant time and checks server-side presence and expiry.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let _ = signed_value;
-        todo!("Stage 2: verify domain-framed HMAC and validate live session in KeyedTtlStore")
+        todo!(
+            "Stage 2: verify domain-framed HMAC, blind outside RwLock, validate live session in BoundedTtlStore, and allocate SecretString after dropping the read guard"
+        )
     }
 
     /// Immediately revokes a session by its `session_id`.
     pub fn revoke_session(&self, session_id: &str) {
         let _ = session_id;
-        todo!("Stage 2: remove session_id from KeyedTtlStore")
+        todo!("Stage 2: blind session_id outside RwLock and remove from BoundedTtlStore")
     }
 
     /// Formats a hardened `Set-Cookie` header value.
