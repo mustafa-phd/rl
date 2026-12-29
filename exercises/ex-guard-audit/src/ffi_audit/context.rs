@@ -27,7 +27,7 @@ pub(super) struct ModNode<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct FileFfiContext<'a> {
+pub(crate) struct FileFfiContext<'a> {
     pub(super) parsed: Option<&'a ParsedSource>,
     pub(super) is_no_std: bool,
     pub(super) mods: ModTable<ModNode<'a>>,
@@ -36,7 +36,7 @@ pub(super) struct FileFfiContext<'a> {
 }
 
 impl<'a> FileFfiContext<'a> {
-    pub(super) fn new(parsed: &'a ParsedSource, is_no_std: bool) -> Self {
+    pub(crate) fn new(parsed: &'a ParsedSource, is_no_std: bool) -> Self {
         Self {
             parsed: Some(parsed),
             is_no_std,

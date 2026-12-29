@@ -25,7 +25,7 @@ const FFI_ENUM_REPRS: &[&str] = &[
 ];
 
 impl<'a> FileFfiContext<'a> {
-    pub(super) fn collect_ffi_items(&mut self, parsed: &'a ParsedSource, skip_cfg_test: bool) {
+    pub(crate) fn collect_ffi_items(&mut self, parsed: &'a ParsedSource, skip_cfg_test: bool) {
         let opts = ItemWalkOptions::default()
             .with_skip_cfg_test(skip_cfg_test)
             .with_fn_blocks(false);

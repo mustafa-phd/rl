@@ -119,13 +119,13 @@ pub(super) fn audit_drop_scrubbing(
     result
 }
 
-fn drop_impl_unscrubbed_fields(
-    file: &syn::File,
-    struct_name: &str,
-    node: &ItemImpl,
-    info: &GuardedStructInfo,
-    aliases: &HashMap<String, Vec<String>>,
-    helpers: &DropHelperIndex<'_>,
+fn drop_impl_unscrubbed_fields<'a>(
+    file: &'a syn::File,
+    struct_name: &'a str,
+    node: &'a ItemImpl,
+    info: &'a GuardedStructInfo,
+    aliases: &'a HashMap<String, Vec<String>>,
+    helpers: &'a DropHelperIndex<'a>,
 ) -> Vec<String> {
     let Some(drop_fn) = node.items.iter().find_map(|ii| match ii {
         ImplItem::Fn(m) if m.sig.ident == "drop" => Some(m),
@@ -171,6 +171,13 @@ pub(super) enum DropBinding<'a> {
     Other,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BlockZeroizeItem<'a> {
+    FreeFn(&'a syn::Signature, &'a syn::Block),
+    TraitMethod,
+    FieldImpl(&'a syn::Block),
+}
+
 struct DropEnv<'a> {
     file: &'a syn::File,
     struct_name: &'a str,
@@ -182,6 +189,8 @@ struct DropEnv<'a> {
     bindings: crate::ast::LexicalScopeStack<DropBinding<'a>>,
     /// تتبّع التظليل المحلّي داخل كتل `Drop::drop` للتحقق من المسارات القياسية.
     shadows: crate::ast::symbol_resolver::LexicalShadowScope,
+    /// دوال وسمات وتنفيذات `zeroize` المعلَنة محليًا داخل كتل `Drop::drop`.
+    local_items: crate::ast::LexicalScopeStack<BlockZeroizeItem<'a>>,
     /// الحقول التي مُرّر غلاف `Zeroizing`/`Secret*` الخاص بها إلى `mem::forget`/`ManuallyDrop::new`/`Box::leak`.
     leaked_wrapper_fields: HashSet<&'a str>,
 }
@@ -205,12 +214,62 @@ impl<'a> DropEnv<'a> {
             active_helpers: Vec::new(),
             bindings,
             shadows: crate::ast::symbol_resolver::LexicalShadowScope::new(),
+            local_items: crate::ast::LexicalScopeStack::new(),
             leaked_wrapper_fields: HashSet::new(),
         }
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        crate::ast::with_dual_owner_scope(self, |s| &mut s.bindings, |s| s.shadows.stack_mut(), f)
+        crate::ast::with_dual_owner_scope(
+            self,
+            |s| &mut s.bindings,
+            |s| s.shadows.stack_mut(),
+            |s| crate::ast::with_owner_scope(s, |s| &mut s.local_items, f),
+        )
+    }
+
+    pub(super) fn lookup_local_free_zeroize_fn(
+        &self,
+        name: &str,
+    ) -> Option<(&'a syn::Signature, &'a syn::Block)> {
+        self.local_items
+            .names()
+            .iter()
+            .zip(self.local_items.values())
+            .rev()
+            .find_map(|(entry_name, &item)| match item {
+                BlockZeroizeItem::FreeFn(sig, block) if entry_name == name => Some((sig, block)),
+                _ => None,
+            })
+    }
+
+    pub(super) fn has_local_zeroize_trait_method(&self, name: &str) -> bool {
+        self.local_items
+            .names()
+            .iter()
+            .zip(self.local_items.values())
+            .any(|(entry_name, &item)| {
+                entry_name == name && matches!(item, BlockZeroizeItem::TraitMethod)
+            })
+    }
+
+    pub(super) fn collect_local_field_zeroize_impls(
+        &self,
+        name: &str,
+        out: &mut Vec<&'a syn::Block>,
+    ) {
+        for (entry_name, &item) in self
+            .local_items
+            .names()
+            .iter()
+            .zip(self.local_items.values())
+        {
+            if entry_name == name
+                && let BlockZeroizeItem::FieldImpl(block) = item
+            {
+                out.push(block);
+            }
+        }
     }
 
     fn owned_secret_field(&self, field: &str) -> Option<&'a str> {

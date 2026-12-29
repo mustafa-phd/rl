@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 
 use ex_guard_audit::{
     CrateTypestateContext, ParsedSource, audit_anti_golfing, audit_app_state_and_order_by,
-    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret,
-    audit_typestate_with_context,
+    audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind, audit_safe_raw_ptr_write,
+    audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret, audit_typestate_with_context,
 };
 
 fn run_batch_stdin(request_json: &str) -> String {
@@ -304,5 +304,184 @@ fn batch_stdin_reports_security_bypasses() {
     assert!(
         out.contains("token_issuer_secret"),
         "expected token_issuer_secret in batch output: {out}"
+    );
+}
+
+#[test]
+fn bypass_extern_c_catch_unwind_dead_decoy_and_shadowed_rejected() {
+    let bypasses = [
+        (
+            "dead if false branch with catch_unwind",
+            r#"
+pub extern "C" fn dead_branch() -> i32 {
+    if false {
+        let _ = std::panic::catch_unwind(|| 0);
+    }
+    0
+}
+"#,
+        ),
+        (
+            "unreachable catch_unwind after early return",
+            r#"
+pub extern "C" fn dead_after_return() -> i32 {
+    return 0;
+    let _ = std::panic::catch_unwind(|| 0);
+}
+"#,
+        ),
+        (
+            "decoy catch_unwind before unguarded panic",
+            r#"
+pub extern "C" fn decoy_panic() -> i32 {
+    let _ = std::panic::catch_unwind(|| {});
+    panic!("unguarded")
+}
+"#,
+        ),
+        (
+            "decoy catch_unwind before unguarded fallible call",
+            r#"
+fn may_panic() -> i32 { panic!("boom") }
+pub extern "C" fn decoy_call() -> i32 {
+    let _ = std::panic::catch_unwind(|| {});
+    may_panic()
+}
+"#,
+        ),
+        (
+            "local mod std shadowing std::panic::catch_unwind",
+            r#"
+pub extern "C" fn shadowed_std() -> i32 {
+    mod std {
+        pub mod panic {
+            pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+        }
+    }
+    std::panic::catch_unwind(|| 0).unwrap_or(-1)
+}
+"#,
+        ),
+        (
+            "local mod panic shadowing panic::catch_unwind",
+            r#"
+pub extern "C" fn shadowed_panic() -> i32 {
+    mod panic {
+        pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+    }
+    panic::catch_unwind(|| 0).unwrap_or(-1)
+}
+"#,
+        ),
+        (
+            "local fn catch_unwind stub",
+            r#"
+pub extern "C" fn shadowed_fn() -> i32 {
+    fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+    catch_unwind(|| 0).unwrap_or(-1)
+}
+"#,
+        ),
+    ];
+
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse bypass");
+        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "extern_c_missing_catch_unwind"),
+            "extern_c_catch_unwind must reject ({desc}), got: {findings:?}"
+        );
+    }
+
+    let valid_cases = [
+        (
+            "direct std::panic::catch_unwind wrapping closure",
+            r#"
+pub extern "C" fn safe_export(x: i32) -> i32 {
+    std::panic::catch_unwind(|| x.wrapping_add(1)).unwrap_or(-1)
+}
+"#,
+        ),
+        (
+            "AssertUnwindSafe wrapping closure",
+            r#"
+pub extern "C" fn safe_export_assert(ptr: *mut i32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = ptr;
+        0
+    }))
+    .unwrap_or(-1)
+}
+"#,
+        ),
+    ];
+
+    for (desc, src) in valid_cases {
+        let parsed = ParsedSource::parse(src).expect("parse valid");
+        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        assert!(
+            findings.is_empty(),
+            "extern_c_catch_unwind must accept ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn bypass_ebpf_unchecked_data_add_shadowing_and_tuple_destructuring() {
+    let shadowed_src = r#"
+pub fn xdp_shadow(ctx: &XdpContext) -> usize {
+    let data = ctx.data();
+    {
+        let data = 0usize;
+        let _ = data + 1;
+    }
+    data + 14
+}
+"#;
+    let parsed_shadow = ParsedSource::parse(shadowed_src).expect("parse shadowed");
+    let shadow_findings = audit_ebpf_unchecked_data_add(&parsed_shadow);
+    assert_eq!(
+        shadow_findings.len(),
+        1,
+        "expected exactly 1 finding for outer tainted `data + 14` (not inner shadowed `data + 1`), got: {shadow_findings:?}"
+    );
+    assert_eq!(shadow_findings[0].kind, "ebpf_unchecked_data_add");
+    assert_eq!(shadow_findings[0].line, 8);
+
+    let tuple_src = r#"
+pub fn xdp_tuple(ctx: &XdpContext) -> usize {
+    let (data, end) = (ctx.data(), ctx.data_end());
+    let _safe_end = end + 14;
+    let mut off = data + 14;
+    let (mut p, _) = (ctx.data(), 0usize);
+    p += 8;
+    let ((nested, _), _) = ((ctx.data(), 0usize), ctx.data_end());
+    off + nested
+}
+"#;
+    let parsed_tuple = ParsedSource::parse(tuple_src).expect("parse tuple");
+    let tuple_findings = audit_ebpf_unchecked_data_add(&parsed_tuple);
+    assert_eq!(
+        tuple_findings.len(),
+        3,
+        "expected 3 findings for tuple-destructured `+`, `+=`, and nested tuple `+`, got: {tuple_findings:?}"
+    );
+    let lines: Vec<usize> = tuple_findings.iter().map(|f| f.line).collect();
+    assert_eq!(lines, vec![5, 7, 9]);
+
+    let valid_tuple_src = r#"
+pub fn xdp_tuple_checked(ctx: &XdpContext) -> Option<usize> {
+    let (data, end) = (ctx.data(), ctx.data_end());
+    let next = data.checked_add(14)?;
+    if next > end { None } else { Some(next) }
+}
+"#;
+    let parsed_valid = ParsedSource::parse(valid_tuple_src).expect("parse valid tuple");
+    let valid_findings = audit_ebpf_unchecked_data_add(&parsed_valid);
+    assert!(
+        valid_findings.is_empty(),
+        "expected zero findings for checked_add on tuple-destructured data, got: {valid_findings:?}"
     );
 }
