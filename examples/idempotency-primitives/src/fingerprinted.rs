@@ -17,6 +17,22 @@ use crate::{
 /// مخزن تكافؤ (`Idempotency-Key`) مزوّد ببصمة طلب مدمجة (`HMAC-SHA256` مسبوقة بالطول) فوق
 /// [`IdempotencyStore<D, V>`]، مع تصفير مفتاح البصمة عند الإسقاط (`Drop`/`ZeroizeOnDrop`)
 /// وحجب كامل لمفاتيح التعمية والبصمة في `Debug`.
+///
+/// لا يتحقق قيد [`ZeroizeOnDrop`] على المخزن إلا عندما يحقق نوع الاستجابة `V` نفسه [`ZeroizeOnDrop`]:
+///
+/// ```compile_fail,E0277
+/// use idempotency_primitives::FingerprintedIdempotencyStore;
+/// use zeroize::ZeroizeOnDrop;
+///
+/// ttl_store::define_key_domains! {
+///     DocTestDomain => b"idempotency_primitives.doctest.non_zeroize.v1",
+/// }
+///
+/// fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+///
+/// // ❌ خطأ ترجمة E0277: النوع `u32` لا يطبّق `ZeroizeOnDrop`
+/// assert_zeroize_on_drop::<FingerprintedIdempotencyStore<DocTestDomain, u32>>();
+/// ```
 pub struct FingerprintedIdempotencyStore<D: KeyDomain, V> {
     fingerprint_key: SecretKeyBytes<32>,
     inner: IdempotencyStore<D, V>,
@@ -28,7 +44,7 @@ impl<D: KeyDomain, V> Drop for FingerprintedIdempotencyStore<D, V> {
     }
 }
 
-impl<D: KeyDomain, V> ZeroizeOnDrop for FingerprintedIdempotencyStore<D, V> {}
+impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for FingerprintedIdempotencyStore<D, V> {}
 
 impl<D: KeyDomain, V> fmt::Debug for FingerprintedIdempotencyStore<D, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -183,16 +199,17 @@ mod tests {
 
     #[test]
     fn fingerprinted_store_replays_rejects_mismatch_redacts_debug_and_zeroizes() {
+        use zeroize::Zeroizing;
+
         rl_test_utils::assert_zeroize_on_drop::<
-            FingerprintedIdempotencyStore<TestFingerprintedDomain, u32>,
+            FingerprintedIdempotencyStore<TestFingerprintedDomain, Zeroizing<u32>>,
         >();
 
         let cfg = IdempotencyConfig::try_new(4, 600).unwrap();
-        let store =
-            FingerprintedIdempotencyStore::<TestFingerprintedDomain, u32>::from_fingerprint_key(
-                [0x42u8; 32],
-                cfg,
-            );
+        let store = FingerprintedIdempotencyStore::<TestFingerprintedDomain, Zeroizing<u32>>::from_fingerprint_key(
+            [0x42u8; 32],
+            cfg,
+        );
         let debug_out = format!("{store:?}");
         assert!(debug_out.contains("REDACTED"));
         assert!(!debug_out.contains("66, 66"));
@@ -217,10 +234,12 @@ mod tests {
             ),
             Err(IdempotencyError::PayloadMismatch)
         );
-        store.complete_at(lease, 201, 1_002).unwrap();
+        store
+            .complete_at(lease, Zeroizing::new(201), 1_002)
+            .unwrap();
         assert_eq!(
             store.reserve_fingerprinted_at(key.as_slice(), &parts, 1_003),
-            Ok(IdempotencyDecision::Replay(201))
+            Ok(IdempotencyDecision::Replay(Zeroizing::new(201)))
         );
     }
 }

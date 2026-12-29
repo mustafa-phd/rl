@@ -761,6 +761,38 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         self.assertTrue(any("HTTP/1.1 framing guard" in e for e in errs_h1_h2), errs_h1_h2)
         self.assertTrue(any("validate_h2_final" in e for e in errs_h1_h2), errs_h1_h2)
 
+    def test_otp_as_bytes_eq_and_scoped_sof_boolean_discard_bypasses_rejected(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import (
+            _has_raw_otp_eq,
+            validate_upload_uses_sof_result,
+        )
+
+        for bad_otp in (
+            "self.otp.as_bytes() == provided.as_bytes()",
+            "self.otp.as_bytes() != provided.as_bytes()",
+            "expected_otp.as_bytes() == input.as_bytes()",
+            "self.otp.eq(provided)",
+            "self.otp.as_bytes().eq(provided.as_bytes())",
+            "expected_otp.eq(input)",
+            "provided.eq(&expected_otp)",
+        ):
+            self.assertTrue(_has_raw_otp_eq(bad_otp), f"missed raw OTP eq: {bad_otp}")
+
+        # SOF call in an unrelated helper must not satisfy validate_upload
+        helper_only = (
+            "fn unrelated_helper(b: &[u8]) -> Result<(u32, u32), &'static str> { jpeg_sof_dims(b) }\n"
+            "fn validate_upload(_b: &[u8]) -> Result<(u32, u32), &'static str> { Ok((1, 1)) }\n"
+        )
+        self.assertFalse(validate_upload_uses_sof_result(helper_only))
+
+        # Boolean-only discards (.is_ok(); / .is_err();) must be rejected
+        for bad_bool_discard in (
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { jpeg_sof_dims(b).is_ok(); Ok((1, 1)) }",
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { let dims = jpeg_sof_dims(b); dims.is_ok(); Ok((1, 1)) }",
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { let dims = jpeg_sof_dims(b); dims.is_err(); Ok((1, 1)) }",
+        ):
+            self.assertFalse(validate_upload_uses_sof_result(bad_bool_discard), bad_bool_discard)
+
 
 if __name__ == "__main__":
     unittest.main()

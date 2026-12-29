@@ -115,6 +115,57 @@ class Level06CrateHygieneTests(unittest.TestCase):
             verify_level06_crate_hygiene(root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_alias_ctor_same_line_webauthn_block_doc_attr_and_unconditional_zod(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            modern_auth = root / "examples" / "level-06-web-security" / "src" / "modern_auth"
+            modern_auth.mkdir(parents=True)
+            (modern_auth / "recovery.rs").write_text(
+                "use ttl_store::keyed::KeyedTtlStore as PlainStore;\n"
+                "pub fn mk() { let _ = KeyedTtlStore::new(10); }\n",
+                encoding="utf-8",
+            )
+            (modern_auth / "webauthn.rs").write_text(
+                "pub struct WebAuthnVerifier {\n"
+                "    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>, pending: KeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            eddsa = root / "examples" / "token-primitives" / "src" / "jwt" / "eddsa.rs"
+            eddsa.parent.mkdir(parents=True)
+            eddsa.write_text(
+                "/*!\n"
+                "let _ = JwtValidationPolicy::strict();\n"
+                "*/\n"
+                "/**\n"
+                "let _ = JwtValidationPolicy::strict();\n"
+                "*/\n"
+                '#[doc = "let _ = JwtValidationPolicy::strict();"]\n'
+                "pub fn verify_jwt_eddsa() {}\n",
+                encoding="utf-8",
+            )
+            fp = root / "examples" / "idempotency-primitives" / "src" / "fingerprinted.rs"
+            fp.parent.mkdir(parents=True)
+            fp.write_text(
+                "impl<D: KeyDomain, V> ZeroizeOnDrop for FingerprintedIdempotencyStore<D, V> {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(any("recovery.rs:1" in e for e in errors), errors)
+            self.assertTrue(any("recovery.rs:2" in e for e in errors), errors)
+            self.assertTrue(any("webauthn.rs:2" in e for e in errors), errors)
+            self.assertTrue(any("eddsa.rs:2" in e for e in errors), errors)
+            self.assertTrue(any("eddsa.rs:5" in e for e in errors), errors)
+            self.assertTrue(any("eddsa.rs:7" in e for e in errors), errors)
+            self.assertTrue(
+                any("fingerprinted.rs:1" in e and "V: ZeroizeOnDrop" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

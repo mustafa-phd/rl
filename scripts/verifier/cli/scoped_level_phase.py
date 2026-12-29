@@ -30,6 +30,7 @@ from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
+    verify_curriculum_snippet_harness_coverage,
     verify_excluded_platform_domains,
     verify_let_underscore_drop_myth,
 )
@@ -38,10 +39,12 @@ from verifier.security_checks import (
     verify_canonical_encoder_no_panics,
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
+    verify_level06_crate_hygiene,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
+    verify_primitive_facade_guard,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
@@ -214,6 +217,9 @@ def _run_scoped_level06_parity_guards(
     verify_single_global_alloc_harness(repo_root, raw_errors)
     verify_level1_redaction_hardening(repo_root, raw_errors)
     verify_workspace_primitive_coverage(repo_root, raw_errors)
+    verify_level06_crate_hygiene(repo_root, raw_errors)
+    verify_primitive_facade_guard(repo_root, raw_errors)
+    verify_curriculum_snippet_harness_coverage(repo_root, raw_errors)
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
             errors.append(err)

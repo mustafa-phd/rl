@@ -335,6 +335,113 @@ class TestWave38CStaleExerciseCountDiagnostic(unittest.TestCase):
         self.assertIn("30 exercises", errors[0])
         self.assertNotIn("28 exercises", errors[0])
 
+    def test_wave36_rejects_summary_fence_missing_blank_line_check_action_context_bool_and_literal_smuggling(
+        self,
+    ) -> None:
+        from verifier.core import CodeBlock
+
+        # 1. Missing blank line after </summary> before ```rust
+        summary_md = "<details><summary>Stage 2</summary>\n```rust\nfn demo() {}\n```\n</details>\n"
+        errs_sum: list[str] = []
+        verify_l06_wave36_guards(
+            "02b-rbac-abac-rebac-and-policy-engines.md",
+            "level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md",
+            summary_md,
+            (),
+            errs_sum,
+        )
+        self.assertTrue(any("</summary>" in e for e in errs_sum), errs_sum)
+
+        # 2. Raw bool in check_action_context rejected, typed enums allowed
+        bad_ctx = CodeBlock(
+            file_path=pathlib.Path("02b.md"),
+            line_no=10,
+            end_line=14,
+            info="rust",
+            fence_len=3,
+            body="fn check_action_context(mfa_verified: bool, in_window: bool) -> Result<(), ()> { Ok(()) }",
+        )
+        errs_ctx: list[str] = []
+        verify_l06_wave36_guards(
+            "02b-rbac-abac-rebac-and-policy-engines.md",
+            "level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md",
+            "",
+            (bad_ctx,),
+            errs_ctx,
+        )
+        self.assertTrue(any("check_action_context" in e for e in errs_ctx), errs_ctx)
+
+        # 3. String literal smuggling in Wave 36 guards must NOT satisfy checks
+        lit_05c = CodeBlock(
+            file_path=pathlib.Path("05c.md"),
+            line_no=10,
+            end_line=14,
+            info="rust",
+            fence_len=3,
+            body='fn decode_percent_once(s: &str) -> Option<u8> { let _ = "is_ascii_hexdigit()"; u8::from_str_radix(s, 16).ok() }',
+        )
+        errs_05c: list[str] = []
+        verify_l06_wave36_guards("05c-routing-webhooks-and-graphql-security.md", "05c.md", "", (lit_05c,), errs_05c)
+        self.assertTrue(any("is_ascii_hexdigit" in e for e in errs_05c), errs_05c)
+
+        lit_01b = CodeBlock(
+            file_path=pathlib.Path("01b.md"),
+            line_no=10,
+            end_line=14,
+            info="rust",
+            fence_len=3,
+            body='fn hash_password_argon2id(pepper_key: &[u8]) { let _ = "pepper_key.len() < 32"; }',
+        )
+        errs_01b: list[str] = []
+        verify_l06_wave36_guards("01b-passkeys-argon2id-and-mfa-hardening.md", "01b.md", "", (lit_01b,), errs_01b)
+        self.assertTrue(any("pepper_key.len() < 32" in e for e in errs_01b), errs_01b)
+
+        lit_02b = CodeBlock(
+            file_path=pathlib.Path("02b.md"),
+            line_no=10,
+            end_line=14,
+            info="rust",
+            fence_len=3,
+            body='impl FromRequestParts<S> for P { async fn from_request_parts() { let user_id = 1; let _ = "user_id == 0"; } }',
+        )
+        errs_02b: list[str] = []
+        verify_l06_wave36_guards("02b-rbac-abac-rebac-and-policy-engines.md", "02b.md", "", (lit_02b,), errs_02b)
+        self.assertTrue(any("user_id == 0" in e for e in errs_02b), errs_02b)
+
+    def test_monotonic_replay_rejects_dead_imports_and_auth_encap_rejects_option_bool(self) -> None:
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_primitive_security_policy_enums_and_issuer_guardrails,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wh = root / "examples" / "level-06-web-security" / "src" / "protocol" / "webhook.rs"
+            wh.parent.mkdir(parents=True)
+            wh.write_text(
+                "use ttl_store::MonotonicReplayStore;\n"
+                "struct WebhookNonceState { map: std::collections::HashMap<String, u64> }\n",
+                encoding="utf-8",
+            )
+            idem = root / "examples" / "idempotency-primitives" / "src" / "lib.rs"
+            idem.parent.mkdir(parents=True)
+            idem.write_text(
+                "use ttl_store::MonotonicWatermark;\n"
+                "pub(crate) struct IdempotencyTables<D, V> { raw: std::marker::PhantomData<(D, V)> }\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, errs)
+            self.assertTrue(any("WebhookNonceState" in e for e in errs), errs)
+            self.assertTrue(any("IdempotencyTables" in e for e in errs), errs)
+
+        cors_errs: list[str] = []
+        verify_primitive_security_policy_enums_and_issuer_guardrails(
+            "impl CorsAllowOrigin { pub fn validate_with_credentials(raw: &str, cred: Option<bool>) {} }\n",
+            "examples/authority-primitives/src/cors.rs",
+            cors_errs,
+        )
+        self.assertTrue(any("CorsAllowOrigin::validate_with_credentials" in e for e in cors_errs), cors_errs)
+
 
 if __name__ == "__main__":
     unittest.main()

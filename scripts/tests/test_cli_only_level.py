@@ -381,6 +381,57 @@ class TestCliOnlyLevel(unittest.TestCase):
             self.assertEqual(len(scoped_dts), 1)
             self.assertIn("media-primitives", str(scoped_dts[0].file_path))
 
+    def test_scoped_level06_parity_runs_crate_hygiene_facade_and_snippet_harness_guards(
+        self,
+    ) -> None:
+        from verifier.cli import scoped_level_phase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            with (
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_level06_crate_hygiene",
+                    side_effect=lambda _r, errs: errs.append(
+                        "examples/level-06-web-security/src/modern_auth/recovery.rs:1: hygiene err"
+                    ),
+                ) as mock_hygiene,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_primitive_facade_guard",
+                    side_effect=lambda _r, errs: errs.append(
+                        "examples/token-primitives/src/lib.rs:1: facade err"
+                    ),
+                ) as mock_facade,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_curriculum_snippet_harness_coverage",
+                    side_effect=lambda _r, errs: (
+                        errs.append(
+                            "examples/level-06-web-security/tests/lesson_snippets.rs:1: l06 harness err"
+                        ),
+                        errs.append(
+                            "examples/level-10-nostd/tests/lesson_snippets.rs:1: l10 harness err"
+                        ),
+                    ),
+                ) as mock_harness,
+            ):
+                errors: list[str] = []
+                scoped_level_phase._run_scoped_level06_parity_guards(
+                    repo,
+                    lesson_files=[],
+                    norm_levels={"level-06"},
+                    scoped_crates={"level-06-web-security", "token-primitives"},
+                    errors=errors,
+                )
+            mock_hygiene.assert_called_once()
+            mock_facade.assert_called_once()
+            mock_harness.assert_called_once()
+            self.assertTrue(any("hygiene err" in e for e in errors), errors)
+            self.assertTrue(any("facade err" in e for e in errors), errors)
+            self.assertTrue(any("l06 harness err" in e for e in errors), errors)
+            self.assertFalse(any("l10 harness err" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

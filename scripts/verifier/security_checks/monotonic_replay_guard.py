@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 from typing import List, Tuple
 
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
@@ -39,6 +40,8 @@ _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
 _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
     ("examples/session-primitives/src/registry.rs", "BlindedSessionRegistry", "MonotonicKeyedTtlStore"),
     ("examples/ttl-store/src/keyed/store.rs", "MonotonicKeyedTtlStore", "AtomicMonotonicWatermark"),
+    ("examples/level-06-web-security/src/protocol/webhook.rs", "WebhookNonceState", "MonotonicReplayStore"),
+    ("examples/idempotency-primitives/src/lib.rs", "IdempotencyTables", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/transport/quic.rs", "QuicConnection", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs", "EdgeCache", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/zero_trust_security.rs", "StatefulFirewall", "MonotonicWatermark"),
@@ -72,8 +75,23 @@ def _extract_brace_block(text: str, marker: str) -> str | None:
 
 
 def _extract_struct_body(text: str, struct_name: str) -> str | None:
-    """Return the `{ ... }` field body of `pub struct <struct_name>`, or None if absent."""
-    return _extract_brace_block(text, f"pub struct {struct_name}")
+    """Return the `{ ... }` field body of `[pub[(...)]] struct <struct_name>`, or None if absent."""
+    match = re.search(rf"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(struct_name)}\b", text)
+    if match is None:
+        return None
+    brace_open = text.find("{", match.end())
+    if brace_open == -1:
+        return None
+    depth = 0
+    for idx in range(brace_open, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace_open : idx + 1]
+    return None
 
 
 def verify_revocation_tombstone_and_denylist_clock_guard(

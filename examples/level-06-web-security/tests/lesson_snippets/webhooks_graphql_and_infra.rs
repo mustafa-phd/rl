@@ -185,50 +185,6 @@ fn l65c_graphql_and_redirect_security_invariants() {
     assert!(check_graphql_budget("query { a: u { id } b: u { id } }", &gql_pol).is_err());
     assert!(check_graphql_budget("query { __schema { types { name } } }", &gql_pol).is_err());
 
-    l65c_safe_redirect_path::run();
-    assert_eq!(
-        l65c_safe_redirect_path::safe_redirect_path("/dashboard"),
-        Some("/dashboard")
-    );
-    for bad_r in [
-        "/%0a/evil.com",
-        "/%0d%0aSet-Cookie:a=b",
-        "/%5cevil.com",
-        "/%09evil.com",
-    ] {
-        assert!(l65c_safe_redirect_path::safe_redirect_path(bad_r).is_none());
-    }
-
-    l65c_safe_relative_redirect::run();
-    assert_eq!(
-        l65c_safe_relative_redirect::safe_relative_redirect(
-            "/dashboard",
-            l65c_safe_relative_redirect::decode_percent_once
-        ),
-        Some("/dashboard")
-    );
-    for bad_r in [
-        "/%5cevil.com",
-        "/%255cevil.com",
-        "/%+a",
-        "/%+9",
-        "/%25%25%255cevil.com",
-        "/%25%25%25%255cevil.com",
-        "/%c2%85/evil.com",
-    ] {
-        assert_eq!(
-            l65c_safe_relative_redirect::safe_relative_redirect(
-                bad_r,
-                l65c_safe_relative_redirect::decode_percent_once
-            ),
-            None
-        );
-    }
-    assert_eq!(
-        l65c_safe_relative_redirect::decode_percent_once("/%+a"),
-        None
-    );
-
     l65c_can_read::run();
     {
         use l65c_can_read::authz::{FieldAccessDecision, FieldAuthzPolicy, can_read, verify};
@@ -262,6 +218,64 @@ fn l65c_graphql_and_redirect_security_invariants() {
         L65C_CAN_READ_RAW,
         r#"let _forged = authz::ActorContext { user_id: 1, role: authz::Role::Admin };"#,
         None,
+    );
+}
+
+#[test]
+fn l65c_redirect_security_invariants() {
+    l65c_safe_redirect_path::run();
+    assert_eq!(
+        l65c_safe_redirect_path::safe_redirect_path("/dashboard"),
+        Some("/dashboard")
+    );
+    for bad_r in [
+        "/%0a/evil.com",
+        "/%0d%0aSet-Cookie:a=b",
+        "/%5cevil.com",
+        "/%09evil.com",
+        "/ /evil.com",
+        "/%20/evil.com",
+        "/%01/evil.com",
+        "/%08/evil.com",
+        "/%0e/evil.com",
+        "/%1f/evil.com",
+        "/%+a",
+        "/%2",
+    ] {
+        assert!(
+            l65c_safe_redirect_path::safe_redirect_path(bad_r).is_none(),
+            "safe_redirect_path must reject bypass payload {bad_r:?}"
+        );
+    }
+
+    l65c_safe_relative_redirect::run();
+    assert_eq!(
+        l65c_safe_relative_redirect::safe_relative_redirect(
+            "/dashboard",
+            l65c_safe_relative_redirect::decode_percent_once
+        ),
+        Some("/dashboard")
+    );
+    for bad_r in [
+        "/%5cevil.com",
+        "/%255cevil.com",
+        "/%+a",
+        "/%+9",
+        "/%25%25%255cevil.com",
+        "/%25%25%25%255cevil.com",
+        "/%c2%85/evil.com",
+    ] {
+        assert_eq!(
+            l65c_safe_relative_redirect::safe_relative_redirect(
+                bad_r,
+                l65c_safe_relative_redirect::decode_percent_once
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        l65c_safe_relative_redirect::decode_percent_once("/%+a"),
+        None
     );
 }
 

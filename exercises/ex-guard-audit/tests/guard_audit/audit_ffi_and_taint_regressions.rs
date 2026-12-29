@@ -103,8 +103,12 @@ fn test_complementary_policy_and_ttl_rules() {
             (raw, raw)
         }
         pub struct CorsAllowOrigin;
+        type CredFlag = bool;
         impl CorsAllowOrigin {
             pub fn allow_credentials(allow: bool) -> Self { let _ = allow; Self }
+            pub fn validate_with_credentials(_raw: &str, cred: CredFlag) -> Self { let _ = cred; Self }
+            pub fn parse_with_credentials(_raw: &str, cred: Option<bool>) -> Self { let _ = cred; Self }
+            pub const fn is_wildcard(&self) -> bool { true }
         }
         pub struct HttpsIssuer;
         impl HttpsIssuer {
@@ -126,9 +130,39 @@ fn test_complementary_policy_and_ttl_rules() {
             .iter()
             .filter(|f| f.kind == "policy_fn_raw_bool_param")
             .count(),
-        2
+        4,
+        "expected split_jwt_parts + 3 CorsAllowOrigin methods (not is_wildcard): {p_findings:?}"
+    );
+    assert!(
+        !p_findings
+            .iter()
+            .any(|f| f.item_name.contains("is_wildcard")),
+        "is_wildcard(&self) -> bool must not be flagged: {p_findings:?}"
     );
     assert!(p_findings.iter().any(|f| f.kind == "https_issuer_expect"));
+
+    let generic_zod_bad = r#"
+        pub struct WrapperStore<D, V> { inner: IdempotencyStore<D, V> }
+        impl<D, V> Drop for WrapperStore<D, V> { fn drop(&mut self) {} }
+        impl<D: KeyDomain, V> ZeroizeOnDrop for WrapperStore<D, V> {}
+    "#;
+    let parsed_bad_zod = ParsedSource::parse(generic_zod_bad).expect("parse");
+    assert!(
+        audit_ttl_store_hygiene(&parsed_bad_zod)
+            .iter()
+            .any(|f| f.kind == "unconditional_generic_zeroize_on_drop")
+    );
+    let generic_zod_ok = r#"
+        pub struct WrapperStore<D, V> { inner: IdempotencyStore<D, V> }
+        impl<D, V> Drop for WrapperStore<D, V> { fn drop(&mut self) {} }
+        impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for WrapperStore<D, V> {}
+    "#;
+    let parsed_ok_zod = ParsedSource::parse(generic_zod_ok).expect("parse");
+    assert!(
+        !audit_ttl_store_hygiene(&parsed_ok_zod)
+            .iter()
+            .any(|f| f.kind == "unconditional_generic_zeroize_on_drop")
+    );
 
     let ttl_src = r#"
         use crate::ttl_store::KeyedTtlStore;

@@ -195,6 +195,35 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected block coverage floor error, got: {errors}",
             )
 
+    def test_commented_out_specs_and_calls_do_not_satisfy_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-01-foundations"
+            track.mkdir(parents=True)
+            (track / "01-intro.md").write_text("# Intro\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-01-basics"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                "fn main() {\n"
+                '    // SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"]);\n'
+                '    /* SnippetSpec::new("l11_intro2", "01-intro.md", &["let x = 1;"]); */\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                '// include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn fake() { /* l11_intro::run(); 01-intro.md */ }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(any("lesson_snippets_gen.rs" in e for e in errors), errors)
+            self.assertTrue(any("01-intro.md" in e for e in errors), errors)
+            self.assertTrue(any("below required floor" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

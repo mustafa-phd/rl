@@ -278,12 +278,13 @@ def _verify_l06_05c_redirect_graphql_webhook(
         code, raw = _lex_masked_and_raw(block.body)
         if "fn safe_redirect_path(" in code:
             found_redirect = True
-            for enc in ('"%0a"', '"%0d"'):
-                if enc not in raw.lower():
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                        f"`safe_redirect_path` must reject encoded CRLF `{enc}`"
-                    )
+            if not ("is_ascii_hexdigit()" in code and "is_control()" in code and "is_whitespace()" in code):
+                for enc in ('"%0a"', '"%0d"'):
+                    if enc not in raw.lower():
+                        errors.append(
+                            f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                            f"`safe_redirect_path` must reject encoded CRLF `{enc}` or use iterative percent decoding"
+                        )
 
         if "fn preflight_depth(" in code:
             found_preflight = True
