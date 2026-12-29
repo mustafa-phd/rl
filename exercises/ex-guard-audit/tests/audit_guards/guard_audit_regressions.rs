@@ -428,6 +428,48 @@ mod tests {
     );
 }
 
+#[test]
+fn extern_c_catch_unwind_rejects_shadows_dead_code_unguarded_stmts_and_non_closures() {
+    let fake_mod_std = "mod std { pub mod panic { pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) } } }";
+    let bypasses = [
+        ("local mod std shadow", format!("pub extern \"C\" fn f(x: u64) -> u64 {{ {fake_mod_std} std::panic::catch_unwind(|| x).unwrap_or(0) }}")),
+        ("file mod std shadow", format!("{fake_mod_std} pub extern \"C\" fn f(x: u64) -> u64 {{ std::panic::catch_unwind(|| x).unwrap_or(0) }}")),
+        ("extern crate shadow", "extern crate core as std; pub extern \"C\" fn f(x: u64) -> u64 { std::panic::catch_unwind(|| x).unwrap_or(0) }".to_string()),
+        ("extern crate ::std shadow", "extern crate core as std; pub extern \"C\" fn f(x: u64) -> u64 { ::std::panic::catch_unwind(|| x).unwrap_or(0) }".to_string()),
+        ("use shadow", "use fake::catch_unwind; pub extern \"C\" fn f(x: u64) -> u64 { catch_unwind(|| x).unwrap_or(0) }".to_string()),
+        ("local let shadow", "use std::panic::catch_unwind; pub extern \"C\" fn f(x: u64) -> u64 { let catch_unwind = |g: fn() -> u64| Ok::<u64, ()>(g()); let _ = x; catch_unwind(|| 1).unwrap_or(0) }".to_string()),
+        ("if false dead-code bypass", "pub extern \"C\" fn f(x: u64) -> u64 { if false { let _ = std::panic::catch_unwind(|| x); } x }".to_string()),
+        ("unguarded stmt before catch_unwind", "fn boom(x: u64) -> u64 { assert!(x > 0); x } pub extern \"C\" fn f(x: u64) -> u64 { let y = boom(x); std::panic::catch_unwind(|| y).unwrap_or(0) }".to_string()),
+        ("unguarded stmt after catch_unwind", "fn boom(x: u64) -> u64 { assert!(x > 0); x } pub extern \"C\" fn f(x: u64) -> u64 { let y = std::panic::catch_unwind(|| x).unwrap_or(0); boom(y) }".to_string()),
+        ("non-closure fn item", "fn work() -> u64 { 1 } pub extern \"C\" fn f() -> u64 { let _ = std::panic::catch_unwind(work); 0 }".to_string()),
+        ("non-closure fn param", "pub extern \"C\" fn f(g: fn() -> u64) -> u64 { std::panic::catch_unwind(g).unwrap_or(0) }".to_string()),
+    ];
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(&src).expect("parse bypass");
+        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "extern_c_missing_catch_unwind"),
+            "must reject ({desc}), got: {findings:?}"
+        );
+    }
+    let valid_cases = [
+        ("::std with file mod std", format!("{fake_mod_std} pub extern \"C\" fn f(x: u64) -> u64 {{ ::std::panic::catch_unwind(|| x).unwrap_or(0) }}")),
+        ("::std with local mod std", format!("pub extern \"C\" fn f(x: u64) -> u64 {{ {fake_mod_std} ::std::panic::catch_unwind(|| x).unwrap_or(0) }}")),
+        ("AssertUnwindSafe + match", "pub extern \"C\" fn f(p: *mut u64) -> u64 { match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let _ = p; 7u64 })) { Ok(v) => v, Err(_) => 0 } }".to_string()),
+        ("scoped block let shadow", "use std::panic::catch_unwind; pub extern \"C\" fn f(x: u64) -> u64 { { let catch_unwind = 1u64; let _ = catch_unwind; } catch_unwind(|| x).unwrap_or(0) }".to_string()),
+    ];
+    for (desc, src) in valid_cases {
+        let parsed = ParsedSource::parse(&src).expect("parse valid");
+        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        assert!(
+            findings.is_empty(),
+            "must accept ({desc}), got: {findings:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Workstream 5B: Extended anti_golfing rules
 // ---------------------------------------------------------------------------

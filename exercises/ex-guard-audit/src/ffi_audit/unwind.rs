@@ -484,6 +484,15 @@ fn block_has_reachable_catch_unwind(
                     WalkAction::SkipChildren
                 }
             }
+            ReachableEvent::Expr(Expr::Loop(el))
+                if el.body.stmts.iter().any(stmt_adds_any_shadow) =>
+            {
+                if block_has_reachable_catch_unwind(&el.body, ctx, mod_path, sh, ls) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
             ReachableEvent::Expr(Expr::Call(ec))
                 if is_genuine_catch_unwind(ec, ctx, mod_path, sh)
                     && catch_unwind_wraps_closure(&ec.args[0], ctx, ls.as_slice()) =>
