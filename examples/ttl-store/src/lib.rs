@@ -18,6 +18,8 @@ mod entry;
 mod eviction;
 #[cfg(feature = "keyed")]
 pub mod keyed;
+#[cfg(feature = "keyed")]
+pub mod rate_limit;
 mod replay;
 mod store;
 mod store_ops;

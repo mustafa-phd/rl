@@ -11,11 +11,7 @@ use ex_ast_core::shared::{
     push_stripped_ident, strip_raw_ident_str, unwrap_expr, unwrap_type_parens_groups,
     with_raw_ident, with_stripped_ident,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 fn check_shared_ident_and_taxonomy() {
     let matched = ALLOC.assert_zero_allocs("contains_ascii_case_insensitive", || {
         contains_ascii_case_insensitive("SecretTokenVerifier", "token")
@@ -279,7 +275,8 @@ fn check_stack_ident_buf_helpers() {
     assert_eq!(overflow_stripped_buf, long_raw_body);
 }
 
-fn main() {
+rl_alloc_counter::allocation_budget_suite! {
+    harness_main {
     check_shared_ident_and_taxonomy();
     check_stack_ident_buf_helpers();
     check_ast_unwrappers();
@@ -292,4 +289,5 @@ fn main() {
     check_trampoline_audit();
 
     println!("ex-ast-core allocation_budgets: all checks passed.");
+}
 }

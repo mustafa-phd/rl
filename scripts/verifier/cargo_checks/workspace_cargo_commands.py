@@ -521,7 +521,9 @@ def _verify_exercises_alloc_budget_coverage(
         if snapshot_is_dir(tests_dir):
             for tf in snapshot_glob_files(tests_dir, "*.rs"):
                 txt = snapshot_read_text(tf)
-                if "#[global_allocator]" in txt and "CountingAllocator" in txt:
+                if ("#[global_allocator]" in txt and "CountingAllocator" in txt) or (
+                    "allocation_budget_suite!" in txt
+                ):
                     has_alloc_test = True
                     break
         if not has_alloc_test:

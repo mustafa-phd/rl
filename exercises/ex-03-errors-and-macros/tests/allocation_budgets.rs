@@ -3,11 +3,6 @@
 use ex_03_errors_and_macros::{
     QuotaMeter, RetryBudgetError, can_admit_request, parse_retry_delay_ms,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
 struct FixedMeter(u64);
 
 impl QuotaMeter for FixedMeter {
@@ -16,8 +11,8 @@ impl QuotaMeter for FixedMeter {
     }
 }
 
-#[test]
-fn ex_03_errors_and_macros_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_03_errors_and_macros_allocation_budgets {
     let valid = ALLOC.assert_zero_allocs("parse_retry_delay_ms(valid)", || {
         parse_retry_delay_ms("250")
     });
@@ -38,4 +33,5 @@ fn ex_03_errors_and_macros_allocation_budgets() {
         can_admit_request(u64::MAX, u64::MAX, &meter)
     });
     assert!(!rejected);
+}
 }

@@ -159,6 +159,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.safe_raw_ptr_write_guard': ('verify_safe_raw_ptr_write_code', 'verify_safe_raw_ptr_write_markdown_guard', 'verify_safe_raw_ptr_write_repo_guard'),
     '.primitive_facade_guard': ('verify_primitive_facade_guard',),
+    '.primitives_boilerplate_guard': ('verify_primitives_boilerplate_guard',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(

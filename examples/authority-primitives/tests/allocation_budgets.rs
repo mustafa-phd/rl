@@ -4,11 +4,6 @@ use authority_primitives::{
     AuthorityError, AuthorityHost, HostHeader, HttpOrigin, HttpsIssuer, HttpsUrl, OwnedAuthority,
     ValidatedAuthority, parse_strict_port,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
 fn assert_authority_validation_performs_zero_heap_allocations() {
     let host_ok = ALLOC.assert_zero_allocs("ValidatedAuthority<HostHeader>::parse(dns)", || {
         ValidatedAuthority::<HostHeader>::parse("App.Example.com:8443")
@@ -84,8 +79,9 @@ fn assert_https_issuer_cached_accessors_perform_zero_heap_allocations() {
     assert_eq!(matched, Ok(true));
 }
 
-#[test]
-fn authority_primitives_allocation_budgets_hold_sequentially() {
-    assert_authority_validation_performs_zero_heap_allocations();
-    assert_https_issuer_cached_accessors_perform_zero_heap_allocations();
+rl_alloc_counter::allocation_budget_suite! {
+    runner authority_primitives_allocation_budgets_hold_sequentially {
+        assert_authority_validation_performs_zero_heap_allocations,
+        assert_https_issuer_cached_accessors_perform_zero_heap_allocations,
+    }
 }

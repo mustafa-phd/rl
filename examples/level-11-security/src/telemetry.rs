@@ -8,7 +8,7 @@
 use core::fmt;
 use core::ops::Deref;
 
-use stack_buf_primitives::FixedAscii;
+use stack_buf_primitives::{FixedAscii, is_lower_hex_len, is_non_zero_lower_hex};
 
 /// ترويسة `traceparent` بطول ثابت (55 بايت ASCII) محفوظة بالكامل على المكدّس دون تخصيص كومة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +59,6 @@ pub struct TraceContext {
     flags: FixedAscii<2>,
 }
 
-#[inline]
-fn is_lower_hex_len(s: &str, expected_len: usize) -> bool {
-    s.len() == expected_len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-#[inline]
-fn is_non_zero_hex(s: &str) -> bool {
-    s.bytes().any(|b| b != b'0')
-}
-
 /// يحلّل ترويسة W3C `traceparent` بصيغة `00-<trace-id>-<parent-id>-<flags>` دون `panic!`
 /// ودون أي تخصيص على الكومة.
 ///
@@ -91,10 +81,10 @@ pub fn parse_traceparent(header: &str) -> Option<TraceContext> {
     if version != "00" {
         return None;
     }
-    if !is_lower_hex_len(trace_id, 32) || !is_non_zero_hex(trace_id) {
+    if !is_non_zero_lower_hex(trace_id, 32) {
         return None;
     }
-    if !is_lower_hex_len(parent_id, 16) || !is_non_zero_hex(parent_id) {
+    if !is_non_zero_lower_hex(parent_id, 16) {
         return None;
     }
     if !is_lower_hex_len(flags, 2) {
@@ -136,7 +126,7 @@ impl TraceContext {
     ///
     /// يعيد `None` إذا لم يكن `child_span_id` بطول 16 محرفًا ست عشريًا صغيرًا غير صفري.
     pub fn child_traceparent(&self, child_span_id: &str) -> Option<TraceparentHeader> {
-        if !is_lower_hex_len(child_span_id, 16) || !is_non_zero_hex(child_span_id) {
+        if !is_non_zero_lower_hex(child_span_id, 16) {
             return None;
         }
         let mut buf = [0u8; 55];

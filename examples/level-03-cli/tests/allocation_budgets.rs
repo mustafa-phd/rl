@@ -4,16 +4,12 @@ use std::io::{self, ErrorKind};
 
 use level_03_core_lib::{ConfigError, ServiceConfig, filter_lines_bounded, parse_port};
 use level_03_derive::TypeName;
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 #[derive(TypeName)]
 struct CliReportMarker;
 
-#[test]
-fn level_03_cli_pipeline_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test level_03_cli_pipeline_zero_allocation_budgets {
     let type_name = ALLOC.assert_zero_allocs("TypeName::type_name", CliReportMarker::type_name);
     assert_eq!(type_name, "CliReportMarker");
 
@@ -40,4 +36,5 @@ fn level_03_cli_pipeline_zero_allocation_budgets() {
         })
         .unwrap_err();
     assert_eq!(oversized.kind(), ErrorKind::InvalidData);
+}
 }

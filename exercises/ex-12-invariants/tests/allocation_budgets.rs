@@ -3,13 +3,8 @@
 use ex_12_invariants::{
     BoundedIndex, PositiveBalance, binary_search_sorted, clamp_u32, read_slot, safe_midpoint,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_12_invariants_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_12_invariants_allocation_budgets {
     let mid = ALLOC.assert_zero_allocs("safe_midpoint", || safe_midpoint(u32::MAX - 2, u32::MAX));
     assert_eq!(mid, u32::MAX - 1);
 
@@ -32,4 +27,5 @@ fn ex_12_invariants_allocation_budgets() {
         PositiveBalance::new(100).and_then(|b| b.sub(25))
     });
     assert_eq!(remaining.map(PositiveBalance::get), Some(75));
+}
 }

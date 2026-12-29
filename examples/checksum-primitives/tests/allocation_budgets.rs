@@ -1,13 +1,8 @@
 #![forbid(unsafe_code)]
 
 use checksum_primitives::{Crc32Ieee, crc32_ieee};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn checksum_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test checksum_primitives_zero_allocation_budgets {
     let payload = b"The quick brown fox jumps over the lazy dog";
 
     let one_shot = ALLOC.assert_zero_allocs("crc32_ieee", || crc32_ieee(payload));
@@ -23,4 +18,5 @@ fn checksum_primitives_zero_allocation_budgets() {
 
     let empty = ALLOC.assert_zero_allocs("crc32_ieee(empty)", || crc32_ieee(b""));
     assert_eq!(empty, 0x0000_0000);
+}
 }

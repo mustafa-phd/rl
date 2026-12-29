@@ -214,14 +214,13 @@ pub(super) fn percent_encoded_query_component_len(input: &str) -> usize {
 
 #[inline]
 pub(super) fn push_percent_encoded_query_component(out: &mut String, input: &str) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(b as char);
         } else {
             out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
+            out.push(token_primitives::HEX_UPPER[(b >> 4) as usize] as char);
+            out.push(token_primitives::HEX_UPPER[(b & 0x0f) as usize] as char);
         }
     }
 }

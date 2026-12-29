@@ -3,15 +3,10 @@ use std::borrow::Cow;
 use redact_primitives::{
     LogLevel, escape_html, is_sensitive_key, redact_secrets, redact_secrets_into, safe_utf8_prefix,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-/// Runs all zero-allocation checks sequentially in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn clean_redaction_and_helpers_perform_zero_heap_allocations() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all zero-allocation checks sequentially in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    test clean_redaction_and_helpers_perform_zero_heap_allocations {
     let clean_kv = "user=alice notasecret=public notatoken=ok key=plain_id action=login";
     let res_kv = ALLOC.assert_zero_allocs("redact_secrets(clean_kv)", || redact_secrets(clean_kv));
     assert!(matches!(res_kv, Cow::Borrowed(_)));
@@ -71,4 +66,5 @@ fn clean_redaction_and_helpers_perform_zero_heap_allocations() {
     let trunc_str = std::str::from_utf8(&trunc_buf[..trunc_len]).unwrap();
     assert!(trunc_str.len() <= trunc_buf.len());
     assert!(!trunc_str.contains("secret_123"));
+}
 }

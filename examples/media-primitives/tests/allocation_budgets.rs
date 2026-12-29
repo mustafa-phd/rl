@@ -6,17 +6,13 @@ use media_primitives::{
     strip_jpeg_exif_metadata_with_limits, strip_webp_metadata_with_limits, validate_media,
     validate_payload,
 };
-use rl_alloc_counter::CountingAllocator;
 use rl_test_utils::media_fixtures::{build_jpeg, build_png, build_webp_vp8};
 use std::hint::black_box;
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-/// Runs all media-primitives allocation-budget assertions sequentially in a single test
-/// binary so `CountingAllocator` cannot race under parallel `cargo test`.
-#[test]
-fn media_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all media-primitives allocation-budget assertions sequentially in a single test
+    /// binary so `CountingAllocator` cannot race under parallel `cargo test`.
+    test media_primitives_zero_allocation_budgets {
     let valid_png = build_png(4, 4, &[]);
     let polyglot_png = build_png(4, 4, &[(b"tEXt", b"Comment\0<script>alert(1)</script>")]);
     let valid_jpeg = build_jpeg(1, 1, &[]);
@@ -112,4 +108,5 @@ fn media_primitives_zero_allocation_budgets() {
             );
         },
     );
+}
 }

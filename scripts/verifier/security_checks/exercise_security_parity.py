@@ -544,14 +544,18 @@ def verify_single_global_alloc_harness(
                 and rel_path.parts[2] == "tests"
             )
             has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
-            if is_integration_test and has_global_alloc:
+            code_text = strip_line_comments(snapshot_read_text(rs_file)) if is_integration_test else ""
+            has_alloc_suite = is_integration_test and "allocation_budget_suite!" in code_text
+            if is_integration_test and (has_global_alloc or has_alloc_suite):
                 crate_name = rel_path.parts[1]
                 test_fns = [fn for fn in sym_idx.functions if fn.is_test]
                 if not (root_name == "examples" and crate_name == "rl-alloc-counter"):
-                    if len(test_fns) > 1:
+                    if len(test_fns) > 1 or (has_alloc_suite and test_fns):
+                        bad_fn = test_fns[0] if has_alloc_suite else test_fns[1]
+                        total_tests = len(test_fns) + (1 if has_alloc_suite else 0)
                         errors.append(
-                            f"{rel_posix}:{test_fns[1].start_line}: global-alloc-harness lint: "
-                            f"`#[global_allocator]` integration test binary defines {len(test_fns)} "
+                            f"{rel_posix}:{bad_fn.start_line}: global-alloc-harness lint: "
+                            f"`#[global_allocator]` integration test binary defines {total_tests} "
                             "`#[test]` functions; combine all allocation-budget checks into a single "
                             "sequential `#[test]` function so lock-free `CountingAllocator` counters "
                             "cannot race under parallel `cargo test`"
@@ -563,10 +567,8 @@ def verify_single_global_alloc_harness(
                             "`#[global_allocator]` integration test must import `rl-alloc-counter` "
                             "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
                         )
-                if len(rel_path.parts) == 4 and test_fns:
-                    code_text = strip_line_comments(snapshot_read_text(rs_file))
-                    if _COUNTING_ALLOCATOR_REF_RE.search(code_text):
-                        crates_with_alloc_budget_test.add((root_name, crate_name))
+                if len(rel_path.parts) == 4 and (has_alloc_suite or (test_fns and _COUNTING_ALLOCATOR_REF_RE.search(code_text))):
+                    crates_with_alloc_budget_test.add((root_name, crate_name))
 
     examples_manifest = repo_root / "examples" / "Cargo.toml"
     if snapshot_is_file(examples_manifest):

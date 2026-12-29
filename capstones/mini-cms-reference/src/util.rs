@@ -8,7 +8,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use ttl_store::{Clock, SystemClock};
 
 use crate::error::CmsError;
@@ -58,7 +57,7 @@ impl Drop for FileCleanupGuard {
 
 /// Computes the canonical lowercase 64-character hex SHA-256 digest of `data`.
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
-    token_primitives::hex_encode(&Sha256::digest(data))
+    token_primitives::sha256_hex(data)
 }
 
 /// Returns the current Unix timestamp in seconds (`u64`), failing closed on clock errors.

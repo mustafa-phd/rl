@@ -3,11 +3,6 @@
 use std::io::{self, ErrorKind, Read};
 
 use bounded_io_primitives::{for_each_bounded_line, read_to_end_bounded};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
 struct RepeatByte(u8);
 
 impl Read for RepeatByte {
@@ -17,10 +12,10 @@ impl Read for RepeatByte {
     }
 }
 
-/// Runs all bounded-io-primitives allocation budget assertions in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn bounded_io_primitives_rejection_paths_zero_allocs() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all bounded-io-primitives allocation budget assertions in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    test bounded_io_primitives_rejection_paths_zero_allocs {
     let err_zero = ALLOC
         .assert_zero_allocs("for_each_bounded_line(max_line_bytes=0)", || {
             for_each_bounded_line(b"a\n".as_slice(), 0, |_| Ok(()))
@@ -61,4 +56,5 @@ fn bounded_io_primitives_rejection_paths_zero_allocs() {
         })
         .unwrap_err();
     assert_eq!(err_stream_inf.kind(), ErrorKind::InvalidData);
+}
 }

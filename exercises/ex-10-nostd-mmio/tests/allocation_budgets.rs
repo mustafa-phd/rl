@@ -1,13 +1,8 @@
 #![forbid(unsafe_code)]
 
 use ex_10_nostd_mmio::{XdpAction, xdp_filter_packet};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn ex_10_nostd_mmio_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_10_nostd_mmio_allocation_budgets {
     let truncated = [0u8; 8];
     let verdict = ALLOC.assert_zero_allocs("xdp_filter_packet(truncated)", || {
         xdp_filter_packet(&truncated)
@@ -21,4 +16,5 @@ fn ex_10_nostd_mmio_allocation_budgets() {
         xdp_filter_packet(&unknown_eth)
     });
     assert_eq!(unknown_verdict, XdpAction::Drop);
+}
 }

@@ -14,11 +14,7 @@ use ex_guard_audit::{
     audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
     inspect_exercise_ast,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 fn check_core_audits() -> ParsedSource {
     let ffi_src = ParsedSource::parse(
         r#"
@@ -474,7 +470,8 @@ fn check_realistic_finding_and_branching_audits() {
     assert!(!slsa_findings.is_empty(), "expected slsa findings");
 }
 
-fn main() {
+rl_alloc_counter::allocation_budget_suite! {
+    harness_main {
     let ptr_src = check_core_audits();
     let clean_raw = r#"
         pub struct Token(String);
@@ -503,4 +500,5 @@ fn main() {
     check_cfg_and_index_audits(clean_raw, &clean_src, &ptr_src);
     check_realistic_finding_and_branching_audits();
     println!("ex-guard-audit allocation_budgets: all checks passed.");
+}
 }

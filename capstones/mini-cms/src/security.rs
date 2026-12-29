@@ -61,9 +61,8 @@ impl CsrfProtector {
     }
 }
 
-/// Bounded fixed-window per-key rate limiter backed by `ttl_store::BoundedTtlStore`
-/// with a lock-free `KeyBlinder` outside `std::sync::Mutex` (zero heap allocation on
-/// check/hit/rejection).
+/// Bounded fixed-window per-key rate limiter backed by `ttl_store::rate_limit::FixedWindowLimiter`
+/// with lock-free stack key blinding outside the mutex (zero heap allocation on check/hit/rejection).
 #[derive(Debug)]
 pub struct RateLimiter {
     _private: (),
@@ -80,19 +79,17 @@ impl RateLimiter {
             max_requests,
             window_secs,
             max_entries,
-            ttl_store::OverflowPolicy::EvictSoonest,
+            ttl_store::rate_limit::RateLimitError::RngUnavailable,
         );
         todo!(
-            "Stage 5: initialize KeyBlinder and BoundedTtlStore with OverflowPolicy::EvictSoonest"
+            "Stage 5: wrap ttl_store::rate_limit::FixedWindowLimiter::try_new(max_requests, window_secs, max_entries)"
         )
     }
 
     /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         let _ = key;
-        todo!(
-            "Stage 5: enforce per-key fixed-window rate limit using KeyBlinder and BoundedTtlStore"
-        )
+        todo!("Stage 5: delegate to FixedWindowLimiter::check_parts_at(&[key.as_bytes()], now)")
     }
 
     /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
@@ -100,13 +97,13 @@ impl RateLimiter {
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let _ = parts;
         todo!(
-            "Stage 5: blind multi-part key on the stack via KeyBlinder outside std::sync::Mutex and update BoundedTtlStore"
+            "Stage 5: delegate to FixedWindowLimiter::check_parts_at(parts, now) and map LimitExceeded to CmsError::RateLimited"
         )
     }
 
     /// Returns the number of currently tracked rate-limit keys.
     pub fn len(&self) -> usize {
-        todo!("Stage 5: return tracked rate-limit bucket count")
+        todo!("Stage 5: return inner FixedWindowLimiter::len()")
     }
 
     /// Returns `true` if no rate-limit keys are currently tracked.
@@ -116,7 +113,7 @@ impl RateLimiter {
 
     /// Returns the configured maximum number of tracked rate-limit keys.
     pub fn max_entries(&self) -> usize {
-        todo!("Stage 5: return configured max_entries capacity")
+        todo!("Stage 5: return inner FixedWindowLimiter::max_entries()")
     }
 }
 

@@ -10,11 +10,7 @@ use level_12_verification::protocol::{
 use level_12_verification::service::{
     BackpressurePolicy, CapstoneService, FrameLease, ServiceConfig, ServiceError,
 };
-use rl_alloc_counter::CountingAllocator;
 use tokio::sync::Notify;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 fn poll_zero_allocs<F: Future>(label: &str, fut: F) -> Poll<F::Output> {
     tokio::pin!(fut);
@@ -292,11 +288,11 @@ async fn assert_single_slab_startup_and_steady_worker_allocs(max_payload: [u8; M
     assert_eq!(report.frames_processed, 2);
 }
 
-/// Runs all level-12-verification allocation budget assertions on a single-threaded Tokio
-/// runtime so the global `CountingAllocator` observes deterministic zero-allocation counts
-/// on `FrameRef::to_owned_frame`, `ServiceHandle::submit_raw`, and `fuzz_target_bytes`.
-#[test]
-fn level_12_submit_raw_zero_heap_allocations() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all level-12-verification allocation budget assertions on a single-threaded Tokio
+    /// runtime so the global `CountingAllocator` observes deterministic zero-allocation counts
+    /// on `FrameRef::to_owned_frame`, `ServiceHandle::submit_raw`, and `fuzz_target_bytes`.
+    test level_12_submit_raw_zero_heap_allocations {
     let max_payload = [0xABu8; MAX_PAYLOAD_LEN];
     assert_frame_lease_and_to_owned_zero_allocs(&max_payload);
 
@@ -312,4 +308,5 @@ fn level_12_submit_raw_zero_heap_allocations() {
         max_payload,
     ));
     assert_fuzz_target_bytes_zero_allocs(max_payload);
+}
 }

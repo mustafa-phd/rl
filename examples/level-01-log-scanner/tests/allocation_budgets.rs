@@ -4,15 +4,10 @@ use std::collections::HashMap;
 use level_01_log_scanner::{
     LogLevel, LogRecord, RedactedPreview, ScanSummary, record_service_hit, redact_secrets,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-/// Runs all zero-allocation checks sequentially in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all zero-allocation checks sequentially in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    test clean_lines_and_repeated_service_keys_perform_zero_heap_allocations {
     let clean_msg = "user=alice notasecret=public action=login 🦀";
     let redacted =
         ALLOC.assert_zero_allocs("redact_secrets(clean_msg)", || redact_secrets(clean_msg));
@@ -92,4 +87,5 @@ fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
     });
     assert_eq!(capped.counts_by_service.len(), 2);
     assert_eq!(capped.overflow_service_hits, 3);
+}
 }

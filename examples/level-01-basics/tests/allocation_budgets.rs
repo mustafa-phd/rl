@@ -5,13 +5,9 @@ use std::borrow::Cow;
 use level_01_basics::{
     longest_slice, safe_utf8_prefix, simple_redact_kv, split_key_value, take_field,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn level_01_basics_allocation_budgets() {
+use rl_alloc_counter::AllocDelta;
+rl_alloc_counter::allocation_budget_suite! {
+    test level_01_basics_allocation_budgets {
     let longer = ALLOC.assert_zero_allocs("longest_slice", || longest_slice("short", "longer"));
     assert_eq!(longer, "longer");
 
@@ -38,4 +34,5 @@ fn level_01_basics_allocation_budgets() {
         });
     assert!(matches!(redacted, Cow::Owned(_)));
     assert!(redacted.contains("[REDACTED]"));
+}
 }

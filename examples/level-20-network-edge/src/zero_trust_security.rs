@@ -3,6 +3,7 @@
 
 use crate::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use thiserror::Error;
+use token_primitives::hex_digit_value;
 use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_CONNTRACK_CAPACITY: usize = 4_096;
@@ -372,8 +373,8 @@ fn contains_percent_encoding(bytes: &[u8]) -> bool {
     let mut idx = 0;
     while idx + 2 < bytes.len() {
         if bytes[idx] == b'%'
-            && hex_nibble(bytes[idx + 1]).is_some()
-            && hex_nibble(bytes[idx + 2]).is_some()
+            && hex_digit_value(bytes[idx + 1]).is_some()
+            && hex_digit_value(bytes[idx + 2]).is_some()
         {
             return true;
         }
@@ -464,8 +465,8 @@ fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
             if idx + 2 >= bytes.len() {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
-            let hi = hex_nibble(bytes[idx + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            let lo = hex_nibble(bytes[idx + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
+            let hi = hex_digit_value(bytes[idx + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
+            let lo = hex_digit_value(bytes[idx + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
             if ((hi << 4) | lo) == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
@@ -484,8 +485,8 @@ fn percent_decode_in_place(buf: &mut [u8], strict: bool) -> Result<(usize, bool)
     while read < buf.len() {
         if buf[read] == b'%' {
             let decoded = if read + 2 < buf.len() {
-                hex_nibble(buf[read + 1])
-                    .zip(hex_nibble(buf[read + 2]))
+                hex_digit_value(buf[read + 1])
+                    .zip(hex_digit_value(buf[read + 2]))
                     .map(|(hi, lo)| (hi << 4) | lo)
             } else {
                 None
@@ -515,15 +516,6 @@ fn percent_decode_in_place(buf: &mut [u8], strict: bool) -> Result<(usize, bool)
         }
     }
     Ok((write, changed))
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// يقيّم مدخلات الطلب (المسار والاستعلام) بنظام درجات الشذوذ (`Anomaly Scoring`) بزمن خطي.

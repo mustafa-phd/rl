@@ -1,11 +1,7 @@
 #![forbid(unsafe_code)]
 
 use ex_guard_kit::{DrillContract, ParsedSource, contract_backed_source_guard};
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 #[cfg(feature = "mmio-guard")]
 fn check_mmio_guard_budgets() {
     use ex_guard_kit::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
@@ -106,7 +102,8 @@ fn check_taint_budgets() {
     assert!(res.is_ok(), "unexpected taint error: {res:?}");
 }
 
-fn main() {
+rl_alloc_counter::allocation_budget_suite! {
+    harness_main {
     let raw = "pub fn compute(x: u32) -> u32 { x.wrapping_add(1) }\n";
     let guard_ok = ALLOC.assert_zero_allocs("contract_backed_source_guard", || {
         contract_backed_source_guard("drill.rs", raw)
@@ -135,4 +132,5 @@ fn main() {
     check_taint_budgets();
 
     println!("ex-guard-kit allocation_budgets: all checks passed.");
+}
 }

@@ -1,15 +1,11 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use secret_primitives::{
     AesGcmInboundNonce, AesGcmNonceCounter, CtDigest32, Secret, SecretStr, constant_time_eq,
 };
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn secret_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test secret_primitives_zero_allocation_budgets {
     let a = [0xA5u8; 32];
     let b = [0xA5u8; 32];
     let c = [0x5Au8; 32];
@@ -51,4 +47,5 @@ fn secret_primitives_zero_allocation_budgets() {
         secret_str.len()
     });
     assert_eq!(exposed_len, "v4.local.zero-alloc-token".len());
+}
 }

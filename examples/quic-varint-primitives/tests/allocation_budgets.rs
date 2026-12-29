@@ -4,13 +4,8 @@ use quic_varint_primitives::{
     QUIC_VARINT_MAX, QuicVarintError, decode_quic_frame_type, decode_quic_varint,
     encode_quic_varint,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
-#[test]
-fn quic_varint_primitives_zero_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test quic_varint_primitives_zero_allocation_budgets {
     let encoded_1 =
         ALLOC.assert_zero_allocs("encode_quic_varint(37)", || encode_quic_varint(37).unwrap());
     assert_eq!(encoded_1.as_slice(), &[0x25]);
@@ -39,4 +34,5 @@ fn quic_varint_primitives_zero_allocation_budgets() {
         decode_quic_frame_type(&[0x40, 0x25])
     });
     assert_eq!(non_canonical, Err(QuicVarintError::NonCanonical));
+}
 }

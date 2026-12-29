@@ -1,19 +1,15 @@
 #![forbid(unsafe_code)]
 
 use idempotency_primitives::{IdempotencyConfig, IdempotencyDecision, IdempotencyStore};
-use rl_alloc_counter::CountingAllocator;
 use secret_primitives::{CtDigest32, SecretKeyBytes};
 use ttl_store::keyed::KeyBlinder;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 ttl_store::define_key_domains! {
     AllocIdemDomain => b"idempotency_primitives.alloc_test.idempotency.v1",
 }
 
-#[test]
-fn idempotency_store_steady_state_and_replay_zero_allocs() {
+rl_alloc_counter::allocation_budget_suite! {
+    test idempotency_store_steady_state_and_replay_zero_allocs {
     let store = IdempotencyStore::<AllocIdemDomain, u64>::from_blinder(
         KeyBlinder::from_key(SecretKeyBytes::new([0x3Cu8; 32])),
         IdempotencyConfig::try_new(16, 60).expect("non-zero idempotency config"),
@@ -57,4 +53,5 @@ fn idempotency_store_steady_state_and_replay_zero_allocs() {
         drop(drop_lease);
     });
     assert_eq!(store.inflight_len(), 0);
+}
 }

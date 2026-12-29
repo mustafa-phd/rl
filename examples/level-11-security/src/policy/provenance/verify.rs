@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use ed25519_dalek::Signature;
 use sha2::{Digest, Sha256};
-use stack_buf_primitives::{BufFull, FixedAscii};
+use stack_buf_primitives::BufFull;
 use subtle::ConstantTimeEq;
 use token_primitives::hex_decode_fixed;
 
@@ -40,17 +40,8 @@ pub(super) fn verify_provenance_signature(
     verify_result.map_err(|_| PolicyViolation::InvalidSignature)
 }
 
-fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
-    hex_decode_fixed::<32>(hex)
-}
-
-/// حساب بصمة SHA-256 بصيغة ستّ عشرية صغيرة (lowercase hex) عبر [`FixedAscii`].
-pub fn compute_sha256_hex(bytes: &[u8]) -> String {
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    FixedAscii::<64>::from_lower_hex(&digest)
-        .as_str()
-        .to_owned()
-}
+/// حساب بصمة SHA-256 بصيغة ستّ عشرية صغيرة (lowercase hex) عبر [`token_primitives::sha256_hex`].
+pub use token_primitives::sha256_hex as compute_sha256_hex;
 
 /// التحقق التشفيري الكامل من إثبات مصدر `SLSA` وإرجاع بصمة `SHA-256` المعتمدة (`[u8; 32]`)
 /// مع استعارة نصوص الأخطاء عبر `Cow<'a, str>` بصفر تخصيص على مسارات الرفض.
@@ -91,7 +82,7 @@ pub fn verify_artifact_provenance_digest<'a>(
     for (index, component) in provenance.sbom_iter().enumerate() {
         if component.name.trim().is_empty()
             || component.version.trim().is_empty()
-            || decode_sha256_hex(component.sha256_hex).is_none()
+            || hex_decode_fixed::<32>(component.sha256_hex).is_none()
         {
             return Err(PolicyViolation::InvalidSbomComponent { index });
         }
@@ -99,7 +90,7 @@ pub fn verify_artifact_provenance_digest<'a>(
 
     // 6. مقارنة بصمة SHA-256 بزمن ثابت على 32 بايت بصفر تخصيص
     let actual: [u8; 32] = Sha256::digest(artifact_bytes).into();
-    let Some(expected) = decode_sha256_hex(provenance.expected_sha256_hex) else {
+    let Some(expected) = hex_decode_fixed::<32>(provenance.expected_sha256_hex) else {
         return Err(PolicyViolation::DigestMismatch);
     };
     if !bool::from(actual.ct_eq(&expected)) {

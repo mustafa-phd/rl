@@ -6,11 +6,6 @@ use ex_09_constant_time::{
     ct_verify_pkce_s256_digest, parse_bounded_frame, parse_elf64_magic_and_class,
     validate_jwt_claims, validate_jwt_header,
 };
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
 fn build_valid_elf64_header() -> [u8; 64] {
     let mut raw = [0u8; 64];
     raw[0..4].copy_from_slice(b"\x7fELF");
@@ -25,8 +20,8 @@ fn build_valid_elf64_header() -> [u8; 64] {
     raw
 }
 
-#[test]
-fn ex_09_constant_time_allocation_budgets() {
+rl_alloc_counter::allocation_budget_suite! {
+    test ex_09_constant_time_allocation_budgets {
     let eq_ok = ALLOC.assert_zero_allocs("ct_eq(equal)", || ct_eq(b"hmac-tag-1", b"hmac-tag-1"));
     assert!(eq_ok);
 
@@ -118,4 +113,5 @@ fn ex_09_constant_time_allocation_budgets() {
         parse_elf64_magic_and_class(&[0x7f, b'E', b'L'])
     });
     assert_eq!(elf_err, Err(ElfError::Truncated));
+}
 }

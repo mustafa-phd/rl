@@ -11,7 +11,7 @@ use level_04_tokio::durable_queue::{
 use level_04_tokio::raft_dst::{
     FaultConfig, Network, NodeId, RaftNode, Role, Rpc, SimClock, SimCluster, SimRng, TickClock,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use rl_alloc_counter::AllocDelta;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -19,9 +19,6 @@ use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use tokio::time::Instant;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 fn poll_zero_allocs<F: Future>(label: &str, fut: F) -> Poll<F::Output> {
     ALLOC.assert_zero_allocs(label, || {
@@ -31,10 +28,10 @@ fn poll_zero_allocs<F: Future>(label: &str, fut: F) -> Poll<F::Output> {
     })
 }
 
-/// يشغّل اختبارات ميزانية التخصيص تسلسليًا داخل دالة اختبار واحدة على خيط واحد
-/// لضمان قياس حتمي خالٍ من ضجيج الاختبارات المتوازية.
-#[test]
-fn overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations() {
+rl_alloc_counter::allocation_budget_suite! {
+    /// يشغّل اختبارات ميزانية التخصيص تسلسليًا داخل دالة اختبار واحدة على خيط واحد
+    /// لضمان قياس حتمي خالٍ من ضجيج الاختبارات المتوازية.
+    test overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -122,6 +119,7 @@ fn overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations() {
 
     assert_durable_job_store_disk_and_memory_noops_zero_allocs();
     assert_raft_and_bft_invariant_checks_zero_allocs();
+}
 }
 
 /// يثبت عبر `rl-alloc-counter` أن استطلاعات `claim_next` الخاملة، وإدراجات `enqueue` المكرّرة،

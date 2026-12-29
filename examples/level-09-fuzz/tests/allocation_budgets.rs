@@ -12,11 +12,7 @@ use level_09_fuzz::{
     fuzz_directional_and_in_place_aead, fuzz_frame_decoder, fuzz_nonce_sequence, fuzz_parse_binary,
     fuzz_parse_raw, fuzz_paseto_v4_public, fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
-
+use rl_alloc_counter::AllocDelta;
 fn build_minimal_valid_elf64() -> Vec<u8> {
     let mut elf = vec![0u8; 0x3000];
     elf[0..4].copy_from_slice(b"\x7fELF");
@@ -266,18 +262,19 @@ fn assert_aead_fuzz_steady_state_budgets() {
     );
 }
 
-/// Runs all level-09-fuzz allocation budget assertions in a single test thread so the
-/// global `CountingAllocator` observes deterministic counts without parallel test noise.
-#[test]
-fn level_09_fuzz_allocation_budgets() {
-    assert_fuzz_run_vm_zero_allocs();
-    assert_binary_fuzz_steady_state_zero_allocs();
-    assert_framing_fuzz_steady_state_budgets();
-    assert_aead_fuzz_steady_state_budgets();
-    assert_tokens_fuzz_steady_state_bounded_allocs();
-    assert_paseto_v4_public_fuzz_steady_state_zero_allocs();
-    assert_paseto_into_stack_and_spillover_budgets();
-    assert_fuzz_kms_zero_allocs();
+rl_alloc_counter::allocation_budget_suite! {
+    /// Runs all level-09-fuzz allocation budget assertions in a single test thread so the
+    /// global `CountingAllocator` observes deterministic counts without parallel test noise.
+    runner level_09_fuzz_allocation_budgets {
+        assert_fuzz_run_vm_zero_allocs,
+        assert_binary_fuzz_steady_state_zero_allocs,
+        assert_framing_fuzz_steady_state_budgets,
+        assert_aead_fuzz_steady_state_budgets,
+        assert_tokens_fuzz_steady_state_bounded_allocs,
+        assert_paseto_v4_public_fuzz_steady_state_zero_allocs,
+        assert_paseto_into_stack_and_spillover_budgets,
+        assert_fuzz_kms_zero_allocs,
+    }
 }
 
 fn assert_paseto_into_stack_and_spillover_budgets() {

@@ -1,14 +1,10 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use session_primitives::{
     AuthIssuer, BlindedSessionRegistry, CapabilityVerifier, SessionAdapter, SessionAuthIssuer,
     SessionRegistryError, SessionStatus,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 ttl_store::define_key_domains! {
     AllocSessionDomain => b"session_primitives.alloc_test.session.v1",
@@ -36,8 +32,8 @@ impl SessionAdapter for AllocAdapter {
     }
 }
 
-#[test]
-fn session_verification_hot_paths_perform_zero_heap_allocations() {
+rl_alloc_counter::allocation_budget_suite! {
+    test session_verification_hot_paths_perform_zero_heap_allocations {
     let mut registry =
         BlindedSessionRegistry::<AllocSessionDomain, u64>::try_with_capacity(8, 60).unwrap();
     registry.register("tok-reg", 42, 1_000).unwrap();
@@ -82,4 +78,5 @@ fn session_verification_hot_paths_perform_zero_heap_allocations() {
             adapted.verify_capability_at("unknown-token", 1_010)
         });
     assert_eq!(cap_miss, Err(SessionRegistryError::UnknownToken));
+}
 }
