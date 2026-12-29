@@ -7,7 +7,7 @@ pub(in crate::ast) use walk::block_contains_all_reachable_calls_in_same_loop;
 use syn::{Block, Expr};
 
 use super::super::{collect_pat_idents, unwrap_transparent_expr};
-use super::const_eval::expr_const_bool_in;
+use super::const_eval::{ConstBoolScope, expr_const_bool_in};
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::unwrap_expr_and_single_tail_block;
 use super::flow::expr_is_statically_empty_range;
@@ -358,28 +358,33 @@ impl LoopSearch<'_, '_> {
             {
                 continue;
             }
-            let cp = self.ctx.const_bools.enter_scope();
-            if let Some(ref sv) = scrutinee_val {
-                bind_pat_const_val_in(&mut self.ctx.const_bools, &arm.pat, sv);
-            } else {
-                let mut names = Vec::new();
-                collect_pat_idents(&arm.pat, &mut names);
-                for name in names {
-                    self.ctx.const_bools.bind(name, None);
-                }
-            }
-            if let Some((_, guard)) = &arm.guard {
-                if self.expr(guard) {
-                    self.ctx.const_bools.leave_scope(cp);
-                    return true;
-                }
-                if expr_const_bool_in(guard, &self.ctx.const_bools) == Some(false) {
-                    self.ctx.const_bools.leave_scope(cp);
-                    continue;
-                }
-            }
-            let hit = self.expr(&arm.body);
-            self.ctx.const_bools.leave_scope(cp);
+            let hit = ConstBoolScope::in_scope_with(
+                self,
+                |s| &mut s.ctx.const_bools,
+                |this| {
+                    if let Some(ref sv) = scrutinee_val {
+                        bind_pat_const_val_in(&mut this.ctx.const_bools, &arm.pat, sv);
+                    } else {
+                        let mut names = Vec::new();
+                        collect_pat_idents(&arm.pat, &mut names);
+                        for name in names {
+                            this.ctx.const_bools.bind(name, None);
+                        }
+                    }
+                    if let Some((_, guard)) = &arm.guard {
+                        if this.expr(guard) {
+                            return Some(true);
+                        }
+                        if expr_const_bool_in(guard, &this.ctx.const_bools) == Some(false) {
+                            return None;
+                        }
+                    }
+                    Some(this.expr(&arm.body))
+                },
+            );
+            let Some(hit) = hit else {
+                continue;
+            };
             if hit {
                 return true;
             }

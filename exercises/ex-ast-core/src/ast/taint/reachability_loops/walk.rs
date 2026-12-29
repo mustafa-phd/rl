@@ -5,8 +5,8 @@ use syn::{Block, Expr, Item, Stmt};
 use super::super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::super::{ParsedSource, unwrap_transparent_expr};
 use super::super::const_eval::{
-    binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
-    expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
+    ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
+    expr_const_bool_in, expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
 };
 use super::super::flow::expr_is_statically_empty_range;
 use super::super::reachability_helpers::{LocalFnScope, ReachabilityCtx, collect_block_local_fns};
@@ -76,46 +76,48 @@ impl<'a, 's> LoopSearch<'a, 's> {
             },
             ctx: self.ctx,
         };
-        let bool_cp = inner.ctx.const_bools.enter_scope();
-        let mut matched = false;
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init
-                        && (inner.expr(&init.expr)
-                            || init.diverge.as_ref().is_some_and(|(_, d)| inner.expr(d)))
-                    {
-                        matched = true;
-                        break;
+        ConstBoolScope::in_scope_with(
+            &mut inner,
+            |s| &mut s.ctx.const_bools,
+            |inner| {
+                for stmt in &block.stmts {
+                    match stmt {
+                        Stmt::Local(local) => {
+                            if let Some(init) = &local.init
+                                && (inner.expr(&init.expr)
+                                    || init.diverge.as_ref().is_some_and(|(_, d)| inner.expr(d)))
+                            {
+                                return true;
+                            }
+                            bind_local_const_bool(
+                                &mut inner.ctx.const_bools,
+                                &local.pat,
+                                local.init.as_ref().map(|i| i.expr.as_ref()),
+                            );
+                        }
+                        Stmt::Expr(expr, _) => {
+                            if inner.expr(expr) {
+                                return true;
+                            }
+                            if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools)
+                            {
+                                break;
+                            }
+                        }
+                        Stmt::Item(Item::Const(ic)) => {
+                            bind_const_item_bool(&mut inner.ctx.const_bools, ic);
+                        }
+                        Stmt::Macro(sm) => {
+                            if macro_is_unconditional_terminator(&sm.mac) {
+                                break;
+                            }
+                        }
+                        Stmt::Item(_) => {}
                     }
-                    bind_local_const_bool(
-                        &mut inner.ctx.const_bools,
-                        &local.pat,
-                        local.init.as_ref().map(|i| i.expr.as_ref()),
-                    );
                 }
-                Stmt::Expr(expr, _) => {
-                    if inner.expr(expr) {
-                        matched = true;
-                        break;
-                    }
-                    if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools) {
-                        break;
-                    }
-                }
-                Stmt::Item(Item::Const(ic)) => {
-                    bind_const_item_bool(&mut inner.ctx.const_bools, ic);
-                }
-                Stmt::Macro(sm) => {
-                    if macro_is_unconditional_terminator(&sm.mac) {
-                        break;
-                    }
-                }
-                Stmt::Item(_) => {}
-            }
-        }
-        inner.ctx.const_bools.leave_scope(bool_cp);
-        matched
+                false
+            },
+        )
     }
 }
 

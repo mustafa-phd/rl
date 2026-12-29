@@ -481,27 +481,17 @@ pub(super) fn analyze_spin_block_ctx(
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
 ) -> SpinOutcome {
-    let cp = const_bools.enter_scope();
-    let mut block_shadowed = shadowed_exit_mask;
-    let mut acc = SpinOutcome::no_spin();
-    let last_idx = block.stmts.len().saturating_sub(1);
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        let is_tail = idx == last_idx;
-        let stmt_out = match stmt {
-            Stmt::Local(local) => {
-                let init_out = local.init.as_ref().map_or(SpinOutcome::no_spin(), |init| {
-                    let expr_out = analyze_spin_expr_ctx(
-                        &init.expr,
-                        exit_flags,
-                        block_shadowed,
-                        IterExitKind::None,
-                        parsed,
-                        const_bools,
-                        block_labels,
-                    );
-                    if let Some((_, diverge)) = &init.diverge {
-                        let div_out = analyze_spin_expr_ctx(
-                            diverge,
+    const_bools.in_scope(|const_bools| {
+        let mut block_shadowed = shadowed_exit_mask;
+        let mut acc = SpinOutcome::no_spin();
+        let last_idx = block.stmts.len().saturating_sub(1);
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            let is_tail = idx == last_idx;
+            let stmt_out = match stmt {
+                Stmt::Local(local) => {
+                    let init_out = local.init.as_ref().map_or(SpinOutcome::no_spin(), |init| {
+                        let expr_out = analyze_spin_expr_ctx(
+                            &init.expr,
                             exit_flags,
                             block_shadowed,
                             IterExitKind::None,
@@ -509,48 +499,58 @@ pub(super) fn analyze_spin_block_ctx(
                             const_bools,
                             block_labels,
                         );
-                        expr_out.seq(SpinOutcome::no_spin().union(div_out))
+                        if let Some((_, diverge)) = &init.diverge {
+                            let div_out = analyze_spin_expr_ctx(
+                                diverge,
+                                exit_flags,
+                                block_shadowed,
+                                IterExitKind::None,
+                                parsed,
+                                const_bools,
+                                block_labels,
+                            );
+                            expr_out.seq(SpinOutcome::no_spin().union(div_out))
+                        } else {
+                            expr_out
+                        }
+                    });
+                    block_shadowed |= pat_exit_flag_mask(&local.pat, exit_flags);
+                    bind_local_const_bool(
+                        const_bools,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
+                    init_out
+                }
+                Stmt::Expr(expr, semi) => {
+                    let tail_exit = if is_tail && semi.is_none() {
+                        exit_kind
                     } else {
-                        expr_out
-                    }
-                });
-                block_shadowed |= pat_exit_flag_mask(&local.pat, exit_flags);
-                bind_local_const_bool(
-                    const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-                init_out
+                        IterExitKind::None
+                    };
+                    analyze_spin_expr_ctx(
+                        expr,
+                        exit_flags,
+                        block_shadowed,
+                        tail_exit,
+                        parsed,
+                        const_bools,
+                        block_labels,
+                    )
+                }
+                Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => SpinOutcome::exits(),
+                Stmt::Macro(_) => SpinOutcome::no_spin().union(SpinOutcome::continues_no_spin()),
+                Stmt::Item(Item::Const(ic)) => {
+                    bind_const_item_bool(const_bools, ic);
+                    SpinOutcome::no_spin()
+                }
+                Stmt::Item(_) => SpinOutcome::no_spin(),
+            };
+            acc = acc.seq(stmt_out);
+            if !acc.fallthrough_no_spin && !acc.fallthrough_with_spin && acc.may_exit_mask == 0 {
+                break;
             }
-            Stmt::Expr(expr, semi) => {
-                let tail_exit = if is_tail && semi.is_none() {
-                    exit_kind
-                } else {
-                    IterExitKind::None
-                };
-                analyze_spin_expr_ctx(
-                    expr,
-                    exit_flags,
-                    block_shadowed,
-                    tail_exit,
-                    parsed,
-                    const_bools,
-                    block_labels,
-                )
-            }
-            Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => SpinOutcome::exits(),
-            Stmt::Macro(_) => SpinOutcome::no_spin().union(SpinOutcome::continues_no_spin()),
-            Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(const_bools, ic);
-                SpinOutcome::no_spin()
-            }
-            Stmt::Item(_) => SpinOutcome::no_spin(),
-        };
-        acc = acc.seq(stmt_out);
-        if !acc.fallthrough_no_spin && !acc.fallthrough_with_spin && acc.may_exit_mask == 0 {
-            break;
         }
-    }
-    const_bools.leave_scope(cp);
-    acc
+        acc
+    })
 }

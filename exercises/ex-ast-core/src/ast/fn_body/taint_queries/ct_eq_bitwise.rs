@@ -43,42 +43,42 @@ fn scan_block_for_ct_cmp_ops(
     const_bools: &mut ConstBoolScope,
     flags: &mut CtEqBitwiseFlags,
 ) {
-    scopes.push();
-    let cp = const_bools.enter_scope();
-    for stmt in &block.stmts {
-        if flags.done() {
-            break;
-        }
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    scan_expr_for_ct_cmp_ops(&init.expr, scopes, const_bools, flags);
-                    if let Some((_, diverge)) = &init.diverge {
-                        scan_expr_for_ct_cmp_ops(diverge, scopes, const_bools, flags);
-                    }
-                    bind_local_pat_taint(&local.pat, &init.expr, scopes);
-                } else {
-                    scopes.bind_pat(&local.pat, false);
-                }
-                bind_local_const_bool(
-                    const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, _) => {
-                scan_expr_for_ct_cmp_ops(expr, scopes, const_bools, flags);
-                if expr_is_terminator(expr, const_bools) {
+    scopes.in_scope(|scopes| {
+        const_bools.in_scope(|const_bools| {
+            for stmt in &block.stmts {
+                if flags.done() {
                     break;
                 }
+                match stmt {
+                    Stmt::Local(local) => {
+                        if let Some(init) = &local.init {
+                            scan_expr_for_ct_cmp_ops(&init.expr, scopes, const_bools, flags);
+                            if let Some((_, diverge)) = &init.diverge {
+                                scan_expr_for_ct_cmp_ops(diverge, scopes, const_bools, flags);
+                            }
+                            bind_local_pat_taint(&local.pat, &init.expr, scopes);
+                        } else {
+                            scopes.bind_pat(&local.pat, false);
+                        }
+                        bind_local_const_bool(
+                            const_bools,
+                            &local.pat,
+                            local.init.as_ref().map(|i| i.expr.as_ref()),
+                        );
+                    }
+                    Stmt::Expr(expr, _) => {
+                        scan_expr_for_ct_cmp_ops(expr, scopes, const_bools, flags);
+                        if expr_is_terminator(expr, const_bools) {
+                            break;
+                        }
+                    }
+                    Stmt::Macro(sm) if macro_is_terminator(&sm.mac) => break,
+                    Stmt::Item(Item::Const(ic)) => bind_const_item_bool(const_bools, ic),
+                    Stmt::Macro(_) | Stmt::Item(_) => {}
+                }
             }
-            Stmt::Macro(sm) if macro_is_terminator(&sm.mac) => break,
-            Stmt::Item(Item::Const(ic)) => bind_const_item_bool(const_bools, ic),
-            Stmt::Macro(_) | Stmt::Item(_) => {}
-        }
-    }
-    const_bools.leave_scope(cp);
-    scopes.pop();
+        });
+    });
 }
 
 fn scan_method_call_for_ct_cmp_ops(
@@ -108,26 +108,26 @@ fn scan_method_call_for_ct_cmp_ops(
             if expr_is_statically_empty_iterable(&mc.receiver, const_bools) {
                 continue;
             }
-            scopes.push();
-            if is_fold && idx == 1 {
-                let init_tainted = mc.args.first().is_some_and(|i| expr_is_tainted(i, scopes));
-                for (p_idx, p) in cl.inputs.iter().enumerate() {
-                    scopes.bind_pat(
-                        p,
-                        if p_idx == 0 {
-                            init_tainted
-                        } else {
-                            recv_tainted
-                        },
-                    );
+            scopes.in_scope(|scopes| {
+                if is_fold && idx == 1 {
+                    let init_tainted = mc.args.first().is_some_and(|i| expr_is_tainted(i, scopes));
+                    for (p_idx, p) in cl.inputs.iter().enumerate() {
+                        scopes.bind_pat(
+                            p,
+                            if p_idx == 0 {
+                                init_tainted
+                            } else {
+                                recv_tainted
+                            },
+                        );
+                    }
+                } else {
+                    for p in &cl.inputs {
+                        scopes.bind_pat(p, recv_tainted);
+                    }
                 }
-            } else {
-                for p in &cl.inputs {
-                    scopes.bind_pat(p, recv_tainted);
-                }
-            }
-            scan_expr_for_ct_cmp_ops(&cl.body, scopes, const_bools, flags);
-            scopes.pop();
+                scan_expr_for_ct_cmp_ops(&cl.body, scopes, const_bools, flags);
+            });
         } else {
             scan_expr_for_ct_cmp_ops(arg, scopes, const_bools, flags);
         }
@@ -149,21 +149,21 @@ fn scan_match_for_ct_cmp_ops(
         {
             continue;
         }
-        scopes.push();
-        let cp = const_bools.enter_scope();
-        scopes.bind_pat(&arm.pat, scrut_tainted);
-        if let Some(ref sv) = scrut_val {
-            bind_pat_const_val_in(const_bools, &arm.pat, sv);
-        }
-        let guard_false = arm.guard.as_ref().is_some_and(|(_, g)| {
-            scan_expr_for_ct_cmp_ops(g, scopes, const_bools, flags);
-            expr_const_bool_in(g, const_bools) == Some(false)
+        scopes.in_scope(|scopes| {
+            const_bools.in_scope(|const_bools| {
+                scopes.bind_pat(&arm.pat, scrut_tainted);
+                if let Some(ref sv) = scrut_val {
+                    bind_pat_const_val_in(const_bools, &arm.pat, sv);
+                }
+                let guard_false = arm.guard.as_ref().is_some_and(|(_, g)| {
+                    scan_expr_for_ct_cmp_ops(g, scopes, const_bools, flags);
+                    expr_const_bool_in(g, const_bools) == Some(false)
+                });
+                if !guard_false {
+                    scan_expr_for_ct_cmp_ops(&arm.body, scopes, const_bools, flags);
+                }
+            });
         });
-        if !guard_false {
-            scan_expr_for_ct_cmp_ops(&arm.body, scopes, const_bools, flags);
-        }
-        const_bools.leave_scope(cp);
-        scopes.pop();
         if let Some(ref sv) = scrut_val
             && arm.guard.is_none()
             && pat_matches_const_val(&arm.pat, sv) == Some(true)
@@ -218,18 +218,18 @@ fn scan_expr_for_ct_cmp_ops(
                 return;
             }
             scan_expr_for_ct_cmp_ops(&fl.expr, scopes, const_bools, flags);
-            scopes.push();
-            bind_for_loop_pat_taint(&fl.pat, &fl.expr, scopes);
-            scan_block_for_ct_cmp_ops(&fl.body, scopes, const_bools, flags);
-            scopes.pop();
+            scopes.in_scope(|scopes| {
+                bind_for_loop_pat_taint(&fl.pat, &fl.expr, scopes);
+                scan_block_for_ct_cmp_ops(&fl.body, scopes, const_bools, flags);
+            });
         }
         Expr::While(ew) => {
             if let Expr::Let(el) = unwrap_transparent_expr(&ew.cond) {
                 scan_expr_for_ct_cmp_ops(&el.expr, scopes, const_bools, flags);
-                scopes.push();
-                scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
-                scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
-                scopes.pop();
+                scopes.in_scope(|scopes| {
+                    scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
+                    scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
+                });
                 return;
             }
             scan_expr_for_ct_cmp_ops(&ew.cond, scopes, const_bools, flags);

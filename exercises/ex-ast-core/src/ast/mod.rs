@@ -41,19 +41,17 @@ pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_cursor_
 use pat_expr::path_ends_with;
 pub use pat_expr::{collect_pat_idents, pat_binds_ident};
 use pat_expr::{type_root_ident, unwrap_transparent_expr};
-pub use scope::{LexicalScopeStack, ScopeGuard, ScopeStack};
+#[rustfmt::skip]
+pub use scope::{LexicalScopeStack, RefCellScopeGuard, ScopeGuard, ScopeStack, push_refcell_scope, with_dual_owner_scope, with_owner_scope, with_owner_scope_and_saved};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[cfg(feature = "taint")]
+#[rustfmt::skip]
 pub use taint::{
-    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
-    bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
-    block_has_non_volatile_write_to_locals_in_source,
-    block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
-    block_has_non_volatile_zero_write_to_locals,
-    block_has_non_volatile_zero_write_to_locals_in_source,
-    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in,
-    expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
-    has_reachable_short_circuit_on_tainted_bindings_with_source,
-    has_short_circuit_on_tainted_bindings_with_source, iter_chain_repeat_with_closure,
-    pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
+    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, bind_pat_const_val_in,
+    block_has_non_volatile_write_to_locals, block_has_non_volatile_write_to_locals_in_source, block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
+    block_has_non_volatile_zero_write_to_locals, block_has_non_volatile_zero_write_to_locals_in_source, block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields,
+    expr_const_bool_in, expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+    has_reachable_short_circuit_on_tainted_bindings_with_source, has_short_circuit_on_tainted_bindings_with_source,
+    iter_chain_repeat_with_closure, pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
 };
+pub use walker::ScopedAstWalker;

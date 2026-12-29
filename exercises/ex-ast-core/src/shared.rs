@@ -4,7 +4,7 @@
 mod ident;
 mod type_resolver;
 pub use ident::{StackIdentBuf, ident_eq_raw, ident_in_raw, with_stripped_ident};
-pub use type_resolver::{LocalTypeResolver, ModArena, ModId};
+pub use type_resolver::{LocalTypeResolver, ModArena, ModId, ModTable};
 
 use std::collections::{HashMap, HashSet};
 

@@ -217,59 +217,62 @@ impl DivergingCtx<'_, '_> {
     }
 
     fn block_ok(&mut self, block: &Block, depth: usize) -> bool {
-        let cp = self.const_bools.enter_scope();
         let shadow_cp = self.local_shadows.len();
-        let mut ok = true;
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init {
-                        if !self.expr_ok(&init.expr, depth) {
-                            ok = false;
-                            break;
+        let ok = ConstBoolScope::in_scope_with(
+            self,
+            |s| s.const_bools,
+            |this| {
+                for stmt in &block.stmts {
+                    match stmt {
+                        Stmt::Local(local) => {
+                            if let Some(init) = &local.init {
+                                if !this.expr_ok(&init.expr, depth) {
+                                    return false;
+                                }
+                                if let Some((_, diverge)) = &init.diverge
+                                    && (expr_mentions_callee(
+                                        diverge,
+                                        this.file_source,
+                                        this.callee,
+                                    ) || !expr_is_diverging_guard(
+                                        diverge,
+                                        this.block_labels,
+                                        this.file_source,
+                                        this.local_shadows,
+                                    ))
+                                {
+                                    return false;
+                                }
+                            }
+                            collect_pat_idents(&local.pat, this.local_shadows);
+                            bind_local_const_bool(
+                                this.const_bools,
+                                &local.pat,
+                                local.init.as_ref().map(|i| i.expr.as_ref()),
+                            );
                         }
-                        if let Some((_, diverge)) = &init.diverge
-                            && (expr_mentions_callee(diverge, self.file_source, self.callee)
-                                || !expr_is_diverging_guard(
-                                    diverge,
-                                    self.block_labels,
-                                    self.file_source,
-                                    self.local_shadows,
-                                ))
-                        {
-                            ok = false;
-                            break;
+                        Stmt::Expr(expr, _) => {
+                            if !this.expr_ok(expr, depth) {
+                                return false;
+                            }
+                        }
+                        Stmt::Item(item) => {
+                            record_item_shadow(item, this.local_shadows);
+                            if let Item::Const(ic) = item {
+                                bind_const_item_bool(this.const_bools, ic);
+                            }
+                        }
+                        Stmt::Macro(sm) => {
+                            if !this.macro_ok(&sm.mac, depth) {
+                                return false;
+                            }
                         }
                     }
-                    collect_pat_idents(&local.pat, self.local_shadows);
-                    bind_local_const_bool(
-                        self.const_bools,
-                        &local.pat,
-                        local.init.as_ref().map(|i| i.expr.as_ref()),
-                    );
                 }
-                Stmt::Expr(expr, _) => {
-                    if !self.expr_ok(expr, depth) {
-                        ok = false;
-                        break;
-                    }
-                }
-                Stmt::Item(item) => {
-                    record_item_shadow(item, self.local_shadows);
-                    if let Item::Const(ic) = item {
-                        bind_const_item_bool(self.const_bools, ic);
-                    }
-                }
-                Stmt::Macro(sm) => {
-                    if !self.macro_ok(&sm.mac, depth) {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-        }
+                true
+            },
+        );
         self.local_shadows.truncate(shadow_cp);
-        self.const_bools.leave_scope(cp);
         ok
     }
 }

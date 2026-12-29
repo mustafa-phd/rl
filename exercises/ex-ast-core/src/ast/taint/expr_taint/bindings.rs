@@ -2,7 +2,6 @@
 
 use syn::{Expr, Member, Pat, Stmt};
 
-use super::super::super::pat_expr::collect_pat_idents;
 use super::super::super::walker::{AstEvent, WalkAction, walk_expr_prunable};
 use super::{TaintKind, TaintScope, expr_target_plain_ident, unwrap_expr_and_single_tail_block};
 
@@ -24,11 +23,7 @@ pub(in crate::ast::taint) fn bind_pat_taint(
         bind_pat_with_source_fields(secret_locals, pat, source_fields);
         return;
     }
-    let mut names = Vec::new();
-    collect_pat_idents(pat, &mut names);
-    for name in names {
-        secret_locals.bind(name, kind);
-    }
+    secret_locals.bind_pat(pat, kind);
 }
 
 fn bind_pat_with_source_fields(secret_locals: &mut TaintScope, pat: &Pat, source_fields: &[&str]) {
@@ -40,11 +35,7 @@ fn bind_pat_with_source_fields(secret_locals: &mut TaintScope, pat: &Pat, source
                     Member::Named(id) if source_fields.iter().any(|&f| id == f)
                 );
                 if is_secret_field {
-                    let mut names = Vec::new();
-                    collect_pat_idents(&field.pat, &mut names);
-                    for name in names {
-                        secret_locals.bind(name, Some(TaintKind::SecretSlice));
-                    }
+                    secret_locals.bind_pat(&field.pat, Some(TaintKind::SecretSlice));
                 } else {
                     bind_pat_with_source_fields(secret_locals, &field.pat, source_fields);
                 }
@@ -75,11 +66,7 @@ fn bind_pat_with_source_fields(secret_locals: &mut TaintScope, pat: &Pat, source
             }
         }
         _ => {
-            let mut names = Vec::new();
-            collect_pat_idents(pat, &mut names);
-            for name in names {
-                secret_locals.bind(name, None);
-            }
+            secret_locals.bind_pat(pat, None);
         }
     }
 }

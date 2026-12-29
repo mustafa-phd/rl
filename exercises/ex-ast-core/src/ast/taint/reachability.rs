@@ -14,8 +14,8 @@ use super::super::macros::{
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::{ParsedSource, collect_pat_idents};
 use super::const_eval::{
-    binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
-    expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
+    ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
+    expr_const_bool_in, expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
 };
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::flow::expr_is_statically_empty_range;
@@ -55,28 +55,33 @@ impl ReachableCallSearch<'_, '_> {
             {
                 continue;
             }
-            let cp = self.ctx.const_bools.enter_scope();
-            if let Some(ref sv) = scrutinee_val {
-                bind_pat_const_val_in(&mut self.ctx.const_bools, &arm.pat, sv);
-            } else {
-                let mut names = Vec::new();
-                collect_pat_idents(&arm.pat, &mut names);
-                for name in names {
-                    self.ctx.const_bools.bind(name, None);
-                }
-            }
-            if let Some((_, guard)) = &arm.guard {
-                if self.expr(guard, loop_depth, false) {
-                    self.ctx.const_bools.leave_scope(cp);
-                    return true;
-                }
-                if expr_const_bool_in(guard, &self.ctx.const_bools) == Some(false) {
-                    self.ctx.const_bools.leave_scope(cp);
-                    continue;
-                }
-            }
-            let hit = self.expr(&arm.body, loop_depth, iter_consumed);
-            self.ctx.const_bools.leave_scope(cp);
+            let hit = ConstBoolScope::in_scope_with(
+                self,
+                |s| &mut s.ctx.const_bools,
+                |this| {
+                    if let Some(ref sv) = scrutinee_val {
+                        bind_pat_const_val_in(&mut this.ctx.const_bools, &arm.pat, sv);
+                    } else {
+                        let mut names = Vec::new();
+                        collect_pat_idents(&arm.pat, &mut names);
+                        for name in names {
+                            this.ctx.const_bools.bind(name, None);
+                        }
+                    }
+                    if let Some((_, guard)) = &arm.guard {
+                        if this.expr(guard, loop_depth, false) {
+                            return Some(true);
+                        }
+                        if expr_const_bool_in(guard, &this.ctx.const_bools) == Some(false) {
+                            return None;
+                        }
+                    }
+                    Some(this.expr(&arm.body, loop_depth, iter_consumed))
+                },
+            );
+            let Some(hit) = hit else {
+                continue;
+            };
             if hit {
                 return true;
             }
@@ -223,58 +228,58 @@ impl ReachableCallSearch<'_, '_> {
             },
             ctx: self.ctx,
         };
-        let bool_cp = inner.ctx.const_bools.enter_scope();
-        let mut matched = false;
-        let len = block.stmts.len();
-        for (idx, stmt) in block.stmts.iter().enumerate() {
-            let is_last = idx + 1 == len;
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init {
-                        if inner.expr(&init.expr, loop_depth, false) {
-                            matched = true;
-                            break;
+        ConstBoolScope::in_scope_with(
+            &mut inner,
+            |s| &mut s.ctx.const_bools,
+            |inner| {
+                let len = block.stmts.len();
+                for (idx, stmt) in block.stmts.iter().enumerate() {
+                    let is_last = idx + 1 == len;
+                    match stmt {
+                        Stmt::Local(local) => {
+                            if let Some(init) = &local.init {
+                                if inner.expr(&init.expr, loop_depth, false) {
+                                    return true;
+                                }
+                                if let Some((_, diverge)) = &init.diverge
+                                    && inner.expr(diverge, loop_depth, false)
+                                {
+                                    return true;
+                                }
+                            }
+                            bind_local_const_bool(
+                                &mut inner.ctx.const_bools,
+                                &local.pat,
+                                local.init.as_ref().map(|i| i.expr.as_ref()),
+                            );
                         }
-                        if let Some((_, diverge)) = &init.diverge
-                            && inner.expr(diverge, loop_depth, false)
-                        {
-                            matched = true;
-                            break;
+                        Stmt::Expr(expr, semi) => {
+                            let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
+                            if inner.expr(expr, loop_depth, expr_consumed) {
+                                return true;
+                            }
+                            if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools)
+                            {
+                                break;
+                            }
                         }
-                    }
-                    bind_local_const_bool(
-                        &mut inner.ctx.const_bools,
-                        &local.pat,
-                        local.init.as_ref().map(|i| i.expr.as_ref()),
-                    );
-                }
-                Stmt::Expr(expr, semi) => {
-                    let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
-                    if inner.expr(expr, loop_depth, expr_consumed) {
-                        matched = true;
-                        break;
-                    }
-                    if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools) {
-                        break;
+                        Stmt::Item(Item::Const(ic)) => {
+                            bind_const_item_bool(&mut inner.ctx.const_bools, ic);
+                        }
+                        Stmt::Macro(sm) => {
+                            if inner.macro_call(&sm.mac, loop_depth, false) {
+                                return true;
+                            }
+                            if macro_is_unconditional_terminator(&sm.mac) {
+                                break;
+                            }
+                        }
+                        Stmt::Item(_) => {}
                     }
                 }
-                Stmt::Item(Item::Const(ic)) => {
-                    bind_const_item_bool(&mut inner.ctx.const_bools, ic);
-                }
-                Stmt::Macro(sm) => {
-                    if inner.macro_call(&sm.mac, loop_depth, false) {
-                        matched = true;
-                        break;
-                    }
-                    if macro_is_unconditional_terminator(&sm.mac) {
-                        break;
-                    }
-                }
-                Stmt::Item(_) => {}
-            }
-        }
-        inner.ctx.const_bools.leave_scope(bool_cp);
-        matched
+                false
+            },
+        )
     }
 }
 

@@ -4,8 +4,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "mmio-guard")]
-#[path = "level10_cfg_alias/wave24_mmio.rs"]
-mod wave24_mmio;
+#[path = "level10_cfg_alias/mmio_regressions.rs"]
+mod mmio_regressions;
 
 use ex_guard_kit::{
     DrillContract, ParsedSource, verify_volatile_read_write_guard, verify_volatile_wait_ready_guard,

@@ -87,12 +87,12 @@ struct AsyncBlockingScope {
 
 impl AsyncBlockingScope {
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.bindings.enter_scope();
-        let prev_globs = self.glob_flags;
-        let out = f(self);
-        self.bindings.leave_scope(mark);
-        self.glob_flags = prev_globs;
-        out
+        ex_ast_core::ast::with_owner_scope_and_saved(
+            self,
+            |s| &mut s.bindings,
+            |s| &mut s.glob_flags,
+            f,
+        )
     }
 
     fn update_binding(&mut self, alias: &str, f: impl FnOnce(&mut AsyncNameFlags)) {

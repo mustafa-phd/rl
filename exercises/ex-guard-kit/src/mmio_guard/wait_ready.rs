@@ -152,24 +152,28 @@ impl WaitReadyLoopScan<'_> {
             {
                 continue;
             }
-            let cp = self.const_bools.enter_scope();
-            if let Some(ref sv) = scrut_val {
-                bind_pat_const_val_in(&mut self.const_bools, &arm.pat, sv);
-            } else {
-                let mut names = Vec::new();
-                collect_pat_idents(&arm.pat, &mut names);
-                for name in names {
-                    self.const_bools.bind(name, None);
-                }
-            }
-            let dead_guard = arm.guard.as_ref().is_some_and(|(_, g)| {
-                self.expr(g);
-                expr_const_bool_in(g, &self.const_bools) == Some(false)
-            });
-            if !dead_guard {
-                self.expr(&arm.body);
-            }
-            self.const_bools.leave_scope(cp);
+            ConstBoolScope::in_scope_with(
+                self,
+                |s| &mut s.const_bools,
+                |this| {
+                    if let Some(ref sv) = scrut_val {
+                        bind_pat_const_val_in(&mut this.const_bools, &arm.pat, sv);
+                    } else {
+                        let mut names = Vec::new();
+                        collect_pat_idents(&arm.pat, &mut names);
+                        for name in names {
+                            this.const_bools.bind(name, None);
+                        }
+                    }
+                    let dead_guard = arm.guard.as_ref().is_some_and(|(_, g)| {
+                        this.expr(g);
+                        expr_const_bool_in(g, &this.const_bools) == Some(false)
+                    });
+                    if !dead_guard {
+                        this.expr(&arm.body);
+                    }
+                },
+            );
             if let Some(ref sv) = scrut_val
                 && arm.guard.is_none()
                 && pat_matches_const_val(&arm.pat, sv) == Some(true)
@@ -325,41 +329,47 @@ impl WaitReadyLoopScan<'_> {
     }
 
     fn block(&mut self, block: &Block) {
-        let cp = self.const_bools.enter_scope();
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init {
-                        self.expr(&init.expr);
-                        if let Some((_, diverge)) = &init.diverge {
-                            self.expr(diverge);
+        ConstBoolScope::in_scope_with(
+            self,
+            |s| &mut s.const_bools,
+            |this| {
+                for stmt in &block.stmts {
+                    match stmt {
+                        Stmt::Local(local) => {
+                            if let Some(init) = &local.init {
+                                this.expr(&init.expr);
+                                if let Some((_, diverge)) = &init.diverge {
+                                    this.expr(diverge);
+                                }
+                            }
+                            bind_local_const_bool(
+                                &mut this.const_bools,
+                                &local.pat,
+                                local.init.as_ref().map(|i| i.expr.as_ref()),
+                            );
                         }
+                        Stmt::Expr(expr, _) => {
+                            this.expr(expr);
+                            let terminates = matches!(
+                                unwrap_transparent(expr),
+                                Expr::Return(_) | Expr::Break(_) | Expr::Continue(_)
+                            ) || matches!(
+                                unwrap_transparent(expr),
+                                Expr::Macro(em) if macro_is_diverging(&em.mac)
+                            );
+                            if terminates {
+                                break;
+                            }
+                        }
+                        Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => break,
+                        Stmt::Item(Item::Const(ic)) => {
+                            bind_const_item_bool(&mut this.const_bools, ic);
+                        }
+                        Stmt::Item(_) | Stmt::Macro(_) => {}
                     }
-                    bind_local_const_bool(
-                        &mut self.const_bools,
-                        &local.pat,
-                        local.init.as_ref().map(|i| i.expr.as_ref()),
-                    );
                 }
-                Stmt::Expr(expr, _) => {
-                    self.expr(expr);
-                    let terminates = matches!(
-                        unwrap_transparent(expr),
-                        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_)
-                    ) || matches!(
-                        unwrap_transparent(expr),
-                        Expr::Macro(em) if macro_is_diverging(&em.mac)
-                    );
-                    if terminates {
-                        break;
-                    }
-                }
-                Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => break,
-                Stmt::Item(Item::Const(ic)) => bind_const_item_bool(&mut self.const_bools, ic),
-                Stmt::Item(_) | Stmt::Macro(_) => {}
-            }
-        }
-        self.const_bools.leave_scope(cp);
+            },
+        );
     }
 }
 

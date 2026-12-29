@@ -230,53 +230,53 @@ pub(super) fn analyze_spin_match(
         {
             continue;
         }
-        let cp = const_bools.enter_scope();
-        if let Some(ref sv) = scrut_val {
-            bind_pat_const_val_in(const_bools, &arm.pat, sv);
-        } else {
-            let mut names = Vec::new();
-            collect_pat_idents(&arm.pat, &mut names);
-            for name in names {
-                const_bools.bind(name, None);
+        const_bools.in_scope(|const_bools| {
+            if let Some(ref sv) = scrut_val {
+                bind_pat_const_val_in(const_bools, &arm.pat, sv);
+            } else {
+                let mut names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut names);
+                for name in names {
+                    const_bools.bind(name, None);
+                }
             }
-        }
-        let arm_shadowed = shadowed_exit_mask | pat_exit_flag_mask(&arm.pat, exit_flags);
-        let guard_out = arm.guard.as_ref().map_or(SpinOutcome::no_spin(), |(_, g)| {
-            analyze_spin_expr_ctx(
-                g,
-                exit_flags,
-                arm_shadowed,
-                IterExitKind::None,
-                parsed,
-                const_bools,
-                block_labels,
-            )
+            let arm_shadowed = shadowed_exit_mask | pat_exit_flag_mask(&arm.pat, exit_flags);
+            let guard_out = arm.guard.as_ref().map_or(SpinOutcome::no_spin(), |(_, g)| {
+                analyze_spin_expr_ctx(
+                    g,
+                    exit_flags,
+                    arm_shadowed,
+                    IterExitKind::None,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
+            });
+            let after_guard = running_guard.seq(guard_out);
+            let dead_guard = arm
+                .guard
+                .as_ref()
+                .is_some_and(|(_, g)| expr_const_bool_in(g, const_bools) == Some(false));
+            if !dead_guard {
+                let arm_out = analyze_spin_expr_ctx(
+                    &arm.body,
+                    exit_flags,
+                    arm_shadowed,
+                    exit_kind,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                );
+                arms_out = arms_out.union(after_guard.seq(arm_out));
+            } else {
+                arms_out.may_clear_mask |= after_guard.may_clear_mask;
+                arms_out.continue_no_spin |= after_guard.continue_no_spin;
+                arms_out.block_break_no_spin |= after_guard.block_break_no_spin;
+            }
+            if arm.guard.is_some() {
+                running_guard = running_guard.union(after_guard);
+            }
         });
-        let after_guard = running_guard.seq(guard_out);
-        let dead_guard = arm
-            .guard
-            .as_ref()
-            .is_some_and(|(_, g)| expr_const_bool_in(g, const_bools) == Some(false));
-        if !dead_guard {
-            let arm_out = analyze_spin_expr_ctx(
-                &arm.body,
-                exit_flags,
-                arm_shadowed,
-                exit_kind,
-                parsed,
-                const_bools,
-                block_labels,
-            );
-            arms_out = arms_out.union(after_guard.seq(arm_out));
-        } else {
-            arms_out.may_clear_mask |= after_guard.may_clear_mask;
-            arms_out.continue_no_spin |= after_guard.continue_no_spin;
-            arms_out.block_break_no_spin |= after_guard.block_break_no_spin;
-        }
-        if arm.guard.is_some() {
-            running_guard = running_guard.union(after_guard);
-        }
-        const_bools.leave_scope(cp);
         if let Some(ref sv) = scrut_val
             && arm.guard.is_none()
             && pat_matches_const_val(&arm.pat, sv) == Some(true)

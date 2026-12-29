@@ -109,7 +109,7 @@ pub(super) fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::Toke
     has_order_by && has_brace
 }
 
-use ex_ast_core::ast::collect_pat_idents;
+use ex_ast_core::ast::{ScopedAstWalker, collect_pat_idents};
 use ex_ast_core::shared::{ident_eq_raw, line_of, strip_raw_ident, unwrap_expr};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
@@ -326,13 +326,55 @@ impl OrderByConcatCtx<'_> {
         }
     }
 
-    fn scan_expr(&mut self, expr: &Expr) {
+    fn scan_fn_body(&mut self, sig: &syn::Signature, block: &Block) {
+        let mark = self.local_bindings.len();
+        for arg in &sig.inputs {
+            match arg {
+                syn::FnArg::Receiver(_) => self.local_bindings.push("self".to_owned()),
+                syn::FnArg::Typed(pt) => collect_pat_idents(&pt.pat, &mut self.local_bindings),
+            }
+        }
+        self.walk_block(block, ());
+        self.local_bindings.truncate(mark);
+    }
+}
+
+impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
+    type Ctx = ();
+
+    fn visit_block(&mut self, block: &'ast Block, _ctx: Self::Ctx) {
+        let const_mark = self.local_consts.len();
+        let binding_mark = self.local_bindings.len();
+        let var_mark = self.order_by_vars.len();
+        self.walk_block_default(block, ());
+        self.local_consts.truncate(const_mark);
+        self.local_bindings.truncate(binding_mark);
+        self.order_by_vars.truncate(var_mark);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt, _ctx: Self::Ctx, _is_tail: bool) {
+        match stmt {
+            Stmt::Item(Item::Const(c)) => {
+                self.local_consts.push(strip_raw_ident(&c.ident));
+            }
+            Stmt::Local(loc) => {
+                self.walk_stmt_default(stmt, (), false);
+                if let Some(init) = &loc.init
+                    && expr_is_order_by_source(&init.expr, &self.order_by_vars)
+                {
+                    collect_pat_idents(&loc.pat, &mut self.order_by_vars);
+                }
+                collect_pat_idents(&loc.pat, &mut self.local_bindings);
+            }
+            Stmt::Expr(e, _) => self.visit_expr(e, ()),
+            _ => {}
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr, _ctx: Self::Ctx) {
         match expr {
             Expr::MethodCall(mc) => {
-                self.scan_expr(&mc.receiver);
-                for arg in &mc.args {
-                    self.scan_expr(arg);
-                }
+                self.walk_expr_default(expr, ());
                 if ident_eq_raw(&mc.method, "push_str") && mc.args.len() == 1 {
                     self.check_append(
                         &mc.receiver,
@@ -343,10 +385,7 @@ impl OrderByConcatCtx<'_> {
                 }
             }
             Expr::Call(ec) => {
-                self.scan_expr(&ec.func);
-                for arg in &ec.args {
-                    self.scan_expr(arg);
-                }
+                self.walk_expr_default(expr, ());
                 if ec.args.len() == 2
                     && let Expr::Path(ep) = unwrap_expr(&ec.func)
                     && ep
@@ -359,56 +398,50 @@ impl OrderByConcatCtx<'_> {
                 }
             }
             Expr::Binary(eb) if matches!(eb.op, BinOp::AddAssign(_)) => {
-                self.scan_expr(&eb.left);
-                self.scan_expr(&eb.right);
+                self.walk_expr_default(expr, ());
                 self.check_append(&eb.left, &eb.right, eb.op.span(), "+=");
             }
             Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
-                self.scan_expr(&eb.left);
-                self.scan_expr(&eb.right);
+                self.walk_expr_default(expr, ());
                 if expr_is_order_by_source(&eb.left, &self.order_by_vars)
                     && !self.is_static(&eb.right)
                 {
                     push_order_by_concat_finding(line_of(eb.op.span()), "+", self.findings);
                 }
             }
-            Expr::Block(eb) => self.scan_block(&eb.block),
-            Expr::Unsafe(eu) => self.scan_block(&eu.block),
-            Expr::Async(ea) => self.scan_block(&ea.block),
-            Expr::Loop(el) => self.scan_block(&el.body),
             Expr::While(ew) => {
-                self.scan_expr(&ew.cond);
+                self.visit_expr(&ew.cond, ());
                 let mark = self.local_bindings.len();
                 collect_cond_let_idents(&ew.cond, &mut self.local_bindings);
-                self.scan_block(&ew.body);
+                self.visit_block(&ew.body, ());
                 self.local_bindings.truncate(mark);
             }
             Expr::ForLoop(ef) => {
-                self.scan_expr(&ef.expr);
+                self.visit_expr(&ef.expr, ());
                 let mark = self.local_bindings.len();
                 collect_pat_idents(&ef.pat, &mut self.local_bindings);
-                self.scan_block(&ef.body);
+                self.visit_block(&ef.body, ());
                 self.local_bindings.truncate(mark);
             }
             Expr::If(ei) => {
-                self.scan_expr(&ei.cond);
+                self.visit_expr(&ei.cond, ());
                 let mark = self.local_bindings.len();
                 collect_cond_let_idents(&ei.cond, &mut self.local_bindings);
-                self.scan_block(&ei.then_branch);
+                self.visit_block(&ei.then_branch, ());
                 self.local_bindings.truncate(mark);
                 if let Some((_, else_e)) = &ei.else_branch {
-                    self.scan_expr(else_e);
+                    self.visit_expr(else_e, ());
                 }
             }
             Expr::Match(em) => {
-                self.scan_expr(&em.expr);
+                self.visit_expr(&em.expr, ());
                 for arm in &em.arms {
                     let mark = self.local_bindings.len();
                     collect_pat_idents(&arm.pat, &mut self.local_bindings);
                     if let Some((_, g)) = &arm.guard {
-                        self.scan_expr(g);
+                        self.visit_expr(g, ());
                     }
-                    self.scan_expr(&arm.body);
+                    self.visit_expr(&arm.body, ());
                     self.local_bindings.truncate(mark);
                 }
             }
@@ -417,89 +450,17 @@ impl OrderByConcatCtx<'_> {
                 for pat in &ec.inputs {
                     collect_pat_idents(pat, &mut self.local_bindings);
                 }
-                self.scan_expr(&ec.body);
+                self.visit_expr(&ec.body, ());
                 self.local_bindings.truncate(mark);
             }
-            Expr::Let(el) => self.scan_expr(&el.expr),
-            Expr::Paren(syn::ExprParen { expr: e, .. })
-            | Expr::Group(syn::ExprGroup { expr: e, .. })
-            | Expr::Unary(syn::ExprUnary { expr: e, .. })
-            | Expr::Reference(syn::ExprReference { expr: e, .. })
-            | Expr::Cast(syn::ExprCast { expr: e, .. })
-            | Expr::Try(syn::ExprTry { expr: e, .. })
-            | Expr::Await(syn::ExprAwait { base: e, .. })
-            | Expr::Field(syn::ExprField { base: e, .. })
-            | Expr::Return(syn::ExprReturn { expr: Some(e), .. })
-            | Expr::Break(syn::ExprBreak { expr: Some(e), .. }) => self.scan_expr(e),
             Expr::Assign(ea) => {
-                self.scan_expr(&ea.left);
-                self.scan_expr(&ea.right);
+                self.walk_expr_default(expr, ());
                 if expr_is_order_by_source(&ea.right, &self.order_by_vars) {
                     mark_var_if_ident(&ea.left, &mut self.order_by_vars);
                 }
             }
-            Expr::Binary(eb) => {
-                self.scan_expr(&eb.left);
-                self.scan_expr(&eb.right);
-            }
-            Expr::Tuple(syn::ExprTuple { elems, .. })
-            | Expr::Array(syn::ExprArray { elems, .. }) => {
-                for e in elems {
-                    self.scan_expr(e);
-                }
-            }
-            Expr::Struct(es) => {
-                for f in &es.fields {
-                    self.scan_expr(&f.expr);
-                }
-                if let Some(rest) = &es.rest {
-                    self.scan_expr(rest);
-                }
-            }
-            _ => {}
+            _ => self.walk_expr_default(expr, ()),
         }
-    }
-
-    fn scan_block(&mut self, block: &Block) {
-        let const_mark = self.local_consts.len();
-        let binding_mark = self.local_bindings.len();
-        let var_mark = self.order_by_vars.len();
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Item(Item::Const(c)) => {
-                    self.local_consts.push(strip_raw_ident(&c.ident));
-                }
-                Stmt::Local(loc) => {
-                    if let Some(init) = &loc.init {
-                        self.scan_expr(&init.expr);
-                        if let Some((_, div)) = &init.diverge {
-                            self.scan_expr(div);
-                        }
-                        if expr_is_order_by_source(&init.expr, &self.order_by_vars) {
-                            collect_pat_idents(&loc.pat, &mut self.order_by_vars);
-                        }
-                    }
-                    collect_pat_idents(&loc.pat, &mut self.local_bindings);
-                }
-                Stmt::Expr(e, _) => self.scan_expr(e),
-                _ => {}
-            }
-        }
-        self.local_consts.truncate(const_mark);
-        self.local_bindings.truncate(binding_mark);
-        self.order_by_vars.truncate(var_mark);
-    }
-
-    fn scan_fn_body(&mut self, sig: &syn::Signature, block: &Block) {
-        let mark = self.local_bindings.len();
-        for arg in &sig.inputs {
-            match arg {
-                syn::FnArg::Receiver(_) => self.local_bindings.push("self".to_owned()),
-                syn::FnArg::Typed(pt) => collect_pat_idents(&pt.pat, &mut self.local_bindings),
-            }
-        }
-        self.scan_block(block);
-        self.local_bindings.truncate(mark);
     }
 }
 

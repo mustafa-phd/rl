@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+#[path = "audit_guards/audit_guards_regressions.rs"]
+mod audit_guards_regressions;
+#[path = "audit_guards/guard_audit_regressions.rs"]
+mod guard_audit_regressions;
+
 use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{
     TypestateAuditKind, audit_app_state_and_order_by, audit_foreign_mod_ffi,

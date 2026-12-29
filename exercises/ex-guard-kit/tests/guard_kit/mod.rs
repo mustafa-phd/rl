@@ -1,10 +1,14 @@
 #[cfg(all(feature = "safety", feature = "taint"))]
+mod alias_and_shadow_regressions;
+#[cfg(all(feature = "safety", feature = "taint"))]
 mod ast_basic;
 #[cfg(feature = "safety")]
 mod ast_types_and_traits;
 mod bypass_combinators;
 #[cfg(all(feature = "safety", feature = "taint"))]
 mod cfg_and_safety;
+#[cfg(all(feature = "safety", feature = "taint"))]
+mod contract_and_safety_regressions;
 #[cfg(all(
     feature = "safety",
     feature = "streaming",
@@ -12,6 +16,8 @@ mod cfg_and_safety;
     feature = "verifier-audit"
 ))]
 mod contracts_and_drills;
+#[cfg(all(feature = "safety", feature = "taint"))]
+mod ct_and_branchless_regressions;
 mod enum_variant_injection;
 #[cfg(all(feature = "safety", feature = "taint"))]
 mod hardening_regressions;
@@ -25,19 +31,13 @@ mod positional_secret_ct;
 #[cfg(feature = "mmio-guard")]
 mod rust2024_and_l10_regressions;
 #[cfg(all(feature = "safety", feature = "taint"))]
+mod shadow_and_pae_regressions;
+#[cfg(all(feature = "safety", feature = "taint"))]
 mod taint_and_branchless;
 #[cfg(all(feature = "safety", feature = "taint"))]
-mod wave16_shadow_and_pae;
+mod taint_and_cfg_regressions;
 #[cfg(all(feature = "safety", feature = "taint"))]
-mod wave3a_regressions;
-#[cfg(all(feature = "safety", feature = "taint"))]
-mod wave6a_regressions;
-#[cfg(all(feature = "safety", feature = "taint"))]
-mod wave8b_regressions;
-#[cfg(all(feature = "safety", feature = "taint"))]
-mod wave9c_regressions;
-#[cfg(all(feature = "safety", feature = "taint"))]
-mod wave9d_regressions;
+mod zeroize_and_verifier_regressions;
 
 pub fn run_all() {
     #[cfg(all(feature = "safety", feature = "taint"))]
@@ -60,17 +60,17 @@ pub fn run_all() {
     #[cfg(all(feature = "safety", feature = "taint"))]
     taint_and_branchless::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave3a_regressions::run();
+    contract_and_safety_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave6a_regressions::run();
+    alias_and_shadow_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave8b_regressions::run();
+    taint_and_cfg_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave9c_regressions::run();
+    ct_and_branchless_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave9d_regressions::run();
+    zeroize_and_verifier_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
-    wave16_shadow_and_pae::run();
+    shadow_and_pae_regressions::run();
     #[cfg(all(
         feature = "safety",
         feature = "streaming",

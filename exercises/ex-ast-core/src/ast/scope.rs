@@ -58,16 +58,16 @@ impl<T> LexicalScopeStack<T> {
         &self.values
     }
 
-    /// يدخل نطاقًا جديدًا ويعيد نقطة الاستعادة (`checkpoint`) للاستخدام اليدوي مع [`Self::leave_scope`].
+    /// يدخل نطاقًا جديدًا ويعيد نقطة الاستعادة (`checkpoint`) للاستخدام الداخلي فقط.
     #[must_use]
-    pub fn enter_scope(&mut self) -> usize {
+    fn enter_scope(&mut self) -> usize {
         let checkpoint = self.names.len();
         self.scope_checkpoints.push(checkpoint);
         checkpoint
     }
 
     /// يغادر النطاق الحالي ويقتطع الارتباطات المضافة بعد `checkpoint` في زمن O(1).
-    pub fn leave_scope(&mut self, checkpoint: usize) {
+    fn leave_scope(&mut self, checkpoint: usize) {
         self.names.truncate(checkpoint);
         self.values.truncate(checkpoint);
         self.scope_checkpoints.pop();
@@ -86,6 +86,29 @@ impl<T> LexicalScopeStack<T> {
     pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let mut guard = self.push_scope();
         f(&mut guard)
+    }
+
+    /// يربط جميع المعرّفات المستخرجة من النمط `pat` بقيمة يُنتجها الإغلاق `make_value(name)`.
+    pub fn bind_pat_with<F>(&mut self, pat: &syn::Pat, mut make_value: F)
+    where
+        F: FnMut(&str) -> T,
+    {
+        let mut names = Vec::new();
+        super::collect_pat_idents(pat, &mut names);
+        for name in names {
+            let value = make_value(&name);
+            self.bind(name, value);
+        }
+    }
+
+    /// يربط معرّفات جملة `let` المحلية (`syn::Local`) بقيمة مشتقة من `local` عبر الإغلاق `resolve`.
+    pub fn bind_local_with<F>(&mut self, local: &syn::Local, resolve: F)
+    where
+        F: FnOnce(&Self, &syn::Local) -> T,
+        T: Clone,
+    {
+        let value = resolve(self, local);
+        self.bind_pat_with(&local.pat, |_| value.clone());
     }
 
     fn current_checkpoint(&self) -> usize {
@@ -188,12 +211,140 @@ impl<T: Copy> LexicalScopeStack<T> {
 
     /// يربط جميع المعرّفات المستخرجة من النمط `pat` بالقيمة `value`.
     pub fn bind_pat(&mut self, pat: &syn::Pat, value: T) {
-        let mut names = Vec::new();
-        super::collect_pat_idents(pat, &mut names);
-        for name in names {
-            self.bind(name, value);
+        self.bind_pat_with(pat, |_| value);
+    }
+}
+
+/// حارس RAII لنطاق داخل `RefCell<LexicalScopeStack<T>>` يستعيد الحالة عند السقوط دون احتجاز الاستعارة.
+pub struct RefCellScopeGuard<'a, T = bool> {
+    cell: &'a std::cell::RefCell<LexicalScopeStack<T>>,
+    checkpoint: usize,
+}
+
+impl<T> Drop for RefCellScopeGuard<'_, T> {
+    fn drop(&mut self) {
+        self.cell.borrow_mut().leave_scope(self.checkpoint);
+    }
+}
+
+/// يفتح نطاقًا محميًا بـ RAII داخل `RefCell<LexicalScopeStack<T>>` ويعيد حارسًا يستعيده عند السقوط.
+pub fn push_refcell_scope<T>(
+    cell: &std::cell::RefCell<LexicalScopeStack<T>>,
+) -> RefCellScopeGuard<'_, T> {
+    let checkpoint = cell.borrow_mut().enter_scope();
+    RefCellScopeGuard { cell, checkpoint }
+}
+
+/// ينفّذ `f` على البنية الحاملة `owner` مع فتح نطاق RAII آمن ضد الفك (`panic!`) على مكدس واحد داخلها.
+pub fn with_owner_scope<O, T, R, S>(owner: &mut O, stack: S, f: impl FnOnce(&mut O) -> R) -> R
+where
+    S: Fn(&mut O) -> &mut LexicalScopeStack<T>,
+{
+    struct Guard<'a, O, T, S: Fn(&mut O) -> &mut LexicalScopeStack<T>> {
+        owner: &'a mut O,
+        stack: S,
+        checkpoint: usize,
+    }
+    impl<O, T, S: Fn(&mut O) -> &mut LexicalScopeStack<T>> Drop for Guard<'_, O, T, S> {
+        fn drop(&mut self) {
+            (self.stack)(self.owner).leave_scope(self.checkpoint);
         }
     }
+    let checkpoint = stack(owner).enter_scope();
+    let guard = Guard {
+        owner,
+        stack,
+        checkpoint,
+    };
+    f(guard.owner)
+}
+
+/// ينفّذ `f` على البنية الحاملة `owner` مع فتح نطاق RAII متزامن على مكدسَين داخلها.
+pub fn with_dual_owner_scope<O, A, B, R, SA, SB>(
+    owner: &mut O,
+    stack_a: SA,
+    stack_b: SB,
+    f: impl FnOnce(&mut O) -> R,
+) -> R
+where
+    SA: Fn(&mut O) -> &mut LexicalScopeStack<A>,
+    SB: Fn(&mut O) -> &mut LexicalScopeStack<B>,
+{
+    struct Guard<'a, O, A, B, SA, SB>
+    where
+        SA: Fn(&mut O) -> &mut LexicalScopeStack<A>,
+        SB: Fn(&mut O) -> &mut LexicalScopeStack<B>,
+    {
+        owner: &'a mut O,
+        stack_a: SA,
+        stack_b: SB,
+        cp_a: usize,
+        cp_b: usize,
+    }
+    impl<O, A, B, SA, SB> Drop for Guard<'_, O, A, B, SA, SB>
+    where
+        SA: Fn(&mut O) -> &mut LexicalScopeStack<A>,
+        SB: Fn(&mut O) -> &mut LexicalScopeStack<B>,
+    {
+        fn drop(&mut self) {
+            (self.stack_b)(self.owner).leave_scope(self.cp_b);
+            (self.stack_a)(self.owner).leave_scope(self.cp_a);
+        }
+    }
+    let cp_a = stack_a(owner).enter_scope();
+    let cp_b = stack_b(owner).enter_scope();
+    let guard = Guard {
+        owner,
+        stack_a,
+        stack_b,
+        cp_a,
+        cp_b,
+    };
+    f(guard.owner)
+}
+
+/// ينفّذ `f` على البنية الحاملة `owner` مع فتح نطاق RAII على مكدس وحفظ/استعادة راية `F: Copy` عند الخروج.
+pub fn with_owner_scope_and_saved<O, T, F: Copy, R, S, G>(
+    owner: &mut O,
+    stack: S,
+    saved: G,
+    f: impl FnOnce(&mut O) -> R,
+) -> R
+where
+    S: Fn(&mut O) -> &mut LexicalScopeStack<T>,
+    G: Fn(&mut O) -> &mut F,
+{
+    struct Guard<'a, O, T, F: Copy, S, G>
+    where
+        S: Fn(&mut O) -> &mut LexicalScopeStack<T>,
+        G: Fn(&mut O) -> &mut F,
+    {
+        owner: &'a mut O,
+        stack: S,
+        saved: G,
+        checkpoint: usize,
+        prev: F,
+    }
+    impl<O, T, F: Copy, S, G> Drop for Guard<'_, O, T, F, S, G>
+    where
+        S: Fn(&mut O) -> &mut LexicalScopeStack<T>,
+        G: Fn(&mut O) -> &mut F,
+    {
+        fn drop(&mut self) {
+            *(self.saved)(self.owner) = self.prev;
+            (self.stack)(self.owner).leave_scope(self.checkpoint);
+        }
+    }
+    let checkpoint = stack(owner).enter_scope();
+    let prev = *saved(owner);
+    let guard = Guard {
+        owner,
+        stack,
+        saved,
+        checkpoint,
+        prev,
+    };
+    f(guard.owner)
 }
 
 impl LexicalScopeStack<bool> {

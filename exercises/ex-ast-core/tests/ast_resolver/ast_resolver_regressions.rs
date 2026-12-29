@@ -1,11 +1,11 @@
 //! اختبارات الانحدار للموجة 11: المحلّل المشترك للأنواع، تدقيق الأسرار الخام، وبوابات `unsafe fn`.
 
-#[path = "wave11_ast_resolver/wave24_hardening.rs"]
-mod wave24_hardening;
-#[path = "wave11_ast_resolver/wave28b_resolver.rs"]
-mod wave28b_resolver;
-#[path = "wave11_ast_resolver/wave29a_scope_and_generics.rs"]
-mod wave29a_scope_and_generics;
+#[path = "fence_and_trampoline.rs"]
+mod fence_and_trampoline;
+#[path = "generic_alias_resolution.rs"]
+mod generic_alias_resolution;
+#[path = "scope_and_generics.rs"]
+mod scope_and_generics;
 
 use std::collections::HashSet;
 

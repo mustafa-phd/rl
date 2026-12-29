@@ -16,7 +16,7 @@ mod then_guards;
 use std::collections::HashSet;
 
 use event_rules::classify_single_event;
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::ast::walker::{AstEvent, ScopedAstWalker};
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
@@ -318,15 +318,6 @@ impl AntiGolfingCollector {
         }
     }
 
-    fn handle_event(&mut self, ev: AstEvent<'_>, item_name: ItemName<'_>) -> WalkAction {
-        if let AstEvent::Stmt(Stmt::Item(it)) = ev {
-            self.check_nested_item(it);
-            return WalkAction::SkipChildren;
-        }
-        self.check_event(ev, item_name);
-        WalkAction::Continue
-    }
-
     fn check_event(&mut self, ev: AstEvent<'_>, item_name: ItemName<'_>) {
         match ev {
             AstEvent::Local(local) => {
@@ -454,11 +445,44 @@ impl AntiGolfingCollector {
     }
 
     fn scan_block(&mut self, block: &Block, item_name: ItemName<'_>) {
-        let _ = walk_block_prunable(block, true, |ev, _| self.handle_event(ev, item_name));
+        self.walk_block(block, item_name);
     }
 
     fn scan_expr(&mut self, expr: &Expr, item_name: ItemName<'_>) {
-        let _ = walk_expr_prunable(expr, true, |ev, _| self.handle_event(ev, item_name));
+        self.walk_expr(expr, item_name);
+    }
+}
+
+impl<'ast> ScopedAstWalker<'ast> for AntiGolfingCollector {
+    type Ctx = ItemName<'ast>;
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt, ctx: Self::Ctx, is_tail: bool) {
+        match stmt {
+            Stmt::Item(it) => {
+                self.check_nested_item(it);
+                return;
+            }
+            Stmt::Local(local) => self.check_event(AstEvent::Local(local), ctx),
+            Stmt::Expr(_, _) => self.check_event(AstEvent::Stmt(stmt), ctx),
+            Stmt::Macro(sm) => self.check_event(AstEvent::Macro(&sm.mac), ctx),
+        }
+        self.walk_stmt_default(stmt, ctx, is_tail);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr, ctx: Self::Ctx) {
+        match expr {
+            Expr::Block(eb) => self.check_event(AstEvent::ExprBlock(eb), ctx),
+            Expr::MethodCall(mc) => self.check_event(AstEvent::ExprMethodCall(mc), ctx),
+            Expr::Match(em) => self.check_event(AstEvent::ExprMatch(em), ctx),
+            Expr::Closure(ec) => self.check_event(AstEvent::ExprClosure(ec), ctx),
+            Expr::Call(ec) => self.check_event(AstEvent::ExprCall(ec), ctx),
+            Expr::If(ei) => self.check_event(AstEvent::ExprIf(ei), ctx),
+            Expr::Field(ef) => self.check_event(AstEvent::ExprField(ef), ctx),
+            Expr::Assign(ea) => self.check_event(AstEvent::ExprAssign(ea), ctx),
+            Expr::Macro(em) => self.check_event(AstEvent::Macro(&em.mac), ctx),
+            other => self.check_event(AstEvent::Expr(other), ctx),
+        }
+        self.walk_expr_default(expr, ctx);
     }
 }
 

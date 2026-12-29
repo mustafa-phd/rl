@@ -1,5 +1,14 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "verifier-audit")]
+#[path = "ast_resolver/ast_core_regressions.rs"]
+mod ast_core_regressions;
+#[cfg(feature = "verifier-audit")]
+#[path = "ast_resolver/ast_resolver_regressions.rs"]
+mod ast_resolver_regressions;
+#[path = "ast_resolver/raii_scope_modtable_walker.rs"]
+mod raii_scope_modtable_walker;
+
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::safety::{
     audit_safe_unsafe_fn_trampolines_for_parsed,

@@ -136,20 +136,20 @@ fn analyze_read_match(
         {
             continue;
         }
-        let cp = cb.enter_scope();
-        if let Some(ref v) = sv {
-            ex_ast_core::ast::bind_pat_const_val_in(cb, &arm.pat, v);
-        }
-        let dead = arm
-            .guard
-            .as_ref()
-            .is_some_and(|(_, g)| ex_ast_core::ast::expr_const_bool_in(g, cb) == Some(false));
-        if !dead {
-            arms = arms.union(analyze_read_expr(
-                &arm.body, parsed, cb, lbls, visited, depth,
-            ));
-        }
-        cb.leave_scope(cp);
+        cb.in_scope(|cb| {
+            if let Some(ref v) = sv {
+                ex_ast_core::ast::bind_pat_const_val_in(cb, &arm.pat, v);
+            }
+            let dead = arm
+                .guard
+                .as_ref()
+                .is_some_and(|(_, g)| ex_ast_core::ast::expr_const_bool_in(g, cb) == Some(false));
+            if !dead {
+                arms = arms.union(analyze_read_expr(
+                    &arm.body, parsed, cb, lbls, visited, depth,
+                ));
+            }
+        });
         if let Some(ref v) = sv
             && arm.guard.is_none()
             && ex_ast_core::ast::pat_matches_const_val(&arm.pat, v) == Some(true)
@@ -321,44 +321,46 @@ fn analyze_read_block(
     visited: &mut std::collections::HashSet<usize>,
     depth: usize,
 ) -> ReadOutcome {
-    let cp = cb.enter_scope();
-    let mut acc = ReadOutcome::no_read();
-    for stmt in &block.stmts {
-        let out = match stmt {
-            syn::Stmt::Local(local) => {
-                let init_out = local.init.as_ref().map_or(ReadOutcome::no_read(), |init| {
-                    let e = analyze_read_expr(&init.expr, parsed, cb, lbls, visited, depth);
-                    if let Some((_, d)) = &init.diverge {
-                        e.seq(
-                            ReadOutcome::no_read()
-                                .union(analyze_read_expr(d, parsed, cb, lbls, visited, depth)),
-                        )
-                    } else {
-                        e
-                    }
-                });
-                ex_ast_core::ast::bind_local_const_bool(
-                    cb,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-                init_out
+    cb.in_scope(|cb| {
+        let mut acc = ReadOutcome::no_read();
+        for stmt in &block.stmts {
+            let out = match stmt {
+                syn::Stmt::Local(local) => {
+                    let init_out = local.init.as_ref().map_or(ReadOutcome::no_read(), |init| {
+                        let e = analyze_read_expr(&init.expr, parsed, cb, lbls, visited, depth);
+                        if let Some((_, d)) = &init.diverge {
+                            e.seq(
+                                ReadOutcome::no_read()
+                                    .union(analyze_read_expr(d, parsed, cb, lbls, visited, depth)),
+                            )
+                        } else {
+                            e
+                        }
+                    });
+                    ex_ast_core::ast::bind_local_const_bool(
+                        cb,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
+                    init_out
+                }
+                syn::Stmt::Expr(expr, _) => {
+                    analyze_read_expr(expr, parsed, cb, lbls, visited, depth)
+                }
+                syn::Stmt::Macro(sm) if shadow::macro_is_diverging(&sm.mac) => ReadOutcome::exits(),
+                syn::Stmt::Item(syn::Item::Const(ic)) => {
+                    ex_ast_core::ast::bind_const_item_bool(cb, ic);
+                    ReadOutcome::no_read()
+                }
+                syn::Stmt::Item(_) | syn::Stmt::Macro(_) => ReadOutcome::no_read(),
+            };
+            acc = acc.seq(out);
+            if !acc.ft_no && !acc.ft_hit {
+                break;
             }
-            syn::Stmt::Expr(expr, _) => analyze_read_expr(expr, parsed, cb, lbls, visited, depth),
-            syn::Stmt::Macro(sm) if shadow::macro_is_diverging(&sm.mac) => ReadOutcome::exits(),
-            syn::Stmt::Item(syn::Item::Const(ic)) => {
-                ex_ast_core::ast::bind_const_item_bool(cb, ic);
-                ReadOutcome::no_read()
-            }
-            syn::Stmt::Item(_) | syn::Stmt::Macro(_) => ReadOutcome::no_read(),
-        };
-        acc = acc.seq(out);
-        if !acc.ft_no && !acc.ft_hit {
-            break;
         }
-    }
-    cb.leave_scope(cp);
-    acc
+        acc
+    })
 }
 
 fn while_cond_unconditionally_reads(

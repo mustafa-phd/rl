@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use syn::{Block, Expr, Item, Stmt};
 
-use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
+use super::super::walker::ScopeStack;
 use super::super::{collect_pat_idents, unwrap_transparent_expr};
 use super::const_eval::ConstBoolScope;
 use super::expr_taint::{
@@ -59,129 +59,137 @@ pub(super) fn walk_block_with_closures(
     false
 }
 
+struct ClosureCallScanner<'a, 'b, 'c, 'ast> {
+    analyzer: &'a mut TaintAnalyzer<'c>,
+    env: &'a mut WalkEnv<'b>,
+    closures: &'a mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
+    hit: bool,
+}
+
+impl<'ast> crate::ast::ScopedAstWalker<'ast> for ClosureCallScanner<'_, '_, '_, 'ast> {
+    type Ctx = ();
+
+    fn should_stop(&self) -> bool {
+        self.hit
+    }
+
+    fn visit_block(&mut self, block: &'ast Block, _ctx: ()) {
+        let mark = self.closures.len();
+        self.walk_block_default(block, ());
+        self.closures.truncate(mark);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt, _ctx: (), _is_tail: bool) {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    self.visit_expr(&init.expr, ());
+                    if self.hit {
+                        return;
+                    }
+                    if let Some((_, diverge)) = &init.diverge {
+                        self.visit_expr(diverge, ());
+                        if self.hit {
+                            return;
+                        }
+                    }
+                }
+                let mut extracted = Vec::new();
+                if let Some(init) = &local.init {
+                    collect_expr_closures(&init.expr, self.closures, &mut extracted);
+                }
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&local.pat, &mut bound_names);
+                if !bound_names.is_empty() {
+                    self.closures.push((bound_names, extracted));
+                }
+            }
+            Stmt::Expr(e, _) => {
+                self.visit_expr(e, ());
+                if self.hit {
+                    return;
+                }
+                if let Expr::Assign(assign) = unwrap_transparent_expr(e) {
+                    let mut extracted = Vec::new();
+                    collect_expr_closures(&assign.right, self.closures, &mut extracted);
+                    let mut lhs_names = Vec::new();
+                    collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+                    if !lhs_names.is_empty() {
+                        self.closures.push((lhs_names, extracted));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr, _ctx: ()) {
+        if self.hit {
+            return;
+        }
+        if let Expr::Call(ec) = expr {
+            let mut candidate_closures = Vec::new();
+            collect_expr_closures(&ec.func, self.closures, &mut candidate_closures);
+            if !candidate_closures.is_empty() {
+                let arg_kinds: Vec<Option<TaintKind>> = ec
+                    .args
+                    .iter()
+                    .map(|arg| self.analyzer.classify_expr(arg, self.env.taint))
+                    .collect();
+                if arg_kinds.iter().any(Option::is_some) {
+                    let mut seen_ptrs = HashSet::new();
+                    for closure in candidate_closures {
+                        let ptr = std::ptr::from_ref(closure) as usize;
+                        if !seen_ptrs.insert(ptr) {
+                            continue;
+                        }
+                        let hit_closure = self.env.with_child_scope(self.env.loop_depth, |c_env| {
+                            for (idx, pat) in closure.inputs.iter().enumerate() {
+                                let kind = arg_kinds.get(idx).copied().flatten();
+                                bind_pat_taint(c_env.taint, pat, kind, self.analyzer.source_fields);
+                            }
+                            walk_expr(self.analyzer, c_env, &closure.body)
+                        });
+                        if hit_closure {
+                            self.hit = true;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.walk_expr_default(expr, ());
+    }
+}
+
 fn stmt_invokes_local_closure_with_taint<'ast>(
     analyzer: &mut TaintAnalyzer<'_>,
     env: &mut WalkEnv<'_>,
     stmt: &'ast Stmt,
     local_closures: &mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
 ) -> bool {
-    fn scan_expr<'a>(
-        analyzer: &mut TaintAnalyzer<'_>,
-        env: &mut WalkEnv<'_>,
-        expr: &'a Expr,
-        closures: &[(Vec<String>, Vec<&'a syn::ExprClosure>)],
-    ) -> bool {
-        let mut hit = false;
-        let _ = walk_expr_prunable(expr, false, |ev, _| {
-            if hit {
-                return WalkAction::Break;
-            }
-            match ev {
-                AstEvent::Block(block) => {
-                    let mut scoped: Vec<(Vec<String>, Vec<&syn::ExprClosure>)> = closures.to_vec();
-                    for stmt in &block.stmts {
-                        match stmt {
-                            Stmt::Local(local) => {
-                                if let Some(init) = &local.init {
-                                    if scan_expr(analyzer, env, &init.expr, &scoped) {
-                                        hit = true;
-                                        break;
-                                    }
-                                    if let Some((_, diverge)) = &init.diverge
-                                        && scan_expr(analyzer, env, diverge, &scoped)
-                                    {
-                                        hit = true;
-                                        break;
-                                    }
-                                }
-                                let mut extracted = Vec::new();
-                                if let Some(init) = &local.init {
-                                    collect_expr_closures(&init.expr, &scoped, &mut extracted);
-                                }
-                                let mut bound_names = Vec::new();
-                                collect_pat_idents(&local.pat, &mut bound_names);
-                                if !bound_names.is_empty() {
-                                    scoped.push((bound_names, extracted));
-                                }
-                            }
-                            Stmt::Expr(e, _) => {
-                                if scan_expr(analyzer, env, e, &scoped) {
-                                    hit = true;
-                                    break;
-                                }
-                                if let Expr::Assign(assign) = unwrap_transparent_expr(e) {
-                                    let mut extracted = Vec::new();
-                                    collect_expr_closures(&assign.right, &scoped, &mut extracted);
-                                    let mut lhs_names = Vec::new();
-                                    collect_assign_lhs_idents(&assign.left, &mut lhs_names);
-                                    if !lhs_names.is_empty() {
-                                        scoped.push((lhs_names, extracted));
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    return if hit {
-                        WalkAction::Break
-                    } else {
-                        WalkAction::SkipChildren
-                    };
-                }
-                AstEvent::ExprCall(ec) => {
-                    let mut candidate_closures = Vec::new();
-                    collect_expr_closures(&ec.func, closures, &mut candidate_closures);
-                    if !candidate_closures.is_empty() {
-                        let arg_kinds: Vec<Option<TaintKind>> = ec
-                            .args
-                            .iter()
-                            .map(|arg| analyzer.classify_expr(arg, env.taint))
-                            .collect();
-                        if arg_kinds.iter().any(Option::is_some) {
-                            let mut seen_ptrs = HashSet::new();
-                            for closure in candidate_closures {
-                                let ptr = std::ptr::from_ref(closure) as usize;
-                                if !seen_ptrs.insert(ptr) {
-                                    continue;
-                                }
-                                let hit_closure = env.with_child_scope(env.loop_depth, |c_env| {
-                                    for (idx, pat) in closure.inputs.iter().enumerate() {
-                                        let kind = arg_kinds.get(idx).copied().flatten();
-                                        bind_pat_taint(
-                                            c_env.taint,
-                                            pat,
-                                            kind,
-                                            analyzer.source_fields,
-                                        );
-                                    }
-                                    walk_expr(analyzer, c_env, &closure.body)
-                                });
-                                if hit_closure {
-                                    hit = true;
-                                    return WalkAction::Break;
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            WalkAction::Continue
-        });
-        hit
-    }
-
+    use crate::ast::ScopedAstWalker;
+    let mut scanner = ClosureCallScanner {
+        analyzer,
+        env,
+        closures: local_closures,
+        hit: false,
+    };
     match stmt {
-        Stmt::Local(local) => local.init.as_ref().is_some_and(|init| {
-            scan_expr(analyzer, env, &init.expr, local_closures)
-                || init
-                    .diverge
-                    .as_ref()
-                    .is_some_and(|(_, diverge)| scan_expr(analyzer, env, diverge, local_closures))
-        }),
-        Stmt::Expr(expr, _) => scan_expr(analyzer, env, expr, local_closures),
-        _ => false,
+        Stmt::Local(local) => {
+            if let Some(init) = &local.init {
+                scanner.walk_expr(&init.expr, ());
+                if !scanner.hit
+                    && let Some((_, diverge)) = &init.diverge
+                {
+                    scanner.walk_expr(diverge, ());
+                }
+            }
+        }
+        Stmt::Expr(expr, _) => scanner.walk_expr(expr, ()),
+        _ => {}
     }
+    scanner.hit
 }
 
 fn check_nested_fn_block(

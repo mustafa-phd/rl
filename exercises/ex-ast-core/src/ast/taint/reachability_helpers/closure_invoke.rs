@@ -30,70 +30,75 @@ pub(super) fn block_invokes_param_reachably(
         }
     };
 
-    let bool_cp = ctx.const_bools.enter_scope();
-    let mut active_names: Vec<String> = param_names.to_vec();
-    let mut matched = false;
-    let len = block.stmts.len();
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        let is_last = idx + 1 == len;
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    if expr_invokes_param_reachably(
-                        &init.expr,
-                        &active_names,
-                        false,
-                        local_fns,
-                        ctx,
-                    ) {
-                        matched = true;
-                        break;
+    ConstBoolScope::in_scope_with(
+        ctx,
+        |c| &mut c.const_bools,
+        |ctx| {
+            let mut active_names: Vec<String> = param_names.to_vec();
+            let len = block.stmts.len();
+            for (idx, stmt) in block.stmts.iter().enumerate() {
+                let is_last = idx + 1 == len;
+                match stmt {
+                    Stmt::Local(local) => {
+                        if let Some(init) = &local.init {
+                            if expr_invokes_param_reachably(
+                                &init.expr,
+                                &active_names,
+                                false,
+                                local_fns,
+                                ctx,
+                            ) {
+                                return true;
+                            }
+                            if let Some((_, diverge)) = &init.diverge
+                                && expr_invokes_param_reachably(
+                                    diverge,
+                                    &active_names,
+                                    false,
+                                    local_fns,
+                                    ctx,
+                                )
+                            {
+                                return true;
+                            }
+                            let mut bound = Vec::new();
+                            collect_pat_idents(&local.pat, &mut bound);
+                            if expr_matches_param_ident(&init.expr, &active_names) {
+                                active_names.extend(bound);
+                            } else if !bound.is_empty() {
+                                active_names.retain(|name| !bound.iter().any(|b| b == name));
+                            }
+                        }
+                        bind_local_const_bool(
+                            &mut ctx.const_bools,
+                            &local.pat,
+                            local.init.as_ref().map(|i| i.expr.as_ref()),
+                        );
                     }
-                    if let Some((_, diverge)) = &init.diverge
-                        && expr_invokes_param_reachably(
-                            diverge,
+                    Stmt::Expr(expr, semi) => {
+                        let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
+                        if expr_invokes_param_reachably(
+                            expr,
                             &active_names,
-                            false,
+                            expr_consumed,
                             local_fns,
                             ctx,
-                        )
-                    {
-                        matched = true;
-                        break;
+                        ) {
+                            return true;
+                        }
+                        if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
+                            break;
+                        }
                     }
-                    let mut bound = Vec::new();
-                    collect_pat_idents(&local.pat, &mut bound);
-                    if expr_matches_param_ident(&init.expr, &active_names) {
-                        active_names.extend(bound);
-                    } else if !bound.is_empty() {
-                        active_names.retain(|name| !bound.iter().any(|b| b == name));
+                    Stmt::Item(Item::Const(ic)) => {
+                        bind_const_item_bool(&mut ctx.const_bools, ic);
                     }
-                }
-                bind_local_const_bool(
-                    &mut ctx.const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, semi) => {
-                let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
-                if expr_invokes_param_reachably(expr, &active_names, expr_consumed, local_fns, ctx)
-                {
-                    matched = true;
-                    break;
-                }
-                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
-                    break;
+                    Stmt::Item(_) | Stmt::Macro(_) => {}
                 }
             }
-            Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(&mut ctx.const_bools, ic);
-            }
-            Stmt::Item(_) | Stmt::Macro(_) => {}
-        }
-    }
-    ctx.const_bools.leave_scope(bool_cp);
-    matched
+            false
+        },
+    )
 }
 
 fn helper_body_invokes_param_at(
