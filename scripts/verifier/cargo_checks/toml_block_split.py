@@ -7,14 +7,18 @@ import pathlib
 import re
 import subprocess
 import sys
-from typing import List, Sequence, Tuple, Optional
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS,
     ALLOWED_UNSAFE_OP_LINT_LEVELS,
     CodeBlock,
+    EX_CRATE_LEVEL_RE,
+    LEVEL_DIR_NUM_RE,
     REQUIRED_WORKSPACE_EDITION,
     REQUIRED_WORKSPACE_RUST_VERSION,
     first_diagnostic_line,
+    normalize_level_prefixes,
+    parse_workspace_members,
 )
 from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import TOMLDecodeError, iter_rust_workspace_roots, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_manifests, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
@@ -255,19 +259,89 @@ def verify_capstone_manifest_hygiene(
                 )
 
 
+_CAPSTONE_OWNING_LEVELS: frozenset[str] = frozenset({"level-12"})
+
+
+def _resolve_scoped_workspace_packages(
+    manifest_path: pathlib.Path,
+    scoped_crates: Optional[Set[str]],
+    norm_levels: Set[str],
+) -> List[str]:
+    """Resolve `[package].name` for workspace members matching `scoped_crates` or `norm_levels`."""
+    members = parse_workspace_members(manifest_path)
+    if not members:
+        return []
+    ws_dir = manifest_path.parent
+    matched: Set[str] = set()
+    for member in members:
+        member_parts = pathlib.PurePosixPath(member).parts
+        top_dir = member_parts[0] if member_parts else member
+        leaf_name = member_parts[-1] if member_parts else member
+        member_manifest = ws_dir / member / "Cargo.toml"
+        pkg_name = leaf_name
+        if snapshot_is_file(member_manifest):
+            try:
+                data = load_manifest(member_manifest)
+            except (TOMLDecodeError, OSError):
+                data = {}
+            pkg = data.get("package")
+            if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+                pkg_name = pkg["name"]
+
+        is_match = False
+        if scoped_crates is not None:
+            is_match = (
+                member in scoped_crates
+                or top_dir in scoped_crates
+                or leaf_name in scoped_crates
+                or pkg_name in scoped_crates
+            )
+        elif norm_levels:
+            m_ex = EX_CRATE_LEVEL_RE.match(top_dir)
+            m_lv = LEVEL_DIR_NUM_RE.match(top_dir)
+            if m_ex and f"level-{int(m_ex.group(1)):02d}" in norm_levels:
+                is_match = True
+            elif m_lv and f"level-{int(m_lv.group(1)):02d}" in norm_levels:
+                is_match = True
+        if is_match:
+            matched.add(pkg_name)
+    return sorted(matched)
+
+
 def verify_workspace_formatting(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
     """Verify `examples/`, `exercises/`, and `capstones/` pass `cargo fmt -- --check`."""
     root_prefix = str(snapshot_resolve(repo_root)) + os.sep
+    is_scoped = scoped_crates is not None or only_levels is not None
+    norm_levels = normalize_level_prefixes(only_levels) if only_levels else set()
+    include_capstones = bool(norm_levels & _CAPSTONE_OWNING_LEVELS)
+
     for rel_manifest, manifest_path in _collect_formatting_manifests(repo_root):
+        pkg_flags: List[str] = []
+        if is_scoped:
+            if rel_manifest.startswith("capstones/") or rel_manifest == "tools/rl-snippet-externs/Cargo.toml":
+                if not include_capstones:
+                    continue
+            else:
+                matched_pkgs = _resolve_scoped_workspace_packages(
+                    manifest_path, scoped_crates, norm_levels
+                )
+                if not matched_pkgs:
+                    continue
+                for pkg_name in matched_pkgs:
+                    pkg_flags.extend(["-p", pkg_name])
 
         cmd = [
             "cargo",
             "fmt",
             "--manifest-path",
             str(manifest_path),
+            *pkg_flags,
             "--",
             "--check",
         ]

@@ -141,11 +141,70 @@ class TestCliOnlyLevel(unittest.TestCase):
                 rc_compile = main(["--root", str(repo), "--only-level", "6", "--skip-external-compile"])
                 self.assertEqual(rc_compile, 0)
                 mock_fmt.assert_called_once()
+                self.assertEqual(mock_fmt.call_args.kwargs.get("scoped_crates"), set())
+                self.assertEqual(mock_fmt.call_args.kwargs.get("only_levels"), {"level-06"})
 
                 mock_fmt.reset_mock()
                 rc_skip = main(["--root", str(repo), "--only-level", "6", "--skip-compile"])
                 self.assertEqual(rc_skip, 0)
                 mock_fmt.assert_not_called()
+
+    def test_only_level_9_ignores_unformatted_capstone_and_catches_unformatted_level_9_crate(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            l09_dir = repo / "level-09-networking-crypto-and-pqc"
+            l09_dir.mkdir()
+            (l09_dir / "01-demo.md").write_text("# Demo\n", encoding="utf-8")
+
+            # Clean level-09 crate in examples/
+            ex_ws = repo / "examples"
+            ex_l09 = ex_ws / "level-09-crypto-pqc" / "src"
+            ex_l09.mkdir(parents=True)
+            (ex_ws / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-09-crypto-pqc"]\n',
+                encoding="utf-8",
+            )
+            (ex_ws / "level-09-crypto-pqc" / "Cargo.toml").write_text(
+                '[package]\nname = "level-09-crypto-pqc"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            l09_lib = ex_l09 / "lib.rs"
+            l09_lib.write_text("pub fn clean() -> u32 {\n    42\n}\n", encoding="utf-8")
+
+            # Intentionally unformatted capstone in capstones/mini-cms
+            cap_src = repo / "capstones" / "mini-cms" / "src"
+            cap_src.mkdir(parents=True)
+            (repo / "capstones" / "mini-cms" / "Cargo.toml").write_text(
+                '[package]\nname = "mini-cms"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (cap_src / "lib.rs").write_text(
+                "pub fn messy(   a: u32,b: u32   ) -> u32 {a+b}\n", encoding="utf-8"
+            )
+
+            with (
+                mock.patch("verifier.cli.run_markdown_files_phase", return_value=[]),
+                mock.patch("verifier.cli.run_rust_compile_phase"),
+                mock.patch("verifier.cli.collect_crate_features_map", return_value={}),
+                mock.patch("verifier.cli.prewarm_snapshot_snippets"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_lockfile_freshness"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_level06_parity_guards"),
+                mock.patch("verifier.cli.repo_phase.verify_compile_fail_doctests"),
+                mock.patch("verifier.cli.repo_phase.verify_starter_tests_fail"),
+            ):
+                rc_clean_l09 = main(
+                    ["--root", str(repo), "--only-level", "9", "--skip-external-compile"]
+                )
+                self.assertEqual(rc_clean_l09, 0)
+
+                # Now break formatting inside the Level 9 crate itself: must fail.
+                l09_lib.write_text("pub fn messy(  x: u32  ) -> u32 {x+1}\n", encoding="utf-8")
+                rc_messy_l09 = main(
+                    ["--root", str(repo), "--only-level", "9", "--skip-external-compile"]
+                )
+                self.assertEqual(rc_messy_l09, 1)
 
     def test_only_level_with_no_matching_files_returns_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

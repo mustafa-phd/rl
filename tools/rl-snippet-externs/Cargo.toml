@@ -23,7 +23,7 @@ all-levels = [
     "level-10",
     "level-11",
 ]
-level-03 = ["dep:color-eyre", "dep:miette"]
+level-03 = ["dep:color-eyre", "dep:miette", "dep:thiserror"]
 level-04 = ["dep:tokio", "dep:turmoil"]
 level-05 = [
     "dep:async-graphql",
@@ -52,7 +52,7 @@ level-06 = [
     "dep:url",
 ]
 level-07 = ["dep:bindgen"]
-level-08 = ["dep:compact_str"]
+level-08 = ["dep:bytes", "dep:compact_str"]
 level-09 = ["dep:jsonwebtoken"]
 level-10 = [
     "dep:aya",
@@ -75,7 +75,9 @@ level-11 = [
     "dep:sha2",
     "dep:tokio",
     "dep:tokio-uring",
+    "dep:tracing",
     "dep:tracing-opentelemetry",
+    "dep:tracing-subscriber",
 ]
 
 # Dedicated host-only verifier harness crate for compiling external-crate
@@ -102,6 +104,7 @@ async-graphql = { version = "7", default-features = false, features = ["dataload
 async-graphql-axum = { version = "7", optional = true }
 axum = { version = "0.8", optional = true }
 bindgen = { version = "0.73", default-features = false, features = ["runtime"], optional = true }
+bytes = { version = "1", optional = true }
 color-eyre = { version = "0.6", optional = true }
 compact_str = { version = "0.9", optional = true }
 cryptoki = { version = "0.12", optional = true }
@@ -116,11 +119,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, optional = true }
 sha2 = { version = "0.11", features = ["zeroize"], optional = true }
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "macros", "runtime-tokio"], optional = true }
+thiserror = { version = "2", optional = true }
 tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"], optional = true }
 tonic-build = { version = "0.12", default-features = false, features = ["transport", "prost"], optional = true }
 tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"], optional = true }
 tower-http = { version = "0.6", features = ["cors", "limit", "timeout", "trace"], optional = true }
+tracing = { version = "0.1", features = ["attributes"], optional = true }
 tracing-opentelemetry = { version = "0.29", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
 turmoil = { version = "0.6", optional = true }
 url = { version = "2", optional = true }
 

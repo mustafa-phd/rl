@@ -291,7 +291,12 @@ def run_scoped_level_phase(
             verify_exercises_clippy_matrix(
                 repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates
             )
-        verify_workspace_formatting(repo_root, errors)
+        verify_workspace_formatting(
+            repo_root,
+            errors,
+            scoped_crates=scoped_crates,
+            only_levels=norm_levels or only_levels,
+        )
     else:
         verify_compile_fail_doctest_pins(
             repo_root, errors, only_levels=norm_levels or only_levels

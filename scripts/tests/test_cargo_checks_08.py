@@ -276,5 +276,186 @@ class TestWorkspaceFormatting(unittest.TestCase):
             self.assertIn("examples/Cargo.toml", errors[0])
             self.assertIn("timed out", errors[0])
 
+    def test_verify_workspace_formatting_scopes_packages_and_nested_members(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_ws = root / "examples"
+            (ex_ws / "level-03-core-lib").mkdir(parents=True)
+            (ex_ws / "level-09-crypto-pqc").mkdir(parents=True)
+            (ex_ws / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["level-03-core-lib", "level-09-crypto-pqc"]\n',
+                encoding="utf-8",
+            )
+            (ex_ws / "level-03-core-lib" / "Cargo.toml").write_text(
+                '[package]\nname = "level-03-core-lib"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (ex_ws / "level-09-crypto-pqc" / "Cargo.toml").write_text(
+                '[package]\nname = "level-09-crypto-pqc"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+            exer_ws = root / "exercises"
+            (exer_ws / "ex-03-errors-and-macros" / "ex-03-proc-macro").mkdir(parents=True)
+            (exer_ws / "ex-09-constant-time").mkdir(parents=True)
+            (exer_ws / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [\n'
+                '  "ex-03-errors-and-macros",\n'
+                '  "ex-03-errors-and-macros/ex-03-proc-macro",\n'
+                '  "ex-09-constant-time",\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            (exer_ws / "ex-03-errors-and-macros" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-03-errors-and-macros"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (
+                exer_ws / "ex-03-errors-and-macros" / "ex-03-proc-macro" / "Cargo.toml"
+            ).write_text(
+                '[package]\nname = "ex-03-proc-macro"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (exer_ws / "ex-09-constant-time" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-09-constant-time"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+            cap_dir = root / "capstones" / "mini-cms"
+            cap_dir.mkdir(parents=True)
+            (cap_dir / "Cargo.toml").write_text(
+                '[package]\nname = "mini-cms"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            tools_dir = root / "tools" / "rl-snippet-externs"
+            tools_dir.mkdir(parents=True)
+            (tools_dir / "Cargo.toml").write_text(
+                '[package]\nname = "rl-snippet-externs"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(
+                    root,
+                    errors,
+                    scoped_crates={"level-03-core-lib", "ex-03-errors-and-macros"},
+                    only_levels={"level-03"},
+                )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(
+                calls[0],
+                [
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    str(ex_ws / "Cargo.toml"),
+                    "-p",
+                    "level-03-core-lib",
+                    "--",
+                    "--check",
+                ],
+            )
+            self.assertEqual(
+                calls[1],
+                [
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    str(exer_ws / "Cargo.toml"),
+                    "-p",
+                    "ex-03-errors-and-macros",
+                    "-p",
+                    "ex-03-proc-macro",
+                    "--",
+                    "--check",
+                ],
+            )
+
+    def test_verify_workspace_formatting_skips_empty_matches_and_includes_level_12_capstones(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_ws = root / "examples"
+            (ex_ws / "level-09-crypto-pqc").mkdir(parents=True)
+            (ex_ws / "level-12-verification").mkdir(parents=True)
+            (ex_ws / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["level-09-crypto-pqc", "level-12-verification"]\n',
+                encoding="utf-8",
+            )
+            (ex_ws / "level-09-crypto-pqc" / "Cargo.toml").write_text(
+                '[package]\nname = "level-09-crypto-pqc"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (ex_ws / "level-12-verification" / "Cargo.toml").write_text(
+                '[package]\nname = "level-12-verification"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            exer_ws = root / "exercises"
+            exer_ws.mkdir(parents=True)
+            (exer_ws / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+            cap_dir = root / "capstones" / "mini-cms"
+            cap_dir.mkdir(parents=True)
+            (cap_dir / "Cargo.toml").write_text(
+                '[package]\nname = "mini-cms"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            tools_dir = root / "tools" / "rl-snippet-externs"
+            tools_dir.mkdir(parents=True)
+            (tools_dir / "Cargo.toml").write_text(
+                '[package]\nname = "rl-snippet-externs"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(
+                    root,
+                    errors,
+                    scoped_crates={"level-09-crypto-pqc"},
+                    only_levels={"level-09"},
+                )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][3], str(ex_ws / "Cargo.toml"))
+            self.assertIn("-p", calls[0])
+            self.assertIn("level-09-crypto-pqc", calls[0])
+
+            # Level 12 (capstone-owning) includes capstones/* and tools/rl-snippet-externs.
+            calls.clear()
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(
+                    root,
+                    errors,
+                    scoped_crates={"level-12-verification"},
+                    only_levels={"level-12"},
+                )
+
+            self.assertEqual(errors, [])
+            manifests_checked = [c[3] for c in calls]
+            self.assertEqual(
+                manifests_checked,
+                [
+                    str(ex_ws / "Cargo.toml"),
+                    str(cap_dir / "Cargo.toml"),
+                    str(tools_dir / "Cargo.toml"),
+                ],
+            )
+
 if __name__ == "__main__":
     unittest.main()
