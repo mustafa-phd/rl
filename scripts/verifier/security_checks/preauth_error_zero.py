@@ -469,7 +469,7 @@ _REBAC_DEPTH_CHECK_RE = re.compile(
 )
 _REBAC_LOOP_HEADER_RE = re.compile(r"\b(?:while|for|loop)\b")
 _REBAC_VISITED_CHECK_RE = re.compile(
-    r"\b(?:principal_depths|visited_objects|visited)\s*\.\s*(?:contains_key|contains)\s*\("
+    r"\b(?:principal_depths|visited_objects|visited)\s*\.\s*(?:contains_key|contains|entry)\s*\("
 )
 
 
