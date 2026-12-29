@@ -169,6 +169,14 @@ println!(
 
 حذف `old_sid` قبل إدراج `new_sid` داخل `rotate_on_login` يضمن أن أي معرّف زرعه مهاجم قبل الدخول يموت لحظيًا (`old=None`)، وتُغلق ترويسة `cookie_header` سرقة الجلسة بسمات `HttpOnly; Secure; SameSite=Lax`.
 
+### من `HashMap` التعليمي إلى حدّ الجلسات المختوم المشترك (`session-primitives`)
+
+يوضّح `HashMap<String, String>` فكرة التدوير بوضوح، لكنه يترك أربع فجوات حرجة في الإنتاج: تخزين رموز الجلسة الخام في الذاكرة دون تعمية برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) يفضحها عند تفريغ الذاكرة، وغياب سقف السعة ومدة الصلاحية (`TTL`) يفتح باب استنزاف الذاكرة، وتراجع ساعة النظام (`NTP`) قد يُحيي جلسة منتهية، وتكرار منطق التحقق المختوم بين الحزم يخلق انحرافًا أمنيًا يصعب تدقيقه.
+
+لهذا السبب توحّد مساحة العمل طبقة الجلسات في حزمة [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) تحت `#![forbid(unsafe_code)]` لتشترك فيها ثلاث حزم — `level-05-web-db` (جلسات ملفات تعريف الارتباط)، و`level-06-web-security` (مصادقة الفاعلين وعزل المستأجرين)، و`graphql-guard-primitives` (التحقق من قدرات استعلامات `GraphQL`) — عبر حدّ أمني واحد مختوم:
+- **سجل الجلسات المُعمّى ([`BlindedSessionRegistry`](../examples/session-primitives/src/registry.rs)):** لا يخزّن رمز الجلسة الخام في الذاكرة أبدًا؛ بل يعمّيه على المكدس عبر HMAC-SHA256 فوق `MonotonicKeyedTtlStore` (من `ttl-store`)، ويحقّق التحقق بزمن `O(1)` وبصفر تخصيصات كومة، مع علامة مائية زمنية رتيبة ضد تراجع الساعة، وتدوير ذرّي (`1:1`)، وسقف سعة، وحجب `Debug`، وتصفير الذاكرة عند الإسقاط (`ZeroizeOnDrop`).
+- **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `AuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة، بينما يتيح لكل حزمة من الحزم الثلاث تمرير نطاق مفاتيحها الخاص (`KeyDomain`) ونوع مطالباتها (`C`) دون إعادة كتابة منطق الختم أو التعمية أو المهلات.
+
 ---
 
 ## مثال عملي: بوابة رفع صورة ملف شخصي مع جلسة مُدوَّرة وعرض `HTML` آمن
@@ -322,8 +330,9 @@ assert_eq!(
 
 لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
 
-- **القوالب والرفع:** راجع التهريب في [`examples/level-05-web-db/src/templates.rs`](../examples/level-05-web-db/src/templates.rs) (`escape_html` و`HtmlEscaped` و`UserCardTemplate`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`) المفوَّضة إلى حزمة [`examples/media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`validate_media` و`MediaLimits` و`SafeFilename`).
-- **الجلسات ونطاقات المفاتيح:** راجع الجلسات المحصَّنة في [`examples/level-05-web-db/src/sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
+- **القوالب والرفع:** راجع [`templates.rs`](../examples/level-05-web-db/src/templates.rs) (`HtmlEscaped` و`UserCardTemplate`) المفوَّض إلى [`redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs) (`escape_html`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`) فوق [`media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`validate_media` و`MediaLimits` و`SafeFilename`).
+- **حدّ الجلسات المشترك (`session-primitives`):** راجع [`session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs)، وتحديدًا [`registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry`) و[`adapter.rs`](../examples/session-primitives/src/adapter.rs) (`AuthIssuer` و`SessionAdapter` و`SessionVerifier`).
+- **ملفات تعريف الارتباط ونطاقات المفاتيح:** راجع [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
 - **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 
 ---

@@ -360,13 +360,12 @@ assert_eq!(
 
 بفحص عزل المستأجر أولًا ثم مستوى التصنيف ثم شروط البيئة و`MFA` على النشر الإنتاجي، عبّرنا عن سياسة غنية دون إنشاء دور جديد واحد. ومع ذلك، يظل `ABAC` محدودًا عندما تتسلسل الصلاحية عبر **شبكة علاقات متداخلة** مثل: «المستخدم عضو في فريق `Backend`، والفريق محرّر على مجلد `Q4`، والمجلد يحتوي المستند `budget.pdf`». هذا بالضبط ما يحلّه `ReBAC`.
 
-## 3. نموذج `ReBAC`: ثلاثيات العلاقات واجتياز الرسم البياني المقيَّد
+## 3. نموذج `ReBAC`: ثلاثيات العلاقات والفهرسة المقيَّدة (`O(|V| + |E|)`)
+**المشكلة:** في الأنظمة التعاونية (المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات (`user -> team -> folder -> doc`). وإذا فحصت قائمة الثلاثيات كلها بمسح خطّي داخل حلقات البحث بالعرض فسيقفز التعقيد إلى `O(|V| * |E|)`، ما يحوّل استعلامات التفويض على الرسوم الكثيفة إلى ثغرة استنزاف معالج (`CPU DoS`).
 
-**المشكلة:** في الأنظمة التعاونية (المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات (`user -> team -> folder -> doc`).
-
-يمثّل نموذج التحكم بالوصول القائم على العلاقات (المستوحى من Zanzibar) كل علاقة بثلاثية `(subject, relation, object)`. لحماية الاجتياز من الحلقات الدائرية، ومضاعفة العمق (`2 * max_depth`)، واستنزاف العقد، وتجويع المالك المباشر، يفرض [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs) أربعة ثوابت تطابق `can_view_object` أدناه:
-- **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات.
-- **خريطة أعماق وميزانية موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص `contains(...)` قبل `depth >= max_depth` وإنفاذ **`member_depth + depth <= max_depth`** وسقف **`max_visited`**، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح:
+يمثّل نموذج التحكم بالوصول القائم على العلاقات (المستوحى من Zanzibar) كل علاقة بثلاثية `(subject, relation, object)`. وبدل إعادة مسح جميع الثلاثيات عند كل عقدة، نفهرس الحواف في ثلاث خرائط جوار (`member_of_adj` لعضوية المجموعات، و`parent_of_rev` للصعود من المورد إلى آبائه، و`grants_by_object` للمنح المرتبطة بكل مورد) بحيث يصبح الاجتياز بتعقيد `O(|V| + |E|)` مع فرض أربعة ثوابت أمان صارمة:
+- **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات حتى لا يُجوَّع المالك المباشر عند امتلاء ميزانية العقد.
+- **فهرسة الجوار وميزانية قفزات موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص الزيارة قبل `depth >= max_depth` (لمنع الإنذار الكاذب على الدورات)، وإنفاذ `member_depth + depth <= max_depth` وسقف `max_visited`، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح:
 
 ```rust
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -377,12 +376,14 @@ enum Relation {
     Parent,
     Viewer,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RelationTuple<'a> {
     subject: &'a str,
     relation: Relation,
     object: &'a str,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RebacError {
     DepthLimitExceeded,
@@ -396,37 +397,60 @@ fn can_view_object<'a>(
     max_depth: usize,
     max_visited: usize,
 ) -> Result<bool, RebacError> {
-    if tuples.iter().any(|t| {
-        t.subject == start_subject && t.relation == Relation::Viewer && t.object == target_object
-    }) {
-        return Ok(true);
+    // فهرسة الحواف في تمريرة واحدة O(|E|) إلى ثلاث خرائط جوار بدل المسح الخطي داخل البحث بالعرض
+    let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut parent_of_rev: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut grants_by_object: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for tuple in tuples {
+        match tuple.relation {
+            Relation::Viewer => {
+                if tuple.subject == start_subject && tuple.object == target_object {
+                    return Ok(true); // أولوية المنحة المباشرة (0 قفزات)
+                }
+                grants_by_object.entry(tuple.object).or_default().push(tuple.subject);
+            }
+            Relation::Member => member_of_adj.entry(tuple.subject).or_default().push(tuple.object),
+            Relation::Parent => parent_of_rev.entry(tuple.object).or_default().push(tuple.subject),
+        }
     }
     if max_visited < 2 {
         return Err(RebacError::NodeBudgetExceeded);
     }
-    let mut reachable_subjects: HashSet<&'a str> = HashSet::from([start_subject]);
-    let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
-    let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
     let mut visited_count = 1usize;
     let mut hit_depth_limit = false;
-
+    fn admit<'a>(
+        visited: &mut HashSet<&'a str>, queue: &mut VecDeque<(&'a str, usize)>,
+        node: &'a str, depth: usize, max_depth: usize,
+        visited_count: &mut usize, max_visited: usize, hit_depth_limit: &mut bool,
+    ) -> Result<bool, RebacError> {
+        if visited.contains(node) {
+            return Ok(false);
+        }
+        if depth >= max_depth {
+            *hit_depth_limit = true;
+            return Ok(false);
+        }
+        if *visited_count >= max_visited {
+            return Err(RebacError::NodeBudgetExceeded);
+        }
+        *visited_count += 1;
+        visited.insert(node);
+        queue.push_back((node, depth + 1));
+        Ok(true)
+    }
+    let mut visited_subjects: HashSet<&'a str> = HashSet::from([start_subject]);
+    let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
+    let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
     while let Some((current, depth)) = subject_queue.pop_front() {
-        for tuple in tuples {
-            if tuple.subject == current && tuple.relation == Relation::Member {
-                if reachable_subjects.contains(tuple.object) {
-                    continue;
-                }
-                if depth >= max_depth {
-                    hit_depth_limit = true;
-                    continue;
-                }
-                if visited_count >= max_visited {
-                    return Err(RebacError::NodeBudgetExceeded);
-                }
-                visited_count += 1;
-                reachable_subjects.insert(tuple.object);
-                subject_depths.insert(tuple.object, depth + 1);
-                subject_queue.push_back((tuple.object, depth + 1));
+        let Some(groups) = member_of_adj.get(current) else {
+            continue;
+        };
+        for &next_group in groups {
+            if admit(
+                &mut visited_subjects, &mut subject_queue, next_group, depth, max_depth,
+                &mut visited_count, max_visited, &mut hit_depth_limit,
+            )? {
+                subject_depths.insert(next_group, depth + 1);
             }
         }
     }
@@ -436,11 +460,10 @@ fn can_view_object<'a>(
     visited_count += 1;
     let mut visited_objects: HashSet<&'a str> = HashSet::from([target_object]);
     let mut object_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(target_object, 0)]);
-
     while let Some((current_obj, depth)) = object_queue.pop_front() {
-        for tuple in tuples {
-            if tuple.object == current_obj && tuple.relation == Relation::Viewer {
-                if let Some(&member_depth) = subject_depths.get(tuple.subject) {
+        if let Some(grant_subjects) = grants_by_object.get(current_obj) {
+            for &grant_subject in grant_subjects {
+                if let Some(&member_depth) = subject_depths.get(grant_subject) {
                     if member_depth + depth <= max_depth {
                         return Ok(true);
                     }
@@ -448,22 +471,14 @@ fn can_view_object<'a>(
                 }
             }
         }
-        for tuple in tuples {
-            if tuple.object == current_obj && tuple.relation == Relation::Parent {
-                if visited_objects.contains(tuple.subject) {
-                    continue;
-                }
-                if depth >= max_depth {
-                    hit_depth_limit = true;
-                    continue;
-                }
-                if visited_count >= max_visited {
-                    return Err(RebacError::NodeBudgetExceeded);
-                }
-                visited_count += 1;
-                visited_objects.insert(tuple.subject);
-                object_queue.push_back((tuple.subject, depth + 1));
-            }
+        let Some(parents) = parent_of_rev.get(current_obj) else {
+            continue;
+        };
+        for &parent in parents {
+            admit(
+                &mut visited_objects, &mut object_queue, parent, depth, max_depth,
+                &mut visited_count, max_visited, &mut hit_depth_limit,
+            )?;
         }
     }
     if hit_depth_limit {
@@ -499,7 +514,11 @@ let capped = can_view_object(&fanout, "user:nadia", "doc:other", 4, 2);
 assert_eq!(capped, Err(ErrKind::NodeBudgetExceeded));
 ```
 
-بهذه القواعد الأربع يتطابق النموذج التعليمي مع [`RebacGraph::check_access`](../examples/level-06-web-security/src/policy/rebac.rs): يمرّ المالك المباشر فورًا بلا تجويع، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية موحّدة `member_depth + depth <= max_depth` مع سقف `max_visited`.
+بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.
+
+**الفرق عن الإنتاج في [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs):** يعيد المثال التعليمي بناء خرائط `member_of_adj` و`parent_of_rev` و`grants_by_object` وحجز الطوابير في كل استدعاء، بينما يحتفظ [`RebacGraph`](../examples/level-06-web-security/src/policy/rebac.rs) بهذه الفهارس دائمةً ويحدّثها عند الإدراج عبر [`RebacGraph::try_add_tuple`](../examples/level-06-web-security/src/policy/rebac.rs).
+
+كما يفصل الإنتاج مخازن الاجتياز المؤقتة في [`RebacScratch`](../examples/level-06-web-security/src/policy/rebac.rs) لإعادة استخدامها عبر [`RebacGraph::check_access_with_scratch`](../examples/level-06-web-security/src/policy/rebac.rs) و[`RebacGraph::check_access`](../examples/level-06-web-security/src/policy/rebac.rs) بتعقيد `O(|V| + |E|)` دون إعادة فهرسة أو تخصيصات متكررة.
 
 ## 4. مقارنة النماذج الثلاثة جنبًا إلى جنب
 
@@ -508,13 +527,9 @@ assert_eq!(capped, Err(ErrKind::NodeBudgetExceeded));
 | **`RBAC`** | هل يملك دور الفاعل هذه القدرة؟ | بسيط، سريع، سهل التدقيق في لوحات الإدارة | يعاني من **انفجار الأدوار** عند تعدد الشروط السياقية |
 | **`ABAC`** | هل تحقق سمات الفاعل والمورد والبيئة السياسة؟ | مرن جدًا لقواعد الوقت والمستأجر والتصنيف و`MFA` | يصعب تتبّع أثر السياسات عند كثرة الشروط المتداخلة |
 | **`ReBAC`** | هل يوجد مسار علاقة صالح بين الفاعل والمورد؟ | مثالي للمجلدات والفرق المتداخلة والمشاركة الدقيقة | يحتاج تخزين رسم بياني وحدود عمق وتناسق فهرسة |
-
 في أنظمة الإنتاج الناضجة نادرًا ما نختار نموذجًا واحدًا بمعزل عن الآخر: نستخدم **`RBAC`** للوظائف الإدارية الواضحة، ونضيف **`ABAC`** لقيود المستأجر والبيئة و`MFA`، ونلجأ إلى **`ReBAC`** فقط في الموارد ذات التسلسل الهرمي والمشاركة التعاونية.
-
 ### خطأ قريب (`Near-Miss`): تزوير سياق التفويض من خارج وحدته (`E0451`)
-
 إذا تُركت حقول بنية `AuthorizedPrincipal` عامة (`pub`)، يستطيع أي معالج أو اختبار بناء هوية بقدرات مشرف مباشرةً دون المرور ببوابة التحقق. إخفاء الحقول داخل وحدة مغلقة يحوّل هذا التجاوز إلى خطأ ترجمة `E0451`:
-
 ```rust,compile_fail,E0451
 mod policy_gate {
     pub struct AuthorizedPrincipal {
@@ -529,11 +544,8 @@ let _forged = policy_gate::AuthorizedPrincipal {
     can_delete: true,
 };
 ```
-
 **لماذا يفشل وقت الترجمة؟** لأن المترجم يمنع تهيئة الحقول الخاصة خارج وحدتها، فلا تنشأ قيمة `AuthorizedPrincipal` إلا عبر دالة التحقق المعتمدة داخل `mod policy_gate`.
-
 ### خطأ قريب (`Near-Miss`): سياسة تسمح افتراضيًا (`Fail-Open`) عند غياب القاعدة
-
 عندما تكتب سياسة تُعيد `true` في الذراع الافتراضي `_ => true` ظنًّا أنك «غطّيت حالات المنع»، فإن أي مسار أو فعل جديد يُضاف لاحقًا يصبح مفتوحًا للجميع تلقائيًا:
 
 ```rust
@@ -551,17 +563,12 @@ assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open gra
 **لماذا يفشل؟** لأن القوائم السوداء لا تصمد أمام تطوّر النظام؛ القاعدة المعمارية الثابتة هي **الرفض الافتراضي (`_ => false`)** ولا يُسمح إلا بما ورد صراحةً في القائمة البيضاء.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-
 - **لماذا يتفوّق فصل «القدرات» (`Capabilities`) وتعدادات Rust المغلقة على فحص النصوص؟** لأن مطابقة `match` الشاملة تُجبر المترجم على تنبيهك فور إضافة قدرة أو دور جديد، وتمنع الأخطاء الإملائية الصامتة مثل `"admn"`.
 - **متى يتوقف التقييم داخل شيفرة التطبيق وحدها؟** عندما تتغير السياسات يوميًا عبر فرق الأمن والامتثال دون إعادة نشر الثنائي، أو عندما تحتاج عشرات الخدمات المصغّرة إلى توحيد لغة سياسة واحدة؛ هنا تنتقل إلى محرّك سياسات خارجي (`Cedar` أو `OPA`) كما في الملحق.
-
 ## خطأ شائع
-
 > **الخطأ:** الاعتماد على `if role == "admin"` مبعثرة في المعالجات، أو ترك ذراع `_ => true` في مقيّم السياسات، أو اجتياز علاقات `ReBAC` دون مجموعة `visited` وحدّ عمق.
 > **التصحيح:** اربط كل نقطة نهاية بقدرة صريحة تحت مبدأ الرفض الافتراضي، افحص عزل المستأجر أولًا في `ABAC`، وقيّد كل اجتياز `ReBAC` بـ `visited` و`max_depth`.
-
 ## توقّع النتيجة
-
 ما القرار الذي تُرجعه الدالة التالية عند تقييم قاعدة **الرفض الصريح يغلب السماح (`Explicit Deny Overrides Allow`)**؟
 
 ```rust
@@ -672,27 +679,19 @@ assert_eq!(authorize_export(&no_mfa_actor, &sensitive), Err(E::MfaRequired));
 </details>
 
 ## ملحق: محرّكات السياسات الخارجية، النائب المرتبك، ومحاذاة `PostgreSQL RLS`
-
 ### 1. محرّكات السياسات الخارجية (`Cedar` مقابل `OPA`)
-
 عندما تنضج المنصة وتحتاج فِرق الأمن إلى تحديث السياسات وتدقيقها رسميًا عبر عدة خدمات، يبرز محرّكان رائدان:
 - **`Cedar` (مكتوب بلغة Rust):** يدعم `RBAC` و`ABAC` معًا، يفرض قاعدة «الرفض الصريح يغلب السماح»، ويتميّز بإمكانية التحقق الصوري (`Formal Verification`) من سياساته وباندماجه المباشر داخل عملية Rust عبر حزمة `cedar-policy` بزمن استجابة بالميكروثانية.
 - **وكيل السياسات المفتوح (`OPA` — Open Policy Agent ولغة `Rego`):** معيار واسع الانتشار في منظومة `Kubernetes` وبوابات الوكيل العكسي، يلائم البيئات متعددة اللغات عندما تُفصل السياسة كخدمة جانبية (`Sidecar`) أو حزمة سياسات موزّعة.
-
 ### 2. منع هجوم النائب المرتبك (`Confused Deputy`)
-
 تقع ثغرة **النائب المرتبك (`Confused Deputy`)** عندما يملك خادم خلفي أو وكيل صلاحية واسعة (مثل قراءة كل ملفات التخزين)، فيخدعه مستخدم محدود الصلاحية لتنفيذ عملية نيابةً عنه على مورد لا يملكه. **الدفاع المعماري في Rust:**
 - لا تنفّذ أي خدمة خلفية عملًا بامتيازاتها الخاصة فقط؛ بل مرّر دائمًا هوية الفاعل الأصلية (`Actor`) وبرهان المستأجر (`TenantProof`) أو رمز تفويض مقيّد النطاق (`RFC 8707 Resource Indicators`).
 - اربط كل طلب بين الخدمات بحدود وحدة مغلقة فلا تقبل الدالة الداخلية معرّف مورد عاريًا دون إرفاق الفاعل الموثَّق.
-
 ### 3. محاذاة سمات `ABAC` مع أمن مستوى الصفوف في `PostgreSQL RLS`
-
 حتى لا يتحول خطأ في طبقة التطبيق إلى تسريب بيانات، يجب محاذاة سمات `ABAC` مع سياسات **أمن مستوى الصفوف (`PostgreSQL RLS` — Row-Level Security)** داخل المعاملة الواحدة:
 - اضبط المتغيرات المحلية داخل المعاملة عبر `SET LOCAL app.tenant_id = ...` و`SET LOCAL app.clearance = ...` بدل `SET` على مستوى الجلسة حتى لا تتسرّب عبر مجمّع الاتصالات.
 - فعّل `ALTER TABLE ... FORCE ROW LEVEL SECURITY` وشغّل التطبيق بدور يحمل `NOBYPASSRLS` فتعمل قاعدة البيانات كخط دفاع ثانٍ مطابق تمامًا لقرار `ABAC` في Rust.
-
 ---
-
 - افصل دائمًا بين **الأدوار (`Roles`)** و**القدرات (`Capabilities`)**، وطبّق **الرفض الافتراضي (`Deny-by-Default`)** وقاعدة أن **الرفض الصريح يغلب السماح**.
 - استخدم **`RBAC`** لصلاحيات الوظائف الواضحة، و **`ABAC`** للسمات السياقية (المستأجر، التصنيف، البيئة، و`MFA`)، و **`ReBAC`** للعلاقات الهرمية مع `visited` وسقف عمق صارم (`max_depth`).
 - عند توسّع السياسات عبر عدة خدمات، اعتمد محرّكًا قياسيًا مثل **`Cedar`** أو **`OPA`**، وأغلق ثغرة **النائب المرتبك** بمحاذاة سمات التفويض مع `PostgreSQL RLS`.
