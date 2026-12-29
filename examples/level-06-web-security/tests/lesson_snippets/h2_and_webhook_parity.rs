@@ -11,22 +11,30 @@ fn lesson_6_5c_extracted_webhook_guard_rejects_boundary_and_future_skew_replay()
         "h2_wh_l05c_webhook_guard",
         &b_wh,
         r##"
-        assert_eq!(
-            HmacSha256Verifier::new(b"short_secret_under_32".to_vec()).err(),
-            Some(WebhookVerifyError::InvalidSecret)
-        );
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha2::Sha256;
+        use subtle::ConstantTimeEq;
+
+        struct TestHmacVerifier(Vec<u8>);
+        impl TestHmacVerifier {
+            fn sign(&self, msg: &[u8]) -> Vec<u8> {
+                let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).unwrap();
+                mac.update(msg);
+                mac.finalize().into_bytes().to_vec()
+            }
+        }
+        impl MacVerifier for TestHmacVerifier {
+            fn verify_mac(&self, message: &[u8], provided_signature: &[u8]) -> bool {
+                bool::from(self.sign(message).as_slice().ct_eq(provided_signature))
+            }
+        }
+
         let secret = b"whsec_boundary_and_skew_32_bytes".to_vec();
-        let verifier = HmacSha256Verifier::new(secret.clone()).unwrap();
+        let verifier = TestHmacVerifier(secret.clone());
         let body = b"{}";
-        let s1 = verifier
-            .sign_framed(&frame_webhook_payload(1_000, "evt_1", body))
-            .unwrap();
-        let s2 = verifier
-            .sign_framed(&frame_webhook_payload(1_000, "evt_2", body))
-            .unwrap();
-        let s3 = verifier
-            .sign_framed(&frame_webhook_payload(1_000, "evt_3", body))
-            .unwrap();
+        let s1 = verifier.sign(&frame_webhook_payload(1_000, "evt_1", body));
+        let s2 = verifier.sign(&frame_webhook_payload(1_000, "evt_2", body));
+        let s3 = verifier.sign(&frame_webhook_payload(1_000, "evt_3", body));
 
         let mut g = WebhookGuard::new(verifier, 300, 2);
         // 1) Unskewed 2x replay at exact boundary now == ts + window_secs (1300) must fail

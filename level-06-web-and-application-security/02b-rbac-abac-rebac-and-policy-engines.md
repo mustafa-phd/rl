@@ -27,7 +27,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::delete,
 };
-
 async fn delete_deployment(
     Path(deploy_id): Path<u64>,
     headers: HeaderMap,
@@ -42,7 +41,6 @@ async fn delete_deployment(
     // ثغرة BFLA: المعالج تحقق من وجود دور فقط دون فحص صلاحية الحذف!
     Ok(format!("deleted deployment {deploy_id} by role={role}"))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/api/admin/deployments/{id}", delete(delete_deployment));
@@ -465,43 +463,46 @@ fn can_view_object<'a>(
         if *visited_count >= max_visited {
             return Err(RebacError::NodeBudgetExceeded);
         }
-        *visited_count += 1;
+        let next_visited = visited_count.checked_add(1).ok_or(RebacError::NodeBudgetExceeded)?;
+        let next_depth = depth.checked_add(1).ok_or(RebacError::DepthLimitExceeded)?;
+        *visited_count = next_visited;
         visited.insert(node);
-        queue.push_back((node, depth + 1));
+        queue.push_back((node, next_depth));
         Ok(true)
     }
     let mut visited_subjects: HashSet<&'a str> = HashSet::from([start_subject]);
     let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
     let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
-    while let Some((current, depth)) = subject_queue.pop_front() {
-        let Some(groups) = member_of_adj.get(current) else { continue };
+    while let Some((current_subject, depth)) = subject_queue.pop_front() {
+        let Some(groups) = member_of_adj.get(current_subject) else { continue };
         for &next_group in groups {
             if admit(
                 &mut visited_subjects, &mut subject_queue, next_group, depth, max_depth,
                 &mut visited_count, max_visited, &mut hit_depth_limit,
             )? {
-                subject_depths.insert(next_group, depth + 1);
+                let next_depth = depth.checked_add(1).ok_or(RebacError::DepthLimitExceeded)?;
+                subject_depths.insert(next_group, next_depth);
             }
         }
     }
     if visited_count >= max_visited {
         return Err(RebacError::NodeBudgetExceeded);
     }
-    visited_count += 1;
+    visited_count = visited_count.checked_add(1).ok_or(RebacError::NodeBudgetExceeded)?;
     let mut visited_objects: HashSet<&'a str> = HashSet::from([target_object]);
     let mut object_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(target_object, 0)]);
-    while let Some((current_obj, depth)) = object_queue.pop_front() {
-        if let Some(grant_subjects) = grants_by_object.get(current_obj) {
+    while let Some((current_object, depth)) = object_queue.pop_front() {
+        if let Some(grant_subjects) = grants_by_object.get(current_object) {
             for &grant_subject in grant_subjects {
                 if let Some(&member_depth) = subject_depths.get(grant_subject) {
-                    if member_depth + depth <= max_depth {
+                    if member_depth.checked_add(depth).is_some_and(|total| total <= max_depth) {
                         return Ok(true);
                     }
                     hit_depth_limit = true;
                 }
             }
         }
-        let Some(parents) = parent_of_rev.get(current_obj) else { continue };
+        let Some(parents) = parent_of_rev.get(current_object) else { continue };
         for &parent in parents {
             admit(
                 &mut visited_objects, &mut object_queue, parent, depth, max_depth,
@@ -556,7 +557,6 @@ mod policy_gate {
         can_delete: bool,
     }
 }
-
 // ❌ خطأ ترجمة E0451: لا يمكن تزوير AuthorizedPrincipal من خارج mod policy_gate
 let _forged = policy_gate::AuthorizedPrincipal {
     tenant_id: 1,
@@ -575,7 +575,6 @@ fn insecure_allow_by_default(role: &str, action: &str) -> bool {
         _ => true,
     }
 }
-
 assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open granted export!");
 ```
 

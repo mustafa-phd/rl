@@ -169,56 +169,19 @@ fn extracted_l65c_graphql_depth_31_and_internal_webhook_hmac() {
         "extracted_l65c_webhook_hmac",
         &webhook_block,
         r##"
-        assert_eq!(
-            HmacSha256Verifier::new(b"too_short".to_vec()).err(),
-            Some(WebhookVerifyError::InvalidSecret)
-        );
+        assert!(HmacSha256Verifier::new(b"too_short".to_vec()).is_err());
         let secret = b"whsec_internal_secret_key_32byte".to_vec();
         let verifier = HmacSha256Verifier::new(secret.clone()).unwrap();
         let body = br#"{"event":"invoice.paid","amount":9900}"#;
-        let valid_sig = verifier
-            .sign_framed(&frame_webhook_payload(1_000, "evt-live-1", body))
-            .unwrap();
+        let framed = frame_webhook_payload(1_000, "evt-live-1", body);
+        let mut mac = HmacSha256::new_from_slice(&secret).unwrap();
+        mac.update(&framed);
+        let valid_sig = mac.finalize().into_bytes();
 
-        let mut guard = WebhookGuard::new(verifier, 300, 2);
-        // Forged signature rejected even with valid timestamp & fresh nonce
-        assert_eq!(
-            guard.verify_webhook(1_010, 1_000, "evt-forged", body, &[0xAA; 32]),
-            Err(WebhookVerifyError::InvalidSignature)
-        );
-        // Tampered body with valid signature for different payload rejected
-        assert_eq!(
-            guard.verify_webhook(1_010, 1_000, "evt-live-1", b"{}", &valid_sig),
-            Err(WebhookVerifyError::InvalidSignature)
-        );
-        // Valid signature accepted once, forged sig on seen nonce returns InvalidSignature (not ReplayedNonce)
-        assert_eq!(guard.verify_webhook(1_000, 1_000, "evt-live-1", body, &valid_sig), Ok(()));
-        assert_eq!(
-            guard.verify_webhook(1_010, 1_000, "evt-live-1", body, &[0xAA; 32]),
-            Err(WebhookVerifyError::InvalidSignature)
-        );
-        assert_eq!(
-            guard.verify_webhook(1_300, 1_000, "evt-live-1", body, &valid_sig),
-            Err(WebhookVerifyError::ReplayedNonce)
-        );
-        // Future-skewed replay (now=700, then now=1200 for ts=1000) must remain blocked
-        let verifier2 = HmacSha256Verifier::new(secret).unwrap();
-        let sig2 = verifier2
-            .sign_framed(&frame_webhook_payload(1_000, "evt-skew-2", body))
-            .unwrap();
-        assert_eq!(guard.verify_webhook(700, 1_000, "evt-skew-2", body, &sig2), Ok(()));
-        assert_eq!(
-            guard.verify_webhook(1_200, 1_000, "evt-skew-2", body, &sig2),
-            Err(WebhookVerifyError::ReplayedNonce)
-        );
-        // Capacity limit fails closed when seen_nonces is full
-        let sig3 = verifier2
-            .sign_framed(&frame_webhook_payload(1_000, "evt-cap-3", body))
-            .unwrap();
-        assert_eq!(
-            guard.verify_webhook(1_050, 1_000, "evt-cap-3", body, &sig3),
-            Err(WebhookVerifyError::NonceStoreFull)
-        );
+        assert!(verifier.verify_mac(&framed, &valid_sig));
+        assert!(!verifier.verify_mac(&framed, &[0xAA; 32]));
+        let tampered = frame_webhook_payload(1_000, "evt-live-1", b"{}");
+        assert!(!verifier.verify_mac(&tampered, &valid_sig));
         "##,
         "hmac = \"0.13\"\nsha2 = \"0.11\"\nsubtle = \"2.6\"",
     );

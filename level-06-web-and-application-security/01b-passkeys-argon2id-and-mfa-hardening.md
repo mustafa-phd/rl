@@ -23,12 +23,10 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::post};
 use std::{collections::HashSet, sync::{Arc, Mutex}};
-
 struct AuthState {
     pending_challenges: HashSet<&'static str>,
     issued_sessions: u32,
 }
-
 async fn finish_login(
     State(state): State<Arc<Mutex<AuthState>>>,
     headers: HeaderMap,
@@ -42,7 +40,6 @@ async fn finish_login(
     }
     Err(StatusCode::UNAUTHORIZED)
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let state = Arc::new(Mutex::new(AuthState {
@@ -66,7 +63,6 @@ curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
 # HTTP/1.1 200 OK
 # session minted: sid-1
-
 # 2) إعادة إرسال التحدّي نفسه (Assertion Replay) -> يصدر جلسة ثانية للمهاجم!
 curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
@@ -104,13 +100,13 @@ async fn finish_login(
     let origin_matches = headers.get("origin").and_then(|v| v.to_str().ok())
         == Some("https://auth.example");
     if burned && origin_matches {
-        guard.issued_sessions += 1;
-        Ok(format!("session minted: sid-{}", guard.issued_sessions))
+        let next = guard.issued_sessions.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        guard.issued_sessions = next;
+        Ok(format!("session minted: sid-{next}"))
     } else {
         Err(StatusCode::UNAUTHORIZED)
     }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let state = Arc::new(Mutex::new(AuthState {
@@ -498,35 +494,39 @@ fn hash_password_argon2id(
 
 إذا ردّ الخادم فورًا عند غياب الحساب (`stored_phc: None`) واستغرق `~80ms` عند وجوده لتشغيل `Argon2id`، يستطيع المهاجم اكتشاف قائمة البريد المسجّلة عبر قياس زمن الاستجابة (**`User Enumeration`**).
 
-**`Dummy Hash`** يشبه موظف بنك يستغرق الوقت نفسه في فتح الدرج والبحث حتى لو لم يكن العميل مسجَّلًا أصلًا، فلا يستطيع المراقب معرفة هل العميل موجود أم لا. **حدّ التشبيه:** يجب أن يطابق `dummy_phc` معاملات `(m, t, p, version)` بالضبط وإلا عاد فرق التوقيت:
+**`Dummy Hash`** يشبه موظف بنك يستغرق الوقت نفسه في فتح الدرج والبحث حتى لو لم يكن العميل مسجَّلًا أصلًا، فلا يستطيع المراقب معرفة هل العميل موجود أم لا. كما نُرجع `Result<(), LoginVerifyError>` لفصل أخطاء التهيئة (`WeakPepperKey` و`InvalidDummyHash`) عن رفض المصادقة (`AuthenticationDenied`) دون إخفاء عطل تهيئة صامت في الإنتاج. **حدّ التشبيه:** يجب أن يطابق `dummy_phc` معاملات `(m, t, p, version)` بالضبط وإلا عاد فرق التوقيت:
 
 ```rust
 // [خارجي: يتطلب argon2 = "0.5" و hmac = "0.13" و sha2 = "0.11"]
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginVerifyError {
+    WeakPepperKey, InvalidDummyHash, AuthenticationDenied,
+}
 fn verify_login_equalized(
     stored_phc: Option<&str>, dummy_phc: &str, candidate_password: &str, pepper_key: &[u8],
-) -> bool {
+) -> Result<(), LoginVerifyError> {
     if pepper_key.len() < 32 {
-        return false;
+        return Err(LoginVerifyError::WeakPepperKey);
     }
-    let Ok(dummy_hash) = PasswordHash::new(dummy_phc) else {
-        return false;
-    };
+    let dummy_hash = PasswordHash::new(dummy_phc).map_err(|_| LoginVerifyError::InvalidDummyHash)?;
     let parsed_stored = stored_phc.and_then(|raw| PasswordHash::new(raw).ok());
     let (target_hash, has_valid_stored) = match parsed_stored {
         Some(hash) => (hash, true),
         None => (dummy_hash, false),
     };
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(pepper_key) else {
-        return false;
-    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(pepper_key)
+        .map_err(|_| LoginVerifyError::WeakPepperKey)?;
     mac.update(candidate_password.as_bytes());
     let digest: [u8; 32] = mac.finalize().into_bytes().into();
     let verified = Argon2::default().verify_password(&digest, &target_hash).is_ok();
-    has_valid_stored && verified
+    if has_valid_stored && verified {
+        Ok(())
+    } else {
+        Err(LoginVerifyError::AuthenticationDenied)
+    }
 }
 ```
 

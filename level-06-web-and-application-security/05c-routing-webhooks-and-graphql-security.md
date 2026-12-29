@@ -18,11 +18,9 @@
 ### الخادم المصاب (`Vulnerable Server`)
 
 يتحقق المعالج التالي من بدء المسار بـ `/` وعدم احتوائه على `//` أو `\` خام، متجاهلًا `%5c` و`%255c` ومحارف التحكم مثل `\t` (`%09`) التي يطبّعها المتصفح وفق **معيار عناوين الويب `WHATWG URL`**:
-
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
-
 async fn vulnerable_login_redirect(headers: HeaderMap) -> Result<String, StatusCode> {
     let next_path = headers.get("x-next-path").and_then(|v| v.to_str().ok()).unwrap_or("");
     if next_path.starts_with('/') && !next_path.starts_with("//") && !next_path.contains('\\') {
@@ -31,39 +29,67 @@ async fn vulnerable_login_redirect(headers: HeaderMap) -> Result<String, StatusC
         Err(StatusCode::BAD_REQUEST)
     }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/login-next", get(vulnerable_login_redirect));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
-
 يرسل المهاجم رابط الدخول بـ `/%5cevil.com` فيقبلها الخادم ويُصدر ترويسة التحويل:
-
 ```bash
 curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 # HTTP/1.1 200 OK
 # 302 Found -> Location: /%5cevil.com (redirects to //evil.com phishing)
 ```
-
 ### الإصلاح المعماري في `Axum`
 
-نرفض `\` ومحارف التحكم (`is_control()`) وجميع الترميزات النسبية الخطرة (`%5c`, `%2f`, `%25`, `%00`, `%09`, `%0a`, `%0b`, `%0c`, `%0d`, `%7f`) قبل السماح بأي مسار عودة داخلي:
-
+نغلق جميع مسارات التهريب بفحص المسار ثم فكّ الترميز النِّسبي تكراريًا حتى أربع طبقات مع التحقق من أمان كل طبقة: نرفض أي مسار لا يبدأ بـ `/` أو يبدأ بـ `//`، ونرفض `\` والمسافات الأولية أو المضمَّنة (`is_whitespace()`) وجميع محارف التحكم (`is_control()`) سواءً وردت خامًا أو مرمَّزة (`%20`، `%00`..`%1f`، `%7f`)، ونرفض أي هروب نسبي تالف أو مقطوع (`%+a`، `%2`) وأي `%` متبقٍ بعد الطبقة الرابعة:
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+fn is_safe_redirect_layer(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.chars().any(|ch| ch == '\\' || ch.is_control() || ch.is_whitespace())
+}
+fn decode_percent_once(input: &str) -> Option<(String, bool)> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    let mut changed = false;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hex = input.get(idx + 1..idx + 3)?;
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            idx += 3;
+            changed = true;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok().map(|decoded| (decoded, changed))
+}
 async fn safe_login_redirect(headers: HeaderMap) -> Result<String, StatusCode> {
     let next_path = headers.get("x-next-path").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let lower = next_path.to_ascii_lowercase();
-    let forbidden = ["%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f"];
-    if !next_path.starts_with('/') || next_path.starts_with("//") {
+    if !is_safe_redirect_layer(next_path) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if next_path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || forbidden.iter().any(|enc| lower.contains(enc))
-    {
+    let mut current = next_path.to_string();
+    for _ in 0..4 {
+        let (decoded, changed) = decode_percent_once(&current).ok_or(StatusCode::BAD_REQUEST)?;
+        if !changed {
+            return Ok(format!("Location: {next_path}"));
+        }
+        if !is_safe_redirect_layer(&decoded) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        current = decoded;
+    }
+    if current.contains('%') {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(format!("Location: {next_path}"))
@@ -74,9 +100,9 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
-
-الآن يُرفَض `/%5cevil.com` بـ `400 Bad Request` بينما يمرّ المسار الداخلي `/dashboard`:
-
+فكّ الترميز التكراري حتى أربع طبقات يضمن أن حمولات التشفير المتعدد مثل `/%255cevil.com` أو `/%20/evil.com` أو محارف التحكم `%00`..`%1f` و`%7f` تُكشف وتُرفض في طبقتها قبل إصدار ترويسة `Location`.
+كما أن اشتراط `is_ascii_hexdigit()` يرفض أي هروب نسبي تالف مثل `/%+a` أو مقطوع مثل `/%2` فورًا بدل تمريره أو إساءة تفسيره.
+الآن يُرفَض `/%5cevil.com` وجميع حمولات المسافات والتحكم والهروب التالف بـ `400 Bad Request` بينما يمرّ المسار الداخلي `/dashboard`:
 ```bash
 # 1) نفس هجوم /%5cevil.com يُرفَض الآن:
 curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
@@ -86,21 +112,17 @@ curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 # HTTP/1.1 200 OK
 # Location: /dashboard
 ```
-
 ## 1. حقن ترويسة المضيف (`Host`) وإعادة التوجيه المفتوحة (`Open Redirect`)
 
 **لماذا يقع حقن `Host`؟** بناء رابط إعادة تعيين كلمة المرور من `req.host()` يسمح لمهاجم يرسل `Host: evil.com` بتسميم البريد الرسمي وسرقة رمز الاستعادة عند نقر الضحية. القاعدة الحتمية: ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط وتحقق من تنقية الرمز:
-
 ```rust
 const CANONICAL_BASE_URL: &str = "https://app.example.com";
-
 fn build_reset_link(reset_code: &str) -> Option<String> {
     if reset_code.is_empty() || !reset_code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
     Some(format!("{CANONICAL_BASE_URL}/reset?code={reset_code}"))
 }
-
 fn safe_redirect_path(next_path: &str) -> Option<&str> {
     let lower = next_path.to_ascii_lowercase();
     let forbidden = ["%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f"];
@@ -114,7 +136,6 @@ fn safe_redirect_path(next_path: &str) -> Option<&str> {
     }
     Some(next_path)
 }
-
 assert_eq!(
     build_reset_link("abc123").as_deref(),
     Some("https://app.example.com/reset?code=abc123")
@@ -125,7 +146,6 @@ assert!(safe_redirect_path("/%5cevil.com").is_none());
 assert!(safe_redirect_path("/%0a/evil.com").is_none());
 assert!(safe_redirect_path("/%0d%0aSet-Cookie:a=b").is_none());
 ```
-
 بناء رابط الاستعادة من ثابت `CANONICAL_BASE_URL` يقطع حقن ترويسة `Host` من جذوره، مهما أرسل المهاجم في ترويسات الطلب.
 كما يرفض `safe_redirect_path` ترميزات `%5c` و`%00` و`%0a` و`%0b` و`%0c` و`%0d` و`%25` و`%7f` قبل إعادة التوجيه، فيمنع التصيّد وحقن محرفي إرجاع السطر (`CRLF`).
 بذلك نضمن بقاء المستخدم داخل نطاق التطبيق الأصلي بعد تسجيل الدخول.
@@ -133,7 +153,6 @@ assert!(safe_redirect_path("/%0d%0aSet-Cookie:a=b").is_none());
 ### خطأ قريب (`Near-Miss`): فحص `Open Redirect` سطحي يتجاهل `%5c`
 
 لاحظ كيف يفشل `!next.contains('\\')` أمام `/%5cevil.com` لأن الشرطة المائلة العكسية مرمَّزة نسبيًا ثم يطبّعها المتصفح إلى `//evil.com`:
-
 ```rust
 // ❌ [runtime] فحص `!next.contains('\\')` وحده يقبل `/%5cevil.com` الذي ينقلب إلى `//evil.com`!
 fn naive_redirect_ok(next_path: &str) -> bool {
@@ -144,12 +163,10 @@ assert!(
     "Naive redirect check accepted percent-encoded backslash /%5cevil.com!"
 );
 ```
-
 ## 2. اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP` / `SSPP`)
 
 - **اجتياز المسار في العميل (`CSPT`):** دمج معرّف مستخدم نصيًا في مسار مثل `/api/invoices/${id}` يتيح تمرير `../admin` لاستدعاء نقطة نهاية إدارية بجلسة الضحية. نقيّد كل مقطع مسار بقائمة سماح حرفية (`A-Za-z0-9-_`).
 - **تلوّث المعاملات (`HPP` / `SSPP`):** لصق مدخل المستخدم داخل سلسلة استعلام خلفية (`?user={u}`) يتيح حقن `&role=admin`. ترميز كل قيمة نسبيًا يحوّل `&` و`=` إلى نص عادي (`%26` و`%3D`):
-
 ```rust
 fn safe_path_segment(segment: &str) -> Option<&str> {
     if segment.is_empty() || segment == "." || segment == ".." {
@@ -160,7 +177,6 @@ fn safe_path_segment(segment: &str) -> Option<&str> {
     }
     Some(segment)
 }
-
 fn encode_query_param(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -172,7 +188,6 @@ fn encode_query_param(value: &str) -> String {
     }
     encoded
 }
-
 assert_eq!(safe_path_segment("inv_42"), Some("inv_42"));
 assert!(safe_path_segment("../admin").is_none());
 assert_eq!(
@@ -180,7 +195,6 @@ assert_eq!(
     "user=ali%26role%3Dadmin"
 );
 ```
-
 تقييد كل مقطع مسار بقائمة سماح حرفية يقطع اجتياز المسار في العميل (`CSPT`)، وترميز قيم الاستعلام يمنع حقن معاملات خلفية إضافية (`SSPP`/`HPP`).
 
 ## مثال عملي
@@ -193,7 +207,6 @@ assert_eq!(
 3. **إعادة تشغيل (`Replay Attack`) إشعار دفع قديم:** نتحقق من نافذة الطابع الزمني (`abs_diff`) ثم نسجّل الـ `nonce` مع إخلاء الرموز المنتهية.
 
 نفصل البوابة إلى مرحلتين متدرّجتين: **المرحلة 1 — التأطير بالطول وحساب `HMAC-SHA256` داخليًا** داخل `HmacSha256Verifier` دون تمرير أي توقيع متوقَّع من المستدعي:
-
 ```rust
 // [خارجي: يتطلب hmac = "0.13" و sha2 = "0.11" و subtle = "2"]
 use hmac::{Hmac, KeyInit, Mac};
@@ -232,14 +245,12 @@ impl MacVerifier for HmacSha256Verifier {
     }
 }
 ```
-
 يمنع التأطير بـ `u64::to_be_bytes()` تصادم حدود `nonce` و`body`، ويحفظ `HmacSha256Verifier` السرّ داخليًا ويقارن التوقيع بزمن ثابت عبر `ct_eq`.
 
 لكن التوقيع الصحيح وحده لا يمنع مهاجمًا من إعادة إرسال إشعار دفع قديم صحيح التوقيع مرّةً ثانية.
 لذلك نبني فوق `MacVerifier` حارسًا يفحص نافذة الطابع الزمني ويتحقق من التوقيع **قبل** لمس جدول الـ `nonce` حتى لا يستنزف مهاجم الذاكرة بتواقيع مزوّرة.
 
 **المرحلة 2 — حارس منع الإعادة (`WebhookGuard<V: MacVerifier>`):** يتحقق من التوقيع أولًا ثم يخلي الرموز المنتهية (`*exp >= now_unix`) ويحفظ الـ `nonce` عبر `saturating_add`:
-
 ```rust,lib
 use std::collections::HashMap;
 pub trait MacVerifier {
@@ -295,7 +306,6 @@ impl<V: MacVerifier> WebhookGuard<V> {
     }
 }
 ```
-
 تجد التنفيذ الإنتاجي الكامل بـ `HMAC-SHA256` و`subtle::ConstantTimeEq` في `WebhookVerifier` بالملحق.
 
 ## 4. أمن `GraphQL`: الماسح الواعي بالرموز وإنفاذ حدّ العمق (رفض استعلام بعمق 31)
@@ -303,17 +313,14 @@ impl<V: MacVerifier> WebhookGuard<V> {
 **المشكلة:** يواجه خادم `GraphQL` هجمات **تضخيم ما قبل التنفيذ (`Pre-Execution DoS`)** مثل استعلام متداخل بعمق 31 مستوى يستنزف المعالج وقاعدة البيانات، أو تكديس الأسماء المستعارة (`a1: verifyOtp(...)`)، أو استكشاف المخطط (`__schema`).
 
 على سبيل المثال، قارن بين استعلام شرعي محدود العمق (`depth = 3`) يطلب بيانات فاتورة وبنودها، وبين استعلام متداخل خبيث يتجاوز السقف:
-
 ```graphql
 query GetOrder {
   order(id: "ord_42") { id items { sku priceCents } }
 }
 ```
-
 **لماذا يفشل عدّ الأقواس `{` الخام؟** لأن الأقواس الواقعة داخل سلسلة نصية عادية (`"hello { __schema }"`) أو سلسلة كتلية (`""" { } """`) أو تعليق (`# {`) ليست مجموعات اختيار حقيقية؛ والماسح غير الواعي بها إما يرفض استعلامات شرعية أو يُخدَع بأقواس داخل التعليقات.
 
 في الحارس الموحّد التالي، نتخطى تعليقات `#` (المنتهية بـ `\n` أو `\r` وفق مواصفة `GraphQL`)، والسلاسل النصية العادية مع الهروب `\"`/`\\`، والسلاسل الكتلية `"""..."""` مع الهروب `\"""`، ونحسب عمق مجموعات الاختيار `{ ... }` بدقة فينهار أي استعلام بعمق 31 فورًا عند `max_depth = 3`:
-
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum GraphqlScanError {
@@ -396,7 +403,6 @@ assert_eq!(preflight_depth(legitimate, 4096, 3), Ok(2));
 let depth_31_attack = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
 assert_eq!(preflight_depth(&depth_31_attack, 4096, 3), Err(GraphqlScanError::DepthLimitExceeded));
 ```
-
 | هجوم `GraphQL` | آلية الاستغلال | الدفاع المعماري في Rust (`graphql-guard-primitives`) |
 | --- | --- | --- |
 | **تضخيم العمق والرموز** | استعلام بعمق 31+ أو `50,000` قوس `(` | سقوف `max_query_bytes` و`max_depth` و`max_tokens` قبل التحليل |
@@ -407,8 +413,7 @@ assert_eq!(preflight_depth(&depth_31_attack, 4096, 3), Err(GraphqlScanError::Dep
 
 ## 5. تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy` والتكلفة الضربية
 
-**لماذا لا نمرّر `is_admin: bool` إلى محلّل الحقل؟** لأن تمرير أعلام `bool` خام يسمح بخلط الترتيب أو تمرير `true` خطأً، كما أن ترك حقل بلا سياسة يفتحه افتراضيًا. نُغلق حقول `ActorContext` داخل وحدة `authz` بحيث لا يُصكّ إلا عبر `authz::verify(token)` (مطابقة حرفية حساسة لحالة الأحرف)، ونفرض فشلًا مغلقًا عند غياب السياسة (`None => false`):
-
+**لماذا لا نمرّر `is_admin: bool` أو نُعيد `bool` خامًا من بوابة التفويض؟** لأن أعلام `bool` الخام تسمح بخلط الترتيب أو عكس الشرط خطأً، كما أن ترك حقل بلا سياسة يفتحه افتراضيًا. نُغلق حقول `ActorContext` داخل وحدة `authz` بحيث لا يُصكّ إلا عبر `authz::verify(token)` (مطابقة حرفية حساسة لحالة الأحرف)، ونُعيد قرارًا نوعيًا صريحًا `FieldAccessDecision` يفرض الفشل المغلق عند غياب السياسة (`None => FieldAccessDecision::Deny`):
 ```rust
 mod authz {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +423,10 @@ mod authz {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FieldAuthzPolicy {
         Public, OwnerOrAdmin, AdminOnly,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FieldAccessDecision {
+        Allow, Deny,
     }
     pub struct ActorContext {
         user_id: u64, role: Role,
@@ -429,33 +438,35 @@ mod authz {
             _ => None,
         }
     }
-    pub fn can_read(actor: &ActorContext, policy: Option<FieldAuthzPolicy>, owner_id: u64) -> bool {
-        match policy {
+    pub fn can_read(
+        actor: &ActorContext, policy: Option<FieldAuthzPolicy>, owner_id: u64,
+    ) -> FieldAccessDecision {
+        let allowed = match policy {
             None => false,
             Some(FieldAuthzPolicy::Public) => true,
             Some(FieldAuthzPolicy::OwnerOrAdmin) => {
                 actor.role == Role::Admin || actor.user_id == owner_id
             }
             Some(FieldAuthzPolicy::AdminOnly) => actor.role == Role::Admin,
-        }
+        };
+        if allowed { FieldAccessDecision::Allow } else { FieldAccessDecision::Deny }
     }
 }
+use authz::{FieldAccessDecision as Decision, FieldAuthzPolicy as Policy};
 let member = authz::verify("tok_member_9").unwrap();
 let admin = authz::verify("tok_admin_live").unwrap();
-assert!(authz::can_read(&member, Some(authz::FieldAuthzPolicy::Public), 42));
-assert!(authz::can_read(&member, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 9));
-assert!(!authz::can_read(&member, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 42));
-assert!(!authz::can_read(&member, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
-assert!(authz::can_read(&admin, Some(authz::FieldAuthzPolicy::AdminOnly), 42));
-assert!(!authz::can_read(&admin, None, 42));
+assert_eq!(authz::can_read(&member, Some(Policy::Public), 42), Decision::Allow);
+assert_eq!(authz::can_read(&member, Some(Policy::OwnerOrAdmin), 9), Decision::Allow);
+assert_eq!(authz::can_read(&member, Some(Policy::OwnerOrAdmin), 42), Decision::Deny);
+assert_eq!(authz::can_read(&member, Some(Policy::AdminOnly), 9), Decision::Deny);
+assert_eq!(authz::can_read(&admin, Some(Policy::AdminOnly), 42), Decision::Allow);
+assert_eq!(authz::can_read(&admin, None, 42), Decision::Deny);
 ```
-
-لأن حقول `ActorContext` خاصة داخل `mod authz`، يستحيل على أي محلّل حقل بناء هوية غير موثّقة، بينما يُغلق `None => false` أي حقل نُسي تعيين سياسته.
+لأن حقول `ActorContext` خاصة داخل `mod authz`، يستحيل على أي محلّل حقل بناء هوية غير موثّقة، بينما يُغلق `None => FieldAccessDecision::Deny` أي حقل نُسي تعيين سياسته بقرار نوعي صريح.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 
 بفضل إغلاق حقول `ActorContext` داخل `mod authz`، يرفض المترجم أي محاولة خارجية لصكّ هوية مشرف مباشرةً:
-
 ```rust
 mod authz {
     #[derive(Clone, Copy)]
@@ -471,15 +482,12 @@ mod authz {
 let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 // E0451: field `id` is private
 ```
-
 ### كبح قنبلة الترقيم المتداخل بالتكلفة الضربية
 
 استعلام بعمق 2 فقط مثل `users(first: 10000) { posts(first: 10000) }` يمرّ من فحص العمق لكنه يطلب `100,000,000` صف! نراكم التكلفة **ضربيًا** بـ `saturating_mul` و`saturating_add` حتى لا يلتف `u64`:
-
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum GraphqlCostError { CostLimitExceeded }
-
 fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, GraphqlCostError> {
     let mut total_nodes = 0u64;
     let mut multiplier = 1u64;
@@ -492,14 +500,12 @@ fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, Gra
     }
     Ok(total_nodes)
 }
-
 assert_eq!(graphql_multiplicative_cost(&[20, 10], 10_000), Ok(220));
 assert_eq!(
     graphql_multiplicative_cost(&[10_000, 10_000], 10_000),
     Err(GraphqlCostError::CostLimitExceeded)
 );
 ```
-
 بفضل `saturating_mul` و`saturating_add` يُكتشف تضخّم الصفوف الضربي (`10,000 × 10,000`) فورًا قبل إرسال الاستعلام إلى قاعدة البيانات ودون خطر التفاف `u64`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -515,7 +521,6 @@ assert_eq!(
 ## توقّع النتيجة
 
 ما نتيجة فحص الروابط التالية عبر `is_safe_layer` (التي ترفض `\` و`//` وأحرف التحكم كالجدولة `\t` والمسافات الخفية)؟
-
 ```rust
 fn is_safe_layer(path: &str) -> bool {
     let bad_second = |ch: char| ch == '/' || ch == '\\' || ch.is_control() || ch.is_whitespace();
@@ -524,12 +529,10 @@ fn is_safe_layer(path: &str) -> bool {
         && !path.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
         && !path.chars().nth(1).is_some_and(bad_second)
 }
-
 for path in ["/dashboard", "//evil.com", "/\tevil.com", "/\\evil.com"] {
     println!("{path:?} => {}", is_safe_layer(path));
 }
 ```
-
 <details><summary>تحقق من توقعك</summary>
 
 يقبل `"/dashboard"` فقط (`true`) ويرفض `//evil.com` و`/\tevil.com` و`/\evil.com` (`false`)؛ وتجد دالة `safe_relative_redirect` التكرارية الكاملة ذات الجولات الأربع في الملحق.
@@ -557,7 +560,6 @@ fn check_graphql_limits(
     }
     Ok(())
 }
-
 assert_eq!(check_graphql_limits(3, 5, 3, 10), Ok(()));
 assert_eq!(check_graphql_limits(31, 1, 3, 10), Err(GraphqlLimitError::DepthExceeded));
 assert_eq!(check_graphql_limits(2, 11, 3, 10), Err(GraphqlLimitError::AliasesExceeded));

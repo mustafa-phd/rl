@@ -93,6 +93,8 @@ mod protocol_and_media_parity;
 mod redteam_l65_parity;
 #[path = "lesson_snippets/redteam_l65c_to_l67_parity.rs"]
 mod redteam_l65c_to_l67_parity;
+#[path = "lesson_snippets/section0_axum_handlers.rs"]
+mod section0_axum_handlers;
 #[path = "lesson_snippets/seven_bypass_guards.rs"]
 mod seven_bypass_guards;
 #[path = "lesson_snippets/snippet_compile_guards.rs"]

@@ -74,14 +74,14 @@ async fn rotate_signing_key(
     match headers.get("x-session").and_then(|value| value.to_str().ok()) {
         Some("stepup-9f2a") => {
             let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
-            *version += 1;
-            Ok(format!("rotated signing key to v{}", *version))
+            let next_version = version.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            *version = next_version;
+            Ok(format!("rotated signing key to v{next_version}"))
         }
         Some("primary-4c1b") => Err(StatusCode::FORBIDDEN),
         _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new()
