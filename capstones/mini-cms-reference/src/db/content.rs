@@ -16,12 +16,11 @@ impl CmsStore {
     pub async fn create_draft(
         &self,
         kind: ContentKind,
-        slug: &str,
+        slug: Slug,
         author_id: &str,
         title: &str,
         body_md: &str,
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
-        let validated_slug = Slug::try_new(slug)?;
         if title.trim().is_empty() {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "title must not be empty",
@@ -46,7 +45,7 @@ impl CmsStore {
                 params![
                     content_id.as_str(),
                     kind.as_str(),
-                    validated_slug.as_str(),
+                    slug.as_str(),
                     author_id,
                     now,
                     now
@@ -82,7 +81,7 @@ impl CmsStore {
         let content = ContentRecord {
             id: content_id.clone(),
             kind,
-            slug: validated_slug,
+            slug,
             author_id: author_id.to_string(),
             status: ContentStatus::Draft,
             published_revision_id: None,
@@ -345,9 +344,8 @@ impl CmsStore {
     pub async fn rename_slug(
         &self,
         content_id: &str,
-        new_slug: &str,
+        new_slug: Slug,
     ) -> Result<ContentRecord, CmsError> {
-        let validated_new_slug = Slug::try_new(new_slug)?;
         let conn = self.lock_writer().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -370,7 +368,7 @@ impl CmsStore {
         };
         drop(rows);
 
-        if content.slug == validated_new_slug {
+        if content.slug == new_slug {
             tx.commit().await?;
             return Ok(content);
         }
@@ -388,7 +386,7 @@ impl CmsStore {
         if let Err(err) = tx
             .execute(
                 "UPDATE contents SET slug = ?1, version = ?2, updated_at = ?3 WHERE id = ?4",
-                params![validated_new_slug.as_str(), new_version, now, content_id],
+                params![new_slug.as_str(), new_version, now, content_id],
             )
             .await
         {
@@ -398,7 +396,7 @@ impl CmsStore {
 
         tx.execute(
             "DELETE FROM slug_redirects WHERE old_slug = ?1",
-            params![validated_new_slug.as_str()],
+            params![new_slug.as_str()],
         )
         .await?;
 
@@ -411,7 +409,7 @@ impl CmsStore {
 
         tx.commit().await?;
 
-        content.slug = validated_new_slug;
+        content.slug = new_slug;
         content.version = new_version;
         content.updated_at = now;
         Ok(content)

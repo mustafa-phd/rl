@@ -32,7 +32,7 @@ async fn on_disk_wal_store_persists_migrations_and_serves_concurrent_reads() {
         let (content, _rev) = store
             .create_draft(
                 ContentKind::Post,
-                "persistent-post",
+                Slug::try_new("persistent-post").unwrap(),
                 "author-1",
                 "Persistent Title",
                 "Body",
@@ -85,7 +85,7 @@ async fn wal_reader_pool_handles_parallel_reads_and_writes_without_stalling() {
     let (post, _) = store
         .create_draft(
             ContentKind::Post,
-            "wal-concurrent-post",
+            Slug::try_new("wal-concurrent-post").unwrap(),
             "author-1",
             "WAL Concurrency",
             "Initial body",
@@ -108,7 +108,13 @@ async fn wal_reader_pool_handles_parallel_reads_and_writes_without_stalling() {
             if idx % 4 == 0 {
                 let slug = format!("wal-writer-post-{idx}");
                 let (draft, _) = store
-                    .create_draft(ContentKind::Post, &slug, "author-1", "Writer", "Body")
+                    .create_draft(
+                        ContentKind::Post,
+                        Slug::try_new(&slug).unwrap(),
+                        "author-1",
+                        "Writer",
+                        "Body",
+                    )
                     .await
                     .unwrap();
                 assert_eq!(draft.slug(), slug);
@@ -143,7 +149,7 @@ async fn append_only_revisions_optimistic_locking_and_rollback() {
     let (draft, rev1) = store
         .create_draft(
             ContentKind::Post,
-            "rust-2024-cms",
+            Slug::try_new("rust-2024-cms").unwrap(),
             "author-1",
             "First Draft",
             "# Hello",
@@ -222,7 +228,7 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
     let (draft, _) = store
         .create_draft(
             ContentKind::Page,
-            "old-guide",
+            Slug::try_new("old-guide").unwrap(),
             "author-1",
             "Guide",
             "Content",
@@ -234,7 +240,10 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
         .await
         .unwrap();
 
-    let renamed = store.rename_slug(draft.id(), "new-guide").await.unwrap();
+    let renamed = store
+        .rename_slug(draft.id(), Slug::try_new("new-guide").unwrap())
+        .await
+        .unwrap();
     assert_eq!(renamed.slug(), "new-guide");
 
     assert_eq!(

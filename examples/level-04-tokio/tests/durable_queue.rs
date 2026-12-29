@@ -2,9 +2,9 @@
 //! اختبارات التكامل العامة لطابور المهام الدائم (`DurableJobStore`) ومجمّع العمّال المحدود.
 
 use level_04_tokio::durable_queue::{
-    CompactionPolicy, DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobError,
-    JobId, JobStatus, LeaseToken, LeasedJob, NonZeroDuration, PoolTermination, StoreError,
-    WorkerPoolConfig, WorkerPoolConfigError, WorkerRunReport, full_jitter_backoff,
+    CompactionPolicy, DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobDelivery,
+    JobError, JobId, JobStatus, LeaseToken, LeasedJob, NonZeroDuration, PoolTermination,
+    StoreError, WorkerPoolConfig, WorkerPoolConfigError, WorkerRunReport, full_jitter_backoff,
     run_bounded_worker_pool,
 };
 use std::ffi::OsString;
@@ -98,7 +98,7 @@ fn spawn_test_worker<H, Fut>(
     handler: H,
 ) -> tokio::task::JoinHandle<WorkerRunReport>
 where
-    H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
+    H: Fn(JobDelivery, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), JobError>> + Send + 'static,
 {
     tokio::spawn(run_bounded_worker_pool(
@@ -162,13 +162,15 @@ async fn assert_none_claimable(
     );
 }
 
-async fn ack_ok(store: &DurableJobStore, lease: &LeasedJob) {
-    assert!(
-        store
-            .ack_completed(lease.id, lease.lease_token)
-            .await
-            .unwrap()
-    );
+fn active_lease_token(store: &DurableJobStore, job_id: JobId) -> LeaseToken {
+    match store.get_job(job_id).expect("job must exist").status {
+        JobStatus::Leased { lease_token, .. } => lease_token,
+        other => panic!("expected Leased status for {job_id}, got {other:?}"),
+    }
+}
+
+async fn ack_ok(store: &DurableJobStore, lease: LeasedJob) {
+    assert!(store.ack_completed(lease).await.unwrap());
 }
 
 async fn enqueue_claim_ack(
@@ -177,12 +179,13 @@ async fn enqueue_claim_ack(
     payload: &str,
     attempts: NonZeroU32,
     now: Instant,
-) -> (JobId, LeasedJob) {
+) -> (JobId, LeaseToken) {
     let id = enqueue_fresh(store, key, payload, attempts, now).await;
     let lease = claim_some(store, "w", s(30), now).await;
-    assert_eq!(lease.id, id);
-    ack_ok(store, &lease).await;
-    (id, lease)
+    assert_eq!(lease.id(), id);
+    let token = active_lease_token(store, id);
+    ack_ok(store, lease).await;
+    (id, token)
 }
 
 fn assert_status(store: &DurableJobStore, job_id: JobId, expected: JobStatus) {
@@ -225,7 +228,13 @@ fn assert_fenced_reclaimed(
             ..WorkerRunReport::default()
         }
     );
-    assert_leased_by(store, job_id, "node-reclaimer", reclaimed.lease_token);
+    assert_eq!(reclaimed.id(), job_id);
+    assert_leased_by(
+        store,
+        job_id,
+        "node-reclaimer",
+        active_lease_token(store, job_id),
+    );
 }
 
 async fn run_stale_lease_fence_case(
@@ -279,7 +288,7 @@ async fn run_stale_lease_fence_case(
 
     started.notified().await;
     let reclaimed = reclaim_for_test(&store, Duration::from_secs(200), reclaim_msg).await;
-    assert_eq!(reclaimed.id, jid(1));
+    assert_eq!(reclaimed.id(), jid(1));
 
     if !wait_for_cancel {
         proceed.notify_one();
@@ -337,8 +346,8 @@ async fn run_stopped_heartbeat_reclaim_case<H, Fut>(
         .await
         .unwrap()
         .expect(reclaim_msg);
-    assert_eq!(reclaimed.id, jid(1));
-    assert_eq!(reclaimed.attempt, 2);
+    assert_eq!(reclaimed.id(), jid(1));
+    assert_eq!(reclaimed.attempt(), 2);
 }
 
 #[cfg(unix)]

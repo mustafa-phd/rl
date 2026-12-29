@@ -6,7 +6,7 @@ use level_04_tokio::async_internals::read_frame_cancel_safe;
 use level_04_tokio::bft_dst::{BftCluster, BlockId, Proposal, ReplicaId, View};
 use level_04_tokio::blocking_isolation::{BlockingError, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobId, LeaseToken,
+    DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome,
 };
 use level_04_tokio::raft_dst::{
     FaultConfig, Network, NodeId, RaftNode, Role, Rpc, SimClock, SimCluster, SimRng, TickClock,
@@ -177,73 +177,96 @@ async fn assert_durable_store_noop_and_stale_lease_zero_allocs(
     else {
         panic!("expected fresh enqueue");
     };
+    let many_attempts = const { NonZeroU32::new(10).unwrap() };
     let EnqueueOutcome::Enqueued(leased_id) = store
-        .enqueue("order:leased", "payload-2", attempts, t0)
+        .enqueue("order:leased", "payload-2", many_attempts, t0)
         .await
         .expect("enqueue ready job")
     else {
         panic!("expected fresh enqueue");
     };
-    let leased = store
-        .claim_next("worker-1", Duration::from_secs(60), t0)
+    let stale_1 = store
+        .claim_next("worker-1", Duration::from_secs(1), t0)
         .await
-        .expect("claim job")
-        .expect("leased job");
-    assert_eq!(leased.id, leased_id);
-
-    let stale_token = LeaseToken::new(leased.lease_token.get() + 99).unwrap();
-    let missing_id = JobId::new(99_999).unwrap();
+        .expect("claim job 1")
+        .expect("stale lease 1");
+    assert_eq!(stale_1.id(), leased_id);
+    let stale_2 = store
+        .claim_next(
+            "worker-2",
+            Duration::from_secs(1),
+            t0 + Duration::from_secs(2),
+        )
+        .await
+        .expect("claim job 2")
+        .expect("stale lease 2");
+    let stale_3 = store
+        .claim_next(
+            "worker-3",
+            Duration::from_secs(1),
+            t0 + Duration::from_secs(4),
+        )
+        .await
+        .expect("claim job 3")
+        .expect("stale lease 3");
+    let stale_4 = store
+        .claim_next(
+            "worker-4",
+            Duration::from_secs(1),
+            t0 + Duration::from_secs(6),
+        )
+        .await
+        .expect("claim job 4")
+        .expect("stale lease 4");
+    let _active_lease = store
+        .claim_next(
+            "worker-5",
+            Duration::from_secs(60),
+            t0 + Duration::from_secs(8),
+        )
+        .await
+        .expect("claim active job")
+        .expect("active lease");
+    let t_active = t0 + Duration::from_secs(9);
 
     // 2) سحب خامل (لا مهام جاهزة ولا عقود منتهية): يجب أن يكون AllocDelta::ZERO
     let idle_res = poll_zero_allocs(
         label,
-        store.claim_next(
-            "worker-idle",
-            Duration::from_secs(10),
-            t0 + Duration::from_secs(1),
-        ),
+        store.claim_next("worker-idle", Duration::from_secs(10), t_active),
     );
     assert_eq!(idle_res, Poll::Ready(Ok(None)));
 
     // 3) إدراج مكرّر بنفس مفتاح عدم التكرار: يجب أن يكون AllocDelta::ZERO
     let dup_res = poll_zero_allocs(
         label,
-        store.enqueue("order:dup-key", "ignored-payload", attempts, t0),
+        store.enqueue("order:dup-key", "ignored-payload", attempts, t_active),
     );
     assert_eq!(dup_res, Poll::Ready(Ok(EnqueueOutcome::Duplicate(dup_id))));
 
     // 4) انتقالات عقود قديمة/غير مطابقة (renew, ack, fail_or_dlq, dead_letter, release): AllocDelta::ZERO
     let renew_res = poll_zero_allocs(
         "stale renew_lease",
-        store.renew_lease(leased_id, stale_token, Duration::from_secs(10), t0),
+        store.renew_lease(&stale_1, Duration::from_secs(10), t_active),
     );
     assert_eq!(renew_res, Poll::Ready(Ok(false)));
 
-    let ack_res = poll_zero_allocs(
-        "stale ack_completed",
-        store.ack_completed(missing_id, stale_token),
-    );
+    let ack_res = poll_zero_allocs("stale ack_completed", store.ack_completed(stale_1));
     assert_eq!(ack_res, Poll::Ready(Ok(false)));
 
     let fail_res = poll_zero_allocs(
         "stale fail_or_dlq",
         store.fail_or_dlq(
-            leased_id,
-            stale_token,
+            stale_2,
             "stale error must not allocate",
             Duration::from_secs(5),
-            t0,
+            t_active,
         ),
     );
     assert_eq!(fail_res, Poll::Ready(Ok(FailOutcome::StaleLeaseIgnored)));
 
     let dlq_res = poll_zero_allocs(
         "stale dead_letter",
-        store.dead_letter(
-            leased_id,
-            stale_token,
-            "stale permanent error must not allocate",
-        ),
+        store.dead_letter(stale_3, "stale permanent error must not allocate"),
     );
     assert_eq!(
         dlq_res,
@@ -252,7 +275,7 @@ async fn assert_durable_store_noop_and_stale_lease_zero_allocs(
 
     let rel_res = poll_zero_allocs(
         "stale release_lease",
-        store.release_lease(leased_id, stale_token, t0),
+        store.release_lease(stale_4, t_active),
     );
     assert_eq!(rel_res, Poll::Ready(Ok(false)));
 }
@@ -277,10 +300,10 @@ async fn assert_durable_store_memory_hot_path_zero_allocs(attempts: NonZeroU32) 
         .await
         .expect("claim warm_done")
         .expect("warm_done leased");
-    assert_eq!(warm_leased.id, warm_done);
+    assert_eq!(warm_leased.id(), warm_done);
     assert!(
         hot_store
-            .ack_completed(warm_leased.id, warm_leased.lease_token)
+            .ack_completed(warm_leased)
             .await
             .expect("ack warm_done")
     );
@@ -321,13 +344,12 @@ async fn assert_durable_store_memory_hot_path_zero_allocs(attempts: NonZeroU32) 
         Poll::Ready(Ok(Some(job))) => job,
         other => panic!("expected claimed target job, got {other:?}"),
     };
-    assert_eq!(leased.id, target_id);
+    assert_eq!(leased.id(), target_id);
 
     let renew_ok_res = poll_zero_allocs(
         "hot-path renew_lease",
         hot_store.renew_lease(
-            leased.id,
-            leased.lease_token,
+            &leased,
             Duration::from_secs(10),
             t_hot + Duration::from_secs(1),
         ),
@@ -346,12 +368,9 @@ async fn assert_durable_store_memory_hot_path_zero_allocs(attempts: NonZeroU32) 
         Poll::Ready(Ok(Some(job))) => job,
         other => panic!("expected reclaimed target job, got {other:?}"),
     };
-    assert_eq!(reclaimed.id, target_id);
+    assert_eq!(reclaimed.id(), target_id);
 
-    let ack_ok_res = poll_zero_allocs(
-        "hot-path ack_completed",
-        hot_store.ack_completed(reclaimed.id, reclaimed.lease_token),
-    );
+    let ack_ok_res = poll_zero_allocs("hot-path ack_completed", hot_store.ack_completed(reclaimed));
     assert_eq!(ack_ok_res, Poll::Ready(Ok(true)));
 }
 

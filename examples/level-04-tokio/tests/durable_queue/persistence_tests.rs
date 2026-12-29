@@ -29,23 +29,21 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
             enqueue_fresh(&store, "order:4:queued", "waiting-job", ATTEMPTS_2, now).await;
 
         let c1 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
-        assert_eq!(c1.id, completed_id);
-        assert!(store.ack_completed(c1.id, c1.lease_token).await.unwrap());
+        assert_eq!(c1.id(), completed_id);
+        assert!(store.ack_completed(c1).await.unwrap());
 
         let c2 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
-        assert_eq!(c2.id, dlq_id);
+        assert_eq!(c2.id(), dlq_id);
         assert_eq!(
-            store
-                .dead_letter(c2.id, c2.lease_token, "schema error")
-                .await
-                .unwrap(),
+            store.dead_letter(c2, "schema error").await.unwrap(),
             DeadLetterOutcome::MovedToDlq
         );
 
         let c3 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
-        assert_eq!(c3.id, leased_id);
+        assert_eq!(c3.id(), leased_id);
+        let c3_token = active_lease_token(&store, leased_id);
         store.sync_to_disk().await.expect("explicit sync_to_disk");
-        (completed_id, dlq_id, queued_id, leased_id, c3.lease_token)
+        (completed_id, dlq_id, queued_id, leased_id, c3_token)
     };
 
     assert_eq!(dir.list_entries().await, vec!["jobs.snapshot".to_string()]);
@@ -87,8 +85,8 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
         Instant::now(),
     )
     .await;
-    assert_eq!(claimed.id, queued_id);
-    assert!(claimed.lease_token > leased_token);
+    assert_eq!(claimed.id(), queued_id);
+    assert!(active_lease_token(&reopened, queued_id) > leased_token);
 }
 
 #[tokio::test]

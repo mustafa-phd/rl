@@ -110,6 +110,16 @@ impl PartialEq<&str> for Slug {
     }
 }
 
+impl<'de> Deserialize<'de> for Slug {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Validates a URL slug (lowercase ASCII letters, digits, single hyphens; non-empty; `<= 120` chars).
 pub fn validate_slug_str(slug: &str) -> Result<(), CmsError> {
     let _ = slug;

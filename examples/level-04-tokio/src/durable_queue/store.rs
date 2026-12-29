@@ -288,14 +288,16 @@ impl DurableJobStore {
         }
     }
 
-    /// تمديد إيجار مهمة جارية (`Heartbeat`) بشرط تطابق رمز التسييج `lease_token` بزمن `O(1)` في WAL.
+    /// تمديد إيجار مهمة جارية (`Heartbeat`) باستعارة مشتركة `&LeasedJob` بزمن `O(1)` في WAL
+    /// دون استهلاك ملكية العقد أو تمكين انتقال نهائي.
     pub async fn renew_lease(
         &self,
-        job_id: JobId,
-        lease_token: LeaseToken,
+        job: &LeasedJob,
         lease_duration: Duration,
         now: Instant,
     ) -> Result<bool, StoreError> {
+        let job_id = job.id();
+        let lease_token = job.lease_token();
         let new_locked_until = now + lease_duration;
         Ok(self
             .transition_leased(job_id, lease_token, now, |_job, now_ms| {
@@ -314,12 +316,11 @@ impl DurableJobStore {
             .is_some())
     }
 
-    /// تأكيد اكتمال المهمة بعد حفظ الأثر الجانبي (`ACK after commit`) مع تسييج `lease_token`.
+    /// تأكيد اكتمال المهمة بعد حفظ الأثر الجانبي (`ACK after commit`) مع استهلاك مقبض [`LeasedJob`] بالقيمة.
     ///
-    /// يرفض المترجم تبديل المعاملَين `(lease_token, job_id)` عند وقت الترجمة بفضل نوعَي
-    /// [`JobId`] و[`LeaseToken`]:
+    /// يرفض المترجم (`E0382`) تنفيذ انتقالَين نهائيَين على نفس عقد الإيجار لأن [`LeasedJob`] غير قابل للاستنساخ:
     ///
-    /// ```compile_fail,E0308
+    /// ```compile_fail,E0382
     /// # async fn demo() {
     /// use level_04_tokio::durable_queue::DurableJobStore;
     /// use std::num::NonZeroU32;
@@ -330,14 +331,14 @@ impl DurableJobStore {
     /// let now = Instant::now();
     /// store.enqueue("k", "p", const { NonZeroU32::new(1).unwrap() }, now).await.unwrap();
     /// let leased = store.claim_next("w", Duration::from_secs(5), now).await.unwrap().unwrap();
-    /// let _ = store.ack_completed(leased.lease_token, leased.id).await;
+    /// let _ = store.ack_completed(leased).await;
+    /// // ❌ خطأ ترجمة E0382: استُهلك `leased` بالفعل ولا يمكن فشله أو إعادة جدولته بعد التأكيد
+    /// let _ = store.fail_or_dlq(leased, "duplicate terminal", Duration::from_secs(1), now).await;
     /// # }
     /// ```
-    pub async fn ack_completed(
-        &self,
-        job_id: JobId,
-        lease_token: LeaseToken,
-    ) -> Result<bool, StoreError> {
+    pub async fn ack_completed(&self, job: LeasedJob) -> Result<bool, StoreError> {
+        let job_id = job.id();
+        let lease_token = job.lease_token();
         Ok(self
             .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
                 (
@@ -353,18 +354,19 @@ impl DurableJobStore {
             .is_some())
     }
 
-    /// تسجيل فشل محاولة: إعادة الجدولة بتراجع أُسّي أو النقل إلى DLQ عند بلوغ `max_attempts`.
+    /// تسجيل فشل محاولة باستهلاك [`LeasedJob`] بالقيمة: إعادة الجدولة بتراجع أُسّي أو النقل إلى DLQ عند بلوغ `max_attempts`.
     pub async fn fail_or_dlq(
         &self,
-        job_id: JobId,
-        lease_token: LeaseToken,
+        job: LeasedJob,
         error_msg: impl Into<Arc<str>>,
         backoff_delay: Duration,
         now: Instant,
     ) -> Result<FailOutcome, StoreError> {
+        let job_id = job.id();
+        let lease_token = job.lease_token();
         let outcome = self
-            .transition_leased(job_id, lease_token, now, |job, now_ms| {
-                if job.attempts >= job.max_attempts.get() {
+            .transition_leased(job_id, lease_token, now, |record, now_ms| {
+                if record.attempts >= record.max_attempts.get() {
                     (
                         FailOutcome::MovedToDlq,
                         WalEntry::DeadLetter {
@@ -398,14 +400,14 @@ impl DurableJobStore {
         }
     }
 
-    /// نقل فوري لمهمة إلى طابور الرسائل الميتة (`DLQ`) عند خطأ دائم دون استهلاك المحاولات المتبقية،
-    /// مع فرض تسييج `lease_token`.
+    /// نقل فوري لمهمة إلى طابور الرسائل الميتة (`DLQ`) عند خطأ دائم باستهلاك [`LeasedJob`] بالقيمة.
     pub async fn dead_letter(
         &self,
-        job_id: JobId,
-        lease_token: LeaseToken,
+        job: LeasedJob,
         error_msg: impl Into<Arc<str>>,
     ) -> Result<DeadLetterOutcome, StoreError> {
+        let job_id = job.id();
+        let lease_token = job.lease_token();
         let moved = self
             .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
                 (
@@ -428,13 +430,10 @@ impl DurableJobStore {
         }
     }
 
-    /// تحرير مبكر لعقد الإيجار عند الإيقاف الآمن (`Graceful Shutdown`) دون احتساب محاولة فاشلة جديدة.
-    pub async fn release_lease(
-        &self,
-        job_id: JobId,
-        lease_token: LeaseToken,
-        now: Instant,
-    ) -> Result<bool, StoreError> {
+    /// تحرير مبكر لعقد الإيجار عند الإيقاف الآمن (`Graceful Shutdown`) باستهلاك [`LeasedJob`] بالقيمة دون احتساب محاولة فاشلة جديدة.
+    pub async fn release_lease(&self, job: LeasedJob, now: Instant) -> Result<bool, StoreError> {
+        let job_id = job.id();
+        let lease_token = job.lease_token();
         let released = self
             .transition_leased(job_id, lease_token, now, |_job, now_ms| {
                 let run_at_ms = instant_to_epoch_ms(now, now, now_ms);

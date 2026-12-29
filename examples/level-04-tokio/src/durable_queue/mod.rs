@@ -33,8 +33,9 @@ mod unit_tests;
 pub use store::DurableJobStore;
 pub use types::{
     CompactionPolicy, CompactionPolicyError, DeadLetterOutcome, EnqueueOutcome, FailOutcome,
-    JobError, JobId, JobRecord, JobStatus, LeaseToken, LeasedJob, MAX_COMPACTION_WAL_BYTES,
-    MAX_COMPACTION_WAL_ENTRIES, MAX_RETAINED_TERMINAL_JOBS_LIMIT, NonZeroDuration, PoolTermination,
-    StoreError, WorkerPoolConfig, WorkerPoolConfigError, WorkerRunReport,
+    JobDelivery, JobError, JobId, JobRecord, JobStatus, LeaseToken, LeasedJob,
+    MAX_COMPACTION_WAL_BYTES, MAX_COMPACTION_WAL_ENTRIES, MAX_RETAINED_TERMINAL_JOBS_LIMIT,
+    NonZeroDuration, PoolTermination, StoreError, WorkerPoolConfig, WorkerPoolConfigError,
+    WorkerRunReport,
 };
 pub use worker::{full_jitter_backoff, run_bounded_worker_pool};

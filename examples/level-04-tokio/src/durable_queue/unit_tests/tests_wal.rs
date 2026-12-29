@@ -17,13 +17,8 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
             EnqueueOutcome::Enqueued(expected_id)
         );
         let claimed = claim_some(&store, "worker-hist", lease, t0).await;
-        assert_eq!(claimed.id, expected_id);
-        assert!(
-            store
-                .ack_completed(claimed.id, claimed.lease_token)
-                .await
-                .unwrap()
-        );
+        assert_eq!(claimed.id(), expected_id);
+        assert!(store.ack_completed(claimed).await.unwrap());
     }
 
     {
@@ -49,20 +44,15 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
     };
 
     let claimed = claim_some(&store, "worker-active", lease, t0).await;
-    assert_eq!(claimed.id, active_id);
-    assert!(Arc::ptr_eq(&claimed.idempotency_key, &active_key));
-    assert!(Arc::ptr_eq(&claimed.payload, &active_payload));
+    assert_eq!(claimed.id(), active_id);
+    assert_eq!(claimed.idempotency_key().as_ptr(), active_key.as_ptr());
+    assert_eq!(claimed.payload().as_ptr(), active_payload.as_ptr());
     {
         let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(inner.queued_index.is_empty());
         assert_eq!(inner.leased_index.len(), 1);
     }
-    assert!(
-        store
-            .ack_completed(claimed.id, claimed.lease_token)
-            .await
-            .unwrap()
-    );
+    assert!(store.ack_completed(claimed).await.unwrap());
     assert_eq!(store.next_wake_deadline(), None);
 }
 
@@ -103,7 +93,7 @@ async fn mint_job_id_and_mint_lease_token_return_overflow_errors_at_u64_max() {
 
     store.inner.lock().unwrap().next_lease_token = NonZeroU64::MIN;
     let claimed = claim_some(&store, "worker-recovery", Duration::from_secs(5), now).await;
-    assert_eq!(claimed.id, job_id);
+    assert_eq!(claimed.id(), job_id);
 }
 
 #[tokio::test]
@@ -113,7 +103,7 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
     let store = DurableJobStore::new();
     enqueue_fresh(&store, "snap:1", "payload-1", ATTEMPTS_3, now).await;
     let claimed = claim_some(&store, "worker-snap", Duration::from_secs(30), now).await;
-    assert_eq!(claimed.id, jid(1));
+    assert_eq!(claimed.id(), jid(1));
 
     let valid_bytes = {
         let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -145,7 +135,9 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
 
     tamper_and_resign(&|buf| buf[..8].copy_from_slice(b"DJOB0001"));
     tamper_and_resign(&|buf| buf[8..16].copy_from_slice(&1u64.to_le_bytes()));
-    tamper_and_resign(&|buf| buf[16..24].copy_from_slice(&claimed.lease_token.get().to_le_bytes()));
+    tamper_and_resign(&|buf| {
+        buf[16..24].copy_from_slice(&claimed.lease_token().get().to_le_bytes());
+    });
 }
 
 #[cfg(unix)]
@@ -169,25 +161,30 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
 
     enqueue_fresh(
         &store,
-        "rb:leased",
+        "rb:leased-1",
         "p1",
         const { NonZeroU32::new(1).unwrap() },
         t0,
     )
     .await;
-    enqueue_fresh(&store, "rb:queued", "p2", ATTEMPTS_3, t0).await;
-    let leased = claim_some(&store, "worker-1", lease_dur, t0).await;
-    assert_eq!(leased.id, jid(1));
+    enqueue_fresh(&store, "rb:leased-2", "p2", ATTEMPTS_3, t0).await;
+    enqueue_fresh(&store, "rb:leased-3", "p3", ATTEMPTS_3, t0).await;
+    enqueue_fresh(&store, "rb:leased-4", "p4", ATTEMPTS_3, t0).await;
+    let leased_ack = claim_some(&store, "worker-1", lease_dur, t0).await;
+    let leased_fail = claim_some(&store, "worker-1", lease_dur, t0).await;
+    let leased_dlq = claim_some(&store, "worker-1", lease_dur, t0).await;
+    let leased_rel = claim_some(&store, "worker-1", lease_dur, t0).await;
+    let queued_id = enqueue_fresh(&store, "rb:queued", "p5", ATTEMPTS_3, t0).await;
+    assert_eq!(leased_ack.id(), jid(1));
 
     let durable_before = snapshot_fingerprint(&store);
     dir.set_readonly(true).await;
 
-    let id = leased.id;
-    let tok = leased.lease_token;
+    let tok = leased_ack.lease_token();
     assert_persistence_err_unchanged(
         &store,
         &durable_before,
-        store.enqueue("rb:new", "p3", ATTEMPTS_2, t0).await,
+        store.enqueue("rb:new", "p6", ATTEMPTS_2, t0).await,
     );
     assert_persistence_err_unchanged(
         &store,
@@ -200,26 +197,30 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
         &store,
         &durable_before,
         store
-            .renew_lease(id, tok, lease_dur, t0 + Duration::from_secs(2))
+            .renew_lease(&leased_ack, lease_dur, t0 + Duration::from_secs(2))
             .await,
     );
-    assert_persistence_err_unchanged(&store, &durable_before, store.ack_completed(id, tok).await);
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
+        store.ack_completed(leased_ack).await,
+    );
     assert_persistence_err_unchanged(
         &store,
         &durable_before,
         store
-            .fail_or_dlq(id, tok, "err", Duration::from_secs(1), t0)
+            .fail_or_dlq(leased_fail, "err", Duration::from_secs(1), t0)
             .await,
     );
     assert_persistence_err_unchanged(
         &store,
         &durable_before,
-        store.dead_letter(id, tok, "permanent").await,
+        store.dead_letter(leased_dlq, "permanent").await,
     );
     assert_persistence_err_unchanged(
         &store,
         &durable_before,
-        store.release_lease(id, tok, t0).await,
+        store.release_lease(leased_rel, t0).await,
     );
 
     dir.set_readonly(false).await;
@@ -228,7 +229,10 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
         reopened.get_job(jid(1)).unwrap().status,
         JobStatus::Leased { lease_token, .. } if lease_token == tok
     ));
-    assert_eq!(reopened.get_job(jid(2)).unwrap().status, JobStatus::Queued);
+    assert_eq!(
+        reopened.get_job(queued_id).unwrap().status,
+        JobStatus::Queued
+    );
 }
 
 #[test]
@@ -357,8 +361,8 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
     let store = DurableJobStore::open_with_policy(&db_path, policy)
         .await
         .unwrap();
-    let (j1, _) = enqueue_claim_ack(&store, "pr:1", "p1", ATTEMPTS_2, now).await;
-    let (j2, _) = enqueue_claim_ack(&store, "pr:2", "p2", ATTEMPTS_2, now).await;
+    let j1 = enqueue_claim_ack(&store, "pr:1", "p1", ATTEMPTS_2, now).await;
+    let j2 = enqueue_claim_ack(&store, "pr:2", "p2", ATTEMPTS_2, now).await;
     let j3_active = enqueue_fresh(&store, "pr:3", "p3", ATTEMPTS_2, now).await;
 
     let (_, wal_bytes_before) = store.disk_commit_stats().await.unwrap();

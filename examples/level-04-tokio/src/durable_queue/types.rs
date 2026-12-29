@@ -244,13 +244,90 @@ pub struct JobRecord {
     pub run_at: Instant,
 }
 
-/// عقد إيجار مهمة مُسلَّمة لعامل واحد.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// عقد إيجار مهمة أفيني غير قابل للاستنساخ مُسلَّم لعامل واحد.
+///
+/// يفرض نظام الأنواع استهلاك هذا المقبض بالقيمة في انتقال نهائي واحد فقط
+/// (`ack_completed` أو `fail_or_dlq` أو `dead_letter` أو `release_lease`)،
+/// بينما يقتصر التمديد الدوري (`renew_lease`) على الاستعارة المشتركة `&LeasedJob`.
+#[derive(Debug, PartialEq, Eq)]
 pub struct LeasedJob {
+    id: JobId,
+    idempotency_key: Arc<str>,
+    payload: Arc<str>,
+    lease_token: LeaseToken,
+    attempt: u32,
+    max_attempts: NonZeroU32,
+}
+
+impl LeasedJob {
+    pub(super) fn new(
+        id: JobId,
+        idempotency_key: Arc<str>,
+        payload: Arc<str>,
+        lease_token: LeaseToken,
+        attempt: u32,
+        max_attempts: NonZeroU32,
+    ) -> Self {
+        Self {
+            id,
+            idempotency_key,
+            payload,
+            lease_token,
+            attempt,
+            max_attempts,
+        }
+    }
+
+    /// يعيد معرّف المهمة المستأجَرة.
+    pub const fn id(&self) -> JobId {
+        self.id
+    }
+
+    /// يستعير مفتاح عدم التكرار للمهمة.
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
+
+    /// يستعير حمولة المهمة.
+    pub fn payload(&self) -> &str {
+        &self.payload
+    }
+
+    /// يعيد رقم المحاولة الحالية (يبدأ من `1`).
+    pub const fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    /// يعيد الحد الأقصى لعدد المحاولات المسموح بها.
+    pub const fn max_attempts(&self) -> NonZeroU32 {
+        self.max_attempts
+    }
+
+    /// يعيد رمز التسييج الداخلي داخل الحزمة فقط لمنع التزوير أو الانتقالات المزدوجة خارج المخزن.
+    pub(crate) const fn lease_token(&self) -> LeaseToken {
+        self.lease_token
+    }
+
+    /// ينشئ عرضًا للقراءة فقط خاليًا من `lease_token` لتمرير بيانات المهمة إلى معالج العامل
+    /// مع بقاء ملكية [`LeasedJob`] الحصرية لدى حلقة العامل للتمديد والإنهاء.
+    pub fn delivery(&self) -> JobDelivery {
+        JobDelivery {
+            id: self.id,
+            idempotency_key: Arc::clone(&self.idempotency_key),
+            payload: Arc::clone(&self.payload),
+            attempt: self.attempt,
+            max_attempts: self.max_attempts,
+        }
+    }
+}
+
+/// بيانات توصيل المهمة للقراءة فقط المُمرَّرة إلى معالج مجمّع العمّال دون رمز التسييج (`LeaseToken`)،
+/// فلا يستطيع المعالج استدعاء انتقالات المخزن النهائية مباشرةً.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobDelivery {
     pub id: JobId,
     pub idempotency_key: Arc<str>,
     pub payload: Arc<str>,
-    pub lease_token: LeaseToken,
     pub attempt: u32,
     pub max_attempts: NonZeroU32,
 }

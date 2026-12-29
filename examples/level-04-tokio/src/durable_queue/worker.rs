@@ -2,8 +2,8 @@
 
 use super::store::DurableJobStore;
 use super::types::{
-    DeadLetterOutcome, FailOutcome, JobError, JobId, LeaseToken, LeasedJob, PoolTermination,
-    StoreError, WorkerPoolConfig, WorkerRunReport,
+    DeadLetterOutcome, FailOutcome, JobDelivery, JobError, LeasedJob, PoolTermination, StoreError,
+    WorkerPoolConfig, WorkerRunReport,
 };
 use std::future::Future;
 use std::sync::Arc;
@@ -76,7 +76,7 @@ pub async fn run_bounded_worker_pool<H, Fut>(
     handler: H,
 ) -> WorkerRunReport
 where
-    H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
+    H: Fn(JobDelivery, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), JobError>> + Send + 'static,
 {
     let semaphore = Arc::new(Semaphore::new(config.max_concurrency().get()));
@@ -184,16 +184,14 @@ async fn wait_for_wakeup_or_cancel<H>(
 
 async fn run_job_with_heartbeat<H, Fut>(ctx: Arc<PoolContext<H>>, job: LeasedJob) -> TaskOutcome
 where
-    H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
+    H: Fn(JobDelivery, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), JobError>> + Send + 'static,
 {
-    let job_id = job.id;
-    let lease_token = job.lease_token;
-    let attempt = job.attempt;
     let job_cancel = ctx.cancel.child_token();
 
-    // تمديد الإيجار المضمّن (Structured Inline Heartbeat) داخل نفس مهمة JoinSet دون مهام منفصلة
-    let handler_fut = (ctx.handler)(job, job_cancel.child_token());
+    // تمديد الإيجار المضمّن (Structured Inline Heartbeat) داخل نفس مهمة JoinSet دون مهام منفصلة،
+    // مع إبقاء ملكية `LeasedJob` الحصرية هنا وتمرير `JobDelivery` الخالي من رمز التسييج إلى المعالج
+    let handler_fut = (ctx.handler)(job.delivery(), job_cancel.child_token());
     tokio::pin!(handler_fut);
 
     let hb_interval = ctx.config.heartbeat_interval().get();
@@ -210,8 +208,7 @@ where
                 match ctx
                     .store
                     .renew_lease(
-                        job_id,
-                        lease_token,
+                        &job,
                         ctx.config.lease_duration().get(),
                         Instant::now(),
                     )
@@ -232,29 +229,18 @@ where
         }
     };
 
-    finalize_job_outcome(
-        &ctx,
-        job_id,
-        lease_token,
-        attempt,
-        result,
-        lease_lost,
-        heartbeat_store_error,
-    )
-    .await
+    finalize_job_outcome(&ctx, job, result, lease_lost, heartbeat_store_error).await
 }
 
 async fn finalize_job_outcome<H>(
     ctx: &PoolContext<H>,
-    job_id: JobId,
-    lease_token: LeaseToken,
-    attempt: u32,
+    job: LeasedJob,
     result: Result<(), JobError>,
     lease_lost: bool,
     heartbeat_store_error: Option<StoreError>,
 ) -> TaskOutcome {
     match result {
-        Ok(()) => match ctx.store.ack_completed(job_id, lease_token).await {
+        Ok(()) => match ctx.store.ack_completed(job).await {
             Ok(true) => TaskOutcome::Completed,
             Ok(false) => TaskOutcome::FencedStaleLease,
             Err(err) => TaskOutcome::StoreError(err),
@@ -268,11 +254,7 @@ async fn finalize_job_outcome<H>(
             }
             match job_err {
                 JobError::CancelledForShutdown if ctx.cancel.is_cancelled() => {
-                    match ctx
-                        .store
-                        .release_lease(job_id, lease_token, Instant::now())
-                        .await
-                    {
+                    match ctx.store.release_lease(job, Instant::now()).await {
                         Ok(true) => TaskOutcome::ReleasedOnShutdown,
                         Ok(false) => TaskOutcome::FencedStaleLease,
                         Err(err) => TaskOutcome::StoreError(err),
@@ -282,30 +264,18 @@ async fn finalize_job_outcome<H>(
                     handle_transient_failure(
                         &ctx.store,
                         &ctx.config,
-                        job_id,
-                        lease_token,
-                        attempt,
+                        job,
                         JobError::CancelledForShutdown.to_string(),
                     )
                     .await
                 }
-                JobError::Permanent(err) => {
-                    match ctx.store.dead_letter(job_id, lease_token, err).await {
-                        Ok(DeadLetterOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
-                        Ok(DeadLetterOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,
-                        Err(store_err) => TaskOutcome::StoreError(store_err),
-                    }
-                }
+                JobError::Permanent(err) => match ctx.store.dead_letter(job, err).await {
+                    Ok(DeadLetterOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
+                    Ok(DeadLetterOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,
+                    Err(store_err) => TaskOutcome::StoreError(store_err),
+                },
                 JobError::Transient(err) => {
-                    handle_transient_failure(
-                        &ctx.store,
-                        &ctx.config,
-                        job_id,
-                        lease_token,
-                        attempt,
-                        err,
-                    )
-                    .await
+                    handle_transient_failure(&ctx.store, &ctx.config, job, err).await
                 }
             }
         }
@@ -334,21 +304,18 @@ async fn drain_inflight_jobs(
 async fn handle_transient_failure(
     store: &DurableJobStore,
     config: &WorkerPoolConfig,
-    job_id: JobId,
-    lease_token: LeaseToken,
-    attempt: u32,
+    job: LeasedJob,
     err: String,
 ) -> TaskOutcome {
+    let job_id = job.id();
+    let attempt = job.attempt();
     let delay = full_jitter_backoff(
         config.base_backoff(),
         config.max_backoff(),
         attempt,
         job_id.get().wrapping_mul(31) ^ u64::from(attempt),
     );
-    match store
-        .fail_or_dlq(job_id, lease_token, err, delay, Instant::now())
-        .await
-    {
+    match store.fail_or_dlq(job, err, delay, Instant::now()).await {
         Ok(FailOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
         Ok(FailOutcome::Rescheduled) => TaskOutcome::Retried,
         Ok(FailOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,

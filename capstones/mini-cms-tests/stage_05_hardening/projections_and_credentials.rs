@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::header::{CONTENT_TYPE, COOKIE};
+use axum::http::{Method, Request, StatusCode};
 use mini_cms::auth::{Role, hash_password};
-use mini_cms::db::{CmsStore, ContentKind, PublicPostLookup};
+use mini_cms::db::{CmsStore, ContentKind, PublicPostLookup, Slug};
 use mini_cms::hooks::HookRegistry;
+use mini_cms::routes::{CreateContentRequest, RenameSlugRequest};
+use mini_cms::security::CSRF_HEADER_NAME;
 use mini_cms::{CmsAppState, build_router};
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -62,7 +65,7 @@ async fn narrow_public_read_projections_render_summaries_and_left_join_author() 
     let (known_draft, _) = store
         .create_draft(
             ContentKind::Post,
-            "known-author-post",
+            Slug::try_new("known-author-post").unwrap(),
             author.id(),
             "Known Author Title",
             "Body with **Markdown**",
@@ -78,7 +81,7 @@ async fn narrow_public_read_projections_render_summaries_and_left_join_author() 
     let (orphan_draft, _) = store
         .create_draft(
             ContentKind::Post,
-            "orphan-author-post",
+            Slug::try_new("orphan-author-post").unwrap(),
             "usr_deleted_author",
             "Orphan Author Title",
             "Orphan body",
@@ -94,7 +97,7 @@ async fn narrow_public_read_projections_render_summaries_and_left_join_author() 
     store
         .create_draft(
             ContentKind::Post,
-            "unpublished-draft",
+            Slug::try_new("unpublished-draft").unwrap(),
             author.id(),
             "Secret Draft",
             "Draft body",
@@ -184,4 +187,98 @@ async fn narrow_public_read_projections_render_summaries_and_left_join_author() 
     assert_eq!(orphan_resp.status(), StatusCode::OK);
     let orphan_html = read_body_string(orphan_resp.into_body()).await;
     assert!(orphan_html.contains("unknown"));
+}
+
+#[tokio::test]
+async fn json_boundary_rejects_invalid_slugs_with_400_bad_request() {
+    assert!(
+        serde_json::from_str::<CreateContentRequest>(
+            r#"{"kind":"post","slug":"INVALID_SLUG","title":"T","body_md":"B"}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<RenameSlugRequest>(r#"{"new_slug":"--bad--"}"#).is_err());
+
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let phc = hash_password(TEST_PW).unwrap();
+    let editor = store
+        .insert_user("ed_slug", &phc, Role::Editor.as_str())
+        .await
+        .unwrap();
+    let (draft, _) = store
+        .create_draft(
+            ContentKind::Post,
+            Slug::try_new("valid-slug").unwrap(),
+            editor.id(),
+            "Valid Title",
+            "Body",
+        )
+        .await
+        .unwrap();
+
+    let state = CmsAppState::try_new(store, dir.path(), HookRegistry::new()).unwrap();
+    let app = build_router(state);
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(
+                    r#"{{"username":"ed_slug","password":"{TEST_PW}"}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie = login_resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let login_body = read_body_string(login_resp.into_body()).await;
+    let login_json: serde_json::Value = serde_json::from_str(&login_body).unwrap();
+    let csrf = login_json["csrf_token"].as_str().unwrap();
+
+    let create_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/v1/contents")
+                .header(CONTENT_TYPE, "application/json")
+                .header(COOKIE, &cookie)
+                .header(CSRF_HEADER_NAME, csrf)
+                .body(Body::from(
+                    r#"{"kind":"post","slug":"INVALID_SLUG","title":"T","body_md":"B"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_bad.status(), StatusCode::BAD_REQUEST);
+
+    let rename_bad = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/admin/api/v1/contents/{}/rename-slug", draft.id()))
+                .header(CONTENT_TYPE, "application/json")
+                .header(COOKIE, &cookie)
+                .header(CSRF_HEADER_NAME, csrf)
+                .body(Body::from(r#"{"new_slug":"../escape"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rename_bad.status(), StatusCode::BAD_REQUEST);
 }

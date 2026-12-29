@@ -146,17 +146,12 @@ async fn enqueue_claim_ack(
     payload: &str,
     max_attempts: NonZeroU32,
     now: Instant,
-) -> (JobId, LeasedJob) {
+) -> JobId {
     let id = enqueue_fresh(store, key, payload, max_attempts, now).await;
     let lease = claim_some(store, "w", Duration::from_secs(30), now).await;
-    assert_eq!(lease.id, id);
-    assert!(
-        store
-            .ack_completed(lease.id, lease.lease_token)
-            .await
-            .unwrap()
-    );
-    (id, lease)
+    assert_eq!(lease.id(), id);
+    assert!(store.ack_completed(lease).await.unwrap());
+    id
 }
 
 #[cfg(unix)]

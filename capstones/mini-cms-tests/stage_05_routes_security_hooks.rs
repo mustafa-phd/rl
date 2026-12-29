@@ -18,7 +18,7 @@ use axum::http::header::{
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use mini_cms::auth::{Role, hash_password};
-use mini_cms::db::{CmsStore, ContentKind};
+use mini_cms::db::{CmsStore, ContentKind, Slug};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::{
     ContentHook, ForbiddenTermHook, HookError, HookRegistry, PublishHookContext,
@@ -463,7 +463,7 @@ async fn publish_idempotency_and_forbidden_term_hook() {
         .store
         .create_draft(
             ContentKind::Post,
-            "blocked-by-hook",
+            Slug::try_new("blocked-by-hook").unwrap(),
             "alice",
             "Draft",
             "Contains forbidden-secret-phrase",

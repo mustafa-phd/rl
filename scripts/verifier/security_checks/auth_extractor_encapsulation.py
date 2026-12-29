@@ -8,6 +8,7 @@ from verifier.snapshot import RUST_WORKSPACE_ROOTS
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     extract_brace_body,
+    extract_fn_decl_and_body_spans,
     lex_rust2024_via_audit,
     strip_cfg_test_via_audit,
     symbol_index_via_audit,
@@ -34,6 +35,46 @@ def is_unvalidated_pending_order_input(code: str) -> bool:
         and "pub struct PaidOrder(" in code
         and "pub struct ShippedOrder(" in code
     )
+
+
+_SLUG_DTO_STRUCT_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(CreateContentRequest|RenameSlugRequest)\b\s*\{"
+)
+_RAW_STRING_SLUG_FIELD_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(slug|new_slug)\s*:\s*(?:(?:std|alloc)::string::)?String\b"
+)
+
+
+def _verify_projection_and_slug_boundary_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `Role::Viewer` fallback arms in `CanEditPost` handlers and raw `String` slug DTOs."""
+    needs_edit_check = "CanEditPost" in code and "Role::Viewer" in code
+    needs_slug_check = "CreateContentRequest" in code or "RenameSlugRequest" in code
+    if not (needs_edit_check or needs_slug_check):
+        return
+    masked = lex_rust2024_via_audit(code).masked_code
+    if needs_edit_check:
+        for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(
+            masked, already_masked=True
+        ):
+            if "CanEditPost" in masked[decl_start:body_start] and "Role::Viewer" in masked[body_start:body_end]:
+                errors.append(
+                    f"{loc}: security-drift lint: handler `{fn_name}` extracts `CanEditPost` and must "
+                    "match `actor.projection()` (`EditScope`) instead of handling unreachable `Role::Viewer`"
+                )
+    if needs_slug_check:
+        for sm in _SLUG_DTO_STRUCT_RE.finditer(masked):
+            struct_name = sm.group(1)
+            body = extract_brace_body(masked, sm.end() - 1) or ""
+            for fm in _RAW_STRING_SLUG_FIELD_RE.finditer(body):
+                field_name = fm.group(1)
+                errors.append(
+                    f"{loc}: security-drift lint: `{struct_name}.{field_name}` must use validated "
+                    "`Slug` (deserialized at the HTTP JSON boundary) instead of raw `String`"
+                )
 
 
 def verify_auth_extractor_encapsulation_guardrails(
@@ -68,6 +109,7 @@ def verify_auth_extractor_encapsulation_guardrails(
                     f"{loc}: security-drift lint: public security struct `{st.name}` must not "
                     "expose `pub` fields; keep inner fields private to prevent external forgery"
                 )
+    _verify_projection_and_slug_boundary_guardrails(code, loc, errors)
 
 
 def verify_session_auth_security_drift_guardrails(

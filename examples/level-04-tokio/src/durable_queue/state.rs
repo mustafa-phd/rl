@@ -440,14 +440,14 @@ fn build_claim_entry(
         locked_until_ms,
         attempts: cand.next_attempt,
     };
-    let leased = LeasedJob {
-        id: cand.id,
-        idempotency_key: cand.idempotency_key,
-        payload: cand.payload,
+    let leased = LeasedJob::new(
+        cand.id,
+        cand.idempotency_key,
+        cand.payload,
         lease_token,
-        attempt: cand.next_attempt,
-        max_attempts: cand.max_attempts,
-    };
+        cand.next_attempt,
+        cand.max_attempts,
+    );
     (entry, leased)
 }
 
