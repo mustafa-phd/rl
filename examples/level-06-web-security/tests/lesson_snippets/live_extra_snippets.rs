@@ -152,13 +152,17 @@ mod reqwest {
     pub struct Url {
         scheme: String,
         host: String,
+        path: String,
         port: u16,
     }
 
     impl Url {
         pub fn parse(raw: &str) -> Result<Self, Box<dyn std::error::Error>> {
             let (scheme, rest) = raw.split_once("://").ok_or("missing scheme")?;
-            let authority = rest.split('/').next().unwrap_or("");
+            let (authority, path_rest) = match rest.split_once('/') {
+                Some((auth, p)) => (auth, format!("/{p}")),
+                None => (rest, "/".to_string()),
+            };
             if authority.contains('@') || authority.is_empty() {
                 return Err("bad authority".into());
             }
@@ -169,6 +173,7 @@ mod reqwest {
             Ok(Self {
                 scheme: scheme.to_string(),
                 host: host.to_string(),
+                path: path_rest,
                 port,
             })
         }
@@ -208,10 +213,12 @@ mod reqwest {
         resolved: Option<(String, SocketAddr)>,
         no_redirect: bool,
         url_host: String,
+        url_path: String,
     }
 
     pub struct Response {
-        body: String,
+        chunks: Vec<Vec<u8>>,
+        index: usize,
     }
 
     impl Client {
@@ -227,6 +234,7 @@ mod reqwest {
                 resolved: self.resolved.clone(),
                 no_redirect: self.no_redirect,
                 url_host: url.host,
+                url_path: url.path,
             }
         }
     }
@@ -259,15 +267,24 @@ mod reqwest {
             assert!(self.no_redirect, "redirect policy must be Policy::none()");
             let (host, addr) = self.resolved.expect("resolve() must pin host");
             assert_eq!(host, self.url_host);
-            Ok(Response {
-                body: format!("pinned:{host}->{addr}"),
-            })
+            let chunks = if self.url_path == "/oversized" {
+                vec![vec![b'x'; 40_000], vec![b'y'; 40_000]]
+            } else {
+                vec![format!("pinned:{host}->{addr}").into_bytes()]
+            };
+            Ok(Response { chunks, index: 0 })
         }
     }
 
     impl Response {
-        pub async fn text(self) -> Result<String, Box<dyn std::error::Error>> {
-            Ok(self.body)
+        pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+            if self.index < self.chunks.len() {
+                let next = self.chunks[self.index].clone();
+                self.index += 1;
+                Ok(Some(next))
+            } else {
+                Ok(None)
+            }
         }
     }
 }
@@ -290,19 +307,17 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 fn main() {
-    let allow_public = |ip: IpAddr| match ip {
-        IpAddr::V4(v4) => !v4.is_private() && !v4.is_loopback() && !v4.is_link_local(),
-        IpAddr::V6(v6) => !v6.is_loopback(),
-    };
     let public_pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
     let private_pin: SocketAddr = "127.0.0.1:443".parse().unwrap();
+    let imds_pin: SocketAddr = "169.254.169.254:443".parse().unwrap();
+    let cgnat_pin: SocketAddr = "100.64.0.1:443".parse().unwrap();
+    let mapped_v6_pin: SocketAddr = "[::ffff:169.254.169.254]:443".parse().unwrap();
     let wrong_port: SocketAddr = "93.184.216.34:8443".parse().unwrap();
 
     let ok = block_on(send_pinned_https_request(
         "api.example.com",
         "/v1/events",
         public_pin,
-        allow_public,
     ))
     .expect("valid pinned HTTPS request must succeed");
     assert_eq!(ok, "pinned:api.example.com->93.184.216.34:443");
@@ -311,35 +326,32 @@ fn main() {
         "api.example.com",
         "//evil.com/leak",
         public_pin,
-        allow_public,
     ))
     .is_err());
     assert!(block_on(send_pinned_https_request(
         "127.0.0.1",
         "/admin",
         public_pin,
-        allow_public,
     ))
     .is_err());
     assert!(block_on(send_pinned_https_request(
         "0x7f000001",
         "/admin",
         public_pin,
-        allow_public,
     ))
     .is_err());
+    for blocked_pin in [private_pin, imds_pin, cgnat_pin, mapped_v6_pin, wrong_port] {
+        assert!(block_on(send_pinned_https_request(
+            "api.example.com",
+            "/v1/events",
+            blocked_pin,
+        ))
+        .is_err());
+    }
     assert!(block_on(send_pinned_https_request(
         "api.example.com",
-        "/v1/events",
-        private_pin,
-        allow_public,
-    ))
-    .is_err());
-    assert!(block_on(send_pinned_https_request(
-        "api.example.com",
-        "/v1/events",
-        wrong_port,
-        allow_public,
+        "/oversized",
+        public_pin,
     ))
     .is_err());
 }

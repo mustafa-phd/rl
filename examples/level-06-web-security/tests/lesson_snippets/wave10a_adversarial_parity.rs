@@ -195,12 +195,30 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         let adm = authz::verify("tok_admin_live").unwrap();
         let mem = authz::verify("tok_member_9").unwrap();
         assert!(authz::verify("forged").is_none());
-        assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::Public), 8));
-        assert!(authz::can_read(&adm, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
-        assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
-        assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 9));
-        assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 8));
-        assert!(!authz::can_read(&adm, None, 1));
+        assert_eq!(
+            authz::can_read(&mem, Some(authz::FieldAuthzPolicy::Public), 8),
+            authz::FieldAccessDecision::Allow
+        );
+        assert_eq!(
+            authz::can_read(&adm, Some(authz::FieldAuthzPolicy::AdminOnly), 9),
+            authz::FieldAccessDecision::Allow
+        );
+        assert_eq!(
+            authz::can_read(&mem, Some(authz::FieldAuthzPolicy::AdminOnly), 9),
+            authz::FieldAccessDecision::Deny
+        );
+        assert_eq!(
+            authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 9),
+            authz::FieldAccessDecision::Allow
+        );
+        assert_eq!(
+            authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 8),
+            authz::FieldAccessDecision::Deny
+        );
+        assert_eq!(
+            authz::can_read(&adm, None, 1),
+            authz::FieldAccessDecision::Deny
+        );
         "#,
     );
     assert_l06_std_snippet_compile_fails(
@@ -265,13 +283,24 @@ fn assert_wave10a_resealed_l05_to_l05b() {
 
     // 5) Lesson 6.5b: Checkout enforces no-stacking/50% cap and u128 widening
     let l05b = read_l06_lesson("05b-cache-poisoning-and-race-conditions.md");
+    let b_subtotal = extract_l06_rust_block(&l05b, "fn compute_subtotal_cents(");
+    compile_and_run_l06_std_snippet(
+        "reseal_l05b_subtotal_nonzero_and_overflow",
+        &b_subtotal,
+        r#"
+        assert_eq!(
+            compute_subtotal_cents(u64::MAX, NonZeroU32::new(2).unwrap(), Currency::Usd, Currency::Usd),
+            Err(LineError::PriceOverflow)
+        );
+        "#,
+    );
     let b_checkout = extract_l06_rust_block(&l05b, "struct Checkout");
     assert!(b_checkout.contains("u128::from"));
     compile_and_run_l06_std_snippet(
         "reseal_l05b_checkout_cap_and_u128",
         &b_checkout,
         r#"
-        let mut big = Checkout::from_line(u64::MAX, NonZeroU32::new(1).unwrap(), Currency::Usd, Currency::Usd).unwrap();
+        let mut big = Checkout { subtotal_cents: u64::MAX, discount: None };
         assert!(big.apply_discount(AppliedDiscount::Percent(51)).is_err());
         assert!(big.apply_discount(AppliedDiscount::Percent(50)).is_ok());
         assert!(big.apply_discount(AppliedDiscount::Percent(10)).is_err());

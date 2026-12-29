@@ -68,7 +68,9 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 ### 2. الحزمة المرجعية للمقارنة بعد الحل (`examples`)
 
 - **بوابة دفاعات المستوى 6:** [`../examples/level-06-web-security/`](../examples/level-06-web-security/) (تغطي `auth`، `modern_auth`، `access`، [`policy.rs`](../examples/level-06-web-security/src/policy.rs)، `csrf`، `injection`، و`protocol`).
-- **حزم البدائيات المشتركة:** [`authority-primitives`](../examples/authority-primitives/)، [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`token-primitives`](../examples/token-primitives/) (بالإضافة إلى [`checksum-primitives`](../examples/checksum-primitives/) في اختبارات التطوير).
+- **حزم البدائيات المشتركة:**
+  - **التفويض والهوية والجلسات:** [`authority-primitives`](../examples/authority-primitives/)، [`session-primitives`](../examples/session-primitives/)، [`idempotency-primitives`](../examples/idempotency-primitives/)، و[`token-primitives`](../examples/token-primitives/).
+  - **الحراسة والأسرار والتخزين المؤقت:** [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`checksum-primitives`](../examples/checksum-primitives/) (لاختبارات التطوير).
 - **حزم الوسائط والتنقيح:** [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية المضمَّنة في الصور `EXIF` ومقاطع صور الويب ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات).
 
 ```bash

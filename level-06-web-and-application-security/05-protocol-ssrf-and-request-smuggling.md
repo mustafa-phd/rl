@@ -18,11 +18,9 @@
 ### الخادم المصاب (`Vulnerable Server`)
 
 يكتفي الخادم التالي بفحص أن ترويسة `X-Target-Ip` غير فارغة؛ فإذا مرّر المهاجم `169.254.169.254` يتّصل الخادم بالخدمة الداخلية ويعيد بيانات اعتماد السحابة في الاستجابة:
-
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
-
 async fn vulnerable_webhook_preview(headers: HeaderMap) -> Result<String, StatusCode> {
     let target_ip = headers.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
     if target_ip.is_empty() {
@@ -33,7 +31,6 @@ async fn vulnerable_webhook_preview(headers: HeaderMap) -> Result<String, Status
     }
     Ok(format!("fetched remote webhook target: http://{target_ip}/hook"))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/webhook-check", get(vulnerable_webhook_preview));
@@ -41,7 +38,6 @@ async fn main() -> std::io::Result<()> {
     axum::serve(listener, app).await
 }
 ```
-
 لأن المعالج لم يحلّل العنوان إلى نوع `IpAddr` ولم يرفض النطاقات الداخلية، ينجح الهجوم بمجرد إرسال `169.254.169.254`:
 
 ```bash
@@ -58,7 +54,6 @@ curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 
 ```rust
 use std::net::{IpAddr, Ipv4Addr};
-
 fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
     let reserved_range = matches!(
         ipv4.octets(),
@@ -77,7 +72,6 @@ fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
         || ipv4.is_multicast()
         || reserved_range)
 }
-
 fn is_public_ip(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(ipv4) => is_public_ipv4(ipv4),
@@ -95,7 +89,6 @@ fn is_public_ip(addr: IpAddr) -> bool {
         ),
     }
 }
-
 assert!(!is_public_ip("169.254.169.254".parse().unwrap()));
 assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
 assert!(!is_public_ip("::ffff:169.254.169.254".parse().unwrap()));
@@ -110,7 +103,6 @@ assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 use level_06_web_security::protocol::is_safe_ssrf_ip;
 use std::net::IpAddr;
-
 async fn safe_webhook_preview(headers: HeaderMap) -> Result<&'static str, StatusCode> {
     let parsed_ip = headers
         .get("x-target-ip")
@@ -121,7 +113,6 @@ async fn safe_webhook_preview(headers: HeaderMap) -> Result<&'static str, Status
     let _ = parsed_ip;
     Ok("public target allowed")
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/webhook-check", get(safe_webhook_preview));
@@ -136,7 +127,6 @@ async fn main() -> std::io::Result<()> {
 # 1) نفس هجوم SSRF ضد 169.254.169.254 يُرفَض الآن:
 curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 403 Forbidden
-
 # 2) عنوان عام صالح يمرّ بأمان:
 curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 200 OK
@@ -153,7 +143,6 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 ```rust
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-
 fn is_valid_host(host: &str) -> bool {
     if let Some(bracketed) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
         return bracketed.parse::<Ipv6Addr>().is_ok();
@@ -162,12 +151,10 @@ fn is_valid_host(host: &str) -> bool {
         && host.is_ascii()
         && !host.bytes().any(|b| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b))
 }
-
 struct PinnedPublicEndpoint {
     host: String,
     pinned_addr: SocketAddr,
 }
-
 impl PinnedPublicEndpoint {
     fn try_new(
         host: &str,
@@ -181,7 +168,6 @@ impl PinnedPublicEndpoint {
         }
     }
 }
-
 let socket_addr: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
 let endpoint = PinnedPublicEndpoint::try_new(
     "[2606:4700:4700::1111]",
@@ -217,38 +203,68 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 
 **التشبيه:** `.resolve` يشبه دفتر هاتف يربط «الاسم» برقم محدّد؛ أما إذا كتبت رقمًا مباشرًا في خانة الاسم فيتصل الجهاز بالرقم المكتوب متجاهلًا الدفتر.
 
-لإغلاق هذا الفخ، نتحقق أولًا أن الرابط `https` وأن المضيف اسم نطاق صريح (`Host::Domain`) غير رقمي ولا ست‌عشري (`0x...`) وأن المنفذ يطابق `pinned_addr.port()` وأن `pinned_addr.ip()` عام، ثم نثبّت العنوان ونعطّل إعادة التوجيه بـ `Policy::none()`:
+لإغلاق هذا الفخ، نتحقق أولًا أن الرابط `https` وأن المضيف اسم نطاق صريح (`Host::Domain`) غير رقمي ولا ست‌عشري (`0x...`) وأن المنفذ يطابق `pinned_addr.port()` وأن `pinned_addr.ip()` عام عبر فحص داخلي غير قابل للتجاوز، ثم نثبّت العنوان ونعطّل إعادة التوجيه بـ `Policy::none()` ونقرأ الاستجابة على دفعات بسقف صارم للحجم بدل `.text().await?` غير المحدود:
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
 use reqwest::{Client, Url, redirect::Policy};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use url::Host;
-
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
+    if matches!(
+        ipv4.octets(),
+        [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
+            | [192, 88, 99, _] | [198, 18 | 19, ..]
+    ) {
+        return false;
+    }
+    if ipv4.is_private() || ipv4.is_loopback() {
+        return false;
+    }
+    if ipv4.is_link_local() || ipv4.is_unspecified() {
+        return false;
+    }
+    !(ipv4.is_broadcast() || ipv4.is_documentation() || ipv4.is_multicast())
+}
+fn is_public_ip(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(ipv4) => is_public_ipv4(ipv4),
+        IpAddr::V6(ipv6) => {
+            if let Some(mapped) = ipv6.to_ipv4_mapped() {
+                return is_public_ipv4(mapped);
+            }
+            let [seg0, seg1, seg2, ..] = ipv6.segments();
+            if (seg0 & 0xe000) != 0x2000 || seg0 == 0x2002 {
+                return false;
+            }
+            if seg0 == 0x3fff && seg1 < 0x1000 {
+                return false;
+            }
+            let is_special_2001 = seg0 == 0x2001
+                && (matches!(seg1, 0 | 0x0db8 | 0x10..=0x2f) || (seg1, seg2) == (2, 0));
+            !is_special_2001
+        }
+    }
+}
 fn is_numeric_or_ip_host(host: &str) -> bool {
     let last_label = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
-    host.starts_with('[')
-        || host.contains(':')
-        || host.parse::<IpAddr>().is_ok()
-        || last_label.bytes().all(|byte| byte.is_ascii_digit())
+    if host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    last_label.bytes().all(|byte| byte.is_ascii_digit())
         || last_label.starts_with("0x")
         || last_label.starts_with("0X")
 }
-
 async fn send_pinned_https_request(
-    host: &str,
-    path: &str,
-    pinned_addr: SocketAddr,
-    is_allowed_ip: fn(IpAddr) -> bool,
+    host: &str, path: &str, pinned_addr: SocketAddr,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let path_is_safe = path.starts_with('/')
-        && !path.starts_with("//")
-        && !path.contains(['@', '\\']);
-    if !path_is_safe || is_numeric_or_ip_host(host) || !is_allowed_ip(pinned_addr.ip()) {
+    let path_is_safe =
+        path.starts_with('/') && !path.starts_with("//") && !path.contains(['@', '\\']);
+    if !path_is_safe || is_numeric_or_ip_host(host) || !is_public_ip(pinned_addr.ip()) {
         return Err("SSRF pin, path, or numeric IP host blocked".into());
     }
-
     let url = Url::parse(&format!("https://{host}{path}"))?;
     if url.scheme() != "https" || url.host_str() != Some(host) {
         return Err("URL scheme or host mismatch against pinned socket".into());
@@ -258,14 +274,21 @@ async fn send_pinned_https_request(
     {
         return Err("URL port or domain mismatch against pinned socket".into());
     }
-
     let client = Client::builder().resolve(host, pinned_addr).redirect(Policy::none()).build()?;
-    let response_text = client.get(url).timeout(Duration::from_secs(5)).send().await?.text().await?;
-    Ok(response_text)
+    let mut response = client.get(url).timeout(Duration::from_secs(5)).send().await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let next_len = body.len().checked_add(chunk.len()).ok_or("response size overflow")?;
+        if next_len > MAX_RESPONSE_BYTES {
+            return Err("upstream response exceeded size budget".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(body)?)
 }
 ```
 
-بتوحيد التحقق من المسار والرابط والمضيف والمنفذ في دالة واحدة، يستحيل أن ينزلق عنوان رقمي (`0x7f000001`) أو قفزة `302` لتجاوز التثبيت.
+بتوحيد التحقق الداخلي من عمومية العنوان والمسار والرابط والمنفذ مع قراءة الاستجابة ضمن سقف `MAX_RESPONSE_BYTES` في دالة واحدة، يستحيل أن ينزلق عنوان داخلي أو رقمي (`0x7f000001`) أو قفزة `302` أو استجابة ضخمة لاستنزاف الذاكرة.
 
 ---
 
@@ -279,7 +302,6 @@ async fn send_pinned_https_request(
   Attacker sends 1 HTTP/1.1 request with BOTH Content-Length & Transfer-Encoding:
     POST / HTTP/1.1 | Content-Length: 43 | Transfer-Encoding: chunked
     Body: 0\r\n\r\nDELETE /admin HTTP/1.1\r\nHost: internal\r\n\r\n
-
   Front-End Proxy (uses Content-Length: 43)       Back-End Server (uses TE: chunked)
   +---------------------------------------+       +----------------------------------------+
   | Forwards all 43 bytes on Keep-Alive   | ----> | Reads "0\r\n\r\n" -> Request 1 ends    |
@@ -305,7 +327,6 @@ enum H1FramingError {
     BadTransferEncoding,
     AmbiguousClTe,
 }
-
 fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), H1FramingError> {
     let is_tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let mut saw_content_length = false;
@@ -337,7 +358,6 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), H1FramingError> {
     }
     Ok(())
 }
-
 assert!(check_h1_framing(&[("Host", "app.example"), ("Content-Length", "12")]).is_ok());
 assert!(check_h1_framing(&[("Content-Length", "43"), ("Transfer-Encoding", "chunked")]).is_err());
 assert!(check_h1_framing(&[("Content-Length", "+5")]).is_err());
@@ -361,17 +381,14 @@ enum ChunkParseError {
     TruncatedSize, InvalidUtf8, InvalidHex, SizeOverflow,
     TrailingBytes, ExceedsMax, TruncatedPayload, MissingCrlf,
 }
-
 struct ChunkedBodyIter<'a> {
     remaining: &'a [u8],
     max_chunk_bytes: usize,
 }
-
 impl<'a> ChunkedBodyIter<'a> {
     fn new(raw_body: &'a [u8], max_chunk_bytes: usize) -> Self {
         Self { remaining: raw_body, max_chunk_bytes }
     }
-
     fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, ChunkParseError> {
         let crlf_pos = self.remaining.windows(2).position(|w| w == b"\r\n")
             .ok_or(ChunkParseError::TruncatedSize)?;
@@ -400,12 +417,10 @@ impl<'a> ChunkedBodyIter<'a> {
         Ok(Some(chunk_data))
     }
 }
-
 // 1) جسم chunked سليم:
 let mut valid = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", 1024);
 assert_eq!(valid.next_chunk(), Ok(Some(b"Rust".as_slice())));
 assert_eq!(valid.next_chunk(), Ok(None));
-
 // 2) رفض كل بادئة موقَّعة أو غير ست‌عشرية (+4، -4، مسافة، 0x4، فارغ):
 for malformed in [
     b"+4\r\nRust\r\n0\r\n\r\n".as_slice(),
@@ -416,7 +431,6 @@ for malformed in [
 ] {
     assert!(ChunkedBodyIter::new(malformed, 1024).next_chunk().is_err());
 }
-
 // 3) رفض طلب DELETE /admin المهرَّب في ذيل 0\r\n\r\n:
 let smuggled = b"0\r\n\r\nDELETE /admin HTTP/1.1\r\nHost: internal\r\n\r\n";
 assert_eq!(ChunkedBodyIter::new(smuggled, 1024).next_chunk(), Err(ChunkParseError::TrailingBytes));
@@ -462,7 +476,6 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
             || value.bytes().any(|byte| byte <= 0x20 || byte >= 0x7f || byte == b'#'));
     valid_name && !has_forbidden_value_byte && !is_hop_by_hop && !has_invalid_path
 }
-
 assert!(is_safe_h2_pair(":path", "/orders"));
 assert!(is_safe_h2_pair(":path", "*"));
 assert!(is_safe_h2_pair("te", "trailers"));
@@ -486,7 +499,6 @@ assert!(!is_safe_h2_pair("proxy-connection", "keep-alive"));
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedDnsName(String);
-
 fn parse_authority(raw_authority: &str) -> Option<(ValidatedDnsName, Option<u16>)> {
     let (host, port_str) = match raw_authority.split_once(':') {
         Some((host_part, port_part)) => (host_part, Some(port_part)),
@@ -522,7 +534,6 @@ fn parse_authority(raw_authority: &str) -> Option<(ValidatedDnsName, Option<u16>
     }
     Some((ValidatedDnsName(host.to_ascii_lowercase()), port))
 }
-
 assert_eq!(
     parse_authority("Example.COM:443"),
     Some((ValidatedDnsName("example.com".to_string()), Some(443)))
@@ -552,7 +563,6 @@ assert_eq!(parse_authority("0x7f000001"), None);
 
 ```rust
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
 fn is_public_ip_mini(ip: IpAddr) -> bool {
     let is_public_v4 = |ipv4: Ipv4Addr| {
         !(ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local() || ipv4.is_multicast())
@@ -564,7 +574,6 @@ fn is_public_ip_mini(ip: IpAddr) -> bool {
             .map_or((ipv6.segments()[0] & 0xe000) == 0x2000, is_public_v4),
     }
 }
-
 for ip in [
     IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)),
     "224.0.0.1".parse().unwrap(),
@@ -591,14 +600,12 @@ enum ChunkSizeError {
     InvalidHex,
     Overflow,
 }
-
 fn parse_strict_chunk_size(size_hex: &str) -> Result<usize, ChunkSizeError> {
     if size_hex.is_empty() || !size_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(ChunkSizeError::InvalidHex);
     }
     usize::from_str_radix(size_hex, 16).map_err(|_| ChunkSizeError::Overflow)
 }
-
 assert_eq!(parse_strict_chunk_size("1a"), Ok(26));
 assert_eq!(parse_strict_chunk_size("+4"), Err(ChunkSizeError::InvalidHex));
 assert_eq!(parse_strict_chunk_size("0x4"), Err(ChunkSizeError::InvalidHex));
@@ -620,12 +627,10 @@ assert_eq!(parse_strict_chunk_size(""), Err(ChunkSizeError::InvalidHex));
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{SsrfError, validate_pinned_webhook_target};
 use std::net::SocketAddr;
-
 #[test]
 fn webhook_target_rejects_legacy_ip_and_localhost() {
     let pinned_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
     assert!(validate_pinned_webhook_target("https://hooks.example.com/ev", pinned_addr).is_ok());
-
     let blocked = ["https://0x7f000001/", "https://0177.0.0.1/", "https://a.localhost/"];
     for blocked_url in blocked {
         assert_eq!(
@@ -651,7 +656,6 @@ fn webhook_target_rejects_legacy_ip_and_localhost() {
 use level_06_web_security::protocol::{
     Http1Framing, parse_http1_framing, validate_h2_downgrade_headers,
 };
-
 #[test]
 fn protocol_smuggling_guards_reject_h1_and_h2_desync() {
     let valid_h1 = "POST /p HTTP/1.1\r\nHost: a.com\r\nContent-Length: 5\r\n\r\n";
@@ -664,7 +668,6 @@ fn protocol_smuggling_guards_reject_h1_and_h2_desync() {
     ] {
         assert!(parse_http1_framing(bad_h1).is_err());
     }
-
     let valid_h2 =
         [(":method", "GET"), (":scheme", "https"), (":authority", "a.com"), (":path", "/")];
     assert!(validate_h2_downgrade_headers(&valid_h2, 0).is_ok());

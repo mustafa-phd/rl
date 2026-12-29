@@ -21,12 +21,10 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
-
 async fn list_items(Path(sort_dir): Path<String>) -> String {
     // ثغرة SQLi: دمج مدخل المستخدم مباشرةً في جملة ORDER BY!
     format!("SELECT id FROM items ORDER BY created_at {sort_dir}")
 }
-
 async fn upload_avatar(body: Bytes) -> Result<String, StatusCode> {
     if body.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
@@ -34,7 +32,6 @@ async fn upload_avatar(body: Bytes) -> Result<String, StatusCode> {
     // ثغرة رفع ملفات: يقبل أي بايتات غير فارغة بما فيها <svg onload=...> (Stored XSS)!
     Ok(format!("stored {} bytes as public avatar", body.len()))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new()
@@ -363,10 +360,13 @@ fn strips_script_tags() {
 
 ```rust
 // [خارجي: يتطلب regex]
+use std::sync::LazyLock;
+static LINEAR_PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^(a+)+$").expect("static regex pattern must be valid")
+});
 fn match_linear_time(input: &str) -> bool {
-    regex::Regex::new(r"^(a+)+$").unwrap().is_match(input)
+    LINEAR_PATTERN.is_match(input)
 }
-
 #[test]
 fn no_catastrophic_backtracking() {
     let adversarial_input = format!("{}!", "a".repeat(5_000));
