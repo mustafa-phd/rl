@@ -229,9 +229,13 @@ impl ExpandedFileIndex {
     }
 
     /// يجتاز جميع العناصر المفهرسة دون إعادة توسيع الماكروهات أو نسخ `syn::Item`.
-    pub fn visit<F>(&self, parsed: &ParsedSource, descend_into_fn_blocks: bool, visitor: &mut F)
-    where
-        F: FnMut(&Item, &ItemWalkContext<'_>),
+    pub fn visit<'a, F>(
+        &'a self,
+        parsed: &'a ParsedSource,
+        descend_into_fn_blocks: bool,
+        visitor: &mut F,
+    ) where
+        F: FnMut(&'a Item, &ItemWalkContext<'a>),
     {
         let file = parsed.file();
         for entry in &self.entries {

@@ -6,6 +6,7 @@ use ex_guard_audit::{ParsedSource, audit_mac_verifier_ct};
 pub fn run() {
     flags_short_circuit_inside_all_expression_forms();
     flags_early_return_and_branch_ct_short_circuits();
+    flags_try_let_else_and_lazy_combinator_ct_short_circuits();
     accepts_constant_time_choice_and_single_check_controls();
 }
 
@@ -246,8 +247,122 @@ fn flags_early_return_and_branch_ct_short_circuits() {
     }
 }
 
+fn flags_try_let_else_and_lazy_combinator_ct_short_circuits() {
+    let bypasses = [
+        (
+            "sequential ? on verify_slice",
+            r#"
+            pub fn verify_mac_try_seq(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                verify_slice(a, b)?;
+                verify_slice(c, d)?;
+                Ok(())
+            }
+            "#,
+        ),
+        (
+            "let _ = verify_slice(...)?; followed by second CT check",
+            r#"
+            pub fn verify_mac_let_try(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                let _ = verify_slice(a, b)?;
+                verify_slice(c, d)
+            }
+            "#,
+        ),
+        (
+            "verify_slice(...).map_err(...)?; followed by second CT check",
+            r#"
+            pub fn verify_mac_map_err_try(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                verify_slice(a, b).map_err(|_| ())?;
+                verify_slice(c, d)
+            }
+            "#,
+        ),
+        (
+            "let-else on verify_slice followed by second CT check",
+            r#"
+            pub fn verify_mac_let_else(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                let Ok(()) = verify_slice(a, b) else {
+                    return Err(());
+                };
+                verify_slice(c, d)
+            }
+            "#,
+        ),
+        (
+            "and_then lazy combinator short-circuiting second CT check",
+            r#"
+            pub fn verify_mac_and_then(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                verify_slice(a, b).and_then(|_| verify_slice(c, d))
+            }
+            "#,
+        ),
+        (
+            "or_else lazy combinator short-circuiting second CT check",
+            r#"
+            pub fn verify_mac_or_else(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                verify_slice(a, b).or_else(|_| verify_slice(c, d))
+            }
+            "#,
+        ),
+        (
+            "map lazy combinator short-circuiting second CT check",
+            r#"
+            pub fn verify_mac_map(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<bool, ()> {
+                verify_slice(a, b).map(|_| constant_time_eq(c, d))
+            }
+            "#,
+        ),
+        (
+            "unwrap_or_else lazy combinator short-circuiting second CT check",
+            r#"
+            pub fn verify_mac_unwrap_or_else(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
+                verify_slice(a, b).map(|_| true).unwrap_or_else(|_| constant_time_eq(c, d))
+            }
+            "#,
+        ),
+        (
+            "ok().filter() lazy combinator short-circuiting second CT check",
+            r#"
+            pub fn verify_mac_filter(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Option<()> {
+                verify_slice(a, b).ok().filter(|_| constant_time_eq(c, d))
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse try/let-else/combinator bypass");
+        let findings = audit_mac_verifier_ct(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "mac_verifier_short_circuit_ct"),
+            "audit_mac_verifier_ct must flag ({desc}), got: {findings:?}"
+        );
+    }
+}
+
 fn accepts_constant_time_choice_and_single_check_controls() {
     let valid_cases = [
+        (
+            "single verify_slice with ? and no second CT check",
+            r#"
+            pub fn verify_mac_single_try(a: &[u8], b: &[u8]) -> Result<(), ()> {
+                verify_slice(a, b)?;
+                Ok(())
+            }
+            "#,
+        ),
+        (
+            "eager .and() combining precomputed CT results",
+            r#"
+            pub fn verify_mac_eager_and(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), ()> {
+                let r1 = verify_slice(a, b);
+                let r2 = verify_slice(c, d);
+                r1.and(r2)
+            }
+            "#,
+        ),
         (
             "bitwise Choice composition with ct_eq",
             r#"

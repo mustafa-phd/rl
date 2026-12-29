@@ -7,7 +7,8 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{
-    LocalTypeResolver, attrs_have_test_fn_attr, last_type_ident, strip_raw_ident,
+    LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, last_type_ident, strip_raw_ident,
+    with_stripped_ident,
 };
 use syn::{Block, ImplItem, Item, TraitItem};
 
@@ -25,21 +26,22 @@ fn fn_is_skipped(attrs: &[syn::Attribute], skip_cfg_test: bool) -> bool {
 fn impl_self_has_private_raw_ptr_fields(
     self_ty: &syn::Type,
     mod_path: &[String],
-    private_structs: &HashMap<(Vec<String>, String), bool>,
+    mods: &ModArena,
+    private_structs: &HashMap<ModId, HashMap<String, bool>>,
 ) -> bool {
-    let Some(name) = last_type_ident(self_ty).map(strip_raw_ident) else {
+    let Some(ident) = last_type_ident(self_ty) else {
         return false;
     };
-    let mut depth = mod_path.len();
-    loop {
-        if let Some(&is_priv) = private_structs.get(&(mod_path[..depth].to_vec(), name.clone())) {
-            return is_priv;
+    with_stripped_ident(ident, |name| {
+        let mut cur = Some(mods.deepest_mod_for_path(mod_path));
+        while let Some(mod_id) = cur {
+            if let Some(&is_priv) = private_structs.get(&mod_id).and_then(|m| m.get(name)) {
+                return is_priv;
+            }
+            cur = mods.parent_of(mod_id);
         }
-        if depth == 0 {
-            return false;
-        }
-        depth -= 1;
-    }
+        false
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -85,14 +87,16 @@ pub fn audit_safe_raw_ptr_write(
 ) -> Vec<SecurityAuditFinding> {
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let mut private_structs: HashMap<(Vec<String>, String), bool> = HashMap::new();
+    let mut mods = ModArena::new();
+    let mut private_structs: HashMap<ModId, HashMap<String, bool>> = HashMap::new();
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         if let Item::Struct(st) = item {
             let is_priv = struct_raw_ptr_fields_are_private(st, walk_ctx.mod_path, resolver);
-            private_structs.insert(
-                (walk_ctx.mod_path.to_vec(), strip_raw_ident(&st.ident)),
-                is_priv,
-            );
+            let mod_id = mods.intern_mod_path(walk_ctx.mod_path);
+            private_structs
+                .entry(mod_id)
+                .or_default()
+                .insert(strip_raw_ident(&st.ident), is_priv);
         }
     });
     let mut findings = Vec::new();
@@ -115,6 +119,7 @@ pub fn audit_safe_raw_ptr_write(
             let exempt_receiver = impl_self_has_private_raw_ptr_fields(
                 &imp.self_ty,
                 walk_ctx.mod_path,
+                &mods,
                 &private_structs,
             );
             for ii in &imp.items {

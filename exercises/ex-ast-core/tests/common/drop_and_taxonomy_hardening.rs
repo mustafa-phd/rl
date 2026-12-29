@@ -354,6 +354,12 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
         "SecretHeader",
         "PasswordRequest",
         "CredentialInfo",
+        "VerifiedSecretKey",
+        "ValidatedSecretConfig",
+        "CacheSecretKey",
+        "FuzzSecretKey",
+        "ScratchSecretKey",
+        "SecretKeyStatus",
     ] {
         assert!(
             is_secret_type_name(secret_container),
@@ -370,10 +376,8 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
         "PublicKeyConfig",
         "VerifyingKeyConfig",
         "VerifiedTokenInfo",
-        "ValidatedSecretConfig",
         "PasswordPolicy",
         "HmacFinding",
-        "CredentialStatus",
         "SecretKind",
         "SecretMetadata",
         "KeyConfig",
@@ -398,6 +402,30 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
             data: [u8; 32],
         }
 
+        #[derive(Debug, Clone)]
+        pub struct VerifiedSecretKey([u8; 32]);
+        impl Drop for VerifiedSecretKey { fn drop(&mut self) {} }
+
+        #[derive(Debug, Clone)]
+        pub struct CacheSecretKey([u8; 32]);
+        impl Drop for CacheSecretKey { fn drop(&mut self) {} }
+
+        #[derive(Debug, Clone)]
+        pub struct SecretKeyStatus([u8; 32]);
+        impl Drop for SecretKeyStatus { fn drop(&mut self) {} }
+
+        #[derive(Debug, Clone)]
+        pub enum OuterStatus {
+            Empty,
+            SecretKey([u8; 32]),
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum CredentialStatus {
+            Active,
+            Revoked,
+        }
+
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct SecretError {
             pub msg: String,
@@ -405,6 +433,11 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
 
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct PublicKeyConfig {
+            pub bytes: [u8; 32],
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct VerifyingKeyConfig {
             pub bytes: [u8; 32],
         }
 
@@ -420,7 +453,14 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
             .iter()
             .any(|f| f.item_name == name && f.kind == kind)
     };
-    for name in ["SecretConfig", "HmacGuard"] {
+    for name in [
+        "SecretConfig",
+        "HmacGuard",
+        "VerifiedSecretKey",
+        "CacheSecretKey",
+        "SecretKeyStatus",
+        "OuterStatus",
+    ] {
         assert!(
             has(name, VerifierAuditKind::ForbiddenSecretDerive),
             "{name} must trigger ForbiddenSecretDerive, got: {findings:?}"
@@ -430,7 +470,13 @@ fn taxonomy_precedence_classifies_secret_containers_and_excludes_non_secrets() {
             "{name} must trigger MissingSecretDropScrubbing, got: {findings:?}"
         );
     }
-    for safe in ["SecretError", "PublicKeyConfig", "VerifiedTokenInfo"] {
+    for safe in [
+        "CredentialStatus",
+        "SecretError",
+        "PublicKeyConfig",
+        "VerifyingKeyConfig",
+        "VerifiedTokenInfo",
+    ] {
         assert!(
             !findings.iter().any(|f| f.item_name == safe),
             "{safe} must not be flagged, got: {findings:?}"

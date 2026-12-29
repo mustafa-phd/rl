@@ -4,17 +4,11 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::ParsedSource;
-use ex_ast_core::shared::{strip_raw_ident_str, with_stripped_ident};
+pub(super) use ex_ast_core::shared::ModId;
+use ex_ast_core::shared::{ModArena, strip_raw_ident_str, with_stripped_ident};
 use syn::Type;
 
 use super::shadows::UnwindShadow;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct ModId(pub(super) u32);
-
-impl ModId {
-    pub(super) const ROOT: Self = Self(0);
-}
 
 pub(super) struct LocalTypeInfo<'a> {
     pub(super) id: u32,
@@ -24,9 +18,6 @@ pub(super) struct LocalTypeInfo<'a> {
 
 #[derive(Default)]
 pub(super) struct ModNode<'a> {
-    parent: Option<ModId>,
-    path: Vec<String>,
-    children: HashMap<String, ModId>,
     local_types: HashMap<String, LocalTypeInfo<'a>>,
     pub(super) local_infallible_fns: HashSet<String>,
     pub(super) shadowed_catch_unwind: bool,
@@ -35,13 +26,26 @@ pub(super) struct ModNode<'a> {
     pub(super) extern_std_shadowed: bool,
 }
 
-#[derive(Default)]
 pub(super) struct FileFfiContext<'a> {
     pub(super) parsed: Option<&'a ParsedSource>,
     pub(super) is_no_std: bool,
+    pub(super) mod_arena: ModArena,
     pub(super) mods: Vec<ModNode<'a>>,
     next_type_id: u32,
     pub(super) test_fn_lines: Vec<(usize, usize)>,
+}
+
+impl Default for FileFfiContext<'_> {
+    fn default() -> Self {
+        Self {
+            parsed: None,
+            is_no_std: false,
+            mod_arena: ModArena::default(),
+            mods: vec![ModNode::default()],
+            next_type_id: 0,
+            test_fn_lines: Vec::new(),
+        }
+    }
 }
 
 impl<'a> FileFfiContext<'a> {
@@ -49,68 +53,39 @@ impl<'a> FileFfiContext<'a> {
         Self {
             parsed: Some(parsed),
             is_no_std,
-            mods: vec![ModNode::default()],
             ..Self::default()
         }
     }
 
-    fn parent_of(&self, id: ModId) -> Option<ModId> {
-        self.mods.get(id.0 as usize).and_then(|node| node.parent)
-    }
-
-    fn child_of(&self, id: ModId, name: &str) -> Option<ModId> {
-        self.mods
-            .get(id.0 as usize)
-            .and_then(|node| node.children.get(name).copied())
-    }
-
     pub(super) fn intern_mod_path(&mut self, mod_path: &[String]) -> ModId {
-        let mut cur = ModId::ROOT;
-        for seg in mod_path {
-            cur = self.intern_child_mod(cur, seg.to_owned());
+        let id = self.mod_arena.intern_mod_path(mod_path);
+        if self.mods.len() < self.mod_arena.len() {
+            self.mods
+                .resize_with(self.mod_arena.len(), ModNode::default);
         }
-        cur
-    }
-
-    pub(super) fn intern_child_mod(&mut self, parent: ModId, name: String) -> ModId {
-        if let Some(existing) = self.child_of(parent, &name) {
-            return existing;
-        }
-        let mut child_path = Vec::with_capacity(self.mods[parent.0 as usize].path.len() + 1);
-        for seg in &self.mods[parent.0 as usize].path {
-            child_path.push(seg.to_owned());
-        }
-        child_path.push(name.to_owned());
-        let child_id = ModId(self.mods.len() as u32);
-        self.mods.push(ModNode {
-            parent: Some(parent),
-            path: child_path,
-            ..ModNode::default()
-        });
-        self.mods[parent.0 as usize].children.insert(name, child_id);
-        child_id
+        id
     }
 
     pub(super) fn mod_path_of(&self, id: ModId) -> &[String] {
-        self.mods
-            .get(id.0 as usize)
-            .map_or(&[], |node| node.path.as_slice())
+        self.mod_arena.path_of(id)
     }
 
     pub(super) fn mod_shadow_flags(&self, mod_path: &[String]) -> (UnwindShadow, bool) {
         if self.mods.is_empty() {
             return (UnwindShadow::default(), false);
         }
-        let root_extern_std = self.mods[0].extern_std_shadowed;
+        let root_extern_std = self.mods[ModId::ROOT.index()].extern_std_shadowed;
         let mut cur = ModId::ROOT;
         for seg in mod_path {
             let clean = strip_raw_ident_str(seg);
-            let Some(child) = self.child_of(cur, clean) else {
+            let Some(child) = self.mod_arena.child_of(cur, clean) else {
                 return (UnwindShadow::default(), root_extern_std);
             };
             cur = child;
         }
-        let node = &self.mods[cur.0 as usize];
+        let Some(node) = self.mods.get(cur.index()) else {
+            return (UnwindShadow::default(), root_extern_std);
+        };
         (
             UnwindShadow {
                 catch_unwind: node.shadowed_catch_unwind,
@@ -121,70 +96,26 @@ impl<'a> FileFfiContext<'a> {
         )
     }
 
-    fn resolve_mod_for_path(&self, path: &syn::Path, mod_path: &[String]) -> Option<ModId> {
-        if self.mods.is_empty() || path.leading_colon.is_some() || path.segments.is_empty() {
-            return None;
-        }
-        let prefix_len = path.segments.len() - 1;
-        let starts_at_crate = prefix_len > 0 && path.segments[0].ident == "crate";
-        let mut cur = ModId::ROOT;
-        let mut extra_depth = 0usize;
-        if !starts_at_crate {
-            for seg in mod_path {
-                if extra_depth == 0
-                    && let Some(child) = self.child_of(cur, seg.as_str())
-                {
-                    cur = child;
-                } else {
-                    extra_depth += 1;
-                }
-            }
-        }
-        for (idx, seg) in path.segments.iter().take(prefix_len).enumerate() {
-            if (idx == 0 && seg.ident == "crate") || seg.ident == "self" {
-                continue;
-            }
-            if seg.ident == "super" {
-                if extra_depth > 0 {
-                    extra_depth -= 1;
-                } else {
-                    cur = self.parent_of(cur)?;
-                }
-                continue;
-            }
-            if extra_depth > 0 {
-                extra_depth += 1;
-            } else if let Some(child) =
-                with_stripped_ident(&seg.ident, |name| self.child_of(cur, name))
-            {
-                cur = child;
-            } else {
-                extra_depth = 1;
-            }
-        }
-        (extra_depth == 0).then_some(cur)
-    }
-
     pub(super) fn get_local_type(
         &self,
         path: &syn::Path,
         mod_path: &[String],
     ) -> Option<(ModId, &LocalTypeInfo<'a>)> {
-        let mod_id = self.resolve_mod_for_path(path, mod_path)?;
+        let mod_id = self.mod_arena.resolve_path_prefix(path, mod_path)?;
         let last = &path.segments.last()?.ident;
-        let node = self.mods.get(mod_id.0 as usize)?;
+        let node = self.mods.get(mod_id.index())?;
         let info = with_stripped_ident(last, |name| node.local_types.get(name))?;
         Some((mod_id, info))
     }
 
     pub(super) fn is_local_infallible_fn(&self, path: &syn::Path, mod_path: &[String]) -> bool {
-        let Some(mod_id) = self.resolve_mod_for_path(path, mod_path) else {
+        let Some(mod_id) = self.mod_arena.resolve_path_prefix(path, mod_path) else {
             return false;
         };
         let Some(last) = path.segments.last() else {
             return false;
         };
-        let Some(node) = self.mods.get(mod_id.0 as usize) else {
+        let Some(node) = self.mods.get(mod_id.index()) else {
             return false;
         };
         with_stripped_ident(&last.ident, |name| node.local_infallible_fns.contains(name))
@@ -199,7 +130,7 @@ impl<'a> FileFfiContext<'a> {
     ) {
         let id = self.next_type_id;
         self.next_type_id = self.next_type_id.wrapping_add(1);
-        self.mods[current_mod.0 as usize].local_types.insert(
+        self.mods[current_mod.index()].local_types.insert(
             name,
             LocalTypeInfo {
                 id,

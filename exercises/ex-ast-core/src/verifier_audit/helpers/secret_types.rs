@@ -9,7 +9,10 @@ use super::super::{
     RawSecretKind,
 };
 use super::collect_field_type_refs;
-use crate::secret_taxonomy::{is_non_secret_type_name, is_secret_type_name};
+use crate::secret_taxonomy::{
+    has_strong_secret_type_word, is_explicit_secret_name, is_secret_type_name,
+    is_unconditional_non_secret_type_name,
+};
 use crate::security::secret::SecretTypeClassifier;
 use crate::shared::{LocalTypeResolver, strip_raw_ident, type_is_option};
 
@@ -21,20 +24,73 @@ pub(super) fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
     SecretTypeClassifier::new(resolver).is_redacted_wrapper(ty)
 }
 
+fn type_is_raw_byte_payload(
+    ty: &Type,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<usize>,
+) -> bool {
+    let inner_ty = crate::shared::unwrap_type_parens_groups(ty);
+    if let Some((alias, target)) = resolver.resolve_alias_type(inner_ty, visiting) {
+        let hit = type_is_raw_byte_payload(target.as_ref(), resolver, visiting);
+        visiting.remove(&alias);
+        return hit;
+    }
+    match inner_ty {
+        Type::Array(ta) => resolver.type_is_ident_resolved(&ta.elem, "u8", visiting),
+        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+            let id = strip_raw_ident(&last.ident);
+            if id == "Vec"
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                ab.args.iter().any(|a| match a {
+                    GenericArgument::Type(i) => resolver.type_is_ident_resolved(i, "u8", visiting),
+                    _ => false,
+                })
+            } else if matches!(id.as_str(), "Option" | "Box")
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                ab.args.iter().any(|a| match a {
+                    GenericArgument::Type(i) => type_is_raw_byte_payload(i, resolver, visiting),
+                    _ => false,
+                })
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 fn scan_fields_raw_secrets(
     fields: &Fields,
     container_looks_secret: bool,
+    container_has_strong_non_uncond: bool,
+    strict_field_names: bool,
     resolver: &LocalTypeResolver<'_>,
     info: &mut GuardedStructInfo,
 ) {
     let is_plain = |f: &syn::Field| !type_is_phantom_data(&f.ty) && !is_redacted(&f.ty, resolver);
     for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
-        let check = field.ident.as_ref().map_or(container_looks_secret, |id| {
-            let id_str = strip_raw_ident(id);
-            crate::secret_taxonomy::is_secret_field_name(&id_str)
-                || (container_looks_secret
-                    && !crate::secret_taxonomy::is_non_secret_metadata_or_public_field(&id_str))
-        });
+        let check = field.ident.as_ref().map_or_else(
+            || {
+                container_looks_secret
+                    || (container_has_strong_non_uncond
+                        && type_is_raw_byte_payload(&field.ty, resolver, &mut HashSet::new()))
+            },
+            |id| {
+                let id_str = strip_raw_ident(id);
+                let field_is_secret = if strict_field_names {
+                    is_explicit_secret_name(&id_str)
+                } else {
+                    crate::secret_taxonomy::is_secret_field_name(&id_str)
+                };
+                field_is_secret
+                    || ((container_looks_secret
+                        || (container_has_strong_non_uncond
+                            && type_is_raw_byte_payload(&field.ty, resolver, &mut HashSet::new())))
+                        && !crate::secret_taxonomy::is_non_secret_metadata_or_public_field(&id_str))
+            },
+        );
         let mut fk = RawSecretKind::default();
         if check {
             classify_raw_secret_type(&field.ty, false, resolver, &mut HashSet::new(), &mut fk);
@@ -67,9 +123,19 @@ pub(in crate::verifier_audit) fn struct_raw_secret_info(
     is_verifier_impl: bool,
     resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
-    let looks_secret = name_looks_secret(&strip_raw_ident(&node.ident));
+    let struct_name = strip_raw_ident(&node.ident);
+    let looks_secret = name_looks_secret(&struct_name);
+    let is_uncond_non_secret = is_unconditional_non_secret_type_name(&struct_name);
+    let has_strong_non_uncond = has_strong_secret_type_word(&struct_name) && !is_uncond_non_secret;
     let mut info = GuardedStructInfo::default();
-    scan_fields_raw_secrets(&node.fields, looks_secret, resolver, &mut info);
+    scan_fields_raw_secrets(
+        &node.fields,
+        looks_secret,
+        has_strong_non_uncond,
+        is_uncond_non_secret,
+        resolver,
+        &mut info,
+    );
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
@@ -89,13 +155,28 @@ pub(in crate::verifier_audit) fn enum_raw_secret_info(
     resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
     let enum_name = strip_raw_ident(&node.ident);
-    let is_non_secret = is_non_secret_type_name(&enum_name);
-    let enum_looks_secret = !is_non_secret && name_looks_secret(&enum_name);
+    let enum_looks_secret = name_looks_secret(&enum_name);
+    let enum_is_uncond = is_unconditional_non_secret_type_name(&enum_name);
+    let enum_has_strong_non_uncond = has_strong_secret_type_word(&enum_name) && !enum_is_uncond;
     let mut info = GuardedStructInfo::default();
     for variant in &node.variants {
-        let variant_looks_secret = !is_non_secret
-            && (enum_looks_secret || name_looks_secret(&strip_raw_ident(&variant.ident)));
-        scan_fields_raw_secrets(&variant.fields, variant_looks_secret, resolver, &mut info);
+        let variant_name = strip_raw_ident(&variant.ident);
+        let variant_looks_secret = if enum_is_uncond {
+            is_explicit_secret_name(&variant_name)
+        } else {
+            enum_looks_secret || name_looks_secret(&variant_name)
+        };
+        let variant_has_strong_non_uncond = enum_has_strong_non_uncond
+            || (has_strong_secret_type_word(&variant_name)
+                && !is_unconditional_non_secret_type_name(&variant_name));
+        scan_fields_raw_secrets(
+            &variant.fields,
+            variant_looks_secret,
+            variant_has_strong_non_uncond,
+            enum_is_uncond,
+            resolver,
+            &mut info,
+        );
     }
     if is_verifier_impl {
         info.secret_kind.has_owned = true;

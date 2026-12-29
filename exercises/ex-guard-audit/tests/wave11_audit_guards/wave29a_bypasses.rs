@@ -422,3 +422,111 @@ fn l6_order_by_catches_write_writeln_concat_and_sql_comments_and_accepts_safe_co
         "expected zero findings for safe write!/concat! controls, got: {safe_findings:?}"
     );
 }
+
+#[test]
+fn order_by_guard_catches_dynamic_push_str_add_and_add_assign_and_accepts_static_allowlists() {
+    let bypass_src = r#"
+        pub fn concat_push_str(user_col: &str) -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            sql.push_str(user_col);
+            sql
+        }
+
+        pub fn concat_add_assign(user_col: &str) -> String {
+            let mut sql = "SELECT * FROM items ORDER BY ".to_string();
+            sql += user_col;
+            sql
+        }
+
+        pub fn concat_add_op(user_col: &str) -> String {
+            "SELECT * FROM items ORDER BY ".to_owned() + user_col
+        }
+
+        pub fn concat_ufcs_push_str(user_col: &str) -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            String::push_str(&mut sql, user_col);
+            sql
+        }
+
+        pub fn concat_comment_order_by(user_col: &str) -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER/*c*/BY ");
+            sql.push_str(user_col);
+            sql
+        }
+    "#;
+    let parsed = ParsedSource::parse(bypass_src).expect("parse order_by concat bypasses");
+    let findings = audit_app_state_and_order_by(&parsed);
+    let concat_count = findings
+        .iter()
+        .filter(|f| f.kind == "order_by_string_concat")
+        .count();
+    assert_eq!(
+        concat_count, 5,
+        "expected 5 order_by_string_concat findings for dynamic concatenation, got: {findings:?}"
+    );
+
+    let safe_src = r#"
+        const DEFAULT_ORDER: &str = "created_at DESC";
+
+        pub fn static_push_str() -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            sql.push_str("id ASC");
+            sql
+        }
+
+        pub fn const_allowlist_push_str() -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            sql.push_str(DEFAULT_ORDER);
+            sql
+        }
+
+        pub fn static_match_allowlist(sort: &str) -> String {
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            sql.push_str(match sort {
+                "asc" => "id ASC",
+                _ => "id DESC",
+            });
+            sql
+        }
+
+        pub fn static_add_op() -> String {
+            "SELECT * FROM items ORDER BY ".to_owned() + "id ASC"
+        }
+
+        pub fn where_clause_push_str(val: &str) -> String {
+            let mut sql = String::from("SELECT * FROM items WHERE tag = ");
+            sql.push_str(val);
+            sql
+        }
+    "#;
+    let safe_parsed = ParsedSource::parse(safe_src).expect("parse safe order_by concat");
+    let safe_findings = audit_app_state_and_order_by(&safe_parsed);
+    assert!(
+        safe_findings.is_empty(),
+        "expected zero findings for static/const ORDER BY concatenation controls, got: {safe_findings:?}"
+    );
+
+    let cfg_test_src = r#"
+        #[cfg(test)]
+        mod tests {
+            pub fn test_only_order_by(col: &str) -> String {
+                let mut sql = String::from("SELECT * FROM items ORDER BY ");
+                sql.push_str(col);
+                sql
+            }
+        }
+    "#;
+    let cfg_parsed = ParsedSource::parse_preserving_tests(cfg_test_src)
+        .expect("parse preserving tests cfg(test) order_by");
+    let with_skip = ex_guard_audit::audit_app_state_and_order_by_with_cfg(&cfg_parsed, true);
+    assert!(
+        with_skip.is_empty(),
+        "expected zero findings when skip_cfg_test=true, got: {with_skip:?}"
+    );
+    let without_skip = ex_guard_audit::audit_app_state_and_order_by_with_cfg(&cfg_parsed, false);
+    assert_eq!(
+        without_skip.len(),
+        1,
+        "expected 1 finding when skip_cfg_test=false, got: {without_skip:?}"
+    );
+}

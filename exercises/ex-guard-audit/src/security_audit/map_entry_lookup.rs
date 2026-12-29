@@ -6,6 +6,7 @@ mod normalize;
 pub use entry::{audit_contains_key_before_insert, audit_contains_key_before_insert_with_cfg};
 use entry::{check_fn_body, check_impl_fns};
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
@@ -107,20 +108,24 @@ impl<'a> FnProbeState<'a> {
     }
 
     fn insert_seen_key(&mut self, key: KeyId, line: usize) {
-        if let Some(existing) = self.seen_contains_key.get_mut(&key) {
-            if line < *existing {
-                let old = *existing;
-                *existing = line;
-                if self.recording_depth > 0 {
-                    self.undo_log.push(UndoEntry::Removed(key, old));
+        match self.seen_contains_key.entry(key) {
+            Entry::Occupied(mut occ) => {
+                let existing = occ.get_mut();
+                if line < *existing {
+                    let old = *existing;
+                    *existing = line;
+                    if self.recording_depth > 0 {
+                        self.undo_log.push(UndoEntry::Removed(key, old));
+                    }
                 }
             }
-            return;
+            Entry::Vacant(vac) => {
+                if self.recording_depth > 0 {
+                    self.undo_log.push(UndoEntry::Inserted(key));
+                }
+                vac.insert(line);
+            }
         }
-        if self.recording_depth > 0 {
-            self.undo_log.push(UndoEntry::Inserted(key));
-        }
-        self.seen_contains_key.insert(key, line);
     }
 
     fn remove_seen_key(&mut self, key: KeyId) -> Option<usize> {
@@ -202,8 +207,11 @@ impl<'a> FnProbeState<'a> {
             return;
         }
         let id = self.intern_key((recv, key));
-        if !self.seen_contains_key.contains_key(&id) {
-            self.insert_seen_key(id, line);
+        if let Entry::Vacant(vac) = self.seen_contains_key.entry(id) {
+            if self.recording_depth > 0 {
+                self.undo_log.push(UndoEntry::Inserted(id));
+            }
+            vac.insert(line);
         }
     }
 

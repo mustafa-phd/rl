@@ -5,6 +5,9 @@
 #[cfg(feature = "verifier-audit")]
 #[path = "common/drop_and_taxonomy_hardening.rs"]
 mod drop_and_taxonomy_hardening;
+#[cfg(feature = "verifier-audit")]
+#[path = "common/drop_and_taxonomy_wave2.rs"]
+mod drop_and_taxonomy_wave2;
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
 #[cfg(feature = "verifier-audit")]
@@ -401,6 +404,7 @@ fn main() {
     {
         wave21_drop_audit_bypasses::run();
         drop_and_taxonomy_hardening::run();
+        drop_and_taxonomy_wave2::run();
     }
     #[cfg(feature = "taint")]
     test_diverging_preconds();

@@ -1,7 +1,8 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
 use super::order_by::{
-    collect_full_path_use_aliases, format_macro_has_order_by_interpolation, macro_is_format,
+    audit_item_order_by_concat, collect_full_path_use_aliases,
+    format_macro_has_order_by_interpolation, macro_is_format,
 };
 use super::policy_ttl::audit_policy_bool_and_issuer_expect;
 use super::raw_secret::RawSecretTypeIndex;
@@ -25,6 +26,18 @@ pub fn audit_app_state_and_order_by_with_cfg(
 ) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let type_index = RawSecretTypeIndex::from_parsed(parsed);
+    let mut file_consts: Vec<String> = Vec::new();
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default()
+            .with_skip_cfg_test(skip_cfg_test)
+            .with_fn_blocks(false),
+        &mut |item, _| {
+            if let Item::Const(c) = item {
+                file_consts.push(strip_raw_ident(&c.ident));
+            }
+        },
+    );
 
     walk_expanded_items(
         parsed,
@@ -121,6 +134,7 @@ pub fn audit_app_state_and_order_by_with_cfg(
                         });
                     }
                 });
+                audit_item_order_by_concat(item, skip_cfg_test, &file_consts, &mut findings);
             }
         },
     );
