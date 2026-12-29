@@ -185,6 +185,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_collect_level10_crate_fn_symbols', '_handle_concept_first_fence_open',
         'verify_concept_first_opening', 'verify_level10_prose_function_parity',
     ),
+    '.concept_ordering_and_structural_guards': (
+        'verify_opening_concept_ordering_guard',
+        'verify_structural_multi_responsibility_guard',
+    ),
     '.short_fn_main': (
         '_HORIZONTAL_RULE_LINE_RE', '_LEVEL06_CURL_STEP_HEADING_RE',
         '_OPTIONAL_APPENDIX_HEADING_RE', '_REBUILT_OPENING_MAX_NON_EMPTY_LINES',

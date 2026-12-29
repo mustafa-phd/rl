@@ -368,6 +368,40 @@ println!("late={late_submit:?}, drained={buffered}");
 
 ثم نفّذ محلّل ترويسة الإطار في [`exercises/ex-12-invariants/src/frame.rs`](../exercises/ex-12-invariants/src/frame.rs) والمشروع الكامل في [`exercises/ex-12-invariants/src/milestone.rs`](../exercises/ex-12-invariants/src/milestone.rs) وقارنه بـ [`examples/level-12-verification/`](../examples/level-12-verification/).
 
+قبل فتح الحل المجمّع الكامل، تأمّل النواة الأساسية لآلة الحالة المختومة المربوطة بالحمولة (`Order<S: State>`) التي تمنع تزوير التفويض أو تبديل `(seq, amt)` وقت الترجمة:
+
+```rust,lib
+pub mod order_state {
+    use core::marker::PhantomData;
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait State: sealed::Sealed {}
+    pub struct Pending(());
+    pub struct Authorized(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Authorized {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Order<S: State> {
+        seq: u64,
+        amt: u32,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl Order<Pending> {
+        pub const fn new(seq: u64, amt: u32) -> Self {
+            Self { seq, amt, _state: PhantomData }
+        }
+    }
+    impl<S: State> Order<S> {
+        pub const fn payload(&self) -> (u64, u32) {
+            (self.seq, self.amt)
+        }
+    }
+}
+```
+
+لأن الحقلين `seq` و`amt` خاصّان و`mod sealed` مغلقة، لا يمكن ترقية `Order<Pending>` إلى `Order<Authorized>` إلا داخل بوابة التوقيع `ServerGate::verify`، وهو ما يجمعه الحل الكامل التالي مع `SettlementCore`:
+
 <details>
 <summary>الحل المقترح</summary>
 
@@ -626,15 +660,12 @@ async fn wait_for_space(space_available: &tokio::sync::Notify) {
 ```
 
 **لماذا نستدعي `enable()` قبل تحرير القفل؟** لأن `tokio::pin!(notified)` يثبّت عنوان المستقبل على المكدس ثم يسجّله `enable()` في قائمة الإشعار قبل تحرير القفل، فيستحيل ضياع الإشعار (`Lost Wakeup`) بين التحقق والانتظار.
-
 - **حزمة برهان Kani لمحلّل البروتوكول (`decode_frame`):** تثبت عدم وقوع `panic!` لأي شريحة مشوّهة حتى 24 بايتًا (بحدّ `#[kani::unwind(26)]` يغطّي 22 بايتًا كحد أقصى في `fletcher16` زائد هامش الخروج):
-
 ```rust
 // [أداة: يتطلب cargo-kani — الملف الكامل في examples/level-12-verification/src/protocol.rs]
 #[cfg(kani)]
 mod verification {
     use super::decode_frame;
-
     #[kani::proof]
     #[kani::unwind(26)]
     fn prove_protocol_decode_never_panics() {
@@ -645,9 +676,7 @@ mod verification {
     }
 }
 ```
-
 يمثّل الزوج الرمزي `(buf, len)` جميع الإطارات الصالحة والمشوّهة حتى `24` بايتًا، فيُبرهن Kani تحت `#[kani::unwind(26)]` استحالة وقوع أي `panic!` أو فيضان أو قراءة خارج الحدود داخل `decode_frame`.
-
 ### 3. قوائم التحقق للإنتاج والمراقبة ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`)
 
 | البوابة | معيار القبول قبل الإطلاق الإنتاجي | أمر التحقق |

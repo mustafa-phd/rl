@@ -93,6 +93,7 @@ from verifier.markdown_checks import (
     verify_no_mechanical_walkthrough_headings,
     verify_no_rustc_ubsan_recommendation,
     verify_no_uncompiled_ignore_or_no_run_regressions,
+    verify_opening_concept_ordering_guard,
     verify_opening_fn_main_guard,
     verify_opening_walkthrough_symbol_parity,
     verify_pedagogical_ordering,
@@ -108,6 +109,7 @@ from verifier.markdown_checks import (
     verify_stale_ttl_store_paths,
     verify_standalone_framing,
     verify_starter_lab_no_facade_links,
+    verify_structural_multi_responsibility_guard,
     verify_toolchain_policy_prose,
     verify_w3c_traceparent_spec_guard,
     verify_walkthrough_identifier_parity,
@@ -283,6 +285,8 @@ def _run_lesson_or_readme_checks(
             md_file, text, repo_root, errors, max_non_empty_lines=effective_max_rust_lines
         , rel_posix=rel_md_posix)
         verify_opening_fn_main_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_opening_concept_ordering_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
+        verify_structural_multi_responsibility_guard(md_file, text, repo_root, errors, rel_posix=rel_md_posix)
         verify_appendix_snippet_guardrails(
             md_file, text, repo_root, errors, max_lines=effective_max_rust_lines
         , rel_posix=rel_md_posix)

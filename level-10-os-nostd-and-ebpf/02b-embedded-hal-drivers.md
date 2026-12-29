@@ -162,32 +162,14 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 
 **التشبيه:** `MockSpi` و`MockValve` كقابسَي اختبار مخبريين يُركَّبان مكان المستشعر والصمّام الحقيقيين ليعيدا قراءات مضبوطة ويسجّلا استجابة المشغّل؛ وينكسر التشبيه في أن المحاكي لا يكشف أخطاء التوقيت الكهربائي الفيزيائي على اللوحة.
 
-نجمع الآن المشغّل العام `PressureGauge<S, P>` مع المحاكيَين الحقيقيين **`MockSpi`** (`impl SpiDevice` مع التحقّق الصريح من بايتات الأمر `[4, 0]`) و **`MockValve`** (`impl OutputPin`) واختبار الوحدة في مقتطف واحد مكتفٍ بذاته يعمل مباشرةً فوق `level_10_nostd::hal` على الحاسوب المضيف (وتجد التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
+نبني أولًا المحاكيَين **`MockSpi`** (`impl SpiDevice` مع التحقق من بايتات الأمر `[4, 0]`) و **`MockValve`** (`impl OutputPin`) بشكل مستقل فوق `level_10_nostd::hal` (راجع التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-
-pub struct PressureGauge<S, P> {
-    pub spi: S,
-    pub valve: P,
-}
-
-impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
-        let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
-        if rx[1] > max {
-            self.valve.set_high().map_err(GaugeError::Pin)?;
-        }
-        Ok(rx[1])
-    }
-}
-
+use level_10_nostd::hal::{OutputPin, SpiDevice};
 pub struct MockSpi {
     pub reading: Result<u8, u8>,
 }
-
 impl SpiDevice for MockSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
@@ -198,11 +180,9 @@ impl SpiDevice for MockSpi {
         }
     }
 }
-
 pub struct MockValve {
     pub is_open: bool,
 }
-
 impl OutputPin for MockValve {
     type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
@@ -214,43 +194,22 @@ impl OutputPin for MockValve {
         Ok(())
     }
 }
-
-#[test]
-fn opens_valve_only_above_limit() {
-    let mut safe_gauge = PressureGauge {
-        spi: MockSpi { reading: Ok(60) },
-        valve: MockValve { is_open: false },
-    };
-    assert_eq!(safe_gauge.sample_and_flag(70), Ok(60));
-    assert!(!safe_gauge.valve.is_open);
-
-    let mut high_gauge = PressureGauge {
-        spi: MockSpi { reading: Ok(80) },
-        valve: MockValve { is_open: false },
-    };
-    assert_eq!(high_gauge.sample_and_flag(70), Ok(80));
-    assert!(high_gauge.valve.is_open);
-}
 ```
 
-**لماذا يعمل الاختبار دون عتاد حقيقي؟**
-لأن `PressureGauge<S, P>` يعتمد على سمتَي `SpiDevice` و`OutputPin` فقط، يُحقن فيه `MockSpi` (الذي يتحقق من أمر القراءة `[4, 0]` قبل ملء `rx[1]`) و`MockValve` (الذي يسجّل حالة الفتح والإغلاق في `is_open: bool`). عند قراءة `60` تحت الحدّ `70` لا يُستدعى `set_high` ويبقى `!safe_gauge.valve.is_open`، أما عند قراءة `80` فوق الحدّ فيُفتح الصمّام ويصبح `high_gauge.valve.is_open` صحيحًا.
+لماذا يعمل الاختبار دون عتاد حقيقي؟ لأن `PressureGauge<S, P>` يعتمد على سمتَي `SpiDevice` و`OutputPin` فقط، فيُحقن فيه `MockSpi` (التحقق من أمر `[4, 0]` قبل ملء `rx[1]`) و`MockValve` (تسجيل حالة الفتح والإغلاق في `is_open: bool`).
 
-### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
+عند قراءة `60` تحت الحدّ `70` لا يُستدعى `set_high` ويبقى الصمّام مغلقًا، أما عند قراءة `80` فوق الحدّ فيُفتح الصمّام فورًا.
+يمكنك الآن مطالعة الاختبار المجمّع الكامل الذي يربط `PressureGauge<S, P>` بالمحاكيين معًا:
 
-**التشبيه:** حقن الأعطال عبر `Err(1)` و`Err(2)` يشبه فصل حساس الضغط أو تعليق صمّام الأمان عمدًا في مختبر الفحص للتأكد أن لوحة التحكم تبلغ بالعطل الصحيح فورًا؛ وينكسر التشبيه في أن الاختبار هنا يتكرر حتميًا في أجزاء من المللي ثانية داخل `cargo test`.
-
-في الاختبار التالي نحقن عطل الناقل `Err(1)` وعطل الصمّام `Err(2)` داخل مقتطف واحد مكتفٍ بذاته يثبت أن `PressureGauge::sample_and_flag` يعزل كل عطل في فرعه الصحيح داخل `GaugeError`:
+<details><summary>الاختبار المجمّع الكامل: ربط المشغّل بالمحاكيَين</summary>
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-
 pub struct PressureGauge<S, P> {
     pub spi: S,
     pub valve: P,
 }
-
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
@@ -261,11 +220,9 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
         Ok(rx[1])
     }
 }
-
 pub struct MockSpi {
     pub reading: Result<u8, u8>,
 }
-
 impl SpiDevice for MockSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
@@ -276,9 +233,73 @@ impl SpiDevice for MockSpi {
         }
     }
 }
+pub struct MockValve {
+    pub is_open: bool,
+}
+impl OutputPin for MockValve {
+    type Error = u8;
+    fn set_high(&mut self) -> Result<(), u8> {
+        self.is_open = true;
+        Ok(())
+    }
+    fn set_low(&mut self) -> Result<(), u8> {
+        self.is_open = false;
+        Ok(())
+    }
+}
+#[test]
+fn opens_valve_only_above_limit() {
+    let mut safe_gauge = PressureGauge {
+        spi: MockSpi { reading: Ok(60) },
+        valve: MockValve { is_open: false },
+    };
+    assert_eq!(safe_gauge.sample_and_flag(70), Ok(60));
+    assert!(!safe_gauge.valve.is_open);
+    let mut high_gauge = PressureGauge {
+        spi: MockSpi { reading: Ok(80) },
+        valve: MockValve { is_open: false },
+    };
+    assert_eq!(high_gauge.sample_and_flag(70), Ok(80));
+    assert!(high_gauge.valve.is_open);
+}
+```
+</details>
+### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
+**التشبيه:** حقن الأعطال عبر `Err(1)` و`Err(2)` يشبه فصل حساس الضغط أو تعليق صمّام الأمان عمدًا للتأكد أن لوحة التحكم تبلغ بالعطل الصحيح فورًا؛ وينكسر التشبيه في أن الاختبار هنا يتكرر حتميًا في أجزاء من المللي ثانية داخل `cargo test`.
 
+في الاختبار التالي نحقن عطل الناقل `Err(1)` وعطل الصمّام `Err(2)` لنثبت أن `PressureGauge::sample_and_flag` يعزل كل عطل في فرعه الصحيح داخل `GaugeError` قبل وصول الشيفرة إلى اللوحة.
+بهذا يضمن الاختبار عدم خلط أخطاء الاتصال على الناقل بأخطاء تشغيل الصمّام الميكانيكي:
+```rust
+// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
+use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
+pub struct PressureGauge<S, P> {
+    pub spi: S,
+    pub valve: P,
+}
+impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
+    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
+        let mut rx = [0u8; 2];
+        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        if rx[1] > max {
+            self.valve.set_high().map_err(GaugeError::Pin)?;
+        }
+        Ok(rx[1])
+    }
+}
+pub struct MockSpi {
+    pub reading: Result<u8, u8>,
+}
+impl SpiDevice for MockSpi {
+    type Error = u8;
+    fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
+        if tx == [4, 0] {
+            self.reading.map(|reading| rx[1] = reading)
+        } else {
+            Err(9)
+        }
+    }
+}
 pub struct MockValve;
-
 impl OutputPin for MockValve {
     type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
@@ -288,39 +309,20 @@ impl OutputPin for MockValve {
         Ok(())
     }
 }
-
 #[test]
 fn isolates_spi_and_pin_faults() {
-    let mut spi_fault = PressureGauge {
-        spi: MockSpi { reading: Err(1) },
-        valve: MockValve,
-    };
+    let mut spi_fault = PressureGauge { spi: MockSpi { reading: Err(1) }, valve: MockValve };
     assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
-
-    let mut pin_fault = PressureGauge {
-        spi: MockSpi { reading: Ok(80) },
-        valve: MockValve,
-    };
+    let mut pin_fault = PressureGauge { spi: MockSpi { reading: Ok(80) }, valve: MockValve };
     assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
 }
 ```
-
-**ماذا يثبت هذا الاختبار؟**
-
-عند تمرير `MockSpi(Err(1))` يفشل `SpiDevice::transfer` ويُحوَّل فورًا عبر `map_err(GaugeError::Spi)` إلى `Err(GaugeError::Spi(1))` قبل لمس الصمّام.
-
-وعند تمرير `MockSpi(Ok(80))` بحدّ `70` ينجح `transfer` ثم يستدعي المشغّل `OutputPin::set_high` على `MockValve` الذي يُرجع `Err(2)` فتُغلّفه `sample_and_flag` في `Err(GaugeError::Pin(2))`؛ وشغّل الاختبارات الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` مع `DriverError<SpiE, PinE>` و`pulse_reset` فوق سمتَي `OutputPin` و`SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
-
+**ماذا يثبت هذا الاختبار؟** عند تمرير `MockSpi(Err(1))` يفشل `SpiDevice::transfer` ويُحوَّل فورًا عبر `map_err(GaugeError::Spi)` إلى `Err(GaugeError::Spi(1))` قبل لمس الصمّام، وعند تمرير `MockSpi(Ok(80))` بحدّ `70` يستدعي المشغّل `OutputPin::set_high` فتُغلّف `sample_and_flag` الخطأ في `Err(GaugeError::Pin(2))`.
+- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و`pulse_reset` في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 ---
-
 ## 4. الاستخدام الحقيقي مع حزمة `embedded-hal` (الإصدار 1.0)
-
 **المشكلة في جملة واحدة:** كيف تكتب دالة مشغّل حقيقية تستورد `embedded-hal` 1.0 مع الحفاظ على فئة العطل المعيارية (`Error::kind()`) للتعافي المحمول؟
-
 **تشبيه ملموس وحدوده:** تخيّل رمز عطل سيارة موحّد (OBD-II) يعرض الفئة القياسية («خلل إشعال») مع الإبقاء على الرمز التفصيلي الخاص بالمصنّع. **أين ينكسر التشبيه؟** في Rust يحتفظ التعداد `ReadIdError<P::Error, S::Error>` بالخطأ الأصلي كاملًا دون تخصيص ديناميكي.
 
 نحتفظ بالأخطاء الملموسة `P::Error` و`S::Error` بدل محوها إلى `()` حتى يتمكّن المستدعي من استدعاء `Error::kind()` والتعافي بدقة:
@@ -344,11 +346,8 @@ pub fn read_id<P: OutputPin, S: SpiDevice>(
 ```
 
 **لماذا نُبقي `P::Error` و`S::Error` داخل `ReadIdError` بدل محوهما؟** تقرأ الدالة معرّف الشريحة بالأمر `0x9F` مع التحكم بالمؤشّر `led` فوق سمتَي `embedded_hal` القياسيتين، وحفظ نوعَي الخطأ الأصليين يتيح للمستدعي فحص `Error::kind()` والتعافي بدقة.
-
 ### خطأ قريب (Near-Miss)
-
 يتطلّب التعميم الساكن في مشغّلات `embedded-hal` التصريح بقيد السمة (`P: OutputPin`) على المعامل العام كي يتمكّن المترجم من إيجاد دوال الدبوس وقت الترجمة:
-
 ```rust
 trait OutputPin {
     fn set_high(&mut self);
@@ -358,9 +357,7 @@ fn activate<P>(pin: &mut P) {
     pin.set_high(); // E0599: no method named `set_high` found
 }
 ```
-
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (`Monomorphization`) بلا `dyn` أو `Heap`.
-
 ---
 
 ## 5. سمة `SpiDevice` مقابل `SpiBus` ومعاملة `transaction`

@@ -8,174 +8,88 @@
 - **عقد ثنائي صارم (`Protobuf` / `.proto`):** تكتب ملف عقد واحد يحدّد أسماء الدوال وأنواع مدخلاتها ومخرجاتها، فتُرمَّز الرسائل كبايتات مضغوطة بدل النصوص الطويلة، ويمنع المترجم اختلاف الحقول قبل تشغيل البرنامج أصلًا.
 - **النقل فوق `HTTP/2`:** يتيح إرسال مئات الطلبات والتدفقات المتزامنة فوق اتصال واحد من بروتوكول التحكم في النقل (`TCP`) دون انتظار انتهاء كل طلب قبل بدء التالي.
 
-في لغة Rust، توفّر حزمة **`tonic`** بناء خوادم وعملاء `gRPC` بأسلوب غير متزامن فوق `Tokio`، بينما توفّر حزمة **`tower`** نظام **طبقات الوسيط (`Middleware`)** المشترك (مثل التسجيل، والمهل الزمنية، وحدود التزامن) الذي يعمل بسلاسة على كلٍ من `tonic` و `Axum`.
+في لغة Rust، توفّر حزمة **`tonic`** بناء خوادم وعملاء `gRPC` غير متزامنين فوق `Tokio`، بينما توفّر **`tower`** نظام **طبقات الوسيط (`Middleware`)** المشترك (التسجيل، المهل، حدود التزامن) لـ `tonic` و `Axum` معًا.
 
-**خريطة الدرس:** نبدأ فورًا بتشغيل أول خادم وعميل `tonic` حقيقيَين ورؤية الطلب والاستجابة الثنائية، ثم نفكّك كيف يولّد ملف `.proto` و `build.rs` تلك الأنواع تلقائيًا ونتعرّف على أنماط البث الأربعة.
-
-وفي النصف الثاني نبني فهمنا لـ `tower::Service` و `tower::Layer` من المبادئ الأولى عبر طبقة `PrefixLayer` و `ServiceBuilder`، ثم نكشف فخًّا حرجًا بين حدّ التزامن لكل مسار مقابل الخادم كاملًا، ونختم بملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** نبدأ بعقد `.proto` وأول طلب واستجابة `tonic` موجزة، ثم توليد الأنواع بـ `tonic-build`/`prost` وأنماط البث الأربعة؛ وفي النصف الثاني نشرح `tower::Service` و `Layer` (مع مثال الربط اليدوي فوق `HTTP/2`)، وطبقة `PrefixLayer` و `ServiceBuilder`، وفخّ حدّ التزامن لكل مسار مقابل الخادم كاملًا.
 
 > **حدود الملكية:** يكمّل **5.1ب** درس [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) (قراءة اختيارية: [4.5 `Tokio`](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md))؛ وللمقارنة البروتوكولية مع `XML-RPC` وبروتوكول النشر والاشتراك الخفيف (`MQTT`) راجع [20.7 بروتوكولات النداء البعيد](../level-20-network-edge-and-protocols/07-rpc-grpc-xmlrpc-and-mqtt.md).
 
-## أول خادم وعميل `tonic` حقيقيَين فوق `HTTP/2`
+## أول عقد `.proto` وطلب واستجابة `tonic` موجزة
 
 **المشكلة:** كيف تتخاطب خدمتان داخليتان عبر الشبكة بدوال مقيّدة بالأنواع ورسائل ثنائية مضغوطة دون بناء روابط `HTTP` أو تحليل نصوص `JSON` يدويًا؟
 
 **التشبيه:** الاتصال عبر `gRPC` يشبه **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة؛ ويتوقف التشبيه لأن `gRPC` يحمل مئات المكالمات المتزامنة فوق اتصال `HTTP/2` واحد وبعقد ثنائي صارم (`Protobuf`).
 
-قبل تفصيل ملف العقد `.proto`، لنشغّل خادمًا وعميلًا حقيقيَين لـ `tonic` على عنوان الحلقة المحلية (`127.0.0.1:50051`) ونرى الطلب والاستجابة الثنائية عمليًا. تعرّف أولًا على القطع الثلاث في الشيفرة:
-- **`prost::Message` (`HelloMsg`):** في المشروع الحقيقي يولّده `tonic-build` وتستورده بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكله المولَّد مباشرةً ليكون البرنامج مكتفيًا بذاته.
-- **`Request<T>` و `Response<T>`:** يغلّفان الرسالة مع ترويساتها (`Metadata`)، وتستخرج القيمة الخام عبر `.into_inner()`.
-- **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `Unimplemented` أو `Unavailable`.
-
-```rust
-// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tower = "0.5" و tokio = "1"]
-use std::{
-    convert::Infallible, future::Future, net::SocketAddr, pin::Pin,
-    task::{Context, Poll}, time::Duration,
-};
-use tonic::{
-    Request, Response, Status,
-    body::BoxBody,
-    client::Grpc as ClientGrpc,
-    codec::ProstCodec,
-    codegen::http::{self, uri::PathAndQuery},
-    server::{Grpc as ServerGrpc, NamedService, UnaryService},
-    transport::{Endpoint, Server},
-};
-use tower::Service;
-
-const SAY_HELLO_PATH: &str = "/greeter.Greeter/SayHello";
-type BoxUnaryFuture = Pin<Box<dyn Future<Output = Result<Response<HelloMsg>, Status>> + Send>>;
-type BoxHttpFuture =
-    Pin<Box<dyn Future<Output = Result<http::Response<BoxBody>, Infallible>> + Send>>;
-
-#[derive(Clone, prost::Message)]
-struct HelloMsg {
-    #[prost(string, tag = "1")]
-    text: String,
-}
-
-#[derive(Clone)]
-struct GreeterUnary;
-
-impl UnaryService<HelloMsg> for GreeterUnary {
-    type Response = HelloMsg;
-    type Future = BoxUnaryFuture;
-
-    fn call(&mut self, request: Request<HelloMsg>) -> Self::Future {
-        let name = request.into_inner().text;
-        Box::pin(async move {
-            Ok(Response::new(HelloMsg {
-                text: format!("Hello, {name}!"),
-            }))
-        })
-    }
-}
-
-#[derive(Clone)]
-struct GreeterServer;
-
-impl NamedService for GreeterServer {
-    const NAME: &'static str = "greeter.Greeter";
-}
-
-impl Service<http::Request<BoxBody>> for GreeterServer {
-    type Response = http::Response<BoxBody>;
-    type Error = Infallible;
-    type Future = BoxHttpFuture;
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, request: http::Request<BoxBody>) -> Self::Future {
-        Box::pin(async move {
-            if request.uri().path() != SAY_HELLO_PATH {
-                return Ok(Status::unimplemented("unknown gRPC method").into_http());
-            }
-            let codec = ProstCodec::<HelloMsg, HelloMsg>::default();
-            Ok(ServerGrpc::new(codec).unary(GreeterUnary, request).await)
-        })
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let addr: SocketAddr = "127.0.0.1:50051".parse()?;
-    let server_task = tokio::spawn(async move {
-        Server::builder().add_service(GreeterServer).serve(addr).await
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
-    let mut client = ClientGrpc::new(channel);
-    client.ready().await?;
-    let path = PathAndQuery::from_static(SAY_HELLO_PATH);
-    let request = Request::new(HelloMsg { text: "Nadia".into() });
-    let reply = client
-        .unary(request, path, ProstCodec::<HelloMsg, HelloMsg>::default())
-        .await?
-        .into_inner();
-    println!("reply={}", reply.text);
-    // reply=Hello, Nadia!
-
-    server_task.abort();
-    Ok(())
-}
-```
-
-لماذا يصمد هذا التبادل دون أي تحليل يدوي لـ `JSON`؟ لأن `ProstCodec` في الطرفين يشترك في عقد `HelloMsg` نفسه (`tag = "1"`)، فيرفض الخادم أي مسار غير `SAY_HELLO_PATH` برمز `Status::unimplemented` قبل لمس المعالج، بينما يتحقق العميل من جاهزية القناة عبر `client.ready().await?` قبل إرسال الإطار الثنائي فوق `HTTP/2` واستقبال `reply=Hello, Nadia!`.
-
-في المثال السابق عرّفنا `HelloMsg` و`GreeterServer` يدويًا لتبسيط الفكرة؛ لكن في المشاريع الحقيقية كيف نولّد هياكل الطلب والاستجابة (`HelloRequest` و `HelloReply`) وسمة الخدمة `Greeter` تلقائيًا؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
-
-## 1. عقد الخدمة في ملف `.proto` وتوليد الأنواع بـ `tonic-build`
-
-**المشكلة:** عند تواصل خدمتين مكتوبتين بلغات مختلفة عبر `JSON` الحرّ، يؤدي أي اختلاف بسيط في اسم حقل أو نوعه إلى أعطال صامتة وقت التشغيل لا يكتشفها المترجم.
-
-**التشبيه:** تخيّل **مخططًا هندسيًا مشتركًا** يتسلّمه مصنعان في بلدين مختلفين لصنع قطعتين تتعشقان بدقة مليمترية. في `gRPC`، ملف **`.proto`** هو هذا المخطط المشترك (**`Contract-First`**): يصف الدوال والرسائل مرة واحدة فيتولّد منه كود متطابق لـ Rust أو Go أو Python دون اختلاف في أسماء الحقول.
-
-يتكوّن ملف `.proto` من ثلاث لبنات بسيطة:
-- **`service` و `rpc`:** تعرّف اسم الخدمة (`Greeter`) والدوال البعيدة (`SayHello`).
-- **`message`:** تعرّف شكل رسالة الطلب (`HelloRequest`) والاستجابة (`HelloReply`).
-- **أرقام الحقول (`= 1`, `= 2`...):** لا يرسل `Protobuf` اسم الحقل `"name"` على الشبكة؛ بل يرسل الرقم الصغير `1` متبوعًا بالبايتات، مما يقلّص الحجم ويسرّع التحليل.
+قبل أي تفاصيل نقل، يبدأ كل مشروع `gRPC` بملف عقد مشترك **`.proto`** يحدّد الخدمة (`service`) والدالة (`rpc`) وشكل الرسائل (`message`) مع **أرقام الحقول (`= 1`, `= 2`...)** التي تُرسل بدل الأسماء النصية:
 
 ```protobuf
 syntax = "proto3";
 package greeter;
-
 service Greeter {
   rpc SayHello (HelloRequest) returns (HelloReply);
 }
+message HelloRequest { string name = 1; }
+message HelloReply { string message = 1; }
+```
 
-message HelloRequest {
-  string name = 1;
+الآن لنشغّل أول طلب واستجابة `tonic` موجزة تطابق هذا العقد بثلاث لبنات فقط: **`prost::Message`** للتمثيل الثنائي، و **`Request<T>`/`Response<T>`** لتغليف الرسالة وترويساتها (`Metadata`)، و **`Status`** لرموز الخطأ القياسية:
+
+```rust
+// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = "1"]
+use prost::Message;
+use tonic::{Request, Response, Status};
+#[derive(Clone, PartialEq, prost::Message)]
+struct HelloRequest {
+    #[prost(string, tag = "1")]
+    name: String,
 }
-
-message HelloReply {
-  string message = 1;
+#[derive(Clone, PartialEq, prost::Message)]
+struct HelloReply {
+    #[prost(string, tag = "1")]
+    message: String,
+}
+async fn say_hello(request: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
+    let name = request.into_inner().name;
+    if name.trim().is_empty() {
+        return Err(Status::invalid_argument("name must not be empty"));
+    }
+    Ok(Response::new(HelloReply { message: format!("Hello, {name}!") }))
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let wire_bytes = HelloRequest { name: "Nadia".into() }.encode_to_vec();
+    let decoded = HelloRequest::decode(wire_bytes.as_slice())?;
+    let reply = say_hello(Request::new(decoded)).await?.into_inner();
+    println!("wire_bytes={} | reply={}", wire_bytes.len(), reply.message);
+    // wire_bytes=7 | reply=Hello, Nadia!
+    assert!(say_hello(Request::new(HelloRequest { name: String::new() })).await.is_err());
+    Ok(())
 }
 ```
+
+لماذا يصمد هذا التبادل دون أي تحليل يدوي لـ `JSON`؟ لأن `HelloRequest` يُرمَّز في `7` بايتات فقط عبر `tag = "1"` ثم يُفكّ بالأنواع نفسها، بينما يرفض المعالج `say_hello` الاسم الفارغ برمز `Status::invalid_argument` قبل بناء `Response<HelloReply>`. أما تفاصيل تشغيل الخادم والعميل فوق `HTTP/2` عبر `tower::Service` فنؤجّلها إلى القسم 3 بعد أن تفهم `tower::Service` نفسها.
+
+## 1. كيف يولّد `tonic-build` و `prost` الأنواع من `.proto`؟
+
+**المشكلة:** عند تواصل خدمتين مكتوبتين بلغات مختلفة عبر `JSON` الحرّ، يؤدي أي اختلاف بسيط في اسم حقل أو نوعه إلى أعطال صامتة وقت التشغيل لا يكتشفها المترجم.
+
+**التشبيه:** ملف `.proto` الذي رأيناه للتو يشبه **مخططًا هندسيًا مشتركًا** يتسلّمه مصنعان في بلدين مختلفين لصنع قطعتين تتعشقان بدقة مليمترية (**`Contract-First`**): يصف الدوال والرسائل مرة واحدة فيتولّد منه كود متطابق لـ Rust أو Go أو Python دون اختلاف في أسماء الحقول.
 
 ولتحويل ملف `.proto` إلى شيفرة Rust عند كل `cargo build`، توجد طريقتان بحسب إصدار `tonic` ومتطلبات بيئة البناء:
 
 - **في مساحة عمل هذه الدورة (`tonic = "0.12"` و `prost = "0.13"` في `examples/Cargo.toml`):** نبني الرسائل مباشرةً عبر `#[derive(prost::Message)]` في Rust نقي دون الحاجة إلى تثبيت `protoc` (كما في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)).
-- **توليد الشيفرة من `.proto`:** على `tonic 0.12` تُستخدم `tonic-build = "0.12"`، أما بدءًا من **`tonic 0.13+` / `0.14`** فقد فُصل توليد `prost` إلى حزمة مستقلة هي **`tonic-prost-build`**.
+- **توليد الشيفرة من `.proto`:** على `tonic 0.12` تُستخدم `tonic-build = "0.12"` مع `tonic::include_proto!("greeter")`، أما بدءًا من **`tonic 0.13+` / `0.14`** فقد فُصل توليد `prost` إلى حزمة مستقلة هي **`tonic-prost-build`**.
 
 ```rust
 // [خارجي: يتطلب prost = "0.13" — مطابقة لإصدار examples/Cargo.toml دون protoc]
 use prost::Message;
-
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct HelloRequest {
     #[prost(string, tag = "1")]
     pub name: String,
 }
-
 pub fn roundtrip_hello() -> Result<(usize, String), prost::DecodeError> {
-    let encoded = HelloRequest {
-        name: "Nadia".into(),
-    }
-    .encode_to_vec();
+    let encoded = HelloRequest { name: "Nadia".into() }.encode_to_vec();
     let decoded = HelloRequest::decode(encoded.as_slice())?;
     assert_eq!(encoded.len(), 7);
     assert_eq!(decoded.name, "Nadia");
@@ -248,6 +162,93 @@ pub trait Layer<S> {
 ```
 
 تفصل `Layer<S>` إعدادات الطبقة عن بروتوكول النقل تمامًا؛ إذ تكتفي `layer(&self, inner: S)` بتغليف أي خدمة داخلية `S` دون ذكر `Axum` أو `tonic`، فتعمل طبقة الوسيط نفسها على الاثنين فورًا.
+
+الآن وقد فهمت `tower::Service`، يمكنك رؤية كيف يربط `tonic` خادم `HTTP/2` وعميله تحت الغطاء عبر `UnaryService` و`NamedService` و`Service<http::Request<BoxBody>>` (وهي الشيفرة نفسها التي يولّدها `tonic-build` تلقائيًا في المشاريع الحقيقية):
+
+<details><summary>مثال كامل: ربط خادم وعميل tonic فوق HTTP/2 يدويًا عبر tower::Service</summary>
+
+```rust
+// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tower = "0.5" و tokio = "1"]
+use std::{
+    convert::Infallible, future::Future, net::SocketAddr, pin::Pin,
+    task::{Context, Poll}, time::Duration,
+};
+use tonic::{
+    Request, Response, Status, body::BoxBody, client::Grpc as ClientGrpc,
+    codec::ProstCodec, codegen::http::{self, uri::PathAndQuery},
+    server::{Grpc as ServerGrpc, NamedService, UnaryService}, transport::{Endpoint, Server},
+};
+use tower::Service;
+
+const SAY_HELLO_PATH: &str = "/greeter.Greeter/SayHello";
+type BoxUnaryFuture = Pin<Box<dyn Future<Output = Result<Response<HelloMsg>, Status>> + Send>>;
+type BoxHttpFuture =
+    Pin<Box<dyn Future<Output = Result<http::Response<BoxBody>, Infallible>> + Send>>;
+
+#[derive(Clone, prost::Message)]
+struct HelloMsg {
+    #[prost(string, tag = "1")]
+    text: String,
+}
+#[derive(Clone)]
+struct GreeterUnary;
+impl UnaryService<HelloMsg> for GreeterUnary {
+    type Response = HelloMsg;
+    type Future = BoxUnaryFuture;
+    fn call(&mut self, request: Request<HelloMsg>) -> Self::Future {
+        let name = request.into_inner().text;
+        Box::pin(async move { Ok(Response::new(HelloMsg { text: format!("Hello, {name}!") })) })
+    }
+}
+#[derive(Clone)]
+struct GreeterServer;
+impl NamedService for GreeterServer {
+    const NAME: &'static str = "greeter.Greeter";
+}
+impl Service<http::Request<BoxBody>> for GreeterServer {
+    type Response = http::Response<BoxBody>;
+    type Error = Infallible;
+    type Future = BoxHttpFuture;
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+    fn call(&mut self, request: http::Request<BoxBody>) -> Self::Future {
+        Box::pin(async move {
+            if request.uri().path() != SAY_HELLO_PATH {
+                return Ok(Status::unimplemented("unknown gRPC method").into_http());
+            }
+            let codec = ProstCodec::<HelloMsg, HelloMsg>::default();
+            Ok(ServerGrpc::new(codec).unary(GreeterUnary, request).await)
+        })
+    }
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let addr: SocketAddr = "127.0.0.1:50051".parse()?;
+    let server_task = tokio::spawn(async move {
+        Server::builder().add_service(GreeterServer).serve(addr).await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let mut client = ClientGrpc::new(channel);
+    client.ready().await?;
+    let path = PathAndQuery::from_static(SAY_HELLO_PATH);
+    let reply = client
+        .unary(
+            Request::new(HelloMsg { text: "Nadia".into() }),
+            path,
+            ProstCodec::<HelloMsg, HelloMsg>::default(),
+        )
+        .await?
+        .into_inner();
+    println!("reply={}", reply.text);
+    server_task.abort();
+    Ok(())
+}
+```
+
+يرفض الخادم أي مسار غير `SAY_HELLO_PATH` برمز `Status::unimplemented` قبل استدعاء `GreeterUnary`، بينما يتحقق العميل من جاهزية القناة عبر `client.ready().await?` (التي تستدعي `poll_ready` تحت الغطاء) قبل إرسال الإطار الثنائي فوق `HTTP/2`.
+</details>
 
 ## 4. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
 
