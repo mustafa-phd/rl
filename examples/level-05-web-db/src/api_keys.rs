@@ -17,7 +17,7 @@ use token_primitives::{
     constant_time_dummy_digest_eq,
 };
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{AtomicMonotonicWatermark, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::key_domains::ApiKeyDomain;
@@ -294,7 +294,7 @@ impl<'a> VerifiedApiKey<'a> {
 pub struct ApiKeyStore {
     pepper: ApiKeyPepper,
     records: KeyedTtlStore<ApiKeyDomain, ApiKeyRecord>,
-    clock_watermark: MonotonicWatermark,
+    clock_watermark: AtomicMonotonicWatermark,
 }
 
 impl Drop for ApiKeyStore {
@@ -332,7 +332,7 @@ impl ApiKeyStore {
         Ok(Self {
             pepper,
             records,
-            clock_watermark: MonotonicWatermark::new(),
+            clock_watermark: AtomicMonotonicWatermark::new(),
         })
     }
 
@@ -486,10 +486,7 @@ impl ApiKeyStore {
             return Err(ApiKeyError::InvalidKey);
         }
 
-        let effective_now = self
-            .clock_watermark
-            .current()
-            .map_or(now_unix, |prev| prev.max(now_unix));
+        let effective_now = self.clock_watermark.observe(now_unix);
         match record.status {
             ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
             ApiKeyStatus::Active { expires_at_unix } => {
@@ -522,15 +519,12 @@ impl ApiKeyStore {
         new_expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
         let parsed_new_id = ApiKeyId::parse(new_key_id)?;
-        let effective_now = self
-            .clock_watermark
-            .current()
-            .map_or(now_unix, |prev| prev.max(now_unix));
         let (env_prefix, owner_id, scopes) = {
             let old = self
                 .records
                 .get(old_key_id)
                 .ok_or(ApiKeyError::UnknownKeyId)?;
+            let effective_now = self.clock_watermark.observe(now_unix);
             match old.status {
                 ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
                 ApiKeyStatus::Active { expires_at_unix } => {

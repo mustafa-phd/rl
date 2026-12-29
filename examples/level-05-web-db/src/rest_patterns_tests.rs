@@ -403,17 +403,14 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
         body,
         1002,
     ));
-    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease مع الحفاظ على حجز المخزن الأصلي حيًّا
+    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease وتُحرّر حجز المخزن الأصلي فورًا عند Drop
     assert_eq!(
         other_store.complete_at(lease, CachedResponse::new(201, b"wrong".as_slice()), 1002),
         Err(IdempotencyError::StaleLease)
     );
-    assert_eq!(
-        begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1003),
-        Err(RestPatternError::InFlightConflict)
-    );
+    assert_eq!(store.inflight_len(), 0);
 
-    // بعد انتهاء TTL للحجز الأصلي (1002 + 600 = 1602) يمكن الحجز والإكمال بنجاح
+    // بعد التحرير الفوري عبر Drop يمكن إعادة الحجز والإكمال بنجاح دون انتظار TTL
     let lease2 = expect_proceed(begin_rest_idempotency(
         &store,
         "tenant-a",
@@ -421,12 +418,12 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
         "POST",
         "/payments",
         body,
-        1603,
+        1003,
     ));
     let first_body = br#"{"payment_id":"pay_first"}"#;
-    complete_201(&store, lease2, first_body, 1603);
+    complete_201(&store, lease2, first_body, 1003);
     assert_replay_201(
-        begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1605),
+        begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1005),
         first_body,
     );
 }

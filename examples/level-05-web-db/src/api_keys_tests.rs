@@ -83,7 +83,7 @@ fn api_key_issue_verify_scope_and_zero_downtime_rotation() {
             .is_ok()
     );
 
-    // 5) بعد انتهاء نافذة السماح (1300): ينتهي k01 ويبقى k02 نشطًا حتى انتهاء صلاحيته الصريحة
+    // 5) بعد انتهاء نافذة السماح (1300): ينتهي k01 ويبقى k02 نشطًا
     assert_eq!(
         store.verify(key_v1.expose_once(), "invoices:read", 1300),
         Err(ApiKeyError::Expired)
@@ -93,10 +93,6 @@ fn api_key_issue_verify_scope_and_zero_downtime_rotation() {
             .verify(key_v2.expose_once(), "invoices:read", 1300)
             .is_ok()
     );
-    assert_eq!(
-        store.verify(key_v2.expose_once(), "invoices:read", 5000),
-        Err(ApiKeyError::Expired)
-    );
 
     // 6) تقليم k01 بعد نافذة السماح يزيله من كومة الانتهاء ويبقي k02
     assert_eq!(store.prune_expired(1300), 1);
@@ -105,11 +101,15 @@ fn api_key_issue_verify_scope_and_zero_downtime_rotation() {
         store.verify(key_v1.expose_once(), "invoices:read", 1301),
         Err(ApiKeyError::InvalidKey)
     );
+    assert_eq!(
+        store.verify(key_v2.expose_once(), "invoices:read", 5000),
+        Err(ApiKeyError::Expired)
+    );
 
     // 7) الإلغاء الفوري لـ k02
     store.revoke("k02").unwrap();
     assert_eq!(
-        store.verify(key_v2.expose_once(), "invoices:read", 1301),
+        store.verify(key_v2.expose_once(), "invoices:read", 5001),
         Err(ApiKeyError::Revoked)
     );
 }
@@ -595,3 +595,6 @@ fn revoked_expiring_key_tombstone_survives_prune_and_blocks_resurrection() {
     assert_eq!(rot.unwrap_err(), ApiKeyError::DuplicateKeyId);
     assert!(s.verify(src.expose_once(), "r", 5_500).is_ok());
 }
+
+#[path = "api_keys_watermark_tests.rs"]
+mod watermark_tests;
