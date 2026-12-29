@@ -271,12 +271,11 @@ pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcom
         Expr::While(ew) => {
             if let Some((idx_name, field)) = env.while_cond_full_field(&ew.cond) {
                 let advances_idx = block_unconditionally_advances_index(&ew.body, &idx_name);
+                env.invalidate_zero_init(&idx_name);
                 let body_out = env.in_scope(|sub| {
-                    sub.bindings
-                        .bind(idx_name.clone(), DropBinding::LoopIndex(field));
+                    sub.bindings.bind(idx_name, DropBinding::LoopIndex(field));
                     analyze_block(&ew.body, sub)
                 });
-                env.invalidate_zero_init(&idx_name);
                 if body_out.may_exit_loop || body_out.exits_early || !advances_idx {
                     return DropOutcome {
                         early_return: body_out.early_return,

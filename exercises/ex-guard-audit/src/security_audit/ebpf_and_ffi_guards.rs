@@ -339,14 +339,15 @@ pub fn audit_extern_c_requires_catch_unwind_with_cfg(
         }
         if !block_contains_catch_unwind(block, file_shadowed) {
             let name = strip_raw_ident(&sig.ident);
+            let detail = format!(
+                "ffi-unwind lint: `extern \"C\" fn {name}` must wrap its body in `std::panic::catch_unwind` to prevent unwinding across the FFI boundary"
+            );
             findings.push(SecurityAuditFinding {
                 audit: "extern_c_catch_unwind",
                 kind: "extern_c_missing_catch_unwind",
                 line: sig.ident.span().start().line.max(1),
-                item_name: name.clone(),
-                detail: format!(
-                    "ffi-unwind lint: `extern \"C\" fn {name}` must wrap its body in `std::panic::catch_unwind` to prevent unwinding across the FFI boundary"
-                ),
+                item_name: name,
+                detail,
             });
         }
     };

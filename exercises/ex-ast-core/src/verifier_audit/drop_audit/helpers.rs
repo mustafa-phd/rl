@@ -80,16 +80,22 @@ fn collect_drop_helpers_slice<'a>(
                 }
                 for ti in &tr.items {
                     if let syn::TraitItem::Fn(m) = ti {
-                        let mname = strip_raw_ident(&m.sig.ident);
-                        if is_zeroize_helper_name(&mname) {
-                            idx.local_zeroize_trait_methods.insert(mname.clone());
-                            if let Some(def) = &m.default {
-                                idx.local_field_zeroize_impls
-                                    .entry(mname)
-                                    .or_default()
-                                    .push(def);
+                        crate::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                            if is_zeroize_helper_name(mname) {
+                                if !idx.local_zeroize_trait_methods.contains(mname) {
+                                    idx.local_zeroize_trait_methods.insert(mname.to_owned());
+                                }
+                                if let Some(def) = &m.default {
+                                    if let Some(vec) = idx.local_field_zeroize_impls.get_mut(mname)
+                                    {
+                                        vec.push(def);
+                                    } else {
+                                        idx.local_field_zeroize_impls
+                                            .insert(mname.to_owned(), vec![def]);
+                                    }
+                                }
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -137,7 +143,7 @@ fn collect_drop_helpers_slice<'a>(
                         }
                     }
                 }
-                let Some(ty_name) = last_type_ident(&imp.self_ty).map(strip_raw_ident) else {
+                let Some(ty_ident) = last_type_ident(&imp.self_ty) else {
                     continue;
                 };
                 if is_canonical_zeroize_trait {
@@ -145,18 +151,24 @@ fn collect_drop_helpers_slice<'a>(
                         ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
                         _ => None,
                     }) {
-                        idx.trait_zeroize_impls.insert(ty_name, &m.block);
+                        idx.trait_zeroize_impls
+                            .insert(strip_raw_ident(ty_ident), &m.block);
                     }
                 } else if imp.trait_.is_none() {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            let mname = strip_raw_ident(&m.sig.ident);
-                            if is_zeroize_helper_name(&mname) {
-                                idx.inherent_zeroize_methods
-                                    .insert((ty_name.clone(), mname), &m.block);
+                    crate::shared::with_stripped_ident(ty_ident, |ty_name| {
+                        for ii in &imp.items {
+                            if let ImplItem::Fn(m) = ii {
+                                crate::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                                    if is_zeroize_helper_name(mname) {
+                                        idx.inherent_zeroize_methods.insert(
+                                            (ty_name.to_owned(), mname.to_owned()),
+                                            &m.block,
+                                        );
+                                    }
+                                });
                             }
                         }
-                    }
+                    });
                 }
             }
             _ => {}
