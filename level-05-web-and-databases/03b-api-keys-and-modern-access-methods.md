@@ -332,7 +332,7 @@ println!("{active:?} | {revoked:?}");
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`Ok(1300) | Err(RotateKeyError::Revoked)`**؛ تدوير مفتاح ملغًى أو منتهٍ كان سيعيده إلى الحياة أثناء نافذة السماح (`Dual-Active Window`)، ولذلك يحظره التعداد المغلق `ApiKeyStatus` صراحةً.
+سيطبع **`Ok(1300) | Err(Revoked)`**؛ تدوير مفتاح ملغًى أو منتهٍ كان سيعيده إلى الحياة أثناء نافذة السماح (`Dual-Active Window`)، ولذلك يحظره التعداد المغلق `ApiKeyStatus` صراحةً.
 </details>
 
 ## تحدي
