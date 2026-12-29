@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rl_snippet_harness::{
-    SnippetSpec, apply_replacements, emit_snippet_modules, extract_rust_block, strip_tokio_main,
+    SnippetSpec, apply_replacements, emit_snippet_modules, extract_rust_block, snippet_fingerprint,
+    strip_tokio_main,
 };
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -95,6 +96,73 @@ fn emit_snippet_modules_writes_modules_and_index() {
     let gen_rs = fs::read_to_string(out.join("lesson_snippets_gen.rs")).unwrap();
     assert!(gen_rs.contains("mod mod_alpha"));
     assert!(gen_rs.contains("mod mod_beta"));
+
+    let manifest = fs::read_to_string(out.join("lesson_snippets_manifest.json")).unwrap();
+    assert!(manifest.contains("\"schema_version\": 1"));
+    assert!(manifest.contains("\"module_name\": \"mod_alpha\""));
+    assert!(manifest.contains("\"lesson_file\": \"01.md\""));
+    assert!(manifest.contains("\"wrapper\": \"module\""));
+    let expected_fp = snippet_fingerprint(&extract_rust_block(SAMPLE_MD, &["fn alpha()"], "alpha"));
+    assert!(manifest.contains(&expected_fp));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn emit_snippet_modules_supports_wrappers_and_raw_only_in_manifest() {
+    let dir = unique_test_temp_dir("rl_snip_unit", "wrappers");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let md = "\
+```rust
+let a = 2u32;
+let b = a + 3;
+```
+
+```rust
+fn double(x: u32) -> u32 { x * 2 }
+let out = double(4);
+assert_eq!(out, 8);
+```
+
+```rust
+let broken: u32 = \"nope\";
+```
+";
+    fs::write(lessons.join("02.md"), md).unwrap();
+
+    let specs = [
+        SnippetSpec::new("stmt_run", "02.md", &["let a = 2u32;"]).with_run_fn(),
+        SnippetSpec::new("stmt_ret", "02.md", &["let a = 2u32;"])
+            .with_run_fn_return("(a, b)", "(u32, u32)"),
+        SnippetSpec::new("split_mod", "02.md", &["fn double("])
+            .with_replacements(&[("fn double(", "pub(crate) fn double(")])
+            .with_module_and_run_from("let out ="),
+        SnippetSpec::new("cf_raw", "02.md", &["let broken"]).with_raw_only(),
+    ];
+    emit_snippet_modules(&lessons, &out, &specs);
+
+    let stmt_run = fs::read_to_string(out.join("stmt_run.rs")).unwrap();
+    assert!(stmt_run.starts_with("pub(crate) fn run() {"));
+    let stmt_ret = fs::read_to_string(out.join("stmt_ret.rs")).unwrap();
+    assert!(stmt_ret.contains("pub(crate) fn run() -> (u32, u32) {"));
+    assert!(stmt_ret.contains("(a, b)"));
+    let split_mod = fs::read_to_string(out.join("split_mod.rs")).unwrap();
+    assert!(split_mod.contains("pub(crate) fn double("));
+    assert!(split_mod.contains("pub(crate) fn run() {\nlet out ="));
+
+    let gen_rs = fs::read_to_string(out.join("lesson_snippets_gen.rs")).unwrap();
+    assert!(gen_rs.contains("mod stmt_run"));
+    assert!(gen_rs.contains("mod split_mod"));
+    assert!(!gen_rs.contains("mod cf_raw"));
+
+    let manifest = fs::read_to_string(out.join("lesson_snippets_manifest.json")).unwrap();
+    assert!(manifest.contains("\"wrapper\": \"run_fn\""));
+    assert!(manifest.contains("\"wrapper\": \"run_fn_return\""));
+    assert!(manifest.contains("\"wrapper\": \"module_and_run\""));
+    assert!(manifest.contains("\"wrapper\": \"raw_only\""));
 
     let _ = fs::remove_dir_all(&dir);
 }

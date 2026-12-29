@@ -2,42 +2,20 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 5 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
-#[allow(dead_code, unused_imports)]
-mod l51b_validate_raw_prefix {
-    include!(concat!(env!("OUT_DIR"), "/l51b_validate_raw_prefix.rs"));
-}
+use token_primitives::Hs256Key;
 
-#[allow(dead_code, unused_imports)]
-mod l53b_check_state {
-    include!(concat!(env!("OUT_DIR"), "/l53b_check_state.rs"));
-}
-
-const L51_CONDITIONAL_ETAG: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/l51_conditional_etag.rs"));
-const L51B_PREFIX_SERVICE: &str = include_str!(concat!(env!("OUT_DIR"), "/l51b_prefix_service.rs"));
-const L51C_PLAN_BATCH_FETCH: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/l51c_plan_batch_fetch.rs"));
-const L52_BUILD_FILTER: &str = include_str!(concat!(env!("OUT_DIR"), "/l52_build_filter.rs"));
-const L53_CT_MATCH: &str = include_str!(concat!(env!("OUT_DIR"), "/l53_ct_match.rs"));
-const L54_SAFE_PDF_UPLOAD: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/l54_is_safe_pdf_upload.rs"));
-const FRAME_AUDIT_PAIR_SNIPPET: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/l5_adv_frame_audit_pair.rs"));
-const L5_ADV_STACK_LABEL: &str = include_str!(concat!(env!("OUT_DIR"), "/l5_adv_stack_label.rs"));
+include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
 fn l51_extracted_conditional_etag_enforces_strong_if_match_for_writes() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l51_conditional_etag",
-        L51_CONDITIONAL_ETAG,
-        r#"
-        assert_eq!(get_status, 304);
-        assert_eq!(weak_put, 412);
-        assert_eq!(strong_put, 200);
-        assert_eq!(conditional_get("v3", Some("v2")), 200);
-        assert_eq!(conditional_put("v3", None), 412);
-        "#,
-    );
+    use l51_conditional_etag::{conditional_get, conditional_put};
+
+    l51_conditional_etag::run();
+    assert_eq!(conditional_get("v3", Some("v3")), 304);
+    assert_eq!(conditional_put("v3", Some("W/v3")), 412);
+    assert_eq!(conditional_put("v3", Some("v3")), 200);
+    assert_eq!(conditional_get("v3", Some("v2")), 200);
+    assert_eq!(conditional_put("v3", None), 412);
 }
 
 #[test]
@@ -61,60 +39,126 @@ fn l51b_extracted_validate_raw_prefix_rejects_traversal_and_control_bytes() {
 
 #[test]
 fn l51b_extracted_prefix_service_rejects_non_origin_form_without_incrementing_calls() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l51b_prefix_service",
-        L51B_PREFIX_SERVICE,
-        r#"
-        assert_eq!(svc.call_count, 1);
-        assert_eq!(svc.handle("/items"), Ok(String::from("/api/v1/items")));
-        assert_eq!(svc.call_count, 2);
-        assert_eq!(svc.handle("http://evil.example"), Err(400));
-        assert_eq!(svc.call_count, 2);
-        "#,
-    );
+    use l51b_prefix_service::PrefixService;
+
+    l51b_prefix_service::run();
+    let mut svc = PrefixService {
+        prefix: "/api/v1",
+        call_count: 1,
+    };
+    assert_eq!(svc.handle("/items"), Ok(String::from("/api/v1/items")));
+    assert_eq!(svc.call_count, 2);
+    assert_eq!(svc.handle("http://evil.example"), Err(400));
+    assert_eq!(svc.call_count, 2);
+}
+
+#[tokio::test]
+async fn l51b_ext_tower_router_constructs_bounded_service() {
+    let _svc = l51b_ext_tower_router::build_server_wide_app();
 }
 
 #[test]
 fn l51c_extracted_plan_batch_fetch_deduplicates_and_enforces_cap() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l51c_plan_batch_fetch",
-        L51C_PLAN_BATCH_FETCH,
-        r#"
-        assert_eq!(plan_batch_fetch(&[], 2), Ok(vec![]));
-        assert_eq!(plan_batch_fetch(&[7, 7, 7], 1), Ok(vec![7]));
-        assert_eq!(plan_batch_fetch(&[7, 8], 1), Err(BatchPlanError::LimitExceeded));
-        "#,
+    use l51c_plan_batch_fetch::{BatchPlanError, plan_batch_fetch};
+
+    l51c_plan_batch_fetch::run();
+    assert_eq!(plan_batch_fetch(&[], 2), Ok(vec![]));
+    assert_eq!(plan_batch_fetch(&[7, 7, 7], 1), Ok(vec![7]));
+    assert_eq!(
+        plan_batch_fetch(&[7, 8], 1),
+        Err(BatchPlanError::LimitExceeded)
     );
 }
 
 #[test]
 fn l52_extracted_build_filter_binds_positional_placeholders_safely() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l52_build_filter",
-        L52_BUILD_FILTER,
-        r#"
-        let (empty_sql, empty_params) = build_filter(None, None);
-        assert_eq!(empty_sql, "");
-        assert!(empty_params.is_empty());
-        let (sql, params) = build_filter(Some(30), Some("admin' OR '1'='1"));
-        assert_eq!(sql, "age >= $1 AND role = $2");
-        assert_eq!(params, vec!["30".to_string(), "admin' OR '1'='1".to_string()]);
-        "#,
+    use l52_build_filter::build_filter;
+
+    l52_build_filter::run();
+    let (empty_sql, empty_params) = build_filter(None, None);
+    assert_eq!(empty_sql, "");
+    assert!(empty_params.is_empty());
+    let (sql, params) = build_filter(Some(30), Some("admin' OR '1'='1"));
+    assert_eq!(sql, "age >= $1 AND role = $2");
+    assert_eq!(
+        params,
+        vec!["30".to_string(), "admin' OR '1'='1".to_string()]
     );
+}
+
+#[tokio::test]
+async fn l52_ext_libsql_insert_user_binds_parameterized_sqli_payload_safely() {
+    let db = libsql::Builder::new_local(":memory:")
+        .build()
+        .await
+        .expect("in-memory libsql");
+    let conn = db.connect().expect("libsql connect");
+    conn.execute(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .expect("create table");
+
+    let payload = "alice'); DROP TABLE users; --";
+    let (id, name) = l52_ext_libsql_insert_user::insert_user(&conn, payload)
+        .await
+        .expect("parameterized insert succeeds");
+    assert!(id >= 1);
+    assert_eq!(name, payload);
+}
+
+#[test]
+fn l52_ext_redb_put_user_commits_acid_transaction() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = redb::Database::create(dir.path().join("users.redb")).expect("create redb");
+    l52_ext_redb_put_user::put_user(&db, 42, "sara").expect("put_user");
+
+    let read_tx = db.begin_read().expect("begin read");
+    let table = read_tx
+        .open_table(l52_ext_redb_put_user::USERS_KV)
+        .expect("open table");
+    assert_eq!(table.get(42).expect("get").unwrap().value(), "sara");
 }
 
 #[test]
 fn l53_extracted_ct_match_verifies_equal_and_rejects_mismatched_lengths() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l53_ct_match",
-        L53_CT_MATCH,
-        r#"
-        assert!(ct_match(challenge, challenge));
-        assert!(!ct_match(challenge, "wrong"));
-        assert!(!ct_match("abc", "abcd"));
-        assert!(!ct_match("abc", "abd"));
-        "#,
-    );
+    use l53_ct_match::ct_match;
+
+    l53_ct_match::run();
+    let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    assert!(ct_match(challenge, challenge));
+    assert!(!ct_match(challenge, "wrong"));
+    assert!(!ct_match("abc", "abcd"));
+    assert!(!ct_match("abc", "abd"));
+}
+
+#[test]
+fn l53_ext_token_primitives_claims_signs_and_rejects_expired() {
+    l53_ext_token_primitives_claims::demo();
+    let key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
+    let sig = l53_ext_token_primitives_claims::sign_claims(&key, "sara@example.com", 2_000);
+    assert!(l53_ext_token_primitives_claims::verify_claims(
+        &key,
+        &sig,
+        "sara@example.com",
+        2_000,
+        1_500
+    ));
+    assert!(!l53_ext_token_primitives_claims::verify_claims(
+        &key,
+        &sig,
+        "sara@example.com",
+        2_000,
+        2_000
+    ));
+    assert!(!l53_ext_token_primitives_claims::verify_claims(
+        &key,
+        &sig,
+        "mallory@example.com",
+        2_000,
+        1_500
+    ));
 }
 
 #[test]
@@ -138,45 +182,100 @@ fn l53b_extracted_check_state_prioritizes_revocation_expiry_and_scope() {
 
 #[test]
 fn l54_extracted_is_safe_pdf_upload_checks_size_magic_bytes_and_mime() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l54_is_safe_pdf_upload",
-        L54_SAFE_PDF_UPLOAD,
-        r#"
-        assert_eq!(
-            is_safe_pdf_upload("application/pdf", b"", 1024),
-            Err(PdfUploadError::InvalidSize)
-        );
-        assert_eq!(
-            is_safe_pdf_upload("text/plain", b"%PDF-1.7", 1024),
-            Err(PdfUploadError::UnsupportedContentType)
-        );
-        "#,
+    use l54_is_safe_pdf_upload::{PdfUploadError, is_safe_pdf_upload};
+
+    l54_is_safe_pdf_upload::run();
+    assert_eq!(
+        is_safe_pdf_upload("application/pdf", b"", 1024),
+        Err(PdfUploadError::InvalidSize)
+    );
+    assert_eq!(
+        is_safe_pdf_upload("text/plain", b"%PDF-1.7", 1024),
+        Err(PdfUploadError::UnsupportedContentType)
     );
 }
 
 #[test]
 fn l5_adv_extracted_frame_audit_pair_prevents_concatenation_ambiguity() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l5_adv_frame_audit_pair",
-        FRAME_AUDIT_PAIR_SNIPPET,
-        r#"
-        assert_ne!(frame_audit_pair("ab", "c"), frame_audit_pair("a", "bc"));
-        assert_eq!(frame_audit_pair("k1", "s"), "2:k1|1:s");
-        "#,
-    );
+    use l5_adv_frame_audit_pair::frame_audit_pair;
+
+    l5_adv_frame_audit_pair::run();
+    assert_ne!(frame_audit_pair("ab", "c"), frame_audit_pair("a", "bc"));
+    assert_eq!(frame_audit_pair("k1", "s"), "2:k1|1:s");
 }
 
 #[test]
 fn l5_adv_extracted_stack_label_truncates_utf8_safely_on_stack() {
-    rl_snippet_harness::compile_and_run_std_snippet(
-        "l5_adv_stack_label",
-        L5_ADV_STACK_LABEL,
-        r#"
-        main();
-        let exact = StackLabel::from_trunc("alg:none_attack");
-        assert_eq!(exact.as_str(), "alg:none_attack");
-        let truncated = StackLabel::from_trunc("🦀🦀🦀🦀🦀");
-        assert_eq!(truncated.as_str(), "🦀🦀🦀🦀");
-        "#,
+    use l5_adv_stack_label::StackLabel;
+
+    l5_adv_stack_label::main();
+    let exact = StackLabel::from_trunc("alg:none_attack");
+    assert_eq!(exact.as_str(), "alg:none_attack");
+    let truncated = StackLabel::from_trunc("🦀🦀🦀🦀🦀");
+    assert_eq!(truncated.as_str(), "🦀🦀🦀🦀");
+}
+
+const L53B_MINI_VAULT_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l53b_mini_vault_raw.rs"));
+
+#[test]
+fn l51b_and_l53b_encapsulation_invariants_fail_closed() {
+    let l5_01b =
+        include_str!("../../../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md");
+    assert!(
+        !l5_01b.contains("struct AuthenticatedUser(&'static str)"),
+        "Lesson 5.1b must not define an unsealed AuthenticatedUser outside mod auth"
+    );
+    l51b_dispatch::run();
+    assert_eq!(
+        l51b_dispatch::dispatch("/evil/Probe", None, 9),
+        Err(l51b_dispatch::DispatchError::UnimplementedMethod)
+    );
+    assert_eq!(
+        l51b_dispatch::dispatch("/level05.Items/GetItem", Some("Bearer bad"), 9),
+        Err(l51b_dispatch::DispatchError::Unauthenticated)
+    );
+    assert_eq!(
+        l51b_dispatch::dispatch("/level05.Items/GetItem", Some("Bearer valid-jwt"), 9),
+        Ok("owner=alice item=9".to_string())
+    );
+
+    let l5_03b = include_str!(
+        "../../../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md"
+    );
+    assert!(
+        !l5_03b.contains("store.records.insert"),
+        "Lesson 5.3b must not bypass MiniVault::issue via direct store.records.insert"
+    );
+    l53b_mini_vault::run();
+    {
+        use l53b_mini_vault::vault::{MiniVault, VaultError};
+        let mut zero = MiniVault::with_capacity(0);
+        assert_eq!(zero.issue("z", None), Err(VaultError::CapacityExceeded));
+
+        let mut fresh = MiniVault::with_capacity(1);
+        assert_eq!(fresh.issue("a", Some(10)), Ok(()));
+        assert_eq!(fresh.issue("a", None), Err(VaultError::DuplicateKeyId));
+        assert!(fresh.is_usable("a", 9));
+        assert!(!fresh.is_usable("a", 10));
+        assert_eq!(fresh.issue("b", None), Err(VaultError::CapacityExceeded));
+        assert_eq!(fresh.prune_expired(10), 1);
+        assert_eq!(fresh.issue("b", None), Ok(()));
+        assert!(fresh.is_usable("b", 100));
+        assert!(fresh.revoke("b"));
+        assert_eq!(fresh.issue("b", None), Err(VaultError::DuplicateKeyId));
+        assert!(!fresh.revoke("missing"));
+        assert!(!fresh.is_usable("b", 100));
+    }
+    rl_snippet_harness::assert_std_snippet_compile_fails(
+        "l5_03b_bypass_records",
+        L53B_MINI_VAULT_RAW,
+        "let mut v = vault::MiniVault::with_capacity(1); v.records.clear();",
+        Some("E0616"),
+    );
+    rl_snippet_harness::assert_std_snippet_compile_fails(
+        "l5_03b_bypass_max_entries",
+        L53B_MINI_VAULT_RAW,
+        "let mut v = vault::MiniVault::with_capacity(1); v.max_entries = 99;",
+        Some("E0616"),
     );
 }

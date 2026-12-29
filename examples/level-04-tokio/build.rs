@@ -15,37 +15,82 @@ fn main() {
             "l41_assert_send",
             "01-threads-channels-and-sync.md",
             &["fn assert_send<"],
-        ),
+        )
+        .with_replacements(&[("fn assert_send<", "pub(crate) fn assert_send<")])
+        .with_module_and_run_from("assert_send::<RefCell<i32>>();"),
+        SnippetSpec::new(
+            "l41_assert_send_raw",
+            "01-threads-channels-and-sync.md",
+            &["fn assert_send<"],
+        )
+        .with_raw_only(),
         SnippetSpec::new(
             "l42_try_reserve",
             "02-atomics-and-memory-ordering.md",
             &["fn try_reserve("],
-        ),
+        )
+        .with_replacements(&[("fn try_reserve(", "pub(crate) fn try_reserve(")])
+        .with_module_and_run_from("let budget ="),
         SnippetSpec::new(
             "l43_try_debit",
             "03-lock-free-patterns.md",
             &["fn try_debit("],
-        ),
+        )
+        .with_replacements(&[("fn try_debit(", "pub(crate) fn try_debit(")])
+        .with_module_and_run_from("let balance ="),
         SnippetSpec::new(
             "l44_yield_once",
             "04-async-internals-pin-and-executors.md",
             &["struct YieldOnce"],
-        ),
+        )
+        .with_replacements(&[
+            ("struct YieldOnce {", "pub(crate) struct YieldOnce {"),
+            ("yielded: bool,", "pub(crate) yielded: bool,"),
+        ])
+        .with_module_and_run_from("let mut future ="),
         SnippetSpec::new(
             "l45_ring_subscriber",
             "05-tokio-runtime-patterns-and-pitfalls.md",
             &["pub struct RingSubscriber"],
         ),
         SnippetSpec::new(
+            "l45_ext_read_frame",
+            "05-tokio-runtime-patterns-and-pitfalls.md",
+            &["async fn read_frame<"],
+        )
+        .with_replacements(&[("async fn read_frame<", "pub(crate) async fn read_frame<")]),
+        SnippetSpec::new(
+            "l45_ext_dispatch_bounded",
+            "05-tokio-runtime-patterns-and-pitfalls.md",
+            &["async fn dispatch_bounded("],
+        )
+        .with_replacements(&[(
+            "async fn dispatch_bounded(",
+            "pub(crate) async fn dispatch_bounded(",
+        )]),
+        SnippetSpec::new(
             "l45b_compaction_policy",
             "05b-durable-queues-and-graceful-workers.md",
             &["pub struct CompactionPolicy"],
-        ),
+        )
+        .with_replacements(&[("mod policy {", "pub(crate) mod policy {")])
+        .with_module_and_run_from("assert_eq!(policy::CompactionPolicy::new"),
+        SnippetSpec::new(
+            "l45b_ext_checksum_primitives",
+            "05b-durable-queues-and-graceful-workers.md",
+            &["fn checksum_primitives_demo()"],
+        )
+        .with_replacements(&[(
+            "fn checksum_primitives_demo()",
+            "pub(crate) fn checksum_primitives_demo()",
+        )]),
         SnippetSpec::new(
             "l46_run_schedule",
             "06-distributed-consensus-and-dst.md",
             &["fn run_schedule("],
-        ),
+        )
+        .with_replacements(&[("fn run_schedule(", "pub(crate) fn run_schedule(")])
+        .with_module_and_run_from("assert_eq!(run_schedule(42)"),
     ];
 
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
