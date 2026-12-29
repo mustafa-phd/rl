@@ -25,8 +25,8 @@ use mini_cms::hooks::{
 };
 use mini_cms::routes::{LoginResponse, dummy_login_verification_count};
 use mini_cms::security::{
-    CSRF_HEADER_NAME, CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore,
-    RateLimiter,
+    CSRF_HEADER_NAME, CachedIdempotentResponse, IdempotencyDecision, RateLimiter,
+    new_cms_idempotency_store, reserve_cms_idempotency,
 };
 use mini_cms::{CmsAppState, build_router, build_service};
 use serde_json::Value;

@@ -13,6 +13,7 @@
 mod jpeg;
 mod pdf;
 mod png;
+mod policy;
 mod polyglot;
 mod webp;
 
@@ -23,6 +24,7 @@ pub use crate::jpeg::{
     strip_jpeg_exif_metadata_with_limits,
 };
 pub use crate::png::crc32_ieee;
+pub use crate::policy::{IMAGE_FORMATS, MediaPolicy};
 pub use crate::polyglot::contains_html_polyglot;
 pub use crate::webp::{strip_webp_metadata, strip_webp_metadata_with_limits};
 
@@ -230,16 +232,19 @@ impl MediaLimits {
         }
         Ok(())
     }
-}
-
-impl Default for MediaLimits {
-    fn default() -> Self {
+    pub(crate) const fn default_const() -> Self {
         Self {
             max_bytes: DEFAULT_MAX_MEDIA_BYTES,
             max_dimension: DEFAULT_MAX_IMAGE_DIMENSION,
             max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
             jpeg_framing_mode: JpegFramingMode::RequireSos,
         }
+    }
+}
+
+impl Default for MediaLimits {
+    fn default() -> Self {
+        Self::default_const()
     }
 }
 

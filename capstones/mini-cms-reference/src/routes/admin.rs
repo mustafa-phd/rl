@@ -11,6 +11,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
+use ttl_store::SystemClock;
 
 use crate::CmsAppState;
 use crate::blocking::BoundedBlockingExecutor;
@@ -25,7 +26,7 @@ use crate::routes::{
     ContentWithRevisionResponse, CreateContentRequest, RenameSlugRequest, UpdateContentRequest,
     request_id_from_headers,
 };
-use crate::security::{CachedIdempotentResponse, IdempotencyReservation};
+use crate::security::{CachedIdempotentResponse, IdempotencyDecision, reserve_cms_idempotency};
 use crate::util::FileCleanupGuard;
 
 const IDEM_SCOPE_CREATE: &str = "admin:create_content";
@@ -49,23 +50,16 @@ pub(super) async fn admin_create_content(
             req.title.as_bytes(),
             req.body_md.as_bytes(),
         ]);
-        match state
-            .idempotency()
-            .reserve_or_get(actor.user_id(), IDEM_SCOPE_CREATE, key, digest)?
-        {
-            IdempotencyReservation::Acquired(lease) => Some(lease),
-            IdempotencyReservation::Replay(cached) => {
+        match reserve_cms_idempotency(
+            state.idempotency(),
+            actor.user_id(),
+            IDEM_SCOPE_CREATE,
+            key,
+            digest,
+        )? {
+            IdempotencyDecision::Proceed(lease) => Some(lease),
+            IdempotencyDecision::Replay(cached) => {
                 return Ok(build_replayed_response(cached, StatusCode::CREATED));
-            }
-            IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "request with this Idempotency-Key is already in progress",
-                )));
-            }
-            IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "Idempotency-Key reused with a different request payload",
-                )));
             }
         }
     } else {
@@ -104,11 +98,14 @@ pub(super) async fn admin_create_content(
         })?);
 
     if let Some(lease) = lease {
-        lease.complete(CachedIdempotentResponse {
-            status_code: StatusCode::CREATED.as_u16(),
-            body_json: body_bytes.clone(),
-            etag: Some(etag_header.clone()),
-        });
+        let _ = lease.complete(
+            CachedIdempotentResponse {
+                status_code: StatusCode::CREATED.as_u16(),
+                body_json: body_bytes.clone(),
+                etag: Some(etag_header.clone()),
+            },
+            &SystemClock,
+        );
     }
 
     let mut response = (StatusCode::CREATED, body_bytes).into_response();
@@ -186,25 +183,16 @@ pub(super) async fn admin_publish_content(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         let digest = hash_fields(&[content_id.as_bytes(), if_match.as_bytes()]);
-        match state.idempotency().reserve_or_get(
+        match reserve_cms_idempotency(
+            state.idempotency(),
             actor.user_id(),
             IDEM_SCOPE_PUBLISH,
             key,
             digest,
         )? {
-            IdempotencyReservation::Acquired(lease) => Some(lease),
-            IdempotencyReservation::Replay(cached) => {
+            IdempotencyDecision::Proceed(lease) => Some(lease),
+            IdempotencyDecision::Replay(cached) => {
                 return Ok(build_replayed_response(cached, StatusCode::OK));
-            }
-            IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "request with this Idempotency-Key is already in progress",
-                )));
-            }
-            IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "Idempotency-Key reused with a different request payload",
-                )));
             }
         }
     } else {
@@ -270,11 +258,14 @@ pub(super) async fn admin_publish_content(
         })?);
 
     if let Some(lease) = lease {
-        lease.complete(CachedIdempotentResponse {
-            status_code: StatusCode::OK.as_u16(),
-            body_json: body_bytes.clone(),
-            etag: Some(etag_header.clone()),
-        });
+        let _ = lease.complete(
+            CachedIdempotentResponse {
+                status_code: StatusCode::OK.as_u16(),
+                body_json: body_bytes.clone(),
+                etag: Some(etag_header.clone()),
+            },
+            &SystemClock,
+        );
     }
 
     let mut response = (StatusCode::OK, body_bytes).into_response();
@@ -340,23 +331,16 @@ pub(super) async fn admin_upload_media(
             declared_ct.unwrap_or("").as_bytes(),
             body.as_ref(),
         ]);
-        match state
-            .idempotency()
-            .reserve_or_get(actor.user_id(), IDEM_SCOPE_UPLOAD, key, digest)?
-        {
-            IdempotencyReservation::Acquired(lease) => Some(lease),
-            IdempotencyReservation::Replay(cached) => {
+        match reserve_cms_idempotency(
+            state.idempotency(),
+            actor.user_id(),
+            IDEM_SCOPE_UPLOAD,
+            key,
+            digest,
+        )? {
+            IdempotencyDecision::Proceed(lease) => Some(lease),
+            IdempotencyDecision::Replay(cached) => {
                 return Ok(build_replayed_response(cached, StatusCode::CREATED));
-            }
-            IdempotencyReservation::InFlight => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "request with this Idempotency-Key is already in progress",
-                )));
-            }
-            IdempotencyReservation::PayloadMismatch => {
-                return Err(CmsError::Conflict(Cow::Borrowed(
-                    "Idempotency-Key reused with a different request payload",
-                )));
             }
         }
     } else {
@@ -368,7 +352,7 @@ pub(super) async fn admin_upload_media(
         original_filename.to_string(),
         declared_ct.map(str::to_string),
         body,
-        state.media_policy().clone(),
+        *state.media_policy(),
     )
     .await?;
     let saved_path = state.media_storage().save(&prepared).await?;
@@ -380,7 +364,7 @@ pub(super) async fn admin_upload_media(
             actor.user_id(),
             prepared.storage_key(),
             prepared.original_filename(),
-            prepared.mime().as_str(),
+            prepared.mime().as_mime(),
             prepared.cleaned_bytes().len() as i64,
             prepared.sha256_hex(),
         )
@@ -399,11 +383,14 @@ pub(super) async fn admin_upload_media(
         })?);
 
     if let Some(lease) = lease {
-        lease.complete(CachedIdempotentResponse {
-            status_code: StatusCode::CREATED.as_u16(),
-            body_json: body_bytes.clone(),
-            etag: None,
-        });
+        let _ = lease.complete(
+            CachedIdempotentResponse {
+                status_code: StatusCode::CREATED.as_u16(),
+                body_json: body_bytes.clone(),
+                etag: None,
+            },
+            &SystemClock,
+        );
     }
 
     let mut response = (StatusCode::CREATED, body_bytes).into_response();

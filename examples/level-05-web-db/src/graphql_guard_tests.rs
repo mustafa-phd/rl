@@ -33,19 +33,15 @@ fn delegated_selection_tree_and_fragment_guards_enforce_limits() {
 
     let mut issuer = AuthIssuer::try_new().unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-profile-only",
-            "user-alice",
-            ActorRole::Member,
-            ["profile:read"],
+            ("user-alice", ActorRole::Member, ["profile:read"]),
         )
         .unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-pii-reader",
-            "user-bob",
-            ActorRole::Member,
-            ["profile:read", "pii:read"],
+            ("user-bob", ActorRole::Member, ["profile:read", "pii:read"]),
         )
         .unwrap();
     let anon = ActorContext::anonymous();

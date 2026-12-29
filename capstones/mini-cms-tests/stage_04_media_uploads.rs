@@ -10,7 +10,7 @@ use media_primitives::{
 };
 use mini_cms::error::CmsError;
 use mini_cms::media::{
-    AllowedImageMime, MediaPolicy, MediaStorage, strip_image_metadata, strip_webp_metadata,
+    MediaFormat, MediaPolicy, MediaStorage, strip_image_metadata, strip_webp_metadata,
     validate_and_prepare_media, validate_filename,
 };
 use rl_test_utils::media_fixtures::{build_jpeg, build_png, build_webp_vp8x};
@@ -54,7 +54,7 @@ fn valid_png_and_jpeg_strip_metadata_and_use_random_storage_keys() {
     let png_bytes = sample_png_with_text_chunk();
     let prepared_png =
         validate_and_prepare_media("banner.png", Some("image/png"), &png_bytes, &policy).unwrap();
-    assert_eq!(prepared_png.mime(), AllowedImageMime::Png);
+    assert_eq!(prepared_png.mime(), MediaFormat::Png);
     assert!(prepared_png.storage_key().ends_with(".png"));
     assert_ne!(prepared_png.storage_key(), "banner.png");
     assert!(
@@ -68,7 +68,7 @@ fn valid_png_and_jpeg_strip_metadata_and_use_random_storage_keys() {
     let jpg_bytes = sample_jpeg_with_exif_and_comment();
     let prepared_jpg =
         validate_and_prepare_media("photo.jpg", Some("image/jpeg"), &jpg_bytes, &policy).unwrap();
-    assert_eq!(prepared_jpg.mime(), AllowedImageMime::Jpeg);
+    assert_eq!(prepared_jpg.mime(), MediaFormat::Jpeg);
     assert!(prepared_jpg.storage_key().ends_with(".jpg"));
     assert!(
         !prepared_jpg
@@ -97,7 +97,7 @@ fn webp_stripping_removes_exif_xmp_iccp_clears_vp8x_bits_and_rejects_malformed()
     let webp_bytes = sample_webp_with_vp8x_exif_xmp_iccp();
     let prepared =
         validate_and_prepare_media("photo.webp", Some("image/webp"), &webp_bytes, &policy).unwrap();
-    assert_eq!(prepared.mime(), AllowedImageMime::Webp);
+    assert_eq!(prepared.mime(), MediaFormat::Webp);
     let cleaned = prepared.cleaned_bytes();
 
     // RIFF header & updated size match output length.
@@ -120,14 +120,14 @@ fn webp_stripping_removes_exif_xmp_iccp_clears_vp8x_bits_and_rejects_malformed()
         assert!(!cleaned.windows(secret.len()).any(|w| w == secret));
     }
 
-    // Malformed / truncated WebP containers must be rejected with UnsupportedMediaType.
+    // Malformed / truncated WebP containers must be rejected with MalformedWebp.
     assert!(matches!(
         strip_webp_metadata(b"RIFF\x04\x00\x00\x00WEBP"),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(MediaValidationError::MalformedWebp)
     ));
     assert!(matches!(
         strip_webp_metadata(b"RIFF\xFF\x00\x00\x00WEBPVP8 "),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(MediaValidationError::MalformedWebp)
     ));
 }
 
@@ -138,36 +138,38 @@ fn rejects_html_and_svg_disguised_as_png_and_content_type_mismatch() {
     let fake_html = b"<html><body><script>alert(1)</script></body></html>";
     assert!(matches!(
         validate_and_prepare_media("innocent.png", Some("image/png"), fake_html, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::UnsupportedFormat))
     ));
 
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>";
     assert!(matches!(
         validate_and_prepare_media("logo.svg", Some("image/svg+xml"), svg, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::UnsupportedFormat))
     ));
 
     let png = sample_png_with_text_chunk();
     assert!(matches!(
         validate_and_prepare_media("banner.png", Some("image/jpeg"), &png, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::ContentTypeMismatch {
+            detected: MediaFormat::Png
+        }))
     ));
 }
 
 #[test]
 fn media_policy_validation_oversized_payloads_and_path_traversal() {
     assert!(matches!(
-        MediaPolicy::try_new(0, vec![AllowedImageMime::Png]),
-        Err(CmsError::BadRequest(_))
+        MediaPolicy::try_images(0, [MediaFormat::Png]),
+        Err(MediaValidationError::InvalidLimits)
     ));
     assert!(matches!(
-        MediaPolicy::try_new(MAX_ALLOWED_MEDIA_BYTES + 1, vec![AllowedImageMime::Png]),
-        Err(CmsError::BadRequest(_))
+        MediaPolicy::try_images(MAX_ALLOWED_MEDIA_BYTES + 1, [MediaFormat::Png]),
+        Err(MediaValidationError::InvalidLimits)
     ));
-    assert!(MediaPolicy::try_new(MAX_ALLOWED_MEDIA_BYTES, vec![AllowedImageMime::Png]).is_ok());
+    assert!(MediaPolicy::try_images(MAX_ALLOWED_MEDIA_BYTES, [MediaFormat::Png]).is_ok());
     assert!(matches!(
-        MediaPolicy::try_new(1024, vec![]),
-        Err(CmsError::BadRequest(_))
+        MediaPolicy::try_images(1024, []),
+        Err(MediaValidationError::InvalidLimits)
     ));
 
     // Verify fallible `MediaLimits` constructors reject out-of-range budgets.
@@ -193,11 +195,13 @@ fn media_policy_validation_oversized_payloads_and_path_traversal() {
         Err(MediaValidationError::InvalidLimits)
     ));
 
-    let small_policy = MediaPolicy::try_new(32, vec![AllowedImageMime::Png]).unwrap();
+    let small_policy = MediaPolicy::try_images(32, [MediaFormat::Png]).unwrap();
     let png = sample_png_with_text_chunk();
     assert!(matches!(
         validate_and_prepare_media("big.png", Some("image/png"), &png, &small_policy),
-        Err(CmsError::PayloadTooLarge { .. })
+        Err(CmsError::Media(
+            MediaValidationError::PayloadTooLarge { .. }
+        ))
     ));
 
     for bad_name in [
@@ -210,8 +214,11 @@ fn media_policy_validation_oversized_payloads_and_path_traversal() {
         "",
     ] {
         assert!(
-            matches!(validate_filename(bad_name), Err(CmsError::BadRequest(_))),
-            "expected BadRequest for filename '{bad_name}'"
+            matches!(
+                validate_filename(bad_name),
+                Err(CmsError::Media(MediaValidationError::InvalidFilename))
+            ),
+            "expected InvalidFilename for filename '{bad_name}'"
         );
     }
 }
@@ -245,7 +252,7 @@ async fn isolated_media_storage_persists_safe_keys_and_blocks_traversal() {
 
     assert!(matches!(
         storage.resolve_safe_path("../escape.png"),
-        Err(CmsError::BadRequest(_))
+        Err(CmsError::Media(MediaValidationError::InvalidFilename))
     ));
 }
 
@@ -270,7 +277,7 @@ fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
     // Bare 8-byte PNG signature must be rejected.
     assert!(matches!(
         validate_and_prepare_media("bare.png", Some("image/png"), b"\x89PNG\r\n\x1a\n", &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::MalformedPng))
     ));
 
     // PNG starting with IEND instead of 13-byte IHDR must be rejected.
@@ -281,7 +288,7 @@ fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
     no_ihdr.extend_from_slice(&[0u8; 4]);
     assert!(matches!(
         validate_and_prepare_media("no_ihdr.png", Some("image/png"), &no_ihdr, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::MalformedPng))
     ));
 
     // PNG with IHDR of invalid length (12 != 13) must be rejected.
@@ -296,7 +303,7 @@ fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
     bad_ihdr.extend_from_slice(&[0u8; 4]);
     assert!(matches!(
         validate_and_prepare_media("bad_ihdr.png", Some("image/png"), &bad_ihdr, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::MalformedPng))
     ));
 
     // PNG missing IEND before EOF must be rejected.
@@ -308,7 +315,7 @@ fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
     no_iend.extend_from_slice(&[0u8; 4]);
     assert!(matches!(
         validate_and_prepare_media("no_iend.png", Some("image/png"), &no_iend, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(MediaValidationError::MalformedPng))
     ));
 }
 
@@ -366,11 +373,13 @@ fn rejects_forged_jpeg_polyglots_trailing_eoi_and_pixel_flood_headers() {
     ] {
         assert!(matches!(
             validate_and_prepare_media("evil.jpg", Some("image/jpeg"), forged, &policy),
-            Err(CmsError::UnsupportedMediaType(_))
+            Err(CmsError::Media(
+                MediaValidationError::MalformedJpeg | MediaValidationError::PolyglotRejected
+            ))
         ));
         assert!(matches!(
-            strip_image_metadata(AllowedImageMime::Jpeg, forged),
-            Err(CmsError::UnsupportedMediaType(_))
+            strip_image_metadata(MediaFormat::Jpeg, forged),
+            Err(MediaValidationError::MalformedJpeg)
         ));
     }
 
@@ -378,17 +387,21 @@ fn rejects_forged_jpeg_polyglots_trailing_eoi_and_pixel_flood_headers() {
     trailing_eoi.extend_from_slice(b"<script>alert(1)</script>");
     assert!(matches!(
         validate_and_prepare_media("tail.jpg", Some("image/jpeg"), &trailing_eoi, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(
+            MediaValidationError::MalformedJpeg | MediaValidationError::PolyglotRejected
+        ))
     ));
     assert!(matches!(
-        strip_image_metadata(AllowedImageMime::Jpeg, &trailing_eoi),
-        Err(CmsError::UnsupportedMediaType(_))
+        strip_image_metadata(MediaFormat::Jpeg, &trailing_eoi),
+        Err(MediaValidationError::MalformedJpeg)
     ));
 
     let flood_png = build_png(10_000, 10_000, &[]);
     assert!(matches!(
         validate_and_prepare_media("flood.png", Some("image/png"), &flood_png, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(
+            MediaValidationError::ImageDimensionsExceeded
+        ))
     ));
 
     let flood_jpeg = [
@@ -397,6 +410,8 @@ fn rejects_forged_jpeg_polyglots_trailing_eoi_and_pixel_flood_headers() {
     ];
     assert!(matches!(
         validate_and_prepare_media("flood.jpg", Some("image/jpeg"), &flood_jpeg, &policy),
-        Err(CmsError::UnsupportedMediaType(_))
+        Err(CmsError::Media(
+            MediaValidationError::ImageDimensionsExceeded
+        ))
     ));
 }

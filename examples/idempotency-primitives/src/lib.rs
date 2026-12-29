@@ -9,6 +9,7 @@
 //! عبر `complete` أو `abort`، ويقارن بصمات الحمولة بزمن ثابت عبر [`CtDigest32`].
 
 mod config;
+mod fingerprinted;
 mod lease;
 
 use std::fmt;
@@ -23,6 +24,7 @@ pub use self::config::{
     DEFAULT_COMPLETED_TTL_SECS, DEFAULT_INFLIGHT_TTL_SECS, DEFAULT_MAX_COMPLETED_IDEMPOTENCY,
     DEFAULT_MAX_INFLIGHT_IDEMPOTENCY, IdempotencyConfig, IdempotencyError,
 };
+pub use self::fingerprinted::FingerprintedIdempotencyStore;
 pub use self::lease::{IdempotencyDecision, IdempotencyLease};
 
 #[derive(Debug)]

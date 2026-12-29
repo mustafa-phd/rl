@@ -189,6 +189,9 @@ pub trait SessionAdapter {
     where
         Self::Claims: 'a;
 
+    /// اسم النوع المعروض في مخرجات `Debug` المحجوبة (`<DEBUG_NAME>([REDACTED])`).
+    const DEBUG_NAME: &'static str = "SessionAuthIssuer";
+
     /// الخطأ المعاد عند غياب الجلسة أو انتهاء صلاحيتها أو إلغائها.
     fn unauthorized() -> Self::Error;
 
@@ -244,7 +247,7 @@ impl<A: SessionAdapter> ZeroizeOnDrop for SessionAuthIssuer<A> where A::Claims: 
 
 impl<A: SessionAdapter> fmt::Debug for SessionAuthIssuer<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SessionAuthIssuer([REDACTED])")
+        write!(f, "{}([REDACTED])", A::DEBUG_NAME)
     }
 }
 
@@ -286,6 +289,36 @@ impl<A: SessionAdapter> SessionAuthIssuer<A> {
         Ok(())
     }
 
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي عبر تحويل مفحوص
+    /// (`TryInto<A::Claims>`) دون الحاجة إلى غلاف `AuthIssuer` محلي في الحزمة المستهلِكة.
+    pub fn register_session<I>(
+        &mut self,
+        session_token: impl AsRef<str>,
+        input: I,
+    ) -> Result<(), A::Error>
+    where
+        I: TryInto<A::Claims, Error = A::Error>,
+    {
+        let claims = input.try_into()?;
+        self.register_claims(session_token, claims)
+    }
+
+    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` عبر تحويل مفحوص
+    /// (`TryInto<A::Claims>`).
+    pub fn register_session_at<I>(
+        &mut self,
+        session_token: impl AsRef<str>,
+        input: I,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), A::Error>
+    where
+        I: TryInto<A::Claims, Error = A::Error>,
+    {
+        let claims = input.try_into()?;
+        self.register_claims_at(session_token, claims, now_unix, ttl_secs)
+    }
+
     /// يتحقق من رمز الجلسة عند اللحظة `now_unix` ويسكّ قدرة النطاق بصفر تخصيصات كومة.
     #[inline]
     pub fn verify_at<'a>(
@@ -299,6 +332,16 @@ impl<A: SessionAdapter> SessionAuthIssuer<A> {
         A::mint(claims)
     }
 
+    /// مرادف صريح لـ [`Self::verify_at`] للتحقق من الجلسة عند اللحظة الزمنية `now_unix`.
+    #[inline]
+    pub fn verify_session_at<'a>(
+        &'a self,
+        session_token: &str,
+        now_unix: u64,
+    ) -> Result<A::Capability<'a>, A::Error> {
+        self.verify_at(session_token, now_unix)
+    }
+
     /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويسكّ قدرة النطاق بصفر تخصيصات كومة.
     #[inline]
     pub fn verify<'a>(&'a self, session_token: &str) -> Result<A::Capability<'a>, A::Error> {
@@ -306,6 +349,15 @@ impl<A: SessionAdapter> SessionAuthIssuer<A> {
             return Err(A::unauthorized());
         };
         A::mint(claims)
+    }
+
+    /// مرادف صريح لـ [`Self::verify`] للتحقق من الجلسة مقابل وقت الساعة الجدارية الحالي.
+    #[inline]
+    pub fn verify_session<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<A::Capability<'a>, A::Error> {
+        self.verify(session_token)
     }
 
     /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.

@@ -3,13 +3,11 @@
 //! (`require_field_scope` / `FieldAuthzRule::RequiredScope`).
 
 use std::collections::HashMap;
-use std::fmt;
-use std::ops::{Deref, DerefMut};
 
 pub use session_primitives::{
     CapabilityVerifier as SessionVerifier, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
 };
-use session_primitives::{SessionAdapter, SessionAuthIssuer, SessionIssuerRef};
+use session_primitives::{SessionAdapter, SessionAuthIssuer};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::policy::{GraphQlGuardError, InlineLabel};
@@ -56,6 +54,57 @@ pub struct StoredGraphQlSession {
     scopes: Vec<String>,
 }
 
+impl StoredGraphQlSession {
+    fn try_new<I, S>(
+        actor_id: impl Into<String>,
+        role: ActorRole,
+        scopes: I,
+    ) -> Result<Self, GraphQlGuardError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let actor_id = actor_id.into();
+        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        }
+        let mut validated_scopes = Vec::new();
+        for scope in scopes {
+            let scope_str = scope.as_ref();
+            if scope_str.trim().is_empty() {
+                return Err(GraphQlGuardError::FieldUnauthorized);
+            }
+            validated_scopes.push(scope_str.to_string());
+        }
+        Ok(Self {
+            actor_id,
+            role,
+            scopes: validated_scopes,
+        })
+    }
+}
+
+impl<S: Into<String>> TryFrom<(S, ActorRole)> for StoredGraphQlSession {
+    type Error = GraphQlGuardError;
+
+    fn try_from((actor_id, role): (S, ActorRole)) -> Result<Self, Self::Error> {
+        Self::try_new(actor_id, role, std::iter::empty::<&str>())
+    }
+}
+
+impl<S, I, Sc> TryFrom<(S, ActorRole, I)> for StoredGraphQlSession
+where
+    S: Into<String>,
+    I: IntoIterator<Item = Sc>,
+    Sc: AsRef<str>,
+{
+    type Error = GraphQlGuardError;
+
+    fn try_from((actor_id, role, scopes): (S, ActorRole, I)) -> Result<Self, Self::Error> {
+        Self::try_new(actor_id, role, scopes)
+    }
+}
+
 #[doc(hidden)]
 pub enum GraphQlSessionAdapter {}
 
@@ -64,6 +113,8 @@ impl SessionAdapter for GraphQlSessionAdapter {
     type Claims = StoredGraphQlSession;
     type Error = GraphQlGuardError;
     type Capability<'a> = ActorContext<'a>;
+
+    const DEBUG_NAME: &'static str = "AuthIssuer";
 
     #[inline]
     fn unauthorized() -> Self::Error {
@@ -77,7 +128,7 @@ impl SessionAdapter for GraphQlSessionAdapter {
 }
 
 /// مُصدِر جلسات موثوق لسكّ [`ActorContext<'a>`] بعد التحقق `O(1)` بصفر تخصيصات في المسار الساخن،
-/// مبني كغلاف رقيق فوق [`SessionAuthIssuer`] المشترك من `session-primitives`.
+/// معرَّف كاسم مستعار مباشر فوق [`SessionAuthIssuer`] من `session-primitives` دون أي هيكل تغليف محلي.
 ///
 /// يمنع الختم الموحّد لـ [`SessionVerifier`] في `session-primitives` أي حزمة خارجية من تنفيذ مدقّق مزوّر:
 ///
@@ -107,159 +158,7 @@ impl SessionAdapter for GraphQlSessionAdapter {
 ///     }
 /// }
 /// ```
-#[derive(ZeroizeOnDrop)]
-pub struct AuthIssuer(SessionAuthIssuer<GraphQlSessionAdapter>);
-
-impl fmt::Debug for AuthIssuer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AuthIssuer([REDACTED])")
-    }
-}
-
-impl Deref for AuthIssuer {
-    type Target = SessionAuthIssuer<GraphQlSessionAdapter>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for AuthIssuer {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl AuthIssuer {
-    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
-    pub fn try_new() -> Result<Self, GraphQlGuardError> {
-        Ok(Self(SessionAuthIssuer::try_new()?))
-    }
-
-    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
-    pub fn try_with_capacity(
-        max_sessions: usize,
-        default_ttl_secs: u64,
-    ) -> Result<Self, GraphQlGuardError> {
-        Ok(Self(SessionAuthIssuer::try_with_capacity(
-            max_sessions,
-            default_ttl_secs,
-        )?))
-    }
-
-    fn validate_session_claims<I, S>(
-        actor_id: impl Into<String>,
-        role: ActorRole,
-        scopes: I,
-    ) -> Result<StoredGraphQlSession, GraphQlGuardError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let actor_id = actor_id.into();
-        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
-            return Err(GraphQlGuardError::FieldUnauthorized);
-        }
-        let mut validated_scopes = Vec::new();
-        for scope in scopes {
-            let scope_str = scope.as_ref();
-            if scope_str.trim().is_empty() {
-                return Err(GraphQlGuardError::FieldUnauthorized);
-            }
-            validated_scopes.push(scope_str.to_string());
-        }
-        Ok(StoredGraphQlSession {
-            actor_id,
-            role,
-            scopes: validated_scopes,
-        })
-    }
-
-    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
-    pub fn register_session(
-        &mut self,
-        session_token: impl AsRef<str>,
-        actor_id: impl Into<String>,
-        role: ActorRole,
-    ) -> Result<(), GraphQlGuardError> {
-        self.register_session_with_scopes(session_token, actor_id, role, std::iter::empty::<&str>())
-    }
-
-    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` دون نطاقات صلاحية.
-    pub fn register_session_at(
-        &mut self,
-        session_token: impl AsRef<str>,
-        actor_id: impl Into<String>,
-        role: ActorRole,
-        now_unix: u64,
-        ttl_secs: u64,
-    ) -> Result<(), GraphQlGuardError> {
-        self.register_session_with_scopes_at(
-            session_token,
-            actor_id,
-            role,
-            std::iter::empty::<&str>(),
-            now_unix,
-            ttl_secs,
-        )
-    }
-
-    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي مع نطاقات صلاحية صادرة عن الخادم (يرفض النطاقات الفارغة بفشل مغلق).
-    pub fn register_session_with_scopes<I, S>(
-        &mut self,
-        session_token: impl AsRef<str>,
-        actor_id: impl Into<String>,
-        role: ActorRole,
-        scopes: I,
-    ) -> Result<(), GraphQlGuardError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let claims = Self::validate_session_claims(actor_id, role, scopes)?;
-        self.0.register_claims(session_token, claims)
-    }
-
-    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` مع نطاقات صادرة عن الخادم.
-    pub fn register_session_with_scopes_at<I, S>(
-        &mut self,
-        session_token: impl AsRef<str>,
-        actor_id: impl Into<String>,
-        role: ActorRole,
-        scopes: I,
-        now_unix: u64,
-        ttl_secs: u64,
-    ) -> Result<(), GraphQlGuardError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let claims = Self::validate_session_claims(actor_id, role, scopes)?;
-        self.0
-            .register_claims_at(session_token, claims, now_unix, ttl_secs)
-    }
-
-    /// يتحقق من رمز الجلسة عند اللحظة `now_unix` ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات.
-    #[inline]
-    pub fn verify_actor_at<'a>(
-        &'a self,
-        session_token: &str,
-        now_unix: u64,
-    ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        self.0.verify_at(session_token, now_unix)
-    }
-}
-
-impl SessionIssuerRef for AuthIssuer {
-    type Adapter = GraphQlSessionAdapter;
-
-    #[inline]
-    fn as_session_issuer(&self) -> &SessionAuthIssuer<GraphQlSessionAdapter> {
-        &self.0
-    }
-}
+pub type AuthIssuer = SessionAuthIssuer<GraphQlSessionAdapter>;
 
 /// سياق فاعل مغلَّف وقت الترجمة لتفويض حقول `GraphQL` دون تخصيصات كومة.
 ///
@@ -276,7 +175,7 @@ impl SessionIssuerRef for AuthIssuer {
 ///
 /// let mut issuer = AuthIssuer::try_new().unwrap();
 /// issuer
-///     .register_session_with_scopes("tok-alice", "user-alice", ActorRole::Member, ["pii:read"])
+///     .register_session("tok-alice", ("user-alice", ActorRole::Member, ["pii:read"]))
 ///     .unwrap();
 ///
 /// let mut policy = FieldAuthzPolicy::new();

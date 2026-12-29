@@ -2,124 +2,17 @@
 //! filename validation against Path Traversal, JPEG/PNG/WebP EXIF/metadata stripping,
 //! random CSPRNG storage keys, isolated disk storage, and safe serving headers.
 
-mod metadata;
-
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use media_primitives::{MediaFormat, MediaLimits, MediaValidationError, SafeFilename};
+pub use media_primitives::{
+    DEFAULT_MAX_MEDIA_BYTES, IMAGE_FORMATS, MAX_FILENAME_LEN, MediaFormat, MediaLimits,
+    MediaPolicy, MediaValidationError, SafeFilename, ValidatedMedia, strip_image_metadata,
+    strip_webp_metadata,
+};
 
 use crate::error::CmsError;
 use crate::util::{FileCleanupGuard, sha256_hex};
-
-pub use self::metadata::{strip_image_metadata, strip_webp_metadata};
-
-/// Default maximum image upload size (5 MiB).
-pub const DEFAULT_MAX_MEDIA_BYTES: usize = 5 * 1024 * 1024;
-
-/// Maximum permitted length for the original filename metadata.
-pub const MAX_FILENAME_LEN: usize = media_primitives::MAX_FILENAME_LEN;
-
-/// Allowlisted image formats detected strictly via Magic Bytes (SVG/HTML explicitly rejected).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AllowedImageMime {
-    Png,
-    Jpeg,
-    Webp,
-}
-
-impl AllowedImageMime {
-    pub(crate) const fn into_media_format(self) -> MediaFormat {
-        match self {
-            Self::Png => MediaFormat::Png,
-            Self::Jpeg => MediaFormat::Jpeg,
-            Self::Webp => MediaFormat::Webp,
-        }
-    }
-
-    const fn from_media_format(format: MediaFormat) -> Option<Self> {
-        match format {
-            MediaFormat::Png => Some(Self::Png),
-            MediaFormat::Jpeg => Some(Self::Jpeg),
-            MediaFormat::Webp => Some(Self::Webp),
-            MediaFormat::Pdf => None,
-        }
-    }
-
-    /// Canonical MIME type string.
-    pub const fn as_str(self) -> &'static str {
-        self.into_media_format().as_mime()
-    }
-
-    /// Canonical file extension for isolated storage keys.
-    pub const fn extension(self) -> &'static str {
-        self.into_media_format().extension()
-    }
-
-    /// Sniffs the real file format from leading Magic Bytes (never trusts extension or header).
-    pub fn sniff_magic_bytes(data: &[u8]) -> Option<Self> {
-        MediaFormat::sniff_magic_bytes(data).and_then(Self::from_media_format)
-    }
-}
-
-/// Validated, configurable media upload policy (private fields enforce invariants).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaPolicy {
-    max_bytes: usize,
-    allowed_mimes: Vec<AllowedImageMime>,
-}
-
-impl MediaPolicy {
-    /// Constructs a validated `MediaPolicy`, rejecting zero or oversized byte limits
-    /// (`> media_primitives::MAX_ALLOWED_MEDIA_BYTES`) or empty MIME allowlists.
-    pub fn try_new(
-        max_bytes: usize,
-        allowed_mimes: Vec<AllowedImageMime>,
-    ) -> Result<Self, CmsError> {
-        if max_bytes == 0 {
-            return Err(CmsError::BadRequest(Cow::Borrowed(
-                "media max_bytes must be greater than zero",
-            )));
-        }
-        if max_bytes > media_primitives::MAX_ALLOWED_MEDIA_BYTES {
-            return Err(CmsError::BadRequest(Cow::Borrowed(
-                "media max_bytes exceeds maximum allowed media size",
-            )));
-        }
-        if allowed_mimes.is_empty() {
-            return Err(CmsError::BadRequest(Cow::Borrowed(
-                "media allowed_mimes must not be empty",
-            )));
-        }
-        Ok(Self {
-            max_bytes,
-            allowed_mimes,
-        })
-    }
-
-    /// Returns the maximum permitted payload size in bytes.
-    pub const fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
-
-    /// Returns the allowlisted image MIME types.
-    pub fn allowed_mimes(&self) -> &[AllowedImageMime] {
-        &self.allowed_mimes
-    }
-}
-
-impl Default for MediaPolicy {
-    fn default() -> Self {
-        Self {
-            max_bytes: DEFAULT_MAX_MEDIA_BYTES,
-            allowed_mimes: vec![
-                AllowedImageMime::Png,
-                AllowedImageMime::Jpeg,
-                AllowedImageMime::Webp,
-            ],
-        }
-    }
-}
 
 /// Validated, metadata-stripped media payload ready to persist under a random storage key.
 ///
@@ -128,7 +21,7 @@ impl Default for MediaPolicy {
 pub struct PreparedMedia {
     original_filename: String,
     storage_key: String,
-    mime: AllowedImageMime,
+    mime: MediaFormat,
     cleaned_bytes: Vec<u8>,
     sha256_hex: String,
 }
@@ -142,7 +35,7 @@ impl PreparedMedia {
         &self.storage_key
     }
 
-    pub const fn mime(&self) -> AllowedImageMime {
+    pub const fn mime(&self) -> MediaFormat {
         self.mime
     }
 
@@ -158,68 +51,10 @@ impl PreparedMedia {
 /// Validates an original filename against Path Traversal, hidden dotfiles, and control characters
 /// via [`SafeFilename::parse`].
 pub fn validate_filename(filename: &str) -> Result<&str, CmsError> {
-    SafeFilename::parse(filename)
-        .map(|safe| safe.as_str())
-        .map_err(|_| CmsError::BadRequest(Cow::Borrowed("invalid or unsafe filename")))
+    Ok(SafeFilename::parse(filename)?.as_str())
 }
 
-fn map_media_validation_error(err: MediaValidationError) -> CmsError {
-    match err {
-        MediaValidationError::EmptyPayload => {
-            CmsError::BadRequest(Cow::Borrowed("uploaded file must not be empty"))
-        }
-        MediaValidationError::PayloadTooLarge { actual, max } => {
-            CmsError::PayloadTooLarge { actual, max }
-        }
-        MediaValidationError::InvalidFilename => {
-            CmsError::BadRequest(Cow::Borrowed("invalid or unsafe filename"))
-        }
-        MediaValidationError::InvalidLimits => {
-            CmsError::BadRequest(Cow::Borrowed("invalid media validation limits"))
-        }
-        MediaValidationError::UnsupportedFormat => CmsError::UnsupportedMediaType(Cow::Borrowed(
-            "unrecognized or disallowed file format (magic bytes mismatch)",
-        )),
-        MediaValidationError::DisallowedFormat { detected } => {
-            let msg = match detected {
-                MediaFormat::Png => "MIME type 'image/png' is not allowed",
-                MediaFormat::Jpeg => "MIME type 'image/jpeg' is not allowed",
-                MediaFormat::Webp => "MIME type 'image/webp' is not allowed",
-                MediaFormat::Pdf => "MIME type 'application/pdf' is not allowed",
-            };
-            CmsError::UnsupportedMediaType(Cow::Borrowed(msg))
-        }
-        MediaValidationError::ContentTypeMismatch { detected } => {
-            let msg = match detected {
-                MediaFormat::Png => "declared Content-Type does not match sniffed 'image/png'",
-                MediaFormat::Jpeg => "declared Content-Type does not match sniffed 'image/jpeg'",
-                MediaFormat::Webp => "declared Content-Type does not match sniffed 'image/webp'",
-                MediaFormat::Pdf => {
-                    "declared Content-Type does not match sniffed 'application/pdf'"
-                }
-            };
-            CmsError::UnsupportedMediaType(Cow::Borrowed(msg))
-        }
-        MediaValidationError::MalformedPng => {
-            CmsError::UnsupportedMediaType(Cow::Borrowed("malformed PNG container framing"))
-        }
-        MediaValidationError::MalformedJpeg => {
-            CmsError::UnsupportedMediaType(Cow::Borrowed("malformed JPEG container framing"))
-        }
-        MediaValidationError::MalformedWebp => {
-            CmsError::UnsupportedMediaType(Cow::Borrowed("malformed WebP RIFF container framing"))
-        }
-        MediaValidationError::ImageDimensionsExceeded => CmsError::UnsupportedMediaType(
-            Cow::Borrowed("image dimensions exceed maximum allowed pixel budget"),
-        ),
-        MediaValidationError::PolyglotRejected => CmsError::UnsupportedMediaType(Cow::Borrowed(
-            "uploaded image contains disallowed HTML/SVG polyglot signature",
-        )),
-        _ => CmsError::UnsupportedMediaType(Cow::Borrowed("unsupported or malformed media")),
-    }
-}
-
-/// Full Stage 4 validation pipeline delegating to `media-primitives`:
+/// Full Stage 4 validation pipeline delegating directly to `media-primitives`:
 /// 1. Rejects empty or oversized payloads.
 /// 2. Sanitizes the original filename against Path Traversal.
 /// 3. Sniffs real Magic Bytes, checks the allowlist, and verifies declared `Content-Type`.
@@ -232,32 +67,12 @@ pub fn validate_and_prepare_media(
     raw_bytes: &[u8],
     policy: &MediaPolicy,
 ) -> Result<PreparedMedia, CmsError> {
-    let mut allowed = [MediaFormat::Png; 3];
-    let mut count = 0usize;
-    for &mime in policy.allowed_mimes() {
-        let format = mime.into_media_format();
-        if !allowed[..count].contains(&format) {
-            allowed[count] = format;
-            count += 1;
-        }
+    let validated = policy.validate_media(original_filename, declared_content_type, raw_bytes)?;
+    let detected = validated.format();
+    if !IMAGE_FORMATS.contains(&detected) {
+        return Err(MediaValidationError::DisallowedFormat { detected }.into());
     }
-
-    let limits = MediaLimits::try_new(policy.max_bytes()).map_err(map_media_validation_error)?;
-    let validated = media_primitives::validate_media(
-        original_filename,
-        declared_content_type,
-        raw_bytes,
-        &allowed[..count],
-        limits,
-    )
-    .map_err(map_media_validation_error)?;
-
-    let detected = AllowedImageMime::from_media_format(validated.format()).ok_or(
-        CmsError::UnsupportedMediaType(Cow::Borrowed("unsupported non-image media format")),
-    )?;
-    let cleaned_bytes = validated
-        .strip_metadata()
-        .map_err(map_media_validation_error)?;
+    let cleaned_bytes = validated.strip_metadata()?;
     let storage_key = generate_storage_key(detected)?;
     let sha256_hex = sha256_hex(&cleaned_bytes);
 
@@ -270,17 +85,17 @@ pub fn validate_and_prepare_media(
     })
 }
 
-fn generate_storage_key(mime: AllowedImageMime) -> Result<String, CmsError> {
+fn generate_storage_key(format: MediaFormat) -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
-    let mut out = String::with_capacity(32 + 1 + mime.extension().len());
+    let mut out = String::with_capacity(32 + 1 + format.extension().len());
     for b in bytes {
         use std::fmt::Write;
         let _ = write!(&mut out, "{b:02x}");
     }
     out.push('.');
-    out.push_str(mime.extension());
+    out.push_str(format.extension());
     Ok(out)
 }
 

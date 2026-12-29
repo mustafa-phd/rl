@@ -26,7 +26,7 @@ async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth()
 
     let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
     issuer
-        .register_session("tok-nadia-42", 7, 42, Role::Member)
+        .register_session("tok-nadia-42", (7, 42, Role::Member))
         .expect("session registration must succeed");
 
     let mut authed_headers = HeaderMap::new();
@@ -52,7 +52,7 @@ fn lesson_6_2_rejects_raw_identity_headers_and_forged_bearer_tokens() {
 
     let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
     issuer
-        .register_session("tok-nadia-42", 7, 42, Role::Member)
+        .register_session("tok-nadia-42", (7, 42, Role::Member))
         .expect("session registration must succeed");
 
     let mut raw_headers = HeaderMap::new();
@@ -87,7 +87,7 @@ fn lesson_6_2_rejects_expired_session_tokens_with_401() {
 
     let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
     issuer
-        .register_session_at("tok-expired-42", 7, 42, Role::Member, 1_000, 60)
+        .register_session_at("tok-expired-42", (7, 42, Role::Member), 1_000, 60)
         .expect("expired session registration must succeed");
 
     let mut expired_headers = HeaderMap::new();

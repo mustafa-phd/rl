@@ -70,20 +70,18 @@ fn assert_graphql_field_authz_rules() {
 
     let mut gql_issuer = level_06_web_security::protocol::AuthIssuer::try_new().unwrap();
     gql_issuer
-        .register_session("tok-user-42", "user-42", ActorRole::Member)
+        .register_session("tok-user-42", ("user-42", ActorRole::Member))
         .unwrap();
     gql_issuer
-        .register_session("tok-user-99", "user-99", ActorRole::Member)
+        .register_session("tok-user-99", ("user-99", ActorRole::Member))
         .unwrap();
     gql_issuer
-        .register_session("tok-admin-1", "admin-1", ActorRole::Admin)
+        .register_session("tok-admin-1", ("admin-1", ActorRole::Admin))
         .unwrap();
     gql_issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-pii-reader",
-            "user-pii",
-            ActorRole::Member,
-            ["profile:read", "pii:read"],
+            ("user-pii", ActorRole::Member, ["profile:read", "pii:read"]),
         )
         .unwrap();
 

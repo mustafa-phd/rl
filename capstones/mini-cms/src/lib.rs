@@ -44,7 +44,8 @@ use crate::error::CmsError;
 use crate::hooks::HookRegistry;
 use crate::media::{MediaPolicy, MediaStorage};
 use crate::security::{
-    CsrfProtector, DEFAULT_MAX_RATE_LIMIT_ENTRIES, IdempotencyStore, RateLimiter,
+    CmsIdempotencyStore, CsrfProtector, DEFAULT_MAX_RATE_LIMIT_ENTRIES, RateLimiter,
+    new_cms_idempotency_store,
 };
 
 pub use routes::{build_router, build_service};
@@ -62,7 +63,7 @@ struct CmsAppStateInner {
     csrf: Arc<CsrfProtector>,
     rate_limiter: Arc<RateLimiter>,
     login_rate_limiter: Arc<RateLimiter>,
-    idempotency: Arc<IdempotencyStore>,
+    idempotency: Arc<CmsIdempotencyStore>,
     media_policy: MediaPolicy,
     media_storage: MediaStorage,
     hooks: HookRegistry,
@@ -101,7 +102,7 @@ impl CmsAppState {
                     60,
                     DEFAULT_MAX_RATE_LIMIT_ENTRIES,
                 )?),
-                idempotency: Arc::new(IdempotencyStore::try_new(1_000)?),
+                idempotency: Arc::new(new_cms_idempotency_store(1_000)?),
                 media_policy: MediaPolicy::default(),
                 media_storage: MediaStorage::new(media_root)?,
                 hooks,
@@ -153,7 +154,7 @@ impl CmsAppState {
         &self.inner.login_rate_limiter
     }
 
-    pub fn idempotency(&self) -> &Arc<IdempotencyStore> {
+    pub fn idempotency(&self) -> &Arc<CmsIdempotencyStore> {
         &self.inner.idempotency
     }
 

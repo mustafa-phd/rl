@@ -255,7 +255,7 @@ fn assert_graphql_fragment_graph_and_authz_zero_allocs() {
     // Field-scope authorization denial -> 0 heap allocations (InlineLabel instead of String).
     let mut gql_issuer = GraphQlAuthIssuer::try_new().unwrap();
     gql_issuer
-        .register_session("tok-member-no-pii", "user-42", ActorRole::Member)
+        .register_session("tok-member-no-pii", ("user-42", ActorRole::Member))
         .unwrap();
     let member = ActorContext::authenticate("tok-member-no-pii", &gql_issuer).unwrap();
     let mut authz = FieldAuthzPolicy::new();

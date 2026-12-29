@@ -121,6 +121,7 @@ from verifier.security_checks import (
     verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
+    verify_primitive_facade_guard,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
@@ -438,6 +439,7 @@ def run_repo_wide_phase(
     verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
     verify_safe_raw_ptr_write_repo_guard(repo_root, errors)
     verify_guard_stack_hygiene(repo_root, errors)
+    verify_primitive_facade_guard(repo_root, errors)
     verify_level08_level12_repo_regression_guards(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
     verify_ci_capstone_parity(repo_root, errors)

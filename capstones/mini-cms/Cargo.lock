@@ -1117,6 +1117,7 @@ dependencies = [
  "secret-primitives",
  "serde",
  "serde_json",
+ "session-primitives",
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.24",
@@ -1545,6 +1546,15 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "session-primitives"
+version = "0.1.0"
+dependencies = [
+ "secret-primitives",
+ "ttl-store",
+ "zeroize",
 ]
 
 [[package]]

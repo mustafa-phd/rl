@@ -117,10 +117,10 @@ fn build_app() -> (Router, Arc<AppState>) {
     let mut users = HashMap::new();
     let mut issuer = AuthIssuer::try_new().expect("OS CSPRNG available for AuthIssuer");
     issuer
-        .register_session("redteam-alice-session", 10, 1001, Role::Member)
+        .register_session("redteam-alice-session", (10, 1001, Role::Member))
         .expect("valid alice session");
     issuer
-        .register_session("redteam-mallory-session", 20, 2001, Role::Admin)
+        .register_session("redteam-mallory-session", (20, 2001, Role::Admin))
         .expect("valid mallory session");
     let alice_actor = Actor::authenticate("redteam-alice-session", &issuer).expect("alice actor");
     let mallory_actor =

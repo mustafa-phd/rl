@@ -2,19 +2,16 @@
 //! والطلبات الشرطية (`ETag` / `If-None-Match` -> `304` و`If-Match` -> `412`)،
 //! وترقيم الصفحات بالمؤشر المعتم (`Opaque Base64url Keyset Cursor`) الثابت تحت الكتابات المتزامنة.
 
-use std::fmt;
 use std::sync::Arc;
 
-use crate::key_domains::IdempotencyKeyDomain;
-use idempotency_primitives::{
-    IdempotencyConfig, IdempotencyDecision as StoreDecision, IdempotencyError,
-    IdempotencyLease as StoreLease, IdempotencyStore as CoreIdempotencyStore,
+#[doc(hidden)]
+pub use crate::key_domains::IdempotencyKeyDomain;
+pub use idempotency_primitives::{
+    FingerprintedIdempotencyStore, IdempotencyConfig, IdempotencyDecision, IdempotencyError,
+    IdempotencyLease, IdempotencyStore,
 };
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use thiserror::Error;
-use token_primitives::compute_hs256_mac_length_prefixed;
-use ttl_store::keyed::KeyBlinder;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -56,47 +53,6 @@ impl From<IdempotencyError> for RestPatternError {
     }
 }
 
-/// تذكرة `RAII` معتمة وأحادية النقل (`Move-Only`) تُعاد عند حجز المفتاح وتُستهلك في `complete` أو `abort`
-/// (أو تحرّر الحجز تلقائيًا عند الإسقاط `Drop` في حال العودة المبكرة) لمنع العامل المتعثر بعد انتهاء
-/// `TTL` من الكتابة فوق سجل أحدث أو حذفه، بصفر تخصيص على الكومة.
-#[derive(Debug, PartialEq, Eq)]
-pub struct IdempotencyLease<'a> {
-    inner: StoreLease<'a, IdempotencyKeyDomain, CachedResponse>,
-    started_at_unix: u64,
-}
-
-impl IdempotencyLease<'_> {
-    /// يعيد رقم الجيل المرتبط بهذا الحجز.
-    pub const fn generation(&self) -> u64 {
-        self.inner.generation()
-    }
-
-    /// يكمل الحجز ويحفظ الاستجابة في جدول `completed` عند الطابع الزمني `now_unix`.
-    pub fn complete_at(
-        self,
-        response: CachedResponse,
-        now_unix: u64,
-    ) -> Result<(), RestPatternError> {
-        self.inner
-            .complete_at(response, now_unix)
-            .map_err(RestPatternError::from)
-    }
-
-    /// يُلغي الحجز صراحةً ويحرّر المفتاح من جدول `inflight`.
-    pub fn abort(self) -> Result<(), RestPatternError> {
-        self.inner.abort().map_err(RestPatternError::from)
-    }
-}
-
-/// نتيجة فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة (مثل إنشاء دفعة).
-#[derive(Debug, PartialEq, Eq)]
-pub enum IdempotencyDecision<'a> {
-    /// تم حجز المفتاح ذرّيًا — نفّذ العملية ثم استهلك التذكرة في `complete` (أو `abort` عند فشل عابر).
-    Proceed(IdempotencyLease<'a>),
-    /// تم العثور على استجابة مخزّنة لنفس المفتاح ونفس بصمة الحمولة — أعدها فورًا دون إعادة التنفيذ.
-    Replay(CachedResponse),
-}
-
 /// استجابة HTTP مخزّنة لإعادتها عند تكرار نفس `Idempotency-Key` بمشاركة خالية من النسخ عبر `Arc<[u8]>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedResponse {
@@ -114,6 +70,17 @@ impl CachedResponse {
     }
 }
 
+/// الاسم المستعار المباشر لمخزن التكافؤ المُبصَّم في الدرس 5.1 فوق
+/// [`idempotency_primitives::FingerprintedIdempotencyStore`] دون أي هيكل تغليف محلي.
+pub type RestIdempotencyStore = FingerprintedIdempotencyStore<IdempotencyKeyDomain, CachedResponse>;
+
+/// الاسم المستعار المباشر لتذكرة `RAII` في الدرس 5.1 فوق [`idempotency_primitives::IdempotencyLease`].
+pub type RestIdempotencyLease<'a> = IdempotencyLease<'a, IdempotencyKeyDomain, CachedResponse>;
+
+/// الاسم المستعار المباشر لقرار الحجز في الدرس 5.1 فوق [`idempotency_primitives::IdempotencyDecision`].
+pub type RestIdempotencyDecision<'a> =
+    IdempotencyDecision<'a, IdempotencyKeyDomain, CachedResponse>;
+
 fn validate_tenant_and_key<'a>(
     tenant_id: &'a str,
     key: &'a str,
@@ -129,109 +96,34 @@ fn validate_tenant_and_key<'a>(
     Ok((tenant, trimmed_key))
 }
 
-/// مخزن `Idempotency-Key` ذرّي معزول بالمستأجر `(tenant_id, key)` ومقيّد السعة بـ `max_entries`
-/// ومُفوَّض إلى [`idempotency_primitives::IdempotencyStore`] بجدولين مفصولين (`inflight` بسياسة
-/// `RejectOnFull` و`completed` بسياسة `EvictSoonest`) مع تذكرة `RAII` ([`IdempotencyLease`]).
-pub struct IdempotencyStore {
-    fingerprint_key: SecretKeyBytes<32>,
-    inner: CoreIdempotencyStore<IdempotencyKeyDomain, CachedResponse>,
+/// ينشئ مخزن تكافؤ مُبصَّم (`RestIdempotencyStore`) مباشرةً فوق `idempotency-primitives`.
+pub fn new_rest_idempotency_store(
+    fingerprint_key: impl Into<SecretKeyBytes<32>>,
+    ttl_secs: u64,
+    max_entries: usize,
+) -> RestIdempotencyStore {
+    let config =
+        IdempotencyConfig::try_new(max_entries.max(1), ttl_secs.max(1)).unwrap_or_default();
+    FingerprintedIdempotencyStore::from_fingerprint_key(fingerprint_key, config)
 }
 
-impl Drop for IdempotencyStore {
-    fn drop(&mut self) {
-        self.fingerprint_key.zeroize();
-    }
-}
-
-impl ZeroizeOnDrop for IdempotencyStore {}
-
-impl fmt::Debug for IdempotencyStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IdempotencyStore")
-            .field("fingerprint_key", &self.fingerprint_key)
-            .field("inner", &self.inner)
-            .finish_non_exhaustive()
-    }
-}
-
-impl IdempotencyStore {
-    /// ينشئ مخزن تكافؤ بمفتاح بصمة (`HMAC-SHA256`) محمي بـ [`SecretKeyBytes<32>`]
-    /// ومدة صلاحية (`TTL`) بالثواني وسقف سعة أقصى (`max_entries`).
-    pub fn new(
-        fingerprint_key: impl Into<SecretKeyBytes<32>>,
-        ttl_secs: u64,
-        max_entries: usize,
-    ) -> Self {
-        let fingerprint_key = fingerprint_key.into();
-        let derived = compute_hs256_mac_length_prefixed(
-            &fingerprint_key,
-            &[b"level05.rest.idempotency_store_key"],
-        );
-        let store_key = SecretKeyBytes::new(*derived.as_bytes());
-        let blinder = KeyBlinder::from_key(store_key);
-        let config =
-            IdempotencyConfig::try_new(max_entries.max(1), ttl_secs.max(1)).unwrap_or_default();
-        Self {
-            fingerprint_key,
-            inner: CoreIdempotencyStore::from_blinder(blinder, config),
-        }
-    }
-
-    fn fingerprint(&self, tenant_id: &str, method: &str, path: &str, body: &[u8]) -> CtDigest32 {
-        compute_hs256_mac_length_prefixed(
-            &self.fingerprint_key,
-            &[
-                tenant_id.as_bytes(),
-                method.as_bytes(),
-                path.as_bytes(),
-                body,
-            ],
-        )
-    }
-
-    /// يحجز `(tenant_id, key)` ذرّيًا أو يعيد الاستجابة المخزّنة، ويرفض اختلاف الحمولة أو التزامن المكرر أو امتلاء السعة.
-    pub fn begin(
-        &self,
-        tenant_id: &str,
-        key: &str,
-        method: &str,
-        path: &str,
-        body: &[u8],
-        now_unix: u64,
-    ) -> Result<IdempotencyDecision<'_>, RestPatternError> {
-        let (tenant, trimmed_key) = validate_tenant_and_key(tenant_id, key)?;
-        let fp = self.fingerprint(tenant, method, path, body);
-        let parts = [tenant.as_bytes(), trimmed_key.as_bytes()];
-
-        match self.inner.reserve_at(parts.as_slice(), fp, now_unix)? {
-            StoreDecision::Proceed(inner) => Ok(IdempotencyDecision::Proceed(IdempotencyLease {
-                inner,
-                started_at_unix: now_unix,
-            })),
-            StoreDecision::Replay(resp) => Ok(IdempotencyDecision::Replay(resp)),
-        }
-    }
-
-    /// يحفظ الاستجابة النهائية لمفتاح محجوز بعد التحقق من أن `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
-    /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
-    pub fn complete(
-        &self,
-        lease: IdempotencyLease<'_>,
-        response: CachedResponse,
-    ) -> Result<(), RestPatternError> {
-        let started_at_unix = lease.started_at_unix;
-        self.inner
-            .complete_at(lease.inner, response, started_at_unix)
-            .map_err(RestPatternError::from)
-    }
-
-    /// يُحرّر المفتاح عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا كانت `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
-    /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون حذف سجل أحدث أو مكتمل.
-    pub fn abort(&self, lease: IdempotencyLease<'_>) -> Result<(), RestPatternError> {
-        self.inner
-            .abort(lease.inner)
-            .map_err(RestPatternError::from)
-    }
+/// يحجز `(tenant_id, key)` ذرّيًا عبر [`FingerprintedIdempotencyStore::reserve_fingerprinted_at`]
+/// بعد التحقق من عدم فراغ المستأجر أو المفتاح.
+pub fn begin_rest_idempotency<'a>(
+    store: &'a RestIdempotencyStore,
+    tenant_id: &str,
+    key: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    now_unix: u64,
+) -> Result<RestIdempotencyDecision<'a>, RestPatternError> {
+    let (tenant, trimmed_key) = validate_tenant_and_key(tenant_id, key)?;
+    let key_parts = [tenant.as_bytes(), trimmed_key.as_bytes()];
+    let fp_parts = [tenant.as_bytes(), method.as_bytes(), path.as_bytes(), body];
+    store
+        .reserve_fingerprinted_at(key_parts.as_slice(), &fp_parts, now_unix)
+        .map_err(RestPatternError::from)
 }
 
 /// قوة وسم الكيان (`ETag`) وفق RFC 9110 §8.8.3 لمنع التباس القيم المنطقية عند حدّ التزامن.

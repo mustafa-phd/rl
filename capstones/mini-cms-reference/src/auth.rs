@@ -1,5 +1,5 @@
 //! Stage 2: Argon2id password hashing, signed server-side sessions (`__Host-session`)
-//! backed by `secret-primitives`, `token-primitives`, and `ttl-store`, pure RBAC + ABAC
+//! backed by `secret-primitives`, `token-primitives`, and `session-primitives`, pure RBAC + ABAC
 //! authorization policy, and verified Axum [`AuthenticatedActor`] extractor.
 
 use std::borrow::Cow;
@@ -15,11 +15,8 @@ use axum::http::request::Parts;
 use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
+use session_primitives::{BlindedSessionRegistry, SessionRegistryError};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{
-    AtomicMonotonicWatermark, BoundedTtlStore, FutureDeadline, OverflowPolicy, TtlEntry,
-};
 use zeroize::Zeroizing;
 
 use crate::db::CmsStore;
@@ -184,47 +181,28 @@ struct StoredSession {
 }
 
 /// Signed server-side session manager with constant-time `DomainHmacVerifier` checks,
-/// lock-free `KeyBlinder` HMAC blinding outside `RwLock`, `O(k log n)` bounded TTL eviction
-/// via `BoundedTtlStore`, session rotation, and revocation.
+/// HMAC-blinded monotonic TTL registry via `session_primitives::BlindedSessionRegistry`,
+/// session rotation, and revocation.
 #[derive(Debug)]
 pub struct SessionManager {
     verifier: DomainHmacVerifier,
     ttl_secs: u64,
-    blinder: KeyBlinder<SessionDomain>,
-    watermark: AtomicMonotonicWatermark,
-    sessions: RwLock<BoundedTtlStore<BlindedKey<SessionDomain>, StoredSession>>,
-}
-
-impl Drop for SessionManager {
-    fn drop(&mut self) {
-        match self.sessions.get_mut() {
-            Ok(sessions) => sessions.clear(),
-            Err(poisoned) => poisoned.into_inner().clear(),
-        }
-    }
+    sessions: RwLock<BlindedSessionRegistry<SessionDomain, StoredSession>>,
 }
 
 impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
         if ttl_secs <= 0 {
-            return Err(CmsError::BadRequest(Cow::Borrowed(
-                "session TTL must be positive",
-            )));
+            return Err(SessionRegistryError::InvalidTtl.into());
         }
+        let ttl_u64 = ttl_secs as u64;
         let mut key = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *key).map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
-        })?;
-        let blinder = KeyBlinder::try_new().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
-        })?;
-        let sessions = BoundedTtlStore::new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull);
+        getrandom::fill(&mut *key).map_err(|_| SessionRegistryError::RngUnavailable)?;
+        let sessions = BlindedSessionRegistry::try_with_capacity(DEFAULT_MAX_SESSIONS, ttl_u64)?;
         Ok(Self {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
-            ttl_secs: ttl_secs as u64,
-            blinder,
-            watermark: AtomicMonotonicWatermark::new(),
+            ttl_secs: ttl_u64,
             sessions: RwLock::new(sessions),
         })
     }
@@ -240,54 +218,27 @@ impl SessionManager {
         user_id: &str,
         now_unix: u64,
     ) -> Result<(SecretString, SecretString), CmsError> {
-        let candidate_now = self.watermark.effective_now(now_unix);
-        let candidate_deadline =
-            FutureDeadline::after(candidate_now, self.ttl_secs).ok_or_else(|| {
-                CmsError::Internal(Cow::Borrowed(
-                    "session expiry timestamp overflowed u64::MAX",
-                ))
-            })?;
-        let _ = i64::try_from(candidate_deadline.as_unix()).map_err(|_| {
-            CmsError::Internal(Cow::Borrowed("session expiry timestamp exceeds i64::MAX"))
-        })?;
-
-        let effective_now = self.watermark.observe(candidate_now);
-        let deadline = FutureDeadline::after(effective_now, self.ttl_secs).ok_or_else(|| {
-            CmsError::Internal(Cow::Borrowed(
-                "session expiry timestamp overflowed u64::MAX",
-            ))
-        })?;
-        let expires_at = i64::try_from(deadline.as_unix()).map_err(|_| {
-            CmsError::Internal(Cow::Borrowed("session expiry timestamp exceeds i64::MAX"))
-        })?;
-
         let mut id_bytes = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *id_bytes).map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
-        })?;
+        getrandom::fill(&mut *id_bytes).map_err(|_| SessionRegistryError::RngUnavailable)?;
         let session_id = SecretString::new(base64url_encode(&*id_bytes));
         let signed = self.sign_session_id(session_id.as_str());
-
-        let blinded = self.blinder.blind(session_id.as_str());
-        let stored = StoredSession {
-            user_id: Arc::from(user_id),
-            expires_at,
-        };
+        let user_id: Arc<str> = Arc::from(user_id);
 
         let mut guard = self
             .sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match guard.entry_live(blinded, effective_now) {
-            TtlEntry::Occupied(mut occ) => {
-                *occ.get_mut() = stored;
-                let _ = occ.update_expiry(Some(deadline.as_unix()));
-            }
-            TtlEntry::Vacant(vac) => {
-                vac.insert_deadline(stored, deadline)
-                    .map_err(|_| CmsError::Internal(Cow::Borrowed("session capacity exceeded")))?;
-            }
-        }
+        let effective_now = guard.effective_now(now_unix);
+        let deadline_unix = effective_now
+            .checked_add(self.ttl_secs)
+            .ok_or(SessionRegistryError::InvalidTtl)?;
+        let expires_at =
+            i64::try_from(deadline_unix).map_err(|_| SessionRegistryError::InvalidTtl)?;
+        let stored = StoredSession {
+            user_id,
+            expires_at,
+        };
+        guard.register(session_id.as_str(), stored, now_unix)?;
         drop(guard);
 
         Ok((session_id, signed))
@@ -321,15 +272,13 @@ impl SessionManager {
         now_unix: u64,
     ) -> Result<SessionRecord, CmsError> {
         let session_id = self.verify_cookie_signature(signed_value)?;
-        let effective_now = self.watermark.observe(now_unix);
-        let blinded = self.blinder.blind(session_id);
         let (user_id, expires_at) = {
             let guard = self
                 .sessions
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let stored = guard
-                .get_live(&blinded, effective_now)
+                .verify(session_id, now_unix)
                 .ok_or(CmsError::Unauthorized)?;
             (Arc::clone(&stored.user_id), stored.expires_at)
         };
@@ -342,12 +291,11 @@ impl SessionManager {
 
     /// Immediately revokes a session on logout.
     pub fn revoke_session(&self, session_id: &str) {
-        let blinded = self.blinder.blind(session_id);
         let mut guard = self
             .sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = guard.remove(&blinded);
+        let _ = guard.revoke(session_id);
     }
 
     /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`).
@@ -533,11 +481,11 @@ mod tests {
         // Overflow at u64::MAX and i64::MAX must fail closed without poisoning the watermark.
         assert!(matches!(
             manager.create_session_at("user-u64-overflow", u64::MAX),
-            Err(CmsError::Internal(_))
+            Err(CmsError::Session(SessionRegistryError::InvalidTtl))
         ));
         assert!(matches!(
             manager.create_session_at("user-i64-overflow", i64::MAX as u64),
-            Err(CmsError::Internal(_))
+            Err(CmsError::Session(SessionRegistryError::InvalidTtl))
         ));
         // Manager remains healthy after rejected overflow attempts.
         let (_sid3, cookie3) = manager.create_session_at("user-3", 1_200).unwrap();

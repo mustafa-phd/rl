@@ -6,16 +6,16 @@ fn tenant_scoped_enforces_bola_and_cross_tenant_isolation() {
 
     let mut issuer = AuthIssuer::try_new().unwrap();
     issuer
-        .register_session("tok-owner", 10, 1001, Role::Member)
+        .register_session("tok-owner", (10, 1001, Role::Member))
         .unwrap();
     issuer
-        .register_session("tok-other", 10, 1002, Role::Member)
+        .register_session("tok-other", (10, 1002, Role::Member))
         .unwrap();
     issuer
-        .register_session("tok-admin-10", 10, 9999, Role::Admin)
+        .register_session("tok-admin-10", (10, 9999, Role::Admin))
         .unwrap();
     issuer
-        .register_session("tok-admin-20", 20, 9999, Role::Admin)
+        .register_session("tok-admin-20", (20, 9999, Role::Admin))
         .unwrap();
 
     let owner = Actor::authenticate("tok-owner", &issuer).unwrap();
@@ -49,11 +49,11 @@ fn tenant_scoped_enforces_bola_and_cross_tenant_isolation() {
         Err(AccessError::InvalidCredentials)
     );
     assert_eq!(
-        issuer.register_session("   ", 10, 1003, Role::Member),
+        issuer.register_session("   ", (10, 1003, Role::Member)),
         Err(AccessError::InvalidCredentials)
     );
     assert_eq!(
-        issuer.register_session("tok-owner", 10, 1003, Role::Admin),
+        issuer.register_session("tok-owner", (10, 1003, Role::Admin)),
         Err(AccessError::InvalidCredentials)
     );
     assert!(!format!("{issuer:?}").contains("tok-owner"));
@@ -189,7 +189,7 @@ fn access_session_registry_error_mapping_and_traits_are_preserved() {
 fn actor_authenticate_at_and_authenticate_enforce_session_ttl() {
     let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
     issuer
-        .register_session_at("tok-expiring", 10, 1001, Role::Member, 1_000, 60)
+        .register_session_at("tok-expiring", (10, 1001, Role::Member), 1_000, 60)
         .unwrap();
 
     let live = Actor::authenticate_at("tok-expiring", &issuer, 1_059).unwrap();
@@ -211,7 +211,7 @@ fn actor_authenticate_at_and_authenticate_enforce_session_ttl() {
 fn actor_authenticate_at_read_only_prevents_clock_rollback_revival() {
     let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
     issuer
-        .register_session_at("tok-rollback", 10, 1001, Role::Member, 1_000, 60)
+        .register_session_at("tok-rollback", (10, 1001, Role::Member), 1_000, 60)
         .unwrap();
 
     // Read-only verify at expiry boundary advances the atomic watermark to 1_060.

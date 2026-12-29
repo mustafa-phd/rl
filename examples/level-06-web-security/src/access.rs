@@ -10,12 +10,8 @@ use crate::key_domains::AccessSessionDomain;
 pub use session_primitives::{
     CapabilityVerifier as SessionVerifier, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
 };
-use session_primitives::{
-    SessionAdapter, SessionAuthIssuer, SessionIssuerRef, SessionRegistryError,
-};
+use session_primitives::{SessionAdapter, SessionAuthIssuer, SessionRegistryError};
 use std::borrow::Cow;
-use std::fmt;
-use std::ops::{Deref, DerefMut};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -110,6 +106,19 @@ pub struct StoredActorSession {
     role: Role,
 }
 
+impl TryFrom<(u64, u64, Role)> for StoredActorSession {
+    type Error = AccessError;
+
+    #[inline]
+    fn try_from((tenant_id, user_id, role): (u64, u64, Role)) -> Result<Self, Self::Error> {
+        Ok(Self {
+            tenant_id,
+            user_id,
+            role,
+        })
+    }
+}
+
 #[doc(hidden)]
 pub enum AccessSessionAdapter {}
 
@@ -118,6 +127,8 @@ impl SessionAdapter for AccessSessionAdapter {
     type Claims = StoredActorSession;
     type Error = AccessError;
     type Capability<'a> = Actor;
+
+    const DEBUG_NAME: &'static str = "AuthIssuer";
 
     #[inline]
     fn unauthorized() -> Self::Error {
@@ -131,7 +142,7 @@ impl SessionAdapter for AccessSessionAdapter {
 }
 
 /// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`]،
-/// مبني كغلاف رقيق فوق [`SessionAuthIssuer`] المشترك من `session-primitives`.
+/// معرَّف كاسم مستعار مباشر فوق [`SessionAuthIssuer`] من `session-primitives` دون أي هيكل تغليف محلي.
 ///
 /// يمنع الختم الموحّد لـ [`SessionVerifier`] في `session-primitives` أي حزمة خارجية من تنفيذ مدقّق مزوّر يتجاوز التحقق:
 ///
@@ -157,107 +168,7 @@ impl SessionAdapter for AccessSessionAdapter {
 ///     }
 /// }
 /// ```
-#[derive(ZeroizeOnDrop)]
-pub struct AuthIssuer(SessionAuthIssuer<AccessSessionAdapter>);
-
-impl fmt::Debug for AuthIssuer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AuthIssuer([REDACTED])")
-    }
-}
-
-impl Deref for AuthIssuer {
-    type Target = SessionAuthIssuer<AccessSessionAdapter>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for AuthIssuer {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl AuthIssuer {
-    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
-    pub fn try_new() -> Result<Self, AccessError> {
-        Ok(Self(SessionAuthIssuer::try_new()?))
-    }
-
-    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
-    pub fn try_with_capacity(
-        max_sessions: usize,
-        default_ttl_secs: u64,
-    ) -> Result<Self, AccessError> {
-        Ok(Self(SessionAuthIssuer::try_with_capacity(
-            max_sessions,
-            default_ttl_secs,
-        )?))
-    }
-
-    /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
-    pub fn register_session(
-        &mut self,
-        session_token: impl AsRef<str>,
-        tenant_id: u64,
-        user_id: u64,
-        role: Role,
-    ) -> Result<(), AccessError> {
-        self.0.register_claims(
-            session_token,
-            StoredActorSession {
-                tenant_id,
-                user_id,
-                role,
-            },
-        )
-    }
-
-    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
-    pub fn register_session_at(
-        &mut self,
-        session_token: impl AsRef<str>,
-        tenant_id: u64,
-        user_id: u64,
-        role: Role,
-        now_unix: u64,
-        ttl_secs: u64,
-    ) -> Result<(), AccessError> {
-        self.0.register_claims_at(
-            session_token,
-            StoredActorSession {
-                tenant_id,
-                user_id,
-                role,
-            },
-            now_unix,
-            ttl_secs,
-        )
-    }
-
-    /// يتحقق من رمز الجلسة عند اللحظة `now_unix` بزمن `O(1)` وبصفر تخصيصات كومة.
-    #[inline]
-    pub fn verify_session_at(
-        &self,
-        session_token: &str,
-        now_unix: u64,
-    ) -> Result<Actor, AccessError> {
-        self.0.verify_at(session_token, now_unix)
-    }
-}
-
-impl SessionIssuerRef for AuthIssuer {
-    type Adapter = AccessSessionAdapter;
-
-    #[inline]
-    fn as_session_issuer(&self) -> &SessionAuthIssuer<AccessSessionAdapter> {
-        &self.0
-    }
-}
+pub type AuthIssuer = SessionAuthIssuer<AccessSessionAdapter>;
 
 /// رمز قدرة مغلَّف يمثّل الفاعل المُصادَق عليه؛ لا يُسكّ إلا عبر [`SessionVerifier`] مختوم.
 ///
@@ -268,7 +179,7 @@ impl SessionIssuerRef for AuthIssuer {
 ///
 /// let mut issuer = AuthIssuer::try_new().unwrap();
 /// issuer
-///     .register_session("tok-owner-10", 10, 1001, Role::Member)
+///     .register_session("tok-owner-10", (10, 1001, Role::Member))
 ///     .unwrap();
 ///
 /// let actor = Actor::authenticate("tok-owner-10", &issuer).unwrap();

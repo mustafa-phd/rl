@@ -2,16 +2,16 @@ use level_05_web_db::api_keys::{
     ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyScope, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
 };
 use level_05_web_db::rest_patterns::{
-    CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
-    MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, TimelineEvent, enforce_if_match,
-    is_not_modified, paginate_keyset,
+    CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, KeysetCursor,
+    MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, TimelineEvent, begin_rest_idempotency,
+    enforce_if_match, is_not_modified, new_rest_idempotency_store, paginate_keyset,
 };
 use rl_alloc_counter::{AllocDelta, assert_max_allocs, assert_zero_allocs};
 
 use super::ALLOC;
 
 pub(crate) fn assert_idempotency_store_zero_key_allocs() {
-    let store = IdempotencyStore::new([0x5Au8; 32], 600, 64);
+    let store = new_rest_idempotency_store([0x5Au8; 32], 600, 64);
     let body = br#"{"amount":100,"currency":"USD"}"#;
     let cached = CachedResponse::new(201, br#"{"payment_id":"pay_1"}"#.as_slice());
 
@@ -19,16 +19,17 @@ pub(crate) fn assert_idempotency_store_zero_key_allocs() {
     for i in 0..16u64 {
         let key = format!("warmup-idem-{i}");
         let Ok(IdempotencyDecision::Proceed(lease)) =
-            store.begin("tenant-a", &key, "POST", "/payments", body, 1_000)
+            begin_rest_idempotency(&store, "tenant-a", &key, "POST", "/payments", body, 1_000)
         else {
             panic!("expected Proceed during warmup");
         };
-        store.complete(lease, cached.clone()).unwrap();
+        store.complete_at(lease, cached.clone(), 1_000).unwrap();
     }
 
     // Inserting a new composite (tenant, key) after expiry prunes warmup entries with zero key allocations.
     let decision = assert_zero_allocs(&ALLOC, "IdempotencyStore::begin insert", || {
-        store.begin(
+        begin_rest_idempotency(
+            &store,
             "tenant-a",
             "steady-idem-zero-alloc",
             "POST",
@@ -42,12 +43,13 @@ pub(crate) fn assert_idempotency_store_zero_key_allocs() {
     };
 
     let complete_res = assert_zero_allocs(&ALLOC, "IdempotencyStore::complete", || {
-        store.complete(lease, cached.clone())
+        store.complete_at(lease, cached.clone(), 2_000)
     });
     assert_eq!(complete_res, Ok(()));
 
     let replay_res = assert_zero_allocs(&ALLOC, "IdempotencyStore::begin replay lookup", || {
-        store.begin(
+        begin_rest_idempotency(
+            &store,
             "tenant-a",
             "steady-idem-zero-alloc",
             "POST",
@@ -58,7 +60,8 @@ pub(crate) fn assert_idempotency_store_zero_key_allocs() {
     });
     assert_eq!(replay_res, Ok(IdempotencyDecision::Replay(cached)));
 
-    let Ok(IdempotencyDecision::Proceed(abort_lease)) = store.begin(
+    let Ok(IdempotencyDecision::Proceed(abort_lease)) = begin_rest_idempotency(
+        &store,
         "tenant-a",
         "steady-idem-abort-zero-alloc",
         "POST",

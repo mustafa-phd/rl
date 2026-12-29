@@ -4,90 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
+pub use media_primitives::{
+    DEFAULT_MAX_MEDIA_BYTES, IMAGE_FORMATS, MAX_FILENAME_LEN, MediaFormat, MediaLimits,
+    MediaPolicy, MediaValidationError, SafeFilename, ValidatedMedia, strip_image_metadata,
+    strip_webp_metadata,
+};
+
 use crate::error::CmsError;
-
-/// Default maximum image upload size (5 MiB).
-pub const DEFAULT_MAX_MEDIA_BYTES: usize = 5 * 1024 * 1024;
-
-/// Maximum permitted length for the original filename metadata (shared via `media-primitives`).
-pub const MAX_FILENAME_LEN: usize = media_primitives::MAX_FILENAME_LEN;
-
-/// Allowlisted image formats detected strictly via Magic Bytes (SVG/HTML explicitly rejected).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AllowedImageMime {
-    Png,
-    Jpeg,
-    Webp,
-}
-
-impl AllowedImageMime {
-    /// Canonical MIME type string.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::Jpeg => "image/jpeg",
-            Self::Webp => "image/webp",
-        }
-    }
-
-    /// Canonical file extension for isolated storage keys.
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Png => "png",
-            Self::Jpeg => "jpg",
-            Self::Webp => "webp",
-        }
-    }
-
-    /// Sniffs the real file format from leading Magic Bytes (never trusts extension or header).
-    ///
-    /// Delegate to `media_primitives::MediaFormat::sniff_magic_bytes`.
-    pub fn sniff_magic_bytes(data: &[u8]) -> Option<Self> {
-        let _ = data;
-        todo!("Stage 4: delegate PNG, JPEG, and WebP magic-byte detection to media_primitives")
-    }
-}
-
-/// Validated, configurable media upload policy (private fields enforce invariants).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaPolicy {
-    max_bytes: usize,
-    allowed_mimes: Vec<AllowedImageMime>,
-}
-
-impl MediaPolicy {
-    /// Constructs a validated `MediaPolicy`, rejecting zero byte limits or empty MIME allowlists.
-    pub fn try_new(
-        max_bytes: usize,
-        allowed_mimes: Vec<AllowedImageMime>,
-    ) -> Result<Self, CmsError> {
-        let _ = (max_bytes, allowed_mimes);
-        todo!("Stage 4: reject zero max_bytes or empty allowed_mimes")
-    }
-
-    /// Returns the maximum permitted payload size in bytes.
-    pub const fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
-
-    /// Returns the allowlisted image MIME types.
-    pub fn allowed_mimes(&self) -> &[AllowedImageMime] {
-        &self.allowed_mimes
-    }
-}
-
-impl Default for MediaPolicy {
-    fn default() -> Self {
-        Self {
-            max_bytes: DEFAULT_MAX_MEDIA_BYTES,
-            allowed_mimes: vec![
-                AllowedImageMime::Png,
-                AllowedImageMime::Jpeg,
-                AllowedImageMime::Webp,
-            ],
-        }
-    }
-}
 
 /// Validated, metadata-stripped media payload ready to persist under a random storage key.
 ///
@@ -96,7 +19,7 @@ impl Default for MediaPolicy {
 pub struct PreparedMedia {
     original_filename: String,
     storage_key: String,
-    mime: AllowedImageMime,
+    mime: MediaFormat,
     cleaned_bytes: Vec<u8>,
     sha256_hex: String,
 }
@@ -110,7 +33,7 @@ impl PreparedMedia {
         &self.storage_key
     }
 
-    pub const fn mime(&self) -> AllowedImageMime {
+    pub const fn mime(&self) -> MediaFormat {
         self.mime
     }
 
@@ -130,28 +53,7 @@ pub fn validate_filename(filename: &str) -> Result<&str, CmsError> {
     todo!("Stage 4: delegate filename validation to media_primitives::SafeFilename::parse")
 }
 
-/// Strips EXIF / text / ICC metadata segments from JPEG (`APP1`/`APP2`/`APP13`/`COM`),
-/// PNG (`eXIf`/`tEXt`/`zTXt`/`iTXt`/`iCCP`), and WebP (`EXIF`/`XMP `/`ICCP` + `VP8X` flags)
-/// after strict container framing (`IHDR`/CRC/`IEND`, `SOF`+`SOS`+`EOI`, RIFF/`VP8*`) and
-/// pixel-flood dimension bounds via `media_primitives::strip_image_metadata`.
-pub fn strip_image_metadata(mime: AllowedImageMime, bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    let _ = (mime, bytes);
-    todo!(
-        "Stage 4: delegate strict framing & metadata stripping to media_primitives::strip_image_metadata"
-    )
-}
-
-/// Pure-Rust WebP RIFF container parser that strips `EXIF`, `XMP `, and `ICCP` chunks,
-/// clears the corresponding `VP8X` feature bits (`0x20 | 0x08 | 0x04`), enforces `VP8`/`VP8L`/`VP8X`
-/// dimension bounds, and rewrites the RIFF size via `media_primitives::strip_webp_metadata`.
-pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    let _ = bytes;
-    todo!(
-        "Stage 4: delegate strict WebP validation & stripping to media_primitives::strip_webp_metadata"
-    )
-}
-
-/// Validates an incoming upload against `policy` via `media_primitives::validate_media`
+/// Validates an incoming upload against `policy` via `MediaPolicy::validate_media`
 /// (size budget, `SafeFilename`, magic bytes, allowlist, declared `Content-Type`, strict PNG/JPEG/WebP
 /// container framing, pixel-flood dimension bounds, and zero-allocation HTML/SVG polyglot rejection),
 /// then strips metadata, hashes the cleaned payload with SHA-256, and assigns a random storage key.
@@ -163,7 +65,7 @@ pub fn validate_and_prepare_media(
 ) -> Result<PreparedMedia, CmsError> {
     let _ = (original_filename, declared_content_type, raw_bytes, policy);
     todo!(
-        "Stage 4: delegate validation to media_primitives::validate_media, call ValidatedMedia::strip_metadata(), hash, generate key"
+        "Stage 4: delegate validation to policy.validate_media(...), call ValidatedMedia::strip_metadata(), hash, generate key"
     )
 }
 

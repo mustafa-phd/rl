@@ -22,7 +22,7 @@ use super::ALLOC;
 pub(crate) fn assert_auth_issuers_verify_zero_allocs() {
     let mut access_issuer = AccessAuthIssuer::try_new().unwrap();
     access_issuer
-        .register_session("tok-access-hot", 10, 42, Role::Member)
+        .register_session("tok-access-hot", (10, 42, Role::Member))
         .unwrap();
     let actor = assert_zero_allocs(&ALLOC, "access::AuthIssuer verification", || {
         Actor::authenticate("tok-access-hot", &access_issuer)
@@ -31,7 +31,7 @@ pub(crate) fn assert_auth_issuers_verify_zero_allocs() {
 
     let mut gql_issuer = GraphQlAuthIssuer::try_new().unwrap();
     gql_issuer
-        .register_session("tok-gql-hot", "user-hot", ActorRole::Admin)
+        .register_session("tok-gql-hot", ("user-hot", ActorRole::Admin))
         .unwrap();
     let actor_ctx = assert_zero_allocs(&ALLOC, "graphql AuthIssuer verification", || {
         ActorContext::authenticate("tok-gql-hot", &gql_issuer)
