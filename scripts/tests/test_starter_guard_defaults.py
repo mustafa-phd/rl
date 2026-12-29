@@ -36,10 +36,10 @@ class TestStarterGuardDefaultsAndNonExhaustiveGuards(unittest.TestCase):
             )
             errors: list[str] = []
             _check_starter_guard_default_features(root / "exercises", root, errors)
-            self.assertEqual(len(errors), 1, errors)
-            self.assertIn("starter-guard-defaults lint", errors[0])
+            self.assertGreaterEqual(len(errors), 1, errors)
+            self.assertTrue(any("starter-guard-defaults lint" in e for e in errors), errors)
 
-    def test_accepts_optional_ex_guard_kit_enabled_by_default(self) -> None:
+    def test_rejects_optional_runtime_ex_guard_kit_even_when_enabled_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             crate_dir = root / "exercises" / "ex-99-demo"
@@ -52,16 +52,80 @@ class TestStarterGuardDefaultsAndNonExhaustiveGuards(unittest.TestCase):
             )
             errors: list[str] = []
             _check_starter_guard_default_features(root / "exercises", root, errors)
-            self.assertEqual(errors, [])
+            self.assertGreaterEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("not a runtime `[dependencies]` entry" in e for e in errors), errors
+            )
+            self.assertTrue(
+                any("feature-gated AST guard" in e for e in errors), errors
+            )
 
-    def test_accepts_unconditional_dev_dependency_ex_guard_kit(self) -> None:
+    def test_rejects_unconditional_runtime_ex_guard_kit_in_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             crate_dir = root / "exercises" / "ex-99-demo"
             crate_dir.mkdir(parents=True)
             (crate_dir / "Cargo.toml").write_text(
                 '[package]\nname = "ex-99-demo"\nversion = "0.1.0"\nedition = "2024"\n\n'
-                "[dev-dependencies]\nex-guard-kit.workspace = true\n",
+                "[dependencies]\nex-guard-kit.workspace = true\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_starter_guard_default_features(root / "exercises", root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("starter-guard-defaults lint", errors[0])
+
+    def test_rejects_feature_gated_ast_guards_in_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-99-demo"
+            (crate_dir / "tests").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-99-demo"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dev-dependencies]\nex-guard-kit = { workspace = true, features = [\"taint\"] }\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "drills.rs").write_text(
+                '#[cfg(feature = "extra-checks")]\n'
+                "fn run_ast_guards() {\n"
+                '    let _ = ex_guard_kit::ParsedSource::parse("fn a() {}");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_starter_guard_default_features(root / "exercises", root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("starter-guard-defaults lint", errors[0])
+            self.assertIn("tests/drills.rs", errors[0])
+
+    def test_accepts_unconditional_dev_dependency_ex_guard_kit_and_non_guard_feature_test(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-99-demo"
+            (crate_dir / "tests").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-99-demo"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ndefault = []\naudit-tags = []\n\n"
+                "[dev-dependencies]\nex-guard-kit = { workspace = true, features = [\"taint\"] }\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "semver_boundary.rs").write_text(
+                "#[test]\n"
+                "fn unconditional_ast_guard() {\n"
+                '    let _ = ex_guard_kit::ParsedSource::parse("fn a() {}");\n'
+                "}\n\n"
+                '#[cfg(feature = "audit-tags")]\n'
+                "#[test]\n"
+                "fn additive_feature_works() {}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "drills.rs").write_text(
+                "#[test]\n"
+                "fn drills_run_unconditionally() {\n"
+                '    let _ = ex_guard_kit::ParsedSource::parse("fn a() {}");\n'
+                "}\n",
                 encoding="utf-8",
             )
             errors: list[str] = []

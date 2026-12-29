@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(17 حزمة)**: 13 مختبرًا (6 بـ `[dependencies]` فارغ، و`ex-01-ownership` مع `strict-guards` (`ex-guard-kit`) مفعّلة افتراضيًا وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(17 حزمة)**: 13 مختبرًا (7 بـ `[dependencies]` فارغ بما فيها `ex-01-ownership`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -56,7 +56,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 
 | الحزمة | المستوى | المفهوم الأساسي | المطلوب إصلاحه | أمر الاختبار |
 | --- | --- | --- | --- | --- |
-| **`ex-01-ownership`** | المستوى 1 | الملكية، الاستعارة، مدد الصلاحية، القصّ الصفري، المسارات الآمنة، وأنماط مدقق الاستعارة بصياغة المستوى 1 (23 اختبارًا: 4 دروس 1.1–1.4، 4 مراحل حجب، 5 `drills/`، `milestone`، و`allocation_budgets`؛ مع `strict-guards` و`--no-default-features`) | تمارين `src/lesson_drills.rs` ومراحل `src/redaction.rs` والتمارين الـ 16 في `src/lib.rs` و5 ملفات في `drills/` وتحدي `milestone::scan_log_file` | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership` (`--no-default-features` لـ 1GB) |
+| **`ex-01-ownership`** | المستوى 1 | الملكية، الاستعارة، مدد الصلاحية، القصّ الصفري، المسارات الآمنة، وأنماط مدقق الاستعارة بصياغة المستوى 1 (23 اختبارًا: 4 دروس 1.1–1.4، 4 مراحل حجب، 5 `drills/`، `milestone`، و`allocation_budgets`) | تمارين `src/lesson_drills.rs` ومراحل `src/redaction.rs` والتمارين الـ 16 في `src/lib.rs` و5 ملفات في `drills/` وتحدي `milestone::scan_log_file` | `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership` |
 | **`ex-02-typestate`** | المستوى 2 | `ADTs`، `Typestate`/`Newtype`، التعميم و`dyn Trait`، المكررات و`Fn*` وقيود السمات العليا `HRTB`، المؤشرات الذكية، والمجموعات (24 اختبارًا: التمارين + 5 `drills/` + `milestone` + `allocation_budgets`) | `AccessEvent`/`parse_endpoint`، `Port::new`/`Connection<State>`، `Metric`/`Decoder`/`sum_dynamic_metrics`، `sum_err_payload_lens`/`apply_trimmed_local`، `AuditBuffer`/`TreeNode`، `count_frequencies`/`top_k_priorities`، 5 `drills/`، و`milestone::*` | `cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate` |
 | **`ex-03-errors-and-macros`** | المستوى 3 | الرؤية، الأخطاء، احتواء الذعر، `QuotaMeter`، التدفقات، الماكروز (`ex-03-proc-macro`)، اختبار الطفرات، `trybuild`، و`SemVer` (30 اختبارًا تشمل `allocation_budgets`) | `tenant_registry`، `RetryBudgetError`، `panic_containment`، `QuotaMeter`، `extract_tagged_records`، `sum_squared!`/`header_rules!`، `src/mutation_lab.rs`، `tests/ui_diagnostics.rs`، `ReleaseVer`/`HealthProbe`، 5 `drills/`، و`milestone::validate_policy_stream` | `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` (`--all-features`) |
 | **`ex-04-atomics`** | المستوى 4 | التزامن، الذرّيات و`loom`، Vyukov MPMC، `Future`/`Pin`، `Tokio` (`select!`/نقل `OwnedSemaphorePermit`/إغلاق رشيق)، و`RaftNode<S>` بالمحاكاة الحتمية `DST` لـ 30 بذرة (49 اختبارًا: 40 وحدة + 1 `drills/` (6 ملفات) + 1 فحص تخصيص + 7 `loom`) | `LockFreeRingQueue`، `BoundedPermitPool`، `durable_queue.rs`، `RaftNode`/`RaftStorage`، `select_frame_or_interrupt`/`BoundedBlockingExecutor`/`run_bounded_workers`، `BoundedCounter`/`OnceSignal`/`DropBarrier`، 6 `drills/`، و`milestone::*` | `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics` (+ `cfg loom`) |
@@ -87,8 +87,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
 - **توزيع تبعيات المختبرات الـ 13:**
-  - **`[dependencies]` فارغ (6 مختبرات):** ست حزم دون تبعيات وقت تشغيل.
-  - **تبعية اختيارية مفعّلة افتراضيًا (مختبر واحد):** `ex-01-ownership` مع `ex-guard-kit` تحت `strict-guards` المفعّلة افتراضيًا (وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة).
+  - **`[dependencies]` فارغ (7 مختبرات):** سبع حزم دون تبعيات وقت تشغيل (بما فيها `ex-01-ownership`).
   - **تبعيات مسار محلية فقط (5 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` و`ex-06-web-security` (`secret-primitives`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` (`secret-primitives` بميزة `hmac-framing`).
   - **تبعية خارجية واحدة:** `ex-04-atomics` مع `tokio`.
 - في `[dev-dependencies]` تعتمد المختبرات على `ex-guard-kit` (`proc-macro2`/`quote`/`syn` لتوحيد حراس AST وتشغيل تدريبات `drills/`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (لاختبارات تشخيص المترجم في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`.

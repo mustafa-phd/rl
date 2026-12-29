@@ -1,12 +1,12 @@
 # مختبر المستوى 1 (`ex-01-ownership`): الملكية، الاستعارة، مدد الصلاحية، وحجب الأسرار
 
-مختبر بداية عملي بصياغة **المستوى 1 فقط** (بلا `struct`/`enum`/`impl`/`trait`/`Cell`/مُغلَّفات، وبلا `unsafe`).
-في الوضع الافتراضي (`default = ["strict-guards"]`) تُفعَّل حراسة العقود عبر `ex-guard-kit` تلقائيًا، ويمكن تعطيلها بـ `--no-default-features` لتبقى الترجمة خفيفة وسريعة داخل حاويات بذاكرة **1GB**.
+مختبر بداية عملي بصياغة **المستوى 1 فقط** (بلا `struct`/`enum`/`impl`/`trait`/`Cell`/مُغلَّفات، وبلا `unsafe`) وبصفر تبعيات وقت تشغيل (`[dependencies]` فارغ).
+تُفعَّل حراسة العقود وشجرة البنية النحوية (`AST`) عبر `ex-guard-kit` في `[dev-dependencies]` تلقائيًا عند تشغيل الاختبارات.
 
 ## أوامر التشغيل والتحقق
 
 ```bash
-# 1) الوضع الافتراضي (مع حراسة العقود الصارمة strict-guards مفعّلة افتراضيًا)
+# 1) تشغيل اختبارات المختبر مع حراسة العقود وشجرة البنية النحوية (AST) المفعّلة تلقائيًا
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
 
 # تشغيل تمرين درس واحد أو مرحلة واحدة فقط:
@@ -16,9 +16,6 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership stage1
 # 2) معيار الإنجاز النهائي (بصفر تعديل يدوي على السمات):
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
   && cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings
-
-# 3) (اختياري) الوضع الخفيف للحاويات محدودة الذاكرة (1GB) دون ex-guard-kit أو syn:
-cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features
 ```
 
 ---
