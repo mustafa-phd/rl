@@ -281,47 +281,81 @@ pub fn build_route_arm(
 
 تجمع `build_route_arm` التحقق الدلالي وبناء الذراع في بوابة واحدة: أي طريقة خارج القائمة المسموحة أو مسار لا يبدأ بـ `'/'` يُوقف الترجمة بخطأ مرتبط بالرمز المخالف بالضبط، ولا تُمرّر إلى `quote!` إلا المسارات السليمة بصيغة `::core::option::Option::Some(#handler())`.
 
-الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يقرأ `METHOD "/path" => handler` عبر `Punctuated::parse_terminated_with` ويولّد ذراع `match` لكل بند بـ `quote::quote!` بالصيغة النظيفة نفسها الموجودة في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs):
+الآن نجمع `build_route_arm` مع تحليل البنود ورفض التكرار في ماكرو دالّي متكامل `route_table!`: يقرأ كل بند بصيغة `METHOD "/path" => handler` محتفظًا بـ `Ident` لدقة موضع الخطأ، ويمرّره عبر `build_route_arm`، ثم يرفض أي تكرار لزوج `(method, path)` عبر `HashSet` و`syn::Error::new_spanned` — مطابقًا لثوابت [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
-use syn::{parse::{ParseStream, Parser}, punctuated::Punctuated, Ident, LitStr, Token};
+use std::collections::HashSet;
+use syn::{
+    Ident, LitStr, Token,
+    parse::{ParseStream, Parser},
+    punctuated::Punctuated,
+};
 
-fn parse_route(input: ParseStream<'_>) -> syn::Result<(String, LitStr, Ident)> {
-    let method = input.parse::<Ident>()?.to_string();
-    let path = input.parse()?;
+fn build_route_arm(
+    method: &Ident,
+    path: &LitStr,
+    handler: &Ident,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let method_name = method.to_string();
+    if !matches!(method_name.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
+        return Err(syn::Error::new_spanned(method, "طريقة غير مدعومة"));
+    }
+    if !path.value().starts_with('/') {
+        return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
+    }
+    Ok(quote::quote! { (#method_name, #path) => ::core::option::Option::Some(#handler()), })
+}
+
+fn parse_route(input: ParseStream<'_>) -> syn::Result<(Ident, LitStr, Ident)> {
+    let method: Ident = input.parse()?;
+    let path: LitStr = input.parse()?;
     input.parse::<Token![=>]>()?;
-    Ok((method, path, input.parse()?))
+    let handler: Ident = input.parse()?;
+    Ok((method, path, handler))
+}
+
+fn expand_route_table(input: proc_macro::TokenStream) -> syn::Result<proc_macro2::TokenStream> {
+    let parser = |stream: ParseStream<'_>| {
+        Punctuated::<_, Token![;]>::parse_terminated_with(stream, parse_route)
+    };
+    let entries = parser.parse(input)?;
+    let mut seen = HashSet::with_capacity(entries.len());
+    let mut arms = Vec::with_capacity(entries.len());
+
+    for (method, path, handler) in &entries {
+        let arm = build_route_arm(method, path, handler)?;
+        if !seen.insert((method.to_string(), path.value())) {
+            return Err(syn::Error::new_spanned(
+                path,
+                "مسار مكرّر في جدول التوجيه (نفس الطريقة والمسار)",
+            ));
+        }
+        arms.push(arm);
+    }
+
+    Ok(quote::quote! {
+        |method: &str, path: &str| match (method, path) {
+            #(#arms)*
+            _ => ::core::option::Option::None,
+        }
+    })
 }
 
 #[proc_macro]
 pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let parser = |stream: ParseStream<'_>| {
-        Punctuated::<_, Token![;]>::parse_terminated_with(stream, parse_route)
-    };
-    parser
-        .parse(input)
-        .map(|entries| {
-            let arms = entries.iter().map(|(method, path, handler)| {
-                quote::quote! { (#method, #path) => ::core::option::Option::Some(#handler()), }
-            });
-            quote::quote! {
-                |method: &str, path: &str| match (method, path) {
-                    #(#arms)*
-                    _ => ::core::option::Option::None,
-                }
-            }
-        })
+    expand_route_table(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 ```
 
-لماذا هذه التفاصيل الصغيرة حاسمة في الكود المُولَّد؟
+لماذا هذه التفاصيل حاسمة في الماكرو الإجرائي الإنتاجي؟
 
+- **تفويض كل بند إلى `build_route_arm` ورفض التكرار بـ `HashSet`:** لو حوّلنا `method` إلى `String` مباشرةً وتخطّينا `build_route_arm`، لمرّت طرقٌ غير مدعومة أو مسارات بلا `'/'` بصمت إلى `match`؛ ولو لم نفحص تكرار `(method, path)` عبر `seen.insert(...)`، لحجب الذراع الأول الذراع الثاني بصمت وأخفى خطأ توجيه حقيقيًا. الاحتفاظ بـ `Ident` و`LitStr` يتيح لـ `syn::Error::new_spanned` وضع التسطير الأحمر تحت الرمز المخالف بالضبط.
 - **لماذا نستدعي `#handler()` بدل إرجاع `#handler` عاريًا؟** في Rust لكل دالةٍ `fn` نوعُ عنصر دالة فريد صفري الحجم (`Zero-Sized Function Item Type`) يميّزها عن أي دالة أخرى حتى لو تطابق توقيعاهما؛ فلو أرجعت ذراعٌ `Some(ping_handler)` وأرجعت ذراع ثانية `Some(status_handler)`، اصطدمت أذرع `match` فورًا بخطأ تطابق الأنواع **`E0308`**. استدعاء `#handler()` ينفّذ المعالج ويُوحّد نوع الإرجاع بين جميع المسارات (مثل `Option<&'static str>`).
 - **لماذا `::core::option::Option::Some` و`::core::option::Option::None` بدل `Some` و`None`؟** يتوسّع الماكرو الإجرائي في نطاق المستدعي، فإذا فعّل المستدعي `#![no_implicit_prelude]` أو عرّف/استورد متغيّرات محلّية باسم `Some` أو `None`، سيفشل الكود العاري بخطأ **`E0425`** أو يرتبط بنوع خاطئ؛ بينما يُرسِي المسار المطلق `::core::option::Option` الحل دائمًا على `core` بصرف النظر عن بيئة المستدعي.
-- **معالجة أخطاء نظيفة بلا `panic!`:** تمرير `parse_route` إلى `Punctuated::parse_terminated_with` مع `unwrap_or_else(syn::Error::into_compile_error)` يحوّل أي خطأ نحوي إلى رسالة ترجمة محددة الموضع، بينما يطوي `#(#arms)*` جميع الأذرع داخل إغلاق `match` واحد يوجّه الطلبات وقت التشغيل.
+- **معالجة أخطاء نظيفة بلا `panic!`:** فصل المنطق في `expand_route_table(...) -> syn::Result<...>` مع `unwrap_or_else(syn::Error::into_compile_error)` يحوّل كل خطأ نحوي أو دلالي (طريقة غير مدعومة، مسار بلا `'/'`، أو مسار مكرّر) إلى رسالة ترجمة محددة الموضع دون إسقاط الماكرو بالذعر.
 
 ---
 

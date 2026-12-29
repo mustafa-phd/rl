@@ -288,7 +288,7 @@ struct Report {
 
 ## قسم متقدم يمكن تخطيه: تفادي `Deadlock` في الأنابيب، `BrokenPipe`، والكتابة الذرّية
 
-- **تفادي `Deadlock` في أنابيب `Command`:** مخزن أنبوب النواة محدود (~64 KiB)؛ الكتابة المباشرة لـ 256 KiB في `child.stdin` قبل `wait_with_output()` تُجمّد الأب والابن معًا. على خيط واحد، أنشئ ملفًا مؤقتًا فريدًا بخيار **`create_new(true)`** (لمنع التصادم وسباقات الروابط الرمزية في `/tmp`، أو استخدم `tempfile` إنتاجيًا) ومرّره عبر **`Stdio::from(file)`** (أو استخدم `std::thread::scope` في [4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
+- **تفادي `Deadlock` في أنابيب `Command` وتنظيف الملف المؤقت بـ `Drop`:** مخزن أنبوب النواة محدود (~64 KiB)، لذا الكتابة المباشرة لـ 256 KiB قبل `wait_with_output()` تُجمّد الأب والابن. على خيط واحد، ننشئ ملفًا حصريًا بـ **`create_new(true)`** محميًا بحارس **`TempFileGuard`** (`Drop`) لضمان حذفه حتى عند الإرجاع المبكر عبر `?`، ثم نمرّره بـ **`Stdio::from(file)`** (أو نستخدم `std::thread::scope` في [4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
 
 ```rust
 use std::fs::{self, File, OpenOptions};
@@ -297,7 +297,17 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn create_unique_temp_file() -> io::Result<(PathBuf, File)> {
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn create_unique_temp_file() -> io::Result<(TempFileGuard, File)> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,7 +316,7 @@ fn create_unique_temp_file() -> io::Result<(PathBuf, File)> {
     for attempt in 0u32..64 {
         let path = std::env::temp_dir().join(format!("rl-pipe-{pid}-{nanos}-{attempt}.bin"));
         match OpenOptions::new().create_new(true).read(true).write(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
+            Ok(file) => return Ok((TempFileGuard { path }, file)),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
@@ -315,19 +325,23 @@ fn create_unique_temp_file() -> io::Result<(PathBuf, File)> {
 }
 
 fn feed_cat_via_file(payload: &[u8]) -> io::Result<Vec<u8>> {
-    let (path, mut file) = create_unique_temp_file()?;
+    let (_guard, mut file) = create_unique_temp_file()?;
     file.write_all(payload)?;
     file.seek(SeekFrom::Start(0))?;
-    let out = Command::new("cat").stdin(Stdio::from(file)).stdout(Stdio::piped()).output();
-    let _ = fs::remove_file(&path);
-    Ok(out?.stdout)
+    let out = Command::new("cat")
+        .stdin(Stdio::from(file))
+        .stdout(Stdio::piped())
+        .output()?;
+    Ok(out.stdout)
 }
 
 let big = vec![b'x'; 256 * 1024]; // أكبر من أنبوب 64 KiB — بلا Deadlock!
 assert_eq!(feed_cat_via_file(&big).unwrap().len(), big.len());
 ```
 
-إنشاء ملف مؤقت حصري بـ `create_new(true)` مع معرّف فريد (`pid` + طابع نانوثانية + عدّاد محاولات) يمنع التصادم وسباقات الروابط الرمزية في المجلد المؤقت؛ وبكتابة الحمولة الكبيرة (`256 KiB`) فيه وإرجاع المؤشر بـ `seek(SeekFrom::Start(0))` ثم تمريره عبر `Stdio::from(file)` نتجاوز سقف أنبوب النواة (`64 KiB`) بلا `Deadlock` ونحذف الملف فور التقاط المخرجات.
+لماذا نستخدم حارس **`TempFileGuard`** بدل استدعاء `fs::remove_file(&path)` يدويًا في نهاية الدالة؟ لو فشلت `file.write_all(payload)?` (مثل امتلاء القرص) أو `file.seek(...)?`، لخرجت الدالة مبكرًا قبل بلوغ سطر الحذف وتراكمت ملفات مؤقتة يتيمة على القرص.
+
+ربط الحارس بمتغيّر مسمّى `_guard` (لا `_` وحده الذي يُسقط القيمة فورًا) يُبقيه حيًا حتى نهاية نطاق `feed_cat_via_file`؛ وعند أي خروج — نجاحًا أو خطأً مبكرًا بـ `?` — يُغلق مقبض `file` أولًا ثم يستدعي `Drop::drop` لحذف الملف بحتمية كاملة، بينما يمنع `create_new(true)` التصادم وسباقات الروابط الرمزية.
 
 - **معالجة `BrokenPipe` (إشارة انقطاع الأنبوب `SIGPIPE`):** عند تمرير مخرجاتك إلى `| head -n 5`، ينهار `println!` بـ `panic!`. اكتب عبر `writeln!(stdout.lock(), ...)` وعالج `io::ErrorKind::BrokenPipe` بالخروج النظيف بـ `ExitCode::SUCCESS`.
 - **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفًا حرجًا بـ `fs::write` مباشرةً؛ اكتب في ملف مؤقت في نفس المجلد، استدعِ `flush()` و `sync_all()`، بدّله بـ `fs::rename`، ثم استدعِ `sync_all()` على المجلد الأب.

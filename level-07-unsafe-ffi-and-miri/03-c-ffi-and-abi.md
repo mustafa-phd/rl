@@ -166,33 +166,42 @@ println!("abs={positive}");
 
 ## مثال عملي: حدود C FFI محمية بفحص `null` والمحاذاة و`catch_unwind`
 
-### أ. تصدير دالة `extern "C"` آمنة: `#[unsafe(no_mangle)]`، `#[repr(C)]`، `catch_unwind`، وعقد `# Safety`
+### أ. تصدير دالة `extern "C"` آمنة: `#[unsafe(no_mangle)]`، `catch_unwind`، `c_int::try_from`، وعقد `# Safety`
 
-**المشكلة:** كيف نُغلق أخطار حدود C الثلاثة معًا في دالة مصدَّرة واحدة: مؤشّر `NULL`، وتسرّب `panic!` عبر `extern "C"`، واختلاف تخطيط الهيكل بلا `#[repr(C)]`؟
+**المشكلة:** كيف نُغلق أخطار حدود C الأربعة معًا في دالة مصدَّرة واحدة: مؤشّر `NULL`، وتسرّب `panic!` عبر `extern "C"`، واختلاف تخطيط الهياكل بلا `#[repr(C)]`، واقتطاع `usize` عبر `as c_int` بحيث ينقلب العدد الكبير إلى قيمة سالبة تتصادم مع رموز الخطأ؟
 
-**التشبيه:** الدالة المصدَّرة تعمل كـ **منفذ جمركي بثلاث بوابات**: تفحص `ptr.is_null()` لرفض الفراغ، وتثبّت التخطيط بـ `#[repr(C)]`، وتحتجز أي ذعر بـ `catch_unwind` لتحويله إلى رمز خطأ؛ **ويتوقف التشبيه** لأن الفحص لا يكشف المؤشّر المعلّق، لذا تبقى `unsafe extern "C" fn` بعقد `/// # Safety` و`// SAFETY:` (وهي القواعد التي يدقّقها `ex-guard-audit` آليًا).
+**التشبيه:** الدالة المصدَّرة تعمل كـ **منفذ جمركي برموز حالة ثابتة**: ترفض `ptr.is_null()` بـ `FFI_ERR_NULL` (`-1`)، وتحتجز أي ذعر بـ `catch_unwind` لتحويله إلى `FFI_ERR_PANIC` (`-2`)، وتفحص السعة عبر `c_int::try_from` لتعيد `FFI_ERR_OVERFLOW` (`-3`).
+
+**حدود التشبيه:** هذه البوابات لا تكشف المؤشّر المعلّق أو النص غير المنتهي بـ `NUL`، لذا تبقى `unsafe extern "C" fn` بعقد `/// # Safety` و`// SAFETY:` (وهي القواعد التي يدقّقها `ex-guard-audit` آليًا).
 
 ```rust,lib
 use std::ffi::{CStr, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const FFI_ERR_NULL: c_int = -1;
+const FFI_ERR_PANIC: c_int = -2;
+const FFI_ERR_OVERFLOW: c_int = -3;
 
 /// # Safety: إن لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
     if ptr.is_null() {
-        return -1;
+        return FFI_ERR_NULL;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    let res = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
         let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
-        bytes.iter().filter(|byte| byte.is_ascii_digit()).count()
-    }))
-    .map_or(-2, |count| count as c_int)
+        let count = bytes.iter().filter(|byte| byte.is_ascii_digit()).count();
+        c_int::try_from(count).unwrap_or(FFI_ERR_OVERFLOW)
+    }));
+    res.unwrap_or(FFI_ERR_PANIC)
 }
 ```
 
-فحص `ptr.is_null()` يوقف المؤشّرات الفارغة قبل لمس الذاكرة (`-1`)، ويحتجز `catch_unwind` أي ذعر ليحوّله إلى `-2` بدل عبوره حدّ `extern "C"` وإجهاض العملية، بينما تحفظ `#[unsafe(no_mangle)]` اسم الرمز الثنائي.
+لماذا نرفض `count as c_int`؟ على معماريات `64-bit` يتجاوز `usize` سعة `c_int` (`i32`)؛ فلو تجاوز عدد الأرقام `c_int::MAX` لاقتطع `as c_int` البتّات العليا وأعاد قيمةً سالبةً تتصادم مع رموز الخطأ (`-1` و`-2`).
+
+استخدام `c_int::try_from(count).unwrap_or(FFI_ERR_OVERFLOW)` يحفظ القيم السالبة حصريًا لرموز الخطأ المعلَنة، بينما يوقف `ptr.is_null()` المؤشّر الفارغ ويحتجز `catch_unwind` أي ذعر قبل عبور `extern "C"`.
 
 ### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
@@ -240,17 +249,24 @@ println!("ok={ok} | null={null_err} | panic={panic_err}");
 
 *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
-### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
+### ج. التحقق من محاذاة مؤشّر المخرج ومنع فيضان الحساب عبر `pointer::is_aligned()` و`checked_add`
 
-**المشكلة:** الكتابة بـ `out.write(val)` على مؤشّر C غير صفري لكنه غير محاذٍ لمضاعفات `c_int` (مثل حقل داخل هيكل مضغوط `packed`) تُحدث **سلوكًا غير معرّف (`UB`) فوريًا**.
+**المشكلة:** عند كتابة ناتج جمع إلى مؤشّر مخرج `*mut c_int` عبر حدود C، يواجهنا خطران صامتان: الكتابة بـ `out.write(val)` على مؤشّر غير صفري لكنه غير محاذٍ لمضاعفات `c_int` (مثل حقل داخل هيكل مضغوط `packed`) تُحدث **سلوكًا غير معرّف (`UB`) فوريًا**، كما أن الجمع غير المفحوص `a + b` يلتفّ بصمت في بناء الإطلاق (`release`) فيكتب ناتجًا فاسدًا ويعيد `FFI_OK` (`0`) للمستدعي بدل إبلاغه بالفيضان.
 
-**التشبيه:** يتحقّق `out.is_null()` من أن العنوان ليس فارغًا، بينما يتحقّق **`pointer::is_aligned()`** (`out.is_aligned()`) من أن العنوان يقف على مضاعفات محاذاة النوع (`align_of::<c_int>()`) قبل الكتابة؛ وعند الإخلال نعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا. **ويتوقف التشبيه** هنا لأن المحاذاة لا تضمن حياة الذاكرة، لذا يبقى عقد `# Safety` إلزاميًا.
+**التشبيه:** فحوصات الحدود تعمل كـ **سلسلة أقفال متتابعة قبل فتح الخزنة**: يرفض `out.is_null()` الفراغ (`FFI_ERR_NULL`)، ويتحقّق **`pointer::is_aligned()`** من مضاعفات محاذاة `c_int` (`FFI_ERR_UNALIGNED`)، ويفحص **`a.checked_add(b)`** الناتج قبل الكتابة ليعيد **`FFI_ERR_OVERFLOW`** (`-3`) دون تعديل `*out`.
+
+**حدود التشبيه:** المحاذاة لا تضمن حياة الذاكرة أو عدم ترادفها، لذا يبقى عقد `# Safety` إلزاميًا.
 
 ```rust,lib
-use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+use std::ffi::c_int;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const FFI_OK: c_int = 0;
 const FFI_ERR_NULL: c_int = -1;
 const FFI_ERR_PANIC: c_int = -2;
+const FFI_ERR_OVERFLOW: c_int = -3;
 const FFI_ERR_UNALIGNED: c_int = -4;
+
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() {
@@ -259,12 +275,21 @@ pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_i
     if !out.is_aligned() {
         return FFI_ERR_UNALIGNED;
     }
-    // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
-    catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(FFI_ERR_PANIC, |()| 0)
+    let res = catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
+        Some(sum) => {
+            // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
+            unsafe { out.write(sum) };
+            FFI_OK
+        }
+        None => FFI_ERR_OVERFLOW,
+    }));
+    res.unwrap_or(FFI_ERR_PANIC)
 }
 ```
 
-ترتيب الفحصين حاسم: لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا، يجب رفض `out.is_null()` أولًا ثم `!out.is_aligned()` (`FFI_ERR_UNALIGNED`)، مع استخدام `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة مخرج غير مهيّأة.
+لماذا يُعدّ هذا الترتيب حاسمًا؟
+- **رفض `is_null()` قبل `is_aligned()`:** لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا لكل محاذاة، يجب استبعاد `NULL` أولًا ثم رفض `!out.is_aligned()` بـ `FFI_ERR_UNALIGNED` (`-4`).
+- **الجمع المفحوص `a.checked_add(b)` قبل `out.write(sum)`:** لو كتبنا `out.write(a + b)` لانقلب الفيضان في بناء التطوير إلى ذعر (`FFI_ERR_PANIC`) والتفّ بصمت في بناء الإطلاق مُعيدًا `0` مع قيمة مخرجات تالفة؛ بينما يعيد `checked_add` الرمز `FFI_ERR_OVERFLOW` (`-3`) بحتمية تامة دون تعديل `*out`، مع استخدام `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة مخرج غير مهيّأة — تمامًا كما في `ffi_add_checked` داخل [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs).
 
 ولاختبار كشف المؤشّر غير المحاذى بأمان تحت مُفسّر **Miri**، نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` فتعطّل `is_aligned()` الكتابة قبل وقوعها:
 
