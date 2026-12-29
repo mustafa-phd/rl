@@ -25,7 +25,7 @@ from .crate_id_for import (
     _SNAPSHOT_LEX_CACHE, _SNAPSHOT_RS_BATCH_DONE, _SNAPSHOT_SYMBOL_INDEX_CACHE,
     _SNIPPET_SECURITY_CHECKS, _adapt_lex_result, _canonical_cache_key, _decode_symbol_index,
     _ensure_snapshot_rs_batch, _lex_rust2024_standalone, _make_masked_self_lex,
-    _materialize_snapshot_lazy_variant, crate_id_for_rs_path,
+    _materialize_snapshot_lazy_variant, _resolve_cached_lex, crate_id_for_rs_path,
     register_cfg_test_stripped_variant,
 )
 
@@ -63,16 +63,16 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
     if snap is not None:
         canon = _canonical_cache_key(code)
         lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
-        if lex_cache is not None and (cached := lex_cache.get(canon)) is not None:
+        if lex_cache is not None and (cached := _resolve_cached_lex(lex_cache, canon)) is not None:  # type: ignore[arg-type]
             return _adapt_lex_result(cached, code)
         if _materialize_snapshot_lazy_variant(snap, canon):
             lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
-            if lex_cache is not None and (cached := lex_cache.get(canon)) is not None:
+            if lex_cache is not None and (cached := _resolve_cached_lex(lex_cache, canon)) is not None:  # type: ignore[arg-type]
                 return _adapt_lex_result(cached, code)
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             lex_cache = _SNAPSHOT_LEX_CACHE[snap]
-            if (cached := lex_cache.get(canon)) is not None:
+            if (cached := _resolve_cached_lex(lex_cache, canon)) is not None:  # type: ignore[arg-type]
                 return _adapt_lex_result(cached, code)
         if lex_cache is None:
             lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
@@ -143,15 +143,24 @@ def symbol_index_via_audit(code: str) -> RustSymbolIndex:
         canon = _canonical_cache_key(code)
         sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
         if sym_cache is not None and (cached := sym_cache.get(canon)) is not None:
+            if isinstance(cached, dict):
+                cached = _decode_symbol_index(cached)
+                sym_cache[canon] = cached
             return cached
         if _materialize_snapshot_lazy_variant(snap, canon):
             sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
             if sym_cache is not None and (cached := sym_cache.get(canon)) is not None:
+                if isinstance(cached, dict):
+                    cached = _decode_symbol_index(cached)
+                    sym_cache[canon] = cached
                 return cached
         if snap not in _SNAPSHOT_RS_BATCH_DONE:
             _ensure_snapshot_rs_batch(snap)
             sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
             if (cached := sym_cache.get(canon)) is not None:
+                if isinstance(cached, dict):
+                    cached = _decode_symbol_index(cached)
+                    sym_cache[canon] = cached
                 return cached
         if sym_cache is None:
             sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
@@ -369,7 +378,7 @@ def cache_line_masked_lex(orig_text: str, masked_text: str, exempt_lines: Sequen
     lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
     if lex_cache is None:
         return
-    orig_lex = lex_cache.get(_canonical_cache_key(orig_text))
+    orig_lex = _resolve_cached_lex(lex_cache, _canonical_cache_key(orig_text))  # type: ignore[arg-type]
     if orig_lex is None:
         return
     masked_canon = _canonical_cache_key(masked_text)

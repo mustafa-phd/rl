@@ -547,3 +547,15 @@ def verify_level10_parity_extensions(
             errors.append(
                 f"{rel_posix}:1: level10-03-sandbox-policy lint: Lesson 10.3 must define and exercise `SandboxPolicy::WORKER_STRICT.check(...)`"
             )
+    elif lesson_name == "04-ebpf-kernel-observability-aya.md":
+        if "fn parse_ipv6_frag" in text or len(H2_HEADING_PREFIX_RE.findall(text)) >= 3:
+            if "parse_ipv6_frag" not in text or ("% 8" not in text and "& 7" not in text):
+                errors.append(
+                    f"{rel_posix}:1: level10-04-ipv6-frag lint: Lesson 10.4 must retain `parse_ipv6_frag` "
+                    "validating 8-byte fragment payload alignment (`% 8` or `& 7`)"
+                )
+            if not re.search(r"\bparse_ipv6\s*\(", text):
+                errors.append(
+                    f"{rel_posix}:1: level10-04-ipv6-l4 lint: Lesson 10.4 must retain fail-closed "
+                    "IPv6 L4 protocol filtering (`parse_ipv6`)"
+                )

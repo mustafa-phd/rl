@@ -240,23 +240,28 @@
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 20](level-20-network-edge-and-protocols/README.md) · المشروع المرجعي: [`examples/level-20-network-edge/`](examples/level-20-network-edge/) · مختبر البداية: [`exercises/ex-20-network-edge/`](exercises/ex-20-network-edge/)
 
-### حزم البدائيات المشتركة في مساحة العمل (11 حزمة مشتركة)
+### حزم البدائيات المشتركة في مساحة العمل (16 حزمة مشتركة)
 
-توفّر مساحة عمل [`examples/`](examples/README.md) **11 حزمة بدائيات مشتركة** تُعيد استخدامها المستويات والمختبرات لمنع التكرار وتوحيد ضمانات الأمان (`#![forbid(unsafe_code)]` على جميع جذور الحزم الآمنة بما فيها `examples/*.rs` و `benches/*.rs` و `build.rs` والوحدات الفرعية، أو حدود `unsafe` معزولة ومُدقّقة بـ `Miri` و `ex-guard-audit` بلا بوابات `unsafe fn` آمنة):
+توفّر مساحة عمل [`examples/`](examples/README.md) **16 حزمة بدائيات مشتركة** تُعيد استخدامها المستويات والمختبرات لمنع التكرار وتوحيد ضمانات الأمان (`#![forbid(unsafe_code)]` على جميع جذور الحزم الآمنة بما فيها `examples/*.rs` و `benches/*.rs` و `build.rs` والوحدات الفرعية، أو حدود `unsafe` معزولة ومُدقّقة بـ `Miri` و `ex-guard-audit` بلا بوابات `unsafe fn` آمنة):
 
 | الحزمة المشتركة | النطاق والوظيفة الأساسية |
 | --- | --- |
 | [`authority-primitives`](examples/authority-primitives/) | تحليل والتحقق صفري النسخ من المضيفين والسلطات (`AuthorityHost`، `AuthorityPolicy` المختومة، `ValidatedAuthority`، و`HttpsIssuer`) |
 | [`bounded-io-primitives`](examples/bounded-io-primitives/) | قراءة الأسطر المقيَّدة الحجم عبر `BufRead` (`for_each_bounded_line` و`DEFAULT_MAX_LINE_BYTES`) لمنع نفاد الذاكرة `OOM DoS` |
 | [`checksum-primitives`](examples/checksum-primitives/) | مجاميع تدقيق `CRC-32` (`IEEE 802.3`) تحت `#![no_std]` بصفر تبعيات (`crc32_ieee` و`Crc32Ieee`) |
+| [`graphql-guard-primitives`](examples/graphql-guard-primitives/) | حارس أمان `GraphQL` (`validate_selection_tree`، `validate_fragment_graph`، `ActorContext` المختوم، و`FieldAuthzPolicy`) |
+| [`idempotency-primitives`](examples/idempotency-primitives/) | بدائيات مخزن التكافؤ فوق `ttl-store` (`IdempotencyStore`، `IdempotencyConfig`، `IdempotencyLease`، `IdempotencyDecision`، و`IdempotencyError`) |
+| [`media-primitives`](examples/media-primitives/) | التحقق صفري التخصيص من الوسائط وتجريد بياناتها الوصفية (`MediaFormat`، `SafeFilename`، `MediaLimits`، `ValidatedMedia`، و`strip_image_metadata`) |
+| [`quic-varint-primitives`](examples/quic-varint-primitives/) | ترميز وفك ترميز أعداد `QUIC Varint` (`RFC 9000 §16`) دون تخصيص كومة (`QUIC_VARINT_MAX`، `encode_quic_varint`، و`decode_quic_varint`) |
 | [`redact-primitives`](examples/redact-primitives/) | حجب الأسرار وتحليل السجلات صفري النسخ بـ `Cow<'a, str>` (`redact_secrets` و`safe_utf8_prefix` و`LogLevel`) |
+| [`rl-alloc-counter`](examples/rl-alloc-counter/) | تنفيذ `GlobalAlloc` المعزول لاختبارات التخصيص الصفري (`CountingAllocator` و`assert_zero_allocs`) |
+| [`rl-snippet-harness`](examples/rl-snippet-harness/) | أداة استخراج وتشغيل مقتطفات الدروس المشتركة بصفر تبعيات خارجية لتوحيد `build.rs` و`tests/lesson_snippets.rs` |
+| [`rl-test-utils`](examples/rl-test-utils/) | مساعدات الاختبار في `#![no_std]` (`assert_send_sync`، `assert_copy`، `assert_zeroize_on_drop`، ومولّد `SplitMix64`) |
 | [`secret-primitives`](examples/secret-primitives/) | نظافة الأسرار وتصفير الذاكرة والمقارنة ثابتة الزمن (`Secret<T>`، `SecretKeyBytes<N>`، `CtDigest32`، و`AesGcmNonceCounter`) |
+| [`session-primitives`](examples/session-primitives/) | سجل الجلسات المعتمة ومحوّل القدرات المختوم فوق `ttl-store` (`BlindedSessionRegistry`، `AuthIssuer`، `SessionVerifier`، و`CapabilityVerifier`) |
 | [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لحذف الكتابات الميتة `DSE` والمدقّق بـ Miri) |
 | [`token-primitives`](examples/token-primitives/) | بدائيات الرموز التشفيرية (`Base64url`، `CanonicalEd25519Key`، `SecretKey32<Domain>`، `PASETO v4.local`، `PKCE S256`، و`jwt`) |
-| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
-| [`graphql-guard-primitives`](examples/graphql-guard-primitives/) | حارس أمان `GraphQL` (`validate_selection_tree`، `validate_fragment_graph`، `ActorContext` المختوم، و`FieldAuthzPolicy`) |
-| [`rl-alloc-counter`](examples/rl-alloc-counter/) | تنفيذ `GlobalAlloc` المعزول لاختبارات التخصيص الصفري (`CountingAllocator` و`assert_zero_allocs`) |
-| [`rl-test-utils`](examples/rl-test-utils/) | مساعدات الاختبار في `#![no_std]` (`assert_send_sync`، `assert_copy`، `assert_zeroize_on_drop`، ومولّد `SplitMix64`) |
+| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` و`MonotonicReplayStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
 
 ---
 

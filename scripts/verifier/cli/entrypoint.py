@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import sys
 import tempfile
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Sequence, Set
 
 from verifier.cargo_checks import CrateSymbolIndex, WorkspaceCargoCatalog
 from verifier.cli.args import parse_cli_args
@@ -24,6 +24,47 @@ def _matches_only_levels(
         return False
     top = rel.parts[0].lower()
     return any(top == lv or top.startswith(lv + "-") for lv in only_levels)
+
+
+def _prewarm_standard_audit_cache(
+    cli_mod: object,
+    snapshot: RepoSnapshot,
+    all_files: Sequence[pathlib.Path],
+    repo_root: pathlib.Path,
+    only_levels: Set[str],
+    skip_compile: bool,
+) -> None:
+    prewarm_bodies: List[str] = []
+    for md_file in all_files:
+        md_text = snapshot_read_text(md_file)
+        for blk in extract_fenced_blocks(md_file, md_text):
+            if is_rust_fence_info(blk.info) and blk.body:
+                prewarm_bodies.append(blk.body)
+    scoped_crate_ids: Optional[List[str]] = None
+    if only_levels:
+        from verifier.cli.repo_phase import (
+            _matching_example_crate_dirs,
+            _matching_exercise_crate_dirs,
+        )
+
+        scoped_dirs = [
+            *_matching_example_crate_dirs(repo_root, only_levels),
+            *_matching_exercise_crate_dirs(repo_root, only_levels),
+        ]
+        scoped_crate_ids = [snapshot_rel_posix(d, repo_root) for d in scoped_dirs]
+    drill_literals: Sequence[str] = ()
+    if not only_levels:
+        drill_literals = collect_exercise_drill_prewarm_literals(
+            repo_root, skip_compile=skip_compile
+        )
+    cli_mod.prewarm_snapshot_snippets(  # type: ignore[attr-defined]
+        snapshot,
+        prewarm_bodies,
+        include_security_checks=True,
+        include_rs_files=(not only_levels) or bool(scoped_crate_ids),
+        structural_only_snippets=drill_literals,
+        rs_crate_ids=scoped_crate_ids,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -105,45 +146,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             miri_crate_dir = cli_mod.setup_miri_crate(tmp_dir) if run_miri else None
 
             if run_standard:
-                prewarm_bodies: List[str] = []
-                for md_file in all_files:
-                    md_text = snapshot_read_text(md_file)
-                    for blk in extract_fenced_blocks(md_file, md_text):
-                        if is_rust_fence_info(blk.info) and blk.body:
-                            prewarm_bodies.append(blk.body)
-                scoped_crate_ids: Optional[List[str]] = None
-                if only_levels:
-                    from verifier.cli.repo_phase import (
-                        _matching_example_crate_dirs,
-                        _matching_exercise_crate_dirs,
-                    )
-
-                    scoped_dirs = [
-                        *_matching_example_crate_dirs(repo_root, only_levels),
-                        *_matching_exercise_crate_dirs(repo_root, only_levels),
-                    ]
-                    scoped_crate_ids = [
-                        snapshot_rel_posix(d, repo_root) for d in scoped_dirs
-                    ]
-                cli_mod.prewarm_snapshot_snippets(
-                    snapshot,
-                    prewarm_bodies,
-                    include_security_checks=True,
-                    include_rs_files=(not only_levels) or bool(scoped_crate_ids),
-                    rs_crate_ids=scoped_crate_ids,
+                _prewarm_standard_audit_cache(
+                    cli_mod, snapshot, all_files, repo_root, only_levels, args.skip_compile
                 )
-                if not only_levels:
-                    drill_literals = collect_exercise_drill_prewarm_literals(
-                        repo_root, skip_compile=args.skip_compile
-                    )
-                    if drill_literals:
-                        cli_mod.prewarm_snapshot_snippets(
-                            snapshot,
-                            (),
-                            include_security_checks=False,
-                            include_rs_files=False,
-                            structural_only_snippets=drill_literals,
-                        )
 
             pending_rust_blocks = cli_mod.run_markdown_files_phase(
                 all_files, lesson_set, repo_root, args, run_standard, run_miri,
@@ -153,9 +158,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
 
             if run_standard:
-                cli_mod.run_rust_compile_phase(
-                    pending_rust_blocks, repo_root, tmp_dir, args, stats, errors
-                )
+                try:
+                    cli_mod.run_rust_compile_phase(
+                        pending_rust_blocks,
+                        repo_root,
+                        tmp_dir,
+                        args,
+                        stats,
+                        errors,
+                        only_levels=only_levels or None,
+                    )
+                except TypeError:
+                    cli_mod.run_rust_compile_phase(
+                        pending_rust_blocks, repo_root, tmp_dir, args, stats, errors
+                    )
                 if not only_levels:
                     cli_mod.run_repo_wide_phase(
                         policy_extra_files, lesson_files, repo_root, tmp_dir, args,

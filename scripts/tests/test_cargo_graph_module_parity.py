@@ -18,7 +18,7 @@ from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
 
 
 def _seed_minimal_workspace(root: pathlib.Path) -> pathlib.Path:
-    """Create a minimal synthetic repo with all 11 shared crates and root README."""
+    """Create a minimal synthetic repo with all shared crates and root README."""
     ex_dir = root / "examples"
     ex_dir.mkdir()
     for crate in SHARED_PRIMITIVE_CRATES:
@@ -30,7 +30,7 @@ def _seed_minimal_workspace(root: pathlib.Path) -> pathlib.Path:
         f"[workspace]\nmembers = [{members_toml}]\n", encoding="utf-8"
     )
     readme_lines = [
-        "توفّر مساحة عمل `examples/` **11 حزمة بدائيات مشتركة**:",
+        f"توفّر مساحة عمل `examples/` **{len(SHARED_PRIMITIVE_CRATES)} حزمة بدائيات مشتركة**:",
         *[f"- [`{c}`](examples/{c}/)" for c in SHARED_PRIMITIVE_CRATES],
     ]
     (root / "README.md").write_text("\n".join(readme_lines) + "\n", encoding="utf-8")
@@ -38,6 +38,28 @@ def _seed_minimal_workspace(root: pathlib.Path) -> pathlib.Path:
 
 
 class CargoGraphModuleParityTests(unittest.TestCase):
+    def test_dynamic_workspace_discovery_rejects_undocumented_non_level_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = _seed_minimal_workspace(root)
+            extra = ex_dir / "wire-codec-primitives"
+            extra.mkdir()
+            (extra / "Cargo.toml").write_text(
+                '[package]\nname = "wire-codec-primitives"\n', encoding="utf-8"
+            )
+            members_toml = ", ".join(
+                f'"{c}"' for c in (*SHARED_PRIMITIVE_CRATES, "wire-codec-primitives")
+            )
+            (ex_dir / "Cargo.toml").write_text(
+                f"[workspace]\nmembers = [{members_toml}]\n", encoding="utf-8"
+            )
+
+            errs: list[str] = []
+            verify_shared_primitive_crates_parity(root, errs)
+            self.assertTrue(
+                any("wire-codec-primitives" in e and "not referenced in root" in e for e in errs),
+                errs,
+            )
     def test_unreferenced_shared_crate_dependency_fails_and_referenced_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

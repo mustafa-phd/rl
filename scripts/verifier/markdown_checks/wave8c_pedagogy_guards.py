@@ -19,10 +19,15 @@ SHARED_PRIMITIVE_CRATES: Tuple[str, ...] = (
     "bounded-io-primitives",
     "checksum-primitives",
     "graphql-guard-primitives",
+    "idempotency-primitives",
+    "media-primitives",
+    "quic-varint-primitives",
     "redact-primitives",
     "rl-alloc-counter",
+    "rl-snippet-harness",
     "rl-test-utils",
     "secret-primitives",
+    "session-primitives",
     "stack-buf-primitives",
     "token-primitives",
     "ttl-store",
@@ -31,18 +36,51 @@ SHARED_PRIMITIVE_CRATES: Tuple[str, ...] = (
 _SHARED_PRIMITIVE_COUNT_RE = re.compile(r"(\d+)\s+حزمة\s+بدائيات\s+مشتركة")
 
 _EXAMPLE_PRIMITIVE_REF_RE = re.compile(
-    r"examples/([a-z0-9-]+-primitives|ttl-store|rl-alloc-counter|rl-test-utils)(?:[/`)\s]|$)"
+    r"examples/(?!level-\d+-)([a-z0-9][a-z0-9-]+)(?:[/`)\s]|$)"
 )
 
 _LEVEL_PREFIX_RE = re.compile(r"^(level-\d+)-")
 
 _EXERCISE_LEVEL_RE = re.compile(r"^ex-(\d+)-")
 
-_SHARED_PRIMITIVE_SET: frozenset[str] = frozenset(SHARED_PRIMITIVE_CRATES)
+_CORE_LEVEL_SHARED_DEP_CRATES: frozenset[str] = frozenset(
+    {
+        "authority-primitives",
+        "bounded-io-primitives",
+        "checksum-primitives",
+        "graphql-guard-primitives",
+        "media-primitives",
+        "quic-varint-primitives",
+        "redact-primitives",
+        "rl-alloc-counter",
+        "rl-test-utils",
+        "secret-primitives",
+        "stack-buf-primitives",
+        "token-primitives",
+        "ttl-store",
+    }
+)
+
+_INTERNAL_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-harness"})
 
 _EXCLUDED_EXERCISE_CRATES: frozenset[str] = frozenset({"ex-guard-kit", "ex-guard-audit"})
 
 _EXCLUDED_TEST_RS_NAMES: frozenset[str] = frozenset({"tests.rs", "unit_tests.rs"})
+
+
+def _discover_shared_primitive_crates(
+    examples_dir: pathlib.Path,
+) -> Tuple[Tuple[str, ...], Set[str]]:
+    """Derive non-`level-*` shared crates dynamically from `examples/Cargo.toml`."""
+    manifest = examples_dir / "Cargo.toml"
+    ws_members = parse_workspace_members(manifest) or []
+    ws_member_set = set(ws_members)
+    dynamic = tuple(
+        sorted(member for member in ws_member_set if _extract_level_key(member) is None)
+    )
+    if dynamic:
+        return dynamic, ws_member_set
+    return SHARED_PRIMITIVE_CRATES, ws_member_set
 
 
 def verify_l5_l6_l11_analogy_and_walkthrough_guards(
@@ -91,23 +129,23 @@ def verify_shared_primitive_crates_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify all 11 shared primitive crates exist under `examples/`, match root `README.md`,
-    and resolve every `examples/<primitive>` reference across root `README.md` and lessons."""
+    """Verify all non-`level-*` shared crates in `examples/Cargo.toml` exist under `examples/`,
+    match root `README.md`, and resolve every `examples/<shared-crate>` reference across docs."""
     examples_dir = repo_root / "examples"
     root_readme = repo_root / "README.md"
     if not snapshot_is_dir(examples_dir) or not snapshot_is_file(root_readme):
         return
 
     manifest = examples_dir / "Cargo.toml"
-    ws_members = set(parse_workspace_members(manifest) or [])
+    expected_shared_crates, ws_members = _discover_shared_primitive_crates(examples_dir)
     readme_text = snapshot_read_text(root_readme)
 
     check_full_inventory = snapshot_is_file(manifest) and (
         "بدائيات مشتركة" in readme_text
-        or any(snapshot_is_file(examples_dir / c / "Cargo.toml") for c in SHARED_PRIMITIVE_CRATES)
+        or any(snapshot_is_file(examples_dir / c / "Cargo.toml") for c in expected_shared_crates)
     )
     if check_full_inventory:
-        for crate_name in SHARED_PRIMITIVE_CRATES:
+        for crate_name in expected_shared_crates:
             crate_manifest = examples_dir / crate_name / "Cargo.toml"
             if not snapshot_is_file(crate_manifest):
                 errors.append(
@@ -128,33 +166,35 @@ def verify_shared_primitive_crates_parity(
     count_m = _SHARED_PRIMITIVE_COUNT_RE.search(readme_text)
     if count_m:
         declared = int(count_m.group(1))
-        if declared != len(SHARED_PRIMITIVE_CRATES):
+        if declared != len(expected_shared_crates):
             errors.append(
                 f"README.md: shared-primitive-parity lint: declared shared primitive crate count "
-                f"({declared}) does not match expected {len(SHARED_PRIMITIVE_CRATES)} crates"
+                f"({declared}) does not match expected {len(expected_shared_crates)} crates"
             )
 
-    # Verify every shared-primitive reference in root README.md and track dirs exists on disk.
-    docs_to_scan: List[pathlib.Path] = [root_readme]
-    for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
-        for md_file in snapshot_glob_files(level_dir, "*.md"):
-            docs_to_scan.append(md_file)
+    # Verify every shared-primitive reference in root README.md and track dirs exists on disk
+    # when an `examples/Cargo.toml` workspace is present.
+    if snapshot_is_file(manifest):
+        docs_to_scan: List[pathlib.Path] = [root_readme]
+        for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
+            for md_file in snapshot_glob_files(level_dir, "*.md"):
+                docs_to_scan.append(md_file)
 
-    for doc in docs_to_scan:
-        rel_posix = (_s.rel_posix(doc) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(doc, repo_root))
-        doc_text = snapshot_read_text(doc)
-        seen_missing: set[str] = set()
-        for line_no, raw_line in strip_fenced_blocks_for_links(doc_text):
-            for m in _EXAMPLE_PRIMITIVE_REF_RE.finditer(raw_line):
-                ref_crate = m.group(1)
-                if ref_crate in seen_missing:
-                    continue
-                if not snapshot_is_file(examples_dir / ref_crate / "Cargo.toml"):
-                    seen_missing.add(ref_crate)
-                    errors.append(
-                        f"{rel_posix}:{line_no}: shared-primitive-parity lint: referenced "
-                        f"shared primitive crate `examples/{ref_crate}` does not exist under `examples/`"
-                    )
+        for doc in docs_to_scan:
+            rel_posix = (_s.rel_posix(doc) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(doc, repo_root))
+            doc_text = snapshot_read_text(doc)
+            seen_missing: set[str] = set()
+            for line_no, raw_line in strip_fenced_blocks_for_links(doc_text):
+                for m in _EXAMPLE_PRIMITIVE_REF_RE.finditer(raw_line):
+                    ref_crate = m.group(1)
+                    if ref_crate in seen_missing:
+                        continue
+                    if not snapshot_is_file(examples_dir / ref_crate / "Cargo.toml"):
+                        seen_missing.add(ref_crate)
+                        errors.append(
+                            f"{rel_posix}:{line_no}: shared-primitive-parity lint: referenced "
+                            f"shared primitive crate `examples/{ref_crate}` does not exist under `examples/`"
+                        )
 
     level_prose = _collect_level_lesson_prose(repo_root)
     _verify_level_cargo_shared_crate_parity(examples_dir, level_prose, errors)
@@ -198,9 +238,9 @@ def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
             pkg_name = (
                 dep_spec.get("package", dep_key) if isinstance(dep_spec, dict) else dep_key
             )
-            if pkg_name in _SHARED_PRIMITIVE_SET:
+            if pkg_name in _CORE_LEVEL_SHARED_DEP_CRATES:
                 found.add(pkg_name)
-            elif dep_key in _SHARED_PRIMITIVE_SET:
+            elif dep_key in _CORE_LEVEL_SHARED_DEP_CRATES:
                 found.add(dep_key)
     return found
 
@@ -323,8 +363,11 @@ def verify_workspace_production_module_parity(
                         f"`{rel_posix}` is not referenced in any lesson under `{lvl_name}/`"
                     )
 
+        discovered_shared, _ = _discover_shared_primitive_crates(examples_dir)
         primitive_dirs: Set[pathlib.Path] = {
-            examples_dir / c for c in SHARED_PRIMITIVE_CRATES if snapshot_is_dir(examples_dir / c)
+            examples_dir / c
+            for c in discovered_shared
+            if c not in _INTERNAL_HARNESS_CRATES and snapshot_is_dir(examples_dir / c)
         }
         primitive_dirs.update(snapshot_glob_dirs(examples_dir, "*-primitives"))
         for prim_dir in sorted(primitive_dirs):

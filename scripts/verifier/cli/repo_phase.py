@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import multiprocessing
+import os
 import pathlib
 import re
 import shutil
@@ -92,6 +94,7 @@ from verifier.markdown_checks import (
     verify_bibliography_parity,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
+    verify_curriculum_snippet_harness_coverage,
     verify_excluded_platform_domains,
     verify_index_and_manifest_parity,
     verify_lesson_nav_chain,
@@ -103,7 +106,7 @@ from verifier.markdown_checks import (
     verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
-from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
+from verifier.rust_audit import close_snapshot_audit_worker, crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.security_checks import (
     verify_bft_no_hardcoded_safety_preserved,
     verify_canonical_ed25519_key_guardrails,
@@ -115,6 +118,7 @@ from verifier.security_checks import (
     verify_json_redaction_validity,
     verify_level05_pedagogical_security_parity,
     verify_level1_redaction_hardening,
+    verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
     verify_rust_file_concurrency_limit_per_route,
@@ -138,6 +142,8 @@ def run_rust_compile_phase(
     args: argparse.Namespace,
     stats: Stats,
     errors: List[str],
+    *,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
     if args.skip_compile or not pending_rust_blocks:
         return
@@ -162,9 +168,20 @@ def run_rust_compile_phase(
     if not args.skip_external_compile:
         import verifier.cli as _cli_pkg
 
-        _cli_pkg.verify_external_rust_blocks(
-            pending_rust_blocks, repo_root, tmp_dir, stats, errors, verbose=args.verbose
-        )
+        try:
+            _cli_pkg.verify_external_rust_blocks(
+                pending_rust_blocks,
+                repo_root,
+                tmp_dir,
+                stats,
+                errors,
+                verbose=args.verbose,
+                only_levels=only_levels,
+            )
+        except TypeError:
+            _cli_pkg.verify_external_rust_blocks(
+                pending_rust_blocks, repo_root, tmp_dir, stats, errors, verbose=args.verbose
+            )
 
 
 def _run_exercises_phase(
@@ -286,6 +303,44 @@ def run_scoped_level_phase(
         )
 
 
+def _check_single_policy_extra_file(
+    extra_file: pathlib.Path,
+    repo_root: pathlib.Path,
+    active_snap: object,
+) -> List[str]:
+    local_errors: List[str] = []
+    extra_text = snapshot_read_text(extra_file)
+    rel_extra_posix = (
+        active_snap.rel_posix(extra_file)  # type: ignore[attr-defined]
+        if active_snap is not None
+        else snapshot_rel_posix(extra_file, repo_root)
+    )
+    verify_course_exclusions(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+    verify_excluded_platform_domains(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+    verify_bincode_ban_markdown(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+    if extra_file.suffix == ".rs":
+        verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+        verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+        rel_extra = pathlib.PurePosixPath(rel_extra_posix)
+        if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
+            verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+            verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+            if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
+                verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, local_errors)
+        verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+        verify_json_redaction_validity(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+    return local_errors
+
+
+_FORK_POLICY_CTX: Optional[Tuple[pathlib.Path, object]] = None
+
+
+def _fork_check_policy_extra_file(extra_file: pathlib.Path) -> List[str]:
+    assert _FORK_POLICY_CTX is not None
+    repo_root, active_snap = _FORK_POLICY_CTX
+    return _check_single_policy_extra_file(extra_file, repo_root, active_snap)
+
+
 def run_repo_wide_phase(
     policy_extra_files: List[pathlib.Path],
     lesson_files: List[pathlib.Path],
@@ -297,28 +352,27 @@ def run_repo_wide_phase(
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
 ) -> None:
+    global _FORK_POLICY_CTX
     active_snap = get_active_snapshot(repo_root)
-    for extra_file in policy_extra_files:
-        extra_text = snapshot_read_text(extra_file)
-        rel_extra_posix = (
-            active_snap.rel_posix(extra_file)
-            if active_snap is not None
-            else snapshot_rel_posix(extra_file, repo_root)
-        )
-        verify_course_exclusions(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-        verify_excluded_platform_domains(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-        verify_bincode_ban_markdown(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-        if extra_file.suffix == ".rs":
-            verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-            verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-            rel_extra = pathlib.PurePosixPath(rel_extra_posix)
-            if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
-                verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-                verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-                if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
-                    verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, errors)
-            verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
-            verify_json_redaction_validity(extra_file, extra_text, repo_root, errors, rel_posix=rel_extra_posix)
+    workers = min(max(1, os.cpu_count() or 1), len(policy_extra_files))
+    if (
+        os.name == "posix"
+        and workers > 1
+        and len(policy_extra_files) >= 16
+        and active_snap is not None
+    ):
+        close_snapshot_audit_worker(active_snap)
+        _FORK_POLICY_CTX = (repo_root, active_snap)
+        try:
+            ctx = multiprocessing.get_context("fork")
+            with ctx.Pool(processes=workers) as pool:
+                for local_errors in pool.map(_fork_check_policy_extra_file, policy_extra_files):
+                    errors.extend(local_errors)
+        finally:
+            _FORK_POLICY_CTX = None
+    else:
+        for extra_file in policy_extra_files:
+            errors.extend(_check_single_policy_extra_file(extra_file, repo_root, active_snap))
     verify_level1_redaction_hardening(repo_root, errors)
     verify_level05_pedagogical_security_parity(repo_root, errors)
     verify_lesson_challenge_self_spoilers(repo_root, errors)
@@ -332,6 +386,7 @@ def run_repo_wide_phase(
         verify_compile_fail_doctest_pins(repo_root, errors)
     verify_index_and_manifest_parity(repo_root, errors)
     verify_shared_primitive_crates_parity(repo_root, errors)
+    verify_curriculum_snippet_harness_coverage(repo_root, errors)
     verify_level_readme_symbol_locations(repo_root, errors)
     verify_bibliography_parity(repo_root, errors)
     verify_exercise_test_counts(repo_root, errors)
@@ -367,6 +422,7 @@ def run_repo_wide_phase(
     verify_token_issuer_secret_string_returns(repo_root, errors)
     verify_canonical_ed25519_key_guardrails(repo_root, errors)
     verify_ttl_store_consumer_hygiene(repo_root, errors)
+    verify_monotonic_replay_watermark_guard(repo_root, errors)
     verify_invariant_secret_zeroize_guard(repo_root, errors)
     verify_verifier_meta_lint(repo_root, errors)
     verify_stack_buf_and_zeroization_guardrails(repo_root, errors)

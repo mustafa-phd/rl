@@ -15,6 +15,18 @@ from .shared_primitive_deduplication import (
 )
 
 
+_UNIX_EPOCH_FAIL_OPEN_ZERO_RE = re.compile(
+    r"(?:duration_since\s*\([^)]*\bUNIX_EPOCH\b[^)]*\)|\bUNIX_EPOCH\s*\.\s*elapsed\s*\(\s*\))"
+    r"\s*\.\s*(?:map_or\s*\(\s*0\b|unwrap_or\s*\(\s*0\b|unwrap_or_default\s*\(\s*\)|"
+    r"unwrap_or_else\s*\([^)]*=>\s*(?:Duration::ZERO|0\b))",
+    re.S,
+)
+_PAGINATION_CURSOR_CONTEXT_RE = re.compile(
+    r"\b(?:next_cursor|page_cursor|pagination|decode_cursor|encode_cursor)\b",
+    re.I,
+)
+
+
 def verify_no_hardcoded_past_clock_timestamps(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -56,6 +68,16 @@ def verify_no_hardcoded_past_clock_timestamps(
             "`SystemTime::now()` for runtime clocks (or isolate fixed clocks inside "
             "`#[test]` / `// deterministic-clock-test`)"
         )
+
+    if not _PAGINATION_CURSOR_CONTEXT_RE.search(code_no_comments):
+        epoch_match = _UNIX_EPOCH_FAIL_OPEN_ZERO_RE.search(code_no_comments)
+        if epoch_match is not None:
+            loc = f"{rel_posix}:{block.line_no}"
+            errors.append(
+                f"{loc}: fail-open-clock-zero lint: `UNIX_EPOCH` clock error falls back to `0` "
+                "in auth/token lesson block; propagate the clock error fail-closed "
+                "(`.map_err(...)`) instead of silently treating pre-epoch clocks as timestamp `0`"
+            )
 
 
 _CONCURRENCY_LIMIT_LAYER_RE = re.compile(r"\bConcurrencyLimitLayer\b")
@@ -319,6 +341,19 @@ def verify_level05_pedagogical_security_parity(
         ):
             errors.append(
                 f"{rel}: level05-parity lint: must teach bound full-claim typestate verification (`mod sealed`, `TokenEnvelope`, `fn verify`)"
+            )
+
+    # 5.3b: MiniVault::issue must reject duplicate key IDs fail-closed (`contains_key` + `DuplicateKeyId`)
+    p53b = l5_dir / "03b-api-keys-and-modern-access-methods.md"
+    if snapshot_is_file(p53b):
+        text = snapshot_read_text(p53b)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p53b, repo_root))
+        if "MiniVault" in text and (
+            "contains_key" not in text or "DuplicateKeyId" not in text
+        ):
+            errors.append(
+                f"{rel}: level05-parity lint: `MiniVault::issue` must reject duplicate key IDs "
+                "fail-closed via `contains_key` returning `DuplicateKeyId`"
             )
 
 

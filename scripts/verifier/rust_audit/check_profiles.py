@@ -16,38 +16,6 @@ INTERNAL_TOOLING_CRATES: frozenset[str] = frozenset(
     }
 )
 
-# Exact lowercase ASCII tokens required for `audit_level11_slsa_gate` in `slsa_gate.rs`
-# to emit any finding (covers `has_slsa_context`, `is_public_slsa_verify_entrypoint_name`,
-# and `EXPLICIT_SIG_BYPASS_BOOL_PARAMS`, including raw identifiers `r#...`).
-_SLSA_GATE_PREFILTER_TOKENS: Tuple[str, ...] = (
-    "slsa",
-    "provenance",
-    "attest",
-    "dsse",
-    "buildpolicy",
-    "imagedigest",
-    "artifact",
-    "signed",
-    "verify_policy",
-    "verify_bundle",
-    "verify_and_decode",
-    "verify_envelope",
-    "decode_verified",
-    "sig_ok",
-    "signature_ok",
-    "sig_valid",
-    "signature_valid",
-    "sig_verified",
-    "signature_verified",
-    "sig_passed",
-    "signature_passed",
-    "verified_sig",
-    "valid_sig",
-    "mac_ok",
-    "hmac_ok",
-    "tag_ok",
-)
-
 # Checks queried on workspace test files (`*/tests/*.rs`, excluding `tests/ui/`).
 _TEST_FILE_SECURITY_CHECKS: Tuple[str, ...] = (
     "safety",
@@ -74,12 +42,6 @@ _TEST_FILE_SECURITY_CHECKS: Tuple[str, ...] = (
     "api_guard_calls",
     "safe_unsafe_fn_trampoline",
 )
-
-
-def needs_slsa_gate_check(source: str) -> bool:
-    """Return True iff `source` contains any case-insensitive token inspected by `level11_slsa_gate`."""
-    lowered = source.lower()
-    return any(tok in lowered for tok in _SLSA_GATE_PREFILTER_TOKENS)
 
 
 def needs_safety_check(source: str) -> bool:
@@ -126,12 +88,11 @@ def resolve_rs_batch_checks(
         ):
             checks.append("safety")
         return checks
-    run_slsa = needs_slsa_gate_check(source)
     run_safety = needs_safety_check(source)
     if rel_posix and "/tests/" in f"/{rel_posix}":
         checks = list(STRUCTURAL_CHECKS)
         for chk in _TEST_FILE_SECURITY_CHECKS:
-            if (chk == "level11_slsa_gate" and not run_slsa) or (chk == "safety" and not run_safety):
+            if chk == "safety" and not run_safety:
                 continue
             checks.append(chk)
         return checks
@@ -139,7 +100,6 @@ def resolve_rs_batch_checks(
         chk
         for chk in full_rs_checks
         if chk != "anti_golfing"
-        and (chk != "level11_slsa_gate" or run_slsa)
         and (chk != "safety" or run_safety)
     ]
 
@@ -159,10 +119,9 @@ def resolve_snippet_batch_checks(
     checks = list(STRUCTURAL_CHECKS)
     if not include_security_checks:
         return checks
-    run_slsa = needs_slsa_gate_check(source)
     run_safety = needs_safety_check(source)
     for chk in snippet_security_checks:
-        if (chk == "level11_slsa_gate" and not run_slsa) or (chk == "safety" and not run_safety):
+        if chk == "safety" and not run_safety:
             continue
         checks.append(chk)
     return checks

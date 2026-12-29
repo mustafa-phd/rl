@@ -190,10 +190,19 @@ def verify_level03_macro_hygiene_and_route_table_parity(
     *,
     rel_posix: Optional[str] = None,
 ) -> None:
-    """Guard Level 3.4 `kv_spec!` macro hygiene (`$crate::` + `::core::`/`::std::`) and
-    Level 3.4b `route_table!` `::core::option::Option::Some(#handler())` parity."""
+    """Guard Level 3.4 `kv_spec!` macro hygiene (`$crate::` + `::core::`/`::std::`),
+    Level 3.4b `route_table!` `::core::option::Option::Some(#handler())` and duplicate-route
+    rejection, and Level 3.5 `TempFileGuard` RAII cleanup parity."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    if rel not in (_L3_04_REL, _L3_04B_REL):
+    if rel not in (_L3_04_REL, _L3_04B_REL, _L3_05_REL):
+        return
+
+    if rel == _L3_05_REL:
+        if "struct TempFileGuard" not in text or "impl Drop for TempFileGuard" not in text:
+            errors.append(
+                f"{rel}:1: level03-05-raii-guard lint: Lesson 3.5 must retain "
+                "`struct TempFileGuard` with `impl Drop for TempFileGuard` for RAII temp-file cleanup"
+            )
         return
 
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
@@ -223,4 +232,9 @@ def verify_level03_macro_hygiene_and_route_table_parity(
                 errors.append(
                     f"{rel}:{block.line_no}: level03-route-table-parity lint: `route_table!` must "
                     "emit `::core::option::Option::None` for unmatched routes"
+                )
+            if "HashSet" not in masked or ".insert(" not in masked:
+                errors.append(
+                    f"{rel}:{block.line_no}: level03-route-table-parity lint: `route_table!` must "
+                    "reject duplicate routes using a `HashSet` (`seen.insert(...)`) at compile time"
                 )

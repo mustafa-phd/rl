@@ -30,6 +30,7 @@ from .classify_external_rust import (
     _should_execute_external_bin, classify_external_rust_block,
     resolve_examples_workspace_externs,
 )
+from .externs_features import resolve_harness_features_for_levels
 
 
 _LOCAL_MOD_DECL_RE = re.compile(
@@ -96,6 +97,8 @@ def verify_external_rust_blocks(
     stats: Stats,
     errors: List[str],
     verbose: bool = False,
+    *,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
     """Compile workspace-eligible external-crate Rust blocks as the reader sees them."""
     manifest = repo_root / "examples" / "Cargo.toml"
@@ -149,17 +152,22 @@ def verify_external_rust_blocks(
                     has_runnable_blocks = True
 
     selected_packages = select_required_workspace_packages(repo_root, referenced_crates)
+    harness_features = resolve_harness_features_for_levels(only_levels)
     resolver = sys.modules["verifier.cargo_checks"].resolve_examples_workspace_externs
     try:
+        resolver_kwargs: Dict[str, object] = {"need_rlib": has_runnable_blocks}
         if selected_packages is not None:
+            resolver_kwargs["packages"] = selected_packages
+        if harness_features is not None:
+            resolver_kwargs["harness_features"] = harness_features
+        try:
+            extern_map, dep_dirs = resolver(repo_root, **resolver_kwargs)
+        except TypeError:
+            resolver_kwargs.pop("harness_features", None)
             try:
-                extern_map, dep_dirs = resolver(
-                    repo_root, need_rlib=has_runnable_blocks, packages=selected_packages
-                )
+                extern_map, dep_dirs = resolver(repo_root, **resolver_kwargs)
             except TypeError:
                 extern_map, dep_dirs = resolver(repo_root, need_rlib=has_runnable_blocks)
-        else:
-            extern_map, dep_dirs = resolver(repo_root, need_rlib=has_runnable_blocks)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
         return
@@ -191,7 +199,7 @@ def verify_external_rust_blocks(
                 manifest, need_rlib=has_runnable_blocks, packages=selected_packages or None
             )
         h_extern_map, h_dep_dirs = _resolve_single_workspace_externs(
-            harness_manifest, need_rlib=has_runnable_blocks
+            harness_manifest, need_rlib=has_runnable_blocks, features=harness_features
         )
         h_dep_flags: List[str] = []
         for dep_dir in h_dep_dirs:

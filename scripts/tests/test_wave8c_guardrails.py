@@ -376,8 +376,8 @@ class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCas
             )
             self.assertEqual(errs_ok, [])
 
-    def test_shared_primitive_crates_parity_catches_missing_crate(self) -> None:
-        self.assertEqual(len(SHARED_PRIMITIVE_CRATES), 11)
+    def test_shared_primitive_crates_parity_catches_missing_and_undocumented_crates(self) -> None:
+        self.assertEqual(len(SHARED_PRIMITIVE_CRATES), 16)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -388,10 +388,10 @@ class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCas
                 cdir = ex / crate
                 cdir.mkdir()
                 (cdir / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
-            members_toml = ", ".join(f'"{c}"' for c in present)
+            members_toml = ", ".join(f'"{c}"' for c in SHARED_PRIMITIVE_CRATES)
             (ex / "Cargo.toml").write_text(f"[workspace]\nmembers = [{members_toml}]\n", encoding="utf-8")
             readme_lines = [
-                "توفّر مساحة عمل `examples/` **11 حزمة بدائيات مشتركة**:",
+                f"توفّر مساحة عمل `examples/` **{len(SHARED_PRIMITIVE_CRATES)} حزمة بدائيات مشتركة**:",
                 *[f"- [`{c}`](examples/{c}/)" for c in SHARED_PRIMITIVE_CRATES],
             ]
             (root / "README.md").write_text("\n".join(readme_lines) + "\n", encoding="utf-8")
@@ -399,6 +399,35 @@ class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCas
             errs: list[str] = []
             verify_shared_primitive_crates_parity(root, errs)
             self.assertTrue(any("ttl-store" in e and "missing" in e for e in errs), errs)
+
+        # Dynamic workspace discovery: an undocumented non-level crate in examples/Cargo.toml fails.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex = root / "examples"
+            ex.mkdir()
+            crates = (*SHARED_PRIMITIVE_CRATES, "custom-audit-primitives")
+            for crate in crates:
+                cdir = ex / crate
+                cdir.mkdir()
+                (cdir / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
+            members_toml = ", ".join(f'"{c}"' for c in crates)
+            (ex / "Cargo.toml").write_text(f"[workspace]\nmembers = [{members_toml}]\n", encoding="utf-8")
+            readme_lines = [
+                f"توفّر مساحة عمل `examples/` **{len(SHARED_PRIMITIVE_CRATES)} حزمة بدائيات مشتركة**:",
+                *[f"- [`{c}`](examples/{c}/)" for c in SHARED_PRIMITIVE_CRATES],
+            ]
+            (root / "README.md").write_text("\n".join(readme_lines) + "\n", encoding="utf-8")
+
+            errs_undoc: list[str] = []
+            verify_shared_primitive_crates_parity(root, errs_undoc)
+            self.assertTrue(
+                any("custom-audit-primitives" in e and "not referenced in root" in e for e in errs_undoc),
+                errs_undoc,
+            )
+            self.assertTrue(
+                any("declared shared primitive crate count" in e for e in errs_undoc),
+                errs_undoc,
+            )
 
 
 if __name__ == "__main__":

@@ -106,6 +106,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_UNREDACTED_SENSITIVE_OBJ_DESCENT_RE', 'verify_invariant_secret_zeroize_guard',
         'verify_token_issuer_secret_string_returns', 'verify_ttl_store_consumer_hygiene',
     ),
+    '.monotonic_replay_guard': (
+        'verify_monotonic_replay_watermark_guard',
+    ),
     '.json_redaction_validity': (
         '_collect_safety_audit_files', '_collect_verifier_audit_files', 'run_ex_guard_audit',
         'verify_json_redaction_validity', 'verify_level1_redaction_hardening',

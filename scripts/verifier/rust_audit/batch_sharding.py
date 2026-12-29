@@ -57,19 +57,29 @@ def _shard_requests_by_crate(
     requests: Sequence[Mapping[str, object]],
     workers: int,
 ) -> List[List[Mapping[str, object]]]:
-    groups: Dict[object, List[Mapping[str, object]]] = {}
-    group_weights: Dict[object, int] = {}
+    crate_groups: Dict[object, List[Mapping[str, object]]] = {}
+    crate_weights: Dict[object, int] = {}
+    loose_requests: List[tuple[int, Mapping[str, object]]] = []
     for req in requests:
+        w = _request_weight(req)
         cid = req.get("crate_id")
-        key = cid if cid is not None else id(req)
-        groups.setdefault(key, []).append(req)
-        group_weights[key] = group_weights.get(key, 0) + _request_weight(req)
+        if cid is not None:
+            crate_groups.setdefault(cid, []).append(req)
+            crate_weights[cid] = crate_weights.get(cid, 0) + w
+        else:
+            loose_requests.append((w, req))
     shards: List[List[Mapping[str, object]]] = [[] for _ in range(workers)]
     loads = [0] * workers
-    for key in sorted(groups, key=lambda k: (group_weights[k], len(groups[k])), reverse=True):
+    for cid in sorted(
+        crate_groups, key=lambda k: (crate_weights[k], len(crate_groups[k])), reverse=True
+    ):
         idx = min(range(workers), key=loads.__getitem__)
-        shards[idx].extend(groups[key])
-        loads[idx] += group_weights[key]
+        shards[idx].extend(crate_groups[cid])
+        loads[idx] += crate_weights[cid]
+    for w, req in sorted(loose_requests, key=lambda pair: pair[0], reverse=True):
+        idx = min(range(workers), key=loads.__getitem__)
+        shards[idx].append(req)
+        loads[idx] += w
     return [s for s in shards if s]
 
 
