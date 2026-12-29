@@ -479,10 +479,11 @@ assert!(SafeJwtHeader::eddsa().with_kid("../evil").is_none());
 let pol = HeaderPolicy { expected_b64: "hdr.eddsa", pinned_kid: hdr.kid };
 assert!(ValidatedJwtHeader::validate_eddsa("hdr.hs256", &pol).is_none());
 let Some(proof) = ValidatedJwtHeader::validate_eddsa("hdr.eddsa", &pol) else { return };
+assert_eq!(proof.header_b64, "hdr.eddsa");
 assert_eq!(proof.kid, Some("ed-2026"));
 ```
 
-**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader`؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط، بينما تربط `validate_eddsa(header_b64, policy)` الترويسة والسياسة في إثبات وحيد يمنع إعادة تحليل `JSON`.
+**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader`؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط، بينما تربط `validate_eddsa(header_b64, policy)` نص الترويسة (`header_b64`) ومعرّف المفتاح المثبّت (`kid`) في إثبات وحيد يمنع إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 

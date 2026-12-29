@@ -124,7 +124,7 @@ fn raw_corpus_regression_never_panics() {
         jti: None,
     };
     let valid_jws =
-        tokens::sign_jws_hs256_with_typ(&jws_key, "hs256-key-2026-q1", Some("at+jwt"), &claims)
+        tokens::sign_jwt_hs256(&jws_key, Some("hs256-key-2026-q1"), Some("at+jwt"), &claims)
             .unwrap();
     fuzz_tokens(valid_jws.as_bytes());
 

@@ -86,7 +86,7 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 ```
 
-**لماذا يُصفّي القناع `& 0x0F` الأعلام أثناء التوليد؟** حتى يصل الفاحص إلى المنطق العميق بدل الرفض المبكر؛ ويربط `Arbitrary<'a>` الشريحة بمخزن `Unstructured<'a>` بصفر تخصيص مع تقييد الطول بـ `u.len().min(1024)` (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
+**لماذا يُصفّي القناع `& 0x0F` الأعلام أثناء التوليد؟** حتى يصل الفاحص إلى المنطق العميق بدل الرفض المبكر؛ ويربط `Arbitrary<'a>` الشريحة بمخزن `Unstructured<'a>` بصفر تخصيص مع تقييد الطول بـ `unstructured.len().min(1024)` (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
 
 ---
 
@@ -315,9 +315,24 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 - **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم مُفسّر Rust الرسمي **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر `UBSan` على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
-### 3. خريطة وحدات حزمة الاختبار العشوائي `level-09-fuzz` وميزانيات التخصيص
+### 3. خريطة وحدات حزمة الاختبار العشوائي `level-09-fuzz` وميزانيات التخصيص الصادقة
 
-لتفادي تكرار التخصيص في ملايين التكرارات وتغطية كل سطح هجوم في المستوى 9، تنظّم [`examples/level-09-fuzz/src/lib.rs`](../examples/level-09-fuzz/src/lib.rs) (`take_bounded_bytes` و`take_bounded_string`) أهداف الفحص العشوائي في خمسة محاور إنتاجية، وتؤكد اختبارات [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) بقاء مخازن المسودة صفرية التخصيص:
+عند تشغيل محرّك الاختبار العشوائي بملايين التكرارات في الدقيقة، يلتهم أي تخصيص متكرر للكومة داخل حاضنة الاختبار جزءًا كبيرًا من إنتاجية المحرّك ويحجب الاختناقات الحقيقية. لكن قياس ميزانية التخصيص ينطوي على فخٍّ خفي يُسمّى **النقطة العمياء لبوابات الطول (*Length-Gate Blind Spot*)**.
+
+تحمي أهداف الاختبار العميقة — مثل `fuzz_tokens` — مساراتها الفرعية المهيكَلة ببوابات طولٍ صريحة (`>= 36` بايت لـ `SafeJwtHeader` وخطافات المطالبات ورحلات التوقيع، و`>= 40` بايت لتوقيع `JWS HS256` والترويسات المزوَّرة). فإذا اقتصر اختبار الميزانية على عينات قصيرة (`< 36` بايت)، سيسجّل ميزانية صغيرة مُضلِّلة (نحو `8` تخصيصات) بينما يتخطّى المسارات الخمسة العميقة بصمت!
+
+لمعالجة هذا الفخ جذريًا، تجمع [`examples/level-09-fuzz/src/lib.rs`](../examples/level-09-fuzz/src/lib.rs) (`take_bounded_bytes`) بين خطوتين متكاملتين:
+- **إعادة استخدام مخازن المسودة (`TokenFuzzScratch`):** يُمرَّر المخزن المحلي للخيط في [`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) إلى كل مسار فرعي مقيَّد بالطول لإعادة تدوير `JwtClaims` و`JwtHeader` والسلاسل المؤقتة مع تصفيرها عند الإسقاط عبر `Zeroize`، فلا تبقى سوى تخصيصات القيم المُعادة من مكتبة `token-primitives` مع **صفر إعادة تخصيص (`0 reallocs`)**.
+- **قياس متعدد الشرائح ومسبار تغطية الفروع:** تعيد `fuzz_tokens_with_coverage` بنية `TokenFuzzBranchCoverage` لإثبات تنفيذ البوابات الخمس حتميًا، وتفرض [`examples/level-09-fuzz/tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs) عبر [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs` و`assert_max_allocs`) السقوف الصادقة التالية بعد الإحماء في وضعي التطوير والإصدار:
+
+| شريحة طول العيّنة | المسارات المقيَّدة المُنفَّذة | السقف المفروض | المُقاس فعليًا | إعادة التخصيص |
+| --- | --- | --- | --- | --- |
+| **`24` بايت (`< 36`)** | `0/5` (السطح الخام و`PASETO` وترميز ما قبل المصادقة `PAE`) | `<= 8` | `8` | `0` |
+| **`36` بايت (`36–39`)** | `4/5` (بوابة `>= 36` مفتوحة) | `<= 56` | `53` | `0` |
+| **`48` بايت (`>= 40`)** | `5/5` (`all_gated_branches_ran() == true`) | `<= 96` | `93` | `0` |
+| **`128` بايت (حمولة مهيكَلة)** | `5/5` (`all_gated_branches_ran() == true`) | `<= 96` | `93` | `0` |
+
+تنظّم الحزمة أهداف الفحص العشوائي في خمسة محاور إنتاجية تغطّي كل سطح هجوم في المستوى 9:
 
 | المحور | الوحدات ونطاق الفحص العشوائي |
 | --- | --- |
@@ -325,8 +340,8 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 | **التشفير المصادَق (`aead`)** | تنسّق [`examples/level-09-fuzz/src/aead.rs`](../examples/level-09-fuzz/src/aead.rs) (`fuzz_aead_open` و`fuzz_nonce_sequence`) طفرات [`aead/envelope.rs`](../examples/level-09-fuzz/src/aead/envelope.rs) (`EnvelopeMutation` و`fuzz_envelope_encryption`) وتدوير [`aead/rekey_session.rs`](../examples/level-09-fuzz/src/aead/rekey_session.rs). |
 | **حدود الإعادة ومسودة `aead`** | تتحقّق [`aead/replay_and_bounds.rs`](../examples/level-09-fuzz/src/aead/replay_and_bounds.rs) من حدود الفتح وقفزات نافذة منع الإعادة (`>= 64` إطارًا بلا فيضان وبصفر تخصيصات)، وتعيد [`aead_scratch.rs`](../examples/level-09-fuzz/src/aead_scratch.rs) (`FuzzKms`) استخدام مخازن المسودة. |
 | **ما بعد الكمّي (`pqc`)** | تدير [`examples/level-09-fuzz/src/pqc.rs`](../examples/level-09-fuzz/src/pqc.rs) (`fuzz_pqc_kdf` و`fuzz_ml_kem_768_decapsulate`) فحص توقيعات `ML-DSA-65` و`HKDF-SHA256` ووسم المصادقة HMAC في [`pqc/dsa_and_kdf.rs`](../examples/level-09-fuzz/src/pqc/dsa_and_kdf.rs) ومنحنى `NIST P-256` في [`pqc/secp256r1.rs`](../examples/level-09-fuzz/src/pqc/secp256r1.rs)، ومولّد طفرات نقاط الرتبة المنخفضة السبعة (RFC 7748) والتطابق التفاضلي للمفاتيح في [`pqc/x25519.rs`](../examples/level-09-fuzz/src/pqc/x25519.rs). |
-| **الرموز (`tokens`)** | تجمع [`examples/level-09-fuzz/src/tokens.rs`](../examples/level-09-fuzz/src/tokens.rs) (`fuzz_tokens`) فحص `JWS`/`PASETO` في [`jws_paseto.rs`](../examples/level-09-fuzz/src/tokens/jws_paseto.rs) و[`signing_and_encoding.rs`](../examples/level-09-fuzz/src/tokens/signing_and_encoding.rs) و[`primitives_fuzz.rs`](../examples/level-09-fuzz/src/tokens/primitives_fuzz.rs). |
-| **مخازن مسودة `tokens`** | تعيد [`tokens_paseto_into.rs`](../examples/level-09-fuzz/src/tokens_paseto_into.rs) و[`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) استخدام المخازن الصفرية لتجنب تخصيصات الكومة المتكررة. |
+| **الرموز (`tokens`)** | تجمع [`tokens.rs`](../examples/level-09-fuzz/src/tokens.rs) (`fuzz_tokens` و`fuzz_tokens_with_coverage` و`TokenFuzzBranchCoverage`) فحص `JWS`/`PASETO` في [`jws_paseto.rs`](../examples/level-09-fuzz/src/tokens/jws_paseto.rs) و[`signing_and_encoding.rs`](../examples/level-09-fuzz/src/tokens/signing_and_encoding.rs) و[`primitives_fuzz.rs`](../examples/level-09-fuzz/src/tokens/primitives_fuzz.rs) و[`claims_hooks.rs`](../examples/level-09-fuzz/src/tokens/claims_hooks.rs). |
+| **مخازن مسودة `tokens`** | تعيد [`tokens_paseto_into.rs`](../examples/level-09-fuzz/src/tokens_paseto_into.rs) و[`paseto_public.rs`](../examples/level-09-fuzz/src/tokens/paseto_public.rs) و[`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) استخدام المخازن الصفرية المصفَّرة عند الإسقاط عبر المسارات المقيَّدة بالطول لإلغاء إعادة التخصيص. |
 | **المحلّلات والآلة (`binary_vm`)** | تربط [`examples/level-09-fuzz/src/binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) بين مولّد `ELF64` في [`binary_vm/elf64_builder.rs`](../examples/level-09-fuzz/src/binary_vm/elf64_builder.rs) وأدوات بناء وتطفير ترويسات `ELF64` المشتركة في [`examples/rl-test-utils/src/elf64.rs`](../examples/rl-test-utils/src/elf64.rs) (`build_le_elf64` و`Elf64PhdrSpec` و`mutate_bytes`) لتغذية الاختبار التفاضلي للمحلّل وآلة الشيفرة الوسيطة (`Bytecode VM`). |
 
 ---

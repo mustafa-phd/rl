@@ -113,7 +113,7 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
     raw_jws_case.extend_from_slice(nbf_null_json);
     assert_eq!(
         fuzz_tokens_with_outcomes(&raw_jws_case),
-        Some(Err(tokens::TokenError::Jwt(tokens::JwtError::InvalidJson)))
+        Some(Err(tokens::JwtError::InvalidJson))
     );
 
     // عينة مهيكَلة صالحة مع nbf: Some(...) و exp صالح
@@ -246,9 +246,7 @@ fn fuzz_tokens_structured_jws_age_limits() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&zero_max_age_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::InvalidMaxTokenAge
-        )))
+        Some(Err(tokens::JwtError::InvalidMaxTokenAge))
     );
 
     // عينة مهيكَلة تتجاوز max_token_age_secs غير الصفري (100s < 600s)
@@ -285,12 +283,10 @@ fn fuzz_tokens_structured_jws_age_limits() {
     );
     assert!(matches!(
         fuzz_tokens_with_outcomes(&over_age_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::TokenLifetimeExceeded {
-                lifetime_secs: 600,
-                max_token_age_secs: 100,
-            }
-        )))
+        Some(Err(tokens::JwtError::TokenLifetimeExceeded {
+            lifetime_secs: 600,
+            max_token_age_secs: 100,
+        }))
     ));
 }
 
@@ -366,9 +362,7 @@ fn fuzz_tokens_structured_jws_jku_x5u_and_ssrf() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&ssrf_jku_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::UntrustedKeyUrl
-        )))
+        Some(Err(tokens::JwtError::UntrustedKeyUrl))
     );
 
     let mut untrusted_x5u_case = build_structured_jws_fuzz_input(
@@ -404,9 +398,7 @@ fn fuzz_tokens_structured_jws_jku_x5u_and_ssrf() {
     );
     assert_eq!(
         fuzz_tokens_with_outcomes(&untrusted_x5u_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::UntrustedKeyUrl
-        )))
+        Some(Err(tokens::JwtError::UntrustedKeyUrl))
     );
 }
 
@@ -482,12 +474,10 @@ fn fuzz_tokens_structured_jws_optional_iat_and_kid_pinning() {
     );
     assert!(matches!(
         fuzz_tokens_with_outcomes(&no_iat_over_age_case),
-        Some(Err(tokens::TokenError::Jwt(
-            tokens::JwtError::TokenLifetimeExceeded {
-                lifetime_secs: 500,
-                max_token_age_secs: 300,
-            }
-        )))
+        Some(Err(tokens::JwtError::TokenLifetimeExceeded {
+            lifetime_secs: 500,
+            max_token_age_secs: 300,
+        }))
     ));
 }
 

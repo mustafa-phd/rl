@@ -41,6 +41,24 @@ _REQUIRED_CMS_TYPED_FROM_VARIANTS = (
     ("SessionRegistryError", re.compile(r"#\[from\]\s*SessionRegistryError\b")),
 )
 
+_FORBIDDEN_TOKEN_FACADE_FN_RE = re.compile(
+    r"\bpub\s+fn\s+(sign_jws_hs256(?:_with_typ)?|verify_jws_hs256(?:_with_typ)?)\b"
+)
+_FORBIDDEN_TOKEN_ERROR_WRAPPER_RE = re.compile(r"\bpub\s+enum\s+TokenError\b")
+_REQUIRED_LEVEL09_TOKEN_REEXPORTS = (
+    "sign_jwt_eddsa",
+    "sign_jwt_eddsa_with_kid",
+    "sign_jwt_eddsa_with_header",
+    "verify_jwt_eddsa",
+    "verify_eddsa_signature_and_claims",
+    "verify_eddsa_signature_and_claims_with_hook",
+    "ValidatedJwtHeader",
+    "sign_paseto_v4_public",
+    "sign_paseto_v4_public_into",
+    "verify_paseto_v4_public",
+    "verify_paseto_v4_public_into",
+)
+
 
 def _strip_line_comments(text: str) -> str:
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
@@ -124,3 +142,36 @@ def verify_primitive_facade_guard(
                     f"`CmsError` must retain a typed `#[from] {err_type}` variant "
                     "instead of erasing primitive errors into `CmsError::Internal`"
                 )
+
+    # 4) Ban thin HS256 wrapper facades and enforce canonical EdDSA + PASETO v4.public re-exports
+    #    in `examples/level-09-crypto-pqc/src/tokens.rs`.
+    tokens_rel = "examples/level-09-crypto-pqc/src/tokens.rs"
+    tokens_path = repo_root / tokens_rel
+    if snapshot_is_file(tokens_path):
+        tokens_code = _strip_line_comments(snapshot_read_text(tokens_path))
+        for match in _FORBIDDEN_TOKEN_FACADE_FN_RE.finditer(tokens_code):
+            line = _line_number_at(tokens_code, match.start())
+            errors.append(
+                f"{tokens_rel}:{line}: primitive-facade-guard lint: "
+                f"thin HS256 wrapper `pub fn {match.group(1)}` is forbidden in "
+                f"`{tokens_rel}`; re-export `token_primitives::sign_jwt_hs256` / "
+                "`verify_jwt_hs256` directly instead"
+            )
+        for match in _FORBIDDEN_TOKEN_ERROR_WRAPPER_RE.finditer(tokens_code):
+            line = _line_number_at(tokens_code, match.start())
+            errors.append(
+                f"{tokens_rel}:{line}: primitive-facade-guard lint: "
+                "`pub enum TokenError` wrapper is forbidden in "
+                f"`{tokens_rel}`; expose `JwtError` and `PrimitiveError` directly"
+            )
+        missing_reexports = [
+            sym
+            for sym in _REQUIRED_LEVEL09_TOKEN_REEXPORTS
+            if not re.search(rf"\b{re.escape(sym)}\b", tokens_code)
+        ]
+        if missing_reexports:
+            errors.append(
+                f"{tokens_rel}:1: primitive-facade-guard lint: "
+                f"`{tokens_rel}` must canonically re-export EdDSA and PASETO v4.public "
+                f"APIs from `token_primitives` (missing: {', '.join(missing_reexports)})"
+            )

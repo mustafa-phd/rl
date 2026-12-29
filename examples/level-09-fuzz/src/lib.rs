@@ -49,7 +49,10 @@ pub use framing::{
 pub use pqc::{
     fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_ml_kem_768_decapsulate, fuzz_pqc_kdf,
 };
-pub use tokens::{fuzz_jwt_claims_hooks, fuzz_paseto_v4_public, fuzz_tokens};
+pub use tokens::{
+    TokenFuzzBranchCoverage, fuzz_jwt_claims_hooks, fuzz_paseto_v4_public, fuzz_tokens,
+    fuzz_tokens_with_coverage,
+};
 pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
 
 pub(crate) fn take_bounded_bytes<'a>(
@@ -59,14 +62,6 @@ pub(crate) fn take_bounded_bytes<'a>(
     let bound = u.len().min(max_len);
     let len = u.int_in_range(0..=bound)?;
     u.bytes(len)
-}
-
-pub(crate) fn take_bounded_string(
-    u: &mut Unstructured<'_>,
-    max_len: usize,
-) -> arbitrary::Result<String> {
-    let raw = take_bounded_bytes(u, max_len)?;
-    Ok(String::from_utf8_lossy(raw).into_owned())
 }
 
 #[cfg(test)]
