@@ -83,7 +83,7 @@ _EXPLICIT_ARABIC_DEFINITIONAL_CUE_RE = re.compile(
     r"المسمى|المسماة|اختصارا\s+لـ|اختصار\s+لـ|وهو|وهي)"
     r"(?=$|[^\u0621-\u064A])"
 )
-_CLAUSE_BOUNDARY_RE = re.compile(r"[.؛!?\n|]")
+_CLAUSE_BOUNDARY_RE = re.compile(r"(?:\.(?![A-Za-z0-9])|[؛!?\n|])")
 _COMPANION_DOC_DIRS = frozenset(RUST_WORKSPACE_ROOTS)
 
 

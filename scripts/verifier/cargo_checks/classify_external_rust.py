@@ -182,8 +182,10 @@ def _collect_cargo_artifacts(
         "cargo", cargo_subcmd, "--locked", "--manifest-path", str(manifest),
         "--all-targets", "--message-format=json",
     ]
-    if features:
-        cmd.extend(["--no-default-features", "--features", ",".join(features)])
+    if features is not None:
+        cmd.append("--no-default-features")
+        if features:
+            cmd.extend(["--features", ",".join(features)])
     if packages:
         for pkg in packages:
             cmd.extend(["--package", pkg])
@@ -279,7 +281,7 @@ def _resolve_single_workspace_externs(
     lockfile = resolved.parent / "Cargo.lock"
     lock_mtime = lockfile.stat().st_mtime_ns if snapshot_is_file(lockfile) else 0
     pkg_key = tuple(sorted(packages)) if packages is not None else None
-    feat_key = tuple(sorted(features)) if features else None
+    feat_key = tuple(sorted(features)) if features is not None else None
     cache_key = (str(resolved), lock_mtime, bool(need_rlib), pkg_key, feat_key)
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
@@ -317,7 +319,7 @@ def resolve_examples_workspace_externs(
     harness_lockfile = harness_manifest.parent / "Cargo.lock"
     harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if snapshot_is_file(harness_lockfile) else 0
     pkg_key = tuple(sorted(packages)) if packages is not None else None
-    feat_key = tuple(sorted(harness_features)) if harness_features else None
+    feat_key = tuple(sorted(harness_features)) if harness_features is not None else None
     cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib), pkg_key, feat_key)
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:

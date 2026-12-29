@@ -7,11 +7,12 @@ import re
 from typing import List, Optional, Tuple
 
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
-from verifier.core.shared_patterns import ARABIC_CHAR_RE
+from verifier.core.shared_patterns import ARABIC_CHAR_RE, ARABIC_WORD_RE
 from verifier.markdown_checks.arabic_glossary_registry import (
     LEVEL09_GLOSSARY_TERMS,
     normalize_arabic_diacritics,
 )
+from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
@@ -20,8 +21,6 @@ from verifier.snapshot import snapshot_rel_posix
 _L09_01_REL = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
 _L09_02B_REL = "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md"
 _L09_PREFIX = "level-09-networking-crypto-and-pqc/"
-
-_ARABIC_GLOSS_WINDOW_RE = re.compile(r"[\u0600-\u06FF]{2,}")
 
 # Wave 37A Level 9 technical terms that must have an inline Arabic gloss on first prose use.
 _L09_REQUIRED_GLOSSED_TERMS: Tuple[str, ...] = (
@@ -135,14 +134,12 @@ def verify_level09_wave37_parity_and_glosses(
         m = pat.search(prose_only)
         if m is None:
             continue
-        win_start = max(0, m.start() - 150)
-        win_end = min(len(prose_only), m.end() + 150)
-        if not _ARABIC_GLOSS_WINDOW_RE.search(prose_only[win_start:win_end]):
+        if not _has_local_arabic_gloss(prose_only, m.start(), m.end()):
             idx = prose_only.count("\n", 0, m.start())
             line_no = prose_lines[idx][0] if idx < len(prose_lines) else 1
             errors.append(
                 f"{rel}:{line_no}: level09-term-gloss lint: first prose occurrence of `{term}` "
-                "must include an inline Arabic gloss within 150 characters"
+                "must include an explicit local Arabic gloss"
             )
 
     for spec in LEVEL09_GLOSSARY_TERMS:
@@ -152,7 +149,7 @@ def verify_level09_wave37_parity_and_glosses(
         win_start = max(0, m.start() - 160)
         win_end = min(len(prose_only), m.end() + 160)
         window = normalize_arabic_diacritics(prose_only[win_start:win_end])
-        has_arabic = bool(_ARABIC_GLOSS_WINDOW_RE.search(window))
+        has_arabic = bool(ARABIC_WORD_RE.search(window))
         has_stem = any(stem in window for stem in spec.gloss_stems)
         if not (has_arabic and has_stem):
             idx = prose_only.count("\n", 0, m.start())

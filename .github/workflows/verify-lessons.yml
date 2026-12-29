@@ -77,8 +77,14 @@ jobs:
       - name: Check isolated rl-snippet-externs workspace
         run: cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --workspace
 
+      - name: Check isolated rl-snippet-externs workspace without default features
+        run: cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features
+
       - name: Run Clippy on isolated rl-snippet-externs workspace
         run: cargo clippy --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Run isolated rl-snippet-externs workspace tests
+        run: cargo test --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --workspace
 
       - name: Run level-01-basics milestone binary
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-basics

@@ -178,21 +178,32 @@ class Wave37AAntiRegressionGuardsTests(unittest.TestCase):
             verify_level09_wave37_parity_and_glosses(readme, readme_txt, root, r_errs)
             self.assertTrue(any("glossary-english-col-arabic" in e for e in r_errs))
 
-            # 2. Lesson 9.2b drifted SafeJwtHeader::eddsa("..."), stale single-letter binding, and unglossed x5c
+            # 2. Lesson 9.2b drifted SafeJwtHeader::eddsa("..."), stale single-letter binding,
+            # and unglossed Arabic prose containing x5c (must fail even though surrounding text is Arabic).
             p92b = l9 / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
             txt_92b = (
-                "Pure English prose mentioning x5c without any local gloss.\n\n"
+                "يتجاهل الخادم الحقل `x5c` في الترويسة دون التحقق من سلسلة الثقة.\n\n"
                 "```rust\n"
-                'let h = SafeJwtHeader::eddsa("ed-2026");\n'
+                'let header = SafeJwtHeader::eddsa("ed-2026");\n'
                 "for p in pieces { let _ = p; }\n"
                 "```\n"
             )
             p92b.write_text(txt_92b, encoding="utf-8")
             b_errs: list[str] = []
             verify_level09_wave37_parity_and_glosses(p92b, txt_92b, root, b_errs)
-            self.assertTrue(any("level09-term-gloss" in e and "x5c" in e for e in b_errs))
-            self.assertTrue(any("level09-api-parity" in e for e in b_errs))
-            self.assertTrue(any("level09-binding-clarity" in e for e in b_errs))
+            self.assertTrue(any("level09-term-gloss" in e and "x5c" in e for e in b_errs), b_errs)
+            self.assertTrue(any("level09-api-parity" in e for e in b_errs), b_errs)
+            self.assertTrue(any("level09-binding-clarity" in e for e in b_errs), b_errs)
+
+            # 3. Valid glossed Arabic prose including X.509 inside the parenthetical gloss must pass.
+            glossed_txt = (
+                "يرفض المدقّق **سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)** "
+                "عند غياب الثقة المسبقة.\n"
+            )
+            p92b.write_text(glossed_txt, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_level09_wave37_parity_and_glosses(p92b, glossed_txt, root, ok_errs)
+            self.assertEqual(ok_errs, [])
 
 
 if __name__ == "__main__":

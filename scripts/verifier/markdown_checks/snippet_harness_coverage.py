@@ -37,7 +37,7 @@ _HARNESS_CALL_RE = re.compile(
     r"\brl_snippet_harness::(?:compile_and_run_std_snippet|"
     r"compile_and_run_lib_consumer|assert_std_snippet_compile_fails)\b"
 )
-_OUT_DIR_SNIPPET_RS_RE = re.compile(r'"([a-z0-9_]+\.rs)"')
+_SNIPPET_SPEC_NAME_RE = re.compile(r'\bSnippetSpec::new\s*\(\s*"([A-Za-z0-9_]+)"')
 
 
 def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
@@ -113,14 +113,22 @@ def verify_curriculum_snippet_harness_coverage(
                     f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
                     "`#[test]` exercising extracted lesson snippets"
                 )
-            # Every OUT_DIR `.rs` file extracted by build.rs must be included in lesson_snippets.rs.
-            out_rs_files = sorted(set(_OUT_DIR_SNIPPET_RS_RE.findall(build_text)))
-            unused_out = [fn for fn in out_rs_files if fn not in test_text]
-            if unused_out:
+            # Every SnippetSpec::new("<name>", ...) declared in build.rs must be tested in
+            # tests/lesson_snippets.rs (or tests/lesson_snippets/*.rs), either via `<name>.rs`
+            # or via a module identifier reference when `lesson_snippets_gen.rs` is included.
+            declared_snippets = sorted(set(_SNIPPET_SPEC_NAME_RE.findall(build_text)))
+            includes_gen = "lesson_snippets_gen.rs" in test_text
+            unused_snippets = [
+                name
+                for name in declared_snippets
+                if f"{name}.rs" not in test_text
+                and not (includes_gen and re.search(rf"\b{re.escape(name)}\b", test_text))
+            ]
+            if unused_snippets:
                 errors.append(
-                    f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet file(s) "
+                    f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
                     f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
-                    f"{', '.join(unused_out)}"
+                    f"{', '.join(unused_snippets)}"
                 )
 
         combined = f"{build_text}\n{test_text}"

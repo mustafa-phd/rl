@@ -35,7 +35,9 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             (ex / "tests").mkdir(parents=True)
             (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
             (ex / "build.rs").write_text(
-                'fn main() { let _ = ("01-intro.md", "l11_intro.rs"); }\n',
+                'fn main() {\n'
+                '    let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["fn main()"])];\n'
+                '}\n',
                 encoding="utf-8",
             )
             (ex / "tests" / "lesson_snippets.rs").write_text(
@@ -64,7 +66,9 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             (ex / "tests").mkdir(parents=True)
             (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
             (ex / "build.rs").write_text(
-                'fn main() { let _ = ("01-rfc.md", "pj01_rfc.rs"); }\n',
+                'fn main() {\n'
+                '    let _ = [SnippetSpec::new("pj01_rfc", "01-rfc.md", &["fn check()"])];\n'
+                '}\n',
                 encoding="utf-8",
             )
             (ex / "tests" / "lesson_snippets.rs").write_text(
@@ -77,9 +81,58 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertTrue(
-                any("pj01_rfc.rs" in e and "snippet-harness-coverage" in e for e in errors),
+                any("pj01_rfc" in e and "snippet-harness-coverage" in e for e in errors),
                 f"expected unused extracted snippet error, got: {errors}",
             )
+
+    def test_lesson_snippets_gen_module_references_pass_and_detect_unused_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-06-web-and-application-security"
+            track.mkdir(parents=True)
+            (track / "02-authz.md").write_text("# Authz\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-06-web-security"
+            (ex / "tests" / "lesson_snippets").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                "fn main() {\n"
+                "    let _ = [\n"
+                '        SnippetSpec::new("l62_update_profile", "02-authz.md", &["fn update_profile("]),\n'
+                '        SnippetSpec::new("l62_extract_actor", "02-authz.md", &["fn extract_actor("]),\n'
+                "    ];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn run_specs() {\n"
+                '    rl_snippet_harness::compile_and_run_std_snippet("l62", "", "");\n'
+                "    let _ = l62_update_profile::update_profile();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # `l62_extract_actor` is not referenced yet -> must fail.
+            missing_errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, missing_errors)
+            self.assertTrue(
+                any("l62_extract_actor" in e and "snippet-harness-coverage" in e for e in missing_errors),
+                f"expected unused generated module error, got: {missing_errors}",
+            )
+            self.assertFalse(
+                any("l62_update_profile" in e for e in missing_errors),
+                f"referenced generated module must not be flagged, got: {missing_errors}",
+            )
+
+            # Referencing `l62_extract_actor` in a submodule under `tests/lesson_snippets/` passes.
+            (ex / "tests" / "lesson_snippets" / "parity.rs").write_text(
+                "#[test]\nfn actor_ok() { let _ = crate::l62_extract_actor::extract_actor(); }\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
 
 if __name__ == "__main__":

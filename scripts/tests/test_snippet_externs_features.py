@@ -56,8 +56,10 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
         self.assertIsNone(resolve_harness_features_for_levels(set()))
         self.assertEqual(resolve_harness_features_for_levels({"level-09"}), ("level-09",))
         self.assertEqual(resolve_harness_features_for_levels({"9", "05"}), ("level-05", "level-09"))
-        # Unmapped levels fall back to None (default `all-levels`)
-        self.assertIsNone(resolve_harness_features_for_levels({"level-01", "level-12"}))
+        # Zero-externs scoped levels return () so Cargo uses --no-default-features without --features
+        self.assertEqual(resolve_harness_features_for_levels({"level-01", "level-12"}), ())
+        self.assertEqual(resolve_harness_features_for_levels({"level-02"}), ())
+        self.assertEqual(resolve_harness_features_for_levels({"level-20"}), ())
         # Mixed mapped + unmapped selects only the mapped features
         self.assertEqual(
             resolve_harness_features_for_levels({"level-01", "level-09"}),
@@ -97,6 +99,8 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
                         out = _fake_artifact_stdout("jsonwebtoken", jwt_rmeta)
                     else:
                         out = _fake_artifact_stdout("compact_str", cs_rmeta)
+                elif "--no-default-features" in cmd:
+                    out = ""
                 else:
                     out = _fake_artifact_stdout("jsonwebtoken", jwt_rmeta) + _fake_artifact_stdout(
                         "compact_str", cs_rmeta
@@ -115,7 +119,15 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
                 map_l08, _ = classify_external_rust.resolve_examples_workspace_externs(
                     root, packages=[], harness_features=("level-08",)
                 )
-                # Default (None) must also miss cache and omit --no-default-features
+                # Empty tuple () must miss cache and pass --no-default-features without --features
+                map_empty, _ = classify_external_rust.resolve_examples_workspace_externs(
+                    root, packages=[], harness_features=()
+                )
+                # Second call with empty tuple () hits cache
+                map_empty_cached, _ = classify_external_rust.resolve_examples_workspace_externs(
+                    root, packages=[], harness_features=()
+                )
+                # Default (None) must also miss cache (isolated from ()) and omit --no-default-features
                 map_default, _ = classify_external_rust.resolve_examples_workspace_externs(
                     root, packages=[], harness_features=None
                 )
@@ -125,15 +137,20 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
             self.assertNotIn("compact_str", map_l09)
             self.assertIn("compact_str", map_l08)
             self.assertNotIn("jsonwebtoken", map_l08)
+            self.assertEqual(map_empty, {})
+            self.assertEqual(map_empty, map_empty_cached)
             self.assertIn("jsonwebtoken", map_default)
             self.assertIn("compact_str", map_default)
 
-            self.assertEqual(len(seen_cmds), 3)
+            self.assertEqual(len(seen_cmds), 4)
             self.assertIn("--no-default-features", seen_cmds[0])
             self.assertIn("--features", seen_cmds[0])
             self.assertEqual(seen_cmds[0][seen_cmds[0].index("--features") + 1], "level-09")
             self.assertEqual(seen_cmds[1][seen_cmds[1].index("--features") + 1], "level-08")
-            self.assertNotIn("--no-default-features", seen_cmds[2])
+            self.assertIn("--no-default-features", seen_cmds[2])
+            self.assertNotIn("--features", seen_cmds[2])
+            self.assertNotIn("--no-default-features", seen_cmds[3])
+            self.assertNotIn("--features", seen_cmds[3])
 
     def test_verify_external_rust_blocks_threads_only_levels_to_resolver(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
