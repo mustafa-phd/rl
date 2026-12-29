@@ -29,8 +29,8 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::policy::{
     Action as PolicyAction, Capability, Classification, DEFAULT_MAX_TRAVERSAL_DEPTH, EntityRef,
-    EnvironmentAttributes, PolicyRole, RbacPolicy, RebacGraph, Relation, ResourceAttributes,
-    SubjectAttributes, evaluate_abac,
+    EnvironmentAttributes, MfaStatus, NetworkTrust, PolicyAuthority, PolicyRole, RbacPolicy,
+    RebacGraph, Relation, ResourceAttributes, ResourceLockState, ScheduleWindow, evaluate_abac,
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
@@ -188,35 +188,33 @@ fn demo_policy_and_rebac() -> DemoResult {
     assert!(rbac_decision.is_allowed());
     assert!(RbacPolicy::authorize(PolicyRole::Viewer, Capability::DeleteDocument).is_err());
 
-    let subject = SubjectAttributes::try_new(
+    let authority = PolicyAuthority::try_new("auth.example.com")?;
+    let subject = authority.issue_subject(
         7,
         10,
         PolicyRole::Contributor,
         Classification::Confidential,
-        true,
+        MfaStatus::Verified,
     )?;
-    let resource = ResourceAttributes {
-        resource_id: 100,
-        tenant_id: 10,
-        owner_id: 7,
-        classification: Classification::Confidential,
-        locked: false,
-    };
-    let env = EnvironmentAttributes {
-        is_business_hours: true,
-        from_corporate_network: true,
-    };
+    let resource = ResourceAttributes::try_new(
+        100,
+        10,
+        7,
+        Classification::Confidential,
+        ResourceLockState::Unlocked,
+    )?;
+    let env = EnvironmentAttributes::new(ScheduleWindow::BusinessHours, NetworkTrust::Corporate);
     let abac_decision = evaluate_abac(&subject, &resource, PolicyAction::Write, &env)?;
     assert!(abac_decision.is_allowed());
 
-    let nadia = EntityRef::new("user", 1);
-    let team_core = EntityRef::new("group", 10);
-    let folder_sec = EntityRef::new("folder", 100);
-    let doc_plan = EntityRef::new("doc", 500);
+    let nadia = EntityRef::try_new("user", 1)?;
+    let team_core = EntityRef::try_new("group", 10)?;
+    let folder_sec = EntityRef::try_new("folder", 100)?;
+    let doc_plan = EntityRef::try_new("doc", 500)?;
     let mut graph = RebacGraph::new();
-    graph.add_tuple(nadia, Relation::MemberOf, team_core);
-    graph.add_tuple(team_core, Relation::Viewer, folder_sec);
-    graph.add_tuple(folder_sec, Relation::ParentOf, doc_plan);
+    graph.try_add_tuple(nadia, Relation::MemberOf, team_core)?;
+    graph.try_add_tuple(team_core, Relation::Viewer, folder_sec)?;
+    graph.try_add_tuple(folder_sec, Relation::ParentOf, doc_plan)?;
     let rebac_decision = graph.check_access(
         nadia,
         Relation::Viewer,

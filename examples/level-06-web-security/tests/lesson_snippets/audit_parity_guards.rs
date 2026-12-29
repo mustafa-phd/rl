@@ -34,6 +34,9 @@ fn level_06_audit_query_canonicalization_and_redirect_regressions() {
             while i < b.len() {
                 if b[i] == b'%' {
                     let h = s.get(i + 1..i + 3)?;
+                    if !h.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return None;
+                    }
                     out.push(u8::from_str_radix(h, 16).ok()?);
                     ch = true;
                     i += 3;
@@ -47,8 +50,12 @@ fn level_06_audit_query_canonicalization_and_redirect_regressions() {
         assert_eq!(safe_relative_redirect("/dashboard", dec_layer), Some("/dashboard"));
         assert_eq!(safe_relative_redirect("/%5cevil.com", dec_layer), None);
         assert_eq!(safe_relative_redirect("/%255cevil.com", dec_layer), None);
+        assert_eq!(safe_relative_redirect("/%+a", dec_layer), None);
+        assert_eq!(safe_relative_redirect("/%+9", dec_layer), None);
         assert_eq!(safe_relative_redirect("/%25%25%255cevil.com", dec_layer), None);
         assert_eq!(safe_relative_redirect("/%25%25%25%255cevil.com", dec_layer), None);
+        assert_eq!(decode_percent_once("/%+a"), None);
+        assert_eq!(decode_percent_once("/%+9"), None);
         "#,
     );
 }
@@ -191,5 +198,116 @@ fn level_06_audit_challenges_and_walkthrough_parity() {
     assert!(
         l05c.contains("WebhookVerifier") && l05c.contains("fn safe_relative_redirect("),
         "Lesson 6.5c must reference WebhookVerifier and implement safe_relative_redirect"
+    );
+
+    // 4) Lesson 6.1b: hash_password_argon2id must validate pepper_key.len() >= 32 without panicking
+    verify_l01b_hash_password_argon2id();
+
+    // 5) Lesson 6.4: validate_upload challenge solution JPEG test must include APP0 (0xFF, 0xE0)
+    let l04 = read_l06_lesson("04-injection-xss-file-upload-and-parsing.md");
+    let b_upload = extract_l06_rust_block(&l04, "pub fn validate_upload(");
+    assert!(
+        b_upload.contains("0xFF, 0xE0"),
+        "Lesson 6.4 validate_upload test JPEG must include an APP0 segment before SOF0"
+    );
+}
+
+fn verify_l01b_hash_password_argon2id() {
+    let l01b = read_l06_lesson("01b-passkeys-argon2id-and-mfa-hardening.md");
+    let b_hash = extract_l06_rust_block(&l01b, "fn hash_password_argon2id(");
+    assert!(
+        b_hash.contains("pepper_key.len() < 32") && !b_hash.contains(".expect("),
+        "Lesson 6.1b hash_password_argon2id must reject short pepper_key and avoid .expect()"
+    );
+    let b_hash_body: String = b_hash
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("use argon2::")
+                && !trimmed.starts_with("use hmac::")
+                && !trimmed.starts_with("use sha2::")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let stubbed_hash_src = format!(
+        r#"
+#[allow(dead_code)]
+mod argon2 {{
+    pub enum Algorithm {{ Argon2id }}
+    pub enum Version {{ V0x13 }}
+    pub struct Params;
+    impl Params {{
+        pub fn new(_m: u32, _t: u32, _p: u32, _out: Option<usize>) -> Result<Self, ()> {{ Ok(Self) }}
+    }}
+    pub struct Argon2<'a>(core::marker::PhantomData<&'a ()>);
+    impl<'a> Argon2<'a> {{
+        pub fn new(_a: Algorithm, _v: Version, _p: Params) -> Self {{ Self(core::marker::PhantomData) }}
+    }}
+    pub mod password_hash {{
+        pub struct SaltString(pub String);
+        impl SaltString {{
+            pub fn from_b64(s: &str) -> Result<Self, ()> {{ Ok(Self(s.to_string())) }}
+        }}
+        pub struct PasswordHashString(pub String);
+        impl std::fmt::Display for PasswordHashString {{
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ f.write_str(&self.0) }}
+        }}
+        pub trait PasswordHasher {{
+            fn hash_password(&self, password: &[u8], salt: &SaltString) -> Result<PasswordHashString, ()>;
+        }}
+        impl<'a> PasswordHasher for super::Argon2<'a> {{
+            fn hash_password(&self, _password: &[u8], salt: &SaltString) -> Result<PasswordHashString, ()> {{
+                Ok(PasswordHashString(format!("$argon2id$v=19$m=65536,t=3,p=1${{}}$hash", salt.0)))
+            }}
+        }}
+    }}
+}}
+#[allow(dead_code)]
+mod sha2 {{ pub struct Sha256; }}
+#[allow(dead_code)]
+mod hmac {{
+    pub struct Hmac<D>([u8; 32], core::marker::PhantomData<D>);
+    pub struct Finalized([u8; 32]);
+    impl Finalized {{ pub fn into_bytes(self) -> [u8; 32] {{ self.0 }} }}
+    pub trait KeyInit: Sized {{
+        fn new_from_slice(key: &[u8]) -> Result<Self, ()>;
+    }}
+    pub trait Mac: Sized {{
+        fn update(&mut self, data: &[u8]);
+        fn finalize(self) -> Finalized;
+    }}
+    impl<D> KeyInit for Hmac<D> {{
+        fn new_from_slice(key: &[u8]) -> Result<Self, ()> {{
+            let mut buf = [0u8; 32];
+            for (i, b) in key.iter().take(32).enumerate() {{ buf[i] = *b; }}
+            Ok(Self(buf, core::marker::PhantomData))
+        }}
+    }}
+    impl<D> Mac for Hmac<D> {{
+        fn update(&mut self, data: &[u8]) {{
+            for (i, b) in data.iter().enumerate() {{ self.0[i % 32] ^= *b; }}
+        }}
+        fn finalize(self) -> Finalized {{ Finalized(self.0) }}
+    }}
+}}
+use argon2::{{Algorithm, Argon2, Params, Version, password_hash::{{PasswordHasher, SaltString}}}};
+use hmac::{{Hmac, KeyInit, Mac}};
+use sha2::Sha256;
+{b_hash_body}
+"#
+    );
+    compile_and_run_l06_std_snippet(
+        "audit_l01b_hash_password_argon2id",
+        &stubbed_hash_src,
+        r#"
+        let salt = SaltString::from_b64("c29tZXNhbHRmb3J0ZXN0cw").expect("valid salt");
+        assert_eq!(
+            hash_password_argon2id("correct-horse", b"short-pepper", &salt),
+            Err(HashPasswordError::WeakPepperKey)
+        );
+        let phc = hash_password_argon2id("correct-horse", &[0x5Au8; 32], &salt)
+            .expect("32-byte pepper key must succeed");
+        assert!(phc.starts_with("$argon2id$"));
+        "#,
     );
 }

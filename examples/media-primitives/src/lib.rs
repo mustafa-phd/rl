@@ -29,11 +29,20 @@ pub use crate::webp::{strip_webp_metadata, strip_webp_metadata_with_limits};
 /// Default maximum permitted size for either image dimension (width or height) in pixels.
 pub const DEFAULT_MAX_IMAGE_DIMENSION: u32 = 16_384;
 
+/// Hard upper ceiling for either image dimension (width or height) in pixels.
+pub const MAX_ALLOWED_IMAGE_DIMENSION: u32 = 32_768;
+
 /// Default maximum permitted total pixel count (`width * height`) to prevent OOM pixel floods.
 pub const DEFAULT_MAX_IMAGE_PIXELS: u64 = 25_000_000;
 
+/// Hard upper ceiling for total pixel count (`width * height`).
+pub const MAX_ALLOWED_IMAGE_PIXELS: u64 = 100_000_000;
+
 /// Default maximum upload payload size (5 MiB).
 pub const DEFAULT_MAX_MEDIA_BYTES: usize = 5 * 1024 * 1024;
+
+/// Hard upper ceiling for upload payload size (64 MiB).
+pub const MAX_ALLOWED_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum permitted length for a sanitized filename.
 pub const MAX_FILENAME_LEN: usize = 128;
@@ -89,18 +98,27 @@ impl MediaFormat {
     }
 }
 
+/// Explicit JPEG framing strictness mode replacing raw `bool` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JpegFramingMode {
+    /// Strict production framing: requires `SOF`, `SOS` (`0xFF 0xDA`), and `EOI` markers.
+    RequireSos,
+    /// Header-only framing: requires `SOF` and `EOI` without an `SOS` entropy scan.
+    AllowHeaderOnly,
+}
+
 /// Resource and dimension budgets enforced during media validation.
 ///
 /// All fields are private so callers cannot forge invalid or unbounded limits via struct literals.
 ///
 /// ```compile_fail,E0451
-/// use media_primitives::MediaLimits;
+/// use media_primitives::{JpegFramingMode, MediaLimits};
 ///
 /// let _forged = MediaLimits {
 ///     max_bytes: usize::MAX,
 ///     max_dimension: u32::MAX,
 ///     max_pixels: u64::MAX,
-///     require_jpeg_sos: false,
+///     jpeg_framing_mode: JpegFramingMode::AllowHeaderOnly,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,38 +126,53 @@ pub struct MediaLimits {
     max_bytes: usize,
     max_dimension: u32,
     max_pixels: u64,
-    require_jpeg_sos: bool,
+    jpeg_framing_mode: JpegFramingMode,
 }
 
 impl MediaLimits {
-    /// Creates limits with the given byte budget and default dimension/pixel bounds.
+    /// Creates validated limits with the given byte budget and default dimension/pixel bounds.
     ///
-    /// By default, strict JPEG framing requires `SOF`, `SOS`, and `EOI` markers.
-    pub const fn new(max_bytes: usize) -> Self {
-        Self {
+    /// Rejects `max_bytes == 0` or `max_bytes > MAX_ALLOWED_MEDIA_BYTES`.
+    /// By default, strict JPEG framing uses [`JpegFramingMode::RequireSos`].
+    pub const fn try_new(max_bytes: usize) -> Result<Self, MediaValidationError> {
+        if max_bytes == 0 || max_bytes > MAX_ALLOWED_MEDIA_BYTES {
+            return Err(MediaValidationError::InvalidLimits);
+        }
+        Ok(Self {
             max_bytes,
             max_dimension: DEFAULT_MAX_IMAGE_DIMENSION,
             max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
-            require_jpeg_sos: true,
+            jpeg_framing_mode: JpegFramingMode::RequireSos,
+        })
+    }
+
+    /// Overrides the maximum permitted width or height in pixels within `1..=MAX_ALLOWED_IMAGE_DIMENSION`.
+    pub const fn try_with_max_dimension(
+        mut self,
+        max_dimension: u32,
+    ) -> Result<Self, MediaValidationError> {
+        if max_dimension == 0 || max_dimension > MAX_ALLOWED_IMAGE_DIMENSION {
+            return Err(MediaValidationError::InvalidLimits);
         }
-    }
-
-    /// Overrides the maximum permitted width or height in pixels.
-    pub const fn with_max_dimension(mut self, max_dimension: u32) -> Self {
         self.max_dimension = max_dimension;
-        self
+        Ok(self)
     }
 
-    /// Overrides the maximum permitted total pixel count (`width * height`).
-    pub const fn with_max_pixels(mut self, max_pixels: u64) -> Self {
+    /// Overrides the maximum permitted total pixel count (`width * height`) within `1..=MAX_ALLOWED_IMAGE_PIXELS`.
+    pub const fn try_with_max_pixels(
+        mut self,
+        max_pixels: u64,
+    ) -> Result<Self, MediaValidationError> {
+        if max_pixels == 0 || max_pixels > MAX_ALLOWED_IMAGE_PIXELS {
+            return Err(MediaValidationError::InvalidLimits);
+        }
         self.max_pixels = max_pixels;
-        self
+        Ok(self)
     }
 
-    /// Configures whether JPEG framing requires an `SOS` (`0xFF 0xDA`) scan marker
-    /// (defaults to `true` for strict framing).
-    pub const fn with_require_jpeg_sos(mut self, require_jpeg_sos: bool) -> Self {
-        self.require_jpeg_sos = require_jpeg_sos;
+    /// Configures the explicit [`JpegFramingMode`] (defaults to [`JpegFramingMode::RequireSos`]).
+    pub const fn with_jpeg_framing_mode(mut self, jpeg_framing_mode: JpegFramingMode) -> Self {
+        self.jpeg_framing_mode = jpeg_framing_mode;
         self
     }
 
@@ -158,9 +191,14 @@ impl MediaLimits {
         self.max_pixels
     }
 
+    /// Returns the configured [`JpegFramingMode`].
+    pub const fn jpeg_framing_mode(&self) -> JpegFramingMode {
+        self.jpeg_framing_mode
+    }
+
     /// Whether JPEG framing requires an `SOS` (`0xFF 0xDA`) marker before `EOI`.
     pub const fn require_jpeg_sos(&self) -> bool {
-        self.require_jpeg_sos
+        matches!(self.jpeg_framing_mode, JpegFramingMode::RequireSos)
     }
 
     pub(crate) fn check_payload_size(&self, bytes: &[u8]) -> Result<(), MediaValidationError> {
@@ -196,7 +234,12 @@ impl MediaLimits {
 
 impl Default for MediaLimits {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_MEDIA_BYTES)
+        Self {
+            max_bytes: DEFAULT_MAX_MEDIA_BYTES,
+            max_dimension: DEFAULT_MAX_IMAGE_DIMENSION,
+            max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
+            jpeg_framing_mode: JpegFramingMode::RequireSos,
+        }
     }
 }
 
@@ -307,6 +350,8 @@ impl<'a> ValidatedMedia<'a> {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MediaValidationError {
+    #[error("media resource or dimension limits are zero or exceed safety ceilings")]
+    InvalidLimits,
     #[error("uploaded media payload must not be empty")]
     EmptyPayload,
     #[error("uploaded media exceeds size limit ({actual} > {max} bytes)")]

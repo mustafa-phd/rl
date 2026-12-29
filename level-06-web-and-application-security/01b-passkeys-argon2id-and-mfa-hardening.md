@@ -147,8 +147,6 @@ curl -i -X POST -H "Origin: https://evil.example" -H "x-challenge: ch-9a2f" \
 # HTTP/1.1 401 Unauthorized
 ```
 
----
-
 ## 1. لماذا يُحرق تحدّي `WebAuthn` ذرّيًا قبل بقية الفحوصات؟ (`Burn-First`)
 
 قراءة التحدّي ثم فحص الأصل والتوقيع ثم حذفه في النهاية تتيح لطلبين متزامنين تمرير التحدّي نفسه (**`Concurrent Replay`**) أو إعادة المحاولة بعد فشل التحقق.
@@ -181,8 +179,6 @@ println!("challenge burned on first use");
 ```
 
 استهلاك التحدّي بـ `remove` قبل أي فحص لاحق يضمن أن كل تحدٍّ يُستعمل مرة واحدة كحد أقصى حتى لو فشل التحقق اللاحق أو تزامن طلبان.
-
----
 
 ## 2. الربط التشفيري لـ `clientDataJSON.origin` و`rpIdHash` ضد `Evilginx`
 
@@ -240,8 +236,6 @@ println!("signed origin and rpIdHash verified");
 ```
 
 هكذا يسقط هجوم `Evilginx` تلقائيًا: إن أبقى الوكيل نطاق التصيّد رفض الخادم `clientDataJSON.origin` و`rpIdHash`، وإن عدّلهما انكسر التوقيع التشفيري للمصادِق. **حدّ الدفاع:** تبقى هذه الحماية فعّالة فقط ما لم تترك بديلًا ضعيفًا غير مقاوم للتصيّد مثل `SMS` أو `TOTP` على الحساب نفسه.
-
----
 
 ## 3. فرض أعلام `UP` و`UV` وربط المالك من سياسة الخادم
 
@@ -329,8 +323,6 @@ let _ = (FLAG_USER_VERIFIED, UvRequirement::Optional);
 
 يسقط التوكيد وقت التشغيل فورًا لأن `(authenticator_flags & FLAG_USER_PRESENT) != 0` تعيد `true` رغم أن السياسة `Required` وعلم `FLAG_USER_VERIFIED` غائب.
 
----
-
 ## 4. مثال عملي: التحصين عند البناء (`StoredPasskey::try_new`) وقواعد `signCount` (`0 -> 0`)
 
 إتاحة حقول `StoredPasskey` كحقول عامة يسمح بتسجيل مفتاح توقيع بالمنحنى الإهليلجي `Ed25519` ضعيف الرتبة، كما أن تجاهل عدّاد `signCount` يعمي الخادم عن استنساخ المفاتيح التي تطبّق عدّادًا غير صفري.
@@ -409,8 +401,6 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 توحيد شرط `0 -> 0` لجميع المصادِقات يمنع تعطيل المستخدمين الشرعيين الذين يملكون مصادِقات عتادية أو منصّية بدون عدّاد، مع الإبقاء على التجميد الفوري فور ثبات أو تراجع أي عدّاد غير صفري.
 
----
-
 ## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة
 
 يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع انحراف الساعة (`clock_skew`)؛ فبدون تتبّع آخر خطوة مقبولة (`high_water`) بسقف انحراف، يمكن إعادة استخدام الرمز نفسه أو تسميم العدّاد بخطوة مستقبلية بعيدة.
@@ -458,15 +448,13 @@ assert_eq!(
 
 فحص نافذة الانحراف قبل لمس `high_water` يمنع المهاجم من إرسال خطوة مستقبلية تعطل المصادقة الشرعية للجهاز لاحقًا.
 
----
-
 ## 6. تجزئة `Argon2id` مع `Pepper` وتنسيق `PHC`
 
 تجزئة `MD5` أو `SHA-256` سريعة جدًا على بطاقات `GPU`، وتقتطع `bcrypt` كلمة المرور بصمت بعد `72` بايتًا؛ لذا نحتاج خوارزمية مكلفة بالذاكرة محصّنة بسرّ خارج قاعدة البيانات.
 
 `Salt` مثل قفل فريد لكل خزنة يمنع فتحها بمفتاح واحد، و`Pepper` مثل مفتاح مدير الخزينة المحفوظ في نظام إدارة المفاتيح أو وحدة الأمن العتادية (`KMS/HSM`)؛ حتى لو سُرقت قاعدة البيانات، لا تُكسر التجزئات دونه. **حدّ التشبيه:** خزّن التجزئة بصيغة **تنسيق تجزئة كلمات المرور (`PHC`)** التي تحفظ `(m, t, p)` و`Salt` معًا.
 
-نطبّق `Pepper` عبر رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) ثم التجزئة بـ **`Argon2id` (`RFC 9106`)** (`m = 19_456 KiB`، `t = 2`، `p = 1`):
+نطبّق `Pepper` عبر رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) بعد التحقق من طول المفتاح (`pepper_key.len() >= 32`)، ثم التجزئة بـ **`Argon2id` (`RFC 9106`)** (`m = 19_456 KiB`، `t = 2`، `p = 1`) مع إعادة `Result` صريحة بلا `.expect(...)` حتى لا يتسبّب مفتاح قصير أو معامل خاطئ في `panic!`:
 
 ```rust
 // [خارجي: يتطلب argon2 = "0.5" و hmac = "0.13" و sha2 = "0.11"]
@@ -474,21 +462,35 @@ use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-fn hash_password_argon2id(password: &str, pepper_key: &[u8], salt: &SaltString) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(pepper_key).expect("valid pepper key");
+#[derive(Debug, PartialEq, Eq)]
+enum HashPasswordError {
+    WeakPepperKey,
+    InvalidParams,
+    HashingFailed,
+}
+
+fn hash_password_argon2id(
+    password: &str,
+    pepper_key: &[u8],
+    salt: &SaltString,
+) -> Result<String, HashPasswordError> {
+    if pepper_key.len() < 32 {
+        return Err(HashPasswordError::WeakPepperKey);
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(pepper_key)
+        .map_err(|_| HashPasswordError::WeakPepperKey)?;
     mac.update(password.as_bytes());
     let peppered_digest: [u8; 32] = mac.finalize().into_bytes().into();
-    let params = Params::new(19_456, 2, 1, Some(32)).expect("valid Argon2id params");
+    let params = Params::new(19_456, 2, 1, Some(32))
+        .map_err(|_| HashPasswordError::InvalidParams)?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password(&peppered_digest, salt)
-        .expect("Argon2id hashing")
-        .to_string()
+        .map(|hash| hash.to_string())
+        .map_err(|_| HashPasswordError::HashingFailed)
 }
 ```
 
-إدخال `HMAC-SHA256(pepper_key, password)` قبل `Argon2id` يرفع كلفة الكسر دون تقييد طول كلمة المرور ويسمح بتدوير معاملات `Argon2id` بسلاسة عبر صيغة `PHC`.
-
----
+رفض `pepper_key` الأقصر من 32 بايت وإرجاع `Result` بدل `.expect(...)` يوحّد انضباط الفشل المغلق مع دالة التحقق أدناه، كما يرفع `HMAC-SHA256(pepper_key, password)` كلفة الكسر دون تقييد طول كلمة المرور ويسمح بتدوير معاملات `Argon2id` بسلاسة عبر صيغة `PHC`.
 
 ## 7. تحييد توقيت الدخول عبر `Dummy Hash` ضد `User Enumeration`
 
@@ -527,8 +529,6 @@ fn verify_login_equalized(
 ```
 
 تشغيل `Argon2id` الكامل حتى عند `stored_phc == None` يوحّد كلفة المعالج والزمن بين الحساب الموجود وغير الموجود؛ وبعد نجاح الدخول والمصادقة متعددة العوامل (`MFA`) دوّر الجلسة عبر مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`) كما في [الدرس 6.1](01-authentication-identity-and-ato.md).
-
----
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -604,8 +604,6 @@ assert!(detector.record_failed_attempt(103, 0xDEAD_BEEF));  // 3 حسابات م
 
 استخدام `HashSet<u64>` لكل بصمة كلمة مرور يفرّق بين تكرار الخطأ على حساب واحد وبين استهداف عدة حسابات بكلمة مرور شائعة واحدة.
 </details>
-
----
 
 ## ملحق: التحصين المتقدّم لـ `MFA` وكلمات المرور (MFA Hardening Appendix)
 

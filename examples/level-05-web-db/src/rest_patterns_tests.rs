@@ -226,17 +226,22 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
 
     // بعد الإسقاط يمكن إعادة الحجز فورًا
     let lease = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1002));
-    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease وتعيد تحرير الحجز عبر Drop
+    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease مع الحفاظ على حجز المخزن الأصلي حيًّا
     assert_eq!(
         other_store.complete(lease, CachedResponse::new(201, b"wrong".as_slice())),
         Err(RestPatternError::StaleLease)
     );
+    assert_eq!(
+        store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1003),
+        Err(RestPatternError::InFlightConflict)
+    );
 
-    let lease2 = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1003));
+    // بعد انتهاء TTL للحجز الأصلي (1002 + 600 = 1602) يمكن الحجز والإكمال بنجاح
+    let lease2 = expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1603));
     let first_body = br#"{"payment_id":"pay_first"}"#;
     complete_201(&store, lease2, first_body);
     assert_replay_201(
-        store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1005),
+        store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1605),
         first_body,
     );
 }
@@ -249,13 +254,18 @@ fn idempotency_store_evicts_earliest_expiring_key_after_backward_clock_step() {
     // k1 أُدرج في `inflight` عند t=2000 (ينتهي عند 2600)
     let _lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2000));
 
-    // تراجع ساعة النظام (NTP) إلى t=1500: k2 ينتهي مبكرًا عند 2100 قبل k1 (2600)
+    // تراجع ساعة النظام (NTP) إلى t=1500: العلامة المائية الرتيبة تحافظ على effective_now=2000 فينتهي k2 عند 2600 أيضًا
     let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1500));
 
-    // عند t=2200 يجب أن تُخلي كومة الانتهاء الصغرى k2 (2100 <= 2200) وتقبل k3 مع بقاء k1 حيًّا
-    let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2200));
+    // عند t=2200 ما يزال k1 وk2 حيّين ضمن السعة (2600 > 2200) فلا يُقبل k3 قبل الانتهاء
     assert_eq!(
-        store.begin("tenant-a", "k1", "POST", "/payments", body, 2200),
+        store.begin("tenant-a", "k3", "POST", "/payments", body, 2200),
+        Err(RestPatternError::StoreCapacityExceeded)
+    );
+    // عند t=2600 تنتهي الصلاحية الرتيبة وتُحرَّر السعة لـ k3
+    let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2600));
+    assert_eq!(
+        store.begin("tenant-a", "k3", "POST", "/payments", body, 2600),
         Err(RestPatternError::InFlightConflict)
     );
     assert_eq!(store.abort(lease_k3), Ok(()));

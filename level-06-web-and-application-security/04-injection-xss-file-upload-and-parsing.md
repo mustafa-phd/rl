@@ -647,7 +647,8 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
         Err(InjectionError::UnsupportedImageFormat),
     );
     let jpeg = [
-        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 9, b'J', b'F', b'I', b'F', 0, 1, 1,
+        0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
         0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0x00, 0xFF, 0xD9,
     ];
     let expected = Ok(("image/jpeg", "attachment", "nosniff"));

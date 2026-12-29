@@ -30,6 +30,10 @@ fn rbac_matrix_enforces_least_privilege_and_separation_of_duties() {
         PolicyRole::Operator,
         Capability::RotateSecrets
     ));
+    assert!(!rbac_has_capability(
+        PolicyRole::Operator,
+        Capability::ManagePolicies
+    ));
 
     // Maintainer: ReadMetrics + DeployService
     assert!(rbac_has_capability(
@@ -136,11 +140,15 @@ fn abac_engine_enforces_tenant_clearance_mfa_network_and_precedence() {
         PolicyDecision::Deny(DenyReason::DepartmentMismatch)
     );
     assert_eq!(
+        evaluate_abac_policy(&subject, &other_dept, PolicyAction::Export, &trusted_env),
+        PolicyDecision::Deny(DenyReason::DepartmentMismatch)
+    );
+    assert_eq!(
         evaluate_abac_policy(&subject, &other_dept, PolicyAction::Read, &trusted_env),
         PolicyDecision::Allow
     );
 
-    // MFA required for Confidential/Restricted or Export
+    // MFA required for Confidential/Restricted or Export (even on Public resource)
     let no_mfa = SubjectAttrs {
         mfa_verified: false,
         ..subject
@@ -149,8 +157,16 @@ fn abac_engine_enforces_tenant_clearance_mfa_network_and_precedence() {
         evaluate_abac_policy(&no_mfa, &resource, PolicyAction::Read, &trusted_env),
         PolicyDecision::Deny(DenyReason::MfaRequired)
     );
+    let public_res = ResourceAttrs {
+        classification: ClearanceLevel::Public,
+        ..resource
+    };
+    assert_eq!(
+        evaluate_abac_policy(&no_mfa, &public_res, PolicyAction::Export, &trusted_env),
+        PolicyDecision::Deny(DenyReason::MfaRequired)
+    );
 
-    // Untrusted network blocks Export and Restricted resources
+    // Untrusted network blocks Export and Restricted Read/Write
     let untrusted = EnvAttrs {
         trusted_network: false,
         ..trusted_env
@@ -160,11 +176,19 @@ fn abac_engine_enforces_tenant_clearance_mfa_network_and_precedence() {
         PolicyDecision::Deny(DenyReason::UntrustedNetwork)
     );
 
-    // Restricted export requires business hours
+    // Restricted resources require trusted network for Read/Write and business hours for Export
     let restricted = ResourceAttrs {
         classification: ClearanceLevel::Restricted,
         ..resource
     };
+    assert_eq!(
+        evaluate_abac_policy(&subject, &restricted, PolicyAction::Read, &untrusted),
+        PolicyDecision::Deny(DenyReason::UntrustedNetwork)
+    );
+    assert_eq!(
+        evaluate_abac_policy(&subject, &restricted, PolicyAction::Write, &untrusted),
+        PolicyDecision::Deny(DenyReason::UntrustedNetwork)
+    );
     let after_hours = EnvAttrs {
         during_business_hours: false,
         trusted_network: true,
@@ -200,7 +224,11 @@ fn rebac_traversal_handles_groups_hierarchy_cycles_and_depth_limit() {
         },
     ];
 
-    // Direct owner implies editor and viewer
+    // Direct owner implies editor and viewer, including at max_depth == 0
+    assert_eq!(
+        rebac_check_access(&tuples, "user:bob", Relation::Viewer, "doc:private", 0),
+        Ok(true)
+    );
     assert_eq!(
         rebac_check_access(&tuples, "user:bob", Relation::Viewer, "doc:private", 4),
         Ok(true)
@@ -218,6 +246,43 @@ fn rebac_traversal_handles_groups_hierarchy_cycles_and_depth_limit() {
     assert_eq!(
         rebac_check_access(&tuples, "user:alice", Relation::Owner, "doc:design", 4),
         Ok(false)
+    );
+
+    // Multi-hop transitive Member and Parent paths
+    let multi_hop = [
+        RelationTuple {
+            subject: "user:carol",
+            relation: Relation::Member,
+            object: "group:sub",
+        },
+        RelationTuple {
+            subject: "group:sub",
+            relation: Relation::Member,
+            object: "group:eng",
+        },
+        RelationTuple {
+            subject: "group:eng",
+            relation: Relation::Editor,
+            object: "folder:root",
+        },
+        RelationTuple {
+            subject: "folder:root",
+            relation: Relation::Parent,
+            object: "folder:specs",
+        },
+        RelationTuple {
+            subject: "folder:specs",
+            relation: Relation::Parent,
+            object: "doc:design",
+        },
+    ];
+    assert_eq!(
+        rebac_check_access(&multi_hop, "user:carol", Relation::Viewer, "doc:design", 4),
+        Ok(true)
+    );
+    assert_eq!(
+        rebac_check_access(&multi_hop, "user:carol", Relation::Viewer, "doc:design", 1),
+        Err(DenyReason::TraversalDepthExceeded)
     );
 
     // Depth bound enforcement

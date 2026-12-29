@@ -145,6 +145,9 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedPrincipal {
 
         let (raw_uid, raw_role) = payload.split_once(':').ok_or(StatusCode::UNAUTHORIZED)?;
         let user_id: u64 = raw_uid.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
+        if user_id == 0 {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         let role = match raw_role {
             "analyst" => OpsRole::Analyst,
             "release-admin" => OpsRole::ReleaseAdmin,
@@ -185,7 +188,17 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-الآن يرفض المستخرج أي ترويسة `X-Role` خام أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
+الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
+
+### إثبات الصدّ بالطلب نفسه (`curl`)
+
+عند إعادة إرسال الهجوم نفسه بعد التحصين يرفض المستخرج الترويسة الخام فورًا بـ `401 Unauthorized` قبل وصول الطلب إلى المعالج:
+
+```bash
+# نفس الهجوم السابق (ترويسة X-Role خام دون رمز موقَّع) -> مرفوض بـ 401!
+curl -i -X DELETE -H "X-Role: analyst" http://127.0.0.1:3000/api/admin/deployments/42
+# HTTP/1.1 401 Unauthorized
+```
 
 ## 1. نموذج `RBAC`: فصل الأدوار عن القدرات ومشكلة انفجار الأدوار
 
@@ -231,26 +244,20 @@ fn require_capability(role: Role, required: Capability) -> Result<(), RbacError>
 
 assert_eq!(require_capability(Role::Observer, Capability::ViewMetrics), Ok(()));
 assert_eq!(require_capability(Role::Operator, Capability::RestartService), Ok(()));
-assert_eq!(
-    require_capability(Role::Operator, Capability::RotateKeys),
-    Err(RbacError::MissingCapability { role: Role::Operator, required: Capability::RotateKeys })
-);
-assert_eq!(
-    require_capability(Role::SecurityOfficer, Capability::RestartService),
-    Err(RbacError::MissingCapability {
-        role: Role::SecurityOfficer,
-        required: Capability::RestartService,
-    })
-);
+let e_op = RbacError::MissingCapability { role: Role::Operator, required: Capability::RotateKeys };
+assert_eq!(require_capability(Role::Operator, Capability::RotateKeys), Err(e_op));
+let sec_err = RbacError::MissingCapability {
+    role: Role::SecurityOfficer,
+    required: Capability::RestartService,
+};
+assert_eq!(require_capability(Role::SecurityOfficer, Capability::RestartService), Err(sec_err));
 ```
 
 لاحظ كيف طبّق الجدول مبدأ **فصل المهام (`Separation of Duties`)**: المشغّل (`Operator`) يعيد تشغيل الخدمة لكنه لا يدوّر مفاتيح التشفير، ومسؤول الأمن (`SecurityOfficer`) يدوّر المفاتيح لكنه لا يعيد تشغيل الخدمات.
 
 لكن ماذا لو احتجنا قاعدة تقول: «يسمح للمشغّل بإعادة التشغيل **فقط داخل بيئة الاختبار، أو في الإنتاج أثناء نافذة الصيانة ومن داخل الشبكة الخاصة**»؟ لو حاولنا تمثيل كل تركيبة بدور مستقل مثل `ProdMaintenanceVpnOperator` لوقعنا فورًا في **انفجار الأدوار**. هنا ننتقل إلى `ABAC`.
 
-## مثال عملي
-
-### 2. نموذج `ABAC`: قرارات مبنية على سمات الفاعل والمورد والفعل والبيئة
+## 2. مثال عملي: نموذج `ABAC` وقرارات السياق (الفاعل والمورد والبيئة)
 
 **المشكلة:** الأدوار الثابتة لا تكفي عندما يعتمد قرار السماح على **السياق الديناميكي** مثل ملكية المورد، أو مستوى الحساسية، أو البيئة (`Staging` مقابل `Production`)، أو وقت الطلب.
 
@@ -650,19 +657,11 @@ let other_tenant_report = ExportResource {
 let no_export_actor = ExportActor { permission: ExportPermission::Denied, ..authorized_actor };
 let no_mfa_actor = ExportActor { mfa: MfaStatus::Unverified, ..authorized_actor };
 
+use PolicyEvalError as E;
 assert_eq!(authorize_export(&authorized_actor, &sensitive_report), Ok(()));
-assert_eq!(
-    authorize_export(&authorized_actor, &other_tenant_report),
-    Err(PolicyEvalError::TenantMismatch)
-);
-assert_eq!(
-    authorize_export(&no_export_actor, &sensitive_report),
-    Err(PolicyEvalError::MissingExportCapability)
-);
-assert_eq!(
-    authorize_export(&no_mfa_actor, &sensitive_report),
-    Err(PolicyEvalError::MfaRequired)
-);
+assert_eq!(authorize_export(&authorized_actor, &other_tenant_report), Err(E::TenantMismatch));
+assert_eq!(authorize_export(&no_export_actor, &sensitive_report), Err(E::MissingExportCapability));
+assert_eq!(authorize_export(&no_mfa_actor, &sensitive_report), Err(E::MfaRequired));
 ```
 
 استبدال القيم المنطقية العارية بتعدادات صريحة يجعل خلط حالة `MFA` بحساسية المورد أو بقدرة التصدير مستحيلًا وقت الترجمة، بينما يجمع ترتيب الفحوص بين `RBAC` و`ABAC` في بوابة حتمية لا تسقط أبدًا إلى السماح الافتراضي.

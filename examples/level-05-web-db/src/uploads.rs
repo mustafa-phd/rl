@@ -191,12 +191,13 @@ pub fn validate_upload<'a>(
         }
     }
 
+    let limits = MediaLimits::try_new(policy.max_bytes)?;
     let validated = media_primitives::validate_media(
         filename,
         declared_content_type,
         bytes,
         &allowed[..count],
-        MediaLimits::new(policy.max_bytes),
+        limits,
     )?;
     Ok(ValidatedUpload {
         filename: validated.filename().as_str(),

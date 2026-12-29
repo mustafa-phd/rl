@@ -22,7 +22,7 @@
 ### كيف تدرس هذا المستوى
 
 1. ادرس الدروس الـ 12 بالتسلسل من المصادقة والتفويض (`6.1`–`6.2ب`) إلى الحقن والبروتوكولات والذاكرة المخبأة والخطافات (`6.3`–`6.5ج`) ثم البنية التحتية ومصفوفة `OWASP` (`6.6`–`6.7`).
-2. طبّق التمارين الـ 27 وتدريبات التشخيص الـ 4 ومشروع المرحلة في [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) قبل مقارنة حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
+2. طبّق التمارين الـ 30 وتدريبات التشخيص الـ 4 ومشروع المرحلة في [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) قبل مقارنة حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
 3. تحقّق من الإنجاز عبر `cargo test` و`cargo clippy --all-targets -- -D warnings` وتأكد من اجتياز اختبارات ميزانية التخصيص بصفر `unsafe`.
 
 ---
@@ -52,7 +52,7 @@
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا)
 
-تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبارًا** عبر `cargo test`: **34 اختبار وحدة** (27 تمرينًا + العقود ومشروع المرحلة في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs))، واختبار التدريبات الـ 4 في `tests/drills.rs`، واختبار التخصيص في `tests/allocation_budgets.rs`:
+تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبارًا** عبر `cargo test`: **34 اختبار وحدة** (30 تمرينًا + العقود ومشروع المرحلة في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs))، واختبار التدريبات الـ 4 في `tests/drills.rs`، واختبار التخصيص في `tests/allocation_budgets.rs`:
 
 - [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الخمس.
 - [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`policy.rs`](../exercises/ex-06-web-security/src/policy.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، سياسات التفويض (`RBAC`/`ABAC`/`ReBAC`)، `MFA`، `WebAuthn`، `OAuth`، و`JWT`.

@@ -612,7 +612,11 @@ fn decode_percent_once(input: &str) -> Option<(String, bool)> {
     let mut changed = false;
     while idx < bytes.len() {
         if bytes[idx] == b'%' {
-            out.push(u8::from_str_radix(input.get(idx + 1..idx + 3)?, 16).ok()?);
+            let hex = input.get(idx + 1..idx + 3)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
             idx += 3;
             changed = true;
         } else {
@@ -625,12 +629,13 @@ fn decode_percent_once(input: &str) -> Option<(String, bool)> {
 assert_eq!(safe_relative_redirect("/dashboard", decode_percent_once), Some("/dashboard"));
 assert_eq!(safe_relative_redirect("/\\evil.com", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%255cevil.com", decode_percent_once), None);
+assert_eq!(safe_relative_redirect("/%+a", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 ```
 
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي رمز `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`).
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` الذي يتسلل عبر فحص الطبقة الأولى فقط، وإذا بقي `%` بعد الجولة الرابعة يُرفض المسار تلقائيًا (`Fail-Closed`).
 
-بهذا يتطابق منطق الملحق مع الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs) في حزمة الأمثلة، ويؤكد اختبار `decode_percent_once` رفض الترميز المزدوج والمسارات مفرطة الترميز عمليًا.
+كما أن اشتراط `is_ascii_hexdigit()` على البايتين قبل `u8::from_str_radix` يغلق قبول `+` في `/%+a` و`/%+9` (كما في الدرسين 6.5 و6.5ب)، ليطابق الحارس المرجعي [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة
 
@@ -654,11 +659,7 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
 }
 ```
 
-يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي.
-
-كما يضمن تأطير الطول عدم تصادم حدود `nonce` مع جسم الطلب، ويمنع تسريب التوقيت عبر `subtle::ConstantTimeEq`.
-
-بذلك تكتمل سلسلة الدفاع عن خطافات الويب من النموذج التوضيحي إلى الحزمة الإنتاجية.
+يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي، بينما يمنع تأطير الطول تصادم حدود `nonce` مع جسم الطلب وتمنع `subtle::ConstantTimeEq` تسريب التوقيت.
 
 ### 3. ماسح `GraphQL` الإنتاجي (`check_graphql_budget`) وبنية `graphql-guard-primitives`
 
@@ -667,7 +668,6 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::protocol::{GraphQlGuardPolicy, check_graphql_budget};
-
 #[test]
 fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
     let policy = GraphQlGuardPolicy::production()

@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use secret_primitives::CtDigest32;
 use zeroize::ZeroizeOnDrop;
 
-use crate::clock::Clock;
+use crate::clock::{Clock, MonotonicWatermark};
 use crate::entry::TtlEntryRef;
 use crate::keyed::blinder::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
 use crate::store::{BoundedTtlStore, OverflowPolicy};
@@ -40,6 +40,7 @@ pub(super) struct CompletedEntry<V> {
 pub(super) struct IdempotencyTables<D: KeyDomain, V> {
     pub(super) inflight: BoundedTtlStore<BlindedKey<D>, InFlightEntry>,
     pub(super) completed: BoundedTtlStore<BlindedKey<D>, CompletedEntry<V>>,
+    pub(super) watermark: MonotonicWatermark,
 }
 
 /// مخزن تكافؤ (`Idempotency-Key`) محدود السعة ومعزول بالنطاق `D`، يفصل جدول الطلبات الجارية
@@ -88,6 +89,7 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             tables: Mutex::new(IdempotencyTables {
                 inflight,
                 completed,
+                watermark: MonotonicWatermark::new(),
             }),
         }
     }
@@ -123,16 +125,20 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.completed.prune_expired(now_unix);
+        let effective_now = guard.watermark.observe(now_unix);
+        guard.completed.prune_expired(effective_now);
 
-        if let Some(existing) = guard.completed.get_live(&blinded_key, now_unix) {
+        if let Some(existing) = guard.completed.get_live(&blinded_key, effective_now) {
             if existing.request_fingerprint == request_fingerprint {
                 return Ok(IdempotencyDecision::Replay(existing.response.clone()));
             }
             return Err(IdempotencyError::PayloadMismatch);
         }
 
-        match guard.inflight.entry_live_ref(&blinded_key, now_unix) {
+        let expires_at = guard
+            .watermark
+            .expires_at_unix(self.config.inflight_ttl_secs());
+        match guard.inflight.entry_live_ref(&blinded_key, effective_now) {
             TtlEntryRef::Occupied(occ) => {
                 if occ.get().request_fingerprint == request_fingerprint {
                     Err(IdempotencyError::InFlightConflict)
@@ -141,7 +147,6 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
                 }
             }
             TtlEntryRef::Vacant(vac) => {
-                let expires_at = now_unix.saturating_add(self.config.inflight_ttl_secs());
                 let generation = vac
                     .insert(
                         InFlightEntry {
@@ -179,11 +184,12 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     /// يكمل حجزًا عند الطابع الزمني `now_unix` (مغلّف مريح حول [`IdempotencyLease::complete_at`]).
     pub fn complete_at(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        mut lease: IdempotencyLease<'_, D, V>,
         response: V,
         now_unix: u64,
     ) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
+            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.complete_at(response, now_unix)
@@ -192,19 +198,21 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     /// يكمل حجزًا باستخدام الساعة الجدارية `clock` (مغلّف مريح حول [`IdempotencyLease::complete`]).
     pub fn complete(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        mut lease: IdempotencyLease<'_, D, V>,
         response: V,
         clock: &dyn Clock,
     ) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
+            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.complete(response, clock)
     }
 
     /// يُلغي حجزًا صراحةً (مغلّف مريح حول [`IdempotencyLease::abort`]).
-    pub fn abort(&self, lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
+    pub fn abort(&self, mut lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
+            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.abort()

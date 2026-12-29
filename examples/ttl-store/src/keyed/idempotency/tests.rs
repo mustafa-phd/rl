@@ -186,3 +186,101 @@ fn payload_digest_mismatch_rejected_for_both_inflight_and_completed() {
         Err(IdempotencyError::PayloadMismatch)
     );
 }
+
+#[test]
+fn clock_rollback_does_not_revive_expired_inflight_or_completed_entries() {
+    let store = IdempotencyStore::<TestIdemDomain, u32>::try_new(
+        IdempotencyConfig::try_new(4, 10).unwrap(),
+    )
+    .unwrap();
+
+    // Reserve inflight lease at t=1000 (expires at 1010).
+    let IdempotencyDecision::Proceed(expired_lease) =
+        store.reserve_at("k-inflight", digest(0x51), 1_000).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+
+    // Advance watermark past expiry via another call at t=1015.
+    let IdempotencyDecision::Proceed(other) =
+        store.reserve_at("k-advance", digest(0x52), 1_015).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    other.abort().unwrap();
+
+    // Rolling wall clock backward to t=1005 must NOT revive the expired inflight lease.
+    assert_eq!(
+        expired_lease.complete_at(123, 1_005),
+        Err(IdempotencyError::StaleLease)
+    );
+    let IdempotencyDecision::Proceed(fresh_lease) =
+        store.reserve_at("k-inflight", digest(0x51), 1_005).unwrap()
+    else {
+        panic!("expected Proceed after monotonic expiry");
+    };
+    fresh_lease.complete_at(456, 1_005).unwrap();
+
+    // Advance watermark past completed expiry (1015 + 10 = 1025) to t=1030.
+    let IdempotencyDecision::Proceed(adv2) = store
+        .reserve_at("k-advance-2", digest(0x53), 1_030)
+        .unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    adv2.abort().unwrap();
+
+    // Rolling wall clock backward to t=1020 must NOT replay the expired completed entry.
+    let decision = store.reserve_at("k-inflight", digest(0x51), 1_020).unwrap();
+    assert!(matches!(decision, IdempotencyDecision::Proceed(_)));
+}
+
+#[test]
+fn cross_store_complete_and_abort_preserve_original_live_lease() {
+    let cfg = IdempotencyConfig::try_new(4, 60).unwrap();
+    let store_a = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
+    let store_b = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
+
+    let IdempotencyDecision::Proceed(lease_1) =
+        store_a.reserve_at("k1", digest(0x61), 1_000).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    assert_eq!(
+        store_b.complete_at(lease_1, 10, 1_001),
+        Err(IdempotencyError::StaleLease)
+    );
+    assert_eq!(store_a.inflight_len(), 1);
+    assert_eq!(
+        store_a.reserve_at("k1", digest(0x61), 1_002),
+        Err(IdempotencyError::InFlightConflict)
+    );
+
+    let IdempotencyDecision::Proceed(lease_2) =
+        store_a.reserve_at("k2", digest(0x62), 1_003).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    let clock = FixedClock::new(1_004);
+    assert_eq!(
+        store_b.complete(lease_2, 20, &clock),
+        Err(IdempotencyError::StaleLease)
+    );
+    assert_eq!(store_a.inflight_len(), 2);
+    assert_eq!(
+        store_a.reserve_at("k2", digest(0x62), 1_005),
+        Err(IdempotencyError::InFlightConflict)
+    );
+
+    let IdempotencyDecision::Proceed(lease_3) =
+        store_a.reserve_at("k3", digest(0x63), 1_006).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    assert_eq!(store_b.abort(lease_3), Err(IdempotencyError::StaleLease));
+    assert_eq!(store_a.inflight_len(), 3);
+    assert_eq!(
+        store_a.reserve_at("k3", digest(0x63), 1_007),
+        Err(IdempotencyError::InFlightConflict)
+    );
+}

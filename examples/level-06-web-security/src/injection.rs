@@ -209,9 +209,9 @@ pub const MAX_IMAGE_PIXELS: u64 = media_primitives::DEFAULT_MAX_IMAGE_PIXELS;
 
 fn map_media_error(err: MediaValidationError) -> InjectionError {
     match err {
-        MediaValidationError::EmptyPayload | MediaValidationError::PayloadTooLarge { .. } => {
-            InjectionError::InvalidUploadSize
-        }
+        MediaValidationError::EmptyPayload
+        | MediaValidationError::PayloadTooLarge { .. }
+        | MediaValidationError::InvalidLimits => InjectionError::InvalidUploadSize,
         MediaValidationError::UnsupportedFormat
         | MediaValidationError::DisallowedFormat { .. }
         | MediaValidationError::MalformedPng
@@ -244,9 +244,10 @@ pub fn validate_image_upload_with_limits(
     max_bytes: usize,
     max_pixels: u64,
 ) -> Result<ImageFormat, InjectionError> {
-    let limits = MediaLimits::new(max_bytes)
-        .with_max_dimension(MAX_IMAGE_DIMENSION)
-        .with_max_pixels(max_pixels.min(MAX_IMAGE_PIXELS));
+    let limits = MediaLimits::try_new(max_bytes)
+        .and_then(|l| l.try_with_max_dimension(MAX_IMAGE_DIMENSION))
+        .and_then(|l| l.try_with_max_pixels(max_pixels.min(MAX_IMAGE_PIXELS)))
+        .map_err(map_media_error)?;
     let (format, _) =
         media_primitives::validate_payload(bytes, &[MediaFormat::Png, MediaFormat::Jpeg], limits)
             .map_err(map_media_error)?;

@@ -51,6 +51,17 @@ async fn lesson_6_2b_delete_deployment_safe_verifies_principal_and_enforces_bfla
     let forged_resp = app.clone().oneshot(forged_req).await.unwrap();
     assert_eq!(forged_resp.status(), StatusCode::UNAUTHORIZED);
 
+    // Validly signed token with zero user_id must be rejected with 401 Unauthorized.
+    let zero_uid_tok = sign_ops_token(&signing_key, 0, "release-admin");
+    let zero_uid_req = Request::builder()
+        .method("DELETE")
+        .uri("/api/admin/deployments/42")
+        .header(header::AUTHORIZATION, format!("Bearer {zero_uid_tok}"))
+        .body(Body::empty())
+        .unwrap();
+    let zero_uid_resp = app.clone().oneshot(zero_uid_req).await.unwrap();
+    assert_eq!(zero_uid_resp.status(), StatusCode::UNAUTHORIZED);
+
     // Validly signed analyst token must be denied with 403 Forbidden (BFLA closed).
     let analyst_tok = sign_ops_token(&signing_key, 11, "analyst");
     let analyst_req = Request::builder()

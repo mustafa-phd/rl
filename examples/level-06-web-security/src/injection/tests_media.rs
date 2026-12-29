@@ -415,8 +415,8 @@ fn jpeg_upload_and_exif_helpers_reject_sos_less_streams_and_enforce_byte_limits(
     valid_with_exif.extend_from_slice(&MINIMAL_SOS);
     valid_with_exif.extend_from_slice(&[0xFF, 0xD9]);
 
-    let exact_limits = MediaLimits::new(valid_with_exif.len());
-    let tight_limits = MediaLimits::new(valid_with_exif.len() - 1);
+    let exact_limits = MediaLimits::try_new(valid_with_exif.len()).unwrap();
+    let tight_limits = MediaLimits::try_new(valid_with_exif.len() - 1).unwrap();
     assert!(has_jpeg_exif_metadata_with_limits(&valid_with_exif, exact_limits).unwrap());
     assert!(strip_jpeg_exif_metadata_with_limits(&valid_with_exif, exact_limits).is_ok());
     assert_eq!(
