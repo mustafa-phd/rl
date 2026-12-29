@@ -1,11 +1,14 @@
-//! حوض خانات بشريحة كومة متصلة واحدة (`SlabStorage` / `SlotPool`) ومقبض فهرس مضغوط (`SlotIndex`)
-//! ومقبض استئجار تلقائي ملموس (`FrameLease`) دون كائنات سمات (`dyn`) ودون `unsafe`.
+//! حوض خانات بشريحة كومة متصلة واحدة (`SlabStorage` / `SlotPool`) ومقبض فهرس خطّي حصري (`SlotIndex`)
+//! ومقبض استئجار تلقائي ملموس (`FrameLease`) دون كائنات سمات (`dyn`) وبنسخ حمولة وحيد.
 //!
-//! يخصص [`SlabStorage`] شريحة متصلة واحدة `Box<[Mutex<FrameSlot>]>` عند بدء التشغيل
-//! بحمولة مضمّنة `[u8; MAX_PAYLOAD_LEN]` داخل كل خانة بدل التغليف المزدوج (`2 * N` تخصيصات)،
-//! بينما يحمل [`RingQueue`](crate::queue::RingQueue) فهارس [`SlotIndex`] بحجم 4 بايتات فقط
-//! وتنسخ المهام المنتِجة حمولاتها خارج قفل قائمة الخانات الحرة وقفل الطابور الحلقي.
+//! يخصص [`SlabStorage`] شريحة متصلة واحدة `Box<[UnsafeCell<FrameSlot>]>` عند بدء التشغيل
+//! بحمولة مضمّنة `[u8; MAX_PAYLOAD_LEN]` داخل كل خانة بدل التغليف المزدوج (`2 * N` تخصيصات)
+//! وبدل تغليف كل خانة بـ `Mutex`، بينما يحمل [`RingQueue`](crate::queue::RingQueue) فهارس
+//! [`SlotIndex`] خطّية (4 بايتات، ليست `Copy` ولا `Clone`) وتنسخ المهام المنتِجة حمولاتها مرةً
+//! واحدةً خارج قفل قائمة الخانات الحرة وقفل الطابور الحلقي، ثم يستعير [`FrameLease`] الخانة
+//! مباشرةً للقراءة فقط دون نسخة ثانية ودون `worker_scratch` أو تخصيص كومة احتياطي.
 
+use std::cell::UnsafeCell;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -43,21 +46,12 @@ impl FrameSlot {
         self.payload[..copy_len].copy_from_slice(&src[..copy_len]);
     }
 
-    /// نسخ الحقول النشطة (`len` بايتًا فقط) إلى خانة وجهة معاد استخدامها.
-    fn copy_into(&self, dst: &mut Self) {
-        let copy_len = self.len.min(dst.payload.len());
-        dst.kind = self.kind;
-        dst.seq = self.seq;
-        dst.len = copy_len;
-        dst.payload[..copy_len].copy_from_slice(&self.payload[..copy_len]);
-    }
-
     fn payload(&self) -> &[u8] {
         &self.payload[..self.len]
     }
 }
 
-/// فهرس خانة مضغوط (4 بايتات) يُنقل بالملكية الحصرية (ليس `Copy` ولا `Clone`)
+/// فهرس خانة مضغوط (4 بايتات) يُنقل بالملكية الخطّية الحصرية (ليس `Copy` ولا `Clone`)
 /// لعنونة خانة محددة داخل [`SlabStorage`] ونقلها عبر `RingQueue` وقائمة الخانات الحرة.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SlotIndex(u32);
@@ -72,18 +66,33 @@ impl SlotIndex {
     }
 }
 
-/// مخزن شريحة متصلة واحدة (`Box<[Mutex<FrameSlot>]>`) يخصص جميع الخانات `N + 1`
-/// في تخصيص كومة متصل واحد عند بدء التشغيل بدل `2 * (N + 1)` تخصيصات متفرقة.
+/// مخزن شريحة متصلة واحدة (`Box<[UnsafeCell<FrameSlot>]>`) يخصص جميع الخانات `N + 1`
+/// في تخصيص كومة متصل واحد عند بدء التشغيل بدل `2 * (N + 1)` تخصيصات متفرقة،
+/// ويعتمد على الملكية الخطّية الحصرية لـ [`SlotIndex`] لإلغاء أقفال الخانات الفردية
+/// والنسخة الثانية للحمولة.
 pub(crate) struct SlabStorage {
-    slots: Box<[Mutex<FrameSlot>]>,
+    slots: Box<[UnsafeCell<FrameSlot>]>,
 }
+
+// SAFETY: `FrameSlot` is `Send + Sync` (pure POD fields: `FrameKind`, `u32`, `usize`, `[u8; 1024]`).
+// `SlabStorage` never yields `&mut FrameSlot` or `&FrameSlot` without borrowing a unique linear
+// `SlotIndex` token (`!Copy`, `!Clone`) minted once per slot index in `SlotPool::new`. Every
+// cross-thread handoff of a `SlotIndex` passes through `free_slots: Mutex<Vec<SlotIndex>>` or
+// `queue: Mutex<RingQueue<SlotIndex, N>>`, establishing release-acquire happens-before ordering
+// between producer writes (`with_slot_mut`), worker reads (`slot_ref`), and subsequent reuse.
+#[allow(unsafe_code)]
+unsafe impl Sync for SlabStorage {}
 
 impl SlabStorage {
     /// تخصيص شريحة متصلة واحدة تتسع لـ `slot_count` خانة.
     pub(crate) fn new(slot_count: usize) -> Self {
+        assert!(
+            slot_count <= u32::MAX as usize,
+            "SlabStorage slot_count exceeds u32::MAX"
+        );
         let mut slots = Vec::with_capacity(slot_count);
         for _ in 0..slot_count {
-            slots.push(Mutex::new(FrameSlot::empty()));
+            slots.push(UnsafeCell::new(FrameSlot::empty()));
         }
         Self {
             slots: slots.into_boxed_slice(),
@@ -91,22 +100,26 @@ impl SlabStorage {
     }
 
     /// تنفيذ كتابة حصرية على الخانة المعنونة بـ `slot` دون حيازة أي قفل عام للقائمة أو الطابور.
+    #[allow(unsafe_code)]
     fn with_slot_mut<F>(&self, slot: &mut SlotIndex, fill: F)
     where
         F: FnOnce(&mut FrameSlot),
     {
         if let Some(cell) = self.slots.get(slot.as_usize()) {
-            let mut guard = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            fill(&mut guard);
+            // SAFETY: `SlotIndex` is linear (`!Copy`, `!Clone`) and minted once per index `< slots.len()`;
+            // holding `&mut SlotIndex` acquired via `free_slots` Mutex guarantees exclusive, synchronized access.
+            let slot_mut = unsafe { &mut *cell.get() };
+            fill(slot_mut);
         }
     }
 
-    /// قراءة الخانة المعنونة بـ `slot` ونسخ حمولتها النشطة إلى مخزن العامل المعاد استخدامه.
-    fn copy_slot_into(&self, slot: &SlotIndex, dst: &mut FrameSlot) {
-        if let Some(cell) = self.slots.get(slot.as_usize()) {
-            let guard = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.copy_into(dst);
-        }
+    /// استعارة الخانة المعنونة بـ `slot` للقراءة فقط مباشرةً من الشريحة المتصلة بصفر نسخ.
+    #[allow(unsafe_code)]
+    fn slot_ref(&self, slot: &SlotIndex) -> Option<&FrameSlot> {
+        let cell = self.slots.get(slot.as_usize())?;
+        // SAFETY: `FrameLease` owns the unique linear `SlotIndex` transferred through `RingQueue` Mutex
+        // (release-acquire), so no writer can touch this in-bounds slot concurrently while `&FrameSlot` lives.
+        Some(unsafe { &*cell.get() })
     }
 
     #[cfg(test)]
@@ -116,12 +129,11 @@ impl SlabStorage {
 }
 
 /// حوض الخانات الملموس (غير مقيّد بـ `const N`) الذي يملك الشريحة المتصلة وقائمة الفهارس الحرة
-/// ومخزن العامل المعاد استخدامه وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
-/// دون أي `Arc<dyn SlotReleaser>` أو إرسال ديناميكي.
+/// وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
+/// دون أي `Arc<dyn SlotReleaser>` ودون `worker_scratch` أو نسخ ثانٍ للحمولة.
 pub(crate) struct SlotPool {
     slab: SlabStorage,
     free_slots: Mutex<Vec<SlotIndex>>,
-    worker_scratch: Mutex<Option<Box<FrameSlot>>>,
     space_available: Notify,
 }
 
@@ -136,7 +148,6 @@ impl SlotPool {
         Arc::new(Self {
             slab,
             free_slots: Mutex::new(free_slots),
-            worker_scratch: Mutex::new(Some(Box::new(FrameSlot::empty()))),
             space_available: Notify::new(),
         })
     }
@@ -147,23 +158,22 @@ impl SlotPool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_worker_scratch(&self) -> MutexGuard<'_, Option<Box<FrameSlot>>> {
-        self.worker_scratch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// سحب فهرس خانة حر تحت قفل قصير لقائمة الفهارس الحرة فقط.
     pub(crate) fn try_acquire(&self) -> Option<SlotIndex> {
         self.lock_free_slots().pop()
     }
 
-    /// نسخ الحمولة داخل الشريحة المتصلة خارج قفل قائمة الفهارس وقفل الطابور الحلقي.
+    /// نسخ الحمولة داخل الشريحة المتصلة مرةً واحدةً خارج قفل قائمة الفهارس وقفل الطابور الحلقي.
     pub(crate) fn write_slot<F>(&self, slot: &mut SlotIndex, fill: F)
     where
         F: FnOnce(&mut FrameSlot),
     {
         self.slab.with_slot_mut(slot, fill);
+    }
+
+    /// قراءة الخانة المملوكة لمقبض استئجار مباشر من الشريحة المتصلة بصفر نسخ وبلا قفل.
+    fn read_slot(&self, slot: &SlotIndex) -> Option<&FrameSlot> {
+        self.slab.slot_ref(slot)
     }
 
     /// إعادة فهرس الخانة إلى قائمة الفهارس الحرة وإيقاظ منتِج واحد ينتظر توفر سعة.
@@ -175,24 +185,11 @@ impl SlotPool {
         self.space_available.notify_one();
     }
 
-    /// بناء مقبض استئجار ملموس (`FrameLease`) للعامل مع إعادة استخدام مخزن القراءة صفري التخصيص.
+    /// بناء مقبض استئجار ملموس (`FrameLease`) للعامل بصفر نسخ وبصفر أقفال وبصفر تخصيصات كومة.
     pub(crate) fn materialize_lease(self: &Arc<Self>, slot: SlotIndex) -> FrameLease {
-        let mut backing = self
-            .lock_worker_scratch()
-            .take()
-            .unwrap_or_else(|| Box::new(FrameSlot::empty()));
-        self.slab.copy_slot_into(&slot, &mut backing);
         FrameLease {
             slot: Some(slot),
-            backing: Some(backing),
             pool: Arc::clone(self),
-        }
-    }
-
-    fn return_worker_scratch(&self, backing: Box<FrameSlot>) {
-        let mut scratch = self.lock_worker_scratch();
-        if scratch.is_none() {
-            *scratch = Some(backing);
         }
     }
 
@@ -226,36 +223,40 @@ impl SlotPool {
     }
 }
 
-/// مقبض استئجار تلقائي (RAII) ملموس لخانة إطار مخصَّصة مسبقًا (`<= 32` بايتًا) دون `dyn`.
+/// مقبض استئجار تلقائي (RAII) ملموس لخانة إطار مخصَّصة مسبقًا (`<= 24` بايتًا) دون `dyn` ودون نسخة ثانية.
 ///
-/// يتيح للمعالج قراءة الإطار دون تخصيصات كومة في الحالة المستقرة (`AllocDelta::ZERO`)،
-/// ويعيد `SlotIndex` تلقائيًا إلى [`SlotPool`] عند إسقاطه (`Drop`) فور انتهاء `handler(frame).await`
-/// أو حتى عند حدوث `panic!`.
+/// يستعير الحمولة مباشرةً من الشريحة المتصلة [`SlabStorage`] بصفر نسخ وبصفر تخصيصات كومة
+/// حتى عند تزامن جميع المقابض (`N + 1`) معًا، ويعيد `SlotIndex` تلقائيًا إلى [`SlotPool`]
+/// عند إسقاطه (`Drop`) فور انتهاء `handler(frame).await` أو حتى عند حدوث `panic!`.
 pub struct FrameLease {
     slot: Option<SlotIndex>,
-    backing: Option<Box<FrameSlot>>,
     pool: Arc<SlotPool>,
 }
 
 const _: () = assert!(std::mem::size_of::<SlotIndex>() == 4);
+const _: () = assert!(std::mem::size_of::<FrameLease>() <= 24);
 const _: () = assert!(std::mem::size_of::<FrameLease>() <= 32);
 
 impl FrameLease {
+    fn slot_ref(&self) -> Option<&FrameSlot> {
+        let slot = self.slot.as_ref()?;
+        self.pool.read_slot(slot)
+    }
+
     /// نوع الإطار.
     pub fn kind(&self) -> FrameKind {
-        self.backing
-            .as_ref()
+        self.slot_ref()
             .map_or(FrameKind::Heartbeat, |slot| slot.kind)
     }
 
     /// رقم تسلسل الإطار.
     pub fn seq(&self) -> u32 {
-        self.backing.as_ref().map_or(0, |slot| slot.seq)
+        self.slot_ref().map_or(0, |slot| slot.seq)
     }
 
-    /// استعارة شريحة الحمولة للقراءة فقط (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
+    /// استعارة شريحة الحمولة للقراءة فقط مباشرةً من الشريحة المتصلة (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
     pub fn payload(&self) -> &[u8] {
-        self.backing.as_ref().map_or(&[], |slot| slot.payload())
+        self.slot_ref().map_or(&[], FrameSlot::payload)
     }
 
     /// استعارة عرض صفري النسخ (`Zero-Copy`) لهذا الإطار المستأجر.
@@ -281,11 +282,106 @@ impl fmt::Debug for FrameLease {
 
 impl Drop for FrameLease {
     fn drop(&mut self) {
-        if let Some(backing) = self.backing.take() {
-            self.pool.return_worker_scratch(backing);
-        }
         if let Some(slot) = self.slot.take() {
             self.pool.release(slot);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::RingQueue;
+    use std::thread;
+
+    /// Pure-std concurrency test runnable under `cargo +nightly miri test --lib slot_pool`:
+    /// verifies concurrent producer writes, worker multi-lease overlap, and `Drop` reuse
+    /// across threads with zero UB or data races.
+    #[test]
+    fn slab_storage_concurrent_multi_lease_overlap_is_sound() {
+        const CAP: usize = 3;
+        const ROUNDS: u32 = 12;
+
+        let pool = SlotPool::new(CAP + 1);
+        let queue = Mutex::new(RingQueue::<SlotIndex, CAP>::new());
+
+        thread::scope(|s| {
+            let prod_pool = Arc::clone(&pool);
+            let queue_ref = &queue;
+            let producer = s.spawn(move || {
+                for seq in 0..ROUNDS {
+                    let mut slot = loop {
+                        if let Some(slot) = prod_pool.try_acquire() {
+                            break slot;
+                        }
+                        thread::yield_now();
+                    };
+
+                    let fill_byte = (seq as u8).wrapping_mul(17).wrapping_add(3);
+                    let payload = [fill_byte; 64];
+                    let frame_ref =
+                        FrameRef::new(FrameKind::Telemetry, seq, &payload).expect("valid FrameRef");
+                    prod_pool.write_slot(&mut slot, |dst| dst.write_from(frame_ref));
+
+                    let mut pending = Some(slot);
+                    loop {
+                        let mut q = queue_ref
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let candidate = pending.take().expect("pending slot");
+                        match q.try_push(candidate) {
+                            Ok(()) => break,
+                            Err(returned) => {
+                                pending = Some(returned);
+                            }
+                        }
+                        drop(q);
+                        thread::yield_now();
+                    }
+                }
+            });
+
+            let worker_pool = Arc::clone(&pool);
+            let worker = s.spawn(move || {
+                let mut seen = 0u32;
+                let mut active: Vec<FrameLease> = Vec::with_capacity(CAP);
+                while seen < ROUNDS {
+                    let popped = {
+                        let mut q = queue_ref
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        q.try_pop()
+                    };
+                    if let Some(slot) = popped {
+                        let lease = worker_pool.materialize_lease(slot);
+                        assert_eq!(lease.kind(), FrameKind::Telemetry);
+                        assert_eq!(lease.seq(), seen);
+                        let expected_byte = (seen as u8).wrapping_mul(17).wrapping_add(3);
+                        assert_eq!(lease.payload(), &[expected_byte; 64]);
+                        active.push(lease);
+                        seen += 1;
+
+                        // Keep two leases alive simultaneously before releasing the oldest,
+                        // proving overlapping reads on distinct slots + concurrent producer reuse.
+                        if active.len() >= 2 {
+                            for live in &active {
+                                let b = (live.seq() as u8).wrapping_mul(17).wrapping_add(3);
+                                assert_eq!(live.payload(), &[b; 64]);
+                            }
+                            let _released = active.remove(0);
+                        }
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+                drop(active);
+            });
+
+            producer.join().expect("producer thread panicked");
+            worker.join().expect("worker thread panicked");
+        });
+
+        assert_eq!(pool.slab_len(), CAP + 1);
+        assert_eq!(pool.free_slots_len(), CAP + 1);
     }
 }

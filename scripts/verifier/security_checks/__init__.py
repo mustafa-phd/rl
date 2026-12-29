@@ -161,6 +161,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.primitive_facade_guard': ('verify_primitive_facade_guard',),
     '.primitives_boilerplate_guard': ('verify_primitives_boilerplate_guard',),
     '.level06_crate_hygiene': ('verify_level06_crate_hygiene',),
+    '.level12_backpressure_guard': ('verify_level12_backpressure_guard',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(

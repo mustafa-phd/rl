@@ -128,8 +128,6 @@ impl<const N: usize> Drop for EnqueueSlotGuard<'_, N> {
         }
         if let Some(slot) = self.slot.take() {
             self.shared.pool.release(slot);
-        } else {
-            self.shared.pool.notify_space_available();
         }
     }
 }
@@ -356,7 +354,9 @@ impl<const N: usize> ServiceHandle<N> {
 
             match resolved_deadline {
                 Some(target) => {
-                    if tokio::time::timeout_at(target, notified).await.is_err() {
+                    if Instant::now() >= target
+                        || tokio::time::timeout_at(target, notified).await.is_err()
+                    {
                         self.shared.check_open()?;
                         self.shared
                             .counters
@@ -500,3 +500,7 @@ impl<const N: usize> Drop for CapstoneService<N> {
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "service_backpressure_tests.rs"]
+mod backpressure_tests;
