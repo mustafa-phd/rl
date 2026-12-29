@@ -185,6 +185,7 @@ fn l125_extracted_capstone_snippets_verify_parser_stack_lock_and_shutdown() {
         slab: vec![std::sync::Mutex::new(0)].into_boxed_slice(),
         queue: std::sync::Mutex::new(Vec::new()),
         capacity: 1,
+        reserved: std::sync::atomic::AtomicUsize::new(0),
     };
     assert_eq!(try_enqueue(&pool, 9), Ok(()));
     assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::QueueFull));
@@ -195,4 +196,109 @@ fn l125_extracted_capstone_snippets_verify_parser_stack_lock_and_shutdown() {
     assert_eq!(next_step(Phase::Running, 3, true), Phase::Draining);
     assert_eq!(next_step(Phase::Draining, 1, true), Phase::Draining);
     assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
+}
+
+#[test]
+fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_panic() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::thread;
+
+    use l125_unified_state::{EnqueueError, SlabPool, try_enqueue};
+
+    // 1. Concurrent Barrier race with capacity = 1 and two free slots.
+    for _ in 0..32 {
+        let pool = Arc::new(SlabPool {
+            free_slots: Mutex::new(vec![0, 1]),
+            slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
+            queue: Mutex::new(Vec::new()),
+            capacity: 1,
+            reserved: AtomicUsize::new(0),
+        });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let p1 = Arc::clone(&pool);
+        let b1 = Arc::clone(&barrier);
+        let t1 = thread::spawn(move || {
+            b1.wait();
+            try_enqueue(&p1, 11)
+        });
+
+        let p2 = Arc::clone(&pool);
+        let b2 = Arc::clone(&barrier);
+        let t2 = thread::spawn(move || {
+            b2.wait();
+            try_enqueue(&p2, 22)
+        });
+
+        let r1 = t1.join().expect("thread 1 panicked");
+        let r2 = t2.join().expect("thread 2 panicked");
+        let ok_count = usize::from(r1 == Ok(())) + usize::from(r2 == Ok(()));
+        let full_count = usize::from(r1 == Err(EnqueueError::QueueFull))
+            + usize::from(r2 == Err(EnqueueError::QueueFull));
+        assert_eq!(ok_count, 1);
+        assert_eq!(full_count, 1);
+        assert_eq!(pool.queue.lock().unwrap().len(), 1);
+        assert_eq!(pool.reserved.load(Ordering::Acquire), 1);
+    }
+
+    // 2. Deterministic interleaving: hold slab[1] lock so thread 1 stalls mid-write
+    // while queue.len() == 0; thread 2 must still observe QueueFull.
+    let pool = Arc::new(SlabPool {
+        free_slots: Mutex::new(vec![0, 1]),
+        slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
+        queue: Mutex::new(Vec::new()),
+        capacity: 1,
+        reserved: AtomicUsize::new(0),
+    });
+    let held_slab = pool.slab[1].lock().unwrap();
+    let start_barrier = Arc::new(Barrier::new(2));
+
+    let p1 = Arc::clone(&pool);
+    let b1 = Arc::clone(&start_barrier);
+    let t1 = thread::spawn(move || {
+        b1.wait();
+        try_enqueue(&p1, 42)
+    });
+    start_barrier.wait();
+
+    // Wait until thread 1 has reserved capacity and popped slot 1 (blocking on slab[1]).
+    while pool.free_slots.lock().unwrap().len() == 2 {
+        thread::yield_now();
+    }
+    assert_eq!(pool.queue.lock().unwrap().len(), 0);
+    assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::QueueFull));
+    drop(held_slab);
+    assert_eq!(t1.join().expect("thread 1 panicked"), Ok(()));
+    assert_eq!(pool.queue.lock().unwrap().as_slice(), &[1]);
+    assert_eq!(*pool.slab[1].lock().unwrap(), 42);
+
+    // 3. NoFreeSlot releases reserved capacity so a subsequent enqueue succeeds.
+    let empty_free = SlabPool {
+        free_slots: Mutex::new(Vec::new()),
+        slab: vec![Mutex::new(0)].into_boxed_slice(),
+        queue: Mutex::new(Vec::new()),
+        capacity: 1,
+        reserved: AtomicUsize::new(0),
+    };
+    assert_eq!(try_enqueue(&empty_free, 7), Err(EnqueueError::NoFreeSlot));
+    assert_eq!(empty_free.reserved.load(Ordering::Acquire), 0);
+    empty_free.free_slots.lock().unwrap().push(0);
+    assert_eq!(try_enqueue(&empty_free, 7), Ok(()));
+    assert_eq!(empty_free.queue.lock().unwrap().as_slice(), &[0]);
+
+    // 4. Panic during slab write rolls back both reserved capacity and slot_idx.
+    let oob_pool = SlabPool {
+        free_slots: Mutex::new(vec![99]),
+        slab: vec![Mutex::new(0)].into_boxed_slice(),
+        queue: Mutex::new(Vec::new()),
+        capacity: 1,
+        reserved: AtomicUsize::new(0),
+    };
+    let panicked = catch_unwind(AssertUnwindSafe(|| try_enqueue(&oob_pool, 5))).is_err();
+    assert!(panicked);
+    assert_eq!(oob_pool.reserved.load(Ordering::Acquire), 0);
+    assert_eq!(oob_pool.free_slots.lock().unwrap().as_slice(), &[99]);
+    assert!(oob_pool.queue.lock().unwrap().is_empty());
 }

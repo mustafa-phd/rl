@@ -209,6 +209,10 @@ fn proof_and_capstone_specs() -> Vec<SnippetSpec<'static>> {
                 "pub(crate) queue: std::sync::Mutex<Vec<u32>>,",
             ),
             ("capacity: usize,", "pub(crate) capacity: usize,"),
+            (
+                "reserved: std::sync::atomic::AtomicUsize,",
+                "pub(crate) reserved: std::sync::atomic::AtomicUsize,",
+            ),
             ("fn try_enqueue(", "pub(crate) fn try_enqueue("),
         ])
         .with_module_and_run_from("let pool = SlabPool"),

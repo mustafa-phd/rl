@@ -187,7 +187,7 @@ println!("bounded stack backpressure verified");
 | **تزامن عدة `FrameLease`** | تخصيص كومة احتياطي من المقبض الثاني | `AllocDelta::ZERO` حتى تزامن جميع الخانات `N + 1` |
 | **الضغط العكسي بلا إيقاظ ذاتي** | إيقاظ عند `slot = None` يسبّب دورانًا لانهائيًا | إيقاظ عبر `release(slot)` فقط + فحص `Instant::now() >= target` |
 
-يوضّح المثال التالي الإدراج المنفصل على ثلاث مراحل (فحص السعة، ثم تحرير قفلَي القائمة والطابور قبل الكتابة في الشريحة، ثم نشر الفهرس بلا احتجاز عبر `.await`):
+لو فحصنا `queue.len() >= capacity` ثم حرّرنا القفل قبل الكتابة، لوقع سباق فجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`) وتجاوز منتِجان متزامنان السعة. لذلك يحجز `try_enqueue` السعة ذرّيًا عبر `reserved.try_update` قبل سحب خانة من `free_slots`، ثم يحرّر الأقفال أثناء الكتابة في الشريحة تحت حارس `Drop` يعيد الحجز والفهرس عند `NoFreeSlot` أو `panic!`:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,44 +195,57 @@ enum EnqueueError {
     QueueFull,
     NoFreeSlot,
 }
-
 struct SlabPool {
     free_slots: std::sync::Mutex<Vec<u32>>,
     slab: Box<[std::sync::Mutex<u8>]>,
     queue: std::sync::Mutex<Vec<u32>>,
     capacity: usize,
+    reserved: std::sync::atomic::AtomicUsize,
 }
-
 fn try_enqueue(pool: &SlabPool, byte: u8) -> Result<(), EnqueueError> {
-    let slot_idx = {
-        let queue = pool.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if queue.len() >= pool.capacity {
-            return Err(EnqueueError::QueueFull);
+    use std::sync::atomic::Ordering;
+    struct RollbackGuard<'a> {
+        pool: &'a SlabPool,
+        slot: Option<u32>,
+        reserved: bool,
+    }
+    impl Drop for RollbackGuard<'_> {
+        fn drop(&mut self) {
+            if self.reserved {
+                self.pool.reserved.fetch_sub(1, Ordering::Release);
+            }
+            if let Some(idx) = self.slot.take() {
+                let mut free = self.pool.free_slots.lock().unwrap_or_else(|p| p.into_inner());
+                free.push(idx);
+            }
         }
-        let mut free = pool.free_slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        free.pop().ok_or(EnqueueError::NoFreeSlot)?
-    };
+    }
+    let next = |n: usize| (n < pool.capacity).then_some(n + 1);
+    pool.reserved
+        .try_update(Ordering::AcqRel, Ordering::Acquire, next)
+        .map_err(|_| EnqueueError::QueueFull)?;
+    let mut guard = RollbackGuard { pool, slot: None, reserved: true };
+    let idx = pool.free_slots.lock().unwrap_or_else(|p| p.into_inner()).pop();
+    let idx = idx.ok_or(EnqueueError::NoFreeSlot)?;
+    guard.slot = Some(idx);
     // كتابة الحمولة داخل الشريحة المتصلة خارج قفل القائمة وقفل الطابور
-    let mut cell = pool.slab[slot_idx as usize]
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *cell = byte;
-    drop(cell);
-    pool.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(slot_idx);
+    *pool.slab[idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
+    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(idx);
+    (guard.slot, guard.reserved) = (None, false);
     Ok(())
 }
-
 let pool = SlabPool {
     free_slots: std::sync::Mutex::new(vec![0, 1]),
     slab: vec![std::sync::Mutex::new(0), std::sync::Mutex::new(0)].into_boxed_slice(),
     queue: std::sync::Mutex::new(Vec::new()),
     capacity: 1,
+    reserved: std::sync::atomic::AtomicUsize::new(0),
 };
 assert_eq!(try_enqueue(&pool, 9), Ok(()));
 assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::QueueFull));
 ```
 
-**كيف يكتمل الضمان في `examples/level-12-verification/src/service.rs`؟** يسقط `EnqueueSlotGuard` مع `slot = None` دون أي `notify_space_available()` (لا يوقظ إلا `pool.release(slot)` عند إعادة خانة فعلية)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` قبل `timeout_at`، فتنتهي المهلة في زمن محدود حتى عند احتفاظ المعالجات بعدة مقابض `FrameLease`.
+عند `NoFreeSlot` يعيد `RollbackGuard` إنقاص `reserved` تلقائيًا، وعند `panic!` أثناء الكتابة يعيد كلًا من `reserved` و`slot_idx` بلا تسرّب. وفي `examples/level-12-verification/src/service.rs` يكتمل الضمان بـ `EnqueueSlotGuard` و`reserved_len`: فلا يطلق `slot = None` أي `notify_space_available()` (لا يوقظ إلا `pool.release(slot)`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
 
@@ -579,15 +592,10 @@ fn verify_capstone_invariants() {
 </details>
 
 ---
-
 ## ملحق: التحصين المتقدّم للإنتاج
-
 يجمع هذا الملحق المرجع المعماري الكامل لمشروع التخرج: مخطط النظام، مصفوفة تتبّع المستويات L1–L12، عقود `CapstoneService` (`T: 'static` و `Send`/`Sync` و `Pin` و `Kani`)، قائمة النشر والمراقبة، ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`).
-
 ### 1. مخطط `capstone_system` ومصفوفة تتبّع المستويات (L1–L12)
-
 يتتبّع المخطط التالي رحلة البايتات غير الموثوقة عبر الطبقات الأربع للنظام المرجعي في `examples/level-12-verification`:
-
 ```text
   Untrusted Wire Bytes (&[u8])
                │
@@ -627,14 +635,11 @@ fn verify_capstone_invariants() {
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
 ### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
-
 - **قيود الأعمار (`T: 'a` مقابل `T: 'static`):** `F: 'static` في `spawn` لا يعني أن البيانات تعيش للأبد، بل أنها **لا تحتوي مراجع قصيرة العمر** فتستطيع مهمة `tokio::spawn` امتلاكها وإسقاطها عند الانتهاء.
 - **`Send + Sync` وعقد `FrameLease` الملموس:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل نسخ الحمولة وقبل أي `.await`، ولا يحتفظ أي منتِج بـ `SlotIndex` أثناء الانتظار؛ بينما يمرّر العامل وحده `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn` وبصفر تخصيص إضافي) للمعالج فيُعيد `SlotIndex` إلى `SlotPool` عند `Drop` حتى عند `panic!`:
-
 ```rust
 // [خارجي: توقيع من examples/level-12-verification/src/service.rs (يتطلب tokio)]
 use core::future::Future;
-
 fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
     _config: ServiceConfig,
     mut _handler: F,
@@ -645,11 +650,8 @@ fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
     let _ = &mut _handler;
 }
 ```
-
 يضمن قيد `F: Send + 'static` إمكانية نقل المعالج إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر، بينما يضمن `Fut: Send` سلامة تنقّل المستقبل الناتج بين خيوط المجدول عبر نقاط `.await`.
-
 - **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير الـ `Mutex` لمنع ضياع الإشعار:
-
 ```rust
 // [خارجي: نمط منع Lost Wakeup في examples/level-12-verification/src/service.rs (يتطلب tokio)]
 async fn wait_for_space(space_available: &tokio::sync::Notify) {
@@ -659,7 +661,6 @@ async fn wait_for_space(space_available: &tokio::sync::Notify) {
     notified.await;
 }
 ```
-
 **لماذا نستدعي `enable()` قبل تحرير القفل؟** لأن `tokio::pin!(notified)` يثبّت عنوان المستقبل على المكدس ثم يسجّله `enable()` في قائمة الإشعار قبل تحرير القفل، فيستحيل ضياع الإشعار (`Lost Wakeup`) بين التحقق والانتظار.
 - **حزمة برهان Kani لمحلّل البروتوكول (`decode_frame`):** تثبت عدم وقوع `panic!` لأي شريحة مشوّهة حتى 24 بايتًا (بحدّ `#[kani::unwind(26)]` يغطّي 22 بايتًا كحد أقصى في `fletcher16` زائد هامش الخروج):
 ```rust
