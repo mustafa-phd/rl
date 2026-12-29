@@ -11,7 +11,7 @@ use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_t
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
-use ttl_store::{BoundedTtlStore, MonotonicReplayStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicReplayStore, MonotonicWatermark, OverflowPolicy};
 
 /// الحد الأقصى لقيمة عدد صحيح متغير الطول في `QUIC` (`2^62 - 1` وفق RFC 9000 §16).
 pub use quic_varint_primitives::QUIC_VARINT_MAX;
@@ -126,6 +126,7 @@ pub struct QuicConnection {
     address_validated: bool,
     retry_verifier: DomainHmacVerifier,
     redeemed_retry_tokens: MonotonicReplayStore<CtDigest32>,
+    path_challenge_clock: MonotonicWatermark,
     pending_path_challenge: Option<PendingPathChallenge>,
     streams: BoundedTtlStore<u64, QuicStreamBuffer>,
     seen_zero_rtt_nonces: MonotonicReplayStore<[u8; 16]>,
@@ -195,6 +196,7 @@ impl QuicConnection {
                 retry_secret,
             ),
             redeemed_retry_tokens: MonotonicReplayStore::new(DEFAULT_QUIC_RETRY_TOKENS),
+            path_challenge_clock: MonotonicWatermark::new(),
             pending_path_challenge: None,
             streams: BoundedTtlStore::new(max_streams, OverflowPolicy::RejectOnFull),
             seen_zero_rtt_nonces: MonotonicReplayStore::new(max_zero_rtt_nonces),
@@ -283,10 +285,11 @@ impl QuicConnection {
         challenge_token: [u8; 8],
         now_sec: u64,
     ) -> QuicPathMigration<PathChallenged> {
+        let now = self.path_challenge_clock.observe(now_sec);
         self.pending_path_challenge = Some(PendingPathChallenge {
             candidate_addr: new_peer_addr,
             token: SecretKeyBytes::new(challenge_token),
-            expires_at: now_sec.saturating_add(QUIC_PATH_CHALLENGE_TTL_SECS),
+            expires_at: now.saturating_add(QUIC_PATH_CHALLENGE_TTL_SECS),
         });
         QuicPathMigration {
             candidate_addr: new_peer_addr,
@@ -325,10 +328,15 @@ impl QuicConnection {
         response_token: [u8; 8],
         now_sec: u64,
     ) -> Result<(), TransportError> {
+        let now = self.path_challenge_clock.observe(now_sec);
         let Some(pending) = &self.pending_path_challenge else {
             return Err(TransportError::InvalidPathResponse);
         };
-        if now_sec >= pending.expires_at || pending.candidate_addr != new_peer_addr {
+        if now >= pending.expires_at {
+            self.pending_path_challenge = None;
+            return Err(TransportError::InvalidPathResponse);
+        }
+        if pending.candidate_addr != new_peer_addr {
             return Err(TransportError::InvalidPathResponse);
         }
         let cid_ok = constant_time_eq(&offered_cid, &self.connection_id);

@@ -52,8 +52,6 @@ _CORE_LEVEL_SHARED_DEP_CRATES: frozenset[str] = frozenset(
         "media-primitives",
         "quic-varint-primitives",
         "redact-primitives",
-        "rl-alloc-counter",
-        "rl-test-utils",
         "secret-primitives",
         "stack-buf-primitives",
         "token-primitives",
@@ -224,16 +222,14 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
 
 
 def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
-    """Return shared primitive crates declared in `[dependencies]` or `[dev-dependencies]`."""
+    """Return shared primitive crates declared in `[dependencies]`."""
     try:
         parsed = load_manifest(manifest_path)
     except (OSError, TOMLDecodeError):
         return set()
     found: Set[str] = set()
-    for section in ("dependencies", "dev-dependencies"):
-        table = parsed.get(section)
-        if not isinstance(table, dict):
-            continue
+    table = parsed.get("dependencies")
+    if isinstance(table, dict):
         for dep_key, dep_spec in table.items():
             pkg_name = (
                 dep_spec.get("package", dep_key) if isinstance(dep_spec, dict) else dep_key

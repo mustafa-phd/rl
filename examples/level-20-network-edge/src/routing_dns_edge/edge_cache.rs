@@ -5,13 +5,14 @@ use super::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
 
 /// قرار خادم الحافة `CDN` عند وصول طلب (يُشارك الجسم عبر `Arc<[u8]>` دون نسخ).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheDecision {
     HitFresh(Arc<[u8]>),
     HitStaleWhileRevalidate(Arc<[u8]>),
+    HitStaleWhileRevalidateCoalesced(Arc<[u8]>),
     CoalescedInFlight,
     MissFetchOrigin,
 }
@@ -31,6 +32,7 @@ pub struct EdgeCache {
     objects: BoundedTtlStore<String, CachedObject>,
     in_flight: BoundedTtlStore<String, ()>,
     in_flight_ttl_secs: u64,
+    clock: MonotonicWatermark,
 }
 
 impl Default for EdgeCache {
@@ -53,6 +55,7 @@ impl EdgeCache {
             objects: BoundedTtlStore::new(max_objects, OverflowPolicy::EvictSoonest),
             in_flight: BoundedTtlStore::new(max_in_flight, OverflowPolicy::EvictSoonest),
             in_flight_ttl_secs: in_flight_ttl_secs.max(1),
+            clock: MonotonicWatermark::new(),
         }
     }
 
@@ -143,33 +146,34 @@ impl EdgeCache {
     }
 
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
-        if let Some(obj) = self.objects.get_live(key, now_secs) {
-            let is_fresh = now_secs < obj.fresh_until;
+        let now = self.clock.observe(now_secs);
+        if let Some(obj) = self.objects.get_live(key, now) {
+            let is_fresh = now < obj.fresh_until;
             if is_fresh {
                 return CacheDecision::HitFresh(Arc::clone(&obj.body));
             }
-            if now_secs < obj.swr_until {
+            if now < obj.swr_until {
                 let body = Arc::clone(&obj.body);
-                if self.in_flight.get_live(key, now_secs).is_some() {
-                    return CacheDecision::CoalescedInFlight;
+                if self.in_flight.get_live(key, now).is_some() {
+                    return CacheDecision::HitStaleWhileRevalidateCoalesced(body);
                 }
                 let _ = self.in_flight.insert(
                     key.to_owned(),
                     (),
-                    now_secs.saturating_add(self.in_flight_ttl_secs),
-                    now_secs,
+                    now.saturating_add(self.in_flight_ttl_secs),
+                    now,
                 );
                 return CacheDecision::HitStaleWhileRevalidate(body);
             }
         }
-        if self.in_flight.get_live(key, now_secs).is_some() {
+        if self.in_flight.get_live(key, now).is_some() {
             return CacheDecision::CoalescedInFlight;
         }
         let _ = self.in_flight.insert(
             key.to_owned(),
             (),
-            now_secs.saturating_add(self.in_flight_ttl_secs),
-            now_secs,
+            now.saturating_add(self.in_flight_ttl_secs),
+            now,
         );
         CacheDecision::MissFetchOrigin
     }
@@ -181,12 +185,13 @@ impl EdgeCache {
         directives: CacheDirectives,
         now_secs: u64,
     ) -> bool {
+        let now = self.clock.observe(now_secs);
         self.in_flight.remove(&key);
         let Some(ttl) = directives.effective_edge_ttl() else {
             return false;
         };
-        let fresh_until = now_secs.saturating_add(ttl);
-        let swr_window = if directives.must_revalidate {
+        let fresh_until = now.saturating_add(ttl);
+        let swr_window = if directives.must_revalidate || directives.proxy_revalidate {
             0
         } else {
             directives.stale_while_revalidate
@@ -201,7 +206,7 @@ impl EdgeCache {
                     swr_until,
                 },
                 swr_until,
-                now_secs,
+                now,
             )
             .is_ok()
     }

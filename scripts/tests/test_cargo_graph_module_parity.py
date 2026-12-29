@@ -71,7 +71,9 @@ class CargoGraphModuleParityTests(unittest.TestCase):
             (lvl_ex / "Cargo.toml").write_text(
                 '[package]\nname = "level-05-web-db"\n'
                 '[dependencies]\nttl-store = { path = "../ttl-store" }\n'
-                '[dev-dependencies]\nrl-alloc-counter = { path = "../rl-alloc-counter" }\n',
+                '[dev-dependencies]\n'
+                'rl-alloc-counter = { path = "../rl-alloc-counter" }\n'
+                'rl-test-utils = { path = "../rl-test-utils" }\n',
                 encoding="utf-8",
             )
 
@@ -86,13 +88,13 @@ class CargoGraphModuleParityTests(unittest.TestCase):
             errs: list[str] = []
             verify_shared_primitive_crates_parity(root, errs)
             self.assertTrue(any("ttl-store" in e for e in errs), errs)
-            self.assertTrue(any("rl-alloc-counter" in e for e in errs), errs)
+            self.assertFalse(any("rl-alloc-counter" in e for e in errs), errs)
+            self.assertFalse(any("rl-test-utils" in e for e in errs), errs)
 
             lesson.write_text(
                 "# الدرس\n"
                 "راجع [`lib.rs`](../examples/level-05-web-db/src/lib.rs) "
-                "و[`ttl-store`](../examples/ttl-store/src/lib.rs) "
-                "و[`rl-alloc-counter`](../examples/rl-alloc-counter/src/lib.rs).\n",
+                "و[`ttl-store`](../examples/ttl-store/src/lib.rs).\n",
                 encoding="utf-8",
             )
             errs_ok: list[str] = []

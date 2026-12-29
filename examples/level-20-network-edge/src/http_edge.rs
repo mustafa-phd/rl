@@ -11,7 +11,7 @@
 use crate::ip_link::Ipv4Cidr;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, btree_map};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -52,6 +52,8 @@ pub enum HttpEdgeError {
     Http2RapidResetAbuse { resets: u32 },
     #[error("no healthy backend available for load balancing")]
     NoHealthyBackend,
+    #[error("duplicate load-balancer backend id at index {backend_index}")]
+    DuplicateBackendId { backend_index: usize },
 }
 
 /// نتيجة تأطير جسم طلب `HTTP/1.1` بعد التحقق الصارم.
@@ -63,24 +65,7 @@ pub enum Http1BodyFraming {
 }
 
 fn is_http_tchar(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 const fn is_http_field_value_byte(b: u8) -> bool {
@@ -387,11 +372,42 @@ pub struct L7LoadBalancer {
 
 impl L7LoadBalancer {
     pub fn new(backends: Vec<BackendNode>, outlier_threshold: u32, virtual_nodes: u32) -> Self {
+        let mut seen = HashSet::with_capacity(backends.len());
+        let unique: Vec<_> = backends
+            .into_iter()
+            .filter(|node| seen.insert(Arc::clone(&node.id)))
+            .collect();
+        Self::from_unique_backends(unique, outlier_threshold, virtual_nodes)
+    }
+
+    pub fn try_new(
+        backends: Vec<BackendNode>,
+        outlier_threshold: u32,
+        virtual_nodes: u32,
+    ) -> Result<Self, HttpEdgeError> {
+        let mut seen = HashSet::with_capacity(backends.len());
+        for (backend_index, node) in backends.iter().enumerate() {
+            if !seen.insert(Arc::clone(&node.id)) {
+                return Err(HttpEdgeError::DuplicateBackendId { backend_index });
+            }
+        }
+        Ok(Self::from_unique_backends(
+            backends,
+            outlier_threshold,
+            virtual_nodes,
+        ))
+    }
+
+    fn from_unique_backends(
+        backends: Vec<BackendNode>,
+        outlier_threshold: u32,
+        virtual_nodes: u32,
+    ) -> Self {
         let mut id_to_idx = HashMap::with_capacity(backends.len());
         let mut healthy_indices = Vec::with_capacity(backends.len());
         let mut healthy_pos = vec![None; backends.len()];
         for (idx, node) in backends.iter().enumerate() {
-            id_to_idx.entry(Arc::clone(&node.id)).or_insert(idx);
+            id_to_idx.insert(Arc::clone(&node.id), idx);
             if node.state == BackendState::Healthy {
                 healthy_pos[idx] = Some(healthy_indices.len());
                 healthy_indices.push(idx);

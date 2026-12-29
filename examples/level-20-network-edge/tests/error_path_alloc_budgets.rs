@@ -5,10 +5,20 @@
 use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, S3BucketStore, WorkflowEngine, WorkflowLimits,
 };
+use level_20_network_edge::zero_trust_security::{
+    AuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway, ZeroTrustError,
+    canonicalize_waf_input,
+};
 use rl_alloc_counter::CountingAllocator;
+use std::net::Ipv4Addr;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
+
+struct NoopAuditSink;
+impl AuditSink for NoopAuditSink {
+    fn record(&mut self, _entry: GatewayAuditRecord) {}
+}
 
 #[test]
 fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
@@ -66,4 +76,27 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
             .map(|_| ())
     });
     assert_eq!(digest_err, Err(CloudPrimitivesError::ContentDigestMismatch));
+
+    let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
+    let oversized_dns = "a".repeat(65_536);
+    let gw_reject =
+        ALLOC.assert_zero_allocs("OutboundGateway::evaluate_egress(64k_invalid_dns)", || {
+            gw.evaluate_egress(
+                10,
+                Ipv4Addr::new(10, 0, 0, 1),
+                &oversized_dns,
+                443,
+                DomainCategory::CorporateAllowed,
+            )
+        });
+    assert!(!gw_reject);
+
+    for (label, payload) in [
+        ("waf_double_nul", "/path/%2500"),
+        ("waf_invalid_utf8", "/path/%ff"),
+        ("waf_five_round_residual", "/path/%252525252e"),
+    ] {
+        let waf_err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
+        assert_eq!(waf_err, Err(ZeroTrustError::MalformedEncoding));
+    }
 }

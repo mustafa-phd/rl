@@ -151,7 +151,8 @@ pub fn select_best_bgp_path<'a>(
         let Some(&origin_asn) = route.as_path.last() else {
             continue;
         };
-        if route.as_path.contains(&local_asn)
+        if route.as_path.contains(&0)
+            || route.as_path.contains(&local_asn)
             || validate_rpki_roa(route.prefix, origin_asn, roas) == RpkiState::Invalid
         {
             continue;
@@ -351,6 +352,7 @@ pub struct CacheDirectives {
     pub no_store: bool,
     pub no_cache: bool,
     pub must_revalidate: bool,
+    pub proxy_revalidate: bool,
     pub private: bool,
 }
 
@@ -390,6 +392,8 @@ impl CacheDirectives {
                 d.no_cache = true;
             } else if name.eq_ignore_ascii_case("must-revalidate") {
                 d.must_revalidate = true;
+            } else if name.eq_ignore_ascii_case("proxy-revalidate") {
+                d.proxy_revalidate = true;
             } else if name.eq_ignore_ascii_case("private") {
                 d.private = true;
             } else if name.eq_ignore_ascii_case("max-age") {

@@ -277,22 +277,35 @@ fn quic_rejects_unchallenged_migration_and_replayed_retry_tokens() {
         Err(TransportError::InvalidPathResponse)
     );
 
-    // Wrong response token or expired challenge fails
+    // Wrong response token fails without clearing challenge; valid PATH_RESPONSE before expiry succeeds
     let challenged = quic.initiate_path_challenge(new_addr, [0x55; 8], 1_060);
     assert_eq!(
         quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0x54; 8], 1_061),
         Err(TransportError::InvalidPathResponse)
     );
-    assert_eq!(
-        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0x55; 8], 1_200),
-        Err(TransportError::InvalidPathResponse)
-    );
-
-    // Valid PATH_RESPONSE completes sealed migration
     let validated = quic
         .complete_path_migration(challenged, [1, 2, 3, 4, 5, 6, 7, 8], [0x55; 8], 1_065)
-        .expect("valid migration");
+        .expect("valid migration before expiry");
     assert_eq!(validated.validated_peer_addr(), new_addr);
+
+    // Expired PATH_CHALLENGE clears pending state and rejects subsequent rolled-back timestamps
+    let alt_addr: SocketAddr = "198.51.100.88:60001".parse().unwrap();
+    let expired_challenge = quic.initiate_path_challenge(alt_addr, [0x66; 8], 1_100);
+    assert_eq!(
+        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], alt_addr, [0x66; 8], 1_200),
+        Err(TransportError::InvalidPathResponse)
+    );
+    assert_eq!(
+        quic.complete_path_migration(
+            expired_challenge,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [0x66; 8],
+            1_105
+        )
+        .unwrap_err(),
+        TransportError::InvalidPathResponse
+    );
+    assert_eq!(quic.peer_addr(), new_addr);
 }
 
 #[test]
