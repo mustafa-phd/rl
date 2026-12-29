@@ -22,13 +22,11 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::HeaderMap, routing::get};
-
 async fn vulnerable_account_page(headers: HeaderMap) -> String {
     let asset_host =
         headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()).unwrap_or("cdn.example.com");
     format!("<script src='https://{asset_host}/steal.js'></script><p>Account: sara@example.com</p>")
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/account", get(vulnerable_account_page));
@@ -90,7 +88,6 @@ enum CacheEntryError {
     FatBody,
     UnkeyedHeader,
 }
-
 fn check_cache_entry(
     method: &str, body_len: usize, headers: &[(&str, &str)],
 ) -> Result<(), CacheEntryError> {
@@ -123,19 +120,22 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 ### 2. فك الترميز المفرد (`percent_decode_once`) ومنع تجاوز حماية المسارات (`Web Cache Deception`)
 
 **لماذا يُخدَع الفحص السطحي لخداع الذاكرة المخبأة؟**
-في هجوم **`Web Cache Deception`** يطلب المهاجم مسارًا مثل `/account/x%2ecss` أو `/account/%2e%2e/admin.css`. إذا فحصتَ امتداد `.css` أو البادئة المحمية `/account` على النص الخام **قبل** فكّ الترميز وتطبيع مقاطع النقاط (`.` و`..`)، سيتسلل `/account/x%2ecss` لأن النص الخام لا ينتهي بـ `.css`، وسيتسلل `/account/%2e%2e/admin` نحو مسار إداري!
 
-وهناك فخّ ثانٍ في Rust: استدعاء `u8::from_str_radix(pair, 16)` مباشرةً بعد `%` يقبل **`%+a`** ويحوّله إلى `0x0A` (`\n`)! لذا نتحقق من `is_ascii_hexdigit()` لكلتا الخانتين، ونعيد `(decoded, changed)` لكشف الترميز المزدوج (`%252e`) عند فكّه مرة ثانية.
+في هجوم **`Web Cache Deception`** يطلب المهاجم مسارًا مثل `/account/x%2ecss` أو `/account/%2e%2e/admin.css` أو `/account;x.css` أو `/account/x.css%20`. إذا فحصتَ امتداد `.css` أو البادئة `/account` على النص الخام قبل فكّ الترميز وتطبيع `.` و`..`، فستتسلل الحمولة لأن الـ `CDN` يرى امتدادًا ثابتًا بينما يتجاهل الخادم ما بعد `;` أو يقصّ المسافة الطرفية.
 
-في الحارس الموحّد التالي، نفكّ الترميز مرة واحدة، ونرفض الترميز المزدوج، ونطبّع مقاطع المسار (`.` و`..`) **قبل** تطبيق قواعد حماية المسارات الخاصة وامتدادات الملفات الثابتة:
+وهناك فخّ ثانٍ في Rust: استدعاء `u8::from_str_radix(pair, 16)` مباشرةً يقبل `%+a` ويحوّله إلى `\n`! لذا نتحقق من `is_ascii_hexdigit()` للخانتين، ونرفض على المسار الخام والمفكّك محارف التحكم (`<= 0x20` و`0x7f`) والمسافات و`\` و`?` و`#` و`;` مطابقةً لـ [`protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs)، ثم نعيد `(decoded, changed)` لكشف `%252e`.
+
+في الحارس الموحّد التالي نرفض البايتات المحظورة خامًا وبعد الفك، ثم نطبّع مقاطع `.` و`..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CachePathError {
     TruncatedEncoding, InvalidHex, InvalidUtf8,
-    InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
+    ForbiddenByte, InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
 }
-
+fn is_forbidden_cache_path_byte(byte: u8) -> bool {
+    byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
+}
 fn percent_decode_once(input: &str) -> Result<(String, bool), CachePathError> {
     let mut output = Vec::with_capacity(input.len());
     let mut changed = false;
@@ -159,8 +159,11 @@ fn percent_decode_once(input: &str) -> Result<(String, bool), CachePathError> {
     Ok((decoded, changed))
 }
 fn canonicalize_path_segments(decoded_path: &str) -> Result<String, CachePathError> {
-    if !decoded_path.starts_with('/') || decoded_path.contains('\\') {
+    if !decoded_path.starts_with('/') {
         return Err(CachePathError::InvalidPathPrefix);
+    }
+    if decoded_path.bytes().any(is_forbidden_cache_path_byte) {
+        return Err(CachePathError::ForbiddenByte);
     }
     let mut segments: Vec<&str> = Vec::new();
     for segment in decoded_path.split('/') {
@@ -175,6 +178,9 @@ fn canonicalize_path_segments(decoded_path: &str) -> Result<String, CachePathErr
 fn check_cache_deception(
     raw_path: &str, protected_prefixes: &[&str],
 ) -> Result<String, CachePathError> {
+    if raw_path.bytes().any(is_forbidden_cache_path_byte) {
+        return Err(CachePathError::ForbiddenByte);
+    }
     let (decoded_once, _) = percent_decode_once(raw_path)?;
     if decoded_once.contains('%') && percent_decode_once(&decoded_once)?.1 {
         return Err(CachePathError::DoubleEncoding);
@@ -193,16 +199,18 @@ fn check_cache_deception(
     Ok(canonical_path)
 }
 let protected = ["/account", "/admin"];
-assert!(check_cache_deception("/account/x%2ecss", &protected).is_err());
-assert!(check_cache_deception("/account/%2e%2e/admin", &protected).is_err());
-assert!(check_cache_deception("/account/%2e%2e/admin.css", &protected).is_err());
-assert!(check_cache_deception("/account/%252e%252e/x.css", &protected).is_err());
-assert!(check_cache_deception("/account/%+a", &protected).is_err());
+for bad in [
+    "/account/x%2ecss", "/account;x.css", "/account/x.css%20", "/account/x.css;v=1",
+    "/account/%2e%2e/admin", "/account/%2e%2e/admin.css",
+    "/account/%252e%252e/x.css", "/account/%+a",
+] {
+    assert!(check_cache_deception(bad, &protected).is_err());
+}
 let ok_path = check_cache_deception("/accountant/logo.css", &protected);
 assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
 ```
 
-بفكّ الترميز وتطبيع المقاطع **قبل** فحص البادئة والامتداد، يُكتشف `/account/x%2ecss` بوصفه `/account/x.css` ويُرفَض، وتُرفض محاولات `/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
+بحظر البايتات الخطرة (`<= 0x20` و`0x7f` و`\` و`?` و`#` و`;`) قبل فكّ الترميز وبعده ثم تطبيع المقاطع **قبل** فحص البادئة والامتداد، تُرفَض حمولات الفواصل والمسافات (`/account;x.css` و`/account/x.css%20` و`/account/x.css;v=1`) وكذلك `/account/x%2ecss` و`/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
 
 ## 3. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
 
@@ -220,7 +228,6 @@ enum QueryCanonError {
     TruncatedEncoding, InvalidHex, DoubleEncoding, InvalidUtf8,
     ControlChar, CloakingDelimiter, DuplicateParameter,
 }
-
 fn decode_strict(raw: &str) -> Result<String, QueryCanonError> {
     let mut output = Vec::with_capacity(raw.len());
     let mut bytes = raw.as_bytes().iter();
@@ -338,10 +345,8 @@ assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(c
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
-
 #[derive(Debug, PartialEq, Eq)]
 enum DebitError { InsufficientBalance }
-
 fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, DebitError> {
     let mut current = balance.load(Ordering::Acquire);
     loop {
@@ -365,14 +370,12 @@ assert_eq!(try_atomic_debit(&balance, 80), Err(DebitError::InsufficientBalance))
 
 ```rust
 use std::collections::HashSet;
-
 #[derive(Debug, PartialEq, Eq)]
 enum RedeemError {
     EmptyKey,
     DuplicateReplay,
     Exhausted,
 }
-
 struct CouponLedger {
     redeemed_keys: HashSet<String>,
     remaining_uses: u32,
@@ -572,6 +575,7 @@ println!("winners={winners}, balance={}", balance.load(Acquire));
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع دائمًا **`winners=2, balance=20`**؛ لأن كل سحب يُنفَّذ ذرّيًا (`100 -> 60 -> 20`) ثم يفشل `20u64.checked_sub(40)` لجميع الخيوط المتبقية.
+
 </details>
 
 ## تحدي
@@ -597,6 +601,7 @@ assert_eq!(normalize_idempotency_key("   "), Err(IdempotencyKeyError::Invalid));
 ```
 
 رفض المفتاح الفارغ قبل القيد الفريد يمنع تصادم العملاء على مفتاح مشترك.
+
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (`canonicalize_cache_key` و`split_quoted_csv`)

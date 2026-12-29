@@ -68,7 +68,6 @@ curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
 # HTTP/1.1 200 OK
 # session minted: sid-2
-
 # 3) طلب عابر للأصول من موقع خارجي -> ينجح أيضًا!
 curl -i -X POST -H "Origin: https://evil.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
@@ -569,6 +568,7 @@ println!(
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`allow_no_counter | allow_no_counter | allow_advance | freeze_cloned`**؛ لأن مواصفة `W3C WebAuthn` (§7.2 خطوة 21) تعدّ `0 -> 0` صالحة لكل مصادِق لا يطبّق عدّاد توقيع (سواء كان `Synced` أو `DeviceBound`)، ولا يُشتبه بالاستنساخ والتجميد إلا عندما يفشل عدّاد غير صفري في التقدّم (`stored > 0 && incoming <= stored`).
+
 </details>
 
 ## تحدي
@@ -605,6 +605,7 @@ assert!(detector.record_failed_attempt(103, 0xDEAD_BEEF));  // 3 حسابات م
 ```
 
 استخدام `HashSet<u64>` لكل بصمة كلمة مرور يفرّق بين تكرار الخطأ على حساب واحد وبين استهداف عدة حسابات بكلمة مرور شائعة واحدة.
+
 </details>
 
 ## ملحق: التحصين المتقدّم لـ `MFA` وكلمات المرور (MFA Hardening Appendix)

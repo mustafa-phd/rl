@@ -4,7 +4,7 @@ use std::fmt;
 
 use secret_primitives::CtDigest32;
 use ttl_store::keyed::{BlindedKey, KeyDomain};
-use ttl_store::{Clock, TtlEntryRef};
+use ttl_store::{Clock, ClockError, FutureDeadline, TtlEntryRef};
 use zeroize::Zeroize;
 
 use crate::config::IdempotencyError;
@@ -87,10 +87,13 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let effective_now = guard.watermark.observe(now_unix);
-        let deadline = guard
-            .watermark
-            .try_expires_at_unix(self.store.config().completed_ttl_secs())?;
+        let effective_now = guard.watermark.effective_now(now_unix);
+        let deadline = FutureDeadline::after(
+            effective_now,
+            self.store.config().completed_ttl_secs().max(1),
+        )
+        .ok_or(ClockError::ClockOverflow)?;
+        guard.watermark.observe(effective_now);
         self.settled = true;
         let owns_live_lease = match guard.inflight.occupied_entry(&self.blinded_key) {
             Some(occ) => {

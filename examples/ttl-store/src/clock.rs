@@ -199,12 +199,19 @@ impl MonotonicWatermark {
         self.last_seen
     }
 
+    /// يعيد الطابع الزمني الفعّال غير المتناقص (`max(watermark, raw_now_unix)`) دون تعديل العلامة المائية.
+    #[inline]
+    pub const fn effective_now(&self, raw_now_unix: u64) -> u64 {
+        match self.last_seen {
+            Some(prev) if prev > raw_now_unix => prev,
+            _ => raw_now_unix,
+        }
+    }
+
     /// يرصد الطابع الزمني الخام `raw_now_unix` ويحدّث العلامة الرتيبة ويعيد قيمتها غير المتناقصة.
     #[inline]
     pub fn observe(&mut self, raw_now_unix: u64) -> u64 {
-        let watermark = self
-            .last_seen
-            .map_or(raw_now_unix, |prev| prev.max(raw_now_unix));
+        let watermark = self.effective_now(raw_now_unix);
         self.last_seen = Some(watermark);
         watermark
     }
@@ -233,17 +240,19 @@ impl MonotonicWatermark {
     }
 
     /// يرصد `raw_now_unix` ويعيد الزوج `(watermark, FutureDeadline)` المشتق من العلامة الرتيبة نفسها
-    /// عبر جمع مُتحقَّق منه، ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    /// عبر جمع مُتحقَّق منه، ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`
+    /// دون تعديل العلامة المائية عند الفشل.
     #[inline]
     pub fn try_observe_with_ttl(
         &mut self,
         raw_now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(u64, FutureDeadline), ClockError> {
-        let watermark = self.observe(raw_now_unix);
+        let candidate = self.effective_now(raw_now_unix);
         let deadline =
-            FutureDeadline::after(watermark, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)?;
-        Ok((watermark, deadline))
+            FutureDeadline::after(candidate, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)?;
+        self.last_seen = Some(candidate);
+        Ok((candidate, deadline))
     }
 }
 
@@ -308,17 +317,35 @@ impl AtomicMonotonicWatermark {
     }
 
     /// يرصد `raw_now_unix` ذرّيًا ويعيد الزوج `(watermark, FutureDeadline)` المشتق من العلامة الرتيبة
-    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX`.
+    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX` دون تعديل العلامة المائية.
     #[inline]
     pub fn try_observe_with_ttl(
         &self,
         raw_now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(u64, FutureDeadline), ClockError> {
-        let watermark = self.observe(raw_now_unix);
-        let deadline =
-            FutureDeadline::after(watermark, ttl_secs.max(1)).ok_or(ClockError::ClockOverflow)?;
-        Ok((watermark, deadline))
+        let ttl = ttl_secs.max(1);
+        let mut current = self.last_seen.load(Ordering::Acquire);
+        loop {
+            let candidate = current.max(raw_now_unix);
+            let deadline = FutureDeadline::after(candidate, ttl).ok_or(ClockError::ClockOverflow)?;
+            if candidate == current {
+                self.observed.store(true, Ordering::Release);
+                return Ok((candidate, deadline));
+            }
+            match self.last_seen.compare_exchange_weak(
+                current,
+                candidate,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.observed.store(true, Ordering::Release);
+                    return Ok((candidate, deadline));
+                }
+                Err(actual) => current = actual,
+            }
+        }
     }
 }
 
@@ -403,5 +430,59 @@ mod tests {
         assert_eq!(read_ticks(&clock), 42);
         let clock_ref = &clock;
         assert_eq!(read_ticks(&clock_ref), 42);
+    }
+
+    #[test]
+    fn monotonic_watermark_try_observe_with_ttl_does_not_poison_on_overflow() {
+        let mut fresh = MonotonicWatermark::new();
+        assert_eq!(
+            fresh.try_observe_with_ttl(u64::MAX, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(fresh.current(), None);
+
+        let mut wm = MonotonicWatermark::with_initial(1_000);
+        assert_eq!(
+            wm.try_observe_with_ttl(u64::MAX, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(wm.current(), Some(1_000));
+        assert_eq!(
+            wm.try_observe_with_ttl(u64::MAX - 9, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(wm.current(), Some(1_000));
+
+        let (obs, deadline) = wm.try_observe_with_ttl(1_050, 10).unwrap();
+        assert_eq!(obs, 1_050);
+        assert_eq!(deadline.as_unix(), 1_060);
+        assert_eq!(wm.current(), Some(1_050));
+    }
+
+    #[test]
+    fn atomic_monotonic_watermark_try_observe_with_ttl_does_not_poison_on_overflow() {
+        let fresh = AtomicMonotonicWatermark::new();
+        assert_eq!(
+            fresh.try_observe_with_ttl(u64::MAX, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(fresh.current(), None);
+
+        let wm = AtomicMonotonicWatermark::with_initial(2_000);
+        assert_eq!(
+            wm.try_observe_with_ttl(u64::MAX, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(wm.current(), Some(2_000));
+        assert_eq!(
+            wm.try_observe_with_ttl(u64::MAX - 9, 10),
+            Err(ClockError::ClockOverflow)
+        );
+        assert_eq!(wm.current(), Some(2_000));
+
+        let (obs, deadline) = wm.try_observe_with_ttl(1_500, 10).unwrap();
+        assert_eq!(obs, 2_000);
+        assert_eq!(deadline.as_unix(), 2_010);
+        assert_eq!(wm.current(), Some(2_000));
     }
 }

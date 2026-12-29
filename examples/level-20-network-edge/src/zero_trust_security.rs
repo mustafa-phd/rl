@@ -4,7 +4,7 @@
 use crate::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use thiserror::Error;
 use token_primitives::hex_digit_value;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_CONNTRACK_CAPACITY: usize = 4_096;
 const DEFAULT_CLOSING_LINGER_SECS: u64 = 5;
@@ -148,20 +148,27 @@ impl StatefulFirewall {
             let tr = transition_tcp_state(entry_meta.state, dir, flags)?;
             entry_meta.state = tr.next_state;
             let next_expiry = match tr.ttl {
-                TtlUpdate::Idle => Some(now.saturating_add(idle_ttl_secs)),
-                TtlUpdate::Linger => Some(now.saturating_add(linger_ttl_secs)),
+                TtlUpdate::Idle => Some(FutureDeadline::after(now, idle_ttl_secs)?.as_unix()),
+                TtlUpdate::Linger => Some(FutureDeadline::after(now, linger_ttl_secs)?.as_unix()),
                 TtlUpdate::Keep => None,
             };
             return Some(next_expiry);
         }
-        Some(Some(now.saturating_add(idle_ttl_secs)))
+        Some(Some(FutureDeadline::after(now, idle_ttl_secs)?.as_unix()))
     }
 
     /// يقيّم حزمة وفق جدول `Conntrack` بفحص أحادي (`entry_live`) وصفر تخصيص على المسار الساخن،
     /// مع فرض مصافحة `TCP` الثلاثية الصارمة (`SynSent -> SynReceived -> Established`)
     /// وعدم تمديد مهلة `Closing` والانتقال إلى `Closed` المغلقة على الفشل.
     pub fn evaluate(&mut self, pkt: PacketMeta, now: u64) -> FirewallAction {
-        let now = self.clock.observe(now);
+        let effective_now = self.clock.effective_now(now);
+        let Some(idle_deadline) = FutureDeadline::after(effective_now, self.idle_ttl_secs) else {
+            return FirewallAction::Deny;
+        };
+        if FutureDeadline::after(effective_now, self.linger_ttl_secs).is_none() {
+            return FirewallAction::Deny;
+        }
+        let now = self.clock.observe(effective_now);
         if pkt.tuple.proto == TransportProto::Tcp && TcpFlags::classify(pkt).is_none() {
             return FirewallAction::Deny;
         }
@@ -221,21 +228,14 @@ impl StatefulFirewall {
             } else {
                 ConntrackState::Established
             };
-            if self
-                .conntrack
-                .insert(
+                if self.conntrack.insert(
                     pkt.tuple,
-                    ConntrackEntry {
-                        state,
-                        initiator_direction: pkt.direction,
-                    },
-                    now.saturating_add(self.idle_ttl_secs),
+                    ConntrackEntry { state, initiator_direction: pkt.direction },
+                    idle_deadline.as_unix(),
                     now,
-                )
-                .is_err()
-            {
-                return FirewallAction::Deny;
-            }
+                ).is_err() {
+                    return FirewallAction::Deny;
+                }
         }
         decision
     }
@@ -273,13 +273,7 @@ pub fn match_firewall_rule(
 }
 
 fn reverse_tuple(t: FiveTuple) -> FiveTuple {
-    FiveTuple {
-        src_ip: t.dst_ip,
-        src_port: t.dst_port,
-        dst_ip: t.src_ip,
-        dst_port: t.src_port,
-        proto: t.proto,
-    }
+    FiveTuple { src_ip: t.dst_ip, src_port: t.dst_port, dst_ip: t.src_ip, dst_port: t.src_port, proto: t.proto }
 }
 
 /// نتيجة فحص جدار تطبيقات الويب (`WAF`).
@@ -573,3 +567,31 @@ pub use gateway::access::{
 pub use gateway::{
     AuditSink, BoundedRingAuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn stateful_firewall_fails_closed_on_clock_overflow_without_poisoning_clock() {
+        let rule = FirewallRule {
+            direction: TrafficDirection::Egress, proto: TransportProto::Udp,
+            dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
+            dst_port: 53, action: FirewallAction::Allow,
+        };
+        let mut fw = StatefulFirewall::new(vec![rule], 60);
+        let pkt = PacketMeta {
+            direction: TrafficDirection::Egress,
+            tuple: FiveTuple {
+                src_ip: Ipv4Addr::new(10, 0, 0, 2), src_port: 40_000,
+                dst_ip: Ipv4Addr::new(93, 184, 216, 34), dst_port: 53, proto: TransportProto::Udp,
+            },
+            tcp_syn: false, tcp_ack: false, tcp_fin_or_rst: false,
+        };
+        assert_eq!(fw.evaluate(pkt, 1_000), FirewallAction::Allow);
+        assert_eq!(fw.evaluate(pkt, u64::MAX), FirewallAction::Deny);
+        assert_eq!(fw.active_connections(), 1);
+        assert_eq!(fw.evaluate(pkt, 1_010), FirewallAction::Allow);
+    }
+}

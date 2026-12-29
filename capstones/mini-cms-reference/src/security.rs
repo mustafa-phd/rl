@@ -112,10 +112,18 @@ impl RateLimiter {
     /// with zero heap allocation by blinding the key parts on the stack before locking.
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let now = current_unix_secs_u64()?;
+        self.check_parts_at(parts, now)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn check_parts_at(&self, parts: &[&[u8]], now_unix: u64) -> Result<(), CmsError> {
         self.inner
-            .check_parts_at(parts, now)
+            .check_parts_at(parts, now_unix)
             .map_err(|err| match err {
                 RateLimitError::LimitExceeded { .. } => CmsError::RateLimited,
+                RateLimitError::ClockOverflow => {
+                    CmsError::Internal(Cow::Borrowed("rate limiter clock overflow"))
+                }
                 _ => CmsError::Internal(Cow::Borrowed("rate limiter unavailable")),
             })
     }
@@ -199,9 +207,28 @@ mod tests {
 
     use super::{
         CachedIdempotentResponse, DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS, IdempotencyDecision,
-        IdempotencyError, new_cms_idempotency_store, reserve_cms_idempotency_at,
+        IdempotencyError, RateLimiter, new_cms_idempotency_store, reserve_cms_idempotency_at,
     };
     use crate::error::CmsError;
+
+    #[test]
+    fn rate_limiter_fails_closed_on_clock_overflow_and_ntp_rollback() {
+        let limiter = RateLimiter::try_new(1, 60, 8).unwrap();
+        assert!(limiter.check_parts_at(&[b"login", b"alice"], 1_000).is_ok());
+        assert!(matches!(
+            limiter.check_parts_at(&[b"login", b"alice"], u64::MAX),
+            Err(CmsError::Internal(_))
+        ));
+        assert!(matches!(
+            limiter.check_parts_at(&[b"login", b"bob"], u64::MAX - 1),
+            Err(CmsError::Internal(_))
+        ));
+        assert!(matches!(
+            limiter.check_parts_at(&[b"login", b"alice"], 900),
+            Err(CmsError::RateLimited)
+        ));
+        assert!(limiter.check_parts_at(&[b"login", b"alice"], 1_060).is_ok());
+    }
 
     #[test]
     fn expired_lease_complete_cannot_overwrite_newer_active_lease() {

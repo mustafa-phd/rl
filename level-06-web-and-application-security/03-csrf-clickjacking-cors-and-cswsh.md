@@ -443,6 +443,7 @@ for candidate in [
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع `true` فقط لـ **`https://app.example.com`** و`false` للثلاثة الباقية (`null` و`app.example.com.evil.com` و`evilapp.example.com`)؛ لأن الحارس يعتمد **مقارنة حرفية تامة فقط** بقائمة سماح مغلقة (بلا عكس ديناميكي للأصل، وبلا قبول لـ `null` أو `ends_with`/`starts_with` التي كانت ستسمح بسرقة بيانات المستخدم عبر `CORS`).
+
 </details>
 
 ## تحدي

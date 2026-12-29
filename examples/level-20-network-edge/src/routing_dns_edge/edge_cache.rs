@@ -5,7 +5,7 @@ use super::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy};
 
 /// قرار خادم الحافة `CDN` عند وصول طلب (يُشارك الجسم عبر `Arc<[u8]>` دون نسخ).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +146,12 @@ impl EdgeCache {
     }
 
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
-        let now = self.clock.observe(now_secs);
+        let effective_now = self.clock.effective_now(now_secs);
+        let Some(in_flight_deadline) = FutureDeadline::after(effective_now, self.in_flight_ttl_secs)
+        else {
+            return CacheDecision::MissFetchOrigin;
+        };
+        let now = self.clock.observe(effective_now);
         if let Some(obj) = self.objects.get_live(key, now) {
             let is_fresh = now < obj.fresh_until;
             if is_fresh {
@@ -160,7 +165,7 @@ impl EdgeCache {
                 let _ = self.in_flight.insert(
                     key.to_owned(),
                     (),
-                    now.saturating_add(self.in_flight_ttl_secs),
+                    in_flight_deadline.as_unix(),
                     now,
                 );
                 return CacheDecision::HitStaleWhileRevalidate(body);
@@ -169,12 +174,9 @@ impl EdgeCache {
         if self.in_flight.get_live(key, now).is_some() {
             return CacheDecision::CoalescedInFlight;
         }
-        let _ = self.in_flight.insert(
-            key.to_owned(),
-            (),
-            now.saturating_add(self.in_flight_ttl_secs),
-            now,
-        );
+        let _ = self
+            .in_flight
+            .insert(key.to_owned(), (), in_flight_deadline.as_unix(), now);
         CacheDecision::MissFetchOrigin
     }
 
@@ -185,18 +187,27 @@ impl EdgeCache {
         directives: CacheDirectives,
         now_secs: u64,
     ) -> bool {
-        let now = self.clock.observe(now_secs);
-        self.in_flight.remove(&key);
+        let effective_now = self.clock.effective_now(now_secs);
         let Some(ttl) = directives.effective_edge_ttl() else {
+            self.in_flight.remove(&key);
             return false;
         };
-        let fresh_until = now.saturating_add(ttl);
+        let Some(fresh_deadline) = FutureDeadline::after(effective_now, ttl) else {
+            self.in_flight.remove(&key);
+            return false;
+        };
+        let fresh_until = fresh_deadline.as_unix();
         let swr_window = if directives.must_revalidate || directives.proxy_revalidate {
             0
         } else {
             directives.stale_while_revalidate
         };
-        let swr_until = fresh_until.saturating_add(swr_window);
+        let Some(swr_until) = fresh_until.checked_add(swr_window) else {
+            self.in_flight.remove(&key);
+            return false;
+        };
+        let now = self.clock.observe(effective_now);
+        self.in_flight.remove(&key);
         self.objects
             .insert(
                 key,
@@ -209,5 +220,24 @@ impl EdgeCache {
                 now,
             )
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_cache_fails_closed_on_clock_overflow_without_poisoning_clock() {
+        let mut cache = EdgeCache::with_limits(8, 8, 30);
+        let directives = CacheDirectives {
+            max_age: Some(60),
+            ..CacheDirectives::default()
+        };
+        assert!(cache.store("k1".to_owned(), b"ok".as_slice(), directives, 1_000));
+        assert!(!cache.store("k2".to_owned(), b"bad".as_slice(), directives, u64::MAX));
+        assert_eq!(cache.lookup("k2", u64::MAX), CacheDecision::MissFetchOrigin);
+        // Existing object remains fresh at a valid timestamp because clock was not poisoned.
+        assert!(matches!(cache.lookup("k1", 1_010), CacheDecision::HitFresh(_)));
     }
 }

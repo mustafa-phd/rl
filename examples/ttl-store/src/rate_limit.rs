@@ -8,6 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::clock::{AtomicMonotonicWatermark, MonotonicWatermark};
+use crate::entry::FutureDeadline;
 use crate::keyed::{BlindedKey, KeyBlinder, KeyDomain};
 use crate::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
@@ -19,6 +21,8 @@ pub enum RateLimitError {
     RngUnavailable,
     /// تجاوز المفتاح السقف المسموح به ضمن النافذة الزمنية الحالية؛ يُعاد السماح عند `retry_after_unix`.
     LimitExceeded { retry_after_unix: u64 },
+    /// تجاوز حساب موعد الانتهاء أو القفل حدود `u64::MAX` (فيضان زمني).
+    ClockOverflow,
 }
 
 impl fmt::Display for RateLimitError {
@@ -33,6 +37,7 @@ impl fmt::Display for RateLimitError {
                     "rate limit exceeded until unix timestamp {retry_after_unix}"
                 )
             }
+            Self::ClockOverflow => f.write_str("clock timestamp or deadline overflowed u64::MAX"),
         }
     }
 }
@@ -46,13 +51,18 @@ struct FixedWindowCounter {
     count: u32,
 }
 
+struct FixedWindowState<D: KeyDomain> {
+    buckets: BoundedTtlStore<BlindedKey<D>, FixedWindowCounter>,
+    watermark: MonotonicWatermark,
+}
+
 /// محدِّد معدل طلبات بنافذة ثابتة محدود السعة لكل مفتاح فوق [`BoundedTtlStore`] مع [`KeyBlinder`]
 /// خارج قفل [`Mutex`] (تعمية مفاتيح على المكدّس بصفر تخصيصات كومة عند الفحص أو الرفض).
 pub struct FixedWindowLimiter<D: KeyDomain> {
     max_requests: u32,
     window_secs: u64,
     blinder: KeyBlinder<D>,
-    buckets: Mutex<BoundedTtlStore<BlindedKey<D>, FixedWindowCounter>>,
+    buckets: Mutex<FixedWindowState<D>>,
 }
 
 impl<D: KeyDomain> fmt::Debug for FixedWindowLimiter<D> {
@@ -61,6 +71,7 @@ impl<D: KeyDomain> fmt::Debug for FixedWindowLimiter<D> {
             .buckets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .buckets
             .len();
         f.debug_struct("FixedWindowLimiter")
             .field("max_requests", &self.max_requests)
@@ -74,8 +85,8 @@ impl<D: KeyDomain> fmt::Debug for FixedWindowLimiter<D> {
 
 impl<D: KeyDomain> Drop for FixedWindowLimiter<D> {
     fn drop(&mut self) {
-        if let Ok(buckets) = self.buckets.get_mut() {
-            buckets.clear();
+        if let Ok(state) = self.buckets.get_mut() {
+            state.buckets.clear();
         }
     }
 }
@@ -111,7 +122,10 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
             max_requests: max_requests.max(1),
             window_secs: window_secs.max(1),
             blinder,
-            buckets: Mutex::new(store),
+            buckets: Mutex::new(FixedWindowState {
+                buckets: store,
+                watermark: MonotonicWatermark::new(),
+            }),
         })
     }
 
@@ -125,34 +139,39 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
     pub fn check_parts_at(&self, parts: &[&[u8]], now_unix: u64) -> Result<(), RateLimitError> {
         let blinded = self.blinder.blind_parts(parts);
         let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.prune_expired(now_unix);
+        let effective_now = guard.watermark.effective_now(now_unix);
+        let next_expiry = FutureDeadline::after(effective_now, self.window_secs)
+            .ok_or(RateLimitError::ClockOverflow)?;
+        guard.watermark.observe(effective_now);
+        guard.buckets.prune_expired(effective_now);
 
-        match guard.entry(blinded) {
+        match guard.buckets.entry(blinded) {
             TtlEntry::Occupied(mut occ) => {
                 let entry = occ.get_mut();
-                if now_unix.saturating_sub(entry.window_start) >= self.window_secs {
-                    entry.window_start = now_unix;
+                if effective_now.saturating_sub(entry.window_start) >= self.window_secs {
+                    entry.window_start = effective_now;
                     entry.count = 1;
-                    let _ = occ.update_expiry(Some(now_unix.saturating_add(self.window_secs)));
+                    let _ = occ.update_expiry(Some(next_expiry.as_unix()));
                     return Ok(());
                 }
                 if entry.count >= self.max_requests {
-                    return Err(RateLimitError::LimitExceeded {
-                        retry_after_unix: entry.window_start.saturating_add(self.window_secs),
-                    });
+                    let retry_after_unix =
+                        FutureDeadline::after(entry.window_start, self.window_secs)
+                            .ok_or(RateLimitError::ClockOverflow)?
+                            .as_unix();
+                    return Err(RateLimitError::LimitExceeded { retry_after_unix });
                 }
                 entry.count = entry.count.saturating_add(1);
                 Ok(())
             }
             TtlEntry::Vacant(vac) => {
-                let expires_at = now_unix.saturating_add(self.window_secs);
                 let counter = FixedWindowCounter {
-                    window_start: now_unix,
+                    window_start: effective_now,
                     count: 1,
                 };
-                if vac.insert(counter, expires_at).is_err() {
+                if vac.insert_deadline(counter, next_expiry).is_err() {
                     return Err(RateLimitError::LimitExceeded {
-                        retry_after_unix: expires_at,
+                        retry_after_unix: next_expiry.as_unix(),
                     });
                 }
                 Ok(())
@@ -162,27 +181,28 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
 
     /// يزيل السجلات المنتهية عند `now_unix` ويعيد عدد السجلات المُزالة.
     pub fn prune_expired(&self, now_unix: u64) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .prune_expired(now_unix)
+        let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let effective_now = guard.watermark.observe(now_unix);
+        guard.buckets.prune_expired(effective_now)
     }
 
-    /// يفرّغ عدّاد مفتاح محدّد (إن وُجد).
+    /// يفرّغ عدّاد مفتاح محدّد (إن وُجد) مع الحفاظ على العلامة المائية الرتيبة.
     pub fn reset(&self, key: &str) {
         let blinded = self.blinder.blind(key);
         let _ = self
             .buckets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .buckets
             .remove(&blinded);
     }
 
-    /// يمسح جميع السجلات المتتبَّعة.
+    /// يمسح جميع السجلات المتتبَّعة مع الحفاظ على العلامة المائية الرتيبة.
     pub fn clear(&self) {
         self.buckets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .buckets
             .clear();
     }
 
@@ -191,6 +211,7 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
         self.buckets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .buckets
             .len()
     }
 
@@ -204,6 +225,7 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
         self.buckets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .buckets
             .max_entries()
     }
 }
@@ -278,38 +300,53 @@ impl LockoutWindowState {
         }
     }
 
-    /// يحسب طابع انتهاء صلاحية السجل داخل مخزن `TTL`.
-    pub const fn expires_at(&self, policy: LockoutPolicy) -> u64 {
+    /// يحسب طابع انتهاء صلاحية السجل داخل مخزن `TTL` بجمع مُتحقَّق منه.
+    pub fn expires_at(&self, policy: LockoutPolicy) -> Result<u64, RateLimitError> {
         match self.locked_until {
-            Some(unlock_at) => unlock_at,
-            None => self.window_start.saturating_add(policy.window_secs()),
+            Some(unlock_at) => Ok(unlock_at),
+            None => FutureDeadline::after(self.window_start, policy.window_secs())
+                .map(FutureDeadline::as_unix)
+                .ok_or(RateLimitError::ClockOverflow),
         }
     }
 
-    /// يسجّل إخفاقًا جديدًا عند `now_unix` وفق `policy` ويعيد `Some(unlock_at)` عند القفل.
-    pub fn record_failure(&mut self, now_unix: u64, policy: LockoutPolicy) -> Option<u64> {
-        if let Some(unlock_at) = self.locked_until {
-            if now_unix < unlock_at {
-                return Some(unlock_at);
-            }
-            self.locked_until = None;
-            self.failures = 0;
-            self.window_start = now_unix;
+    /// يسجّل إخفاقًا جديدًا عند `now_unix` وفق `policy` بجمع مُتحقَّق منه (تحقق قبل التعديل)
+    /// ويعيد `Ok(Some(unlock_at))` عند القفل أو `Err(RateLimitError::ClockOverflow)` عند الفيضان.
+    pub fn record_failure(
+        &mut self,
+        now_unix: u64,
+        policy: LockoutPolicy,
+    ) -> Result<Option<u64>, RateLimitError> {
+        if let Some(unlock_at) = self.locked_until
+            && now_unix < unlock_at
+        {
+            return Ok(Some(unlock_at));
         }
 
-        if now_unix.saturating_sub(self.window_start) >= policy.window_secs() {
-            self.window_start = now_unix;
-            self.failures = 0;
-        }
+        let reset_window = self.locked_until.is_some()
+            || now_unix.saturating_sub(self.window_start) >= policy.window_secs();
+        let (next_window_start, next_failures) = if reset_window {
+            (now_unix, 1)
+        } else {
+            (self.window_start, self.failures.saturating_add(1))
+        };
 
-        self.failures = self.failures.saturating_add(1);
-        if self.failures >= policy.max_failures() {
-            let unlock_at = now_unix.saturating_add(policy.lockout_secs());
+        if next_failures >= policy.max_failures() {
+            let unlock_at = FutureDeadline::after(now_unix, policy.lockout_secs())
+                .ok_or(RateLimitError::ClockOverflow)?
+                .as_unix();
+            self.window_start = next_window_start;
+            self.failures = next_failures;
             self.locked_until = Some(unlock_at);
-            return Some(unlock_at);
+            return Ok(Some(unlock_at));
         }
 
-        None
+        let _ = FutureDeadline::after(next_window_start, policy.window_secs())
+            .ok_or(RateLimitError::ClockOverflow)?;
+        self.window_start = next_window_start;
+        self.failures = next_failures;
+        self.locked_until = None;
+        Ok(None)
     }
 }
 
@@ -319,6 +356,7 @@ pub struct SplitLockoutStore<D: KeyDomain> {
     policy: LockoutPolicy,
     max_entries: usize,
     blinder: KeyBlinder<D>,
+    watermark: AtomicMonotonicWatermark,
     unlocked: BoundedTtlStore<BlindedKey<D>, LockoutWindowState>,
     locked: BoundedTtlStore<BlindedKey<D>, LockoutWindowState>,
 }
@@ -353,15 +391,22 @@ impl<D: KeyDomain> SplitLockoutStore<D> {
             policy,
             max_entries,
             blinder,
+            watermark: AtomicMonotonicWatermark::new(),
             unlocked: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
             locked: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
         })
     }
 
-    /// يزيل السجلات المنتهية من جدولي غير المقفل والمقفل عند `now_unix`.
+    /// يعيد سياسة القفل المهيّأة لهذا المخزن.
+    pub const fn policy(&self) -> LockoutPolicy {
+        self.policy
+    }
+
+    /// يزيل السجلات المنتهية من جدولي غير المقفل والمقفل عند `now_unix` وفق العلامة المائية الرتيبة.
     pub fn prune_expired(&mut self, now_unix: u64) {
-        self.unlocked.prune_expired(now_unix);
-        self.locked.prune_expired(now_unix);
+        let effective_now = self.watermark.observe(now_unix);
+        self.unlocked.prune_expired(effective_now);
+        self.locked.prune_expired(effective_now);
     }
 
     /// إجمالي عدد المفاتيح المتتبَّعة عبر الجدولين.
@@ -392,55 +437,85 @@ impl<D: KeyDomain> SplitLockoutStore<D> {
             .or_else(|| self.unlocked.get(&blinded))
     }
 
-    /// يفحص ما إذا كان المفتاح مقفلًا حاليًا عند `now_unix` ويعيد `Some(unlock_at)` إن كان كذلك.
+    /// يفحص ما إذا كان المفتاح مقفلًا حاليًا عند `now_unix` وفق العلامة المائية الرتيبة
+    /// ويعيد `Some(unlock_at)` إن كان كذلك.
     pub fn active_lockout(&self, key: &str, now_unix: u64) -> Option<u64> {
+        let effective_now = self.watermark.effective_now(now_unix);
         let blinded = self.blinder.blind(key);
         self.locked
             .get(&blinded)
-            .and_then(|state| state.active_lockout(now_unix))
+            .and_then(|state| state.active_lockout(effective_now))
     }
 
     /// يسجّل إخفاقًا للمفتاح عند `now_unix` وينقله بين الجدولين حسب حالة القفل مع إخلاء
-    /// `O(log N)` عند الامتلاء (غير المقفل أولًا ثم المقفل)، ويعيد `Some(unlock_at)` إذا قُفل.
-    pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Option<u64> {
+    /// `O(log N)` عند الامتلاء (غير المقفل أولًا ثم المقفل)، ويعيد `Ok(Some(unlock_at))` إذا قُفل
+    /// أو `Err(RateLimitError::ClockOverflow)` عند فيضان الطابع الزمني دون تعديل الحالة.
+    pub fn record_failure(
+        &mut self,
+        key: &str,
+        now_unix: u64,
+    ) -> Result<Option<u64>, RateLimitError> {
+        let effective_now = self.watermark.effective_now(now_unix);
+        FutureDeadline::after(effective_now, self.policy.window_secs())
+            .ok_or(RateLimitError::ClockOverflow)?;
+        FutureDeadline::after(effective_now, self.policy.lockout_secs())
+            .ok_or(RateLimitError::ClockOverflow)?;
+        self.watermark.observe(effective_now);
+
         let blinded = self.blinder.blind(key);
         if let Some(mut occ) = self.locked.occupied_entry(&blinded) {
-            let locked_until = occ.get_mut().record_failure(now_unix, self.policy);
-            let new_exp = occ.get().expires_at(self.policy);
+            let locked_until = occ.get_mut().record_failure(effective_now, self.policy)?;
+            let new_exp = occ.get().expires_at(self.policy)?;
             if locked_until.is_some() {
                 occ.update_expiry(Some(new_exp));
             } else {
                 let state = occ.remove();
-                let _ = self.unlocked.insert(blinded, state, new_exp, now_unix);
+                self.unlocked
+                    .insert(blinded, state, new_exp, effective_now)
+                    .map_err(|_| RateLimitError::LimitExceeded {
+                        retry_after_unix: new_exp,
+                    })?;
             }
-            return locked_until;
+            return Ok(locked_until);
         }
         if let Some(mut occ) = self.unlocked.occupied_entry(&blinded) {
-            let locked_until = occ.get_mut().record_failure(now_unix, self.policy);
-            let new_exp = occ.get().expires_at(self.policy);
+            let locked_until = occ.get_mut().record_failure(effective_now, self.policy)?;
+            let new_exp = occ.get().expires_at(self.policy)?;
             if locked_until.is_some() {
                 let state = occ.remove();
-                let _ = self.locked.insert(blinded, state, new_exp, now_unix);
+                self.locked
+                    .insert(blinded, state, new_exp, effective_now)
+                    .map_err(|_| RateLimitError::LimitExceeded {
+                        retry_after_unix: new_exp,
+                    })?;
             } else {
                 occ.update_expiry(Some(new_exp));
             }
-            return locked_until;
+            return Ok(locked_until);
         }
 
-        let mut state = LockoutWindowState::new(now_unix);
-        let locked_until = state.record_failure(now_unix, self.policy);
-        let exp = state.expires_at(self.policy);
+        let mut state = LockoutWindowState::new(effective_now);
+        let locked_until = state.record_failure(effective_now, self.policy)?;
+        let exp = state.expires_at(self.policy)?;
         if self.len() >= self.max_entries {
-            self.prune_expired(now_unix);
+            self.prune_expired(effective_now);
             if self.len() >= self.max_entries && !self.unlocked.evict_one_soonest() {
                 let _ = self.locked.evict_one_soonest();
             }
         }
         if locked_until.is_some() {
-            let _ = self.locked.insert(blinded, state, exp, now_unix);
+            self.locked
+                .insert(blinded, state, exp, effective_now)
+                .map_err(|_| RateLimitError::LimitExceeded {
+                    retry_after_unix: exp,
+                })?;
         } else {
-            let _ = self.unlocked.insert(blinded, state, exp, now_unix);
+            self.unlocked
+                .insert(blinded, state, exp, effective_now)
+                .map_err(|_| RateLimitError::LimitExceeded {
+                    retry_after_unix: exp,
+                })?;
         }
-        locked_until
+        Ok(locked_until)
     }
 }

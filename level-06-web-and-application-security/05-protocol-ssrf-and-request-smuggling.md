@@ -39,7 +39,6 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 لأن المعالج لم يحلّل العنوان إلى نوع `IpAddr` ولم يرفض النطاقات الداخلية، ينجح الهجوم بمجرد إرسال `169.254.169.254`:
-
 ```bash
 curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 200 OK
@@ -586,6 +585,7 @@ for ip in [
 <details><summary>تحقق من توقعك</summary>
 
 يرفض الأولَين (`false`) ويقبل الأخير (`true`): العنوان `::ffff:169.254.169.254` يُفكّ تغليفه عبر `to_ipv4_mapped()` إلى `169.254.169.254` (`link_local`)، و`224.0.0.1` يقع ضمن نطاق البث المتعدد (`is_multicast()`)؛ بينما `93.184.216.34` عنوان عام صالح.
+
 </details>
 
 ## تحدي
@@ -613,6 +613,7 @@ assert_eq!(parse_strict_chunk_size(""), Err(ChunkSizeError::InvalidHex));
 ```
 
 فحص `is_ascii_hexdigit()` قبل `from_str_radix` يغلق فخّ قبول `+4` في Rust ويطابق `RFC 9112 §7.1`.
+
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (`SSRF` وتخفيض `HTTP/2` وحزمة `authority-primitives`)

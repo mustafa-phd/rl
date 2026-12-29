@@ -267,7 +267,7 @@ fn monotonic_keyed_ttl_store_read_only_lookups_advance_watermark_and_reject_over
         store.try_observe_with_ttl(u64::MAX, 1),
         Err(ClockError::ClockOverflow)
     );
-    assert_eq!(store.watermark(), Some(u64::MAX));
+    assert_eq!(store.watermark(), Some(1_060));
 }
 
 #[test]

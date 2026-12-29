@@ -196,6 +196,7 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
 </details>
 
 الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
@@ -532,6 +533,7 @@ let cyclic = [
 assert_eq!(can_view_object(&cyclic, "user:nadia", "doc:secret", 2, 16), Ok(false));
 ```
 بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.
+
 </details>
 
 **الفرق عن الإنتاج في [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs):** يعيد المثال التعليمي بناء خرائط `member_of_adj` و`parent_of_rev` و`grants_by_object` وحجز الطوابير في كل استدعاء، بينما يحتفظ [`RebacGraph`](../examples/level-06-web-security/src/policy/rebac.rs) بهذه الفهارس دائمةً ويحدّثها عند الإدراج عبر [`RebacGraph::try_add_tuple`](../examples/level-06-web-security/src/policy/rebac.rs).
@@ -573,7 +575,6 @@ fn insecure_allow_by_default(role: &str, action: &str) -> bool {
 }
 assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open granted export!");
 ```
-
 **لماذا يفشل؟** لأن القوائم السوداء لا تصمد أمام تطوّر النظام؛ القاعدة المعمارية الثابتة هي **الرفض الافتراضي (`_ => false`)** ولا يُسمح إلا بما ورد صراحةً في القائمة البيضاء.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -584,7 +585,6 @@ assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open gra
 > **التصحيح:** اربط كل نقطة نهاية بقدرة صريحة تحت مبدأ الرفض الافتراضي، افحص عزل المستأجر أولًا في `ABAC`، وقيّد كل اجتياز `ReBAC` بـ `visited` و`max_depth`.
 ## توقّع النتيجة
 ما القرار الذي تُرجعه الدالة التالية عند تقييم قاعدة **الرفض الصريح يغلب السماح (`Explicit Deny Overrides Allow`)**؟
-
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
@@ -603,9 +603,13 @@ let case_conflict = resolve_effects(&[Effect::Allow, Effect::Deny]);
 let case_empty = resolve_effects(&[]);
 println!("{case_conflict:?} | {case_empty:?}");
 ```
+
 <details><summary>تحقق من توقعك</summary>
+
 سيطبع **`Deny | Deny`**؛ في محرّكات السياسات القياسية (مثل إدارة الهويات والصلاحيات `AWS IAM` و`Cedar`) يغلب أي رفض صريح كل قواعد السماح، كما يؤدي غياب أي قاعدة (`&[]`) إلى الرفض الافتراضي (`Deny`).
+
 </details>
+
 ## تحدي
 تمرير ثلاثة معاملات منطقية متجاورة `(bool, bool, bool)` خطأ تصميمي خطير لأن قلب ترتيبها يمرّ صامتًا وقت الترجمة. استبدلها بأنواع نطاق صريحة (`TenantId` و`ExportPermission` و`MfaStatus` و`DataSensitivity` داخل `ExportActor` و`ExportResource`) واكتب `PolicyEvalError` ودالة `authorize_export(actor: &ExportActor, resource: &ExportResource) -> Result<(), PolicyEvalError>` تفرض بالترتيب وتختبر النجاح والرفض الثلاثي:
 1. عزل المستأجر (`actor.tenant == resource.tenant`).
@@ -672,6 +676,7 @@ assert_eq!(authorize_export(&no_mfa_actor, &sensitive), Err(E::MfaRequired));
 ```
 
 استبدال القيم المنطقية العارية بتعدادات صريحة يجعل خلط حالة `MFA` بحساسية المورد أو بقدرة التصدير مستحيلًا وقت الترجمة، بينما يجمع ترتيب الفحوص بين `RBAC` و`ABAC` في بوابة حتمية لا تسقط أبدًا إلى السماح الافتراضي.
+
 </details>
 
 ## ملحق: محرّكات السياسات الخارجية، النائب المرتبك، ومحاذاة `PostgreSQL RLS`

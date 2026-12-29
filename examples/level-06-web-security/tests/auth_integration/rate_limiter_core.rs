@@ -134,6 +134,88 @@ fn login_rate_limiter_blocks_dummy_account_eviction_attack() {
 }
 
 #[test]
+fn login_rate_limiter_fails_closed_at_u64_max_without_resetting_counters_and_handles_rollback() {
+    let mut limiter =
+        LoginRateLimiter::try_with_ip_and_account_limits(3, 60, 120, 4, 5, 60, 120, 4).unwrap();
+
+    // Two failures for alice (one short of lockout).
+    assert_eq!(
+        limiter.record_login_failure(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            1_000
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        limiter.record_login_failure(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            1_005
+        ),
+        Ok(())
+    );
+
+    // Overflowing timestamps must fail closed across all entry points without resetting counters.
+    assert_eq!(
+        limiter.check_login_allowed(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            u64::MAX
+        ),
+        Err(RateLimitError::ClockOverflow)
+    );
+    assert_eq!(
+        limiter.record_login_failure(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            u64::MAX
+        ),
+        Err(RateLimitError::ClockOverflow)
+    );
+    assert_eq!(
+        limiter.record_failure("alice@example.com", u64::MAX - 1),
+        Err(RateLimitError::ClockOverflow)
+    );
+
+    // The 3rd failure at a valid timestamp must still trigger the lockout (counter was NOT reset).
+    assert_eq!(
+        limiter.record_login_failure(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            1_010
+        ),
+        Err(RateLimitError::AccountLocked { unlock_at: 1_130 })
+    );
+    assert_eq!(
+        limiter.check_login_allowed(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            1_011
+        ),
+        Err(RateLimitError::AccountLocked { unlock_at: 1_130 })
+    );
+
+    // Advancing watermark to 1_130 expires the lockout; stepping back to 1_050 must NOT re-lock it.
+    limiter.prune_expired(1_130);
+    assert_eq!(
+        limiter.check_login_allowed(
+            "203.0.113.9",
+            "alice@example.com",
+            AccountPresence::Existing,
+            1_050
+        ),
+        Ok(())
+    );
+}
+
+#[test]
 fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
     use rl_test_utils::assert_zeroize_on_drop;
 
