@@ -15,57 +15,109 @@ fn main() {
             "l201_ipv4_prefix_count",
             "01-ip-link-and-addressing.md",
             &["fn ipv4_prefix_address_count("],
-        ),
+        )
+        .with_replacements(&[
+            (
+                "fn ipv4_prefix_address_count(",
+                "pub(crate) fn ipv4_prefix_address_count(",
+            ),
+            (
+                "fn ipv4_usable_host_count(",
+                "pub(crate) fn ipv4_usable_host_count(",
+            ),
+        ])
+        .with_module_and_run_from("let slash_24_total ="),
         SnippetSpec::new(
             "l202_rrsig_window",
             "02-routing-dns-and-edge.md",
             &["fn rrsig_window_ok("],
-        ),
+        )
+        .with_replacements(&[("fn rrsig_window_ok(", "pub(crate) fn rrsig_window_ok(")])
+        .with_module_and_run_from("let inception ="),
         SnippetSpec::new(
             "l202_accepts_brotli",
             "02-routing-dns-and-edge.md",
             &["fn accepts_brotli("],
-        ),
+        )
+        .with_replacements(&[("fn accepts_brotli(", "pub(crate) fn accepts_brotli(")])
+        .with_module_and_run_from("let brotli_key ="),
         SnippetSpec::new(
             "l203_zero_rtt_endpoint",
             "03-transport-tcp-udp-and-quic.md",
             &["fn allow_zero_rtt_endpoint("],
-        ),
+        )
+        .with_replacements(&[(
+            "fn allow_zero_rtt_endpoint(",
+            "pub(crate) fn allow_zero_rtt_endpoint(",
+        )])
+        .with_module_and_run_from("let first_get ="),
         SnippetSpec::new(
             "l203_effective_send_window",
             "03-transport-tcp-udp-and-quic.md",
             &["fn effective_send_window("],
-        ),
+        )
+        .with_replacements(&[
+            ("struct MigratedPath {", "pub(crate) struct MigratedPath {"),
+            ("initial_cwnd: usize,", "pub(crate) initial_cwnd: usize,"),
+            (
+                "received_on_new_path: usize,",
+                "pub(crate) received_on_new_path: usize,",
+            ),
+            ("path_validated: bool,", "pub(crate) path_validated: bool,"),
+            (
+                "fn effective_send_window(",
+                "pub(crate) fn effective_send_window(",
+            ),
+        ])
+        .with_module_and_run_from("let unvalidated_cellular ="),
         SnippetSpec::new(
             "l204_trim_http_ows",
             "04-http-proxies-and-load-balancing.md",
             &["fn trim_http_ows("],
-        ),
+        )
+        .with_replacements(&[("fn trim_http_ows(", "pub(crate) fn trim_http_ows(")])
+        .with_module_and_run_from("let clean_ows ="),
         SnippetSpec::new(
             "l205_tcp_mss_from_mtu",
             "05-tls-pqc-and-tunnels.md",
             &["fn tcp_mss_from_mtu("],
-        ),
+        )
+        .with_replacements(&[("fn tcp_mss_from_mtu(", "pub(crate) fn tcp_mss_from_mtu(")])
+        .with_module_and_run_from("println!("),
         SnippetSpec::new(
             "l205_evaluate_handshake",
             "05-tls-pqc-and-tunnels.md",
             &["fn evaluate_handshake("],
-        ),
+        )
+        .with_replacements(&[(
+            "fn evaluate_handshake(",
+            "pub(crate) fn evaluate_handshake(",
+        )])
+        .with_module_and_run_from("let clean_v12 ="),
         SnippetSpec::new(
             "l206_double_encoding",
             "06-zero-trust-firewall-waf-and-gateway.md",
             &["fn double_encoding_detected("],
-        ),
+        )
+        .with_replacements(&[(
+            "fn double_encoding_detected(",
+            "pub(crate) fn double_encoding_detected(",
+        )])
+        .with_module_and_run_from("let probe ="),
         SnippetSpec::new(
             "l207_should_retry_rpc",
             "07-rpc-grpc-xmlrpc-and-mqtt.md",
             &["fn should_retry_rpc("],
-        ),
+        )
+        .with_replacements(&[("fn should_retry_rpc(", "pub(crate) fn should_retry_rpc(")])
+        .with_module_and_run_from("let safe ="),
         SnippetSpec::new(
             "l208_retry_delay_ms",
             "08-cloud-edge-queues-workflows-and-s3.md",
             &["fn retry_delay_ms("],
-        ),
+        )
+        .with_replacements(&[("fn retry_delay_ms(", "pub(crate) fn retry_delay_ms(")])
+        .with_module_and_run_from("let attempt_0_ms ="),
     ];
 
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);

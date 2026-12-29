@@ -281,10 +281,10 @@ def verify_level20_readme_and_snippet_harness_parity(
         )
         return
     harness_text = snapshot_read_text(harness_test)
-    if "rl_snippet_harness::compile_and_run_std_snippet" not in harness_text:
+    if "lesson_snippets_gen.rs" not in harness_text:
         errors.append(
-            f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: must invoke "
-            "`rl_snippet_harness::compile_and_run_std_snippet`"
+            f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: must include "
+            "`lesson_snippets_gen.rs` for in-process snippet verification"
         )
     missing_lessons = [p for p in _L20_SNIPPET_TEST_PREFIXES if p not in harness_text]
     if missing_lessons:

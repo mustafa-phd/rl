@@ -549,7 +549,7 @@ assert!(!is_ca_authorized("letsencrypt.org", &[(0x80, "unknownext", "1")]));
 
 ## ملحق: التحصين المتقدّم للإنتاج (`h2` `CVE-2024-28182`، `CAA`، وضبط الحاويات)
 
-- **اختبارات تجاوز المسارات المرجعية:** راجع الاختبارات الكاملة لتصنيف المسارات ضد `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` في [`examples/level-06-web-security/tests/lesson_snippets/seven_bypass_guards.rs`](../examples/level-06-web-security/tests/lesson_snippets/seven_bypass_guards.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security`.
+- **اختبارات تجاوز المسارات المرجعية:** راجع الاختبارات الكاملة لتصنيف المسارات ضد `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` في [`examples/level-06-web-security/tests/lesson_snippets/webhooks_graphql_and_infra.rs`](../examples/level-06-web-security/tests/lesson_snippets/webhooks_graphql_and_infra.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security`.
 - **صدّ `HTTP/1.1 Slowloris`:** فعّل **`http1_header_read_timeout(Duration::from_secs(5))`** وسقف الترويسات **`http1_max_buf_size`**.
 - **صدّ `HTTP/2 Rapid Reset` (`CVE-2023-44487`) و`CONTINUATION Flood` في حزمة `h2` (`CVE-2024-28182` / `RUSTSEC-2024-0332`):** حافظ على أحدث إصدار من `h2`/`hyper` وقيّد `max_concurrent_streams` (`100–256`) و`max_header_list_size` (`16–32 KiB`) و`http2_keep_alive_timeout`.
 - **تقليص امتيازات الحاوية وحماية الذاكرة:** `runAsNonRoot: true`، `allowPrivilegeEscalation: false`، `capabilities.drop: ["ALL"]`، `readOnlyRootFilesystem: true`، وتعطيل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`).

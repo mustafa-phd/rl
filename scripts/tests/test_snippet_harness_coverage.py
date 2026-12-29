@@ -1,4 +1,4 @@
-"""Tests for the curriculum-wide `rl-snippet-harness` behavioral coverage gate."""
+"""Tests for the curriculum-wide `rl-snippet-harness` in-process behavioral coverage gate."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             track = root / "level-01-foundations"
             track.mkdir(parents=True)
             (track / "README.md").write_text("# Level 1\n", encoding="utf-8")
-            (track / "01-intro.md").write_text("# Lesson 1\n", encoding="utf-8")
+            (track / "01-intro.md").write_text("# Lesson 1\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
             (track / "02-missing.md").write_text("# Lesson 2\n", encoding="utf-8")
 
             ex = root / "examples" / "level-01-basics"
@@ -36,14 +36,14 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
             (ex / "build.rs").write_text(
                 'fn main() {\n'
-                '    let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["fn main()"])];\n'
+                '    let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])];\n'
                 '}\n',
                 encoding="utf-8",
             )
             (ex / "tests" / "lesson_snippets.rs").write_text(
-                'const S: &str = include_str!(concat!(env!("OUT_DIR"), "/l11_intro.rs"));\n'
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "#[test]\nfn l11_ok() {\n"
-                '    rl_snippet_harness::compile_and_run_std_snippet("l11", S, "");\n'
+                "    l11_intro::run();\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -60,7 +60,7 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             track = root / "principal-judgment"
             track.mkdir(parents=True)
-            (track / "01-rfc.md").write_text("# PJ 1\n", encoding="utf-8")
+            (track / "01-rfc.md").write_text("# PJ 1\n```rust\nfn check() {}\n```\n", encoding="utf-8")
 
             ex = root / "examples" / "level-03-core-lib"
             (ex / "tests").mkdir(parents=True)
@@ -72,9 +72,8 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (ex / "tests" / "lesson_snippets.rs").write_text(
-                "#[test]\nfn other() {\n"
-                '    rl_snippet_harness::compile_and_run_std_snippet("x", "", "");\n'
-                "}\n",
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn other() {}\n",
                 encoding="utf-8",
             )
 
@@ -85,12 +84,15 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected unused extracted snippet error, got: {errors}",
             )
 
-    def test_lesson_snippets_gen_module_references_pass_and_detect_unused_specs(self) -> None:
+    def test_pure_in_process_suite_passes_and_allows_compile_fail_proofs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             track = root / "level-06-web-and-application-security"
             track.mkdir(parents=True)
-            (track / "02-authz.md").write_text("# Authz\n", encoding="utf-8")
+            (track / "02-authz.md").write_text(
+                "# Authz\n```rust\nfn update_profile() {}\n```\n```rust\nfn extract_actor() {}\n```\n",
+                encoding="utf-8",
+            )
 
             ex = root / "examples" / "level-06-web-security"
             (ex / "tests" / "lesson_snippets").mkdir(parents=True)
@@ -107,8 +109,8 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             (ex / "tests" / "lesson_snippets.rs").write_text(
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "#[test]\nfn run_specs() {\n"
-                '    rl_snippet_harness::compile_and_run_std_snippet("l62", "", "");\n'
                 "    let _ = l62_update_profile::update_profile();\n"
+                '    rl_snippet_harness::assert_std_snippet_compile_fails("cf", "", "", None);\n'
                 "}\n",
                 encoding="utf-8",
             )
@@ -133,6 +135,65 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             ok_errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, ok_errors)
             self.assertEqual(ok_errors, [])
+
+    def test_runnable_subprocess_call_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-01-foundations"
+            track.mkdir(parents=True)
+            (track / "01-intro.md").write_text("# Intro\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-01-basics"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() { let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])]; }\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn bad() {\n"
+                "    l11_intro::run();\n"
+                '    rl_snippet_harness::compile_and_run_std_snippet("l11", "", "");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("compile_and_run_std_snippet" in e for e in errors),
+                f"expected forbidden subprocess error, got: {errors}",
+            )
+
+    def test_block_coverage_ratio_below_floor_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-06-web-and-application-security"
+            track.mkdir(parents=True)
+            # 10 runnable blocks, only 1 covered -> 10% < 45% floor for level-06.
+            blocks = "\n".join(f"```rust\nfn f{i}() {{}}\n```\n" for i in range(10))
+            (track / "01-auth.md").write_text(f"# Auth\n{blocks}", encoding="utf-8")
+
+            ex = root / "examples" / "level-06-web-security"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() { let _ = [SnippetSpec::new("l61_f0", "01-auth.md", &["fn f0()"])]; }\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() { l61_f0::f0(); }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("below required floor" in e for e in errors),
+                f"expected block coverage floor error, got: {errors}",
+            )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Curriculum-wide `rl-snippet-harness` behavioral test coverage gate."""
+"""Curriculum-wide `rl-snippet-harness` in-process behavioral test coverage gate."""
 
 from __future__ import annotations
 
@@ -33,17 +33,46 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
     "principal-judgment": "examples/level-03-core-lib",
 }
 
-_HARNESS_CALL_RE = re.compile(
-    r"\brl_snippet_harness::(?:compile_and_run_std_snippet|"
-    r"compile_and_run_lib_consumer|assert_std_snippet_compile_fails)\b"
+# Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
+# build-time SnippetSpec declarations per curriculum track (anti-regression floor).
+MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-01": 0.10,
+    "level-02": 0.08,
+    "level-03": 0.11,
+    "level-04": 0.15,
+    "level-05": 0.17,
+    "level-06": 0.45,
+    "level-07": 0.09,
+    "level-08": 0.30,
+    "level-09": 0.20,
+    "level-10": 0.10,
+    "level-11": 0.35,
+    "level-12": 0.28,
+    "level-20": 0.15,
+    "principal-judgment": 0.22,
+}
+
+_FORBIDDEN_SUBPROCESS_RE = re.compile(
+    r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
+    r"compile_and_run_lib_consumer|compile_and_run_l06_\w+)\b"
 )
-_SNIPPET_SPEC_NAME_RE = re.compile(r'\bSnippetSpec::new\s*\(\s*"([A-Za-z0-9_]+)"')
+_SNIPPET_SPEC_PAIR_RE = re.compile(
+    r'\bSnippetSpec::new\s*\(\s*"([A-Za-z0-9_]+)"\s*,\s*"([^"]+)"'
+)
+_TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?test\]")
 
 
 def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
     """Return `(build_rs_text, test_rs_text, test_rel_posix)` for an example crate."""
+    build_parts: List[str] = []
     build_rs = crate_dir / "build.rs"
-    build_text = snapshot_read_text(build_rs) if snapshot_is_file(build_rs) else ""
+    if snapshot_is_file(build_rs):
+        build_parts.append(snapshot_read_text(build_rs))
+    build_specs_dir = crate_dir / "build_specs"
+    if snapshot_is_dir(build_specs_dir):
+        for child in sorted(snapshot_iterdir(build_specs_dir)):
+            if snapshot_is_file(child) and child.suffix == ".rs":
+                build_parts.append(snapshot_read_text(child))
 
     test_rs = crate_dir / "tests" / "lesson_snippets.rs"
     test_parts: List[str] = []
@@ -54,7 +83,7 @@ def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
         for child in sorted(snapshot_iterdir(sub_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
                 test_parts.append(snapshot_read_text(child))
-    return build_text, "\n".join(test_parts), test_rs.as_posix()
+    return "\n".join(build_parts), "\n".join(test_parts), test_rs.as_posix()
 
 
 def _track_key_for_dir(track_name: str) -> str:
@@ -63,11 +92,74 @@ def _track_key_for_dir(track_name: str) -> str:
     return track_name[:8]
 
 
+def _count_runnable_rust_blocks(md_text: str) -> int:
+    """Count runnable ```rust / ```rust,lib blocks (excluding `// ❌` compile-fail blocks)."""
+    count = 0
+    in_rust = False
+    first_non_empty: str | None = None
+    for line in md_text.splitlines():
+        stripped = line.strip()
+        if not in_rust:
+            if stripped in ("```rust", "```rust,lib"):
+                in_rust = True
+                first_non_empty = None
+        else:
+            if stripped == "```":
+                if first_non_empty is None or not first_non_empty.startswith("// ❌"):
+                    count += 1
+                in_rust = False
+            elif first_non_empty is None and stripped:
+                first_non_empty = stripped
+    return count
+
+
+def _check_crate_harness_invariants(
+    crate_rel: str,
+    test_rel: str,
+    build_text: str,
+    test_text: str,
+    spec_pairs: List[Tuple[str, str]],
+    errors: List[str],
+) -> None:
+    """Enforce in-process `lesson_snippets_gen.rs` usage and ban runnable subprocess calls."""
+    if "lesson_snippets_gen.rs" not in test_text:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: must include generated "
+            "`lesson_snippets_gen.rs` from `OUT_DIR` for in-process snippet compilation"
+        )
+    forbidden = sorted(set(_FORBIDDEN_SUBPROCESS_RE.findall(test_text)))
+    if forbidden:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: runnable snippets must compile "
+            f"in-process via `lesson_snippets_gen.rs` (remove subprocess call(s): "
+            f"{', '.join(forbidden)}; only `assert_std_snippet_compile_fails` may spawn rustc)"
+        )
+    if not _TEST_ATTR_RE.search(test_text):
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
+            "`#[test]` or `#[tokio::test]` exercising extracted lesson snippets"
+        )
+    declared_snippets = sorted({name for name, _ in spec_pairs})
+    includes_gen = "lesson_snippets_gen.rs" in test_text
+    unused_snippets = [
+        name
+        for name in declared_snippets
+        if f"{name}.rs" not in test_text
+        and not (includes_gen and re.search(rf"\b{re.escape(name)}\b", test_text))
+    ]
+    if unused_snippets:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
+            f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
+            f"{', '.join(unused_snippets)}"
+        )
+
+
 def verify_curriculum_snippet_harness_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce `rl-snippet-harness` behavioral test coverage across Levels 1-12, Level 20, and `principal-judgment/`."""
+    """Enforce in-process `rl-snippet-harness` coverage across Levels 1-12, Level 20, and `principal-judgment/`."""
     if not snapshot_is_file(repo_root / "examples" / "Cargo.toml"):
         return
     track_dirs = sorted(
@@ -100,36 +192,12 @@ def verify_curriculum_snippet_harness_coverage(
             continue
 
         build_text, test_text, _ = _read_harness_sources(crate_dir)
+        spec_pairs = _SNIPPET_SPEC_PAIR_RE.findall(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
-            if not _HARNESS_CALL_RE.search(test_text):
-                errors.append(
-                    f"{test_rel}:1: snippet-harness-coverage lint: must invoke "
-                    "`rl_snippet_harness::compile_and_run_std_snippet` (or "
-                    "`compile_and_run_lib_consumer` / `assert_std_snippet_compile_fails`)"
-                )
-            if "#[test]" not in test_text:
-                errors.append(
-                    f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
-                    "`#[test]` exercising extracted lesson snippets"
-                )
-            # Every SnippetSpec::new("<name>", ...) declared in build.rs must be tested in
-            # tests/lesson_snippets.rs (or tests/lesson_snippets/*.rs), either via `<name>.rs`
-            # or via a module identifier reference when `lesson_snippets_gen.rs` is included.
-            declared_snippets = sorted(set(_SNIPPET_SPEC_NAME_RE.findall(build_text)))
-            includes_gen = "lesson_snippets_gen.rs" in test_text
-            unused_snippets = [
-                name
-                for name in declared_snippets
-                if f"{name}.rs" not in test_text
-                and not (includes_gen and re.search(rf"\b{re.escape(name)}\b", test_text))
-            ]
-            if unused_snippets:
-                errors.append(
-                    f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
-                    f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
-                    f"{', '.join(unused_snippets)}"
-                )
+            _check_crate_harness_invariants(
+                crate_rel, test_rel, build_text, test_text, spec_pairs, errors
+            )
 
         combined = f"{build_text}\n{test_text}"
         lesson_files = sorted(
@@ -146,4 +214,26 @@ def verify_curriculum_snippet_harness_coverage(
             errors.append(
                 f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` has "
                 f"lesson(s) without `rl-snippet-harness` coverage: {', '.join(missing_lessons)}"
+            )
+
+        lesson_names = {lf.name for lf in lesson_files}
+        total_runnable = sum(
+            _count_runnable_rust_blocks(snapshot_read_text(lf)) for lf in lesson_files
+        )
+        covered_blocks = len(
+            {
+                name
+                for name, lesson_arg in spec_pairs
+                if not name.endswith("_raw")
+                and pathlib.PurePosixPath(lesson_arg).name in lesson_names
+            }
+        )
+        min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 0.08)
+        if total_runnable > 0 and (covered_blocks / total_runnable) < min_ratio:
+            actual_pct = (covered_blocks / total_runnable) * 100.0
+            min_pct = min_ratio * 100.0
+            errors.append(
+                f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
+                f"block-level snippet coverage {covered_blocks}/{total_runnable} "
+                f"({actual_pct:.1f}%) is below required floor {min_pct:.1f}%"
             )
