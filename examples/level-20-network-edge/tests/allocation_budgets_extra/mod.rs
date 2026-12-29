@@ -54,23 +54,26 @@ fn check_quic_retry_and_migrate_budgets() {
         });
     assert_eq!(replay_retry, Err(TransportError::InvalidRetryToken));
 
-    // 2) migrate_path: zero allocs on both reject and valid migration
-    let bad_no_challenge = ALLOC
-        .assert_zero_allocs("QuicConnection::migrate_path(no_challenge)", || {
-            quic.migrate_path(cid, migrated, [0xAA; 8], 110)
-        });
-    assert_eq!(bad_no_challenge, Err(TransportError::InvalidPathResponse));
-
-    let challenge = quic.initiate_path_challenge(migrated, [0xAB; 8], 110);
-    let wrong_tok = ALLOC.assert_zero_allocs("QuicConnection::migrate_path(wrong_token)", || {
-        quic.migrate_path(cid, migrated, [0x00; 8], 115)
+    // 2) complete_path_migration: zero allocs on stale handle, wrong token, and valid migration
+    let stale = quic.initiate_path_challenge(migrated, [0xAA; 8], 110);
+    let _active = quic.initiate_path_challenge(migrated, [0xAB; 8], 111);
+    let stale_err = ALLOC.assert_zero_allocs("complete_path_migration(stale)", || {
+        quic.complete_path_migration(stale, cid, [0xAB; 8], 112)
     });
-    assert_eq!(wrong_tok, Err(TransportError::InvalidPathResponse));
+    assert_eq!(stale_err.unwrap_err(), TransportError::InvalidPathResponse);
 
-    let ok_migrate = ALLOC.assert_zero_allocs("QuicConnection::migrate_path(valid)", || {
-        quic.migrate_path(cid, migrated, challenge.challenge_token(), 115)
+    let bad = quic.initiate_path_challenge(migrated, [0xAC; 8], 113);
+    let wrong_tok = ALLOC.assert_zero_allocs("complete_path_migration(wrong_tok)", || {
+        quic.complete_path_migration(bad, cid, [0x00; 8], 114)
     });
-    assert_eq!(ok_migrate, Ok(()));
+    assert_eq!(wrong_tok.unwrap_err(), TransportError::InvalidPathResponse);
+
+    let fresh = quic.initiate_path_challenge(migrated, [0xAD; 8], 115);
+    let token = fresh.challenge_token();
+    let ok = ALLOC.assert_zero_allocs("complete_path_migration(valid)", || {
+        quic.complete_path_migration(fresh, cid, token, 116)
+    });
+    assert_eq!(ok.unwrap().validated_peer_addr(), migrated);
 }
 
 fn check_zero_trust_all_reject_paths() {

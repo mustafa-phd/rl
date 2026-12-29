@@ -271,20 +271,33 @@ fn quic_rejects_unchallenged_migration_and_replayed_retry_tokens() {
         Err(TransportError::InvalidRetryToken)
     );
 
-    // Unchallenged migration fails
+    // Wrong response token fails without migrating
+    let bad_resp_challenge = quic.initiate_path_challenge(new_addr, [0x54; 8], 1_060);
     assert_eq!(
-        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0xAA; 8], 1_060),
-        Err(TransportError::InvalidPathResponse)
+        quic.complete_path_migration(
+            bad_resp_challenge,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [0x53; 8],
+            1_061
+        )
+        .unwrap_err(),
+        TransportError::InvalidPathResponse
     );
+    assert_eq!(quic.peer_addr(), client);
 
-    // Wrong response token fails without clearing challenge; valid PATH_RESPONSE before expiry succeeds
-    let challenged = quic.initiate_path_challenge(new_addr, [0x55; 8], 1_060);
+    // Stale QuicPathMigration<PathChallenged> targeting the same candidate_addr as a newer challenge
+    // must fail constant-time challenge_token verification without clearing the newer challenge.
+    let stale_challenge = quic.initiate_path_challenge(new_addr, [0x55; 8], 1_062);
+    let fresh_challenge = quic.initiate_path_challenge(new_addr, [0x77; 8], 1_063);
     assert_eq!(
-        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0x54; 8], 1_061),
-        Err(TransportError::InvalidPathResponse)
+        quic.complete_path_migration(stale_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x77; 8], 1_064)
+            .unwrap_err(),
+        TransportError::InvalidPathResponse
     );
+    assert_eq!(quic.peer_addr(), client);
+
     let validated = quic
-        .complete_path_migration(challenged, [1, 2, 3, 4, 5, 6, 7, 8], [0x55; 8], 1_065)
+        .complete_path_migration(fresh_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x77; 8], 1_065)
         .expect("valid migration before expiry");
     assert_eq!(validated.validated_peer_addr(), new_addr);
 
@@ -292,15 +305,22 @@ fn quic_rejects_unchallenged_migration_and_replayed_retry_tokens() {
     let alt_addr: SocketAddr = "198.51.100.88:60001".parse().unwrap();
     let expired_challenge = quic.initiate_path_challenge(alt_addr, [0x66; 8], 1_100);
     assert_eq!(
-        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], alt_addr, [0x66; 8], 1_200),
-        Err(TransportError::InvalidPathResponse)
-    );
-    assert_eq!(
         quic.complete_path_migration(
             expired_challenge,
             [1, 2, 3, 4, 5, 6, 7, 8],
             [0x66; 8],
-            1_105
+            1_200
+        )
+        .unwrap_err(),
+        TransportError::InvalidPathResponse
+    );
+    let rolled_back_challenge = quic.initiate_path_challenge(alt_addr, [0x67; 8], 1_105);
+    assert_eq!(
+        quic.complete_path_migration(
+            rolled_back_challenge,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [0x67; 8],
+            1_230
         )
         .unwrap_err(),
         TransportError::InvalidPathResponse
