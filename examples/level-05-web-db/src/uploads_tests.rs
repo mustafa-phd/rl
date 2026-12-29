@@ -1,46 +1,16 @@
 use super::*;
-use media_primitives::crc32_ieee;
+use rl_test_utils::media_fixtures::{build_jpeg, build_png, build_webp_vp8};
 
 fn minimal_valid_png(width: u32, height: u32) -> Vec<u8> {
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    for (tag, data) in [(b"IHDR", ihdr.as_slice()), (b"IEND", b"".as_slice())] {
-        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        let crc_start = png.len();
-        png.extend_from_slice(tag);
-        png.extend_from_slice(data);
-        png.extend_from_slice(&crc32_ieee(&png[crc_start..]).to_be_bytes());
-    }
-    png
+    build_png(width, height, &[])
 }
 
 fn minimal_valid_jpeg(width: u16, height: u16) -> Vec<u8> {
-    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8];
-    jpg.extend_from_slice(&height.to_be_bytes());
-    jpg.extend_from_slice(&width.to_be_bytes());
-    jpg.extend_from_slice(&[1, 1, 0x11, 0x00]);
-    jpg.extend_from_slice(&[
-        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
-    ]);
-    jpg.extend_from_slice(&[0xFF, 0xD9]);
-    jpg
+    build_jpeg(width, height, &[])
 }
 
 fn minimal_valid_webp(width: u16, height: u16) -> Vec<u8> {
-    let mut body = b"WEBP".to_vec();
-    body.extend_from_slice(b"VP8 ");
-    body.extend_from_slice(&10u32.to_le_bytes());
-    body.extend_from_slice(&[0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A]);
-    body.extend_from_slice(&(width & 0x3FFF).to_le_bytes());
-    body.extend_from_slice(&(height & 0x3FFF).to_le_bytes());
-    let mut riff = b"RIFF".to_vec();
-    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    riff.extend_from_slice(&body);
-    riff
+    build_webp_vp8(width, height, &[])
 }
 
 #[test]

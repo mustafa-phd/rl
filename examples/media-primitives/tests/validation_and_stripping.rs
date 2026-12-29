@@ -3,133 +3,28 @@
 use media_primitives::{
     DEFAULT_MAX_IMAGE_DIMENSION, DEFAULT_MAX_IMAGE_PIXELS, JpegFramingMode,
     MAX_ALLOWED_IMAGE_DIMENSION, MAX_ALLOWED_IMAGE_PIXELS, MAX_ALLOWED_MEDIA_BYTES,
-    MAX_FILENAME_LEN, MediaFormat, MediaLimits, MediaValidationError, SafeFilename, crc32_ieee,
+    MAX_FILENAME_LEN, MediaFormat, MediaLimits, MediaValidationError, SafeFilename,
     has_jpeg_exif_metadata, has_jpeg_exif_metadata_with_limits, strip_image_metadata,
     strip_image_metadata_with_limits, strip_jpeg_exif_metadata,
     strip_jpeg_exif_metadata_with_limits, strip_webp_metadata, strip_webp_metadata_with_limits,
     validate_media, validate_payload,
 };
-
-const MINIMAL_SOS: &[u8] = &[
-    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12,
-];
-
-fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let crc_start = buf.len();
-    buf.extend_from_slice(chunk_type);
-    buf.extend_from_slice(data);
-    let crc = crc32_ieee(&buf[crc_start..]);
-    buf.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn build_png(width: u32, height: u32, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    append_png_chunk(&mut png, b"IHDR", &ihdr);
-    for (chunk_type, data) in extra_chunks {
-        append_png_chunk(&mut png, chunk_type, data);
-    }
-    append_png_chunk(&mut png, b"IEND", &[]);
-    png
-}
-
-fn push_jpeg_segment(buf: &mut Vec<u8>, marker: u8, payload: &[u8]) {
-    buf.push(0xFF);
-    buf.push(marker);
-    let len = (payload.len() + 2) as u16;
-    buf.extend_from_slice(&len.to_be_bytes());
-    buf.extend_from_slice(payload);
-}
-
-fn build_jpeg(width: u16, height: u16, extra_segments: &[(u8, &[u8])]) -> Vec<u8> {
-    let mut jpg = vec![0xFF, 0xD8];
-    for (marker, payload) in extra_segments {
-        push_jpeg_segment(&mut jpg, *marker, payload);
-    }
-    let mut sof = Vec::with_capacity(9);
-    sof.push(8);
-    sof.extend_from_slice(&height.to_be_bytes());
-    sof.extend_from_slice(&width.to_be_bytes());
-    sof.extend_from_slice(&[1, 1, 0x11, 0x00]);
-    push_jpeg_segment(&mut jpg, 0xC0, &sof);
-    jpg.extend_from_slice(MINIMAL_SOS);
-    jpg.extend_from_slice(&[0xFF, 0xD9]);
-    jpg
-}
-
-fn append_riff_chunk(buf: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
-    buf.extend_from_slice(fourcc);
-    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    buf.extend_from_slice(payload);
-    if payload.len() % 2 == 1 {
-        buf.push(0);
-    }
-}
-
-fn build_webp_vp8(width: u16, height: u16, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-    let mut body = b"WEBP".to_vec();
-    let mut vp8 = vec![0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A];
-    vp8.extend_from_slice(&(width & 0x3FFF).to_le_bytes());
-    vp8.extend_from_slice(&(height & 0x3FFF).to_le_bytes());
-    append_riff_chunk(&mut body, b"VP8 ", &vp8);
-    for (fourcc, payload) in extra_chunks {
-        append_riff_chunk(&mut body, fourcc, payload);
-    }
-    let mut riff = Vec::with_capacity(8 + body.len());
-    riff.extend_from_slice(b"RIFF");
-    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    riff.extend_from_slice(&body);
-    riff
-}
-
-fn build_webp_vp8l(width: u32, height: u32) -> Vec<u8> {
-    let bits: u32 = ((width - 1) & 0x3FFF) | (((height - 1) & 0x3FFF) << 14);
-    let mut payload = vec![0x2F];
-    payload.extend_from_slice(&bits.to_le_bytes());
-    let mut body = b"WEBP".to_vec();
-    append_riff_chunk(&mut body, b"VP8L", &payload);
-    let mut riff = Vec::with_capacity(8 + body.len());
-    riff.extend_from_slice(b"RIFF");
-    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    riff.extend_from_slice(&body);
-    riff
-}
+use rl_test_utils::media_fixtures::{
+    build_jpeg, build_png, build_webp_vp8, build_webp_vp8l, build_webp_vp8x as build_vp8x_container,
+};
 
 fn build_webp_vp8x(canvas_w: u32, canvas_h: u32, flags: u8) -> Vec<u8> {
-    let w_m1 = canvas_w - 1;
-    let h_m1 = canvas_h - 1;
-    let vp8x = [
+    build_vp8x_container(
+        canvas_w,
+        canvas_h,
         flags,
-        0,
-        0,
-        0,
-        (w_m1 & 0xFF) as u8,
-        ((w_m1 >> 8) & 0xFF) as u8,
-        ((w_m1 >> 16) & 0xFF) as u8,
-        (h_m1 & 0xFF) as u8,
-        ((h_m1 >> 8) & 0xFF) as u8,
-        ((h_m1 >> 16) & 0xFF) as u8,
-    ];
-    let mut body = b"WEBP".to_vec();
-    append_riff_chunk(&mut body, b"VP8X", &vp8x);
-    append_riff_chunk(&mut body, b"ICCP", b"ICC_SECRET");
-    append_riff_chunk(
-        &mut body,
-        b"VP8 ",
-        b"\x30\x01\x00\x9d\x01\x2a\x01\x00\x01\x00",
-    );
-    append_riff_chunk(&mut body, b"EXIF", b"Exif\0\0GPS_SECRET");
-    append_riff_chunk(&mut body, b"XMP ", b"<x:xmpmeta>SECRET</x:xmpmeta>");
-    let mut riff = Vec::with_capacity(8 + body.len());
-    riff.extend_from_slice(b"RIFF");
-    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    riff.extend_from_slice(&body);
-    riff
+        &[
+            (b"ICCP", b"ICC_SECRET"),
+            (b"VP8 ", b"\x30\x01\x00\x9d\x01\x2a\x01\x00\x01\x00"),
+            (b"EXIF", b"Exif\0\0GPS_SECRET"),
+            (b"XMP ", b"<x:xmpmeta>SECRET</x:xmpmeta>"),
+        ],
+    )
 }
 
 #[test]

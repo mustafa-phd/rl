@@ -12,6 +12,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true, features = ["media-fixtures"] }
 
 [lints]
 workspace = true

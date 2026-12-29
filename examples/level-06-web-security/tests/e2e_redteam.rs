@@ -22,7 +22,6 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     routing::{get, post},
 };
-use checksum_primitives::crc32_ieee;
 use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
 use level_06_web_security::auth::{
     AccountPresence, CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
@@ -37,6 +36,7 @@ use level_06_web_security::protocol::{
     IdempotentReservationGuard, ReservationOutcome, validate_safe_redirect,
     validate_ssrf_socket_addr,
 };
+use rl_test_utils::media_fixtures::build_png;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -357,19 +357,7 @@ async fn upload_avatar_handler(body: Bytes) -> Result<StatusCode, StatusCode> {
 }
 
 fn make_png(width: u32, height: u32) -> Vec<u8> {
-    let mut png = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
-    png.extend_from_slice(&13u32.to_be_bytes());
-    let crc_start = png.len();
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&width.to_be_bytes());
-    png.extend_from_slice(&height.to_be_bytes());
-    png.extend_from_slice(&[8, 2, 0, 0, 0]);
-    let crc = crc32_ieee(&png[crc_start..]);
-    png.extend_from_slice(&crc.to_be_bytes());
-    png.extend_from_slice(&0u32.to_be_bytes());
-    png.extend_from_slice(b"IEND");
-    png.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
-    png
+    build_png(width, height, &[])
 }
 
 fn make_user_jwt(state: &AppState, email: &str) -> String {

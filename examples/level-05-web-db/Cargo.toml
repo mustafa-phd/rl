@@ -38,7 +38,7 @@ rl-snippet-harness = { workspace = true }
 http-body-util = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
-rl-test-utils = { workspace = true, features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["media-fixtures", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tempfile = { workspace = true }
 

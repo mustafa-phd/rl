@@ -9,9 +9,11 @@ publish.workspace = true
 [features]
 default = []
 elf64 = []
+media-fixtures = ["dep:checksum-primitives"]
 zeroize = ["dep:zeroize"]
 
 [dependencies]
+checksum-primitives = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
