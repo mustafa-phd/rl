@@ -186,21 +186,21 @@ std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsaf
 
 ```rust
 /// # Safety
-/// يجب أن يشير `p` إلى `i32` مهيّأ ومحاذٍ وصالح للقراءة.
-unsafe fn read_i32(p: *const i32) -> i32 {
-    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `p` لقيمة `i32` مهيّأة.
-    unsafe { *p }
+/// يجب أن يشير `ptr` إلى `i32` مهيّأ ومحاذٍ وصالح للقراءة.
+unsafe fn read_i32(ptr: *const i32) -> i32 {
+    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `ptr` لقيمة `i32` مهيّأة.
+    unsafe { *ptr }
 }
 
-let x = 77;
-// SAFETY: `&raw const x` يشير إلى `x` الحيّ والمحاذى.
-let v = unsafe { read_i32(&raw const x) };
-println!("v={v}");
+let source = 77;
+// SAFETY: `&raw const source` يشير إلى `source` الحيّ والمحاذى.
+let value = unsafe { read_i32(&raw const source) };
+println!("value={value}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-تُترجم بلا أي تحذير حتى تحت `-D warnings` وتطبع **`v=77`**! لأن التفكيك `*p` محصور داخل كتلة `unsafe { ... }` صريحة مع `// SAFETY:`.
+تُترجم بلا أي تحذير حتى تحت `-D warnings` وتطبع **`value=77`**! لأن التفكيك `*ptr` محصور داخل كتلة `unsafe { ... }` صريحة مع `// SAFETY:`.
 </details>
 
 ## تحدي

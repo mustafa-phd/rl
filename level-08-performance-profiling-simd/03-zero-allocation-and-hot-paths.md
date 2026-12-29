@@ -336,13 +336,13 @@ fn demo_zero_copy_ecosystem() {
 
 ## توقّع النتيجة
 
-هل تنخفض قيمة `v.capacity()` بعد استدعاء `v.clear()`؟
+هل تنخفض قيمة `buffer.capacity()` بعد استدعاء `buffer.clear()`؟
 
 ```rust
-let mut v = Vec::with_capacity(100);
-v.extend(0..50);
-v.clear();
-println!("len={}, cap={}", v.len(), v.capacity());
+let mut buffer = Vec::with_capacity(100);
+buffer.extend(0..50);
+buffer.clear();
+println!("len={}, cap={}", buffer.len(), buffer.capacity());
 ```
 
 <details>
