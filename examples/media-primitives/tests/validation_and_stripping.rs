@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 use media_primitives::{
-    DEFAULT_MAX_IMAGE_DIMENSION, DEFAULT_MAX_IMAGE_PIXELS, MAX_FILENAME_LEN, MediaFormat,
-    MediaLimits, MediaValidationError, SafeFilename, crc32_ieee, has_jpeg_exif_metadata,
-    has_jpeg_exif_metadata_with_limits, strip_image_metadata, strip_image_metadata_with_limits,
-    strip_jpeg_exif_metadata, strip_jpeg_exif_metadata_with_limits, strip_webp_metadata,
-    strip_webp_metadata_with_limits, validate_media, validate_payload,
+    DEFAULT_MAX_IMAGE_DIMENSION, DEFAULT_MAX_IMAGE_PIXELS, JpegFramingMode,
+    MAX_ALLOWED_IMAGE_DIMENSION, MAX_ALLOWED_IMAGE_PIXELS, MAX_ALLOWED_MEDIA_BYTES,
+    MAX_FILENAME_LEN, MediaFormat, MediaLimits, MediaValidationError, SafeFilename, crc32_ieee,
+    has_jpeg_exif_metadata, has_jpeg_exif_metadata_with_limits, strip_image_metadata,
+    strip_image_metadata_with_limits, strip_jpeg_exif_metadata,
+    strip_jpeg_exif_metadata_with_limits, strip_webp_metadata, strip_webp_metadata_with_limits,
+    validate_media, validate_payload,
 };
 
 const MINIMAL_SOS: &[u8] = &[
@@ -138,7 +140,7 @@ fn valid_minimal_png_jpeg_webp_and_pdf_pass_validation_and_stripping() {
         MediaFormat::Webp,
         MediaFormat::Pdf,
     ];
-    let limits = MediaLimits::new(4096);
+    let limits = MediaLimits::try_new(4096).unwrap();
 
     let png = build_png(16, 8, &[(b"tEXt", b"Author\0alice")]);
     let validated_png =
@@ -215,7 +217,7 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
             Err(MediaValidationError::EmptyPayload)
         );
         assert_eq!(
-            strip_image_metadata_with_limits(format, &[], MediaLimits::new(1024)),
+            strip_image_metadata_with_limits(format, &[], MediaLimits::try_new(1024).unwrap()),
             Err(MediaValidationError::EmptyPayload)
         );
     }
@@ -224,7 +226,7 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
         Err(MediaValidationError::EmptyPayload)
     );
     assert_eq!(
-        has_jpeg_exif_metadata_with_limits(&[], MediaLimits::new(1024)),
+        has_jpeg_exif_metadata_with_limits(&[], MediaLimits::try_new(1024).unwrap()),
         Err(MediaValidationError::EmptyPayload)
     );
     assert_eq!(
@@ -232,7 +234,7 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
         Err(MediaValidationError::EmptyPayload)
     );
     assert_eq!(
-        strip_jpeg_exif_metadata_with_limits(&[], MediaLimits::new(1024)),
+        strip_jpeg_exif_metadata_with_limits(&[], MediaLimits::try_new(1024).unwrap()),
         Err(MediaValidationError::EmptyPayload)
     );
     assert_eq!(
@@ -240,13 +242,13 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
         Err(MediaValidationError::EmptyPayload)
     );
     assert_eq!(
-        strip_webp_metadata_with_limits(&[], MediaLimits::new(1024)),
+        strip_webp_metadata_with_limits(&[], MediaLimits::try_new(1024).unwrap()),
         Err(MediaValidationError::EmptyPayload)
     );
 
     // Exact max_bytes passes; max_bytes - 1 fails with PayloadTooLarge.
-    let exact_png = MediaLimits::new(png.len());
-    let tight_png = MediaLimits::new(png.len() - 1);
+    let exact_png = MediaLimits::try_new(png.len()).unwrap();
+    let tight_png = MediaLimits::try_new(png.len() - 1).unwrap();
     assert!(strip_image_metadata_with_limits(MediaFormat::Png, &png, exact_png).is_ok());
     assert_eq!(
         strip_image_metadata_with_limits(MediaFormat::Png, &png, tight_png),
@@ -256,8 +258,8 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
         })
     );
 
-    let exact_jpeg = MediaLimits::new(jpeg.len());
-    let tight_jpeg = MediaLimits::new(jpeg.len() - 1);
+    let exact_jpeg = MediaLimits::try_new(jpeg.len()).unwrap();
+    let tight_jpeg = MediaLimits::try_new(jpeg.len() - 1).unwrap();
     assert!(has_jpeg_exif_metadata_with_limits(&jpeg, exact_jpeg).unwrap());
     assert_eq!(
         has_jpeg_exif_metadata_with_limits(&jpeg, tight_jpeg),
@@ -282,8 +284,8 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
         })
     );
 
-    let exact_webp = MediaLimits::new(webp.len());
-    let tight_webp = MediaLimits::new(webp.len() - 1);
+    let exact_webp = MediaLimits::try_new(webp.len()).unwrap();
+    let tight_webp = MediaLimits::try_new(webp.len() - 1).unwrap();
     assert!(strip_webp_metadata_with_limits(&webp, exact_webp).is_ok());
     assert_eq!(
         strip_webp_metadata_with_limits(&webp, tight_webp),
@@ -301,7 +303,7 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
     );
 
     // Witness-bound ValidatedMedia::strip_metadata preserves custom limits (even > 5 MiB or custom).
-    let custom_limits = MediaLimits::new(png.len());
+    let custom_limits = MediaLimits::try_new(png.len()).unwrap();
     let witness = validate_media(
         "exact.png",
         Some("image/png"),
@@ -318,7 +320,7 @@ fn strippers_and_exif_helpers_enforce_empty_exact_and_oversized_limits() {
 #[test]
 fn pdf_validation_rejects_truncated_malformed_and_polyglot_payloads() {
     let allowed = [MediaFormat::Pdf];
-    let limits = MediaLimits::new(4096);
+    let limits = MediaLimits::try_new(4096).unwrap();
 
     for malformed in [
         b"%PDF-".as_slice(),
@@ -327,6 +329,10 @@ fn pdf_validation_rejects_truncated_malformed_and_polyglot_payloads() {
         b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".as_slice(),
         b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\nTRAILING".as_slice(),
         b"%PDF-1.7\nstartxref\n0\n%%EOF\n".as_slice(),
+        b"%PDF-1.4\nendobj\nstartxref\n0\n%%EOF".as_slice(),
+        b"%PDF-1.4\nendobj\n1 0 obj\nstartxref\n0\n%%EOF".as_slice(),
+        b"%PDF-1.4\n1 obj\nendobj\nstartxref\n0\n%%EOF".as_slice(),
+        b"%PDF-1.4\n1 0 objx\nendobj\nstartxref\n0\n%%EOF".as_slice(),
     ] {
         assert_eq!(
             validate_payload(malformed, &allowed, limits),
@@ -367,7 +373,7 @@ fn pdf_validation_rejects_truncated_malformed_and_polyglot_payloads() {
 #[test]
 fn rejects_forged_jpeg_polyglots_missing_sos_and_trailing_eoi_payloads() {
     let images = [MediaFormat::Png, MediaFormat::Jpeg, MediaFormat::Webp];
-    let limits = MediaLimits::new(4096);
+    let limits = MediaLimits::try_new(4096).unwrap();
 
     for forged in [
         b"\xFF\xD8\xFF<script>alert(1)</script>".as_slice(),
@@ -418,7 +424,7 @@ fn rejects_forged_jpeg_polyglots_missing_sos_and_trailing_eoi_payloads() {
 #[test]
 fn rejects_pixel_flood_headers_across_png_jpeg_and_webp() {
     let images = [MediaFormat::Png, MediaFormat::Jpeg, MediaFormat::Webp];
-    let limits = MediaLimits::new(4096);
+    let limits = MediaLimits::try_new(4096).unwrap();
     assert_eq!(limits.max_dimension(), DEFAULT_MAX_IMAGE_DIMENSION);
     assert_eq!(limits.max_pixels(), DEFAULT_MAX_IMAGE_PIXELS);
 
@@ -471,4 +477,62 @@ fn safe_filename_rejects_invalid_inputs() {
             Err(MediaValidationError::InvalidFilename)
         );
     }
+}
+
+#[test]
+fn media_limits_rejects_zero_and_above_ceiling_values_and_uses_typed_jpeg_mode() {
+    assert_eq!(
+        MediaLimits::try_new(0),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        MediaLimits::try_new(MAX_ALLOWED_MEDIA_BYTES + 1),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        MediaLimits::try_new(usize::MAX),
+        Err(MediaValidationError::InvalidLimits)
+    );
+
+    let base = MediaLimits::try_new(4096).unwrap();
+    assert_eq!(base.jpeg_framing_mode(), JpegFramingMode::RequireSos);
+    assert!(base.require_jpeg_sos());
+
+    assert_eq!(
+        base.try_with_max_dimension(0),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        base.try_with_max_dimension(MAX_ALLOWED_IMAGE_DIMENSION + 1),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        base.try_with_max_dimension(u32::MAX),
+        Err(MediaValidationError::InvalidLimits)
+    );
+
+    assert_eq!(
+        base.try_with_max_pixels(0),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        base.try_with_max_pixels(MAX_ALLOWED_IMAGE_PIXELS + 1),
+        Err(MediaValidationError::InvalidLimits)
+    );
+    assert_eq!(
+        base.try_with_max_pixels(u64::MAX),
+        Err(MediaValidationError::InvalidLimits)
+    );
+
+    let header_only = base.with_jpeg_framing_mode(JpegFramingMode::AllowHeaderOnly);
+    assert_eq!(
+        header_only.jpeg_framing_mode(),
+        JpegFramingMode::AllowHeaderOnly
+    );
+    assert!(!header_only.require_jpeg_sos());
+    let no_sos = [
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xD9,
+    ];
+    assert!(validate_payload(&no_sos, &[MediaFormat::Jpeg], header_only).is_ok());
 }

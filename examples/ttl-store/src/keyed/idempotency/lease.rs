@@ -90,9 +90,10 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let effective_now = guard.watermark.observe(now_unix);
         let owns_live_lease = match guard.inflight.occupied_entry(&self.blinded_key) {
             Some(occ) => {
-                let is_live = occ.expires_at_unix().is_none_or(|exp| exp > now_unix);
+                let is_live = occ.expires_at_unix().is_none_or(|exp| exp > effective_now);
                 if is_live && occ.generation() == self.generation {
                     let _ = occ.remove();
                     true
@@ -106,12 +107,17 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             return Err(IdempotencyError::StaleLease);
         }
 
-        let expires_at = now_unix.saturating_add(self.store.config().completed_ttl_secs());
+        let expires_at = guard
+            .watermark
+            .expires_at_unix(self.store.config().completed_ttl_secs());
         let entry_value = CompletedEntry {
             request_fingerprint: self.request_fingerprint.clone(),
             response,
         };
-        match guard.completed.entry_live_ref(&self.blinded_key, now_unix) {
+        match guard
+            .completed
+            .entry_live_ref(&self.blinded_key, effective_now)
+        {
             TtlEntryRef::Occupied(mut occ) => {
                 *occ.get_mut() = entry_value;
                 let _ = occ.update_expiry(Some(expires_at));

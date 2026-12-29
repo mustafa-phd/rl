@@ -64,6 +64,7 @@ fn media_primitives_zero_allocation_budgets() {
     let valid_webp = build_webp();
     let valid_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n0\n%%EOF\n";
     let malformed_pdf = b"%PDF-1.7\n1 0 obj\n";
+    let lone_endobj_pdf = b"%PDF-1.4\nendobj\nstartxref\n0\n%%EOF";
     let polyglot_pdf =
         b"%PDF-1.7\n1 0 obj\n(<script>alert(1)</script>)\nendobj\nstartxref\n0\n%%EOF\n";
     let all = [
@@ -72,8 +73,8 @@ fn media_primitives_zero_allocation_budgets() {
         MediaFormat::Webp,
         MediaFormat::Pdf,
     ];
-    let limits = MediaLimits::new(4096);
-    let tight = MediaLimits::new(16);
+    let limits = MediaLimits::try_new(4096).unwrap();
+    let tight = MediaLimits::try_new(16).unwrap();
 
     ALLOC.assert_zero_allocs(
         "media-primitives validation, PDF framing, and oversized stripper rejections",
@@ -98,6 +99,10 @@ fn media_primitives_zero_allocation_budgets() {
             assert_eq!(black_box(pdf_ok.format()), MediaFormat::Pdf);
             assert_eq!(
                 black_box(validate_payload(malformed_pdf, &all, limits)),
+                Err(MediaValidationError::MalformedPdf)
+            );
+            assert_eq!(
+                black_box(validate_payload(lone_endobj_pdf, &all, limits)),
                 Err(MediaValidationError::MalformedPdf)
             );
             assert_eq!(

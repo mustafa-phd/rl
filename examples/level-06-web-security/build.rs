@@ -79,17 +79,11 @@ fn main() {
             "async fn find_role_by_email(",
             "pub(crate) async fn find_role_by_email(",
         )]),
-        // Forward-compatible bridge: once Lesson 6.4 markdown adds the JPEG SOS header+scan byte
-        // to `valid_jpeg`, this replacement becomes a harmless no-op.
         SnippetSpec::new(
             "l64_validate_upload",
             "04-injection-xss-file-upload-and-parsing.md",
             &["pub fn validate_upload("],
-        )
-        .with_replacements(&[(
-            "0x11, 0, 0xFF, 0xD9];",
-            "0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0x12, 0xFF, 0xD9];",
-        )]),
+        ),
         SnippetSpec::new(
             "l66_hardened_upload_router",
             "06-infrastructure-dos-and-patch-bypass.md",

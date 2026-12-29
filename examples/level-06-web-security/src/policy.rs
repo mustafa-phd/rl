@@ -1,6 +1,6 @@
 //! محرّك سياسات التفويض المرجعي للمستوى 6 (الدرس 6.2ب):
 //! `RBAC` (التحكم بالوصول المبني على الأدوار والقدرات)، و`ABAC` (السمات السياقية)،
-//! و`ReBAC` (علاقات المخطط البياني المحدودة العمق) وفق مبدأ الرفض الافتراضي (`Deny-by-Default`).
+//! و`ReBAC` (علاقات المخطط البياني المفهرس المحدود العمق والعقد) وفق مبدأ الرفض الافتراضي (`Deny-by-Default`).
 //!
 //! # ضمان وقت الترجمة (`compile_fail`)
 //!
@@ -9,15 +9,26 @@
 //! ```compile_fail,E0451
 //! use level_06_web_security::policy::PolicyDecision;
 //!
-//! // ❌ خطأ ترجمة E0451: حقول PolicyDecision خاصة ولا تُنشأ إلا عبر مُقيّم السياسة
 //! let _forged = PolicyDecision { allowed: true };
 //! ```
 
-use std::collections::{HashSet, VecDeque};
+mod rebac;
+
 use thiserror::Error;
 
-/// الحد الأقصى الافتراضي لعمق اجتياز مخطط العلاقات في `ReBAC` لمنع الدورات غير المنتهية.
+pub use rebac::{EntityRef, RebacGraph, Relation, RelationTuple};
+
+/// الحد الأقصى الافتراضي لعمق اجتياز مخطط العلاقات في `ReBAC`.
 pub const DEFAULT_MAX_TRAVERSAL_DEPTH: usize = 8;
+
+/// السقف الصلب الأعلى لعمق اجتياز مخطط العلاقات مهما مرّر المستدعي.
+pub const MAX_TRAVERSAL_DEPTH_CEILING: usize = 16;
+
+/// السقف الافتراضي لعدد ثلاثيات العلاقات داخل [`RebacGraph`].
+pub const DEFAULT_MAX_TUPLES: usize = 4_096;
+
+/// السقف الافتراضي لعدد العقد المزارة أثناء استعلام [`RebacGraph::check_access`].
+pub const DEFAULT_MAX_VISITED_NODES: usize = 1_024;
 
 /// أخطاء تقييم سياسات التفويض (`RBAC` / `ABAC` / `ReBAC`).
 #[non_exhaustive]
@@ -36,8 +47,18 @@ pub enum PolicyError {
     ResourceLocked,
     #[error("relationship graph traversal exceeded maximum depth")]
     GraphDepthExceeded,
+    #[error("relationship graph exceeded maximum tuple capacity")]
+    GraphCapacityExceeded,
+    #[error("relationship graph traversal exceeded visited node budget")]
+    GraphNodeBudgetExceeded,
     #[error("subject identifiers must be non-zero")]
     InvalidSubject,
+    #[error("resource identifiers must be non-zero")]
+    InvalidResource,
+    #[error("entity kind must be non-empty and id must be non-zero")]
+    InvalidEntity,
+    #[error("policy authority or graph configuration is invalid")]
+    InvalidConfig,
     #[error("access denied by default policy")]
     DeniedByDefault,
 }
@@ -52,7 +73,12 @@ impl PolicyError {
             | Self::MfaRequired
             | Self::ResourceLocked
             | Self::GraphDepthExceeded
+            | Self::GraphCapacityExceeded
+            | Self::GraphNodeBudgetExceeded
             | Self::InvalidSubject
+            | Self::InvalidResource
+            | Self::InvalidEntity
+            | Self::InvalidConfig
             | Self::DeniedByDefault => 403,
         }
     }
@@ -151,19 +177,95 @@ pub enum Action {
     Delete,
 }
 
-/// سمات الفاعل (Subject) في نموذج ABAC بحقول خاصة لا تُبنى إلا عبر [`SubjectAttributes::try_new`].
-///
-/// محاولة بناء [`SubjectAttributes`] مباشرةً من خارج الوحدة تفشل وقت الترجمة:
+/// حالة التحقق متعدد العوامل (`MFA`) الصريحة بدل `bool` خام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MfaStatus {
+    NotVerified,
+    Verified,
+}
+
+/// حالة قفل المورد الصريحة بدل `bool` خام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceLockState {
+    Unlocked,
+    Locked,
+}
+
+/// نافذة التوقيت البيئية الصريحة بدل `bool` خام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScheduleWindow {
+    BusinessHours,
+    OffHours,
+}
+
+/// مستوى موثوقية شبكة الطلب الصريح بدل `bool` خام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NetworkTrust {
+    Corporate,
+    Untrusted,
+}
+
+/// سلطة إصدار سمات الفاعل بحقول خاصة تمنع تزوير [`SubjectAttributes`] خارج بوابة المصادقة.
 ///
 /// ```compile_fail,E0451
-/// use level_06_web_security::policy::{Classification, PolicyRole, SubjectAttributes};
+/// use level_06_web_security::policy::PolicyAuthority;
+///
+/// let _forged = PolicyAuthority { issuer: "fake" };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyAuthority {
+    issuer: &'static str,
+}
+
+impl PolicyAuthority {
+    /// ينشئ سلطة إصدار بمعرّف مُصدِر غير فارغ.
+    pub fn try_new(issuer: &'static str) -> Result<Self, PolicyError> {
+        if issuer.trim().is_empty() {
+            return Err(PolicyError::InvalidConfig);
+        }
+        Ok(Self { issuer })
+    }
+
+    /// يعيد معرّف المُصدِر المعتمد.
+    pub const fn issuer(&self) -> &'static str {
+        self.issuer
+    }
+
+    /// يُصدر [`SubjectAttributes`] موثَّقًا بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
+    pub const fn issue_subject(
+        &self,
+        user_id: u64,
+        tenant_id: u64,
+        role: PolicyRole,
+        clearance: Classification,
+        mfa_status: MfaStatus,
+    ) -> Result<SubjectAttributes, PolicyError> {
+        if user_id == 0 || tenant_id == 0 {
+            return Err(PolicyError::InvalidSubject);
+        }
+        Ok(SubjectAttributes {
+            user_id,
+            tenant_id,
+            role,
+            clearance,
+            mfa_status,
+            issuer: self.issuer,
+        })
+    }
+}
+
+/// سمات الفاعل (`Subject`) في نموذج `ABAC` بحقول خاصة لا تُصدَر إلا عبر [`PolicyAuthority::issue_subject`].
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::policy::{Classification, MfaStatus, PolicyRole, SubjectAttributes};
 ///
 /// let _forged = SubjectAttributes {
 ///     user_id: 1,
 ///     tenant_id: 1,
 ///     role: PolicyRole::Admin,
 ///     clearance: Classification::Restricted,
-///     mfa_verified: true,
+///     mfa_status: MfaStatus::Verified,
+///     issuer: "forged",
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,30 +274,11 @@ pub struct SubjectAttributes {
     tenant_id: u64,
     role: PolicyRole,
     clearance: Classification,
-    mfa_verified: bool,
+    mfa_status: MfaStatus,
+    issuer: &'static str,
 }
 
 impl SubjectAttributes {
-    /// ينشئ سمات فاعل مُتحقَّق منها بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
-    pub const fn try_new(
-        user_id: u64,
-        tenant_id: u64,
-        role: PolicyRole,
-        clearance: Classification,
-        mfa_verified: bool,
-    ) -> Result<Self, PolicyError> {
-        if user_id == 0 || tenant_id == 0 {
-            return Err(PolicyError::InvalidSubject);
-        }
-        Ok(Self {
-            user_id,
-            tenant_id,
-            role,
-            clearance,
-            mfa_verified,
-        })
-    }
-
     pub const fn user_id(&self) -> u64 {
         self.user_id
     }
@@ -212,34 +295,141 @@ impl SubjectAttributes {
         self.clearance
     }
 
+    pub const fn mfa_status(&self) -> MfaStatus {
+        self.mfa_status
+    }
+
     pub const fn mfa_verified(&self) -> bool {
-        self.mfa_verified
+        matches!(self.mfa_status, MfaStatus::Verified)
+    }
+
+    pub const fn issuer(&self) -> &'static str {
+        self.issuer
     }
 }
 
-/// سمات المورد (Resource) في نموذج ABAC.
+/// سمات المورد (`Resource`) في نموذج `ABAC` بحقول خاصة وبناء قابل للفشل يرفض المعرّفات الصفرية.
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::policy::{Classification, ResourceAttributes, ResourceLockState};
+///
+/// let _forged = ResourceAttributes {
+///     resource_id: 0,
+///     tenant_id: 0,
+///     owner_id: 0,
+///     classification: Classification::Public,
+///     lock_state: ResourceLockState::Unlocked,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceAttributes {
-    pub resource_id: u64,
-    pub tenant_id: u64,
-    pub owner_id: u64,
-    pub classification: Classification,
-    pub locked: bool,
+    resource_id: u64,
+    tenant_id: u64,
+    owner_id: u64,
+    classification: Classification,
+    lock_state: ResourceLockState,
 }
 
-/// سمات البيئة السياقية (Environment) في نموذج ABAC.
+impl ResourceAttributes {
+    /// ينشئ سمات مورد بعد ضمان أن `resource_id` و`tenant_id` و`owner_id` غير صفرية.
+    pub const fn try_new(
+        resource_id: u64,
+        tenant_id: u64,
+        owner_id: u64,
+        classification: Classification,
+        lock_state: ResourceLockState,
+    ) -> Result<Self, PolicyError> {
+        if resource_id == 0 || tenant_id == 0 || owner_id == 0 {
+            return Err(PolicyError::InvalidResource);
+        }
+        Ok(Self {
+            resource_id,
+            tenant_id,
+            owner_id,
+            classification,
+            lock_state,
+        })
+    }
+
+    pub const fn with_lock_state(mut self, lock_state: ResourceLockState) -> Self {
+        self.lock_state = lock_state;
+        self
+    }
+
+    pub const fn with_classification(mut self, classification: Classification) -> Self {
+        self.classification = classification;
+        self
+    }
+
+    pub const fn resource_id(&self) -> u64 {
+        self.resource_id
+    }
+
+    pub const fn tenant_id(&self) -> u64 {
+        self.tenant_id
+    }
+
+    pub const fn owner_id(&self) -> u64 {
+        self.owner_id
+    }
+
+    pub const fn classification(&self) -> Classification {
+        self.classification
+    }
+
+    pub const fn lock_state(&self) -> ResourceLockState {
+        self.lock_state
+    }
+
+    pub const fn is_locked(&self) -> bool {
+        matches!(self.lock_state, ResourceLockState::Locked)
+    }
+}
+
+/// سمات البيئة السياقية (`Environment`) في نموذج `ABAC` بحقول خاصة وتعدادات صريحة.
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::policy::{EnvironmentAttributes, NetworkTrust, ScheduleWindow};
+///
+/// let _forged = EnvironmentAttributes {
+///     schedule: ScheduleWindow::BusinessHours,
+///     network: NetworkTrust::Corporate,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvironmentAttributes {
-    pub is_business_hours: bool,
-    pub from_corporate_network: bool,
+    schedule: ScheduleWindow,
+    network: NetworkTrust,
+}
+
+impl EnvironmentAttributes {
+    pub const fn new(schedule: ScheduleWindow, network: NetworkTrust) -> Self {
+        Self { schedule, network }
+    }
+
+    pub const fn schedule(&self) -> ScheduleWindow {
+        self.schedule
+    }
+
+    pub const fn network(&self) -> NetworkTrust {
+        self.network
+    }
+
+    pub const fn is_business_hours(&self) -> bool {
+        matches!(self.schedule, ScheduleWindow::BusinessHours)
+    }
+
+    pub const fn from_corporate_network(&self) -> bool {
+        matches!(self.network, NetworkTrust::Corporate)
+    }
 }
 
 /// يقيّم طلب تفويض `ABAC` وفق مبدأ الرفض الافتراضي:
 /// 1. عزل المستأجرين الإلزامي (`subject.tenant_id == resource.tenant_id`).
 /// 2. مستوى التصريح الأمني (`subject.clearance >= resource.classification`).
 /// 3. اشتراط `MFA` للوصول إلى موارد `Confidential`/`Restricted` أو لعمليات `Delete`.
-/// 4. اشتراط الشبكة المؤسسية وساعات العمل لعمليات التعديل أو الحذف على موارد `Restricted`.
-/// 5. فحص قفل المورد (`locked`) وقدرات الدور والملكية.
+/// 4. اشتراط الشبكة المؤسسية وساعات العمل لعمليات التعديل أو الاعتماد أو الحذف على موارد `Restricted`.
+/// 5. فحص قفل المورد (`ResourceLockState::Locked`) لعمليات `Write` و`Approve` و`Delete` لغير `Admin`.
 pub fn evaluate_abac(
     subject: &SubjectAttributes,
     resource: &ResourceAttributes,
@@ -255,13 +445,13 @@ pub fn evaluate_abac(
 
     let requires_mfa =
         resource.classification >= Classification::Confidential || action == Action::Delete;
-    if requires_mfa && !subject.mfa_verified {
+    if requires_mfa && !subject.mfa_verified() {
         return Err(PolicyError::MfaRequired);
     }
 
     if resource.classification == Classification::Restricted
         && action != Action::Read
-        && (!env.is_business_hours || !env.from_corporate_network)
+        && (!env.is_business_hours() || !env.from_corporate_network())
     {
         return Err(PolicyError::DeniedByDefault);
     }
@@ -269,7 +459,7 @@ pub fn evaluate_abac(
     match action {
         Action::Read => RbacPolicy::authorize(subject.role, Capability::ReadDocument),
         Action::Write => {
-            if resource.locked && subject.role != PolicyRole::Admin {
+            if resource.is_locked() && subject.role != PolicyRole::Admin {
                 return Err(PolicyError::ResourceLocked);
             }
             if RbacPolicy::allows(subject.role, Capability::EditAnyDocument) {
@@ -282,153 +472,17 @@ pub fn evaluate_abac(
             }
             Err(PolicyError::MissingCapability)
         }
-        Action::Approve => RbacPolicy::authorize(subject.role, Capability::ApproveDocument),
+        Action::Approve => {
+            if resource.is_locked() && subject.role != PolicyRole::Admin {
+                return Err(PolicyError::ResourceLocked);
+            }
+            RbacPolicy::authorize(subject.role, Capability::ApproveDocument)
+        }
         Action::Delete => {
-            if resource.locked && subject.role != PolicyRole::Admin {
+            if resource.is_locked() && subject.role != PolicyRole::Admin {
                 return Err(PolicyError::ResourceLocked);
             }
             RbacPolicy::authorize(subject.role, Capability::DeleteDocument)
         }
-    }
-}
-
-/// معرّف كيان مكدسي (`Copy`) يُستخدم في علاقات `ReBAC`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EntityRef {
-    pub kind: &'static str,
-    pub id: u64,
-}
-
-impl EntityRef {
-    pub const fn new(kind: &'static str, id: u64) -> Self {
-        Self { kind, id }
-    }
-}
-
-/// أنواع العلاقات المدعومة في مخطط `ReBAC`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Relation {
-    MemberOf,
-    ParentOf,
-    Viewer,
-    Editor,
-    Owner,
-}
-
-impl Relation {
-    /// يعيد `true` إذا كانت العلاقة `held` تمنح ضمنيًا الصلاحية المطلوبة `required`
-    /// (`Owner >= Editor >= Viewer`).
-    pub const fn satisfies(self, required: Self) -> bool {
-        matches!(
-            (self, required),
-            (Self::Owner, Self::Owner | Self::Editor | Self::Viewer)
-                | (Self::Editor, Self::Editor | Self::Viewer)
-                | (Self::Viewer, Self::Viewer)
-                | (Self::MemberOf, Self::MemberOf)
-                | (Self::ParentOf, Self::ParentOf)
-        )
-    }
-}
-
-/// ثلاثية علاقة `(subject, relation, object)` في مخطط `ReBAC`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RelationTuple {
-    pub subject: EntityRef,
-    pub relation: Relation,
-    pub object: EntityRef,
-}
-
-/// مخطط علاقات `ReBAC` في الذاكرة مع اجتياز محدود العمق ومقاوم للدورات (`Cycle-Safe BFS`).
-#[derive(Debug, Default, Clone)]
-pub struct RebacGraph {
-    tuples: Vec<RelationTuple>,
-}
-
-impl RebacGraph {
-    /// ينشئ مخطط علاقات فارغًا.
-    pub fn new() -> Self {
-        Self { tuples: Vec::new() }
-    }
-
-    /// يضيف ثلاثية علاقة `(subject, relation, object)` إلى المخطط.
-    pub fn add_tuple(&mut self, subject: EntityRef, relation: Relation, object: EntityRef) {
-        self.tuples.push(RelationTuple {
-            subject,
-            relation,
-            object,
-        });
-    }
-
-    /// يتحقق مما إذا كان `subject` يملك العلاقة `required` على `object` مباشرةً أو عبر
-    /// عضوية المجموعات (`MemberOf`) أو تسلسل المجلدات (`ParentOf`) بعمق لا يتجاوز `max_depth`.
-    ///
-    /// يعيد [`PolicyDecision`] عند ثبوت الصلاحية، أو [`PolicyError::GraphDepthExceeded`] إذا
-    /// بقيت حواف غير مستكشفة تجاوزت `max_depth`، أو [`PolicyError::DeniedByDefault`] عند عدم وجود مسار.
-    pub fn check_access(
-        &self,
-        subject: EntityRef,
-        required: Relation,
-        object: EntityRef,
-        max_depth: usize,
-    ) -> Result<PolicyDecision, PolicyError> {
-        let mut reachable_principals = HashSet::new();
-        let mut queue = VecDeque::new();
-        reachable_principals.insert(subject);
-        queue.push_back((subject, 0usize));
-
-        let mut hit_depth_limit = false;
-
-        // 1) توسيع المجموعات التي ينتمي إليها الفاعل عبر علاقات MemberOf (فحص الزيارة قبل حدّ العمق)
-        while let Some((current, depth)) = queue.pop_front() {
-            for tuple in &self.tuples {
-                if tuple.subject == current && tuple.relation == Relation::MemberOf {
-                    if reachable_principals.contains(&tuple.object) {
-                        continue;
-                    }
-                    if depth >= max_depth {
-                        hit_depth_limit = true;
-                        continue;
-                    }
-                    reachable_principals.insert(tuple.object);
-                    queue.push_back((tuple.object, depth + 1));
-                }
-            }
-        }
-
-        // 2) الصعود من المورد عبر علاقات ParentOf للتحقق من الصلاحيات المباشرة أو الموروثة
-        let mut visited_objects = HashSet::new();
-        let mut obj_queue = VecDeque::new();
-        visited_objects.insert(object);
-        obj_queue.push_back((object, 0usize));
-
-        while let Some((current_obj, depth)) = obj_queue.pop_front() {
-            for tuple in &self.tuples {
-                if tuple.object == current_obj
-                    && reachable_principals.contains(&tuple.subject)
-                    && tuple.relation.satisfies(required)
-                {
-                    return Ok(PolicyDecision::allow());
-                }
-            }
-
-            for tuple in &self.tuples {
-                if tuple.object == current_obj && tuple.relation == Relation::ParentOf {
-                    if visited_objects.contains(&tuple.subject) {
-                        continue;
-                    }
-                    if depth >= max_depth {
-                        hit_depth_limit = true;
-                        continue;
-                    }
-                    visited_objects.insert(tuple.subject);
-                    obj_queue.push_back((tuple.subject, depth + 1));
-                }
-            }
-        }
-
-        if hit_depth_limit {
-            return Err(PolicyError::GraphDepthExceeded);
-        }
-        Err(PolicyError::DeniedByDefault)
     }
 }

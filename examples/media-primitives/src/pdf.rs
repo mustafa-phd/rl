@@ -5,15 +5,6 @@ use crate::{MediaLimits, MediaValidationError};
 
 pub(crate) const PDF_MAGIC: &[u8; 5] = b"%PDF-";
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
 fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
@@ -27,12 +18,94 @@ fn is_pdf_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0C)
 }
 
+fn is_pdf_delimiter(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+fn is_pdf_boundary(byte: u8) -> bool {
+    is_pdf_whitespace(byte) || is_pdf_delimiter(byte)
+}
+
+/// Scans `body` in a single zero-allocation pass for a valid indirect object header
+/// (`<decimal_obj_num> <ws> <decimal_gen_num> <ws> obj<boundary>`) occurring strictly
+/// before a matching bounded `endobj` token.
+fn has_valid_indirect_object(body: &[u8]) -> bool {
+    let len = body.len();
+    let mut i = 0usize;
+    let mut obj_header_end: Option<usize> = None;
+
+    while i < len {
+        if i > 0 && !is_pdf_boundary(body[i - 1]) {
+            i += 1;
+            continue;
+        }
+        if !body[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        while cursor < len && body[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        let ws1_start = cursor;
+        while cursor < len && is_pdf_whitespace(body[cursor]) {
+            cursor += 1;
+        }
+        if cursor == ws1_start || cursor >= len || !body[cursor].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        while cursor < len && body[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        let ws2_start = cursor;
+        while cursor < len && is_pdf_whitespace(body[cursor]) {
+            cursor += 1;
+        }
+        if cursor == ws2_start || cursor + 3 > len || &body[cursor..cursor + 3] != b"obj" {
+            i += 1;
+            continue;
+        }
+        let after_obj = cursor + 3;
+        if after_obj == len || is_pdf_boundary(body[after_obj]) {
+            obj_header_end = Some(after_obj);
+            break;
+        }
+        i += 1;
+    }
+
+    let Some(search_start) = obj_header_end else {
+        return false;
+    };
+
+    let rest = &body[search_start..];
+    let needle = b"endobj";
+    if rest.len() < needle.len() {
+        return false;
+    }
+    for offset in 0..=rest.len() - needle.len() {
+        if &rest[offset..offset + needle.len()] != needle {
+            continue;
+        }
+        let left_ok = offset == 0 || is_pdf_boundary(rest[offset - 1]);
+        let right_idx = offset + needle.len();
+        let right_ok = right_idx == rest.len() || is_pdf_boundary(rest[right_idx]);
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
 /// Validates minimal PDF framing in a zero-allocation pass:
 /// 1. Enforces `limits.check_payload_size(bytes)`.
 /// 2. Checks the `%PDF-X.Y` version header (`1.0`–`1.7` or `2.0`–`2.9`) followed by CR/LF.
 /// 3. Requires a trailing `%%EOF` marker (allowing trailing ASCII whitespace only).
 /// 4. Requires a `startxref` marker followed by a decimal offset before `%%EOF`.
-/// 5. Requires structural body object markers (`obj` and `endobj`) before `startxref`.
+/// 5. Requires a valid indirect object header (`N G obj`) strictly before a matching `endobj`.
 pub(crate) fn validate_pdf_framing(
     bytes: &[u8],
     limits: MediaLimits,
@@ -80,7 +153,7 @@ pub(crate) fn validate_pdf_framing(
     }
 
     let body = &before_eof[9..startxref_pos];
-    if !contains_subslice(body, b"obj") || !contains_subslice(body, b"endobj") {
+    if !has_valid_indirect_object(body) {
         return Err(MediaValidationError::MalformedPdf);
     }
 

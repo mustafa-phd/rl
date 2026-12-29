@@ -1,27 +1,30 @@
 //! # مختبر المستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (`Web & AppSec`)
 //!
 //! يضم هذا المختبر ثلاثة مسارات متكاملة تحت `#![forbid(unsafe_code)]` مع حزمة `secret-primitives` المحلية (لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`):
-//! - **27 تمرينًا أساسيًا** عبر أربع وحدات مركّزة (`auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`).
+//! - **30 تمرينًا أساسيًا** عبر خمس وحدات مركّزة (`auth_access`، `policy`، `modern_auth`، `injection_csrf`، `protocol_dos`) بإجمالي **34 اختبار وحدة**.
 //! - **4 تدريبات إصلاح أخطاء المترجم والأنماط الأمنية** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
 //!   التكامل `drills_compile_and_pass` في `tests/drills.rs`).
 //! - **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء بوابة قبول وسياسة أمنية شاملة
 //!   (4 اختبارات في `milestone::tests::*`).
 //!
-//! الوحدات الأربع الأساسية:
+//! الوحدات الخمس الأساسية:
 //! 1. **درسا 6.1 و 6.2 (`auth_access`):** المقارنة ثابتة الزمن (`constant_time_eq`)،
 //!    تطبيع البريد ضد Pre-Hijacking (`CanonicalEmail`)، آلة حالة `MFA` المغلقة (`AuthSession<State>`)،
 //!    عزل المستأجرين ضد BOLA/IDOR (`Role`, `authorize_tenant_resource`)، حجب الأسرار (`Secret<T>`)،
 //!    وتعقيم خلايا CSV ضد حقن الصيغ (`sanitize_csv_cell`).
-//! 2. **درسا 6.1ب و 6.1ج (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
+//! 2. **درس 6.2ب (`policy`):** مصفوفة قدرات `RBAC` وفق أقل امتياز (`rbac_has_capability`)،
+//!    محرك سياسات `ABAC` السياقي (`evaluate_abac_policy`)، واجتياز علاقات `ReBAC` المحدود
+//!    والمحصّن ضد الحلقات (`rebac_check_access`).
+//! 3. **درسا 6.1ب و 6.1ج (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
 //!    `RecoveryService`)، مدقّق `WebAuthnVerifier` (الأصل، `rpIdHash` بزمن ثابت، التحدّي لمرة واحدة،
 //!    أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)،
 //!    حارس `TotpReplayGuard`، مخزن `RememberMeStore` وكشف السرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
-//! 3. **درسا 6.3 و 6.4 (`injection_csrf`):** سياسة `Fetch Metadata` لـ CSRF (`verify_fetch_metadata`)،
+//! 4. **درسا 6.3 و 6.4 (`injection_csrf`):** سياسة `Fetch Metadata` لـ CSRF (`verify_fetch_metadata`)،
 //!    التحقق من `CORS` ضد `*`/`null` مع `credentials` (`validate_cors_policy`)، حلّ المسارات الآمن ضد
 //!    Path Traversal و Zip Slip (`safe_join_relative_path`)، قائمة سماح `ORDER BY` (`SortColumn`,
 //!    `SortDirection`, `OrderByClause`)، ترميز HTML ضد XSS (`escape_html`)، والتحقق من `Magic Bytes`
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
-//! 4. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
+//! 5. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
 //!    (`IdempotentReservationGuard`)، مطبّع مفتاح التخزين المؤقت (`canonicalize_cache_key`)، مدقّق ترويسات استجابة التخزين المؤقت
 //!    وفق `RFC 9111 §5.2` (`validate_cache_response_headers`)، محلّل الترويسات المحدود بلا `panic!`
@@ -36,6 +39,7 @@
 //! أو شغّل وحدة واحدة في كل مرة:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security auth_access
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security policy
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security injection_csrf
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos
