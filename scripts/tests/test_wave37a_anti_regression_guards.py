@@ -37,15 +37,79 @@ class Wave37AAntiRegressionGuardsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            rev = root / "examples" / "level-05-web-db" / "src" / "auth" / "revocation.rs"
-            rev.parent.mkdir(parents=True)
-            rev.write_text("use std::collections::HashMap;\npub struct RevocationList;\n", encoding="utf-8")
+            # 1) Direct regression: sessions.rs drops BlindedSessionRegistry and api_keys.rs drops MonotonicWatermark.
+            sessions = root / "examples" / "level-05-web-db" / "src" / "sessions.rs"
+            sessions.parent.mkdir(parents=True)
+            sessions.write_text("pub struct SessionStore;\n", encoding="utf-8")
+
+            api_keys = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            api_keys.write_text("pub struct ApiKeyStore;\n", encoding="utf-8")
+
+            # 2) Transitive regression: BlindedSessionRegistry drops MonotonicKeyedTtlStore.
+            registry = root / "examples" / "session-primitives" / "src" / "registry.rs"
+            registry.parent.mkdir(parents=True)
+            registry.write_text(
+                "pub struct BlindedSessionRegistry<D, C> { store: KeyedTtlStore<D, C> }\n",
+                encoding="utf-8",
+            )
+
+            # 3) Transitive regression: MonotonicKeyedTtlStore drops AtomicMonotonicWatermark,
+            #    and clock.rs drops AtomicMonotonicWatermark.
+            keyed_store = root / "examples" / "ttl-store" / "src" / "keyed" / "store.rs"
+            keyed_store.parent.mkdir(parents=True)
+            keyed_store.write_text(
+                "pub struct MonotonicKeyedTtlStore<D, V> { store: KeyedTtlStore<D, V> }\n",
+                encoding="utf-8",
+            )
+            clock = root / "examples" / "ttl-store" / "src" / "clock.rs"
+            clock.write_text("pub struct MonotonicWatermark;\n", encoding="utf-8")
 
             reg_errors: list[str] = []
             verify_monotonic_replay_watermark_guard(root, reg_errors)
             self.assertTrue(
-                any("monotonic-replay-guard" in e and "MonotonicWatermark" in e for e in reg_errors),
-                f"expected monotonic watermark error, got: {reg_errors}",
+                any(
+                    "sessions.rs" in e
+                    and "monotonic-replay-guard" in e
+                    and "BlindedSessionRegistry" in e
+                    for e in reg_errors
+                ),
+                f"expected direct sessions.rs BlindedSessionRegistry error, got: {reg_errors}",
+            )
+            self.assertTrue(
+                any(
+                    "api_keys.rs" in e
+                    and "monotonic-replay-guard" in e
+                    and "MonotonicWatermark" in e
+                    for e in reg_errors
+                ),
+                f"expected direct api_keys.rs MonotonicWatermark error, got: {reg_errors}",
+            )
+            self.assertTrue(
+                any(
+                    "registry.rs" in e
+                    and "monotonic-replay-guard" in e
+                    and "MonotonicKeyedTtlStore" in e
+                    for e in reg_errors
+                ),
+                f"expected transitive BlindedSessionRegistry -> MonotonicKeyedTtlStore error, got: {reg_errors}",
+            )
+            self.assertTrue(
+                any(
+                    "keyed/store.rs" in e
+                    and "monotonic-replay-guard" in e
+                    and "AtomicMonotonicWatermark" in e
+                    for e in reg_errors
+                ),
+                f"expected transitive MonotonicKeyedTtlStore -> AtomicMonotonicWatermark error, got: {reg_errors}",
+            )
+            self.assertTrue(
+                any(
+                    "clock.rs" in e
+                    and "monotonic-replay-guard" in e
+                    and "AtomicMonotonicWatermark" in e
+                    for e in reg_errors
+                ),
+                f"expected clock.rs AtomicMonotonicWatermark error, got: {reg_errors}",
             )
 
     def test_level03_route_table_duplicate_and_temp_file_guard_raii(self) -> None:
