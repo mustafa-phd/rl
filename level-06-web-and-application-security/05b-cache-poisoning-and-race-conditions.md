@@ -461,7 +461,7 @@ assert_eq!(shipped.summary(), (42, "rcpt_991"));
 
 ### ب) حماية الأسعار والعملات ومنع تكديس القسائم (`NonZeroU32` و`Option<AppliedDiscount>`)
 
-يمنع `NonZeroU32` الكمية الصفرية وقت الترجمة، ويمنع تعداد `Currency` خلط العملات، وتمنع `checked_mul` فيضان السعر، بينما يفرض `Option<AppliedDiscount>` قسيمة واحدة فقط بسقف `50%`:
+**المرحلة 1 — حماية الكمية والعملة ومنع فيضان السعر:** يمنع `NonZeroU32` الكمية الصفرية وقت الترجمة، ويمنع تعداد `Currency` خلط العملات، وتمنع `checked_mul` فيضان السعر:
 
 ```rust
 use std::num::NonZeroU32;
@@ -470,41 +470,49 @@ enum Currency {
     Usd,
     Eur,
 }
+#[derive(Debug, PartialEq, Eq)]
+enum LineError {
+    CurrencyMismatch,
+    PriceOverflow,
+}
+fn compute_subtotal_cents(
+    unit_cents: u64, quantity: NonZeroU32, currency: Currency, expected_currency: Currency,
+) -> Result<u64, LineError> {
+    if currency != expected_currency {
+        return Err(LineError::CurrencyMismatch);
+    }
+    unit_cents.checked_mul(u64::from(quantity.get())).ok_or(LineError::PriceOverflow)
+}
+let qty = NonZeroU32::new(4).unwrap();
+assert_eq!(compute_subtotal_cents(2_500, qty, Currency::Usd, Currency::Usd), Ok(10_000));
+let bad_curr = compute_subtotal_cents(9, NonZeroU32::new(1).unwrap(), Currency::Eur, Currency::Usd);
+assert_eq!(bad_curr, Err(LineError::CurrencyMismatch));
+```
+فحص تطابق العملة وضرب الكمية عبر `checked_mul` يغلق هجمات تلاعب السعر والكميات الصفرية قبل تطبيق أي خصم. لكن حماية المجموع الفرعي وحدها لا تكفي إذا استطاع المهاجم تكديس عدة قسائم أو تجاوز سقف الخصم المسموح.
+
+**المرحلة 2 — منع تكديس القسائم وحساب الخصم بلا فيضان:** نفصل تطبيق القسيمة في نوع يملك `Option<AppliedDiscount>` (قسيمة واحدة بسقف `50%`) ونوسّع الضرب إلى `u128` لمنع فيضان `u64`:
+```rust
 #[derive(Debug, Clone, Copy)]
 enum AppliedDiscount {
     Percent(u8),
     LoyaltyCents(u64),
 }
-#[derive(Debug)]
-struct Checkout {
-    subtotal_cents: u64,
-    currency: Currency,
-    discount: Option<AppliedDiscount>,
-}
 #[derive(Debug, PartialEq, Eq)]
-enum CheckoutError {
-    CurrencyMismatch,
-    PriceOverflow,
+enum DiscountError {
     CouponStacking,
     DiscountCapExceeded,
 }
+struct Checkout {
+    subtotal_cents: u64,
+    discount: Option<AppliedDiscount>,
+}
 impl Checkout {
-    fn from_line(
-        unit_cents: u64, quantity: NonZeroU32, currency: Currency, expected_currency: Currency,
-    ) -> Result<Self, CheckoutError> {
-        if currency != expected_currency {
-            return Err(CheckoutError::CurrencyMismatch);
-        }
-        let subtotal_cents = unit_cents.checked_mul(u64::from(quantity.get()))
-            .ok_or(CheckoutError::PriceOverflow)?;
-        Ok(Self { subtotal_cents, currency, discount: None })
-    }
-    fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), CheckoutError> {
+    fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), DiscountError> {
         if self.discount.is_some() {
-            return Err(CheckoutError::CouponStacking);
+            return Err(DiscountError::CouponStacking);
         }
         if matches!(discount, AppliedDiscount::Percent(pct) if pct > 50) {
-            return Err(CheckoutError::DiscountCapExceeded);
+            return Err(DiscountError::DiscountCapExceeded);
         }
         self.discount = Some(discount);
         Ok(())
@@ -522,26 +530,17 @@ impl Checkout {
         }
     }
 }
-let mut checkout =
-    Checkout::from_line(2_500, NonZeroU32::new(4).unwrap(), Currency::Usd, Currency::Usd).unwrap();
-assert_eq!(checkout.currency, Currency::Usd);
-let bad_curr = Checkout::from_line(9, NonZeroU32::new(1).unwrap(), Currency::Eur, Currency::Usd);
-assert_eq!(bad_curr.unwrap_err(), CheckoutError::CurrencyMismatch);
+let mut checkout = Checkout { subtotal_cents: 10_000, discount: None };
 assert!(checkout.apply_discount(AppliedDiscount::Percent(20)).is_ok());
 let stacked = checkout.apply_discount(AppliedDiscount::LoyaltyCents(500));
-assert_eq!(stacked, Err(CheckoutError::CouponStacking));
+assert_eq!(stacked, Err(DiscountError::CouponStacking));
 assert_eq!(checkout.payable_cents(), 8_000);
 ```
-
 توسيع الضرب إلى `u128` عند حساب النسبة المئوية يمنع فيضان `u64` على المبالغ الكبيرة، و`Option<AppliedDiscount>` يجعل تكديس أكثر من قسيمة مستحيلًا بنيويًا.
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
-
 - **لماذا ينجح `Web Cache Deception` حتى مع مصادقة صحيحة؟** لأن الـ `CDN` يقرر التخزين حسب الامتداد الظاهر (`.css`) بينما يتجاهل الخادم اللاحقة أو يفكّ `%2e` في وقت مختلف؛ فكّ الترميز وتطبيع المقاطع قبل الفحص مع `Cache-Control: no-store, private` يُغلق التفاوت.
 - **أين يتوقف `AtomicU64` المحلي؟** يحمي نسخة خادم واحدة فقط؛ في النشر الأفقي يجب وضع قفل السباق في قاعدة البيانات (`UPDATE ... WHERE balance >= $1` + `UNIQUE(tenant_id, idempotency_key)`).
-
 ## خطأ شائع
-
 > **الخطأ:** فحص الامتداد `.css` قبل فكّ `%2e` وتطبيع `..`، أو إعادة ترميز استعلام عربي بـ `%25`، أو قبول `%+a` في `u8::from_str_radix`، أو قبول مفتاح تكافؤ فارغ `""`.
 > **التصحيح:** فكّ الترميز مرة واحدة مع `is_ascii_hexdigit()` وطبّع المقاطع قبل قواعد التخزين، واحفظ `UTF-8` العربي نظيفًا بلا ترميز مزدوج، وارفض مفاتيح التكافؤ الفارغة.
 

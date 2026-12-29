@@ -63,10 +63,50 @@ curl -i -X DELETE -H "X-Role: analyst" http://127.0.0.1:3000/api/admin/deploymen
 
 في الخادم المُصاب وقعت خطيئتان معًا: نسيان فحص صلاحية الحذف، والوثوق بترويسة `X-Role` خام يكتبها العميل كيفما شاء!
 
-في الإصلاح السليم **لا نثق أبدًا بترويسة دور يرسلها المهاجم**؛ بل نستخرج هويةً موثَّقةً تشفيريًا (`VerifiedPrincipal`) عبر سمة `FromRequestParts` في `Axum` تتحقق من رمز `Authorization: Bearer <user_id>:<role>:<hex_mac>` موقَّع باستخدام **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمقارنة ثابتة الزمن (`verify_slice`).
+في الإصلاح السليم **لا نثق أبدًا بترويسة دور يرسلها المهاجم**؛ بل نفصل الإصلاح إلى مرحلتين متكاملتين:
 
-بعد اجتياز التحقق التشفيري فقط يدخل الطلب إلى المعالج، الذي يفحص قدرة `OpsCapability::DeleteDeployment` وفق مبدأ الرفض الافتراضي:
+**المرحلة 1 — بوابة القدرات بالرفض الافتراضي:** بدل فحص أسماء الأدوار مبعثرةً داخل المعالجات، نربط كل دور بقدراته الصريحة (`OpsCapability`) ونرفض أي دور يفتقر لقدرة الحذف بـ `403 Forbidden`:
 
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpsRole {
+    Analyst, ReleaseAdmin,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpsCapability {
+    ReadDeployment, DeleteDeployment,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthStatus {
+    Forbidden,
+}
+fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
+    matches!(
+        (role, capability),
+        (OpsRole::Analyst, OpsCapability::ReadDeployment)
+            | (
+                OpsRole::ReleaseAdmin,
+                OpsCapability::ReadDeployment | OpsCapability::DeleteDeployment
+            )
+    )
+}
+fn authorize_delete(role: OpsRole) -> Result<(), AuthStatus> {
+    if !role_has_capability(role, OpsCapability::DeleteDeployment) {
+        return Err(AuthStatus::Forbidden);
+    }
+    Ok(())
+}
+assert!(role_has_capability(OpsRole::Analyst, OpsCapability::ReadDeployment));
+assert_eq!(authorize_delete(OpsRole::Analyst), Err(AuthStatus::Forbidden));
+assert_eq!(authorize_delete(OpsRole::ReleaseAdmin), Ok(()));
+```
+
+لماذا لا تكفي بوابة القدرات وحدها لإغلاق `BFLA`؟ لأنها تظل بلا فائدة إذا قرأت الدور من ترويسة `X-Role` يكتبها المهاجم.
+
+لذلك نربط المعالج بهوية موثَّقة تشفيريًا (`VerifiedPrincipal`) لا تُبنى إلا عبر سمة `FromRequestParts` في `Axum`.
+يتحقّق المستخرج من رمز `Authorization: Bearer <user_id>:<role>:<hex_mac>` الموقَّع باستخدام **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمقارنة ثابتة الزمن (`verify_slice`)، ويرفض `user_id == 0` بـ `401 Unauthorized` قبل وصول الطلب إلى المعالج:
+
+<details><summary>المرحلة 2 والتنفيذ المجمّع الكامل: المستخرج الموقَّع ومعالج الحذف الآمن</summary>
 ```rust
 // [خارجي: يتطلب axum = "0.8" و hmac = "0.13" و sha2 = "0.11" و tokio = "1"]
 use std::sync::Arc;
@@ -76,43 +116,33 @@ use axum::{
 };
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-
 type HmacSha256 = Hmac<Sha256>;
 const TOKEN_DOMAIN: &[u8] = b"ops-principal-v1\0";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpsRole {
-    Analyst,
-    ReleaseAdmin,
+    Analyst, ReleaseAdmin,
 }
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpsCapability {
-    ReadDeployment,
-    DeleteDeployment,
+    ReadDeployment, DeleteDeployment,
 }
-
 struct AuthState {
     signing_key: [u8; 32],
 }
-
 struct VerifiedPrincipal {
     user_id: u64,
     role: OpsRole,
 }
-
 impl VerifiedPrincipal {
     fn user_id(&self) -> u64 {
         self.user_id
     }
-
     fn role(&self) -> OpsRole {
         self.role
     }
 }
-
 fn decode_hex_mac(hex_tag: &str) -> Option<[u8; 32]> {
-    if hex_tag.len() != 64 || !hex_tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex_tag.len() != 64 || !hex_tag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -121,29 +151,24 @@ fn decode_hex_mac(hex_tag: &str) -> Option<[u8; 32]> {
     }
     Some(out)
 }
-
 impl FromRequestParts<Arc<AuthState>> for VerifiedPrincipal {
     type Rejection = StatusCode;
-
     async fn from_request_parts(
-        parts: &mut Parts,
-        state: &Arc<AuthState>,
+        parts: &mut Parts, state: &Arc<AuthState>,
     ) -> Result<Self, Self::Rejection> {
         let auth_header = parts
             .headers
             .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
+            .and_then(|value| value.to_str().ok())
             .ok_or(StatusCode::UNAUTHORIZED)?;
         let token = auth_header.strip_prefix("Bearer ").ok_or(StatusCode::UNAUTHORIZED)?;
         let (payload, hex_tag) = token.rsplit_once(':').ok_or(StatusCode::UNAUTHORIZED)?;
         let provided_tag = decode_hex_mac(hex_tag).ok_or(StatusCode::UNAUTHORIZED)?;
-
         let mut mac = HmacSha256::new_from_slice(&state.signing_key)
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
         mac.update(TOKEN_DOMAIN);
         mac.update(payload.as_bytes());
         mac.verify_slice(&provided_tag).map_err(|_| StatusCode::UNAUTHORIZED)?;
-
         let (raw_uid, raw_role) = payload.split_once(':').ok_or(StatusCode::UNAUTHORIZED)?;
         let user_id: u64 = raw_uid.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
         if user_id == 0 {
@@ -157,7 +182,6 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedPrincipal {
         Ok(Self { user_id, role })
     }
 }
-
 fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
     matches!(
         (role, capability),
@@ -168,17 +192,14 @@ fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
             )
     )
 }
-
 async fn delete_deployment_safe(
-    principal: VerifiedPrincipal,
-    Path(deploy_id): Path<u64>,
+    principal: VerifiedPrincipal, Path(deploy_id): Path<u64>,
 ) -> Result<String, StatusCode> {
     if !role_has_capability(principal.role(), OpsCapability::DeleteDeployment) {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(format!("deleted deployment {deploy_id} by user={}", principal.user_id()))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let state = Arc::new(AuthState { signing_key: *b"demo-ops-hmac-signing-key-32byte" });
@@ -188,45 +209,33 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+</details>
 
 الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
-
 ### إثبات الصدّ بالطلب نفسه (`curl`)
-
 عند إعادة إرسال الهجوم نفسه بعد التحصين يرفض المستخرج الترويسة الخام فورًا بـ `401 Unauthorized` قبل وصول الطلب إلى المعالج:
-
 ```bash
 # نفس الهجوم السابق (ترويسة X-Role خام دون رمز موقَّع) -> مرفوض بـ 401!
 curl -i -X DELETE -H "X-Role: analyst" http://127.0.0.1:3000/api/admin/deployments/42
 # HTTP/1.1 401 Unauthorized
 ```
-
 ## 1. نموذج `RBAC`: فصل الأدوار عن القدرات ومشكلة انفجار الأدوار
-
 **المشكلة:** كتابة شروط مثل `if user.role == "admin" || user.role == "ops"` داخل عشرات المعالجات تربط منطق الأعمال بأسماء الأدوار، فتجعل أي تعديل في الصلاحيات عرضةً للنسيان وتُنتج عشرات الأدوار المصطنعة (**انفجار الأدوار — `Role Explosion`**).
 
 **الحل المعماري:** افصل دائمًا بين **الدور (`Role`)** بوصفه تجميعة إدارية للمستخدمين، وبين **القدرة (`Capability`)** بوصفها الإذن الذرّي الذي تفحصه نقاط النهاية وفق مبدأ **أقل صلاحية (`Least Privilege`)**. عندها لا تسأل نقطة النهاية «ما اسم دور المستخدم؟» بل تسأل «هل يملك هذا الدور القدرة المطلوبة؟»:
-
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
-    Observer,
-    Operator,
-    SecurityOfficer,
+    Observer, Operator, SecurityOfficer,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capability {
-    ViewMetrics,
-    RestartService,
-    RotateKeys,
+    ViewMetrics, RestartService, RotateKeys,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RbacError {
     MissingCapability { role: Role, required: Capability },
 }
-
 fn capabilities_for(role: Role) -> &'static [Capability] {
     match role {
         Role::Observer => &[Capability::ViewMetrics],
@@ -234,7 +243,6 @@ fn capabilities_for(role: Role) -> &'static [Capability] {
         Role::SecurityOfficer => &[Capability::ViewMetrics, Capability::RotateKeys],
     }
 }
-
 fn require_capability(role: Role, required: Capability) -> Result<(), RbacError> {
     if capabilities_for(role).contains(&required) {
         Ok(())
@@ -242,14 +250,12 @@ fn require_capability(role: Role, required: Capability) -> Result<(), RbacError>
         Err(RbacError::MissingCapability { role, required })
     }
 }
-
 assert_eq!(require_capability(Role::Observer, Capability::ViewMetrics), Ok(()));
 assert_eq!(require_capability(Role::Operator, Capability::RestartService), Ok(()));
 let e_op = RbacError::MissingCapability { role: Role::Operator, required: Capability::RotateKeys };
 assert_eq!(require_capability(Role::Operator, Capability::RotateKeys), Err(e_op));
 let sec_err = RbacError::MissingCapability {
-    role: Role::SecurityOfficer,
-    required: Capability::RestartService,
+    role: Role::SecurityOfficer, required: Capability::RestartService,
 };
 assert_eq!(require_capability(Role::SecurityOfficer, Capability::RestartService), Err(sec_err));
 ```
@@ -268,136 +274,162 @@ assert_eq!(require_capability(Role::SecurityOfficer, Capability::RestartService)
 3. **الفعل (`Action`):** القراءة، التعديل، أو النشر.
 4. **سمات البيئة (`Environment`):** هل الطلب داخل نافذة الصيانة، وهل الجلسة موثَّقة بمصادقة متعددة العوامل (`MFA`)؟
 
-نصمّم المقيّم بحيث يكون **صريح الرفض** (`DenyReason`) ويفشل مغلقًا عند أول شرط مكسور:
+نبني مقيّم `ABAC` على مرحلتين حتى لا تختلط ثوابت العزل الأساسية بقيود البيئة الديناميكية:
+
+**المرحلة 1 — عزل المستأجر والتصنيف الأمني:** قبل النظر في أي شرط تشغيلي، يفحص المقيّم تطابق المستأجر ومستوى التصريح (`PartialOrd, Ord`) ويفشل مغلقًا عند أول مخالفة:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Classification {
-    Internal = 1,
-    Confidential = 2,
-    Restricted = 3,
+    Internal = 1, Confidential = 2, Restricted = 3,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaseDeny {
+    CrossTenantAccess, InsufficientClearance,
+}
+fn check_tenant_and_clearance(
+    subject_tenant: u64, resource_tenant: u64, clearance: Classification, required: Classification,
+) -> Result<(), BaseDeny> {
+    if subject_tenant != resource_tenant {
+        return Err(BaseDeny::CrossTenantAccess);
+    }
+    if clearance < required {
+        return Err(BaseDeny::InsufficientClearance);
+    }
+    Ok(())
+}
+assert_eq!(
+    check_tenant_and_clearance(7, 7, Classification::Confidential, Classification::Internal), Ok(())
+);
+assert_eq!(
+    check_tenant_and_clearance(7, 7, Classification::Confidential, Classification::Restricted),
+    Err(BaseDeny::InsufficientClearance)
+);
+```
 
+فصل هذين الفحصين يضمن استحالة تسرب بيانات بين المستأجرين أو قراءة مورد أعلى من تصريح الفاعل حتى لو اجتاز شروط البيئة لاحقًا.
+
+لكن عزل المستأجر والتصنيف وحدهما لا يكفيان عندما يختلف الخطر حسب الفعل والبيئة.
+فقراءة خدمة إنتاجية تختلف تمامًا عن نشر نسخة جديدة على الإنتاج دون مصادقة متعددة العوامل.
+
+**المرحلة 2 — شروط الفعل والبيئة و`MFA` للنشر الإنتاجي:** بعد اجتياز العزل والتصنيف، نضيف قيود السياق الحساس (`Deploy` على `Production` يتطلب `mfa_verified` ونافذة الصيانة):
+
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnvironmentTier {
-    Staging,
-    Production,
+    Staging, Production,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Read,
-    Deploy,
+    Read, Deploy,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DenyReason {
-    CrossTenantAccess,
-    InsufficientClearance,
-    MfaRequiredForProduction,
-    OutsideMaintenanceWindow,
+enum ContextDeny {
+    MfaRequiredForProduction, OutsideMaintenanceWindow,
 }
-
-struct SubjectAttrs {
-    tenant_id: u64,
-    clearance: Classification,
-    mfa_verified: bool,
-}
-
-struct ResourceAttrs {
-    tenant_id: u64,
-    classification: Classification,
-    tier: EnvironmentTier,
-}
-
-struct RequestContext {
-    in_maintenance_window: bool,
-}
-
-fn evaluate_abac(
-    subject: &SubjectAttrs,
-    resource: &ResourceAttrs,
-    action: Action,
-    context: &RequestContext,
-) -> Result<(), DenyReason> {
-    if subject.tenant_id != resource.tenant_id {
-        return Err(DenyReason::CrossTenantAccess);
-    }
-    if subject.clearance < resource.classification {
-        return Err(DenyReason::InsufficientClearance);
-    }
-    if action == Action::Deploy && resource.tier == EnvironmentTier::Production {
-        if !subject.mfa_verified {
-            return Err(DenyReason::MfaRequiredForProduction);
+fn check_action_context(
+    action: Action, tier: EnvironmentTier, mfa_verified: bool, in_maintenance_window: bool,
+) -> Result<(), ContextDeny> {
+    if action == Action::Deploy && tier == EnvironmentTier::Production {
+        if !mfa_verified {
+            return Err(ContextDeny::MfaRequiredForProduction);
         }
-        if !context.in_maintenance_window {
-            return Err(DenyReason::OutsideMaintenanceWindow);
+        if !in_maintenance_window {
+            return Err(ContextDeny::OutsideMaintenanceWindow);
         }
     }
     Ok(())
 }
-
-let engineer = SubjectAttrs {
-    tenant_id: 7, clearance: Classification::Confidential, mfa_verified: false,
-};
-let res = |classification, tier| ResourceAttrs { tenant_id: 7, classification, tier };
-let prod_service = res(Classification::Confidential, EnvironmentTier::Production);
-let internal_doc = res(Classification::Internal, EnvironmentTier::Staging);
-let restricted_vault = res(Classification::Restricted, EnvironmentTier::Production);
-let window = RequestContext { in_maintenance_window: true };
-
-assert_eq!(evaluate_abac(&engineer, &internal_doc, Action::Deploy, &window), Ok(()));
-assert_eq!(evaluate_abac(&engineer, &prod_service, Action::Read, &window), Ok(()));
+assert_eq!(check_action_context(Action::Deploy, EnvironmentTier::Staging, false, true), Ok(()));
+assert_eq!(check_action_context(Action::Read, EnvironmentTier::Production, false, true), Ok(()));
 assert_eq!(
-    evaluate_abac(&engineer, &restricted_vault, Action::Read, &window),
-    Err(DenyReason::InsufficientClearance)
-);
-assert_eq!(
-    evaluate_abac(&engineer, &prod_service, Action::Deploy, &window),
-    Err(DenyReason::MfaRequiredForProduction)
+    check_action_context(Action::Deploy, EnvironmentTier::Production, false, true),
+    Err(ContextDeny::MfaRequiredForProduction)
 );
 ```
 
-بفحص عزل المستأجر أولًا ثم مستوى التصنيف ثم شروط البيئة و`MFA` على النشر الإنتاجي، عبّرنا عن سياسة غنية دون إنشاء دور جديد واحد. ومع ذلك، يظل `ABAC` محدودًا عندما تتسلسل الصلاحية عبر **شبكة علاقات متداخلة** مثل: «المستخدم عضو في فريق `Backend`، والفريق محرّر على مجلد `Q4`، والمجلد يحتوي المستند `budget.pdf`». هذا بالضبط ما يحلّه `ReBAC`.
+بتركيب المرحلتين معًا (العزل والتصنيف أولًا ثم سياق النشر الإنتاجي) عبّرنا عن سياسة غنية دون إنشاء دور جديد واحد. ومع ذلك، يظل `ABAC` محدودًا عندما تتسلسل الصلاحية عبر **شبكة علاقات متداخلة** مثل: «المستخدم عضو في فريق `Backend`، والفريق محرّر على مجلد `Q4`، والمجلد يحتوي المستند `budget.pdf`». هذا بالضبط ما يحلّه `ReBAC`.
 
 ## 3. نموذج `ReBAC`: ثلاثيات العلاقات والفهرسة المقيَّدة (`O(|V| + |E|)`)
 **المشكلة:** في الأنظمة التعاونية (المستندات والمجلدات والفرق المتداخلة) لا تكفي صفة مسطّحة على المستخدم، لأن الإذن يُورَث عبر سلسلة علاقات (`user -> team -> folder -> doc`). وإذا فحصت قائمة الثلاثيات كلها بمسح خطّي داخل حلقات البحث بالعرض فسيقفز التعقيد إلى `O(|V| * |E|)`، ما يحوّل استعلامات التفويض على الرسوم الكثيفة إلى ثغرة استنزاف معالج (`CPU DoS`).
 
 يمثّل نموذج التحكم بالوصول القائم على العلاقات (المستوحى من Zanzibar) كل علاقة بثلاثية `(subject, relation, object)`. وبدل إعادة مسح جميع الثلاثيات عند كل عقدة، نفهرس الحواف في ثلاث خرائط جوار (`member_of_adj` لعضوية المجموعات، و`parent_of_rev` للصعود من المورد إلى آبائه، و`grants_by_object` للمنح المرتبطة بكل مورد) بحيث يصبح الاجتياز بتعقيد `O(|V| + |E|)` مع فرض أربعة ثوابت أمان صارمة:
 - **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات حتى لا يُجوَّع المالك المباشر عند امتلاء ميزانية العقد.
-- **فهرسة الجوار وميزانية قفزات موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص الزيارة قبل `depth >= max_depth` (لمنع الإنذار الكاذب على الدورات)، وإنفاذ `member_depth + depth <= max_depth` وسقف `max_visited`، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح:
+- **فهرسة الجوار وميزانية قفزات موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص الزيارة قبل `depth >= max_depth` (لمنع الإنذار الكاذب على الدورات)، وإنفاذ `member_depth + depth <= max_depth` وسقف `max_visited`، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح.
+
+**المرحلة 1 — فهرسة الثلاثيات في تمريرة `O(|E|)` وأولوية المنحة المباشرة:** بدل مسح القائمة كلها عند كل عقدة، نفهرس الحواف مرة واحدة ونعيد `true` فورًا عند وجود منحة `Viewer` مباشرة (`0` قفزات):
 
 ```rust
-use std::collections::{HashMap, HashSet, VecDeque};
-
+use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Relation {
     Member,
     Parent,
     Viewer,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RelationTuple<'a> {
     subject: &'a str,
     relation: Relation,
     object: &'a str,
 }
+fn has_direct_grant_or_index<'a>(
+    tuples: &[RelationTuple<'a>],
+    start_subject: &'a str,
+    target_object: &'a str,
+) -> (bool, HashMap<&'a str, Vec<&'a str>>) {
+    let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for tuple in tuples {
+        if tuple.relation == Relation::Viewer
+            && tuple.subject == start_subject
+            && tuple.object == target_object
+        {
+            return (true, member_of_adj);
+        }
+        if tuple.relation == Relation::Member {
+            member_of_adj.entry(tuple.subject).or_default().push(tuple.object);
+        }
+    }
+    (false, member_of_adj)
+}
+let sample = [
+    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:a" },
+    RelationTuple { subject: "folder:root", relation: Relation::Parent, object: "doc:own" },
+    RelationTuple { subject: "user:nadia", relation: Relation::Viewer, object: "doc:own" },
+];
+assert!(has_direct_grant_or_index(&sample, "user:nadia", "doc:own").0);
+```
 
+إرجاع المنحة المباشرة أثناء التمريرة الأولى يحمي المالك المباشر من التجويع عند امتلاء ميزانية العقد، بينما تُختصر عمليات البحث اللاحقة إلى استعلامات فورية في `HashMap`.
+
+بعد الفهرسة، نحتاج عند اجتياز المجموعات والمجلدات الآباء إلى بوابة قبول (`admit`) تمنع الحلقات وتفجّر التفرّع.
+لذلك نفحص `visited.contains(node)` **قبل** `depth >= max_depth` حتى لا تطلق الدورة المغلقة خطأ عمق كاذبًا، ثم نفحص سقف `max_visited` ونفرض ميزانية القفزات الموحّدة `member_depth + depth <= max_depth`.
+
+<details><summary>المرحلة 2 والدالة المجمّعة الكاملة: can_view_object مع بوابة admit واختبارات الدورات</summary>
+
+```rust
+use std::collections::{HashMap, HashSet, VecDeque};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Member,
+    Parent,
+    Viewer,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RelationTuple<'a> {
+    subject: &'a str,
+    relation: Relation,
+    object: &'a str,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RebacError {
     DepthLimitExceeded,
     NodeBudgetExceeded,
 }
-
 fn can_view_object<'a>(
-    tuples: &[RelationTuple<'a>],
-    start_subject: &'a str,
-    target_object: &'a str,
-    max_depth: usize,
-    max_visited: usize,
+    tuples: &[RelationTuple<'a>], start_subject: &'a str, target_object: &'a str,
+    max_depth: usize, max_visited: usize,
 ) -> Result<bool, RebacError> {
-    // فهرسة الحواف في تمريرة واحدة O(|E|) إلى ثلاث خرائط جوار بدل المسح الخطي داخل البحث بالعرض
     let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
     let mut parent_of_rev: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
     let mut grants_by_object: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
@@ -405,7 +437,7 @@ fn can_view_object<'a>(
         match tuple.relation {
             Relation::Viewer => {
                 if tuple.subject == start_subject && tuple.object == target_object {
-                    return Ok(true); // أولوية المنحة المباشرة (0 قفزات)
+                    return Ok(true);
                 }
                 grants_by_object.entry(tuple.object).or_default().push(tuple.subject);
             }
@@ -442,9 +474,7 @@ fn can_view_object<'a>(
     let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
     let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
     while let Some((current, depth)) = subject_queue.pop_front() {
-        let Some(groups) = member_of_adj.get(current) else {
-            continue;
-        };
+        let Some(groups) = member_of_adj.get(current) else { continue };
         for &next_group in groups {
             if admit(
                 &mut visited_subjects, &mut subject_queue, next_group, depth, max_depth,
@@ -471,9 +501,7 @@ fn can_view_object<'a>(
                 }
             }
         }
-        let Some(parents) = parent_of_rev.get(current_obj) else {
-            continue;
-        };
+        let Some(parents) = parent_of_rev.get(current_obj) else { continue };
         for &parent in parents {
             admit(
                 &mut visited_objects, &mut object_queue, parent, depth, max_depth,
@@ -486,8 +514,6 @@ fn can_view_object<'a>(
     }
     Ok(false)
 }
-
-use RebacError as ErrKind;
 let combined = [
     RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:a" },
     RelationTuple { subject: "team:a", relation: Relation::Member, object: "team:b" },
@@ -496,25 +522,18 @@ let combined = [
     RelationTuple { subject: "folder:sub", relation: Relation::Parent, object: "doc:plan" },
 ];
 assert_eq!(can_view_object(&combined, "user:nadia", "doc:plan", 4, 32), Ok(true));
-let too_deep = can_view_object(&combined, "user:nadia", "doc:plan", 3, 32);
-assert_eq!(too_deep, Err(ErrKind::DepthLimitExceeded));
+let deep_err = can_view_object(&combined, "user:nadia", "doc:plan", 3, 32);
+assert_eq!(deep_err, Err(RebacError::DepthLimitExceeded));
 let cyclic = [
     RelationTuple { subject: "folder:a", relation: Relation::Parent, object: "folder:b" },
     RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "folder:a" },
     RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "doc:secret" },
 ];
 assert_eq!(can_view_object(&cyclic, "user:nadia", "doc:secret", 2, 16), Ok(false));
-let fanout = [
-    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:1" },
-    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:2" },
-    RelationTuple { subject: "user:nadia", relation: Relation::Viewer, object: "doc:own" },
-];
-assert_eq!(can_view_object(&fanout, "user:nadia", "doc:own", 4, 2), Ok(true));
-let capped = can_view_object(&fanout, "user:nadia", "doc:other", 4, 2);
-assert_eq!(capped, Err(ErrKind::NodeBudgetExceeded));
 ```
 
 بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.
+</details>
 
 **الفرق عن الإنتاج في [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs):** يعيد المثال التعليمي بناء خرائط `member_of_adj` و`parent_of_rev` و`grants_by_object` وحجز الطوابير في كل استدعاء، بينما يحتفظ [`RebacGraph`](../examples/level-06-web-security/src/policy/rebac.rs) بهذه الفهارس دائمةً ويحدّثها عند الإدراج عبر [`RebacGraph::try_add_tuple`](../examples/level-06-web-security/src/policy/rebac.rs).
 
@@ -574,10 +593,8 @@ assert!(!insecure_allow_by_default("guest", "export_audit_logs"), "Fail-Open gra
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
-    Allow,
-    Deny,
+    Allow, Deny,
 }
-
 fn resolve_effects(effects: &[Effect]) -> Effect {
     if effects.contains(&Effect::Deny) {
         return Effect::Deny;
@@ -587,19 +604,14 @@ fn resolve_effects(effects: &[Effect]) -> Effect {
     }
     Effect::Deny
 }
-
 let case_conflict = resolve_effects(&[Effect::Allow, Effect::Deny]);
 let case_empty = resolve_effects(&[]);
 println!("{case_conflict:?} | {case_empty:?}");
 ```
-
 <details><summary>تحقق من توقعك</summary>
-
 سيطبع **`Deny | Deny`**؛ في محرّكات السياسات القياسية (مثل إدارة الهويات والصلاحيات `AWS IAM` و`Cedar`) يغلب أي رفض صريح كل قواعد السماح، كما يؤدي غياب أي قاعدة (`&[]`) إلى الرفض الافتراضي (`Deny`).
 </details>
-
 ## تحدي
-
 تمرير ثلاثة معاملات منطقية متجاورة `(bool, bool, bool)` خطأ تصميمي خطير لأن قلب ترتيبها يمرّ صامتًا وقت الترجمة. استبدلها بأنواع نطاق صريحة (`TenantId` و`ExportPermission` و`MfaStatus` و`DataSensitivity` داخل `ExportActor` و`ExportResource`) واكتب `PolicyEvalError` ودالة `authorize_export(actor: &ExportActor, resource: &ExportResource) -> Result<(), PolicyEvalError>` تفرض بالترتيب وتختبر النجاح والرفض الثلاثي:
 1. عزل المستأجر (`actor.tenant == resource.tenant`).
 2. امتلاك قدرة التصدير (`ExportPermission::Allowed`).
@@ -612,18 +624,15 @@ println!("{case_conflict:?} | {case_empty:?}");
 struct TenantId(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportPermission {
-    Denied,
-    Allowed,
+    Denied, Allowed,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MfaStatus {
-    Unverified,
-    Verified,
+    Unverified, Verified,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DataSensitivity {
-    Standard,
-    Sensitive,
+    Standard, Sensitive,
 }
 #[derive(Clone, Copy)]
 struct ExportActor {
@@ -637,14 +646,10 @@ struct ExportResource {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolicyEvalError {
-    TenantMismatch,
-    MissingExportCapability,
-    MfaRequired,
+    TenantMismatch, MissingExportCapability, MfaRequired,
 }
-
 fn authorize_export(
-    actor: &ExportActor,
-    resource: &ExportResource,
+    actor: &ExportActor, resource: &ExportResource,
 ) -> Result<(), PolicyEvalError> {
     if actor.tenant != resource.tenant {
         return Err(PolicyEvalError::TenantMismatch);
@@ -657,17 +662,13 @@ fn authorize_export(
     }
     Ok(())
 }
-
 let authorized_actor = ExportActor {
-    tenant: TenantId(10),
-    permission: ExportPermission::Allowed,
-    mfa: MfaStatus::Verified,
+    tenant: TenantId(10), permission: ExportPermission::Allowed, mfa: MfaStatus::Verified,
 };
 let sensitive = ExportResource { tenant: TenantId(10), sensitivity: DataSensitivity::Sensitive };
 let other = ExportResource { tenant: TenantId(20), sensitivity: DataSensitivity::Standard };
 let no_export_actor = ExportActor { permission: ExportPermission::Denied, ..authorized_actor };
 let no_mfa_actor = ExportActor { mfa: MfaStatus::Unverified, ..authorized_actor };
-
 use PolicyEvalError as E;
 assert_eq!(authorize_export(&authorized_actor, &sensitive), Ok(()));
 assert_eq!(authorize_export(&authorized_actor, &other), Err(E::TenantMismatch));

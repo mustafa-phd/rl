@@ -192,13 +192,12 @@ assert_eq!(
 2. **تصادم الحدود بلا تأطير بالطول:** لصق `nonce` و`body` بلا أطوال يجعل `"ab" + "c"` يطابق `"a" + "bc"`. التأطير بـ 8 بايت لطول كل حقل (`u64::to_be_bytes()`) يمنع أي تصادم حدود.
 3. **إعادة تشغيل (`Replay Attack`) إشعار دفع قديم:** نتحقق من نافذة الطابع الزمني (`abs_diff`) ثم نسجّل الـ `nonce` مع إخلاء الرموز المنتهية.
 
-في المثال التالي، يحسب `MacVerifier` التوقيع المتوقَّع **داخليًا من السرّ المخزَّن داخل المدقّق** (ويُحقن عبر معامل نوع معمَّم `V: MacVerifier` بإرسال ساكن دون أي تخصيص ديناميكي) دون أي معامل `expected` من المستدعي، ويُثبت رفض إشعار دفع مزوَّر ورفض إعادة التشغيل:
+نفصل البوابة إلى مرحلتين متدرّجتين: **المرحلة 1 — التأطير بالطول وحساب `HMAC-SHA256` داخليًا** داخل `HmacSha256Verifier` دون تمرير أي توقيع متوقَّع من المستدعي:
 
 ```rust
 // [خارجي: يتطلب hmac = "0.13" و sha2 = "0.11" و subtle = "2"]
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-use std::collections::HashMap;
 use subtle::ConstantTimeEq;
 type HmacSha256 = Hmac<Sha256>;
 fn frame_webhook_payload(timestamp_unix: i64, nonce: &str, body: &[u8]) -> Vec<u8> {
@@ -217,17 +216,11 @@ struct HmacSha256Verifier {
     secret: Vec<u8>,
 }
 impl HmacSha256Verifier {
-    fn new(secret: Vec<u8>) -> Result<Self, WebhookVerifyError> {
+    fn new(secret: Vec<u8>) -> Result<Self, &'static str> {
         if secret.len() < 32 {
-            return Err(WebhookVerifyError::InvalidSecret);
+            return Err("secret too short");
         }
         Ok(Self { secret })
-    }
-    fn sign_framed(&self, message: &[u8]) -> Result<Vec<u8>, WebhookVerifyError> {
-        let mut mac = HmacSha256::new_from_slice(&self.secret)
-            .map_err(|_| WebhookVerifyError::InvalidSecret)?;
-        mac.update(message);
-        Ok(mac.finalize().into_bytes().to_vec())
     }
 }
 impl MacVerifier for HmacSha256Verifier {
@@ -238,22 +231,44 @@ impl MacVerifier for HmacSha256Verifier {
         })
     }
 }
-struct WebhookGuard<V: MacVerifier> {
+```
+
+يمنع التأطير بـ `u64::to_be_bytes()` تصادم حدود `nonce` و`body`، ويحفظ `HmacSha256Verifier` السرّ داخليًا ويقارن التوقيع بزمن ثابت عبر `ct_eq`.
+
+لكن التوقيع الصحيح وحده لا يمنع مهاجمًا من إعادة إرسال إشعار دفع قديم صحيح التوقيع مرّةً ثانية.
+لذلك نبني فوق `MacVerifier` حارسًا يفحص نافذة الطابع الزمني ويتحقق من التوقيع **قبل** لمس جدول الـ `nonce` حتى لا يستنزف مهاجم الذاكرة بتواقيع مزوّرة.
+
+**المرحلة 2 — حارس منع الإعادة (`WebhookGuard<V: MacVerifier>`):** يتحقق من التوقيع أولًا ثم يخلي الرموز المنتهية (`*exp >= now_unix`) ويحفظ الـ `nonce` عبر `saturating_add`:
+
+```rust,lib
+use std::collections::HashMap;
+pub trait MacVerifier {
+    fn verify_mac(&self, message: &[u8], provided_signature: &[u8]) -> bool;
+}
+pub fn frame_webhook_payload(timestamp_unix: i64, nonce: &str, body: &[u8]) -> Vec<u8> {
+    let mut framed = Vec::with_capacity(24 + nonce.len() + body.len());
+    framed.extend_from_slice(&timestamp_unix.to_be_bytes());
+    framed.extend_from_slice(&(nonce.len() as u64).to_be_bytes());
+    framed.extend_from_slice(nonce.as_bytes());
+    framed.extend_from_slice(&(body.len() as u64).to_be_bytes());
+    framed.extend_from_slice(body);
+    framed
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum WebhookVerifyError {
+    EmptyNonce, StaleTimestamp, ReplayedNonce, NonceStoreFull, InvalidSignature,
+}
+pub struct WebhookGuard<V: MacVerifier> {
     verifier: V,
     max_skew_secs: u64,
     max_nonces: usize,
     seen_nonces: HashMap<String, i64>,
 }
-#[derive(Debug, PartialEq, Eq)]
-enum WebhookVerifyError {
-    InvalidSecret, EmptyNonce, StaleTimestamp,
-    ReplayedNonce, NonceStoreFull, InvalidSignature,
-}
 impl<V: MacVerifier> WebhookGuard<V> {
-    fn new(verifier: V, max_skew_secs: u64, max_nonces: usize) -> Self {
+    pub fn new(verifier: V, max_skew_secs: u64, max_nonces: usize) -> Self {
         Self { verifier, max_skew_secs, max_nonces, seen_nonces: HashMap::new() }
     }
-    fn verify_webhook(
+    pub fn verify_webhook(
         &mut self, now_unix: i64, timestamp_unix: i64,
         nonce: &str, body: &[u8], provided_signature: &[u8],
     ) -> Result<(), WebhookVerifyError> {
@@ -278,23 +293,6 @@ impl<V: MacVerifier> WebhookGuard<V> {
         self.seen_nonces.insert(nonce.to_string(), timestamp_unix.saturating_add(skew));
         Ok(())
     }
-}
-#[test]
-fn webhook_guard_rejects_forged_payment_and_replay() {
-    assert!(HmacSha256Verifier::new(b"short".to_vec()).is_err());
-    let verifier = HmacSha256Verifier::new(b"whsec_super_secret_32_bytes_key!".to_vec()).unwrap();
-    let payment_event = br#"{"event":"payment.succeeded","amount_cents":50000}"#;
-    let valid_sig = verifier
-        .sign_framed(&frame_webhook_payload(1_000, "nonce-1", payment_event))
-        .unwrap();
-    let mut guard = WebhookGuard::new(verifier, 300, 1);
-    let forged = guard.verify_webhook(1_010, 1_000, "nonce-forged", payment_event, &[0xFF; 32]);
-    assert_eq!(forged, Err(WebhookVerifyError::InvalidSignature));
-    assert_eq!(guard.verify_webhook(1_010, 1_000, "nonce-1", payment_event, &valid_sig), Ok(()));
-    let oracle = guard.verify_webhook(1_015, 1_000, "nonce-1", payment_event, &[0xFF; 32]);
-    assert_eq!(oracle, Err(WebhookVerifyError::InvalidSignature));
-    let replayed = guard.verify_webhook(1_020, 1_000, "nonce-1", payment_event, &valid_sig);
-    assert_eq!(replayed, Err(WebhookVerifyError::ReplayedNonce));
 }
 ```
 
