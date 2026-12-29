@@ -7,9 +7,8 @@ use std::sync::Mutex;
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
-use idempotency_primitives::{
-    IdempotencyConfig, IdempotencyDecision, IdempotencyError,
-    IdempotencyLease as KeyedIdempotencyLease, IdempotencyStore as KeyedIdempotencyStore,
+pub use idempotency_primitives::{
+    IdempotencyConfig, IdempotencyDecision, IdempotencyError, IdempotencyLease, IdempotencyStore,
 };
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{CtDigest32, SecretString};
@@ -37,7 +36,8 @@ pub const DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS: u64 = 60;
 
 ttl_store::define_key_domains! {
     RateLimitDomain => b"mini-cms.rate_limit.v1",
-    IdempotencyDomain => b"mini-cms.idempotency.v1",
+    #[doc(hidden)]
+    pub IdempotencyDomain => b"mini-cms.idempotency.v1",
 }
 
 /// Session-bound HMAC-SHA256 CSRF token issuer and constant-time verifier.
@@ -191,130 +191,52 @@ pub struct CachedIdempotentResponse {
     pub etag: Option<HeaderValue>,
 }
 
-/// Result of atomically reserving or looking up an `Idempotency-Key`.
-#[derive(Debug)]
-pub enum IdempotencyReservation<'a> {
-    /// Exclusive `InFlight` lease acquired; call [`IdempotencyLease::complete`] on success.
-    /// Dropping the lease without completing automatically rolls back the `InFlight` entry.
-    Acquired(IdempotencyLease<'a>),
-    /// A previous request with the same key and identical SHA-256 payload hash completed.
-    Replay(CachedIdempotentResponse),
-    /// Another request with the same key is currently in flight.
-    InFlight,
-    /// The key was already used with a different request payload SHA-256 digest.
-    PayloadMismatch,
+/// Direct type alias for the Mini-CMS route-scoped idempotency store over
+/// [`idempotency_primitives::IdempotencyStore`] without a local wrapper facade.
+pub type CmsIdempotencyStore = IdempotencyStore<IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Direct type alias for an in-flight Mini-CMS idempotency RAII lease.
+pub type CmsIdempotencyLease<'a> =
+    IdempotencyLease<'a, IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Direct type alias for a Mini-CMS idempotency reservation decision.
+pub type CmsIdempotencyDecision<'a> =
+    IdempotencyDecision<'a, IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Creates a bounded [`CmsIdempotencyStore`] directly over `idempotency-primitives`
+/// with fail-closed `RejectOnFull` inflight leases and `EvictSoonest` completed response caching.
+pub fn new_cms_idempotency_store(max_entries: usize) -> Result<CmsIdempotencyStore, CmsError> {
+    let cap = max_entries.max(1);
+    let config = IdempotencyConfig::try_new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)?
+        .try_with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS)?;
+    Ok(IdempotencyStore::try_new(config)?)
 }
 
-/// RAII lease guard for an in-flight idempotent request, delegating to
-/// [`idempotency_primitives::IdempotencyLease`].
-///
-/// Both [`Self::complete`] and automatic rollback on `Drop` perform zero heap allocations.
-#[derive(Debug)]
-pub struct IdempotencyLease<'a> {
-    inner: KeyedIdempotencyLease<'a, IdempotencyDomain, CachedIdempotentResponse>,
+/// Atomically checks `(actor_id, route_scope, key)` against `payload_sha256` on `store`,
+/// propagating [`IdempotencyError`] (`InFlightConflict`, `PayloadMismatch`, `CapacityExceeded`)
+/// directly into [`CmsError::Idempotency`] without intermediate wrapper enums.
+pub fn reserve_cms_idempotency<'a>(
+    store: &'a CmsIdempotencyStore,
+    actor_id: &str,
+    route_scope: &str,
+    key: &str,
+    payload_sha256: [u8; 32],
+) -> Result<CmsIdempotencyDecision<'a>, CmsError> {
+    let now = current_unix_secs_u64()?;
+    reserve_cms_idempotency_at(store, actor_id, route_scope, key, payload_sha256, now)
 }
 
-impl IdempotencyLease<'_> {
-    /// Transitions the `InFlight` lease into a `Completed` cached response if this lease
-    /// still owns the live `InFlight` entry.
-    pub fn complete(self, response: CachedIdempotentResponse) {
-        let Ok(now) = current_unix_secs_u64() else {
-            return;
-        };
-        let _ = self.inner.complete_at(response, now);
-    }
-
-    #[cfg(test)]
-    fn complete_at(self, response: CachedIdempotentResponse, now_unix: u64) {
-        let _ = self.inner.complete_at(response, now_unix);
-    }
-}
-
-/// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
-/// backed by [`idempotency_primitives::IdempotencyStore`]:
-/// - `inflight` uses [`OverflowPolicy::RejectOnFull`] so active leases are never evicted.
-/// - `completed` uses [`OverflowPolicy::EvictSoonest`] for bounded response replay.
-///
-/// Prevents TOCTOU duplicate writes with an atomic `InFlight` lease, verifies SHA-256
-/// request payload digests in constant time via [`CtDigest32`], and replays `Bytes`-backed
-/// bodies and `HeaderValue` ETags with zero heap allocations.
-#[derive(Debug)]
-pub struct IdempotencyStore {
-    inner: KeyedIdempotencyStore<IdempotencyDomain, CachedIdempotentResponse>,
-}
-
-impl IdempotencyStore {
-    /// Creates a bounded idempotency store with fail-closed `RejectOnFull` inflight leases
-    /// and `EvictSoonest` completed response caching.
-    pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
-        let cap = max_entries.max(1);
-        let config = IdempotencyConfig::try_new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)
-            .and_then(|cfg| cfg.try_with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS))
-            .map_err(|err| {
-                CmsError::Internal(Cow::Owned(format!("Invalid idempotency config: {err}")))
-            })?;
-        let inner = KeyedIdempotencyStore::try_new(config).map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
-        })?;
-        Ok(Self { inner })
-    }
-
-    /// Atomically checks `(actor_id, route_scope, key)` against `payload_sha256` and either:
-    /// - acquires an exclusive [`IdempotencyLease`] (`InFlight`),
-    /// - replays a `Completed` response with zero heap allocations,
-    /// - reports an active concurrent `InFlight` request,
-    /// - reports a `PayloadMismatch` if the key was reused with a different payload digest, or
-    /// - fails closed with [`CmsError::ServiceUnavailable`] if the inflight lease table is full.
-    pub fn reserve_or_get(
-        &self,
-        actor_id: &str,
-        route_scope: &str,
-        key: &str,
-        payload_sha256: [u8; 32],
-    ) -> Result<IdempotencyReservation<'_>, CmsError> {
-        let now = current_unix_secs_u64()?;
-        self.reserve_or_get_at(actor_id, route_scope, key, payload_sha256, now)
-    }
-
-    fn reserve_or_get_at(
-        &self,
-        actor_id: &str,
-        route_scope: &str,
-        key: &str,
-        payload_sha256: [u8; 32],
-        now_unix: u64,
-    ) -> Result<IdempotencyReservation<'_>, CmsError> {
-        let composite = [actor_id.as_bytes(), route_scope.as_bytes(), key.as_bytes()];
-        match self
-            .inner
-            .reserve_at(&composite, CtDigest32::new(payload_sha256), now_unix)
-        {
-            Ok(IdempotencyDecision::Proceed(inner)) => {
-                Ok(IdempotencyReservation::Acquired(IdempotencyLease { inner }))
-            }
-            Ok(IdempotencyDecision::Replay(response)) => {
-                Ok(IdempotencyReservation::Replay(response))
-            }
-            Err(IdempotencyError::InFlightConflict) => Ok(IdempotencyReservation::InFlight),
-            Err(IdempotencyError::PayloadMismatch) => Ok(IdempotencyReservation::PayloadMismatch),
-            Err(IdempotencyError::CapacityExceeded) => Err(CmsError::ServiceUnavailable(
-                Cow::Borrowed("idempotency inflight capacity exceeded"),
-            )),
-            Err(err) => Err(CmsError::Internal(Cow::Owned(format!(
-                "idempotency store error: {err}"
-            )))),
-        }
-    }
-
-    /// Returns the number of currently stored idempotency entries (inflight + completed).
-    pub fn len(&self) -> usize {
-        self.inner.len()
-    }
-
-    /// Returns `true` if no idempotency entries are stored.
-    pub fn is_empty(&self) -> bool {
-        self.inner.is_empty()
-    }
+#[cfg_attr(not(test), allow(dead_code))]
+fn reserve_cms_idempotency_at<'a>(
+    store: &'a CmsIdempotencyStore,
+    actor_id: &str,
+    route_scope: &str,
+    key: &str,
+    payload_sha256: [u8; 32],
+    now_unix: u64,
+) -> Result<CmsIdempotencyDecision<'a>, CmsError> {
+    let composite = [actor_id.as_bytes(), route_scope.as_bytes(), key.as_bytes()];
+    Ok(store.reserve_at(&composite, CtDigest32::new(payload_sha256), now_unix)?)
 }
 
 #[cfg(test)]
@@ -322,64 +244,74 @@ mod tests {
     use axum::body::Bytes;
 
     use super::{
-        CachedIdempotentResponse, DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS, IdempotencyReservation,
-        IdempotencyStore,
+        CachedIdempotentResponse, DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS, IdempotencyDecision,
+        IdempotencyError, new_cms_idempotency_store, reserve_cms_idempotency_at,
     };
+    use crate::error::CmsError;
 
     #[test]
     fn expired_lease_complete_cannot_overwrite_newer_active_lease() {
-        let store = IdempotencyStore::try_new(8).unwrap();
+        let store = new_cms_idempotency_store(8).unwrap();
         let digest = [0x11u8; 32];
         let t0 = 1_000;
 
-        let IdempotencyReservation::Acquired(stale_lease) = store
-            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t0)
-            .unwrap()
+        let IdempotencyDecision::Proceed(stale_lease) =
+            reserve_cms_idempotency_at(&store, "alice", "admin:create", "race-key", digest, t0)
+                .unwrap()
         else {
             panic!("expected initial lease");
         };
 
         // Advance time past the inflight TTL so a newer request acquires a fresh lease.
         let t1 = t0 + DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS + 5;
-        let IdempotencyReservation::Acquired(fresh_lease) = store
-            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1)
-            .unwrap()
+        let IdempotencyDecision::Proceed(fresh_lease) =
+            reserve_cms_idempotency_at(&store, "alice", "admin:create", "race-key", digest, t1)
+                .unwrap()
         else {
             panic!("expected fresh lease after expiry");
         };
 
         // The stale lease attempts to complete — must NOT overwrite the active fresh lease.
-        stale_lease.complete_at(
-            CachedIdempotentResponse {
-                status_code: 201,
-                body_json: Bytes::from_static(b"{\"stale\":true}"),
-                etag: None,
-            },
-            t1 + 1,
+        assert_eq!(
+            stale_lease.complete_at(
+                CachedIdempotentResponse {
+                    status_code: 201,
+                    body_json: Bytes::from_static(b"{\"stale\":true}"),
+                    etag: None,
+                },
+                t1 + 1,
+            ),
+            Err(IdempotencyError::StaleLease)
         );
 
         assert!(matches!(
-            store
-                .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1 + 1)
-                .unwrap(),
-            IdempotencyReservation::InFlight
+            reserve_cms_idempotency_at(&store, "alice", "admin:create", "race-key", digest, t1 + 1),
+            Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
         ));
 
         // Completing the fresh lease succeeds and replays the fresh payload.
-        fresh_lease.complete_at(
-            CachedIdempotentResponse {
-                status_code: 201,
-                body_json: Bytes::from_static(b"{\"fresh\":true}"),
-                etag: None,
-            },
-            t1 + 2,
-        );
+        fresh_lease
+            .complete_at(
+                CachedIdempotentResponse {
+                    status_code: 201,
+                    body_json: Bytes::from_static(b"{\"fresh\":true}"),
+                    etag: None,
+                },
+                t1 + 2,
+            )
+            .unwrap();
 
-        match store
-            .reserve_or_get_at("alice", "admin:create", "race-key", digest, t1 + 3)
-            .unwrap()
+        match reserve_cms_idempotency_at(
+            &store,
+            "alice",
+            "admin:create",
+            "race-key",
+            digest,
+            t1 + 3,
+        )
+        .unwrap()
         {
-            IdempotencyReservation::Replay(cached) => {
+            IdempotencyDecision::Replay(cached) => {
                 assert_eq!(cached.body_json.as_ref(), b"{\"fresh\":true}");
             }
             other => panic!("expected Replay of fresh lease, got {other:?}"),

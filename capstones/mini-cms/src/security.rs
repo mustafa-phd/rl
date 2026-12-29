@@ -2,13 +2,19 @@
 //! bounded zero-allocation `RateLimiter`, and bounded atomic `IdempotencyStore`
 //! backed by `secret-primitives`, `token-primitives`, and `ttl-store` (starter stubs).
 
-use std::marker::PhantomData;
-
 use axum::body::Bytes;
 use axum::http::HeaderValue;
+pub use idempotency_primitives::{
+    IdempotencyConfig, IdempotencyDecision, IdempotencyError, IdempotencyLease, IdempotencyStore,
+};
 use secret_primitives::SecretString;
 
 use crate::error::CmsError;
+
+ttl_store::define_key_domains! {
+    #[doc(hidden)]
+    pub IdempotencyDomain => b"mini-cms.idempotency.v1",
+}
 
 /// Header carrying the session-bound CSRF token on mutating admin requests.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
@@ -123,80 +129,38 @@ pub struct CachedIdempotentResponse {
     pub etag: Option<HeaderValue>,
 }
 
-/// Result of atomically reserving or looking up an `Idempotency-Key`.
-#[derive(Debug)]
-pub enum IdempotencyReservation<'a> {
-    /// Exclusive `InFlight` lease acquired; call [`IdempotencyLease::complete`] on success.
-    /// Dropping the lease without completing automatically rolls back the `InFlight` entry.
-    Acquired(IdempotencyLease<'a>),
-    /// A previous request with the same key and identical SHA-256 payload hash completed.
-    Replay(CachedIdempotentResponse),
-    /// Another request with the same key is currently in flight.
-    InFlight,
-    /// The key was already used with a different request payload SHA-256 digest.
-    PayloadMismatch,
+/// Direct type alias for the Mini-CMS route-scoped idempotency store over
+/// [`idempotency_primitives::IdempotencyStore`] without a local wrapper facade.
+pub type CmsIdempotencyStore = IdempotencyStore<IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Direct type alias for an in-flight Mini-CMS idempotency RAII lease.
+pub type CmsIdempotencyLease<'a> =
+    IdempotencyLease<'a, IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Direct type alias for a Mini-CMS idempotency reservation decision.
+pub type CmsIdempotencyDecision<'a> =
+    IdempotencyDecision<'a, IdempotencyDomain, CachedIdempotentResponse>;
+
+/// Creates a bounded [`CmsIdempotencyStore`] directly over `idempotency-primitives`.
+pub fn new_cms_idempotency_store(max_entries: usize) -> Result<CmsIdempotencyStore, CmsError> {
+    let _ = (
+        max_entries,
+        idempotency_primitives::DEFAULT_INFLIGHT_TTL_SECS,
+    );
+    todo!("Stage 5: build IdempotencyConfig and return IdempotencyStore::try_new(config)?")
 }
 
-/// RAII lease guard for an in-flight idempotent request.
-#[derive(Debug)]
-pub struct IdempotencyLease<'a> {
-    _marker: PhantomData<&'a IdempotencyStore>,
-}
-
-impl IdempotencyLease<'_> {
-    /// Transitions the `InFlight` lease into a `Completed` cached response.
-    pub fn complete(self, response: CachedIdempotentResponse) {
-        let _ = response;
-        todo!("Stage 5: transition InFlight idempotency lease into Completed entry")
-    }
-}
-
-impl Drop for IdempotencyLease<'_> {
-    fn drop(&mut self) {}
-}
-
-/// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
-/// backed by `idempotency_primitives::IdempotencyStore`.
-#[derive(Debug)]
-pub struct IdempotencyStore {
-    _private: (),
-}
-
-impl IdempotencyStore {
-    /// Creates a bounded idempotency store delegating to `idempotency_primitives::IdempotencyStore`
-    /// with separate `inflight` (`RejectOnFull`) and `completed` (`EvictSoonest`) tables.
-    pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
-        let _ = (
-            max_entries,
-            idempotency_primitives::DEFAULT_INFLIGHT_TTL_SECS,
-        );
-        todo!(
-            "Stage 5: delegate to idempotency_primitives::IdempotencyStore with IdempotencyConfig"
-        )
-    }
-
-    /// Atomically reserves an `InFlight` lease or replays a `Completed` response for
-    /// `(actor_id, route_scope, key)` verified against `payload_sha256`.
-    pub fn reserve_or_get(
-        &self,
-        actor_id: &str,
-        route_scope: &str,
-        key: &str,
-        payload_sha256: [u8; 32],
-    ) -> Result<IdempotencyReservation<'_>, CmsError> {
-        let _ = (actor_id, route_scope, key, payload_sha256);
-        todo!(
-            "Stage 5: atomically check or reserve InFlight lease with payload_sha256 verification"
-        )
-    }
-
-    /// Returns the number of currently stored idempotency entries.
-    pub fn len(&self) -> usize {
-        todo!("Stage 5: return stored idempotency entry count")
-    }
-
-    /// Returns `true` if no idempotency entries are stored.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+/// Atomically reserves an `InFlight` lease or replays a `Completed` response for
+/// `(actor_id, route_scope, key)` verified against `payload_sha256`.
+pub fn reserve_cms_idempotency<'a>(
+    store: &'a CmsIdempotencyStore,
+    actor_id: &str,
+    route_scope: &str,
+    key: &str,
+    payload_sha256: [u8; 32],
+) -> Result<CmsIdempotencyDecision<'a>, CmsError> {
+    let _ = (store, actor_id, route_scope, key, payload_sha256);
+    todo!(
+        "Stage 5: call store.reserve_at(&[actor_id, route_scope, key], CtDigest32::new(payload_sha256), now)?"
+    )
 }

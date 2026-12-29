@@ -10,54 +10,50 @@ fn field_authz_policy_enforces_typed_actor_context_owner_and_scopes() {
 
     let mut issuer = AuthIssuer::try_new().unwrap();
     issuer
-        .register_session("tok-alice", "user-alice", ActorRole::Member)
+        .register_session("tok-alice", ("user-alice", ActorRole::Member))
         .unwrap();
     issuer
-        .register_session("tok-bob", "user-bob", ActorRole::Member)
+        .register_session("tok-bob", ("user-bob", ActorRole::Member))
         .unwrap();
     issuer
-        .register_session("tok-admin", "admin-root", ActorRole::Admin)
+        .register_session("tok-admin", ("admin-root", ActorRole::Admin))
         .unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-pii",
-            "user-pii",
-            ActorRole::Member,
-            ["profile:read", "pii:read"],
+            ("user-pii", ActorRole::Member, ["profile:read", "pii:read"]),
         )
         .unwrap();
 
     // Fail-closed issuer rejects empty/whitespace IDs/tokens/scopes, Anonymous role, and duplicates
     assert_eq!(
-        issuer.register_session("tok-empty-id", "", ActorRole::Member),
+        issuer.register_session("tok-empty-id", ("", ActorRole::Member)),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session("tok-blank-id", "   ", ActorRole::Admin),
+        issuer.register_session("tok-blank-id", ("   ", ActorRole::Admin)),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session("   ", "user-alice", ActorRole::Member),
+        issuer.register_session("   ", ("user-alice", ActorRole::Member)),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session("tok-anon", "user-alice", ActorRole::Anonymous),
+        issuer.register_session("tok-anon", ("user-alice", ActorRole::Anonymous)),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session("tok-alice", "user-other", ActorRole::Admin),
+        issuer.register_session("tok-alice", ("user-other", ActorRole::Admin)),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session_with_scopes("tok-empty-scope", "user-s", ActorRole::Member, [""]),
+        issuer.register_session("tok-empty-scope", ("user-s", ActorRole::Member, [""])),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.register_session_with_scopes(
+        issuer.register_session(
             "tok-blank-scope",
-            "user-s",
-            ActorRole::Member,
-            ["pii:read", " \t "]
+            ("user-s", ActorRole::Member, ["pii:read", " \t "]),
         ),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
@@ -137,17 +133,15 @@ fn field_authz_policy_enforces_required_scopes_unregistered_fields_and_redaction
 
     let mut issuer = AuthIssuer::try_new().unwrap();
     issuer
-        .register_session("tok-alice", "user-alice", ActorRole::Member)
+        .register_session("tok-alice", ("user-alice", ActorRole::Member))
         .unwrap();
     issuer
-        .register_session("tok-admin", "admin-root", ActorRole::Admin)
+        .register_session("tok-admin", ("admin-root", ActorRole::Admin))
         .unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-pii",
-            "user-pii",
-            ActorRole::Member,
-            ["profile:read", "pii:read"],
+            ("user-pii", ActorRole::Member, ["profile:read", "pii:read"]),
         )
         .unwrap();
 
@@ -293,11 +287,9 @@ fn graphql_session_registry_error_mapping_and_traits_are_preserved() {
 fn actor_context_authenticate_at_and_authenticate_enforce_session_ttl() {
     let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
     issuer
-        .register_session_with_scopes_at(
+        .register_session_at(
             "tok-gql-expiring",
-            "user-alice",
-            ActorRole::Member,
-            ["pii:read"],
+            ("user-alice", ActorRole::Member, ["pii:read"]),
             1_000,
             60,
         )
@@ -322,11 +314,9 @@ fn actor_context_authenticate_at_and_authenticate_enforce_session_ttl() {
 fn actor_context_authenticate_at_read_only_prevents_clock_rollback_revival() {
     let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
     issuer
-        .register_session_with_scopes_at(
+        .register_session_at(
             "tok-gql-rollback",
-            "user-alice",
-            ActorRole::Member,
-            ["pii:read"],
+            ("user-alice", ActorRole::Member, ["pii:read"]),
             1_000,
             60,
         )
@@ -343,7 +333,7 @@ fn actor_context_authenticate_at_read_only_prevents_clock_rollback_revival() {
         Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
-        issuer.verify_actor_at("tok-gql-rollback", 1_010),
+        issuer.verify_session_at("tok-gql-rollback", 1_010),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
 }

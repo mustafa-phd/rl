@@ -167,8 +167,8 @@ fn demo_access_control() -> DemoResult {
     // 2) Access Control & Data Exposure (6.2)
     let record = TenantScoped::new(10, 42, "invoice-9901");
     let mut actor_issuer = AuthIssuer::try_new()?;
-    actor_issuer.register_session("demo-owner-session", 10, 42, Role::Member)?;
-    actor_issuer.register_session("demo-cross-tenant-session", 99, 42, Role::Admin)?;
+    actor_issuer.register_session("demo-owner-session", (10, 42, Role::Member))?;
+    actor_issuer.register_session("demo-cross-tenant-session", (99, 42, Role::Admin))?;
     let owner = Actor::authenticate("demo-owner-session", &actor_issuer)?;
     let cross_tenant = Actor::authenticate("demo-cross-tenant-session", &actor_issuer)?;
     let invoice = record.access(&owner)?;
@@ -345,7 +345,7 @@ fn demo_protocol_and_concurrency() -> DemoResult {
     let mut field_authz = FieldAuthzPolicy::new();
     field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
     let mut gql_issuer = GraphQlAuthIssuer::try_new()?;
-    gql_issuer.register_session("demo-gql-viewer", "user-viewer", ActorRole::Member)?;
+    gql_issuer.register_session("demo-gql-viewer", ("user-viewer", ActorRole::Member))?;
     let viewer = ActorContext::authenticate("demo-gql-viewer", &gql_issuer)?;
     assert!(
         field_authz

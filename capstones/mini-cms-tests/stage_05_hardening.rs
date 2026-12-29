@@ -24,11 +24,11 @@ use mini_cms::blocking::BoundedBlockingExecutor;
 use mini_cms::db::CmsStore;
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
-use mini_cms::media::{AllowedImageMime, MediaPolicy, MediaStorage};
+use mini_cms::media::{MediaFormat, MediaPolicy, MediaStorage};
 use mini_cms::routes::LoginResponse;
 use mini_cms::security::{
-    CSRF_HEADER_NAME, CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore,
-    RateLimiter,
+    CSRF_HEADER_NAME, CachedIdempotentResponse, IdempotencyDecision, IdempotencyError, RateLimiter,
+    new_cms_idempotency_store, reserve_cms_idempotency,
 };
 use mini_cms::{CmsAppState, build_router};
 use serde_json::Value;
@@ -82,55 +82,50 @@ use rl_test_utils::media_fixtures::{append_png_chunk, minimal_png};
 
 #[test]
 fn idempotency_store_inflight_conflict_raii_rollback_and_payload_mismatch() {
-    let store = IdempotencyStore::try_new(8).unwrap();
+    let store = new_cms_idempotency_store(8).unwrap();
     let hash_a = [0xAAu8; 32];
     let hash_b = [0xBBu8; 32];
 
-    // 1. Acquire lease; concurrent callers see InFlight (same payload) or PayloadMismatch.
+    // 1. Acquire lease; concurrent callers see InFlightConflict (same payload) or PayloadMismatch.
     {
-        let lease = match store
-            .reserve_or_get("alice", "admin:create", "key-1", hash_a)
+        let lease = match reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_a)
             .unwrap()
         {
-            IdempotencyReservation::Acquired(lease) => lease,
-            other => panic!("expected Acquired, got {other:?}"),
+            IdempotencyDecision::Proceed(lease) => lease,
+            other => panic!("expected Proceed, got {other:?}"),
         };
         assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "key-1", hash_a)
-                .unwrap(),
-            IdempotencyReservation::InFlight
+            reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_a),
+            Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
         ));
         assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "key-1", hash_b)
-                .unwrap(),
-            IdempotencyReservation::PayloadMismatch
+            reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_b),
+            Err(CmsError::Idempotency(IdempotencyError::PayloadMismatch))
         ));
         // Drop lease without completing -> automatic RAII rollback.
         drop(lease);
     }
 
     // 2. After rollback, re-acquiring succeeds and completing caches a HeaderValue ETag.
-    let lease = match store
-        .reserve_or_get("alice", "admin:create", "key-1", hash_a)
-        .unwrap()
-    {
-        IdempotencyReservation::Acquired(lease) => lease,
-        other => panic!("expected Acquired after rollback, got {other:?}"),
-    };
-    lease.complete(CachedIdempotentResponse {
-        status_code: 201,
-        body_json: Bytes::from_static(b"{\"ok\":true}"),
-        etag: Some(HeaderValue::from_static("\"cms-1-v1\"")),
-    });
+    let lease =
+        match reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_a).unwrap() {
+            IdempotencyDecision::Proceed(lease) => lease,
+            other => panic!("expected Proceed after rollback, got {other:?}"),
+        };
+    lease
+        .complete(
+            CachedIdempotentResponse {
+                status_code: 201,
+                body_json: Bytes::from_static(b"{\"ok\":true}"),
+                etag: Some(HeaderValue::from_static("\"cms-1-v1\"")),
+            },
+            &ttl_store::SystemClock,
+        )
+        .unwrap();
 
     // 3. Matching payload replays; different payload returns PayloadMismatch.
-    match store
-        .reserve_or_get("alice", "admin:create", "key-1", hash_a)
-        .unwrap()
-    {
-        IdempotencyReservation::Replay(cached) => {
+    match reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_a).unwrap() {
+        IdempotencyDecision::Replay(cached) => {
             assert_eq!(cached.status_code, 201);
             assert_eq!(
                 cached.etag.as_ref().and_then(|h| h.to_str().ok()),
@@ -140,106 +135,109 @@ fn idempotency_store_inflight_conflict_raii_rollback_and_payload_mismatch() {
         other => panic!("expected Replay, got {other:?}"),
     }
     assert!(matches!(
-        store
-            .reserve_or_get("alice", "admin:create", "key-1", hash_b)
-            .unwrap(),
-        IdempotencyReservation::PayloadMismatch
+        reserve_cms_idempotency(&store, "alice", "admin:create", "key-1", hash_b),
+        Err(CmsError::Idempotency(IdempotencyError::PayloadMismatch))
     ));
 }
 
 #[test]
 fn filling_completed_cache_never_evicts_active_inflight_lease() {
-    let store = IdempotencyStore::try_new(2).unwrap();
+    let store = new_cms_idempotency_store(2).unwrap();
     let active_digest = [0x22u8; 32];
 
-    let IdempotencyReservation::Acquired(_active_lease) = store
-        .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
-        .unwrap()
-    else {
+    let IdempotencyDecision::Proceed(_active_lease) = reserve_cms_idempotency(
+        &store,
+        "alice",
+        "admin:create",
+        "active-inflight",
+        active_digest,
+    )
+    .unwrap() else {
         panic!("expected active inflight lease");
     };
 
     // Saturate and overflow the completed response cache well past capacity (2).
     for i in 0..6u8 {
         let key = format!("completed-{i}");
-        let IdempotencyReservation::Acquired(lease) = store
-            .reserve_or_get("alice", "admin:create", &key, [i; 32])
-            .unwrap()
+        let IdempotencyDecision::Proceed(lease) =
+            reserve_cms_idempotency(&store, "alice", "admin:create", &key, [i; 32]).unwrap()
         else {
             panic!("expected lease for {key}");
         };
-        lease.complete(CachedIdempotentResponse {
-            status_code: 201,
-            body_json: Bytes::from_static(b"{\"done\":true}"),
-            etag: None,
-        });
+        lease
+            .complete(
+                CachedIdempotentResponse {
+                    status_code: 201,
+                    body_json: Bytes::from_static(b"{\"done\":true}"),
+                    etag: None,
+                },
+                &ttl_store::SystemClock,
+            )
+            .unwrap();
     }
 
-    // The active inflight lease must still be intact and report InFlight.
+    // The active inflight lease must still be intact and report InFlightConflict.
     assert!(matches!(
-        store
-            .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
-            .unwrap(),
-        IdempotencyReservation::InFlight
+        reserve_cms_idempotency(
+            &store,
+            "alice",
+            "admin:create",
+            "active-inflight",
+            active_digest
+        ),
+        Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
     ));
 }
 
 #[test]
 fn full_inflight_store_fails_closed_with_service_unavailable() {
-    let store = IdempotencyStore::try_new(2).unwrap();
+    let store = new_cms_idempotency_store(2).unwrap();
 
-    let IdempotencyReservation::Acquired(_lease_1) = store
-        .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
-        .unwrap()
+    let IdempotencyDecision::Proceed(_lease_1) =
+        reserve_cms_idempotency(&store, "alice", "admin:create", "k1", [1u8; 32]).unwrap()
     else {
         panic!("expected lease 1");
     };
-    let IdempotencyReservation::Acquired(_lease_2) = store
-        .reserve_or_get("alice", "admin:create", "k2", [2u8; 32])
-        .unwrap()
+    let IdempotencyDecision::Proceed(_lease_2) =
+        reserve_cms_idempotency(&store, "alice", "admin:create", "k2", [2u8; 32]).unwrap()
     else {
         panic!("expected lease 2");
     };
 
-    let err = store
-        .reserve_or_get("alice", "admin:create", "k3", [3u8; 32])
+    let err = reserve_cms_idempotency(&store, "alice", "admin:create", "k3", [3u8; 32])
         .expect_err("3rd concurrent inflight lease must fail closed");
-    assert!(matches!(err, CmsError::ServiceUnavailable(_)));
+    assert!(matches!(
+        err,
+        CmsError::Idempotency(IdempotencyError::CapacityExceeded)
+    ));
     assert_eq!(err.status_and_message().0, StatusCode::SERVICE_UNAVAILABLE);
 
     // Existing active leases remain protected.
     assert!(matches!(
-        store
-            .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
-            .unwrap(),
-        IdempotencyReservation::InFlight
+        reserve_cms_idempotency(&store, "alice", "admin:create", "k1", [1u8; 32]),
+        Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
     ));
 }
 
 #[test]
 fn inflight_conflict_paths_report_inflight_and_payload_mismatch_without_eviction() {
-    let store = IdempotencyStore::try_new(1).unwrap();
+    let store = new_cms_idempotency_store(1).unwrap();
     let digest_a = [0xAAu8; 32];
     let digest_b = [0xBBu8; 32];
 
-    let IdempotencyReservation::Acquired(lease) = store
-        .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
-        .unwrap()
+    let IdempotencyDecision::Proceed(lease) =
+        reserve_cms_idempotency(&store, "alice", "admin:create", "conflict-key", digest_a).unwrap()
     else {
         panic!("expected initial lease");
     };
 
     assert!(matches!(
-        store
-            .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
-            .unwrap(),
-        IdempotencyReservation::InFlight
+        reserve_cms_idempotency(&store, "alice", "admin:create", "conflict-key", digest_a),
+        Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
     ));
     assert!(matches!(
-        store
-            .reserve_or_get("alice", "admin:create", "conflict-key", digest_b)
-            .unwrap(),
-        IdempotencyReservation::PayloadMismatch
+        reserve_cms_idempotency(&store, "alice", "admin:create", "conflict-key", digest_b),
+        Err(CmsError::Idempotency(IdempotencyError::PayloadMismatch))
     ));
     assert_eq!(store.len(), 1);
     drop(lease);
@@ -499,7 +497,7 @@ async fn serve_media_asset_enforces_rate_limit_and_bounded_max_bytes() {
         .unwrap();
 
     let limiter = Arc::new(RateLimiter::try_new(2, 60, 32).unwrap());
-    let policy = MediaPolicy::try_new(128, vec![AllowedImageMime::Png]).unwrap();
+    let policy = MediaPolicy::try_images(128, [MediaFormat::Png]).unwrap();
     let state = CmsAppState::try_new(Arc::clone(&store), dir.path(), HookRegistry::new())
         .unwrap()
         .with_rate_limiter(limiter)
@@ -565,7 +563,7 @@ async fn serve_media_asset_enforces_rate_limit_and_bounded_max_bytes() {
     // Serving the oversized file via a fresh router (fresh rate limiter) returns 413.
     let fresh_state = CmsAppState::try_new(store, dir.path(), HookRegistry::new())
         .unwrap()
-        .with_media_policy(MediaPolicy::try_new(128, vec![AllowedImageMime::Png]).unwrap());
+        .with_media_policy(MediaPolicy::try_images(128, [MediaFormat::Png]).unwrap());
     let fresh_app = build_router(fresh_state);
     let oversized_resp = fresh_app
         .oneshot(

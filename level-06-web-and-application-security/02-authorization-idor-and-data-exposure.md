@@ -230,7 +230,7 @@ mod auth {
 let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant_id` is private
 ```
 
-إخفاء حقول `Actor` وختم `SessionVerifier` يجعلان الطريق الوحيد لامتلاك `Actor` هو التحقق الفعلي من جلسة مسجّلة (كما في `level_06_web_security::access::AuthIssuer` المبني فوق `session_primitives::SessionAuthIssuer` داخل [`src/access.rs`](../examples/level-06-web-security/src/access.rs)).
+إخفاء حقول `Actor` وختم `SessionVerifier` يجعلان الطريق الوحيد لامتلاك `Actor` هو التحقق الفعلي من جلسة مسجّلة (كما في الاسم المستعار المباشر `pub type AuthIssuer = SessionAuthIssuer<AccessSessionAdapter>;` فوق `session_primitives` داخل [`src/access.rs`](../examples/level-06-web-security/src/access.rs) دون هيكل تغليف مكرّر).
 
 ## 2. مثال عملي: عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
 

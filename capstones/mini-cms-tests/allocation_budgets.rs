@@ -23,10 +23,11 @@ use mini_cms::auth::{Action, Role, can_perform};
 use mini_cms::db::{CmsStore, ContentKind};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
-use mini_cms::media::{AllowedImageMime, strip_webp_metadata, validate_filename};
+use mini_cms::media::{MediaFormat, MediaValidationError, strip_webp_metadata, validate_filename};
 use mini_cms::routes::{ClientSourceIp, parse_if_match_version};
 use mini_cms::security::{
-    CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore, RateLimiter,
+    CachedIdempotentResponse, IdempotencyDecision, IdempotencyError, RateLimiter,
+    new_cms_idempotency_store, reserve_cms_idempotency,
 };
 use rl_alloc_counter::CountingAllocator;
 use tempfile::tempdir;
@@ -102,7 +103,7 @@ fn assert_auth_and_error_zero_allocs() {
         || {
             assert!(matches!(
                 black_box(validate_filename("../etc/passwd")),
-                Err(CmsError::BadRequest(Cow::Borrowed(_)))
+                Err(CmsError::Media(MediaValidationError::InvalidFilename))
             ));
             assert!(matches!(
                 black_box(parse_if_match_version(&empty_headers, "cnt_42")),
@@ -114,7 +115,7 @@ fn assert_auth_and_error_zero_allocs() {
             ));
             assert!(matches!(
                 black_box(strip_webp_metadata(b"not-a-webp")),
-                Err(CmsError::UnsupportedMediaType(Cow::Borrowed(_)))
+                Err(MediaValidationError::MalformedWebp)
             ));
             assert!(matches!(
                 black_box(ContentKind::parse("unknown-kind")),
@@ -129,8 +130,8 @@ fn assert_media_validation_zero_allocs() {
     ALLOC.assert_zero_allocs("validate_filename + sniff_magic_bytes", || {
         let name = validate_filename("hero-banner_01.png").unwrap();
         assert_eq!(black_box(name), "hero-banner_01.png");
-        let mime = AllowedImageMime::sniff_magic_bytes(png_magic);
-        assert_eq!(black_box(mime), Some(AllowedImageMime::Png));
+        let mime = MediaFormat::sniff_magic_bytes(png_magic);
+        assert_eq!(black_box(mime), Some(MediaFormat::Png));
     });
 }
 
@@ -204,72 +205,73 @@ fn assert_if_match_parse_zero_allocs() {
 }
 
 fn assert_idempotency_replay_zero_allocs() {
-    let store = IdempotencyStore::try_new(16).unwrap();
+    let store = new_cms_idempotency_store(16).unwrap();
     let digest = [0x5Au8; 32];
-    let IdempotencyReservation::Acquired(lease) = store
-        .reserve_or_get("alice", "admin:create_content", "idem-1", digest)
-        .unwrap()
+    let IdempotencyDecision::Proceed(lease) =
+        reserve_cms_idempotency(&store, "alice", "admin:create_content", "idem-1", digest).unwrap()
     else {
         panic!("expected fresh idempotency lease");
     };
-    lease.complete(CachedIdempotentResponse {
-        status_code: 201,
-        body_json: Bytes::from_static(b"{\"id\":\"cnt_1\"}"),
-        etag: Some(HeaderValue::from_static("\"cms-cnt_1-v1\"")),
+    lease
+        .complete(
+            CachedIdempotentResponse {
+                status_code: 201,
+                body_json: Bytes::from_static(b"{\"id\":\"cnt_1\"}"),
+                etag: Some(HeaderValue::from_static("\"cms-cnt_1-v1\"")),
+            },
+            &ttl_store::SystemClock,
+        )
+        .unwrap();
+
+    ALLOC.assert_zero_allocs("reserve_cms_idempotency replay + HeaderValue ETag", || {
+        let decision =
+            reserve_cms_idempotency(&store, "alice", "admin:create_content", "idem-1", digest)
+                .unwrap();
+        match black_box(decision) {
+            IdempotencyDecision::Replay(cached) => {
+                assert_eq!(cached.status_code, 201);
+                assert_eq!(cached.body_json.len(), 14);
+                let etag = cached.etag.expect("ETag must be preserved on replay");
+                assert_eq!(etag.as_bytes(), b"\"cms-cnt_1-v1\"");
+            }
+            other => panic!("expected Replay, got {other:?}"),
+        }
     });
 
-    ALLOC.assert_zero_allocs(
-        "IdempotencyStore::reserve_or_get replay + HeaderValue ETag",
-        || {
-            let reservation = store
-                .reserve_or_get("alice", "admin:create_content", "idem-1", digest)
-                .unwrap();
-            match black_box(reservation) {
-                IdempotencyReservation::Replay(cached) => {
-                    assert_eq!(cached.status_code, 201);
-                    assert_eq!(cached.body_json.len(), 14);
-                    let etag = cached.etag.expect("ETag must be preserved on replay");
-                    assert_eq!(etag.as_bytes(), b"\"cms-cnt_1-v1\"");
-                }
-                other => panic!("expected Replay, got {other:?}"),
-            }
-        },
-    );
-
-    let IdempotencyReservation::Acquired(_inflight_lease) = store
-        .reserve_or_get("alice", "admin:create_content", "idem-inflight", digest)
-        .unwrap()
-    else {
+    let IdempotencyDecision::Proceed(_inflight_lease) = reserve_cms_idempotency(
+        &store,
+        "alice",
+        "admin:create_content",
+        "idem-inflight",
+        digest,
+    )
+    .unwrap() else {
         panic!("expected inflight lease");
     };
     let other_digest = [0xA5u8; 32];
 
-    ALLOC.assert_zero_allocs(
-        "IdempotencyStore::reserve_or_get inflight conflict paths",
-        || {
-            assert!(matches!(
-                black_box(
-                    store
-                        .reserve_or_get("alice", "admin:create_content", "idem-inflight", digest)
-                        .unwrap()
-                ),
-                IdempotencyReservation::InFlight
-            ));
-            assert!(matches!(
-                black_box(
-                    store
-                        .reserve_or_get(
-                            "alice",
-                            "admin:create_content",
-                            "idem-inflight",
-                            other_digest
-                        )
-                        .unwrap()
-                ),
-                IdempotencyReservation::PayloadMismatch
-            ));
-        },
-    );
+    ALLOC.assert_zero_allocs("reserve_cms_idempotency inflight conflict paths", || {
+        assert!(matches!(
+            black_box(reserve_cms_idempotency(
+                &store,
+                "alice",
+                "admin:create_content",
+                "idem-inflight",
+                digest
+            )),
+            Err(CmsError::Idempotency(IdempotencyError::InFlightConflict))
+        ));
+        assert!(matches!(
+            black_box(reserve_cms_idempotency(
+                &store,
+                "alice",
+                "admin:create_content",
+                "idem-inflight",
+                other_digest
+            )),
+            Err(CmsError::Idempotency(IdempotencyError::PayloadMismatch))
+        ));
+    });
 }
 
 fn assert_cms_app_state_clone_zero_allocs() {

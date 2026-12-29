@@ -402,11 +402,11 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 
 في الإنتاج لا يكفي `HashMap` غير محدود السعة؛ لأن طلبًا جاريًا يجب ألّا يُطرَد بسبب الردود القديمة، وأي فشل عابر أو عودة مبكرة بـ `?` يجب أن يحرّر الحجز تلقائيًا بنمط تخصيص الموارد المرتبط بعمر الكائن (`RAII`).
 
-> **حراس `Drop`:** راجع [`IdempotencyStore`](../examples/idempotency-primitives/src/lib.rs) و[`IdempotencyLease`](../examples/idempotency-primitives/src/lease.rs) فوق `ttl-store` و[`CtDigest32`](../examples/secret-primitives/src/digest.rs)، مع [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) و[`PoolGuard`](../exercises/ex-05-web-db/src/sql_pool.rs) و[`LockGuard`](../exercises/ex-05-web-db/src/db_tx.rs).
+> **حراس `Drop`:** راجع [`IdempotencyStore`](../examples/idempotency-primitives/src/lib.rs) و[`FingerprintedIdempotencyStore`](../examples/idempotency-primitives/src/fingerprinted.rs) و[`IdempotencyLease`](../examples/idempotency-primitives/src/lease.rs)، مع [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) و[`PoolGuard`](../exercises/ex-05-web-db/src/sql_pool.rs) و[`LockGuard`](../exercises/ex-05-web-db/src/db_tx.rs).
 
 - **فصل `inflight` عن `completed` داخل `Mutex` واحد:** يُضبَط `inflight` فوق `BoundedTtlStore` بسياسة `OverflowPolicy::RejectOnFull` لحماية الطلبات الجارية، بينما يُضبَط `completed` بسياسة `OverflowPolicy::EvictSoonest` مع `MonotonicWatermark` حتى لا تُجيع الردود القديمة الكتابة الجديدة.
-- **تذكرة أحادية الملكية ومرتبطة برقم الجيل (`generation`):** يعيد `IdempotencyStore::reserve_at` تذكرة `!Copy` و`!Clone` تُستهلَك عبر `complete_at` عند النجاح؛ وعند أي عودة بـ `?` أو ذعر (`panic`) يحرّر `Drop` القيد المطابق للجيل تلقائيًا، بالنهج نفسه الذي يعيد به حارس المجمّع الفتحة ويحرّر حارس القفل المعاملة.
-- **تعمية المفتاح ومقارنة البصمة بزمن ثابت:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder` من `ttl-store`، وتُقارن بصمة `SHA-256` للحمولة عبر `CtDigest32` (`subtle::ConstantTimeEq`) لصدّ قنوات التوقيت الجانبية.
+- **تذكرة أحادية الملكية ومرتبطة برقم الجيل (`generation`):** يعيد `IdempotencyStore::reserve_at` (وكذلك `FingerprintedIdempotencyStore::reserve_fingerprinted_at` المستخدمة مباشرةً في `level-05-web-db` عبر `RestIdempotencyStore` دون هياكل تغليف مكرّرة) تذكرة `!Copy` و`!Clone` تُستهلَك عبر `complete_at` عند النجاح؛ وعند أي عودة بـ `?` أو ذعر (`panic`) يحرّر `Drop` القيد المطابق للجيل تلقائيًا، بالنهج نفسه الذي يعيد به حارس المجمّع الفتحة ويحرّر حارس القفل المعاملة.
+- **تعمية المفتاح وبصمة الحمولة بزمن ثابت:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder` من `ttl-store`، وتحسب `FingerprintedIdempotencyStore` بصمة `SHA-256` مفصولة النطاق ومُقارَنة بزمن ثابت عبر `CtDigest32` (`subtle::ConstantTimeEq`) مع حجب `Debug` وتصفير `ZeroizeOnDrop`.
 
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
 
@@ -581,7 +581,7 @@ println!("content-type extractor ok");
 - **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل نقل البيانات (`DTO`) بـ `#[serde(deny_unknown_fields)]`.
 - **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 - **بوابة الحزمة وبادئة المسار:** تجمع [`examples/level-05-web-db/src/lib.rs`](../examples/level-05-web-db/src/lib.rs) طبقة البادئة [`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`PrefixLayer` و`PrefixService` و`PrefixError`).
-- **الترقيم المؤشَّري وأصول CORS:** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) (`KeysetCursor` و`paginate_keyset` و`CursorPage`) الترقيم الآمن، وتفوّض الحزمة تحقق أصول CORS إلى [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
+- **الترقيم المؤشَّري والتكافؤ وCORS:** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) (`KeysetCursor` و`paginate_keyset`) الترقيم الآمن، وتُصدّر [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) `RestIdempotencyStore` فوق `FingerprintedIdempotencyStore`، وتفوّض أصول CORS إلى [`authority-primitives`](../examples/authority-primitives/src/lib.rs).
 
 ---
 

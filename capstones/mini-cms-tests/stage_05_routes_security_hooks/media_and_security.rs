@@ -362,26 +362,29 @@ async fn rate_limiter_bounded_capacity_idempotency_eviction_and_dummy_login() {
     assert!(limiter.len() <= limiter.max_entries());
 
     // IdempotencyStore capacity overflow evicts soonest instead of wiping active keys.
-    let idem = IdempotencyStore::try_new(4).unwrap();
+    let idem = new_cms_idempotency_store(4).unwrap();
     for i in 0..5u8 {
         let digest = [i; 32];
-        let IdempotencyReservation::Acquired(lease) = idem
-            .reserve_or_get("actor-1", "scope", &format!("k-{i}"), digest)
-            .unwrap()
+        let IdempotencyDecision::Proceed(lease) =
+            reserve_cms_idempotency(&idem, "actor-1", "scope", &format!("k-{i}"), digest).unwrap()
         else {
             panic!("expected fresh idempotency lease");
         };
-        lease.complete(CachedIdempotentResponse {
-            status_code: 201,
-            body_json: Bytes::from_static(b"{}"),
-            etag: None,
-        });
+        lease
+            .complete(
+                CachedIdempotentResponse {
+                    status_code: 201,
+                    body_json: Bytes::from_static(b"{}"),
+                    etag: None,
+                },
+                &ttl_store::SystemClock,
+            )
+            .unwrap();
     }
     assert_eq!(idem.len(), 4);
     assert!(matches!(
-        idem.reserve_or_get("actor-1", "scope", "k-4", [4u8; 32])
-            .unwrap(),
-        IdempotencyReservation::Replay(_)
+        reserve_cms_idempotency(&idem, "actor-1", "scope", "k-4", [4u8; 32]).unwrap(),
+        IdempotencyDecision::Replay(_)
     ));
 
     // Unknown username login runs dummy Argon2id verification path before returning 401.

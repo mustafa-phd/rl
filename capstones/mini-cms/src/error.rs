@@ -5,7 +5,10 @@ use std::borrow::Cow;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use idempotency_primitives::IdempotencyError;
+use media_primitives::{MediaFormat, MediaValidationError};
 use serde::Serialize;
+use session_primitives::SessionRegistryError;
 use thiserror::Error;
 
 /// Domain, storage, security, and HTTP errors for Mini-CMS.
@@ -17,6 +20,15 @@ pub enum CmsError {
 
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("media validation error: {0}")]
+    Media(#[from] MediaValidationError),
+
+    #[error("idempotency error: {0}")]
+    Idempotency(#[from] IdempotencyError),
+
+    #[error("session registry error: {0}")]
+    Session(#[from] SessionRegistryError),
 
     #[error("resource not found")]
     NotFound,
@@ -79,10 +91,116 @@ impl CmsError {
             Self::PayloadTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "payload too large"),
             Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.as_ref()),
             Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.as_ref()),
+            Self::Media(err) => media_error_status_and_message(err),
+            Self::Idempotency(err) => idempotency_error_status_and_message(err),
+            Self::Session(err) => session_error_status_and_message(err),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
             }
         }
+    }
+}
+
+fn media_error_status_and_message(err: &MediaValidationError) -> (StatusCode, &'static str) {
+    match err {
+        MediaValidationError::EmptyPayload => {
+            (StatusCode::BAD_REQUEST, "uploaded file must not be empty")
+        }
+        MediaValidationError::PayloadTooLarge { .. } => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "payload too large")
+        }
+        MediaValidationError::InvalidFilename => {
+            (StatusCode::BAD_REQUEST, "invalid or unsafe filename")
+        }
+        MediaValidationError::InvalidLimits => {
+            (StatusCode::BAD_REQUEST, "invalid media validation limits")
+        }
+        MediaValidationError::UnsupportedFormat => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unrecognized or disallowed file format (magic bytes mismatch)",
+        ),
+        MediaValidationError::DisallowedFormat { detected } => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            match detected {
+                MediaFormat::Png => "MIME type 'image/png' is not allowed",
+                MediaFormat::Jpeg => "MIME type 'image/jpeg' is not allowed",
+                MediaFormat::Webp => "MIME type 'image/webp' is not allowed",
+                MediaFormat::Pdf => "MIME type 'application/pdf' is not allowed",
+            },
+        ),
+        MediaValidationError::ContentTypeMismatch { detected } => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            match detected {
+                MediaFormat::Png => "declared Content-Type does not match sniffed 'image/png'",
+                MediaFormat::Jpeg => "declared Content-Type does not match sniffed 'image/jpeg'",
+                MediaFormat::Webp => "declared Content-Type does not match sniffed 'image/webp'",
+                MediaFormat::Pdf => {
+                    "declared Content-Type does not match sniffed 'application/pdf'"
+                }
+            },
+        ),
+        MediaValidationError::MalformedPng => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "malformed PNG container framing",
+        ),
+        MediaValidationError::MalformedJpeg => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "malformed JPEG container framing",
+        ),
+        MediaValidationError::MalformedWebp => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "malformed WebP RIFF container framing",
+        ),
+        MediaValidationError::ImageDimensionsExceeded => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "image dimensions exceed maximum allowed pixel budget",
+        ),
+        MediaValidationError::PolyglotRejected => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "uploaded image contains disallowed HTML/SVG polyglot signature",
+        ),
+        _ => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported or malformed media",
+        ),
+    }
+}
+
+fn idempotency_error_status_and_message(err: &IdempotencyError) -> (StatusCode, &'static str) {
+    match err {
+        IdempotencyError::InFlightConflict => (
+            StatusCode::CONFLICT,
+            "request with this Idempotency-Key is already in progress",
+        ),
+        IdempotencyError::PayloadMismatch => (
+            StatusCode::CONFLICT,
+            "Idempotency-Key reused with a different request payload",
+        ),
+        IdempotencyError::CapacityExceeded => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "idempotency inflight capacity exceeded",
+        ),
+        IdempotencyError::InvalidConfig => {
+            (StatusCode::BAD_REQUEST, "invalid idempotency configuration")
+        }
+        IdempotencyError::StaleLease => (StatusCode::CONFLICT, "stale idempotency lease"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
+    }
+}
+
+fn session_error_status_and_message(err: &SessionRegistryError) -> (StatusCode, &'static str) {
+    match err {
+        SessionRegistryError::InvalidTtl => {
+            (StatusCode::BAD_REQUEST, "session TTL must be positive")
+        }
+        SessionRegistryError::CapacityExceeded => {
+            (StatusCode::SERVICE_UNAVAILABLE, "session capacity exceeded")
+        }
+        SessionRegistryError::EmptyToken
+        | SessionRegistryError::DuplicateToken
+        | SessionRegistryError::UnknownToken
+        | SessionRegistryError::ExpiredToken => (StatusCode::UNAUTHORIZED, "unauthorized"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
     }
 }
 
