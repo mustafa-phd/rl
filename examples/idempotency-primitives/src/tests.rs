@@ -236,7 +236,7 @@ fn clock_rollback_does_not_revive_expired_inflight_or_completed_entries() {
 }
 
 #[test]
-fn cross_store_complete_and_abort_preserve_original_live_lease() {
+fn cross_store_complete_and_abort_release_original_inflight_slot_on_drop() {
     let cfg = IdempotencyConfig::try_new(4, 60).unwrap();
     let store_a = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
     let store_b = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
@@ -250,11 +250,12 @@ fn cross_store_complete_and_abort_preserve_original_live_lease() {
         store_b.complete_at(lease_1, 10, 1_001),
         Err(IdempotencyError::StaleLease)
     );
-    assert_eq!(store_a.inflight_len(), 1);
-    assert_eq!(
-        store_a.reserve_at("k1", digest(0x61), 1_002),
-        Err(IdempotencyError::InFlightConflict)
-    );
+    assert_eq!(store_a.inflight_len(), 0);
+    assert_eq!(store_b.completed_len(), 0);
+    let retry_1 = store_a.reserve_at("k1", digest(0x61), 1_002).unwrap();
+    assert!(matches!(retry_1, IdempotencyDecision::Proceed(_)));
+    drop(retry_1);
+    assert_eq!(store_a.inflight_len(), 0);
 
     let IdempotencyDecision::Proceed(lease_2) =
         store_a.reserve_at("k2", digest(0x62), 1_003).unwrap()
@@ -266,11 +267,12 @@ fn cross_store_complete_and_abort_preserve_original_live_lease() {
         store_b.complete(lease_2, 20, &clock),
         Err(IdempotencyError::StaleLease)
     );
-    assert_eq!(store_a.inflight_len(), 2);
-    assert_eq!(
-        store_a.reserve_at("k2", digest(0x62), 1_005),
-        Err(IdempotencyError::InFlightConflict)
-    );
+    assert_eq!(store_a.inflight_len(), 0);
+    assert_eq!(store_b.completed_len(), 0);
+    let retry_2 = store_a.reserve_at("k2", digest(0x62), 1_005).unwrap();
+    assert!(matches!(retry_2, IdempotencyDecision::Proceed(_)));
+    drop(retry_2);
+    assert_eq!(store_a.inflight_len(), 0);
 
     let IdempotencyDecision::Proceed(lease_3) =
         store_a.reserve_at("k3", digest(0x63), 1_006).unwrap()
@@ -278,10 +280,33 @@ fn cross_store_complete_and_abort_preserve_original_live_lease() {
         panic!("expected Proceed");
     };
     assert_eq!(store_b.abort(lease_3), Err(IdempotencyError::StaleLease));
-    assert_eq!(store_a.inflight_len(), 3);
+    assert_eq!(store_a.inflight_len(), 0);
+    let retry_3 = store_a.reserve_at("k3", digest(0x63), 1_007).unwrap();
+    assert!(matches!(retry_3, IdempotencyDecision::Proceed(_)));
+    drop(retry_3);
+    assert_eq!(store_a.inflight_len(), 0);
+
+    // A stale-generation lease passed to store_b must still not remove a newer reservation on store_a.
+    let IdempotencyDecision::Proceed(old_lease) =
+        store_a.reserve_at("k-gen", digest(0x64), 2_000).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    let IdempotencyDecision::Proceed(new_lease) =
+        store_a.reserve_at("k-gen", digest(0x64), 2_100).unwrap()
+    else {
+        panic!("expected Proceed after TTL expiry");
+    };
+    assert_eq!(store_b.abort(old_lease), Err(IdempotencyError::StaleLease));
+    assert_eq!(store_a.inflight_len(), 1);
     assert_eq!(
-        store_a.reserve_at("k3", digest(0x63), 1_007),
+        store_a.reserve_at("k-gen", digest(0x64), 2_101),
         Err(IdempotencyError::InFlightConflict)
+    );
+    new_lease.complete_at(99, 2_101).unwrap();
+    assert_eq!(
+        store_a.reserve_at("k-gen", digest(0x64), 2_102),
+        Ok(IdempotencyDecision::Replay(99))
     );
 }
 

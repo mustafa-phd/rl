@@ -169,6 +169,76 @@ class Wave38BRevocationGuardTests(unittest.TestCase):
                 f"expected sessions.rs BlindedSessionRegistry error, got: {errors}",
             )
 
+    def test_rejects_non_atomic_watermark_on_self_verify_and_api_key_store(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            api_keys = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            api_keys.parent.mkdir(parents=True)
+            api_keys.write_text(
+                "use ttl_store::MonotonicWatermark;\n"
+                "pub struct ApiKeyStore { clock_watermark: MonotonicWatermark }\n"
+                "impl ApiKeyStore {\n"
+                "    pub fn verify(&self, raw: &str, now_unix: u64) -> bool {\n"
+                "        let _eff = self.clock_watermark.current().map_or(now_unix, |p| p.max(now_unix));\n"
+                "        true\n"
+                "    }\n"
+                "    pub fn rotate_with_grace(&mut self, now_unix: u64) -> bool {\n"
+                "        let _eff = self.clock_watermark.current().map_or(now_unix, |p| p.max(now_unix));\n"
+                "        true\n"
+                "    }\n"
+                "    pub fn revoke(&mut self, key_id: &str) -> Result<(), ApiKeyError> {\n"
+                "        let mut occ = self.records.occupied_entry(key_id).ok_or(ApiKeyError::UnknownKeyId)?;\n"
+                "        occ.get_mut().status = ApiKeyStatus::Revoked;\n"
+                "        occ.update_expiry(None);\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            webhook = root / "examples" / "level-06-web-security" / "src" / "protocol" / "webhook.rs"
+            webhook.parent.mkdir(parents=True)
+            webhook.write_text(
+                "use ttl_store::{MonotonicReplayStore, MonotonicWatermark};\n"
+                "pub struct WebhookNonceState { replay: MonotonicReplayStore, clock_watermark: MonotonicWatermark }\n"
+                "impl WebhookNonceState {\n"
+                "    pub fn verify_token(&self, now_unix: u64) -> bool {\n"
+                "        let _eff = self.clock_watermark.current().unwrap_or(now_unix);\n"
+                "        true\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rev = root / "examples" / "level-05-web-db" / "src" / "auth" / "revocation.rs"
+            rev.parent.mkdir(parents=True)
+            rev.write_text(_GOOD_REVOCATION_RS, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, errors)
+            self.assertTrue(
+                any("api_keys.rs" in e and "AtomicMonotonicWatermark" in e for e in errors),
+                f"expected AtomicMonotonicWatermark requirement error, got: {errors}",
+            )
+            self.assertTrue(
+                any("ApiKeyStore::verify" in e and "clock_watermark.observe" in e for e in errors),
+                f"expected ApiKeyStore::verify observe error, got: {errors}",
+            )
+            self.assertTrue(
+                any("ApiKeyStore::rotate_with_grace" in e and "clock_watermark.observe" in e for e in errors),
+                f"expected ApiKeyStore::rotate_with_grace observe error, got: {errors}",
+            )
+            self.assertTrue(
+                any("webhook.rs" in e and "non-atomic" in e and "`&self`" in e for e in errors),
+                f"expected non-atomic &self verify error on webhook.rs, got: {errors}",
+            )
+            self.assertTrue(
+                any("webhook.rs" in e and ".observe(...)" in e for e in errors),
+                f"expected read-only .current() error on webhook.rs, got: {errors}",
+            )
+            self.assertFalse(
+                any("revocation.rs" in e for e in errors),
+                f"denylist revocation.rs must remain excluded from upward clamping, got: {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

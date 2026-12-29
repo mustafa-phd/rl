@@ -185,12 +185,11 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     /// يكمل حجزًا عند الطابع الزمني `now_unix` (مغلّف مريح حول [`IdempotencyLease::complete_at`]).
     pub fn complete_at(
         &self,
-        mut lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'_, D, V>,
         response: V,
         now_unix: u64,
     ) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
-            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.complete_at(response, now_unix)
@@ -199,21 +198,19 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     /// يكمل حجزًا باستخدام الساعة الجدارية `clock` (مغلّف مريح حول [`IdempotencyLease::complete`]).
     pub fn complete(
         &self,
-        mut lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'_, D, V>,
         response: V,
         clock: &dyn Clock,
     ) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
-            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.complete(response, clock)
     }
 
     /// يُلغي حجزًا صراحةً (مغلّف مريح حول [`IdempotencyLease::abort`]).
-    pub fn abort(&self, mut lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
+    pub fn abort(&self, lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
         if !std::ptr::eq(self, lease.store) {
-            lease.settled = true;
             return Err(IdempotencyError::StaleLease);
         }
         lease.abort()

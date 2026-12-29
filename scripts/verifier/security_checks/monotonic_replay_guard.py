@@ -24,7 +24,7 @@ _LEVEL05_REVOCATION_REL = "examples/level-05-web-db/src/auth/revocation.rs"
 _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
     ("examples/level-05-web-db/src/sessions.rs", "BlindedSessionRegistry"),
     ("examples/session-primitives/src/registry.rs", "MonotonicKeyedTtlStore"),
-    ("examples/level-05-web-db/src/api_keys.rs", "MonotonicWatermark"),
+    ("examples/level-05-web-db/src/api_keys.rs", "AtomicMonotonicWatermark"),
     ("examples/level-06-web-security/src/protocol/webhook.rs", "MonotonicReplayStore"),
     ("examples/level-20-network-edge/src/transport/quic.rs", "MonotonicReplayStore"),
     ("examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs", "MonotonicWatermark"),
@@ -39,6 +39,7 @@ _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
 
 _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
     ("examples/session-primitives/src/registry.rs", "BlindedSessionRegistry", "MonotonicKeyedTtlStore"),
+    ("examples/level-05-web-db/src/api_keys.rs", "ApiKeyStore", "AtomicMonotonicWatermark"),
     ("examples/ttl-store/src/keyed/store.rs", "MonotonicKeyedTtlStore", "AtomicMonotonicWatermark"),
     ("examples/level-06-web-security/src/protocol/webhook.rs", "WebhookNonceState", "MonotonicReplayStore"),
     ("examples/idempotency-primitives/src/lib.rs", "IdempotencyTables", "MonotonicWatermark"),
@@ -54,12 +55,9 @@ def _sanitize_production_rust(text: str) -> str:
     return lex_rust2024_via_audit(strip_cfg_test_via_audit(text)).masked_code
 
 
-def _extract_brace_block(text: str, marker: str) -> str | None:
-    """Return the `{ ... }` body following `marker`, or None if absent."""
-    start = text.find(marker)
-    if start == -1:
-        return None
-    brace_open = text.find("{", start + len(marker))
+def _extract_brace_block_from(text: str, start_idx: int) -> str | None:
+    """Return the `{ ... }` body starting at or after `start_idx`, or None if absent."""
+    brace_open = text.find("{", start_idx)
     if brace_open == -1:
         return None
     depth = 0
@@ -72,6 +70,62 @@ def _extract_brace_block(text: str, marker: str) -> str | None:
             if depth == 0:
                 return text[brace_open : idx + 1]
     return None
+
+
+def _extract_brace_block(text: str, marker: str) -> str | None:
+    """Return the `{ ... }` body following `marker`, or None if absent."""
+    start = text.find(marker)
+    if start == -1:
+        return None
+    return _extract_brace_block_from(text, start + len(marker))
+
+
+def _verify_atomic_self_verification_watermark_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject security stores that check `&self` verification against non-atomic watermarks
+    or fail to advance `ApiKeyStore::clock_watermark` in `verify` / `rotate_with_grace`."""
+    for rel_path, _ in _REQUIRED_MONOTONIC_CONSUMERS:
+        target = repo_root / rel_path
+        if not snapshot_is_file(target):
+            continue
+        code = _sanitize_production_rust(snapshot_read_text(target))
+        self_verify_matches = list(
+            re.finditer(r"\bfn\s+verify\w*\s*(?:<[^>]*>)?\s*\(\s*&self\b", code)
+        )
+        if not self_verify_matches:
+            continue
+        if re.search(r":\s*MonotonicWatermark\b", code):
+            errors.append(
+                f"{rel_path}:1: monotonic-replay-guard lint: security store with `&self` "
+                "verification path must use `AtomicMonotonicWatermark` instead of non-atomic "
+                "`MonotonicWatermark` so read-only verification advances the watermark"
+            )
+        for match in self_verify_matches:
+            body = _extract_brace_block_from(code, match.end())
+            if body is not None and re.search(
+                r"(?:watermark|clock\w*)\s*\.\s*(?:current|effective_now)\s*\(", body
+            ):
+                errors.append(
+                    f"{rel_path}:1: monotonic-replay-guard lint: `&self` verification method "
+                    "must advance `AtomicMonotonicWatermark` via `.observe(...)` instead of "
+                    "read-only `.current()` / `.effective_now(...)`"
+                )
+
+    api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
+    if snapshot_is_file(api_keys_path):
+        api_keys_code = _sanitize_production_rust(snapshot_read_text(api_keys_path))
+        for fn_marker in ("pub fn verify(", "pub fn rotate_with_grace("):
+            fn_body = _extract_brace_block(api_keys_code, fn_marker)
+            if fn_body is None:
+                continue
+            if "clock_watermark.observe(" not in fn_body or ".current(" in fn_body:
+                errors.append(
+                    f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
+                    f"`ApiKeyStore::{fn_marker.split()[2].rstrip('(')}` must advance "
+                    "`self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
+                )
 
 
 def _extract_struct_body(text: str, struct_name: str) -> str | None:
@@ -234,4 +288,5 @@ def verify_monotonic_replay_watermark_guard(
                 f"embed a `{required_field_type}` field to prevent clock-rollback resurrection"
             )
 
+    _verify_atomic_self_verification_watermark_guard(repo_root, errors)
     verify_revocation_tombstone_and_denylist_clock_guard(repo_root, errors)
