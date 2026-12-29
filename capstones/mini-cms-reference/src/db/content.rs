@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use libsql::{TransactionBehavior, params};
 
 use crate::db::models::{
-    ContentKind, ContentRecord, ContentStatus, RevisionRecord, Slug, SlugLookup, row_to_content,
-    row_to_content_and_revision, row_to_revision,
+    ContentKind, ContentRecord, ContentStatus, RevisionRecord, Slug, row_to_content,
+    row_to_revision,
 };
 use crate::db::{CmsStore, current_unix_secs, generate_random_id, map_unique_error};
 use crate::error::CmsError;
@@ -223,56 +223,6 @@ impl CmsStore {
         Ok((content, revision))
     }
 
-    /// Atomically loads a content record and its latest revision inside a single read transaction
-    /// so `on_before_publish` hooks inspect a consistent snapshot.
-    pub async fn get_publish_snapshot(
-        &self,
-        content_id: &str,
-    ) -> Result<Option<(ContentRecord, RevisionRecord)>, CmsError> {
-        let conn = self.lock_reader().await;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .await?;
-
-        let mut content_rows = tx
-            .query(
-                "SELECT id, kind, slug, author_id, status, published_revision_id,
-                        version, created_at, updated_at
-                 FROM contents WHERE id = ?1",
-                params![content_id],
-            )
-            .await?;
-        let content = match content_rows.next().await? {
-            Some(row) => row_to_content(row)?,
-            None => {
-                let _ = tx.rollback().await;
-                return Ok(None);
-            }
-        };
-        drop(content_rows);
-
-        let mut rev_rows = tx
-            .query(
-                "SELECT id, content_id, title, body_md, editor_id, created_at
-                 FROM content_revisions
-                 WHERE content_id = ?1
-                 ORDER BY rowid DESC
-                 LIMIT 1",
-                params![content_id],
-            )
-            .await?;
-        let revision = match rev_rows.next().await? {
-            Some(row) => row_to_revision(row)?,
-            None => {
-                let _ = tx.rollback().await;
-                return Ok(None);
-            }
-        };
-        drop(rev_rows);
-        tx.commit().await?;
-        Ok(Some((content, revision)))
-    }
-
     /// Publishes a specific revision (or the latest revision if `revision_id` is `None`)
     /// with optimistic locking (`WHERE id = ?4 AND version = ?5`).
     pub async fn publish_content(
@@ -465,130 +415,5 @@ impl CmsStore {
         content.version = new_version;
         content.updated_at = now;
         Ok(content)
-    }
-
-    /// Fetches a content item by ID (admin/internal use).
-    pub async fn get_content_by_id(
-        &self,
-        content_id: &str,
-    ) -> Result<Option<ContentRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, kind, slug, author_id, status, published_revision_id,
-                        version, created_at, updated_at
-                 FROM contents WHERE id = ?1",
-                params![content_id],
-            )
-            .await?;
-        rows.next().await?.map(row_to_content).transpose()
-    }
-
-    /// Lists all append-only revisions for a content item in chronological order.
-    pub async fn list_revisions(&self, content_id: &str) -> Result<Vec<RevisionRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, content_id, title, body_md, editor_id, created_at
-                 FROM content_revisions
-                 WHERE content_id = ?1
-                 ORDER BY rowid ASC",
-                params![content_id],
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(row_to_revision(row)?);
-        }
-        Ok(out)
-    }
-
-    /// Returns the latest revision for a content item.
-    pub async fn get_latest_revision(
-        &self,
-        content_id: &str,
-    ) -> Result<Option<RevisionRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, content_id, title, body_md, editor_id, created_at
-                 FROM content_revisions
-                 WHERE content_id = ?1
-                 ORDER BY rowid DESC
-                 LIMIT 1",
-                params![content_id],
-            )
-            .await?;
-        rows.next().await?.map(row_to_revision).transpose()
-    }
-
-    /// Public lookup by slug: returns only `published` content or a `301` redirect;
-    /// drafts and archived items return [`SlugLookup::NotFound`].
-    pub async fn lookup_public_by_slug(&self, slug: &str) -> Result<SlugLookup, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT c.id, c.kind, c.slug, c.author_id, c.status, c.published_revision_id,
-                        c.version, c.created_at, c.updated_at,
-                        r.id, r.content_id, r.title, r.body_md, r.editor_id, r.created_at
-                 FROM contents c
-                 INNER JOIN content_revisions r ON r.id = c.published_revision_id
-                 WHERE c.slug = ?1 AND c.status = 'published'",
-                params![slug],
-            )
-            .await?;
-
-        if let Some(row) = rows.next().await? {
-            let (content, revision) = row_to_content_and_revision(row)?;
-            return Ok(SlugLookup::Published {
-                content: Box::new(content),
-                revision: Box::new(revision),
-            });
-        }
-        drop(rows);
-
-        let mut redirect_rows = conn
-            .query(
-                "SELECT c.slug
-                 FROM slug_redirects sr
-                 INNER JOIN contents c ON c.id = sr.content_id
-                 WHERE sr.old_slug = ?1 AND c.status = 'published'",
-                params![slug],
-            )
-            .await?;
-        if let Some(row) = redirect_rows.next().await? {
-            return Ok(SlugLookup::Redirect {
-                new_slug: row.get(0)?,
-            });
-        }
-
-        Ok(SlugLookup::NotFound)
-    }
-
-    /// Lists published contents with their published revisions (never leaks drafts).
-    pub async fn list_published_contents(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<(ContentRecord, RevisionRecord)>, CmsError> {
-        let clamped_limit = limit.clamp(1, 100);
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT c.id, c.kind, c.slug, c.author_id, c.status, c.published_revision_id,
-                        c.version, c.created_at, c.updated_at,
-                        r.id, r.content_id, r.title, r.body_md, r.editor_id, r.created_at
-                 FROM contents c
-                 INNER JOIN content_revisions r ON r.id = c.published_revision_id
-                 WHERE c.status = 'published'
-                 ORDER BY c.updated_at DESC, c.id DESC
-                 LIMIT ?1",
-                params![clamped_limit],
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(super::models::row_to_content_and_revision(row)?);
-        }
-        Ok(out)
     }
 }

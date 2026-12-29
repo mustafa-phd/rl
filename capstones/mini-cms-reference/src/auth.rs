@@ -16,8 +16,8 @@ use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::KeyedTtlStore;
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 use zeroize::Zeroizing;
 
 use crate::db::CmsStore;
@@ -182,12 +182,23 @@ struct StoredSession {
 }
 
 /// Signed server-side session manager with constant-time `DomainHmacVerifier` checks,
-/// `O(k log n)` bounded TTL eviction via blinded-key `KeyedTtlStore`, session rotation, and revocation.
+/// lock-free `KeyBlinder` HMAC blinding outside `RwLock`, `O(k log n)` bounded TTL eviction
+/// via `BoundedTtlStore`, session rotation, and revocation.
 #[derive(Debug)]
 pub struct SessionManager {
     verifier: DomainHmacVerifier,
     ttl_secs: u64,
-    sessions: RwLock<KeyedTtlStore<SessionDomain, StoredSession>>,
+    blinder: KeyBlinder<SessionDomain>,
+    sessions: RwLock<BoundedTtlStore<BlindedKey<SessionDomain>, StoredSession>>,
+}
+
+impl Drop for SessionManager {
+    fn drop(&mut self) {
+        match self.sessions.get_mut() {
+            Ok(sessions) => sessions.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
 }
 
 impl SessionManager {
@@ -202,13 +213,14 @@ impl SessionManager {
         getrandom::fill(&mut *key).map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
-        let sessions = KeyedTtlStore::try_new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull)
-            .map_err(|err| {
+        let blinder = KeyBlinder::try_new().map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
+        let sessions = BoundedTtlStore::new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull);
         Ok(Self {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
             ttl_secs: ttl_secs as u64,
+            blinder,
             sessions: RwLock::new(sessions),
         })
     }
@@ -226,20 +238,18 @@ impl SessionManager {
         let expires_at_u64 = now.saturating_add(self.ttl_secs);
         let expires_at = i64::try_from(expires_at_u64).unwrap_or(i64::MAX);
 
+        let blinded = self.blinder.blind(session_id.as_str());
+        let stored = StoredSession {
+            user_id: Arc::from(user_id),
+            expires_at,
+        };
+
         let mut guard = self
             .sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
-            .insert(
-                session_id.as_str(),
-                StoredSession {
-                    user_id: Arc::from(user_id),
-                    expires_at,
-                },
-                expires_at_u64,
-                now,
-            )
+            .insert(blinded, stored, expires_at_u64, now)
             .map_err(|_| CmsError::Internal(Cow::Borrowed("session capacity exceeded")))?;
         drop(guard);
 
@@ -266,27 +276,32 @@ impl SessionManager {
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let session_id = self.verify_cookie_signature(signed_value)?;
         let now = current_unix_secs_u64()?;
-        let guard = self
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stored = guard
-            .get_live(session_id, now)
-            .ok_or(CmsError::Unauthorized)?;
+        let blinded = self.blinder.blind(session_id);
+        let (user_id, expires_at) = {
+            let guard = self
+                .sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stored = guard
+                .get_live(&blinded, now)
+                .ok_or(CmsError::Unauthorized)?;
+            (Arc::clone(&stored.user_id), stored.expires_at)
+        };
         Ok(SessionRecord {
             session_id: SecretString::new(session_id),
-            user_id: Arc::clone(&stored.user_id),
-            expires_at: stored.expires_at,
+            user_id,
+            expires_at,
         })
     }
 
     /// Immediately revokes a session on logout.
     pub fn revoke_session(&self, session_id: &str) {
+        let blinded = self.blinder.blind(session_id);
         let mut guard = self
             .sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = guard.remove(session_id);
+        let _ = guard.remove(&blinded);
     }
 
     /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`).

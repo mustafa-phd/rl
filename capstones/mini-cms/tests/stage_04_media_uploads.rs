@@ -4,7 +4,10 @@
 //! size limits, magic-bytes sniffing, SVG/HTML rejection, Path Traversal prevention,
 //! JPEG/PNG/WebP EXIF/XMP/ICCP stripping, and isolated storage.
 
-use media_primitives::crc32_ieee;
+use media_primitives::{
+    MAX_ALLOWED_IMAGE_DIMENSION, MAX_ALLOWED_IMAGE_PIXELS, MAX_ALLOWED_MEDIA_BYTES, MediaLimits,
+    MediaValidationError, crc32_ieee,
+};
 use mini_cms::error::CmsError;
 use mini_cms::media::{
     AllowedImageMime, MediaPolicy, MediaStorage, strip_image_metadata, strip_webp_metadata,
@@ -213,8 +216,36 @@ fn media_policy_validation_oversized_payloads_and_path_traversal() {
         Err(CmsError::BadRequest(_))
     ));
     assert!(matches!(
+        MediaPolicy::try_new(MAX_ALLOWED_MEDIA_BYTES + 1, vec![AllowedImageMime::Png]),
+        Err(CmsError::BadRequest(_))
+    ));
+    assert!(MediaPolicy::try_new(MAX_ALLOWED_MEDIA_BYTES, vec![AllowedImageMime::Png]).is_ok());
+    assert!(matches!(
         MediaPolicy::try_new(1024, vec![]),
         Err(CmsError::BadRequest(_))
+    ));
+
+    // Verify fallible `MediaLimits` constructors reject out-of-range budgets.
+    assert!(matches!(
+        MediaLimits::try_new(0),
+        Err(MediaValidationError::InvalidLimits)
+    ));
+    assert!(matches!(
+        MediaLimits::try_new(MAX_ALLOWED_MEDIA_BYTES + 1),
+        Err(MediaValidationError::InvalidLimits)
+    ));
+    let valid_limits = MediaLimits::try_new(1024)
+        .and_then(|limits| limits.try_with_max_dimension(MAX_ALLOWED_IMAGE_DIMENSION))
+        .and_then(|limits| limits.try_with_max_pixels(MAX_ALLOWED_IMAGE_PIXELS))
+        .unwrap();
+    assert_eq!(valid_limits.max_bytes(), 1024);
+    assert!(matches!(
+        valid_limits.try_with_max_dimension(0),
+        Err(MediaValidationError::InvalidLimits)
+    ));
+    assert!(matches!(
+        valid_limits.try_with_max_pixels(0),
+        Err(MediaValidationError::InvalidLimits)
     ));
 
     let small_policy = MediaPolicy::try_new(32, vec![AllowedImageMime::Png]).unwrap();

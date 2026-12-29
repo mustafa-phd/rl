@@ -70,7 +70,8 @@ pub struct MediaPolicy {
 }
 
 impl MediaPolicy {
-    /// Constructs a validated `MediaPolicy`, rejecting zero byte limits or empty MIME allowlists.
+    /// Constructs a validated `MediaPolicy`, rejecting zero or oversized byte limits
+    /// (`> media_primitives::MAX_ALLOWED_MEDIA_BYTES`) or empty MIME allowlists.
     pub fn try_new(
         max_bytes: usize,
         allowed_mimes: Vec<AllowedImageMime>,
@@ -78,6 +79,11 @@ impl MediaPolicy {
         if max_bytes == 0 {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "media max_bytes must be greater than zero",
+            )));
+        }
+        if max_bytes > media_primitives::MAX_ALLOWED_MEDIA_BYTES {
+            return Err(CmsError::BadRequest(Cow::Borrowed(
+                "media max_bytes exceeds maximum allowed media size",
             )));
         }
         if allowed_mimes.is_empty() {
@@ -168,6 +174,9 @@ fn map_media_validation_error(err: MediaValidationError) -> CmsError {
         MediaValidationError::InvalidFilename => {
             CmsError::BadRequest(Cow::Borrowed("invalid or unsafe filename"))
         }
+        MediaValidationError::InvalidLimits => {
+            CmsError::BadRequest(Cow::Borrowed("invalid media validation limits"))
+        }
         MediaValidationError::UnsupportedFormat => CmsError::UnsupportedMediaType(Cow::Borrowed(
             "unrecognized or disallowed file format (magic bytes mismatch)",
         )),
@@ -233,12 +242,13 @@ pub fn validate_and_prepare_media(
         }
     }
 
+    let limits = MediaLimits::try_new(policy.max_bytes()).map_err(map_media_validation_error)?;
     let validated = media_primitives::validate_media(
         original_filename,
         declared_content_type,
         raw_bytes,
         &allowed[..count],
-        MediaLimits::new(policy.max_bytes()),
+        limits,
     )
     .map_err(map_media_validation_error)?;
 

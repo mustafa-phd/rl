@@ -47,28 +47,32 @@ impl CmsStore {
         &self,
         username: &str,
     ) -> Result<Option<UserRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, username, password_hash, role, created_at
-                 FROM users WHERE username = ?1",
-                params![username],
-            )
-            .await?;
-        rows.next().await?.map(row_to_user).transpose()
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, username, password_hash, role, created_at
+                     FROM users WHERE username = ?1",
+                    params![username],
+                )
+                .await?;
+            rows.next().await?.map(row_to_user).transpose()
+        })
+        .await
     }
 
     /// Looks up a user by ID.
     pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, username, password_hash, role, created_at
-                 FROM users WHERE id = ?1",
-                params![user_id],
-            )
-            .await?;
-        rows.next().await?.map(row_to_user).transpose()
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, username, password_hash, role, created_at
+                     FROM users WHERE id = ?1",
+                    params![user_id],
+                )
+                .await?;
+            rows.next().await?.map(row_to_user).transpose()
+        })
+        .await
     }
 
     /// Inserts media asset metadata.
@@ -116,28 +120,30 @@ impl CmsStore {
 
     /// Looks up media asset metadata by ID.
     pub async fn get_media_by_id(&self, media_id: &str) -> Result<Option<MediaRecord>, CmsError> {
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, owner_id, storage_key, original_filename, mime_type,
-                        size_bytes, sha256_hex, created_at
-                 FROM media_assets WHERE id = ?1",
-                params![media_id],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(MediaRecord {
-                id: row.get(0)?,
-                owner_id: row.get(1)?,
-                storage_key: row.get(2)?,
-                original_filename: row.get(3)?,
-                mime_type: row.get(4)?,
-                size_bytes: row.get(5)?,
-                sha256_hex: row.get(6)?,
-                created_at: row.get(7)?,
-            })),
-            None => Ok(None),
-        }
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, owner_id, storage_key, original_filename, mime_type,
+                            size_bytes, sha256_hex, created_at
+                     FROM media_assets WHERE id = ?1",
+                    params![media_id],
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Ok(Some(MediaRecord {
+                    id: row.get(0)?,
+                    owner_id: row.get(1)?,
+                    storage_key: row.get(2)?,
+                    original_filename: row.get(3)?,
+                    mime_type: row.get(4)?,
+                    size_bytes: row.get(5)?,
+                    sha256_hex: row.get(6)?,
+                    created_at: row.get(7)?,
+                })),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     /// Appends a security-relevant event to `audit_logs` (never logs secrets or session tokens).
@@ -171,28 +177,30 @@ impl CmsStore {
     /// Lists recent audit log entries in reverse chronological order.
     pub async fn list_audit_logs(&self, limit: i64) -> Result<Vec<AuditLogRecord>, CmsError> {
         let clamped_limit = limit.clamp(1, 200);
-        let conn = self.lock_reader().await;
-        let mut rows = conn
-            .query(
-                "SELECT id, actor_id, action, target_id, request_id, created_at
-                 FROM audit_logs
-                 ORDER BY rowid DESC
-                 LIMIT ?1",
-                params![clamped_limit],
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(AuditLogRecord {
-                id: row.get(0)?,
-                actor_id: row.get(1)?,
-                action: row.get(2)?,
-                target_id: row.get(3)?,
-                request_id: row.get(4)?,
-                created_at: row.get(5)?,
-            });
-        }
-        Ok(out)
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, actor_id, action, target_id, request_id, created_at
+                     FROM audit_logs
+                     ORDER BY rowid DESC
+                     LIMIT ?1",
+                    params![clamped_limit],
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(AuditLogRecord {
+                    id: row.get(0)?,
+                    actor_id: row.get(1)?,
+                    action: row.get(2)?,
+                    target_id: row.get(3)?,
+                    request_id: row.get(4)?,
+                    created_at: row.get(5)?,
+                });
+            }
+            Ok(out)
+        })
+        .await
     }
 }
 

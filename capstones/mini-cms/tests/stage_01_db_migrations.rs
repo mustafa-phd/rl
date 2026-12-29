@@ -72,6 +72,72 @@ async fn on_disk_wal_store_persists_migrations_and_serves_concurrent_reads() {
 }
 
 #[tokio::test]
+async fn wal_reader_pool_handles_parallel_reads_and_writes_without_stalling() {
+    use std::time::Duration;
+
+    use mini_cms::db::DEFAULT_WAL_READER_POOL_SIZE;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("mini_cms_wal_pool.db");
+    let store = Arc::new(CmsStore::open_file(&db_path).await.unwrap());
+    assert_eq!(store.reader_pool_size(), DEFAULT_WAL_READER_POOL_SIZE);
+
+    let (post, _) = store
+        .create_draft(
+            ContentKind::Post,
+            "wal-concurrent-post",
+            "author-1",
+            "WAL Concurrency",
+            "Initial body",
+        )
+        .await
+        .unwrap();
+    store
+        .publish_content(post.id(), None, post.version())
+        .await
+        .unwrap();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut handles = Vec::with_capacity(16);
+    for idx in 0..16 {
+        let store = Arc::clone(&store);
+        let barrier = Arc::clone(&barrier);
+        let post_id = post.id().to_string();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            if idx % 4 == 0 {
+                let slug = format!("wal-writer-post-{idx}");
+                let (draft, _) = store
+                    .create_draft(ContentKind::Post, &slug, "author-1", "Writer", "Body")
+                    .await
+                    .unwrap();
+                assert_eq!(draft.slug(), slug);
+            } else {
+                for _ in 0..8 {
+                    store.ping().await.unwrap();
+                    let lookup = store
+                        .lookup_public_by_slug("wal-concurrent-post")
+                        .await
+                        .unwrap();
+                    assert!(matches!(lookup, SlugLookup::Published { .. }));
+                    let snap = store.get_publish_snapshot(&post_id).await.unwrap();
+                    assert!(snap.is_some());
+                }
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for handle in handles {
+            handle.await.unwrap();
+        }
+    })
+    .await
+    .expect("WAL reader pool concurrent reads and writes must not stall");
+    assert_eq!(store.reader_pool_size(), DEFAULT_WAL_READER_POOL_SIZE);
+}
+
+#[tokio::test]
 async fn append_only_revisions_optimistic_locking_and_rollback() {
     let store = CmsStore::open_in_memory().await.unwrap();
     let (draft, rev1) = store
