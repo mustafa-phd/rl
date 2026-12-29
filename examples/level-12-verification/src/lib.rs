@@ -14,20 +14,28 @@
 //! - **نظام التخرج المتكامل (الدرس 12.5 — `capstone_system`):**
 //!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بـ `Fletcher-16` مؤجّل الطيّ بصفر `panic!`
 //!   - [`queue`]: طابور حلقي محدود السعة `RingQueue<T, N>` بثوابت رياضية مثبتة
-//!   - [`service`]: خدمة `Tokio` بحوض شريحة كومة متصلة (`SlabStorage` + `SlotIndex`) ونسخ حمولة خارج أقفال الطابور والقائمة ومقبض `FrameLease` ملموس بـ RAII وانتظار خالٍ من الاستئجار عبر `.await`
+//!   - [`service`]: خدمة `Tokio` بحوض شريحة كومة متصلة (`UnsafeCell` `SlabStorage` + `SlotIndex` حصري) ونسخ حمولة وحيد خارج أقفال الطابور والقائمة ومقبض `FrameLease` ملموس بـ RAII يستعير مباشرةً من الشريحة وانتظار خالٍ من الاستئجار عبر `.await`
 //!   - [`fuzz`]: محرك Fuzzing حتمي صفري التخصيص داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+#[forbid(unsafe_code)]
 pub mod fuzz;
+#[forbid(unsafe_code)]
 pub mod handshake;
 #[cfg(kani)]
+#[forbid(unsafe_code)]
 mod kani_proofs;
+#[forbid(unsafe_code)]
 pub mod math_rle;
+#[forbid(unsafe_code)]
 pub mod protocol;
+#[forbid(unsafe_code)]
 pub mod queue;
+#[forbid(unsafe_code)]
 pub mod service;
 mod slot_pool;
+#[forbid(unsafe_code)]
 pub mod tx;
 
 pub use crate::handshake::{

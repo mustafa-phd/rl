@@ -40,6 +40,7 @@ from verifier.security_checks import (
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
     verify_level06_crate_hygiene,
+    verify_level12_backpressure_guard,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
@@ -218,6 +219,7 @@ def _run_scoped_level06_parity_guards(
     verify_level1_redaction_hardening(repo_root, raw_errors)
     verify_workspace_primitive_coverage(repo_root, raw_errors)
     verify_level06_crate_hygiene(repo_root, raw_errors)
+    verify_level12_backpressure_guard(repo_root, raw_errors)
     verify_primitive_facade_guard(repo_root, raw_errors)
     verify_curriculum_snippet_harness_coverage(repo_root, raw_errors)
     for err in raw_errors:

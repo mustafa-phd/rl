@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.rl]
+# Full Tokio integration tests use OS epoll syscalls unsupported by Miri;
+# `slot_pool` unit tests are pure-std and Miri-clean under `cargo +nightly miri test --lib slot_pool`.
+miri = false
+
 [dependencies]
 rl-test-utils = { workspace = true }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }

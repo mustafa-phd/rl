@@ -118,6 +118,7 @@ from verifier.security_checks import (
     verify_json_redaction_validity,
     verify_level05_pedagogical_security_parity,
     verify_level06_crate_hygiene,
+    verify_level12_backpressure_guard,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
@@ -444,6 +445,7 @@ def run_repo_wide_phase(
     verify_primitive_facade_guard(repo_root, errors)
     verify_primitives_boilerplate_guard(repo_root, errors)
     verify_level06_crate_hygiene(repo_root, errors)
+    verify_level12_backpressure_guard(repo_root, errors)
     verify_level08_level12_repo_regression_guards(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
     verify_ci_capstone_parity(repo_root, errors)

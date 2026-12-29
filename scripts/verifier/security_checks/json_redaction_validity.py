@@ -170,6 +170,7 @@ ALLOWED_UNSAFE_SUBMODULES: Dict[str, frozenset[str]] = {
     ),
     "examples/level-08-performance": frozenset({"arena", "simd_ops"}),
     "examples/level-10-nostd": frozenset({"mmio"}),
+    "examples/level-12-verification": frozenset({"slot_pool"}),
     "examples/rl-alloc-counter": frozenset(),
     "examples/stack-buf-primitives": frozenset(),
     "exercises/ex-04-atomics": frozenset(),
