@@ -2,13 +2,119 @@
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
+import sys
+import types
 from typing import Dict, List, Optional, Tuple
 from verifier.core import crate_package_name
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .workspace_cargo_commands import _verify_counting_allocator_miri_steps
+
+
+def _load_local_gate_commands(
+    gate_path: pathlib.Path,
+) -> Optional[Tuple[List[str], List[Tuple[Dict[str, str], List[str]]]]]:
+    """Load `scripts/verify_local_gate.py` full-CI steps as `(active_lines, cargo_commands)`."""
+    if not snapshot_is_file(gate_path):
+        return None
+    gate_text = snapshot_read_text(gate_path)
+    if "def build_gate_steps(" not in gate_text:
+        return None
+    mod_name = "_verify_local_gate_parity"
+    mod = types.ModuleType(mod_name)
+    mod.__file__ = str(gate_path)
+    sys.modules[mod_name] = mod
+    try:
+        exec(compile(gate_text, str(gate_path), "exec"), mod.__dict__)
+        builder = getattr(mod, "build_gate_steps", None)
+        if not callable(builder):
+            return None
+        steps = builder(python_exe="python3", full_ci=True)
+    finally:
+        sys.modules.pop(mod_name, None)
+    active_lines: List[str] = []
+    cargo_commands: List[Tuple[Dict[str, str], List[str]]] = []
+    for step in steps:
+        cmd = [str(a) for a in step.cmd]
+        env_map = {str(k): str(v) for k, v in step.env}
+        env_prefix = " ".join(f'{k}="{v}"' for k, v in env_map.items())
+        line = f"{env_prefix} {' '.join(cmd)}".strip()
+        active_lines.append(f"- name: {step.name}")
+        active_lines.append(line)
+        if cmd and cmd[0] == "cargo":
+            cargo_commands.append((env_map, cmd))
+        elif len(cmd) >= 3 and cmd[1] == "-c" and "cargo" in cmd[2]:
+            for m in re.finditer(r"\['cargo'[^\]]+\]", cmd[2]):
+                try:
+                    sub_cmd = ast.literal_eval(m.group(0))
+                except (SyntaxError, ValueError):
+                    continue
+                if isinstance(sub_cmd, list) and all(isinstance(x, str) for x in sub_cmd):
+                    active_lines.append(" ".join(sub_cmd))
+                    cargo_commands.append((env_map, sub_cmd))
+    return active_lines, cargo_commands
+
+
+def _verify_example_targets_in_lines(
+    active_lines: List[str],
+    source_rel: str,
+    binaries: List[Tuple[str, pathlib.Path]],
+    named_bins: List[Tuple[str, str, pathlib.Path]],
+    named_examples: List[Tuple[str, str, pathlib.Path]],
+    benches: List[Tuple[str, str, pathlib.Path]],
+    has_counting_allocator: bool,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    for pkg_name, main_rs in binaries:
+        pkg_re = re.compile(rf"\bcargo\s+run\b[^\n]*?(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        if not any(pkg_re.search(line) and not re.search(r"--(?:example|bin)\s+", line) for line in active_lines):
+            rel = snapshot_rel_posix(main_rs, repo_root)
+            errors.append(
+                f"{source_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name}` step for {rel}"
+            )
+
+    for pkg_name, bin_name, bin_file in named_bins:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        bin_re = re.compile(rf"--bin\s+{re.escape(bin_name)}(?:\s|$)")
+        if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and bin_re.search(line) for line in active_lines):
+            rel = snapshot_rel_posix(bin_file, repo_root)
+            errors.append(
+                f"{source_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
+                f"--bin {bin_name}` step for {rel}"
+            )
+
+    for pkg_name, ex_name, ex_file in named_examples:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        ex_re = re.compile(rf"--example\s+{re.escape(ex_name)}(?:\s|$)")
+        if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and ex_re.search(line) for line in active_lines):
+            rel = snapshot_rel_posix(ex_file, repo_root)
+            errors.append(
+                f"{source_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
+                f"--example {ex_name}` step for {rel}"
+            )
+
+    for pkg_name, bench_name, bench_file in benches:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        bench_all_re = re.compile(r"(?:--benches(?:\s|$)|\bcargo\s+bench\b)")
+        bench_one_re = re.compile(rf"--bench\s+{re.escape(bench_name)}(?:\s|$)")
+        if not any(
+            re.search(r"\bcargo\s+(?:test|bench)\b", line)
+            and pkg_re.search(line)
+            and (bench_all_re.search(line) or bench_one_re.search(line))
+            for line in active_lines
+        ):
+            rel = snapshot_rel_posix(bench_file, repo_root)
+            errors.append(
+                f"{source_rel}: ci-parity lint: missing `cargo test ... -p {pkg_name} --benches` "
+                f"(or `--bench {bench_name}`) step for {rel}"
+            )
+
+    if has_counting_allocator:
+        _verify_counting_allocator_miri_steps(active_lines, source_rel, errors)
 
 
 def verify_ci_example_parity(
@@ -70,52 +176,19 @@ def verify_ci_example_parity(
         if not line.lstrip().startswith("#")
     ]
 
-    for pkg_name, main_rs in binaries:
-        pkg_re = re.compile(rf"\bcargo\s+run\b[^\n]*?(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
-        if not any(pkg_re.search(line) and not re.search(r"--(?:example|bin)\s+", line) for line in active_lines):
-            rel = snapshot_rel_posix(main_rs, repo_root)
-            errors.append(
-                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name}` step for {rel}"
-            )
+    _verify_example_targets_in_lines(
+        active_lines, workflow_rel, binaries, named_bins, named_examples,
+        benches, has_counting_allocator, repo_root, errors,
+    )
 
-    for pkg_name, bin_name, bin_file in named_bins:
-        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
-        bin_re = re.compile(rf"--bin\s+{re.escape(bin_name)}(?:\s|$)")
-        if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and bin_re.search(line) for line in active_lines):
-            rel = snapshot_rel_posix(bin_file, repo_root)
-            errors.append(
-                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
-                f"--bin {bin_name}` step for {rel}"
-            )
-
-    for pkg_name, ex_name, ex_file in named_examples:
-        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
-        ex_re = re.compile(rf"--example\s+{re.escape(ex_name)}(?:\s|$)")
-        if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and ex_re.search(line) for line in active_lines):
-            rel = snapshot_rel_posix(ex_file, repo_root)
-            errors.append(
-                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
-                f"--example {ex_name}` step for {rel}"
-            )
-
-    for pkg_name, bench_name, bench_file in benches:
-        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
-        bench_all_re = re.compile(r"(?:--benches(?:\s|$)|\bcargo\s+bench\b)")
-        bench_one_re = re.compile(rf"--bench\s+{re.escape(bench_name)}(?:\s|$)")
-        if not any(
-            re.search(r"\bcargo\s+(?:test|bench)\b", line)
-            and pkg_re.search(line)
-            and (bench_all_re.search(line) or bench_one_re.search(line))
-            for line in active_lines
-        ):
-            rel = snapshot_rel_posix(bench_file, repo_root)
-            errors.append(
-                f"{workflow_rel}: ci-parity lint: missing `cargo test ... -p {pkg_name} --benches` "
-                f"(or `--bench {bench_name}`) step for {rel}"
-            )
-
-    if has_counting_allocator:
-        _verify_counting_allocator_miri_steps(active_lines, workflow_rel, errors)
+    gate_path = repo_root / "scripts" / "verify_local_gate.py"
+    loaded_gate = _load_local_gate_commands(gate_path)
+    if loaded_gate is not None:
+        gate_lines, _ = loaded_gate
+        _verify_example_targets_in_lines(
+            gate_lines, "scripts/verify_local_gate.py", binaries, named_bins,
+            named_examples, benches, has_counting_allocator, repo_root, errors,
+        )
 
 
 def verify_ci_capstone_parity(

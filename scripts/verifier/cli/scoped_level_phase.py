@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import pathlib
-import shutil
-import subprocess
-import tempfile
 from typing import List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
@@ -14,11 +11,10 @@ from verifier.cargo_checks import (
     verify_canonical_auth_ownership,
     verify_offline_lockfile_drift,
     verify_protocol_struct_encapsulation,
+    verify_workspace_primitive_coverage,
 )
 from verifier.core import (
-    ACTIVE_NO_STD_RE,
     BRACKETED_RS_FILE_RE,
-    CARGO_TOML_PACKAGE_NAME_RE,
     EX_CRATE_LEVEL_RE,
     LEVEL06_SHARED_CRATE_HINTS,
     LEVEL_DIR_NUM_RE,
@@ -26,20 +22,29 @@ from verifier.core import (
     normalize_level_prefixes,
     rustc_worker_count,
 )
-from verifier.exercise_checks import verify_drill_file
+from verifier.exercise_checks import (
+    verify_drill_file,
+    verify_drill_stub_rejection_for_crates,
+)
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
+    verify_bincode_ban_markdown,
+    verify_course_exclusions,
+    verify_excluded_platform_domains,
     verify_let_underscore_drop_myth,
 )
 from verifier.security_checks import (
     verify_canonical_ed25519_key_guardrails,
+    verify_canonical_encoder_no_panics,
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
+    verify_level1_redaction_hardening,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
+    verify_single_global_alloc_harness,
     verify_stack_buf_and_zeroization_guardrails,
     verify_token_issuer_secret_string_returns,
     verify_ttl_store_consumer_hygiene,
@@ -47,9 +52,6 @@ from verifier.security_checks import (
     verify_verifier_sealing_and_secret_derives,
 )
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
-
-
-_SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
 
 
 def _matching_exercise_crate_dirs(
@@ -154,6 +156,9 @@ def _run_scoped_exercise_static_guards(
         for _rel_rs_file, rs_file in snapshot_iter_rs_entries(crate_dir, repo_root):
             rs_text = snapshot_read_text(rs_file)
             rel_posix = _rel_rs_file
+            verify_course_exclusions(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            verify_excluded_platform_domains(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            verify_bincode_ban_markdown(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
             verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors)
             verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors)
             verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors)
@@ -186,7 +191,7 @@ def _run_scoped_level06_parity_guards(
     scoped_crates: Set[str],
     errors: List[str],
 ) -> None:
-    """Run the 11 repo-wide Level 6 `.rs`/lesson guards scoped to `norm_levels`/`scoped_crates`."""
+    """Run repo-wide Level 6 `.rs`/lesson guards scoped to `norm_levels`/`scoped_crates`."""
     verify_no_option_unwrap_or_default_in_typestate_builders(
         repo_root, errors, lesson_files=lesson_files
     )
@@ -203,6 +208,10 @@ def _run_scoped_level06_parity_guards(
     verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
     verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
     verify_protocol_struct_encapsulation(repo_root, raw_errors)
+    verify_canonical_encoder_no_panics(repo_root, raw_errors)
+    verify_single_global_alloc_harness(repo_root, raw_errors)
+    verify_level1_redaction_hardening(repo_root, raw_errors)
+    verify_workspace_primitive_coverage(repo_root, raw_errors)
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
             errors.append(err)
@@ -251,94 +260,9 @@ def _run_scoped_drill_stub_rejection(
     verbose: bool = False,
 ) -> None:
     """Verify drill stub rejection strictly for matching `ex-XX-*` crates."""
-    exercises_dir = repo_root / "exercises"
-    if not snapshot_is_file(exercises_dir / "Cargo.toml"):
-        return
-    selected_names = {c.name for c in matching_crates}
-    with tempfile.TemporaryDirectory(prefix="verify_scoped_drill_stub_") as tmp:
-        tmp_root = pathlib.Path(tmp)
-        tmp_exercises = tmp_root / "exercises"
-        shutil.copytree(exercises_dir, tmp_exercises, ignore=shutil.ignore_patterns("target"))
-        shared_target_dir = tmp_root / "target"
-        tmp_manifest = tmp_exercises / "Cargo.toml"
-        has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
-
-        crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
-        for crate_name in sorted(selected_names):
-            crate_dir = tmp_exercises / crate_name
-            drills_dir = crate_dir / "drills"
-            if not snapshot_is_dir(drills_dir):
-                continue
-            drill_files = snapshot_glob_files(drills_dir, "*.rs")
-            if not drill_files:
-                continue
-            pkg_name = crate_name
-            crate_manifest = crate_dir / "Cargo.toml"
-            if snapshot_is_file(crate_manifest):
-                m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
-                if m:
-                    pkg_name = m.group(1)
-            crates_with_drills.append((crate_name, pkg_name, drill_files))
-        if not crates_with_drills:
-            return
-
-        prebuild_cmd = ["cargo", "test"]
-        if has_lockfile:
-            prebuild_cmd.append("--locked")
-        prebuild_cmd.extend(
-            ["--manifest-path", str(tmp_manifest), "--target-dir", str(shared_target_dir)]
-        )
-        for _, pkg_name, _ in crates_with_drills:
-            prebuild_cmd.extend(["-p", pkg_name])
-        prebuild_cmd.append("--no-run")
-        try:
-            subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
-        except subprocess.TimeoutExpired:
-            errors.append(
-                "exercises: drill-stub-rejection lint: scoped `cargo test --no-run` timed out after 600s"
-            )
-            return
-
-        for crate_dir_name, pkg_name, drill_files in crates_with_drills:
-            cmd = ["cargo", "test"]
-            if has_lockfile:
-                cmd.append("--locked")
-            cmd.extend([
-                "--manifest-path", str(tmp_manifest), "--target-dir", str(shared_target_dir),
-                "-p", pkg_name, "drills_compile_and_pass",
-            ])
-            for df in drill_files:
-                original = snapshot_read_text(df)
-                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
-                try:
-                    df.write_text(stub, encoding="utf-8")
-                    try:
-                        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                    except subprocess.TimeoutExpired:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            "`cargo test drills_compile_and_pass` timed out after 300s"
-                        )
-                        continue
-                    if comp.returncode == 0:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
-                            "replaced with an empty stub"
-                        )
-                        continue
-                    combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
-                    reported_failed = set(_SCOPED_DRILL_SUITE_FAILED_FILE_RE.findall(combined_out))
-                    if reported_failed and df.name not in reported_failed:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            f"unguarded sibling drill `{df.name}` was not rejected when replaced "
-                            f"with an empty stub (only {sorted(reported_failed)} failed)"
-                        )
-                    elif verbose:
-                        print(
-                            f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
-                            "rejected empty stub"
-                        )
-                finally:
-                    df.write_text(original, encoding="utf-8")
+    verify_drill_stub_rejection_for_crates(
+        repo_root,
+        errors,
+        selected_crate_names={c.name for c in matching_crates},
+        verbose=verbose,
+    )

@@ -48,7 +48,6 @@ from verifier.cargo_checks.examples_readme_inventory import (
 from verifier.cargo_checks.lockfile_freshness import verify_offline_lockfile_drift
 from verifier.core import (
     ACTIVE_NO_STD_RE,
-    BRACKETED_RS_FILE_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
     EX_CRATE_LEVEL_RE,
     LEVEL_DIR_NUM_RE,
@@ -132,9 +131,6 @@ from verifier.security_checks import (
 from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 
-_SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
-
-
 def run_rust_compile_phase(
     pending_rust_blocks: List[CodeBlock],
     repo_root: pathlib.Path,
@@ -212,7 +208,6 @@ def _run_exercises_phase(
 
 
 from .scoped_level_phase import (
-    _SCOPED_DRILL_SUITE_FAILED_FILE_RE,
     _matching_example_crate_dirs,
     _matching_exercise_crate_dirs,
     _run_scoped_drill_stub_rejection,
@@ -274,6 +269,10 @@ def run_scoped_level_phase(
         if args.check_starter_fail and only_levels and stats is not None:
             verify_starter_tests_fail(
                 repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
+            )
+        if getattr(args, "check_exercises_clippy_matrix", False) and matching_crates:
+            verify_exercises_clippy_matrix(
+                repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates
             )
         verify_workspace_formatting(repo_root, errors)
     else:

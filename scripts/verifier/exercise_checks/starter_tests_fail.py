@@ -441,8 +441,8 @@ def _is_starter_api_tested(
     rs_text: str,
     test_corpus: List[Tuple[str, str]],
 ) -> bool:
-    """Return True if a public `todo!()` starter API is referenced by crate tests,
-    a tested trait impl on the same owner, or a tested facade doc link in the same file."""
+    """Return True if a public `todo!()` starter API is referenced by crate tests
+    or a tested trait impl on the same owner."""
     pat = re.compile(rf"\b{re.escape(fn_name)}\b")
     for rel_t, t_txt in test_corpus:
         if rel_t == rel_rs:
@@ -455,8 +455,6 @@ def _is_starter_api_tested(
         owner_pat = re.compile(rf"\b{re.escape(owner)}\b")
         if any(owner_pat.search(t_txt) for rel_t, t_txt in test_corpus if rel_t != rel_rs):
             return True
-    if f"[`{fn_name}`]" in rs_text:
-        return True
     return False
 
 

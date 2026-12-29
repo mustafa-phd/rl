@@ -7,7 +7,7 @@ import re
 from typing import List, Optional, Tuple
 from verifier.core import (
     RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
-    mask_spans,
+    extract_all_fn_bodies, mask_spans,
     RUST_IDENT_CAPTURE_RE,
 )
 from verifier.rust_audit import (
@@ -244,7 +244,8 @@ def verify_policy_struct_encapsulation_guardrails(
     if not rel_posix.startswith(_SECURITY_POLICY_STRUCT_CRATE_PREFIXES):
         return
     parts = pathlib.PurePosixPath(rel_posix).parts
-    if "src" not in parts or "tests" in parts or "drills" in parts:
+    in_example_target = len(parts) >= 3 and parts[0] == "examples" and parts[2] in ("src", "examples")
+    if (not in_example_target and "src" not in parts) or "tests" in parts or "drills" in parts:
         return
     fname = parts[-1]
     if fname == "tests.rs" or fname.endswith("_tests.rs") or fname.startswith("tests_"):
@@ -408,10 +409,17 @@ def verify_rust_file_security_drift_guardrails(
             verify_level04_tokio_no_production_panics(
                 prod_panics_ast, code, rel_posix, errors
             )
-        elif len(rel.parts) >= 3 and rel.parts[2] == "src":
+        elif (len(rel.parts) >= 3 and rel.parts[2] == "src") or rel_posix.startswith(
+            "examples/level-06-web-security/examples/"
+        ):
             verify_examples_no_production_expect(
                 prod_panics_ast, code, rel_posix, errors
             )
+        if rel_posix in (
+            "examples/level-06-web-security/src/policy.rs",
+            "examples/level-06-web-security/src/policy/rebac.rs",
+        ):
+            _verify_rebac_check_access_visited_before_depth(code, rel_posix, errors)
         verify_shared_primitive_deduplication(
             base_ast_raw, code, rel_posix, errors
         )
@@ -454,6 +462,39 @@ def verify_rust_file_security_drift_guardrails(
         verify_preauth_error_zero_alloc_guardrails(
             _for_rule("preauth_error_zero_alloc")[1], rel_posix, errors
         )
+
+
+_REBAC_DEPTH_CHECK_RE = re.compile(
+    r"\b(?:depth|obj_depth)\s*>=\s*(?:effective_max_depth|max_depth)\b"
+)
+_REBAC_LOOP_HEADER_RE = re.compile(r"\b(?:while|for|loop)\b")
+_REBAC_VISITED_CHECK_RE = re.compile(
+    r"\b(?:principal_depths|visited_objects|visited)\s*\.\s*(?:contains_key|contains)\s*\("
+)
+
+
+def _verify_rebac_check_access_visited_before_depth(
+    code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Require `RebacGraph::check_access` BFS loops to skip already-visited nodes before checking `max_depth`."""
+    bodies = extract_all_fn_bodies(code, "check_access")
+    if not bodies:
+        return
+    for body in bodies:
+        for m in _REBAC_DEPTH_CHECK_RE.finditer(body):
+            loop_matches = list(_REBAC_LOOP_HEADER_RE.finditer(body, 0, m.start()))
+            if not loop_matches:
+                continue
+            segment = body[loop_matches[-1].start() : m.start()]
+            if not _REBAC_VISITED_CHECK_RE.search(segment):
+                errors.append(
+                    f"{rel_posix}: security-drift lint: `RebacGraph::check_access` must check "
+                    "visited-node membership (`contains_key`/`contains`) before `depth >= max_depth` "
+                    "so cyclic edges do not fail closed with `MaxDepthExceeded`"
+                )
+                return
 
 
 def verify_jwt_claims_guardrails(

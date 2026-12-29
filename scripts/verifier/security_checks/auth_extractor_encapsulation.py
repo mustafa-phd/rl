@@ -369,6 +369,7 @@ _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/graphql-guard-primitives/src/",
     "examples/level-05-web-db/src/",
     "examples/level-06-web-security/src/",
+    "examples/level-06-web-security/examples/",
     "examples/level-09-crypto-pqc/src/",
     "examples/level-20-network-edge/src/",
     "examples/authority-primitives/src/",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
-from typing import List, Tuple
+from typing import List, Optional, Set, Tuple
 
 from verifier.core import crate_package_name, first_diagnostic_line, parse_workspace_members
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir
@@ -28,6 +28,8 @@ def _discover_ex_ast_core_features(exercises_dir: pathlib.Path) -> List[str]:
 
 def build_exercises_clippy_matrix_commands(
     repo_root: pathlib.Path,
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> List[Tuple[str, List[str]]]:
     """Build deterministic `--locked` per-crate and `ex-ast-core` feature-matrix Clippy commands.
 
@@ -48,6 +50,8 @@ def build_exercises_clippy_matrix_commands(
             if snapshot_is_dir(d) and d.name not in ("target", ".git") and snapshot_is_file(d / "Cargo.toml")
         ]
     )
+    if scoped_crates is not None:
+        crate_dirs = [d for d in crate_dirs if d.name in scoped_crates]
     pkg_names = sorted(
         {
             crate_package_name(d)
@@ -101,9 +105,10 @@ def verify_exercises_clippy_matrix(
     errors: List[str],
     *,
     verbose: bool = False,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> int:
     """Run per-crate and `ex-ast-core` feature-matrix `cargo clippy --locked` checks on `exercises/`."""
-    commands = build_exercises_clippy_matrix_commands(repo_root)
+    commands = build_exercises_clippy_matrix_commands(repo_root, scoped_crates=scoped_crates)
     passed = 0
     for label, cmd in commands:
         try:

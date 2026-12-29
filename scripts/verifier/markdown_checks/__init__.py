@@ -198,6 +198,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_LET_UNDERSCORE_PURPOSE_SPLIT_RE', '_RUST_COMMENT_BULLET_RE', '_RUST_LINE_COMMENT_RE',
         '_check_let_underscore_drop_myth_line', '_iter_rust_comment_units',
         'verify_curriculum_pedagogy', 'verify_l10_l12_no_typestate_allow_pragmas',
+        'verify_readme_no_obsolete_line_cap',
     ),
     '.let_underscore_drop': (
         '_ARABIC_CALQUE_LEXICON', '_ARABIC_REACTOR_TERM_RE', '_GARBLED_ARABIC_RANDOMIZE_RE',

@@ -27,9 +27,12 @@ _PNG_4BYTE_PREFIX_RE = re.compile(
     r'b"\\x89PNG"(?!.*\\r\\n\\x1a\\n)|&\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*\.\.\s*4\s*\]\s*==\s*b"\\x89PNG"'
 )
 _RAW_OTP_EQ_RE = re.compile(
-    r"&?\b(?:self\.0|self\.expected_otp|expected_otp)(?:\[\.\.\])?\s*==\s*&?\b(?:code|c|otp)\b"
-    r"|\b(?:code|c|otp)\b\s*==\s*&?\b(?:self\.0|self\.expected_otp|expected_otp)(?:\[\.\.\])?"
+    r"&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?\s*(?:==|!=)\s*(?:&?\*?[A-Za-z_][A-Za-z0-9_]*)(?!\s*\.\s*len\s*\()"
+    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*\s*(?:==|!=)\s*&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?!\s*\.\s*len\s*\()"
+    r"|&?\bexpected_otp(?:\[\.\.\])?\s*(?:==|!=)\s*&?\*?[A-Za-z_][A-Za-z0-9_]*"
+    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*\s*(?:==|!=)\s*&?\bexpected_otp(?:\[\.\.\])?"
 )
+_RAW_OTP_ALLOWED_RHS = frozenset({"true", "false", "None", "0", "Self"})
 _UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
     r"\bpub(?:\s*\([^)]*\))?\s+fn\s+actor\s*(?:<[^>]*>)?\s*\([^)]*\btid\s*:\s*u64\b"
 )
@@ -427,6 +430,15 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
     )
 
 
+def _has_raw_otp_eq(code: str) -> bool:
+    for m in _RAW_OTP_EQ_RE.finditer(code):
+        lhs, rhs = re.split(r"==|!=", m.group(0), maxsplit=1)
+        if lhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS or rhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS:
+            continue
+        return True
+    return False
+
+
 def verify_l06_01_auth_machine(
     rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
@@ -434,8 +446,8 @@ def verify_l06_01_auth_machine(
     found_auth_machine = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if _RAW_OTP_EQ_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`")
+        if _has_raw_otp_eq(code):
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`/`!=`")
         if _fn_has_bool_param(code, _LOGIN_FN_RE) or _fn_has_bool_param(code, _STEP_UP_FN_RE):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -480,10 +492,11 @@ def verify_l06_01c_rotate_ok_part(
     for block in rust_blocks:
         lex = lex_rust2024_via_audit(block.body)
         code = lex.masked_code
-        if "level_06_web_security::modern_auth" in code and "RememberMeStore" in code:
+        has_rotate_fn = bool(re.search(r"\bfn\s+rotate_or_revoke\b", code))
+        if not has_rotate_fn and "level_06_web_security::modern_auth" in code and "RememberMeStore" in code:
             found_rotate = True
             continue
-        if not re.search(r"\bfn\s+rotate_or_revoke\b", code):
+        if not has_rotate_fn:
             continue
         found_rotate = True
         if ("ok_part(" not in code and "is_valid_cookie_part(" not in code) or not _has_strict_cookie_octet_guard(code, _mask_comment_spans(block.body, lex.comment_spans)):
@@ -552,10 +565,7 @@ def verify_l06_06_classify_route_decode(
 
 
 def verify_l06_07_owasp_proofs(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Enforce private fields and typed `RootFsPolicy` on Lesson 6.7 OWASP domain proof structs."""
     found_structs = {name: False for name in _L06_07_PROOF_STRUCTS}
@@ -584,10 +594,6 @@ def verify_l06_07_owasp_proofs(
     if has_headings:
         for name, present in found_structs.items():
             if not present:
-                errors.append(
-                    f"{rel_posix}:1: level06-snippet-security lint: missing hardened `{name}` snippet"
-                )
+                errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `{name}` snippet")
         if not found_rootfs_policy:
-            errors.append(
-                f"{rel_posix}:1: level06-snippet-security lint: missing typed `RootFsPolicy` snippet"
-            )
+            errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing typed `RootFsPolicy` snippet")

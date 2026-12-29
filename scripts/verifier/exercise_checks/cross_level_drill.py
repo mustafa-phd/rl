@@ -204,20 +204,27 @@ def verify_no_exercise_test_fallback_engines(
 
 
 
-def verify_drill_stub_rejection(
+def verify_drill_stub_rejection_for_crates(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    selected_crate_names: Optional[Set[str]] = None,
     verbose: bool = False,
 ) -> None:
     """Copy `exercises/` to a temp dir, pre-build test binaries once into a shared
     `--target-dir`, then stub ONE `drills/*.rs` file at a time (`fn main() {}` or
     `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
-    drills_compile_and_pass` rejects that specific stubbed drill."""
+    drills_compile_and_pass` fails closed and reports that specific stubbed drill."""
     exercises_dir = repo_root / "exercises"
     if not snapshot_is_file(exercises_dir / "Cargo.toml"):
         return
 
-    with tempfile.TemporaryDirectory(prefix="verify_drill_stub_rejection_") as tmp:
+    prefix = (
+        "verify_scoped_drill_stub_"
+        if selected_crate_names is not None
+        else "verify_drill_stub_rejection_"
+    )
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         tmp_root = pathlib.Path(tmp)
         tmp_exercises = tmp_root / "exercises"
         shutil.copytree(
@@ -230,8 +237,17 @@ def verify_drill_stub_rejection(
         has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
 
         crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
-        for crate_dir in sorted(snapshot_iterdir(tmp_exercises)):
-            if not snapshot_is_dir(crate_dir) or not crate_dir.name.startswith("ex-"):
+        if selected_crate_names is not None:
+            candidate_dirs = [tmp_exercises / name for name in sorted(selected_crate_names)]
+        else:
+            candidate_dirs = [
+                d
+                for d in sorted(snapshot_iterdir(tmp_exercises))
+                if snapshot_is_dir(d) and d.name.startswith("ex-")
+            ]
+
+        for crate_dir in candidate_dirs:
+            if not snapshot_is_dir(crate_dir):
                 continue
             drills_dir = crate_dir / "drills"
             if not snapshot_is_dir(drills_dir):
@@ -252,7 +268,7 @@ def verify_drill_stub_rejection(
         if not crates_with_drills:
             return
 
-        # Pre-build workspace test binaries once into the shared target-dir so the
+        # Pre-build test binaries once into the shared target-dir so the
         # per-drill stub loop only executes already-compiled test binaries.
         prebuild_cmd = ["cargo", "test"]
         if has_lockfile:
@@ -263,71 +279,114 @@ def verify_drill_stub_rejection(
                 str(tmp_manifest),
                 "--target-dir",
                 str(shared_target_dir),
-                "--workspace",
-                "--no-run",
             ]
         )
+        if selected_crate_names is not None:
+            for _, pkg_name, _ in crates_with_drills:
+                prebuild_cmd.extend(["-p", pkg_name])
+        else:
+            prebuild_cmd.append("--workspace")
+        prebuild_cmd.append("--no-run")
         try:
-            subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
+            prebuild_proc = subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
+            scope_desc = "scoped `cargo test --no-run`" if selected_crate_names is not None else "workspace `cargo test --workspace --no-run`"
             errors.append(
-                "exercises: drill-stub-rejection lint: pre-building workspace test binaries "
-                "with `cargo test --workspace --no-run` timed out after 600s"
+                f"exercises: drill-stub-rejection lint: pre-building {scope_desc} timed out after 600s"
+            )
+            return
+
+        if prebuild_proc.returncode != 0:
+            detail_raw = (prebuild_proc.stderr or prebuild_proc.stdout or "").strip()
+            detail_snippet = detail_raw[:400] if detail_raw else f"exit code {prebuild_proc.returncode}"
+            errors.append(
+                "exercises: drill-stub-rejection lint: pre-building test binaries "
+                f"with `{' '.join(prebuild_cmd[:2])} ... --no-run` failed "
+                f"(rc={prebuild_proc.returncode}): {detail_snippet}"
             )
             return
 
         for crate_dir_name, pkg_name, drill_files in crates_with_drills:
-            cmd = ["cargo", "test"]
-            if has_lockfile:
-                cmd.append("--locked")
-            cmd.extend(
-                [
-                    "--manifest-path",
-                    str(tmp_manifest),
-                    "--target-dir",
-                    str(shared_target_dir),
-                    "-p",
-                    pkg_name,
-                    "drills_compile_and_pass",
-                ]
+            _run_crate_drill_stub_rejection(
+                tmp_manifest, shared_target_dir, has_lockfile,
+                crate_dir_name, pkg_name, drill_files, errors, verbose=verbose,
             )
-            for df in drill_files:
-                original = snapshot_read_text(df)
-                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
-                try:
-                    df.write_text(stub, encoding="utf-8")
-                    try:
-                        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                    except subprocess.TimeoutExpired:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            "`cargo test drills_compile_and_pass` timed out after 300s"
-                        )
-                        continue
 
-                    if comp.returncode == 0:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
-                            "replaced with an empty stub"
-                        )
-                        continue
 
-                    combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
-                    reported_failed = set(BRACKETED_RS_FILE_RE.findall(combined_out))
-                    if reported_failed and df.name not in reported_failed:
-                        errors.append(
-                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
-                            f"unguarded sibling drill `{df.name}` was not rejected when replaced "
-                            f"with an empty stub (only {sorted(reported_failed)} failed)"
-                        )
-                    elif verbose:
-                        print(
-                            f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
-                            f"({pkg_name}): empty stub rejected as expected"
-                        )
-                finally:
-                    df.write_text(original, encoding="utf-8")
+def _run_crate_drill_stub_rejection(
+    tmp_manifest: pathlib.Path,
+    shared_target_dir: pathlib.Path,
+    has_lockfile: bool,
+    crate_dir_name: str,
+    pkg_name: str,
+    drill_files: List[pathlib.Path],
+    errors: List[str],
+    *,
+    verbose: bool = False,
+) -> None:
+    cmd = ["cargo", "test"]
+    if has_lockfile:
+        cmd.append("--locked")
+    cmd.extend([
+        "--manifest-path", str(tmp_manifest),
+        "--target-dir", str(shared_target_dir),
+        "-p", pkg_name, "drills_compile_and_pass",
+    ])
+    for df in drill_files:
+        original = snapshot_read_text(df)
+        stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
+        try:
+            df.write_text(stub, encoding="utf-8")
+            try:
+                comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                errors.append(
+                    f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                    "`cargo test drills_compile_and_pass` timed out after 300s"
+                )
+                continue
+
+            if comp.returncode == 0:
+                errors.append(
+                    f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                    f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
+                    "replaced with an empty stub"
+                )
+                continue
+
+            combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
+            reported_failed = set(BRACKETED_RS_FILE_RE.findall(combined_out))
+            if not reported_failed:
+                snippet = combined_out.strip()[:300]
+                errors.append(
+                    f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                    f"`cargo test drills_compile_and_pass` exited non-zero (rc={comp.returncode}) "
+                    f"without reporting any `[<drill>.rs]` failure (fail-closed): {snippet}"
+                )
+            elif df.name not in reported_failed:
+                errors.append(
+                    f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                    f"unguarded sibling drill `{df.name}` was not rejected when replaced "
+                    f"with an empty stub (only {sorted(reported_failed)} failed)"
+                )
+            elif verbose:
+                print(
+                    f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
+                    f"({pkg_name}): empty stub rejected as expected"
+                )
+        finally:
+            df.write_text(original, encoding="utf-8")
+
+
+def verify_drill_stub_rejection(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Verify drill stub rejection across all `exercises/ex-*` crates."""
+    verify_drill_stub_rejection_for_crates(
+        repo_root, errors, selected_crate_names=None, verbose=verbose
+    )
 
 
 _PROSE_DRIFT_PUB_TYPE_RE = re.compile(

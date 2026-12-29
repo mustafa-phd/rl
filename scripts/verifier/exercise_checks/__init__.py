@@ -103,7 +103,8 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_PROSE_DRIFT_LAB_MENTION_RE', '_PROSE_DRIFT_NAV_LINE_RE', '_PROSE_DRIFT_PUB_TYPE_RE',
         '_collect_exercise_public_types', '_collect_prose_drift_exempt_lines',
         'verify_cross_level_drill_anti_spoilers', 'verify_drill_harness_guard_coverage',
-        'verify_drill_stub_rejection', 'verify_no_exercise_test_fallback_engines',
+        'verify_drill_stub_rejection', 'verify_drill_stub_rejection_for_crates',
+        'verify_no_exercise_test_fallback_engines',
     ),
     '.lesson_prose_symbol': (
         '_DRILL_DEFINED_ITEM_RE', '_DRILL_EXTERNAL_DRIVER_RE', '_DRILL_SYMBOL_IGNORED_NAMES',

@@ -304,7 +304,12 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                     for df in sorted(drills_dir.glob("*.rs"))
                 }
                 per_call_snapshots.append(snap)
-                return subprocess.CompletedProcess(cmd, returncode=101, stdout="", stderr="failed as expected")
+                stubbed = [
+                    name for name, content in snap.items()
+                    if content in ("fn main() {}\n", "#![no_std]\n")
+                ]
+                out = "\n".join(f"[{name}] failed as expected" for name in stubbed)
+                return subprocess.CompletedProcess(cmd, returncode=101, stdout=out, stderr="")
 
             errors_ok: list[str] = []
             with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_fail):
