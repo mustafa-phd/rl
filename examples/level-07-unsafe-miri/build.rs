@@ -68,7 +68,7 @@ fn main() {
             &["unsafe fn read_i32("],
         )
         .with_replacements(&[("unsafe fn read_i32(", "pub(crate) unsafe fn read_i32(")])
-        .with_module_and_run_from("let x = 77;"),
+        .with_module_and_run_from("let source = 77;"),
     ];
 
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);

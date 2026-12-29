@@ -475,17 +475,17 @@ assert_eq!(slice(&out[0], b"abcde"), b"abc");
 
 ## توقّع النتيجة
 
-ما القيمتان اللتان سيطبعهما البرنامج بعد `trailing_zeros()` و `m &= m - 1`؟
+ما القيمتان اللتان سيطبعهما البرنامج بعد `trailing_zeros()` و `mask &= mask - 1`؟
 
 ```rust
-let mut m: u8 = 0b0010_1000;
-let first = m.trailing_zeros();
-m &= m - 1;
-println!("first={first}, next={}", m.trailing_zeros());
+let mut mask: u8 = 0b0010_1000;
+let first = mask.trailing_zeros();
+mask &= mask - 1;
+println!("first={first}, next={}", mask.trailing_zeros());
 ```
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`first=3, next=5`**؛ `trailing_zeros()` يعطي أدنى بت مضاء (`3`)، ثم `m &= m - 1` يطفئه وحده فتصبح `0b0010_0000` وموضعه التالي `5`.
+سيطبع **`first=3, next=5`**؛ `trailing_zeros()` يعطي أدنى بت مضاء (`3`)، ثم `mask &= mask - 1` يطفئه وحده فتصبح `0b0010_0000` وموضعه التالي `5`.
 </details>
 
 ## تحدي

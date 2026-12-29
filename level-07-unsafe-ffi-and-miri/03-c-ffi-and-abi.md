@@ -323,8 +323,8 @@ unsafe extern "C" {
 }
 
 // ❌ استدعاء دالة extern "C" بدون كتلة unsafe
-let v = abs(-7); // خطأ ترجمة E0133: call to extern function `abs` is unsafe
-println!("{v}");
+let abs_value = abs(-7); // خطأ ترجمة E0133: call to extern function `abs` is unsafe
+println!("{abs_value}");
 ```
 
 **لماذا يفشل؟** المترجم لا يتحقق من كود C الخارجي (تجاوز حدود، مؤشّرات معلّقة، سباقات بيانات)، لذا كل استدعاء لدالة `extern` يكون `unsafe` إجباريًا ما لم تُعلَن `safe fn` صراحةً.
