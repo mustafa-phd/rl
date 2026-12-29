@@ -77,31 +77,73 @@ fn main() {
 """
 
     _REF_DRILL_03 = r"""
-#[derive(Debug, PartialEq, Eq)]
-struct IdempotencyLease { key: String, generation: u64 }
-#[derive(Default)]
-struct MiniIdemStore { completed: Vec<(String, u64)>, aborted: Vec<(String, u64)> }
+use std::cell::RefCell;
+
+#[derive(Debug)]
+struct IdempotencyLease<'a> {
+    store: &'a MiniIdemStore,
+    key: String,
+    generation: u64,
+    settled: bool,
+}
+
+impl IdempotencyLease<'_> {
+    fn complete(mut self) {
+        self.settled = true;
+        if let Ok(mut completed) = self.store.completed.try_borrow_mut() {
+            completed.push((std::mem::take(&mut self.key), self.generation));
+        }
+    }
+}
+
+impl Drop for IdempotencyLease<'_> {
+    fn drop(&mut self) {
+        if !self.settled
+            && let Ok(mut aborted) = self.store.aborted.try_borrow_mut()
+        {
+            aborted.push((std::mem::take(&mut self.key), self.generation));
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct MiniIdemStore {
+    completed: RefCell<Vec<(String, u64)>>,
+    aborted: RefCell<Vec<(String, u64)>>,
+}
+
 impl MiniIdemStore {
-    fn begin(&self, key: &str, generation: u64) -> IdempotencyLease {
-        IdempotencyLease { key: key.to_string(), generation }
+    fn begin(&self, key: &str, generation: u64) -> IdempotencyLease<'_> {
+        IdempotencyLease {
+            store: self,
+            key: key.to_string(),
+            generation,
+            settled: false,
+        }
     }
-    fn complete(&mut self, lease: IdempotencyLease) {
-        self.completed.push((lease.key, lease.generation));
+
+    fn completed(&self) -> Vec<(String, u64)> {
+        self.completed.borrow().clone()
     }
-    fn abort(&mut self, lease: IdempotencyLease) {
-        self.aborted.push((lease.key, lease.generation));
+
+    fn aborted(&self) -> Vec<(String, u64)> {
+        self.aborted.borrow().clone()
     }
 }
-fn process_payment(store: &mut MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
+
+fn process_payment(store: &MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
     let lease = store.begin(key, generation);
-    if succeeded { store.complete(lease); } else { store.abort(lease); }
+    if succeeded {
+        lease.complete();
+    }
 }
+
 fn main() {
-    let mut store = MiniIdemStore::default();
-    process_payment(&mut store, "idem-1", 1, true);
-    process_payment(&mut store, "idem-2", 2, false);
-    assert_eq!(store.completed, vec![("idem-1".to_string(), 1)]);
-    assert_eq!(store.aborted, vec![("idem-2".to_string(), 2)]);
+    let store = MiniIdemStore::default();
+    process_payment(&store, "idem-1", 1, true);
+    process_payment(&store, "idem-2", 2, false);
+    assert_eq!(store.completed(), vec![("idem-1".to_string(), 1)]);
+    assert_eq!(store.aborted(), vec![("idem-2".to_string(), 2)]);
 }
 """
 
@@ -371,7 +413,8 @@ fn main() {
                 '    let b02 = r02.replace("S: Send + Sync + \'static", "S");\n'
                 '    assert!(drill_engine::verify_drill_source_invariants("02_send_sync_app_state.rs", &b02).is_err());\n'
                 '    assert!(drill_engine::verify_drill_source_invariants("03_oneshot_idempotency_lease.rs", r03).is_ok());\n'
-                '    let b03 = r03.replace("#[derive(Debug, PartialEq, Eq)]", "#[derive(Debug, Clone, PartialEq, Eq)]");\n'
+                '    let b03 = r03.replace("#[derive(Debug)]", "#[derive(Debug, Clone)]");\n'
+                '    assert_ne!(b03, r03);\n'
                 '    assert!(drill_engine::verify_drill_source_invariants("03_oneshot_idempotency_lease.rs", &b03).is_err());\n'
                 '    assert!(drill_engine::verify_drill_source_invariants("04_hrtb_from_row_lifetime.rs", r04).is_ok());\n'
                 '    let b04 = r04.replace("fn fetch_one<T: for<\'r> FromRow<\'r>>(wire_bytes: &[u8]) -> Option<T>", "fn fetch_one<\'a, T: FromRow<\'a>>(wire_bytes: &[u8]) -> Option<T>");\n'
