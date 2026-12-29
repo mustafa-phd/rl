@@ -4,6 +4,7 @@ mod ffi_audit_hardening;
 mod hardening_regressions;
 mod hygiene;
 mod level11_guards;
+mod mac_verifier_hardening;
 mod symbol_index;
 mod unified_walker;
 mod wave10c_regressions;
@@ -27,5 +28,6 @@ pub fn run_all() {
     wave9d_regressions::run();
     wave10c_regressions::run();
     wave21_audit_hardening::run();
+    mac_verifier_hardening::run();
     hygiene::run();
 }

@@ -54,12 +54,16 @@ const NON_SECRET_TYPE_MODIFIERS: &[&str] = &[
 ];
 
 #[rustfmt::skip]
-const NON_SECRET_TYPE_TAIL_WORDS: &[&str] = &[
-    "error", "scope", "policy", "sizes", "finding", "verified", "guard", "id",
-    "claims", "host", "provenance", "header", "request", "record", "config",
-    "store", "lease", "decision", "scan", "binding", "metadata", "info",
-    "params", "summary", "report", "status", "kind", "mode", "type", "format",
-    "version", "url", "uri",
+const HARD_NON_SECRET_TYPE_TAIL_WORDS: &[&str] = &[
+    "error", "scope", "policy", "sizes", "finding", "verified", "id",
+    "claims", "host", "provenance", "lease", "decision", "scan", "binding",
+    "metadata", "params", "summary", "report", "status", "kind", "mode",
+    "type", "format", "version", "url", "uri",
+];
+
+#[rustfmt::skip]
+const CONTAINER_NON_SECRET_TYPE_TAIL_WORDS: &[&str] = &[
+    "config", "store", "record", "guard", "header", "request", "info",
 ];
 
 #[rustfmt::skip]
@@ -86,6 +90,7 @@ pub fn is_non_secret_type_name(name: &str) -> bool {
     let mut count = 0usize;
     let mut has_non_secret_mod = false;
     let mut has_ed25519_canonical = false;
+    let mut has_strong_secret = false;
     let mut has_secret_key_qual = false;
     for w in IdentWords::new(name) {
         if count == 0 {
@@ -93,18 +98,22 @@ pub fn is_non_secret_type_name(name: &str) -> bool {
         }
         has_non_secret_mod |= eq_any_ascii_ci(w, NON_SECRET_TYPE_MODIFIERS);
         has_ed25519_canonical |= eq_any_ascii_ci(w, NON_SECRET_KEY_QUALIFIERS);
-        has_secret_key_qual |= eq_any_ascii_ci(w, SECRET_KEY_QUALIFIERS)
-            || eq_any_ascii_ci(w, SECRET_TYPE_STRONG_WORDS);
+        let is_strong = eq_any_ascii_ci(w, SECRET_TYPE_STRONG_WORDS);
+        has_strong_secret |= is_strong;
+        has_secret_key_qual |= eq_any_ascii_ci(w, SECRET_KEY_QUALIFIERS) || is_strong;
         last = w;
         count += 1;
     }
     if count == 0 {
         return true;
     }
-    if has_non_secret_mod || eq_any_ascii_ci(last, NON_SECRET_TYPE_TAIL_WORDS) {
+    if has_non_secret_mod || eq_any_ascii_ci(last, HARD_NON_SECRET_TYPE_TAIL_WORDS) {
         return true;
     }
     if first.eq_ignore_ascii_case("verified") || first.eq_ignore_ascii_case("validated") {
+        return true;
+    }
+    if eq_any_ascii_ci(last, CONTAINER_NON_SECRET_TYPE_TAIL_WORDS) && !has_strong_secret {
         return true;
     }
     if has_ed25519_canonical && !has_secret_key_qual {

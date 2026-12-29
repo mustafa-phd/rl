@@ -3,6 +3,7 @@
 use syn::{Block, Expr, FnArg, Member, Stmt};
 
 use super::branches::{analyze_for_loop, analyze_if, analyze_match, expr_is_proven_zero};
+use super::wrapper_guards::{ATOMIC_PREFIXES, PTR_PREFIXES};
 use super::{DropBinding, DropEnv, DropOutcome, VolatileTargetGranularity};
 use crate::ast::ident_matches_with_aliases;
 use crate::shared::strip_raw_ident;
@@ -131,7 +132,10 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
                 let mut init_out = DropOutcome::default();
                 if let Some(init) = &local.init {
                     init_out = analyze_expr(&init.expr, env);
-                    if env.expr_is_self(&init.expr) {
+                    if let Some(field) = env.expr_zeroizing_wrapper_field(&init.expr) {
+                        env.bindings
+                            .bind_pat(&local.pat, DropBinding::ZeroizingWrapper(field));
+                    } else if env.expr_is_self(&init.expr) {
                         env.bindings.bind_pat(&local.pat, DropBinding::SelfAlias);
                         env.bind_destructured_pat(&local.pat);
                     } else if let Some((field, gran)) = env.expr_volatile_target(&init.expr) {
@@ -155,6 +159,7 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
                         let _ = analyze_expr(div, env);
                     }
                 }
+                env.shadows.push_pat(&local.pat);
                 init_out
             }
             Stmt::Expr(expr, _) => analyze_expr(expr, env),
@@ -193,7 +198,10 @@ pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcom
         }
         Expr::If(eif) => analyze_if(eif, env),
         Expr::Match(em) => analyze_match(em, env),
-        _ => DropOutcome::default(),
+        _ => {
+            env.scan_expr_for_leaks(expr);
+            DropOutcome::default()
+        }
     }
 }
 
@@ -313,6 +321,14 @@ fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> D
 }
 
 fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
+    if let Expr::Path(ep) = unwrap_expr(&ec.func)
+        && env.is_drop_suppressing_call(ep)
+    {
+        for arg in &ec.args {
+            env.record_leaked_wrappers(arg);
+        }
+        return DropOutcome::default();
+    }
     let mut out = DropOutcome::default();
     for arg in &ec.args {
         out = out.seq(analyze_expr(arg, env));
@@ -320,7 +336,7 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
     let Expr::Path(ep) = unwrap_expr(&ec.func) else {
         return out;
     };
-    if env.path_matches(&ep.path, "compiler_fence") {
+    if env.path_matches_canonical(ep, ATOMIC_PREFIXES, "compiler_fence") {
         out.promote_pending();
         out.has_fence = true;
         return out;
@@ -353,7 +369,7 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
             return out;
         }
     }
-    if env.path_matches(&ep.path, "write_volatile")
+    if env.path_matches_canonical(ep, PTR_PREFIXES, "write_volatile")
         && ec.args.len() == 2
         && expr_is_proven_zero(&ec.args[1])
         && let Some((field, gran)) = env.expr_volatile_target(&ec.args[0])
@@ -361,21 +377,7 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
     {
         out.mark_pending_volatile(field);
     }
-    if ec.args.len() == 1
-        && ep.path.segments.len() >= 2
-        && ep.path.segments.last().is_some_and(|s| s.ident == "new")
-        && ep.path.segments.iter().rev().nth(1).is_some_and(|s| {
-            matches!(
-                strip_raw_ident(&s.ident).as_str(),
-                "SecretString" | "SecretBuffer" | "Secret" | "Zeroizing"
-            )
-        })
-        && let Expr::Call(take_call) = unwrap_expr(&ec.args[0])
-        && take_call.args.len() == 1
-        && let Expr::Path(take_path) = unwrap_expr(&take_call.func)
-        && env.path_matches(&take_path.path, "take")
-        && let Some(field) = env.expr_secret_field(&take_call.args[0])
-    {
+    if let Some(field) = env.zeroizing_take_move_only_field(ec) {
         out.mark_scrubbed(field);
     }
     out

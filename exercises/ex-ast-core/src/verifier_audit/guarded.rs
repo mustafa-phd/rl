@@ -15,21 +15,31 @@ use crate::ast::{FilteredAstView, attrs_may_have_derive_with_aliases, ident_matc
 pub(super) struct RawSecretKind {
     pub(super) has_owned: bool,
     pub(super) has_borrowed: bool,
+    pub(super) has_move_only_owned: bool,
+    pub(super) has_copy_owned: bool,
 }
 
 impl RawSecretKind {
     pub(super) const fn is_guarded(self) -> bool {
         self.has_owned || self.has_borrowed
     }
-    pub(super) const fn record(&mut self, under_ref: bool) {
+    pub(super) const fn record(&mut self, under_ref: bool, move_only_heap: bool) {
         self.has_borrowed |= under_ref;
-        self.has_owned |= !under_ref;
+        if !under_ref {
+            self.has_owned = true;
+            if move_only_heap {
+                self.has_move_only_owned = true;
+            } else {
+                self.has_copy_owned = true;
+            }
+        }
     }
 }
 
 pub(super) const FIELD_SECRET: u8 = 1 << 0;
 pub(super) const FIELD_UNWRAPPED_OWNED: u8 = 1 << 1;
 pub(super) const FIELD_OPTION: u8 = 1 << 2;
+pub(super) const FIELD_MOVE_ONLY_HEAP: u8 = 1 << 3;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct GuardedStructInfo {
