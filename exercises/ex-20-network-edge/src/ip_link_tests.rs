@@ -65,6 +65,68 @@ fn ipv4_cidr_contains_handles_zero_and_host_prefixes() {
         p32,
         Ipv4Addr::new(198, 51, 100, 10)
     ));
+
+    // Non-byte CIDR boundaries (/10, /20, /25) reject naive octet-slice comparisons
+    let p10 = PrefixLenV4::new(10).expect("/10 valid");
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(100, 64, 0, 0),
+        p10,
+        Ipv4Addr::new(100, 127, 255, 255)
+    ));
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(100, 99, 1, 2),
+        p10,
+        Ipv4Addr::new(100, 64, 0, 1)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(100, 64, 0, 0),
+        p10,
+        Ipv4Addr::new(100, 63, 255, 255)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(100, 64, 0, 0),
+        p10,
+        Ipv4Addr::new(100, 128, 0, 0)
+    ));
+
+    let p20 = PrefixLenV4::new(20).expect("/20 valid");
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(198, 18, 16, 0),
+        p20,
+        Ipv4Addr::new(198, 18, 31, 255)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(198, 18, 16, 0),
+        p20,
+        Ipv4Addr::new(198, 18, 15, 255)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(198, 18, 16, 0),
+        p20,
+        Ipv4Addr::new(198, 18, 32, 0)
+    ));
+
+    let p25 = PrefixLenV4::new(25).expect("/25 valid");
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 128),
+        p25,
+        Ipv4Addr::new(192, 0, 2, 255)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 128),
+        p25,
+        Ipv4Addr::new(192, 0, 2, 127)
+    ));
+    assert!(ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 0),
+        p25,
+        Ipv4Addr::new(192, 0, 2, 127)
+    ));
+    assert!(!ipv4_prefix_contains(
+        Ipv4Addr::new(192, 0, 2, 0),
+        p25,
+        Ipv4Addr::new(192, 0, 2, 128)
+    ));
 }
 
 #[test]

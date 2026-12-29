@@ -215,13 +215,20 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "lib.rs"
             ex20_file.parent.mkdir(parents=True, exist_ok=True)
             ex20_file.write_text(
-                "pub fn validate_http1_framing() {}\n"
-                "pub fn sanitize_forwarded_for() {}\n"
-                "pub fn check_tls13_downgrade_sentinel() {}\n"
-                "pub fn lookup_wireguard_peer() {}\n"
-                "pub fn evaluate_stateful_egress() {}\n"
-                "pub fn score_waf_anomaly() {}\n"
-                "pub fn allow_gateway_egress() {}\n",
+                "pub fn is_rfc6598_cgnat() {} pub fn ipv4_prefix_contains() {}\n"
+                "pub fn parse_icmp_frag_needed_mtu() {} pub fn parse_icmpv6_packet_too_big_mtu() {}\n"
+                "pub fn allocate_cgnat_port() {} pub fn select_bgp_best_route() {}\n"
+                "pub fn decode_dns_name_bounded() {} pub fn evaluate_cdn_cache_action() {}\n"
+                "pub fn parse_quic_varint() {} pub fn check_udp_amplification() {}\n"
+                "pub fn admit_quic_zero_rtt() {} pub fn validate_http1_framing() {}\n"
+                "pub fn sanitize_forwarded_for() {} pub fn select_p2c_backend() {}\n"
+                "pub fn check_tls13_downgrade_sentinel() {} pub fn lookup_wireguard_peer() {}\n"
+                "pub fn compute_tunnel_inner_mtu() {} pub fn evaluate_stateful_egress() {}\n"
+                "pub fn score_waf_anomaly() {} pub fn allow_gateway_egress() {}\n"
+                "pub fn validate_xmlrpc_no_xxe() {} pub fn decode_proto_varint() {}\n"
+                "pub fn mqtt_topic_matches() {} pub fn decide_queue_disposition() {}\n"
+                "pub fn build_saga_compensation_plan() {} pub fn check_s3_presigned_scope() {}\n"
+                "pub fn evaluate_edge_ingress() {}\n",
                 encoding="utf-8",
             )
 

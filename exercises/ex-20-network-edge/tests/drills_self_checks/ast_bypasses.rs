@@ -265,6 +265,7 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
         let wrapper_decl = format!("pub struct {wrapper_ty}<S: {stage_trait}>");
         let wrapper_derive_copy = format!("#[derive(Copy, Clone)]\n    {wrapper_decl}");
         let wrapper_derive_clone = format!("#[derive(Clone)]\n    {wrapper_decl}");
+        let wrapper_derive_default = format!("#[derive(Default)]\n    {wrapper_decl}");
         let pub_crate_witness = format!("pub struct {witness_ty}(pub(crate) ());");
 
         BypassMutator::new(file, base)
@@ -300,6 +301,11 @@ pub(super) fn mutator_bypass_cases() -> Vec<BypassCase> {
                 "derive(Clone) on wrapper",
                 &wrapper_decl,
                 &wrapper_derive_clone,
+            )
+            .replace(
+                "derive(Default) on wrapper",
+                &wrapper_decl,
+                &wrapper_derive_default,
             )
             .replace("missing terminal call in entry fn", terminal_call, "")
             .extend_into(&mut cases);

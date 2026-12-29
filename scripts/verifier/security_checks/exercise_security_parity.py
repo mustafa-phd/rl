@@ -235,23 +235,25 @@ def verify_exercise_security_parity(
                     )
 
     _ex20_vectors = (
-        "validate_http1_framing", "sanitize_forwarded_for",
-        "check_tls13_downgrade_sentinel", "lookup_wireguard_peer",
-        "evaluate_stateful_egress", "score_waf_anomaly", "allow_gateway_egress",
+        "is_rfc6598_cgnat", "ipv4_prefix_contains", "parse_icmp_frag_needed_mtu", "parse_icmpv6_packet_too_big_mtu", "allocate_cgnat_port",
+        "select_bgp_best_route", "decode_dns_name_bounded", "evaluate_cdn_cache_action", "parse_quic_varint", "check_udp_amplification",
+        "admit_quic_zero_rtt", "validate_http1_framing", "sanitize_forwarded_for", "select_p2c_backend", "check_tls13_downgrade_sentinel",
+        "lookup_wireguard_peer", "compute_tunnel_inner_mtu", "evaluate_stateful_egress", "score_waf_anomaly", "allow_gateway_egress",
+        "validate_xmlrpc_no_xxe", "decode_proto_varint", "mqtt_topic_matches", "decide_queue_disposition", "build_saga_compensation_plan",
+        "check_s3_presigned_scope", "evaluate_edge_ingress",
     )
-    for crate_name, label, vectors in (
-        ("ex-11-hardening", "Level 11 hardening", EX11_HARDENING_PARITY_VECTORS),
-        ("ex-20-network-edge", "Level 20 network-edge", _ex20_vectors),
+    for crate_name, label, vectors, lex_only in (
+        ("ex-11-hardening", "Level 11 hardening", EX11_HARDENING_PARITY_VECTORS, False),
+        ("ex-20-network-edge", "Level 20 network-edge", _ex20_vectors, True),
     ):
         if scoped_crates is not None and crate_name not in scoped_crates:
             continue
         ex_src = repo_root / "exercises" / crate_name / "src"
         ex_rel = (_s.rel_posix(ex_src) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(ex_src, repo_root))
-        ex_text = _read_rs_tree_text(ex_src)
+        lexed = _lex_rs_tree_parts(ex_src) if lex_only else None
+        ex_text = (lexed[0] if lexed is not None else None) if lex_only else _read_rs_tree_text(ex_src)
         if ex_text is None:
-            errors.append(
-                f"{ex_rel}: security-parity lint: required exercise source directory is missing or contains no `.rs` files"
-            )
+            errors.append(f"{ex_rel}: security-parity lint: required exercise source directory is missing or contains no `.rs` files")
             continue
         missing = [vec for vec in vectors if vec not in ex_text]
         if missing:
