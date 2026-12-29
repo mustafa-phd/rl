@@ -76,13 +76,22 @@ def _verify_level10_01_guardrails(
         )
 
 
+_L10_02_MMIO_COPY_RES = (
+    re.compile(r"\bstruct\s+(MmioReg|HwCell)\s*<[^>]*\bT\s*:\s*(?:[^,>]*\+\s*)?Copy\b"),
+    re.compile(r"\bstruct\s+(MmioReg|HwCell)\b[^{;]*\bwhere\b[^{;]*\bT\s*:\s*(?:[^,{;]*\+\s*)?Copy\b"),
+    re.compile(r"\bimpl\s*<[^>]*\bT\s*:\s*(?:[^,>]*\+\s*)?Copy\b[^>]*>\s*(?:[A-Za-z_]\w*\s+for\s+)?(MmioReg|HwCell)\b"),
+    re.compile(r"\bimpl\s*<[^>]*>\s*(?:[A-Za-z_]\w*\s+for\s+)?(MmioReg|HwCell)\b[^{]*\bwhere\b[^{]*\bT\s*:\s*(?:[^,{]*\+\s*)?Copy\b"),
+)
+_L10_02_HWCELL_STRUCT_RE = re.compile(r"\bstruct\s+HwCell\b")
+_L10_02_HWCELL_REPR_RE = re.compile(
+    r"#\[\s*repr\s*\(\s*transparent\s*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+HwCell\b"
+)
+
+
 def _verify_level10_02_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str]
 ) -> None:
-    """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, Section 7 structure, and 1-based appendix numbering."""
+    """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, `MmioReg`/`HwCell` `MmioWord` bounds, Section 7 structure, and 1-based appendix numbering."""
     has_h2 = bool(re.search(r"^##\s+", text, re.M))
     found_hwreg_update = False
     for block in extract_fenced_blocks(file_path, text):
@@ -92,10 +101,7 @@ def _verify_level10_02_guardrails(
         if "struct HwReg" in code and "fn update" in code:
             found_hwreg_update = True
             if ".into_inner()" in code:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
-                    "`HwReg` snippet uses `.into_inner()` instead of `ctrl.load()`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: `HwReg` snippet uses `.into_inner()` instead of `ctrl.load()`")
             for req_tok, desc in (
                 ("fn load(", "`fn load(&self)` helper"),
                 ("fn store(", "`fn store(&mut self, ...)` helper"),
@@ -103,15 +109,19 @@ def _verify_level10_02_guardrails(
                 ("self.store(", "`self.store(...)` inside `update`"),
             ):
                 if req_tok not in code:
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
-                        f"`HwReg` `update` snippet is missing {desc}"
-                    )
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: `HwReg` `update` snippet is missing {desc}")
+        if "compile_fail" not in block.info_tokens:
+            code_clean = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+            seen_copy: set[str] = set()
+            for pat in _L10_02_MMIO_COPY_RES:
+                for m_copy in pat.finditer(code_clean):
+                    if (name := m_copy.group(1)) not in seen_copy:
+                        seen_copy.add(name)
+                        errors.append(f"{rel_posix}:{block.line_no}: level10-mmio-bound lint: `{name}` must bind `T: MmioWord` instead of `T: Copy`")
+            if _L10_02_HWCELL_STRUCT_RE.search(code_clean) and not _L10_02_HWCELL_REPR_RE.search(code_clean):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-mmio-bound lint: `HwCell` definition must carry `#[repr(transparent)]`")
     if has_h2 and not found_hwreg_update:
-        errors.append(
-            f"{rel_posix}:1: level10-hwreg-parity lint: Lesson 10.2 is missing required "
-            "`struct HwReg` with `fn update` snippet"
-        )
+        errors.append(f"{rel_posix}:1: level10-hwreg-parity lint: Lesson 10.2 is missing required `struct HwReg` with `fn update` snippet")
 
     prose_lines = list(strip_fenced_blocks_for_links(text))
     sec7_start = next(
@@ -208,76 +218,31 @@ def _verify_level10_02b_guardrails(
                 ),
                 sec3_end,
             )
-            sec3b_blocks = [
-                b
-                for b in extract_fenced_blocks(file_path, text)
-                if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end
-            ]
+            sec3b_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end]
             if not sec3b_blocks:
-                errors.append(
-                    f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: "
-                    "Section 3.ب has no Rust mock block for `PressureGauge`"
-                )
+                errors.append(f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: Section 3.ب has no Rust mock block for `PressureGauge`")
             else:
                 sec3b_combined = "\n".join(strip_line_comments(b.body) for b in sec3b_blocks)
-                for req_tok in (
-                    "PressureGauge",
-                    "GaugeError",
-                    "sample_and_flag",
-                    "MockSpi",
-                    "MockValve",
-                    "fn transfer(",
-                ):
+                for req_tok in ("PressureGauge", "GaugeError", "sample_and_flag", "MockSpi", "MockValve", "fn transfer("):
                     if req_tok not in sec3b_combined:
-                        errors.append(
-                            f"{rel_posix}:{sec3b_blocks[0].line_no}: level10-hal-mock-parity lint: "
-                            f"Section 3.ب mock block is missing `{req_tok}` continuity with Section 3.أ"
-                        )
+                        errors.append(f"{rel_posix}:{sec3b_blocks[0].line_no}: level10-hal-mock-parity lint: Section 3.ب mock block is missing `{req_tok}` continuity with Section 3.أ")
             for block in sec3b_blocks:
                 blk_code = strip_line_comments(block.body)
                 if "fn probe(" in blk_code:
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
-                        "Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`"
-                    )
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`")
                 if re.search(r"\bfn\s+sample_and_flag\s*\([^)]*PressureGauge\s*<\s*Mock", blk_code):
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
-                        "Section 3.ب must keep `sample_and_flag` as a generic method on `impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P>`, not a concrete-type free function"
-                    )
-        sec3c_start = next(
-            (
-                ln
-                for ln, raw in prose_lines
-                if sec3_start < ln < sec3_end and raw.strip().startswith("### ج)")
-            ),
-            None,
-        )
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: Section 3.ب must keep `sample_and_flag` as a generic method on `impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P>`, not a concrete-type free function")
+        sec3c_start = next((ln for ln, raw in prose_lines if sec3_start < ln < sec3_end and raw.strip().startswith("### ج)")), None)
         if sec3c_start is None:
-            errors.append(
-                f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: "
-                "missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`"
-            )
+            errors.append(f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`")
         else:
-            sec3c_end = next(
-                (ln for ln, raw in prose_lines if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")),
-                sec3_end,
-            )
-            sec3c_blocks = [
-                b
-                for b in extract_fenced_blocks(file_path, text)
-                if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end
-            ]
+            sec3c_end = next((ln for ln, raw in prose_lines if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")), sec3_end)
+            sec3c_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end]
             if not sec3c_blocks or not any(
-                (masked := lex_rust2024_via_audit(b.body).masked_code)
-                and "GaugeError::Spi" in masked
-                and "GaugeError::Pin" in masked
+                (masked := lex_rust2024_via_audit(b.body).masked_code) and "GaugeError::Spi" in masked and "GaugeError::Pin" in masked
                 for b in sec3c_blocks
             ):
-                errors.append(
-                    f"{rel_posix}:{sec3c_start}: level10-hal-mock-parity lint: "
-                    "Section 3.ج must test both `GaugeError::Spi` and `GaugeError::Pin` fault paths"
-                )
+                errors.append(f"{rel_posix}:{sec3c_start}: level10-hal-mock-parity lint: Section 3.ج must test both `GaugeError::Spi` and `GaugeError::Pin` fault paths")
 
     has_sec5 = any(re.match(r"^##\s+5\.\s+", raw.strip()) for _, raw in prose_lines)
     found_spi_tx_anchor = False
