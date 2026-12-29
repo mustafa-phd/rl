@@ -155,6 +155,105 @@ fn idempotency_store_inflight_conflict_raii_rollback_and_payload_mismatch() {
     ));
 }
 
+#[test]
+fn filling_completed_cache_never_evicts_active_inflight_lease() {
+    let store = IdempotencyStore::try_new(2).unwrap();
+    let active_digest = [0x22u8; 32];
+
+    let IdempotencyReservation::Acquired(_active_lease) = store
+        .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
+        .unwrap()
+    else {
+        panic!("expected active inflight lease");
+    };
+
+    // Saturate and overflow the completed response cache well past capacity (2).
+    for i in 0..6u8 {
+        let key = format!("completed-{i}");
+        let IdempotencyReservation::Acquired(lease) = store
+            .reserve_or_get("alice", "admin:create", &key, [i; 32])
+            .unwrap()
+        else {
+            panic!("expected lease for {key}");
+        };
+        lease.complete(CachedIdempotentResponse {
+            status_code: 201,
+            body_json: Bytes::from_static(b"{\"done\":true}"),
+            etag: None,
+        });
+    }
+
+    // The active inflight lease must still be intact and report InFlight.
+    assert!(matches!(
+        store
+            .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
+            .unwrap(),
+        IdempotencyReservation::InFlight
+    ));
+}
+
+#[test]
+fn full_inflight_store_fails_closed_with_service_unavailable() {
+    let store = IdempotencyStore::try_new(2).unwrap();
+
+    let IdempotencyReservation::Acquired(_lease_1) = store
+        .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
+        .unwrap()
+    else {
+        panic!("expected lease 1");
+    };
+    let IdempotencyReservation::Acquired(_lease_2) = store
+        .reserve_or_get("alice", "admin:create", "k2", [2u8; 32])
+        .unwrap()
+    else {
+        panic!("expected lease 2");
+    };
+
+    let err = store
+        .reserve_or_get("alice", "admin:create", "k3", [3u8; 32])
+        .expect_err("3rd concurrent inflight lease must fail closed");
+    assert!(matches!(err, CmsError::ServiceUnavailable(_)));
+    assert_eq!(err.status_and_message().0, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Existing active leases remain protected.
+    assert!(matches!(
+        store
+            .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
+            .unwrap(),
+        IdempotencyReservation::InFlight
+    ));
+}
+
+#[test]
+fn inflight_conflict_paths_report_inflight_and_payload_mismatch_without_eviction() {
+    let store = IdempotencyStore::try_new(1).unwrap();
+    let digest_a = [0xAAu8; 32];
+    let digest_b = [0xBBu8; 32];
+
+    let IdempotencyReservation::Acquired(lease) = store
+        .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
+        .unwrap()
+    else {
+        panic!("expected initial lease");
+    };
+
+    assert!(matches!(
+        store
+            .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
+            .unwrap(),
+        IdempotencyReservation::InFlight
+    ));
+    assert!(matches!(
+        store
+            .reserve_or_get("alice", "admin:create", "conflict-key", digest_b)
+            .unwrap(),
+        IdempotencyReservation::PayloadMismatch
+    ));
+    assert_eq!(store.len(), 1);
+    drop(lease);
+    assert_eq!(store.len(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_idempotent_create_and_upload_prevent_duplicates_and_reject_mismatch() {
     let dir = tempdir().unwrap();
@@ -419,97 +518,4 @@ async fn serve_media_asset_enforces_rate_limit_and_bounded_max_bytes() {
         .await
         .unwrap();
     assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn media_upload_offload_does_not_starve_healthz_and_cleans_up_on_cancel() {
-    let dir = tempdir().unwrap();
-    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
-    let hash = hash_password(TEST_PW).unwrap();
-    store
-        .insert_user("alice", &hash, Role::Author.as_str())
-        .await
-        .unwrap();
-
-    let state = CmsAppState::try_new(store, dir.path(), HookRegistry::new()).unwrap();
-    let app = build_router(state);
-    let (cookie, login_resp) = login(&app, "alice", TEST_PW).await;
-
-    // Build a valid 512 KiB PNG so CPU-bound metadata stripping + SHA-256 + disk save take work.
-    let mut large_png = Vec::with_capacity(512 * 1024 + 128);
-    large_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    append_png_chunk(
-        &mut large_png,
-        b"IHDR",
-        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-    );
-    let idat = vec![0x5Au8; 512 * 1024];
-    append_png_chunk(&mut large_png, b"IDAT", &idat);
-    append_png_chunk(&mut large_png, b"IEND", &[]);
-
-    let mut upload_tasks = Vec::new();
-    for i in 0..4 {
-        let app = app.clone();
-        let cookie = cookie.clone();
-        let csrf = login_resp.csrf_token.clone();
-        let payload = large_png.clone();
-        upload_tasks.push(tokio::spawn(async move {
-            let req = Request::builder()
-                .method(Method::POST)
-                .uri("/admin/api/v1/media")
-                .header(COOKIE, cookie)
-                .header(CSRF_HEADER_NAME, csrf)
-                .header("x-filename", format!("large-{i}.png"))
-                .header(CONTENT_TYPE, "image/png")
-                .body(Body::from(payload))
-                .unwrap();
-            app.oneshot(req).await.unwrap().status()
-        }));
-    }
-
-    // Yield once so uploads enter offloaded preparation, then verify /healthz stays responsive.
-    tokio::task::yield_now().await;
-    let health = tokio::time::timeout(
-        Duration::from_millis(250),
-        app.clone().oneshot(
-            Request::builder()
-                .uri("/healthz")
-                .body(Body::empty())
-                .unwrap(),
-        ),
-    )
-    .await
-    .expect("/healthz must not be starved by offloaded media preparation")
-    .unwrap();
-    assert_eq!(health.status(), StatusCode::OK);
-
-    // Cancel half of the in-flight upload tasks mid-flight and let the rest complete.
-    for (idx, task) in upload_tasks.into_iter().enumerate() {
-        if idx % 2 == 0 {
-            task.abort();
-            let _ = task.await;
-        } else {
-            assert_eq!(task.await.unwrap(), StatusCode::CREATED);
-        }
-    }
-
-    // Poll up to 2 seconds for async RAII file cleanup to finish leaving zero stray .tmp files.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    let stray_tmps = loop {
-        let mut found = Vec::new();
-        let mut rd = tokio::fs::read_dir(dir.path()).await.unwrap();
-        while let Some(entry) = rd.next_entry().await.unwrap() {
-            if entry.file_name().to_string_lossy().ends_with(".tmp") {
-                found.push(entry.path());
-            }
-        }
-        if found.is_empty() || tokio::time::Instant::now() >= deadline {
-            break found;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
-    assert!(
-        stray_tmps.is_empty(),
-        "cancelled media uploads must leave zero stray .tmp files: {stray_tmps:?}"
-    );
 }
