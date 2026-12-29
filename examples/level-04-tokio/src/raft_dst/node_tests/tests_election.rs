@@ -78,6 +78,8 @@ fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
         node.is_read_fence_confirmed(round_t3),
         "term-3 leader must confirm read once a term-3 quorum acknowledges the new round"
     );
+
+    assert_single_node_read_fence_still_requires_commit_in_current_term();
 }
 
 #[test]
@@ -88,11 +90,11 @@ fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_ind
     node.current_term = 1;
     node.become_leader(&clock, &mut net, &mut trace);
     assert_eq!(
-        node.append_client_command("cmd-1".to_string(), &clock, &mut net),
+        node.append_client_command("cmd-1".to_string(), &clock, &mut net, &mut trace),
         Some(2)
     );
     assert_eq!(
-        node.append_client_command("cmd-2".to_string(), &clock, &mut net),
+        node.append_client_command("cmd-2".to_string(), &clock, &mut net, &mut trace),
         Some(3)
     );
 
@@ -269,6 +271,8 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
     );
     assert_eq!(node.role(), Role::Candidate);
     assert_eq!(node.current_term, 3);
+
+    assert_single_node_start_pre_vote_elects_leader_and_commits_noop_immediately();
 }
 
 #[test]
@@ -297,7 +301,7 @@ fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
 
     // أضف أمرًا وتحقّق أن جميع الأقران عند نفس next_index يشاركون شريحة Arc<[LogEntry]> نفسها
     assert_eq!(
-        leader.append_client_command("shared-cmd", &clock, &mut net),
+        leader.append_client_command("shared-cmd", &clock, &mut net, &mut trace),
         Some(2)
     );
     let sent = drain_ready(&mut net, 1);
@@ -345,4 +349,164 @@ fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
     assert_eq!(snapshots.len(), 2);
     assert!(Arc::ptr_eq(&snapshots[0], &leader.snapshot_data));
     assert!(Arc::ptr_eq(&snapshots[1], &leader.snapshot_data));
+
+    assert_single_node_start_election_commits_noop_commands_and_read_fences_immediately();
+}
+
+fn assert_single_node_start_pre_vote_elects_leader_and_commits_noop_immediately() {
+    let (mut clock, mut rng, mut net, mut trace) = test_sim_env(701);
+
+    let mut node = RaftNode::try_new(nid(0), 1, &clock, &mut rng).expect("valid 1-node RaftNode");
+    assert_eq!(node.quorum(), 1);
+    assert_eq!(node.role(), Role::Follower);
+
+    let deadline = node.election_deadline();
+    clock.advance(deadline);
+    net.set_now(clock.now());
+    node.on_tick(&clock, &mut rng, &mut net, &mut trace);
+
+    assert_eq!(node.role(), Role::Leader);
+    assert_eq!(node.current_term(), 1);
+    assert_eq!(node.voted_for(), Some(nid(0)));
+    assert_eq!(node.last_log_index(), 1);
+    assert_eq!(node.commit_index(), 1);
+    assert_eq!(node.last_applied(), 1);
+    assert!(node.has_committed_in_current_term());
+    assert!(node.applied()[0].is_noop());
+    assert!(node.applied_commands().is_empty());
+
+    clock.advance(1);
+    net.set_now(clock.now());
+    assert!(
+        drain_ready(&mut net, clock.now()).is_empty(),
+        "single-node cluster must not emit peer RPCs"
+    );
+
+    assert_eq!(
+        trace,
+        vec![
+            TraceEvent::PreVoteStarted {
+                tick: deadline,
+                node: nid(0),
+                next_term: 1,
+            },
+            TraceEvent::ElectionStarted {
+                tick: deadline,
+                node: nid(0),
+                term: 1,
+            },
+            TraceEvent::LeaderElected {
+                tick: deadline,
+                node: nid(0),
+                term: 1,
+            },
+            TraceEvent::Committed {
+                tick: deadline,
+                node: nid(0),
+                index: 1,
+                term: 1,
+            },
+        ]
+    );
+}
+
+fn assert_single_node_start_election_commits_noop_commands_and_read_fences_immediately() {
+    let (mut clock, mut rng, mut net, mut trace) = test_sim_env(702);
+
+    let mut node = RaftNode::try_new(nid(0), 1, &clock, &mut rng).expect("valid 1-node RaftNode");
+    assert_eq!(
+        node.append_client_command("rejected-while-follower", &clock, &mut net, &mut trace),
+        None
+    );
+    assert_eq!(node.begin_read_fence(&clock, &mut net), None);
+
+    clock.advance(5);
+    node.start_election(&clock, &mut rng, &mut net, &mut trace);
+    assert_eq!(node.role(), Role::Leader);
+    assert_eq!(node.current_term(), 1);
+    assert_eq!(node.commit_index(), 1);
+    assert_eq!(node.last_applied(), 1);
+    assert!(node.has_committed_in_current_term());
+
+    clock.advance(1);
+    assert_eq!(
+        node.append_client_command("set k=1", &clock, &mut net, &mut trace),
+        Some(2)
+    );
+    assert_eq!(node.commit_index(), 2);
+    assert_eq!(node.last_applied(), 2);
+    assert_eq!(node.applied_commands(), vec!["set k=1"]);
+
+    clock.advance(1);
+    assert_eq!(
+        node.append_client_command("set k=2", &clock, &mut net, &mut trace),
+        Some(3)
+    );
+    assert_eq!(node.commit_index(), 3);
+    assert_eq!(node.last_applied(), 3);
+    assert_eq!(node.applied_commands(), vec!["set k=1", "set k=2"]);
+
+    let round1 = node
+        .begin_read_fence(&clock, &mut net)
+        .expect("single-node leader starts read fence");
+    assert_eq!(round1, 1);
+    assert!(node.is_read_fence_confirmed(round1));
+    assert_eq!(node.read_index(), 3);
+    assert_eq!(node.read_confirmed_term(), 1);
+
+    let round2 = node
+        .begin_read_fence(&clock, &mut net)
+        .expect("single-node leader starts second read fence");
+    assert_eq!(round2, 2);
+    assert!(node.is_read_fence_confirmed(round2));
+
+    assert_eq!(
+        trace,
+        vec![
+            TraceEvent::ElectionStarted {
+                tick: 5,
+                node: nid(0),
+                term: 1,
+            },
+            TraceEvent::LeaderElected {
+                tick: 5,
+                node: nid(0),
+                term: 1,
+            },
+            TraceEvent::Committed {
+                tick: 5,
+                node: nid(0),
+                index: 1,
+                term: 1,
+            },
+            TraceEvent::Committed {
+                tick: 6,
+                node: nid(0),
+                index: 2,
+                term: 1,
+            },
+            TraceEvent::Committed {
+                tick: 7,
+                node: nid(0),
+                index: 3,
+                term: 1,
+            },
+        ]
+    );
+}
+
+fn assert_single_node_read_fence_still_requires_commit_in_current_term() {
+    let (clock, mut rng, mut net, _trace) = test_sim_env(703);
+
+    let mut node = RaftNode::try_new(nid(0), 1, &clock, &mut rng).expect("valid 1-node RaftNode");
+    node.force_leader_for_test(2);
+    assert!(!node.has_committed_in_current_term());
+
+    let round = node
+        .begin_read_fence(&clock, &mut net)
+        .expect("leader starts read fence");
+    assert!(
+        !node.is_read_fence_confirmed(round),
+        "single-node leader must not confirm ReadIndex before committing in current term"
+    );
 }

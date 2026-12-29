@@ -48,6 +48,7 @@ impl RaftNode {
     ) {
         let mut pre_votes_received = NodeSet::new();
         pre_votes_received.insert(self.id.get());
+        let reached_quorum = pre_votes_received.len() >= self.quorum();
         self.role_state = RoleState::PreCandidate { pre_votes_received };
         self.reset_election_deadline(clock, rng);
 
@@ -57,6 +58,11 @@ impl RaftNode {
             node: self.id,
             next_term,
         });
+
+        if reached_quorum {
+            self.start_election(clock, rng, net, trace);
+            return;
+        }
 
         let req = PreVoteRequest {
             next_term,
@@ -80,6 +86,7 @@ impl RaftNode {
         self.voted_for = Some(self.id);
         let mut votes_received = NodeSet::new();
         votes_received.insert(self.id.get());
+        let reached_quorum = votes_received.len() >= self.quorum();
         self.role_state = RoleState::Candidate { votes_received };
         self.reset_election_deadline(clock, rng);
 
@@ -88,6 +95,11 @@ impl RaftNode {
             node: self.id,
             term: self.current_term,
         });
+
+        if reached_quorum {
+            self.become_leader(clock, net, trace);
+            return;
+        }
 
         let req = RequestVote {
             term: self.current_term,
@@ -122,6 +134,7 @@ impl RaftNode {
             term: self.current_term,
         });
 
+        self.advance_leader_commit(clock, trace);
         self.broadcast_append_entries(clock, net);
     }
 
@@ -130,6 +143,7 @@ impl RaftNode {
         command: impl Into<Arc<str>>,
         clock: &impl TickClock,
         net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
     ) -> Option<usize> {
         if !matches!(self.role_state, RoleState::Leader(_)) {
             return None;
@@ -137,6 +151,7 @@ impl RaftNode {
         self.log
             .push_back(LogEntry::command(self.current_term, command));
         let idx = self.last_log_index();
+        self.advance_leader_commit(clock, trace);
         self.broadcast_append_entries(clock, net);
         Some(idx)
     }
@@ -148,14 +163,23 @@ impl RaftNode {
         clock: &impl TickClock,
         net: &mut impl Network,
     ) -> Option<u64> {
+        let quorum = self.quorum();
+        let committed_in_term = self.has_committed_in_current_term();
+        let commit_index = self.commit_index;
+        let current_term = self.current_term;
         let round = {
             let RoleState::Leader(ref mut leader) = self.role_state else {
                 return None;
             };
             leader.read_round += 1;
-            leader.read_index = self.commit_index;
+            leader.read_index = commit_index;
             leader.read_acks = NodeSet::new();
             leader.read_acks.insert(self.id.get());
+            if leader.read_acks.len() >= quorum && committed_in_term {
+                leader.read_index = leader.read_index.max(commit_index);
+                leader.read_confirmed_term = current_term;
+                leader.read_confirmed_round = leader.read_confirmed_round.max(leader.read_round);
+            }
             leader.read_round
         };
         self.broadcast_append_entries(clock, net);
