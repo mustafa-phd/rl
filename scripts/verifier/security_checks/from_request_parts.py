@@ -52,6 +52,7 @@ _PANIC_CHAIN_CALL_RE = re.compile(r"^\s*\.\s*(expect|unwrap)\s*\(")
 _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
     "level-10-nostd",
     "level-11-security",
+    "level-20-network-edge",
     "stack-buf-primitives",
 )
 

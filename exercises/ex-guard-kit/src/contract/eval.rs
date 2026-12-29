@@ -88,7 +88,8 @@ fn eval_contract_rule(
         | ContractRule::RequireFnCalls { .. }
         | ContractRule::RequireFnMacroCalls { .. }
         | ContractRule::ForbidCallInFn { .. }
-        | ContractRule::RequireParamOwnedType { .. } => eval_fn_rule(rule, label, parsed),
+        | ContractRule::RequireParamOwnedType { .. }
+        | ContractRule::RequireOwnedSelfReceiver { .. } => eval_fn_rule(rule, label, parsed),
         #[cfg(all(feature = "safety", feature = "taint"))]
         ContractRule::RequireUnsafeBlockInFn { .. }
         | ContractRule::RequireCallInUnsafeBlock { .. } => eval_fn_rule(rule, label, parsed),
@@ -105,7 +106,12 @@ fn eval_contract_rule(
         | ContractRule::RequirePkceCtFn { .. }
         | ContractRule::RequirePaeOverflowGuard { .. }
         | ContractRule::RequireGatewayCtFlows { .. }
-        | ContractRule::RequirePositionalSecretCtAccum { .. } => {
+        | ContractRule::RequirePositionalSecretCtAccum { .. }
+        | ContractRule::RequireTaintedCallGate { .. }
+        | ContractRule::RequireMethodCallsGuarded { .. }
+        | ContractRule::RequireBranchlessMaskFn { .. }
+        | ContractRule::RequireSpectreMaskedLookup { .. }
+        | ContractRule::RequireTaintedCtCheck(_) => {
             rules::eval_security_and_custom_rule(rule, label, raw_src, parsed)
         }
         ContractRule::Custom(_) => {
@@ -512,6 +518,21 @@ fn eval_fn_body_rule(
             if !body.param_is_owned_type(type_name) || body.has_reference_param_to(type_name) {
                 return Err(format!(
                     "انتهاك دلالات النقل في `{label}`: يجب أن تستهلك `{fn_name}` المعامل `{type_name}` بالقيمة لا بالمرجع (`&{type_name}` أو `&mut {type_name}`)."
+                ));
+            }
+        }
+        ContractRule::RequireOwnedSelfReceiver { fn_name } => {
+            let body = parsed.unique_fn_body(label, fn_name)?;
+            let owned_self = body.sig().is_some_and(|sig| {
+                matches!(
+                    sig.inputs.first(),
+                    Some(syn::FnArg::Receiver(recv))
+                        if recv.reference.is_none() && recv.colon_token.is_none()
+                )
+            });
+            if !owned_self {
+                return Err(format!(
+                    "انتهاك الاستهلاك الخطّي في `{label}`: يجب أن يأخذ الأسلوب `{fn_name}` المستقبل `self` بالملكية لا بالمرجع (`&self` أو `&mut self`)."
                 ));
             }
         }

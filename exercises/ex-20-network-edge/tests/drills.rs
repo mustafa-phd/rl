@@ -5,15 +5,17 @@ mod drills_self_checks;
 use drills_self_checks::fixtures::{
     DRILL01_DRIVER, DRILL01_PRIVATE_CTOR_PROBE, DRILL02_DRIVER, DRILL02_INVALID_TRANSITION_PROBE,
     DRILL02_PRIVATE_FIELD_PROBE, DRILL02_PRIVATE_PERMIT_PROBE, DRILL02_SEALED_TRAIT_PROBE,
-    DRILL02_USE_AFTER_MOVE_PROBE, DRILL03_DRIVER, DRILL03_INVALID_TRANSITION_PROBE,
-    DRILL03_PRIVATE_FIELD_PROBE, DRILL03_PRIVATE_TOKEN_PROBE, DRILL03_SEALED_TRAIT_PROBE,
+    DRILL02_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL02_USE_AFTER_MOVE_PROBE, DRILL03_DRIVER,
+    DRILL03_INVALID_TRANSITION_PROBE, DRILL03_PRIVATE_FIELD_PROBE, DRILL03_PRIVATE_TOKEN_PROBE,
+    DRILL03_SEALED_TRAIT_PROBE, DRILL03_TRANSITION_USE_AFTER_MOVE_PROBE,
     DRILL03_USE_AFTER_MOVE_PROBE, DRILL04_DRIVER, DRILL04_INVALID_TRANSITION_PROBE,
     DRILL04_PRIVATE_FIELD_PROBE, DRILL04_PRIVATE_PROOF_PROBE, DRILL04_SEALED_TRAIT_PROBE,
-    DRILL04_USE_AFTER_MOVE_PROBE, DRILL05_DRIVER, DRILL05_INVALID_TRANSITION_PROBE,
-    DRILL05_PRIVATE_FIELD_PROBE, DRILL05_PRIVATE_PROOF_PROBE, DRILL05_SEALED_TRAIT_PROBE,
+    DRILL04_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL04_USE_AFTER_MOVE_PROBE, DRILL05_DRIVER,
+    DRILL05_INVALID_TRANSITION_PROBE, DRILL05_PRIVATE_FIELD_PROBE, DRILL05_PRIVATE_PROOF_PROBE,
+    DRILL05_SEALED_TRAIT_PROBE, DRILL05_TRANSITION_USE_AFTER_MOVE_PROBE,
     DRILL05_USE_AFTER_MOVE_PROBE, DRILL06_DRIVER, DRILL06_INVALID_TRANSITION_PROBE,
     DRILL06_PRIVATE_FIELD_PROBE, DRILL06_PRIVATE_GRANT_PROBE, DRILL06_SEALED_TRAIT_PROBE,
-    DRILL06_USE_AFTER_MOVE_PROBE,
+    DRILL06_TRANSITION_USE_AFTER_MOVE_PROBE, DRILL06_USE_AFTER_MOVE_PROBE,
 };
 use ex_guard_kit::{DrillContract, DrillSuite};
 
@@ -42,6 +44,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("BgpRoute", "Copy")
             .forbid_trait_on_type("BgpRoute", "Clone")
             .forbid_trait_on_type("BgpRoute", "Default")
+            .require_owned_self_receiver("verify_rpki")
             .require_fn_calls(
                 "announce_prefix",
                 &["issue_roa_permit", "draft", "verify_rpki", "advertise"],
@@ -63,6 +66,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("ZeroRttRequest", "Copy")
             .forbid_trait_on_type("ZeroRttRequest", "Clone")
             .forbid_trait_on_type("ZeroRttRequest", "Default")
+            .require_owned_self_receiver("verify_replay")
             .require_fn_calls(
                 "dispatch_zero_rtt",
                 &[
@@ -90,6 +94,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .forbid_trait_on_type("WgSession", "Copy")
                 .forbid_trait_on_type("WgSession", "Clone")
                 .forbid_trait_on_type("WgSession", "Default")
+                .require_owned_self_receiver("authenticate")
                 .require_fn_calls(
                     "forward_tunnel_packet",
                     &[
@@ -118,6 +123,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
                 .forbid_trait_on_type("AccessRequest", "Copy")
                 .forbid_trait_on_type("AccessRequest", "Clone")
                 .forbid_trait_on_type("AccessRequest", "Default")
+                .require_owned_self_receiver("verify_access")
                 .require_fn_calls(
                     "proxy_private_app",
                     &[
@@ -145,6 +151,7 @@ pub(crate) fn drill_contract(file_name: &'static str) -> DrillContract {
             .forbid_trait_on_type("S3ObjectReq", "Copy")
             .forbid_trait_on_type("S3ObjectReq", "Clone")
             .forbid_trait_on_type("S3ObjectReq", "Default")
+            .require_owned_self_receiver("authorize")
             .require_fn_calls(
                 "serve_presigned_object",
                 &["verify_sigv4", "open", "authorize", "stream_object"],
@@ -203,6 +210,13 @@ fn add_wave1_probes(suite: DrillSuite) -> DrillSuite {
             "advertise",
             DRILL02_USE_AFTER_MOVE_PROBE,
             "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `advertise` مرتين على `BgpRoute<RoaVerified>`.",
+        )
+        .expect_external_compile_fail(
+            "02_bgp_rpki_typestate.rs",
+            "E0382",
+            "verify_rpki",
+            DRILL02_TRANSITION_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي للانتقال: تمكّن السائق الخارجي من استدعاء `verify_rpki` مرتين على `BgpRoute<Unverified>`.",
         )
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Copy")
         .forbid_trait_compile_fail("02_bgp_rpki_typestate.rs", "bgp::RoaPermit", "Clone")
@@ -265,6 +279,13 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             DRILL03_USE_AFTER_MOVE_PROBE,
             "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `dispatch` مرتين على `ZeroRttRequest<ReplayChecked>`.",
         )
+        .expect_external_compile_fail(
+            "03_quic_zero_rtt_typestate.rs",
+            "E0382",
+            "verify_replay",
+            DRILL03_TRANSITION_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي للانتقال: تمكّن السائق الخارجي من استدعاء `verify_replay` مرتين على `ZeroRttRequest<Unchecked>`.",
+        )
         .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Copy")
         .forbid_trait_compile_fail(
             "03_quic_zero_rtt_typestate.rs",
@@ -325,6 +346,13 @@ fn add_wave2_probes(suite: DrillSuite) -> DrillSuite {
             "forward",
             DRILL04_USE_AFTER_MOVE_PROBE,
             "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `forward` مرتين على `WgSession<Authenticated>`.",
+        )
+        .expect_external_compile_fail(
+            "04_wireguard_cryptokey_typestate.rs",
+            "E0382",
+            "authenticate",
+            DRILL04_TRANSITION_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي للانتقال: تمكّن السائق الخارجي من استدعاء `authenticate` مرتين على `WgSession<Unauthenticated>`.",
         )
         .forbid_trait_compile_fail(
             "04_wireguard_cryptokey_typestate.rs",
@@ -395,6 +423,13 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             DRILL05_USE_AFTER_MOVE_PROBE,
             "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `forward_to_app` مرتين على `AccessRequest<Verified>`.",
         )
+        .expect_external_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "E0382",
+            "verify_access",
+            DRILL05_TRANSITION_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي للانتقال: تمكّن السائق الخارجي من استدعاء `verify_access` مرتين على `AccessRequest<Unverified>`.",
+        )
         .forbid_trait_compile_fail(
             "05_zero_trust_access_typestate.rs",
             "access::AccessProof",
@@ -459,6 +494,13 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
             "stream_object",
             DRILL06_USE_AFTER_MOVE_PROBE,
             "انتهاك الاستهلاك الخطّي: تمكّن السائق الخارجي من استدعاء `stream_object` مرتين على `S3ObjectReq<Authorized>`.",
+        )
+        .expect_external_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "E0382",
+            "authorize",
+            DRILL06_TRANSITION_USE_AFTER_MOVE_PROBE,
+            "انتهاك الاستهلاك الخطّي للانتقال: تمكّن السائق الخارجي من استدعاء `authorize` مرتين على `S3ObjectReq<Unsigned>`.",
         )
         .forbid_trait_compile_fail(
             "06_s3_presigned_typestate.rs",

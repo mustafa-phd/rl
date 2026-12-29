@@ -155,6 +155,9 @@ pub(crate) enum ContractRule {
         fn_name: &'static str,
         type_name: &'static str,
     },
+    RequireOwnedSelfReceiver {
+        fn_name: &'static str,
+    },
     #[cfg(all(feature = "safety", feature = "taint"))]
     RequireUnsafeBlockInFn {
         fn_name: &'static str,
@@ -214,6 +217,29 @@ pub(crate) enum ContractRule {
         fn_name: &'static str,
         secret_param_indices: Vec<usize>,
     },
+    #[cfg(feature = "taint")]
+    RequireTaintedCallGate {
+        fn_name: &'static str,
+        param_indices: Vec<usize>,
+        allowed_callees: Vec<&'static str>,
+        allow_unique_local_def: bool,
+    },
+    #[cfg(feature = "taint")]
+    RequireMethodCallsGuarded {
+        type_name: &'static str,
+        method_name: &'static str,
+        callees: Vec<&'static str>,
+    },
+    #[cfg(feature = "taint")]
+    RequireBranchlessMaskFn {
+        fn_name: &'static str,
+    },
+    #[cfg(feature = "taint")]
+    RequireSpectreMaskedLookup {
+        fn_name: &'static str,
+    },
+    #[cfg(feature = "taint")]
+    RequireTaintedCtCheck(security_rules::legacy_guards::TaintedCtSpec),
     Custom(CustomRuleFn),
 }
 

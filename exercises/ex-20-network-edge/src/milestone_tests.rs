@@ -181,6 +181,13 @@ fn edge_ingress_combines_all_level_20_lessons() {
             EdgeProtocolError::CompressionLoop
         ))
     );
+
+    // Non-zero WAF anomaly score below block threshold (double-encoded traversal = 3 < 5)
+    let mut below_threshold_waf = req;
+    below_threshold_waf.raw_http_target = "/files/%252e%252e/etc/passwd";
+    let waf_ok = evaluate_edge_ingress(&below_threshold_waf)
+        .expect("below-threshold WAF anomaly score must be surfaced without blocking");
+    assert_eq!(waf_ok.waf_score, 3);
 }
 
 #[test]
@@ -344,13 +351,29 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
         Err(EdgeGatewayError::Http(HttpEdgeDrillError::NoHealthyBackend))
     );
 
-    // 20.6 Egress gateway denied, WAF malformed encoding, WAF threshold block
+    // 20.6 Egress gateway denied (blocked suffix & non-443 port), WAF byte cap, malformed encoding, threshold block
     let blocked_all = ["cdn.edge"];
     let mut egress_denied = base;
     egress_denied.blocked_suffixes = &blocked_all;
     assert_eq!(
         evaluate_edge_ingress(&egress_denied),
         Err(EdgeGatewayError::EgressDenied)
+    );
+
+    let mut non_443_egress = base;
+    non_443_egress.egress_port = 80;
+    assert_eq!(
+        evaluate_edge_ingress(&non_443_egress),
+        Err(EdgeGatewayError::EgressDenied)
+    );
+
+    let mut waf_too_large = base;
+    waf_too_large.waf_max_bytes = 4;
+    assert_eq!(
+        evaluate_edge_ingress(&waf_too_large),
+        Err(EdgeGatewayError::ZeroTrust(
+            ZeroTrustDrillError::PayloadTooLarge
+        ))
     );
 
     let mut waf_malformed = base;
@@ -369,7 +392,14 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
         Err(EdgeGatewayError::WafBlocked(5))
     );
 
-    // 20.7 XML-RPC XXE guard
+    // 20.7 XML-RPC byte cap & XXE guard
+    let mut rpc_too_large = base;
+    rpc_too_large.xmlrpc_max_bytes = 8;
+    assert_eq!(
+        evaluate_edge_ingress(&rpc_too_large),
+        Err(EdgeGatewayError::Rpc(RpcMqttDrillError::PayloadTooLarge))
+    );
+
     let mut rpc_xxe = base;
     rpc_xxe.xmlrpc_body = "<!DOCTYPE foo><methodCall/>";
     assert_eq!(

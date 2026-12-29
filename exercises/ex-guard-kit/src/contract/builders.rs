@@ -90,6 +90,16 @@ impl DrillContract {
         self
     }
 
+    /// يفرض أن يأخذ الأسلوب الوحيد `method_name` المستقبل `self` بالملكية (`self` أو `mut self`)
+    /// لا بالمرجع (`&self` أو `&mut self`) لضمان الاستهلاك الخطّي للحالة.
+    #[must_use]
+    pub fn require_owned_self_receiver(mut self, method_name: &'static str) -> Self {
+        self.rules.push(ContractRule::RequireOwnedSelfReceiver {
+            fn_name: method_name,
+        });
+        self
+    }
+
     /// يفرض وجود سمة `#[repr(<repr_attr>)]` على جميع تعريفات `struct <struct_name>`.
     #[must_use]
     pub fn require_struct_repr(
@@ -328,6 +338,126 @@ impl DrillContract {
                 fn_name,
                 secret_param_indices: secret_param_indices.to_vec(),
             });
+        self
+    }
+
+    /// يفرض استدعاء بوابة أمان قابلة للوصول (`allowed_callees`) مع تدفّق المعاملات المحدّدة بالموضع
+    /// ومنع تظليل رموز البوابة محليًا أو على مستوى الوحدة.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    pub fn require_tainted_call_gate(
+        mut self,
+        fn_name: &'static str,
+        param_indices: &[usize],
+        allowed_callees: &[&'static str],
+        allow_unique_local_def: bool,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireTaintedCallGate {
+            fn_name,
+            param_indices: param_indices.to_vec(),
+            allowed_callees: allowed_callees.to_vec(),
+            allow_unique_local_def,
+        });
+        self
+    }
+
+    /// يفرض استدعاء `callees` بشكل قابل للوصول داخل الأسلوب الوحيد `type_name::method_name`
+    /// مع منع التظليل المحلي داخل جسم الأسلوب.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    pub fn require_method_calls_guarded(
+        mut self,
+        type_name: &'static str,
+        method_name: &'static str,
+        callees: &[&'static str],
+    ) -> Self {
+        self.rules.push(ContractRule::RequireMethodCallsGuarded {
+            type_name,
+            method_name,
+            callees: callees.to_vec(),
+        });
+        self
+    }
+
+    /// يفرض قناع فهرسة خاليًا من التفرّع بعمليات بتّية وحاجز `black_box` ملوّث بالمعاملات دون تظليل.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    pub fn require_branchless_mask_fn(mut self, fn_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequireBranchlessMaskFn { fn_name });
+        self
+    }
+
+    /// يفرض قراءة مقنّعة ضد `Spectre v1` دون `.get()` أو فهرسة مباشرة مع تدفّق معامل الفهرس ومنع التظليل.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    pub fn require_spectre_masked_lookup(mut self, fn_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequireSpectreMaskedLookup { fn_name });
+        self
+    }
+
+    /// يفرض تحققًا ثابت الزمن بين الدوال على دالة حرة مع فحص تظليل المساعدين ومنع الخروج المبكر من الحلقات.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn require_tainted_ct_fn(
+        mut self,
+        fn_name: &'static str,
+        secret_param_indices: &[usize],
+        secret_producers: &[&'static str],
+        secret_fields: &[&'static str],
+        allowed_ct_helpers: &[&'static str],
+        allow_inline_ct: bool,
+        allow_unique_helper_def: bool,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireTaintedCtCheck(
+            security_rules::legacy_guards::TaintedCtSpec {
+                target: security_rules::legacy_guards::TargetKind::FreeFn { fn_name },
+                secret_param_indices: secret_param_indices.to_vec(),
+                extra_secret_seeds: Vec::new(),
+                secret_producers: secret_producers.to_vec(),
+                secret_fields: secret_fields.to_vec(),
+                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
+                allow_inline_ct,
+                allow_unique_helper_def,
+            },
+        ));
+        self
+    }
+
+    /// يفرض تحققًا ثابت الزمن بين الدوال على أسلوب وحيد `type_name::method_name`
+    /// مع فحص تظليل المساعدين ومنع المقارنة قصيرة الدائرة والخروج المبكر من الحلقات.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn require_tainted_ct_method(
+        mut self,
+        type_name: &'static str,
+        method_name: &'static str,
+        secret_param_indices: &[usize],
+        extra_secret_seeds: &[&'static str],
+        secret_producers: &[&'static str],
+        secret_fields: &[&'static str],
+        allowed_ct_helpers: &[&'static str],
+        allow_inline_ct: bool,
+        allow_unique_helper_def: bool,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireTaintedCtCheck(
+            security_rules::legacy_guards::TaintedCtSpec {
+                target: security_rules::legacy_guards::TargetKind::Method {
+                    type_name,
+                    method_name,
+                },
+                secret_param_indices: secret_param_indices.to_vec(),
+                extra_secret_seeds: extra_secret_seeds.to_vec(),
+                secret_producers: secret_producers.to_vec(),
+                secret_fields: secret_fields.to_vec(),
+                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
+                allow_inline_ct,
+                allow_unique_helper_def,
+            },
+        ));
         self
     }
 

@@ -106,6 +106,16 @@ fn mqtt_topic_matcher_enforces_wildcards_and_sys_isolation() {
         mqtt_topic_matches("sensors/#", "sensors/r1/a/temp"),
         Ok(true)
     );
+    // Negative '#' prefix-mismatch and partial-segment prefix cases
+    assert_eq!(mqtt_topic_matches("sensors/#", "alerts/r1"), Ok(false));
+    assert_eq!(
+        mqtt_topic_matches("sensors/#", "sensors_extra/r1"),
+        Ok(false)
+    );
+    assert_eq!(
+        mqtt_topic_matches("sensors/r1/#", "sensors/r2/temp"),
+        Ok(false)
+    );
     // MQTT 5.0 parent-level '#' matching and standalone '#' matching non-$ topics
     assert_eq!(mqtt_topic_matches("sensors/#", "sensors"), Ok(true));
     assert_eq!(mqtt_topic_matches("#", "sensors/r1/temp"), Ok(true));

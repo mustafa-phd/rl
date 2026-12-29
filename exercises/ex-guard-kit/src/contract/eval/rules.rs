@@ -249,6 +249,9 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
         ContractRule::RequireParamOwnedType { fn_name, type_name } => {
             symbols.extend([*fn_name, *type_name]);
         }
+        ContractRule::RequireOwnedSelfReceiver { fn_name } => {
+            symbols.push(*fn_name);
+        }
         #[cfg(feature = "mmio-guard")]
         ContractRule::RequireVolatileMmioFn {
             fn_name, intrinsic, ..
@@ -282,6 +285,43 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
             mac_producer,
             pkce_field,
         } => symbols.extend([*fn_name, *mac_producer, *pkce_field]),
+        #[cfg(feature = "taint")]
+        ContractRule::RequirePositionalSecretCtAccum { fn_name, .. }
+        | ContractRule::RequireBranchlessMaskFn { fn_name }
+        | ContractRule::RequireSpectreMaskedLookup { fn_name } => symbols.push(*fn_name),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireTaintedCallGate {
+            fn_name,
+            allowed_callees,
+            ..
+        } => {
+            symbols.push(*fn_name);
+            symbols.extend(allowed_callees.iter().copied());
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireMethodCallsGuarded {
+            type_name,
+            method_name,
+            callees,
+        } => {
+            symbols.extend([*type_name, *method_name]);
+            symbols.extend(callees.iter().copied());
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireTaintedCtCheck(spec) => {
+            match spec.target {
+                security_rules::legacy_guards::TargetKind::FreeFn { fn_name } => {
+                    symbols.push(fn_name);
+                }
+                security_rules::legacy_guards::TargetKind::Method {
+                    type_name,
+                    method_name,
+                } => {
+                    symbols.extend([type_name, method_name]);
+                }
+            }
+            symbols.extend(spec.allowed_ct_helpers.iter().copied());
+        }
         _ => {}
     }
 }
@@ -357,6 +397,55 @@ pub(super) fn eval_security_and_custom_rule(
             fn_name,
             secret_param_indices,
         ),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireTaintedCallGate {
+            fn_name,
+            param_indices,
+            allowed_callees,
+            allow_unique_local_def,
+        } => security_rules::legacy_guards::eval_tainted_call_gate(
+            parsed,
+            label,
+            fn_name,
+            param_indices,
+            allowed_callees,
+            *allow_unique_local_def,
+        ),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireMethodCallsGuarded {
+            type_name,
+            method_name,
+            callees,
+        } => security_rules::legacy_guards::eval_method_calls_guarded(
+            parsed,
+            label,
+            type_name,
+            method_name,
+            callees,
+        ),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireBranchlessMaskFn { fn_name } => {
+            security_rules::legacy_guards::eval_branchless_mask_fn(parsed, label, fn_name)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireSpectreMaskedLookup { fn_name } => {
+            security_rules::legacy_guards::eval_spectre_masked_lookup(parsed, label, fn_name)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireTaintedCtCheck(spec) => {
+            security_rules::legacy_guards::eval_tainted_ct_check(
+                parsed,
+                label,
+                spec.target,
+                &spec.secret_param_indices,
+                &spec.extra_secret_seeds,
+                &spec.secret_producers,
+                &spec.secret_fields,
+                &spec.allowed_ct_helpers,
+                spec.allow_inline_ct,
+                spec.allow_unique_helper_def,
+            )
+        }
         ContractRule::Custom(check) => check(parsed, raw_src),
         _ => unreachable!(),
     }

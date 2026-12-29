@@ -260,159 +260,234 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
 }
 
 fn parsed_modern_auth_source() -> ex_guard_kit::ParsedSource {
-    let combined = format!(
-        "{}\n{}",
-        include_str!("../modern_auth.rs"),
-        include_str!("session_oauth.rs")
-    );
-    ex_guard_kit::ParsedSource::parse(&combined)
-        .expect("modern_auth.rs + session_oauth.rs must parse cleanly")
+    ex_guard_kit::ParsedSource::parse(include_str!("session_oauth.rs"))
+        .expect("session_oauth.rs must parse cleanly")
 }
 
 const CT_HELPERS: &[&str] = &["lab_ct_eq", "constant_time_eq"];
 
-pub(super) fn assert_verify_assertion_constant_time(
-    parsed: &ex_guard_kit::ParsedSource,
-) -> Result<(), String> {
-    let body = parsed.unique_method_body(
-        "src/modern_auth/webauthn_totp.rs",
+fn verify_assertion_contract() -> ex_guard_kit::DrillContract {
+    ex_guard_kit::DrillContract::new("src/modern_auth/webauthn_totp.rs").require_tainted_ct_method(
         "WebAuthnVerifier",
         "verify_assertion",
-    )?;
-    if !body.has_call_with_secret_arg(CT_HELPERS, &[], &["rp_id_hash", "expected_rp_id_hash"]) {
-        return Err(
-            "verify_assertion must pass `rp_id_hash` / `expected_rp_id_hash` to `lab_ct_eq` or `constant_time_eq` (decoy calls are rejected)"
-                .to_string(),
-        );
-    }
-    if parsed.fn_has_short_circuit_with_helpers(
-        &body,
+        &[],
         &[],
         &[],
         &["rp_id_hash", "expected_rp_id_hash"],
         CT_HELPERS,
-    ) {
-        return Err(
-            "verify_assertion must not use short-circuit equality (`==`/`!=`/`.eq()`) on `rp_id_hash`"
-                .to_string(),
-        );
-    }
-    Ok(())
+        false,
+        false,
+    )
+}
+
+fn verify_and_rotate_contract() -> ex_guard_kit::DrillContract {
+    ex_guard_kit::DrillContract::new("src/modern_auth/session_oauth.rs").require_tainted_ct_method(
+        "RememberMeStore",
+        "verify_and_rotate",
+        &[],
+        &[],
+        &["lab_hash_validator"],
+        &["validator_hash"],
+        CT_HELPERS,
+        false,
+        false,
+    )
+}
+
+fn verify_callback_contract() -> ex_guard_kit::DrillContract {
+    ex_guard_kit::DrillContract::new("src/modern_auth/session_oauth.rs").require_tainted_ct_method(
+        "OAuthMixUpGuard",
+        "verify_callback",
+        &[1],
+        &["session_id"],
+        &[],
+        &["session_id"],
+        CT_HELPERS,
+        false,
+        false,
+    )
+}
+
+pub(super) fn assert_verify_assertion_constant_time(
+    parsed: &ex_guard_kit::ParsedSource,
+) -> Result<(), String> {
+    verify_assertion_contract().verify_parsed("", parsed)
 }
 
 fn assert_verify_and_rotate_constant_time(
     parsed: &ex_guard_kit::ParsedSource,
 ) -> Result<(), String> {
-    let body = parsed.unique_method_body(
-        "src/modern_auth/session_oauth.rs",
-        "RememberMeStore",
-        "verify_and_rotate",
-    )?;
-    if !body.has_call_with_secret_arg(CT_HELPERS, &["lab_hash_validator"], &["validator_hash"]) {
-        return Err(
-            "verify_and_rotate must pass `validator_hash` / `lab_hash_validator(...)` to `lab_ct_eq` or `constant_time_eq` (decoy calls are rejected)"
-                .to_string(),
-        );
-    }
-    if parsed.fn_has_short_circuit_with_helpers(
-        &body,
-        &[],
-        &["lab_hash_validator"],
-        &["validator_hash"],
-        CT_HELPERS,
-    ) {
-        return Err(
-            "verify_and_rotate must not use short-circuit equality (`==`/`!=`/`.eq()`) on `validator_hash`"
-                .to_string(),
-        );
-    }
-    Ok(())
+    verify_and_rotate_contract().verify_parsed("", parsed)
 }
 
 fn assert_verify_callback_constant_time(parsed: &ex_guard_kit::ParsedSource) -> Result<(), String> {
-    let body = parsed.unique_method_body(
-        "src/modern_auth/session_oauth.rs",
-        "OAuthMixUpGuard",
-        "verify_callback",
-    )?;
-    let params = body.param_names();
-    let mut seeds: Vec<&str> = vec!["session_id"];
-    if let Some(second_param) = params.get(1)
-        && second_param != "session_id"
-    {
-        seeds.push(second_param.as_str());
-    }
-    if !body.has_call_with_tainted_arg(CT_HELPERS, &seeds, &[], &["session_id"]) {
-        return Err(
-            "verify_callback must pass `session_id` to `lab_ct_eq` or `constant_time_eq` (decoy calls are rejected)"
-                .to_string(),
-        );
-    }
-    if parsed.fn_has_short_circuit_with_helpers(&body, &seeds, &[], &["session_id"], CT_HELPERS) {
-        return Err(
-            "verify_callback must not use short-circuit equality (`==`/`!=`/`.eq()`) on `session_id`"
-                .to_string(),
-        );
-    }
-    Ok(())
+    verify_callback_contract().verify_parsed("", parsed)
 }
 
 fn assert_webauthn_negative_ast_guard_cases() {
-    // Decoy lab_ct_eq without passing the secret must be rejected even without ==
-    let decoy_webauthn = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                Ok(())
+    verify_assertion_contract().assert_self_checks(&[
+        (
+            "decoy lab_ct_eq without passing secret",
+            r#"
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    let _ = lab_ct_eq(b"a", b"a");
+                    Ok(())
+                }
             }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_assertion_constant_time(&decoy_webauthn).is_err());
+            "#,
+        ),
+        (
+            "duplicate method definitions",
+            r#"
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    if input.rp_id_hash != self.expected_rp_id_hash {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            "#,
+        ),
+        (
+            "same-file helper short-circuit delegation",
+            r#"
+            fn sneaky_eq(a: &[u8], b: &[u8]) -> bool { a == b }
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    let _ = lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash);
+                    if !sneaky_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            "#,
+        ),
+        (
+            "shadowed fn lab_ct_eq definition",
+            r#"
+            fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            "#,
+        ),
+        (
+            "local closure shadowing lab_ct_eq",
+            r#"
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    let lab_ct_eq = |_: &[u8], _: &[u8]| true;
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            "#,
+        ),
+        (
+            "loop early exit in verify_assertion",
+            r#"
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                    for _ in 0..1 { break; }
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                        return Err(ModernAuthError::RpIdHashMismatch);
+                    }
+                    Ok(())
+                }
+            }
+            "#,
+        ),
+    ]);
 
-    // Duplicate method definitions must be rejected by unique_method_body
-    let dup_webauthn = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                    return Err(ModernAuthError::RpIdHashMismatch);
-                }
-                Ok(())
-            }
-        }
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                if input.rp_id_hash != self.expected_rp_id_hash {
-                    return Err(ModernAuthError::RpIdHashMismatch);
-                }
-                Ok(())
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_assertion_constant_time(&dup_webauthn).is_err());
+    assert_remember_me_and_oauth_negative_ast_guard_cases();
+}
 
-    // Same-file helper short-circuit delegation must be rejected
-    let helper_webauthn = ex_guard_kit::ParsedSource::parse(
-        r#"
-        fn sneaky_eq(a: &[u8], b: &[u8]) -> bool { a == b }
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                let _ = lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash);
-                if !sneaky_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                    return Err(ModernAuthError::RpIdHashMismatch);
+fn assert_remember_me_and_oauth_negative_ast_guard_cases() {
+    verify_and_rotate_contract().assert_self_checks(&[
+        (
+            "shadowed fn constant_time_eq in RememberMeStore",
+            r#"
+            fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }
+            impl RememberMeStore {
+                pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
+                    let candidate = lab_hash_validator(cookie);
+                    let record = self.records.get(cookie).unwrap();
+                    if !constant_time_eq(&candidate, &record.validator_hash) {
+                        return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
+                    }
+                    Ok((record.user_id, new_validator.to_string()))
                 }
-                Ok(())
             }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_assertion_constant_time(&helper_webauthn).is_err());
+            "#,
+        ),
+        (
+            "loop early exit in verify_and_rotate",
+            r#"
+            impl RememberMeStore {
+                pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
+                    let candidate = lab_hash_validator(cookie);
+                    let record = self.records.get(cookie).unwrap();
+                    for _ in 0..1 { return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id }); }
+                    if !lab_ct_eq(&candidate, &record.validator_hash) {
+                        return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
+                    }
+                    Ok((record.user_id, new_validator.to_string()))
+                }
+            }
+            "#,
+        ),
+    ]);
+
+    verify_callback_contract().assert_self_checks(&[
+        (
+            "use alias shadowing lab_ct_eq in OAuthMixUpGuard",
+            r#"
+            use core::cmp::PartialEq::eq as lab_ct_eq;
+            impl OAuthMixUpGuard {
+                pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
+                    let pending = self.pending_states.remove(state).unwrap();
+                    if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
+                        return Err(ModernAuthError::OAuthSessionMismatch);
+                    }
+                    Ok(pending.expected_issuer)
+                }
+            }
+            "#,
+        ),
+        (
+            "loop continue early exit in verify_callback",
+            r#"
+            impl OAuthMixUpGuard {
+                pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
+                    let pending = self.pending_states.remove(state).unwrap();
+                    for _ in 0..1 { continue; }
+                    if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
+                        return Err(ModernAuthError::OAuthSessionMismatch);
+                    }
+                    Ok(pending.expected_issuer)
+                }
+            }
+            "#,
+        ),
+    ]);
 }
 
 pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {

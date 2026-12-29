@@ -155,6 +155,42 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         Err(EdgeProtocolError::NameTooLong)
     );
 
+    // Exact 253-character DNS name (3 x 63-byte labels + 61-byte label + 3 dots = 253 chars) must succeed
+    let mut exact_253_name = Vec::with_capacity(256);
+    for _ in 0..3 {
+        exact_253_name.push(63u8);
+        exact_253_name.extend_from_slice(&[b'a'; 63]);
+    }
+    exact_253_name.push(61u8);
+    exact_253_name.extend_from_slice(&[b'b'; 61]);
+    exact_253_name.push(0u8);
+    let expected_253 = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "a".repeat(63),
+        "a".repeat(63),
+        "b".repeat(61)
+    );
+    assert_eq!(expected_253.len(), 253);
+    assert_eq!(
+        decode_dns_name_bounded(&exact_253_name, 0, 4),
+        Ok(expected_253)
+    );
+
+    // Exact 254-character DNS name (3 x 63-byte labels + 62-byte label + 3 dots = 254 chars) must be rejected
+    let mut exact_254_name = Vec::with_capacity(257);
+    for _ in 0..3 {
+        exact_254_name.push(63u8);
+        exact_254_name.extend_from_slice(&[b'a'; 63]);
+    }
+    exact_254_name.push(62u8);
+    exact_254_name.extend_from_slice(&[b'b'; 62]);
+    exact_254_name.push(0u8);
+    assert_eq!(
+        decode_dns_name_bounded(&exact_254_name, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+
     // Total DNS name exceeding 253 decoded bytes (4 x 63-byte labels + 1-byte label = 257 chars) rejected
     let mut too_long_total_name = Vec::with_capacity(260);
     for _ in 0..4 {
