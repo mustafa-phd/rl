@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+#[path = "taint_and_typestate/ct_taint_hardening.rs"]
+mod ct_taint_hardening;
+#[path = "taint_and_typestate/sealed_typestate_default.rs"]
+mod sealed_typestate_default;
+
 use ex_guard_kit::DrillContract;
 
 #[test]

@@ -281,12 +281,8 @@ impl LexicalShadowScope {
         self.stack.lookup_str_ref(name).is_some()
     }
 
-    pub(crate) fn enter_scope(&mut self) -> usize {
-        self.stack.enter_scope()
-    }
-
-    pub(crate) fn leave_scope(&mut self, checkpoint: usize) {
-        self.stack.leave_scope(checkpoint);
+    pub(crate) fn stack_mut(&mut self) -> &mut super::LexicalScopeStack<()> {
+        &mut self.stack
     }
 
     pub fn push_name(&mut self, name: String) {
@@ -305,11 +301,7 @@ impl LexicalShadowScope {
     }
 
     pub fn push_pat(&mut self, pat: &syn::Pat) {
-        let mut bound = Vec::new();
-        super::collect_pat_idents(pat, &mut bound);
-        for name in bound {
-            self.push_name(name);
-        }
+        self.stack.bind_pat_with(pat, |_| ());
     }
 
     pub fn push_use_tree(&mut self, tree: &syn::UseTree) {
@@ -366,10 +358,7 @@ impl LexicalShadowScope {
     }
 
     pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.stack.enter_scope();
-        let out = f(self);
-        self.stack.leave_scope(mark);
-        out
+        super::with_owner_scope(self, |s| &mut s.stack, f)
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use syn::{Block, Expr};
 
-use super::super::super::ScopeStack;
+use super::super::super::{RefCellScopeGuard, ScopeStack, push_refcell_scope, with_owner_scope};
 use super::super::const_eval_mut::{
     collect_mutated_idents_in_block, collect_mutated_idents_in_expr,
 };
@@ -17,22 +17,16 @@ pub(super) enum ConstScalar {
 }
 
 /// مكدس خفيف لتتبّع الارتباطات المنطقية والصحيحة المحلية غير المتغيّرة (`let flag = false;`
-/// أو `let zero = 0u8;` أو `const ZERO: u8 = 0;`) بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
+/// أو `let zero = 0u8;` أو `const ZERO: u8 = 0;`) مع حارس RAII دون أي نسخ للـ `Vec`.
 #[derive(Clone, Default)]
 pub struct ConstBoolScope {
     entries: RefCell<ScopeStack<Option<ConstScalar>>>,
     mutated_idents: Option<HashSet<String>>,
 }
 
-pub(super) struct ScopeCheckpoint<'a> {
-    scope: &'a ConstBoolScope,
-    checkpoint: usize,
-}
-
-impl Drop for ScopeCheckpoint<'_> {
-    fn drop(&mut self) {
-        self.scope.leave_scope_shared(self.checkpoint);
-    }
+/// حارس RAII يقتطع [`ConstBoolScope`] عند الخروج من النطاق حتى مع العودة المبكرة أو `panic!`.
+pub struct ConstBoolScopeGuard<'a> {
+    _inner: RefCellScopeGuard<'a, Option<ConstScalar>>,
 }
 
 impl ConstBoolScope {
@@ -62,24 +56,30 @@ impl ConstBoolScope {
         }
     }
 
+    /// يفتح نطاقًا متداخلًا جديدًا يعيد الحالة تلقائيًا عند سقوط [`ConstBoolScopeGuard`].
     #[must_use]
-    pub fn enter_scope(&self) -> usize {
-        self.entries.borrow_mut().enter_scope()
-    }
-
-    pub fn leave_scope(&mut self, checkpoint: usize) {
-        self.entries.get_mut().leave_scope(checkpoint);
-    }
-
-    fn leave_scope_shared(&self, checkpoint: usize) {
-        self.entries.borrow_mut().leave_scope(checkpoint);
-    }
-
-    pub(super) fn scoped(&self) -> ScopeCheckpoint<'_> {
-        ScopeCheckpoint {
-            scope: self,
-            checkpoint: self.enter_scope(),
+    pub fn push_scope(&self) -> ConstBoolScopeGuard<'_> {
+        ConstBoolScopeGuard {
+            _inner: push_refcell_scope(&self.entries),
         }
+    }
+
+    /// ينفّذ الإغلاق `f` داخل نطاق متداخل مع اقتطاع تلقائي للارتباطات عند الخروج.
+    pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        with_owner_scope(self, |s| s.entries.get_mut(), f)
+    }
+
+    /// ينفّذ الإغلاق `f` على البنية الحاملة `owner` مع فتح نطاق RAII على `ConstBoolScope` داخلها.
+    pub fn in_scope_with<O, R>(
+        owner: &mut O,
+        scope: impl Fn(&mut O) -> &mut Self,
+        f: impl FnOnce(&mut O) -> R,
+    ) -> R {
+        with_owner_scope(owner, |o| scope(o).entries.get_mut(), f)
+    }
+
+    pub(super) fn scoped(&self) -> ConstBoolScopeGuard<'_> {
+        self.push_scope()
     }
 
     pub fn bind(&mut self, name: String, value: Option<bool>) {

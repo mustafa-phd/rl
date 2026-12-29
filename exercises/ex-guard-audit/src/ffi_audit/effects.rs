@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::{ScopeStack, collect_pat_idents};
+use ex_ast_core::ast::ScopeStack;
 use ex_ast_core::shared::{strip_raw_ident, unwrap_type_parens_groups};
 use syn::{BinOp, Expr, FnArg, Lit, Pat, Stmt, Type, UnOp};
 
@@ -65,10 +65,7 @@ impl LocalTypeEnv {
     }
 
     pub(super) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.scopes.enter_scope();
-        let out = f(self);
-        self.scopes.leave_scope(mark);
-        out
+        ex_ast_core::ast::with_owner_scope(self, |s| &mut s.scopes, f)
     }
 
     pub(super) fn lookup(&self, ident: &syn::Ident) -> ProvenType {
@@ -77,11 +74,7 @@ impl LocalTypeEnv {
     }
 
     pub(super) fn bind_pat_unknown(&mut self, pat: &Pat) {
-        let mut idents = Vec::new();
-        collect_pat_idents(pat, &mut idents);
-        for id in idents {
-            self.scopes.bind(id, ProvenType::Unknown);
-        }
+        self.scopes.bind_pat(pat, ProvenType::Unknown);
     }
 
     pub(super) fn bind_local(

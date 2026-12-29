@@ -202,59 +202,69 @@ impl<'a> VerifierUseScan<'a> {
         else {
             return;
         };
+        use crate::ast::ScopedAstWalker;
         for arg in &args {
-            self.scan_expr(arg, true);
+            self.walk_expr(arg, true);
         }
     }
+}
 
-    fn scan_block(&mut self, block: &Block, tail_is_used: bool) {
-        let shadow_mark = self.shadows.enter_scope();
+impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
+    type Ctx = bool;
+
+    fn should_stop(&self) -> bool {
+        self.used
+    }
+
+    fn visit_block(&mut self, block: &'ast Block, tail_is_used: bool) {
         let var_mark = self.verifier_vars.len();
-        for stmt in &block.stmts {
-            if let Stmt::Item(item) = stmt
-                && !matches!(item, Item::Const(_))
-            {
-                self.shadows.push_item_shadows(item);
-            }
-        }
-        let last_idx = block.stmts.len().saturating_sub(1);
-        for (idx, stmt) in block.stmts.iter().enumerate() {
-            if self.used {
-                break;
-            }
-            match stmt {
-                Stmt::Local(loc) => {
-                    let mut init_produces = false;
-                    if let Some(init) = &loc.init {
-                        self.scan_expr(&init.expr, false);
-                        init_produces = self.expr_produces_verifier(&init.expr);
-                        if let Some((_, div)) = &init.diverge {
-                            self.scan_expr(div, false);
-                        }
-                    }
-                    let mut bound = Vec::new();
-                    super::super::collect_pat_idents(&loc.pat, &mut bound);
-                    for name in bound {
-                        let clean = crate::shared::strip_raw_ident_str(&name).to_owned();
-                        if init_produces {
-                            self.verifier_vars.push(clean.clone());
-                        }
-                        self.shadows.push_name(clean);
+        crate::ast::with_owner_scope(
+            self,
+            |s| s.shadows.stack_mut(),
+            |this| {
+                for stmt in &block.stmts {
+                    if let Stmt::Item(item) = stmt
+                        && !matches!(item, Item::Const(_))
+                    {
+                        this.shadows.push_item_shadows(item);
                     }
                 }
-                Stmt::Expr(expr, semi) => {
-                    let is_tail = idx == last_idx && semi.is_none();
-                    self.scan_expr(expr, is_tail && tail_is_used);
-                }
-                Stmt::Macro(sm) => self.scan_macro(&sm.mac, false),
-                Stmt::Item(_) => {}
-            }
-        }
+                this.walk_block_default(block, tail_is_used);
+            },
+        );
         self.verifier_vars.truncate(var_mark);
-        self.shadows.leave_scope(shadow_mark);
     }
 
-    fn scan_expr(&mut self, expr: &Expr, in_used: bool) {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt, tail_is_used: bool, is_tail: bool) {
+        match stmt {
+            Stmt::Local(loc) => {
+                let mut init_produces = false;
+                if let Some(init) = &loc.init {
+                    self.visit_expr(&init.expr, false);
+                    init_produces = self.expr_produces_verifier(&init.expr);
+                    if let Some((_, div)) = &init.diverge {
+                        self.visit_expr(div, false);
+                    }
+                }
+                let mut bound = Vec::new();
+                super::super::collect_pat_idents(&loc.pat, &mut bound);
+                for name in bound {
+                    let clean = crate::shared::strip_raw_ident_str(&name).to_owned();
+                    if init_produces {
+                        self.verifier_vars.push(clean.clone());
+                    }
+                    self.shadows.push_name(clean);
+                }
+            }
+            Stmt::Expr(expr, _) => {
+                self.visit_expr(expr, is_tail && tail_is_used);
+            }
+            Stmt::Macro(sm) => self.scan_macro(&sm.mac, false),
+            Stmt::Item(_) => {}
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr, in_used: bool) {
         if self.used {
             return;
         }
@@ -262,64 +272,55 @@ impl<'a> VerifierUseScan<'a> {
             Expr::Closure(_) => {}
             Expr::Return(er) => {
                 if let Some(e) = &er.expr {
-                    self.scan_expr(e, true);
+                    self.visit_expr(e, true);
                 }
             }
-            Expr::Try(et) => self.scan_expr(&et.expr, true),
+            Expr::Try(et) => self.visit_expr(&et.expr, true),
             Expr::If(ei) => {
-                self.scan_expr(&ei.cond, true);
+                self.visit_expr(&ei.cond, true);
                 let cond_val = eval_const_bool(&ei.cond);
                 if cond_val != Some(false) {
-                    self.scan_block(&ei.then_branch, in_used);
+                    self.visit_block(&ei.then_branch, in_used);
                 }
                 if cond_val != Some(true)
                     && let Some((_, eb)) = &ei.else_branch
                 {
-                    self.scan_expr(eb, in_used);
+                    self.visit_expr(eb, in_used);
                 }
             }
             Expr::While(ew) => {
-                self.scan_expr(&ew.cond, true);
+                self.visit_expr(&ew.cond, true);
                 if eval_const_bool(&ew.cond) != Some(false) {
-                    self.scan_block(&ew.body, false);
+                    self.visit_block(&ew.body, false);
                 }
             }
             Expr::Match(em) => {
-                self.scan_expr(&em.expr, true);
+                self.visit_expr(&em.expr, true);
                 for arm in &em.arms {
                     if let Some((_, g)) = &arm.guard {
-                        self.scan_expr(g, true);
+                        self.visit_expr(g, true);
                     }
-                    self.scan_expr(&arm.body, in_used);
+                    self.visit_expr(&arm.body, in_used);
                 }
             }
-            Expr::Loop(el) => self.scan_block(&el.body, false),
+            Expr::Loop(el) => self.visit_block(&el.body, false),
             Expr::ForLoop(ef) => {
-                self.scan_expr(&ef.expr, false);
-                self.scan_block(&ef.body, false);
+                self.visit_expr(&ef.expr, false);
+                self.visit_block(&ef.body, false);
             }
-            Expr::Block(eb) => self.scan_block(&eb.block, in_used),
-            Expr::Unsafe(eu) => self.scan_block(&eu.block, in_used),
-            Expr::Async(ea) => self.scan_block(&ea.block, in_used),
             Expr::Call(ec) => {
                 if in_used && self.call_is_verifier(ec) {
                     self.used = true;
                     return;
                 }
-                self.scan_expr(&ec.func, in_used);
-                for arg in &ec.args {
-                    self.scan_expr(arg, in_used);
-                }
+                self.walk_expr_default(expr, in_used);
             }
             Expr::MethodCall(mc) => {
                 if in_used && method_is_unshadowed_verifier(mc, self.source, self.verifiers) {
                     self.used = true;
                     return;
                 }
-                self.scan_expr(&mc.receiver, in_used);
-                for arg in &mc.args {
-                    self.scan_expr(arg, in_used);
-                }
+                self.walk_expr_default(expr, in_used);
             }
             Expr::Path(ep) if in_used && ep.qself.is_none() => {
                 if ep
@@ -331,38 +332,11 @@ impl<'a> VerifierUseScan<'a> {
                 }
             }
             Expr::Macro(em) => self.scan_macro(&em.mac, in_used),
-            Expr::Paren(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Group(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Reference(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Unary(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Cast(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Await(e) => self.scan_expr(&e.base, in_used),
-            Expr::Field(e) => self.scan_expr(&e.base, in_used),
-            Expr::Let(e) => self.scan_expr(&e.expr, in_used),
-            Expr::Binary(b) => {
-                self.scan_expr(&b.left, in_used);
-                self.scan_expr(&b.right, in_used);
-            }
             Expr::Assign(a) => {
-                self.scan_expr(&a.left, false);
-                self.scan_expr(&a.right, false);
+                self.visit_expr(&a.left, false);
+                self.visit_expr(&a.right, false);
             }
-            Expr::Tuple(t) => {
-                for e in &t.elems {
-                    self.scan_expr(e, in_used);
-                }
-            }
-            Expr::Array(a) => {
-                for e in &a.elems {
-                    self.scan_expr(e, in_used);
-                }
-            }
-            Expr::Break(eb) => {
-                if let Some(e) = &eb.expr {
-                    self.scan_expr(e, in_used);
-                }
-            }
-            _ => {}
+            _ => self.walk_expr_default(expr, in_used),
         }
     }
 }
@@ -376,6 +350,7 @@ pub fn block_has_used_crypto_verifier(
     source: Option<&ParsedSource>,
     verifiers: &[&str],
 ) -> bool {
+    use crate::ast::ScopedAstWalker;
     let mut scan = VerifierUseScan {
         source,
         verifiers,
@@ -383,6 +358,6 @@ pub fn block_has_used_crypto_verifier(
         verifier_vars: Vec::new(),
         used: false,
     };
-    scan.scan_block(block, true);
+    scan.walk_block(block, true);
     scan.used
 }

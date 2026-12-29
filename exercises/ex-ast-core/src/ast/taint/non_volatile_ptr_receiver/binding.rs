@@ -3,7 +3,7 @@
 use syn::{Expr, FnArg, Local, Member, Pat, Signature, Stmt};
 
 use super::super::super::walker::ScopeStack;
-use super::super::super::{ParsedSource, collect_pat_idents, unwrap_transparent_expr};
+use super::super::super::{ParsedSource, unwrap_transparent_expr};
 use super::super::non_volatile_ptr::{NON_VOLATILE_PTR_FREE_CALLS, NON_VOLATILE_PTR_METHOD_CALLS};
 use super::{
     LocalBinding, PTR_RETURNING_METHODS, ReceiverKind, SAFE_OPTION_RESULT_COMBINATORS,
@@ -155,11 +155,7 @@ pub(in crate::ast::taint) fn bind_pat(
         receiver_kind,
         fn_return_receiver_kind: ReceiverKind::Unknown,
     };
-    let mut names = Vec::new();
-    collect_pat_idents(pat, &mut names);
-    for name in names {
-        locals.bind(name, binding);
-    }
+    locals.bind_pat(pat, binding);
 }
 
 pub(in crate::ast::taint) fn seed_sig_locals(
@@ -194,18 +190,25 @@ pub(in crate::ast::taint) fn bind_local(
     file_source: Option<&ParsedSource>,
     aliases: &TypeAliasEnv<'_>,
 ) {
-    let is_safe_ref = pat_explicit_safe_ref(&local.pat)
-        || local
-            .init
-            .as_ref()
-            .is_some_and(|init| expr_is_safe_ref(&init.expr, locals, file_source));
-    let explicit_kind = pat_explicit_receiver_kind(&local.pat, aliases);
-    let receiver_kind = if explicit_kind != ReceiverKind::Unknown {
-        explicit_kind
-    } else {
-        local.init.as_ref().map_or(ReceiverKind::Unknown, |init| {
-            expr_receiver_kind(&init.expr, locals, file_source, aliases)
-        })
-    };
-    bind_pat(&local.pat, is_safe_ref, receiver_kind, locals);
+    locals.bind_local_with(local, |locals, local| {
+        let is_safe_ref = pat_explicit_safe_ref(&local.pat)
+            || local
+                .init
+                .as_ref()
+                .is_some_and(|init| expr_is_safe_ref(&init.expr, locals, file_source));
+        let explicit_kind = pat_explicit_receiver_kind(&local.pat, aliases);
+        let receiver_kind = if explicit_kind != ReceiverKind::Unknown {
+            explicit_kind
+        } else {
+            local.init.as_ref().map_or(ReceiverKind::Unknown, |init| {
+                expr_receiver_kind(&init.expr, locals, file_source, aliases)
+            })
+        };
+        LocalBinding {
+            is_safe_ref,
+            is_safe_ref_fn: false,
+            receiver_kind,
+            fn_return_receiver_kind: ReceiverKind::Unknown,
+        }
+    });
 }

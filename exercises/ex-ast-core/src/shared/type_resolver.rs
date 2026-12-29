@@ -3,6 +3,7 @@
 //! مع كشف الدورات، مع دعم التخبئة عبر `OnceLock`.
 
 mod collect;
+mod mod_table;
 mod scope;
 mod subst;
 #[cfg(all(test, any(feature = "quote-display", feature = "verifier-audit")))]
@@ -13,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::Type;
 
+pub use self::mod_table::ModTable;
 use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, own_local_items};
 pub use self::scope::{ModArena, ModId};
 use super::{

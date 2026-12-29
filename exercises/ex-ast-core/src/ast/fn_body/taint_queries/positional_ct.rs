@@ -115,76 +115,74 @@ pub(super) fn walk_block_for_accum(
     const_bools: &mut ConstBoolScope,
     ctx: &mut AccumContext<'_>,
 ) -> bool {
-    scopes.push();
-    let cp = const_bools.enter_scope();
-    let block_live = ctx.live_binding;
-    let last_idx = block.stmts.len().saturating_sub(1);
-    let mut found = false;
+    scopes.in_scope(|scopes| {
+        const_bools.in_scope(|const_bools| {
+            let block_live = ctx.live_binding;
+            let last_idx = block.stmts.len().saturating_sub(1);
 
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    let prev_live = ctx.live_binding;
-                    ctx.live_binding = pat_has_live_binding(&local.pat);
-                    let init_hit = walk_expr_for_accum(&init.expr, scopes, const_bools, ctx);
-                    ctx.live_binding = prev_live;
-                    if init_hit {
-                        found = true;
-                        break;
+            for (idx, stmt) in block.stmts.iter().enumerate() {
+                match stmt {
+                    Stmt::Local(local) => {
+                        if let Some(init) = &local.init {
+                            let prev_live = ctx.live_binding;
+                            ctx.live_binding = pat_has_live_binding(&local.pat);
+                            let init_hit =
+                                walk_expr_for_accum(&init.expr, scopes, const_bools, ctx);
+                            ctx.live_binding = prev_live;
+                            if init_hit {
+                                return true;
+                            }
+                            if expr_is_terminator(&init.expr, const_bools) {
+                                break;
+                            }
+                            if let Some((_, diverge)) = &init.diverge {
+                                let prev = ctx.live_binding;
+                                ctx.live_binding = false;
+                                let div_hit =
+                                    walk_expr_for_accum(diverge, scopes, const_bools, ctx);
+                                ctx.live_binding = prev;
+                                if div_hit {
+                                    return true;
+                                }
+                            }
+                            bind_local_pat_taint(&local.pat, &init.expr, scopes);
+                        } else {
+                            scopes.bind_pat(&local.pat, false);
+                        }
+                        bind_local_const_bool(
+                            const_bools,
+                            &local.pat,
+                            local.init.as_ref().map(|i| i.expr.as_ref()),
+                        );
                     }
-                    if expr_is_terminator(&init.expr, const_bools) {
-                        break;
-                    }
-                    if let Some((_, diverge)) = &init.diverge {
-                        let prev = ctx.live_binding;
-                        ctx.live_binding = false;
-                        let div_hit = walk_expr_for_accum(diverge, scopes, const_bools, ctx);
-                        ctx.live_binding = prev;
-                        if div_hit {
-                            found = true;
+                    Stmt::Expr(expr, semi) => {
+                        let is_tail = semi.is_none() && idx == last_idx;
+                        let prev_live = ctx.live_binding;
+                        ctx.live_binding = if is_tail { block_live } else { false };
+                        let expr_hit = walk_expr_for_accum(expr, scopes, const_bools, ctx);
+                        ctx.live_binding = prev_live;
+                        if expr_hit {
+                            return true;
+                        }
+                        if expr_is_terminator(expr, const_bools) {
                             break;
                         }
                     }
-                    bind_local_pat_taint(&local.pat, &init.expr, scopes);
-                } else {
-                    scopes.bind_pat(&local.pat, false);
-                }
-                bind_local_const_bool(
-                    const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, semi) => {
-                let is_tail = semi.is_none() && idx == last_idx;
-                let prev_live = ctx.live_binding;
-                ctx.live_binding = if is_tail { block_live } else { false };
-                let expr_hit = walk_expr_for_accum(expr, scopes, const_bools, ctx);
-                ctx.live_binding = prev_live;
-                if expr_hit {
-                    found = true;
-                    break;
-                }
-                if expr_is_terminator(expr, const_bools) {
-                    break;
+                    Stmt::Macro(sm) => {
+                        if macro_is_terminator(&sm.mac) {
+                            break;
+                        }
+                    }
+                    Stmt::Item(Item::Const(ic)) => {
+                        bind_const_item_bool(const_bools, ic);
+                    }
+                    Stmt::Item(_) => {}
                 }
             }
-            Stmt::Macro(sm) => {
-                if macro_is_terminator(&sm.mac) {
-                    break;
-                }
-            }
-            Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(const_bools, ic);
-            }
-            Stmt::Item(_) => {}
-        }
-    }
 
-    const_bools.leave_scope(cp);
-    scopes.pop();
-    found
+            false
+        })
+    })
 }
 
 pub(super) fn walk_expr_for_accum(
@@ -224,16 +222,16 @@ pub(super) fn walk_expr_for_accum(
             if iter_hit {
                 return true;
             }
-            scopes.push();
-            bind_for_loop_pat_taint(&fl.pat, &fl.expr, scopes);
-            let prev = ctx.live_binding;
-            ctx.loop_depth += 1;
-            ctx.live_binding = false;
-            let hit = walk_block_for_accum(&fl.body, scopes, const_bools, ctx);
-            ctx.loop_depth -= 1;
-            ctx.live_binding = prev;
-            scopes.pop();
-            hit
+            scopes.in_scope(|scopes| {
+                bind_for_loop_pat_taint(&fl.pat, &fl.expr, scopes);
+                let prev = ctx.live_binding;
+                ctx.loop_depth += 1;
+                ctx.live_binding = false;
+                let hit = walk_block_for_accum(&fl.body, scopes, const_bools, ctx);
+                ctx.loop_depth -= 1;
+                ctx.live_binding = prev;
+                hit
+            })
         }
         Expr::If(ei) => walk_if_for_accum(ei, scopes, const_bools, ctx),
         Expr::While(ew) => walk_while_for_accum(ew, scopes, const_bools, ctx),

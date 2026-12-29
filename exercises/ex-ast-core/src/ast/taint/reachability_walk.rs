@@ -62,70 +62,62 @@ fn walk_reachable_block_in(
     iter_consumed: bool,
     f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
 ) -> bool {
-    let cp = const_bools.enter_scope();
-    let last_idx = block.stmts.len().saturating_sub(1);
-    let mut broken = false;
+    const_bools.in_scope(|const_bools| {
+        let last_idx = block.stmts.len().saturating_sub(1);
 
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        match f(ReachableEvent::Stmt(stmt), unsafe_depth) {
-            WalkAction::Break => {
-                broken = true;
-                break;
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            match f(ReachableEvent::Stmt(stmt), unsafe_depth) {
+                WalkAction::Break => return true,
+                WalkAction::SkipChildren => continue,
+                WalkAction::Continue => {}
             }
-            WalkAction::SkipChildren => continue,
-            WalkAction::Continue => {}
-        }
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    if walk_reachable_expr_in(&init.expr, const_bools, unsafe_depth, false, f) {
-                        broken = true;
+            match stmt {
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init {
+                        if walk_reachable_expr_in(&init.expr, const_bools, unsafe_depth, false, f) {
+                            return true;
+                        }
+                        if let Some((_, diverge)) = &init.diverge
+                            && walk_reachable_expr_in(diverge, const_bools, unsafe_depth, false, f)
+                        {
+                            return true;
+                        }
+                    }
+                    bind_local_const_bool(
+                        const_bools,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
+                }
+                Stmt::Expr(expr, semi) => {
+                    let tail_consumed = iter_consumed && idx == last_idx && semi.is_none();
+                    if walk_reachable_expr_in(expr, const_bools, unsafe_depth, tail_consumed, f) {
+                        return true;
+                    }
+                    if expr_is_unconditional_terminator_in(expr, const_bools) {
                         break;
                     }
-                    if let Some((_, diverge)) = &init.diverge
-                        && walk_reachable_expr_in(diverge, const_bools, unsafe_depth, false, f)
-                    {
-                        broken = true;
+                }
+                Stmt::Macro(sm) => {
+                    if matches!(
+                        f(ReachableEvent::Macro(&sm.mac), unsafe_depth),
+                        WalkAction::Break
+                    ) {
+                        return true;
+                    }
+                    if macro_is_unconditional_terminator(&sm.mac) {
                         break;
                     }
                 }
-                bind_local_const_bool(
-                    const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, semi) => {
-                let tail_consumed = iter_consumed && idx == last_idx && semi.is_none();
-                if walk_reachable_expr_in(expr, const_bools, unsafe_depth, tail_consumed, f) {
-                    broken = true;
-                    break;
+                Stmt::Item(Item::Const(ic)) => {
+                    bind_const_item_bool(const_bools, ic);
                 }
-                if expr_is_unconditional_terminator_in(expr, const_bools) {
-                    break;
-                }
+                Stmt::Item(_) => {}
             }
-            Stmt::Macro(sm) => {
-                if matches!(
-                    f(ReachableEvent::Macro(&sm.mac), unsafe_depth),
-                    WalkAction::Break
-                ) {
-                    broken = true;
-                    break;
-                }
-                if macro_is_unconditional_terminator(&sm.mac) {
-                    break;
-                }
-            }
-            Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(const_bools, ic);
-            }
-            Stmt::Item(_) => {}
         }
-    }
 
-    const_bools.leave_scope(cp);
-    broken
+        false
+    })
 }
 
 fn walk_reachable_call_in(
@@ -251,28 +243,35 @@ fn walk_reachable_match_in(
         {
             continue;
         }
-        let cp = const_bools.enter_scope();
-        if let Some(ref sv) = scrutinee_val {
-            bind_pat_const_val_in(const_bools, &arm.pat, sv);
-        } else {
-            let mut names = Vec::new();
-            collect_pat_idents(&arm.pat, &mut names);
-            for name in names {
-                const_bools.bind(name, None);
+        let hit = const_bools.in_scope(|const_bools| {
+            if let Some(ref sv) = scrutinee_val {
+                bind_pat_const_val_in(const_bools, &arm.pat, sv);
+            } else {
+                let mut names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut names);
+                for name in names {
+                    const_bools.bind(name, None);
+                }
             }
-        }
-        if let Some((_, guard)) = &arm.guard {
-            if walk_reachable_expr_in(guard, const_bools, unsafe_depth, false, f) {
-                const_bools.leave_scope(cp);
-                return true;
+            if let Some((_, guard)) = &arm.guard {
+                if walk_reachable_expr_in(guard, const_bools, unsafe_depth, false, f) {
+                    return Some(true);
+                }
+                if expr_const_bool_in(guard, const_bools) == Some(false) {
+                    return None;
+                }
             }
-            if expr_const_bool_in(guard, const_bools) == Some(false) {
-                const_bools.leave_scope(cp);
-                continue;
-            }
-        }
-        let hit = walk_reachable_expr_in(&arm.body, const_bools, unsafe_depth, iter_consumed, f);
-        const_bools.leave_scope(cp);
+            Some(walk_reachable_expr_in(
+                &arm.body,
+                const_bools,
+                unsafe_depth,
+                iter_consumed,
+                f,
+            ))
+        });
+        let Some(hit) = hit else {
+            continue;
+        };
         if hit {
             return true;
         }

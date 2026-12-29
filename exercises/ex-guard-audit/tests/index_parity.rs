@@ -236,17 +236,17 @@ fn unified_use_alias_resolution() {
 fn unified_lexical_scope_shadowing() {
     let _guard = COUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut stack: LexicalScopeStack<u32> = LexicalScopeStack::new();
-    let outer = stack.enter_scope();
-    stack.bind("x".to_owned(), 1);
-    assert_eq!(stack.lookup_str_ref("x"), Some(&1));
+    stack.in_scope(|outer| {
+        outer.bind("x".to_owned(), 1);
+        assert_eq!(outer.lookup_str_ref("x"), Some(&1));
 
-    let inner = stack.enter_scope();
-    stack.bind("x".to_owned(), 2);
-    assert_eq!(stack.lookup_str_ref("x"), Some(&2));
-    stack.leave_scope(inner);
+        outer.in_scope(|inner| {
+            inner.bind("x".to_owned(), 2);
+            assert_eq!(inner.lookup_str_ref("x"), Some(&2));
+        });
 
-    assert_eq!(stack.lookup_str_ref("x"), Some(&1));
-    stack.leave_scope(outer);
+        assert_eq!(outer.lookup_str_ref("x"), Some(&1));
+    });
     assert_eq!(stack.lookup_str_ref("x"), None);
 
     // Shadowing a blocking call name in an inner block must not leak to the outer block.

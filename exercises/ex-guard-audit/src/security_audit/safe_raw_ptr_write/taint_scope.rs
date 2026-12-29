@@ -32,10 +32,7 @@ impl TaintScope {
     }
 
     pub(super) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.stack.enter_scope();
-        let out = f(self);
-        self.stack.leave_scope(mark);
-        out
+        ex_ast_core::ast::with_owner_scope(self, |s| &mut s.stack, f)
     }
 
     pub(super) fn bind_pat(&mut self, pat: &syn::Pat, tainted: bool) {

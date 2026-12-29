@@ -41,7 +41,6 @@ impl<'a> AccumContext<'a> {
 
 pub(super) struct TaintScopes {
     stack: ScopeStack<bool>,
-    marks: Vec<usize>,
 }
 
 impl TaintScopes {
@@ -55,21 +54,11 @@ impl TaintScopes {
             let normalized = seed.strip_prefix("r#").unwrap_or(seed);
             stack.bind(normalized.to_string(), true);
         }
-        Self {
-            stack,
-            marks: Vec::new(),
-        }
+        Self { stack }
     }
 
-    pub(super) fn push(&mut self) {
-        let mark = self.stack.enter_scope();
-        self.marks.push(mark);
-    }
-
-    pub(super) fn pop(&mut self) {
-        if let Some(mark) = self.marks.pop() {
-            self.stack.leave_scope(mark);
-        }
+    pub(super) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        crate::ast::with_owner_scope(self, |s| &mut s.stack, f)
     }
 
     pub(super) fn set(&mut self, name: String, tainted: bool) {

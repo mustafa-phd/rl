@@ -27,16 +27,16 @@ pub(super) fn walk_while_for_accum(
         if expr_const_bool_in(&ew.cond, const_bools) == Some(false) {
             return false;
         }
-        scopes.push();
-        scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
-        let prev = ctx.live_binding;
-        ctx.loop_depth += 1;
-        ctx.live_binding = false;
-        let hit = walk_block_for_accum(&ew.body, scopes, const_bools, ctx);
-        ctx.loop_depth -= 1;
-        ctx.live_binding = prev;
-        scopes.pop();
-        return hit;
+        return scopes.in_scope(|scopes| {
+            scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
+            let prev = ctx.live_binding;
+            ctx.loop_depth += 1;
+            ctx.live_binding = false;
+            let hit = walk_block_for_accum(&ew.body, scopes, const_bools, ctx);
+            ctx.loop_depth -= 1;
+            ctx.live_binding = prev;
+            hit
+        });
     }
     let prev_live = ctx.live_binding;
     ctx.live_binding = true;
@@ -78,34 +78,35 @@ pub(super) fn walk_match_for_accum(
         {
             continue;
         }
-        scopes.push();
-        let cp = const_bools.enter_scope();
-        scopes.bind_pat(&arm.pat, scrut_tainted);
-        if let Some(ref sv) = scrutinee_val {
-            bind_pat_const_val_in(const_bools, &arm.pat, sv);
-        } else {
-            let mut bound_names = Vec::new();
-            collect_pat_idents(&arm.pat, &mut bound_names);
-            for name in bound_names {
-                const_bools.bind(name, None);
-            }
-        }
-        let mut hit = false;
-        let mut guard_false = false;
-        if let Some((_, guard)) = &arm.guard {
-            let p_live = ctx.live_binding;
-            ctx.live_binding = true;
-            hit = walk_expr_for_accum(guard, scopes, const_bools, ctx);
-            ctx.live_binding = p_live;
-            if !hit && expr_const_bool_in(guard, const_bools) == Some(false) {
-                guard_false = true;
-            }
-        }
-        if !hit && !guard_false {
-            hit = walk_expr_for_accum(&arm.body, scopes, const_bools, ctx);
-        }
-        const_bools.leave_scope(cp);
-        scopes.pop();
+        let hit = scopes.in_scope(|scopes| {
+            const_bools.in_scope(|const_bools| {
+                scopes.bind_pat(&arm.pat, scrut_tainted);
+                if let Some(ref sv) = scrutinee_val {
+                    bind_pat_const_val_in(const_bools, &arm.pat, sv);
+                } else {
+                    let mut bound_names = Vec::new();
+                    collect_pat_idents(&arm.pat, &mut bound_names);
+                    for name in bound_names {
+                        const_bools.bind(name, None);
+                    }
+                }
+                let mut hit = false;
+                let mut guard_false = false;
+                if let Some((_, guard)) = &arm.guard {
+                    let p_live = ctx.live_binding;
+                    ctx.live_binding = true;
+                    hit = walk_expr_for_accum(guard, scopes, const_bools, ctx);
+                    ctx.live_binding = p_live;
+                    if !hit && expr_const_bool_in(guard, const_bools) == Some(false) {
+                        guard_false = true;
+                    }
+                }
+                if !hit && !guard_false {
+                    hit = walk_expr_for_accum(&arm.body, scopes, const_bools, ctx);
+                }
+                hit
+            })
+        });
         if hit {
             return true;
         }
@@ -135,10 +136,10 @@ pub(super) fn walk_if_for_accum(
         }
         let cond_const = expr_const_bool_in(&ei.cond, const_bools);
         if cond_const != Some(false) {
-            scopes.push();
-            scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
-            let then_hit = walk_block_for_accum(&ei.then_branch, scopes, const_bools, ctx);
-            scopes.pop();
+            let then_hit = scopes.in_scope(|scopes| {
+                scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
+                walk_block_for_accum(&ei.then_branch, scopes, const_bools, ctx)
+            });
             if then_hit {
                 return true;
             }

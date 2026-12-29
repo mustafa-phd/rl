@@ -3,19 +3,19 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "verifier-audit")]
+#[path = "common/drop_and_taxonomy_extended.rs"]
+mod drop_and_taxonomy_extended;
+#[cfg(feature = "verifier-audit")]
 #[path = "common/drop_and_taxonomy_hardening.rs"]
 mod drop_and_taxonomy_hardening;
 #[cfg(feature = "verifier-audit")]
-#[path = "common/drop_and_taxonomy_wave2.rs"]
-mod drop_and_taxonomy_wave2;
+#[path = "common/drop_audit_bypasses.rs"]
+mod drop_audit_bypasses;
+#[cfg(feature = "verifier-audit")]
+#[path = "common/drop_audit_soundness.rs"]
+mod drop_audit_soundness;
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
-#[cfg(feature = "verifier-audit")]
-#[path = "common/wave21_drop_audit_bypasses.rs"]
-mod wave21_drop_audit_bypasses;
-#[cfg(feature = "verifier-audit")]
-#[path = "common/wave38a_drop_audit_soundness.rs"]
-mod wave38a_drop_audit_soundness;
 
 use std::path::{Path, PathBuf};
 
@@ -405,10 +405,10 @@ fn main() {
     test_secret_taxonomy_classifier();
     #[cfg(feature = "verifier-audit")]
     {
-        wave21_drop_audit_bypasses::run();
+        drop_audit_bypasses::run();
         drop_and_taxonomy_hardening::run();
-        drop_and_taxonomy_wave2::run();
-        wave38a_drop_audit_soundness::run();
+        drop_and_taxonomy_extended::run();
+        drop_audit_soundness::run();
     }
     #[cfg(feature = "taint")]
     test_diverging_preconds();

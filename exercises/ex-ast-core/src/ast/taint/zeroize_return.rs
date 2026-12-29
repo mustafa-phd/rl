@@ -42,47 +42,41 @@ pub(super) fn block_may_return_in(
     buf_param: Option<&str>,
     buf_shadowed: bool,
 ) -> bool {
-    let cp = const_bools.enter_scope();
-    let mut block_buf_shadowed = buf_shadowed;
-    let mut found = false;
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init
-                    && local_init_may_return(init, const_bools, buf_param, block_buf_shadowed)
-                {
-                    found = true;
-                    break;
+    const_bools.in_scope(|const_bools| {
+        let mut block_buf_shadowed = buf_shadowed;
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init
+                        && local_init_may_return(init, const_bools, buf_param, block_buf_shadowed)
+                    {
+                        return true;
+                    }
+                    if buf_param.is_some_and(|bp| pat_binds_ident(&local.pat, bp)) {
+                        block_buf_shadowed = true;
+                    }
+                    bind_local_const_bool(
+                        const_bools,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
                 }
-                if buf_param.is_some_and(|bp| pat_binds_ident(&local.pat, bp)) {
-                    block_buf_shadowed = true;
+                Stmt::Expr(expr, _) => {
+                    if expr_may_return_in(expr, const_bools, buf_param, block_buf_shadowed) {
+                        return true;
+                    }
+                    if expr_is_unconditional_terminator_in(expr, const_bools) {
+                        break;
+                    }
                 }
-                bind_local_const_bool(
-                    const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
+                Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => break,
+                Stmt::Macro(_) => return true,
+                Stmt::Item(Item::Const(ic)) => bind_const_item_bool(const_bools, ic),
+                Stmt::Item(_) => {}
             }
-            Stmt::Expr(expr, _) => {
-                if expr_may_return_in(expr, const_bools, buf_param, block_buf_shadowed) {
-                    found = true;
-                    break;
-                }
-                if expr_is_unconditional_terminator_in(expr, const_bools) {
-                    break;
-                }
-            }
-            Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => break,
-            Stmt::Macro(_) => {
-                found = true;
-                break;
-            }
-            Stmt::Item(Item::Const(ic)) => bind_const_item_bool(const_bools, ic),
-            Stmt::Item(_) => {}
         }
-    }
-    const_bools.leave_scope(cp);
-    found
+        false
+    })
 }
 
 pub(super) fn expr_may_return_in(

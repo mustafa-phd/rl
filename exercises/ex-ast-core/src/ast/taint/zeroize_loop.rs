@@ -334,11 +334,7 @@ fn analyze_zeroize_block(
 }
 
 fn bind_pat_aux(aux: &mut ScopeStack<bool>, pat: &Pat, val: bool) {
-    let mut names = Vec::new();
-    collect_pat_idents(pat, &mut names);
-    for name in names {
-        aux.bind(name, val);
-    }
+    aux.bind_pat(pat, val);
 }
 
 fn check_loop_body(

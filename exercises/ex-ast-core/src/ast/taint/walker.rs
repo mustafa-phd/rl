@@ -39,16 +39,15 @@ impl WalkEnv<'_> {
     ) -> R {
         let mut inner_taint = self.taint.push_scope();
         let mut inner_aux = self.aux.push_scope();
-        let cp = self.const_bools.enter_scope();
-        let mut inner_env = WalkEnv {
-            taint: &mut inner_taint,
-            aux: &mut inner_aux,
-            const_bools: self.const_bools,
-            loop_depth,
-        };
-        let res = f(&mut inner_env);
-        self.const_bools.leave_scope(cp);
-        res
+        self.const_bools.in_scope(|const_bools| {
+            let mut inner_env = WalkEnv {
+                taint: &mut inner_taint,
+                aux: &mut inner_aux,
+                const_bools,
+                loop_depth,
+            };
+            f(&mut inner_env)
+        })
     }
 }
 
@@ -212,26 +211,28 @@ pub(super) fn walk_block_default<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     block: &Block,
 ) -> bool {
-    let cp = env.const_bools.enter_scope();
-    let mut hit = false;
-    for stmt in &block.stmts {
-        if walk_stmt(policy, env, stmt) {
-            hit = true;
-            break;
-        }
-        if policy.prune_dead_branches() {
-            let term = match stmt {
-                Stmt::Expr(e, _) => expr_is_unconditional_terminator_in(e, env.const_bools),
-                Stmt::Macro(sm) => macro_is_unconditional_terminator(&sm.mac),
-                _ => false,
-            };
-            if term {
-                break;
+    ConstBoolScope::in_scope_with(
+        env,
+        |e| e.const_bools,
+        |env| {
+            for stmt in &block.stmts {
+                if walk_stmt(policy, env, stmt) {
+                    return true;
+                }
+                if policy.prune_dead_branches() {
+                    let term = match stmt {
+                        Stmt::Expr(e, _) => expr_is_unconditional_terminator_in(e, env.const_bools),
+                        Stmt::Macro(sm) => macro_is_unconditional_terminator(&sm.mac),
+                        _ => false,
+                    };
+                    if term {
+                        break;
+                    }
+                }
             }
-        }
-    }
-    env.const_bools.leave_scope(cp);
-    hit
+            false
+        },
+    )
 }
 
 pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(

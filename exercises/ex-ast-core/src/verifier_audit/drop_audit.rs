@@ -210,12 +210,7 @@ impl<'a> DropEnv<'a> {
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.bindings.enter_scope();
-        let shadow_mark = self.shadows.enter_scope();
-        let result = f(self);
-        self.shadows.leave_scope(shadow_mark);
-        self.bindings.leave_scope(mark);
-        result
+        crate::ast::with_dual_owner_scope(self, |s| &mut s.bindings, |s| s.shadows.stack_mut(), f)
     }
 
     fn owned_secret_field(&self, field: &str) -> Option<&'a str> {

@@ -1,7 +1,10 @@
 //! المشّاء الموحّد بوعي السياق (`AstWalker`) لأحداث شجرة الصياغة المجردة (`syn` 2).
 
 mod queries;
+mod scoped;
 mod visit_impl;
+
+pub use scoped::ScopedAstWalker;
 
 use std::ops::ControlFlow;
 

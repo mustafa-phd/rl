@@ -43,36 +43,37 @@ pub(super) fn walk_method_call_for_accum(
         if let Expr::Closure(cl) = unwrap_transparent_expr(arg)
             && (is_fold || is_elem)
         {
-            scopes.push();
-            if is_fold && idx == 1 {
-                let init_tainted = mc
-                    .args
-                    .first()
-                    .is_some_and(|init| expr_is_tainted(init, scopes));
-                for (p_idx, p) in cl.inputs.iter().enumerate() {
-                    scopes.bind_pat(
-                        p,
-                        if p_idx == 0 {
-                            init_tainted
-                        } else {
-                            recv_tainted
-                        },
-                    );
+            let hit = scopes.in_scope(|scopes| {
+                if is_fold && idx == 1 {
+                    let init_tainted = mc
+                        .args
+                        .first()
+                        .is_some_and(|init| expr_is_tainted(init, scopes));
+                    for (p_idx, p) in cl.inputs.iter().enumerate() {
+                        scopes.bind_pat(
+                            p,
+                            if p_idx == 0 {
+                                init_tainted
+                            } else {
+                                recv_tainted
+                            },
+                        );
+                    }
+                } else {
+                    for p in &cl.inputs {
+                        scopes.bind_pat(p, recv_tainted);
+                    }
                 }
-            } else {
-                for p in &cl.inputs {
-                    scopes.bind_pat(p, recv_tainted);
+                let prev_live = ctx.live_binding;
+                ctx.loop_depth += 1;
+                if method == "for_each" || method == "try_for_each" {
+                    ctx.live_binding = false;
                 }
-            }
-            let prev_live = ctx.live_binding;
-            ctx.loop_depth += 1;
-            if method == "for_each" || method == "try_for_each" {
-                ctx.live_binding = false;
-            }
-            let hit = walk_expr_for_accum(&cl.body, scopes, const_bools, ctx);
-            ctx.loop_depth -= 1;
-            ctx.live_binding = prev_live;
-            scopes.pop();
+                let hit = walk_expr_for_accum(&cl.body, scopes, const_bools, ctx);
+                ctx.loop_depth -= 1;
+                ctx.live_binding = prev_live;
+                hit
+            });
             if hit {
                 return true;
             }
@@ -136,13 +137,12 @@ pub(super) fn walk_call_for_accum(
         {
             return true;
         }
-        scopes.push();
-        for (p, &t) in cl.inputs.iter().zip(arg_taints.iter()) {
-            scopes.bind_pat(p, t);
-        }
-        let hit = walk_expr_for_accum(&cl.body, scopes, const_bools, ctx);
-        scopes.pop();
-        return hit;
+        return scopes.in_scope(|scopes| {
+            for (p, &t) in cl.inputs.iter().zip(arg_taints.iter()) {
+                scopes.bind_pat(p, t);
+            }
+            walk_expr_for_accum(&cl.body, scopes, const_bools, ctx)
+        });
     }
     walk_expr_for_accum(&ec.func, scopes, const_bools, ctx)
         || ec
