@@ -13,12 +13,29 @@ fn minimal_png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-fn minimal_jpeg(width: u16, height: u16) -> Vec<u8> {
+fn minimal_jpeg_with_sof(sof_marker: u8, width: u16, height: u16) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+    out.extend_from_slice(&[0xFF, 0xD8, 0xFF, sof_marker, 0x00, 0x0B, 0x08]);
     out.extend_from_slice(&height.to_be_bytes());
     out.extend_from_slice(&width.to_be_bytes());
     out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+    out
+}
+
+fn minimal_jpeg(width: u16, height: u16) -> Vec<u8> {
+    minimal_jpeg_with_sof(0xC0, width, height)
+}
+
+fn minimal_webp() -> Vec<u8> {
+    let vp8l_payload = [0x2F, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let riff_size = (4 + 8 + vp8l_payload.len()) as u32;
+    let mut out = Vec::with_capacity(8 + riff_size as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8L");
+    out.extend_from_slice(&(vp8l_payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&vp8l_payload);
     out
 }
 
@@ -132,6 +149,8 @@ fn upload_validation_enforces_size_magic_bytes_mime_and_filename() {
 
 #[test]
 fn upload_validation_enforces_container_framing_dimensions_and_polyglot_rejection() {
+    assert_validate_image_container_and_dimensions();
+
     let policy = UploadGuardPolicy::new(
         256,
         &[
@@ -174,9 +193,13 @@ fn upload_validation_enforces_container_framing_dimensions_and_polyglot_rejectio
             height: 400
         })
     );
-    // Valid JPEG passes; truncated JPEG without EOI fails
+    // Valid JPEG (SOF0 and SOF2) pass; truncated JPEG without EOI fails
     let valid_jpg = minimal_jpeg(128, 128);
     assert!(validate_upload_payload("ok.jpg", Some("image/jpeg"), &valid_jpg, &policy).is_ok());
+    let valid_prog_jpg = minimal_jpeg_with_sof(0xC2, 128, 128);
+    assert!(
+        validate_upload_payload("prog.jpg", Some("image/jpeg"), &valid_prog_jpg, &policy).is_ok()
+    );
     assert_eq!(
         validate_upload_payload(
             "trunc.jpg",
@@ -188,6 +211,46 @@ fn upload_validation_enforces_container_framing_dimensions_and_polyglot_rejectio
             detected: "image/jpeg"
         })
     );
+    // Negative JPEG SOF0 and SOF2 dimension and pixel-flood payloads must be rejected
+    for (sof, name) in [(0xC0, "sof0"), (0xC2, "sof2")] {
+        let huge_dim_jpg = minimal_jpeg_with_sof(sof, 1024, 64);
+        assert_eq!(
+            validate_upload_payload(
+                &format!("{name}_dim.jpg"),
+                Some("image/jpeg"),
+                &huge_dim_jpg,
+                &policy
+            ),
+            Err(UploadError::ImageDimensionsExceeded {
+                width: 1024,
+                height: 64
+            })
+        );
+        let huge_px_jpg = minimal_jpeg_with_sof(sof, 400, 400);
+        assert_eq!(
+            validate_upload_payload(
+                &format!("{name}_px.jpg"),
+                Some("image/jpeg"),
+                &huge_px_jpg,
+                &policy
+            ),
+            Err(UploadError::ImageDimensionsExceeded {
+                width: 400,
+                height: 400
+            })
+        );
+    }
+    // Valid WebP passes; malformed WebP with RIFF size mismatch fails
+    let valid_webp = minimal_webp();
+    assert!(validate_upload_payload("ok.webp", Some("image/webp"), &valid_webp, &policy).is_ok());
+    let mut bad_riff_webp = minimal_webp();
+    bad_riff_webp[4..8].copy_from_slice(&999u32.to_le_bytes());
+    assert_eq!(
+        validate_upload_payload("bad.webp", Some("image/webp"), &bad_riff_webp, &policy),
+        Err(UploadError::MalformedContainer {
+            detected: "image/webp"
+        })
+    );
     // PDF without %%EOF fails
     assert_eq!(
         validate_upload_payload("trunc.pdf", Some("application/pdf"), b"%PDF-1.7\n", &policy),
@@ -195,17 +258,168 @@ fn upload_validation_enforces_container_framing_dimensions_and_polyglot_rejectio
             detected: "application/pdf"
         })
     );
-    // Polyglot PNG carrying embedded <script> or <svg> payload must be rejected
-    let mut polyglot_png = minimal_png(32, 32);
-    let iend_pos = polyglot_png.len() - 12;
-    polyglot_png.splice(
-        iend_pos..iend_pos,
-        b"<ScRiPt>alert(1)</script>".iter().copied(),
-    );
-    assert!(contains_html_svg_polyglot(&polyglot_png));
+    // Polyglot PNG carrying any of the 7 documented HTML/SVG/XSS markers must be rejected
+    assert_all_polyglot_markers_rejected(&policy);
+}
+
+fn assert_all_polyglot_markers_rejected(policy: &UploadGuardPolicy) {
+    assert!(!contains_html_svg_polyglot(&minimal_png(32, 32)));
+    for marker in [
+        b"<ScRiPt>alert(1)</script>".as_slice(),
+        b"<SvG onload=1>".as_slice(),
+        b"<HtMl><body>x</body></html>".as_slice(),
+        b"<!DoCtYpE hTmL>".as_slice(),
+        b"JaVaScRiPt:alert(1)".as_slice(),
+        b"OnErRoR=alert(1)".as_slice(),
+        b"OnLoAd=alert(1)".as_slice(),
+    ] {
+        let mut polyglot_png = minimal_png(32, 32);
+        let iend_pos = polyglot_png.len() - 12;
+        polyglot_png.splice(iend_pos..iend_pos, marker.iter().copied());
+        assert!(
+            contains_html_svg_polyglot(&polyglot_png),
+            "polyglot marker {marker:?} must be detected"
+        );
+        assert_eq!(
+            validate_upload_payload("poly.png", Some("image/png"), &polyglot_png, policy),
+            Err(UploadError::PolyglotPayloadDetected),
+            "polyglot marker {marker:?} must fail upload validation"
+        );
+    }
+}
+
+fn assert_validate_image_container_and_dimensions() {
+    let max_dim = 512;
+    let max_pixels = 100_000;
+
+    // PNG framing and bounds
     assert_eq!(
-        validate_upload_payload("poly.png", Some("image/png"), &polyglot_png, &policy),
-        Err(UploadError::PolyglotPayloadDetected)
+        validate_image_container_and_dimensions(
+            MagicMime::Png,
+            &minimal_png(64, 64),
+            max_dim,
+            max_pixels,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Png,
+            b"\x89PNG\r\n\x1a\nIHDR",
+            max_dim,
+            max_pixels,
+        ),
+        Err(UploadError::MalformedContainer {
+            detected: "image/png"
+        })
+    );
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Png,
+            &minimal_png(600, 10),
+            max_dim,
+            max_pixels,
+        ),
+        Err(UploadError::ImageDimensionsExceeded {
+            width: 600,
+            height: 10
+        })
+    );
+
+    // JPEG SOF0 and SOF2 framing and bounds
+    for sof in [0xC0u8, 0xC2u8] {
+        assert_eq!(
+            validate_image_container_and_dimensions(
+                MagicMime::Jpeg,
+                &minimal_jpeg_with_sof(sof, 128, 128),
+                max_dim,
+                max_pixels,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_image_container_and_dimensions(
+                MagicMime::Jpeg,
+                &minimal_jpeg_with_sof(sof, 1024, 32),
+                max_dim,
+                max_pixels,
+            ),
+            Err(UploadError::ImageDimensionsExceeded {
+                width: 1024,
+                height: 32
+            })
+        );
+        assert_eq!(
+            validate_image_container_and_dimensions(
+                MagicMime::Jpeg,
+                &minimal_jpeg_with_sof(sof, 400, 400),
+                max_dim,
+                max_pixels,
+            ),
+            Err(UploadError::ImageDimensionsExceeded {
+                width: 400,
+                height: 400
+            })
+        );
+    }
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Jpeg,
+            &[0xFF, 0xD8, 0xFF, 0xD9],
+            max_dim,
+            max_pixels,
+        ),
+        Err(UploadError::MalformedContainer {
+            detected: "image/jpeg"
+        })
+    );
+
+    // WebP RIFF framing and size consistency
+    let valid_webp = minimal_webp();
+    assert_eq!(
+        validate_image_container_and_dimensions(MagicMime::Webp, &valid_webp, max_dim, max_pixels),
+        Ok(())
+    );
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Webp,
+            b"RIFF\x04\x00\x00\x00WEB",
+            max_dim,
+            max_pixels,
+        ),
+        Err(UploadError::MalformedContainer {
+            detected: "image/webp"
+        })
+    );
+    let mut bad_size_webp = minimal_webp();
+    bad_size_webp[4..8].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Webp,
+            &bad_size_webp,
+            max_dim,
+            max_pixels,
+        ),
+        Err(UploadError::MalformedContainer {
+            detected: "image/webp"
+        })
+    );
+
+    // PDF %%EOF framing
+    assert_eq!(
+        validate_image_container_and_dimensions(
+            MagicMime::Pdf,
+            b"%PDF-1.7\n%%EOF\n",
+            max_dim,
+            max_pixels,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate_image_container_and_dimensions(MagicMime::Pdf, b"%PDF-1.7\n", max_dim, max_pixels),
+        Err(UploadError::MalformedContainer {
+            detected: "application/pdf"
+        })
     );
 }
 

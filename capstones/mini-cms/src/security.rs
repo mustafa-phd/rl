@@ -55,8 +55,9 @@ impl CsrfProtector {
     }
 }
 
-/// Bounded fixed-window per-key rate limiter backed by `ttl_store::keyed::KeyedTtlStore`
-/// and `std::sync::Mutex` (zero heap allocation on check/hit/rejection).
+/// Bounded fixed-window per-key rate limiter backed by `ttl_store::BoundedTtlStore`
+/// with a lock-free `KeyBlinder` outside `std::sync::Mutex` (zero heap allocation on
+/// check/hit/rejection).
 #[derive(Debug)]
 pub struct RateLimiter {
     _private: (),
@@ -75,20 +76,26 @@ impl RateLimiter {
             max_entries,
             ttl_store::OverflowPolicy::EvictSoonest,
         );
-        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
+        todo!(
+            "Stage 5: initialize KeyBlinder and BoundedTtlStore with OverflowPolicy::EvictSoonest"
+        )
     }
 
     /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         let _ = key;
-        todo!("Stage 5: enforce per-key fixed-window rate limit using std::sync::Mutex")
+        todo!(
+            "Stage 5: enforce per-key fixed-window rate limit using KeyBlinder and BoundedTtlStore"
+        )
     }
 
     /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
-    /// with zero heap allocation by blinding the key parts directly on the stack.
+    /// with zero heap allocation by blinding the key parts on the stack before locking.
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let _ = parts;
-        todo!("Stage 5: blind multi-part key on the stack via KeyedTtlStore with zero allocations")
+        todo!(
+            "Stage 5: blind multi-part key on the stack via KeyBlinder outside std::sync::Mutex and update BoundedTtlStore"
+        )
     }
 
     /// Returns the number of currently tracked rate-limit keys.

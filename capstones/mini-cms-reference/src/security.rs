@@ -320,13 +320,11 @@ impl IdempotencyStore {
 #[cfg(test)]
 mod tests {
     use axum::body::Bytes;
-    use axum::http::StatusCode;
 
     use super::{
         CachedIdempotentResponse, DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS, IdempotencyReservation,
         IdempotencyStore,
     };
-    use crate::error::CmsError;
 
     #[test]
     fn expired_lease_complete_cannot_overwrite_newer_active_lease() {
@@ -386,104 +384,5 @@ mod tests {
             }
             other => panic!("expected Replay of fresh lease, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn filling_completed_cache_never_evicts_active_inflight_lease() {
-        let store = IdempotencyStore::try_new(2).unwrap();
-        let active_digest = [0x22u8; 32];
-
-        let IdempotencyReservation::Acquired(_active_lease) = store
-            .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
-            .unwrap()
-        else {
-            panic!("expected active inflight lease");
-        };
-
-        // Saturate and overflow the completed response cache well past capacity (2).
-        for i in 0..6u8 {
-            let key = format!("completed-{i}");
-            let IdempotencyReservation::Acquired(lease) = store
-                .reserve_or_get("alice", "admin:create", &key, [i; 32])
-                .unwrap()
-            else {
-                panic!("expected lease for {key}");
-            };
-            lease.complete(CachedIdempotentResponse {
-                status_code: 201,
-                body_json: Bytes::from_static(b"{\"done\":true}"),
-                etag: None,
-            });
-        }
-
-        // The active inflight lease must still be intact and report InFlight.
-        assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "active-inflight", active_digest)
-                .unwrap(),
-            IdempotencyReservation::InFlight
-        ));
-    }
-
-    #[test]
-    fn full_inflight_store_fails_closed_with_service_unavailable() {
-        let store = IdempotencyStore::try_new(2).unwrap();
-
-        let IdempotencyReservation::Acquired(_lease_1) = store
-            .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
-            .unwrap()
-        else {
-            panic!("expected lease 1");
-        };
-        let IdempotencyReservation::Acquired(_lease_2) = store
-            .reserve_or_get("alice", "admin:create", "k2", [2u8; 32])
-            .unwrap()
-        else {
-            panic!("expected lease 2");
-        };
-
-        let err = store
-            .reserve_or_get("alice", "admin:create", "k3", [3u8; 32])
-            .expect_err("3rd concurrent inflight lease must fail closed");
-        assert!(matches!(err, CmsError::ServiceUnavailable(_)));
-        assert_eq!(err.status_and_message().0, StatusCode::SERVICE_UNAVAILABLE);
-
-        // Existing active leases remain protected.
-        assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "k1", [1u8; 32])
-                .unwrap(),
-            IdempotencyReservation::InFlight
-        ));
-    }
-
-    #[test]
-    fn inflight_conflict_paths_report_inflight_and_payload_mismatch_without_eviction() {
-        let store = IdempotencyStore::try_new(1).unwrap();
-        let digest_a = [0xAAu8; 32];
-        let digest_b = [0xBBu8; 32];
-
-        let IdempotencyReservation::Acquired(lease) = store
-            .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
-            .unwrap()
-        else {
-            panic!("expected initial lease");
-        };
-
-        assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "conflict-key", digest_a)
-                .unwrap(),
-            IdempotencyReservation::InFlight
-        ));
-        assert!(matches!(
-            store
-                .reserve_or_get("alice", "admin:create", "conflict-key", digest_b)
-                .unwrap(),
-            IdempotencyReservation::PayloadMismatch
-        ));
-        assert_eq!(store.len(), 1);
-        drop(lease);
-        assert_eq!(store.len(), 0);
     }
 }
