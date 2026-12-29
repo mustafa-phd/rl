@@ -32,7 +32,7 @@ fn has_traceparent_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
         }
         match item {
             Item::Fn(f) => {
-                if str_has_traceparent_ctx(&f.sig.ident.to_string()) {
+                if ex_ast_core::shared::with_raw_ident(&f.sig.ident, str_has_traceparent_ctx) {
                     found = true;
                 }
                 for arg in &f.sig.inputs {
@@ -44,19 +44,38 @@ fn has_traceparent_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
                     }
                 }
             }
-            Item::Struct(s) if str_has_traceparent_ctx(&s.ident.to_string()) => found = true,
-            Item::Enum(e) if str_has_traceparent_ctx(&e.ident.to_string()) => found = true,
-            Item::Mod(m) if str_has_traceparent_ctx(&m.ident.to_string()) => found = true,
-            Item::Const(c) if str_has_traceparent_ctx(&c.ident.to_string()) => found = true,
+            Item::Struct(s)
+                if ex_ast_core::shared::with_raw_ident(&s.ident, str_has_traceparent_ctx) =>
+            {
+                found = true;
+            }
+            Item::Enum(e)
+                if ex_ast_core::shared::with_raw_ident(&e.ident, str_has_traceparent_ctx) =>
+            {
+                found = true;
+            }
+            Item::Mod(m)
+                if ex_ast_core::shared::with_raw_ident(&m.ident, str_has_traceparent_ctx) =>
+            {
+                found = true;
+            }
+            Item::Const(c)
+                if ex_ast_core::shared::with_raw_ident(&c.ident, str_has_traceparent_ctx) =>
+            {
+                found = true;
+            }
             Item::Impl(imp) => {
                 if let Some(id) = last_type_ident(&imp.self_ty)
-                    && str_has_traceparent_ctx(&id.to_string())
+                    && ex_ast_core::shared::with_raw_ident(id, str_has_traceparent_ctx)
                 {
                     found = true;
                 }
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
-                        && str_has_traceparent_ctx(&m.sig.ident.to_string())
+                        && ex_ast_core::shared::with_raw_ident(
+                            &m.sig.ident,
+                            str_has_traceparent_ctx,
+                        )
                     {
                         found = true;
                     }
@@ -85,18 +104,15 @@ fn has_traceparent_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
                     }
                 }
                 AstEvent::Expr(Expr::Path(ep)) => {
-                    if ep
-                        .path
-                        .segments
-                        .iter()
-                        .any(|s| str_has_traceparent_ctx(&s.ident.to_string()))
-                    {
+                    if ep.path.segments.iter().any(|s| {
+                        ex_ast_core::shared::with_raw_ident(&s.ident, str_has_traceparent_ctx)
+                    }) {
                         found = true;
                     }
                 }
                 AstEvent::Expr(Expr::Field(ef)) => {
                     if let Member::Named(id) = &ef.member
-                        && str_has_traceparent_ctx(&id.to_string())
+                        && ex_ast_core::shared::with_raw_ident(id, str_has_traceparent_ctx)
                     {
                         found = true;
                     }

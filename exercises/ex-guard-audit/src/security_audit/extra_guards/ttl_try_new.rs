@@ -18,18 +18,18 @@ fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<&'static str> {
                 let Expr::Path(ep) = ec.func.as_ref() else {
                     return None;
                 };
-                let segs: Vec<String> = ep
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.ident.to_string())
-                    .collect();
-                if segs.len() >= 2 && segs[segs.len() - 1] == "try_new" {
-                    return match segs[segs.len() - 2].as_str() {
-                        "KeyedTtlStore" => Some("KeyedTtlStore::try_new"),
-                        "KeyBlinder" => Some("KeyBlinder::try_new"),
-                        _ => None,
-                    };
+                let n = ep.path.segments.len();
+                if n >= 2
+                    && ex_ast_core::shared::ident_eq_raw(&ep.path.segments[n - 1].ident, "try_new")
+                {
+                    return ex_ast_core::shared::with_raw_ident(
+                        &ep.path.segments[n - 2].ident,
+                        |ty_name| match ty_name {
+                            "KeyedTtlStore" => Some("KeyedTtlStore::try_new"),
+                            "KeyBlinder" => Some("KeyBlinder::try_new"),
+                            _ => None,
+                        },
+                    );
                 }
                 return None;
             }
@@ -55,7 +55,7 @@ use ex_ast_core::shared::pat_single_ident;
 fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<&'static str>)>) {
     match pat {
         Pat::Ident(pi) => {
-            bindings.push((pi.ident.to_string(), None));
+            bindings.push((ex_ast_core::shared::ident_to_owned(&pi.ident), None));
             if let Some((_, sub)) = &pi.subpat {
                 shadow_pat_idents(sub, bindings);
             }

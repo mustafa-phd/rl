@@ -110,11 +110,10 @@ pub(super) fn extract_type_name(ty: &Type) -> String {
         Type::Group(g) => extract_type_name(&g.elem),
         Type::Paren(p) => extract_type_name(&p.elem),
         Type::Reference(r) => extract_type_name(&r.elem),
-        Type::Path(tp) => tp
-            .path
-            .segments
-            .last()
-            .map_or_else(|| format_type(ty), |s| s.ident.to_string()),
+        Type::Path(tp) => tp.path.segments.last().map_or_else(
+            || format_type(ty),
+            |s| ex_ast_core::shared::ident_to_owned(&s.ident),
+        ),
         _ => format_type(ty),
     }
 }
@@ -228,19 +227,19 @@ pub(super) fn collect_use_tree_names(tree: &UseTree, out: &mut Vec<String>) {
 fn collect_use_tree_names_inner(tree: &UseTree, parent: Option<&str>, out: &mut Vec<String>) {
     match tree {
         UseTree::Path(p) => {
-            let seg = p.ident.to_string();
-            collect_use_tree_names_inner(&p.tree, Some(seg.as_str()), out);
+            ex_ast_core::shared::with_raw_ident(&p.ident, |seg| {
+                collect_use_tree_names_inner(&p.tree, Some(seg), out);
+            });
         }
         UseTree::Name(n) => {
-            let name = n.ident.to_string();
-            if name == "self" {
+            if n.ident == "self" {
                 if let Some(p) = parent
                     && !matches!(p, "self" | "super" | "crate")
                 {
                     out.push(p.to_owned());
                 }
             } else {
-                out.push(name);
+                out.push(ex_ast_core::shared::ident_to_owned(&n.ident));
             }
         }
         UseTree::Rename(r) => {
@@ -264,8 +263,8 @@ pub(super) fn collect_generic_param_names(generics: &Generics) -> Vec<String> {
         .iter()
         .map(|p| match p {
             GenericParam::Lifetime(lt) => lt.lifetime.to_string(),
-            GenericParam::Type(tp) => tp.ident.to_string(),
-            GenericParam::Const(cp) => cp.ident.to_string(),
+            GenericParam::Type(tp) => ex_ast_core::shared::ident_to_owned(&tp.ident),
+            GenericParam::Const(cp) => ex_ast_core::shared::ident_to_owned(&cp.ident),
         })
         .collect()
 }

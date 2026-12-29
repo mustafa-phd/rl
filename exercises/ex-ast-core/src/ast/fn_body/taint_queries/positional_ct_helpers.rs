@@ -192,10 +192,9 @@ pub(super) fn expr_is_terminator(expr: &Expr, const_bools: &mut ConstBoolScope) 
 
 pub(super) fn macro_is_terminator(mac: &syn::Macro) -> bool {
     mac.path.segments.last().is_some_and(|s| {
-        matches!(
-            s.ident.to_string().as_str(),
-            "panic" | "unreachable" | "todo" | "unimplemented"
-        )
+        crate::shared::with_raw_ident(&s.ident, |name| {
+            matches!(name, "panic" | "unreachable" | "todo" | "unimplemented")
+        })
     })
 }
 

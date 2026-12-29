@@ -13,6 +13,7 @@ use syn::{Attribute, Block, Expr, Item, Path, Stmt, UseTree};
 use super::SecurityAuditFinding;
 use ex_ast_core::ast::LexicalScopeStack;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::shared::{ident_eq_raw, ident_to_owned, with_raw_ident};
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
@@ -239,7 +240,7 @@ fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut Async
 fn walk_async_blocking_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut AsyncBlockingScope) {
     match tree {
         UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
+            prefix.push(ident_to_owned(&p.ident));
             walk_async_blocking_use(&p.tree, prefix, out);
             prefix.pop();
         }
@@ -249,13 +250,12 @@ fn walk_async_blocking_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut A
             }
         }
         UseTree::Name(n) => {
-            let leaf = n.ident.to_string();
-            if leaf == "self" {
+            if ident_eq_raw(&n.ident, "self") {
                 if let Some(alias) = prefix.last() {
                     bind_async_blocking_import(prefix, alias, out);
                 }
             } else {
-                prefix.push(leaf);
+                prefix.push(ident_to_owned(&n.ident));
                 if let Some(alias) = prefix.last() {
                     bind_async_blocking_import(prefix, alias, out);
                 }
@@ -266,13 +266,15 @@ fn walk_async_blocking_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut A
             if r.rename == "_" {
                 return;
             }
-            let orig = r.ident.to_string();
-            let alias = r.rename.to_string();
-            if orig == "self" {
-                bind_async_blocking_import(prefix, &alias, out);
+            if ident_eq_raw(&r.ident, "self") {
+                with_raw_ident(&r.rename, |alias| {
+                    bind_async_blocking_import(prefix, alias, out);
+                });
             } else {
-                prefix.push(orig);
-                bind_async_blocking_import(prefix, &alias, out);
+                prefix.push(ident_to_owned(&r.ident));
+                with_raw_ident(&r.rename, |alias| {
+                    bind_async_blocking_import(prefix, alias, out);
+                });
                 prefix.pop();
             }
         }
@@ -300,10 +302,11 @@ fn populate_scope_for_items(items: &[Item], skip_cfg_test: bool, scope: &mut Asy
         match item {
             Item::Use(u) => walk_async_blocking_use(&u.tree, &mut prefix, scope),
             Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
-                if name == "spawn_blocking" || scope.lookup_spawn_blocking(&name) == Some(true) {
-                    scope.update_binding(&name, |flags| flags.spawn_blocking = Some(false));
-                }
+                with_raw_ident(&f.sig.ident, |name| {
+                    if name == "spawn_blocking" || scope.lookup_spawn_blocking(name) == Some(true) {
+                        scope.update_binding(name, |flags| flags.spawn_blocking = Some(false));
+                    }
+                });
             }
             _ => {}
         }
@@ -316,10 +319,11 @@ fn populate_scope_for_block(block: &Block, local: &mut AsyncBlockingScope) {
         match stmt {
             Stmt::Item(Item::Use(u)) => walk_async_blocking_use(&u.tree, &mut prefix, local),
             Stmt::Item(Item::Fn(f)) => {
-                let name = f.sig.ident.to_string();
-                if name == "spawn_blocking" || local.lookup_spawn_blocking(&name) == Some(true) {
-                    local.update_binding(&name, |flags| flags.spawn_blocking = Some(false));
-                }
+                with_raw_ident(&f.sig.ident, |name| {
+                    if name == "spawn_blocking" || local.lookup_spawn_blocking(name) == Some(true) {
+                        local.update_binding(name, |flags| flags.spawn_blocking = Some(false));
+                    }
+                });
             }
             _ => {}
         }
@@ -339,7 +343,11 @@ fn check_blocking_path(
     scope: &AsyncBlockingScope,
     sig: &mut BlockingSignals,
 ) {
-    let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = path
+        .segments
+        .iter()
+        .map(|s| ident_to_owned(&s.ident))
+        .collect();
     if segs.is_empty() {
         return;
     }

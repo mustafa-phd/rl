@@ -68,8 +68,8 @@ impl MacroIndex {
         let Some(last) = mac.path.segments.last() else {
             return Vec::new();
         };
-        let name = last.ident.to_string();
-        let Some(arms) = self.defs.get(&name) else {
+        let Some(arms) = crate::shared::with_raw_ident(&last.ident, |name| self.defs.get(name))
+        else {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(arms.len());
@@ -101,10 +101,11 @@ impl MacroIndex {
         let Some(last) = mac.path.segments.last() else {
             return ControlFlow::Continue(());
         };
-        let name = last.ident.to_string();
         let mut active = HashSet::new();
         let call_vec = token_stream_to_vec(&mac.tokens);
-        self.walk_named_invocation(&name, &call_vec, 0, &mut active, f)
+        crate::shared::with_raw_ident(&last.ident, |name| {
+            self.walk_named_invocation(name, &call_vec, 0, &mut active, f)
+        })
     }
 
     fn walk_named_invocation<F>(

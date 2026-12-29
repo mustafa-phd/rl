@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{strip_raw_ident, with_raw_ident};
 use syn::spanned::Spanned;
 use syn::{FnArg, ImplItem, Item, Pat};
 
@@ -130,32 +130,34 @@ pub(in crate::security_audit::extra_guards) fn audit_ttl_consumer_hygiene(
                 && matches!(m.vis, syn::Visibility::Public(_))
                 && !is_skipped_prod_attrs(&m.attrs)
             {
-                let mname = m.sig.ident.to_string();
-                for input in &m.sig.inputs {
-                    if let FnArg::Typed(pt) = input
-                        && let Pat::Ident(pi) = pt.pat.as_ref()
-                    {
-                        let pname = pi.ident.to_string();
-                        if TTL_HASHED_KEY_PARAMS.contains(&pname.as_str())
-                            && type_is_impl_into_string(
-                                &pt.ty,
-                                &m.sig.generics,
-                                &imp.generics,
-                                resolver,
-                            )
+                with_raw_ident(&m.sig.ident, |mname| {
+                    for input in &m.sig.inputs {
+                        if let FnArg::Typed(pt) = input
+                            && let Pat::Ident(pi) = pt.pat.as_ref()
                         {
-                            findings.push(SecurityAuditFinding {
-                                line: line_of(pt.span()),
-                                kind: "ttl_hashed_key_impl_into_string",
-                                item_name: format!("{owner}::{mname}::{pname}"),
-                                detail: format!(
-                                    "public TTL method `{owner}::{mname}` takes `impl Into<String>` for hashed key `{pname}`; accept `&str` instead"
-                                ),
-                                audit: "ttl_store_hygiene",
+                            with_raw_ident(&pi.ident, |pname| {
+                                if TTL_HASHED_KEY_PARAMS.contains(&pname)
+                                    && type_is_impl_into_string(
+                                        &pt.ty,
+                                        &m.sig.generics,
+                                        &imp.generics,
+                                        resolver,
+                                    )
+                                {
+                                    findings.push(SecurityAuditFinding {
+                                        line: line_of(pt.span()),
+                                        kind: "ttl_hashed_key_impl_into_string",
+                                        item_name: format!("{owner}::{mname}::{pname}"),
+                                        detail: format!(
+                                            "public TTL method `{owner}::{mname}` takes `impl Into<String>` for hashed key `{pname}`; accept `&str` instead"
+                                        ),
+                                        audit: "ttl_store_hygiene",
+                                    });
+                                }
                             });
                         }
                     }
-                }
+                });
             }
         }
     });

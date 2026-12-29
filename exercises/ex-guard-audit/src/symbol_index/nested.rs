@@ -12,7 +12,7 @@ pub(super) fn collect_mod_item(
     let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&m.attrs);
     let span = m.span();
     out.mods.push(ModSymbol {
-        name: m.ident.to_string(),
+        name: ex_ast_core::shared::ident_to_owned(&m.ident),
         visibility: format_visibility(&m.vis),
         start_line: adjust_line(span.start().line, line_offset),
         end_line: adjust_line(span.end().line, line_offset),

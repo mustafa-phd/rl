@@ -2,7 +2,9 @@
 
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::shared::{strip_raw_ident, strip_raw_ident_str, unwrap_expr};
+use ex_ast_core::shared::{
+    ident_in_raw, strip_raw_ident, strip_raw_ident_str, unwrap_expr, with_stripped_ident,
+};
 use syn::{BinOp, Block, Expr, GenericArgument, Lit, PathArguments, ReturnType, Type, UnOp};
 
 use super::{
@@ -15,13 +17,14 @@ const SLSA_GATE_MARKERS: &[&str] = &["Signed", "Attested", "Verified", "Admitted
 fn type_has_slsa_gate_marker(ty: &Type) -> bool {
     match ty {
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            let id = seg.ident.to_string();
-            let clean = strip_raw_ident_str(&id);
-            if SLSA_GATE_MARKERS.contains(&clean) {
+            let (is_marker, is_result) = with_stripped_ident(&seg.ident, |clean| {
+                (SLSA_GATE_MARKERS.contains(&clean), clean == "Result")
+            });
+            if is_marker {
                 return true;
             }
             if let PathArguments::AngleBracketed(ab) = &seg.arguments {
-                if clean == "Result"
+                if is_result
                     && matches!(
                         ab.args.first(),
                         Some(GenericArgument::Type(Type::Tuple(t))) if t.elems.is_empty()
@@ -49,16 +52,19 @@ fn type_has_slsa_gate_marker(ty: &Type) -> bool {
 
 fn block_has_slsa_gate_marker(block: &Block) -> bool {
     walk_block_prunable(block, true, |ev, _| {
-        let hit =
-            match ev {
-                AstEvent::Expr(Expr::Path(ep)) => ep.path.segments.iter().any(|s| {
-                    SLSA_GATE_MARKERS.contains(&strip_raw_ident_str(&s.ident.to_string()))
-                }),
-                AstEvent::Expr(Expr::Struct(es)) => es.path.segments.iter().any(|s| {
-                    SLSA_GATE_MARKERS.contains(&strip_raw_ident_str(&s.ident.to_string()))
-                }),
-                _ => false,
-            };
+        let hit = match ev {
+            AstEvent::Expr(Expr::Path(ep)) => ep
+                .path
+                .segments
+                .iter()
+                .any(|s| ident_in_raw(&s.ident, SLSA_GATE_MARKERS)),
+            AstEvent::Expr(Expr::Struct(es)) => es
+                .path
+                .segments
+                .iter()
+                .any(|s| ident_in_raw(&s.ident, SLSA_GATE_MARKERS)),
+            _ => false,
+        };
         if hit {
             WalkAction::Break
         } else {

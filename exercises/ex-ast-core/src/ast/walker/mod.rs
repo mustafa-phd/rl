@@ -346,15 +346,17 @@ fn try_parse_attr_from_stream(input: syn::parse::ParseStream<'_>) -> Option<Attr
 
 fn is_assert_macro_path(path: &Path) -> bool {
     path.segments.last().is_some_and(|seg| {
-        matches!(
-            seg.ident.to_string().as_str(),
-            "assert"
-                | "assert_eq"
-                | "assert_ne"
-                | "debug_assert"
-                | "debug_assert_eq"
-                | "debug_assert_ne"
-        )
+        crate::shared::with_raw_ident(&seg.ident, |name| {
+            matches!(
+                name,
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+            )
+        })
     })
 }
 

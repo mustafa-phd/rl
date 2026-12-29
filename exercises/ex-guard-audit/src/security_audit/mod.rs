@@ -171,7 +171,7 @@ pub fn audit_jwt_claims_with_cfg(
             let item_name = if usize_ts.is_empty() {
                 name
             } else {
-                st.ident.to_string()
+                ex_ast_core::shared::ident_to_owned(&st.ident)
             };
             findings.push(SecurityAuditFinding {
                 audit: "jwt",
@@ -194,7 +194,7 @@ pub fn audit_jwt_claims_with_cfg(
                 audit: "jwt",
                 kind: "jwt_timestamp_usize",
                 line: ts_line,
-                item_name: st.ident.to_string(),
+                item_name: ex_ast_core::shared::ident_to_owned(&st.ident),
                 detail: format!(
                     "security-drift lint: JWT `Claims` struct must use `u64` for Unix timestamps instead of {fields_str}"
                 ),

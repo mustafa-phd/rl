@@ -63,14 +63,14 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
         for fi in &fm.items {
             match fi {
                 ForeignItem::Fn(f) => out.functions.push(ForeignFnInfo {
-                    name: f.sig.ident.to_string(),
+                    name: ex_ast_core::shared::ident_to_owned(&f.sig.ident),
                     abi: abi.as_ref().map(Arc::clone),
                     is_unsafe_block,
                     is_variadic: f.sig.variadic.is_some(),
                     line: f.sig.ident.span().start().line.max(1),
                 }),
                 ForeignItem::Static(s) => out.statics.push(ForeignStaticInfo {
-                    name: s.ident.to_string(),
+                    name: ex_ast_core::shared::ident_to_owned(&s.ident),
                     abi: abi.as_ref().map(Arc::clone),
                     is_mut: matches!(s.mutability, syn::StaticMutability::Mut(_)),
                     is_unsafe_block,
@@ -233,7 +233,7 @@ fn audit_foreign_mod_item(
             ForeignItem::Fn(f) => {
                 if f.sig.variadic.is_some() {
                     let (n, fl) = (
-                        f.sig.ident.to_string(),
+                        ex_ast_core::shared::ident_to_owned(&f.sig.ident),
                         f.sig.ident.span().start().line.max(1),
                     );
                     let d = format!(
@@ -246,14 +246,14 @@ fn audit_foreign_mod_item(
             ForeignItem::Static(s) => {
                 let sl = s.span().start().line.max(1);
                 if matches!(s.mutability, syn::StaticMutability::Mut(_)) {
-                    let n = s.ident.to_string();
+                    let n = ex_ast_core::shared::ident_to_owned(&s.ident);
                     let d = format!(
                         "FFI lint: foreign `static mut {n}` invites unsynchronized global mutable aliasing"
                     );
                     push(out, "ffi_extern_mut_static", sl, n, d);
                 }
                 if !is_ffi_safe_type(&s.ty, ctx, mod_path, 0) {
-                    let n = s.ident.to_string();
+                    let n = ex_ast_core::shared::ident_to_owned(&s.ident);
                     let ty_str = s.ty.to_token_stream().to_string();
                     let d = format!(
                         "FFI lint: foreign `static {n}` uses non-FFI-safe type `{ty_str}` {FFI_TYPE_HINT}"

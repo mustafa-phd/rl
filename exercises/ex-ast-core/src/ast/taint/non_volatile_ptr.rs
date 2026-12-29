@@ -328,7 +328,7 @@ impl<'src> NonVolatilePtrScan<'src> {
                     sig_return_receiver_kind(&item_fn.sig, &self.alias_env(local_aliases));
                 if is_safe_ref_fn || ret_kind != ReceiverKind::Unknown {
                     locals.bind(
-                        item_fn.sig.ident.to_string(),
+                        crate::shared::ident_to_owned(&item_fn.sig.ident),
                         LocalBinding {
                             is_safe_ref: false,
                             is_safe_ref_fn,

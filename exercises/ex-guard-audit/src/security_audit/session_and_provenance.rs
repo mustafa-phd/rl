@@ -222,7 +222,7 @@ pub fn audit_session_auth_drift_with_cfg(
                             audit: "security",
                             kind: "caller_expected_secret_param",
                             line,
-                            item_name: sig.ident.to_string(),
+                            item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
                             detail: format!(
                                 "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
                             ),
@@ -253,7 +253,7 @@ pub fn audit_session_auth_drift_with_cfg(
                             audit: "security",
                             kind: "auth_raw_bool_transition",
                             line,
-                            item_name: sig.ident.to_string(),
+                            item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
                             detail: format!(
                                 "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
                             ),
@@ -276,7 +276,7 @@ pub fn audit_session_auth_drift_with_cfg(
                             audit: "security",
                             kind: "caller_scope_slice_param",
                             line,
-                            item_name: sig.ident.to_string(),
+                            item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
                             detail: format!(
                                 "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
                             ),

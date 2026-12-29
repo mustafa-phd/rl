@@ -163,8 +163,9 @@ pub(super) fn pat_is_wildcard(pat: &Pat) -> bool {
             if let Some((_, sub)) = &pi.subpat {
                 return pat_is_wildcard(sub);
             }
-            let name = pi.ident.to_string();
-            name.starts_with('_') || name.chars().next().is_some_and(char::is_lowercase)
+            crate::shared::with_raw_ident(&pi.ident, |name| {
+                name.starts_with('_') || name.chars().next().is_some_and(char::is_lowercase)
+            })
         }
         Pat::Or(po) => po.cases.iter().any(pat_is_wildcard),
         Pat::Paren(pp) => pat_is_wildcard(&pp.pat),
@@ -289,9 +290,11 @@ fn collect_ref_mut_pat_idents(pat: &Pat, out: &mut Vec<String>) {
     match pat {
         Pat::Ident(pi) => {
             if pi.by_ref.is_some() && pi.mutability.is_some() {
-                let s = pi.ident.to_string();
-                if s != "_" && !out.contains(&s) {
-                    out.push(s);
+                let should_push = crate::shared::with_raw_ident(&pi.ident, |s| {
+                    s != "_" && !out.iter().any(|existing| existing == s)
+                });
+                if should_push {
+                    out.push(crate::shared::ident_to_owned(&pi.ident));
                 }
             }
             if let Some((_, sub)) = &pi.subpat {

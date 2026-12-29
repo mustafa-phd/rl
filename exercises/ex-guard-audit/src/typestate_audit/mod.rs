@@ -182,9 +182,14 @@ fn collect_struct_type_params(
     for param in &st.generics.params {
         match param {
             GenericParam::Type(tp) => {
-                type_params.push((tp.ident.to_string(), tp.bounds.iter().collect()));
+                type_params.push((
+                    ex_ast_core::shared::ident_to_owned(&tp.ident),
+                    tp.bounds.iter().collect(),
+                ));
             }
-            GenericParam::Const(cp) => const_param_names.push(cp.ident.to_string()),
+            GenericParam::Const(cp) => {
+                const_param_names.push(ex_ast_core::shared::ident_to_owned(&cp.ident));
+            }
             GenericParam::Lifetime(_) => {}
         }
     }
@@ -341,7 +346,7 @@ fn check_generic_typestate_struct(
         return;
     }
 
-    let struct_name = st.ident.to_string();
+    let struct_name = ex_ast_core::shared::ident_to_owned(&st.ident);
     let line = st.ident.span().start().line;
 
     // Detect whether this generic struct is a typestate machine.

@@ -84,7 +84,7 @@ fn use_tree_shadows_ident(
 
     match tree {
         UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
+            prefix.push(crate::shared::ident_to_owned(&p.ident));
             let shadowed = use_tree_shadows_ident(&p.tree, target_ident, allowed_std_paths, prefix);
             prefix.pop();
             shadowed
@@ -97,7 +97,7 @@ fn use_tree_shadows_ident(
             if n.ident == "self" {
                 prefix.last().is_some_and(|last| last == target_ident) && !path_is_allowed(prefix)
             } else if n.ident == target_ident {
-                prefix.push(n.ident.to_string());
+                prefix.push(crate::shared::ident_to_owned(&n.ident));
                 let shadowed = !path_is_allowed(prefix);
                 prefix.pop();
                 shadowed
@@ -112,7 +112,7 @@ fn use_tree_shadows_ident(
             if r.ident == "self" {
                 !path_is_allowed(prefix)
             } else {
-                prefix.push(r.ident.to_string());
+                prefix.push(crate::shared::ident_to_owned(&r.ident));
                 let shadowed = !path_is_allowed(prefix);
                 prefix.pop();
                 shadowed
@@ -348,7 +348,7 @@ fn is_branchless_select_call(call: &syn::ExprCall, source: Option<&ParsedSource>
         .path
         .segments
         .iter()
-        .map(|s| s.ident.to_string())
+        .map(|s| crate::shared::ident_to_owned(&s.ident))
         .collect();
     let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
 

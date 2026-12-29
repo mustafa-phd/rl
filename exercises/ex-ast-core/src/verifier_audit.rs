@@ -30,6 +30,7 @@ use crate::ast::{
     FilteredAstView, ParsedSource, attrs_is_false_in_prod, collect_pat_idents, visit_prod_items,
 };
 use crate::security::sealed::file_publicly_reexports_sealed;
+use crate::shared::{ident_to_owned, with_raw_ident};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 #[rustfmt::skip]
@@ -114,11 +115,11 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
             if !view.is_prod_item(&node.attrs) {
                 return WalkAction::SkipChildren;
             }
-            let name = node.ident.to_string();
             if matches!(node.vis, Visibility::Public(_))
-                && name.ends_with("Verifier")
+                && with_raw_ident(&node.ident, |name| name.ends_with("Verifier"))
                 && !trait_has_private_sealed_supertrait(view, node)
             {
+                let name = ident_to_owned(&node.ident);
                 let detail = format!(
                     "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
                 );
@@ -136,30 +137,34 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
             if !view.is_prod_item(&node.attrs) {
                 return WalkAction::SkipChildren;
             }
-            audit_guarded_item(
-                view,
-                &node.ident.to_string(),
-                node.ident.span().start().line,
-                &node.attrs,
-                &guarded_structs,
-                &drop_audit,
-                &mut findings,
-            );
+            with_raw_ident(&node.ident, |name| {
+                audit_guarded_item(
+                    view,
+                    name,
+                    node.ident.span().start().line,
+                    &node.attrs,
+                    &guarded_structs,
+                    &drop_audit,
+                    &mut findings,
+                );
+            });
             WalkAction::Continue
         }
         AstEvent::ItemEnum(node) => {
             if !view.is_prod_item(&node.attrs) {
                 return WalkAction::SkipChildren;
             }
-            audit_guarded_item(
-                view,
-                &node.ident.to_string(),
-                node.ident.span().start().line,
-                &node.attrs,
-                &guarded_structs,
-                &drop_audit,
-                &mut findings,
-            );
+            with_raw_ident(&node.ident, |name| {
+                audit_guarded_item(
+                    view,
+                    name,
+                    node.ident.span().start().line,
+                    &node.attrs,
+                    &guarded_structs,
+                    &drop_audit,
+                    &mut findings,
+                );
+            });
             WalkAction::Continue
         }
         AstEvent::ItemImpl(node) => {
@@ -222,7 +227,7 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
         if let Item::Impl(node) = item
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
-            && last.ident.to_string().ends_with("Verifier")
+            && with_raw_ident(&last.ident, |name| name.ends_with("Verifier"))
             && let Some(self_name) =
                 crate::shared::last_type_ident(&node.self_ty).map(ToString::to_string)
         {
@@ -255,7 +260,7 @@ fn bare_sealed_is_valid(file: &syn::File) -> bool {
             })
         {
             if matches!(node.vis, Visibility::Inherited) {
-                private_mods.push(node.ident.to_string());
+                private_mods.push(ident_to_owned(&node.ident));
             } else {
                 found_non_private = true;
             }
@@ -272,7 +277,7 @@ fn bound_is_private_sealed(view: &FilteredAstView<'_>, bound: &syn::TypeParamBou
             None
         } else {
             let n = tb.path.segments.len();
-            Some((n >= 2).then(|| tb.path.segments[n - 2].ident.to_string()))
+            Some((n >= 2).then(|| ident_to_owned(&tb.path.segments[n - 2].ident)))
         }
     } else {
         let compact: String = bound

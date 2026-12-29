@@ -15,15 +15,17 @@ use super::super::reachability_helpers::expr_call_matches_callee;
 
 pub(super) fn macro_is_safe_precondition_assert(mac: &syn::Macro) -> bool {
     mac.path.segments.last().is_some_and(|seg| {
-        matches!(
-            seg.ident.to_string().as_str(),
-            "assert"
-                | "assert_eq"
-                | "assert_ne"
-                | "debug_assert"
-                | "debug_assert_eq"
-                | "debug_assert_ne"
-        )
+        crate::shared::with_raw_ident(&seg.ident, |name| {
+            matches!(
+                name,
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+            )
+        })
     })
 }
 

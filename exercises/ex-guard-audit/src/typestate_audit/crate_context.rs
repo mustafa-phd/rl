@@ -59,10 +59,11 @@ impl CrateTypestateContext {
                             sealed_pairs
                                 .entry(mkey)
                                 .or_default()
-                                .insert(tr.ident.to_string());
+                                .insert(ex_ast_core::shared::ident_to_owned(&tr.ident));
                         } else if !ctx.in_sealed_mod {
                             let bounds = extract_trait_bound_summaries(tr, ctx.aliases);
-                            outer_traits.push((tr.ident.to_string(), bounds));
+                            outer_traits
+                                .push((ex_ast_core::shared::ident_to_owned(&tr.ident), bounds));
                         }
                     }
                     Item::Use(u) => collect_sealed_use_imports(&u.tree, None, &mut file_uses),
@@ -130,32 +131,32 @@ impl CrateTypestateContext {
                     && let Some((_, trait_path, _)) = &imp.trait_
                     && let Some(last) = trait_path.segments.last()
                 {
-                    let tname = last.ident.to_string();
-                    let segs: Vec<String> = trait_path
-                        .segments
-                        .iter()
-                        .map(|s| s.ident.to_string())
-                        .collect();
-                    let is_qualified_sealed = segs.len() >= 2
-                        && matches!(
-                            segs[segs.len() - 2].as_str(),
-                            "sealed" | "private" | "super"
-                        )
-                        && (tname.starts_with("Sealed")
-                            || all_inner_sealed.contains(tname.as_str()));
-                    let is_unqualified_in_sealed = ctx.in_sealed_mod
-                        && (tname.starts_with("Sealed")
-                            || all_inner_sealed.contains(tname.as_str()));
-                    let is_imported = segs.len() == 1
-                        && (imported.contains(tname.as_str())
-                            || all_inner_sealed.iter().any(|&st| {
-                                ex_ast_core::ast::alias_resolves_to(&tname, st, ctx.aliases)
-                            }));
-                    if (is_qualified_sealed || is_unqualified_in_sealed || is_imported)
+                    let seg_len = trait_path.segments.len();
+                    let matches_sealed =
+                        ex_ast_core::shared::with_raw_ident(&last.ident, |tname| {
+                            let is_qualified_sealed = seg_len >= 2
+                                && ex_ast_core::shared::with_raw_ident(
+                                    &trait_path.segments[seg_len - 2].ident,
+                                    |prev| matches!(prev, "sealed" | "private" | "super"),
+                                )
+                                && (tname.starts_with("Sealed")
+                                    || all_inner_sealed.contains(tname));
+                            let is_unqualified_in_sealed = ctx.in_sealed_mod
+                                && (tname.starts_with("Sealed")
+                                    || all_inner_sealed.contains(tname));
+                            let is_imported = seg_len == 1
+                                && (imported.contains(tname)
+                                    || all_inner_sealed.iter().any(|&st| {
+                                        ex_ast_core::ast::alias_resolves_to(tname, st, ctx.aliases)
+                                    }));
+                            is_qualified_sealed || is_unqualified_in_sealed || is_imported
+                        });
+                    if matches_sealed
                         && let Type::Path(tp) = imp.self_ty.as_ref()
                         && let Some(self_last) = tp.path.segments.last()
                     {
-                        sealed_impl_types.insert(self_last.ident.to_string());
+                        sealed_impl_types
+                            .insert(ex_ast_core::shared::ident_to_owned(&self_last.ident));
                     }
                 }
             });

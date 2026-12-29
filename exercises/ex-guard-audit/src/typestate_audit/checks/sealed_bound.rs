@@ -82,7 +82,6 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
         let len = path.segments.len();
         if len >= 2 {
             let mod_ident = &path.segments[len - 2].ident;
-            let tr_seg = path.segments[len - 1].ident.to_string();
             let mod_key = if mod_ident == "sealed" {
                 "sealed"
             } else if mod_ident == "private" {
@@ -90,7 +89,9 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
             } else {
                 return false;
             };
-            return is_direct_sealed(mod_key, &tr_seg);
+            return ex_ast_core::shared::with_raw_ident(&path.segments[len - 1].ident, |tr_seg| {
+                is_direct_sealed(mod_key, tr_seg)
+            });
         }
         false
     };
@@ -104,15 +105,15 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
                 if bound_is_direct_sealed(&tb.path) {
                     return true;
                 }
-                if let Some(last) = tb.path.segments.last() {
-                    let lname = last.ident.to_string();
-                    if sealed_traits.contains(lname.as_str())
-                        || sealed_traits
-                            .iter()
-                            .any(|&st| ex_ast_core::ast::alias_resolves_to(&lname, st, aliases))
-                    {
-                        return true;
-                    }
+                if let Some(last) = tb.path.segments.last()
+                    && ex_ast_core::shared::with_raw_ident(&last.ident, |lname| {
+                        sealed_traits.contains(lname)
+                            || sealed_traits
+                                .iter()
+                                .any(|&st| ex_ast_core::ast::alias_resolves_to(lname, st, aliases))
+                    })
+                {
+                    return true;
                 }
             }
         }

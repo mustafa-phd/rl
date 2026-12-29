@@ -11,7 +11,6 @@ use super::{
     helper_return_receiver_kind, pat_explicit_receiver_kind, pat_explicit_safe_ref,
     type_is_safe_ref,
 };
-use crate::shared::strip_raw_ident;
 
 pub(in crate::ast::taint) fn expr_receiver_kind(
     expr: &Expr,
@@ -64,44 +63,52 @@ pub(in crate::ast::taint) fn expr_receiver_kind(
             let Some(last) = ep.path.segments.last() else {
                 return ReceiverKind::Unknown;
             };
-            let last_name = last.ident.to_string();
-            if matches!(last_name.as_str(), "Some" | "Ok" | "Err") {
-                return ReceiverKind::SafeNonPtr;
-            }
-            if ep.path.segments.len() >= 2 {
-                let prev_seg = &ep.path.segments[ep.path.segments.len() - 2];
-                let prev = strip_raw_ident(&prev_seg.ident);
-                if prev == "NonNull" {
-                    return if last_name == "new" {
-                        ReceiverKind::SafeNonPtr
-                    } else {
-                        ReceiverKind::PtrLike
-                    };
-                }
-                if prev == "UnsafeCell" {
-                    return ReceiverKind::PtrLike;
-                }
-                let prev_shadowed = aliases.local_aliases.lookup_ref(&prev_seg.ident).is_some()
-                    || aliases.file_resolver.is_some_and(|r| {
-                        r.resolve_alias(&prev).is_some() || r.local_item_fields(&prev).is_some()
-                    });
-                if !prev_shadowed
-                    && matches!(
-                        prev.as_str(),
-                        "Option" | "Result" | "Box" | "Vec" | "String" | "Arc" | "Rc"
-                    )
-                    && matches!(
-                        last_name.as_str(),
-                        "new" | "from" | "with_capacity" | "as_ref" | "as_mut"
-                    )
-                {
+            crate::shared::with_raw_ident(&last.ident, |last_name| {
+                if matches!(last_name, "Some" | "Ok" | "Err") {
                     return ReceiverKind::SafeNonPtr;
                 }
-            }
-            if NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == last_name) {
-                return ReceiverKind::Unknown;
-            }
-            helper_return_receiver_kind(&last_name, file_source, aliases)
+                if ep.path.segments.len() >= 2 {
+                    let prev_seg = &ep.path.segments[ep.path.segments.len() - 2];
+                    let resolved = crate::shared::with_stripped_ident(&prev_seg.ident, |prev| {
+                        if prev == "NonNull" {
+                            return Some(if last_name == "new" {
+                                ReceiverKind::SafeNonPtr
+                            } else {
+                                ReceiverKind::PtrLike
+                            });
+                        }
+                        if prev == "UnsafeCell" {
+                            return Some(ReceiverKind::PtrLike);
+                        }
+                        let prev_shadowed =
+                            aliases.local_aliases.lookup_ref(&prev_seg.ident).is_some()
+                                || aliases.file_resolver.is_some_and(|r| {
+                                    r.resolve_alias(prev).is_some()
+                                        || r.local_item_fields(prev).is_some()
+                                });
+                        if !prev_shadowed
+                            && matches!(
+                                prev,
+                                "Option" | "Result" | "Box" | "Vec" | "String" | "Arc" | "Rc"
+                            )
+                            && matches!(
+                                last_name,
+                                "new" | "from" | "with_capacity" | "as_ref" | "as_mut"
+                            )
+                        {
+                            return Some(ReceiverKind::SafeNonPtr);
+                        }
+                        None
+                    });
+                    if let Some(kind) = resolved {
+                        return kind;
+                    }
+                }
+                if NON_VOLATILE_PTR_FREE_CALLS.contains(&last_name) {
+                    return ReceiverKind::Unknown;
+                }
+                helper_return_receiver_kind(last_name, file_source, aliases)
+            })
         }
         Expr::MethodCall(mc) => {
             let name = mc.method.to_string();

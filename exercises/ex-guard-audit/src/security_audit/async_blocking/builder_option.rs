@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::shared::{last_type_ident, type_is_option_with_aliases as type_is_option};
+use ex_ast_core::shared::{
+    last_type_ident, type_is_option_with_aliases as type_is_option, with_raw_ident,
+};
 use syn::{Block, Fields, GenericParam, ImplItem, Item, ItemImpl, Stmt};
 
 use crate::security_audit::{SecurityAuditFinding, visit_impls_with_cfg};
@@ -41,22 +43,23 @@ pub fn audit_typestate_builder_option_with_cfg(
         .with_skip_cfg_test(skip_cfg_test);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item {
-            let name = st.ident.to_string();
-            let has_type_param = st
-                .generics
-                .params
-                .iter()
-                .any(|p| matches!(p, GenericParam::Type(_)));
-            if name.ends_with("Builder")
-                && has_type_param
-                && let Fields::Named(named) = &st.fields
-                && named
-                    .named
+            with_raw_ident(&st.ident, |name| {
+                let has_type_param = st
+                    .generics
+                    .params
                     .iter()
-                    .any(|f| type_is_option(&f.ty, ctx.aliases))
-            {
-                option_builders.insert(name, st.ident.span().start().line);
-            }
+                    .any(|p| matches!(p, GenericParam::Type(_)));
+                if name.ends_with("Builder")
+                    && has_type_param
+                    && let Fields::Named(named) = &st.fields
+                    && named
+                        .named
+                        .iter()
+                        .any(|f| type_is_option(&f.ty, ctx.aliases))
+                {
+                    option_builders.insert(name.to_owned(), st.ident.span().start().line);
+                }
+            });
         }
     });
     if option_builders.is_empty() {

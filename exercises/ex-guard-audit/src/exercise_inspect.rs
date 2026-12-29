@@ -13,6 +13,7 @@ use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::shared::ident_to_owned;
 
 /// سلسلة نصية مستخرجة ومفكوكة التهريب من ملف تدريب أو اختبار.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
                 if matches!(f.vis, Visibility::Public(_))
                     && block_is_unsolved_stub(&f.block, raw_src, &line_starts)
                 {
-                    todo_free.insert(f.sig.ident.to_string());
+                    todo_free.insert(ident_to_owned(&f.sig.ident));
                 }
             }
             Item::Impl(imp) => {
@@ -73,7 +74,7 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
                         if let ImplItem::Fn(m) = ii
                             && block_is_unsolved_stub(&m.block, raw_src, &line_starts)
                         {
-                            todo_impl.insert((target.to_string(), m.sig.ident.to_string()));
+                            todo_impl.insert((target.to_string(), ident_to_owned(&m.sig.ident)));
                         }
                     }
                 }
@@ -84,7 +85,8 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
                         && let Some(blk) = &m.default
                         && block_is_unsolved_stub(blk, raw_src, &line_starts)
                     {
-                        todo_trait.insert((tr.ident.to_string(), m.sig.ident.to_string()));
+                        todo_trait
+                            .insert((ident_to_owned(&tr.ident), ident_to_owned(&m.sig.ident)));
                     }
                 }
             }
@@ -137,13 +139,13 @@ fn collect_recursive(
     for item in items {
         match item {
             Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
+                let name = ex_ast_core::shared::ident_to_owned(&f.sig.ident);
                 let is_test = f
                     .attrs
                     .iter()
                     .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
                 if !is_test && is_ct_equality_helper_name(&name) {
-                    ct_eq_defs.push((f.sig.ident.to_string(), f.sig.ident.span().start().line));
+                    ct_eq_defs.push((name.clone(), f.sig.ident.span().start().line));
                 }
                 free_fns.insert(name);
                 collect_block_items_and_strings(
@@ -158,17 +160,20 @@ fn collect_recursive(
                 );
             }
             Item::Struct(st) => {
-                top_symbols.insert(st.ident.to_string());
+                top_symbols.insert(ex_ast_core::shared::ident_to_owned(&st.ident));
             }
             Item::Enum(en) => {
-                top_symbols.insert(en.ident.to_string());
+                top_symbols.insert(ex_ast_core::shared::ident_to_owned(&en.ident));
             }
             Item::Trait(tr) => {
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti
                         && let Some(blk) = &m.default
                     {
-                        trait_methods.insert((tr.ident.to_string(), m.sig.ident.to_string()));
+                        trait_methods.insert((
+                            ex_ast_core::shared::ident_to_owned(&tr.ident),
+                            ex_ast_core::shared::ident_to_owned(&m.sig.ident),
+                        ));
                         collect_block_items_and_strings(
                             blk,
                             raw_src,
@@ -181,7 +186,7 @@ fn collect_recursive(
                         );
                     }
                 }
-                top_symbols.insert(tr.ident.to_string());
+                top_symbols.insert(ex_ast_core::shared::ident_to_owned(&tr.ident));
             }
             Item::Impl(imp) => {
                 let target_opt = extract_type_ident(&imp.self_ty);
@@ -191,25 +196,23 @@ fn collect_recursive(
                     .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
-                        let mname = m.sig.ident.to_string();
+                        let mname = ex_ast_core::shared::ident_to_owned(&m.sig.ident);
                         let is_test = m
                             .attrs
                             .iter()
                             .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
                         if !is_test && is_ct_equality_helper_name(&mname) {
-                            ct_eq_defs
-                                .push((m.sig.ident.to_string(), m.sig.ident.span().start().line));
+                            ct_eq_defs.push((mname.clone(), m.sig.ident.span().start().line));
                         }
                         if let Some(target) = target_opt {
-                            let m = if trait_opt.is_some() {
-                                m.sig.ident.to_string()
-                            } else {
-                                mname.to_owned()
-                            };
-                            impl_methods.insert((target.to_string(), m));
+                            impl_methods.insert((
+                                ex_ast_core::shared::ident_to_owned(target),
+                                mname.clone(),
+                            ));
                         }
                         if let Some(tname) = trait_opt {
-                            trait_methods.insert((tname.to_string(), mname));
+                            trait_methods
+                                .insert((ex_ast_core::shared::ident_to_owned(tname), mname));
                         }
                         collect_block_items_and_strings(
                             &m.block,
@@ -239,12 +242,14 @@ fn collect_recursive(
                 }
             }
             Item::Const(c) => {
-                let bname = Some(c.ident.to_string());
-                collect_expr_strings(&c.expr, raw_src, bname.as_deref(), string_candidates);
+                ex_ast_core::shared::with_raw_ident(&c.ident, |bname| {
+                    collect_expr_strings(&c.expr, raw_src, Some(bname), string_candidates);
+                });
             }
             Item::Static(s) => {
-                let bname = Some(s.ident.to_string());
-                collect_expr_strings(&s.expr, raw_src, bname.as_deref(), string_candidates);
+                ex_ast_core::shared::with_raw_ident(&s.ident, |bname| {
+                    collect_expr_strings(&s.expr, raw_src, Some(bname), string_candidates);
+                });
             }
             _ => {}
         }

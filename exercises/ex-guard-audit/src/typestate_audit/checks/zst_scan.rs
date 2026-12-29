@@ -97,7 +97,7 @@ fn scan_type_for_struct_and_zst(
                 if !*saw_struct && seg.ident == struct_name {
                     *saw_struct = true;
                 }
-                if !*saw_zst && zst_structs.contains(&seg.ident.to_string()) {
+                if !*saw_zst && ex_ast_core::shared::ident_in_string_set(&seg.ident, zst_structs) {
                     *saw_zst = true;
                 }
                 if let PathArguments::AngleBracketed(ab) = &seg.arguments {
@@ -153,7 +153,9 @@ fn scan_block_for_struct_and_zst(
                     if !*saw_struct && seg.ident == struct_name {
                         *saw_struct = true;
                     }
-                    if !*saw_zst && zst_structs.contains(&seg.ident.to_string()) {
+                    if !*saw_zst
+                        && ex_ast_core::shared::ident_in_string_set(&seg.ident, zst_structs)
+                    {
                         *saw_zst = true;
                     }
                     if let PathArguments::AngleBracketed(ab) = &seg.arguments {
@@ -176,7 +178,9 @@ fn scan_block_for_struct_and_zst(
                     if !*saw_struct && seg.ident == struct_name {
                         *saw_struct = true;
                     }
-                    if !*saw_zst && zst_structs.contains(&seg.ident.to_string()) {
+                    if !*saw_zst
+                        && ex_ast_core::shared::ident_in_string_set(&seg.ident, zst_structs)
+                    {
                         *saw_zst = true;
                     }
                 }

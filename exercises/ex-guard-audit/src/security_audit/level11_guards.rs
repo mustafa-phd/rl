@@ -25,27 +25,28 @@ pub(super) use ex_ast_core::shared::{line_of, unwrap_expr};
 
 pub(super) fn expr_simple_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            Some(ep.path.segments[0].ident.to_string())
-        }
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => Some(
+            ex_ast_core::shared::ident_to_owned(&ep.path.segments[0].ident),
+        ),
         _ => None,
     }
 }
 
 pub(super) fn expr_last_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() => {
-            ep.path.segments.last().map(|s| s.ident.to_string())
-        }
+        Expr::Path(ep) if ep.qself.is_none() => ep
+            .path
+            .segments
+            .last()
+            .map(|s| ex_ast_core::shared::ident_to_owned(&s.ident)),
         Expr::Field(ef) => match &ef.member {
-            Member::Named(id) => Some(id.to_string()),
+            Member::Named(id) => Some(ex_ast_core::shared::ident_to_owned(id)),
             Member::Unnamed(_) => None,
         },
         Expr::MethodCall(mc)
-            if matches!(
-                mc.method.to_string().as_str(),
-                "as_str" | "trim" | "to_string" | "to_owned" | "as_bytes"
-            ) =>
+            if ex_ast_core::shared::with_raw_ident(&mc.method, |m| {
+                matches!(m, "as_str" | "trim" | "to_string" | "to_owned" | "as_bytes")
+            }) =>
         {
             expr_last_ident(&mc.receiver)
         }
@@ -55,7 +56,7 @@ pub(super) fn expr_last_ident(expr: &Expr) -> Option<String> {
 
 pub(super) fn pat_ident(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(pi.ident.to_string()),
+        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
         Pat::Type(pt) => pat_ident(&pt.pat),
         Pat::Reference(pr) => pat_ident(&pr.pat),
         _ => None,
@@ -229,24 +230,24 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
             let Expr::Path(ep) = unwrap_expr(&call.func) else {
                 return false;
             };
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            match segs.as_slice() {
-                [.., ty, m] if ty == "Vec" && m == "new" && call.args.is_empty() => true,
-                [.., ty, m] if ty == "Vec" && m == "default" && call.args.is_empty() => true,
-                [.., ty, m] if ty == "Default" && m == "default" && call.args.is_empty() => true,
-                [.., ty, m] if ty == "Vec" && m == "with_capacity" && call.args.len() == 1 => {
-                    matches!(unwrap_expr(&call.args[0]), Expr::Lit(el)
-                        if matches!(&el.lit, Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0)))
-                }
-                [.., ty, m] if ty == "Vec" && m == "from" && call.args.len() == 1 => {
-                    is_empty_slice_lit(&call.args[0])
-                }
-                _ => false,
+            let n = ep.path.segments.len();
+            if n < 2 {
+                return false;
+            }
+            let ty = &ep.path.segments[n - 2].ident;
+            let m = &ep.path.segments[n - 1].ident;
+            if ((ty == "Vec" && (m == "new" || m == "default"))
+                || (ty == "Default" && m == "default"))
+                && call.args.is_empty()
+            {
+                true
+            } else if ty == "Vec" && m == "with_capacity" && call.args.len() == 1 {
+                matches!(unwrap_expr(&call.args[0]), Expr::Lit(el)
+                    if matches!(&el.lit, Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0)))
+            } else if ty == "Vec" && m == "from" && call.args.len() == 1 {
+                is_empty_slice_lit(&call.args[0])
+            } else {
+                false
             }
         }
         Expr::MethodCall(mc) if mc.method == "to_vec" && mc.args.is_empty() => {

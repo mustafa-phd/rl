@@ -10,7 +10,7 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
     walk_expanded_items,
 };
-use ex_ast_core::shared::attrs_have_test_fn_attr;
+use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_in_raw, ident_to_owned, with_raw_ident};
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Lit, PathArguments, TraitItem, Type};
 
 use crate::security_audit::SecurityAuditFinding;
@@ -37,12 +37,13 @@ fn type_contains_ident_resolved(
             .iter()
             .any(|e| type_contains_ident_resolved(e, targets, aliases)),
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            let ident = seg.ident.to_string();
-            let direct_hit = targets.contains(&ident.as_str())
-                || (tp.path.segments.len() == 1
-                    && targets
-                        .iter()
-                        .any(|&t| alias_resolves_to(&ident, t, aliases)));
+            let direct_hit = with_raw_ident(&seg.ident, |ident| {
+                targets.contains(&ident)
+                    || (tp.path.segments.len() == 1
+                        && targets
+                            .iter()
+                            .any(|&t| alias_resolves_to(ident, t, aliases)))
+            });
             if direct_hit {
                 return true;
             }
@@ -72,8 +73,7 @@ fn type_contains_ident_resolved(
         Type::ImplTrait(it) => it.bounds.iter().any(|b| {
             if let syn::TypeParamBound::Trait(tb) = b {
                 tb.path.segments.iter().any(|seg| {
-                    let ident = seg.ident.to_string();
-                    targets.contains(&ident.as_str())
+                    ident_in_raw(&seg.ident, targets)
                         || matches!(
                             &seg.arguments,
                             PathArguments::AngleBracketed(ab)
@@ -91,8 +91,7 @@ fn type_contains_ident_resolved(
         Type::TraitObject(to) => to.bounds.iter().any(|b| {
             if let syn::TypeParamBound::Trait(tb) = b {
                 tb.path.segments.iter().any(|seg| {
-                    let ident = seg.ident.to_string();
-                    targets.contains(&ident.as_str())
+                    ident_in_raw(&seg.ident, targets)
                         || matches!(
                             &seg.arguments,
                             PathArguments::AngleBracketed(ab)
@@ -128,9 +127,10 @@ fn type_is_u8(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
         Type::Group(g) => type_is_u8(&g.elem, aliases),
         Type::Paren(p) => type_is_u8(&p.elem, aliases),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let ident = seg.ident.to_string();
-            ident == "u8"
-                || (tp.path.segments.len() == 1 && alias_resolves_to(&ident, "u8", aliases))
+            with_raw_ident(&seg.ident, |ident| {
+                ident == "u8"
+                    || (tp.path.segments.len() == 1 && alias_resolves_to(ident, "u8", aliases))
+            })
         }),
         _ => false,
     }
@@ -172,7 +172,7 @@ fn check_fn_sig(
     aliases: &HashMap<String, Vec<String>>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let fn_name = sig.ident.to_string();
+    let fn_name = ident_to_owned(&sig.ident);
     let low_name = fn_name.to_ascii_lowercase();
     let is_eddsa_verify =
         (low_name.contains("eddsa") || low_name.contains("ed25519")) && low_name.contains("verify");

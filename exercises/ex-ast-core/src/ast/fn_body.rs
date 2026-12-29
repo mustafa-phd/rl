@@ -247,17 +247,12 @@ impl<'a> FnBody<'a> {
                 if !matches!(tb.modifier, syn::TraitBoundModifier::None) {
                     return false;
                 }
-                let segs: Vec<String> = tb
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.ident.to_string())
-                    .collect();
-                let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-                matches!(
-                    seg_refs.as_slice(),
-                    ["Sized"] | ["core", "marker", "Sized"] | ["std", "marker", "Sized"]
-                )
+                let segs = &tb.path.segments;
+                (segs.len() == 1 && segs[0].ident == "Sized")
+                    || (segs.len() == 3
+                        && (segs[0].ident == "core" || segs[0].ident == "std")
+                        && segs[1].ident == "marker"
+                        && segs[2].ident == "Sized")
             })
         })
     }

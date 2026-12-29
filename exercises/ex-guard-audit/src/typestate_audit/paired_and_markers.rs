@@ -171,7 +171,7 @@ pub(super) fn check_paired_transitions(
                 .iter()
                 .any(|f| !matches!(f.vis, Visibility::Inherited));
             simple_structs.insert(
-                st.ident.to_string(),
+                ex_ast_core::shared::ident_to_owned(&st.ident),
                 SimpleStructInfo {
                     in_non_sealed_mod: ctx.in_non_sealed_mod,
                     has_pub_field,
@@ -221,7 +221,7 @@ pub(super) fn check_paired_transitions(
                 if !reported.insert((src_key.as_str(), dst_key.as_str())) {
                     continue;
                 }
-                let fn_name = method.sig.ident.to_string();
+                let fn_name = ex_ast_core::shared::ident_to_owned(&method.sig.ident);
                 let line = method.sig.ident.span().start().line;
                 if require_inline_mod
                     && (!src_info.in_non_sealed_mod || !dst_info.in_non_sealed_mod)
@@ -260,12 +260,13 @@ fn unwrap_result_or_option_ident(
         Type::Paren(p) => unwrap_result_or_option_ident(&p.elem, aliases),
         Type::Path(tp) => {
             let last = tp.path.segments.last()?;
-            let name = last.ident.to_string();
-            let is_res_or_opt = name == "Result"
-                || name == "Option"
-                || (tp.path.segments.len() == 1
-                    && (alias_resolves_to(&name, "Result", aliases)
-                        || alias_resolves_to(&name, "Option", aliases)));
+            let is_res_or_opt = ex_ast_core::shared::with_raw_ident(&last.ident, |name| {
+                name == "Result"
+                    || name == "Option"
+                    || (tp.path.segments.len() == 1
+                        && (alias_resolves_to(name, "Result", aliases)
+                            || alias_resolves_to(name, "Option", aliases)))
+            });
             if is_res_or_opt && let PathArguments::AngleBracketed(ab) = &last.arguments {
                 return ab.args.iter().find_map(|arg| match arg {
                     GenericArgument::Type(inner) => simple_type_ident(inner),
@@ -273,7 +274,7 @@ fn unwrap_result_or_option_ident(
                 });
             }
             if matches!(last.arguments, PathArguments::None) {
-                Some(name)
+                Some(ex_ast_core::shared::ident_to_owned(&last.ident))
             } else {
                 None
             }
@@ -294,7 +295,7 @@ pub(super) fn check_sealed_markers(
         if let Item::Trait(tr) = item
             && ctx.in_sealed_mod
         {
-            local_sealed_traits.insert(tr.ident.to_string());
+            local_sealed_traits.insert(ex_ast_core::shared::ident_to_owned(&tr.ident));
         }
     });
 
@@ -304,31 +305,30 @@ pub(super) fn check_sealed_markers(
             && let Some((_, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
         {
-            let tname = last.ident.to_string();
-            let segs: Vec<String> = trait_path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            let known_sealed = tname.starts_with("Sealed")
-                || local_sealed_traits.contains(&tname)
-                || crate_ctx.is_some_and(|c| c.contains_inner_sealed_trait(&tname))
-                || (segs.len() == 1
-                    && local_sealed_traits
-                        .iter()
-                        .any(|st| alias_resolves_to(&tname, st, ctx.aliases)));
-            let is_qualified_sealed = segs.len() >= 2
-                && matches!(
-                    segs[segs.len() - 2].as_str(),
-                    "sealed" | "private" | "super"
-                )
-                && known_sealed;
-            let is_unqualified_in_sealed = ctx.in_sealed_mod && known_sealed;
-            if (is_qualified_sealed || is_unqualified_in_sealed)
+            let seg_len = trait_path.segments.len();
+            let matches_sealed = ex_ast_core::shared::with_raw_ident(&last.ident, |tname| {
+                let known_sealed = tname.starts_with("Sealed")
+                    || local_sealed_traits.contains(tname)
+                    || crate_ctx.is_some_and(|c| c.contains_inner_sealed_trait(tname))
+                    || (seg_len == 1
+                        && local_sealed_traits
+                            .iter()
+                            .any(|st| alias_resolves_to(tname, st, ctx.aliases)));
+                let is_qualified_sealed = seg_len >= 2
+                    && ex_ast_core::shared::with_raw_ident(
+                        &trait_path.segments[seg_len - 2].ident,
+                        |prev| matches!(prev, "sealed" | "private" | "super"),
+                    )
+                    && known_sealed;
+                let is_unqualified_in_sealed = ctx.in_sealed_mod && known_sealed;
+                is_qualified_sealed || is_unqualified_in_sealed
+            });
+            if matches_sealed
                 && let Type::Path(tp) = imp.self_ty.as_ref()
                 && let Some(self_last) = tp.path.segments.last()
             {
-                local_sealed_impl_types.insert(self_last.ident.to_string());
+                local_sealed_impl_types
+                    .insert(ex_ast_core::shared::ident_to_owned(&self_last.ident));
             }
         }
     });
@@ -344,16 +344,21 @@ pub(super) fn check_sealed_markers(
             if matches!(st.vis, Visibility::Inherited) {
                 return;
             }
-            let name = st.ident.to_string();
-            let is_marker = local_sealed_impl_types.contains(&name)
-                || crate_ctx.is_some_and(|c| c.sealed_impl_types.contains(&name));
+            let is_marker =
+                ex_ast_core::shared::ident_in_string_set(&st.ident, &local_sealed_impl_types)
+                    || crate_ctx.is_some_and(|c| {
+                        ex_ast_core::shared::ident_in_string_set(&st.ident, &c.sealed_impl_types)
+                    });
             if !is_marker
-                || findings[findings_start..]
-                    .iter()
-                    .any(|f| f.item_name == name)
+                || ex_ast_core::shared::with_raw_ident(&st.ident, |name| {
+                    findings[findings_start..]
+                        .iter()
+                        .any(|f| f.item_name == name)
+                })
             {
                 return;
             }
+            let name = ex_ast_core::shared::ident_to_owned(&st.ident);
             let publicly_constructible = match &st.fields {
                 Fields::Unit => true,
                 Fields::Named(n) => n.named.is_empty(),
