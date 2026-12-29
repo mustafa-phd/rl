@@ -357,6 +357,7 @@ pub struct CacheDirectives {
 impl CacheDirectives {
     pub fn parse(header: &str) -> Self {
         let mut d = Self::default();
+        let mut stale_while_revalidate: Option<u64> = None;
         let bytes = header.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
@@ -392,13 +393,21 @@ impl CacheDirectives {
             } else if name.eq_ignore_ascii_case("private") {
                 d.private = true;
             } else if name.eq_ignore_ascii_case("max-age") {
-                d.max_age = val.and_then(parse_directive_u64);
+                if let Some(parsed) = val.and_then(parse_directive_u64) {
+                    d.max_age = Some(d.max_age.map_or(parsed, |prev| prev.min(parsed)));
+                }
             } else if name.eq_ignore_ascii_case("s-maxage") {
-                d.s_maxage = val.and_then(parse_directive_u64);
-            } else if name.eq_ignore_ascii_case("stale-while-revalidate") {
-                d.stale_while_revalidate = val.and_then(parse_directive_u64).unwrap_or(0);
+                if let Some(parsed) = val.and_then(parse_directive_u64) {
+                    d.s_maxage = Some(d.s_maxage.map_or(parsed, |prev| prev.min(parsed)));
+                }
+            } else if name.eq_ignore_ascii_case("stale-while-revalidate")
+                && let Some(parsed) = val.and_then(parse_directive_u64)
+            {
+                stale_while_revalidate =
+                    Some(stale_while_revalidate.map_or(parsed, |prev| prev.min(parsed)));
             }
         }
+        d.stale_while_revalidate = stale_while_revalidate.unwrap_or(0);
         d
     }
 

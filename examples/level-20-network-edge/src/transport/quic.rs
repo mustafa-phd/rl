@@ -11,7 +11,7 @@ use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_t
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, MonotonicReplayStore, OverflowPolicy};
 
 /// الحد الأقصى لقيمة عدد صحيح متغير الطول في `QUIC` (`2^62 - 1` وفق RFC 9000 §16).
 pub use quic_varint_primitives::QUIC_VARINT_MAX;
@@ -125,11 +125,10 @@ pub struct QuicConnection {
     peer_addr: SocketAddr,
     address_validated: bool,
     retry_verifier: DomainHmacVerifier,
-    redeemed_retry_tokens: BoundedTtlStore<CtDigest32, ()>,
+    redeemed_retry_tokens: MonotonicReplayStore<CtDigest32>,
     pending_path_challenge: Option<PendingPathChallenge>,
     streams: BoundedTtlStore<u64, QuicStreamBuffer>,
-    seen_zero_rtt_nonces: BoundedTtlStore<[u8; 16], ()>,
-    zero_rtt_clock: MonotonicWatermark,
+    seen_zero_rtt_nonces: MonotonicReplayStore<[u8; 16]>,
     max_stream_pending_bytes: usize,
     max_stream_pending_frames: usize,
     max_stream_delivered_bytes: usize,
@@ -195,17 +194,10 @@ impl QuicConnection {
                 "QuicRetryVerifier",
                 retry_secret,
             ),
-            redeemed_retry_tokens: BoundedTtlStore::new(
-                DEFAULT_QUIC_RETRY_TOKENS,
-                OverflowPolicy::RejectOnFull,
-            ),
+            redeemed_retry_tokens: MonotonicReplayStore::new(DEFAULT_QUIC_RETRY_TOKENS),
             pending_path_challenge: None,
             streams: BoundedTtlStore::new(max_streams, OverflowPolicy::RejectOnFull),
-            seen_zero_rtt_nonces: BoundedTtlStore::new(
-                max_zero_rtt_nonces,
-                OverflowPolicy::RejectOnFull,
-            ),
-            zero_rtt_clock: MonotonicWatermark::new(),
+            seen_zero_rtt_nonces: MonotonicReplayStore::new(max_zero_rtt_nonces),
             max_stream_pending_bytes,
             max_stream_pending_frames: DEFAULT_QUIC_STREAM_PENDING_FRAMES,
             max_stream_delivered_bytes,
@@ -268,27 +260,16 @@ impl QuicConnection {
         token: &CtDigest32,
         now_sec: u64,
     ) -> Result<(), TransportError> {
-        let cur = self.issue_retry_token(peer_addr, now_sec);
-        let prev = self.issue_retry_token(peer_addr, now_sec.saturating_sub(60));
+        let effective_now = self.redeemed_retry_tokens.effective_now(now_sec);
+        let cur = self.issue_retry_token(peer_addr, effective_now);
+        let prev = self.issue_retry_token(peer_addr, effective_now.saturating_sub(60));
         let ok = constant_time_eq_choice(token.as_slice(), cur.as_slice())
             | constant_time_eq_choice(token.as_slice(), prev.as_slice());
         if !bool::from(ok) {
             return Err(TransportError::InvalidRetryToken);
         }
-        if self
-            .redeemed_retry_tokens
-            .get_live(token, now_sec)
-            .is_some()
-        {
-            return Err(TransportError::InvalidRetryToken);
-        }
         self.redeemed_retry_tokens
-            .insert(
-                token.clone(),
-                (),
-                now_sec.saturating_add(QUIC_RETRY_REPLAY_WINDOW_SECS),
-                now_sec,
-            )
+            .check_and_record_with_ttl(token, now_sec, QUIC_RETRY_REPLAY_WINDOW_SECS)
             .map_err(|_| TransportError::InvalidRetryToken)?;
         self.peer_addr = peer_addr;
         self.address_validated = true;
@@ -414,26 +395,21 @@ impl QuicConnection {
     /// يقلّم رموز `0-RTT` المنتهية عند الطابع الزمني `now_sec` مع تحديث علامة الساعة الرتيبة،
     /// ويعيد عدد المدخلات المزالة.
     pub fn prune_expired_zero_rtt(&mut self, now_sec: u64) -> usize {
-        let watermark = self.zero_rtt_clock.observe(now_sec);
-        self.seen_zero_rtt_nonces.prune_expired(watermark)
+        self.seen_zero_rtt_nonces.prune_expired(now_sec)
     }
 
     /// يفحص قبول طلب `0-RTT`: يقلّم الرموز المنتهية عند آخر علامة زمنية مرصودة ثم يرفض غير المتكافئ
-    /// والمعاد تشغيله وعند امتلاء سجل `BoundedTtlStore`.
+    /// والمعاد تشغيله وعند امتلاء سجل `MonotonicReplayStore`.
     pub fn admit_zero_rtt(
         &mut self,
         is_idempotent: bool,
         replay_nonce: [u8; 16],
     ) -> Result<(), TransportError> {
-        if let Some(now_sec) = self.zero_rtt_clock.current() {
-            self.seen_zero_rtt_nonces.prune_expired(now_sec);
-        }
-        if !is_idempotent || self.seen_zero_rtt_nonces.get(&replay_nonce).is_some() {
+        if !is_idempotent {
             return Err(TransportError::ZeroRttRejected);
         }
         self.seen_zero_rtt_nonces
-            .insert_permanent(replay_nonce, ())
-            .map(|_| ())
+            .check_and_record_permanent(&replay_nonce)
             .map_err(|_| TransportError::ZeroRttRejected)
     }
 
@@ -445,17 +421,11 @@ impl QuicConnection {
         now_sec: u64,
         ttl_secs: u64,
     ) -> Result<(), TransportError> {
-        let (watermark, expires_at_unix) = self.zero_rtt_clock.observe_with_ttl(now_sec, ttl_secs);
-        if !is_idempotent
-            || self
-                .seen_zero_rtt_nonces
-                .get_live(&replay_nonce, watermark)
-                .is_some()
-        {
+        if !is_idempotent {
             return Err(TransportError::ZeroRttRejected);
         }
         self.seen_zero_rtt_nonces
-            .insert(replay_nonce, (), expires_at_unix, watermark)
+            .check_and_record_with_ttl(&replay_nonce, now_sec, ttl_secs)
             .map(|_| ())
             .map_err(|_| TransportError::ZeroRttRejected)
     }

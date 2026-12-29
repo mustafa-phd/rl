@@ -11,7 +11,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{Hs256Key, base64url_decode_fixed, base64url_encode, compute_hs256_mac_pae};
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::{MonotonicWatermark, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::key_domains::SessionKeyDomain;
@@ -247,6 +247,7 @@ pub struct SessionStore {
     signing_key: Hs256Key,
     config: SessionCookieConfig,
     records: KeyedTtlStore<SessionKeyDomain, SessionRecord>,
+    clock_watermark: MonotonicWatermark,
 }
 
 impl Drop for SessionStore {
@@ -289,6 +290,7 @@ impl SessionStore {
             signing_key,
             config,
             records,
+            clock_watermark: MonotonicWatermark::new(),
         })
     }
 
@@ -319,12 +321,13 @@ impl SessionStore {
             return Err(SessionError::EmptySubject);
         }
         let sid_b64 = base64url_encode(entropy);
-        let expires_at_unix = now_unix.saturating_add(self.config.ttl_secs);
+        let effective_now = self.clock_watermark.observe(now_unix);
+        let expires_at_unix = effective_now.saturating_add(self.config.ttl_secs);
         let record = SessionRecord {
             subject: Arc::from(trimmed),
             expires_at_unix,
         };
-        match self.records.entry(sid_b64.as_str()) {
+        match self.records.entry_live(sid_b64.as_str(), effective_now) {
             TtlEntry::Occupied(_) => return Err(SessionError::InvalidCookie),
             TtlEntry::Vacant(vacant) => {
                 vacant
@@ -347,11 +350,15 @@ impl SessionStore {
         now_unix: u64,
     ) -> Result<VerifiedSession<'_>, SessionError> {
         let sid_b64 = verify_signed_session_id(&self.signing_key, &self.config.name, cookie_value)?;
+        let effective_now = self
+            .clock_watermark
+            .current()
+            .map_or(now_unix, |prev| prev.max(now_unix));
         let record = self
             .records
             .get(sid_b64)
             .ok_or(SessionError::UnknownSession)?;
-        if now_unix >= record.expires_at_unix {
+        if effective_now >= record.expires_at_unix {
             return Err(SessionError::Expired);
         }
         Ok(VerifiedSession {
@@ -369,17 +376,26 @@ impl SessionStore {
     ) -> Result<IssuedSessionCookie, SessionError> {
         let old_sid =
             verify_signed_session_id(&self.signing_key, &self.config.name, old_cookie_value)?;
+        let effective_now = self
+            .clock_watermark
+            .current()
+            .map_or(now_unix, |prev| prev.max(now_unix));
         let old_expires_at = self
             .records
             .get(old_sid)
             .ok_or(SessionError::UnknownSession)?
             .expires_at_unix;
-        if now_unix >= old_expires_at {
+        if effective_now >= old_expires_at {
             return Err(SessionError::Expired);
         }
 
         let new_sid = base64url_encode(new_entropy);
-        if new_sid.as_str() == old_sid || self.records.get(new_sid.as_str()).is_some() {
+        if new_sid.as_str() == old_sid
+            || self
+                .records
+                .get_live(new_sid.as_str(), effective_now)
+                .is_some()
+        {
             return Err(SessionError::InvalidCookie);
         }
 
@@ -388,12 +404,13 @@ impl SessionStore {
             .occupied_entry(old_sid)
             .ok_or(SessionError::UnknownSession)?
             .remove();
-        let expires_at_unix = now_unix.saturating_add(self.config.ttl_secs);
+        let effective_now = self.clock_watermark.observe(now_unix);
+        let expires_at_unix = effective_now.saturating_add(self.config.ttl_secs);
         let new_record = SessionRecord {
             subject: old.subject,
             expires_at_unix,
         };
-        match self.records.entry(new_sid.as_str()) {
+        match self.records.entry_live(new_sid.as_str(), effective_now) {
             TtlEntry::Occupied(_) => return Err(SessionError::InvalidCookie),
             TtlEntry::Vacant(vacant) => {
                 vacant
@@ -422,7 +439,8 @@ impl SessionStore {
 
     /// يقلّم الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        self.records.prune_expired(now_unix)
+        let effective_now = self.clock_watermark.observe(now_unix);
+        self.records.prune_expired(effective_now)
     }
 }
 

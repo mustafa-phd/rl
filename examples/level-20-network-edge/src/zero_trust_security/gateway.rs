@@ -145,7 +145,7 @@ pub(super) mod access {
     use secret_primitives::hmac_framing::DomainHmacVerifier;
     use secret_primitives::{CtDigest32, constant_time_eq};
     use std::marker::PhantomData;
-    use ttl_store::{BoundedTtlStore, OverflowPolicy};
+    use ttl_store::{MonotonicReplayStore, ReplayError};
 
     const DEFAULT_JTI_REPLAY_CAPACITY: usize = 4_096;
 
@@ -248,7 +248,7 @@ pub(super) mod access {
     #[derive(Debug)]
     pub struct ZeroTrustVerifier {
         verifier: DomainHmacVerifier,
-        seen_jtis: BoundedTtlStore<[u8; 16], ()>,
+        seen_jtis: MonotonicReplayStore<[u8; 16]>,
     }
 
     impl ZeroTrustVerifier {
@@ -263,7 +263,7 @@ pub(super) mod access {
                     "ZeroTrustVerifier",
                     signing_key,
                 ),
-                seen_jtis: BoundedTtlStore::new(max_jtis.max(1), OverflowPolicy::RejectOnFull),
+                seen_jtis: MonotonicReplayStore::new(max_jtis.max(1)),
             }
         }
 
@@ -433,16 +433,17 @@ pub(super) mod access {
         if !verifier.verify_request(assertion) {
             return Err(ZeroTrustError::InvalidAssertionSignature);
         }
+        let effective_now = verifier.seen_jtis.effective_now(now);
         if now < assertion.nbf {
             return Err(ZeroTrustError::AssertionNotYetValid {
                 nbf: assertion.nbf,
                 now,
             });
         }
-        if assertion.expires_at <= now || assertion.nbf >= assertion.expires_at {
+        if assertion.expires_at <= effective_now || assertion.nbf >= assertion.expires_at {
             return Err(ZeroTrustError::AssertionExpired {
                 expires_at: assertion.expires_at,
-                now,
+                now: effective_now,
             });
         }
         if observed_posture.disk_encrypted != assertion.posture.disk_encrypted
@@ -475,13 +476,18 @@ pub(super) mod access {
                 reason: AccessDenyReason::RoleNotAllowed,
             });
         }
-        if verifier.seen_jtis.get_live(&assertion.jti, now).is_some() {
-            return Err(ZeroTrustError::AssertionReplayed);
-        }
         verifier
             .seen_jtis
-            .insert(assertion.jti, (), assertion.expires_at, now)
-            .map_err(|_| ZeroTrustError::AssertionReplayed)?;
+            .check_and_record_until(&assertion.jti, now, assertion.expires_at)
+            .map_err(|err| match err {
+                ReplayError::ExpiredDeadline => ZeroTrustError::AssertionExpired {
+                    expires_at: assertion.expires_at,
+                    now: effective_now,
+                },
+                ReplayError::Replayed | ReplayError::CapacityExceeded | _ => {
+                    ZeroTrustError::AssertionReplayed
+                }
+            })?;
 
         Ok(ZeroTrustAccessToken {
             principal: assertion.principal.as_str(),
