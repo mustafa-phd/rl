@@ -11,10 +11,10 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
 
 use crate::CmsAppState;
 use crate::auth::Role;
+use crate::blocking::BoundedBlockingExecutor;
 use crate::error::CmsError;
 use crate::hooks::PublishHookContext;
 use crate::media::{MediaPolicy, PreparedMedia, validate_and_prepare_media};
@@ -367,7 +367,7 @@ pub(super) async fn admin_upload_media(
     };
 
     let prepared = prepare_media_offloaded(
-        state.media_prepare_semaphore(),
+        state.media_prepare_executor(),
         original_filename.to_string(),
         declared_ct.map(str::to_string),
         body,
@@ -468,28 +468,22 @@ fn hash_fields(fields: &[&[u8]]) -> [u8; 32] {
 }
 
 async fn prepare_media_offloaded(
-    semaphore: &Semaphore,
+    executor: &BoundedBlockingExecutor,
     original_filename: String,
     declared_content_type: Option<String>,
     body: Bytes,
     policy: MediaPolicy,
 ) -> Result<PreparedMedia, CmsError> {
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| CmsError::Internal(Cow::Borrowed("media preparation pool closed")))?;
-    tokio::task::spawn_blocking(move || {
-        validate_and_prepare_media(
-            &original_filename,
-            declared_content_type.as_deref(),
-            &body,
-            &policy,
-        )
-    })
-    .await
-    .map_err(|err| {
-        CmsError::Internal(Cow::Owned(format!("media preparation task failed: {err}")))
-    })?
+    executor
+        .run_blocking("media preparation", move || {
+            validate_and_prepare_media(
+                &original_filename,
+                declared_content_type.as_deref(),
+                &body,
+                &policy,
+            )
+        })
+        .await?
 }
 
 /// Parses an optimistic-locking `If-Match` header (`"cms-{content_id}-v{version}"`)

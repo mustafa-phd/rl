@@ -1,7 +1,7 @@
 //! User, media metadata, and audit log query stubs for [`CmsStore`] (Stage 1).
 
 use crate::db::CmsStore;
-use crate::db::models::{AuditLogRecord, MediaRecord, UserRecord};
+use crate::db::models::{AuditLogRecord, MediaRecord, UserAuthRecord, UserIdentity};
 use crate::error::CmsError;
 
 impl CmsStore {
@@ -11,24 +11,36 @@ impl CmsStore {
         username: &str,
         password_hash: &str,
         role: &str,
-    ) -> Result<UserRecord, CmsError> {
+    ) -> Result<UserAuthRecord, CmsError> {
         let _ = (username, password_hash, role);
         todo!("Stage 1: insert user row into users table")
     }
 
-    /// Looks up a user by exact username.
+    /// Looks up a user with their Argon2id `password_hash` strictly for login verification.
+    pub async fn find_user_for_login(
+        &self,
+        username: &str,
+    ) -> Result<Option<UserAuthRecord>, CmsError> {
+        let _ = username;
+        todo!("Stage 1: select user auth record (including password_hash) strictly for login")
+    }
+
+    /// Looks up non-secret user identity by exact username without selecting `password_hash`.
     pub async fn find_user_by_username(
         &self,
         username: &str,
-    ) -> Result<Option<UserRecord>, CmsError> {
+    ) -> Result<Option<UserIdentity>, CmsError> {
         let _ = username;
-        todo!("Stage 1: select user by username")
+        todo!("Stage 1: select UserIdentity (id, username, role, created_at) by username")
     }
 
-    /// Looks up a user by ID.
-    pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, CmsError> {
+    /// Looks up non-secret user identity by ID without selecting `password_hash`.
+    pub async fn find_user_identity_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<UserIdentity>, CmsError> {
         let _ = user_id;
-        todo!("Stage 1: select user by id")
+        todo!("Stage 1: select UserIdentity (id, username, role, created_at) by id")
     }
 
     /// Inserts a persisted media asset metadata row.

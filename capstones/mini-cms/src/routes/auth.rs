@@ -26,17 +26,19 @@ pub(super) async fn login_handler(
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (
-        state.password_verify_semaphore(),
+        state.password_verify_executor(),
         crate::db::ContentRecord::into_id_and_slug,
-        crate::db::UserRecord::into_login_parts,
+        crate::db::UserAuthRecord::into_login_parts,
         source_ip,
         headers,
         req,
     );
     todo!(
-        "Stage 5: enforce dual-bucket (source IP + normalized username) login rate limits \
-         before DB/Argon2id/audit, offload Argon2id via semaphore-gated spawn_blocking \
-         (static dummy hash on unknown user), issue signed session + CSRF"
+        "المرحلة 5: طبّق حدَّي المعدّل (عنوان IP للعميل + اسم المستخدم المطبَّع) قبل قاعدة البيانات \
+         وArgon2id والتدقيق، ثم استعلم عن بيانات الدخول عبر find_user_for_login ورحّل التحقّق من \
+         Argon2id (مع التجزئة الوهمية الثابتة عند غياب المستخدم) عبر BoundedBlockingExecutor::run_blocking \
+         لنقل OwnedSemaphorePermit إلى داخل spawn_blocking ومنع استنزاف مسبح الخيوط عند انقطاع العميل أو \
+         انتهاء المهلة، ثم أصدر الجلسة الموقَّعة ورمز CSRF"
     )
 }
 

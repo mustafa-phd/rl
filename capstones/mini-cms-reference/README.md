@@ -7,11 +7,15 @@
 ### الأمان والتحكّم بالوصول
 
 - **حالة تطبيق أحادية الـ `Arc` (`CmsAppState`):** تُغلَّف جميع مكونات الحالة المشتركة داخل `Arc<CmsAppStateInner>` واحد بحيث يستهلك استنساخ `State<CmsAppState>` لكل طلب HTTP زيادة مرجعية ذرّية واحدة وصفر تخصيصات على الكومة.
-- **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) عن خيوط Tokio:** تُرحَّل عمليات التحقّق من كلمات المرور (`verify_password`) إلى مسبح الخيوط الحاجزة عبر `tokio::task::spawn_blocking` تحت حراسة `tokio::sync::Semaphore` محدود السعة، مع تجزئة وهمية ثابتة محسوبة مسبقًا لرفض أسماء المستخدمين غير الموجودة بزمن ثابت دون حجب خيوط التنفيذ غير المتزامن.
 - **تكرارية ذرّية (`IdempotencyStore`) بلا فجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`):** يفوّض المخزن إلى `idempotency_primitives::IdempotencyStore` لفرض آلة حالة ذرّية (`reserve_or_get`) تمنح عقد إيجار مؤقتًا (`InFlight`) محميًا بحارس تراجع تلقائي عند الإسقاط (`Drop`)، وتتحقّق من بصمة `SHA-256` لجسم الطلب بزمن ثابت عبر `CtDigest32` (مع إرجاع `409 Conflict` عند التضارب أو التكرار المتزامن)، وتعيد ترويسة `ETag` من `HeaderValue` مُتحقَّق منه مسبقًا بصفر تخصيصات كومة.
 - **سياسة تخزين مؤقت آمنة مع أرقام سياسة أمان المحتوى (`CSP nonce`):** تفرض مسارات `HTML` العامة الحاملة لرقم عشوائي وحيد الاستخدام (`/posts` و`/posts/{slug}`) الترويسة `Cache-Control: no-store` لمنع تخزين وإعادة بث الـ `nonce` عبر الوكلاء المشتركين، بينما تحتفظ مسارات `JSON` العامة بـ `Cache-Control: public, max-age=60` والوسائط المعزولة بـ `Cache-Control: public, max-age=31536000, immutable`.
 - **مكتبات الأمان المشتركة**: يعتمد على `secret-primitives` (`DomainHmacVerifier` + `SecretString`) و`token-primitives` (`base64url_encode`/`base64url_decode`) و`ttl-store` (`BoundedTtlStore` + `KeyBlinder` خارج قفل `Mutex` مع `OverflowPolicy`) و`idempotency-primitives` (`IdempotencyStore`) للجلسات ومحدّدي المعدّل المعزولين (`login_rate_limiter` عبر `ConnectInfo<SocketAddr>` و`rate_limiter` بحصص رفع لكل مستخدم) ومخزن التكرارية.
 - **مستخلصات الحالة النوعية في Axum**: يفرض التحقّق من الحماية ضد تزوير الطلبات عبر المواقع (`CsrfActor`) والصلاحيات (`AuthorizedActor<C>` و `CsrfAuthorizedActor<C>`) عند وقت الترجمة مع دعم ترويسات `Cookie` المقسّمة في HTTP/2.
+
+### عزل التزامن وأقل صلاحية للبيانات
+
+- **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) والوسائط بـ `BoundedBlockingExecutor`:** تُغلَّف `Arc<Semaphore>` (بسعة 4) داخل `BoundedBlockingExecutor` دون كشف `Semaphore` خام للمسارات. ينقل `run_blocking` تصريحًا مملوكًا (`OwnedSemaphorePermit`) عبر `acquire_owned().await` إلى داخل `spawn_blocking` ليبقى محجوزًا حتى انتهاء العمل ولو انقطع العميل، مع تجزئة وهمية ثابتة لرفض المستخدم غير الموجود.
+- **فصل بيانات الاعتماد وإسقاطات القراءة الضيقة:** يُفصل المستخدم بين `UserIdentity` الخالي من `password_hash` (`find_user_identity_by_id` للمستخلص `AuthenticatedActor`) و`UserAuthRecord` المحصور بـ `find_user_for_login`. وتجلب `/posts` عمودَي `c.slug` و`r.title` فقط عبر `list_published_post_summaries` بلا `body_md`، بينما تجلب `/posts/{slug}` المقال واسم المؤلف باستعلام `LEFT JOIN users` واحد مع `"unknown"` عند الغياب.
 
 ### الوسائط والتزامن والأداء
 

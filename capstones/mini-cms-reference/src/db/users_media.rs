@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use libsql::params;
 use secret_primitives::SecretString;
 
-use crate::db::models::{AuditLogRecord, MediaRecord, UserRecord};
+use crate::db::models::{AuditLogRecord, MediaRecord, UserAuthRecord, UserIdentity};
 use crate::db::{CmsStore, current_unix_secs, generate_random_id, map_unique_error};
 use crate::error::CmsError;
 
@@ -16,7 +16,7 @@ impl CmsStore {
         username: &str,
         password_hash: &str,
         role: &str,
-    ) -> Result<UserRecord, CmsError> {
+    ) -> Result<UserAuthRecord, CmsError> {
         if username.trim().is_empty() {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "username must not be empty",
@@ -33,20 +33,22 @@ impl CmsStore {
         .await
         .map_err(|err| map_unique_error(err, "username already exists"))?;
 
-        Ok(UserRecord {
-            id,
-            username: username.to_string(),
+        Ok(UserAuthRecord {
+            identity: UserIdentity {
+                id,
+                username: username.to_string(),
+                role: role.to_string(),
+                created_at: now,
+            },
             password_hash: SecretString::new(password_hash),
-            role: role.to_string(),
-            created_at: now,
         })
     }
 
-    /// Looks up a user by username using a parameterized query.
-    pub async fn find_user_by_username(
+    /// Looks up a user with their Argon2id `password_hash` strictly for login verification.
+    pub async fn find_user_for_login(
         &self,
         username: &str,
-    ) -> Result<Option<UserRecord>, CmsError> {
+    ) -> Result<Option<UserAuthRecord>, CmsError> {
         self.with_reader(async |conn| {
             let mut rows = conn
                 .query(
@@ -55,22 +57,43 @@ impl CmsStore {
                     params![username],
                 )
                 .await?;
-            rows.next().await?.map(row_to_user).transpose()
+            rows.next().await?.map(row_to_user_auth).transpose()
         })
         .await
     }
 
-    /// Looks up a user by ID.
-    pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, CmsError> {
+    /// Looks up non-secret user identity by username without selecting `password_hash`.
+    pub async fn find_user_by_username(
+        &self,
+        username: &str,
+    ) -> Result<Option<UserIdentity>, CmsError> {
         self.with_reader(async |conn| {
             let mut rows = conn
                 .query(
-                    "SELECT id, username, password_hash, role, created_at
+                    "SELECT id, username, role, created_at
+                     FROM users WHERE username = ?1",
+                    params![username],
+                )
+                .await?;
+            rows.next().await?.map(row_to_user_identity).transpose()
+        })
+        .await
+    }
+
+    /// Looks up non-secret user identity by ID without selecting `password_hash`.
+    pub async fn find_user_identity_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<UserIdentity>, CmsError> {
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, username, role, created_at
                      FROM users WHERE id = ?1",
                     params![user_id],
                 )
                 .await?;
-            rows.next().await?.map(row_to_user).transpose()
+            rows.next().await?.map(row_to_user_identity).transpose()
         })
         .await
     }
@@ -204,12 +227,23 @@ impl CmsStore {
     }
 }
 
-fn row_to_user(row: libsql::Row) -> Result<UserRecord, CmsError> {
-    Ok(UserRecord {
+fn row_to_user_identity(row: libsql::Row) -> Result<UserIdentity, CmsError> {
+    Ok(UserIdentity {
         id: row.get(0)?,
         username: row.get(1)?,
+        role: row.get(2)?,
+        created_at: row.get(3)?,
+    })
+}
+
+fn row_to_user_auth(row: libsql::Row) -> Result<UserAuthRecord, CmsError> {
+    Ok(UserAuthRecord {
+        identity: UserIdentity {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            role: row.get(3)?,
+            created_at: row.get(4)?,
+        },
         password_hash: SecretString::new(row.get::<String>(2)?),
-        role: row.get(3)?,
-        created_at: row.get(4)?,
     })
 }

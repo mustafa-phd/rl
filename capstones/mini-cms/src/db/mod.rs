@@ -10,8 +10,8 @@ mod users_media;
 use std::path::Path;
 
 pub use self::models::{
-    AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, RevisionRecord, Slug,
-    SlugLookup, UserRecord,
+    AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, PublicPostLookup,
+    PublicPostView, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
 };
 use crate::error::CmsError;
 

@@ -64,9 +64,13 @@ pub(super) async fn admin_upload_media(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, CmsError> {
-    let _ = (state.media_prepare_semaphore(), actor, headers, body);
+    let _ = (state.media_prepare_executor(), actor, headers, body);
     todo!(
-        "Stage 5: per-actor rate limit, replay Idempotency-Key, offload validate_and_prepare_media via semaphore-gated spawn_blocking, save to MediaStorage with async DB-failure rollback, insert DB row, audit log"
+        "المرحلة 5: طبّق حدّ المعدّل لكل مستخدم وأعِد تشغيل Idempotency-Key، ثم رحّل \
+         validate_and_prepare_media عبر BoundedBlockingExecutor::run_blocking لنقل \
+         OwnedSemaphorePermit إلى داخل spawn_blocking بحيث يبقى التصريح محجوزًا حتى انتهاء معالجة \
+         الوسائط ولو أُلغي الطلب أو انتهت مهلته، ثم احفظ الملف في MediaStorage مع تراجع تلقائي عند فشل \
+         قاعدة البيانات وسجّل الصف وسجل التدقيق"
     )
 }
 

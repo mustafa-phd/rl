@@ -23,6 +23,7 @@
 //!   [`hooks::ContentHook`], typestate Axum extractors, and server-wide `ConcurrencyLimitLayer`.
 
 pub mod auth;
+pub mod blocking;
 pub mod db;
 pub mod error;
 pub mod hooks;
@@ -35,9 +36,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::FromRef;
-use tokio::sync::Semaphore;
 
 use crate::auth::{AuthContext, SessionManager};
+use crate::blocking::BoundedBlockingExecutor;
 use crate::db::CmsStore;
 use crate::error::CmsError;
 use crate::hooks::HookRegistry;
@@ -65,8 +66,8 @@ struct CmsAppStateInner {
     media_policy: MediaPolicy,
     media_storage: MediaStorage,
     hooks: HookRegistry,
-    password_verify_semaphore: Arc<Semaphore>,
-    media_prepare_semaphore: Arc<Semaphore>,
+    password_verify_executor: BoundedBlockingExecutor,
+    media_prepare_executor: BoundedBlockingExecutor,
 }
 
 /// Shared application state wired into the Axum router behind a single [`Arc`].
@@ -104,12 +105,12 @@ impl CmsAppState {
                 media_policy: MediaPolicy::default(),
                 media_storage: MediaStorage::new(media_root)?,
                 hooks,
-                password_verify_semaphore: Arc::new(Semaphore::new(
+                password_verify_executor: BoundedBlockingExecutor::new(
                     MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
-                )),
-                media_prepare_semaphore: Arc::new(Semaphore::new(
+                ),
+                media_prepare_executor: BoundedBlockingExecutor::new(
                     MAX_CONCURRENT_MEDIA_PREPARATIONS,
-                )),
+                ),
             }),
         })
     }
@@ -168,12 +169,12 @@ impl CmsAppState {
         &self.inner.hooks
     }
 
-    pub(crate) fn password_verify_semaphore(&self) -> &Arc<Semaphore> {
-        &self.inner.password_verify_semaphore
+    pub(crate) fn password_verify_executor(&self) -> &BoundedBlockingExecutor {
+        &self.inner.password_verify_executor
     }
 
-    pub(crate) fn media_prepare_semaphore(&self) -> &Arc<Semaphore> {
-        &self.inner.media_prepare_semaphore
+    pub(crate) fn media_prepare_executor(&self) -> &BoundedBlockingExecutor {
+        &self.inner.media_prepare_executor
     }
 }
 

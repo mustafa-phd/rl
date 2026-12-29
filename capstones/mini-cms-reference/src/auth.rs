@@ -483,13 +483,14 @@ where
         let session = auth.sessions.verify_session_cookie(cookie_val)?;
         let user = auth
             .store
-            .find_user_by_id(session.user_id())
+            .find_user_identity_by_id(session.user_id())
             .await?
             .ok_or(CmsError::Unauthorized)?;
-        let role = Role::parse(user.role())?;
+        let (user_id, username, role_raw) = user.into_parts();
+        let role = Role::parse(&role_raw)?;
         Ok(Self {
-            user_id: user.id().to_string(),
-            username: user.username().to_string(),
+            user_id,
+            username,
             role,
             session_id: session.session_id,
         })

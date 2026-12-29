@@ -11,14 +11,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 
 use crate::CmsAppState;
-use crate::db::SlugLookup;
+use crate::db::{PublicPostLookup, SlugLookup};
 use crate::error::CmsError;
 use crate::media::{MEDIA_CSP_HEADER, MEDIA_NOSNIFF_HEADER};
 use crate::routes::ContentWithRevisionResponse;
 use crate::routes::extractors::ClientSourceIp;
-use crate::templates::{
-    PostListTemplate, PostPageTemplate, PostSummaryItem, build_csp_header, generate_csp_nonce,
-};
+use crate::templates::{PostListTemplate, PostPageTemplate, build_csp_header, generate_csp_nonce};
 
 pub(super) async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
@@ -39,14 +37,7 @@ pub(super) async fn list_public_posts_html(
     source_ip: ClientSourceIp,
 ) -> Result<Response, CmsError> {
     source_ip.check_public_rate_limit(state.rate_limiter(), "posts")?;
-    let rows = state.store().list_published_contents(50).await?;
-    let items: Vec<PostSummaryItem> = rows
-        .into_iter()
-        .map(|(content, revision)| PostSummaryItem {
-            slug: content.slug().to_string(),
-            title: revision.title,
-        })
-        .collect();
+    let items = state.store().list_published_post_summaries(50).await?;
 
     let nonce = generate_csp_nonce()?;
     let tpl = PostListTemplate {
@@ -69,21 +60,15 @@ pub(super) async fn get_public_post_html(
     Path(slug): Path<String>,
 ) -> Result<Response, CmsError> {
     source_ip.check_public_rate_limit(state.rate_limiter(), "post")?;
-    match state.store().lookup_public_by_slug(&slug).await? {
-        SlugLookup::Published { content, revision } => {
-            let author_name = state
-                .store()
-                .find_user_by_id(content.author_id())
-                .await?
-                .map(|u| u.username().to_string())
-                .unwrap_or_else(|| "unknown".to_string());
+    match state.store().lookup_public_post_view_by_slug(&slug).await? {
+        PublicPostLookup::Published(post) => {
             let nonce = generate_csp_nonce()?;
             let tpl = PostPageTemplate::new(
-                &revision.title,
-                content.slug(),
-                &author_name,
-                content.version(),
-                &revision.body_md,
+                post.title(),
+                post.slug(),
+                post.author_username(),
+                post.version(),
+                post.body_md(),
                 &nonce,
             );
             let html = tpl.render_html()?;
@@ -91,7 +76,7 @@ pub(super) async fn get_public_post_html(
             apply_html_security_headers(response.headers_mut(), &nonce)?;
             response.headers_mut().insert(
                 ETAG,
-                HeaderValue::from_str(&content.etag())
+                HeaderValue::from_str(&post.etag())
                     .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid ETag header")))?,
             );
             response
@@ -99,7 +84,7 @@ pub(super) async fn get_public_post_html(
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Ok(response)
         }
-        SlugLookup::Redirect { new_slug } => {
+        PublicPostLookup::Redirect { new_slug } => {
             let loc = format!("/posts/{new_slug}");
             let mut response = StatusCode::MOVED_PERMANENTLY.into_response();
             response.headers_mut().insert(
@@ -109,7 +94,7 @@ pub(super) async fn get_public_post_html(
             );
             Ok(response)
         }
-        SlugLookup::NotFound => Err(CmsError::NotFound),
+        PublicPostLookup::NotFound => Err(CmsError::NotFound),
     }
 }
 
