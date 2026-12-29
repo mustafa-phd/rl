@@ -147,13 +147,16 @@ fn cross_tenant_denied_always_maps_to_http_404_not_403() {
 }
 
 #[test]
-fn auth_issuer_adapter_preserves_traits_error_mapping_and_redaction() {
+fn access_session_registry_error_mapping_and_traits_are_preserved() {
     rl_test_utils::assert_send_sync::<AuthIssuer>();
     rl_test_utils::assert_zeroize_on_drop::<AuthIssuer>();
-    assert_eq!(DEFAULT_MAX_SESSIONS, ttl_store::keyed::DEFAULT_MAX_SESSIONS);
+    assert_eq!(
+        DEFAULT_MAX_SESSIONS,
+        session_primitives::DEFAULT_MAX_SESSIONS
+    );
     assert_eq!(
         DEFAULT_SESSION_TTL_SECS,
-        ttl_store::keyed::DEFAULT_SESSION_TTL_SECS
+        session_primitives::DEFAULT_SESSION_TTL_SECS
     );
 
     assert_eq!(
@@ -180,18 +183,6 @@ fn auth_issuer_adapter_preserves_traits_error_mapping_and_redaction() {
         AccessError::from(SessionRegistryError::ClockUnavailable),
         AccessError::InvalidCredentials
     );
-
-    let mut issuer = AuthIssuer::try_with_capacity(2, 60).unwrap();
-    issuer
-        .register_session_at("tok-1", 10, 1001, Role::Member, 1_000, 60)
-        .unwrap();
-    let debug_str = format!("{issuer:?}");
-    assert!(debug_str.contains("[REDACTED]"));
-    assert!(!debug_str.contains("tok-1"));
-    assert_eq!(issuer.len(), 1);
-    assert!(issuer.revoke_session("tok-1"));
-    assert!(issuer.is_empty());
-    assert_eq!(issuer.prune_expired_sessions(1_200), 0);
 }
 
 #[test]

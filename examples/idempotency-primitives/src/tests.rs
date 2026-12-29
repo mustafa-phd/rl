@@ -1,9 +1,9 @@
 use super::*;
-use crate::clock::FixedClock;
 use secret_primitives::SecretKeyBytes;
+use ttl_store::FixedClock;
 
-crate::define_key_domains! {
-    TestIdemDomain => b"ttl_store.test.idempotency.v1",
+ttl_store::define_key_domains! {
+    TestIdemDomain => b"idempotency_primitives.test.idempotency.v1",
 }
 
 fn digest(byte: u8) -> CtDigest32 {

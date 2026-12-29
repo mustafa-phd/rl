@@ -29,7 +29,5 @@ pub use crate::clock::{
 pub use crate::entry::{
     FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry, VacantTtlEntryRef,
 };
-#[cfg(feature = "keyed")]
-pub use crate::keyed::{AuthIssuer, SessionVerifier};
 pub use crate::replay::{MonotonicReplayStore, ReplayError};
 pub use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};

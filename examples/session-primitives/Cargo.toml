@@ -1,0 +1,19 @@
+[package]
+name = "session-primitives"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+secret-primitives = { workspace = true }
+ttl-store = { workspace = true, features = ["keyed"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true, features = ["zeroize"] }
+
+[lints]
+workspace = true

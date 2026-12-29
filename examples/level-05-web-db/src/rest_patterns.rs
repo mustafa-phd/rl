@@ -6,13 +6,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::key_domains::IdempotencyKeyDomain;
+use idempotency_primitives::{
+    IdempotencyConfig, IdempotencyDecision as StoreDecision, IdempotencyError,
+    IdempotencyLease as StoreLease, IdempotencyStore as CoreIdempotencyStore,
+};
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use thiserror::Error;
 use token_primitives::compute_hs256_mac_length_prefixed;
-use ttl_store::keyed::{
-    IdempotencyConfig, IdempotencyDecision as StoreDecision, IdempotencyError,
-    IdempotencyLease as StoreLease, IdempotencyStore as CoreIdempotencyStore, KeyBlinder,
-};
+use ttl_store::keyed::KeyBlinder;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -129,7 +130,7 @@ fn validate_tenant_and_key<'a>(
 }
 
 /// مخزن `Idempotency-Key` ذرّي معزول بالمستأجر `(tenant_id, key)` ومقيّد السعة بـ `max_entries`
-/// ومُفوَّض إلى [`ttl_store::keyed::IdempotencyStore`] بجدولين مفصولين (`inflight` بسياسة
+/// ومُفوَّض إلى [`idempotency_primitives::IdempotencyStore`] بجدولين مفصولين (`inflight` بسياسة
 /// `RejectOnFull` و`completed` بسياسة `EvictSoonest`) مع تذكرة `RAII` ([`IdempotencyLease`]).
 pub struct IdempotencyStore {
     fingerprint_key: SecretKeyBytes<32>,

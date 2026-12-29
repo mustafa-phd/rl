@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! مخزن تكافؤ (`Idempotency-Key`) موحّد بجدولين مفصولين داخل قفل واحد (`Mutex`):
 //! - `inflight`: يستخدم [`OverflowPolicy::RejectOnFull`] لمنع طرد الطلبات الجارية وتفادي سباق `TOCTOU`.
 //! - `completed`: يستخدم [`OverflowPolicy::EvictSoonest`] لحفظ الاستجابات المكتملة بذاكرة محكومة دون
@@ -13,12 +15,9 @@ use std::fmt;
 use std::sync::Mutex;
 
 use secret_primitives::CtDigest32;
+use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
+use ttl_store::{BoundedTtlStore, Clock, MonotonicWatermark, OverflowPolicy, TtlEntryRef};
 use zeroize::ZeroizeOnDrop;
-
-use crate::clock::{Clock, MonotonicWatermark};
-use crate::entry::TtlEntryRef;
-use crate::keyed::blinder::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
-use crate::store::{BoundedTtlStore, OverflowPolicy};
 
 pub use self::config::{
     DEFAULT_COMPLETED_TTL_SECS, DEFAULT_INFLIGHT_TTL_SECS, DEFAULT_MAX_COMPLETED_IDEMPOTENCY,
@@ -27,20 +26,20 @@ pub use self::config::{
 pub use self::lease::{IdempotencyDecision, IdempotencyLease};
 
 #[derive(Debug)]
-pub(super) struct InFlightEntry {
-    pub(super) request_fingerprint: CtDigest32,
+pub(crate) struct InFlightEntry {
+    pub(crate) request_fingerprint: CtDigest32,
 }
 
 #[derive(Debug)]
-pub(super) struct CompletedEntry<V> {
-    pub(super) request_fingerprint: CtDigest32,
-    pub(super) response: V,
+pub(crate) struct CompletedEntry<V> {
+    pub(crate) request_fingerprint: CtDigest32,
+    pub(crate) response: V,
 }
 
-pub(super) struct IdempotencyTables<D: KeyDomain, V> {
-    pub(super) inflight: BoundedTtlStore<BlindedKey<D>, InFlightEntry>,
-    pub(super) completed: BoundedTtlStore<BlindedKey<D>, CompletedEntry<V>>,
-    pub(super) watermark: MonotonicWatermark,
+pub(crate) struct IdempotencyTables<D: KeyDomain, V> {
+    pub(crate) inflight: BoundedTtlStore<BlindedKey<D>, InFlightEntry>,
+    pub(crate) completed: BoundedTtlStore<BlindedKey<D>, CompletedEntry<V>>,
+    pub(crate) watermark: MonotonicWatermark,
 }
 
 /// مخزن تكافؤ (`Idempotency-Key`) محدود السعة ومعزول بالنطاق `D`، يفصل جدول الطلبات الجارية
@@ -49,7 +48,7 @@ pub(super) struct IdempotencyTables<D: KeyDomain, V> {
 pub struct IdempotencyStore<D: KeyDomain, V> {
     config: IdempotencyConfig,
     blinder: KeyBlinder<D>,
-    pub(super) tables: Mutex<IdempotencyTables<D, V>>,
+    pub(crate) tables: Mutex<IdempotencyTables<D, V>>,
 }
 
 impl<D: KeyDomain, V> Drop for IdempotencyStore<D, V> {

@@ -1129,6 +1129,7 @@ version = "0.1.0"
 dependencies = [
  "rl-alloc-counter",
  "rl-test-utils",
+ "session-primitives",
  "stack-buf-primitives",
  "thiserror 2.0.21",
  "ttl-store",
@@ -1377,6 +1378,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "idempotency-primitives"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "rl-alloc-counter",
+ "rl-test-utils",
+ "secret-primitives",
+ "ttl-store",
+ "zeroize",
+]
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1603,6 +1616,7 @@ dependencies = [
  "ed25519-dalek",
  "graphql-guard-primitives",
  "http-body-util",
+ "idempotency-primitives",
  "libsql",
  "media-primitives",
  "prost",
@@ -1614,6 +1628,7 @@ dependencies = [
  "secret-primitives",
  "serde",
  "serde_json",
+ "session-primitives",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
@@ -1648,6 +1663,7 @@ dependencies = [
  "secret-primitives",
  "serde",
  "serde_json",
+ "session-primitives",
  "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
@@ -2760,6 +2776,17 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "session-primitives"
+version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
+ "rl-test-utils",
+ "secret-primitives",
+ "ttl-store",
+ "zeroize",
 ]
 
 [[package]]

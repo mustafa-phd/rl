@@ -3,20 +3,21 @@
 //! (`require_field_scope` / `FieldAuthzRule::RequiredScope`).
 
 use std::collections::HashMap;
+use std::fmt;
+use std::ops::{Deref, DerefMut};
 
-pub use ttl_store::keyed::{DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS};
+pub use session_primitives::{
+    CapabilityVerifier as SessionVerifier, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
+};
+use session_primitives::{SessionAdapter, SessionAuthIssuer, SessionIssuerRef};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::policy::{GraphQlGuardError, InlineLabel};
 
 ttl_store::define_key_domains! {
     /// نطاق جلسات تفويض حقول `GraphQL` في `graphql-guard-primitives::authz`.
-    GraphQlSessionDomain => b"graphql_guard.authz.session",
-}
-
-mod sealed {
-    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
-    pub trait Sealed {}
+    #[doc(hidden)]
+    pub GraphQlSessionDomain => b"graphql_guard.authz.session",
 }
 
 /// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة؛ تقبل فقط سجل جلسة
@@ -46,18 +47,51 @@ pub enum ActorRole {
     Admin,
 }
 
-/// سمة مختومة (`Sealed Trait`) للتحقق من جلسة `GraphQL` وإصدار [`ActorContext<'a>`] موثَّق بصفر تخصيصات.
+#[doc(hidden)]
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct StoredGraphQlSession {
+    actor_id: String,
+    #[zeroize(skip)]
+    role: ActorRole,
+    scopes: Vec<String>,
+}
+
+#[doc(hidden)]
+pub enum GraphQlSessionAdapter {}
+
+impl SessionAdapter for GraphQlSessionAdapter {
+    type Domain = GraphQlSessionDomain;
+    type Claims = StoredGraphQlSession;
+    type Error = GraphQlGuardError;
+    type Capability<'a> = ActorContext<'a>;
+
+    #[inline]
+    fn unauthorized() -> Self::Error {
+        GraphQlGuardError::FieldUnauthorized
+    }
+
+    #[inline]
+    fn mint<'a>(claims: &'a Self::Claims) -> Result<Self::Capability<'a>, Self::Error> {
+        mint_actor_context(claims)
+    }
+}
+
+/// مُصدِر جلسات موثوق لسكّ [`ActorContext<'a>`] بعد التحقق `O(1)` بصفر تخصيصات في المسار الساخن،
+/// مبني كغلاف رقيق فوق [`SessionAuthIssuer`] المشترك من `session-primitives`.
 ///
-/// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق مزوّر:
+/// يمنع الختم الموحّد لـ [`SessionVerifier`] في `session-primitives` أي حزمة خارجية من تنفيذ مدقّق مزوّر:
 ///
 /// ```compile_fail,E0277
 /// use graphql_guard_primitives::{ActorContext, GraphQlGuardError, SessionVerifier};
+/// use graphql_guard_primitives::authz::GraphQlSessionAdapter;
 ///
 /// struct FakeVerifier;
 ///
-/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// // ❌ خطأ ترجمة E0277: SessionVerifier مختومة عبر session-primitives
 /// impl SessionVerifier for FakeVerifier {
-///     fn verify_actor_at<'a>(
+///     type Adapter = GraphQlSessionAdapter;
+///
+///     fn verify_capability_at<'a>(
 ///         &'a self,
 ///         _session_token: &str,
 ///         _now_unix: u64,
@@ -65,7 +99,7 @@ pub enum ActorRole {
 ///         Err(GraphQlGuardError::FieldUnauthorized)
 ///     }
 ///
-///     fn verify_actor<'a>(
+///     fn verify_capability<'a>(
 ///         &'a self,
 ///         _session_token: &str,
 ///     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
@@ -73,37 +107,48 @@ pub enum ActorRole {
 ///     }
 /// }
 /// ```
-pub trait SessionVerifier: sealed::Sealed {
-    /// يتحقق من رمز الجلسة عند اللحظة الزمنية الصريحة `now_unix` ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات كومة.
-    fn verify_actor_at<'a>(
-        &'a self,
-        session_token: &str,
-        now_unix: u64,
-    ) -> Result<ActorContext<'a>, GraphQlGuardError>;
-
-    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات كومة.
-    fn verify_actor<'a>(
-        &'a self,
-        session_token: &str,
-    ) -> Result<ActorContext<'a>, GraphQlGuardError>;
-}
-
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct StoredGraphQlSession {
-    actor_id: String,
-    #[zeroize(skip)]
-    role: ActorRole,
-    scopes: Vec<String>,
-}
-
-/// مُصدِر جلسات موثوق لسكّ [`ActorContext<'a>`] بعد التحقق `O(1)` بصفر تخصيصات في المسار الساخن،
-/// مبني كغلاف رقيق فوق [`ttl_store::AuthIssuer`] المشترك.
 #[derive(ZeroizeOnDrop)]
-pub struct AuthIssuer(ttl_store::AuthIssuer<GraphQlSessionDomain, StoredGraphQlSession>);
+pub struct AuthIssuer(SessionAuthIssuer<GraphQlSessionAdapter>);
 
-ttl_store::impl_auth_issuer_delegation!(AuthIssuer, GraphQlGuardError);
+impl fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthIssuer([REDACTED])")
+    }
+}
+
+impl Deref for AuthIssuer {
+    type Target = SessionAuthIssuer<GraphQlSessionAdapter>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for AuthIssuer {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl AuthIssuer {
+    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
+    pub fn try_new() -> Result<Self, GraphQlGuardError> {
+        Ok(Self(SessionAuthIssuer::try_new()?))
+    }
+
+    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
+    pub fn try_with_capacity(
+        max_sessions: usize,
+        default_ttl_secs: u64,
+    ) -> Result<Self, GraphQlGuardError> {
+        Ok(Self(SessionAuthIssuer::try_with_capacity(
+            max_sessions,
+            default_ttl_secs,
+        )?))
+    }
+
     fn validate_session_claims<I, S>(
         actor_id: impl Into<String>,
         role: ActorRole,
@@ -174,8 +219,7 @@ impl AuthIssuer {
         S: AsRef<str>,
     {
         let claims = Self::validate_session_claims(actor_id, role, scopes)?;
-        self.0.register_session(session_token, claims)?;
-        Ok(())
+        self.0.register_claims(session_token, claims)
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` مع نطاقات صادرة عن الخادم.
@@ -194,8 +238,7 @@ impl AuthIssuer {
     {
         let claims = Self::validate_session_claims(actor_id, role, scopes)?;
         self.0
-            .register_session_at(session_token, claims, now_unix, ttl_secs)?;
-        Ok(())
+            .register_claims_at(session_token, claims, now_unix, ttl_secs)
     }
 
     /// يتحقق من رمز الجلسة عند اللحظة `now_unix` ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات.
@@ -205,34 +248,16 @@ impl AuthIssuer {
         session_token: &str,
         now_unix: u64,
     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        let Some(entry) = self.0.verify_claims_at(session_token, now_unix) else {
-            return Err(GraphQlGuardError::FieldUnauthorized);
-        };
-        mint_actor_context(entry)
+        self.0.verify_at(session_token, now_unix)
     }
 }
 
-impl sealed::Sealed for AuthIssuer {}
-
-impl SessionVerifier for AuthIssuer {
-    #[inline]
-    fn verify_actor_at<'a>(
-        &'a self,
-        session_token: &str,
-        now_unix: u64,
-    ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        AuthIssuer::verify_actor_at(self, session_token, now_unix)
-    }
+impl SessionIssuerRef for AuthIssuer {
+    type Adapter = GraphQlSessionAdapter;
 
     #[inline]
-    fn verify_actor<'a>(
-        &'a self,
-        session_token: &str,
-    ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        let Some(entry) = self.0.verify_claims(session_token)? else {
-            return Err(GraphQlGuardError::FieldUnauthorized);
-        };
-        mint_actor_context(entry)
+    fn as_session_issuer(&self) -> &SessionAuthIssuer<GraphQlSessionAdapter> {
+        &self.0
     }
 }
 
@@ -307,19 +332,19 @@ impl<'a> ActorContext<'a> {
     #[inline]
     pub fn authenticate(
         session_token: &str,
-        verifier: &'a impl SessionVerifier,
+        verifier: &'a impl SessionVerifier<Adapter = GraphQlSessionAdapter>,
     ) -> Result<Self, GraphQlGuardError> {
-        verifier.verify_actor(session_token)
+        verifier.verify_capability(session_token)
     }
 
     /// يُصدِر سياق فاعل مصادَق عليه عند اللحظة الزمنية الصريحة `now_unix` عبر مدقّق جلسة مختوم ([`SessionVerifier`]) بصفر تخصيصات كومة.
     #[inline]
     pub fn authenticate_at(
         session_token: &str,
-        verifier: &'a impl SessionVerifier,
+        verifier: &'a impl SessionVerifier<Adapter = GraphQlSessionAdapter>,
         now_unix: u64,
     ) -> Result<Self, GraphQlGuardError> {
-        verifier.verify_actor_at(session_token, now_unix)
+        verifier.verify_capability_at(session_token, now_unix)
     }
 
     /// يعيد معرّف الفاعل للقراءة فقط (`None` للزائر غير المصادَق عليه).
