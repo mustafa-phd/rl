@@ -17,15 +17,15 @@ async fn expired_lease_moves_to_dlq_at_max_attempts_instead_of_reclaiming_foreve
     .await;
 
     let j1 = claim_some(&store, "worker-1", lease, t0).await;
-    assert_eq!((j1.id, j1.attempt), (jid(1), 1));
+    assert_eq!((j1.id(), j1.attempt()), (jid(1), 1));
 
     let t1 = t0 + Duration::from_secs(6);
     let j2 = claim_some(&store, "worker-2", lease, t1).await;
-    assert_eq!((j2.id, j2.attempt), (jid(1), 2));
+    assert_eq!((j2.id(), j2.attempt()), (jid(1), 2));
 
     let t2 = t1 + Duration::from_secs(6);
     let next = claim_some(&store, "worker-3", lease, t2).await;
-    assert_eq!((next.id, next.attempt), (jid(2), 1));
+    assert_eq!((next.id(), next.attempt()), (jid(2), 1));
 
     let poison = store.get_job(jid(1)).unwrap();
     assert_eq!(poison.attempts, 2);
@@ -33,7 +33,7 @@ async fn expired_lease_moves_to_dlq_at_max_attempts_instead_of_reclaiming_foreve
         poison.status,
         JobStatus::DeadLetter { ref last_error } if !last_error.is_empty()
     ));
-    ack_ok(&store, &next).await;
+    ack_ok(&store, next).await;
     assert_none_claimable(&store, "worker-3", lease, t2 + Duration::from_secs(60)).await;
 }
 
@@ -99,7 +99,8 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         "victim job should be reclaimed",
     )
     .await;
-    assert_eq!(reclaimed.id, jid(1));
+    assert_eq!(reclaimed.id(), jid(1));
+    let reclaimed_token = active_lease_token(&store, reclaimed.id());
 
     tokio::time::timeout(Duration::from_secs(2), sibling_done.notified())
         .await
@@ -123,7 +124,7 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         }
     );
     assert_eq!(store.get_job(jid(2)).unwrap().status, JobStatus::Completed);
-    assert_leased_by(&store, jid(1), "node-reclaimer", reclaimed.lease_token);
+    assert_leased_by(&store, jid(1), "node-reclaimer", reclaimed_token);
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,13 +255,8 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
     let future = Instant::now() + Duration::from_secs(60);
     enqueue_fresh(&store, "wake:release", "p2", ATTEMPTS_3, future).await;
     let lease2 = claim_some(&store, "external-worker", Duration::from_secs(60), future).await;
-    assert_eq!(lease2.id, jid(2));
-    assert!(
-        store
-            .release_lease(lease2.id, lease2.lease_token, Instant::now())
-            .await
-            .unwrap()
-    );
+    assert_eq!(lease2.id(), jid(2));
+    assert!(store.release_lease(lease2, Instant::now()).await.unwrap());
     assert_wakes_and_completes(
         &store,
         &processed_tx,
@@ -275,16 +271,10 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
     let future2 = Instant::now() + Duration::from_secs(60);
     enqueue_fresh(&store, "wake:fail", "p3", ATTEMPTS_3, future2).await;
     let lease3 = claim_some(&store, "external-worker", Duration::from_secs(60), future2).await;
-    assert_eq!(lease3.id, jid(3));
+    assert_eq!(lease3.id(), jid(3));
     assert_eq!(
         store
-            .fail_or_dlq(
-                lease3.id,
-                lease3.lease_token,
-                "transient",
-                Duration::ZERO,
-                Instant::now()
-            )
+            .fail_or_dlq(lease3, "transient", Duration::ZERO, Instant::now())
             .await
             .unwrap(),
         FailOutcome::Rescheduled
@@ -316,14 +306,14 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
         .await
         .unwrap()
         .expect("first job should be claimed");
-    let JobStatus::Leased { owner: owner1, .. } = store.get_job(lease1.id).unwrap().status else {
+    let JobStatus::Leased { owner: owner1, .. } = store.get_job(lease1.id()).unwrap().status else {
         panic!("expected Leased status");
     };
     assert!(
         Arc::ptr_eq(&owner1, &worker_id),
         "claim_next must store Arc<str> without reallocating"
     );
-    ack_ok(&store, &lease1).await;
+    ack_ok(&store, lease1).await;
 
     let cancel = CancellationToken::new();
     let checked = Arc::new(Notify::new());
@@ -366,24 +356,30 @@ async fn permanent_job_error_moves_directly_to_dlq_and_fences_stale_leases() {
     let store = DurableJobStore::new();
     let t0 = Instant::now();
     enqueue_fresh(&store, "perm:direct", "bad-schema", ATTEMPTS_3, t0).await;
-    let lease = claim_some(&store, "worker-1", Duration::from_secs(5), t0).await;
-    assert_eq!(lease.attempt, 1);
+    let stale_lease = claim_some(&store, "worker-1", Duration::from_secs(5), t0).await;
+    let job_id = stale_lease.id();
+    assert_eq!(stale_lease.attempt(), 1);
+    let active_lease = claim_some(
+        &store,
+        "worker-2",
+        Duration::from_secs(5),
+        t0 + Duration::from_secs(6),
+    )
+    .await;
+    assert_eq!(active_lease.attempt(), 2);
     assert_eq!(
-        store
-            .dead_letter(lease.id, ltok(lease.lease_token.get() + 99), "stale")
-            .await
-            .unwrap(),
+        store.dead_letter(stale_lease, "stale").await.unwrap(),
         DeadLetterOutcome::StaleLeaseIgnored
     );
     assert_eq!(
         store
-            .dead_letter(lease.id, lease.lease_token, "invalid schema")
+            .dead_letter(active_lease, "invalid schema")
             .await
             .unwrap(),
         DeadLetterOutcome::MovedToDlq
     );
-    assert_eq!(store.get_job(lease.id).unwrap().attempts, 1);
-    assert_dead_letter(&store, lease.id, "invalid schema");
+    assert_eq!(store.get_job(job_id).unwrap().attempts, 2);
+    assert_dead_letter(&store, job_id, "invalid schema");
     assert_none_claimable(
         &store,
         "worker-2",

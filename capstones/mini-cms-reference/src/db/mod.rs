@@ -344,7 +344,7 @@ mod tests {
         use tempfile::tempdir;
         use tokio::sync::Notify;
 
-        use super::{CmsStore, ContentKind, DEFAULT_WAL_READER_POOL_SIZE, SlugLookup};
+        use super::{CmsStore, ContentKind, DEFAULT_WAL_READER_POOL_SIZE, Slug, SlugLookup};
 
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("wal_non_blocking.db");
@@ -354,7 +354,7 @@ mod tests {
         let (draft, _) = store
             .create_draft(
                 ContentKind::Post,
-                "idle-reader-post",
+                Slug::try_new("idle-reader-post").unwrap(),
                 "author-1",
                 "Title",
                 "Body",

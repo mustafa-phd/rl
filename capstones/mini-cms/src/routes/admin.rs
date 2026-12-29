@@ -10,7 +10,7 @@ use crate::CmsAppState;
 use crate::error::CmsError;
 use crate::routes::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
-    CsrfAuthorizedActor,
+    CsrfAuthorizedActor, ValidatedJson,
 };
 use crate::routes::{CreateContentRequest, RenameSlugRequest, UpdateContentRequest};
 
@@ -18,7 +18,7 @@ pub(super) async fn admin_create_content(
     State(state): State<CmsAppState>,
     actor: CsrfAuthorizedActor<CanCreatePost>,
     headers: HeaderMap,
-    Json(req): Json<CreateContentRequest>,
+    req: ValidatedJson<CreateContentRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, headers, req);
     todo!("Stage 5: create draft with Idempotency-Key + ETag replay and audit log")
@@ -32,7 +32,9 @@ pub(super) async fn admin_update_content(
     Json(req): Json<UpdateContentRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers, req);
-    todo!("Stage 5: parse If-Match ETag, enforce Author ABAC, append revision, audit log")
+    todo!(
+        "Stage 5: parse If-Match ETag, match actor.projection() on EditScope, append revision, audit log"
+    )
 }
 
 pub(super) async fn admin_publish_content(
@@ -52,7 +54,7 @@ pub(super) async fn admin_rename_slug(
     actor: CsrfAuthorizedActor<CanPublishPost>,
     Path(content_id): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<RenameSlugRequest>,
+    req: ValidatedJson<RenameSlugRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers, req);
     todo!("Stage 5: rename slug, record 301 redirect, and audit log")

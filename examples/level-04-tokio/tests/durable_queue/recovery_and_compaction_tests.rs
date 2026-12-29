@@ -27,46 +27,37 @@ async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
         let id_renew = enqueue_fresh(&store, "wal:renew", "p-renew", ATTEMPTS_3, now).await;
 
         let c_ack = claim_some(&store, "worker-1", s(30), now).await;
-        assert_eq!(c_ack.id, id_ack);
-        ack_ok(&store, &c_ack).await;
+        assert_eq!(c_ack.id(), id_ack);
+        ack_ok(&store, c_ack).await;
 
         let c_dlq = claim_some(&store, "worker-1", s(30), now).await;
-        assert_eq!(c_dlq.id, id_dlq);
+        assert_eq!(c_dlq.id(), id_dlq);
         assert_eq!(
             store
-                .dead_letter(c_dlq.id, c_dlq.lease_token, "permanent crash test")
+                .dead_letter(c_dlq, "permanent crash test")
                 .await
                 .unwrap(),
             DeadLetterOutcome::MovedToDlq
         );
 
         let c_req = claim_some(&store, "worker-1", s(30), now).await;
-        assert_eq!(c_req.id, id_requeue);
+        assert_eq!(c_req.id(), id_requeue);
         assert_eq!(
             store
-                .fail_or_dlq(c_req.id, c_req.lease_token, "transient 503", s(120), now)
+                .fail_or_dlq(c_req, "transient 503", s(120), now)
                 .await
                 .unwrap(),
             FailOutcome::Rescheduled
         );
 
         let c_rel = claim_some(&store, "worker-1", s(30), now).await;
-        assert_eq!(c_rel.id, id_release);
-        assert!(
-            store
-                .release_lease(c_rel.id, c_rel.lease_token, now + s(60))
-                .await
-                .unwrap()
-        );
+        assert_eq!(c_rel.id(), id_release);
+        assert!(store.release_lease(c_rel, now + s(60)).await.unwrap());
 
         let c_ren = claim_some(&store, "worker-1", s(30), now).await;
-        assert_eq!(c_ren.id, id_renew);
-        assert!(
-            store
-                .renew_lease(c_ren.id, c_ren.lease_token, s(90), now + s(5))
-                .await
-                .unwrap()
-        );
+        assert_eq!(c_ren.id(), id_renew);
+        let c_ren_token = active_lease_token(&store, id_renew);
+        assert!(store.renew_lease(&c_ren, s(90), now + s(5)).await.unwrap());
 
         // محاكاة انهيار فوري (SIGKILL) دون استدعاء sync_to_disk(): كل الانتقالات في WAL فقط
         assert!(wal_file_len(&wal_path).await > WAL_MAGIC_LEN);
@@ -76,7 +67,7 @@ async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
             id_requeue,
             id_release,
             id_renew,
-            c_ren.lease_token,
+            c_ren_token,
         )
     };
 
@@ -108,12 +99,13 @@ async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
     .await;
     assert!(post_crash_id > id_renew);
     let reclaimed_release = claim_some(&recovered, "worker-2", s(10), Instant::now()).await;
-    assert_eq!(reclaimed_release.id, id_release);
-    assert!(reclaimed_release.lease_token > renew_token);
+    assert_eq!(reclaimed_release.id(), id_release);
+    let reclaimed_token = active_lease_token(&recovered, id_release);
+    assert!(reclaimed_token > renew_token);
 
     let post_crash_claim = claim_some(&recovered, "worker-2", s(10), Instant::now()).await;
-    assert_eq!(post_crash_claim.id, post_crash_id);
-    assert!(post_crash_claim.lease_token > reclaimed_release.lease_token);
+    assert_eq!(post_crash_claim.id(), post_crash_id);
+    assert!(active_lease_token(&recovered, post_crash_id) > reclaimed_token);
 }
 
 async fn wal_file_len(path: &Path) -> u64 {
@@ -150,9 +142,9 @@ async fn torn_wal_tail_is_deterministically_truncated_on_recovery() {
         let store = DurableJobStore::open_with_policy(&db_path, policy)
             .await
             .unwrap();
-        let (id1, c1) = enqueue_claim_ack(&store, "torn:1", "p1", ATTEMPTS_3, now).await;
+        let (id1, lease1_token) = enqueue_claim_ack(&store, "torn:1", "p1", ATTEMPTS_3, now).await;
         let id2 = enqueue_fresh(&store, "torn:2", "p2", ATTEMPTS_3, now).await;
-        (id1, id2, c1.lease_token)
+        (id1, id2, lease1_token)
     };
 
     let valid_wal_len = wal_file_len(&wal_path).await;
@@ -194,8 +186,8 @@ async fn torn_wal_tail_is_deterministically_truncated_on_recovery() {
     let id3 = enqueue_fresh(&recovered, "torn:3", "p3", ATTEMPTS_2, Instant::now()).await;
     assert!(id3 > id2);
     let c2 = claim_some(&recovered, "worker-2", s(10), Instant::now()).await;
-    assert_eq!(c2.id, id2);
-    assert!(c2.lease_token > lease1_token);
+    assert_eq!(c2.id(), id2);
+    assert!(active_lease_token(&recovered, id2) > lease1_token);
 }
 
 #[tokio::test]
@@ -257,15 +249,13 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
         let j5_dlq = enqueue_fresh(&store, "cmp:5", "p5", ATTEMPTS_2, now).await;
         let c5 = claim_some(&store, "w", s(30), now).await;
         assert_eq!(
-            store
-                .dead_letter(c5.id, c5.lease_token, "poison")
-                .await
-                .unwrap(),
+            store.dead_letter(c5, "poison").await.unwrap(),
             DeadLetterOutcome::MovedToDlq
         );
 
         let j6_leased = enqueue_fresh(&store, "cmp:6", "p6", ATTEMPTS_2, now).await;
-        let c6 = claim_some(&store, "w-active", s(60), now).await;
+        let _c6 = claim_some(&store, "w-active", s(60), now).await;
+        let c6_token = active_lease_token(&store, j6_leased);
         let j7_queued = enqueue_fresh(&store, "cmp:7", "p7", ATTEMPTS_2, now).await;
 
         // ضغط نهائي للتأكد من تقليم السجلات النهائية الزائدة وتدوير WAL
@@ -276,11 +266,11 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
         }
         assert_status(&store, j4, JobStatus::Completed);
         assert_dead_letter(&store, j5_dlq, "poison");
-        assert_leased_by(&store, j6_leased, "w-active", c6.lease_token);
+        assert_leased_by(&store, j6_leased, "w-active", c6_token);
         assert_status(&store, j7_queued, JobStatus::Queued);
         assert!(!wal_path.exists());
 
-        (j1, j2, j3, j4, j5_dlq, j6_leased, j7_queued, c6.lease_token)
+        (j1, j2, j3, j4, j5_dlq, j6_leased, j7_queued, c6_token)
     };
 
     let reopened = DurableJobStore::open_with_policy(&db_path, policy)
@@ -297,8 +287,8 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
     let next_id = enqueue_fresh(&reopened, "cmp:8", "p8", ATTEMPTS_2, Instant::now()).await;
     assert!(next_id > j7_queued);
     let next_claim = claim_some(&reopened, "w2", s(10), Instant::now()).await;
-    assert_eq!(next_claim.id, j7_queued);
-    assert!(next_claim.lease_token > j6_token);
+    assert_eq!(next_claim.id(), j7_queued);
+    assert!(active_lease_token(&reopened, j7_queued) > j6_token);
 }
 
 #[tokio::test]

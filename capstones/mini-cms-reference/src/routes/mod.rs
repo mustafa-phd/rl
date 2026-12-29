@@ -19,14 +19,14 @@ use tower::limit::{ConcurrencyLimit, ConcurrencyLimitLayer};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::CmsAppState;
-use crate::db::{ContentKind, ContentRecord, RevisionRecord, generate_random_id};
+use crate::db::{ContentKind, ContentRecord, RevisionRecord, Slug, generate_random_id};
 use crate::error::CmsError;
 
 pub use self::admin::parse_if_match_version;
 pub use self::auth::{UNKNOWN_LOGIN_ACTOR_ID, dummy_login_verification_count};
 pub use self::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
-    Capability, ClientSourceIp, CsrfActor, CsrfAuthorizedActor,
+    Capability, ClientSourceIp, CsrfActor, CsrfAuthorizedActor, EditScope, ValidatedJson,
 };
 
 /// Server-wide in-flight request concurrency limit applied outside the Axum router.
@@ -86,7 +86,7 @@ impl fmt::Debug for LoginResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateContentRequest {
     pub kind: ContentKind,
-    pub slug: String,
+    pub slug: Slug,
     pub title: String,
     pub body_md: String,
 }
@@ -103,7 +103,7 @@ pub struct UpdateContentRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenameSlugRequest {
-    pub new_slug: String,
+    pub new_slug: Slug,
 }
 
 /// Combined content + revision JSON payload.

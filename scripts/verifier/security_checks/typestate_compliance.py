@@ -38,7 +38,7 @@ from verifier.core import (
 from verifier.rust_audit import (
     RustLexResult, audit_ast_checks_via_audit, cache_line_masked_lex, compute_rust_exempted_lines,
     crate_id_for_rs_path, extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
-    is_structural_only_rs_file, lex_rust2024_via_audit, strip_line_comments,
+    is_structural_only_rs_file, lex_rust2024_via_audit, strip_line_comments, symbol_index_via_audit,
 )
 from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
@@ -79,6 +79,41 @@ _DERIVE_DEFAULT_STRUCT_RE = re.compile(
     r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)\s*<([^>]+)>", re.S
 )
 _DERIVE_ATTR_RE = re.compile(r"#\[\s*derive\s*\(([^)]*)\)\s*\]", re.S)
+_LEASED_JOB_STRUCT_RE = re.compile(
+    r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+LeasedJob\b\s*\{", re.S
+)
+_LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
+
+
+def _verify_affine_leased_job_guardrails(code: str, loc: str, errors: List[str]) -> None:
+    """Enforce move-only affine `LeasedJob`: forbid `Clone` (derive/impl) and `pub` fields."""
+    if "LeasedJob" not in code:
+        return
+    masked = lex_rust2024_via_audit(code).masked_code
+    for sm in _LEASED_JOB_STRUCT_RE.finditer(masked):
+        for dm in _DERIVE_ATTR_RE.finditer(sm.group(1)):
+            traits = [t.strip().rsplit("::", 1)[-1] for t in split_top_level_commas(dm.group(1))]
+            if "Clone" in traits:
+                errors.append(
+                    f"{loc}: typestate lint: affine `LeasedJob` must not derive `Clone`; "
+                    "keep `LeasedJob` move-only so terminal lease transitions consume it once"
+                )
+                break
+    if _LEASED_JOB_CLONE_IMPL_RE.search(masked):
+        errors.append(
+            f"{loc}: typestate lint: affine `LeasedJob` must not implement `Clone`; "
+            "keep `LeasedJob` move-only so terminal lease transitions consume it once"
+        )
+    sym_idx = symbol_index_via_audit(code)
+    if sym_idx.parse_ok:
+        for st in sym_idx.structs:
+            if st.in_cfg_test or st.name != "LeasedJob":
+                continue
+            if any(f.visibility != "private" for f in st.fields):
+                errors.append(
+                    f"{loc}: typestate lint: affine `LeasedJob` must keep all fields private "
+                    "(expose read-only getters and crate-private `lease_token()`) to prevent forgery"
+                )
 
 
 def _extract_angle_group(code: str, open_idx: int) -> Optional[Tuple[str, int]]:
@@ -268,6 +303,7 @@ def verify_rust_file_typestate_compliance(
     cid = crate_id_for_rs_path(rs_file, repo_root)
     if is_structural_only_rs_file(rel_posix, cid):
         return
+    _verify_affine_leased_job_guardrails(text, rel_posix, errors)
     for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(text):
         ln = text.count("\n", 0, allow_m.start()) + 1
         errors.append(f"{rel_posix}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")

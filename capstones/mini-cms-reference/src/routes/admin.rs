@@ -13,14 +13,13 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 use crate::CmsAppState;
-use crate::auth::Role;
 use crate::blocking::BoundedBlockingExecutor;
 use crate::error::CmsError;
 use crate::hooks::PublishHookContext;
 use crate::media::{MediaPolicy, PreparedMedia, validate_and_prepare_media};
 use crate::routes::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
-    CsrfAuthorizedActor,
+    CsrfAuthorizedActor, EditScope, ValidatedJson,
 };
 use crate::routes::{
     ContentWithRevisionResponse, CreateContentRequest, RenameSlugRequest, UpdateContentRequest,
@@ -37,15 +36,16 @@ pub(super) async fn admin_create_content(
     State(state): State<CmsAppState>,
     actor: CsrfAuthorizedActor<CanCreatePost>,
     headers: HeaderMap,
-    Json(req): Json<CreateContentRequest>,
+    req: ValidatedJson<CreateContentRequest>,
 ) -> Result<Response, CmsError> {
+    let req = req.into_inner();
     let actor = actor.actor();
     let idempotency_key = extract_idempotency_key(&headers);
 
     let lease = if let Some(key) = idempotency_key {
         let digest = hash_fields(&[
             req.kind.as_str().as_bytes(),
-            req.slug.as_bytes(),
+            req.slug.as_str().as_bytes(),
             req.title.as_bytes(),
             req.body_md.as_bytes(),
         ]);
@@ -76,7 +76,7 @@ pub(super) async fn admin_create_content(
         .store()
         .create_draft(
             req.kind,
-            &req.slug,
+            req.slug,
             actor.user_id(),
             &req.title,
             &req.body_md,
@@ -129,13 +129,12 @@ pub(super) async fn admin_update_content(
     headers: HeaderMap,
     Json(req): Json<UpdateContentRequest>,
 ) -> Result<Response, CmsError> {
-    let actor = actor.actor();
     // Author is strictly scoped to own content at the SQL WHERE boundary (returns 404 on IDOR).
-    let require_author = match actor.role() {
-        Role::Admin | Role::Editor => None,
-        Role::Author => Some(actor.user_id()),
-        Role::Viewer => return Err(CmsError::Forbidden),
+    let require_author = match actor.projection() {
+        EditScope::Any => None,
+        EditScope::OwnOnly { author_id } => Some(author_id.as_str()),
     };
+    let actor = actor.actor();
 
     let expected_version = parse_if_match_version(&headers, &content_id)?;
     let (content, revision) = state
@@ -294,13 +293,11 @@ pub(super) async fn admin_rename_slug(
     actor: CsrfAuthorizedActor<CanPublishPost>,
     Path(content_id): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<RenameSlugRequest>,
+    req: ValidatedJson<RenameSlugRequest>,
 ) -> Result<Response, CmsError> {
+    let req = req.into_inner();
     let actor = actor.actor();
-    let updated = state
-        .store()
-        .rename_slug(&content_id, &req.new_slug)
-        .await?;
+    let updated = state.store().rename_slug(&content_id, req.new_slug).await?;
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()

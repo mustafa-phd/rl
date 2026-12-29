@@ -159,28 +159,21 @@ async fn expired_lease_is_reclaimed_and_stale_worker_ack_is_fenced() {
     enqueue_fresh(&store, "invoice:42", "send-email", ATTEMPTS_3, t0).await;
 
     let lease1 = claim_some(&store, "worker-a", lease, t0).await;
-    assert_eq!(lease1.attempt, 1);
+    let token1 = active_lease_token(&store, lease1.id());
+    assert_eq!(lease1.attempt(), 1);
     assert_none_claimable(&store, "worker-b", lease, t0 + s(5)).await;
 
     let t_reclaim = t0 + s(11);
     let lease2 = claim_some(&store, "worker-b", lease, t_reclaim).await;
-    assert_eq!((lease2.id, lease2.attempt), (lease1.id, 2));
-    assert_ne!(lease2.lease_token, lease1.lease_token);
+    let token2 = active_lease_token(&store, lease2.id());
+    let job_id = lease2.id();
+    assert_eq!((job_id, lease2.attempt()), (lease1.id(), 2));
+    assert_ne!(token2, token1);
 
-    assert!(
-        !store
-            .renew_lease(lease1.id, lease1.lease_token, lease, t_reclaim)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .ack_completed(lease1.id, lease1.lease_token)
-            .await
-            .unwrap()
-    );
-    ack_ok(&store, &lease2).await;
-    assert_status(&store, lease2.id, JobStatus::Completed);
+    assert!(!store.renew_lease(&lease1, lease, t_reclaim).await.unwrap());
+    assert!(!store.ack_completed(lease1).await.unwrap());
+    ack_ok(&store, lease2).await;
+    assert_status(&store, job_id, JobStatus::Completed);
 }
 
 #[tokio::test]
@@ -191,12 +184,7 @@ async fn heartbeat_renewal_prevents_premature_reclaim_of_slow_job() {
     enqueue_fresh(&store, "video:transcode:9", "4k.mp4", ATTEMPTS_3, t0).await;
     let claimed = claim_some(&store, "worker-slow", lease, t0).await;
 
-    assert!(
-        store
-            .renew_lease(claimed.id, claimed.lease_token, lease, t0 + s(7))
-            .await
-            .unwrap()
-    );
+    assert!(store.renew_lease(&claimed, lease, t0 + s(7)).await.unwrap());
     assert_none_claimable(&store, "worker-other", lease, t0 + s(12)).await;
 }
 
@@ -208,11 +196,11 @@ async fn transient_failures_retry_with_backoff_then_move_to_dlq_after_max_attemp
     enqueue_fresh(&store, "poison:7", "malformed-json", ATTEMPTS_2, t0).await;
 
     let j1 = claim_some(&store, "worker-1", lease, t0).await;
-    let backoff = full_jitter_backoff(ms(100), s(5), j1.attempt, 42);
+    let backoff = full_jitter_backoff(ms(100), s(5), j1.attempt(), 42);
     assert!(backoff <= ms(100));
     assert_eq!(
         store
-            .fail_or_dlq(j1.id, j1.lease_token, "transient 503", backoff, t0)
+            .fail_or_dlq(j1, "transient 503", backoff, t0)
             .await
             .unwrap(),
         FailOutcome::Rescheduled
@@ -220,21 +208,16 @@ async fn transient_failures_retry_with_backoff_then_move_to_dlq_after_max_attemp
 
     let t_retry = t0 + backoff + ms(1);
     let j2 = claim_some(&store, "worker-1", lease, t_retry).await;
-    assert_eq!(j2.attempt, 2);
+    let job_id = j2.id();
+    assert_eq!(j2.attempt(), 2);
     assert_eq!(
         store
-            .fail_or_dlq(
-                j2.id,
-                j2.lease_token,
-                "invalid schema",
-                Duration::ZERO,
-                t_retry
-            )
+            .fail_or_dlq(j2, "invalid schema", Duration::ZERO, t_retry)
             .await
             .unwrap(),
         FailOutcome::MovedToDlq
     );
-    assert_dead_letter(&store, j2.id, "invalid schema");
+    assert_dead_letter(&store, job_id, "invalid schema");
     assert_none_claimable(&store, "worker-1", lease, t_retry + s(60)).await;
 }
 

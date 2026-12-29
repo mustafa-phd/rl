@@ -3,12 +3,14 @@
 //! [`ClientSourceIp`] for zero-allocation per-IP rate limiting — Stage 5 stubs.
 
 use std::convert::Infallible;
+use std::fmt;
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRef, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRef, FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
+use serde::de::DeserializeOwned;
 
 use crate::auth::{Action, AuthContext, AuthenticatedActor, Role};
 use crate::error::CmsError;
@@ -123,18 +125,40 @@ mod typestate {
         pub trait Sealed {}
     }
 
+    /// Compile-time authorization scope projected from a [`CanEditPost`] capability check.
+    ///
+    /// Eliminates unreachable role arms (such as `Role::Viewer`) inside edit handlers because
+    /// the extractor only constructs [`EditScope`] for roles authorized to edit.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum EditScope {
+        /// `Admin` and `Editor` may edit any content item.
+        Any,
+        /// `Author` is scoped to content owned by `author_id` (enforced in SQL `WHERE`).
+        OwnOnly { author_id: String },
+    }
+
     /// Sealed compile-time capability marker evaluated against an [`AuthenticatedActor`].
     pub trait Capability: sealed::Sealed + Send + Sync + 'static {
+        /// Capability-specific authorization proof projected at extraction time.
+        type Projection: Send + Sync + fmt::Debug;
+
+        /// Projects the capability proof for `actor`, returning `None` if unauthorized.
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection>;
+
         /// Returns `true` if `actor` holds this capability.
-        fn is_allowed(actor: &AuthenticatedActor) -> bool;
+        fn is_allowed(actor: &AuthenticatedActor) -> bool {
+            Self::project(actor).is_some()
+        }
     }
 
     /// Capability: create new content drafts (`Author`, `Editor`, `Admin`).
     pub struct CanCreatePost(());
     impl sealed::Sealed for CanCreatePost {}
     impl Capability for CanCreatePost {
-        fn is_allowed(actor: &AuthenticatedActor) -> bool {
-            actor.can(Action::CreatePost)
+        type Projection = ();
+
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection> {
+            actor.can(Action::CreatePost).then_some(())
         }
     }
 
@@ -142,8 +166,16 @@ mod typestate {
     pub struct CanEditPost(());
     impl sealed::Sealed for CanEditPost {}
     impl Capability for CanEditPost {
-        fn is_allowed(actor: &AuthenticatedActor) -> bool {
-            matches!(actor.role(), Role::Author | Role::Editor | Role::Admin)
+        type Projection = EditScope;
+
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection> {
+            match actor.role() {
+                Role::Admin | Role::Editor => Some(EditScope::Any),
+                Role::Author => Some(EditScope::OwnOnly {
+                    author_id: actor.user_id().to_string(),
+                }),
+                Role::Viewer => None,
+            }
         }
     }
 
@@ -151,8 +183,10 @@ mod typestate {
     pub struct CanPublishPost(());
     impl sealed::Sealed for CanPublishPost {}
     impl Capability for CanPublishPost {
-        fn is_allowed(actor: &AuthenticatedActor) -> bool {
-            actor.can(Action::PublishPost)
+        type Projection = ();
+
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection> {
+            actor.can(Action::PublishPost).then_some(())
         }
     }
 
@@ -160,8 +194,10 @@ mod typestate {
     pub struct CanUploadMedia(());
     impl sealed::Sealed for CanUploadMedia {}
     impl Capability for CanUploadMedia {
-        fn is_allowed(actor: &AuthenticatedActor) -> bool {
-            actor.can(Action::UploadMedia)
+        type Projection = ();
+
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection> {
+            actor.can(Action::UploadMedia).then_some(())
         }
     }
 
@@ -169,8 +205,10 @@ mod typestate {
     pub struct CanReadAuditLogs(());
     impl sealed::Sealed for CanReadAuditLogs {}
     impl Capability for CanReadAuditLogs {
-        fn is_allowed(actor: &AuthenticatedActor) -> bool {
-            actor.can(Action::ReadAuditLogs)
+        type Projection = ();
+
+        fn project(actor: &AuthenticatedActor) -> Option<Self::Projection> {
+            actor.can(Action::ReadAuditLogs).then_some(())
         }
     }
 
@@ -178,12 +216,17 @@ mod typestate {
     #[derive(Debug)]
     pub struct AuthorizedActor<C: sealed::Sealed + Capability> {
         actor: AuthenticatedActor,
+        projection: C::Projection,
         _cap: PhantomData<fn() -> C>,
     }
 
     impl<C: sealed::Sealed + Capability> AuthorizedActor<C> {
         pub fn actor(&self) -> &AuthenticatedActor {
             &self.actor
+        }
+
+        pub fn projection(&self) -> &C::Projection {
+            &self.projection
         }
     }
 
@@ -197,7 +240,7 @@ mod typestate {
 
         async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
             let _ = (parts, state);
-            todo!("Stage 5: extract AuthenticatedActor and enforce C::is_allowed")
+            todo!("Stage 5: extract AuthenticatedActor and project C::project(&actor)")
         }
     }
 
@@ -206,12 +249,17 @@ mod typestate {
     #[derive(Debug)]
     pub struct CsrfAuthorizedActor<C: sealed::Sealed + Capability> {
         actor: AuthenticatedActor,
+        projection: C::Projection,
         _cap: PhantomData<fn() -> C>,
     }
 
     impl<C: sealed::Sealed + Capability> CsrfAuthorizedActor<C> {
         pub fn actor(&self) -> &AuthenticatedActor {
             &self.actor
+        }
+
+        pub fn projection(&self) -> &C::Projection {
+            &self.projection
         }
     }
 
@@ -226,12 +274,44 @@ mod typestate {
 
         async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
             let _ = (parts, state);
-            todo!("Stage 5: extract CsrfActor and enforce C::is_allowed")
+            todo!("Stage 5: extract CsrfActor and project C::project(csrf_actor.actor())")
         }
+    }
+}
+
+/// JSON request extractor that maps domain deserialization failures (such as invalid [`crate::db::Slug`]
+/// values) and malformed JSON to [`CmsError::BadRequest`] (`400 Bad Request`).
+#[derive(Debug)]
+pub struct ValidatedJson<T>(T);
+
+impl<T> ValidatedJson<T> {
+    /// Borrows the validated deserialized payload.
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+
+    /// Consumes the extractor and returns the validated deserialized payload.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<S, T> FromRequest<S> for ValidatedJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = CmsError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let _ = (req, state);
+        todo!(
+            "Stage 5: deserialize JSON body and map domain validation failures to CmsError::BadRequest"
+        )
     }
 }
 
 pub use typestate::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
-    Capability, CsrfAuthorizedActor,
+    Capability, CsrfAuthorizedActor, EditScope,
 };

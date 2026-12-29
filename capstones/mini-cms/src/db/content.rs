@@ -1,7 +1,9 @@
 //! Content, revision, optimistic publish, and slug redirect stubs for [`CmsStore`] (Stage 1).
 
 use crate::db::CmsStore;
-use crate::db::models::{ContentKind, ContentRecord, PublicPostLookup, RevisionRecord, SlugLookup};
+use crate::db::models::{
+    ContentKind, ContentRecord, PublicPostLookup, RevisionRecord, Slug, SlugLookup,
+};
 use crate::error::CmsError;
 use crate::templates::PostSummaryItem;
 
@@ -10,13 +12,13 @@ impl CmsStore {
     pub async fn create_draft(
         &self,
         kind: ContentKind,
-        slug: &str,
+        slug: Slug,
         author_id: &str,
         title: &str,
         body_md: &str,
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
         let _ = (kind, slug, author_id, title, body_md);
-        todo!("Stage 1: validate slug/title and insert draft + initial revision transactionally")
+        todo!("Stage 1: validate title and insert draft + initial revision transactionally")
     }
 
     /// Appends a new immutable revision using optimistic locking (`version = expected_version`).
@@ -64,10 +66,10 @@ impl CmsStore {
     pub async fn rename_slug(
         &self,
         content_id: &str,
-        new_slug: &str,
+        new_slug: Slug,
     ) -> Result<ContentRecord, CmsError> {
         let _ = (content_id, new_slug);
-        todo!("Stage 1: validate new_slug, update contents.slug, and insert slug_redirects row")
+        todo!("Stage 1: update contents.slug and insert slug_redirects row")
     }
 
     /// Fetches a content record by ID.

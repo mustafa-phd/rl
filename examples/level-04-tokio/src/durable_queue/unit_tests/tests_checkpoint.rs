@@ -154,7 +154,7 @@ async fn extract_checkpoint_data_shares_dead_letter_last_error_arc() {
         .unwrap();
     let err_arc: Arc<str> = Arc::from("permanent schema violation");
     let outcome = store
-        .dead_letter(leased.id, leased.lease_token, Arc::clone(&err_arc))
+        .dead_letter(leased, Arc::clone(&err_arc))
         .await
         .unwrap();
     assert_eq!(outcome, DeadLetterOutcome::MovedToDlq);

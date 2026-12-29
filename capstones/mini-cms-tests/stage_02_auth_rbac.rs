@@ -7,7 +7,7 @@
 use mini_cms::auth::{
     Action, Role, SESSION_COOKIE_NAME, SessionManager, can_perform, hash_password, verify_password,
 };
-use mini_cms::db::{CmsStore, ContentKind};
+use mini_cms::db::{CmsStore, ContentKind, Slug};
 use mini_cms::error::CmsError;
 use mini_cms::routes::{LoginRequest, LoginResponse};
 
@@ -164,7 +164,7 @@ async fn idor_author_scoped_update_returns_not_found_for_other_authors_draft() {
     let (draft, _) = store
         .create_draft(
             ContentKind::Post,
-            "alice-secret-draft",
+            Slug::try_new("alice-secret-draft").unwrap(),
             "author-alice",
             "Alice Draft",
             "Private notes",

@@ -106,7 +106,13 @@ async fn concurrent_edit_during_publish_hook_returns_412_precondition_failed() {
         .await
         .unwrap();
     let (draft, _) = store
-        .create_draft(ContentKind::Post, "race-post", "eddie", "V1", "Body V1")
+        .create_draft(
+            ContentKind::Post,
+            Slug::try_new("race-post").unwrap(),
+            "eddie",
+            "V1",
+            "Body V1",
+        )
         .await
         .unwrap();
 
@@ -449,7 +455,7 @@ async fn tcp_connect_info_isolates_public_html_and_json_rate_limits_per_ip() {
     let (content, _) = store
         .create_draft(
             ContentKind::Post,
-            "rate-limit-post",
+            Slug::try_new("rate-limit-post").unwrap(),
             "Rate Limit Post",
             "Hello",
             author.id(),
