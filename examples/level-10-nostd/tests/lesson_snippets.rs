@@ -41,6 +41,9 @@ fn l101_extracted_bump_alloc_enforces_alignment_and_capacity_bounds() {
         use core::alloc::{GlobalAlloc, Layout};
         use l101_bump_alloc_lib::BumpAlloc;
 
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<l101_bump_alloc_lib::BumpAlloc>();
+
         let alloc = BumpAlloc::new();
         let layout8 = Layout::from_size_align(16, 8).unwrap();
         let layout32 = Layout::from_size_align(16, 32).unwrap();

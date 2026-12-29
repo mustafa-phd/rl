@@ -569,6 +569,9 @@ pub struct BumpAlloc {
     arena: UnsafeCell<[u8; ARENA_CAPACITY]>,
     cursor: AtomicUsize,
 }
+// SAFETY: الحقلان `arena` و`cursor` خاصّان فيمنعان أي تعديل آمن من خارج الوحدة،
+// ويوزّع `try_update` شرائح غير متداخلة بين الخيوط.
+unsafe impl Sync for BumpAlloc {}
 impl BumpAlloc {
     pub const fn new() -> Self {
         Self { arena: UnsafeCell::new([0; ARENA_CAPACITY]), cursor: AtomicUsize::new(0) }
@@ -602,25 +605,15 @@ unsafe impl GlobalAlloc for BumpAlloc {
 
 **كيف يحفظ `BumpAlloc` المحاذاة وأصل المؤشّر (`Provenance`)؟** يثبّت `#[repr(C, align(16))]` الحقل الأول `arena` عند الإزاحة `0` بمحاذاة `16` بايت، وترفض الدالة فورًا أي محاذاة تتجاوز `MAX_ALIGN` قبل الدخول في `try_update`، ثم تحجز شريحة غير متداخلة عبر `checked_next_multiple_of` و`checked_add` وتشتق المؤشّر من `self.arena.get().cast::<u8>().add(aligned_offset)` أو تعيد `null_mut()` عند الامتلاء.
 
-ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نهيّئ `BumpAlloc::new()` (مع `unsafe impl Sync`) ونستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
+**لماذا يصحّ `unsafe impl Sync for BumpAlloc`؟** يتطلّب `#[global_allocator]` أن يكون المخصّص `Sync` لمشاركته بين الخيوط. بقاء الحقلين `arena` و`cursor` خاصّين داخل الوحدة يمنع أي كود آمن خارجي من إعادة تعيين المؤشّر أو الوصول المباشر إلى المخزن، بينما يضمن `try_update` توزيع شرائح غير متداخلة.
+
+وبعد تسجيل المخصّص عبر `#[global_allocator]`، قد تنفد سعة الكومة المحدودة أثناء التشغيل؛ ولتفادي إسقاط النظام بـ `abort` عند امتلاء الذاكرة، نستخدم **`try_reserve`** قبل توسيع `Vec` لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
 ```rust
 #![no_std]
 extern crate alloc;
 use alloc::{collections::TryReserveError, vec::Vec};
-use core::{cell::UnsafeCell, sync::atomic::AtomicUsize};
-#[repr(C, align(16))]
-pub struct BumpAlloc {
-    pub arena: UnsafeCell<[u8; 512]>,
-    pub cursor: AtomicUsize,
-}
-// SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
-unsafe impl Sync for BumpAlloc {}
-impl BumpAlloc {
-    pub const fn new() -> Self {
-        Self { arena: UnsafeCell::new([0; 512]), cursor: AtomicUsize::new(0) }
-    }
-}
+
 pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveError> {
     buf.try_reserve(chunk.len())?;
     buf.extend_from_slice(chunk);
