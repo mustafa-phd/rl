@@ -8,10 +8,12 @@
 mod analyzer;
 mod branches;
 mod helpers;
+mod outcome;
 mod wrapper_guards;
 use analyzer::{analyze_block, analyze_expr};
 use branches::expr_is_proven_zero;
 use helpers::{DropHelperIndex, collect_drop_helpers};
+use outcome::{DropOutcome, FieldScrubState, is_compound_assign_op, merge_early_returns};
 
 use std::collections::{HashMap, HashSet};
 
@@ -140,112 +142,13 @@ fn drop_impl_unscrubbed_fields(
     let mut missing: Vec<String> = info
         .unwrapped_owned_fields()
         .filter(|&f| {
-            outcome.state(f) != FieldScrubState::Scrubbed || env.leaked_wrapper_fields.contains(f)
+            outcome.final_state(f) != FieldScrubState::Scrubbed
+                || env.leaked_wrapper_fields.contains(f)
         })
         .map(str::to_owned)
         .collect();
     missing.sort();
     missing
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum FieldScrubState {
-    Unscrubbed = 0,
-    PendingVolatileZero = 1,
-    Scrubbed = 2,
-}
-
-#[derive(Default)]
-struct DropOutcome<'a> {
-    /// حالة تصفير كل حقل بالترتيب الزمني (الغائب = `Unscrubbed`).
-    fields: HashMap<&'a str, FieldScrubState>,
-    /// هل ينفّذ هذا التعبير `compiler_fence(...)` دون شروط (يرقّي `PendingVolatileZero` السابقة إلى `Scrubbed`).
-    has_fence: bool,
-    /// هل ينتهي هذا التعبير بإنهاء مبكر (`return`/`break`/`continue`)؟
-    exits_early: bool,
-    /// هل يمكن لأي مسار داخل هذا التعبير الخروج مبكرًا من حلقة (`break`/`continue`/`return`)؟
-    may_exit_loop: bool,
-}
-
-impl<'a> DropOutcome<'a> {
-    fn state(&self, field: &str) -> FieldScrubState {
-        self.fields
-            .get(field)
-            .copied()
-            .unwrap_or(FieldScrubState::Unscrubbed)
-    }
-
-    fn set_state(&mut self, field: &'a str, st: FieldScrubState) {
-        if st == FieldScrubState::Unscrubbed {
-            return;
-        }
-        self.fields
-            .entry(field)
-            .and_modify(|cur| *cur = (*cur).max(st))
-            .or_insert(st);
-    }
-
-    fn mark_scrubbed(&mut self, field: &'a str) {
-        self.set_state(field, FieldScrubState::Scrubbed);
-    }
-
-    fn mark_pending_volatile(&mut self, field: &'a str) {
-        self.set_state(field, FieldScrubState::PendingVolatileZero);
-    }
-
-    fn promote_pending(&mut self) {
-        for st in self.fields.values_mut() {
-            if *st == FieldScrubState::PendingVolatileZero {
-                *st = FieldScrubState::Scrubbed;
-            }
-        }
-    }
-
-    fn seq(mut self, next: Self) -> Self {
-        if self.exits_early {
-            return self;
-        }
-        if next.has_fence {
-            self.promote_pending();
-        }
-        for (field, st) in next.fields {
-            self.set_state(field, st);
-        }
-        self.has_fence |= next.has_fence;
-        self.exits_early = next.exits_early;
-        self.may_exit_loop |= next.may_exit_loop;
-        self
-    }
-
-    fn intersect(self, other: Self) -> Self {
-        let may_exit_loop = self.may_exit_loop || other.may_exit_loop;
-        if self.exits_early && !other.exits_early {
-            return Self {
-                may_exit_loop,
-                ..other
-            };
-        }
-        if other.exits_early && !self.exits_early {
-            return Self {
-                may_exit_loop,
-                ..self
-            };
-        }
-        let mut fields = HashMap::new();
-        for (field, st_a) in self.fields {
-            let st_b = other.state(field);
-            let merged = st_a.min(st_b);
-            if merged != FieldScrubState::Unscrubbed {
-                fields.insert(field, merged);
-            }
-        }
-        Self {
-            fields,
-            has_fence: self.has_fence && other.has_fence,
-            exits_early: self.exits_early && other.exits_early,
-            may_exit_loop,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,6 +168,7 @@ pub(super) enum DropBinding<'a> {
     FieldLen(&'a str),
     ZeroInit,
     ZeroizingWrapper(&'a str),
+    Other,
 }
 
 struct DropEnv<'a> {
@@ -343,6 +247,14 @@ impl<'a> DropEnv<'a> {
         self.bindings.lookup_str(id) == Some(DropBinding::ZeroInit)
     }
 
+    pub(super) fn invalidate_zero_init(&mut self, id: &str) {
+        if self.is_zero_init_local(id) {
+            self.bindings.assign_with(id, DropBinding::Other, |old, _| {
+                old == DropBinding::ZeroInit
+            });
+        }
+    }
+
     fn lookup_loop_index_field(&self, ident: &proc_macro2::Ident) -> Option<&'a str> {
         match self.bindings.lookup(ident) {
             Some(DropBinding::LoopIndex(f)) => Some(f),
@@ -417,6 +329,16 @@ impl<'a> DropEnv<'a> {
         Some((lhs_id, field))
     }
 
+    fn resolve_pat_secret_field(&self, path: &syn::Path, bare: &str) -> Option<&'a str> {
+        if let Some(last) = path.segments.last() {
+            let variant = strip_raw_ident(&last.ident);
+            if let Some(field) = self.owned_secret_field(&format!("{variant}::{bare}")) {
+                return Some(field);
+            }
+        }
+        self.owned_secret_field(bare)
+    }
+
     fn bind_destructured_pat(&mut self, pat: &Pat) {
         match pat {
             Pat::Reference(p) => self.bind_destructured_pat(&p.pat),
@@ -431,7 +353,7 @@ impl<'a> DropEnv<'a> {
                 for fp in &ps.fields {
                     if let Member::Named(id) = &fp.member {
                         let key = strip_raw_ident(id);
-                        if let Some(field) = self.owned_secret_field(&key) {
+                        if let Some(field) = self.resolve_pat_secret_field(&ps.path, &key) {
                             self.bind_pat_to_field(&fp.pat, field);
                         }
                     }
@@ -440,7 +362,7 @@ impl<'a> DropEnv<'a> {
             Pat::TupleStruct(pts) => {
                 for (i, elem) in pts.elems.iter().enumerate() {
                     let key = i.to_string();
-                    if let Some(field) = self.owned_secret_field(&key) {
+                    if let Some(field) = self.resolve_pat_secret_field(&pts.path, &key) {
                         self.bind_pat_to_field(elem, field);
                     }
                 }

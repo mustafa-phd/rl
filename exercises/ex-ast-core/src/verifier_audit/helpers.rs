@@ -42,7 +42,12 @@ pub(super) fn collect_guarded_structs_with_resolver(
                 let r = node
                     .variants
                     .iter()
-                    .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
+                    .flat_map(|v| {
+                        let v_name = strip_raw_ident(&v.ident);
+                        collect_field_type_refs(&v.fields, resolver)
+                            .into_iter()
+                            .map(move |(k, refs)| (format!("{v_name}::{k}"), refs))
+                    })
                     .collect();
                 (n, i, r)
             }

@@ -63,6 +63,7 @@ fn type_is_raw_byte_payload(
 
 fn scan_fields_raw_secrets(
     fields: &Fields,
+    variant_prefix: Option<&str>,
     container_looks_secret: bool,
     container_has_strong_non_uncond: bool,
     strict_field_names: bool,
@@ -99,10 +100,14 @@ fn scan_fields_raw_secrets(
             info.secret_kind.has_owned |= fk.has_owned;
             info.secret_kind.has_borrowed |= fk.has_borrowed;
             info.has_unwrapped_owned_secret |= fk.has_owned;
-            let key = field
+            let bare_key = field
                 .ident
                 .as_ref()
                 .map_or_else(|| idx.to_string(), strip_raw_ident);
+            let key = match variant_prefix {
+                Some(v) => format!("{v}::{bare_key}"),
+                None => bare_key,
+            };
             let mut flags = FIELD_SECRET;
             if fk.has_owned {
                 flags |= FIELD_UNWRAPPED_OWNED;
@@ -130,6 +135,7 @@ pub(in crate::verifier_audit) fn struct_raw_secret_info(
     let mut info = GuardedStructInfo::default();
     scan_fields_raw_secrets(
         &node.fields,
+        None,
         looks_secret,
         has_strong_non_uncond,
         is_uncond_non_secret,
@@ -171,6 +177,7 @@ pub(in crate::verifier_audit) fn enum_raw_secret_info(
                 && !is_unconditional_non_secret_type_name(&variant_name));
         scan_fields_raw_secrets(
             &variant.fields,
+            Some(&variant_name),
             variant_looks_secret,
             variant_has_strong_non_uncond,
             enum_is_uncond,
@@ -181,12 +188,13 @@ pub(in crate::verifier_audit) fn enum_raw_secret_info(
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
-            info.secret_fields.extend(
-                node.variants
-                    .iter()
-                    .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
-                    .map(|(k, _)| (k, FIELD_SECRET)),
-            );
+            info.secret_fields
+                .extend(node.variants.iter().flat_map(|v| {
+                    let v_name = strip_raw_ident(&v.ident);
+                    collect_field_type_refs(&v.fields, resolver)
+                        .into_iter()
+                        .map(move |(k, _)| (format!("{v_name}::{k}"), FIELD_SECRET))
+                }));
         }
     }
     info

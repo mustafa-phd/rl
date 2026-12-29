@@ -54,6 +54,7 @@ const LAZY_COMBINATORS: &[&str] = &[
     "unwrap_or_else",
     "ok_or_else",
     "filter",
+    "then",
 ];
 
 fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
@@ -542,7 +543,7 @@ fn check_mac_verifier_fn(
         if ct_visitor.found {
             let line = sig.ident.span().start().line;
             let detail = format!(
-                "mac-verifier-ct lint: `{name}` short-circuits two constant-time equality checks via `&&`/`||`, `?`, `let-else`, or lazy combinators (`and_then`/`or_else`/`map`); combine `subtle::Choice` values with bitwise `&`/`|` (e.g. `constant_time_eq_choice(a, b) & constant_time_eq_choice(c, d)`)"
+                "mac-verifier-ct lint: `{name}` short-circuits two constant-time equality checks via `&&`/`||`, `?`, `let-else`, or lazy combinators (`and_then`/`or_else`/`map`/`then`); combine `subtle::Choice` values with bitwise `&`/`|` (e.g. `constant_time_eq_choice(a, b) & constant_time_eq_choice(c, d)`)"
             );
             findings.push(SecurityAuditFinding {
                 audit: "mac_verifier_ct",
