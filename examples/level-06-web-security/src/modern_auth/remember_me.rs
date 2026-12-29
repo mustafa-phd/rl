@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
-use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
+use ttl_store::keyed::{BlindedKey, MonotonicKeyedTtlStore};
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
@@ -65,7 +65,7 @@ impl fmt::Debug for RememberMeRecord {
 
 /// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator` ومخزن محدود السعة وواعٍ بالـ `TTL`.
 ///
-/// - يُخزَّن `selector` كبصمة `HMAC-SHA256` مفصولة بالنطاق داخل [`KeyedTtlStore`] دون حفظ النص الخام.
+/// - يُخزَّن `selector` كبصمة `HMAC-SHA256` مفصولة بالنطاق داخل [`MonotonicKeyedTtlStore`] دون حفظ النص الخام.
 /// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`CtDigest32`].
 /// - تُقارن التجزئة بزمن ثابت عبر [`subtle::ConstantTimeEq`].
 /// - يرفض تكرار `selector`، ويفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`)، ويرفض التدوير الذاتي.
@@ -73,7 +73,7 @@ impl fmt::Debug for RememberMeRecord {
 /// - عند تطابق `selector` مع خطأ `validator` يُكتشَف اختراق السلسلة فتُبطَل **جميع**
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
 pub struct RememberMeStore {
-    records: KeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
+    records: MonotonicKeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
     user_sessions: HashMap<u64, HashSet<BlindedKey<RememberMeSelectorDomain>>>,
 }
 
@@ -107,7 +107,7 @@ impl RememberMeStore {
     /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
     pub fn try_with_capacity(max_records: usize) -> Result<Self, RememberMeError> {
         Ok(Self {
-            records: KeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
+            records: MonotonicKeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
                 .map_err(|_| RememberMeError::RngUnavailable)?,
             user_sessions: HashMap::new(),
         })
@@ -178,42 +178,20 @@ impl RememberMeStore {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<SecretString, RememberMeError> {
-        let deadline =
-            FutureDeadline::after(now_unix, ttl_secs).ok_or(RememberMeError::InvalidTtl)?;
+        let deadline = self
+            .records
+            .try_deadline_for(now_unix, ttl_secs)
+            .map_err(|_| RememberMeError::InvalidTtl)?;
+        let effective_now = self.records.effective_now(now_unix);
         if !Self::is_valid_cookie_component(selector) || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
-        self.prune_expired(now_unix);
+        self.prune_expired(effective_now);
         let blinded = self.records.blinder().blind(selector);
         let expires_at_unix = deadline.as_unix();
-        match self.records.entry(&blinded) {
-            TtlEntry::Occupied(mut occ) => {
-                if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
-                    let old_user_id = occ.get().user_id;
-                    let validator_hash = Self::hash_validator(validator);
-                    *occ.get_mut() = RememberMeRecord {
-                        user_id,
-                        validator_hash,
-                    };
-                    occ.update_expiry(Some(expires_at_unix));
-                    let cookie = SecretString::new(format!("{selector}:{validator}"));
-                    if old_user_id != user_id {
-                        Self::remove_from_user_index(
-                            &mut self.user_sessions,
-                            old_user_id,
-                            &blinded,
-                        );
-                        self.user_sessions
-                            .entry(user_id)
-                            .or_default()
-                            .insert(blinded);
-                    }
-                    Ok(cookie)
-                } else {
-                    Err(RememberMeError::DuplicateSelector)
-                }
-            }
+        match self.records.entry_live(&blinded, effective_now) {
+            TtlEntry::Occupied(_) => Err(RememberMeError::DuplicateSelector),
             TtlEntry::Vacant(vac) => {
                 let validator_hash = Self::hash_validator(validator);
                 vac.insert(
@@ -262,19 +240,9 @@ impl RememberMeStore {
         let provided_hash = Self::hash_validator(provided_validator);
         self.prune_expired(now_unix);
         let blinded = self.records.blinder().blind(selector);
-        match self.records.occupied_entry(&blinded) {
+        match self.records.occupied_entry_live(&blinded, now_unix) {
             None => Err(RememberMeError::UnknownSelector),
             Some(mut occ) => {
-                if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
-                    let expired = occ.remove();
-                    Self::remove_from_user_index(
-                        &mut self.user_sessions,
-                        expired.user_id,
-                        &blinded,
-                    );
-                    return Err(RememberMeError::UnknownSelector);
-                }
-
                 let user_id = occ.get().user_id;
                 let is_match = bool::from(provided_hash.ct_eq(&occ.get().validator_hash));
                 if !is_match {

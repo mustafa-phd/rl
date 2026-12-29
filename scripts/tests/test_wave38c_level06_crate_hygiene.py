@@ -1,0 +1,120 @@
+"""Unit tests for `verify_level06_crate_hygiene` (Wave 38c)."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from verifier.security_checks import verify_level06_crate_hygiene
+
+
+class Level06CrateHygieneTests(unittest.TestCase):
+    def test_current_repo_passes_level06_crate_hygiene(self) -> None:
+        repo_root = _SCRIPTS_DIR.parent
+        errors: list[str] = []
+        verify_level06_crate_hygiene(repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_rejects_plain_keyed_ttl_store_in_modern_auth_ttl_stores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            modern_auth = root / "examples" / "level-06-web-security" / "src" / "modern_auth"
+            modern_auth.mkdir(parents=True)
+
+            (modern_auth / "recovery.rs").write_text(
+                "pub struct RecoveryService {\n"
+                "    used_tokens: KeyedTtlStore<RecoveryUsedTokenDomain, Zeroizing<()>>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (modern_auth / "webauthn.rs").write_text(
+                "pub struct WebAuthnVerifier {\n"
+                "    pending_challenges: KeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,\n"
+                "    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("recovery.rs:2" in e and "MonotonicKeyedTtlStore" in e for e in errors))
+            self.assertTrue(any("webauthn.rs:2" in e and "MonotonicKeyedTtlStore" in e for e in errors))
+
+    def test_allows_monotonic_stores_and_permanent_webauthn_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            modern_auth = root / "examples" / "level-06-web-security" / "src" / "modern_auth"
+            modern_auth.mkdir(parents=True)
+
+            (modern_auth / "remember_me.rs").write_text(
+                "pub struct RememberMeStore {\n"
+                "    records: MonotonicKeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (modern_auth / "webauthn.rs").write_text(
+                "pub struct WebAuthnVerifier {\n"
+                "    pending_challenges: MonotonicKeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,\n"
+                "    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_removed_jwt_validation_policy_strict_in_doctests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            eddsa = root / "examples" / "token-primitives" / "src" / "jwt" / "eddsa.rs"
+            eddsa.parent.mkdir(parents=True)
+            eddsa.write_text(
+                "/// ```compile_fail,E0308\n"
+                "/// let policy = JwtValidationPolicy::strict(\n"
+                '///     "https://auth.example.internal",\n'
+                '///     "billing-api",\n'
+                "///     None, 1_750_000_100, 0, Some(300),\n"
+                "/// );\n"
+                "/// ```\n"
+                "pub fn verify_jwt_eddsa() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("eddsa.rs:2", errors[0])
+            self.assertIn("JwtValidationPolicy::try_strict", errors[0])
+
+    def test_allows_jwt_validation_policy_try_strict_in_doctests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            eddsa = root / "examples" / "token-primitives" / "src" / "jwt" / "eddsa.rs"
+            eddsa.parent.mkdir(parents=True)
+            eddsa.write_text(
+                "/// ```compile_fail,E0308\n"
+                "/// let policy = JwtValidationPolicy::try_strict(\n"
+                '///     "https://auth.example.internal",\n'
+                '///     "billing-api",\n'
+                "///     None, 1_750_000_100, 0, 300,\n"
+                "/// ).unwrap();\n"
+                "/// ```\n"
+                "pub fn verify_jwt_eddsa() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

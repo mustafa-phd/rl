@@ -302,3 +302,55 @@ fn rfc7616_digest_auth_params_redact_completely_and_preserve_trailing_fields() {
     assert!(matches!(prose_res, Cow::Borrowed(_)));
     assert!(std::ptr::eq(prose_res.as_ptr(), clean_prose.as_ptr()));
 }
+
+#[test]
+fn repeated_escaped_quotes_100kb_runs_in_linear_time_and_redacts_nested_secrets() {
+    let escaped_prefix = r#"\""#.repeat(50_000); // 100 KB of repeated escaped double quotes
+
+    // 1. Unclosed escaped-quote payload with no secrets stays zero-copy Cow::Borrowed.
+    let start_clean = std::time::Instant::now();
+    let clean_res = redact_secrets(&escaped_prefix);
+    assert!(matches!(clean_res, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(clean_res.as_ptr(), escaped_prefix.as_ptr()));
+    assert!(
+        start_clean.elapsed() < std::time::Duration::from_secs(2),
+        "expected linear-time scan on 100 KB unclosed escaped quotes"
+    );
+
+    // 2. Unclosed escaped-quote payload with a nested secret assignment still redacts it.
+    let unclosed_with_secret = format!("{escaped_prefix} token=top_secret_999 status=200");
+    let start_unclosed = std::time::Instant::now();
+    let unclosed_res = redact_secrets(&unclosed_with_secret);
+    assert!(!unclosed_res.contains("top_secret_999"));
+    assert!(unclosed_res.ends_with(" token=[REDACTED] status=200"));
+    assert!(
+        start_unclosed.elapsed() < std::time::Duration::from_secs(2),
+        "expected linear-time scan on 100 KB unclosed escaped quotes with nested secret"
+    );
+
+    // 3. Long closed non-sensitive JSON string value with escaped quotes and nested secret assignment.
+    let closed_with_secret =
+        format!(r#"{{"note": "{escaped_prefix} token=nested_secret_42", "ok": true}}"#);
+    let start_closed = std::time::Instant::now();
+    let closed_res = redact_secrets(&closed_with_secret);
+    assert!(!closed_res.contains("nested_secret_42"));
+    assert!(closed_res.ends_with(r#" token=[REDACTED]", "ok": true}"#));
+    assert!(
+        start_closed.elapsed() < std::time::Duration::from_secs(2),
+        "expected linear-time scan on 100 KB closed escaped quotes with nested secret"
+    );
+
+    // 4. Long closed non-sensitive quoted key with escaped quotes stays zero-copy in linear time.
+    let closed_clean_key = format!(r#""{escaped_prefix}": "ok""#);
+    let start_key = std::time::Instant::now();
+    let closed_key_res = redact_secrets(&closed_clean_key);
+    assert!(matches!(closed_key_res, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(
+        closed_key_res.as_ptr(),
+        closed_clean_key.as_ptr()
+    ));
+    assert!(
+        start_key.elapsed() < std::time::Duration::from_secs(2),
+        "expected linear-time scan on 100 KB closed escaped-quote key"
+    );
+}

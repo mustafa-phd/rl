@@ -15,8 +15,8 @@ use std::borrow::Cow;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use token_primitives::CanonicalEd25519Key;
-use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
+use ttl_store::keyed::{KeyedTtlStore, MonotonicKeyedTtlStore};
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
@@ -245,7 +245,7 @@ pub struct WebAuthnVerifier {
     #[zeroize(skip)]
     expected_origin: OwnedAuthority<HttpOrigin>,
     expected_rp_id_hash: CtDigest32,
-    pending_challenges: KeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
+    pending_challenges: MonotonicKeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
     credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,
 }
 
@@ -289,7 +289,7 @@ impl WebAuthnVerifier {
         Ok(Self {
             expected_origin,
             expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
-            pending_challenges: KeyedTtlStore::try_new(
+            pending_challenges: MonotonicKeyedTtlStore::try_new(
                 max_pending_challenges,
                 OverflowPolicy::RejectOnFull,
             )
@@ -351,12 +351,15 @@ impl WebAuthnVerifier {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), WebAuthnError> {
-        let deadline =
-            FutureDeadline::after(now_unix, ttl_secs).ok_or(WebAuthnError::InvalidTtl)?;
+        let deadline = self
+            .pending_challenges
+            .try_deadline_for(now_unix, ttl_secs)
+            .map_err(|_| WebAuthnError::InvalidTtl)?;
+        let effective_now = self.pending_challenges.effective_now(now_unix);
         if challenge.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }
-        match self.pending_challenges.entry_live(challenge, now_unix) {
+        match self.pending_challenges.entry_live(challenge, effective_now) {
             TtlEntry::Occupied(_) => Err(WebAuthnError::DuplicateChallenge),
             TtlEntry::Vacant(vac) => {
                 vac.insert_deadline(

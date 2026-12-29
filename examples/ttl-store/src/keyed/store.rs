@@ -406,6 +406,19 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.entry_live(key, watermark)
     }
 
+    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` ويقلّم المنتهي ثم يعيد مقبض
+    /// [`OccupiedTtlEntry`] فقط إذا كان المفتاح موجودًا وحيًا عند الطابع الفعّال غير المتناقص.
+    pub fn occupied_entry_live(
+        &mut self,
+        key: impl KeyInput<D>,
+        raw_now_unix: u64,
+    ) -> Option<OccupiedTtlEntry<'_, BlindedKey<D>, V>> {
+        match self.entry_live(key, raw_now_unix) {
+            TtlEntry::Occupied(occ) => Some(occ),
+            TtlEntry::Vacant(_) => None,
+        }
+    }
+
     /// يتحقق مما إذا كان المفتاح موجودًا (بغض النظر عن الساعة).
     pub fn contains_key(&self, key: impl KeyInput<D>) -> bool {
         self.store.contains_key(key)
