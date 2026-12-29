@@ -7,8 +7,8 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::InlineLabel;
-use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
+use ttl_store::keyed::MonotonicKeyedTtlStore;
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد حالات `OAuth` المعلّقة في الذاكرة.
@@ -76,7 +76,7 @@ impl fmt::Debug for PendingOAuthState {
 /// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207` داخل مخزن محدود السعة وواعٍ بالـ `TTL`.
 #[derive(ZeroizeOnDrop)]
 pub struct OAuthMixUpGuard {
-    pending_states: KeyedTtlStore<OAuthStateDomain, PendingOAuthState>,
+    pending_states: MonotonicKeyedTtlStore<OAuthStateDomain, PendingOAuthState>,
 }
 
 impl fmt::Debug for OAuthMixUpGuard {
@@ -96,8 +96,11 @@ impl OAuthMixUpGuard {
     /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
     pub fn try_with_capacity(max_states: usize) -> Result<Self, OAuthMixUpError> {
         Ok(Self {
-            pending_states: KeyedTtlStore::try_new(max_states, OverflowPolicy::RejectOnFull)
-                .map_err(|_| OAuthMixUpError::RngUnavailable)?,
+            pending_states: MonotonicKeyedTtlStore::try_new(
+                max_states,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| OAuthMixUpError::RngUnavailable)?,
         })
     }
 
@@ -151,8 +154,11 @@ impl OAuthMixUpGuard {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), OAuthMixUpError> {
-        let deadline =
-            FutureDeadline::after(now_unix, ttl_secs).ok_or(OAuthMixUpError::InvalidTtl)?;
+        let deadline = self
+            .pending_states
+            .try_deadline_for(now_unix, ttl_secs)
+            .map_err(|_| OAuthMixUpError::InvalidTtl)?;
+        let effective_now = self.pending_states.effective_now(now_unix);
         let session_id = SecretString::new(session_id);
         let expected_issuer_raw = expected_issuer.into();
         if state.trim().is_empty()
@@ -163,7 +169,7 @@ impl OAuthMixUpGuard {
         }
         let expected_issuer = HttpsIssuer::from_string(expected_issuer_raw)
             .map_err(|_| OAuthMixUpError::InvalidIssuer)?;
-        match self.pending_states.entry_live(state, now_unix) {
+        match self.pending_states.entry_live(state, effective_now) {
             TtlEntry::Occupied(_) => Err(OAuthMixUpError::DuplicateState),
             TtlEntry::Vacant(vac) => {
                 vac.insert_deadline(

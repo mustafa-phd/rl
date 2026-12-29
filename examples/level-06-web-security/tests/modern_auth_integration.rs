@@ -125,6 +125,8 @@ fn make_verifier() -> (
     (verifier, rp_hash, hw_key, synced_key, hw_zero_key)
 }
 
+#[path = "modern_auth_integration/clock_rollback.rs"]
+mod clock_rollback;
 #[path = "modern_auth_integration/recovery_and_totp.rs"]
 mod recovery_and_totp;
 #[path = "modern_auth_integration/remember_me_and_oauth.rs"]

@@ -1,7 +1,8 @@
 //! دفاعات المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية (الدرسان 6.1ب و 6.1ج).
 //!
 //! تجمع هذه الوحدة خمس بدائيات دفاعية حتمية تحت `#![forbid(unsafe_code)]`
-//! وبلا أي `unwrap()` أو `panic!` على المدخلات غير الموثوقة:
+//! وبلا أي `unwrap()` أو `panic!` على المدخلات غير الموثوقة، مع حماية رتيبة ضد تراجع الساعة
+//! (`NTP Clock Rollback`) عبر [`MonotonicKeyedTtlStore`]:
 //!
 //! 1. **[`ScopedToken<S>`] و [`RecoveryService`]**: فصل نطاق رموز الاسترداد وقت الترجمة
 //!    عبر سمة مغلقة (`Sealed`) لمنع خلط غرض الرمز (`Token Purpose Confusion`)،
@@ -78,7 +79,7 @@ pub use remember_me::{
 };
 pub use secret_primitives::{CtDigest32, SecretString};
 pub use totp::{DEFAULT_MAX_TOTP_REPLAY_ENTRIES, TotpError, TotpReplayGuard};
-pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
+pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore, MonotonicKeyedTtlStore};
 pub use webauthn::{
     AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
     DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, MAX_AUTHENTICATOR_DATA_BYTES,

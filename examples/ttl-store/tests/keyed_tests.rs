@@ -269,3 +269,32 @@ fn monotonic_keyed_ttl_store_read_only_lookups_advance_watermark_and_reject_over
     );
     assert_eq!(store.watermark(), Some(u64::MAX));
 }
+
+#[test]
+fn monotonic_keyed_ttl_store_occupied_entry_live_mutates_live_and_rejects_expired_on_rollback() {
+    use ttl_store::keyed::MonotonicKeyedTtlStore;
+
+    let mut store = MonotonicKeyedTtlStore::<TestReplayDomain, Zeroizing<u64>>::try_new(
+        4,
+        OverflowPolicy::RejectOnFull,
+    )
+    .expect("OS CSPRNG available");
+    store
+        .insert("sess-live", Zeroizing::new(1), 1_060, 1_000)
+        .unwrap();
+
+    // Live entry can be inspected and mutated in place through occupied_entry_live.
+    {
+        let mut occ = store
+            .occupied_entry_live("sess-live", 1_030)
+            .expect("entry must be live at t=1_030");
+        assert_eq!(**occ.get(), 1);
+        *occ.get_mut() = Zeroizing::new(2);
+    }
+    assert_eq!(store.get_live("sess-live", 1_059).map(|v| **v), Some(2));
+
+    // Advance watermark to expiry boundary via read-only lookup, then roll back clock to 1_010.
+    assert_eq!(store.get_live("sess-live", 1_060), None);
+    assert!(store.occupied_entry_live("sess-live", 1_010).is_none());
+    assert!(store.is_empty());
+}

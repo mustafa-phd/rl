@@ -3,7 +3,7 @@
 //! بدائيات سجل الجلسات المُعمّى والمُصدِر المختوم (`session-primitives`) تحت `#![forbid(unsafe_code)]`:
 //!
 //! - [`BlindedSessionRegistry`]: سجل جلسات محدود السعة بمفاتيح مُعمّاة (`HMAC-SHA256`) فوق
-//!   [`ttl_store::keyed::KeyedTtlStore`]، مع تحقق `O(1)` بصفر تخصيصات كومة، ودعم التدوير
+//!   [`ttl_store::keyed::MonotonicKeyedTtlStore`]، مع تحقق `O(1)` بصفر تخصيصات كومة، ودعم التدوير
 //!   الذرّي (`1:1`) والإلغاء والتقليم وحجب `Debug` وتصفير الذاكرة عند الإسقاط (`ZeroizeOnDrop`).
 //! - [`AuthIssuer`] و[`SessionVerifier`]: مُصدِر ومدقّق جلسات مختوم عام عبر سمة مختومة.
 //! - [`SessionAdapter`] و[`SessionAuthIssuer`] و[`SessionIssuerRef`] و[`CapabilityVerifier`]:

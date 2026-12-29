@@ -23,6 +23,9 @@ pub use key_classify::{LogLevel, is_sensitive_key, safe_utf8_prefix};
 /// الحد الأقصى لعمق تداخل حاويات JSON (`{...}` / `[...]`) في الماسح التكراري قبل الفشل المغلق.
 pub const MAX_JSON_NESTING_DEPTH: usize = 64;
 
+/// الحد الأقصى لطول مفتاح مقتبس مرشّح للحجب (بالبايت) لضمان زمن خطي صارم `O(n)`.
+const MAX_QUOTED_KEY_BYTES: usize = 256;
+
 /// يتخطّى المسافات الأفقية (بما فيها مسافات Unicode دون عبور `\n` أو `\r`) لسجلات KV.
 fn skip_horizontal_ws(input: &str, mut idx: usize) -> usize {
     while let Some(ch) = input[idx..].chars().next() {
@@ -45,8 +48,8 @@ fn skip_json_ws(input: &str, mut idx: usize) -> usize {
 }
 
 /// يمسح سلسلة مقتبسة تبدأ عند `start` (`"` أو `'`) مع احترام أحرف الهروب (`\"` و `\\`)،
-/// ويعيد الإزاحة التي تلي علامة الاقتباس الختامية (أو نهاية النص إن لم تُغلق).
-fn scan_quoted_end(input: &str, start: usize, quote: u8) -> usize {
+/// ويعيد `(end, closed)` حيث `end` الإزاحة التي تلي الاقتباس الختامي (أو نهاية النص إن لم تُغلق).
+fn scan_quoted_end_checked(input: &str, start: usize, quote: u8) -> (usize, bool) {
     let bytes = input.as_bytes();
     let mut i = start + 1;
     while i < bytes.len() {
@@ -57,11 +60,16 @@ fn scan_quoted_end(input: &str, start: usize, quote: u8) -> usize {
             continue;
         }
         if bytes[i] == quote {
-            return i + 1;
+            return (i + 1, true);
         }
         i += 1;
     }
-    bytes.len()
+    (bytes.len(), false)
+}
+
+#[inline]
+fn scan_quoted_end(input: &str, start: usize, quote: u8) -> usize {
+    scan_quoted_end_checked(input, start, quote).0
 }
 
 /// يمسح قيمة JSON كاملة تبدأ عند `val_start` تكراريًا بعمق محصور (`MAX_JSON_NESTING_DEPTH`):
@@ -88,19 +96,11 @@ fn scan_json_value_end(input: &str, val_start: usize) -> usize {
                     b'"' => {
                         i = scan_quoted_end(input, i, b'"');
                     }
-                    b'{' => {
+                    b'{' | b'[' => {
                         if depth == MAX_JSON_NESTING_DEPTH {
                             return bytes.len();
                         }
-                        expected_close[depth] = b'}';
-                        depth += 1;
-                        i += 1;
-                    }
-                    b'[' => {
-                        if depth == MAX_JSON_NESTING_DEPTH {
-                            return bytes.len();
-                        }
-                        expected_close[depth] = b']';
+                        expected_close[depth] = if bytes[i] == b'{' { b'}' } else { b']' };
                         depth += 1;
                         i += 1;
                     }
@@ -193,21 +193,8 @@ fn scan_digest_param(input: &str, start: usize) -> Option<(usize, bool)> {
     }
 
     if matches!(bytes[val_start], b'"' | b'\'') {
-        let vq = bytes[val_start];
-        let mut cur = val_start + 1;
-        while cur < bytes.len() {
-            if bytes[cur] == b'\\' && cur + 1 < bytes.len() {
-                let next_len = input[cur + 1..].chars().next().map_or(1, char::len_utf8);
-                cur += 1 + next_len;
-                continue;
-            }
-            if bytes[cur] == vq {
-                return Some((cur + 1, false));
-            }
-            cur += 1;
-        }
-        // اقتباس غير مغلق: فشل مغلق حتى نهاية المدخل لمنع أي تسريب.
-        return Some((bytes.len(), true));
+        let (end, closed) = scan_quoted_end_checked(input, val_start, bytes[val_start]);
+        return Some((end, !closed));
     }
 
     // قيمة غير مقتبسة داخل معامل Digest (مثل `algorithm=SHA-256` أو `nc=00000001` أو `qop=auth`).
@@ -324,10 +311,9 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
     #[inline]
     fn push_str(&mut self, s: &str) {
         match &mut self.target {
-            RedactionTarget::Heap(out) => {
-                out.get_or_insert_with(|| String::with_capacity(self.input.len()))
-                    .push_str(s);
-            }
+            RedactionTarget::Heap(out) => out
+                .get_or_insert_with(|| String::with_capacity(self.input.len()))
+                .push_str(s),
             RedactionTarget::Stack(out, len, truncated) => {
                 if *truncated || s.is_empty() {
                     return;
@@ -382,6 +368,35 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
     }
 }
 
+/// ماسح اقتباسات خطي الزمن `O(n)` بحالة ثابتة يحدّ طول المفاتيح المقتبسة ويتتبّع
+/// حدود الاقتباسات المغلقة وغير المغلقة لمنع إعادة المسح التربيعي `O(n^2)`.
+#[derive(Default)]
+struct LinearQuoteScanner {
+    double_quote: Option<(usize, Option<usize>)>,
+    single_quote: Option<(usize, Option<usize>)>,
+}
+
+impl LinearQuoteScanner {
+    fn scan_quoted_key_end(&mut self, input: &str, start: usize, quote: u8) -> Option<usize> {
+        let slot = if quote == b'"' {
+            &mut self.double_quote
+        } else {
+            &mut self.single_quote
+        };
+        let close_idx = match *slot {
+            Some((cached_start, None)) if start >= cached_start => return None,
+            Some((cached_start, Some(c))) if start >= cached_start && start < c => Some(c),
+            _ => {
+                let (end, closed) = scan_quoted_end_checked(input, start, quote);
+                let found = closed.then_some(end - 1);
+                *slot = Some((start, found));
+                found
+            }
+        }?;
+        (close_idx.saturating_sub(start + 1) <= MAX_QUOTED_KEY_BYTES).then_some(close_idx + 1)
+    }
+}
+
 #[inline]
 fn scan_quoted_or_unquoted_value(input: &str, val_start: usize) -> (usize, &'static str) {
     let bytes = input.as_bytes();
@@ -407,14 +422,12 @@ fn scan_quoted_or_unquoted_value(input: &str, val_start: usize) -> (usize, &'sta
 fn try_redact_quoted_key(
     input: &str,
     idx: usize,
+    quote_scanner: &mut LinearQuoteScanner,
     writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
     let bytes = input.as_bytes();
     let quote = bytes[idx];
-    let key_token_end = scan_quoted_end(input, idx, quote);
-    if key_token_end < idx + 2 || bytes[key_token_end - 1] != quote {
-        return None;
-    }
+    let key_token_end = quote_scanner.scan_quoted_key_end(input, idx, quote)?;
     let inner_key = &input[idx + 1..key_token_end - 1];
     let sep_pos = if quote == b'"' {
         let json_sep = skip_json_ws(input, key_token_end);
@@ -506,12 +519,13 @@ fn try_redact_unquoted_key(
 fn scan_and_redact(input: &str, writer: &mut RedactionWriter<'_, '_>) {
     let bytes = input.as_bytes();
     let mut idx = 0usize;
+    let mut quote_scanner = LinearQuoteScanner::default();
 
     while idx < bytes.len() {
         let b = bytes[idx];
 
         if b == b'"' || b == b'\'' {
-            if let Some(next_idx) = try_redact_quoted_key(input, idx, writer) {
+            if let Some(next_idx) = try_redact_quoted_key(input, idx, &mut quote_scanner, writer) {
                 idx = next_idx;
             } else {
                 // ليس مفتاحًا حساسًا: نتقدّم بايتًا واحدًا لمسح المفاتيح الداخلية.

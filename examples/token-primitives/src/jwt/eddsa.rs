@@ -368,14 +368,15 @@ fn validate_eddsa_segment_lengths(parts: SplitJwtParts<'_>) -> Result<(), JwtErr
 /// let mut identity = [0u8; 32];
 /// identity[0] = 1;
 /// let weak_vk = VerifyingKey::from_bytes(&identity).unwrap();
-/// let policy = JwtValidationPolicy::strict(
+/// let policy = JwtValidationPolicy::try_strict(
 ///     "https://auth.example.internal",
 ///     "billing-api",
 ///     Some("JWT"),
 ///     1_750_000_100,
 ///     0,
-///     Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-/// );
+///     DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+/// )
+/// .unwrap();
 /// // ❌ خطأ ترجمة E0308: يجب تمرير &CanonicalEd25519Key بدل &VerifyingKey خام
 /// let _ = verify_jwt_eddsa("a.b.c", &weak_vk, &policy);
 /// ```
@@ -416,14 +417,15 @@ pub fn verify_jwt_eddsa(
 /// let mut identity = [0u8; 32];
 /// identity[0] = 1;
 /// let weak_vk = VerifyingKey::from_bytes(&identity).unwrap();
-/// let policy = JwtValidationPolicy::strict(
+/// let policy = JwtValidationPolicy::try_strict(
 ///     "https://auth.example.internal",
 ///     "billing-api",
 ///     Some("JWT"),
 ///     1_750_000_100,
 ///     0,
-///     Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-/// );
+///     DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+/// )
+/// .unwrap();
 /// let parts = split_jwt_parts("a.b.c", SignatureRequirement::Required).unwrap();
 /// let hdr = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
 /// // ❌ خطأ ترجمة E0308: يجب تمرير &CanonicalEd25519Key بدل &VerifyingKey خام
