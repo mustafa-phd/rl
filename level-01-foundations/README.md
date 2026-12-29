@@ -72,7 +72,7 @@ cargo --version
 
 - **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات). فُصلت الحزمة إلى وحدات متدرّجة الصعوبة حتى تتقن كل قاعدة ذاكرة على حدة قبل دمجها في ماسح سجلات كامل (**23 اختبارًا فاشلًا عمدًا**):
   1. **تثبيت الأساسيات لكل درس (`1.1–1.4` — 4 تدريبات):** عُزلت التمارين التمهيدية المبكرة في [`src/lesson_drills.rs`](../exercises/ex-01-ownership/src/lesson_drills.rs) حتى تتدرّب على التمرير والملكية دون تعقيد الماسح النهائي.
-  2. **تشخيص أخطاء المترجم (5 تدريبات):** ملفات قصيرة في [`drills/`](../exercises/ex-01-ownership/drills/) (14–26 سطرًا لكل ملف — مثالية بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
+  2. **تشخيص أخطاء المترجم (5 تدريبات):** ملفات قصيرة في [`drills/`](../exercises/ex-01-ownership/drills/) (14–23 سطرًا لكل ملف — مثالية بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
   3. **سلم حجب الأسرار المتدرّج (4 مراحل):** فُصلت خطوات الحجب في [`src/redaction.rs`](../exercises/ex-01-ownership/src/redaction.rs) لتمهّد تدريجيًا لكتابة `redact_secret_cow` بأقل تخصيص ممكن.
   4. **التمارين الأساسية (11 اختبارًا):** تجمع [`src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs) 16 دالة تمرين في الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` و`safe_join` وحجب الأسرار بـ `Cow<'a, str>`.
   5. **مشروع نهاية المستوى وميزانية التخصيص (3 اختبارات):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارتَي الماسح في اختبارين، ويتحقّق [`tests/allocation_budgets.rs`](../exercises/ex-01-ownership/tests/allocation_budgets.rs) من التزام المسارات الحرجة بميزانية التخصيص الصفرية.

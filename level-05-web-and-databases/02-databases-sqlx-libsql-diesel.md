@@ -519,7 +519,7 @@ println!("{:?} {:?} {:?}", quota.try_checkout(), quota.try_checkout(), quota.try
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`Ok(1) Ok(2) Err(PoolCheckoutError::PoolExhausted)`**؛ سقف الاتصالات يمنع إغراق قاعدة البيانات ويجبر الخادم على الانتظار بمهلة محددة أو إرجاع `503`.
+سيطبع **`Ok(1) Ok(2) Err(PoolExhausted)`**؛ سقف الاتصالات يمنع إغراق قاعدة البيانات ويجبر الخادم على الانتظار بمهلة محددة أو إرجاع `503`.
 </details>
 
 ## تحدي

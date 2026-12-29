@@ -479,24 +479,33 @@ assert_eq!(unsafe { *peak.as_ptr() }, 47);
 وعند استنساخ `Pin<Rc<Self>>` يبقى العنوان المثبّت على الكومة ثابتًا تمامًا:
 
 ```rust
-use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, UnsafeCell},
+    marker::PhantomPinned,
+    ptr::NonNull,
+    rc::Rc,
+};
+
 struct PinnedVal {
     data: UnsafeCell<i32>,
     ptr: Cell<Option<NonNull<i32>>>,
-    _p: PhantomPinned,
+    _pin: PhantomPinned,
 }
-let frame = Rc::pin(PinnedVal {
-    data: UnsafeCell::new(47), ptr: Cell::new(None), _p: PhantomPinned,
+
+let pinned = Rc::pin(PinnedVal {
+    data: UnsafeCell::new(47),
+    ptr: Cell::new(None),
+    _pin: PhantomPinned,
 });
-frame.as_ref().ptr.set(NonNull::new(frame.as_ref().data.get()));
-let cloned = frame.clone();
+pinned.as_ref().ptr.set(NonNull::new(pinned.as_ref().data.get()));
+let cloned = pinned.clone();
 // SAFETY: `cloned` يشير لنفس التخصيص المثبّت في `Rc::pin` بلا نقل.
-let val = unsafe { *cloned.as_ref().ptr.get().expect("initialized").as_ptr() };
-println!("peak_sample={val}");
-// peak_sample=47
+let value = unsafe { *cloned.as_ref().ptr.get().expect("initialized").as_ptr() };
+println!("pinned_value={value}");
+// pinned_value=47
 ```
 
-لا تُحرّك `frame.clone()` الكائن المثبّت على الكومة بل تزيد عدّاد مراجع `Rc` فقط؛ لذلك يبقى العنوان المخزّن في `ptr` مطابقًا لعنوان `data` وتعود القراءة `47` بأمان.
+لا تُحرّك `pinned.clone()` الكائن المثبّت على الكومة بل تزيد عدّاد مراجع `Rc` فقط؛ لذلك يبقى العنوان المخزّن في `ptr` مطابقًا لعنوان `data` وتعود القراءة `47` بأمان.
 
 ومحاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` تُرفض وقت الترجمة (`E0599`) لأن `Rc<T>` لا يطبّق `DerefMut`:
 
