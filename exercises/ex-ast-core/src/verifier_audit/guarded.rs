@@ -63,6 +63,19 @@ impl GuardedStructInfo {
             .iter()
             .filter_map(|(k, &f)| (f & FIELD_UNWRAPPED_OWNED != 0).then_some(k.as_str()))
     }
+
+    pub(super) fn has_secret_pat_field(&self, path: &syn::Path, bare_key: &str) -> bool {
+        if let Some(last) = path.segments.last() {
+            let variant = crate::shared::strip_raw_ident(&last.ident);
+            if self
+                .secret_fields
+                .contains_key(&format!("{variant}::{bare_key}"))
+            {
+                return true;
+            }
+        }
+        self.secret_fields.contains_key(bare_key)
+    }
 }
 
 pub(super) fn audit_guarded_item(

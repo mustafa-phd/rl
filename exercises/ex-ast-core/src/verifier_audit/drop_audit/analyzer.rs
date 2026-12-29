@@ -7,10 +7,13 @@ use super::branches::{
     expr_is_proven_zero,
 };
 use super::wrapper_guards::{ATOMIC_PREFIXES, PTR_PREFIXES};
-use super::{DropBinding, DropEnv, DropOutcome, VolatileTargetGranularity};
+use super::{
+    DropBinding, DropEnv, DropOutcome, VolatileTargetGranularity, is_compound_assign_op,
+    merge_early_returns,
+};
 use crate::ast::ident_matches_with_aliases;
 use crate::ast::symbol_resolver::file_shadows_value_or_type;
-use crate::shared::strip_raw_ident;
+use crate::shared::{strip_raw_ident, unwrap_expr_parens_groups};
 use crate::verifier_audit::{expr_root_ident, unwrap_expr};
 
 const MAX_HELPER_RECURSION_DEPTH: usize = 4;
@@ -158,10 +161,14 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
                         env.bind_pat_to_len(&local.pat, field);
                     } else if expr_is_proven_zero(&init.expr, env) {
                         env.bindings.bind_pat(&local.pat, DropBinding::ZeroInit);
+                    } else {
+                        env.bindings.bind_pat(&local.pat, DropBinding::Other);
                     }
                     if let Some((_, div)) = &init.diverge {
                         let _ = analyze_expr(div, env);
                     }
+                } else {
+                    env.bindings.bind_pat(&local.pat, DropBinding::Other);
                 }
                 env.shadows.push_pat(&local.pat);
                 init_out
@@ -178,16 +185,23 @@ pub(super) fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOut
 }
 
 pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
+    if let Expr::Reference(er) = unwrap_expr_parens_groups(expr) {
+        if er.mutability.is_some()
+            && let Some(id) = expr_root_ident(&er.expr)
+        {
+            env.invalidate_zero_init(&id);
+        }
+        return analyze_expr(&er.expr, env);
+    }
     match unwrap_expr(expr) {
         Expr::Return(er) => {
-            if let Some(e) = &er.expr {
-                env.scan_expr_for_leaks(e);
-            }
-            DropOutcome {
-                exits_early: true,
-                may_exit_loop: true,
-                ..DropOutcome::default()
-            }
+            let mut out = er
+                .expr
+                .as_deref()
+                .map(|e| analyze_expr(e, env))
+                .unwrap_or_default();
+            out.record_return_exit();
+            out
         }
         Expr::Break(eb) => {
             if let Some(e) = &eb.expr {
@@ -204,26 +218,91 @@ pub(super) fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcom
             may_exit_loop: true,
             ..DropOutcome::default()
         },
+        Expr::RawAddr(ra) => {
+            if matches!(ra.mutability, syn::PointerMutability::Mut(_))
+                && let Some(id) = expr_root_ident(&ra.expr)
+            {
+                env.invalidate_zero_init(&id);
+            }
+            analyze_expr(&ra.expr, env)
+        }
+        Expr::Assign(ea) => {
+            let out = analyze_expr(&ea.right, env).seq(analyze_expr(&ea.left, env));
+            if let Some(id) = expr_root_ident(&ea.left) {
+                env.invalidate_zero_init(&id);
+            }
+            out
+        }
+        Expr::Binary(eb) => {
+            let left_out = analyze_expr(&eb.left, env);
+            if is_compound_assign_op(&eb.op)
+                && let Some(id) = expr_root_ident(&eb.left)
+            {
+                env.invalidate_zero_init(&id);
+            }
+            if matches!(eb.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+                let right_out = analyze_expr(&eb.right, env);
+                let mut out = left_out;
+                out.may_exit_loop |= right_out.may_exit_loop || right_out.exits_early;
+                out.early_return = merge_early_returns(
+                    out.early_return,
+                    right_out
+                        .early_return
+                        .map(|er| er.after_prefix(&out.fields, out.has_fence)),
+                );
+                out
+            } else {
+                left_out.seq(analyze_expr(&eb.right, env))
+            }
+        }
+        Expr::Let(el) => analyze_expr(&el.expr, env),
         Expr::Block(eb) => env.in_scope(|sub| analyze_block(&eb.block, sub)),
         Expr::Unsafe(eu) => env.in_scope(|sub| analyze_block(&eu.block, sub)),
         Expr::MethodCall(mc) => analyze_method_call(mc, env),
         Expr::Call(ec) => analyze_call(ec, env),
         Expr::ForLoop(ef) => analyze_for_loop(ef, env),
-        Expr::While(ew) => {
-            let Some((idx_name, field)) = env.while_cond_full_field(&ew.cond) else {
-                return DropOutcome::default();
-            };
-            let advances_idx = block_unconditionally_advances_index(&ew.body, &idx_name);
-            let body_out = env.in_scope(|sub| {
-                sub.bindings.bind(idx_name, DropBinding::LoopIndex(field));
-                analyze_block(&ew.body, sub)
-            });
-            if body_out.may_exit_loop || body_out.exits_early || !advances_idx {
-                return DropOutcome::default();
+        Expr::Loop(el) => {
+            let body_out = env.in_scope(|sub| analyze_block(&el.body, sub));
+            DropOutcome {
+                early_return: body_out.early_return,
+                ..DropOutcome::default()
             }
-            let mut out = DropOutcome::default();
-            out.set_state(field, body_out.state(field));
-            out
+        }
+        Expr::While(ew) => {
+            if let Some((idx_name, field)) = env.while_cond_full_field(&ew.cond) {
+                let advances_idx = block_unconditionally_advances_index(&ew.body, &idx_name);
+                let body_out = env.in_scope(|sub| {
+                    sub.bindings
+                        .bind(idx_name.clone(), DropBinding::LoopIndex(field));
+                    analyze_block(&ew.body, sub)
+                });
+                env.invalidate_zero_init(&idx_name);
+                if body_out.may_exit_loop || body_out.exits_early || !advances_idx {
+                    return DropOutcome {
+                        early_return: body_out.early_return,
+                        ..DropOutcome::default()
+                    };
+                }
+                let st = body_out.state(field);
+                let mut out = DropOutcome {
+                    early_return: body_out.early_return,
+                    ..DropOutcome::default()
+                };
+                out.set_state(field, st);
+                out
+            } else {
+                let cond_out = analyze_expr(&ew.cond, env);
+                let body_out = env.in_scope(|sub| analyze_block(&ew.body, sub));
+                DropOutcome {
+                    early_return: merge_early_returns(
+                        cond_out.early_return,
+                        body_out
+                            .early_return
+                            .map(|er| er.after_prefix(&cond_out.fields, cond_out.has_fence)),
+                    ),
+                    ..DropOutcome::default()
+                }
+            }
         }
         Expr::If(eif) => analyze_if(eif, env),
         Expr::Match(em) => analyze_match(em, env),
@@ -273,7 +352,7 @@ fn analyze_self_zeroize_method<'a>(method_name: &str, env: &mut DropEnv<'a>) -> 
         DropOutcome::default()
     };
     env.active_helpers.pop();
-    result
+    result.into_callee_outcome()
 }
 
 fn analyze_free_zeroize_call<'a>(
@@ -311,7 +390,7 @@ fn analyze_free_zeroize_call<'a>(
             analyze_block(block, sub)
         });
         env.active_helpers.pop();
-        return result;
+        return result.into_callee_outcome();
     }
 
     let mut out = DropOutcome::default();
@@ -368,6 +447,7 @@ fn analyze_field_zeroize_method<'a>(
     env.active_helpers.pop();
     let mut out = DropOutcome::default();
     if let Some(res) = combined {
+        let res = res.into_callee_outcome();
         out.set_state(field, res.state(field));
     }
     out

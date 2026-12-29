@@ -97,11 +97,12 @@ impl SecretBodyScan<'_> {
                 let hit = matches!(self.mode, ScanMode::DebugRead(_))
                     && match pat {
                         Pat::Struct(ps) => ps.fields.iter().any(|fp| {
-                            matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains_key(&strip_raw_ident(id)))
+                            matches!(&fp.member, Member::Named(id) if self.info.has_secret_pat_field(&ps.path, &strip_raw_ident(id)))
                                 && !matches!(fp.pat.as_ref(), Pat::Wild(_))
                         }),
                         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
-                            self.info.secret_fields.contains_key(&i.to_string())
+                            self.info
+                                .has_secret_pat_field(&pts.path, &i.to_string())
                                 && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
                         }),
                         _ => false,
@@ -200,13 +201,13 @@ fn collect_destructured_secret_idents(
             .iter()
             .for_each(|e| collect_destructured_secret_idents(e, info, out)),
         Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
-            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains_key(&strip_raw_ident(id)))
+            if matches!(&fp.member, Member::Named(id) if info.has_secret_pat_field(&ps.path, &strip_raw_ident(id)))
             {
                 extend_pat_idents(&fp.pat, out);
             }
         }),
         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().for_each(|(i, e)| {
-            if info.secret_fields.contains_key(&i.to_string()) {
+            if info.has_secret_pat_field(&pts.path, &i.to_string()) {
                 extend_pat_idents(e, out);
             }
         }),
