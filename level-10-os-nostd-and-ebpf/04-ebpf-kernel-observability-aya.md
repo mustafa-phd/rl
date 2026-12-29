@@ -560,8 +560,7 @@ ctx.data() ──► [ Ethernet 14B ] [ 0..2 VLAN (4B) ] [ IPv4 20..60B / IPv6 4
   - **UDP وTCP:** نُلزم UDP بـ `UDP_MIN_HLEN = 8` بايت وTCP بـ `TCP_MIN_HLEN = 20` بايت، ونفرض حظر منافذ السياسة الموحدة `BLOCKED_PORTS = [23, 2323]` على كلٍّ من TCP وUDP مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)، مع فحص طول UDP بوعي الشظايا وفق RFC 768 (`ulen > remaining` عند `is_more_fragments = true` وإلا `8 <= ulen <= remaining`) وصحة Data Offset في TCP (`>= 5` و`* 4 <= remaining`).
   - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى الكامل لترويسة `ICMP` (`ICMP_MIN_HLEN = 8` بايت وفق RFC 792 وRFC 4443: النوع والرمز ومجموع التدقيق و4 بايتات بقية الترويسة)، فتُسقَط حزم `ICMP` ذات 4 بايتات فورًا.
 
-بعد أن غطّينا قواعد `IPv4` أعلاه، تسير `parse_ipv6` عبر حلقة محدودة السقف لأربع ترويسات امتداد (`0..4`) باستدعاء مباشر لدالتَين مضمّنتَين (`#[inline(always)]`) دون أي مؤشّر دالة، ثم ترفض بعد الحلقة أي امتداد خامس أو ترويسة معتمة (`50`/`51`):
-
+بعد أن غطّينا قواعد `IPv4` أعلاه، تسير `parse_ipv6` عبر حلقة محدودة لأربع ترويسات امتداد (`0..4`) باستدعاء مباشر لدالتَين مضمّنتَين (`#[inline(always)]`) دون أي مؤشّر دالة؛ فتتحقّق `parse_ipv6_frag` من قواعد `RFC 8200 §4.5` كاملةً (بما فيها مضاعفات `8` بايت للشظية الأولية `M = 1`)، وتفرض `parse_ipv6` قائمةً بيضاء صارمةً لـ `L4` (`6` و`17` و`58`):
 ```rust,lib
 #[inline(always)]
 fn parse_ipv6_ext(buf: &[u8], cursor: usize, next_hdr: u8, ext_idx: usize) -> Option<(u8, usize)> {
@@ -590,7 +589,12 @@ fn parse_ipv6_frag(buf: &[u8], cursor: usize, seen_frag: &mut bool) -> Option<(u
     if (frag_field & 0xFFF8) != 0 {
         return None;
     }
-    Some((frag[0], next_cursor, (frag_field & 0x0001) != 0))
+    let more_fragments = (frag_field & 0x0001) != 0;
+    let rem = buf.len().saturating_sub(next_cursor);
+    if more_fragments && (rem == 0 || !rem.is_multiple_of(8)) {
+        return None;
+    }
+    Some((frag[0], next_cursor, more_fragments))
 }
 
 #[inline(always)]
@@ -600,27 +604,23 @@ pub fn parse_ipv6(buf: &[u8], mut next_header: u8) -> Option<(&[u8], u8, bool)> 
     let mut seen_fragment = false;
     for ext_index in 0..4 {
         match next_header {
-            0 | 43 | 60 => {
-                (next_header, cursor) = parse_ipv6_ext(buf, cursor, next_header, ext_index)?;
-            }
+            0 | 43 | 60 => (next_header, cursor) =
+                parse_ipv6_ext(buf, cursor, next_header, ext_index)?,
             44 => (next_header, cursor, more_fragments) =
                 parse_ipv6_frag(buf, cursor, &mut seen_fragment)?,
             _ => break,
         }
     }
-    if matches!(next_header, 0 | 43 | 44 | 60 | 50 | 51) {
+    if matches!(next_header, 0 | 43 | 44 | 60 | 50 | 51) || !matches!(next_header, 6 | 17 | 58) {
         return None;
     }
     Some((buf.get(cursor..)?, next_header, more_fragments))
 }
 ```
-
-**لماذا نقيّد الحلقة بـ 4 امتدادات ونرفض المعتم بعدها؟** تمرّ `parse_ipv6` عبر `for ext_index in 0..4` لمعالجة `Hop-by-Hop` و`Routing` و`DestOpts` و`Fragment` باستدعاءات مضمّنة مباشرة (`#[inline(always)]`)، ثم ترفض أي امتداد خامس (`0 | 43 | 44 | 60`) أو ترويسة معتمة (`50 | 51`) بإرجاع `None` لمنع تجاوز الجدار عبر تكديس الترويسات.
+**لماذا نجمع بين فحص مضاعفات `8` بايت والقائمة البيضاء؟** يُلزم `RFC 8200 §4.5` كل شظية أولية (`M = 1`) بحمولة متبقية موجبة ومضاعفة لـ `8` بايت لمنع تهريب التجميع، ويُسقِط شرط ما بعد الحلقة أي امتداد خامس (`0`/`43`/`44`/`60`) أو `IPsec` معتم (`50`/`51`) أو أنفاق (`4`/`41`/`47`) أو امتدادات `RFC 7045` (`135`/`139`/`140`) فلا يمرّ إلا `TCP`/`UDP`/`ICMPv6`.
 
 *(التنفيذ المرجعي الكامل متاح في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)).*
-
 أخيرًا نفصل تدقيق `L4` (`validate_l4`) مع حظر `BLOCKED_PORTS = [23, 2323]` على `TCP` و`UDP` عن تقشير `VLAN`/`QinQ` وبوابة القرار `inspect_l2_l4`:
-
 ```rust,lib
 pub const ICMP_MIN_HLEN: usize = 8;
 pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
