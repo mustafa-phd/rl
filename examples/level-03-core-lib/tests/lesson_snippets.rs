@@ -93,7 +93,10 @@ fn l35_extracted_filter_log_counts_and_writes_matching_lines() {
 
 #[test]
 fn l35_ext_bounded_io_primitives_enforces_line_and_byte_caps() {
-    assert_eq!(l35_ext_bounded_io_primitives::bounded_io_primitives_demo(), 2);
+    assert_eq!(
+        l35_ext_bounded_io_primitives::bounded_io_primitives_demo(),
+        2
+    );
 }
 
 #[test]
@@ -304,7 +307,10 @@ fn l3_companion_crate_parity_and_expanded_snippets() {
     .unwrap();
     assert_eq!(zero_n, 2);
     assert_eq!(zero_out, b"ERR b\nERR c\n");
-    assert_eq!(l35_write_audit::run(), (b"AUDIT: login_ok\n".to_vec(), true));
+    assert_eq!(
+        l35_write_audit::run(),
+        (b"AUDIT: login_ok\n".to_vec(), true)
+    );
     assert_eq!(l35_write_msg::run(), "rust-io");
     assert_eq!(l35_count_non_empty::run(), 3);
 

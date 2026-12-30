@@ -64,7 +64,10 @@ fn l112_extracted_ct_lookup_selects_every_sbox_entry_without_secret_indexing() {
     assert!(!bool::from(bad_choice));
     assert_eq!(bad_val, 0);
 
-    assert_eq!(l112_ext_secret_primitives_demo::secret_primitives_demo(), ());
+    assert_eq!(
+        l112_ext_secret_primitives_demo::secret_primitives_demo(),
+        ()
+    );
 }
 
 #[test]

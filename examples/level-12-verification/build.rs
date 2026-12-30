@@ -270,7 +270,10 @@ fn capstone_specs() -> Vec<SnippetSpec<'static>> {
             &["struct Bank<const N: usize>", "fn parse_slot("],
         )
         .with_replacements(&[
-            ("struct Bank<const N: usize>([u32; N]);", "pub(crate) struct Bank<const N: usize>(pub(crate) [u32; N]);"),
+            (
+                "struct Bank<const N: usize>([u32; N]);",
+                "pub(crate) struct Bank<const N: usize>(pub(crate) [u32; N]);",
+            ),
             ("fn capacity(", "pub(crate) fn capacity("),
             ("fn parse_slot(", "pub(crate) fn parse_slot("),
         ])

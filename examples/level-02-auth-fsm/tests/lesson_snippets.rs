@@ -203,10 +203,7 @@ fn l2_companion_crate_parity_and_expanded_snippets() {
     assert_eq!(l26b_secret_gate_byte_seal::run(), (true, false));
     assert_eq!(l26b_zst_slot_sizes::run(), (0, 0, true));
 
-    assert_eq!(
-        l27_btree_ports::run(),
-        (3, Some("req1"), Some((5, "warn")))
-    );
+    assert_eq!(l27_btree_ports::run(), (3, Some("req1"), Some((5, "warn"))));
     assert_eq!(l27_min_heap::run(), (true, Some(10)));
 
     // Parity with `level_02_auth_fsm` sealed typestate Session & domain APIs.

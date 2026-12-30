@@ -19,19 +19,24 @@ impl EbpfTaint {
         matches!(self, Self::Tainted)
     }
 
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Tainted, _) | (_, Self::Tainted) => Self::Tainted,
-            (Self::Tuple(mut a), Self::Tuple(b)) => {
-                let len = a.len().max(b.len());
-                a.resize(len, false);
+    fn merge(mut self, other: Self) -> Self {
+        self.merge_in_place(other);
+        self
+    }
+
+    fn merge_in_place(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Tainted, _) | (_, Self::Clean) => {}
+            (_, Self::Tainted) => *self = Self::Tainted,
+            (Self::Clean, Self::Tuple(b)) => *self = Self::Tuple(b),
+            (Self::Tuple(a), Self::Tuple(b)) => {
+                if b.len() > a.len() {
+                    a.resize(b.len(), false);
+                }
                 for (slot, val) in a.iter_mut().zip(b) {
                     *slot |= val;
                 }
-                Self::Tuple(a)
             }
-            (Self::Tuple(t), Self::Clean) | (Self::Clean, Self::Tuple(t)) => Self::Tuple(t),
-            (Self::Clean, Self::Clean) => Self::Clean,
         }
     }
 }
@@ -198,7 +203,7 @@ fn expr_taint_opt(
                     bind_ebpf_pat_opt(&arm.pat, &em.expr, sub, macro_index);
                     expr_taint_opt(&arm.body, sub, macro_index)
                 });
-                acc = acc.merge(arm_taint);
+                acc.merge_in_place(arm_taint);
             }
             acc
         }
@@ -217,7 +222,7 @@ fn expr_taint_opt(
                     },
                     _ => EbpfTaint::Clean,
                 };
-                acc = std::mem::replace(&mut acc, EbpfTaint::Clean).merge(t);
+                acc.merge_in_place(t);
                 ControlFlow::Continue(())
             });
             acc
@@ -259,18 +264,15 @@ fn block_taint_opt(
                                         }
                                     }
                                     Stmt::Expr(e, None) => {
-                                        last_tail =
-                                            last_tail.clone().merge(expr_taint_opt(&e, sub, None));
+                                        last_tail.merge_in_place(expr_taint_opt(&e, sub, None));
                                     }
                                     _ => {}
                                 },
                                 MacroTokenItem::Expr(e) => {
-                                    last_tail =
-                                        last_tail.clone().merge(expr_taint_opt(e, sub, None));
+                                    last_tail.merge_in_place(expr_taint_opt(e, sub, None));
                                 }
                                 MacroTokenItem::Block(b) => {
-                                    last_tail =
-                                        last_tail.clone().merge(block_taint_opt(&b, sub, None));
+                                    last_tail.merge_in_place(block_taint_opt(&b, sub, None));
                                 }
                                 _ => {}
                             }
@@ -343,24 +345,30 @@ fn bind_ebpf_pat_opt(
                 match expr_taint_opt(init_expr, tainted, macro_index) {
                     EbpfTaint::Tuple(elems) => {
                         for (idx, p) in pt.elems.iter().enumerate() {
-                            let val = if elems.get(idx).copied().unwrap_or(false) {
-                                EbpfTaint::Tainted
-                            } else {
-                                EbpfTaint::Clean
-                            };
-                            tainted.bind_pat_with(p, |_| val.clone());
+                            let is_tainted = elems.get(idx).copied().unwrap_or(false);
+                            tainted.bind_pat_with(p, |_| {
+                                if is_tainted {
+                                    EbpfTaint::Tainted
+                                } else {
+                                    EbpfTaint::Clean
+                                }
+                            });
                         }
                     }
-                    other => {
-                        tainted.bind_pat_with(pat, |_| other.clone());
+                    EbpfTaint::Tainted => {
+                        tainted.bind_pat_with(pat, |_| EbpfTaint::Tainted);
+                    }
+                    EbpfTaint::Clean => {
+                        bind_pat_clean(pat, tainted);
                     }
                 }
             }
         }
-        _ => {
-            let val = expr_taint_opt(init_expr, tainted, macro_index);
-            tainted.bind_pat_with(pat, |_| val.clone());
-        }
+        _ => match expr_taint_opt(init_expr, tainted, macro_index) {
+            EbpfTaint::Clean => bind_pat_clean(pat, tainted),
+            EbpfTaint::Tainted => tainted.bind_pat_with(pat, |_| EbpfTaint::Tainted),
+            val @ EbpfTaint::Tuple(_) => tainted.bind_pat_with(pat, |_| val.clone()),
+        },
     }
 }
 

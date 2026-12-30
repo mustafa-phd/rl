@@ -107,8 +107,14 @@ async fn l45_ext_read_frame_and_dispatch_bounded_work_in_process() {
     assert_eq!(l44_pinned_frame_bytes::run(), b"rust".to_vec());
     assert_eq!(l44_sync_channel_bounded::run(), (true, Ok("req-4")));
     l45b_backoff_upper_bound::run();
-    assert_eq!(l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 4), 800);
-    assert_eq!(l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 99), 5_000);
+    assert_eq!(
+        l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 4),
+        800
+    );
+    assert_eq!(
+        l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 99),
+        5_000
+    );
     assert_eq!(l46_quorum_majority::run(), (1, 3));
     l46_log_up_to_date::run();
     assert!(l46_log_up_to_date::is_log_up_to_date((3, 2), (2, 10)));
