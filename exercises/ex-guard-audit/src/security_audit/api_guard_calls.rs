@@ -1,5 +1,6 @@
 //! AST extractor for `ex-guard-kit` structural API guard calls (`assert_non_exhaustive`,
-//! `assert_newtype_private`, `struct_all_fields_private`) across test and `#[cfg(test)]` files.
+//! `type_has_non_exhaustive`, `assert_newtype_private`, `struct_all_fields_private`) across test
+//! and `#[cfg(test)]` files.
 
 use std::collections::HashMap;
 
@@ -79,6 +80,40 @@ fn expr_is_panic_or_diverging(expr: &Expr) -> bool {
         }),
         _ => false,
     }
+}
+
+fn expr_is_err_call(expr: &Expr) -> bool {
+    match unwrap_ref_paren(expr) {
+        Expr::Call(ec) => match unwrap_ref_paren(&ec.func) {
+            Expr::Path(ep) => ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "Err")),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn expr_is_return_err(expr: &Expr) -> bool {
+    match unwrap_ref_paren(expr) {
+        Expr::Return(ret) => ret.expr.as_deref().is_some_and(expr_is_err_call),
+        _ => false,
+    }
+}
+
+fn block_is_fail_closed_abort(block: &Block) -> bool {
+    block.stmts.iter().any(|s| match s {
+        Stmt::Expr(e, _) => expr_is_return_err(e) || expr_is_panic_or_diverging(e),
+        Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|seg| {
+            matches!(
+                strip_raw_ident(&seg.ident).as_str(),
+                "panic" | "unreachable" | "todo" | "unimplemented"
+            )
+        }),
+        _ => false,
+    })
 }
 
 fn match_expects_err(em: &syn::ExprMatch) -> bool {
@@ -298,6 +333,10 @@ impl GuardCallCollector {
                         for name in self.extract_str_list(&mc.args[1]) {
                             self.record("non_exhaustive", name, line);
                         }
+                    } else if mname == "type_has_non_exhaustive" && !mc.args.is_empty() {
+                        for name in self.extract_str_list(&mc.args[0]) {
+                            self.record("non_exhaustive", name, line);
+                        }
                     } else if mname == "assert_newtype_private" && mc.args.len() >= 2 {
                         for name in self.extract_str_list(&mc.args[1]) {
                             self.record("newtype_private", name, line);
@@ -319,7 +358,9 @@ impl GuardCallCollector {
             Expr::Block(eb) => self.visit_block(&eb.block),
             Expr::Unsafe(eu) => self.visit_block(&eu.block),
             Expr::If(ei) => {
-                self.visit_expr(&ei.cond, false);
+                let cond_negated =
+                    block_is_fail_closed_abort(&ei.then_branch) && ei.else_branch.is_none();
+                self.visit_expr(&ei.cond, cond_negated);
                 self.visit_block(&ei.then_branch);
                 if let Some((_, eb)) = &ei.else_branch {
                     self.visit_expr(eb, false);

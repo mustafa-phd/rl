@@ -41,7 +41,7 @@ name = "mmio_dedup"
 required-features = ["mmio-guard"]
 
 [features]
-default = []
+default = ["taint", "verifier-audit"]
 mmio-guard = ["taint", "safety"]
 streaming = []
 safety = ["ex-guard-audit/safety"]

@@ -3,7 +3,9 @@
 
 use std::collections::HashSet;
 
-use crate::symbol_shadow::{FnDefPolicy, check_fn_local_shadowing, check_symbol_shadowing};
+use crate::symbol_shadow::{
+    FnDefPolicy, UseImportPolicy, check_fn_local_shadowing, check_symbol_shadowing,
+};
 use ex_ast_core::ast::{FnBody, ParsedSource};
 
 use super::{
@@ -96,11 +98,14 @@ pub(crate) fn eval_tainted_call_gate(
     } else {
         FnDefPolicy::ForbidAllFnDefs
     };
+    let allowed_paths: Vec<[&str; 2]> = allowed_callees.iter().map(|&c| ["crate", c]).collect();
+    let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
     check_symbol_shadowing(
         parsed,
         label,
         allowed_callees,
         policy,
+        UseImportPolicy::std_globs_and_paths(&allowed_slices),
         "استدعِ بوابة الأمان القانونية مباشرةً دون تظليلها.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -184,11 +189,17 @@ pub(crate) fn eval_spectre_masked_lookup(
         "spectre_safe_get_with_mask",
         "array_index_mask_nospec",
     ];
+    const SPECTRE_ALLOWED_PATHS: &[&[&str]] = &[
+        &["crate", "spectre_safe_get"],
+        &["crate", "spectre_safe_get_with_mask"],
+        &["crate", "array_index_mask_nospec"],
+    ];
     check_symbol_shadowing(
         parsed,
         label,
         &spectre_helpers,
         FnDefPolicy::AllowUniqueTopLevelFn,
+        UseImportPolicy::std_globs_and_paths(SPECTRE_ALLOWED_PATHS),
         "استدعِ دوال الحماية ضد Spectre v1 القانونية مباشرةً دون تظليلها.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -251,11 +262,14 @@ pub(crate) fn eval_tainted_ct_check(
     } else {
         FnDefPolicy::ForbidAllFnDefs
     };
+    let allowed_paths: Vec<[&str; 2]> = allowed_ct_helpers.iter().map(|&h| ["crate", h]).collect();
+    let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
     check_symbol_shadowing(
         parsed,
         label,
         allowed_ct_helpers,
         policy,
+        UseImportPolicy::std_globs_and_paths(&allowed_slices),
         "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
     )?;
     let (body, target_label) = resolve_target(parsed, label, target)?;

@@ -7,26 +7,24 @@ use legacy_guards::fn_or_local_callees_have_loop_early_exit;
 
 #[cfg(feature = "mmio-guard")]
 use crate::mmio_guard::body_has_ufcs_ptr_volatile_call;
+#[cfg(feature = "mmio-guard")]
+use crate::symbol_shadow::VOLATILE_MMIO_STD_PATHS;
 use crate::symbol_shadow::{
-    FnDefPolicy, check_fn_local_shadowing, check_std_use_shadowing, check_symbol_shadowing,
+    BLACK_BOX_STD_PATHS, FnDefPolicy, GATEWAY_CT_ALLOWED_PATHS, PAE_HELPER_ALLOWED_PATHS,
+    POSITIONAL_CT_ALLOWED_PATHS, UseImportPolicy, VOLATILE_ZEROIZE_STD_PATHS,
+    check_crate_helper_shadowing, check_fn_local_shadowing, check_symbol_shadowing,
 };
 use ex_ast_core::ast::{FnBody, ParsedSource};
 
-const BLACK_BOX_STD_PATHS: &[&[&str]] = &[
-    &["core", "hint", "black_box"],
-    &["std", "hint", "black_box"],
-];
-
 fn check_black_box_shadowing(parsed: &ParsedSource, label: &str) -> Result<(), String> {
-    let guidance = "استدعِ `core::hint::black_box` أو `std::hint::black_box` مباشرةً.";
     check_symbol_shadowing(
         parsed,
         label,
         &["black_box"],
         FnDefPolicy::ForbidAllFnDefs,
-        guidance,
-    )?;
-    check_std_use_shadowing(parsed, label, "black_box", BLACK_BOX_STD_PATHS, guidance)
+        UseImportPolicy::std_globs_and_paths(BLACK_BOX_STD_PATHS),
+        "استدعِ `core::hint::black_box` أو `std::hint::black_box` مباشرةً.",
+    )
 }
 
 #[cfg(feature = "mmio-guard")]
@@ -43,6 +41,7 @@ pub(crate) fn eval_volatile_mmio_fn(
         label,
         &["read_volatile", "write_volatile"],
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(VOLATILE_MMIO_STD_PATHS),
         "استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -150,7 +149,7 @@ pub(crate) fn eval_ct_eq_method(
     delegate_fn: &str,
 ) -> Result<(), String> {
     check_black_box_shadowing(parsed, label)?;
-    check_symbol_shadowing(
+    check_crate_helper_shadowing(
         parsed,
         label,
         &[delegate_fn],
@@ -214,6 +213,7 @@ pub(crate) fn eval_volatile_zeroize_fn(
         label,
         &["write_volatile", "compiler_fence"],
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(VOLATILE_ZEROIZE_STD_PATHS),
         "استدعِ `core::ptr::write_volatile` و`core::sync::atomic::compiler_fence` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -240,7 +240,7 @@ pub(crate) fn eval_zeroize_drop_impl(
     type_name: &str,
     zeroize_fn: &str,
 ) -> Result<(), String> {
-    check_symbol_shadowing(
+    check_crate_helper_shadowing(
         parsed,
         label,
         &[zeroize_fn],
@@ -276,7 +276,7 @@ pub(crate) fn eval_pkce_ct_fn(
     allowed_ct_helpers: &[&str],
 ) -> Result<(), String> {
     check_black_box_shadowing(parsed, label)?;
-    check_symbol_shadowing(
+    check_crate_helper_shadowing(
         parsed,
         label,
         allowed_ct_helpers,
@@ -346,6 +346,7 @@ pub(crate) fn eval_pae_overflow_guard(
         label,
         &["pae_encoded_len"],
         FnDefPolicy::AllowUniqueTopLevelFn,
+        UseImportPolicy::std_globs_and_paths(PAE_HELPER_ALLOWED_PATHS),
         "استدعِ الدالة القانونية `pae_encoded_len` مباشرةً دون تظليلها.",
     )?;
     check_symbol_shadowing(
@@ -353,6 +354,7 @@ pub(crate) fn eval_pae_overflow_guard(
         label,
         PAE_CHECKED_AND_PREALLOC_SYMS,
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(&[]),
         "استدعِ دوال الحساب المفحوص والتخصيص المسبق القياسية مباشرةً دون تظليلها.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -449,6 +451,7 @@ pub(crate) fn eval_gateway_ct_flows(
         label,
         &safe_ct_calls,
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(GATEWAY_CT_ALLOWED_PATHS),
         "استدعِ دوال المقارنة ثابتة الزمن القانونية مباشرةً دون تظليلها.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -560,6 +563,7 @@ pub(crate) fn eval_positional_secret_ct_accum(
         label,
         &["ct_eq", "constant_time_eq"],
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(POSITIONAL_CT_ALLOWED_PATHS),
         "استدعِ دوال المقارنة ثابتة الزمن القانونية مباشرةً دون تظليلها.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;

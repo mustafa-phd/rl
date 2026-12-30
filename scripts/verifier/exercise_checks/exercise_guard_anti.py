@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import find_matching_paren_end
 from verifier.core.shared_patterns import TRAIT_KEYWORD_RE
 from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
     extract_fn_body_spans,
     get_cfg_test_spans_via_audit,
     get_rust_symbol_index,
     lex_rust2024_via_audit,
+    run_ex_guard_audit_batch,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
@@ -159,16 +161,6 @@ def verify_exercise_guard_anti_regression(
         )
 
 
-_LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(
-    {
-        ("ex-05-web-db", "SessionStoreError"),
-        ("ex-05-web-db", "UploadError"),
-        ("ex-11-hardening", "HsmOracleError"),
-        ("ex-11-hardening", "TransportPolicyError"),
-    }
-)
-
-
 _STARTER_LAB_CRATE_RE = re.compile(r"^ex-\d+-")
 _CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
 _QUOTED_STR_PREFIX_RE = re.compile(r'\s*"([^"]*)"')
@@ -238,7 +230,25 @@ def _check_starter_guard_default_features(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Fail if any `ex-NN-*` starter lab puts `ex-guard-kit` in `[dependencies]` or feature-gates AST guards."""
+    """Fail if `ex-guard-kit` drops fail-closed defaults or any `ex-NN-*` disables/gates AST guards."""
+    guard_kit_manifest = exercises_dir / "ex-guard-kit" / "Cargo.toml"
+    if snapshot_is_file(guard_kit_manifest):
+        gk_rel = snapshot_rel_posix(guard_kit_manifest, repo_root)
+        try:
+            gk_data = load_manifest(guard_kit_manifest)
+        except (TOMLDecodeError, OSError) as exc:
+            errors.append(f"{gk_rel}: unable to parse Cargo.toml for guard default-feature check: {exc}")
+        else:
+            gk_features = gk_data.get("features")
+            default_feats = gk_features.get("default") if isinstance(gk_features, dict) else None
+            default_set = {f for f in default_feats if isinstance(f, str)} if isinstance(default_feats, list) else set()
+            for req_feat in ("taint", "verifier-audit"):
+                if req_feat not in default_set:
+                    errors.append(
+                        f"{gk_rel}: starter-guard-defaults lint: `ex-guard-kit` `[features].default` "
+                        f"must include `{req_feat}` so exercise guards fail closed by default"
+                    )
+
     for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
             not snapshot_is_dir(crate_dir)
@@ -261,6 +271,17 @@ def _check_starter_guard_default_features(
                 f"{rel}: starter-guard-defaults lint: `ex-guard-kit` must be an unconditional "
                 "`[dev-dependencies]` entry, not a runtime `[dependencies]` entry"
             )
+
+        for dep_section in ("dependencies", "dev-dependencies"):
+            sec = data.get(dep_section)
+            gk_spec = sec.get("ex-guard-kit") if isinstance(sec, dict) else None
+            if isinstance(gk_spec, dict) and (
+                gk_spec.get("default-features") is False or gk_spec.get("default_features") is False
+            ):
+                errors.append(
+                    f"{rel}: starter-guard-defaults lint: `ex-guard-kit` in `[{dep_section}]` "
+                    "must not set `default-features = false`; keep fail-closed defaults enabled"
+                )
 
         features = data.get("features")
         if isinstance(features, dict):
@@ -331,6 +352,9 @@ def _check_non_exhaustive_enum_guards(
     errors: List[str],
 ) -> None:
     """Fail if any exercise crate leaves a production `#[non_exhaustive]` enum unguarded."""
+    enums_by_crate: Dict[str, List[Tuple[pathlib.Path, str]]] = {}
+    guard_reqs: List[dict[str, object]] = []
+    req_to_crate: Dict[str, str] = {}
     for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
             not snapshot_is_dir(crate_dir)
@@ -354,33 +378,54 @@ def _check_non_exhaustive_enum_guards(
 
         if not non_exhaustive_enums:
             continue
+        enums_by_crate[crate_dir.name] = non_exhaustive_enums
 
-        crate_sources: List[str] = []
         for sub_name in ("src", "tests"):
             sub_dir = crate_dir / sub_name
             if not snapshot_is_dir(sub_dir):
                 continue
-            for _rel_rs_path, rs_path in snapshot_iter_rs_entries(sub_dir, exercises_dir):
-                rel_parts = pathlib.PurePosixPath(_rel_rs_path).parts
+            for rel_rs_path, rs_path in snapshot_iter_rs_entries(sub_dir, repo_root):
+                rel_parts = pathlib.PurePosixPath(rel_rs_path).parts
                 if "target" in rel_parts or ".git" in rel_parts:
                     continue
                 try:
-                    crate_sources.append(snapshot_read_text(rs_path))
+                    raw_text = snapshot_read_text(rs_path)
                 except OSError:
                     continue
-        combined_text = "\n".join(crate_sources)
+                if "assert_non_exhaustive" in raw_text or "type_has_non_exhaustive" in raw_text:
+                    guard_reqs.append(
+                        {"id": rel_rs_path, "source": raw_text, "checks": ["api_guard_calls"]}
+                    )
+                    req_to_crate[rel_rs_path] = crate_dir.name
 
+    guarded_by_crate: Dict[str, Set[str]] = {}
+    if guard_reqs and get_active_snapshot(repo_root) is not None:
+        for req in guard_reqs:
+            cname = req_to_crate[str(req["id"])]
+            for finding in audit_ast_checks_via_audit(
+                str(req["source"]),
+                ("api_guard_calls",),
+                require_inline_mod=False,
+                skip_cfg_test=True,
+                repo_root=repo_root,
+            ):
+                if finding.get("kind") == "non_exhaustive":
+                    guarded_by_crate.setdefault(cname, set()).add(str(finding.get("item_name", "")))
+    elif guard_reqs:
+        for rid, item_res in run_ex_guard_audit_batch(guard_reqs, repo_root=repo_root).items():
+            cname = req_to_crate[rid]
+            for finding in (item_res or {}).get("findings") or ():
+                if finding.get("audit") == "api_guard_calls" and finding.get("kind") == "non_exhaustive":
+                    guarded_by_crate.setdefault(cname, set()).add(str(finding.get("item_name", "")))
+
+    for cname, non_exhaustive_enums in sorted(enums_by_crate.items()):
+        guarded = guarded_by_crate.get(cname, set())
         for rs_path, enum_name in non_exhaustive_enums:
-            if (crate_dir.name, enum_name) in _LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS:
-                continue
-            guard_re = re.compile(
-                rf"(?:assert_non_exhaustive|type_has_non_exhaustive)\s*\([^;]*\"{re.escape(enum_name)}\""
-            )
-            if not guard_re.search(combined_text):
+            if enum_name not in guarded:
                 rel = snapshot_rel_posix(rs_path, repo_root)
                 errors.append(
                     f"{rel}: non-exhaustive-guard lint: `#[non_exhaustive]` enum `{enum_name}` "
-                    f"in `{crate_dir.name}` is not guarded by `assert_non_exhaustive` or "
+                    f"in `{cname}` is not guarded by `assert_non_exhaustive` or "
                     "`type_has_non_exhaustive`"
                 )
 

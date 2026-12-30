@@ -81,7 +81,10 @@ fn check_verifier_sealing_audit(
     _parsed: &ParsedSource,
     _enforce_drop_scrubbing: bool,
 ) -> Result<(), String> {
-    Ok(())
+    Err(
+        "انتهاك إعدادات الحارس: يتطلّب `DrillSuite` تفعيل ميزة `verifier-audit` في `ex-guard-kit` لتدقيق ختم التحقق وحجب الأسرار (فشل مغلق بدل التخطي الصامت)."
+            .to_string(),
+    )
 }
 
 pub struct TempDirGuard {

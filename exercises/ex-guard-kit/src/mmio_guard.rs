@@ -13,7 +13,14 @@ use wait_ready::ReadOutcome;
 
 use crate::ParsedSource;
 use crate::contract::security_rules::eval_volatile_mmio_fn;
-use crate::symbol_shadow::{FnDefPolicy, check_fn_local_shadowing, check_symbol_shadowing};
+use crate::symbol_shadow::{
+    FnDefPolicy, UseImportPolicy, check_fn_local_shadowing, check_symbol_shadowing,
+};
+
+const SPIN_LOOP_STD_PATHS: &[&[&str]] = &[
+    &["core", "hint", "spin_loop"],
+    &["std", "hint", "spin_loop"],
+];
 
 /// يتحقق من أن `VolatileReg::read` و`VolatileReg::write` تنفّذان وصولًا متطايرًا حقيقيًا
 /// (`read_volatile`/`write_volatile`) داخل كتلة `unsafe { ... }` صريحة دون تظليل محلي
@@ -38,6 +45,7 @@ pub fn verify_volatile_wait_ready_guard(
         file_label,
         &["spin_loop"],
         FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(SPIN_LOOP_STD_PATHS),
         "استدعِ `core::hint::spin_loop()` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(file_label, "wait_ready")?;

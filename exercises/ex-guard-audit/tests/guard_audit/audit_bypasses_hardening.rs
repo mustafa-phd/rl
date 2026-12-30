@@ -360,11 +360,27 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
     let guard_calls = ParsedSource::parse(
         r#"
         const EXTRA: &[&str] = &["LoopEnum"];
+        fn check_fail_closed(parsed: &ParsedSource, bad: &ParsedSource) -> Result<(), String> {
+            if !parsed.type_has_non_exhaustive("PortError") {
+                return Err("missing non_exhaustive".to_string());
+            }
+            if bad.type_has_non_exhaustive("NegFailClosed") {
+                return Err("unexpected non_exhaustive".to_string());
+            }
+            Ok(())
+        }
         fn test_guards(ast: &ParsedSource, bad: &ParsedSource) {
+            // ast.assert_non_exhaustive("src/a.rs", &["CommentedOut"]).unwrap();
+            // assert!(ast.type_has_non_exhaustive("CommentedTypeHas"));
+            let tys = ["SliceVarA", "SliceVarB"];
+            ast.assert_non_exhaustive("src/a.rs", &tys).unwrap();
             ast.assert_non_exhaustive("src/a.rs", &["DirectEnum"]).unwrap();
             for name in EXTRA {
                 ast.assert_non_exhaustive("src/a.rs", &[name]).unwrap();
             }
+            assert!(ast.type_has_non_exhaustive("PositiveTypeHas"));
+            assert!(!bad.type_has_non_exhaustive("NegAssertTypeHas"));
+            assert_eq!(bad.type_has_non_exhaustive("NegEqTypeHas"), false);
             ast.assert_newtype_private("src/a.rs", "SafeWrap").unwrap();
             assert!(ast.struct_all_fields_private("Ledger", &["0"]));
             assert!(bad.assert_non_exhaustive("canary", &["CanaryOnly"]).is_err());
@@ -379,7 +395,16 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
         .collect();
     assert!(names.contains(&("non_exhaustive", "DirectEnum")));
     assert!(names.contains(&("non_exhaustive", "LoopEnum")));
+    assert!(names.contains(&("non_exhaustive", "SliceVarA")));
+    assert!(names.contains(&("non_exhaustive", "SliceVarB")));
+    assert!(names.contains(&("non_exhaustive", "PortError")));
+    assert!(names.contains(&("non_exhaustive", "PositiveTypeHas")));
     assert!(names.contains(&("newtype_private", "SafeWrap")));
     assert!(names.contains(&("newtype_private", "Ledger")));
     assert!(!names.contains(&("non_exhaustive", "CanaryOnly")));
+    assert!(!names.contains(&("non_exhaustive", "CommentedOut")));
+    assert!(!names.contains(&("non_exhaustive", "CommentedTypeHas")));
+    assert!(!names.contains(&("non_exhaustive", "NegFailClosed")));
+    assert!(!names.contains(&("non_exhaustive", "NegAssertTypeHas")));
+    assert!(!names.contains(&("non_exhaustive", "NegEqTypeHas")));
 }

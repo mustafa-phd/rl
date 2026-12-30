@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn test_constant_time_eq() {
-    let parsed = ex_guard_kit::ParsedSource::parse(include_str!("auth_access.rs"))
+    let raw = include_str!("auth_access.rs");
+    let parsed = ex_guard_kit::ParsedSource::parse(raw)
         .expect("auth_access.rs must parse cleanly as Rust 2024 source");
     parsed
         .assert_non_exhaustive("src/auth_access.rs", &["AuthError"])
@@ -13,9 +14,6 @@ fn test_constant_time_eq() {
     parsed
         .assert_newtype_private("src/auth_access.rs", "Secret")
         .expect("حارس خصوصية الحقل الداخلي في Secret");
-    let body = parsed
-        .unique_fn_body("src/auth_access.rs", "constant_time_eq")
-        .expect("constant_time_eq must have a unique production definition");
 
     assert!(constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1234"));
     assert!(!constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1235"));
@@ -24,28 +22,11 @@ fn test_constant_time_eq() {
     assert!(!constant_time_eq(b"short", b"longer"));
     assert!(constant_time_eq(b"", b""));
 
-    assert!(
-        !parsed.fn_params_have_short_circuit_with_helpers(&body, &[]),
-        "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.cmp()`, `.all()`, `.any()`, helper delegation, or local alias rebindings) on its parameters"
-    );
-    assert!(
-        !body.contains_call("constant_time_eq"),
-        "constant_time_eq must not self-recurse"
-    );
-    assert!(
-        body.has_loop(),
-        "constant_time_eq must iterate across all bytes in a loop"
-    );
-    assert!(
-        !body.has_loop_early_exit(),
-        "constant_time_eq must not use early exit (`return`, `break`, or `?`) inside the comparison loop"
-    );
-    assert!(
-        (body.has_bitwise_op_or_trait_fn("^") || body.has_bitwise_op_or_trait_fn("^="))
-            && (body.has_bitwise_op_or_trait_fn("|") || body.has_bitwise_op_or_trait_fn("|="))
-            && body.has_call_with_tainted_param_arg(&["black_box"]),
-        "constant_time_eq must accumulate differences with bitwise `^` and `|`/`|=` and pass the tainted accumulator through `black_box`"
-    );
+    ex_guard_kit::DrillContract::new("src/auth_access.rs")
+        .require_ct_eq_fn("constant_time_eq")
+        .forbid_call_in_fn("constant_time_eq", "constant_time_eq")
+        .verify_parsed(raw, &parsed)
+        .expect("حارس الثبات الزمني على constant_time_eq");
 }
 
 #[test]

@@ -469,14 +469,20 @@ fn eval_fn_body_rule(
             type_name,
             method_name,
         } => {
-            let body = parsed.unique_fn_body(label, fn_name)?;
             #[cfg(feature = "taint")]
-            let has_call = body.contains_reachable_associated_call(type_name, method_name);
+            {
+                let body = parsed.unique_fn_body(label, fn_name)?;
+                if !body.contains_reachable_associated_call(type_name, method_name) {
+                    return Err(format!(
+                        "انتهاك استدعاء الدالة المرتبطة في `{label}`: يجب الإبقاء على استدعاء `{type_name}::{method_name}(...)` أو `<{type_name} as ...>::{method_name}(...)` داخل `{fn_name}`."
+                    ));
+                }
+            }
             #[cfg(not(feature = "taint"))]
-            let has_call = body.contains_associated_call(type_name, method_name);
-            if !has_call {
+            {
+                let _ = (fn_name, type_name, method_name, parsed);
                 return Err(format!(
-                    "انتهاك استدعاء الدالة المرتبطة في `{label}`: يجب الإبقاء على استدعاء `{type_name}::{method_name}(...)` أو `<{type_name} as ...>::{method_name}(...)` داخل `{fn_name}`."
+                    "انتهاك إعدادات الحارس في `{label}`: يتطلّب فحص قابلية الوصول في `require_fn_associated_call` تفعيل ميزة `taint` في `ex-guard-kit` (فشل مغلق بدل التراجع غير الآمن)."
                 ));
             }
         }
@@ -489,31 +495,43 @@ fn eval_fn_body_rule(
             }
         }
         ContractRule::RequireFnCalls { fn_name, callees } => {
-            let body = parsed.unique_fn_body(label, fn_name)?;
-            for &callee in callees {
-                #[cfg(feature = "taint")]
-                let has_call = body.contains_reachable_call_in_source(parsed, callee);
-                #[cfg(not(feature = "taint"))]
-                let has_call = body.contains_call(callee);
-                if !has_call {
-                    return Err(format!(
-                        "انتهاك بنية الدالة `{fn_name}` في `{label}`: يجب استدعاء `{callee}` بشكل قابل للوصول داخل `{fn_name}`."
-                    ));
+            #[cfg(feature = "taint")]
+            {
+                let body = parsed.unique_fn_body(label, fn_name)?;
+                for &callee in callees {
+                    if !body.contains_reachable_call_in_source(parsed, callee) {
+                        return Err(format!(
+                            "انتهاك بنية الدالة `{fn_name}` في `{label}`: يجب استدعاء `{callee}` بشكل قابل للوصول داخل `{fn_name}`."
+                        ));
+                    }
                 }
+            }
+            #[cfg(not(feature = "taint"))]
+            {
+                let _ = (fn_name, callees, parsed);
+                return Err(format!(
+                    "انتهاك إعدادات الحارس في `{label}`: يتطلّب فحص قابلية الوصول في `require_fn_calls` تفعيل ميزة `taint` في `ex-guard-kit` (فشل مغلق بدل التراجع غير الآمن)."
+                ));
             }
         }
         ContractRule::RequireFnMacroCalls { fn_name, macros } => {
-            let body = parsed.unique_fn_body(label, fn_name)?;
-            for &mac in macros {
-                #[cfg(feature = "taint")]
-                let has_mac = body.contains_reachable_macro_call(mac);
-                #[cfg(not(feature = "taint"))]
-                let has_mac = body.contains_macro_call(mac);
-                if !has_mac {
-                    return Err(format!(
-                        "انتهاك تأكيدات `{fn_name}` في `{label}`: يجب الإبقاء على استدعاء الماكرو `{mac}!` داخل `{fn_name}`."
-                    ));
+            #[cfg(feature = "taint")]
+            {
+                let body = parsed.unique_fn_body(label, fn_name)?;
+                for &mac in macros {
+                    if !body.contains_reachable_macro_call(mac) {
+                        return Err(format!(
+                            "انتهاك تأكيدات `{fn_name}` في `{label}`: يجب الإبقاء على استدعاء الماكرو `{mac}!` داخل `{fn_name}`."
+                        ));
+                    }
                 }
+            }
+            #[cfg(not(feature = "taint"))]
+            {
+                let _ = (fn_name, macros, parsed);
+                return Err(format!(
+                    "انتهاك إعدادات الحارس في `{label}`: يتطلّب فحص قابلية الوصول في `require_fn_macro_calls` تفعيل ميزة `taint` في `ex-guard-kit` (فشل مغلق بدل التراجع غير الآمن)."
+                ));
             }
         }
         ContractRule::ForbidCallInFn { fn_name, callee } => {
