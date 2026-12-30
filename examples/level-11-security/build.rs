@@ -12,6 +12,7 @@ fn main() {
 
     let mut specs = asm_and_side_channel_specs();
     specs.extend(linux_and_supply_chain_specs());
+    specs.extend(expanded_security_specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
@@ -38,7 +39,10 @@ fn asm_and_side_channel_specs() -> Vec<SnippetSpec<'static>> {
                 "size_of::<Option<NonZeroU64>>()",
             ],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(size_of::<Option<&u64>>(), size_of::<Option<NonZeroU64>>(), size_of::<Option<bool>>())",
+            "(usize, usize, usize)",
+        ),
         SnippetSpec::new(
             "l112_ct_lookup",
             "02-memory-mitigations-and-side-channels.md",
@@ -181,6 +185,11 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
             ("fn child_span(", "pub(crate) fn child_span("),
         ])
         .with_module_and_run_from("let trace_id ="),
+    ]
+}
+
+fn expanded_security_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
         SnippetSpec::new(
             "l112_gate_value",
             "02-memory-mitigations-and-side-channels.md",
@@ -193,7 +202,7 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
             "04-advanced-linux-internals-io-uring-and-isolation.md",
             &["let mut cq = vec![10, 20, 30, 40];"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(taken, cq)", "(Vec<i32>, Vec<i32>)"),
         SnippetSpec::new(
             "l114_cgroup_v2",
             "04-advanced-linux-internals-io-uring-and-isolation.md",
@@ -212,7 +221,7 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
             "05-supply-chain-sbom-slsa-and-observability.md",
             &["let parent = \"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00\";"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(parent, child)", "(&'static str, String)"),
         SnippetSpec::new(
             "l115_parse_span_link",
             "05-supply-chain-sbom-slsa-and-observability.md",
@@ -223,18 +232,30 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
             "05-supply-chain-sbom-slsa-and-observability.md",
             &["fn encode_dsse_pae(payload_type: &str"],
         )
-        .with_run_fn(),
+        .with_replacements(&[
+            ("fn encode_dsse_pae(", "pub(crate) fn encode_dsse_pae("),
+            ("fn main()", "pub(crate) fn run()"),
+        ]),
         SnippetSpec::new(
             "l113_noise_pin",
             "03-secure-transport-and-hardware-keys.md",
             &["mod noise_pin"],
         )
-        .with_run_fn(),
+        .with_replacements(&[("mod noise_pin {", "pub(crate) mod noise_pin {")])
+        .with_module_and_run_from("let expected_peer_key ="),
         SnippetSpec::new(
             "l113_pinned_noise_session",
             "03-secure-transport-and-hardware-keys.md",
             &["const NOISE_XX_PATTERN", "struct PinnedNoiseSession"],
         )
-        .with_run_fn(),
+        .with_replacements(&[
+            (
+                "struct PinnedNoiseSession {",
+                "pub(crate) struct PinnedNoiseSession {",
+            ),
+            ("remote_static: [u8; 32],", "pub(crate) remote_static: [u8; 32],"),
+            ("fn encrypt(", "pub(crate) fn encrypt("),
+        ])
+        .with_module_and_run_from("let mut pinned ="),
     ]
 }

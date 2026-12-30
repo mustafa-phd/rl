@@ -12,6 +12,8 @@ fn main() {
 
     let mut specs = web_and_db_specs();
     specs.extend(auth_and_hardening_specs());
+    specs.extend(expanded_web_specs());
+    specs.extend(expanded_auth_and_hardening_specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
@@ -158,60 +160,172 @@ fn auth_and_hardening_specs() -> Vec<SnippetSpec<'static>> {
             &["pub struct MiniVault"],
         )
         .with_raw_only(),
+    ]
+}
+
+fn expanded_web_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
         SnippetSpec::new(
             "l51_keyset_page",
             "01-web-apis-axum-hyper-reqwest.md",
             &["fn keyset_page("],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(page1, page2)", "(Vec<(u64, u64)>, Vec<(u64, u64)>)"),
         SnippetSpec::new(
             "l51_route_path",
             "01-web-apis-axum-hyper-reqwest.md",
             &["fn route_path(method: &str, path: &str) -> (u16, String) {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(route_path(\"GET\", \"/health\"), route_path(\"GET\", \"/hello/Nadia\"), route_path(\"POST\", \"/health\"))",
+            "((u16, String), (u16, String), (u16, String))",
+        ),
         SnippetSpec::new(
             "l51_record_visit",
             "01-web-apis-axum-hyper-reqwest.md",
             &["fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(record_visit(&hits, \"Ali\"), hits.load(Ordering::Relaxed))",
+            "(String, u64)",
+        ),
         SnippetSpec::new(
             "l51_admit",
             "01-web-apis-axum-hyper-reqwest.md",
             &["fn admit(in_flight: usize, max: usize) -> u16 {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(admit(0, 1), admit(1, 1))", "(u16, u16)"),
         SnippetSpec::new(
             "l51_require_json_ct",
             "01-web-apis-axum-hyper-reqwest.md",
             &["fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(require_json_content_type(Some(\"Application/JSON; charset=utf-8\")).is_ok(), require_json_content_type(Some(\"text/plain\")).unwrap_err())",
+            "(bool, u16)",
+        ),
         SnippetSpec::new(
             "l51b_rewrite_path",
             "01b-grpc-tonic-and-tower-middleware.md",
             &["fn rewrite_path(prefix: &str, uri: &str) -> Option<String> {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(rewrite_path(\"/api/v1\", \"/hello?lang=rust\"), rewrite_path(\"/api/v1\", \"example.com:443\"))",
+            "(Option<String>, Option<String>)",
+        ),
         SnippetSpec::new(
             "l51b_grpc_status",
             "01b-grpc-tonic-and-tower-middleware.md",
             &["enum GrpcStatus {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(admit_rpc(&mut tokens, \"/pay\", 20) == GrpcStatus::DeadlineExceeded, admit_rpc(&mut tokens, \"/pay\", 80) == GrpcStatus::ResourceExhausted)",
+            "(bool, bool)",
+        ),
         SnippetSpec::new(
             "l51b_call_res",
             "01b-grpc-tonic-and-tower-middleware.md",
             &["enum CallRes {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("call_with_retry(&mut true, 2) == (CallRes::Ok, 2)", "bool"),
         SnippetSpec::new(
             "l51b_run_retries",
             "01b-grpc-tonic-and-tower-middleware.md",
             &["fn run_retries(max_retries: usize, fail_count: usize) -> usize {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(run_retries(2, 1), run_retries(2, 5))", "(usize, usize)"),
+        SnippetSpec::new(
+            "l51b_remaining_attempt_budget",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["fn remaining_attempt_budget_ms("],
+        )
+        .with_run_fn_return(
+            "(remaining_attempt_budget_ms(500, 120, 200), remaining_attempt_budget_ms(500, 450, 200), remaining_attempt_budget_ms(500, 500, 200))",
+            "(Option<u64>, Option<u64>, Option<u64>)",
+        ),
+        SnippetSpec::new(
+            "l51c_collect_missing",
+            "01c-graphql-in-rust-and-security.md",
+            &["fn collect_missing(keys: &[u64], cached: &HashSet<u64>) -> Vec<u64> {"],
+        )
+        .with_run_fn_return("collect_missing(&[1, 2, 1, 3, 2], &cached)", "Vec<u64>"),
+        SnippetSpec::new(
+            "l51c_dataloader_queries",
+            "01c-graphql-in-rust-and-security.md",
+            &["let without_dataloader = 1 + orders;", "let with_dataloader = 1 + 1;"],
+        )
+        .with_run_fn_return("(without_dataloader, with_dataloader)", "(usize, usize)"),
+    ]
+}
+
+fn expanded_auth_and_hardening_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l52_query_vulnerable",
+            "02-databases-sqlx-libsql-diesel.md",
+            &["fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {"],
+        )
+        .with_run_fn_return("leaked.len()", "usize"),
+        SnippetSpec::new(
+            "l52_query_parameterized",
+            "02-databases-sqlx-libsql-diesel.md",
+            &["fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {"],
+        )
+        .with_run_fn_return("(safe.len(), query_parameterized(&table, \"alice\").len())", "(usize, usize)"),
+        SnippetSpec::new(
+            "l53_encode_claims",
+            "03-auth-oauth2-oidc-jwt-paseto.md",
+            &["fn encode_claims(fields: &[&str]) -> String {"],
+        )
+        .with_run_fn_return("encoded", "String"),
+        SnippetSpec::new(
+            "l53_is_valid_verifier",
+            "03-auth-oauth2-oidc-jwt-paseto.md",
+            &["fn is_valid_verifier(verifier: &str) -> bool {"],
+        )
+        .with_run_fn_return(
+            "(is_valid_verifier(valid_verifier), is_valid_verifier(\"short\"))",
+            "(bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l53_check_scope",
+            "03-auth-oauth2-oidc-jwt-paseto.md",
+            &["fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {"],
+        )
+        .with_run_fn_return(
+            "(check_scope(&[], \"orders:write\"), check_scope(&[\"orders:read\"], \"orders:write\"), check_scope(&[\"orders:write\"], \"orders:write\"))",
+            "(Result<(), u16>, Result<(), u16>, Result<(), u16>)",
+        ),
+        SnippetSpec::new(
+            "l54_validate_upload",
+            "04-templates-uploads-and-sessions.md",
+            &["fn validate_upload(", "enum UploadError {"],
+        )
+        .with_run_fn_return(
+            "(validate_upload(\"image/png\", png, \"9f8e7d6c\").is_ok(), validate_upload(\"image/png\", b\"<svg>\", \"11aa\").is_err())",
+            "(bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l54_session_rotation",
+            "04-templates-uploads-and-sessions.md",
+            &["let mut sessions = HashMap::from([(\"sid_old\", \"guest\")]);"],
+        )
+        .with_run_fn_return(
+            "(sessions.get(\"sid_old\").copied(), sessions.get(\"sid_new\").copied())",
+            "(Option<&'static str>, Option<&'static str>)",
+        ),
+        SnippetSpec::new(
+            "l5_adv_can_admit",
+            "advanced-hardening.md",
+            &["fn can_admit(active_count: usize, max_entries: usize) -> bool {"],
+        )
+        .with_run_fn_return("(admit, overlap)", "(bool, bool)"),
+        SnippetSpec::new(
+            "l5_adv_pae",
+            "advanced-hardening.md",
+            &["fn pae(parts: &[&[u8]]) -> Vec<u8> {"],
+        )
+        .with_run_fn_return("pae(&[b\"ab\", b\"c\"]) != pae(&[b\"a\", b\"bc\"])", "bool"),
         SnippetSpec::new(
             "l5_adv_stack_label",
             "advanced-hardening.md",

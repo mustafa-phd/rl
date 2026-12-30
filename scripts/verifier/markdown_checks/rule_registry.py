@@ -511,6 +511,7 @@ MARKDOWN_HELPER_MODULES: Dict[str, str] = {
     "level06_appendix_guards": "level06_snippet_security",
     "level10_extra_guardrails": "level10_parity_guardrails",
     "rust_line_delims": "rust_block_length",
+    "snippet_assertion_gate": "snippet_harness_coverage",
     "walkthrough_intro_and_single_word": "walkthrough_identifiers",
 }
 

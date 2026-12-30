@@ -93,7 +93,7 @@ fn l35_extracted_filter_log_counts_and_writes_matching_lines() {
 
 #[test]
 fn l35_ext_bounded_io_primitives_enforces_line_and_byte_caps() {
-    l35_ext_bounded_io_primitives::bounded_io_primitives_demo();
+    assert_eq!(l35_ext_bounded_io_primitives::bounded_io_primitives_demo(), 2);
 }
 
 #[test]
@@ -278,21 +278,45 @@ fn pj08_extracted_canary_decision_rolls_back_on_error_or_latency_breach() {
 
 #[test]
 fn l3_companion_crate_parity_and_expanded_snippets() {
-    l31_core_auth_mod::run();
-    l31_release_gate_mod::run();
-    l32_safe_div::run();
-    l32_bind_port_error::run();
-    l32b_catch_unwind::run();
-    l33_apply_discount::run();
-    l33_unprivileged_port::run();
-    l34_double_macro::run();
-    l34_twice_sum_macro::run();
-    l34b_clean_ident::run();
-    l36_cargo_compat::run();
-    pj04_amplified_pool::run();
-    pj05_consumed_budget::run();
-    pj06_shed_priority::run();
-    pj08_serial_availability::run();
+    assert_eq!(l31_core_auth_mod::run(), "tok:admin");
+    assert!(l31_release_gate_mod::run());
+    assert_eq!(l32_safe_div::run(), (Ok(10), Err("قسمة على صفر")));
+    assert_eq!(l32_bind_port_error::run(), (true, true));
+    assert_eq!(l32b_catch_unwind::run(), Some(30));
+    assert_eq!(l32b_extract_panic_msg::run(), "فشل معالجة مدخل شاذ");
+    assert_eq!(l32b_collect_chain::run(), vec![String::from("انقطع")]);
+    assert_eq!(l33_apply_discount::run(), (850, 0));
+    assert_eq!(l33_unprivileged_port::run(), (true, false));
+    assert_eq!(l33_clock_is_expired::run(), (true, true));
+    assert_eq!(l34_double_macro::run(), 42);
+    assert_eq!(l34_twice_sum_macro::run(), (3, 2));
+    assert_eq!(l34_str_map_macro::run(), (80, 443));
+    assert_eq!(l34_policy_macro::run(), (true, true, false));
+    assert_eq!(l34b_clean_ident::run(), ("type", "Policy"));
+    assert_eq!(l34b_strip_raw_ident::run(), ("type", "Policy"));
+
+    let mut zero_out = Vec::new();
+    let zero_n = l35_filter_zero_alloc::filter_zero_alloc(
+        BufReader::new(&b"INFO a\nERR b\nERR c\n"[..]),
+        &mut zero_out,
+        "ERR",
+    )
+    .unwrap();
+    assert_eq!(zero_n, 2);
+    assert_eq!(zero_out, b"ERR b\nERR c\n");
+    assert_eq!(l35_write_audit::run(), (b"AUDIT: login_ok\n".to_vec(), true));
+    assert_eq!(l35_write_msg::run(), "rust-io");
+    assert_eq!(l35_count_non_empty::run(), 3);
+
+    assert_eq!(l36_cargo_compat::run(), (true, false));
+    assert_eq!(l36_request_id_copy_clone::run(), 8);
+    assert_eq!(l36_port_list_display::run(), "8080,8443");
+
+    assert_eq!(pj03_get_disjoint_mut::run(), ([15, 20, 35], true));
+    assert_eq!(pj04_amplified_pool::run(), (false, true));
+    assert!((pj05_consumed_budget::run() - 2.0).abs() < 1e-9);
+    assert_eq!(pj06_shed_priority::run(), (true, false, false));
+    assert_eq!(pj08_serial_availability::run(), (true, true));
 
     // Parity between lesson snippets and `level_03_core_lib` companion crate APIs.
     for (part, total) in [(1, 0), (25, 100), (u64::MAX, u64::MAX)] {

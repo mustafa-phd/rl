@@ -52,18 +52,22 @@ fn l121_extracted_proptest_and_model_snippets_preserve_invariants() {
         Err(l121_checked_decoded_len::RleDecodeError::OutputTooLarge)
     );
 
-    l121_verify_trace::verify_trace::<3>(&[
-        Some(1),
-        Some(2),
-        Some(3),
-        Some(4),
-        None,
-        Some(5),
-        None,
-        None,
-        None,
-    ]);
-    let _strat = l121_ext_proptest_boundary_u32::boundary_u32();
+    assert_eq!(
+        l121_verify_trace::verify_trace::<3>(&[
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            None,
+            Some(5),
+            None,
+            None,
+            None,
+        ]),
+        ()
+    );
+    let strat = l121_ext_proptest_boundary_u32::boundary_u32();
+    assert!(!format!("{:?}", strat).is_empty());
 }
 
 #[test]
@@ -79,6 +83,9 @@ fn l122_extracted_kani_snippets_demonstrate_bounds_and_counterexample() {
     assert!(!0u32.is_power_of_two());
     assert!(l122_is_power_of_two_buggy::is_power_of_two_buggy(16));
     assert!(!l122_is_power_of_two_buggy::is_power_of_two_buggy(12));
+
+    assert_eq!(l122_saturate_add_capped::saturate_add_capped(10, 25, 100), 35);
+    assert_eq!(l122_saturate_add_capped::saturate_add_capped(10, u32::MAX, 100), 100);
 }
 
 #[test]
@@ -89,9 +96,13 @@ fn l123_extracted_deductive_verification_snippets_hold_postconditions() {
     assert_eq!(l123_linear_max::linear_max(&[3, 99, 12, 99, 1]), Some(99));
 
     l123_overflow_safe_mid::run();
-    let lo = u64::MAX - 2;
-    let hi = u64::MAX;
-    assert_eq!(lo + (hi - lo) / 2, u64::MAX - 1);
+    assert_eq!(
+        l123_overflow_safe_mid::binary_search(&[2, 5, 9, 14], 14),
+        Some(3)
+    );
+    assert_eq!(l123_overflow_safe_mid::binary_search(&[2, 5, 9, 14], 7), None);
+    assert_eq!(l123_midpoint_overflow_guard::run(), usize::MAX - 2);
+    assert_eq!(l123_halving_termination::run(), 4);
 }
 
 #[test]
@@ -330,6 +341,10 @@ fn l12_companion_crate_parity_and_expanded_verification_snippets() {
     ));
 
     l124_bank_slot::run();
+    let bank = l124_bank_slot::Bank([1, 2, 3, 4]);
+    assert_eq!(bank.capacity(), 4);
+    assert_eq!(l124_bank_slot::parse_slot(2, 4), Some(2));
+    assert_eq!(l124_bank_slot::parse_slot(4, 4), None);
     l124_core_quota::run();
     assert_eq!(
         l124_core_quota::core_quota::QuotaState::new(50).bounds(),

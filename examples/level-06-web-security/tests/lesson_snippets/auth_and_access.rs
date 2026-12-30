@@ -583,5 +583,5 @@ async fn l62b_delete_deployment_rebac_and_export_policy_invariants() {
         can_view_object(&group_cycle, "user:a", "doc:x", 2, 1),
         Err(RebacError::NodeBudgetExceeded)
     );
-    l62b_authorize_export::run();
+    assert_eq!(l62b_authorize_export::run(), (true, true, true));
 }

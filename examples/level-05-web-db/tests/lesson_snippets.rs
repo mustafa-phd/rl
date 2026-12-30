@@ -55,7 +55,10 @@ fn l51b_extracted_prefix_service_rejects_non_origin_form_without_incrementing_ca
 
 #[tokio::test]
 async fn l51b_ext_tower_router_constructs_bounded_service() {
-    let _svc = l51b_ext_tower_router::build_server_wide_app();
+    use tower::ServiceExt as _;
+
+    let mut svc = l51b_ext_tower_router::build_server_wide_app();
+    assert!(svc.ready().await.is_ok());
 }
 
 #[test]
@@ -283,15 +286,51 @@ fn l51b_and_l53b_encapsulation_invariants_fail_closed() {
 
 #[test]
 fn l5_companion_crate_parity_and_expanded_snippets() {
-    l51_keyset_page::run();
-    l51_route_path::run();
-    l51_record_visit::run();
-    l51_admit::run();
-    l51_require_json_ct::run();
-    l51b_rewrite_path::run();
-    l51b_grpc_status::run();
-    l51b_call_res::run();
-    l51b_run_retries::run();
+    assert_eq!(
+        l51_keyset_page::run(),
+        (vec![(50, 5), (40, 4)], vec![(30, 3), (20, 2)])
+    );
+    assert_eq!(
+        l51_route_path::run(),
+        (
+            (200, String::from("ok")),
+            (200, String::from("Hello, Nadia!")),
+            (404, String::from("not found")),
+        )
+    );
+    assert_eq!(
+        l51_record_visit::run(),
+        (String::from("Hello, Ali! (visit #3)"), 3)
+    );
+    assert_eq!(l51_admit::run(), (200, 503));
+    assert_eq!(l51_require_json_ct::run(), (true, 415));
+    assert_eq!(
+        l51b_rewrite_path::run(),
+        (Some(String::from("/api/v1/hello?lang=rust")), None)
+    );
+    assert_eq!(l51b_grpc_status::run(), (true, true));
+    assert!(l51b_call_res::run());
+    assert_eq!(l51b_run_retries::run(), (2, 3));
+    assert_eq!(
+        l51b_remaining_attempt_budget::run(),
+        (Some(200), Some(50), None)
+    );
+
+    assert_eq!(l51c_collect_missing::run(), vec![1, 3]);
+    assert_eq!(l51c_dataloader_queries::run(), (11, 2));
+
+    assert_eq!(l52_query_vulnerable::run(), 3);
+    assert_eq!(l52_query_parameterized::run(), (0, 1));
+
+    assert_eq!(l53_encode_claims::run(), "20:sara@example.com|ops6:member");
+    assert_eq!(l53_is_valid_verifier::run(), (true, false));
+    assert_eq!(l53_check_scope::run(), (Err(401), Err(403), Ok(())));
+
+    assert_eq!(l54_validate_upload::run(), (true, true));
+    assert_eq!(l54_session_rotation::run(), (None, Some("ali")));
+
+    assert_eq!(l5_adv_can_admit::run(), (true, true));
+    assert!(l5_adv_pae::run());
 
     // Parity with `level_05_web_db` companion crate APIs.
     let key = SecretKeyBytes::new([0xAB; 32]);

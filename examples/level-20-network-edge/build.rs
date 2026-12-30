@@ -12,6 +12,7 @@ fn main() {
 
     let mut specs = core_specs();
     specs.extend(extended_specs());
+    specs.extend(protocol_and_edge_specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
@@ -212,7 +213,7 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "03-transport-tcp-udp-and-quic.md",
             &["let rwnd_bytes = 32_768u32;"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("send_budget", "u32"),
         SnippetSpec::new(
             "l203_is_in_time_wait",
             "03-transport-tcp-udp-and-quic.md",
@@ -223,6 +224,89 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             ("fn verify_syn_cookie(", "pub(crate) fn verify_syn_cookie("),
         ])
         .with_module_and_run_from("let still_waiting ="),
+    ]
+}
+
+fn protocol_and_edge_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l204_ready_h3_streams",
+            "04-http-proxies-and-load-balancing.md",
+            &["fn ready_h3_streams(stream_states: &[(u64, bool, bool)]) -> usize {"],
+        )
+        .with_run_fn_return("ready_h3_streams(&streams)", "usize"),
+        SnippetSpec::new(
+            "l204_can_strip_header",
+            "04-http-proxies-and-load-balancing.md",
+            &["fn can_strip_header(header_name: &str) -> bool {"],
+        )
+        .with_run_fn_return("(attacker_attempt, standard_hop_header)", "(bool, bool)"),
+        SnippetSpec::new(
+            "l204_accepts_new_traffic",
+            "04-http-proxies-and-load-balancing.md",
+            &["fn accepts_new_traffic(healthy: bool, draining: bool, err_streak: u32) -> bool {"],
+        )
+        .with_run_fn_return("(ready, maint, bad)", "(bool, bool, bool)"),
+        SnippetSpec::new(
+            "l205_handshake_round_trips",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn handshake_round_trips(tls_version: u16) -> Option<u8> {"],
+        )
+        .with_run_fn_return(
+            "(handshake_round_trips(0x0304), handshake_round_trips(0x0303), handshake_round_trips(0x0301))",
+            "(Option<u8>, Option<u8>, Option<u8>)",
+        ),
+        SnippetSpec::new(
+            "l205_select_openvpn_transport",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn select_openvpn_transport(udp_reachable: bool, allow_tcp_fallback: bool)"],
+        )
+        .with_run_fn_return(
+            "(select_openvpn_transport(true, true), select_openvpn_transport(false, true), select_openvpn_transport(false, false))",
+            "(&'static str, &'static str, &'static str)",
+        ),
+        SnippetSpec::new(
+            "l207_xml_depth_within",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["fn xml_depth_within(tags: &[i32], max_depth: i32) -> bool {"],
+        )
+        .with_run_fn_return(
+            "(xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within(&[1, 1, 1], 2))",
+            "(bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l207_mqtt_packets_per_publish",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["fn mqtt_packets_per_publish(qos: u8) -> u8 {"],
+        )
+        .with_run_fn_return("(qos0_packets, qos1_packets, qos2_packets)", "(u8, u8, u8)"),
+        SnippetSpec::new(
+            "l207_remaining_deadline",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["fn remaining_deadline(deadline_ms: u64, now_ms: u64) -> Option<u64> {"],
+        )
+        .with_run_fn_return("(ok, late)", "(Option<u64>, Option<u64>)"),
+        SnippetSpec::new(
+            "l208_backpressure_triggered",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["let backpressure_triggered = queued >= capacity;"],
+        )
+        .with_run_fn_return("backpressure_triggered", "bool"),
+        SnippetSpec::new(
+            "l208_replay_or_run",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["fn replay_or_run<'a>(history: &[(&'a str, &'a str)], step: &str) -> &'a str {"],
+        )
+        .with_run_fn_return("(first_step, third_step)", "(&'static str, &'static str)"),
+        SnippetSpec::new(
+            "l208_count_steps_to_rollback",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["fn count_steps_to_rollback(outcomes: &[(&str, bool)]) -> usize {"],
+        )
+        .with_run_fn_return(
+            "(count_steps_to_rollback(&partial_fail), count_steps_to_rollback(&all_ok))",
+            "(usize, usize)",
+        ),
         SnippetSpec::new(
             "l208_retry_delay_ms",
             "08-cloud-edge-queues-workflows-and-s3.md",

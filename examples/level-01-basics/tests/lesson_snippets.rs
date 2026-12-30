@@ -125,16 +125,65 @@ fn l18_extracted_pick_longer_lived_coerces_static_str_covariantly() {
 
 #[test]
 fn l1_companion_crate_parity_and_expanded_snippets() {
-    l11_wrapping_add::run();
-    l11_narrowed_cast::run();
+    assert_eq!(l11_wrapping_add::run(), (0, 255));
+    assert_eq!(l11_narrowed_cast::run(), (44, 65_535, 0));
+    assert_eq!(l11_mut_reassign::run(), 2);
+    assert_eq!(l11_shadow_scope::run(), 6);
+    assert_eq!(l11_explicit_types::run(), (300, -1));
+
     l12_clamp_port::run();
-    l13_temp_buf_scope::run();
+    assert_eq!(l12_clamp_port::clamp_port(80), 1024);
+    assert_eq!(l12_clamp_port::clamp_port(8080), 8080);
+    l12_add_offset::run();
+    assert_eq!(l12_add_offset::add_offset(8000, 80), 8080);
+    assert_eq!(l12_while_for_loops::run(), (0, 6));
+
+    assert_eq!(l13_temp_buf_scope::run(), "first");
+    assert_eq!(
+        l13_vec_services_remove::run(),
+        (3, 2, String::from("search-v1"))
+    );
+
     l14_first_word::run();
-    l14_fat_pointer_size::run();
+    assert_eq!(l14_first_word::first_word("Rust Systems"), "Rust");
+    assert_eq!(l14_first_word::first_word("solo"), "solo");
+    let (thin, str_slice, owned_str) = l14_fat_pointer_size::run();
+    assert_eq!(str_slice, 2 * thin);
+    assert_eq!(owned_str, 3 * thin);
+    assert_eq!(l14_push_byte::run(), vec![1, 2, 3, 4]);
+
     l15_packet_header::run();
+    assert_eq!(l15_packet_header::packet_header(&[1, 2, 3, 4], 2), &[1, 2]);
+    assert_eq!(
+        l15_packet_header::packet_header(&[1, 2, 3, 4], 99),
+        &[1, 2, 3, 4]
+    );
+    l15_longest_lifetime::run();
+    assert_eq!(l15_longest_lifetime::longest("systems", "rust"), "systems");
+    l15_first_only_two_lifetimes::run();
+    assert_eq!(
+        l15_first_only_two_lifetimes::first_only("systems", "temp"),
+        "systems"
+    );
+
     l16_split_at_ceil::run();
+    assert_eq!(l16_split_at_ceil::split_at_ceil_boundary("سلام", 1), ("س", "لام"));
+    assert_eq!(l16_split_at_ceil::split_at_ceil_boundary("ع🦀!", 3), ("ع🦀", "!"));
+    l16_config_path::run();
+    assert_eq!(
+        l16_config_path::config_path(std::path::Path::new("/etc/app"), "settings.toml"),
+        std::path::PathBuf::from("/etc/app/config/settings.toml")
+    );
+
     l17_check_port::run();
-    l18_call_on_local::run();
+    assert!(l17_check_port::check_port(8080));
+    assert!(!l17_check_port::check_port(80));
+    l17_normalize_score::run();
+    assert_eq!(l17_normalize_score::normalize_score(85, 20), 100);
+    assert_eq!(l17_normalize_score::normalize_score(40, 10), 50);
+
+    assert_eq!(l18_call_on_local::run(), 10);
+    assert_eq!(l18_reborrow_append_tag::run(), "release-rc-v1-ok");
 
     // Parity between lesson snippets and `level_01_basics` companion crate APIs.
     let mut lesson_cur = "GET /health HTTP/1.1";

@@ -92,6 +92,15 @@ fn verification_specs() -> Vec<SnippetSpec<'static>> {
         )])
         .with_module_and_run_from("println!(\"buggy(0)="),
         SnippetSpec::new(
+            "l122_saturate_add_capped",
+            "02-bounded-model-checking-kani.md",
+            &["fn saturate_add_capped("],
+        )
+        .with_replacements(&[(
+            "fn saturate_add_capped(",
+            "pub(crate) fn saturate_add_capped(",
+        )]),
+        SnippetSpec::new(
             "l123_linear_max",
             "03-deductive-verification-verus-creusot-prusti.md",
             &["fn linear_max("],
@@ -101,10 +110,24 @@ fn verification_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l123_overflow_safe_mid",
             "03-deductive-verification-verus-creusot-prusti.md",
-            &["let mid = lo + (hi - lo) / 2;"],
+            &["fn binary_search("],
         )
-        .with_first_match()
-        .with_run_fn(),
+        .with_replacements(&[
+            ("fn binary_search(", "pub(crate) fn binary_search("),
+            ("fn main()", "pub(crate) fn run()"),
+        ]),
+        SnippetSpec::new(
+            "l123_midpoint_overflow_guard",
+            "03-deductive-verification-verus-creusot-prusti.md",
+            &["let lo = usize::MAX - 4;", "let mid = lo + (hi - lo) / 2;"],
+        )
+        .with_run_fn_return("mid", "usize"),
+        SnippetSpec::new(
+            "l123_halving_termination",
+            "03-deductive-verification-verus-creusot-prusti.md",
+            &["let mut hi = 10usize;", "let mut steps = 0;"],
+        )
+        .with_run_fn_return("steps", "usize"),
     ]
 }
 
@@ -246,6 +269,11 @@ fn capstone_specs() -> Vec<SnippetSpec<'static>> {
             "04-proof-oriented-invariant-design.md",
             &["struct Bank<const N: usize>", "fn parse_slot("],
         )
+        .with_replacements(&[
+            ("struct Bank<const N: usize>([u32; N]);", "pub(crate) struct Bank<const N: usize>(pub(crate) [u32; N]);"),
+            ("fn capacity(", "pub(crate) fn capacity("),
+            ("fn parse_slot(", "pub(crate) fn parse_slot("),
+        ])
         .with_module_and_run_from("let small = Bank([1, 2, 3, 4]);"),
         SnippetSpec::new(
             "l124_core_quota",

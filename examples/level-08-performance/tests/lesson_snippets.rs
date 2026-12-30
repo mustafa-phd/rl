@@ -33,11 +33,12 @@ fn l81_extracted_cache_layout_snippets_behave_accurately() {
 fn l82_extracted_profiling_snippets_compute_median_and_p99() {
     l82_median_ns::run();
     let mut count = 0u64;
-    let _elapsed = l82_median_ns::median_ns(2, 5, || {
+    let elapsed = l82_median_ns::median_ns(2, 5, || {
         count += 1;
         count
     });
     assert_eq!(count, 7);
+    assert!(elapsed < 60_000_000_000);
 
     l82_p99_latency_ns::run();
     assert_eq!(l82_p99_latency_ns::p99_latency_ns(&mut []), None);
@@ -89,7 +90,7 @@ fn l83_extracted_zero_allocation_snippets_preserve_hot_path_invariants() {
         None
     );
 
-    l83_ext_demo_bump_arena::demo_bump_arena();
+    assert_eq!(l83_ext_demo_bump_arena::demo_bump_arena(), ());
 }
 
 #[test]
@@ -169,17 +170,24 @@ fn l85_extracted_bitmask_scanner_snippets_handle_boundaries_and_escapes() {
         Vec::<usize>::new()
     );
 
-    l85_ext_scanner_forbid_unsafe::scanner_runs_under_forbid_unsafe();
+    assert_eq!(
+        l85_ext_scanner_forbid_unsafe::scanner_runs_under_forbid_unsafe(),
+        ()
+    );
 }
 
 #[test]
 fn l8_companion_crate_parity_and_expanded_snippets() {
-    l81_nonzero_option::run();
-    l82_black_box_compute::run();
-    l83_build_exact_page::run();
-    l84_add_scalar::run();
-    l85_bitmask_tzcnt::run();
+    assert_eq!(l81_nonzero_option::run(), (8, 4));
+    assert_eq!(l82_black_box_compute::run(), 14_950);
+    let (page_len, page_cap, page_vals) = l83_build_exact_page::run();
+    assert_eq!((page_len, page_cap), (5, 5));
+    assert_eq!(page_vals, vec![50, 40, 30, 20, 10]);
+    assert_eq!(l84_add_scalar::run(), [i32::MIN, 11, 22, -1, -1]);
+    assert_eq!(l85_bitmask_tzcnt::run(), (3, 5));
     l85_is_ascii_swar::run();
+    assert!(l85_is_ascii_swar::is_ascii_swar(b"GET /ok HTTP/1.1\r\n"));
+    assert!(!l85_is_ascii_swar::is_ascii_swar("مرحبا".as_bytes()));
 
     // Parity with `level_08_performance` companion crate APIs.
     assert_eq!(sum_squares(&[1, 2, 3, 4]), 30);

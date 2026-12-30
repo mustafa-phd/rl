@@ -46,7 +46,7 @@ fn l101_extracted_bump_alloc_enforces_alignment_and_capacity_bounds() {
 
 #[test]
 fn l101_ext_verify_frame_demo_verifies_secure_frame_typestate() {
-    l101_ext_verify_frame_demo::verify_frame_demo();
+    assert_eq!(l101_ext_verify_frame_demo::verify_frame_demo(), 2);
 }
 
 #[test]
@@ -139,11 +139,80 @@ fn l104_ext_inspect_l2_l4_drops_truncated_and_triple_vlan_and_passes_arp() {
 
 #[test]
 fn l101_l102_expanded_nostd_and_hal_snippets_execute_cleanly() {
-    l101_fixed_bytes::run();
-    l101_fixed_vec::run();
-    l101_bump_slab::run();
-    l102_uart_volatile_ctrl::main();
-    l102b_activate_alarm::main();
+    assert_eq!(l101_fixed_bytes::run(), (true, 1));
+    assert_eq!(l101_fixed_vec::run(), (true, 2));
+    assert_eq!(l101_bump_slab::run(), ([true, true, true, false], 16));
+    let sample = l101_sensor_sample::SensorSample {
+        id: 3,
+        milli_c: 2450,
+    };
+    assert_eq!(sample.to_string(), "sensor#3:2450mC");
+    let layout = Layout::from_size_align(8, 8).unwrap();
+    assert_eq!(
+        l101_next_aligned_slot::next_aligned_slot(0x1000, 1, layout, 32),
+        Some((8, 16))
+    );
+    assert_eq!(
+        l101_next_aligned_slot::next_aligned_slot(0x1000, 28, layout, 32),
+        None
+    );
+
+    assert_eq!(l102_uart_volatile_ctrl::main(), 0b0011);
+    assert_eq!(l102_tx_ready_mask::run(), 0b11);
+    let mut reg = l102_hw_reg::HwReg::new(10u32);
+    assert_eq!(reg.load(), 10);
+    reg.store(42);
+    assert_eq!(reg.load(), 42);
+    assert_eq!(l102_volatile_byte::run(), b'A');
+    let mut cell = l102_hw_cell::HwCell::<u32, level_10_nostd::mmio::ReadWrite>(
+        core::cell::UnsafeCell::new(7),
+        core::marker::PhantomData,
+    );
+    assert_eq!(cell.load(), 7);
+    cell.store(99);
+    assert_eq!(cell.load(), 99);
+
+    assert!(l102b_activate_alarm::main());
+    let gauge = l102b_gauge_error::PressureGauge { spi: 1u8, valve: 2u8 };
+    assert_eq!((gauge.spi, gauge.valve), (1, 2));
+    assert_eq!(
+        l102b_gauge_error::GaugeError::<u8, u16>::Spi(7),
+        l102b_gauge_error::GaugeError::Spi(7)
+    );
+    assert_eq!(
+        l102b_mock_delay::delay_ms_10_000_accumulates_full_ten_seconds(),
+        10_000_000_000
+    );
+    assert!(!l102b_led_low::run());
+
+    assert_eq!(l103_syscall_allowlist::main(), (true, false));
+    assert_eq!(
+        l103_safe_relative_join::run(),
+        (Some(String::from("/srv/pub/a.txt")), None)
+    );
+    assert!(l103_sandbox_worker::run());
+    assert!(matches!(
+        l103_aarch64_policy::check_aarch64_policy(l103_aarch64_policy::CpuArch::AArch64, 63),
+        l103_aarch64_policy::FilterAction::Allow
+    ));
+    assert!(matches!(
+        l103_aarch64_policy::check_aarch64_policy(l103_aarch64_policy::CpuArch::AArch64, 435),
+        l103_aarch64_policy::FilterAction::Errno(38)
+    ));
+    assert!(matches!(
+        l103_aarch64_policy::check_aarch64_policy(l103_aarch64_policy::CpuArch::Arm32Compat, 63),
+        l103_aarch64_policy::FilterAction::KillProcess
+    ));
+
+    l104_read_be_u16::main();
+    assert_eq!(l104_read_be_u16::read_be_u16(&[0x08, 0x00], 0), Some(0x0800));
+    assert_eq!(l104_read_be_u16::read_be_u16(&[0x08], 0), None);
+    assert_eq!(l104_ring_drop_counter::run(), (vec![100, 101], 2));
+    assert_eq!(
+        l104_parse_ipv6::parse_ipv6(&[1, 2, 3, 4], 6),
+        Some((&[1, 2, 3, 4][..], 6, false))
+    );
+    assert_eq!(l104_parse_ipv6::parse_ipv6(&[1, 2, 3, 4], 50), None);
 
     struct FakePin(bool);
     impl l102b_output_pin_error::OutputPin for FakePin {

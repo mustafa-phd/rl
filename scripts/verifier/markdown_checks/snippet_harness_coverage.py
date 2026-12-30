@@ -17,6 +17,8 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
+from .snippet_assertion_gate import verify_snippet_assertions
+
 # Canonical mapping from curriculum track prefix to its behavioral snippet harness crate.
 CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
     "level-01": "examples/level-01-basics",
@@ -38,26 +40,39 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
 # Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
 # build-time SnippetSpec declarations per curriculum track (anti-regression floor).
 MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.22,
-    "level-02": 0.20,
-    "level-03": 0.24,
-    "level-04": 0.24,
-    "level-05": 0.25,
+    "level-01": 0.40,
+    "level-02": 0.40,
+    "level-03": 0.40,
+    "level-04": 0.40,
+    "level-05": 0.40,
     "level-06": 0.46,
-    "level-07": 0.18,
+    "level-07": 0.40,
     "level-08": 0.40,
     "level-09": 0.70,
-    "level-10": 0.18,
+    "level-10": 0.40,
     "level-11": 0.45,
-    "level-12": 0.33,
-    "level-20": 0.28,
+    "level-12": 0.40,
+    "level-20": 0.40,
     "principal-judgment": 0.40,
 }
 
-# Opt-in minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
-# lesson file within a track (prevents single-lesson drift masked by high track averages).
+# Mandatory minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
+# lesson file across all 14 curriculum tracks (prevents single-lesson blind spots).
 MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-01": 0.25,
+    "level-02": 0.25,
+    "level-03": 0.25,
+    "level-04": 0.25,
+    "level-05": 0.25,
+    "level-06": 0.25,
+    "level-07": 0.25,
+    "level-08": 0.25,
     "level-09": 0.40,
+    "level-10": 0.25,
+    "level-11": 0.25,
+    "level-12": 0.25,
+    "level-20": 0.25,
+    "principal-judgment": 0.25,
 }
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
@@ -223,7 +238,15 @@ def _extract_rust_blocks(md_text: str) -> List[Tuple[str, bool]]:
                 first_non_empty = None
         elif stripped == "```":
             in_rust = False
-            is_runnable = first_non_empty is None or not first_non_empty.startswith("// ❌")
+            is_proc_macro_external = (
+                first_non_empty is not None
+                and first_non_empty.startswith("// [خارجي:")
+                and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
+            )
+            is_runnable = (
+                first_non_empty is None
+                or (not first_non_empty.startswith("// ❌") and not is_proc_macro_external)
+            )
             raw_block = "\n".join(buf) + ("\n" if buf else "")
             blocks.append((raw_block, is_runnable))
         else:
@@ -260,21 +283,8 @@ def _resolve_covered_block_fingerprints(
     return covered_by_lesson
 
 
-def _snippet_module_is_invoked(name: str, test_text: str, includes_gen: bool) -> bool:
-    """Return True if `name` is included as `<name>.rs` or invoked as `<name>::` / `use ...::<name>`."""
-    if f"{name}.rs" in test_text:
-        return True
-    if not includes_gen:
-        return False
-    escaped = re.escape(name)
-    return bool(
-        re.search(rf"\b{escaped}\s*::", test_text)
-        or re.search(rf"\buse\s+[^;]*::\s*(?:\{{[^;}}]*\b)?{escaped}\b", test_text)
-    )
-
-
-def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
-    """Return `(build_rs_text, test_rs_text, test_rel_posix)` for an example crate."""
+def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, List[str], str]:
+    """Return `(build_rs_text, test_file_raw_texts, test_rel_posix)` for an example crate."""
     build_parts: List[str] = []
     build_rs = crate_dir / "build.rs"
     if snapshot_is_file(build_rs):
@@ -294,7 +304,7 @@ def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
         for child in sorted(snapshot_iterdir(sub_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
                 test_parts.append(snapshot_read_text(child))
-    return "\n".join(build_parts), "\n".join(test_parts), test_rs.as_posix()
+    return "\n".join(build_parts), test_parts, test_rs.as_posix()
 
 
 def _track_key_for_dir(track_name: str) -> str:
@@ -308,10 +318,11 @@ def _check_crate_harness_invariants(
     test_rel: str,
     build_text: str,
     test_text: str,
+    test_files_raw: List[str],
     parsed_specs: List[_ParsedSnippetSpec],
     errors: List[str],
 ) -> None:
-    """Enforce in-process `lesson_snippets_gen.rs` usage and ban runnable subprocess calls."""
+    """Enforce in-process `lesson_snippets_gen.rs` usage, assertion depth, and ban subprocess calls."""
     if "lesson_snippets_gen.rs" not in test_text:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: must include generated "
@@ -329,18 +340,19 @@ def _check_crate_harness_invariants(
             f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
             "`#[test]` or `#[tokio::test]` exercising extracted lesson snippets"
         )
-    declared_snippets = sorted({spec.name for spec in parsed_specs})
+    declared_non_raw = sorted({spec.name for spec in parsed_specs if not spec.raw_only})
+    declared_raw = sorted({spec.name for spec in parsed_specs if spec.raw_only})
     includes_gen = "lesson_snippets_gen.rs" in test_text
-    unused_snippets = [
-        name
-        for name in declared_snippets
-        if not _snippet_module_is_invoked(name, test_text, includes_gen)
-    ]
-    if unused_snippets:
+    if includes_gen:
+        verify_snippet_assertions(
+            crate_rel, test_rel, test_files_raw, declared_non_raw, declared_raw, errors
+        )
+    elif declared_non_raw or declared_raw:
+        all_declared = sorted(set(declared_non_raw) | set(declared_raw))
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
             f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
-            f"{', '.join(unused_snippets)}"
+            f"{', '.join(all_declared)}"
         )
     stub_hits = sorted(
         {
@@ -405,14 +417,14 @@ def verify_curriculum_snippet_harness_coverage(
             )
             continue
 
-        raw_build_text, raw_test_text, _ = _read_harness_sources(crate_dir)
+        raw_build_text, test_files_raw, _ = _read_harness_sources(crate_dir)
         build_text = strip_line_comments(raw_build_text)
-        test_text = strip_line_comments(raw_test_text)
+        test_text = strip_line_comments("\n".join(test_files_raw))
         parsed_specs = _parse_snippet_specs(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
             _check_crate_harness_invariants(
-                crate_rel, test_rel, build_text, test_text, parsed_specs, errors
+                crate_rel, test_rel, build_text, test_text, test_files_raw, parsed_specs, errors
             )
 
         spec_lesson_names = {
