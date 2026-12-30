@@ -487,7 +487,7 @@ pub fn jpeg_sof_dims(jpeg_bytes: &[u8]) -> Result<(u32, u32), JpegSofError> {
     }
     let mut cursor = 2usize;
     while jpeg_bytes.get(cursor) == Some(&0xFF) {
-        cursor += jpeg_bytes[cursor..].iter().take_while(|&&b| b == 0xFF).count();
+        cursor += jpeg_bytes[cursor..].iter().take_while(|&&byte| byte == 0xFF).count();
         let marker = *jpeg_bytes.get(cursor).ok_or(JpegSofError::UnexpectedEof)?;
         let payload_start = cursor + 1;
         if matches!(marker, 0x00 | 0xD8) || matches!(marker, 0xDA | 0xD9) {

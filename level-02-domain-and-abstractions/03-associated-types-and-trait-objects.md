@@ -157,8 +157,8 @@ struct XorHash;
 impl Hasher for XorHash {
     fn digest(&self, data: &[u8]) -> u64 {
         let mut acc = 0u64;
-        for &b in data {
-            acc ^= u64::from(b);
+        for &byte in data {
+            acc ^= u64::from(byte);
         }
         acc
     }
@@ -218,8 +218,8 @@ println!("hashes=[{}, {}]", list[0].digest(b"aa"), list[1].digest(b"aa")); // ha
 trait Factory {
     fn create() -> Self;
 } // ❌ بدون &self → السمة غير متوافقة مع dyn
-fn build(f: &dyn Factory) {
-    let _ = f;
+fn build(factory: &dyn Factory) {
+    let _ = factory;
 } // E0038: `Factory` is not dyn compatible
 ```
 

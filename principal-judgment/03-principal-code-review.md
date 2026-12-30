@@ -35,14 +35,14 @@ println!("nums={nums:?}, rejected_alias={same_idx}");
 في المقابل، تأمّل طلب الدمج المعيب الذي قدّمه زميل ويجتاز اختبار `a = 0, b = 2`:
 
 ```rust,lib
-// ⚠️ نمط معيب للمراجعة: يفحص الحدود ويغفل شرط a != b فيُنتج UB
-pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &mut T)> {
-    if a >= slice.len() || b >= slice.len() {
+// ⚠️ نمط معيب للمراجعة: يفحص الحدود ويغفل شرط first != second فيُنتج UB
+pub fn get_two_mut<T>(slice: &mut [T], first: usize, second: usize) -> Option<(&mut T, &mut T)> {
+    if first >= slice.len() || second >= slice.len() {
         return None;
     }
     let ptr = slice.as_mut_ptr();
-    // SAFETY: ادّعاء ناقص للمراجعة — يغفل شرط a != b فيُنتج UB
-    unsafe { Some((&mut *ptr.add(a), &mut *ptr.add(b))) }
+    // SAFETY: ادّعاء ناقص للمراجعة — يغفل شرط first != second فيُنتج UB
+    unsafe { Some((&mut *ptr.add(first), &mut *ptr.add(second))) }
 }
 ```
 
@@ -292,11 +292,11 @@ fn rejects_cross_tenant_idor() {
 ```rust
 use std::cmp::Ordering;
 
-fn lock_order(a: u64, b: u64) -> Option<(u64, u64)> {
-    match a.cmp(&b) {
+fn lock_order(first: u64, second: u64) -> Option<(u64, u64)> {
+    match first.cmp(&second) {
         Ordering::Equal => None,
-        Ordering::Less => Some((a, b)),
-        Ordering::Greater => Some((b, a)),
+        Ordering::Less => Some((first, second)),
+        Ordering::Greater => Some((second, first)),
     }
 }
 assert_eq!(lock_order(5, 5), None);

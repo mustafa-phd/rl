@@ -33,6 +33,8 @@
 - تأخذ `HmacVault::sign(&self, handle: &VaultKeyRef, message: &[u8])` مرجعًا غير متغيّر `&self` لأنها تقرأ المفتاح دون تعديل حالة.
 - أما **`RateLimitedVault::sign(&mut self, handle: &VaultKeyRef, message: &[u8])`** فتفرض مرجعًا حصريًا متغيّرًا **`&mut self`** لأنها تفحص سقف `max_ops` وترفع العدّاد `self.ops` قبل تفويض التوقيع إلى `self.inner.sign(handle, message)`.
 
+أولًا، نُعرّف الخزنة المعزولة `HmacVault` والمقبض المعتم `VaultKeyRef` بحقول خاصة تمنع التزوير، مع اشتقاق `ZeroizeOnDrop` لتصفير `secret_key` تلقائيًا عند الهدم:
+
 ```rust
 // [خارجي: يتطلب حزم hmac و sha2 و zeroize]
 mod vault {
@@ -71,9 +73,7 @@ mod vault {
             if label.is_empty() {
                 return Err(VaultError::UnknownSlot);
             }
-            let vault = Self { slot_id, label, secret_key };
-            let handle = VaultKeyRef { slot_id, label };
-            Ok((vault, handle))
+            Ok((Self { slot_id, label, secret_key }, VaultKeyRef { slot_id, label }))
         }
 
         pub fn sign(&self, handle: &VaultKeyRef, message: &[u8]) -> Result<[u8; 32], VaultError> {
@@ -85,43 +85,47 @@ mod vault {
             Ok(mac.chain_update(message).finalize().into_bytes().into())
         }
     }
-
-    #[derive(ZeroizeOnDrop)]
-    pub struct RateLimitedVault {
-        inner: HmacVault,
-        #[zeroize(skip)]
-        ops: u32,
-        #[zeroize(skip)]
-        max_ops: u32,
-    }
-
-    impl RateLimitedVault {
-        pub const fn new(inner: HmacVault, max_ops: u32) -> Self {
-            Self { inner, ops: 0, max_ops }
-        }
-
-        pub fn sign(
-            &mut self,
-            handle: &VaultKeyRef,
-            message: &[u8],
-        ) -> Result<[u8; 32], VaultError> {
-            if self.ops >= self.max_ops {
-                return Err(VaultError::RateLimitExceeded);
-            }
-            let digest = self.inner.sign(handle, message)?;
-            self.ops += 1;
-            Ok(digest)
-        }
-    }
 }
 
-fn main() {
-    let (vault, key_ref) =
-        vault::HmacVault::provision(1, "tls", [0x42; 32]).expect("valid slot and label");
-    let mut guarded = vault::RateLimitedVault::new(vault, 2);
-    let tag = guarded.sign(&key_ref, b"msg").expect("within signing quota");
-    println!("len={}", tag.len());
-    // len=32
+fn main() -> Result<(), vault::VaultError> {
+    let (vault, handle) = vault::HmacVault::provision(1, "tls", [0x11u8; 32])?;
+    let sig = vault.sign(&handle, b"hello")?;
+    println!("sig_len={}", sig.len());
+    Ok(())
+}
+```
+
+ثانيًا، نغلّف `HmacVault` ببنية `RateLimitedVault` تفرض مرجعًا حصريًا متغيّرًا `&mut self` في `sign` لحساب الحصة المستهلكة `ops` وإيقاف أي «عرّاف توقيع» قبل تجاوز `max_ops`:
+
+```rust
+// [خارجي: يتطلب حزمة zeroize والوحدة vault أعلاه]
+use zeroize::ZeroizeOnDrop;
+
+#[derive(ZeroizeOnDrop)]
+pub struct RateLimitedVault<V: zeroize::ZeroizeOnDrop> {
+    inner: V,
+    #[zeroize(skip)]
+    ops: u32,
+    #[zeroize(skip)]
+    max_ops: u32,
+}
+
+impl<V: zeroize::ZeroizeOnDrop> RateLimitedVault<V> {
+    pub const fn new(inner: V, max_ops: u32) -> Self {
+        Self { inner, ops: 0, max_ops }
+    }
+
+    pub fn sign_with<E, F>(&mut self, limit_err: E, sign_fn: F) -> Result<[u8; 32], E>
+    where
+        F: FnOnce(&V) -> Result<[u8; 32], E>,
+    {
+        if self.ops >= self.max_ops {
+            return Err(limit_err);
+        }
+        let digest = sign_fn(&self.inner)?;
+        self.ops += 1;
+        Ok(digest)
+    }
 }
 ```
 
@@ -227,12 +231,11 @@ fn main() {
 2. تستهلك دالة **`NoiseSession<Unpinned>::pin_remote_static(self, expected: &[u8; 32])`** الجلسة بالملكية (`self`)، وتقارن المفتاح العام الثابت للطرف المقابل (`remote_static_public_key()`) بالمفتاح المتوقَّع بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`).
 3. إن تطابق المفتاحان، تُرقّى الجلسة إلى **`NoiseSession<Pinned>`** حيث تصبح `encrypt` و`decrypt` و`encrypt_into` و`decrypt_into` متاحةً بأمان:
 
+نعرّف أولًا السمة المختومة `PinState` وحالتي `Unpinned` و`Pinned` مع انتقال التثبيت `pin_remote_static(self, expected)` الذي يفحص البايتات الـ32 بلا دائرة قصيرة قبل ترقية نوع الجلسة:
+
 ```rust
 mod noise_pin {
     use std::marker::PhantomData;
-
-    pub const NOISE_XX_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
-    pub const MAX_NOISE_MESSAGE_LEN: usize = 65_535;
 
     mod sealed {
         pub trait Sealed {}
@@ -267,30 +270,40 @@ mod noise_pin {
             if diff != 0 {
                 return Err("remote static public key mismatch");
             }
-            Ok(NoiseSession {
-                remote_static: self.remote_static,
-                _state: PhantomData,
-            })
-        }
-    }
-
-    impl NoiseSession<Pinned> {
-        pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, &'static str> {
-            if plaintext.len() > MAX_NOISE_MESSAGE_LEN {
-                return Err("payload exceeds MAX_NOISE_MESSAGE_LEN");
-            }
-            Ok(plaintext.to_vec())
+            Ok(NoiseSession { remote_static: self.remote_static, _state: PhantomData })
         }
     }
 }
 
 let expected_peer_key = [0xA5u8; 32];
-let unpinned = noise_pin::NoiseSession::from_handshake(expected_peer_key);
-let mut pinned: noise_pin::NoiseSession<noise_pin::Pinned> = unpinned
+let _pinned = noise_pin::NoiseSession::from_handshake(expected_peer_key)
     .pin_remote_static(&expected_peer_key)
     .expect("peer key matches pinned fingerprint");
+```
+
+بعد ترقية الجلسة إلى الحالة المثبَّتة، تصبح دالة `encrypt` متاحة وتفرض سقف إطار بروتوكول `Noise` (`MAX_NOISE_MESSAGE_LEN = 65_535` بايتًا) قبل إرسال الحمولة:
+
+```rust
+const NOISE_XX_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+const MAX_NOISE_MESSAGE_LEN: usize = 65_535;
+
+struct PinnedNoiseSession {
+    remote_static: [u8; 32],
+}
+
+impl PinnedNoiseSession {
+    fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if plaintext.len() > MAX_NOISE_MESSAGE_LEN {
+            return Err("payload exceeds MAX_NOISE_MESSAGE_LEN");
+        }
+        let _ = self.remote_static;
+        Ok(plaintext.to_vec())
+    }
+}
+
+let mut pinned = PinnedNoiseSession { remote_static: [0xA5u8; 32] };
 let frame = pinned.encrypt(b"hello-noise").expect("within Noise frame limit");
-println!("pattern={} bytes={}", noise_pin::NOISE_XX_PATTERN, frame.len());
+println!("pattern={NOISE_XX_PATTERN} bytes={}", frame.len());
 // pattern=Noise_XX_25519_ChaChaPoly_SHA256 bytes=11
 ```
 
@@ -434,7 +447,7 @@ let _forged = hsm::VaultKeyRef { slot_id: 1 };
 
 ```rust
 fn verify_pinned_key(expected: &[u8; 4], received: &[u8; 4]) -> bool {
-    expected.iter().zip(received).fold(0u8, |acc, (&a, &b)| acc | (a ^ b)) == 0
+    expected.iter().zip(received).fold(0u8, |acc, (&lhs, &rhs)| acc | (lhs ^ rhs)) == 0
 }
 let ok = verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]);
 let bad = verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 9]);

@@ -191,8 +191,12 @@ fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
     let mask = !((off | diff) as isize >> (usize::BITS - 1)) as usize;
     Some(window[off & mask])
 }
-let f = [0xAA, 0xBB, 0x10, 0x20, 0x30];
-println!("{:?} {:?}", spectre_read_window(&f, 2, 0), spectre_read_window(&f, 2, usize::MAX));
+let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30];
+println!(
+    "{:?} {:?}",
+    spectre_read_window(&frame, 2, 0),
+    spectre_read_window(&frame, 2, usize::MAX),
+);
 // Some(16) None
 ```
 
@@ -258,20 +262,20 @@ println!("on=({m_on:#010x},{v_on:#x}) off=({m_off:#010x},{v_off:#x})");
 <summary>الحل المقترح</summary>
 
 ```rust
-fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
-    let diff = (*a ^ *b) & 0u64.wrapping_sub(std::hint::black_box(cond as u64));
-    *a ^= diff;
-    *b ^= diff;
+fn ct_swap(cond: bool, lhs: &mut u64, rhs: &mut u64) {
+    let diff = (*lhs ^ *rhs) & 0u64.wrapping_sub(std::hint::black_box(cond as u64));
+    *lhs ^= diff;
+    *rhs ^= diff;
 }
 
-let mut x = 11;
-let mut y = 22;
-ct_swap(false, &mut x, &mut y);
-assert_eq!(x, 11);
-assert_eq!(y, 22);
-ct_swap(true, &mut x, &mut y);
-assert_eq!(x, 22);
-assert_eq!(y, 11);
+let mut left = 11;
+let mut right = 22;
+ct_swap(false, &mut left, &mut right);
+assert_eq!(left, 11);
+assert_eq!(right, 22);
+ct_swap(true, &mut left, &mut right);
+assert_eq!(left, 22);
+assert_eq!(right, 11);
 println!("ct_swap verified");
 // ct_swap verified
 ```
@@ -312,7 +316,7 @@ println!("ct_swap verified");
 | **فحص تصادم المكدّس (`Stack-Clash Probing`)** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |
 | **`Retpoline`** (`x86_64`) | **القناة الليلية (`Nightly`)** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | إفساد مخزن أهداف التفرّع (`BTB` — `Spectre v2`) على المعالجات القديمة | ~5–15% |
 | **`Stack Canaries`** | **`Nightly`** | `-Z stack-protector=strong` (أو `all`) | فيضان المكدس الخطي قبل `ret` | ~0.5–1% (`strong`) |
-| **سلامة تدفق التحكم للأمام (`Forward-Edge CFI`)** | **`Nightly`** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | اختطاف `Vtable` والمؤشرات (`JOP`/`COP`) | ~1–3% |
+| **سلامة تدفق التحكم للأمام (`Forward-Edge CFI`)** | **`Nightly`** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | اختطاف `Vtable` وهجمات البرمجة الموجّهة بالقفز والاستدعاء (`JOP`/`COP`) | ~1–3% |
 | **سلامة تدفق التحكم للنواة (`Kernel KCFI`)** | **`Nightly`** | `-Z sanitizer=kcfi -C panic=abort` + `-Z build-std` | اختطاف الاستدعاءات غير المباشرة بلا تحسين وقت الربط (`LTO`) | ~1–2% |
 | **`Intel CET`** (`x86_64`) | **`Nightly`** | `-Z cf-protection=full` + `-Z build-std` (`IBT`+`SHSTK`) | `IBT` لـ JOP/COP؛ `SHSTK` لـ ROP (Linux 6.6+) | ~1–2% |
 | **`ARM64 PAC + BTI`** | **`Nightly`** | `-Z branch-protection=bti,pac-ret` + `-Z build-std` (`,leaf`, `,b-key`) | `BTI` لـ JOP/COP؛ `PAC` لتوقيع `x30` ضد ROP | ~1–3% |

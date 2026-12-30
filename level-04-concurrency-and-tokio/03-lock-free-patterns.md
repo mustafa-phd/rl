@@ -26,8 +26,8 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
     }
 }
 let peak = AtomicU64::new(0);
-for v in [15u64, 92, 41, 77] {
-    atomic_max(&peak, v);
+for sample in [15u64, 92, 41, 77] {
+    atomic_max(&peak, sample);
 }
 println!("peak={}", peak.load(Ordering::Relaxed)); // peak=92
 ```
@@ -163,20 +163,20 @@ assert!(!flag.load(Acquire));
 
 ```rust
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-fn add_with_ttas(flag: &AtomicBool, total: &AtomicU64, v: u64) {
+fn add_with_ttas(flag: &AtomicBool, total: &AtomicU64, delta: u64) {
     while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
         while flag.load(Relaxed) {
             std::hint::spin_loop();
         }
     }
-    total.store(total.load(Relaxed) + v, Relaxed);
+    total.store(total.load(Relaxed) + delta, Relaxed);
     flag.store(false, Release);
 }
 let flag = AtomicBool::new(false);
 let total = AtomicU64::new(0);
-std::thread::scope(|s| {
-    s.spawn(|| add_with_ttas(&flag, &total, 100));
-    s.spawn(|| add_with_ttas(&flag, &total, 125));
+std::thread::scope(|scope| {
+    scope.spawn(|| add_with_ttas(&flag, &total, 100));
+    scope.spawn(|| add_with_ttas(&flag, &total, 125));
 });
 assert_eq!(total.load(Acquire), 225);
 ```
@@ -202,11 +202,11 @@ struct SeqPoint {
 }
 let pt = SeqPoint::default();
 let _guard = pt.wlock.lock().unwrap();
-let s = pt.seq.fetch_add(1, Relaxed);
+let seq_before = pt.seq.fetch_add(1, Relaxed);
 fence(Release);
 pt.x.store(7, Relaxed);
 pt.y.store(9, Relaxed);
-pt.seq.store(s.wrapping_add(2), Release);
+pt.seq.store(seq_before.wrapping_add(2), Release);
 ```
 
 يحمي `wlock` الكتّاب من التداخل، بينما يعلن رفع `seq` إلى قيمة فردية مع `fence(Release)` بدء الكتابة لكل القراء، ثم يُغلق الرفع النهائي إلى القيمة الزوجية التالية بترتيب `Release` نافذة التعديل بعد اكتمال كتابة `x` و`y`.
@@ -216,12 +216,12 @@ pt.seq.store(s.wrapping_add(2), Release);
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
 let seq = AtomicU64::new(0);
-let x = AtomicU64::new(0);
-let y = AtomicU64::new(0);
+let coord_x = AtomicU64::new(0);
+let coord_y = AtomicU64::new(0);
 let got = loop {
     let s1 = seq.load(Acquire);
     if s1 & 1 == 0 {
-        let pair = (x.load(Relaxed), y.load(Relaxed));
+        let pair = (coord_x.load(Relaxed), coord_y.load(Relaxed));
         fence(Acquire);
         if seq.load(Relaxed) == s1 {
             break pair;
@@ -231,7 +231,7 @@ let got = loop {
 assert_eq!(got, (0, 0));
 ```
 
-لا يقبل القارئ المتفائل أي لقطة إلا إذا استوفت شرطين معًا: أن تكون `s1` زوجية (`s1 & 1 == 0`) قبل القراءة، وأن تبقى `seq == s1` بعد `fence(Acquire)` اللاحق؛ وبذلك تُرفض أي قراءة تداخلت مع كتابة جزئية وتُعاد المحاولة حتى تتماسك `(x, y)`.
+لا يقبل القارئ المتفائل أي لقطة إلا إذا استوفت شرطين معًا: أن تكون `s1` زوجية (`s1 & 1 == 0`) قبل القراءة، وأن تبقى `seq == s1` بعد `fence(Acquire)` اللاحق؛ وبذلك تُرفض أي قراءة تداخلت مع كتابة جزئية وتُعاد المحاولة حتى تتماسك `(coord_x, coord_y)`.
 
 - **لماذا `Seqlock` حاجز؟** لو أوقف نظام التشغيل الكاتب بينما `seq` فردي، سيبقى حتى قارئ منفرد يدور للأبد؛ لذلك تعطّل النواة المقاطعات أثناء الكتابة، أمّا في مساحة المستخدم فاستخدم القراءة والنسخ والتحديث (**`RCU`** — *Read-Copy-Update*) أو لقطات مزدوجة المخزن.
 
@@ -260,11 +260,11 @@ assert_eq!(got, (0, 0));
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-let x = AtomicU64::new(10);
-let res = x.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-    (v >= 5).then_some(v - 5)
+let balance = AtomicU64::new(10);
+let res = balance.try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+    (cur >= 5).then_some(cur - 5)
 });
-println!("res={res:?}, now={}", x.load(Ordering::Relaxed));
+println!("res={res:?}, now={}", balance.load(Ordering::Relaxed));
 ```
 
 <details>

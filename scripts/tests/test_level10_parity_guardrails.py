@@ -467,8 +467,16 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         )
         errs = self._run_l10("01-no-std-and-alloc.md", bad)
         self.assertTrue(any("lib.rs" in e and "fixed_buf.rs" in e for e in errs), errs)
-        self.assertTrue(any("macro_rules! s" in e for e in errs), errs)
         self.assertTrue(any("n < 513" in e for e in errs), errs)
+        from verifier.markdown_checks.parity_rules import verify_global_binding_clarity
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / "level-10-os-nostd-and-ebpf" / "01-no-std-and-alloc.md"
+            p.parent.mkdir(parents=True)
+            p.write_text(bad, encoding="utf-8")
+            b_errs: list[str] = []
+            verify_global_binding_clarity(p, bad, root, b_errs)
+            self.assertTrue(any("binding-clarity" in e and "`s`" in e for e in b_errs), b_errs)
 
     # 6. Hardened Level 10 Verifier Regressions (#[ignore], assert_ne!, nested unsafe get_ptr, comment/trait hijacks)
     def test_ignored_tests_and_bodyless_declarations_are_excluded_from_ex10_coverage(self) -> None:

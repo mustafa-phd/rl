@@ -102,19 +102,19 @@ println!("{first}");      // لو سُمح به لأصبح first مؤشرًا م
 ```rust
 let mut ports: [u16; 3] = [80, 443, 8080];
 let mut count = 0usize;
-for p in &ports {
-    if *p >= 443 {
+for port in &ports {
+    if *port >= 443 {
         count += 1;
     }
 }
-for p in &mut ports {
-    *p += 1;
+for port in &mut ports {
+    *port += 1;
 }
 println!("count={count}, ports={ports:?}");
 // count=2, ports=[81, 444, 8081]
 ```
 
-تمرّ الحلقة الأولى بمرجع قراءة `&ports` وتقارن القيمة عبر `*p`، بينما تمرّ الحلقة الثانية بمرجع تعديل `&mut ports` وتزيد كل عنصر في مكانه عبر `*p += 1`.
+تمرّ الحلقة الأولى بمرجع قراءة `&ports` وتقارن القيمة عبر `*port`، بينما تمرّ الحلقة الثانية بمرجع تعديل `&mut ports` وتزيد كل عنصر في مكانه عبر `*port += 1`.
 
 ---
 
@@ -215,20 +215,20 @@ println!("metrics={metrics:?}, frame={frame:?}");
 - **الاستعارات ثنائية الطور (`v.push(v.len())`):** عند استدعاء دالة عضوية عبر `autoref`، يحجز المترجم `&mut v` في «طور الحجز» (يسمح بقراءات `&v` فقط مثل `v.len()`) ثم يفعّله حصريًا عند تنفيذ `push`. أما `v[0] = v.len()` فتعمل لأن مواصفة Rust تقيّم الطرف الأيمن قبل الأيسر.
 
 ```rust
-let mut v: Vec<usize> = vec![10, 20];
-v.push(v.len());           // Two-Phase Borrow: [10, 20, 2]
-v[0] = v.len();            // تقييم RHS قبل LHS: [3, 20, 2]
-v[0] += v.len();           // [6, 20, 2]
+let mut nums: Vec<usize> = vec![10, 20];
+nums.push(nums.len());           // Two-Phase Borrow: [10, 20, 2]
+nums[0] = nums.len();            // تقييم RHS قبل LHS: [3, 20, 2]
+nums[0] += nums.len();           // [6, 20, 2]
 
-let r = &mut v;
-let ro: &Vec<usize> = &*r; // إعادة استعارة صريحة للقراءة
+let mut_ref = &mut nums;
+let ro: &Vec<usize> = &*mut_ref; // إعادة استعارة صريحة للقراءة
 let current = ro.len();
-r.push(current);           // انتهى عمر ro → عاد r نشطًا
-println!("v={v:?}");
-// v=[6, 20, 2, 3]
+mut_ref.push(current);           // انتهى عمر ro → عاد mut_ref نشطًا
+println!("nums={nums:?}");
+// nums=[6, 20, 2, 3]
 ```
 
-يحجز `v.push(v.len())` الاستعارة `&mut v` في طور الحجز فتُقرأ `v.len()` (`2`) بأمان ثم تُضاف فتصبح `[10, 20, 2]`، وتقيّم `v[0] = v.len()` و `v[0] += v.len()` الطرف الأيمن أولًا فتصبح `[6, 20, 2]`. ثم تُجمّد إعادة الاستعارة `let ro: &Vec<usize> = &*r;` المرجع `r` مؤقتًا لقراءة `current` (`3`)، وفور انتهاء آخر استخدام لـ `ro` يعود `r` نشطًا ليضيف `3`.
+يحجز `nums.push(nums.len())` الاستعارة `&mut nums` في طور الحجز فتُقرأ `nums.len()` (`2`) بأمان ثم تُضاف فتصبح `[10, 20, 2]`، وتقيّم `nums[0] = nums.len()` و `nums[0] += nums.len()` الطرف الأيمن أولًا فتصبح `[6, 20, 2]`. ثم تُجمّد إعادة الاستعارة `let ro: &Vec<usize> = &*mut_ref;` المرجع `mut_ref` مؤقتًا لقراءة `current` (`3`)، وفور انتهاء آخر استخدام لـ `ro` يعود `mut_ref` نشطًا ليضيف `3`.
 
 ### خطأ قريب (Near-Miss): استعارة متغيرة ثانية أثناء تقييم المعاملات (`E0499`)
 
@@ -299,12 +299,12 @@ println!("بعد: {nums:?}");
 <summary>الحل المقترح</summary>
 
 ```rust
-fn trim_bearer(s: &str) -> &str {
+fn trim_bearer(header: &str) -> &str {
     let prefix = "Bearer ";
-    if s.starts_with(prefix) {
-        &s[prefix.len()..]
+    if header.starts_with(prefix) {
+        &header[prefix.len()..]
     } else {
-        s
+        header
     }
 }
 
@@ -315,7 +315,7 @@ println!("token_len={}, double_width={double_width}", token.len());
 // token_len=8, double_width=true
 ```
 
-تتحقق `trim_bearer` من وجود البادئة `"Bearer "` عبر `starts_with` وتعيد شريحةً من `&s[prefix.len()..]` بصفر تخصيص، ثم نقارن `size_of::<&str>()` بضعف `size_of::<&u8>()` ونطبع طول الرمز فقط دون كشفه في السجل.
+تتحقق `trim_bearer` من وجود البادئة `"Bearer "` عبر `starts_with` وتعيد شريحةً من `&header[prefix.len()..]` بصفر تخصيص، ثم نقارن `size_of::<&str>()` بضعف `size_of::<&u8>()` ونطبع طول الرمز فقط دون كشفه في السجل.
 
 </details>
 

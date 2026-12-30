@@ -17,8 +17,8 @@
 #[repr(transparent)]
 struct ValidPort(u16);
 impl ValidPort {
-    fn new(p: u16) -> Option<Self> {
-        (p >= 1024).then_some(Self(p))
+    fn new(port: u16) -> Option<Self> {
+        (port >= 1024).then_some(Self(port))
     }
     fn get(self) -> u16 {
         self.0
@@ -29,7 +29,7 @@ println!("invalid={:?}, port={}", ValidPort::new(80), port.get());
 // invalid=None, port=8080
 ```
 
-تعيد `(p >= 1024).then_some(Self(p))` قيمة `Some` عند تحقق الشرط و `None` عند فشله. وببقاء حقل `u16` خاصًا داخل الوحدة، يستحيل إنشاء `ValidPort` إلا عبر `new` (*Parse, don't validate*)، وتضمن سمة **`#[repr(transparent)]`** أن حجم الغلاف وتخطيطه مطابقان تمامًا لـ `u16` دون أي بايت إضافي.
+تعيد `(port >= 1024).then_some(Self(port))` قيمة `Some` عند تحقق الشرط و `None` عند فشله. وببقاء حقل `u16` خاصًا داخل الوحدة، يستحيل إنشاء `ValidPort` إلا عبر `new` (*Parse, don't validate*)، وتضمن سمة **`#[repr(transparent)]`** أن حجم الغلاف وتخطيطه مطابقان تمامًا لـ `u16` دون أي بايت إضافي.
 
 ## 2. لبنات `Typestate` (علامات الحالة صفرية الحجم و `PhantomData<fn() -> State>`)
 

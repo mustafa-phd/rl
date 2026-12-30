@@ -269,7 +269,7 @@ pub enum PrefixError {
     ParentDirSegment,
 }
 pub fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
-    let bad = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
+    let bad = |byte: u8| byte.is_ascii_control() || matches!(byte, b' ' | b'?' | b'#' | b'\\');
     if raw.bytes().any(bad) {
         return Err(PrefixError::InvalidByte);
     }

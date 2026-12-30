@@ -168,6 +168,77 @@ assert!(allow_mutating_fetch(Some("none"), Some(trusted_origin), trusted_origin)
 
 نوحّد هنا التأطير المسبوق بالطول (`u64::to_be_bytes`) مع سمة التوقيع `MacVerifier` وحارس **`CsrfGuard<'a, M>`** (بمدة الحياة `'a` للأصل المستعار دون نسخ):
 
+أولًا، نبني دالة التأطير المسبوق بالطول `frame_csrf_payload` التي تسبق كلًا من `session_id` و`nonce` بطولهما الثابت (`u64::to_be_bytes`) لمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`:
+
+```rust
+fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
+    let session_len = (session_id.len() as u64).to_be_bytes();
+    let nonce_len = (nonce.len() as u64).to_be_bytes();
+    [&session_len[..], session_id.as_bytes(), &nonce_len[..], nonce.as_bytes()].concat()
+}
+
+assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
+```
+
+ثانيًا، نعرّف سمة التوقيع `MacVerifier` وحارس الإصدار الذي يتحقق من صحة المدخلات قبل التوقيع:
+- يُرفض الأصل الفارغ ومعرّف الجلسة الفارغ فورًا بأخطاء محددة ضمن `CsrfIssueError`.
+- يُرفض أي `nonce` فارغ أو يحتوي على `.` حتى لا يختلط بفاصل الصيغة `nonce.mac`.
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum CsrfIssueError {
+    EmptyOrigin,
+    EmptySessionId,
+    InvalidNonce,
+}
+
+trait MacVerifier {
+    fn sign(&self, framed_payload: &[u8]) -> String;
+}
+
+struct StubHmac;
+impl MacVerifier for StubHmac {
+    fn sign(&self, framed_payload: &[u8]) -> String {
+        framed_payload.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+struct CsrfTokenIssuer<'a, M: MacVerifier> {
+    allowed_origin: &'a str,
+    mac_verifier: M,
+}
+
+impl<'a, M: MacVerifier> CsrfTokenIssuer<'a, M> {
+    fn issue(&self, session_id: &str, nonce: &str) -> Result<String, CsrfIssueError> {
+        if self.allowed_origin.is_empty() {
+            return Err(CsrfIssueError::EmptyOrigin);
+        }
+        if session_id.is_empty() {
+            return Err(CsrfIssueError::EmptySessionId);
+        }
+        if nonce.is_empty() || nonce.contains('.') {
+            return Err(CsrfIssueError::InvalidNonce);
+        }
+        let mut framed = (session_id.len() as u64).to_be_bytes().to_vec();
+        framed.extend_from_slice(session_id.as_bytes());
+        framed.extend_from_slice(&(nonce.len() as u64).to_be_bytes());
+        framed.extend_from_slice(nonce.as_bytes());
+        Ok(format!("{nonce}.{}", self.mac_verifier.sign(&framed)))
+    }
+}
+
+let issuer = CsrfTokenIssuer { allowed_origin: "https://app.example.com", mac_verifier: StubHmac };
+assert_ne!(issuer.issue("a|b", "c").unwrap(), issuer.issue("a", "b|c").unwrap());
+assert_eq!(issuer.issue("", "nonce-1"), Err(CsrfIssueError::EmptySessionId));
+```
+
+يجمع التنفيذ الكامل أدناه بين التحقق من `Origin` والتأطير المسبوق بالطول داخل الحارس `CsrfGuard<'a, M>`:
+- يفحص الحارس ترويسة `Origin` ومطابقة رمز مصادقة الرسالة (`MAC`) في بوابة واحدة قبل السماح بأي عملية تغيير حالة.
+- تُختبر هذه الشيفرة المجمّعة مباشرةً ضمن حزمة أمثلة المستوى السادس للتأكد من مطابقتها.
+
+<details>
+<summary>الكود المجمّع الكامل لحارس الإصدار `CsrfGuard<'a, M>`</summary>
+
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CsrfIssueError {
@@ -239,6 +310,8 @@ assert_ne!(
 );
 assert_eq!(guard.issue("", "nonce-1"), Err(CsrfIssueError::EmptySessionId));
 ```
+
+</details>
 
 تأطير كل حقل بطوله (`8` بايت بترتيب Big-Endian) يجعل تصادم حدود الحقول مستحيلًا، ورفض `session_id` الفارغ يمنع إصدار رموز غير مربوطة بجلسة.
 

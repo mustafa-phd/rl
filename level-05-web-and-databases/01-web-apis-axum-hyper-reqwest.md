@@ -266,8 +266,8 @@ fn stateful_router() -> Router {
 ```rust
 use std::rc::Rc;
 
-fn require_send_sync<T: Send + Sync>(v: T) {
-    drop(v);
+fn require_send_sync<T: Send + Sync>(val: T) {
+    drop(val);
 }
 
 // ❌ تمرير Rc<T> كحالة مشتركة لخادم Axum متعدد الخيوط بدل Arc<T>
@@ -551,7 +551,7 @@ println!("req1={} | req2={}", admit(0, 1), admit(1, 1));
 
 ```rust
 fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {
-    let media_type = header.and_then(|v| v.split(';').next()).map(str::trim);
+    let media_type = header.and_then(|raw| raw.split(';').next()).map(str::trim);
     match media_type {
         Some(mt) if mt.eq_ignore_ascii_case("application/json") => Ok(()),
         _ => Err(415),

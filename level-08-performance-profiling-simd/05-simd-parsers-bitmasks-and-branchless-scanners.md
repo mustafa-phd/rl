@@ -212,8 +212,8 @@ fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
 ```rust
 #![forbid(unsafe_code)]
 fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
-    block.iter().enumerate().fold(0u64, |mask, (i, &b)| {
-        let hit = matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',');
+    block.iter().enumerate().fold(0u64, |mask, (i, &byte)| {
+        let hit = matches!(byte, b'{' | b'}' | b'[' | b']' | b':' | b',');
         mask | (u64::from(hit) << i)
     })
 }
@@ -345,9 +345,9 @@ fn prefix_xor_pmull(mask: u64) -> u64 {
 let input = "مرحبا 2026!".as_bytes();
 let mut cont = 0u64;
 let mut word = 0u64;
-for (i, &b) in input.iter().enumerate() {
-    cont |= u64::from((b as i8) < -64) << i;
-    word |= u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i;
+for (i, &byte) in input.iter().enumerate() {
+    cont |= u64::from((byte as i8) < -64) << i;
+    word |= u64::from(byte >= 0x80 || byte.is_ascii_alphabetic()) << i;
 }
 let valid = (1u64 << input.len()) - 1;
 let mut boundaries = ((word ^ (word << 1)) & !cont & valid) | 1;
@@ -359,7 +359,7 @@ while boundaries != 0 {
 assert_eq!(cuts, vec![0, 10]); // "مرحبا" (10B) ثم " 2026!" بلا تمزيق UTF-8
 ```
 
-يميّز الشرط `(b as i8) < -64` (المكافئ لـ `_mm256_cmpgt_epi8(neg64, v)` في `AVX2`) جميع بايتات استمرار UTF-8، فيحجب `& !cont` أي قطع يلتقطه `word ^ (word << 1)` داخل محرف متعدد البايتات، وتُخرج `trailing_zeros()` مواضع القطع `[0, 10]` بدقة بين `"مرحبا"` و`" 2026!"`.
+يميّز الشرط `(byte as i8) < -64` (المكافئ لـ `_mm256_cmpgt_epi8(neg64, v)` في `AVX2`) جميع بايتات استمرار UTF-8، فيحجب `& !cont` أي قطع يلتقطه `word ^ (word << 1)` داخل محرف متعدد البايتات، وتُخرج `trailing_zeros()` مواضع القطع `[0, 10]` بدقة بين `"مرحبا"` و`" 2026!"`.
 
 ### ب. معمارية `simdxml` (أقنعة الوسوم ومقاطع البيانات الحرفية `CDATA` على شريط مسطّح)
 
@@ -539,11 +539,11 @@ pub fn crlf_positions(input: &[u8]) -> Vec<usize> {
         let cr = chunk
             .iter()
             .enumerate()
-            .fold(0u8, |mask, (i, &b)| mask | (u8::from(b == b'\r') << i));
+            .fold(0u8, |mask, (i, &byte)| mask | (u8::from(byte == b'\r') << i));
         let lf = chunk
             .iter()
             .enumerate()
-            .fold(0u8, |mask, (i, &b)| mask | (u8::from(b == b'\n') << i));
+            .fold(0u8, |mask, (i, &byte)| mask | (u8::from(byte == b'\n') << i));
         let mut crlf = lf & ((cr << 1) | prev_cr);
         prev_cr = cr >> 7;
         while crlf != 0 {
@@ -626,8 +626,8 @@ assert!(!validate_utf8_3lut(&[0xC0, 0x80]));
 ```rust
 fn is_ascii_swar(block: &[u8]) -> bool {
     let (words, tail) = block.as_chunks::<8>();
-    words.iter().all(|w| (u64::from_ne_bytes(*w) & 0x8080_8080_8080_8080) == 0)
-        && tail.iter().all(|&b| b < 0x80)
+    words.iter().all(|word| (u64::from_ne_bytes(*word) & 0x8080_8080_8080_8080) == 0)
+        && tail.iter().all(|&byte| byte < 0x80)
 }
 
 assert!(is_ascii_swar(b"GET /health HTTP/1.1\r\n"));
@@ -636,7 +636,7 @@ println!("swar_ascii_ok");
 // swar_ascii_ok
 ```
 
-يختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة فوق `as_chunks::<8>()` قبل فحص الذيل القصير بشرط `b < 0x80`، فتُقبَل ترويسة ASCII وتُرفَض الشريحة التي تحوي محارف عربية متعددة البايتات.
+يختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة فوق `as_chunks::<8>()` قبل فحص الذيل القصير بشرط `byte < 0x80`، فتُقبَل ترويسة ASCII وتُرفَض الشريحة التي تحوي محارف عربية متعددة البايتات.
 
 تشترك الماسحات الأربعة (`scanner.rs` بنوع `TokenKind`، و`gigatoken.rs` بنوعَي `PreToken` و`TokenClass`، و`utf8.rs` برمز `ValidatedUtf8`، و`simdxml.rs` مع `DelimiterMasks64` و`DelimiterCarry` في [`simdxml/types.rs`](../examples/level-08-performance/src/simdxml/types.rs)) في بنية موحّدة بلا كود غير آمن.
 

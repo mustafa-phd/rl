@@ -34,12 +34,12 @@
 - **التمديد بالاستعارة (`&LeasedJob`):** يسمح تمديد الإيجار (`renew_lease`) باستعارة مشتركة دون نقل الملكية.
 - **فصل بيانات المعالجة في `JobDelivery`:** عندما يمرّر مجمّع العمّال تفاصيل المهمة (`id` و`payload` و`attempt`) إلى دالة المعالج، ينشئ نسخة قراءة فقط من النوع **`JobDelivery`** **خالية تمامًا من `lease_token`** عبر `LeasedJob::delivery(&self)`، فتبقى ملكية `LeasedJob` حصرية لدى حلقة العامل وحدها.
 
-إليك نموذجًا مضغوطًا يطبّق هذا التصميم بالضبط كما في الحزمة المرجعية [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) (`LeasedJob` و`JobDelivery`):
+إليك أولًا عقود الأنواع الأفينية (`LeaseToken` و`JobDelivery` و`LeasedJob`) كما في الحزمة المرجعية [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs):
 
 ```rust
-mod lease_fencing {
+mod lease_types {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct LeaseToken(u64);
+    pub(super) struct LeaseToken(pub(super) u64);
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct JobDelivery {
@@ -50,13 +50,17 @@ mod lease_fencing {
 
     #[derive(Debug, PartialEq, Eq)]
     pub struct LeasedJob {
-        job_id: u64,
-        payload: String,
-        lease_token: LeaseToken, // خاص: يستحيل تزويره أو تمريره كـ u64 خام
-        attempt: u32,
+        pub(super) job_id: u64,
+        pub(super) payload: String,
+        pub(super) lease_token: LeaseToken, // خاص: يستحيل تزويره أو تمريره كـ u64 خام
+        pub(super) attempt: u32,
     }
 
     impl LeasedJob {
+        pub fn issue_demo(job_id: u64, payload: String, attempt: u32) -> Self {
+            Self { job_id, payload, lease_token: LeaseToken(attempt as u64), attempt }
+        }
+
         pub fn delivery(&self) -> JobDelivery {
             JobDelivery {
                 job_id: self.job_id,
@@ -64,25 +68,48 @@ mod lease_fencing {
                 attempt: self.attempt,
             }
         }
+
+        pub fn token_value(&self) -> u64 {
+            self.lease_token.0
+        }
+    }
+}
+
+let leased = lease_types::LeasedJob::issue_demo(7, "charge-order-1".into(), 1);
+let delivery = leased.delivery();
+assert_eq!(delivery.job_id, 7);
+assert_eq!(delivery.attempt, 1);
+assert_eq!(leased.token_value(), 1);
+assert_eq!(delivery.payload, "charge-order-1");
+```
+
+لماذا عزلنا `LeasedJob` عن `JobDelivery`؟
+- إبقاء `lease_token` خاصًا داخل نوع غير قابل لـ `Copy` أو `Clone` يمنع دالة المعالج من الاحتفاظ برقم التسييج أو تزويره.
+- تمنح الدالة `delivery()` نسخة قراءة فقط من `job_id` و`payload` و`attempt` دون تعريض العقد.
+- الآن نضيف بوابة السحب والتسييج `QueueLeaseSlot` التي تُصدر عقدًا أحدث عند كل محاولة (`active_token += 1`) وتستهلك `LeasedJob` بالقيمة في `ack_completed` لرفض أي عامل متأخر:
+
+```rust
+mod lease_fencing {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LeaseToken(u64);
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct LeasedJob {
+        job_id: u64,
+        lease_token: LeaseToken,
+        pub attempt: u32,
     }
 
     pub struct QueueLeaseSlot {
         job_id: u64,
-        payload: String,
         active_token: u64,
         attempt: u32,
         completed: bool,
     }
 
     impl QueueLeaseSlot {
-        pub fn new(job_id: u64, payload: &str) -> Self {
-            Self {
-                job_id,
-                payload: payload.to_string(),
-                active_token: 0,
-                attempt: 0,
-                completed: false,
-            }
+        pub fn new(job_id: u64) -> Self {
+            Self { job_id, active_token: 0, attempt: 0, completed: false }
         }
 
         pub fn claim(&mut self) -> Option<LeasedJob> {
@@ -93,7 +120,6 @@ mod lease_fencing {
             self.attempt += 1;
             Some(LeasedJob {
                 job_id: self.job_id,
-                payload: self.payload.clone(),
                 lease_token: LeaseToken(self.active_token),
                 attempt: self.attempt,
             })
@@ -112,14 +138,13 @@ mod lease_fencing {
     }
 }
 
-let mut slot = lease_fencing::QueueLeaseSlot::new(101, "invoice:2026");
+let mut slot = lease_fencing::QueueLeaseSlot::new(101);
 let stale_lease = slot.claim().unwrap();
 let fresh_lease = slot.claim().unwrap();
-let delivery = fresh_lease.delivery();
-assert_eq!(delivery.attempt, 2);
+assert_eq!(fresh_lease.attempt, 2);
 assert!(!slot.ack_completed(stale_lease)); // رُفض العامل المتأخر واستُهلك مقبضه
 assert!(slot.ack_completed(fresh_lease)); // استُهلك المقبض الأحدث بالقيمة
-println!("leased_ack_ok job={} attempt={}", delivery.job_id, delivery.attempt);
+println!("leased_ack_ok job=101 attempt=2");
 // leased_ack_ok job=101 attempt=2
 ```
 

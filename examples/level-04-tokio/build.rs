@@ -117,7 +117,7 @@ fn main() {
         SnippetSpec::new(
             "l42_atomic_c5",
             "02-atomics-and-memory-ordering.md",
-            &["let c = AtomicUsize::new(5);"],
+            &["let counter = AtomicUsize::new(5);"],
         )
         .with_run_fn(),
         SnippetSpec::new(

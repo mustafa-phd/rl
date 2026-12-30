@@ -23,7 +23,7 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 async fn vulnerable_webhook_preview(headers: HeaderMap) -> Result<String, StatusCode> {
-    let target_ip = headers.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let target_ip = headers.get("x-target-ip").and_then(|val| val.to_str().ok()).unwrap_or("");
     if target_ip.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -151,7 +151,7 @@ fn is_valid_host(host: &str) -> bool {
     }
     !host.is_empty()
         && host.is_ascii()
-        && !host.bytes().any(|b| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b))
+        && !host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte))
 }
 struct PinnedPublicEndpoint {
     host: String,
@@ -206,6 +206,93 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 تفرض طبقة الإرسال ثوابت متسلسلة قبل فتح المقبس: مسار نسبي سليم يبدأ بـ `/` دون `//` أو `@` أو `\`, ورفض أي مضيف رقمي أو `IP` حرفي قبل `Url::parse`, ثم التحقق من أن `url.scheme() == "https"` وأن `url.host()` هو `Host::Domain(_)` مطابق لـ `host` ومنفذ `pinned_addr`.
 
 بعد التأكد من عمومية `pinned_addr.ip()`، نثبّت العنوان عبر `.resolve(host, pinned_addr)` مع تعطيل إعادة التوجيه (`redirect::Policy::none()`) وقراءة الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`:
+
+أولًا، نُعرّف فاحص المضيف الرقمي أو الحرفي `is_numeric_or_ip_host` وفاحص عمومية العنوان `is_public_ip` (بما يشمل نطاقات `IPv4` المحجوزة وعناوين `IPv6` المحوَّلة من `IPv4`) قبل السماح بأي اتصال:
+
+```rust
+use std::net::{IpAddr, Ipv4Addr};
+
+fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
+    if matches!(
+        ipv4.octets(),
+        [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
+            | [192, 88, 99, _] | [198, 18 | 19, ..]
+    ) {
+        return false;
+    }
+    !(ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local()
+        || ipv4.is_unspecified() || ipv4.is_broadcast()
+        || ipv4.is_documentation() || ipv4.is_multicast())
+}
+
+fn is_numeric_or_ip_host(host: &str) -> bool {
+    let last_label = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+    if host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    last_label.bytes().all(|byte| byte.is_ascii_digit())
+        || last_label.starts_with("0x")
+        || last_label.starts_with("0X")
+}
+
+assert!(is_numeric_or_ip_host("0x7f000001"));
+assert!(!is_numeric_or_ip_host("api.example.com"));
+assert!(is_public_ipv4(Ipv4Addr::new(93, 184, 216, 34)));
+```
+
+ثانيًا، تربط طبقة الإرسال `reqwest::ClientBuilder::resolve` بالمضيف النصي المثبّت مع حجب عناوين IP الحرفية:
+- نتحقق صراحةً من رفض المضيفات الرقمية عبر `host.parse::<IpAddr>()` و`Host::Domain(_)` لأن عناوين IP الحرفية تتجاوز تثبيت `DNS`.
+- نعطّل إعادة التوجيه (`Policy::none()`) ونقرأ الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`.
+
+```rust
+// [خارجي: يتطلب reqwest = "0.12" و url = "2"]
+use reqwest::{Client, Url, redirect::Policy};
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+use url::Host;
+
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+async fn fetch_pinned_https_body(
+    host: &str,
+    path: &str,
+    pinned_addr: SocketAddr,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if host.parse::<IpAddr>().is_ok() {
+        return Err("numeric IP literal host blocked before pinning".into());
+    }
+    let path_is_safe =
+        path.starts_with('/') && !path.starts_with("//") && !path.contains(['@', '\\']);
+    if !path_is_safe {
+        return Err("unsafe request path blocked".into());
+    }
+    let url = Url::parse(&format!("https://{host}{path}"))?;
+    if url.scheme() != "https" || !matches!(url.host(), Some(Host::Domain(_))) {
+        return Err("URL must use HTTPS with a domain host".into());
+    }
+    if url.host_str() != Some(host) || url.port_or_known_default() != Some(pinned_addr.port()) {
+        return Err("URL mismatch against pinned socket".into());
+    }
+    let client = Client::builder().resolve(host, pinned_addr).redirect(Policy::none()).build()?;
+    let mut response = client.get(url).timeout(Duration::from_secs(5)).send().await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let next_len = body.len().checked_add(chunk.len()).ok_or("response size overflow")?;
+        if next_len > MAX_RESPONSE_BYTES {
+            return Err("upstream response exceeded size budget".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(body)?)
+}
+```
+
+يجمع التنفيذ الكامل أدناه فحص `is_public_ip` ورفض المضيفات الرقمية مع طبقة الإرسال المثبّت في دالة واحدة `send_pinned_https_request`:
+- تمنع الدالة المجمّعة تمرير أي عنوان `IPv4` خاص أو `IPv6` محوَّل قبل فتح أي مقبس شبكة.
+- تُختبر هذه الشيفرة المجمّعة تلقائيًا ضمن حزمة `level-06-web-security` للتحقق من سلوك التثبيت.
+
+<details>
+<summary>الكود المجمّع الكامل لدالة الإرسال المثبّت `send_pinned_https_request`</summary>
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
@@ -290,6 +377,8 @@ async fn send_pinned_https_request(
 }
 ```
 
+</details>
+
 بتوحيد التحقق الداخلي من عمومية العنوان والمسار والرابط والمنفذ مع قراءة الاستجابة ضمن سقف `MAX_RESPONSE_BYTES` في دالة واحدة، يستحيل أن ينزلق عنوان داخلي أو رقمي (`0x7f000001`) أو قفزة `302` أو استجابة ضخمة لاستنزاف الذاكرة.
 
 ---
@@ -330,12 +419,12 @@ enum H1FramingError {
     AmbiguousClTe,
 }
 fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), H1FramingError> {
-    let is_tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let is_tchar = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
     let mut saw_content_length = false;
     let mut saw_transfer_encoding = false;
     for &(name, value) in headers {
         let valid_name = !name.is_empty() && name.bytes().all(is_tchar);
-        let has_ctrl = value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
+        let has_ctrl = value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f);
         if !valid_name || has_ctrl {
             return Err(H1FramingError::InvalidHeader);
         }
@@ -392,7 +481,7 @@ impl<'a> ChunkedBodyIter<'a> {
         Self { remaining: raw_body, max_chunk_bytes }
     }
     fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, ChunkParseError> {
-        let crlf_pos = self.remaining.windows(2).position(|w| w == b"\r\n")
+        let crlf_pos = self.remaining.windows(2).position(|win| win == b"\r\n")
             .ok_or(ChunkParseError::TruncatedSize)?;
         let size_hex = std::str::from_utf8(&self.remaining[..crlf_pos])
             .map_err(|_| ChunkParseError::InvalidUtf8)?;
@@ -523,10 +612,10 @@ fn parse_authority(raw_authority: &str) -> Option<(ValidatedDnsName, Option<u16>
         (1..=63).contains(&label.len())
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     };
     let last_label = host.rsplit('.').next().unwrap_or("");
-    let numeric_tld = last_label.bytes().all(|b| b.is_ascii_digit())
+    let numeric_tld = last_label.bytes().all(|byte| byte.is_ascii_digit())
         || (last_label.starts_with('0') && last_label.len() > 1);
     if host.is_empty() || host.len() > 253 {
         return None;

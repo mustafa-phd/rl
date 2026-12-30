@@ -3,6 +3,7 @@ use rl_snippet_harness::SnippetSpec;
 pub fn specs() -> Vec<SnippetSpec<'static>> {
     let mut out = l65c_specs();
     out.extend(l66_l67_specs());
+    out.extend(wave47_split_specs());
     out
 }
 
@@ -209,5 +210,76 @@ fn l66_l67_specs() -> Vec<SnippetSpec<'static>> {
             ("    fn verify(", "    pub(crate) fn verify("),
         ])
         .with_module_and_run_from("let mut registry = McpToolRegistry::new();"),
+    ]
+}
+
+fn wave47_split_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l65c_build_reset_link_part",
+            "05c-routing-webhooks-and-graphql-security.md",
+            &[
+                "fn is_safe_redirect_layer(",
+                "assert!(is_safe_redirect_layer(\"/dashboard\")",
+            ],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l65c_verify_redirect_layers_part",
+            "05c-routing-webhooks-and-graphql-security.md",
+            &["fn verify_redirect_layers("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l65c_skip_graphql_string_part",
+            "05c-routing-webhooks-and-graphql-security.md",
+            &["enum StringScanError", "fn skip_graphql_string("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l65c_measure_selection_depth_part",
+            "05c-routing-webhooks-and-graphql-security.md",
+            &["enum DepthError", "fn measure_selection_depth("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l66_decode_ascii_path_part",
+            "06-infrastructure-dos-and-patch-bypass.md",
+            &[
+                "enum PathDecodeError",
+                "assert_eq!(decode_ascii_path(\"/%6detrics\")",
+            ],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l66_classify_normalized_path_part",
+            "06-infrastructure-dos-and-patch-bypass.md",
+            &["enum NormalizedRoute", "fn classify_normalized_path("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l67_container_gate_part",
+            "07-owasp-2020-2026-matrix-and-rust-defenses.md",
+            &["mod container_gate", "NonRootContainer::verify(1000"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l67_supply_gate_part",
+            "07-owasp-2020-2026-matrix-and-rust-defenses.md",
+            &["mod supply_gate", "approve_summary"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l61_session_tier_part",
+            "01-authentication-identity-and-ato.md",
+            &["mod session_tier", "issue_fresh"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l61_auth_verifier_part",
+            "01-authentication-identity-and-ato.md",
+            &["struct AuthVerifier", "fn upgrade("],
+        )
+        .with_run_fn(),
     ]
 }

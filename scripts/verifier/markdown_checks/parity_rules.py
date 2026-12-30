@@ -14,7 +14,12 @@ from verifier.markdown_checks.arabic_glossary_registry import (
 from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_parsed_markdown_doc,
+    is_course_lesson_path,
+    snapshot_rel_posix,
+)
 
 _L09_01_REL = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
 _L09_02B_REL = "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md"
@@ -32,12 +37,17 @@ _L09_REQUIRED_GLOSSED_TERMS: Tuple[str, ...] = (
 _ALLOWED_SINGLE_LETTER_INDICES = frozenset({"i", "j", "k"})
 
 _SINGLE_LETTER_LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z])\s*(?::[^=;\n]+)?=")
-_SINGLE_LETTER_FOR_RE = re.compile(r"\bfor\s+(?:&?\s*)?(?:mut\s+)?([a-z])\s+in\b")
+_LET_TUPLE_DESTRUCT_RE = re.compile(r"\blet\s+\(([^)\n;{}]+)\)\s*(?::[^=;\n]+)?=")
+_SINGLE_LETTER_FOR_RE = re.compile(r"\bfor\s+(?:&+\s*)?(?:mut\s+)?([a-z])\s+in\b")
+_FOR_TUPLE_DESTRUCT_RE = re.compile(r"\bfor\s+\(([^)\n;{}]+)\)\s+in\b")
+_IF_WHILE_LET_RE = re.compile(r"\b(?:if|while)\s+let\s+([^=\n;{}]+)=")
+_PATTERN_PAREN_INNER_RE = re.compile(r"\(([^()]+)\)")
 _CLOSURE_PARAMS_RE = re.compile(r"(?:[(,=]|=>)\s*(?:move\s+)?\|([^|\n;{}]+)\|")
-_CLOSURE_BINDING_RE = re.compile(r"(?:^|[,(\s])(?:&+\s*)?(?:mut\s+)?([a-z])(?=\s*(?:[,):]|$))")
+_CLOSURE_BINDING_RE = re.compile(r"(?:^|[,(\s{])(?:&+\s*)?(?:ref\s+)?(?:mut\s+)?([a-z])(?=\s*(?:[,):}]|$))")
 _BINARY_OP_IN_BARS_RE = re.compile(r"(?:==|!=|\|\||>>|<<|\^|\+|[A-Za-z0-9_]\s*&&)")
-_FN_SIG_PARAMS_RE = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>{}\n]*>)?\s*\(([^){}]*)\)")
+_FN_SIG_PARAMS_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>{}\n]*>)?\s*\(([^){}]*)\)")
 _FN_PARAM_NAME_RE = re.compile(r"(?:^|,)\s*(?:mut\s+)?([a-z])\s*:")
+_SINGLE_LETTER_MACRO_RULES_RE = re.compile(r"\bmacro_rules!\s+([a-z])\b")
 
 _L09_02B_STALE_SINGLE_LETTER_RES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bfor\s+p\s+in\s+pieces\b"), "for p in pieces"),
@@ -83,13 +93,25 @@ def _verify_english_glossary_column_no_arabic(
 
 
 def _find_disallowed_single_letter_bindings(masked_rust: str) -> List[str]:
-    """Return sorted single-letter non-index bindings (`let`/`for`/closure/fn param) in masked Rust."""
+    """Return sorted single-letter non-index bindings (`let`/tuple/`for`/`if let`/closure/fn/`macro_rules!`)."""
     found: set[str] = set()
-    for pat in (_SINGLE_LETTER_LET_RE, _SINGLE_LETTER_FOR_RE):
+    for pat in (_SINGLE_LETTER_LET_RE, _SINGLE_LETTER_FOR_RE, _SINGLE_LETTER_MACRO_RULES_RE):
         for match in pat.finditer(masked_rust):
             ident = match.group(1)
             if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
                 found.add(ident)
+    for pat in (_LET_TUPLE_DESTRUCT_RE, _FOR_TUPLE_DESTRUCT_RE):
+        for match in pat.finditer(masked_rust):
+            for param_match in _CLOSURE_BINDING_RE.finditer(match.group(1)):
+                ident = param_match.group(1)
+                if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
+                    found.add(ident)
+    for match in _IF_WHILE_LET_RE.finditer(masked_rust):
+        for inner in _PATTERN_PAREN_INNER_RE.findall(match.group(1)):
+            for param_match in _CLOSURE_BINDING_RE.finditer(inner):
+                ident = param_match.group(1)
+                if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
+                    found.add(ident)
     for match in _CLOSURE_PARAMS_RE.finditer(masked_rust):
         params = match.group(1)
         if _BINARY_OP_IN_BARS_RE.search(params):
@@ -99,11 +121,44 @@ def _find_disallowed_single_letter_bindings(masked_rust: str) -> List[str]:
             if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
                 found.add(ident)
     for match in _FN_SIG_PARAMS_RE.finditer(masked_rust):
-        for param_match in _FN_PARAM_NAME_RE.finditer(match.group(1)):
+        fn_name, params = match.group(1), match.group(2)
+        for param_match in _FN_PARAM_NAME_RE.finditer(params):
             ident = param_match.group(1)
+            if fn_name == "fmt" and ident == "f" and "&mut" in params:
+                continue
             if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
                 found.add(ident)
     return sorted(found)
+
+
+def verify_global_binding_clarity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Enforce descriptive non-index Rust bindings, parameters, closures, and macros across all 13 levels."""
+    rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
+    if not is_course_lesson_path(pathlib.PurePosixPath(rel)):
+        return
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    lint_tag = "level09-binding-clarity" if rel.startswith(_L09_PREFIX) else "binding-clarity"
+    for block in parsed.rust_blocks:
+        if is_vulnerable_demo_block(block):
+            continue
+        if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
+            continue
+        masked = lex_rust2024_via_audit(block.body).masked_code
+        bad_bindings = _find_disallowed_single_letter_bindings(masked)
+        if bad_bindings:
+            joined = ", ".join(f"`{name}`" for name in bad_bindings)
+            errors.append(
+                f"{rel}:{block.line_no}: {lint_tag} lint: replace single-letter "
+                f"non-index Rust binding(s) {joined} with descriptive identifier(s)"
+            )
 
 
 def verify_level09_wave37_parity_and_glosses(
@@ -114,6 +169,7 @@ def verify_level09_wave37_parity_and_glosses(
     *,
     rel_posix: Optional[str] = None,
     doc: Optional[ParsedMarkdownDoc] = None,
+    check_bindings: bool = True,
 ) -> None:
     """Guard Level 9 crate-signature parity, descriptive bindings, Arabic term glosses,
     and clean English glossary columns."""
@@ -156,19 +212,15 @@ def verify_level09_wave37_parity_and_glosses(
                 f"`{spec.term}` must include an inline Arabic gloss (e.g. `{spec.canonical_gloss}`)"
             )
 
+    if check_bindings:
+        verify_global_binding_clarity(file_path, text, repo_root, errors, rel_posix=rel, doc=parsed)
+
     for block in parsed.rust_blocks:
         if is_vulnerable_demo_block(block):
             continue
         if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
             continue
         masked = lex_rust2024_via_audit(block.body).masked_code
-        bad_bindings = _find_disallowed_single_letter_bindings(masked)
-        if bad_bindings:
-            joined = ", ".join(f"`{name}`" for name in bad_bindings)
-            errors.append(
-                f"{rel}:{block.line_no}: level09-binding-clarity lint: replace single-letter "
-                f"non-index Rust binding(s) {joined} with descriptive identifier(s)"
-            )
         if rel == _L09_01_REL and _L09_SHADOW_FRAME_DECODER_RE.search(masked):
             errors.append(
                 f"{rel}:{block.line_no}: level09-api-parity lint: Lesson 9.1 simplified inline "

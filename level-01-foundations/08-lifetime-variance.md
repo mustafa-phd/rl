@@ -18,8 +18,8 @@
 **كود قصير (التباين الطردي في `&'a T` والعكسي في `fn(&str)`):**
 
 ```rust
-fn print_two<'a>(a: &'a str, b: &'a str) {
-    println!("{a} | {b}");
+fn print_two<'a>(first: &'a str, second: &'a str) {
+    println!("{first} | {second}");
     // Rust | Variance
 }
 
@@ -32,20 +32,20 @@ print_two("Rust", &local); // تقصير &'static str إلى &'a str (طردي)
 أما مؤشّرات الدوال فتسلك اتجاهًا **عكسيًا (`Contravariant`)** في مدخلاتها: الدالة التي تقبل أي مرجع `&'a str` يمكن تمريرها حيث يُطلَب مرجع `&'static str` فقط:
 
 ```rust
-fn use_with_static<'a>(g: fn(&'a str)) {
-    let h: fn(&'static str) = g; // تباين عكسي: تقبل أعمّ وتُستدعى بـ 'static
-    h("ثابت");
+fn use_with_static<'a>(general_fn: fn(&'a str)) {
+    let static_fn: fn(&'static str) = general_fn; // تباين عكسي: تقبل أعمّ وتُستدعى بـ 'static
+    static_fn("ثابت");
 }
 
-fn show(s: &str) {
-    println!("قبول عام: {s}");
+fn show(text: &str) {
+    println!("قبول عام: {text}");
     // قبول عام: ثابت
 }
 
 use_with_static(show);
 ```
 
-تمرّر `use_with_static(show)` الدالة العامة `show` التي تقبل أي `&'a str`، فيُحوَّل `g: fn(&'a str)` عكسيًا إلى `h: fn(&'static str)` وتُستدعى `h("ثابت")` بنجاح.
+تمرّر `use_with_static(show)` الدالة العامة `show` التي تقبل أي `&'a str`، فيُحوَّل `general_fn: fn(&'a str)` عكسيًا إلى `static_fn: fn(&'static str)` وتُستدعى `static_fn("ثابت")` بنجاح.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` و`reborrow_and_append` و`measure_transformed_local` في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -97,21 +97,21 @@ println!("{global}");
 **كود قصير:**
 
 ```rust
-fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {
+fn call_on_local(callback: for<'a> fn(&'a str) -> usize) -> usize {
     let local = String::from("hrtb-local");
-    f(&local) // ✅ تختار الدالة 'a مساوية لعمر local الداخلي
+    callback(&local) // ✅ تختار الدالة 'a مساوية لعمر local الداخلي
 }
 
-fn byte_len(s: &str) -> usize {
-    s.len()
+fn byte_len(text: &str) -> usize {
+    text.len()
 }
 
-let n = call_on_local(byte_len);
-println!("hrtb_len={n}");
+let count = call_on_local(byte_len);
+println!("hrtb_len={count}");
 // hrtb_len=10
 ```
 
-يضمن التكميم الكلي `for<'a>` أن `f` تعمل مع أي مدة صلاحية مهما قصرت، فتستدعي `call_on_local` الدالة `f` على `&local` بأمان وتُعيد الطول `10`.
+يضمن التكميم الكلي `for<'a>` أن `callback` تعمل مع أي مدة صلاحية مهما قصرت، فتستدعي `call_on_local` الدالة `callback` على `&local` بأمان وتُعيد الطول `10`.
 
 ### خطأ قريب (Near-Miss): `'a` مبكرة على الدالة بدل `for<'a>` (`E0597`)
 
@@ -147,19 +147,19 @@ fn append_tag(buf: &mut String) {
 }
 
 let mut text = String::from("release");
-let r: &mut String = &mut text;
+let text_ref: &mut String = &mut text;
 
-let r2: &mut String = r; // إعادة استعارة تلقائية لوجود نوع مرجعي صريح
+let r2: &mut String = text_ref; // إعادة استعارة تلقائية لوجود نوع مرجعي صريح
 r2.push_str("-rc");
-append_tag(r);           // إعادة استعارة تلقائية لمعامل ملموس
+append_tag(text_ref);           // إعادة استعارة تلقائية لمعامل ملموس
 
-let r3 = &mut *r;        // إعادة استعارة صريحة عند غياب النوع على اليسار
+let r3 = &mut *text_ref;        // إعادة استعارة صريحة عند غياب النوع على اليسار
 r3.push_str("-ok");
-println!("final={r}");
+println!("final={text_ref}");
 // final=release-rc-v1-ok
 ```
 
-في `r2` و`append_tag(r)` يدرج المترجم `&mut *r` تلقائيًا لوجود نوع مرجعي صريح فيبقى `r` صالحًا، أما في `r3` فكتبنا `&mut *r` صراحةً لأن اليسار بلا نوع مرجعي، فبقي `r` متاحًا للطباعة في السطر الأخير.
+في `r2` و`append_tag(text_ref)` يدرج المترجم `&mut *text_ref` تلقائيًا لوجود نوع مرجعي صريح فيبقى `text_ref` صالحًا، أما في `r3` فكتبنا `&mut *text_ref` صراحةً لأن اليسار بلا نوع مرجعي، فبقي `text_ref` متاحًا للطباعة في السطر الأخير.
 
 ### خطأ قريب (Near-Miss): نقل `&mut T` عند غياب النوع المرجعي الصريح (`E0382`)
 
@@ -255,11 +255,11 @@ println!("len={}", items.len());
 <summary>الحل المقترح</summary>
 
 ```rust
-fn pick_longer_lived<'a, 'b: 'a>(x: &'b str, y: &'a str) -> &'a str {
-    if x.len() > y.len() {
-        x
+fn pick_longer_lived<'a, 'b: 'a>(longer: &'b str, shorter: &'a str) -> &'a str {
+    if longer.len() > shorter.len() {
+        longer
     } else {
-        y
+        shorter
     }
 }
 
@@ -270,7 +270,7 @@ println!("{chosen}");
 // principal-rust
 ```
 
-يضمن القيد `'b: 'a` أن مدة `x` تعيش على الأقل بقدر مدة `y`، مما يسمح بتقصير `&'b str` إلى `&'a str` طرديًا (`Covariant`) واختيار `principal-rust` بأمان.
+يضمن القيد `'b: 'a` أن مدة `longer` تعيش على الأقل بقدر مدة `shorter`، مما يسمح بتقصير `&'b str` إلى `&'a str` طرديًا (`Covariant`) واختيار `principal-rust` بأمان.
 
 </details>
 

@@ -126,8 +126,8 @@ pub struct Packet {
 // SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط،
 // و`catch_unwind` يمنع عبور أي ذعر (`panic`) لحدّ `extern "C"`.
 #[unsafe(no_mangle)]
-pub extern "C" fn add_len(p: Packet, extra: u32) -> u32 {
-    std::panic::catch_unwind(|| p.len.wrapping_add(extra)).unwrap_or(0)
+pub extern "C" fn add_len(pkt: Packet, extra: u32) -> u32 {
+    std::panic::catch_unwind(|| pkt.len.wrapping_add(extra)).unwrap_or(0)
 }
 
 #[test]

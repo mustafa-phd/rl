@@ -19,7 +19,7 @@ fn main() {
     let start = Instant::now();
     let total = black_box(&data)
         .iter()
-        .map(|&x| x.wrapping_mul(x))
+        .map(|&val| val.wrapping_mul(val))
         .fold(0u64, u64::wrapping_add);
     let result = black_box(total);
     let elapsed = start.elapsed();
@@ -125,18 +125,20 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 
 fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.saturating_mul(x)).sum()
+    xs.iter().map(|&val| val.saturating_mul(val)).sum()
 }
 
-fn bench_sum(c: &mut Criterion) {
+fn bench_sum(crit: &mut Criterion) {
     let data: Vec<u64> = (1..=10_000).collect();
-    c.bench_function("sum_squares_10k", |b| b.iter(|| sum_squares(black_box(&data))));
+    crit.bench_function("sum_squares_10k", |bencher| {
+        bencher.iter(|| sum_squares(black_box(&data)))
+    });
 }
 criterion_group!(benches, bench_sum);
 criterion_main!(benches);
 ```
 
-تُجهّز `bench_sum` مصفوفة الاختبار `data` مرة واحدة خارج `b.iter(...)` كي لا يختلط زمن التهيئة بزمن الحساب، ويحمي `black_box(&data)` المدخل من الطيّ في كل دورة بينما يتولى `criterion_group!` و`criterion_main!` تشغيل التقرير الإحصائي عبر `cargo bench`.
+تُجهّز `bench_sum` مصفوفة الاختبار `data` مرة واحدة خارج `bencher.iter(...)` كي لا يختلط زمن التهيئة بزمن الحساب، ويحمي `black_box(&data)` المدخل من الطيّ في كل دورة بينما يتولى `criterion_group!` و`criterion_main!` تشغيل التقرير الإحصائي عبر `cargo bench`.
 
 وبعد تثبيت القياس الميكروي عبر `criterion`، ابدأ في Linux بأمرين أساسيين لتحديد الدالة الأثقل وقياس عدّادات العتاد (`cargo flamegraph` و`perf stat`) بعد تفعيل رموز التصحيح في ملف `profiling` (أما أوامر التحليل المتقدمة مثل `TopdownL1` و`force-frame-pointers` و`cargo asm` و`llvm-mca` و`samply` و`cachegrind` فستجدها مفصّلةً في الملحق أدناه):
 
@@ -219,8 +221,8 @@ record(145);
 ```rust
 use std::hint::black_box;
 
-fn compute(x: u64) -> u64 {
-    x.wrapping_mul(3).wrapping_add(1)
+fn compute(val: u64) -> u64 {
+    val.wrapping_mul(3).wrapping_add(1)
 }
 
 let mut acc = 0u64;

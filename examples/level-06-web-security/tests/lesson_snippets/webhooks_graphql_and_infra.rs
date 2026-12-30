@@ -512,3 +512,17 @@ fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
     assert!(reg.verify("add", bad).is_err());
     assert!(reg.verify("unapproved", good).is_err());
 }
+
+#[test]
+fn wave47_split_concept_blocks_run() {
+    l65c_build_reset_link_part::run();
+    l65c_verify_redirect_layers_part::run();
+    l65c_skip_graphql_string_part::run();
+    l65c_measure_selection_depth_part::run();
+    l66_decode_ascii_path_part::run();
+    l66_classify_normalized_path_part::run();
+    l67_container_gate_part::run();
+    l67_supply_gate_part::run();
+    l61_session_tier_part::run();
+    l61_auth_verifier_part::run();
+}

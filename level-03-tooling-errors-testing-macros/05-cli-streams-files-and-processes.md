@@ -366,9 +366,9 @@ use std::io::{self, BufWriter, Write};
 fn write_msg() -> io::Result<Vec<u8>> {
     let mut inner = Vec::new();
     {
-        let mut w = BufWriter::new(&mut inner);
-        w.write_all(b"rust-io")?;
-        w.flush()?;
+        let mut writer = BufWriter::new(&mut inner);
+        writer.write_all(b"rust-io")?;
+        writer.flush()?;
     }
     Ok(inner)
 }

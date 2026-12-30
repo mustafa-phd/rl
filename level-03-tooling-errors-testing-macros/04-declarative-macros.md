@@ -93,13 +93,13 @@ println!("guest_read={}", allow("guest", "read")); // guest_read=true
 **كود قصير:**
 
 ```rust
-pub fn tag_value(v: u32) -> String {
-    format!("v={v}")
+pub fn tag_value(val: u32) -> String {
+    format!("v={val}")
 }
 #[macro_export]
 macro_rules! tagged {
-    ($x:expr) => {
-        $crate::tag_value($x)
+    ($val:expr) => {
+        $crate::tag_value($val)
     };
 }
 mod caller {
@@ -110,7 +110,7 @@ mod caller {
 }
 ```
 
-ترفع `#[macro_export]` الماكرو `tagged!` إلى جذر الحزمة، بينما يُرسي المسار `$crate::tag_value($x)` المرجع دائمًا على الحزمة المُعرِّفة مهما كان موضع الاستدعاء، لذلك نجح استدعاء `tagged!(42)` داخل `mod caller` دون أي `use` لدالة `tag_value`.
+ترفع `#[macro_export]` الماكرو `tagged!` إلى جذر الحزمة، بينما يُرسي المسار `$crate::tag_value($val)` المرجع دائمًا على الحزمة المُعرِّفة مهما كان موضع الاستدعاء، لذلك نجح استدعاء `tagged!(42)` داخل `mod caller` دون أي `use` لدالة `tag_value`.
 
 ### خطأ قريب (1): حذف `$crate::` يكسر الاستدعاء من وحدة أخرى
 
@@ -292,13 +292,13 @@ macro_rules! twice_sum {
         $x + $x
     };
 }
-let mut n = 0;
+let mut count = 0;
 let mut inc = || {
-    n += 1;
-    n
+    count += 1;
+    count
 };
 let res = twice_sum!(inc());
-println!("res={res}, n={n}");
+println!("res={res}, count={count}");
 ```
 
 <details><summary>تحقق من توقعك</summary>

@@ -56,14 +56,14 @@ use std::ffi::c_int;
 mod c_abi {
     // SAFETY: اسم الرمز `rl_add_saturating_c` فريد ولا يتصادم مع رموز الرابط.
     #[unsafe(export_name = "rl_add_saturating_c")]
-    pub extern "C" fn add_sat(a: std::ffi::c_int, b: std::ffi::c_int) -> std::ffi::c_int {
-        a.saturating_add(b)
+    pub extern "C" fn add_sat(lhs: std::ffi::c_int, rhs: std::ffi::c_int) -> std::ffi::c_int {
+        lhs.saturating_add(rhs)
     }
 }
 // SAFETY: يطابق التوقيع الدالة المصدَّرة أعلاه وهي كلية بلا شروط مسبقة.
 unsafe extern "C" {
     #[link_name = "rl_add_saturating_c"]
-    safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
+    safe fn add_saturating_c(lhs: c_int, rhs: c_int) -> c_int;
 }
 println!("sat={}", add_saturating_c(c_int::MAX, 10));
 // sat=2147483647
@@ -82,9 +82,9 @@ use std::ffi::{c_char, c_int};
 // SAFETY: تطابق التوقيعات دوال `abs` و`strlen` القياسية في `libc` وفق `C ABI`.
 unsafe extern "C" {
     // تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
-    unsafe fn abs(x: c_int) -> c_int;
+    unsafe fn abs(val: c_int) -> c_int;
     // تبقى unsafe لأن strlen تشترط نصًا منتهيًا بـ NUL
-    unsafe fn strlen(s: *const c_char) -> usize;
+    unsafe fn strlen(c_str: *const c_char) -> usize;
 }
 // SAFETY: `-9 != c_int::MIN` لذا لا يقع فيضان إشارة في `libc::abs`.
 let mag = unsafe { abs(-9) };
@@ -94,7 +94,7 @@ println!("mag={mag} | c_len={c_len}");
 // mag=9 | c_len=8
 ```
 
-تبقى `abs` و`strlen` بصيغة `unsafe fn` لأن لكلٍّ منهما شرطًا مسبقًا (`x != c_int::MIN` ونهاية `\0`)، بينما توفر حرفية `c"rust2024"` نص C ثابتًا منتهيًا بـ `\0` وقت الترجمة بصفر تخصيص كومة.
+تبقى `abs` و`strlen` بصيغة `unsafe fn` لأن لكلٍّ منهما شرطًا مسبقًا (`val != c_int::MIN` ونهاية `\0`)، بينما توفر حرفية `c"rust2024"` نص C ثابتًا منتهيًا بـ `\0` وقت الترجمة بصفر تخصيص كومة.
 
 ---
 

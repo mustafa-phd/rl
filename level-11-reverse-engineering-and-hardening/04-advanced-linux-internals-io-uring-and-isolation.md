@@ -12,20 +12,20 @@
 
 ```rust
 fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8]) -> (usize, Vec<u8>) {
-    let n = payload.len().min(buf.len());
-    buf[..n].copy_from_slice(&payload[..n]);
-    (n, buf) // استعادة ملكية المخزن نفسه بعد إتمام النواة للعملية
+    let count = payload.len().min(buf.len());
+    buf[..count].copy_from_slice(&payload[..count]);
+    (count, buf) // استعادة ملكية المخزن نفسه بعد إتمام النواة للعملية
 }
 
 fn main() {
     let buf = vec![0u8; 8];
-    let (n, buf) = simulate_read_at(buf, b"uring");
-    println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
+    let (count, buf) = simulate_read_at(buf, b"uring");
+    println!("read={count} bytes | data={:?}", std::str::from_utf8(&buf[..count]).unwrap());
     // read=5 bytes | data="uring"
 }
 ```
 
-**لماذا نمرّر ملكية `buf` كاملةً ثم نستعيدها؟** تسليم `buf` بالقيمة إلى `simulate_read_at` يمنع أي شيفرة أخرى من لمسه أثناء كتابة النواة، ثم يعيد الزوج `(n, buf)` الملكية لإعادة استخدام المخزن نفسه بلا نسخ إضافي.
+**لماذا نمرّر ملكية `buf` كاملةً ثم نستعيدها؟** تسليم `buf` بالقيمة إلى `simulate_read_at` يمنع أي شيفرة أخرى من لمسه أثناء كتابة النواة، ثم يعيد الزوج `(count, buf)` الملكية لإعادة استخدام المخزن نفسه بلا نسخ إضافي.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -93,15 +93,15 @@ fn read_with_uring() -> std::io::Result<()> {
         let buf = vec![0u8; 4096];
         // نقل ملكية المخزن للنواة واستعادته مع عدد البايتات بعد إتمام حدث CQ
         let (res, buf) = file.read_at(buf, 0).await;
-        let n = res?;
-        println!("read {n} bytes: {:?}", &buf[..n]);
+        let count = res?;
+        println!("read {count} bytes: {:?}", &buf[..count]);
         // read 10 bytes: [108, 105, 110, 117, 120, 45, 110, 111, 100, 101]
         Ok(())
     })
 }
 ```
 
-**ماذا يحدث لو أُلغي الـ `Future` قبل انتهاء القراءة؟** ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)`، وحتى عند الإلغاء تُبقيه بيئة التشغيل حيًا في جدول العمليات المعلّقة حتى تعيد النواة `CQE`، وعند الإتمام يعود `(res, buf)` لقراءة `&buf[..n]` بأمان.
+**ماذا يحدث لو أُلغي الـ `Future` قبل انتهاء القراءة؟** ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)`، وحتى عند الإلغاء تُبقيه بيئة التشغيل حيًا في جدول العمليات المعلّقة حتى تعيد النواة `CQE`، وعند الإتمام يعود `(res, buf)` لقراءة `&buf[..count]` بأمان.
 
 ---
 
@@ -430,11 +430,11 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 ```rust
 const MAX_SYSCALL_NAME_LEN: usize = 64;
 fn is_valid_syscall_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= MAX_SYSCALL_NAME_LEN
-        && matches!(b[0], b'a'..=b'z' | b'_')
-        && b[1..].iter().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SYSCALL_NAME_LEN
+        && matches!(bytes[0], b'a'..=b'z' | b'_')
+        && bytes[1..].iter().all(|ch| matches!(ch, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 assert!(is_valid_syscall_name("read"));
 assert!(!is_valid_syscall_name("READ") && !is_valid_syscall_name(""));

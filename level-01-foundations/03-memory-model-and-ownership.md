@@ -39,13 +39,13 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 **كود قصير:**
 
 ```rust
-let a: i32 = 42;
-let b = a; // نسخ بتّي ضمني (Copy)
-println!("a={a}, b={b}");
-// a=42, b=42
+let orig: i32 = 42;
+let copy_val = orig; // نسخ بتّي ضمني (Copy)
+println!("orig={orig}, copy_val={copy_val}");
+// orig=42, copy_val=42
 ```
 
-يُخزَّن `a` بالكامل على المكدّس (`4` بايت)، ولأنه يطبّق `Copy` ينسخ `let b = a;` بايتاته مباشرةً ويبقى المتغيران `a` و`b` صالحَين معًا بلا أي مورد خارجي يحتاج إلى تحرير.
+يُخزَّن `orig` بالكامل على المكدّس (`4` بايت)، ولأنه يطبّق `Copy` ينسخ `let copy_val = orig;` بايتاته مباشرةً ويبقى المتغيران `orig` و`copy_val` صالحَين معًا بلا أي مورد خارجي يحتاج إلى تحرير.
 
 ---
 
@@ -216,23 +216,23 @@ println!("total={total}, remaining={}, last={last}", services.len());
 هل يترجم الكود التالي؟ وبأي ترتيب تتحرّر موارد الكومة (`first`, `second`, `msg`)؟
 
 ```rust
-let x: i32 = 10;
+let code: i32 = 10;
 let first = String::from("db-conn");
 let msg = String::from("rust");
 {
-    let y = x;
+    let copied = code;
     let inner = msg;
     let second = String::from("req-buf");
-    println!("inside: y={y}, inner={inner}, second={second}");
+    println!("inside: copied={copied}, inner={inner}, second={second}");
 }
-println!("outside: x={x}, first={first}");
+println!("outside: code={code}, first={first}");
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-**يترجم بنجاح** ويطبع `inside: y=10, inner=rust, second=req-buf` ثم `outside: x=10, first=db-conn`.
-`x` (`i32`) يطبّق `Copy` فبقي صالحًا، و`msg` انتقلت ملكيته إلى `inner`. عند نهاية النطاق الداخلي يُحرَّر **`second`** ثم **`inner`** (`LIFO`)، وعند نهاية البرنامج يُحرَّر **`first`**.
+**يترجم بنجاح** ويطبع `inside: copied=10, inner=rust, second=req-buf` ثم `outside: code=10, first=db-conn`.
+`code` (`i32`) يطبّق `Copy` فبقي صالحًا، و`msg` انتقلت ملكيته إلى `inner`. عند نهاية النطاق الداخلي يُحرَّر **`second`** ثم **`inner`** (`LIFO`)، وعند نهاية البرنامج يُحرَّر **`first`**.
 
 </details>
 
@@ -257,9 +257,9 @@ println!("outside: x={x}, first={first}");
 <summary>الحل المقترح</summary>
 
 ```rust
-fn append_tag(mut s: String) -> String {
-    s.push_str("-v1");
-    s
+fn append_tag(mut text: String) -> String {
+    text.push_str("-v1");
+    text
 }
 
 let scratch = vec![1u8, 2, 3, 4];
@@ -272,7 +272,7 @@ println!("{name}");
 // service-v1
 ```
 
-تستلم `append_tag` ملكية `s: String` وتلحق بها `"-v1"` ثم تعيد ملكيتها إلى المستدعي، بينما نحرّر المخزن المؤقت `scratch` مبكرًا عبر `std::mem::drop(scratch)` قبل بناء `name`.
+تستلم `append_tag` ملكية `text: String` وتلحق بها `"-v1"` ثم تعيد ملكيتها إلى المستدعي، بينما نحرّر المخزن المؤقت `scratch` مبكرًا عبر `std::mem::drop(scratch)` قبل بناء `name`.
 
 </details>
 

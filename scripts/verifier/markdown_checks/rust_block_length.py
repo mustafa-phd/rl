@@ -16,6 +16,7 @@ from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_aud
 from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 from .rust_line_delims import (
+    COHESION_MAX_MONOLITH_LINES,
     SINGLE_LINE_RETURN_GUARD_RE,
     _SINGLE_LINE_MACRO_RULES_PREFIX_RE,
     _detect_chained_assert_conditions,
@@ -23,6 +24,7 @@ from .rust_line_delims import (
     _find_macro_matcher_spans,
     _find_matching_delim,
     _find_top_level_brace_span,
+    _verify_rust_block_cohesion_impl,
 )
 
 
@@ -577,3 +579,15 @@ def _count_adjacent_block_separator_lines(
         and not MARKDOWN_TABLE_SEP_RE.match(s)
         and not HTML_DETAILS_SUMMARY_RE.match(s)
     )
+
+
+def verify_rust_block_cohesion(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Flag main-body Rust fences > 60 lines that combine multiple top-level types, impls, and fns."""
+    _verify_rust_block_cohesion_impl(file_path, text, repo_root, errors, rel_posix=rel_posix)

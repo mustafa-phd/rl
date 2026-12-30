@@ -220,7 +220,7 @@ fn simd_and_scanner_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l82_black_box_compute",
             "02-profiling-and-benchmarking.md",
-            &["fn compute(x: u64) -> u64 {"],
+            &["fn compute(val: u64) -> u64 {"],
         )
         .with_run_fn(),
         SnippetSpec::new(

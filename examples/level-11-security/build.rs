@@ -55,14 +55,14 @@ fn asm_and_side_channel_specs() -> Vec<SnippetSpec<'static>> {
             "fn spectre_read_window(",
             "pub(crate) fn spectre_read_window(",
         )])
-        .with_module_and_run_from("let f = [0xAA,"),
+        .with_module_and_run_from("let frame = [0xAA,"),
         SnippetSpec::new(
             "l112_ct_swap",
             "02-memory-mitigations-and-side-channels.md",
             &["fn ct_swap("],
         )
         .with_replacements(&[("fn ct_swap(", "pub(crate) fn ct_swap(")])
-        .with_module_and_run_from("let mut x = 11;"),
+        .with_module_and_run_from("let mut left = 11;"),
         SnippetSpec::new(
             "l112_ext_verify_tag_and_select",
             "02-memory-mitigations-and-side-channels.md",
@@ -218,5 +218,23 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
             "05-supply-chain-sbom-slsa-and-observability.md",
             &["pub fn parse_span_link("],
         ),
+        SnippetSpec::new(
+            "l115_encode_dsse_pae",
+            "05-supply-chain-sbom-slsa-and-observability.md",
+            &["fn encode_dsse_pae(payload_type: &str"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l113_noise_pin",
+            "03-secure-transport-and-hardware-keys.md",
+            &["mod noise_pin"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l113_pinned_noise_session",
+            "03-secure-transport-and-hardware-keys.md",
+            &["const NOISE_XX_PATTERN", "struct PinnedNoiseSession"],
+        )
+        .with_run_fn(),
     ]
 }

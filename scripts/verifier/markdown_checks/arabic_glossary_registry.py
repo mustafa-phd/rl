@@ -6,9 +6,12 @@ import json
 import pathlib
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Literal, Mapping, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Sequence, Tuple
 
-from ..snapshot import snapshot_read_text, snapshot_resolve
+from ..snapshot import (
+    get_parsed_markdown_doc, is_course_lesson_path, snapshot_is_file,
+    snapshot_read_text, snapshot_rel_posix, snapshot_resolve,
+)
 
 
 CalqueRuleScope = Literal[
@@ -322,14 +325,12 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
         "CONNECT",
         "INFO",
         "ERROR",
-        # Binary file-format chunk markers and OWASP CI/CD taxonomy prefixes
+        # Binary file-format chunk markers
         "EOI",
         "SOS",
         "IHDR",
-        "CICD-SEC",
         # Existing slash-joined acronyms in single-file course prose (e.g. CI/CD, SPA/SSR, ROP/JOP/COP)
         "CD",
-        "COP",
         "DSSE",
         "EDR",
         "IDS",
@@ -553,3 +554,44 @@ LEVEL09_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = (
     GlossaryTermSpec("X-Wing", _term_re(r"X-Wing"), "تركيب هجين قياسي بين X25519 وML-KEM-768", ("هجين", "تركيب", "تغليف", "ML-KEM")),
     GlossaryTermSpec("KMAC256", _term_re("KMAC256"), "دالة مصادقة مشتقة من Keccak", ("مصادقة", "تجزئة", "اشتقاق", "مفتاح", "Keccak")),
 )
+
+PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
+MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
+FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
+SLASH_ACRONYM_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)+$")
+SOURCES_LINE_RE = re.compile(r"^\s*\*\*المصادر:\*\*")
+
+
+def verify_glossary_acronym_completeness(
+    repo_root: pathlib.Path,
+    lesson_files: Sequence[pathlib.Path],
+    errors: List[str],
+    *,
+    manifest_path: pathlib.Path | None = None,
+) -> None:
+    """Reject specialized uppercase acronyms in lesson prose that are missing from `glossary.json`."""
+    from verifier.core import HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE
+    mpath = manifest_path or (repo_root / "glossary.json")
+    terms = load_tracked_glossary_terms(mpath) if snapshot_is_file(mpath) else TRACKED_GLOSSARY_TERMS
+    known = {spec.term for spec in terms} | PROSE_ACRONYM_EXEMPTIONS
+    missing: Dict[str, List[str]] = {}
+    for md_file in lesson_files:
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
+        if not is_course_lesson_path(rel):
+            continue
+        seen: set[str] = set()
+        for line_no, raw_line in get_parsed_markdown_doc(md_file).non_fenced_lines:
+            stripped = raw_line.lstrip()
+            if stripped.startswith("# ") or SOURCES_LINE_RE.match(stripped):
+                continue
+            prose = HTTP_URL_STRIP_RE.sub(" ", INLINE_BACKTICK_SPAN_RE.sub(" ", MD_LINK_TARGET_RE.sub("]", raw_line)))
+            prose = FILE_PATH_RE.sub(lambda m: m.group(0).replace("/", " ") if SLASH_ACRONYM_RE.fullmatch(m.group(0)) else " ", prose)
+            for tok in PROSE_ACRONYM_RE.findall(prose):
+                if tok not in known and tok not in seen:
+                    seen.add(tok)
+                    missing.setdefault(tok, []).append(f"{rel.as_posix()}:{line_no}")
+    for tok, locs in sorted(missing.items()):
+        errors.append(
+            f"glossary.json: glossary-completeness lint: specialized uppercase acronym `{tok}` "
+            f"(used at {', '.join(locs[:3])}) is missing from `glossary.json`"
+        )

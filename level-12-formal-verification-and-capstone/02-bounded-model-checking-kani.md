@@ -217,8 +217,8 @@ let _ = naive_midpoint(2_147_483_648, 2_147_483_648); // يفيض ويطلق pan
 لماذا يكتشف Kani علة في الدالة `is_power_of_two_buggy(x)` ويُنتج مثالًا مضادًا فوريًا؟
 
 ```rust
-fn is_power_of_two_buggy(x: u32) -> bool {
-    (x & (x.wrapping_sub(1))) == 0
+fn is_power_of_two_buggy(val: u32) -> bool {
+    (val & (val.wrapping_sub(1))) == 0
 }
 
 println!("buggy(0)={}, std(0)={}", is_power_of_two_buggy(0), 0u32.is_power_of_two());
@@ -244,18 +244,18 @@ fn snap_to_step(val: u32, step: u32) -> u32 {
     val - (val % step)
 }
 let cases = [(0, 8, 0), (15, 8, 8), (16, 8, 16), (u32::MAX, 16, u32::MAX - 15)];
-for (v, step, exp) in cases {
-    let r = snap_to_step(v, step);
-    assert!(r <= v);
-    assert_eq!(r % step, 0);
-    assert!((v - r) < step);
-    assert_eq!(r, exp);
+for (val, step, exp) in cases {
+    let res = snap_to_step(val, step);
+    assert!(res <= val);
+    assert_eq!(res % step, 0);
+    assert!((val - res) < step);
+    assert_eq!(res, exp);
 }
 println!("snap_to_step properties verified");
 // snap_to_step properties verified
 ```
 
-لأن `val % step <= val` دائمًا عند `step > 0`، يضمن الطرح `val - (val % step)` أقرب مضاعف لـ `step` دون أي فيضان حتى عند `u32::MAX`، مع تحقق الشروط اللاحقة الثلاثة `r <= v` و`r % step == 0` و`(v - r) < step`.
+لأن `val % step <= val` دائمًا عند `step > 0`، يضمن الطرح `val - (val % step)` أقرب مضاعف لـ `step` دون أي فيضان حتى عند `u32::MAX`، مع تحقق الشروط اللاحقة الثلاثة `res <= val` و`res % step == 0` و`(val - res) < step`.
 
 </details>
 
@@ -320,11 +320,11 @@ fn prove_nonce_framing() {
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
-#[cfg_attr(kani, kani::requires(a <= cap))]
-#[cfg_attr(kani, kani::ensures(|&r| r >= a && r <= cap
-    && u64::from(r) == (u64::from(a) + u64::from(b)).min(u64::from(cap))))]
-fn saturate_add_capped(a: u32, b: u32, cap: u32) -> u32 {
-    a.saturating_add(b).min(cap)
+#[cfg_attr(kani, kani::requires(lhs <= cap))]
+#[cfg_attr(kani, kani::ensures(|&res| res >= lhs && res <= cap
+    && u64::from(res) == (u64::from(lhs) + u64::from(rhs)).min(u64::from(cap))))]
+fn saturate_add_capped(lhs: u32, rhs: u32, cap: u32) -> u32 {
+    lhs.saturating_add(rhs).min(cap)
 }
 #[cfg(kani)]
 #[kani::proof_for_contract(saturate_add_capped)]
@@ -333,7 +333,7 @@ fn verify_saturate_add_contract() {
 }
 ```
 
-يُثبت هذا العقد مرةً واحدةً لكل قيم `u32` أن الناتج محصور في `[a..=cap]` ويطابق الجمع المقيّد دون فيضان متى تحقق الشرط المسبق `a <= cap`.
+يُثبت هذا العقد مرةً واحدةً لكل قيم `u32` أن الناتج محصور في `[lhs..=cap]` ويطابق الجمع المقيّد دون فيضان متى تحقق الشرط المسبق `lhs <= cap`.
 
 ثم تستبدل الدالة الكبرى جسم `saturate_add_capped` بعقدها المُبرهَن عبر `#[kani::stub_verified]`:
 

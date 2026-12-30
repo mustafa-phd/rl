@@ -43,8 +43,8 @@ use std::thread;
 
 static DATA: AtomicU64 = AtomicU64::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
-thread::scope(|s| {
-    s.spawn(|| {
+thread::scope(|scope| {
+    scope.spawn(|| {
         DATA.store(0xCAFE_BABE, Ordering::Relaxed);
         READY.store(true, Ordering::Release);
     });
@@ -133,8 +133,8 @@ use std::sync::{OnceLock, mpsc};
 use std::thread;
 
 let config: OnceLock<String> = OnceLock::new();
-thread::scope(|s| {
-    s.spawn(|| {
+thread::scope(|scope| {
+    scope.spawn(|| {
         let _ = config.set(String::from("إعدادات جاهزة"));
     });
 });
@@ -241,9 +241,9 @@ RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Ca
 ```rust
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-let c = AtomicUsize::new(5);
-let prev = c.fetch_add(1, Ordering::Relaxed);
-println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
+let counter = AtomicUsize::new(5);
+let prev = counter.fetch_add(1, Ordering::Relaxed);
+println!("prev={prev}, now={}", counter.load(Ordering::Relaxed));
 ```
 
 <details>

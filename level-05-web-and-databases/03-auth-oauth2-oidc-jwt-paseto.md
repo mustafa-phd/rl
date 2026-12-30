@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn now_unix() -> Result<u64, StatusCode> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|dur| dur.as_secs())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -518,12 +518,12 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 45, 300)
 let mut cur = "rt_1";
 let mut used = std::collections::HashSet::new();
 let mut revoked = false;
-let mut rotate = |p, next| if revoked {
+let mut rotate = |presented, next| if revoked {
     "family_revoked"
-} else if used.contains(p) {
+} else if used.contains(presented) {
     revoked = true;
     "reuse_detected_revoked_all"
-} else if p != cur {
+} else if presented != cur {
     "invalid_token"
 } else {
     used.insert(std::mem::replace(&mut cur, next));

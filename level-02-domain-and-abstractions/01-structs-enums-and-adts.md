@@ -132,8 +132,8 @@ enum State {
     HalfOpen,
 }
 // ❌ نسيان تغطية إحدى حالات enum في match
-fn label(s: State) -> &'static str {
-    match s {
+fn label(state: State) -> &'static str {
+    match state {
         State::Open => "مفتوح",
         State::Closed => "مغلق", // خطأ ترجمة E0004: الحالة State::HalfOpen غير مغطاة!
     }
@@ -331,15 +331,15 @@ fn port_or_default(line: &str) -> u16 {
 let weights = [10u8, 20];
 let mut idx = 0usize;
 let mut total = 0u8;
-while let Some(&v) = weights.get(idx) {
-    total += v;
+while let Some(&weight) = weights.get(idx) {
+    total += weight;
     idx += 1;
 }
 println!("port={}, total={total}", port_or_default("PORT=443"));
 // port=443, total=30
 ```
 
-تفكّ `let Some(raw) = ... else { return 8080; };` البادئة على مستوى واحد دون تداخل `match` مع تفادي الذعر عبر `.unwrap_or(8080)`، بينما تكرّر `while let Some(&v) = weights.get(idx)` الفهرسة الآمنة وتجمع `10 + 20 = 30` حتى تتوقف تلقائيًا عند `None`.
+تفكّ `let Some(raw) = ... else { return 8080; };` البادئة على مستوى واحد دون تداخل `match` مع تفادي الذعر عبر `.unwrap_or(8080)`، بينما تكرّر `while let Some(&weight) = weights.get(idx)` الفهرسة الآمنة وتجمع `10 + 20 = 30` حتى تتوقف تلقائيًا عند `None`.
 
 ---
 

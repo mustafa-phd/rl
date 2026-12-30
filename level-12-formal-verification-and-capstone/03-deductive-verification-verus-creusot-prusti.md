@@ -12,7 +12,7 @@
 
 ```rust
 fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
-    debug_assert!(slice.windows(2).all(|w| w[0] <= w[1])); // requires: sorted
+    debug_assert!(slice.windows(2).all(|win| win[0] <= win[1])); // requires: sorted
     let mut lo = 0usize;
     let mut hi = slice.len();
     while lo < hi {
@@ -429,21 +429,21 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 // [أداة: يتطلب مدقّق Verus (verus-lang)]
 use vstd::prelude::*;
 verus! {
-    spec fn is_sorted(s: Seq<u64>) -> bool {
-        forall|i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] <= #[trigger] s[j]
+    spec fn is_sorted(seq: Seq<u64>) -> bool {
+        forall|i: int, j: int| 0 <= i < j < seq.len() ==> #[trigger] seq[i] <= #[trigger] seq[j]
     }
-    proof fn lemma_first_le_last(s: Seq<u64>)
-        requires s.len() >= 2, is_sorted(s),
-        ensures s[0] <= s[s.len() - 1],
+    proof fn lemma_first_le_last(seq: Seq<u64>)
+        requires seq.len() >= 2, is_sorted(seq),
+        ensures seq[0] <= seq[seq.len() - 1],
     {
-        assert(s[0] <= s[s.len() - 1]) by {
-            assert(0 <= 0 < s.len() - 1 < s.len());
+        assert(seq[0] <= seq[seq.len() - 1]) by {
+            assert(0 <= 0 < seq.len() - 1 < seq.len());
         };
     }
 }
 ```
 
-**كيف يمنع `#[trigger]` انتهاء المهلة؟** يقيّد وضع `#[trigger]` على `s[i]` و`s[j]` استحضار المكمّم بظهور فهرسة فعلية دون حلقات مطابقة، ثم تعزل كتلة `assert(...) by` حقيقة الترتيب لتُغلق البرهان فورًا.
+**كيف يمنع `#[trigger]` انتهاء المهلة؟** يقيّد وضع `#[trigger]` على `seq[i]` و`seq[j]` استحضار المكمّم بظهور فهرسة فعلية دون حلقات مطابقة، ثم تعزل كتلة `assert(...) by` حقيقة الترتيب لتُغلق البرهان فورًا.
 
 | رسالة فشل Verus / Z3 | السبب الجذري المعتاد | الإصلاح المباشر |
 | --- | --- | --- |
@@ -529,17 +529,17 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 ```rust
 // [أداة: يتطلب مدقّق Prusti (prusti_contracts) فوق محرك Viper/Silicon]
 #[pure]
-fn is_even(n: u32) -> bool {
-    n % 2 == 0
+fn is_even(num: u32) -> bool {
+    num % 2 == 0
 }
 
-#[requires(n <= 10_000)]
-#[ensures(result == n * 2 && is_even(result))]
-pub fn double_checked(n: u32) -> u32 {
+#[requires(num <= 10_000)]
+#[ensures(result == num * 2 && is_even(result))]
+pub fn double_checked(num: u32) -> u32 {
     let mut acc = 0u32;
     let mut i = 0u32;
-    while i < n {
-        body_invariant!(i <= n && acc == i * 2);
+    while i < num {
+        body_invariant!(i <= num && acc == i * 2);
         acc += 2;
         i += 1;
     }
@@ -547,7 +547,7 @@ pub fn double_checked(n: u32) -> u32 {
 }
 ```
 
-**كيف يثبت `Prusti` زوجية الناتج دون فيضان؟** تجعل السمة `#[pure]` الدالة `is_even` قابلةً للاستدعاء داخل `#[ensures]`، بينما يمنع الشرط المسبق `n <= 10_000` فيضان `n * 2` داخل `u32` ويربط `body_invariant!(i <= n && acc == i * 2)` العدّاد بالمجموع حتى انتهاء الحلقة (`i == n`).
+**كيف يثبت `Prusti` زوجية الناتج دون فيضان؟** تجعل السمة `#[pure]` الدالة `is_even` قابلةً للاستدعاء داخل `#[ensures]`، بينما يمنع الشرط المسبق `num <= 10_000` فيضان `num * 2` داخل `u32` ويربط `body_invariant!(i <= num && acc == i * 2)` العدّاد بالمجموع حتى انتهاء الحلقة (`i == num`).
 
 ### 4. مصفوفة اختيار أداة التحقق وأوامر التشغيل الموحّدة (`verify_formal.sh`)
 

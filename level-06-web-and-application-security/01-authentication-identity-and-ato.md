@@ -27,7 +27,7 @@ async fn rotate_signing_key(
     State(key_version): State<Arc<Mutex<u32>>>,
     headers: HeaderMap,
 ) -> Result<String, StatusCode> {
-    let token = headers.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let token = headers.get("x-session").and_then(|val| val.to_str().ok()).unwrap_or("");
     if token.starts_with("primary-") || token.starts_with("stepup-") {
         let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
         *version += 1;
@@ -131,7 +131,7 @@ struct CanonicalSubjectId(String);
 impl CanonicalSubjectId {
     fn parse(raw_identity: &str) -> Result<Self, SubjectIdError> {
         let trimmed = raw_identity.trim();
-        let bad = |b: u8| b.is_ascii_control() || b.is_ascii_whitespace();
+        let bad = |byte: u8| byte.is_ascii_control() || byte.is_ascii_whitespace();
         if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(bad) {
             return Err(SubjectIdError::InvalidCharacters);
         }
@@ -139,11 +139,11 @@ impl CanonicalSubjectId {
         if !(1..=128).contains(&issuer.len()) || issuer.contains("..") || issuer.ends_with('/') {
             return Err(SubjectIdError::InvalidIssuer);
         }
-        if !issuer.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b)) {
+        if !issuer.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-_/:".contains(&byte)) {
             return Err(SubjectIdError::InvalidIssuer);
         }
         let valid_subject = (1..=192).contains(&subject.len())
-            && subject.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
+            && subject.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'#' && byte != b'/');
         if !valid_subject {
             return Err(SubjectIdError::InvalidSubject);
         }
@@ -189,8 +189,8 @@ fn constant_time_eq_demo(expected: &[u8], provided: &[u8]) -> bool {
     if expected.len() != provided.len() {
         return false;
     }
-    let diff = expected.iter().zip(provided).fold(0u8, |acc, (&a, &b)| {
-        acc | std::hint::black_box(a ^ b)
+    let diff = expected.iter().zip(provided).fold(0u8, |acc, (&lhs, &rhs)| {
+        acc | std::hint::black_box(lhs ^ rhs)
     });
     std::hint::black_box(diff) == 0
 }
@@ -302,8 +302,8 @@ pub mod sealed_verifier {
             if candidate_code.len() != self.0.len() {
                 return false;
             }
-            let diff = self.0.iter().zip(candidate_code).fold(0u8, |acc, (&a, &b)| {
-                acc | std::hint::black_box(a ^ b)
+            let diff = self.0.iter().zip(candidate_code).fold(0u8, |acc, (&lhs, &rhs)| {
+                acc | std::hint::black_box(lhs ^ rhs)
             });
             std::hint::black_box(diff) == 0
         }
@@ -331,7 +331,99 @@ pub mod sealed_verifier {
 
 نجمع هنا **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل مستوى الثقة وقت الترجمة) مع مخزن خادمي مغلق وتدوير إلزامي لمعرّف الجلسة عند كل انتقال (مع التذكير بأن `std::hint::black_box` توضيح تعليمي بالمكتبة القياسية فقط، وتجد البنية الإنتاجية الكاملة بـ **`subtle::ConstantTimeEq`** ومولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في الملحق):
 
+أولًا، نُعرّف السمة المختومة `Tier` وحالتي `Primary` و`StepUp` مع `Session<T>` التي تحمل `PhantomData<fn() -> T>` لربط مستوى الثقة بنوع الجلسة وقت الترجمة، ودالة التدوير الإلزامي لمعرّف الجلسة:
+
 ```rust
+mod session_tier {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Tier {}
+    }
+    pub trait Tier: sealed::Tier {}
+    pub struct Primary(());
+    impl sealed::Tier for Primary {}
+    impl Tier for Primary {}
+
+    pub struct Session<T: Tier> {
+        session_id: String,
+        _tier: PhantomData<fn() -> T>,
+    }
+
+    impl Session<Primary> {
+        pub fn issue_fresh(previous_id: &str, next_id: String) -> Option<Self> {
+            let trimmed = next_id.trim();
+            if trimmed.is_empty() || trimmed == previous_id {
+                return None;
+            }
+            Some(Self { session_id: trimmed.to_owned(), _tier: PhantomData })
+        }
+
+        pub fn id(&self) -> &str {
+            &self.session_id
+        }
+    }
+}
+
+let session = session_tier::Session::issue_fresh("anon-0", "sess-primary-1".into()).unwrap();
+assert_eq!(session.id(), "sess-primary-1");
+```
+
+ثانيًا، يحتفظ مخزن الخادم بالأسرار المتوقَّعة داخليًا ويتحقق منها قبل إصدار الجلسة الأولية أو ترقيتها إلى `StepUp`:
+- في الإنتاج نستخدم `subtle::ConstantTimeEq` للمقارنة الثابتة الزمن كما في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+- تستهلك دالة `upgrade` جلسة `PrimarySession` بالملكية وتتحقق من تدوير `session_id` قبل إصدار `StepUpSession`.
+
+```rust
+struct PrimarySession {
+    session_id: String,
+}
+
+struct StepUpSession {
+    session_id: String,
+}
+
+struct AuthVerifier {
+    expected_password: [u8; 6],
+    expected_otp: [u8; 6],
+}
+
+impl AuthVerifier {
+    fn upgrade(
+        &self,
+        primary: PrimarySession,
+        candidate_otp: &[u8],
+        next_id: &str,
+    ) -> Option<StepUpSession> {
+        // للإنتاج استبدل هذه المقارنة بـ `subtle::ConstantTimeEq` (انظر الكود المجمّع أدناه).
+        let otp_diff = candidate_otp
+            .iter()
+            .zip(&self.expected_otp)
+            .fold(0u8, |acc, (&lhs, &rhs)| acc | std::hint::black_box(lhs ^ rhs));
+        let otp_ok = candidate_otp.len() == self.expected_otp.len()
+            && std::hint::black_box(otp_diff) == 0;
+        if !otp_ok || next_id == primary.session_id {
+            return None;
+        }
+        Some(StepUpSession { session_id: next_id.to_owned() })
+    }
+}
+
+let verifier = AuthVerifier { expected_password: *b"s3cr3t", expected_otp: *b"482910" };
+assert_eq!(&verifier.expected_password, b"s3cr3t");
+let primary = PrimarySession { session_id: "sess-1".into() };
+let upgraded = verifier.upgrade(primary, b"482910", "sess-2").unwrap();
+assert_eq!(upgraded.session_id, "sess-2");
+```
+
+يجمع الكود الكامل أدناه بين طبقة الحالة النوعية المغلفة وطبقة التحقق والتدوير المزدوج داخل وحدة واحدة:
+- تُبقي الوحدة `mod auth_flow` حقول الجلسات والأسرار خاصة تمامًا لمنع التزوير من خارجها.
+- توضيح تعليمي: دالة `ct_eq_demo` بالداخل تستخدم `std::hint::black_box` للشرح فقط، أما في الإنتاج فاستخدم `subtle::ConstantTimeEq`.
+
+<details>
+<summary>الكود المجمّع الكامل لآلة حالة المصادقة والتدوير المزدوج (`mod auth_flow`)</summary>
+
+```rust
+// توضيح تعليمي غير تشفيري — للإنتاج استخدم `subtle::ConstantTimeEq`.
 mod auth_flow {
     use std::marker::PhantomData;
 
@@ -360,8 +452,8 @@ mod auth_flow {
         if expected.len() != provided.len() {
             return false;
         }
-        let diff = expected.iter().zip(provided).fold(0u8, |acc, (&a, &b)| {
-            acc | std::hint::black_box(a ^ b)
+        let diff = expected.iter().zip(provided).fold(0u8, |acc, (&exp, &prov)| {
+            acc | std::hint::black_box(exp ^ prov)
         });
         std::hint::black_box(diff) == 0
     }
@@ -417,6 +509,8 @@ let primary = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).
 let step_up = store.upgrade_to_step_up(primary, b"482910", "sess-stepup-2".into()).unwrap();
 assert_eq!(auth_flow::perform_key_rotation(&step_up), "signing key rotated");
 ```
+
+</details>
 
 لاحظ ثلاثة ثوابت مدمجة في التصميم: لا يستطيع المستدعي تمرير السرّ المتوقَّع من عنده لأن `ServerAuthStore` يحتفظ به داخليًا.
 
@@ -578,8 +672,8 @@ impl OtpGuard {
         if self.consumed || self.failed_attempts >= Self::MAX_ATTEMPTS {
             return Err(OtpGuardError::LockedOrConsumed);
         }
-        let diff = self.expected_code.iter().zip(candidate_code).fold(0u8, |acc, (&a, &b)| {
-            acc | std::hint::black_box(a ^ b)
+        let diff = self.expected_code.iter().zip(candidate_code).fold(0u8, |acc, (&lhs, &rhs)| {
+            acc | std::hint::black_box(lhs ^ rhs)
         });
         if candidate_code.len() == self.expected_code.len() && std::hint::black_box(diff) == 0 {
             self.consumed = true;

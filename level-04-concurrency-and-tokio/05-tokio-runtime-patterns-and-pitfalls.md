@@ -196,12 +196,12 @@ async fn read_frame<R: AsyncRead + Unpin>(
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-async fn run_bounded_blocking<F, R>(sem: Arc<Semaphore>, f: F) -> Result<R, &'static str>
+async fn run_bounded_blocking<F, R>(sem: Arc<Semaphore>, task: F) -> Result<R, &'static str>
 where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
     let permit = sem.acquire_owned().await.map_err(|_| "pool_closed")?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit; // يبقى محجوزًا طوال عمل خيط النظام حتى لو أُلغي المستدعي
-        f()
+        task()
     })
     .await
     .map_err(|_| "blocking_task_panicked")
@@ -251,14 +251,14 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 
 ```rust
 use std::sync::{Arc, Mutex};
-fn assert_send<F: std::future::Future + Send>(f: F) {
-    drop(f);
+fn assert_send<F: std::future::Future + Send>(fut: F) {
+    drop(fut);
 }
 let counter = Arc::new(Mutex::new(0u32));
-let c = Arc::clone(&counter);
+let shared = Arc::clone(&counter);
 assert_send(async move {
     {
-        let mut guard = c.lock().unwrap();
+        let mut guard = shared.lock().unwrap();
         *guard += 1;
     }
     std::future::ready(()).await;

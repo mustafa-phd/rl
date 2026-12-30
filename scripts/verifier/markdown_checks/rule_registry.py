@@ -27,6 +27,7 @@ from .adjacent_fenced_blocks import (
     verify_lesson_bullet_length, verify_lesson_prose_length, verify_lesson_table_row_length,
     verify_list_block_limits, verify_readme_table_row_length,
 )
+from .arabic_glossary_registry import verify_glossary_acronym_completeness
 from .arabic_prose_coverage import verify_prose_acronym_coverage
 from .arabic_term_glossing import verify_first_use_term_glossing
 from .bincode_ban_markdown import verify_bincode_ban_markdown, verify_clippy_lint_group_accuracy
@@ -75,7 +76,7 @@ from .level11_regression_guards import (
     verify_w3c_traceparent_spec_guard,
 )
 from .markdown_bold_delimiters import verify_len_structure, verify_markdown_bold_delimiters
-from .parity_rules import verify_level09_wave37_parity_and_glosses
+from .parity_rules import verify_global_binding_clarity, verify_level09_wave37_parity_and_glosses
 from .pedagogical_ordering import verify_pedagogical_ordering
 from .pedagogy_rules import (
     verify_256bit_atoms_myth, verify_dataloader_new_caching_myth, verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -86,7 +87,8 @@ from .predict_spoiler_guard import (
 from .protocol_math_guards import verify_protocol_math_guards
 from .readme_symbol_location import verify_level_readme_symbol_locations
 from .rust_block_length import (
-    verify_consecutive_rust_block_walls, verify_lesson_rust_line_lengths, verify_rust_block_length,
+    verify_consecutive_rust_block_walls, verify_lesson_rust_line_lengths,
+    verify_rust_block_cohesion, verify_rust_block_length,
 )
 from .security_markdown_rules import (
     verify_level05_03_refresh_token_rotation_guard, verify_level05_tower_middleware_ordering,
@@ -184,7 +186,13 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("details_spacing", "common", _std(verify_details_spacing)),
     MarkdownRule("protocol_math_guards", "common", _std(verify_protocol_math_guards)),
     MarkdownRule("gfm_table_columns", "common", _std(verify_gfm_table_columns)),
-    MarkdownRule("level09_parity_and_glosses", "common", _std(verify_level09_wave37_parity_and_glosses)),
+    MarkdownRule(
+        "level09_parity_and_glosses",
+        "common",
+        lambda c: verify_level09_wave37_parity_and_glosses(
+            c.md_file, c.text, c.repo_root, c.errors, rel_posix=c.rel_md_posix, check_bindings=False,
+        ),
+    ),
     MarkdownRule("stale_ttl_store_paths", "common", _std(verify_stale_ttl_store_paths)),
     MarkdownRule("level20_readme_and_harness_parity", "common", _std(verify_level20_readme_and_snippet_harness_parity)),
     MarkdownRule("root_manifest_paths", "common", _std(verify_root_manifest_paths)),
@@ -349,6 +357,8 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("opening_fn_main_guard", "lesson", _std(verify_opening_fn_main_guard)),
     MarkdownRule("opening_concept_ordering_guard", "lesson", _std(verify_opening_concept_ordering_guard)),
     MarkdownRule("structural_multi_responsibility", "lesson", _std(verify_structural_multi_responsibility_guard)),
+    MarkdownRule("rust_block_cohesion", "lesson", _std(verify_rust_block_cohesion)),
+    MarkdownRule("global_binding_clarity", "lesson", _std(verify_global_binding_clarity)),
     MarkdownRule(
         "appendix_snippet_guardrails",
         "lesson",
@@ -484,6 +494,7 @@ class RepoMarkdownRule:
 
 MARKDOWN_REPO_RULE_REGISTRY: Tuple[RepoMarkdownRule, ...] = (
     RepoMarkdownRule("prose_acronym_coverage", lambda r, e, f: verify_prose_acronym_coverage(r, f or [], e)),
+    RepoMarkdownRule("glossary_acronym_completeness", lambda r, e, f: verify_glossary_acronym_completeness(r, f or [], e)),
     RepoMarkdownRule("index_and_manifest_parity", lambda r, e, _f: verify_index_and_manifest_parity(r, e)),
     RepoMarkdownRule("bibliography_parity", lambda r, e, _f: verify_bibliography_parity(r, e)),
     RepoMarkdownRule("lesson_nav_chain", lambda r, e, f: verify_lesson_nav_chain(r, e, lesson_files=f)),
