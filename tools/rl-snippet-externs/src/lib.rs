@@ -2,7 +2,7 @@
 
 //! Dedicated host-only verifier harness crate for external-crate lesson snippets.
 //!
-//! This crate exists solely so `scripts/verifier/cargo_checks.py` can build and
+//! This crate exists solely so `scripts/verifier/cargo_checks/` can build and
 //! resolve locked `.rmeta` artifacts for host-compilable external crates used in
 //! lesson snippets without polluting learner-facing `examples/` crates or
 //! compromising `examples/level-10-nostd`'s `#![no_std]` invariant.
@@ -23,6 +23,8 @@ use aya as _;
 use aya_ebpf as _;
 #[cfg(feature = "level-07")]
 use bindgen as _;
+#[cfg(feature = "level-08")]
+use bytes as _;
 #[cfg(feature = "level-10")]
 use cap_std as _;
 #[cfg(feature = "level-03")]
@@ -67,6 +69,8 @@ use sha2 as _;
 use sqlx as _;
 #[cfg(feature = "level-10")]
 use stm32f4 as _;
+#[cfg(feature = "level-03")]
+use thiserror as _;
 #[cfg(any(
     feature = "level-04",
     feature = "level-05",
@@ -86,7 +90,11 @@ use tower as _;
 #[cfg(any(feature = "level-05", feature = "level-06"))]
 use tower_http as _;
 #[cfg(feature = "level-11")]
+use tracing as _;
+#[cfg(feature = "level-11")]
 use tracing_opentelemetry as _;
+#[cfg(feature = "level-11")]
+use tracing_subscriber as _;
 #[cfg(feature = "level-04")]
 use turmoil as _;
 #[cfg(feature = "level-06")]

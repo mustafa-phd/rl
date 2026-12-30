@@ -22,6 +22,7 @@ from .discover_featured_std import (
     _cargo_command_matches_workspace_clippy, _verify_ci_per_crate_matrix_parity,
     discover_featured_std_example_crates, discover_featured_std_exercise_crates,
 )
+from .externs_features import RL_SNIPPET_EXTERNS_LEVEL_FEATURES
 
 
 def verify_ci_shared_crate_parity(
@@ -226,6 +227,7 @@ def _verify_externs_workspace_parity(
     has_fmt_all = False
     has_check_workspace = False
     has_check_no_default = False
+    checked_level_features: Set[str] = set()
     has_clippy_workspace = False
     has_test_workspace = False
 
@@ -241,7 +243,18 @@ def _verify_externs_workspace_parity(
             if "--workspace" in sub_args:
                 has_check_workspace = True
             if "--no-default-features" in sub_args:
-                has_check_no_default = True
+                has_features_flag = any(
+                    tok in ("--features", "-F")
+                    or tok.startswith("--features=")
+                    or tok.startswith("-F=")
+                    for tok in sub_args
+                )
+                if not has_features_flag:
+                    has_check_no_default = True
+                else:
+                    for level in RL_SNIPPET_EXTERNS_LEVEL_FEATURES:
+                        if _cargo_args_has_option_value(sub_args, ("--features", "-F"), level):
+                            checked_level_features.add(level)
             if "--workspace" not in sub_args and "--no-default-features" not in sub_args:
                 errors.append(
                     f"{source_rel}: ci-parity lint: `cargo check --manifest-path {manifest_rel}` "
@@ -267,13 +280,20 @@ def _verify_externs_workspace_parity(
                     "must pass `--all` so every externs workspace member is checked"
                 )
 
-    required_steps = (
+    required_steps = [
         (has_fmt_all, f"`cargo fmt --manifest-path {manifest_rel} --all -- --check`"),
         (has_check_workspace, f"`cargo check --locked --manifest-path {manifest_rel} --workspace`"),
         (has_check_no_default, f"`cargo check --locked --manifest-path {manifest_rel} --no-default-features`"),
+        *(
+            (
+                level in checked_level_features,
+                f"`cargo check --locked --manifest-path {manifest_rel} --no-default-features --features {level}`",
+            )
+            for level in sorted(RL_SNIPPET_EXTERNS_LEVEL_FEATURES)
+        ),
         (has_clippy_workspace, f"`cargo clippy --locked --manifest-path {manifest_rel} --workspace --all-targets -- -D warnings`"),
         (has_test_workspace, f"`cargo test --locked --manifest-path {manifest_rel} --workspace`"),
-    )
+    ]
     for present, expected_cmd in required_steps:
         if not present:
             errors.append(
