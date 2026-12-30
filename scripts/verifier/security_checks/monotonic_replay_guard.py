@@ -20,6 +20,9 @@ _TTL_STORE_REPLAY_REL = "examples/ttl-store/src/replay.rs"
 _TTL_STORE_LIB_REL = "examples/ttl-store/src/lib.rs"
 _LEVEL05_API_KEYS_REL = "examples/level-05-web-db/src/api_keys.rs"
 _LEVEL05_REVOCATION_REL = "examples/level-05-web-db/src/auth/revocation.rs"
+_LEVEL05_SESSIONS_REL = "examples/level-05-web-db/src/sessions.rs"
+_SESSION_REGISTRY_REL = "examples/session-primitives/src/registry.rs"
+_SESSION_COOKIE_REL = "examples/session-primitives/src/cookie.rs"
 
 # Allowlist / active-TTL / replay-protection consumers MUST clamp clocks upward via
 # MonotonicWatermark or MonotonicReplayStore so clock rollbacks cannot extend validity
@@ -336,6 +339,111 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
         )
 
 
+def verify_level05_session_watermark_and_cookie_prefix_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Anti-regression guard for Level 5 session verification and RFC 6265bis cookie prefixes:
+    1. `BlindedSessionRegistry::verify_status_blinded` must look up the session via `.get(...)`
+       BEFORE advancing the monotonic clock watermark via `.observe_time(...)`.
+    2. `session-primitives/src/cookie.rs` must enforce ASCII case-insensitive `__Host-` and
+       `__Secure-` checks via `validate_cookie_name_and_prefix`, and `sessions.rs` must reuse it."""
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
+        repo_root / _TTL_STORE_LIB_REL
+    )
+
+    # 1) Lookup-before-watermark guard in BlindedSessionRegistry::verify_status_blinded.
+    registry_path = repo_root / _SESSION_REGISTRY_REL
+    if snapshot_is_file(registry_path):
+        reg_raw = snapshot_read_text(registry_path)
+        reg_code = _sanitize_production_rust(reg_raw)
+        verify_body = _extract_fn_body_by_name(reg_raw, reg_code, "verify_status_blinded")
+        if verify_body is None:
+            errors.append(
+                f"{_SESSION_REGISTRY_REL}:1: session-watermark-lookup-guard lint: "
+                "`BlindedSessionRegistry::verify_status_blinded` is missing"
+            )
+        else:
+            get_pos = verify_body.find(".get(")
+            observe_pos = verify_body.find(".observe_time(")
+            if get_pos == -1 or observe_pos == -1 or observe_pos < get_pos:
+                errors.append(
+                    f"{_SESSION_REGISTRY_REL}:1: session-watermark-lookup-guard lint: "
+                    "`BlindedSessionRegistry::verify_status_blinded` must call "
+                    "`self.store.get(key)` BEFORE `self.store.observe_time(now_unix)` so unknown "
+                    "tokens cannot poison the monotonic watermark"
+                )
+    elif full_workspace:
+        errors.append(
+            f"{_SESSION_REGISTRY_REL}:1: session-watermark-lookup-guard lint: "
+            "required session registry file is missing or renamed"
+        )
+
+    # 2) Shared RFC 6265bis ASCII case-insensitive __Host- / __Secure- guard in cookie.rs.
+    cookie_path = repo_root / _SESSION_COOKIE_REL
+    if snapshot_is_file(cookie_path):
+        cookie_raw = snapshot_read_text(cookie_path)
+        cookie_non_test = strip_cfg_test_via_audit(cookie_raw)
+        cookie_code = _sanitize_production_rust(cookie_raw)
+        helper_body = _extract_fn_body_by_name(
+            cookie_raw, cookie_code, "validate_cookie_name_and_prefix"
+        )
+        format_body = _extract_fn_body_by_name(cookie_raw, cookie_code, "format_set_cookie_header")
+        if (
+            helper_body is None
+            or (
+                "eq_ignore_ascii_case" not in cookie_code
+                and "to_ascii_lowercase" not in cookie_code
+            )
+            or '"__Host-"' not in cookie_non_test
+            or '"__Secure-"' not in cookie_non_test
+            or '.starts_with("__Host-")' in cookie_non_test
+            or '.starts_with("__Secure-")' in cookie_non_test
+        ):
+            errors.append(
+                f"{_SESSION_COOKIE_REL}:1: cookie-prefix-guard lint: "
+                "`cookie.rs` must define `validate_cookie_name_and_prefix` using ASCII "
+                "case-insensitive matching for both `__Host-` and `__Secure-` prefixes "
+                "(no case-sensitive `.starts_with(\"__Host-\")`)"
+            )
+        if format_body is not None and "validate_cookie_name_and_prefix(" not in format_body:
+            errors.append(
+                f"{_SESSION_COOKIE_REL}:1: cookie-prefix-guard lint: "
+                "`format_set_cookie_header` must delegate name/prefix validation to "
+                "`validate_cookie_name_and_prefix`"
+            )
+    elif full_workspace:
+        errors.append(
+            f"{_SESSION_COOKIE_REL}:1: cookie-prefix-guard lint: "
+            "required session cookie module is missing or renamed"
+        )
+
+    # 3) Level 5 sessions.rs must reuse shared validate_cookie_name_and_prefix helper.
+    sessions_path = repo_root / _LEVEL05_SESSIONS_REL
+    if snapshot_is_file(sessions_path):
+        sess_raw = snapshot_read_text(sessions_path)
+        sess_non_test = strip_cfg_test_via_audit(sess_raw)
+        sess_code = _sanitize_production_rust(sess_raw)
+        if (
+            '.starts_with("__Host-")' in sess_non_test
+            or '.starts_with("__Secure-")' in sess_non_test
+        ):
+            errors.append(
+                f"{_LEVEL05_SESSIONS_REL}:1: cookie-prefix-guard lint: "
+                "`sessions.rs` must not use case-sensitive `.starts_with(\"__Host-\")` / "
+                "`.starts_with(\"__Secure-\")`; delegate to "
+                "`session_primitives::validate_cookie_name_and_prefix`"
+            )
+        if "SessionCookieConfig" in sess_code:
+            try_new_body = _extract_fn_body_by_name(sess_raw, sess_code, "try_new")
+            if try_new_body is None or "validate_cookie_name_and_prefix(" not in try_new_body:
+                errors.append(
+                    f"{_LEVEL05_SESSIONS_REL}:1: cookie-prefix-guard lint: "
+                    "`SessionCookieConfig::try_new` must call "
+                    "`session_primitives::validate_cookie_name_and_prefix`"
+                )
+
+
 def verify_monotonic_replay_watermark_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -433,3 +541,4 @@ def verify_monotonic_replay_watermark_guard(
 
     _verify_atomic_self_verification_watermark_guard(repo_root, errors)
     verify_revocation_tombstone_and_denylist_clock_guard(repo_root, errors)
+    verify_level05_session_watermark_and_cookie_prefix_guard(repo_root, errors)

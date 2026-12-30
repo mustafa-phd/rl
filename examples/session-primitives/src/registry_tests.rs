@@ -120,3 +120,58 @@ fn rotate_with_ttl_executes_at_most_two_hmacs_and_blinded_methods_execute_zero()
         "blinded registry methods must run zero HMACs"
     );
 }
+
+#[test]
+fn unknown_token_future_timestamp_leaves_watermark_unchanged_while_expired_blocks_rollback() {
+    let mut registry =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_with_capacity(4, 60).unwrap();
+    registry
+        .register_with_ttl("tok-active", 10, 1_000, 60)
+        .unwrap();
+    registry
+        .register_with_ttl("tok-expiring", 20, 1_000, 20)
+        .unwrap();
+    assert_eq!(registry.watermark(), Some(1_000));
+
+    // Unauthenticated probes with unknown tokens at far-future timestamps must NOT advance watermark.
+    assert_eq!(
+        registry.verify_status("tok-forged-1", 9_999),
+        SessionStatus::Unknown
+    );
+    assert_eq!(registry.verify("tok-forged-2", 9_999), None);
+    assert_eq!(registry.watermark(), Some(1_000));
+    assert_eq!(
+        registry.verify_status("tok-active", 1_010),
+        SessionStatus::Live(&10)
+    );
+
+    // Detached/blinded verification path must uphold the same invariant.
+    let (blinder, mut split_reg) =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_split_with_capacity(4, 60).unwrap();
+    let active_key = blinder.blind("split-active");
+    let unknown_key = blinder.blind("split-unknown");
+    split_reg
+        .register_blinded_with_ttl(&active_key, 42, 1_000, 60)
+        .unwrap();
+    assert_eq!(
+        split_reg.verify_status_blinded(&unknown_key, 9_999),
+        SessionStatus::Unknown
+    );
+    assert_eq!(split_reg.watermark(), Some(1_000));
+    assert_eq!(split_reg.verify_blinded(&active_key, 1_010), Some(&42));
+
+    // Verifying an existing expired session advances the watermark and blocks rollback resurrection.
+    assert_eq!(
+        registry.verify_status("tok-expiring", 1_030),
+        SessionStatus::Expired
+    );
+    assert_eq!(registry.watermark(), Some(1_030));
+    assert_eq!(
+        registry.verify_status("tok-expiring", 1_010),
+        SessionStatus::Expired
+    );
+    assert_eq!(
+        registry.verify_status("tok-active", 1_010),
+        SessionStatus::Live(&10)
+    );
+}

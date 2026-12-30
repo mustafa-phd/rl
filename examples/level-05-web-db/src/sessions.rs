@@ -9,7 +9,7 @@ use std::sync::Arc;
 use secret_primitives::{CtDigest32, SecretString};
 use session_primitives::{
     BlindedSessionRegistry, CookieFormatError, CookieSameSite, SessionRegistryError, SessionStatus,
-    format_set_cookie_header,
+    format_set_cookie_header, validate_cookie_name_and_prefix,
 };
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -83,7 +83,8 @@ impl SessionCookieConfig {
         }
     }
 
-    /// ينشئ تهيئة ملف تعريف ارتباط جلسة مخصّصة بعد التحقق من صحة اسم ملف تعريف الارتباط وقواعد بادئة `__Host-`.
+    /// ينشئ تهيئة ملف تعريف ارتباط جلسة مخصّصة بعد التحقق من صحة اسم ملف تعريف الارتباط
+    /// وقواعد بادئتَي `__Host-` و`__Secure-` (بصرف النظر عن حالة أحرف ASCII وفق RFC 6265bis).
     pub fn try_new(
         name: impl Into<String>,
         same_site: SameSite,
@@ -91,14 +92,7 @@ impl SessionCookieConfig {
         ttl_secs: u64,
     ) -> Result<Self, SessionError> {
         let name = name.into();
-        let valid_name = !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-        if !valid_name || ttl_secs == 0 {
-            return Err(SessionError::InvalidCookieConfig);
-        }
-        if name.starts_with("__Host-") && !secure {
+        if ttl_secs == 0 || validate_cookie_name_and_prefix(&name, secure).is_err() {
             return Err(SessionError::InvalidCookieConfig);
         }
         Ok(Self {
@@ -146,6 +140,7 @@ impl SessionCookieConfig {
         .map_err(|err| match err {
             CookieFormatError::InvalidCookieName
             | CookieFormatError::InvalidHostPrefix
+            | CookieFormatError::InvalidSecurePrefix
             | CookieFormatError::InvalidMaxAge => SessionError::InvalidCookieConfig,
             _ => SessionError::InvalidCookie,
         })

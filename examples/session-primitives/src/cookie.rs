@@ -34,6 +34,8 @@ pub enum CookieFormatError {
     InvalidCookieName,
     /// بادئة `__Host-` تشترط تفعيل سمة `Secure`.
     InvalidHostPrefix,
+    /// بادئة `__Secure-` تشترط تفعيل سمة `Secure`.
+    InvalidSecurePrefix,
     /// مدة الصلاحية (`Max-Age`) يجب أن تكون أكبر من صفر.
     InvalidMaxAge,
     /// قيمة ملف تعريف الارتباط فارغة.
@@ -50,6 +52,9 @@ impl fmt::Display for CookieFormatError {
                 f.write_str("cookie name must be non-empty ASCII alphanumeric, '-', or '_'")
             }
             Self::InvalidHostPrefix => f.write_str("__Host- cookie prefix requires Secure=true"),
+            Self::InvalidSecurePrefix => {
+                f.write_str("__Secure- cookie prefix requires Secure=true")
+            }
             Self::InvalidMaxAge => f.write_str("cookie Max-Age must be greater than zero"),
             Self::EmptyCookieValue => f.write_str("cookie value must not be empty"),
             Self::InvalidCookieOctet => {
@@ -105,15 +110,18 @@ impl fmt::Debug for CookieValue<'_> {
     }
 }
 
-/// يتحقق من سلامة اسم ملف تعريف الارتباط وقواعد بادئة `__Host-` ثم ينسّق قيمة ترويسة `Set-Cookie`
-/// داخل [`SecretString`] محجوب في `Debug` ومُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
-pub fn format_set_cookie_header(
-    name: &str,
-    value: &str,
-    same_site: CookieSameSite,
-    secure: bool,
-    max_age_secs: u64,
-) -> Result<SecretString, CookieFormatError> {
+/// يتحقق مما إذا كانت `name` تبدأ بالبادئة `prefix` بصرف النظر عن حالة أحرف ASCII
+/// وفق RFC 6265bis §4.1.3.1 و§4.1.3.2.
+#[inline]
+fn starts_with_ignore_ascii_case(name: &str, prefix: &str) -> bool {
+    name.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// يتحقق من سلامة اسم ملف تعريف الارتباط وقواعد بادئتَي `__Host-` و`__Secure-`
+/// (بصرف النظر عن حالة أحرف ASCII وفق RFC 6265bis §4.1.3.1 و§4.1.3.2) عند تعطيل `secure`.
+pub fn validate_cookie_name_and_prefix(name: &str, secure: bool) -> Result<(), CookieFormatError> {
     let valid_name = !name.is_empty()
         && name
             .bytes()
@@ -121,9 +129,28 @@ pub fn format_set_cookie_header(
     if !valid_name {
         return Err(CookieFormatError::InvalidCookieName);
     }
-    if name.starts_with("__Host-") && !secure {
-        return Err(CookieFormatError::InvalidHostPrefix);
+    if !secure {
+        if starts_with_ignore_ascii_case(name, "__Host-") {
+            return Err(CookieFormatError::InvalidHostPrefix);
+        }
+        if starts_with_ignore_ascii_case(name, "__Secure-") {
+            return Err(CookieFormatError::InvalidSecurePrefix);
+        }
     }
+    Ok(())
+}
+
+/// يتحقق من سلامة اسم ملف تعريف الارتباط وقواعد بادئتَي `__Host-` و`__Secure-` ثم ينسّق قيمة
+/// ترويسة `Set-Cookie` داخل [`SecretString`] محجوب في `Debug` ومُصفَّر تلقائيًا عند الإسقاط
+/// (`ZeroizeOnDrop`).
+pub fn format_set_cookie_header(
+    name: &str,
+    value: &str,
+    same_site: CookieSameSite,
+    secure: bool,
+    max_age_secs: u64,
+) -> Result<SecretString, CookieFormatError> {
+    validate_cookie_name_and_prefix(name, secure)?;
     if max_age_secs == 0 {
         return Err(CookieFormatError::InvalidMaxAge);
     }
@@ -136,3 +163,7 @@ pub fn format_set_cookie_header(
     );
     Ok(SecretString::new(header))
 }
+
+#[cfg(test)]
+#[path = "cookie_tests.rs"]
+mod tests;

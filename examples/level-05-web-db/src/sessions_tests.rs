@@ -95,11 +95,24 @@ fn session_config_and_zeroize_redaction_invariants() {
     rl_test_utils::assert_zeroize_on_drop::<SessionStore>();
     rl_test_utils::assert_zeroize_on_drop::<IssuedSessionCookie>();
 
-    // __Host- prefix requires Secure=true
-    assert_eq!(
-        SessionCookieConfig::try_new("__Host-session", SameSite::Lax, false, 600),
-        Err(SessionError::InvalidCookieConfig)
-    );
+    // RFC 6265bis __Host- and __Secure- prefixes require Secure=true (ASCII case-insensitive)
+    for prefix_name in [
+        "__Host-sid",
+        "__host-sid",
+        "__HOST-sid",
+        "__Secure-sid",
+        "__secure-sid",
+    ] {
+        assert_eq!(
+            SessionCookieConfig::try_new(prefix_name, SameSite::Lax, false, 600),
+            Err(SessionError::InvalidCookieConfig),
+            "SessionCookieConfig::try_new must reject {prefix_name:?} when secure=false"
+        );
+        let accepted = SessionCookieConfig::try_new(prefix_name, SameSite::Lax, true, 600).unwrap();
+        assert_eq!(accepted.name(), prefix_name);
+        let header = accepted.format_set_cookie("sid_ok.mac_ok").unwrap();
+        assert!(header.as_str().contains("; Secure"));
+    }
     // Invalid characters in cookie name rejected
     assert_eq!(
         SessionCookieConfig::try_new("bad;name", SameSite::Lax, true, 600),
