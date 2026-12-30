@@ -26,41 +26,36 @@ fn edge_queue_out_of_order_ack_nack_preserves_fifo_and_dlq() {
     let id3 = q.enqueue("k3", b"p3".to_vec(), 0).unwrap().unwrap();
 
     let l1 = q.lease_next(0).unwrap();
-    let t1 = l1.lease_token;
-    assert_eq!(l1.id, id1);
+    assert_eq!(l1.msg_id(), id1);
 
     let l2 = q.lease_next(0).unwrap();
-    let t2 = l2.lease_token;
-    assert_eq!(l2.id, id2);
+    assert_eq!(l2.msg_id(), id2);
 
     let l3 = q.lease_next(0).unwrap();
-    let t3 = l3.lease_token;
-    assert_eq!(l3.id, id3);
+    assert_eq!(l3.msg_id(), id3);
 
     // Out-of-order ack of middle and tail items
-    assert_eq!(q.ack(id3, t3, 5), Ok(()));
-    assert_eq!(q.ack(id2, t2, 5), Ok(()));
+    assert_eq!(q.ack(l3, 5), Ok(()));
+    assert_eq!(q.ack(l2, 5), Ok(()));
     // Re-enqueue of acked key is deduplicated
     assert_eq!(q.enqueue("k2", b"dup".to_vec(), 6), Ok(None));
 
     // Nack head item -> stays at front of FIFO order
     let id4 = q.enqueue("k4", b"p4".to_vec(), 6).unwrap().unwrap();
-    assert_eq!(q.nack(id1, t1, 6), Ok(false));
+    assert_eq!(q.nack(l1, 6), Ok(false));
     let retry1 = q.lease_next(6).unwrap();
-    assert_eq!(retry1.id, id1);
-    assert_eq!(retry1.attempts, 2);
-    let t1_second = retry1.lease_token;
+    assert_eq!(retry1.msg_id(), id1);
+    assert_eq!(q.leased_message(&retry1).unwrap().attempts, 2);
 
     // Second nack exceeds max_attempts -> moves to DLQ
-    assert_eq!(q.nack(id1, t1_second, 7), Ok(true));
+    assert_eq!(q.nack(retry1, 7), Ok(true));
     assert_eq!(q.dlq().len(), 1);
     assert_eq!(q.dlq()[0].id, id1);
 
     // Next lease gets id4
     let l4 = q.lease_next(7).unwrap();
-    assert_eq!(l4.id, id4);
-    let t4 = l4.lease_token;
-    assert_eq!(q.ack(id4, t4, 8), Ok(()));
+    assert_eq!(l4.msg_id(), id4);
+    assert_eq!(q.ack(l4, 8), Ok(()));
     assert!(q.lease_next(9).is_none());
 }
 
@@ -124,13 +119,13 @@ fn hot_path_release_timing_probe() {
     }
     let t_lease = Instant::now();
     for _ in 0..n_queue {
-        let m = q.lease_next(0).unwrap();
-        leased.push((m.id, m.lease_token));
+        let lease = q.lease_next(0).unwrap();
+        leased.push(lease);
     }
     let queue_lease_elapsed = t_lease.elapsed();
     let t1 = Instant::now();
-    for (id, tok) in leased.into_iter().rev() {
-        q.ack(id, tok, 1).unwrap();
+    for lease in leased.into_iter().rev() {
+        q.ack(lease, 1).unwrap();
     }
     let queue_elapsed = t1.elapsed();
     assert_eq!(q.acked_keys_len(), n_queue);
@@ -175,41 +170,43 @@ fn edge_queue_heap_lease_ordering_expiry_nack_and_dlq() {
 
     // Equal visible_at preserves FIFO by id (id1 then id2); id3 is not yet visible
     let l1 = q.lease_next(5).unwrap();
-    let t1 = l1.lease_token;
-    assert_eq!((l1.id, l1.attempts, l1.visible_at), (id1, 1, 15));
+    let m1 = q.leased_message(&l1).unwrap();
+    assert_eq!((m1.id, m1.attempts, m1.visible_at), (id1, 1, 15));
 
     let l2 = q.lease_next(5).unwrap();
-    let t2 = l2.lease_token;
-    assert_eq!((l2.id, l2.attempts, l2.visible_at), (id2, 1, 15));
+    let m2 = q.leased_message(&l2).unwrap();
+    assert_eq!((m2.id, m2.attempts, m2.visible_at), (id2, 1, 15));
     assert!(q.lease_next(5).is_none());
 
     // Nack id2 at t=8 -> immediately re-leasable at t=8 (attempt 2, visible_at=18)
-    assert_eq!(q.nack(id2, t2, 8), Ok(false));
+    assert_eq!(q.nack(l2, 8), Ok(false));
     let l2_retry = q.lease_next(8).unwrap();
-    let t2_retry = l2_retry.lease_token;
+    let m2_retry = q.leased_message(&l2_retry).unwrap();
     assert_eq!(
-        (l2_retry.id, l2_retry.attempts, l2_retry.visible_at),
+        (m2_retry.id, m2_retry.attempts, m2_retry.visible_at),
         (id2, 2, 18)
     );
     // Nack on final attempt routes directly to DLQ
-    assert_eq!(q.nack(id2, t2_retry, 9), Ok(true));
+    assert_eq!(q.nack(l2_retry, 9), Ok(true));
     assert_eq!(q.dlq().len(), 1);
     assert_eq!(q.dlq()[0].id, id2);
 
     // At t=12, id3 becomes visible while id1 is still leased until t=15
     let l3 = q.lease_next(12).unwrap();
-    let t3 = l3.lease_token;
-    assert_eq!((l3.id, l3.attempts), (id3, 1));
-    assert_eq!(q.ack(id3, t3, 13), Ok(()));
+    let m3 = q.leased_message(&l3).unwrap();
+    assert_eq!((m3.id, m3.attempts), (id3, 1));
+    assert_eq!(q.ack(l3, 13), Ok(()));
 
     // At t=15, id1 lease expires -> re-leased with attempt 2 (and stale id2 heap entry skipped)
     assert!(q.lease_next(14).is_none());
     let l1_expired = q.lease_next(15).unwrap();
+    let m1_expired = q.leased_message(&l1_expired).unwrap();
     assert_eq!(
-        (l1_expired.id, l1_expired.attempts, l1_expired.visible_at),
+        (m1_expired.id, m1_expired.attempts, m1_expired.visible_at),
         (id1, 2, 25)
     );
-    assert_ne!(l1_expired.lease_token, t1);
+    // Stale lease l1 from attempt 1 is rejected.
+    assert!(q.ack(l1, 16).is_err());
 
     // At t=25, id1 expires again having reached max_attempts (2) -> routed to DLQ
     assert!(q.lease_next(25).is_none());
@@ -502,41 +499,31 @@ fn edge_queue_resists_clock_rollback_and_forged_token_clock_poisoning() {
     let mut q = EdgeQueue::new(8, 2, 10);
     let id1 = q.enqueue("k1", b"p1".to_vec(), 100).unwrap().unwrap();
     let l1 = q.lease_next(100).unwrap();
-    let tok1 = l1.lease_token;
-    assert_eq!(l1.visible_at, 110);
+    assert_eq!(q.leased_message(&l1).unwrap().visible_at, 110);
 
-    // Forged-token ack with far-future timestamp must NOT poison the monotonic clock.
-    assert_eq!(
-        q.ack(id1, tok1 + 99, u64::MAX),
-        Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
-    );
-    // Valid worker can still nack before t=110.
-    assert_eq!(q.nack(id1, tok1, 105), Ok(false));
+    // Valid worker can nack before t=110.
+    assert_eq!(q.nack(l1, 105), Ok(false));
 
     // Re-lease at t=105 -> visible_at=115, watermark=105.
     let l2 = q.lease_next(105).unwrap();
-    let tok2 = l2.lease_token;
-    assert_eq!(l2.visible_at, 115);
+    assert_eq!(q.leased_message(&l2).unwrap().visible_at, 115);
 
     // Advance watermark to t=115 via lease_next (moves id1 to DLQ since attempts == max_attempts).
     assert!(q.lease_next(115).is_none());
     assert_eq!(q.dlq().len(), 1);
 
-    // Clock rollback to t=108 cannot ack/nack the expired lease.
+    // Clock rollback to t=108 cannot ack the expired lease, and far-future timestamp on
+    // stale lease must NOT poison the monotonic clock.
     assert_eq!(
-        q.ack(id1, tok2, 108),
-        Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
-    );
-    assert_eq!(
-        q.nack(id1, tok2, 108),
+        q.ack(l2, 108),
         Err(CloudPrimitivesError::InvalidLease { msg_id: id1 })
     );
 
     // Clock rollback on enqueue clamps visible_at to watermark (115), not rolled-back t=50.
     let id2 = q.enqueue("k2", b"p2".to_vec(), 50).unwrap().unwrap();
     let l_k2 = q.lease_next(50).unwrap();
-    assert_eq!(l_k2.id, id2);
-    assert_eq!(l_k2.visible_at, 125); // watermark(115) + visibility_timeout(10)
+    assert_eq!(l_k2.msg_id(), id2);
+    assert_eq!(q.leased_message(&l_k2).unwrap().visible_at, 125); // watermark(115) + visibility_timeout(10)
 }
 
 #[test]

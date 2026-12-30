@@ -100,6 +100,17 @@ impl DrillContract {
         self
     }
 
+    /// يحظر ظهور أي معرّف من `idents` في توقيع الدالة أو الأسلوب `fn_name`
+    /// (لمنع إعادة إدخال الرموز البدائية مثل `u64` في `ack`/`nack`/`ack_lease` أو `u16` في `upload_part`).
+    #[must_use]
+    pub fn forbid_fn_sig_idents(mut self, fn_name: &'static str, idents: &[&'static str]) -> Self {
+        self.rules.push(ContractRule::ForbidFnSigIdents {
+            fn_name,
+            idents: idents.to_vec(),
+        });
+        self
+    }
+
     /// يفرض وجود سمة `#[repr(<repr_attr>)]` على جميع تعريفات `struct <struct_name>`.
     #[must_use]
     pub fn require_struct_repr(

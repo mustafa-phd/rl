@@ -136,3 +136,158 @@ fn edge_stores_reject_clock_rollback_and_protocol_edge_cases() {
         None
     );
 }
+
+#[test]
+fn edge_cache_evicts_fresh_and_swr_entries_on_uncacheable_responses() {
+    let uncacheable_headers = [
+        "no-store",
+        "private, max-age=60",
+        "no-cache, max-age=60",
+        "public",
+    ];
+    for header in uncacheable_headers {
+        let mut cache = EdgeCache::new();
+        let cacheable = CacheDirectives::parse("public, max-age=10, stale-while-revalidate=20");
+        assert!(cache.store("doc".into(), b"v1".to_vec(), cacheable, 100));
+        assert!(matches!(
+            cache.lookup("doc", 105),
+            CacheDecision::HitFresh(_)
+        ));
+
+        // Fresh entry must be evicted immediately on an uncacheable response.
+        assert!(!cache.store(
+            "doc".into(),
+            b"secret".to_vec(),
+            CacheDirectives::parse(header),
+            106,
+        ));
+        assert_eq!(cache.lookup("doc", 106), CacheDecision::MissFetchOrigin);
+
+        // Re-populate and enter SWR window (210..=230), then store uncacheable response.
+        assert!(cache.store("doc".into(), b"v2".to_vec(), cacheable, 200));
+        assert!(matches!(
+            cache.lookup("doc", 215),
+            CacheDecision::HitStaleWhileRevalidate(_)
+        ));
+        assert!(!cache.store(
+            "doc".into(),
+            b"secret-2".to_vec(),
+            CacheDirectives::parse(header),
+            216,
+        ));
+        assert_eq!(cache.lookup("doc", 216), CacheDecision::MissFetchOrigin);
+    }
+}
+
+#[test]
+fn waf_single_pass_and_roa_table_match_reference_behavior() {
+    use level_20_network_edge::routing_dns_edge::{
+        RoaRecord, RoaTable, RpkiState, select_best_bgp_path_with_table, validate_rpki_roa,
+    };
+    use level_20_network_edge::zero_trust_security::inspect_waf_request;
+
+    // Clean input produces Allow with no matches.
+    let clean = inspect_waf_request("/api/v1/health?ok=true", 5, 4_096).unwrap();
+    assert!(!clean.blocked);
+    assert!(clean.matched_rules.is_empty());
+
+    // Every canonical WAF signature (all 10 patterns) is detected in a single pass.
+    let malicious_cases = [
+        ("..", "PATH_TRAVERSAL"),
+        ("/a/b/..", "PATH_TRAVERSAL"),
+        ("/files/../../etc/passwd", "PATH_TRAVERSAL"),
+        ("/search?q=union%20select%201", "SQLI_SIGNATURE"),
+        ("/login?u=' or 1=1--", "SQLI_SIGNATURE"),
+        ("/login?u=' or '1'='1", "SQLI_SIGNATURE"),
+        ("/q?; drop table users", "SQLI_SIGNATURE"),
+        ("/x?p=<script>alert(1)</script>", "XSS_SIGNATURE"),
+        ("/x?u=javascript:alert(1)", "XSS_SIGNATURE"),
+        ("/x?e=onerror=1", "XSS_SIGNATURE"),
+    ];
+    for (input, expected_rule) in malicious_cases {
+        let verdict = inspect_waf_request(input, 5, 4_096).unwrap();
+        assert!(verdict.blocked, "input={input}");
+        assert!(
+            verdict.matched_rules.contains(&expected_rule),
+            "input={input} matched={:?}",
+            verdict.matched_rules
+        );
+    }
+
+    // RoaTable::validate and select_best_bgp_path_with_table match validate_rpki_roa / select_best_bgp_path.
+    let p24 = Ipv4Cidr::new(Ipv4Addr::new(198, 51, 100, 0), 24).unwrap();
+    let p25 = Ipv4Cidr::new(Ipv4Addr::new(198, 51, 100, 128), 25).unwrap();
+    let p16 = Ipv4Cidr::new(Ipv4Addr::new(203, 0, 0, 0), 16).unwrap();
+    let roas = vec![
+        RoaRecord {
+            prefix: p24,
+            max_length: 24,
+            origin_asn: 64512,
+        },
+        RoaRecord {
+            prefix: p16,
+            max_length: 24,
+            origin_asn: 64520,
+        },
+    ];
+    let table = RoaTable::from_records(&roas);
+    for (pfx, asn) in [(p24, 64512), (p24, 64599), (p25, 64512), (p16, 64520)] {
+        assert_eq!(
+            table.validate(pfx, asn),
+            validate_rpki_roa(pfx, asn, &roas),
+            "mismatch for {pfx:?} asn={asn}"
+        );
+    }
+    assert_eq!(table.validate(p24, 64512), RpkiState::Valid);
+    assert_eq!(table.validate(p24, 64599), RpkiState::Invalid);
+
+    let routes = [
+        BgpRoute {
+            prefix: p24,
+            local_pref: 200,
+            as_path: vec![65001, 64599],
+            origin: BgpOrigin::Igp,
+            med: 1,
+            peer_id: 1,
+        },
+        BgpRoute {
+            prefix: p24,
+            local_pref: 100,
+            as_path: vec![65002, 64512],
+            origin: BgpOrigin::Igp,
+            med: 5,
+            peer_id: 2,
+        },
+    ];
+    assert_eq!(
+        select_best_bgp_path_with_table(64500, &routes, &table),
+        select_best_bgp_path(64500, &routes, &roas)
+    );
+}
+
+#[test]
+fn multipart_upload_guard_drop_and_abort_never_exhaust_capacity() {
+    use level_20_network_edge::cloud_primitives::S3BucketStore;
+    use std::num::NonZeroU16;
+
+    let mut s3 = S3BucketStore::new("edge-bucket", true);
+    let part1 = NonZeroU16::new(1).unwrap();
+
+    // 200 sequential failed/dropped uploads (> DEFAULT_S3_MAX_MULTIPART == 128)
+    // must never trigger BucketCapacityExceeded.
+    for i in 0..200u32 {
+        let mut guard = s3
+            .begin_multipart(&format!("objects/file-{i}.bin"))
+            .expect("drop must free previous multipart slot");
+        guard.upload_part(part1, b"chunk".to_vec()).unwrap();
+        // Drop guard without calling complete() or abort() -> simulates early `?` return.
+    }
+    assert_eq!(s3.multipart_count(), 0);
+    assert_eq!(s3.object_count(), 0);
+
+    // Explicit abort() also frees the slot deterministically.
+    let mut guard = s3.begin_multipart("objects/aborted.bin").unwrap();
+    guard.upload_part(part1, b"partial".to_vec()).unwrap();
+    guard.abort();
+    assert_eq!(s3.multipart_count(), 0);
+}

@@ -147,7 +147,8 @@ impl EdgeCache {
 
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
         let effective_now = self.clock.effective_now(now_secs);
-        let Some(in_flight_deadline) = FutureDeadline::after(effective_now, self.in_flight_ttl_secs)
+        let Some(in_flight_deadline) =
+            FutureDeadline::after(effective_now, self.in_flight_ttl_secs)
         else {
             return CacheDecision::MissFetchOrigin;
         };
@@ -162,12 +163,9 @@ impl EdgeCache {
                 if self.in_flight.get_live(key, now).is_some() {
                     return CacheDecision::HitStaleWhileRevalidateCoalesced(body);
                 }
-                let _ = self.in_flight.insert(
-                    key.to_owned(),
-                    (),
-                    in_flight_deadline.as_unix(),
-                    now,
-                );
+                let _ =
+                    self.in_flight
+                        .insert(key.to_owned(), (), in_flight_deadline.as_unix(), now);
                 return CacheDecision::HitStaleWhileRevalidate(body);
             }
         }
@@ -190,6 +188,7 @@ impl EdgeCache {
         let effective_now = self.clock.effective_now(now_secs);
         let Some(ttl) = directives.effective_edge_ttl() else {
             self.in_flight.remove(&key);
+            self.objects.remove(&key);
             return false;
         };
         let Some(fresh_deadline) = FutureDeadline::after(effective_now, ttl) else {
@@ -238,6 +237,9 @@ mod tests {
         assert!(!cache.store("k2".to_owned(), b"bad".as_slice(), directives, u64::MAX));
         assert_eq!(cache.lookup("k2", u64::MAX), CacheDecision::MissFetchOrigin);
         // Existing object remains fresh at a valid timestamp because clock was not poisoned.
-        assert!(matches!(cache.lookup("k1", 1_010), CacheDecision::HitFresh(_)));
+        assert!(matches!(
+            cache.lookup("k1", 1_010),
+            CacheDecision::HitFresh(_)
+        ));
     }
 }

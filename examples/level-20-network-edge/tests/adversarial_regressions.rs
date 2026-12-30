@@ -499,27 +499,26 @@ fn xmlrpc_mqtt_queue_workflow_and_s3_enforce_protocol_and_budget_invariants() {
         Err(RpcMqttError::InvalidQosTransition { packet_id: 10 })
     );
 
-    // EdgeQueue lease fencing & DLQ idempotency
+    // EdgeQueue affine lease fencing & DLQ idempotency
     let mut q = EdgeQueue::new(4, 1, 10);
     let id = q.enqueue("dup-key", b"x".to_vec(), 0).unwrap().unwrap();
-    // Unleased ack fails
+    let lease = q.lease_next(0).unwrap();
+    assert_eq!(lease.msg_id(), id);
+    // Expired lease fails
     assert_eq!(
-        q.ack(id, 1, 1),
+        q.ack(lease, 10),
         Err(CloudPrimitivesError::InvalidLease { msg_id: id })
     );
-    let tok = q.lease_next(0).unwrap().lease_token;
-    // Wrong token and expired lease fail
-    assert_eq!(
-        q.ack(id, tok + 1, 5),
-        Err(CloudPrimitivesError::InvalidLease { msg_id: id })
-    );
-    assert_eq!(
-        q.ack(id, tok, 10),
-        Err(CloudPrimitivesError::InvalidLease { msg_id: id })
-    );
-    // Nack moves to DLQ; re-enqueueing same key is deduplicated
-    assert_eq!(q.nack(id, tok, 5), Ok(true));
-    assert_eq!(q.enqueue("dup-key", b"x".to_vec(), 6), Ok(None));
+    // After expiry (attempts == max_attempts), lease_next routes to DLQ; re-enqueueing same key is deduplicated
+    assert!(q.lease_next(10).is_none());
+    assert_eq!(q.dlq().len(), 1);
+    assert_eq!(q.enqueue("dup-key", b"x".to_vec(), 11), Ok(None));
+
+    let id2 = q.enqueue("nack-key", b"y".to_vec(), 11).unwrap().unwrap();
+    let lease2 = q.lease_next(11).unwrap();
+    assert_eq!(lease2.msg_id(), id2);
+    assert_eq!(q.nack(lease2, 12), Ok(true));
+    assert_eq!(q.enqueue("nack-key", b"y".to_vec(), 13), Ok(None));
 
     // WorkflowEngine limits
     let mut wf = WorkflowEngine::with_limits(WorkflowLimits::new(2, 2, 8));
@@ -535,25 +534,27 @@ fn xmlrpc_mqtt_queue_workflow_and_s3_enforce_protocol_and_budget_invariants() {
     );
     assert_eq!(wf.compensate_all(), vec!["c2", "c1"]);
 
-    // S3BucketStore per-part and total byte caps
+    // S3BucketStore per-part and total byte caps with RAII MultipartUploadGuard
     let mut s3 = S3BucketStore::with_byte_limits("b", true, 4, 2, 2, 10, 4, 6);
-    let uid = s3.begin_multipart("obj").unwrap();
+    let mut upload = s3.begin_multipart("obj").unwrap();
+    let p1 = std::num::NonZeroU16::new(1).unwrap();
+    let p2 = std::num::NonZeroU16::new(2).unwrap();
     assert_eq!(
-        s3.upload_part(uid, 1, vec![0u8; 5]),
+        upload.upload_part(p1, vec![0u8; 5]),
         Err(CloudPrimitivesError::MultipartPartTooLarge {
             size: 5,
             max_bytes: 4,
         })
     );
-    s3.upload_part(uid, 1, vec![1u8; 4]).unwrap();
+    upload.upload_part(p1, vec![1u8; 4]).unwrap();
     assert_eq!(
-        s3.upload_part(uid, 2, vec![2u8; 3]),
+        upload.upload_part(p2, vec![2u8; 3]),
         Err(CloudPrimitivesError::MultipartTotalTooLarge {
             size: 7,
             max_bytes: 6,
         })
     );
-    s3.upload_part(uid, 2, vec![2u8; 2]).unwrap();
-    let obj = s3.complete_multipart(uid).unwrap();
+    upload.upload_part(p2, vec![2u8; 2]).unwrap();
+    let obj = upload.complete().unwrap();
     assert_eq!(obj.bytes.len(), 6);
 }

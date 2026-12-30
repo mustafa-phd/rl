@@ -53,6 +53,18 @@ pub fn forge_lease_tracker() {
 }
 "#;
 
+const FENCED_LEASE_PRIVACY_PROBE: &str = r#"
+extern crate ex_04_atomics;
+use ex_04_atomics::durable_queue::FencedLease;
+
+pub fn forge_fenced_lease() {
+    let _forged = FencedLease {
+        job_id: 1,
+        token: 1,
+    };
+}
+"#;
+
 fn milestone_privacy_contract() -> DrillContract {
     DrillContract::new("src/milestone.rs")
         .require_all_fields_private("PermitGuard", &["pool"])
@@ -66,6 +78,9 @@ fn milestone_privacy_contract() -> DrillContract {
 fn durable_queue_privacy_contract() -> DrillContract {
     DrillContract::new("src/durable_queue.rs")
         .require_all_fields_private("FencedLeaseTracker", &["next_token", "slots"])
+        .require_all_fields_private("FencedLease", &["job_id", "token"])
+        .require_fn_sig_idents("ack_lease", &["FencedLease"])
+        .forbid_fn_sig_idents("ack_lease", &["u64"])
 }
 
 fn crate_probe_suite() -> DrillSuite {
@@ -98,6 +113,13 @@ fn crate_probe_suite() -> DrillSuite {
             FENCED_LEASE_TRACKER_PRIVACY_PROBE,
             "انتهاك تغليف FencedLeaseTracker (فشل فحص E0451): يجب أن تبقى حقول متتبّع الإيجار خاصة لمنع العبث بأرقام التسييج.",
         )
+        .expect_external_compile_fail(
+            "src/durable_queue.rs",
+            "error[E0451]",
+            "job_id",
+            FENCED_LEASE_PRIVACY_PROBE,
+            "انتهاك تغليف FencedLease (فشل فحص E0451): يجب أن تبقى حقول مقبض الإيجار خاصة لمنع تزوير أرقام التسييج.",
+        )
         .forbid_trait_compile_fail(
             "src/milestone.rs",
             "milestone::PermitGuard<'static>",
@@ -106,6 +128,16 @@ fn crate_probe_suite() -> DrillSuite {
         .forbid_trait_compile_fail(
             "src/milestone.rs",
             "milestone::PermitGuard<'static>",
+            "Copy",
+        )
+        .forbid_trait_compile_fail(
+            "src/durable_queue.rs",
+            "durable_queue::FencedLease",
+            "Clone",
+        )
+        .forbid_trait_compile_fail(
+            "src/durable_queue.rs",
+            "durable_queue::FencedLease",
             "Copy",
         )
 }
@@ -139,11 +171,15 @@ pub struct FencedTaskCoordinator { cluster_nodes: usize, current_term: u64, comm
         ),
     ]);
 
-    let valid_durable = "pub struct FencedLeaseTracker { next_token: u64, slots: usize }\n";
+    let valid_durable = concat!(
+        "pub struct FencedLeaseTracker { next_token: u64, slots: usize }\n",
+        "pub struct FencedLease { job_id: u64, token: u64 }\n",
+        "impl FencedLeaseTracker { pub fn ack_lease(&mut self, _lease: FencedLease) {} }\n",
+    );
     let durable_c = durable_queue_privacy_contract();
     assert!(
         durable_c.verify(valid_durable).is_ok(),
-        "self-check: valid private FencedLeaseTracker must pass AST privacy contract"
+        "self-check: valid private FencedLeaseTracker and FencedLease must pass AST privacy contract"
     );
     durable_c.assert_self_checks(&[
         (
@@ -153,6 +189,18 @@ pub struct FencedTaskCoordinator { cluster_nodes: usize, current_term: u64, comm
         (
             "pub slots on FencedLeaseTracker",
             &valid_durable.replace("slots: usize", "pub slots: usize"),
+        ),
+        (
+            "pub job_id on FencedLease",
+            &valid_durable.replace("job_id: u64", "pub job_id: u64"),
+        ),
+        (
+            "pub token on FencedLease",
+            &valid_durable.replace("token: u64", "pub token: u64"),
+        ),
+        (
+            "raw u64 token in ack_lease",
+            &valid_durable.replace("_lease: FencedLease", "_job: u64, _tok: u64"),
         ),
     ]);
 }
@@ -173,6 +221,7 @@ pub mod milestone {
 pub mod durable_queue {
     use std::collections::HashMap;
     pub struct FencedLeaseTracker { next_token: u64, slots: HashMap<u64, bool> }
+    pub struct FencedLease { job_id: u64, token: u64 }
 }
 "#;
     assert!(
@@ -226,6 +275,24 @@ pub mod durable_queue {
             valid_stub.replace(
                 "pub struct PermitGuard<'a>",
                 "#[derive(Copy, Clone)]\npub struct PermitGuard<'a>",
+            ),
+        ),
+        (
+            "pub fields on FencedLease",
+            valid_stub.replace("job_id: u64, token: u64", "pub job_id: u64, pub token: u64"),
+        ),
+        (
+            "derive(Clone) on FencedLease",
+            valid_stub.replace(
+                "pub struct FencedLease",
+                "#[derive(Clone)]\npub struct FencedLease",
+            ),
+        ),
+        (
+            "derive(Copy, Clone) on FencedLease",
+            valid_stub.replace(
+                "pub struct FencedLease",
+                "#[derive(Copy, Clone)]\npub struct FencedLease",
             ),
         ),
     ];

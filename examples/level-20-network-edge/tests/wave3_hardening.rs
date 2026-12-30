@@ -166,16 +166,16 @@ fn firewall_mqtt_queue_s3_and_audit_sink_enforce_bounds_under_flood() {
     // 3) EdgeQueue bounds dlq and acked_keys
     let mut q = EdgeQueue::with_limits(4, 1, 10, 2, 2);
     for i in 0..4 {
-        let id = q
+        let _id = q
             .enqueue(&format!("k-{i}"), b"p".to_vec(), 0)
             .unwrap()
             .unwrap();
-        let token = q.lease_next(0).unwrap().lease_token;
-        assert_eq!(q.nack(id, token, 1), Ok(true));
+        let lease = q.lease_next(0).unwrap();
+        assert_eq!(q.nack(lease, 1), Ok(true));
     }
     assert_eq!(q.dlq().len(), 2);
 
-    // 4) S3BucketStore bounds objects and multipart uploads
+    // 4) S3BucketStore bounds objects and multipart uploads (and RAII Drop frees slots)
     let mut s3 = S3BucketStore::with_limits("b", true, 2, 2, 2, 2);
     s3.put_object("a", b"1".to_vec(), None, false).unwrap();
     s3.put_object("b", b"2".to_vec(), None, false).unwrap();
@@ -183,12 +183,19 @@ fn firewall_mqtt_queue_s3_and_audit_sink_enforce_bounds_under_flood() {
         s3.put_object("c", b"3".to_vec(), None, false),
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 2 })
     );
-    let _ = s3.begin_multipart("m1").unwrap();
-    let _ = s3.begin_multipart("m2").unwrap();
-    assert_eq!(
-        s3.begin_multipart("m3"),
-        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 2 })
-    );
+    {
+        let mut guard = s3.begin_multipart("m1").unwrap();
+        let p1 = std::num::NonZeroU16::new(1).unwrap();
+        let p2 = std::num::NonZeroU16::new(2).unwrap();
+        let p3 = std::num::NonZeroU16::new(3).unwrap();
+        guard.upload_part(p1, b"1".to_vec()).unwrap();
+        guard.upload_part(p2, b"2".to_vec()).unwrap();
+        assert_eq!(
+            guard.upload_part(p3, b"3".to_vec()),
+            Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 2 })
+        );
+    }
+    assert_eq!(s3.multipart_count(), 0);
 
     // 5) OutboundGateway streams to AuditSink and BoundedRingAuditSink caps memory
     struct CountingSink(usize);

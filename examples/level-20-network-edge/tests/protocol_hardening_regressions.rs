@@ -322,24 +322,28 @@ fn dnssec_bounds_and_s3_complete_multipart_atomicity() {
     let ed_vk = ed_sk.verifying_key();
     assert!(!ed_vk.verify_parts(&[&[1u8; 2_500], &[2u8; 2_000]], &[0u8; 64]));
 
-    // S3 complete_multipart preserves upload on empty parts and on put_object failure
+    // S3 MultipartUploadGuard rejects empty completion and cleans up on error/drop
     let mut s3 = S3BucketStore::with_limits("artifacts", true, 1, 2, 4, 16);
-    let uid = s3.begin_multipart("releases/v2.bin").unwrap();
+    let guard = s3.begin_multipart("releases/v2.bin").unwrap();
+    let uid = guard.upload_id();
     assert_eq!(
-        s3.complete_multipart(uid),
+        guard.complete(),
         Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id: uid })
     );
-    // Upload still exists after empty-parts error, so uploading a part still succeeds
-    s3.upload_part(uid, 1, b"part-one".to_vec()).unwrap();
-    // Fill bucket to max_keys = 1 with a different key so put_object fails
+    assert_eq!(s3.multipart_count(), 0);
+
+    // Fill bucket to max_keys = 1 with a different key so complete() fails with BucketCapacityExceeded
     s3.put_object("releases/v1.bin", b"v1".to_vec(), None, false)
         .unwrap();
+    let mut guard2 = s3.begin_multipart("releases/v2.bin").unwrap();
+    let p1 = std::num::NonZeroU16::new(1).unwrap();
+    guard2.upload_part(p1, b"part-one".to_vec()).unwrap();
     assert_eq!(
-        s3.complete_multipart(uid),
+        guard2.complete(),
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
     );
-    // Upload is STILL intact after failed put_object, allowing further part uploads
-    s3.upload_part(uid, 2, b"-part-two".to_vec()).unwrap();
+    // RAII guard deterministically frees the multipart slot after failed complete().
+    assert_eq!(s3.multipart_count(), 0);
 }
 
 #[test]
@@ -361,12 +365,17 @@ fn s3_rejected_put_object_preserves_next_version_and_caps_multipart() {
         .unwrap();
     assert_eq!(v2.version_id, 2);
 
-    // begin_multipart rejects when multipart table is full.
-    let _u1 = s3.begin_multipart("releases/v1.bin").unwrap();
-    assert_eq!(
-        s3.begin_multipart("releases/v3.bin"),
-        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
-    );
+    // Dropping a MultipartUploadGuard frees its slot immediately, and part limits are enforced.
+    {
+        let mut u1 = s3.begin_multipart("releases/v1.bin").unwrap();
+        let p1 = std::num::NonZeroU16::new(1).unwrap();
+        u1.upload_part(p1, b"part".to_vec()).unwrap();
+    }
+    assert_eq!(s3.multipart_count(), 0);
+    // Starting another upload succeeds cleanly after the previous guard dropped.
+    let u2 = s3.begin_multipart("releases/v3.bin").unwrap();
+    u2.abort();
+    assert_eq!(s3.multipart_count(), 0);
 }
 
 #[test]

@@ -445,12 +445,11 @@ fn check_waf_zt_and_cloud_budgets() {
     };
 
     let waf_err = ALLOC.assert_zero_allocs("inspect_waf_request(null_byte_reject)", || {
-        inspect_waf_request("/files/a%00.png", 5, 2048)
+        inspect_waf_request("/files/a%00.png", 5, 4_096)
     });
     assert!(waf_err.is_err());
-    let (clean_res, clean_allocs) =
-        ALLOC.measure_stats(|| inspect_waf_request("/api/v1/orders?page=2", 5, 2048));
-    assert!(clean_res.is_ok() && clean_allocs.allocs <= 1);
+
+    extra::wave42::check_wave42_zero_alloc_budgets();
 
     let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     let healthy = DevicePosture {
@@ -490,7 +489,7 @@ fn check_waf_zt_and_cloud_budgets() {
     });
     assert_eq!(replay_res.unwrap().as_ref(), "res-77");
 
-    // SigV4 verify_presigned_s3_request: zero allocs on both valid and forged signatures
+    // verify_presigned_s3_request: zero allocs on valid and invalid paths
     let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
     let valid_s3 = sign_presigned_s3_request(
         &signer,

@@ -14,29 +14,42 @@ fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
         .expect("حارس #[non_exhaustive] على LeaseAckError");
 
     let mut tracker = FencedLeaseTracker::new();
+    let mut foreign_tracker = FencedLeaseTracker::new();
+    let foreign_lease = foreign_tracker
+        .claim_lease(404)
+        .expect("foreign tracker lease for job 404 must succeed");
     assert_eq!(
-        tracker.ack_lease(404, 1),
+        tracker.ack_lease(foreign_lease),
         Err(LeaseAckError::UnknownJob(404))
     );
     assert!(!tracker.is_completed(10));
 
-    let t1 = tracker
+    let l1 = tracker
         .claim_lease(10)
         .expect("first lease for job 10 must succeed");
-    let t2 = tracker
+    let l2 = tracker
         .claim_lease(20)
         .expect("first lease for job 20 must succeed");
-    assert!(t2 > t1, "يجب أن تتزايد أرقام التسييج بصرامة عبر المهام");
+    assert_eq!(l1.job_id(), 10);
+    assert_eq!(l2.job_id(), 20);
+    assert!(
+        l2.fencing_token() > l1.fencing_token(),
+        "يجب أن تتزايد أرقام التسييج بصرامة عبر المهام"
+    );
 
     // انتهت مهلة العامل الأول للمهمة 10 فاستلمها عامل أحدث برقم تسييج أعلى
-    let t3 = tracker
+    let l3 = tracker
         .claim_lease(10)
         .expect("reclaimed lease for job 10 must succeed");
-    assert!(t3 > t2, "إعادة التأجير يجب أن تصدر رقم تسييج أعلى بصرامة");
+    let (t1, t3) = (l1.fencing_token(), l3.fencing_token());
+    assert!(
+        t3 > l2.fencing_token(),
+        "إعادة التأجير يجب أن تصدر رقم تسييج أعلى بصرامة"
+    );
 
-    // رفض العامل المتأخر صاحب الرقم القديم t1
+    // رفض العامل المتأخر صاحب المقبض القديم l1
     assert_eq!(
-        tracker.ack_lease(10, t1),
+        tracker.ack_lease(l1),
         Err(LeaseAckError::StaleToken {
             expected: t3,
             got: t1
@@ -44,24 +57,26 @@ fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
     );
     assert!(!tracker.is_completed(10));
 
-    // نجاح العامل الأحدث صاحب الرقم t3 ورفض التأكيد المكرر وإعادة التأجير
-    assert_eq!(tracker.ack_lease(10, t3), Ok(()));
+    // نجاح العامل الأحدث صاحب المقبض l3 ورفض إعادة التأجير
+    assert_eq!(tracker.ack_lease(l3), Ok(()));
     assert!(tracker.is_completed(10));
-    assert_eq!(
-        tracker.ack_lease(10, t3),
-        Err(LeaseAckError::AlreadyCompleted)
-    );
     assert_eq!(tracker.claim_lease(10), None);
 
-    // المهمة المستقلة 20 ما زالت قابلة للتأكيد برقمها t2 فقط
+    // تأكيد متأخر لمقبض قديم بعد اكتمال المهمة يعيد AlreadyCompleted
+    let l_old = tracker
+        .claim_lease(30)
+        .expect("first lease for job 30 must succeed");
+    let l_new = tracker
+        .claim_lease(30)
+        .expect("reclaimed lease for job 30 must succeed");
+    assert_eq!(tracker.ack_lease(l_new), Ok(()));
     assert_eq!(
-        tracker.ack_lease(20, t3),
-        Err(LeaseAckError::StaleToken {
-            expected: t2,
-            got: t3
-        })
+        tracker.ack_lease(l_old),
+        Err(LeaseAckError::AlreadyCompleted)
     );
-    assert_eq!(tracker.ack_lease(20, t2), Ok(()));
+
+    // المهمة المستقلة 20 ما زالت قابلة للتأكيد بمقبضها l2
+    assert_eq!(tracker.ack_lease(l2), Ok(()));
     assert!(tracker.is_completed(20));
 }
 
