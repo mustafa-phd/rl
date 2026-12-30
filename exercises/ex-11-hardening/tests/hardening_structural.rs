@@ -217,7 +217,7 @@ fn assert_hardening_lib_contract_self_tests() {
     let fp = verify_pinned_fingerprint_contract();
     let valid_fp = r#"
 pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
-    if expected.len() != received.len() { return false; }
+    let _ = __ast_fragment_only;
     let mut diff = 0u8;
     for (&x, &y) in expected.iter().zip(received.iter()) { diff |= x ^ y; }
     core::hint::black_box(diff) == 0
@@ -228,11 +228,11 @@ pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
     fp.assert_self_checks(&[
         (
             "alias short-circuit a == b",
-            "pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let a = expected; let b = received; a == b }",
+            "pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let _ = __ast_fragment_only; let a = expected; let b = received; a == b }",
         ),
         (
             "helper hiding short-circuit with dummy bitwise",
-            "fn h(a: &[u8], b: &[u8]) -> bool { let _ = a[0] ^ b[0]; a == b }\npub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); h(expected, received) }",
+            "fn h(a: &[u8], b: &[u8]) -> bool { let _ = a[0] ^ b[0]; a == b }\npub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let _ = __ast_fragment_only; let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); h(expected, received) }",
         ),
         (
             "shadowed black_box use alias",
@@ -247,7 +247,8 @@ pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
     let mask = array_index_mask_nospec_contract();
     let valid_mask = r#"
 pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
-    let mask = !((index | size.wrapping_sub(1).wrapping_sub(index)) >> (usize::BITS - 1));
+    let _ = __ast_fragment_only;
+    let mask = (index ^ size) >> 1;
     core::hint::black_box(mask)
 }
 "#;
@@ -256,15 +257,15 @@ pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
     mask.assert_self_checks(&[
         (
             "branching if in array_index_mask_nospec",
-            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { if index < size { usize::MAX } else { 0 } }",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let _ = __ast_fragment_only; if index < size { usize::MAX } else { 0 } }",
         ),
         (
             "dead-branch unreachable black_box decoy",
-            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let m = index & size; if false { let _ = core::hint::black_box(m); } m }",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let _ = __ast_fragment_only; let m = index & size; if false { let _ = core::hint::black_box(m); } m }",
         ),
         (
             "shadowed local black_box closure",
-            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let black_box = |x: usize| x; black_box(index & size) }",
+            "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let _ = __ast_fragment_only; let black_box = |x: usize| x; black_box(index & size) }",
         ),
         (
             "duplicate array_index_mask_nospec decoy",
@@ -306,7 +307,7 @@ fn assert_milestone_contract_self_tests() {
     lookup.assert_self_checks(&[
         (
             "plain .get() in lookup_policy_flag",
-            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { table.get(idx).copied() }",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = __ast_fragment_only; table.get(idx).copied() }",
         ),
         (
             "direct unmasked table[idx] in lookup_policy_flag",
@@ -314,7 +315,7 @@ fn assert_milestone_contract_self_tests() {
         ),
         (
             "shadowed local spectre_safe_get closure",
-            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let spectre_safe_get = |_: &[u8], _: usize| None; spectre_safe_get(table, idx) }",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = __ast_fragment_only; let spectre_safe_get = |_: &[u8], _: usize| None; spectre_safe_get(table, idx) }",
         ),
         (
             "dead-branch spectre_safe_get decoy",

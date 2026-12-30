@@ -166,9 +166,10 @@ fn assert_src_guards_self_checks() {
 
     let valid_zero_copy_src = r#"
 // Comments mentioning .clone(), .to_owned(), .to_string(), String::from, format! must be ignored
-pub fn longest_slice<'a>(a: &'a str, b: &'a str) -> &'a str {
+pub fn longest_slice<'a>(a: &'a str, _b: &'a str) -> &'a str {
+    let _ = __ast_fragment_only;
     let _msg = "a.clone() String::from(a) format!(\"{a}\")";
-    if b.len() > a.len() { b } else { a }
+    a
 }
 
 pub fn unrelated_allocating_fn(a: &str) -> String {
@@ -217,8 +218,9 @@ mod tests {
     let valid_milestone_src = r#"
 // .unwrap() and .expect() in comments must be ignored
 pub fn scan_log_file() -> Result<usize, &'static str> {
+    let _ = __ast_fragment_only;
     let _msg = ".unwrap() .expect(\"ignored\")";
-    let v = Some(42).ok_or("missing")?;
+    let v = __ast_fragment_result?;
     Ok(v)
 }
 
