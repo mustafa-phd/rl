@@ -30,7 +30,7 @@ fn test_ct_helpers_reject_cfg_false_and_cfg_test_bypasses() {
         "#,
     )
     .expect("parse cfg_false_src");
-    let findings = audit_constant_time_helpers(&cfg_false_src);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&cfg_false_src));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "#[cfg(false)] black_box inside ct_eq must be pruned and flagged: {findings:?}"
@@ -52,7 +52,7 @@ fn test_ct_helpers_reject_cfg_false_and_cfg_test_bypasses() {
         "#,
     )
     .expect("parse cfg_test_src");
-    let findings = audit_constant_time_helpers(&cfg_test_src);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&cfg_test_src));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "#[cfg(test)] black_box inside ct_eq must be pruned and flagged: {findings:?}"
@@ -74,7 +74,7 @@ fn test_ct_helpers_reject_subpat_black_box_shadowing() {
         "#,
     )
     .expect("parse subpat shadow");
-    let findings = audit_constant_time_helpers(&src);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&src));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "`let alias @ black_box = ...` shadowing must invalidate fake black_box call: {findings:?}"
@@ -97,7 +97,7 @@ fn test_ct_helpers_reject_const_expr_dead_branch() {
         "#,
     )
     .expect("parse const expr dead branch");
-    let findings = audit_constant_time_helpers(&src);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&src));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "`if 1 == 2 {{ black_box(acc); }}` dead branch must be pruned and flagged: {findings:?}"
@@ -120,7 +120,7 @@ fn test_ct_helpers_reject_subpat_if_let_dead_branch() {
         "#,
     )
     .expect("parse subpat if let");
-    let findings = audit_constant_time_helpers(&src);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&src));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "`if let x @ false = true {{ black_box(acc); }}` dead branch must be pruned and flagged: {findings:?}"
@@ -184,7 +184,9 @@ fn test_async_blocking_scans_async_closures_and_nested_items() {
         "#,
     )
     .expect("parse async closure");
-    let findings = audit_blocking_in_async(&async_closure_src, true);
+    let findings = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&async_closure_src).with_skip_cfg_test(true),
+    );
     assert!(
         findings.iter().any(|f| f.kind == "blocking_in_async"),
         "async closure calling std::fs::read must be flagged: {findings:?}"
@@ -204,7 +206,9 @@ fn test_async_blocking_scans_async_closures_and_nested_items() {
         "#,
     )
     .expect("parse nested item");
-    let findings = audit_blocking_in_async(&nested_item_src, true);
+    let findings = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&nested_item_src).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -227,11 +231,17 @@ fn test_async_blocking_scans_async_closures_and_nested_items() {
     )
     .expect("parse nested cfg(test) item");
     assert!(
-        audit_blocking_in_async(&nested_cfg_test_src, true).is_empty(),
+        audit_blocking_in_async(
+            &ex_guard_audit::AuditContext::new(&nested_cfg_test_src).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "nested #[cfg(test)] async fn must be skipped when skip_cfg_test = true"
     );
     assert!(
-        !audit_blocking_in_async(&nested_cfg_test_src, false).is_empty(),
+        !audit_blocking_in_async(
+            &ex_guard_audit::AuditContext::new(&nested_cfg_test_src).with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "nested #[cfg(test)] async fn must be audited when skip_cfg_test = false"
     );
 }
@@ -245,7 +255,9 @@ fn test_newtype_privacy_audit() {
         "#,
     )
     .expect("parse exposed newtypes");
-    let findings = audit_newtype_privacy(&bad_src);
+    let findings = audit_newtype_privacy(
+        &ex_guard_audit::AuditContext::new(&bad_src).with_skip_cfg_test(true),
+    );
     assert_eq!(
         findings.len(),
         3,
@@ -268,7 +280,9 @@ fn test_newtype_privacy_audit() {
         "#,
     )
     .expect("parse valid structs");
-    let good_findings = audit_newtype_privacy(&good_src);
+    let good_findings = audit_newtype_privacy(
+        &ex_guard_audit::AuditContext::new(&good_src).with_skip_cfg_test(true),
+    );
     assert!(
         good_findings.is_empty(),
         "private newtypes, private structs, multi-field tuples, named structs, and #[cfg(test)] structs must pass: {good_findings:?}"

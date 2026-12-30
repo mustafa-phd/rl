@@ -1,13 +1,19 @@
 //! اختبارات النظافة البنيوية والأداء لحزمة `ex-guard-audit`.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../../ex-ast-core/tests/common/hygiene_support.rs"]
 mod hygiene_support;
 
+use ex_guard_audit::{
+    AuditContext, AuditRule, FnAuditRule, ParsedSource, audit_ast_core_pure_kernel,
+    audit_no_with_cfg_wrappers,
+};
 use hygiene_support::{
     assert_forbid_unsafe_code_preserved, assert_no_forbidden_patterns_in_dir,
     assert_no_forbidden_patterns_in_file, assert_src_file_line_budget, assert_visit_impl_budget,
+    collect_rs_files,
 };
 
 fn crate_src_dir() -> PathBuf {
@@ -16,6 +22,79 @@ fn crate_src_dir() -> PathBuf {
 
 fn ast_core_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ex-ast-core/src")
+}
+
+fn assert_self_audit_anti_regression(src_dir: &Path, ast_core_dir: &Path) {
+    // 1. Live scan: zero public `*_with_cfg` wrappers across `ex-guard-audit/src` and `ex-ast-core/src`.
+    let wrapper_rule = FnAuditRule(audit_no_with_cfg_wrappers);
+    let mut all_src_files = Vec::new();
+    collect_rs_files(src_dir, &mut all_src_files);
+    collect_rs_files(ast_core_dir, &mut all_src_files);
+    all_src_files.sort();
+    for path in &all_src_files {
+        let raw = fs::read_to_string(path).expect("read src file for self-audit");
+        let parsed = ParsedSource::parse_preserving_tests(&raw)
+            .unwrap_or_else(|e| panic!("parse {} failed: {e}", path.display()));
+        let findings = wrapper_rule.run(&AuditContext::new(&parsed));
+        assert!(
+            findings.is_empty(),
+            "forbidden `*_with_cfg` wrapper in {}: {findings:?}",
+            path.display()
+        );
+    }
+
+    // 2. Live scan: `ex-ast-core/src/lib.rs` exports only pure kernel modules (`ast`, `index`, `shared`).
+    let kernel_rule = FnAuditRule(audit_ast_core_pure_kernel);
+    let ast_lib_path = ast_core_dir.join("lib.rs");
+    let ast_lib_raw = fs::read_to_string(&ast_lib_path).expect("read ex-ast-core/src/lib.rs");
+    let ast_lib_parsed =
+        ParsedSource::parse_preserving_tests(&ast_lib_raw).expect("parse ex-ast-core/src/lib.rs");
+    let kernel_findings = kernel_rule.run(&AuditContext::new(&ast_lib_parsed));
+    assert!(
+        kernel_findings.is_empty(),
+        "ex-ast-core/src/lib.rs must contain only pure kernel modules: {kernel_findings:?}"
+    );
+
+    // 3. Synthetic regression tests: ensure both guards fail on reintroduced violations.
+    let bad_wrapper_src = r#"
+        pub fn audit_foo_with_cfg(_parsed: &str, _skip_cfg_test: bool) -> Vec<()> {
+            Vec::new()
+        }
+        pub fn audit_bar(_ctx: &str) -> Vec<()> {
+            Vec::new()
+        }
+    "#;
+    let bad_wrapper_parsed =
+        ParsedSource::parse_preserving_tests(bad_wrapper_src).expect("parse synthetic wrapper");
+    let bad_wrapper_findings = wrapper_rule.run(&AuditContext::new(&bad_wrapper_parsed));
+    assert_eq!(
+        bad_wrapper_findings.len(),
+        1,
+        "synthetic `audit_foo_with_cfg` must be caught: {bad_wrapper_findings:?}"
+    );
+    assert_eq!(bad_wrapper_findings[0].kind, "forbidden_with_cfg_wrapper");
+    assert_eq!(bad_wrapper_findings[0].item_name, "audit_foo_with_cfg");
+
+    let bad_kernel_src = r#"
+        pub mod ast;
+        pub mod index;
+        pub mod shared;
+        pub mod safety;
+        pub mod verifier_audit;
+    "#;
+    let bad_kernel_parsed =
+        ParsedSource::parse_preserving_tests(bad_kernel_src).expect("parse synthetic lib.rs");
+    let bad_kernel_findings = kernel_rule.run(&AuditContext::new(&bad_kernel_parsed));
+    assert_eq!(
+        bad_kernel_findings.len(),
+        2,
+        "synthetic non-kernel modules in ex-ast-core must be caught: {bad_kernel_findings:?}"
+    );
+    assert!(
+        bad_kernel_findings
+            .iter()
+            .all(|f| f.kind == "forbidden_ast_core_audit_module")
+    );
 }
 
 pub fn run() {
@@ -53,4 +132,5 @@ pub fn run() {
         src_dir.join("lib.rs"),
         src_dir.join("bin/ex_guard_audit.rs"),
     ]);
+    assert_self_audit_anti_regression(&src_dir, &ast_core_dir);
 }

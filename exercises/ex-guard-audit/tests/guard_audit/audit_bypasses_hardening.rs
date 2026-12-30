@@ -76,7 +76,9 @@ fn ffi_audit_catches_impl_trait_methods_nested_shadows_raw_idents_and_globs() {
 
     for (desc, src) in cases {
         let parsed = ParsedSource::parse(src).expect("parse ffi case");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -121,7 +123,9 @@ fn safe_raw_ptr_write_catches_nested_fns_and_fn_ptr_aliases() {
 
     for (desc, src) in cases {
         let parsed = ParsedSource::parse(src).expect("parse raw ptr case");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "safe_raw_ptr_write must flag ({desc})"
@@ -209,7 +213,9 @@ fn safe_raw_ptr_write_catches_tainted_unsafe_boundaries_and_hidden_signatures() 
 
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(src).expect("parse bypass case");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "safe_raw_ptr_write must flag ({desc})"
@@ -247,7 +253,9 @@ fn safe_raw_ptr_write_catches_tainted_unsafe_boundaries_and_hidden_signatures() 
 
     for (desc, src) in safe_controls {
         let parsed = ParsedSource::parse(src).expect("parse safe control");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.is_empty(),
             "safe_raw_ptr_write must accept ({desc}), got: {findings:?}"
@@ -266,7 +274,9 @@ fn policy_ttl_rejects_empty_zeroize_on_drop_with_empty_drop() {
         "#,
     )
     .expect("parse empty drop + empty ZeroizeOnDrop");
-    let findings = audit_ttl_store_hygiene(&bypass);
+    let findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&bypass).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -286,7 +296,9 @@ fn policy_ttl_rejects_empty_zeroize_on_drop_with_empty_drop() {
         "#,
     )
     .expect("parse real drop + ZeroizeOnDrop");
-    let legit_findings = audit_ttl_store_hygiene(&legit);
+    let legit_findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&legit).with_skip_cfg_test(true),
+    );
     assert!(
         !legit_findings
             .iter()
@@ -313,7 +325,8 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
         "#,
     )
     .expect("parse double probe");
-    let map_findings = audit_contains_key_before_insert(&double_probe);
+    let map_findings =
+        audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&double_probe));
     assert_eq!(
         map_findings.len(),
         1,
@@ -328,7 +341,9 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
         "#,
     )
     .expect("parse entry ok");
-    assert!(audit_contains_key_before_insert(&entry_ok).is_empty());
+    assert!(
+        audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&entry_ok)).is_empty()
+    );
 
     let trampoline = ParsedSource::parse(
         r#"
@@ -337,7 +352,10 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
         "#,
     )
     .expect("parse trampoline");
-    assert_eq!(audit_safe_unsafe_fn_trampoline(&trampoline).len(), 1);
+    assert_eq!(
+        audit_safe_unsafe_fn_trampoline(&ex_guard_audit::AuditContext::new(&trampoline)).len(),
+        1
+    );
 
     let guard_calls = ParsedSource::parse(
         r#"
@@ -354,7 +372,7 @@ fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {
         "#,
     )
     .expect("parse guard calls");
-    let found = audit_api_guard_calls(&guard_calls);
+    let found = audit_api_guard_calls(&ex_guard_audit::AuditContext::new(&guard_calls));
     let names: Vec<(&str, &str)> = found
         .iter()
         .map(|f| (f.kind, f.item_name.as_str()))

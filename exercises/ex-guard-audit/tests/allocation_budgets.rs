@@ -10,9 +10,8 @@ use ex_guard_audit::{
     audit_mac_verifier_ct, audit_newtype_privacy, audit_parsed_verifiers,
     audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
     audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_session_auth_drift,
-    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_store_hygiene,
-    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
-    inspect_exercise_ast,
+    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_store_hygiene, audit_typestate,
+    audit_typestate_builder_option, extract_symbol_index, inspect_exercise_ast,
 };
 use rl_alloc_counter::AllocDelta;
 fn check_core_audits() -> ParsedSource {
@@ -35,7 +34,9 @@ fn check_core_audits() -> ParsedSource {
 
     let ffi_findings =
         ALLOC.assert_max_allocs("audit_foreign_mod_ffi", AllocDelta::new(256, 32), || {
-            audit_foreign_mod_ffi(&ffi_src)
+            audit_foreign_mod_ffi(
+                &ex_guard_audit::AuditContext::new(&ffi_src).with_skip_cfg_test(true),
+            )
         });
     assert!(
         ffi_findings.is_empty(),
@@ -54,7 +55,9 @@ fn check_core_audits() -> ParsedSource {
 
     let ptr_findings =
         ALLOC.assert_max_allocs("audit_safe_raw_ptr_write", AllocDelta::new(128, 16), || {
-            audit_safe_raw_ptr_write(&ptr_src, true)
+            audit_safe_raw_ptr_write(
+                &ex_guard_audit::AuditContext::new(&ptr_src).with_skip_cfg_test(true),
+            )
         });
     assert!(
         ptr_findings.is_empty(),
@@ -74,7 +77,9 @@ fn check_core_audits() -> ParsedSource {
 
     let ttl_findings =
         ALLOC.assert_max_allocs("audit_ttl_store_hygiene", AllocDelta::new(256, 32), || {
-            audit_ttl_store_hygiene(&ttl_src)
+            audit_ttl_store_hygiene(
+                &ex_guard_audit::AuditContext::new(&ttl_src).with_skip_cfg_test(true),
+            )
         });
     assert!(
         ttl_findings.is_empty(),
@@ -84,7 +89,11 @@ fn check_core_audits() -> ParsedSource {
     let ttl_findings_warm = ALLOC.assert_max_allocs(
         "audit_ttl_store_hygiene_warm",
         AllocDelta::new(96, 16),
-        || audit_ttl_store_hygiene(&ttl_src),
+        || {
+            audit_ttl_store_hygiene(
+                &ex_guard_audit::AuditContext::new(&ttl_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert!(ttl_findings_warm.is_empty());
 
@@ -94,7 +103,7 @@ fn check_core_audits() -> ParsedSource {
 fn check_simple_audits(clean_src: &ParsedSource) {
     type SimpleAudit = (
         &'static str,
-        fn(&ParsedSource) -> Vec<SecurityAuditFinding>,
+        fn(&ex_guard_audit::AuditContext<'_>) -> Vec<SecurityAuditFinding>,
         usize,
         usize,
     );
@@ -180,10 +189,11 @@ fn check_simple_audits(clean_src: &ParsedSource) {
         ("audit_anti_golfing", audit_anti_golfing, 128, 16),
     ];
 
+    let ctx = ex_guard_audit::AuditContext::new(clean_src);
     for &(name, audit_fn, max_allocs, max_reallocs) in simple_audits {
         let findings =
             ALLOC.assert_max_allocs(name, AllocDelta::new(max_allocs, max_reallocs), || {
-                audit_fn(clean_src)
+                audit_fn(&ctx)
             });
         assert!(
             findings.is_empty(),
@@ -195,7 +205,7 @@ fn check_simple_audits(clean_src: &ParsedSource) {
 fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src: &ParsedSource) {
     type CfgAudit = (
         &'static str,
-        fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>,
+        fn(&ex_guard_audit::AuditContext<'_>) -> Vec<SecurityAuditFinding>,
         usize,
         usize,
     );
@@ -223,10 +233,11 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
         ("audit_level11_slsa_gate", audit_level11_slsa_gate, 128, 16),
     ];
 
+    let prod_ctx = ex_guard_audit::AuditContext::new(clean_src).with_skip_cfg_test(true);
     for &(name, audit_fn, max_allocs, max_reallocs) in cfg_audits {
         let findings =
             ALLOC.assert_max_allocs(name, AllocDelta::new(max_allocs, max_reallocs), || {
-                audit_fn(clean_src, true)
+                audit_fn(&prod_ctx)
             });
         assert!(
             findings.is_empty(),
@@ -235,11 +246,16 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
     }
 
     let ts_ctx = CrateTypestateContext::default();
-    let ts_findings = ALLOC.assert_max_allocs(
-        "audit_typestate_with_context",
-        AllocDelta::new(256, 32),
-        || audit_typestate_with_context(clean_src, false, false, Some(&ts_ctx)),
-    );
+    let ts_findings = ALLOC.assert_max_allocs("audit_typestate", AllocDelta::new(256, 32), || {
+        audit_typestate(&{
+            let mut _c =
+                ex_guard_audit::AuditContext::new(clean_src).with_typestate_options(false, false);
+            if let Some(_t) = Some(&ts_ctx) {
+                _c = _c.with_typestate_ctx(_t);
+            }
+            _c
+        })
+    });
     assert!(
         ts_findings.is_empty(),
         "unexpected typestate findings: {ts_findings:?}"
@@ -270,7 +286,16 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
     let phantom_cold = ALLOC.assert_max_allocs(
         "audit_typestate_with_context_phantom_cold",
         AllocDelta::new(280, 32),
-        || audit_typestate_with_context(&phantom_src, false, false, Some(&ts_ctx)),
+        || {
+            audit_typestate(&{
+                let mut _c = ex_guard_audit::AuditContext::new(&phantom_src)
+                    .with_typestate_options(false, false);
+                if let Some(_t) = Some(&ts_ctx) {
+                    _c = _c.with_typestate_ctx(_t);
+                }
+                _c
+            })
+        },
     );
     assert!(
         phantom_cold.is_empty(),
@@ -279,7 +304,16 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
     let phantom_warm = ALLOC.assert_max_allocs(
         "audit_typestate_with_context_phantom_warm",
         AllocDelta::new(208, 24),
-        || audit_typestate_with_context(&phantom_src, false, false, Some(&ts_ctx)),
+        || {
+            audit_typestate(&{
+                let mut _c = ex_guard_audit::AuditContext::new(&phantom_src)
+                    .with_typestate_options(false, false);
+                if let Some(_t) = Some(&ts_ctx) {
+                    _c = _c.with_typestate_ctx(_t);
+                }
+                _c
+            })
+        },
     );
     assert!(phantom_warm.is_empty());
 
@@ -425,7 +459,11 @@ fn check_realistic_finding_and_branching_audits() {
     let map_findings = ALLOC.assert_max_allocs(
         "audit_contains_key_before_insert_branching_cold",
         AllocDelta::new(640, 48),
-        || audit_contains_key_before_insert(&realistic_src),
+        || {
+            audit_contains_key_before_insert(
+                &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert!(
         map_findings.len() >= 2,
@@ -434,28 +472,40 @@ fn check_realistic_finding_and_branching_audits() {
     let map_findings_warm = ALLOC.assert_max_allocs(
         "audit_contains_key_before_insert_branching_warm",
         AllocDelta::new(512, 32),
-        || audit_contains_key_before_insert(&realistic_src),
+        || {
+            audit_contains_key_before_insert(
+                &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert_eq!(map_findings_warm.len(), map_findings.len());
 
     let ffi_findings = ALLOC.assert_max_allocs(
         "audit_foreign_mod_ffi_realistic",
         AllocDelta::new(512, 64),
-        || audit_foreign_mod_ffi(&realistic_src),
+        || {
+            audit_foreign_mod_ffi(
+                &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert!(!ffi_findings.is_empty(), "expected ffi findings");
 
     let ptr_findings = ALLOC.assert_max_allocs(
         "audit_safe_raw_ptr_write_realistic",
         AllocDelta::new(512, 64),
-        || audit_safe_raw_ptr_write(&realistic_src, true),
+        || {
+            audit_safe_raw_ptr_write(
+                &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert!(!ptr_findings.is_empty(), "expected raw ptr findings");
 
     let golf_findings = ALLOC.assert_max_allocs(
         "audit_anti_golfing_realistic",
         AllocDelta::new(96, 16),
-        || audit_anti_golfing(&realistic_src),
+        || audit_anti_golfing(&ex_guard_audit::AuditContext::new(&realistic_src)),
     );
     assert!(
         golf_findings.len() >= 3,
@@ -465,7 +515,11 @@ fn check_realistic_finding_and_branching_audits() {
     let slsa_findings = ALLOC.assert_max_allocs(
         "audit_level11_slsa_gate_realistic",
         AllocDelta::new(768, 96),
-        || audit_level11_slsa_gate(&realistic_src, true),
+        || {
+            audit_level11_slsa_gate(
+                &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
+            )
+        },
     );
     assert!(!slsa_findings.is_empty(), "expected slsa findings");
 }

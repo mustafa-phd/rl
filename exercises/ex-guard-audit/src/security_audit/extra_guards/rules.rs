@@ -14,16 +14,9 @@ use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
-pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_app_state_and_order_by_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_app_state_and_order_by`].
-#[must_use]
-pub fn audit_app_state_and_order_by_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let type_index = RawSecretTypeIndex::from_parsed(parsed);
     let mut file_consts: Vec<String> = Vec::new();
@@ -54,7 +47,7 @@ pub fn audit_app_state_and_order_by_with_cfg(
                         if let Some(ident) = &f.ident {
                             let fname = strip_raw_ident(ident);
                             let is_secret_name =
-                                ex_ast_core::secret_taxonomy::is_secret_field_name(&fname);
+                                crate::secret_taxonomy::is_secret_field_name(&fname);
                             if is_secret_name
                                 && type_index.type_contains_raw_secret(
                                     &f.ty,
@@ -327,16 +320,9 @@ fn audit_policy_or_issuer_impl(
 
 /// 2) فحص تعدادات السياسة الأمنية المغلقة (`#[non_exhaustive]`, `Serialize/Deserialize`) وتفادي أسرار `Issuer`.
 #[must_use]
-pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_primitive_policy_enums_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_primitive_policy_enums`].
-#[must_use]
-pub fn audit_primitive_policy_enums_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_primitive_policy_enums(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let resolver = parsed.local_type_resolver();
     let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);

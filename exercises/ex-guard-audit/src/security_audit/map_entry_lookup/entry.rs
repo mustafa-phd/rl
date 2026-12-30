@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+    ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::{LocalTypeResolver, attrs_have_test_fn_attr};
 use syn::{Block, ImplItem, Item, TraitItem};
@@ -57,16 +57,11 @@ pub(super) fn check_fn_body(
 
 /// Audits production functions for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`.
 #[must_use]
-pub fn audit_contains_key_before_insert(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_contains_key_before_insert_with_cfg(parsed, true)
-}
-
-/// `skip_cfg_test`-aware variant of [`audit_contains_key_before_insert`].
-#[must_use]
-pub fn audit_contains_key_before_insert_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
+pub fn audit_contains_key_before_insert(
+    ctx: &crate::AuditContext<'_>,
 ) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut out = Vec::new();
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);

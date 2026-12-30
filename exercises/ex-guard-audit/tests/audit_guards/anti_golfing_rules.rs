@@ -29,7 +29,7 @@ pub fn guard_compressed_else(a: bool, b: bool) -> Result<(), &'static str> {
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_anti_golfing(&parsed);
+        let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -72,7 +72,7 @@ pub fn unit_try(cond: bool) -> Option<()> {
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_anti_golfing(&parsed);
+        let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -92,7 +92,7 @@ pub fn compact_for(items: &[u32]) -> u32 {
 }
 "#;
     let parsed_for = ParsedSource::parse(for_src).expect("parse");
-    let for_findings = audit_anti_golfing(&parsed_for);
+    let for_findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed_for));
     assert!(
         for_findings
             .iter()
@@ -116,7 +116,7 @@ pub fn multi_stmt_closure() -> u32 {
     ];
     for (idx, src) in closure_cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_anti_golfing(&parsed);
+        let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -168,7 +168,7 @@ pub fn tuple_typed_lit() -> i32 {
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_anti_golfing(&parsed);
+        let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -257,7 +257,7 @@ pub fn chained_assert_parenthesized(a: bool, b: bool, c: bool) {
 
     for (idx, (expected_kind, src)) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_anti_golfing(&parsed);
+        let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.iter().any(|f| f.kind == *expected_kind),
             "case {idx} must trigger {expected_kind}, got: {findings:?}"
@@ -327,7 +327,7 @@ fn mpsc_channel() -> (u32, u32) {
 }
 "#;
     let parsed = ParsedSource::parse(idiomatic).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings.is_empty(),
         "idiomatic Rust must not trigger Wave 28C anti-golfing rules, got: {findings:?}"
@@ -348,7 +348,7 @@ pub fn all_new_violations(cond: bool, items: &[u32]) -> Result<u32, &'static str
 }
 "#;
     let parsed = ParsedSource::parse(combined).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     let kinds: HashSet<&str> = findings.iter().map(|f| f.kind).collect();
     for expected in [
         "anti_golfing_bool_let_else",

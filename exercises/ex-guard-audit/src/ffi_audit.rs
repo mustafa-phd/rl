@@ -86,16 +86,9 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
 
 /// يدقّق كتل `Item::ForeignMod` الواردة ودوال `extern "C" fn` الصادرة وفق قواعد أمان Rust 2024 FFI.
 #[must_use]
-pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_foreign_mod_ffi_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_foreign_mod_ffi`].
-#[must_use]
-pub fn audit_foreign_mod_ffi_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_foreign_mod_ffi(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let is_no_std = attrs_match(
         &parsed.file().attrs,
         "",

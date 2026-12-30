@@ -1,7 +1,7 @@
 //! مُخرِج التحليل المعجمي لـ Rust 2024 بإزاحات محارف Unicode (`char`) متزامنة
 //! لاستبدال المحلّل المعجمي المكتوب بلغة Python (`_scan_rust2024_source`) داخل `scripts/verifier/`.
 
-use ex_ast_core::safety::{
+use crate::safety::{
     is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal,
 };
 

@@ -95,7 +95,9 @@ mod token {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(src).expect("parse tuple typestate");
-    let findings = audit_typestate(&parsed, true, true);
+    let findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, true),
+    );
     let kinds: Vec<TypestateAuditKind> = findings.iter().map(|f| f.kind).collect();
     assert!(
         kinds.contains(&TypestateAuditKind::PublicField),
@@ -132,7 +134,9 @@ fn test_app_state_recursive_secret_unwrapping_and_pub_crate() {
     ];
     for (label, src) in bypasses {
         let parsed = ParsedSource::parse_or_panic(src);
-        let findings = audit_app_state_and_order_by(&parsed);
+        let findings = audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -143,7 +147,9 @@ fn test_app_state_recursive_secret_unwrapping_and_pub_crate() {
 
     let pub_crate_src = "pub struct AppState { pub(crate) db: usize }";
     let parsed_pc = ParsedSource::parse_or_panic(pub_crate_src);
-    let pc_findings = audit_app_state_and_order_by(&parsed_pc);
+    let pc_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_pc).with_skip_cfg_test(true),
+    );
     assert!(
         pc_findings.iter().any(|f| f.kind == "app_state_pub_fields"),
         "AppState with `pub(crate)` field must emit app_state_pub_fields: {pc_findings:?}"
@@ -151,7 +157,9 @@ fn test_app_state_recursive_secret_unwrapping_and_pub_crate() {
 
     let clean_src = "pub struct AppState { signing_key: std::sync::Arc<zeroize::Zeroizing<Vec<u8>>>, db: usize }";
     let parsed_clean = ParsedSource::parse_or_panic(clean_src);
-    let clean_findings = audit_app_state_and_order_by(&parsed_clean);
+    let clean_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_clean).with_skip_cfg_test(true),
+    );
     assert!(
         clean_findings.is_empty(),
         "AppState with private Arc<Zeroizing<Vec<u8>>> must have 0 findings: {clean_findings:?}"
@@ -161,7 +169,9 @@ fn test_app_state_recursive_secret_unwrapping_and_pub_crate() {
 fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
     // 1. Suffix secret matching (e.g. client_expected_token)
     let suffix_src = "pub fn verify_session(token: &str, client_expected_token: &str) -> bool { token == client_expected_token }";
-    let suffix_findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(suffix_src));
+    let suffix_findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(
+        &ParsedSource::parse_or_panic(suffix_src),
+    ));
     assert!(
         suffix_findings
             .iter()
@@ -203,7 +213,9 @@ fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
         ),
     ];
     for (label, src, expected_kind) in trait_bypasses {
-        let findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(src));
+        let findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_or_panic(src),
+        ));
         assert!(
             findings.iter().any(|f| f.kind == expected_kind),
             "trait impl bypass ({label}) must emit `{expected_kind}`: {findings:?}"
@@ -217,7 +229,9 @@ fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
         "impl Actor { pub(crate) fn new(_r: Role) -> Self { todo!() } }",
     ];
     for src in pub_crate_bypasses {
-        let findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(src));
+        let findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_or_panic(src),
+        ));
         assert!(
             findings
                 .iter()
@@ -240,7 +254,9 @@ fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
             fn private_builder(_r: Role) -> Self { todo!() }
         }
     "#;
-    let clean_findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(clean_src));
+    let clean_findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(
+        &ParsedSource::parse_or_panic(clean_src),
+    ));
     assert!(
         clean_findings.is_empty(),
         "legitimate internal helper trait / builders must not trigger false positives: {clean_findings:?}"
@@ -302,7 +318,9 @@ mod m {
 }
 "#;
     let cyclic_parsed = ParsedSource::parse(cyclic_alias_src).expect("cyclic aliases parse");
-    let typestate_findings = audit_typestate(&cyclic_parsed, true, true);
+    let typestate_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&cyclic_parsed).with_typestate_options(true, true),
+    );
     assert!(
         typestate_findings
             .iter()

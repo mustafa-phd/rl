@@ -37,7 +37,9 @@ fn policy_ttl_rejects_aliased_transitive_hashmap_and_cyclic_empty_zeroize_on_dro
         impl ZeroizeOnDrop for SelfCycle {}
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_ttl_store_hygiene(&parsed);
+    let findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     let flagged: Vec<&str> = findings
         .iter()
         .filter(|f| f.kind == "ttl_empty_zeroize_on_drop_without_drop")
@@ -83,10 +85,12 @@ fn policy_ttl_accepts_known_zeroizing_and_scalar_pure_wrappers() {
         impl ZeroizeOnDrop for SafeStep {}
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings: Vec<_> = audit_ttl_store_hygiene(&parsed)
-        .into_iter()
-        .filter(|f| f.kind == "ttl_empty_zeroize_on_drop_without_drop")
-        .collect();
+    let findings: Vec<_> = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    )
+    .into_iter()
+    .filter(|f| f.kind == "ttl_empty_zeroize_on_drop_without_drop")
+    .collect();
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
 }
 
@@ -121,7 +125,9 @@ fn ffi_audit_rejects_shadowed_panic_imports_and_four_segment_std_paths() {
     ];
     for src in cases {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -155,7 +161,8 @@ fn ffi_audit_accepts_genuine_std_panic_catch_unwind() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
 }
 
@@ -265,7 +272,9 @@ fn ffi_audit_rejects_std_panic_and_block_scoped_shadows() {
     ];
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -282,10 +291,12 @@ fn ffi_audit_rejects_std_panic_and_block_scoped_shadows() {
         }
     "#;
     let parsed_ok = ParsedSource::parse(ok_src).expect("parse");
-    let findings_ok: Vec<_> = audit_foreign_mod_ffi(&parsed_ok)
-        .into_iter()
-        .filter(|f| f.kind == "ffi_missing_catch_unwind")
-        .collect();
+    let findings_ok: Vec<_> = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_ok).with_skip_cfg_test(true),
+    )
+    .into_iter()
+    .filter(|f| f.kind == "ffi_missing_catch_unwind")
+    .collect();
     assert!(
         findings_ok.is_empty(),
         "unexpected findings: {findings_ok:?}"
@@ -301,7 +312,7 @@ fn policy_ttl_flags_bool_aliases_generic_into_string_and_macro_zeroize_on_drop()
         pub fn split_jwt_parts(_token: &str, _allow_none: FlagRef<'_>) {}
     "#;
     let parsed = ParsedSource::parse(bool_alias_src).expect("parse");
-    let findings = audit_primitive_policy_enums(&parsed);
+    let findings = audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings
             .iter()
@@ -329,7 +340,9 @@ fn policy_ttl_flags_bool_aliases_generic_into_string_and_macro_zeroize_on_drop()
         impl_empty_zeroize!();
     "#;
     let parsed_ttl = ParsedSource::parse(ttl_src).expect("parse");
-    let ttl_findings = audit_ttl_store_hygiene(&parsed_ttl);
+    let ttl_findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed_ttl).with_skip_cfg_test(true),
+    );
     let into_hits: Vec<&str> = ttl_findings
         .iter()
         .filter(|f| f.kind == "ttl_hashed_key_impl_into_string")
@@ -356,7 +369,9 @@ fn safe_raw_ptr_write_catches_aliases_imports_paren_deref_and_replace_swap() {
     ];
     for (idx, src) in bad_cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert_eq!(findings.len(), 1, "case {idx} got: {findings:?}");
         assert_eq!(findings[0].audit, "safe_raw_ptr_write");
     }
@@ -368,7 +383,12 @@ fn safe_raw_ptr_write_catches_aliases_imports_paren_deref_and_replace_swap() {
         #[cfg(test)] mod tests { fn test_only(p: *mut u8) { unsafe { *(p) = 1; } } }
     "#;
     let parsed_ok = ParsedSource::parse(ok_src).expect("parse");
-    assert!(audit_safe_raw_ptr_write(&parsed_ok, true).is_empty());
+    assert!(
+        audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed_ok).with_skip_cfg_test(true)
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -383,7 +403,7 @@ fn verify_token(a: &[u8], b: &[u8]) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid rust");
-    let findings = audit_constant_time_helpers(&parsed);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "expected closure-bound ct_eq to be flagged, got: {findings:?}"
@@ -403,7 +423,7 @@ fn verify_token(a: &[u8], b: &[u8]) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid rust");
-    let findings = audit_constant_time_helpers(&parsed);
+    let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings.is_empty(),
         "hardened closure ct_eq should pass, got: {findings:?}"
@@ -419,7 +439,9 @@ pub fn verify_slsa(digest: &str, sig: &[u8], key: &[u8]) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid rust");
-    let findings = audit_level11_slsa_gate(&parsed, true);
+    let findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         findings.iter().any(|f| f.kind == "slsa_caller_key"),
         "expected public SLSA verify with caller key: &[u8] to be flagged, got: {findings:?}"
@@ -435,7 +457,9 @@ fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a s
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid rust");
-    let findings = audit_level11_slsa_gate(&parsed, true);
+    let findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         !findings.iter().any(|f| f.kind == "slsa_caller_key"),
         "private helper should not trigger slsa_caller_key, got: {findings:?}"
@@ -471,7 +495,9 @@ async fn write_log() {
     ];
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("valid rust");
-        let findings = audit_blocking_in_async(&parsed, true);
+        let findings = audit_blocking_in_async(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.iter().any(|f| f.kind == "blocking_in_async"),
             "case {idx} should flag std::fs::OpenOptions in async fn, got: {findings:?}"
@@ -488,7 +514,9 @@ async fn delete_user(state: &AppState) -> Result<(), Error> {
 }
 "#;
     let parsed_bad = ParsedSource::parse(bad).expect("valid rust");
-    let findings_bad = audit_discarded_audit_log(&parsed_bad, true);
+    let findings_bad = audit_discarded_audit_log(
+        &ex_guard_audit::AuditContext::new(&parsed_bad).with_skip_cfg_test(true),
+    );
     assert!(
         findings_bad.iter().any(|f| f.kind == "discarded_audit_log"),
         "expected let _ = ...append_audit_log(...) to be flagged, got: {findings_bad:?}"
@@ -501,7 +529,9 @@ async fn delete_user(state: &AppState) -> Result<(), Error> {
 }
 "#;
     let parsed_good = ParsedSource::parse(good).expect("valid rust");
-    let findings_good = audit_discarded_audit_log(&parsed_good, true);
+    let findings_good = audit_discarded_audit_log(
+        &ex_guard_audit::AuditContext::new(&parsed_good).with_skip_cfg_test(true),
+    );
     assert!(
         findings_good.is_empty(),
         "propagated append_audit_log should pass, got: {findings_good:?}"

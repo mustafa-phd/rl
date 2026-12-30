@@ -155,8 +155,12 @@ mod tests {
     pub fn issue_test_token() -> String { String::new() }
 }
 "#;
-    let issuer_findings =
-        audit_token_issuer_secret(&ParsedSource::parse_preserving_tests(issuer_src).unwrap());
+    let issuer_findings = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(issuer_src).unwrap(),
+        )
+        .with_skip_cfg_test(true),
+    );
     assert_eq!(issuer_findings.len(), 2, "{issuer_findings:?}");
     assert!(
         issuer_findings
@@ -182,8 +186,10 @@ impl zeroize::Zeroize for OutboundNonce {
 pub struct KeyBlinder([u8; 32]);
 "#;
     let z_findings = audit_invariant_zeroize_guard(
-        &ParsedSource::parse_preserving_tests(zeroize_src).unwrap(),
-        true,
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(zeroize_src).unwrap(),
+        )
+        .with_skip_cfg_test(true),
     );
     assert_eq!(z_findings.len(), 2, "{z_findings:?}");
     assert!(
@@ -202,8 +208,12 @@ pub struct KeyBlinder([u8; 32]);
 pub fn r#issue_token() -> r#String { r#String::new() }
 pub fn issue_wrapped_token() -> r#Result<r#String, ()> { Ok(r#String::new()) }
 "#;
-    let raw_issuer_findings =
-        audit_token_issuer_secret(&ParsedSource::parse_preserving_tests(raw_issuer_src).unwrap());
+    let raw_issuer_findings = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(raw_issuer_src).unwrap(),
+        )
+        .with_skip_cfg_test(true),
+    );
     assert_eq!(raw_issuer_findings.len(), 2, "{raw_issuer_findings:?}");
 
     let alias_and_raw_zeroize_src = r#"
@@ -218,8 +228,10 @@ impl r#Zeroize for r#OutboundNonce {
 pub struct r#MinLenSecret(Vec<u8>);
 "#;
     let alias_z_findings = audit_invariant_zeroize_guard(
-        &ParsedSource::parse_preserving_tests(alias_and_raw_zeroize_src).unwrap(),
-        true,
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(alias_and_raw_zeroize_src).unwrap(),
+        )
+        .with_skip_cfg_test(true),
     );
     assert_eq!(alias_z_findings.len(), 3, "{alias_z_findings:?}");
     assert_eq!(
@@ -247,11 +259,13 @@ pub struct r#MinLenSecret(Vec<u8>);
         &crate_alias_def,
         &crate_alias_use,
     ]);
-    let crate_z_findings = ex_guard_audit::audit_invariant_zeroize_guard_with_context(
-        &crate_alias_use,
-        true,
-        Some(&alias_ctx),
-    );
+    let crate_z_findings = ex_guard_audit::audit_invariant_zeroize_guard(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&crate_alias_use).with_skip_cfg_test(true);
+        if let Some(_a) = Some(&alias_ctx) {
+            _c = _c.with_string_aliases(_a);
+        }
+        _c
+    });
     assert_eq!(crate_z_findings.len(), 1, "{crate_z_findings:?}");
     assert_eq!(crate_z_findings[0].item_name, "OutboundNonce");
 
@@ -298,14 +312,18 @@ mod tests {
 }
 "#;
     let parsed_async = ParsedSource::parse_preserving_tests(bad_async).expect("parse async");
-    let prod_only = audit_blocking_in_async(&parsed_async, true);
+    let prod_only = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed_async).with_skip_cfg_test(true),
+    );
     assert_eq!(
         prod_only.len(),
         3,
         "expected 3 prod findings: {prod_only:?}"
     );
     assert!(prod_only.iter().all(|f| f.item_name == "bad_handler"));
-    let with_tests = audit_blocking_in_async(&parsed_async, false);
+    let with_tests = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed_async).with_skip_cfg_test(false),
+    );
     assert_eq!(
         with_tests.len(),
         4,
@@ -333,15 +351,16 @@ impl ReqBuilder<String> {
     }
 }
 "#;
-    let bad_b_findings =
-        audit_typestate_builder_option(&ParsedSource::parse_preserving_tests(bad_builder).unwrap());
+    let bad_b_findings = audit_typestate_builder_option(&ex_guard_audit::AuditContext::new(
+        &ParsedSource::parse_preserving_tests(bad_builder).unwrap(),
+    ));
     assert_eq!(bad_b_findings.len(), 1, "{bad_b_findings:?}");
     assert_eq!(bad_b_findings[0].kind, "typestate_builder_option");
     assert_eq!(bad_b_findings[0].item_name, "ReqBuilder");
     assert!(
-        audit_typestate_builder_option(
+        audit_typestate_builder_option(&ex_guard_audit::AuditContext::new(
             &ParsedSource::parse_preserving_tests(good_builder).unwrap()
-        )
+        ))
         .is_empty()
     );
 

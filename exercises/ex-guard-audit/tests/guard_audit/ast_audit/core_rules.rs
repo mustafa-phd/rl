@@ -144,7 +144,9 @@ impl Token<Unverified> {
 "#;
     let parsed =
         ParsedSource::parse_preserving_tests(aliased_src).expect("parse aliased typestate");
-    let findings = audit_typestate(&parsed, true, true);
+    let findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, true),
+    );
     let kinds: Vec<TypestateAuditKind> = findings.iter().map(|f| f.kind).collect();
     assert!(
         kinds.contains(&TypestateAuditKind::UnencapsulatedStruct),
@@ -178,7 +180,7 @@ pub struct Claims {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(src).expect("parse jwt claims");
-    let findings = audit_jwt_claims(&parsed);
+    let findings = audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed));
     assert_eq!(
         findings.len(),
         2,
@@ -197,7 +199,7 @@ pub struct JwtClaims {
 }
 "#;
     let parsed2 = ParsedSource::parse_preserving_tests(aliased_src).expect("parse aliased jwt");
-    let findings2 = audit_jwt_claims(&parsed2);
+    let findings2 = audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed2));
     assert_eq!(findings2.len(), 1);
     assert_eq!(findings2[0].kind, "jwt_aud_string");
 }
@@ -242,9 +244,15 @@ impl FromRequestParts<AppState> for RawExtractor {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(src).expect("parse security src");
-    assert_eq!(audit_constant_time_helpers(&parsed).len(), 1);
-    assert_eq!(audit_auth_extractor_encapsulation(&parsed).len(), 1);
-    let sess = audit_session_auth_drift(&parsed);
+    assert_eq!(
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed)).len(),
+        1
+    );
+    assert_eq!(
+        audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed)).len(),
+        1
+    );
+    let sess = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         sess.iter()
             .any(|f| f.kind == "caller_expected_secret_param")
@@ -254,8 +262,14 @@ impl FromRequestParts<AppState> for RawExtractor {
             .any(|f| f.kind == "unauthenticated_session_role_ctor")
     );
     assert!(sess.iter().any(|f| f.kind == "session_refcell_audit_log"));
-    assert_eq!(audit_provenance_structs(&parsed).len(), 1);
-    assert_eq!(audit_from_request_parts_raw_headers(&parsed).len(), 1);
+    assert_eq!(
+        audit_provenance_structs(&ex_guard_audit::AuditContext::new(&parsed)).len(),
+        1
+    );
+    assert_eq!(
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&parsed)).len(),
+        1
+    );
 
     let verified_frp_src = r#"
 impl FromRequestParts<AppState> for VerifiedExtractor {
@@ -269,7 +283,8 @@ impl FromRequestParts<AppState> for VerifiedExtractor {
     let verified_parsed =
         ParsedSource::parse_preserving_tests(verified_frp_src).expect("parse verified frp src");
     assert_eq!(
-        audit_from_request_parts_raw_headers(&verified_parsed).len(),
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&verified_parsed))
+            .len(),
         0
     );
 }

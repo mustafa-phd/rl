@@ -63,7 +63,8 @@ async fn safe_spawn_blocking_and_non_executing_macros(rt: &Handle) {
 "#;
     let parsed = ParsedSource::parse_preserving_tests(blocking_src)
         .expect("parse unified walker blocking regressions");
-    let findings = ex_guard_audit::audit_blocking_in_async(&parsed, true);
+    let ctx_prod = ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true);
+    let findings = ex_guard_audit::audit_blocking_in_async(&ctx_prod);
 
     for expected in [
         "bypass_dbg_macro",
@@ -91,20 +92,10 @@ async fn safe_spawn_blocking_and_non_executing_macros(rt: &Handle) {
 
     // 2. audit_typestate_builder_option: catches .unwrap_or_default() inside macros, const {}, try {}, range
     let builder_src = r#"
-pub struct AlphaBuilder<S> {
-    field: Option<String>,
-    _state: std::marker::PhantomData<S>,
-}
-impl<S> AlphaBuilder<S> {
-    pub fn build(self) -> String {
-        dbg!(self.field.unwrap_or_default())
-    }
-}
+pub struct AlphaBuilder<S> { field: Option<String>, _state: std::marker::PhantomData<S> }
+impl<S> AlphaBuilder<S> { pub fn build(self) -> String { dbg!(self.field.unwrap_or_default()) } }
 
-pub struct BetaBuilder<S> {
-    field: Option<usize>,
-    _state: std::marker::PhantomData<S>,
-}
+pub struct BetaBuilder<S> { field: Option<usize>, _state: std::marker::PhantomData<S> }
 impl<S> BetaBuilder<S> {
     pub fn build(self) -> usize {
         let _r = 0..self.field.unwrap_or_default();
@@ -112,19 +103,16 @@ impl<S> BetaBuilder<S> {
     }
 }
 
-pub struct GammaBuilder<S> {
-    field: Option<String>,
-    _state: std::marker::PhantomData<S>,
-}
+pub struct GammaBuilder<S> { field: Option<String>, _state: std::marker::PhantomData<S> }
 impl<S> GammaBuilder<S> {
-    pub fn build(self) -> Result<String, ()> {
-        try { Ok(self.field.unwrap_or_default())? }
-    }
+    pub fn build(self) -> Result<String, ()> { try { Ok(self.field.unwrap_or_default())? } }
 }
 "#;
     let builder_parsed =
         ParsedSource::parse_preserving_tests(builder_src).expect("parse builder option bypasses");
-    let builder_findings = ex_guard_audit::audit_typestate_builder_option(&builder_parsed);
+    let builder_findings = ex_guard_audit::audit_typestate_builder_option(
+        &ex_guard_audit::AuditContext::new(&builder_parsed),
+    );
     for expected in ["AlphaBuilder", "BetaBuilder", "GammaBuilder"] {
         assert!(
             builder_findings.iter().any(|f| f.item_name == expected),
@@ -143,7 +131,8 @@ impl<S> FromRequestParts<S> for Auth {
 }
 "#;
     let frp_parsed = ParsedSource::parse_preserving_tests(frp_src).expect("parse frp macro bypass");
-    let frp_findings = audit_from_request_parts_raw_headers(&frp_parsed);
+    let frp_findings =
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&frp_parsed));
     assert_eq!(
         frp_findings.len(),
         1,
@@ -170,7 +159,8 @@ impl Session {
 "#;
     let parsed_bad_bool =
         ParsedSource::parse_preserving_tests(bad_bool_src).expect("parse bad bool auth");
-    let bool_findings = audit_session_auth_drift(&parsed_bad_bool);
+    let bool_findings =
+        audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed_bad_bool));
     for expected_fn in [
         "pass_primary",
         "elevate",
@@ -198,7 +188,8 @@ impl Session {
 "#;
     let parsed_good_auth =
         ParsedSource::parse_preserving_tests(good_auth_src).expect("parse good auth");
-    let good_auth_findings = audit_session_auth_drift(&parsed_good_auth);
+    let good_auth_findings =
+        audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed_good_auth));
     assert!(
         good_auth_findings.is_empty(),
         "expected zero findings for non-bool auth transitions, got: {good_auth_findings:?}"
@@ -217,7 +208,8 @@ pub struct SplitJwtParts<'a> { pub header_b64: &'a str, claims_b64: &'a str }
 "#;
     let parsed_bad_structs =
         ParsedSource::parse_preserving_tests(bad_structs_src).expect("parse bad security structs");
-    let struct_findings = audit_auth_extractor_encapsulation(&parsed_bad_structs);
+    let struct_findings =
+        audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed_bad_structs));
     for expected_struct in [
         "HardenedRelease",
         "LaunchGate",
@@ -250,7 +242,9 @@ pub struct SplitJwtParts<'a> { header_b64: &'a str, claims_b64: &'a str }
 "#;
     let parsed_good_structs = ParsedSource::parse_preserving_tests(good_structs_src)
         .expect("parse good security structs");
-    let good_struct_findings = audit_auth_extractor_encapsulation(&parsed_good_structs);
+    let good_struct_findings = audit_auth_extractor_encapsulation(
+        &ex_guard_audit::AuditContext::new(&parsed_good_structs),
+    );
     assert!(
         good_struct_findings.is_empty(),
         "expected zero findings for private security struct fields, got: {good_struct_findings:?}"

@@ -8,7 +8,8 @@ use ex_guard_audit::{ParsedSource, audit_foreign_mod_ffi};
 
 fn assert_has_kind(src: &str, expected_kind: &str, label: &str) {
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.iter().any(|f| f.kind == expected_kind),
         "case `{label}` must emit `{expected_kind}`, got: {findings:?}"
@@ -17,7 +18,8 @@ fn assert_has_kind(src: &str, expected_kind: &str, label: &str) {
 
 fn assert_clean(src: &str, label: &str) {
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.is_empty(),
         "case `{label}` must produce 0 findings, got: {findings:?}"

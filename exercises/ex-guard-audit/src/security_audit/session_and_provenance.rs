@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{
-    ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
+    alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
 use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
 use syn::spanned::Spanned;
@@ -15,7 +15,7 @@ use super::helpers::{
     is_authoritative_verifier_ctor, is_scope_authz_fn_name, matches_expected_secret_suffix,
     pat_simple_ident, type_is_ident_in_scope, type_is_refcell_vec_string,
     type_is_string_slice_or_vec, type_mentions_any_ident, visit_all_fn_sigs_with_impl_and_cfg,
-    visit_impls_with_cfg, visit_structs_with_cfg,
+    visit_impls, visit_structs,
 };
 
 pub(super) const CALLER_EXPECTED_SECRET_SUFFIXES: &[&str] = &[
@@ -181,16 +181,9 @@ fn is_caller_scope_param_name(stripped: &str) -> bool {
 
 /// يدقّق حواجز انحراف مصادقة الجلسة والهوية والصلاحيات.
 #[must_use]
-pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_session_auth_drift_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_session_auth_drift`].
-#[must_use]
-pub fn audit_session_auth_drift_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let resolver = parsed.local_type_resolver();
 
@@ -288,12 +281,12 @@ pub fn audit_session_auth_drift_with_cfg(
     });
 
     // 2 & 4: `impl Session` & `impl Actor`/`ActorContext` (inherent + From/TryFrom/Default)
-    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
+    visit_impls(parsed, skip_cfg_test, &mut |imp, ctx| {
         audit_session_and_actor_impl(imp, ctx.aliases, &mut findings);
     });
 
     // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs
-    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, ctx| {
+    visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         let name = strip_raw_ident(&st.ident);
         if !name.ends_with("Session") {
@@ -324,19 +317,12 @@ pub fn audit_session_auth_drift_with_cfg(
 
 /// يرفض البنى المشتقّة أو المطبّقة يدويًا لـ `Deserialize` التي تضم حقل `trusted_builder`.
 #[must_use]
-pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_provenance_structs_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_provenance_structs`].
-#[must_use]
-pub fn audit_provenance_structs_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let resolver = parsed.local_type_resolver();
     let mut manual_deserialize_types: HashSet<String> = HashSet::new();
-    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
+    visit_impls(parsed, skip_cfg_test, &mut |imp, ctx| {
         let aliases = ctx.aliases;
         if let Some((None, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
@@ -373,7 +359,7 @@ pub fn audit_provenance_structs_with_cfg(
     });
 
     let mut findings = Vec::new();
-    visit_structs_with_cfg(parsed, skip_cfg_test, &mut |st, ctx| {
+    visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         let name = strip_raw_ident(&st.ident);
         let is_deserializable =
@@ -407,16 +393,9 @@ pub fn audit_provenance_structs_with_cfg(
 
 /// يرفض البنى الصفّية العامة أحادية الحقل (Newtype) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
 #[must_use]
-pub fn audit_newtype_privacy(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_newtype_privacy_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_newtype_privacy`].
-#[must_use]
-pub fn audit_newtype_privacy_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_newtype_privacy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {

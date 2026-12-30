@@ -119,7 +119,9 @@ fn test_wave38a_order_by_lexical_bindings() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse order_by negative case");
-        let findings = audit_app_state_and_order_by(&parsed);
+        let findings = audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.iter().any(|f| f.kind == "order_by_string_concat"),
             "{label}: expected order_by_string_concat finding, got {findings:?}"
@@ -139,7 +141,9 @@ fn test_wave38a_order_by_lexical_bindings() {
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse safe order_by");
-    let safe_findings = audit_app_state_and_order_by(&parsed_safe);
+    let safe_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         !safe_findings
             .iter()
@@ -155,7 +159,7 @@ fn test_wave38a_mac_verifier_bool_then() {
         }
     "#;
     let parsed = ParsedSource::parse(lazy_then_src).expect("parse lazy then");
-    let findings = audit_mac_verifier_ct(&parsed);
+    let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
     let hit = findings
         .iter()
         .find(|f| f.kind == "mac_verifier_short_circuit_ct");
@@ -177,7 +181,7 @@ fn test_wave38a_mac_verifier_bool_then() {
         }
     "#;
     let parsed_ok = ParsedSource::parse(eager_then_some_src).expect("parse eager then_some");
-    let ok_findings = audit_mac_verifier_ct(&parsed_ok);
+    let ok_findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed_ok));
     assert!(
         ok_findings.is_empty(),
         "eager bool::then_some and bitwise Choice must not be flagged: {ok_findings:?}"
@@ -199,7 +203,10 @@ fn test_transport_typestate_ast_guards() {
     "#;
     let parsed_ok = ParsedSource::parse(readonly_src).expect("parse readonly quic");
     assert!(
-        audit_transport_typestate(&parsed_ok).is_empty(),
+        audit_transport_typestate(
+            &ex_guard_audit::AuditContext::new(&parsed_ok).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "read-only peer_addr == and #[cfg(test)] must pass"
     );
 
@@ -242,7 +249,9 @@ fn test_transport_typestate_ast_guards() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse adversarial quic case");
-        let findings = audit_transport_typestate(&parsed);
+        let findings = audit_transport_typestate(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "{label}: expected transport_typestate finding, got none"

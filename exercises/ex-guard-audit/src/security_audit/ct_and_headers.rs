@@ -4,10 +4,8 @@ mod closure_ct;
 mod mac_verifier;
 mod raw_headers;
 mod scan_helpers;
-pub use mac_verifier::{audit_mac_verifier_ct, audit_mac_verifier_ct_with_cfg};
-pub use raw_headers::{
-    audit_from_request_parts_raw_headers, audit_from_request_parts_raw_headers_with_cfg,
-};
+pub use mac_verifier::audit_mac_verifier_ct;
+pub use raw_headers::audit_from_request_parts_raw_headers;
 use scan_helpers::{
     CtImports, ShadowFlags, block_is_pure_stub, call_is_black_box_path, expr_is_pure_literal,
     item_shadow_flags, pat_discards_value, walk_ct_use,
@@ -21,8 +19,8 @@ use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 use super::SecurityAuditFinding;
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, pat_binds_ident,
-    walk_expanded_items, walk_reachable_block,
+    ItemWalkOptions, ReachableEvent, alias_resolves_to, pat_binds_ident, walk_expanded_items,
+    walk_reachable_block,
 };
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, strip_raw_ident,
@@ -318,16 +316,9 @@ fn check_ct_item_fn(
 
 /// يدقّق دوال الزمن الثابت (`ct_eq*`, `constant_time_eq`, `ct_select*`, `ct_swap*`, `ct_lookup*`).
 #[must_use]
-pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_constant_time_helpers_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_constant_time_helpers`].
-#[must_use]
-pub fn audit_constant_time_helpers_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_constant_time_helpers(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut imports = CtImports::default();
     let mut ct_eq_count = 0usize;
     let mut constant_time_eq_count = 0usize;

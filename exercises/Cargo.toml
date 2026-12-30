@@ -29,6 +29,7 @@ publish = false
 [workspace.dependencies]
 ex-03-proc-macro = { path = "ex-03-errors-and-macros/ex-03-proc-macro" }
 ex-ast-core = { path = "ex-ast-core" }
+ex-guard-audit = { path = "ex-guard-audit" }
 ex-guard-kit = { path = "ex-guard-kit" }
 loom = "0.7"
 proc-macro2 = "1"

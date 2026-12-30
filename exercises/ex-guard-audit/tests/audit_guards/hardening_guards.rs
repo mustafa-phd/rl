@@ -28,7 +28,8 @@ fn ffi_catches_cfg_attr_export_and_for_loop_unwind() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         !findings.is_empty(),
         "expected FFI audit to flag cfg_attr(no_mangle) extern C fn with for-loop unwind"
@@ -41,7 +42,9 @@ fn ffi_catches_cfg_attr_export_and_for_loop_unwind() {
         }
     "#;
     let parsed_div = ParsedSource::parse(diverging).expect("parse");
-    let div_findings = audit_foreign_mod_ffi(&parsed_div);
+    let div_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_div).with_skip_cfg_test(true),
+    );
     assert!(
         !div_findings.is_empty(),
         "expected FFI audit to flag panicking diverging `-> !` extern C fn without catch_unwind"
@@ -55,7 +58,10 @@ fn ffi_catches_cfg_attr_export_and_for_loop_unwind() {
     "#;
     let parsed_abort = ParsedSource::parse(abort_loop).expect("parse");
     assert!(
-        audit_foreign_mod_ffi(&parsed_abort).is_empty(),
+        audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed_abort).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "genuinely infallible diverging `loop {{}}` should not false-positive"
     );
 
@@ -67,7 +73,10 @@ fn ffi_catches_cfg_attr_export_and_for_loop_unwind() {
     "#;
     let parsed_safe = ParsedSource::parse(safe_ffi).expect("parse");
     assert!(
-        audit_foreign_mod_ffi(&parsed_safe).is_empty(),
+        audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "genuine catch_unwind extern C fn should pass"
     );
 }
@@ -81,7 +90,11 @@ fn safe_raw_ptr_write_catches_outer_binding_method_call_and_macro() {
         }
     "#;
     assert!(
-        !audit_safe_raw_ptr_write(&ParsedSource::parse(src_outer).unwrap(), false).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(src_outer).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "outer binding derived from raw ptr param must be flagged"
     );
 
@@ -91,7 +104,11 @@ fn safe_raw_ptr_write_catches_outer_binding_method_call_and_macro() {
         }
     "#;
     assert!(
-        !audit_safe_raw_ptr_write(&ParsedSource::parse(src_method).unwrap(), false).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(src_method).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "MethodCall `p.write(...)` on raw ptr param must be flagged"
     );
 
@@ -104,7 +121,11 @@ fn safe_raw_ptr_write_catches_outer_binding_method_call_and_macro() {
         }
     "#;
     assert!(
-        !audit_safe_raw_ptr_write(&ParsedSource::parse(src_macro).unwrap(), false).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(src_macro).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "macro invocation outside unsafe passing raw ptr param must be flagged"
     );
 
@@ -114,7 +135,11 @@ fn safe_raw_ptr_write_catches_outer_binding_method_call_and_macro() {
         }
     "#;
     assert!(
-        audit_safe_raw_ptr_write(&ParsedSource::parse(src_safe).unwrap(), false).is_empty(),
+        audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(src_safe).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "explicit `unsafe fn` should not be flagged by safe_raw_ptr_write"
     );
 }
@@ -128,7 +153,9 @@ fn secret_guards_resolve_generic_aliases_and_raw_idents() {
         }
     "#;
     let parsed = ParsedSource::parse(src_issuer).expect("parse");
-    let findings = audit_token_issuer_secret(&parsed);
+    let findings = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         !findings.is_empty(),
         "generic alias `Wrapped<String>` on public token issuer must be flagged"
@@ -141,7 +168,9 @@ fn secret_guards_resolve_generic_aliases_and_raw_idents() {
         }
     "#;
     let parsed_state = ParsedSource::parse(src_app_state).expect("parse");
-    let state_findings = audit_app_state_and_order_by(&parsed_state);
+    let state_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_state).with_skip_cfg_test(true),
+    );
     assert!(
         state_findings
             .iter()
@@ -160,7 +189,8 @@ fn secret_guards_resolve_generic_aliases_and_raw_idents() {
         }
     "#;
     let parsed_clone = ParsedSource::parse(src_clone).expect("parse");
-    let clone_findings = audit_primitive_policy_enums(&parsed_clone);
+    let clone_findings =
+        audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed_clone));
     assert!(
         clone_findings
             .iter()
@@ -175,7 +205,9 @@ fn secret_guards_resolve_generic_aliases_and_raw_idents() {
         }
     "#;
     let parsed_z = ParsedSource::parse(src_zeroize).expect("parse");
-    let z_findings = audit_invariant_zeroize_guard(&parsed_z, false);
+    let z_findings = audit_invariant_zeroize_guard(
+        &ex_guard_audit::AuditContext::new(&parsed_z).with_skip_cfg_test(false),
+    );
     assert!(
         !z_findings.is_empty(),
         "generic alias `Alias<r#MinLenSecret>` implementing `Zeroize` must be flagged"
@@ -203,7 +235,7 @@ fn ct_helpers_reject_shadowed_black_box_and_decoy_black_box() {
     "#;
     let parsed = ParsedSource::parse(shadowed).expect("parse");
     assert!(
-        !audit_constant_time_helpers(&parsed).is_empty(),
+        !audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed)).is_empty(),
         "locally shadowed `mod core` must be rejected by ct_and_headers"
     );
 
@@ -215,7 +247,7 @@ fn ct_helpers_reject_shadowed_black_box_and_decoy_black_box() {
     "#;
     let parsed_decoy = ParsedSource::parse(decoy).expect("parse");
     assert!(
-        !audit_constant_time_helpers(&parsed_decoy).is_empty(),
+        !audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_decoy)).is_empty(),
         "decoy `black_box(0u8)` with short-circuit `a == b` must be flagged"
     );
 
@@ -233,7 +265,7 @@ fn ct_helpers_reject_shadowed_black_box_and_decoy_black_box() {
     "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse");
     assert!(
-        audit_constant_time_helpers(&parsed_valid).is_empty(),
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_valid)).is_empty(),
         "valid constant-time helper with std::hint::black_box must pass"
     );
 }
@@ -248,7 +280,10 @@ fn order_by_catches_aliased_format_macro() {
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
     assert!(
-        !audit_app_state_and_order_by(&parsed).is_empty(),
+        !audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "aliased `format!` interpolating ORDER BY must be flagged"
     );
 }
@@ -271,7 +306,7 @@ fn primitive_policy_enum_catches_manual_deserialize_impl() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_primitive_policy_enums(&parsed);
+    let findings = audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings
             .iter()
@@ -300,7 +335,7 @@ fn map_entry_lookup_catches_method_call_receiver() {
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
     assert!(
-        !audit_contains_key_before_insert(&parsed).is_empty(),
+        !audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed)).is_empty(),
         "contains_key followed by insert on identical MethodCall receiver must be flagged"
     );
 }
@@ -313,7 +348,11 @@ fn slsa_gate_prefilter_skips_unrelated_and_catches_bypass() {
         }
     "#;
     assert!(
-        audit_level11_slsa_gate(&ParsedSource::parse(unrelated).unwrap(), false).is_empty(),
+        audit_level11_slsa_gate(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(unrelated).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "unrelated file must pass SLSA gate cleanly"
     );
 
@@ -326,7 +365,11 @@ fn slsa_gate_prefilter_skips_unrelated_and_catches_bypass() {
         }
     "#;
     assert!(
-        !audit_level11_slsa_gate(&ParsedSource::parse(bypass).unwrap(), false).is_empty(),
+        !audit_level11_slsa_gate(
+            &ex_guard_audit::AuditContext::new(&ParsedSource::parse(bypass).unwrap())
+                .with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "SLSA provenance verifier with bool bypass parameter must be flagged"
     );
 }

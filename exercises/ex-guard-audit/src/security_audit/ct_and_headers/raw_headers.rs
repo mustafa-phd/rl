@@ -5,32 +5,26 @@ use std::ops::ControlFlow;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{
-    ParsedSource, ReachableEvent, alias_resolves_to, walk_macro_cursor_tokens, walk_reachable_block,
+    ReachableEvent, alias_resolves_to, walk_macro_cursor_tokens, walk_reachable_block,
 };
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident, unwrap_expr_parens_groups};
 use syn::{Block, Expr, ImplItem, Item, Stmt};
 
 use super::super::{
-    SecurityAuditFinding, contains_ascii_case_insensitive, impl_is_from_request_parts,
-    visit_impls_with_cfg,
+    SecurityAuditFinding, contains_ascii_case_insensitive, impl_is_from_request_parts, visit_impls,
 };
 
 const RAW_IDENTITY_HEADERS: &[&str] = &["x-user-id", "x-tenant-id", "x-role"];
 
 /// يرفض كتل `impl FromRequestParts` التي تقرأ ترويسات هوية خام دون استدعاء `Actor::authenticate`/`AuthIssuer`.
 #[must_use]
-pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_from_request_parts_raw_headers_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_from_request_parts_raw_headers`].
-#[must_use]
-pub fn audit_from_request_parts_raw_headers_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
+pub fn audit_from_request_parts_raw_headers(
+    ctx: &crate::AuditContext<'_>,
 ) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
-    visit_impls_with_cfg(parsed, skip_cfg_test, &mut |imp, ctx| {
+    visit_impls(parsed, skip_cfg_test, &mut |imp, ctx| {
         if !impl_is_from_request_parts(imp, ctx.aliases) {
             return;
         }

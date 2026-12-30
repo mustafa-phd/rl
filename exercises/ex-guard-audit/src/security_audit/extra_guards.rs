@@ -12,11 +12,8 @@ mod ttl_try_new;
 mod zeroize_rule;
 pub use audit_log_rule::audit_discarded_audit_log;
 pub use rules::*;
-pub use ttl_and_panics::{
-    audit_prod_panics, audit_prod_panics_with_cfg, audit_ttl_store_hygiene,
-    audit_ttl_store_hygiene_with_cfg,
-};
-pub use zeroize_rule::{audit_stack_buf_zeroize, audit_stack_buf_zeroize_with_cfg};
+pub use ttl_and_panics::{audit_prod_panics, audit_ttl_store_hygiene};
+pub use zeroize_rule::audit_stack_buf_zeroize;
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;

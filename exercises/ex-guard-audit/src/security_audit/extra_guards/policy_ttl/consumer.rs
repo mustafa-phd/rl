@@ -284,9 +284,9 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
     } else {
         collect_pure_wrapper_types(parsed, manual_drop_types)
     };
-    let unscrubbed_drop_types: HashSet<String> = ex_ast_core::audit_parsed_verifiers(parsed)
+    let unscrubbed_drop_types: HashSet<String> = crate::audit_parsed_verifiers(parsed)
         .into_iter()
-        .filter(|f| f.kind == ex_ast_core::VerifierAuditKind::MissingSecretDropScrubbing)
+        .filter(|f| f.kind == crate::VerifierAuditKind::MissingSecretDropScrubbing)
         .map(|f| f.item_name)
         .collect();
     for (tname, line) in empty_impls {

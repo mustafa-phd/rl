@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::security::pointer::TypeResolutionCtx;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{
     LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, ident_to_owned, last_type_ident,
     strip_raw_ident, with_stripped_ident,
@@ -81,10 +81,9 @@ fn check_safe_fn(
 
 /// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشرًا خامًا وتفكّ إشارته أو تمرّره إلى عملية غير آمنة داخل `unsafe { ... }`.
 #[must_use]
-pub fn audit_safe_raw_ptr_write(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_safe_raw_ptr_write(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let resolver = parsed.local_type_resolver();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let mut mods = ModArena::new();

@@ -10,7 +10,7 @@ use super::walker::{AstEvent, any_in_file};
 
 /// يتحقق مما إذا كان الملف يعرّف عنصر قيمة أو نوع محليًا بالاسم `name`
 /// (بما في ذلك العناصر المتداخلة داخل الكتل والوحدات).
-pub(crate) fn file_shadows_value_or_type(file: &File, name: &str) -> bool {
+pub fn file_shadows_value_or_type(file: &File, name: &str) -> bool {
     any_in_file(file, |ev| match ev {
         AstEvent::Item(item) => match item {
             Item::Const(i) => ident_eq(&i.ident, name),
@@ -106,7 +106,7 @@ fn segs_match_prefix(
 
 /// يتحقق مما إذا كان المسار `ep` يشير إلى `target_last` بأحد البادئات القياسية المسموح بها فقط
 /// مع فحص التظليل المحلّي والأسماء المستعارة داخل `file`.
-pub(crate) fn path_matches_canonical_in_file(
+pub fn path_matches_canonical_in_file(
     ep: &ExprPath,
     allowed_prefixes: &[&[&str]],
     target_last: &str,
@@ -281,7 +281,7 @@ impl LexicalShadowScope {
         self.stack.lookup_str_ref(name).is_some()
     }
 
-    pub(crate) fn stack_mut(&mut self) -> &mut super::LexicalScopeStack<()> {
+    pub fn stack_mut(&mut self) -> &mut super::LexicalScopeStack<()> {
         &mut self.stack
     }
 

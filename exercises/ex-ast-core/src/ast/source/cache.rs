@@ -108,8 +108,7 @@ pub(super) struct ParsedAst {
     pub(super) may_have_slsa_tokens: bool,
     pub(super) macro_index: OnceLock<MacroIndex>,
     pub(super) local_type_resolver: OnceLock<crate::shared::LocalTypeResolver<'static>>,
-    #[cfg(feature = "verifier-audit")]
-    pub(super) verifier_findings: OnceLock<Vec<crate::verifier_audit::VerifierAuditFinding>>,
+    pub(super) ext_cache: OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl ParsedAst {
@@ -124,8 +123,7 @@ impl ParsedAst {
             may_have_slsa_tokens: crate::shared::source_may_contain_slsa_tokens(raw_src),
             macro_index: OnceLock::new(),
             local_type_resolver: OnceLock::new(),
-            #[cfg(feature = "verifier-audit")]
-            verifier_findings: OnceLock::new(),
+            ext_cache: OnceLock::new(),
         }
     }
 }
@@ -148,9 +146,7 @@ pub(super) fn infer_crate_root_from_canonical(canonical: &Path) -> Option<PathBu
 /// دون استنساخ شجرة `syn::File`.
 pub struct FilteredAstView<'a> {
     pub(super) file: &'a File,
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
     pub(super) use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
     pub(super) cached_resolver: Option<&'a crate::shared::LocalTypeResolver<'static>>,
 }
 
@@ -165,8 +161,9 @@ impl<'a> FilteredAstView<'a> {
         }
     }
 
-    #[cfg(feature = "verifier-audit")]
-    pub(crate) fn local_type_resolver(&self) -> Option<&crate::shared::LocalTypeResolver<'static>> {
+    /// يعيد محلّل الأنواع المحلي المخبّأ إن كان العرض مشتقًا من [`ParsedSource`].
+    #[must_use]
+    pub fn local_type_resolver(&self) -> Option<&crate::shared::LocalTypeResolver<'static>> {
         self.cached_resolver
     }
 
@@ -177,8 +174,8 @@ impl<'a> FilteredAstView<'a> {
     }
 
     /// يعيد خريطة الأسماء المستعارة (`use ... as Alias`) الإنتاجية فقط.
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
-    pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
+    #[must_use]
+    pub fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
         &self.use_aliases
     }
 

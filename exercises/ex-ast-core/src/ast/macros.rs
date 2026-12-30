@@ -9,9 +9,7 @@ use rules::{split_token_trees_on_separators, token_trees_contain_sequence};
 
 use std::ops::ControlFlow;
 
-#[cfg(feature = "safety")]
-use proc_macro2::Ident;
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, File, Stmt, Token};
@@ -260,11 +258,7 @@ pub enum UnsafeTokenKind {
 
 /// يصنّف الكلمة المفتاحية `unsafe` عند الفهرس `idx` داخل شريحة `TokenTree` خام
 /// مع إرجاع معرّف `unsafe` للحفاظ على موقعه.
-#[cfg(feature = "safety")]
-pub(crate) fn classify_unsafe_token(
-    trees: &[TokenTree],
-    idx: usize,
-) -> Option<(&Ident, UnsafeTokenKind)> {
+pub fn classify_unsafe_token(trees: &[TokenTree], idx: usize) -> Option<(&Ident, UnsafeTokenKind)> {
     let TokenTree::Ident(id) = trees.get(idx)? else {
         return None;
     };

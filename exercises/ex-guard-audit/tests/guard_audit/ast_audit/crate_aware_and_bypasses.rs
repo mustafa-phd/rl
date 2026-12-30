@@ -33,8 +33,10 @@ async fn safe_tokio_and_offload() {
 }
 "#;
     let b_findings = ex_guard_audit::audit_blocking_in_async(
-        &ParsedSource::parse_preserving_tests(blocking_bypasses).unwrap(),
-        true,
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(blocking_bypasses).unwrap(),
+        )
+        .with_skip_cfg_test(true),
     );
     for expected in [
         "bypass_direct_sleep",
@@ -65,8 +67,10 @@ mod safe_isolated {
 }
 "#;
     let glob_findings = ex_guard_audit::audit_blocking_in_async(
-        &ParsedSource::parse_preserving_tests(glob_src).unwrap(),
-        true,
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(glob_src).unwrap(),
+        )
+        .with_skip_cfg_test(true),
     );
     assert_eq!(glob_findings.len(), 1, "{glob_findings:?}");
     assert_eq!(glob_findings[0].item_name, "bad");
@@ -98,7 +102,10 @@ pub fn mint_jwt_safe() -> Result<SecretString, String> {
 }
 "#;
     let ti_findings = ex_guard_audit::audit_token_issuer_secret(
-        &ParsedSource::parse_preserving_tests(issuer_bypasses).unwrap(),
+        &ex_guard_audit::AuditContext::new(
+            &ParsedSource::parse_preserving_tests(issuer_bypasses).unwrap(),
+        )
+        .with_skip_cfg_test(true),
     );
     assert!(
         ti_findings
@@ -152,8 +159,9 @@ pub struct SafeTrustRoot {
     pub trusted_builder: String,
 }
 "#;
-    let prov_findings =
-        audit_provenance_structs(&ParsedSource::parse_preserving_tests(prov_src).unwrap());
+    let prov_findings = audit_provenance_structs(&ex_guard_audit::AuditContext::new(
+        &ParsedSource::parse_preserving_tests(prov_src).unwrap(),
+    ));
     let prov_names: Vec<&str> = prov_findings.iter().map(|f| f.item_name.as_str()).collect();
     assert_eq!(
         prov_names,
@@ -192,7 +200,9 @@ impl crate::policy::sealed::Sealed for BadMarker {}
     let p_auth = ParsedSource::parse_preserving_tests(authority_src).unwrap();
     let p_bad = ParsedSource::parse_preserving_tests(bad_marker_src).unwrap();
 
-    let single_file_findings = ex_guard_audit::audit_typestate(&p_auth, false, true);
+    let single_file_findings = ex_guard_audit::audit_typestate(
+        &ex_guard_audit::AuditContext::new(&p_auth).with_typestate_options(false, true),
+    );
     assert!(
         single_file_findings
             .iter()
@@ -202,14 +212,24 @@ impl crate::policy::sealed::Sealed for BadMarker {}
 
     let crate_ctx =
         ex_guard_audit::CrateTypestateContext::from_parsed_files([&p_policy, &p_auth, &p_bad]);
-    let auth_findings =
-        ex_guard_audit::audit_typestate_with_context(&p_auth, false, true, Some(&crate_ctx));
+    let auth_findings = ex_guard_audit::audit_typestate(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&p_auth).with_typestate_options(false, true);
+        if let Some(_t) = Some(&crate_ctx) {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         auth_findings.is_empty(),
         "expected 0 findings for authority.rs with crate context, got: {auth_findings:?}"
     );
-    let bad_findings =
-        ex_guard_audit::audit_typestate_with_context(&p_bad, false, true, Some(&crate_ctx));
+    let bad_findings = ex_guard_audit::audit_typestate(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&p_bad).with_typestate_options(false, true);
+        if let Some(_t) = Some(&crate_ctx) {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         bad_findings.iter().any(
             |f| f.kind == TypestateAuditKind::PubliclyConstructibleMarker

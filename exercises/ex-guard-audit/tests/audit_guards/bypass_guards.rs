@@ -22,7 +22,9 @@ fn ffi_nested_meta_catches_unsafe_link_section_no_mangle_and_accepts_repr_align_
         }
     "#;
     let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse bypass");
-    let findings = audit_foreign_mod_ffi(&parsed_bypass);
+    let findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_bypass).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -42,7 +44,9 @@ fn ffi_nested_meta_catches_unsafe_link_section_no_mangle_and_accepts_repr_align_
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_repr_src).expect("parse safe repr");
-    let safe_findings = audit_foreign_mod_ffi(&parsed_safe);
+    let safe_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         !safe_findings
             .iter()
@@ -61,7 +65,9 @@ fn ffi_nested_meta_catches_unsafe_link_section_no_mangle_and_accepts_repr_align_
         }
     "#;
     let parsed_bad = ParsedSource::parse(non_c_align_src).expect("parse non-C align");
-    let bad_findings = audit_foreign_mod_ffi(&parsed_bad);
+    let bad_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_bad).with_skip_cfg_test(true),
+    );
     assert!(
         bad_findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
         "expected ffi_non_repr_c_type for #[repr(align(16))] without C, got: {bad_findings:?}"
@@ -77,7 +83,9 @@ fn slsa_gate_catches_generic_bool_alias_flag_and_accepts_non_bool() {
         }
     "#;
     let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse slsa bypass");
-    let findings = audit_level11_slsa_gate(&parsed_bypass, true);
+    let findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed_bypass).with_skip_cfg_test(true),
+    );
     assert!(
         !findings.is_empty(),
         "expected level11_slsa_gate finding for Flag<bool>, got empty"
@@ -90,7 +98,9 @@ fn slsa_gate_catches_generic_bool_alias_flag_and_accepts_non_bool() {
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse slsa safe");
-    let safe_findings = audit_level11_slsa_gate(&parsed_safe, true);
+    let safe_findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         !safe_findings
             .iter()
@@ -108,7 +118,9 @@ fn token_issuer_secret_catches_chained_default_type_params_and_accepts_secret_ov
         }
     "#;
     let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse token bypass");
-    let findings = audit_token_issuer_secret(&parsed_bypass);
+    let findings = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(&parsed_bypass).with_skip_cfg_test(true),
+    );
     assert!(
         findings.iter().any(|f| f.kind == "token_issuer_secret"),
         "expected token_issuer_secret for chained default Bad<T = String, U = T>, got: {findings:?}"
@@ -122,7 +134,9 @@ fn token_issuer_secret_catches_chained_default_type_params_and_accepts_secret_ov
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse token safe");
-    let safe_findings = audit_token_issuer_secret(&parsed_safe);
+    let safe_findings = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         safe_findings.is_empty(),
         "expected zero findings for Bad<SecretString>, got: {safe_findings:?}"
@@ -140,7 +154,9 @@ fn ffi_audit_accepts_self_nested_generic_array_alias_and_rejects_non_ffi_nested(
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse safe nested alias");
-    let safe_findings = audit_foreign_mod_ffi(&parsed_safe);
+    let safe_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         safe_findings.is_empty(),
         "expected zero ffi_audit findings for Arr<Arr<u32>> in repr(C) struct, got: {safe_findings:?}"
@@ -155,7 +171,9 @@ fn ffi_audit_accepts_self_nested_generic_array_alias_and_rejects_non_ffi_nested(
         }
     "#;
     let parsed_bad = ParsedSource::parse(bad_src).expect("parse bad nested alias");
-    let bad_findings = audit_foreign_mod_ffi(&parsed_bad);
+    let bad_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_bad).with_skip_cfg_test(true),
+    );
     assert!(
         bad_findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
         "expected ffi_non_repr_c_type for Arr<Arr<String>>, got: {bad_findings:?}"
@@ -180,7 +198,8 @@ fn ffi_audit_respects_lexical_mod_scopes_for_type_aliases() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse scoped aliases");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
 
     assert!(
         findings
@@ -217,7 +236,9 @@ fn order_by_guard_catches_multiline_and_multispace_sql_and_accepts_safe_queries(
         }
     "#;
     let parsed_bypass = ParsedSource::parse(bypass_src).expect("parse order_by bypass");
-    let findings = audit_app_state_and_order_by(&parsed_bypass);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_bypass).with_skip_cfg_test(true),
+    );
     let count = findings
         .iter()
         .filter(|f| f.kind == "order_by_format_interpolation")
@@ -236,7 +257,9 @@ fn order_by_guard_catches_multiline_and_multispace_sql_and_accepts_safe_queries(
         }
     "#;
     let parsed_safe = ParsedSource::parse(safe_src).expect("parse order_by safe");
-    let safe_findings = audit_app_state_and_order_by(&parsed_safe);
+    let safe_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_safe).with_skip_cfg_test(true),
+    );
     assert!(
         safe_findings.is_empty(),
         "expected zero order_by findings for static/non-ORDER-BY queries, got: {safe_findings:?}"
@@ -259,7 +282,8 @@ fn l6_raw_headers_catches_local_const_and_bare_auth_path_and_accepts_safe_contro
         "#,
     )
     .expect("parse const bypass");
-    let const_findings = audit_from_request_parts_raw_headers(&const_bypass);
+    let const_findings =
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&const_bypass));
     assert!(
         const_findings
             .iter()
@@ -281,7 +305,8 @@ fn l6_raw_headers_catches_local_const_and_bare_auth_path_and_accepts_safe_contro
         "#,
     )
     .expect("parse bare path bypass");
-    let path_findings = audit_from_request_parts_raw_headers(&path_bypass);
+    let path_findings =
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&path_bypass));
     assert!(
         path_findings
             .iter()
@@ -306,7 +331,8 @@ fn l6_raw_headers_catches_local_const_and_bare_auth_path_and_accepts_safe_contro
     )
     .expect("parse safe header control");
     assert!(
-        audit_from_request_parts_raw_headers(&safe_ctrl).is_empty(),
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&safe_ctrl))
+            .is_empty(),
         "expected zero findings when Actor::authenticate is actually called"
     );
 }
@@ -329,7 +355,7 @@ fn l6_session_auth_resolves_local_type_aliases_for_bool_refcell_and_scopes() {
         pub fn authorize_action(user_scopes: ScopeVec) -> bool { !user_scopes.is_empty() }
     "#;
     let parsed = ParsedSource::parse(bypass_src).expect("parse session alias bypass");
-    let findings = audit_session_auth_drift(&parsed);
+    let findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings
             .iter()
@@ -363,7 +389,7 @@ fn l6_session_auth_resolves_local_type_aliases_for_bool_refcell_and_scopes() {
         pub fn check_access(_actor: &ActorContext) -> bool { true }
     "#;
     let safe_parsed = ParsedSource::parse(safe_src).expect("parse session safe control");
-    let safe_findings = audit_session_auth_drift(&safe_parsed);
+    let safe_findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&safe_parsed));
     assert!(
         safe_findings.is_empty(),
         "expected zero session_auth findings for safe control, got: {safe_findings:?}"
@@ -392,7 +418,9 @@ fn l6_order_by_catches_write_writeln_concat_and_sql_comments_and_accepts_safe_co
         }
     "#;
     let parsed = ParsedSource::parse(bypass_src).expect("parse l6 order_by bypass");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     let count = findings
         .iter()
         .filter(|f| f.kind == "order_by_format_interpolation")
@@ -416,7 +444,9 @@ fn l6_order_by_catches_write_writeln_concat_and_sql_comments_and_accepts_safe_co
         }
     "#;
     let safe_parsed = ParsedSource::parse(safe_src).expect("parse l6 order_by safe");
-    let safe_findings = audit_app_state_and_order_by(&safe_parsed);
+    let safe_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&safe_parsed).with_skip_cfg_test(true),
+    );
     assert!(
         safe_findings.is_empty(),
         "expected zero findings for safe write!/concat! controls, got: {safe_findings:?}"
@@ -455,7 +485,9 @@ fn order_by_guard_catches_dynamic_push_str_add_and_add_assign_and_accepts_static
         }
     "#;
     let parsed = ParsedSource::parse(bypass_src).expect("parse order_by concat bypasses");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     let concat_count = findings
         .iter()
         .filter(|f| f.kind == "order_by_string_concat")
@@ -500,7 +532,9 @@ fn order_by_guard_catches_dynamic_push_str_add_and_add_assign_and_accepts_static
         }
     "#;
     let safe_parsed = ParsedSource::parse(safe_src).expect("parse safe order_by concat");
-    let safe_findings = audit_app_state_and_order_by(&safe_parsed);
+    let safe_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&safe_parsed).with_skip_cfg_test(true),
+    );
     assert!(
         safe_findings.is_empty(),
         "expected zero findings for static/const ORDER BY concatenation controls, got: {safe_findings:?}"
@@ -518,12 +552,16 @@ fn order_by_guard_catches_dynamic_push_str_add_and_add_assign_and_accepts_static
     "#;
     let cfg_parsed = ParsedSource::parse_preserving_tests(cfg_test_src)
         .expect("parse preserving tests cfg(test) order_by");
-    let with_skip = ex_guard_audit::audit_app_state_and_order_by_with_cfg(&cfg_parsed, true);
+    let with_skip = ex_guard_audit::audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&cfg_parsed).with_skip_cfg_test(true),
+    );
     assert!(
         with_skip.is_empty(),
         "expected zero findings when skip_cfg_test=true, got: {with_skip:?}"
     );
-    let without_skip = ex_guard_audit::audit_app_state_and_order_by_with_cfg(&cfg_parsed, false);
+    let without_skip = ex_guard_audit::audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&cfg_parsed).with_skip_cfg_test(false),
+    );
     assert_eq!(
         without_skip.len(),
         1,

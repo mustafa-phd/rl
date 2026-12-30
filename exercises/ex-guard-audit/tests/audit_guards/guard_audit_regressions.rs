@@ -4,13 +4,18 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use ex_guard_audit::{
-    ParsedSource, audit_anti_golfing, audit_canonical_ed25519_key_with_cfg,
-    audit_contains_key_before_insert_with_cfg, audit_ebpf_unchecked_data_add,
-    audit_ebpf_unchecked_data_add_with_cfg, audit_extern_c_requires_catch_unwind,
-    audit_extern_c_requires_catch_unwind_with_cfg, audit_foreign_mod_ffi, audit_mac_verifier_ct,
-    audit_newtype_privacy_with_cfg, audit_prod_panics_with_cfg, audit_safe_raw_ptr_write,
-    audit_ttl_store_hygiene_with_cfg,
+    AuditContext, ParsedSource, audit_anti_golfing, audit_canonical_ed25519_key,
+    audit_contains_key_before_insert, audit_ebpf_unchecked_data_add,
+    audit_extern_c_requires_catch_unwind, audit_foreign_mod_ffi, audit_mac_verifier_ct,
+    audit_newtype_privacy, audit_prod_panics, audit_safe_raw_ptr_write, audit_ttl_store_hygiene,
 };
+
+fn all_ctx(p: &ParsedSource) -> AuditContext<'_> {
+    AuditContext::new(p)
+}
+fn prod_ctx(p: &ParsedSource) -> AuditContext<'_> {
+    AuditContext::new(p).with_skip_cfg_test(true)
+}
 
 // ---------------------------------------------------------------------------
 // Workstream 1: safe_raw_ptr_write with mod-scoped aliases & Self receivers
@@ -27,7 +32,7 @@ mod inner {
 }
 "#;
     let parsed = ParsedSource::parse(mod_alias_src).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -49,7 +54,7 @@ impl RawBuf {
 }
 "#;
     let parsed = ParsedSource::parse(self_receiver_src).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         2,
@@ -67,7 +72,7 @@ pub fn host() {
 }
 "#;
     let parsed = ParsedSource::parse(nested_impl_src).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -107,7 +112,7 @@ impl<T> Drop for OwnedRawBox<T> {
 }
 "#;
     let parsed = ParsedSource::parse(exempted_src).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert!(
         findings.is_empty(),
         "Drop::drop and receiver methods on private raw-ptr struct must be exempted, got: {findings:?}"
@@ -125,7 +130,7 @@ impl OwnedRawBox {
 }
 "#;
     let parsed = ParsedSource::parse(caller_ptr_src).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -142,7 +147,7 @@ pub fn verify_mac_pair(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(choice_pass).expect("parse");
-    let findings = audit_mac_verifier_ct(&parsed);
+    let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
     assert!(
         findings.is_empty(),
         "constant_time_eq_choice combined with bitwise & must pass, got: {findings:?}"
@@ -154,7 +159,7 @@ pub fn verify_mac_short_circuit(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool 
 }
 "#;
     let parsed = ParsedSource::parse(short_circuit_fail).expect("parse");
-    let findings = audit_mac_verifier_ct(&parsed);
+    let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -168,7 +173,7 @@ pub fn verify_mac_with_expiry(expected: &[u8], provided: &[u8], now_unix: u64, e
 }
 "#;
     let parsed = ParsedSource::parse(expiry_pass).expect("parse");
-    let findings = audit_mac_verifier_ct(&parsed);
+    let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
     assert!(
         findings.is_empty(),
         "constant_time_eq && expiry check must pass, got: {findings:?}"
@@ -189,7 +194,7 @@ const _: () = {
 };
 "#;
     let parsed = ParsedSource::parse(const_wrapped).expect("parse");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -212,7 +217,7 @@ pub extern "C" fn read_header(hdr: *const PacketHeader) -> usize {
 }
 "#;
     let parsed = ParsedSource::parse(macro_repr_c).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings = audit_foreign_mod_ffi(&prod_ctx(&parsed));
     assert!(
         findings.is_empty(),
         "macro-generated #[repr(C)] struct must be recognized by ffi_audit, got: {findings:?}"
@@ -263,8 +268,8 @@ mod tests {
 }
 "#;
     let p = ParsedSource::parse_preserving_tests(ed25519_src).expect("parse");
-    assert!(audit_canonical_ed25519_key_with_cfg(&p, true).is_empty());
-    assert!(!audit_canonical_ed25519_key_with_cfg(&p, false).is_empty());
+    assert!(audit_canonical_ed25519_key(&prod_ctx(&p)).is_empty());
+    assert!(!audit_canonical_ed25519_key(&all_ctx(&p)).is_empty());
 
     let newtype_src = r#"
 #[cfg(test)]
@@ -273,8 +278,8 @@ mod tests {
 }
 "#;
     let p = ParsedSource::parse_preserving_tests(newtype_src).expect("parse");
-    assert!(audit_newtype_privacy_with_cfg(&p, true).is_empty());
-    assert!(!audit_newtype_privacy_with_cfg(&p, false).is_empty());
+    assert!(audit_newtype_privacy(&prod_ctx(&p)).is_empty());
+    assert!(!audit_newtype_privacy(&all_ctx(&p)).is_empty());
 
     let map_src = r#"
 #[cfg(test)]
@@ -288,8 +293,8 @@ mod tests {
 }
 "#;
     let p = ParsedSource::parse_preserving_tests(map_src).expect("parse");
-    assert!(audit_contains_key_before_insert_with_cfg(&p, true).is_empty());
-    assert!(!audit_contains_key_before_insert_with_cfg(&p, false).is_empty());
+    assert!(audit_contains_key_before_insert(&prod_ctx(&p)).is_empty());
+    assert!(!audit_contains_key_before_insert(&all_ctx(&p)).is_empty());
 
     let ttl_src = r#"
 #[cfg(test)]
@@ -301,8 +306,8 @@ mod tests {
 }
 "#;
     let p = ParsedSource::parse_preserving_tests(ttl_src).expect("parse");
-    assert!(audit_ttl_store_hygiene_with_cfg(&p, true).is_empty());
-    assert!(!audit_ttl_store_hygiene_with_cfg(&p, false).is_empty());
+    assert!(audit_ttl_store_hygiene(&prod_ctx(&p)).is_empty());
+    assert!(!audit_ttl_store_hygiene(&all_ctx(&p)).is_empty());
 
     let panic_src = r#"
 #[cfg(test)]
@@ -313,8 +318,8 @@ mod tests {
 }
 "#;
     let p = ParsedSource::parse_preserving_tests(panic_src).expect("parse");
-    assert!(audit_prod_panics_with_cfg(&p, true).is_empty());
-    assert!(!audit_prod_panics_with_cfg(&p, false).is_empty());
+    assert!(audit_prod_panics(&prod_ctx(&p)).is_empty());
+    assert!(!audit_prod_panics(&all_ctx(&p)).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +341,7 @@ pub fn ptr_at(ctx: &XdpContext, offset: usize, len: usize) -> Result<usize, ()> 
 }
 "#;
     let parsed = ParsedSource::parse(bad).expect("parse");
-    let findings = audit_ebpf_unchecked_data_add(&parsed);
+    let findings = audit_ebpf_unchecked_data_add(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         2,
@@ -355,7 +360,7 @@ pub fn ptr_at(ctx: &XdpContext, offset: usize, len: usize) -> Result<usize, ()> 
 }
 "#;
     let parsed = ParsedSource::parse(good).expect("parse");
-    assert!(audit_ebpf_unchecked_data_add(&parsed).is_empty());
+    assert!(audit_ebpf_unchecked_data_add(&all_ctx(&parsed)).is_empty());
 
     let cfg_test_only = r#"
 #[cfg(test)]
@@ -366,11 +371,8 @@ mod tests {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(cfg_test_only).expect("parse");
-    assert!(audit_ebpf_unchecked_data_add_with_cfg(&parsed, true).is_empty());
-    assert_eq!(
-        audit_ebpf_unchecked_data_add_with_cfg(&parsed, false).len(),
-        1
-    );
+    assert!(audit_ebpf_unchecked_data_add(&prod_ctx(&parsed)).is_empty());
+    assert_eq!(audit_ebpf_unchecked_data_add(&all_ctx(&parsed)).len(), 1);
 }
 
 #[test]
@@ -381,7 +383,7 @@ pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
 }
 "#;
     let parsed = ParsedSource::parse(unguarded).expect("parse");
-    let findings = audit_extern_c_requires_catch_unwind(&parsed);
+    let findings = audit_extern_c_requires_catch_unwind(&all_ctx(&parsed));
     assert_eq!(
         findings.len(),
         1,
@@ -395,7 +397,7 @@ pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
 }
 "#;
     let parsed = ParsedSource::parse(guarded).expect("parse");
-    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+    assert!(audit_extern_c_requires_catch_unwind(&all_ctx(&parsed)).is_empty());
 
     let no_std_src = r#"
 #![no_std]
@@ -404,7 +406,7 @@ pub extern "C" fn bswap_and_rotr64(value: u64) -> u64 {
 }
 "#;
     let parsed = ParsedSource::parse(no_std_src).expect("parse");
-    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+    assert!(audit_extern_c_requires_catch_unwind(&all_ctx(&parsed)).is_empty());
 
     let c_unwind_src = r#"
 pub extern "C-unwind" fn may_unwind(value: u64) -> u64 {
@@ -412,7 +414,7 @@ pub extern "C-unwind" fn may_unwind(value: u64) -> u64 {
 }
 "#;
     let parsed = ParsedSource::parse(c_unwind_src).expect("parse");
-    assert!(audit_extern_c_requires_catch_unwind(&parsed).is_empty());
+    assert!(audit_extern_c_requires_catch_unwind(&all_ctx(&parsed)).is_empty());
 
     let cfg_test_src = r#"
 #[cfg(test)]
@@ -421,9 +423,9 @@ mod tests {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(cfg_test_src).expect("parse");
-    assert!(audit_extern_c_requires_catch_unwind_with_cfg(&parsed, true).is_empty());
+    assert!(audit_extern_c_requires_catch_unwind(&prod_ctx(&parsed)).is_empty());
     assert_eq!(
-        audit_extern_c_requires_catch_unwind_with_cfg(&parsed, false).len(),
+        audit_extern_c_requires_catch_unwind(&all_ctx(&parsed)).len(),
         1
     );
 }
@@ -446,7 +448,7 @@ fn extern_c_catch_unwind_rejects_shadows_dead_code_unguarded_stmts_and_non_closu
     ];
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(&src).expect("parse bypass");
-        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        let findings = audit_extern_c_requires_catch_unwind(&all_ctx(&parsed));
         assert!(
             findings
                 .iter()
@@ -462,7 +464,7 @@ fn extern_c_catch_unwind_rejects_shadows_dead_code_unguarded_stmts_and_non_closu
     ];
     for (desc, src) in valid_cases {
         let parsed = ParsedSource::parse(&src).expect("parse valid");
-        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        let findings = audit_extern_c_requires_catch_unwind(&all_ctx(&parsed));
         assert!(
             findings.is_empty(),
             "must accept ({desc}), got: {findings:?}"
@@ -504,7 +506,7 @@ pub fn attest(d: &[u8], m: &[u8]) -> Result<u32, &'static str> {
 }
 "#;
     let parsed = ParsedSource::parse(golfed).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&all_ctx(&parsed));
     let kinds: HashSet<&str> = findings.iter().map(|f| f.kind).collect();
     for expected in [
         "anti_golfing_opaque_tuple_alias",
@@ -564,7 +566,7 @@ pub fn loop_and_coords(n: usize, x: i32, y: i32) -> i32 {
 }
 "#;
     let parsed = ParsedSource::parse(clean).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&all_ctx(&parsed));
     assert!(
         findings.is_empty(),
         "idiomatic controls must not trigger extended anti_golfing rules, got: {findings:?}"

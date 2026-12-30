@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use ex_guard_audit::{
     CrateTypestateContext, ParsedSource, audit_anti_golfing, audit_app_state_and_order_by,
     audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind, audit_safe_raw_ptr_write,
-    audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret, audit_typestate_with_context,
+    audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret, audit_typestate,
 };
 
 fn run_batch_stdin(request_json: &str) -> String {
@@ -55,7 +55,13 @@ pub mod auth {
 "#;
     let parsed = ParsedSource::parse(bypass).expect("parse bypass");
     let ctx = CrateTypestateContext::default();
-    let findings = audit_typestate_with_context(&parsed, true, true, Some(&ctx));
+    let findings = audit_typestate(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, true);
+        if let Some(_t) = Some(&ctx) {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         !findings.is_empty(),
         "expected typestate finding for `pub use sealed::Sealed`, got none"
@@ -78,7 +84,15 @@ pub mod auth {
 "#;
     let parsed_glob = ParsedSource::parse(bypass_glob).expect("parse glob bypass");
     assert!(
-        !audit_typestate_with_context(&parsed_glob, true, true, Some(&ctx)).is_empty(),
+        !audit_typestate(&{
+            let mut _c =
+                ex_guard_audit::AuditContext::new(&parsed_glob).with_typestate_options(true, true);
+            if let Some(_t) = Some(&ctx) {
+                _c = _c.with_typestate_ctx(_t);
+            }
+            _c
+        })
+        .is_empty(),
         "expected typestate finding for `pub use sealed::*`"
     );
 
@@ -97,7 +111,14 @@ pub mod auth {
 }
 "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse valid");
-    let valid_findings = audit_typestate_with_context(&parsed_valid, true, true, Some(&ctx));
+    let valid_findings = audit_typestate(&{
+        let mut _c =
+            ex_guard_audit::AuditContext::new(&parsed_valid).with_typestate_options(true, true);
+        if let Some(_t) = Some(&ctx) {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         valid_findings.is_empty(),
         "expected zero findings for properly sealed typestate, got: {valid_findings:?}"
@@ -113,7 +134,9 @@ pub struct AppState {
 }
 "#;
     let parsed = ParsedSource::parse(bypass).expect("parse bypass");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -127,7 +150,9 @@ pub struct AppState {
 }
 "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse valid");
-    let valid_findings = audit_app_state_and_order_by(&parsed_valid);
+    let valid_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_valid).with_skip_cfg_test(true),
+    );
     assert!(
         valid_findings.is_empty(),
         "expected zero findings for external SecretString, got: {valid_findings:?}"
@@ -152,7 +177,9 @@ fn bypass_token_issuer_str_slice_returns_rejected() {
     ];
     for (label, src) in cases {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_token_issuer_secret(&parsed);
+        let findings = audit_token_issuer_secret(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.iter().any(|f| f.kind == "token_issuer_secret"),
             "case `{label}` must emit token_issuer_secret, got: {findings:?}"
@@ -166,7 +193,10 @@ pub fn issue_session_token() -> SecretString {
 "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse valid");
     assert!(
-        audit_token_issuer_secret(&parsed_valid).is_empty(),
+        audit_token_issuer_secret(
+            &ex_guard_audit::AuditContext::new(&parsed_valid).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "valid SecretString return should pass"
     );
 }
@@ -181,7 +211,10 @@ pub fn write_wrap(w: PtrWrap, v: u8) {
 "#;
     let parsed_wrap = ParsedSource::parse(ptr_wrap).expect("parse ptr_wrap");
     assert!(
-        !audit_safe_raw_ptr_write(&parsed_wrap, true).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed_wrap).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "expected safe_raw_ptr_write finding for PtrWrap(*mut u8)"
     );
 
@@ -193,7 +226,10 @@ pub fn write_atomic(p: AtomicPtr<u8>, v: u8) {
 "#;
     let parsed_atomic = ParsedSource::parse(atomic_ptr).expect("parse atomic_ptr");
     assert!(
-        !audit_safe_raw_ptr_write(&parsed_atomic, true).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed_atomic).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "expected safe_raw_ptr_write finding for AtomicPtr<u8>"
     );
 
@@ -204,7 +240,10 @@ pub fn write_raw_addr_param(p: *mut u8) {
 "#;
     let parsed_raw_tainted = ParsedSource::parse(raw_addr_tainted).expect("parse raw_addr");
     assert!(
-        !audit_safe_raw_ptr_write(&parsed_raw_tainted, true).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed_raw_tainted).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "expected safe_raw_ptr_write finding for `&raw mut *p` on raw ptr param"
     );
 
@@ -215,7 +254,10 @@ pub fn write_raw_addr(x: &mut u8) {
 "#;
     let parsed_raw_safe = ParsedSource::parse(raw_addr_safe).expect("parse raw_addr_safe");
     assert!(
-        audit_safe_raw_ptr_write(&parsed_raw_safe, true).is_empty(),
+        audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed_raw_safe).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "safe `&raw mut *x` on `&mut u8` should not false-positive"
     );
 
@@ -227,7 +269,7 @@ pub fn run_wrap(w: FnWrap) {
 "#;
     let parsed_fn = ParsedSource::parse(fn_wrap).expect("parse fn_wrap");
     assert!(
-        !audit_safe_unsafe_fn_trampoline(&parsed_fn).is_empty(),
+        !audit_safe_unsafe_fn_trampoline(&ex_guard_audit::AuditContext::new(&parsed_fn)).is_empty(),
         "expected safe_unsafe_fn_trampoline finding for FnWrap(unsafe fn())"
     );
 }
@@ -240,7 +282,9 @@ pub fn query_sorted(col: &str) -> String {
 }
 "#;
     let parsed = ParsedSource::parse(bypass).expect("parse bypass");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -259,7 +303,10 @@ pub fn query_sorted(asc: bool) -> &'static str {
 "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse valid");
     assert!(
-        audit_app_state_and_order_by(&parsed_valid).is_empty(),
+        audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed_valid).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "static ORDER BY branches should pass"
     );
 }
@@ -275,7 +322,7 @@ pub fn golfed_ufcs(cond: bool, x: &mut u32) {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         findings
             .iter()
@@ -386,7 +433,8 @@ pub extern "C" fn shadowed_fn() -> i32 {
 
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(src).expect("parse bypass");
-        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        let findings =
+            audit_extern_c_requires_catch_unwind(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -420,7 +468,8 @@ pub extern "C" fn safe_export_assert(ptr: *mut i32) -> i32 {
 
     for (desc, src) in valid_cases {
         let parsed = ParsedSource::parse(src).expect("parse valid");
-        let findings = audit_extern_c_requires_catch_unwind(&parsed);
+        let findings =
+            audit_extern_c_requires_catch_unwind(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.is_empty(),
             "extern_c_catch_unwind must accept ({desc}), got: {findings:?}"
@@ -441,7 +490,8 @@ pub fn xdp_shadow(ctx: &XdpContext) -> usize {
 }
 "#;
     let parsed_shadow = ParsedSource::parse(shadowed_src).expect("parse shadowed");
-    let shadow_findings = audit_ebpf_unchecked_data_add(&parsed_shadow);
+    let shadow_findings =
+        audit_ebpf_unchecked_data_add(&ex_guard_audit::AuditContext::new(&parsed_shadow));
     assert_eq!(
         shadow_findings.len(),
         1,
@@ -462,7 +512,8 @@ pub fn xdp_tuple(ctx: &XdpContext) -> usize {
 }
 "#;
     let parsed_tuple = ParsedSource::parse(tuple_src).expect("parse tuple");
-    let tuple_findings = audit_ebpf_unchecked_data_add(&parsed_tuple);
+    let tuple_findings =
+        audit_ebpf_unchecked_data_add(&ex_guard_audit::AuditContext::new(&parsed_tuple));
     assert_eq!(
         tuple_findings.len(),
         3,
@@ -479,7 +530,8 @@ pub fn xdp_tuple_checked(ctx: &XdpContext) -> Option<usize> {
 }
 "#;
     let parsed_valid = ParsedSource::parse(valid_tuple_src).expect("parse valid tuple");
-    let valid_findings = audit_ebpf_unchecked_data_add(&parsed_valid);
+    let valid_findings =
+        audit_ebpf_unchecked_data_add(&ex_guard_audit::AuditContext::new(&parsed_valid));
     assert!(
         valid_findings.is_empty(),
         "expected zero findings for checked_add on tuple-destructured data, got: {valid_findings:?}"

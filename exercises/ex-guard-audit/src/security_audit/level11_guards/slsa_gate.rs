@@ -313,10 +313,9 @@ use predicates::{
 
 /// يدقّق بوابات SLSA/provenance عبر فحص عقد `syn::Expr` غير المقنّعة.
 #[must_use]
-pub fn audit_level11_slsa_gate(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     if !parsed.may_have_slsa_tokens() {
         return Vec::new();
     }

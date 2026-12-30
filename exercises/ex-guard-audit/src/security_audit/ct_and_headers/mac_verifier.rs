@@ -460,7 +460,7 @@ fn is_mac_verifier_fn_name(name: &str) -> bool {
 }
 
 fn is_non_secret_time_or_meta_ident(ident: &str) -> bool {
-    ex_ast_core::secret_taxonomy::is_non_secret_metadata_or_public_field(ident)
+    crate::secret_taxonomy::is_non_secret_metadata_or_public_field(ident)
         || ident.eq_ignore_ascii_case("now")
         || ident.split('_').any(|seg| {
             seg.eq_ignore_ascii_case("now")
@@ -559,16 +559,9 @@ fn check_mac_verifier_fn(
 /// يدقّق دوال التحقق من MAC/HMAC/التوقيع (`verify_hmac*`, `verify_signature*`, `verify_mac*`, `verify_tag*`)
 /// لضمان عدم استخدام مقارنات قصيرة الدائرة على المعاملات دون تفويض إلى مقارنة بالزمن الثابت.
 #[must_use]
-pub fn audit_mac_verifier_ct(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_mac_verifier_ct_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_mac_verifier_ct`].
-#[must_use]
-pub fn audit_mac_verifier_ct_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_mac_verifier_ct(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {

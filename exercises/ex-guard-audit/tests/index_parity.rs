@@ -18,7 +18,7 @@ use ex_guard_audit::{
     audit_newtype_privacy, audit_parsed_verifiers, audit_primitive_policy_enums, audit_prod_panics,
     audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
     audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret,
-    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_with_context,
+    audit_ttl_store_hygiene, audit_typestate, audit_typestate_builder_option,
 };
 
 #[test]
@@ -46,33 +46,41 @@ fn single_expansion_per_parsed_source_mode() {
     let parsed = ParsedSource::parse(sample).expect("parse sample");
 
     let before_false = ExpandedFileIndex::__expansion_count();
-    let _ = audit_anti_golfing(&parsed);
-    let _ = audit_typestate_with_context(
-        &parsed,
-        false,
-        false,
-        Some(&CrateTypestateContext::default()),
+    let _ = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
+    let empty_ts = CrateTypestateContext::default();
+    let _ = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed)
+            .with_typestate_options(false, false)
+            .with_typestate_ctx(&empty_ts),
     );
-    let _ = audit_foreign_mod_ffi(&parsed);
-    let _ = audit_jwt_claims(&parsed);
-    let _ = audit_constant_time_helpers(&parsed);
-    let _ = audit_mac_verifier_ct(&parsed);
-    let _ = audit_auth_extractor_encapsulation(&parsed);
-    let _ = audit_session_auth_drift(&parsed);
-    let _ = audit_provenance_structs(&parsed);
-    let _ = audit_from_request_parts_raw_headers(&parsed);
-    let _ = audit_typestate_builder_option(&parsed);
-    let _ = audit_app_state_and_order_by(&parsed);
-    let _ = audit_primitive_policy_enums(&parsed);
-    let _ = audit_prod_panics(&parsed);
-    let _ = audit_stack_buf_zeroize(&parsed);
-    let _ = audit_newtype_privacy(&parsed);
-    let _ = audit_canonical_ed25519_key(&parsed);
-    let _ = audit_safe_unsafe_fn_trampoline(&parsed);
-    let _ = audit_contains_key_before_insert(&parsed);
-    let _ = audit_api_guard_calls(&parsed);
-    let _ = audit_token_issuer_secret(&parsed);
-    let _ = audit_ttl_store_hygiene(&parsed);
+    let _ =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
+    let _ = audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_provenance_structs(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_typestate_builder_option(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_prod_panics(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
+    let _ = audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ =
+        audit_newtype_privacy(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
+    let _ = audit_canonical_ed25519_key(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_safe_unsafe_fn_trampoline(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_api_guard_calls(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     let after_all = ExpandedFileIndex::__expansion_count();
 
     // At most 2 expansions total across 22+ audits (one for skip_cfg_test=false, one for true).
@@ -84,14 +92,28 @@ fn single_expansion_per_parsed_source_mode() {
 
     // Calling the same passes a second time must perform zero additional expansions.
     let before_warm = ExpandedFileIndex::__expansion_count();
-    let _ = audit_anti_golfing(&parsed);
-    let _ = audit_blocking_in_async(&parsed, true);
-    let _ = audit_safe_raw_ptr_write(&parsed, true);
-    let _ = audit_invariant_zeroize_guard(&parsed, true);
-    let _ = audit_level11_traceparent(&parsed, true);
-    let _ = audit_level11_empty_signer(&parsed, true);
-    let _ = audit_level11_vault_xor(&parsed, true);
-    let _ = audit_level11_slsa_gate(&parsed, true);
+    let _ = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
+    let _ = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_safe_raw_ptr_write(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_invariant_zeroize_guard(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_level11_traceparent(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_level11_empty_signer(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_level11_vault_xor(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
+    let _ = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     let after_warm = ExpandedFileIndex::__expansion_count();
     assert_eq!(
         after_warm, before_warm,
@@ -225,7 +247,9 @@ fn unified_use_alias_resolution() {
         "#,
     )
     .expect("parse shadowed ffi");
-    let ffi_findings = audit_foreign_mod_ffi(&shadowed_ffi);
+    let ffi_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&shadowed_ffi).with_skip_cfg_test(true),
+    );
     assert!(
         !ffi_findings.is_empty(),
         "non-std `use ... as catch_unwind` shadow must be flagged by ffi_audit"
@@ -262,7 +286,9 @@ fn unified_lexical_scope_shadowing() {
         "#,
     )
     .expect("parse async sample");
-    let async_findings = audit_blocking_in_async(&async_src, true);
+    let async_findings = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&async_src).with_skip_cfg_test(true),
+    );
     assert!(
         !async_findings.is_empty(),
         "outer std::thread::sleep must still be caught after inner shadow scope exits"
@@ -281,7 +307,9 @@ fn unified_lexical_scope_shadowing() {
         "#,
     )
     .expect("parse ptr sample");
-    let ptr_findings = audit_safe_raw_ptr_write(&ptr_src, true);
+    let ptr_findings = audit_safe_raw_ptr_write(
+        &ex_guard_audit::AuditContext::new(&ptr_src).with_skip_cfg_test(true),
+    );
     assert!(
         !ptr_findings.is_empty(),
         "outer raw pointer write must still be flagged after inner let shadow exits"

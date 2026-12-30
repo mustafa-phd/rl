@@ -1,9 +1,9 @@
-//! تحليل عودي للأنواع لاكتشاف الأسرار الخام عبر المصنّف الموحّد في `ex_ast_core::security::secret`.
+//! تحليل عودي للأنواع لاكتشاف الأسرار الخام عبر المصنّف الموحّد في `crate::security::secret`.
 
 use std::collections::HashMap;
 
+use crate::security::secret::SecretTypeClassifier;
 use ex_ast_core::ast::ParsedSource;
-use ex_ast_core::security::secret::SecretTypeClassifier;
 use ex_ast_core::shared::LocalTypeResolver;
 use syn::Type;
 

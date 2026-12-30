@@ -1,6 +1,5 @@
 //! نقطة الدخول وفحص أجزاء `traceparent` لمدقّق `audit_level11_traceparent`.
 
-use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::shared::{line_of, unwrap_expr};
 use syn::Expr;
@@ -50,10 +49,9 @@ fn expr_requires_all_parts_nonzero(expr: &Expr) -> bool {
 
 /// يدقّق مواصفة W3C `traceparent` عبر `syn` 2 AST.
 #[must_use]
-pub fn audit_level11_traceparent(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_level11_traceparent(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     if !has_traceparent_context(parsed, skip_cfg_test) {
         return Vec::new();
     }

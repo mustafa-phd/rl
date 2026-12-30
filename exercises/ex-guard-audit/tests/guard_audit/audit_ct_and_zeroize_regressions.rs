@@ -33,7 +33,7 @@ fn test_canonical_ed25519_key_ast_audit() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse canonical_ed25519 test");
-        let findings = audit_canonical_ed25519_key(&parsed);
+        let findings = audit_canonical_ed25519_key(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.iter().any(|f| f.kind == expected_kind),
             "expected `{expected_kind}` for {label}, got: {findings:?}"
@@ -47,7 +47,7 @@ fn test_canonical_ed25519_key_ast_audit() {
         "#[cfg(test)] mod tests { fn verify_eddsa_test(vk: &VerifyingKey) {} }",
     ] {
         let parsed = ParsedSource::parse(safe_src).expect("parse safe canonical_ed25519 test");
-        let findings = audit_canonical_ed25519_key(&parsed);
+        let findings = audit_canonical_ed25519_key(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.is_empty(),
             "safe canonical_ed25519 case must not be flagged: {findings:?}"
@@ -70,7 +70,7 @@ fn test_zeroize_rule_hardening() {
         }
     "#;
     let parsed = ParsedSource::parse(scalar_secret_src).expect("parse scalar secret test");
-    let findings = audit_stack_buf_zeroize(&parsed);
+    let findings = audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         !findings.is_empty(),
         "non-volatile zeroing of non-allowlisted scalar field `self.secret_key` must be flagged"
@@ -125,7 +125,7 @@ fn test_zeroize_rule_hardening() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse nested zeroize test");
-        let findings = audit_stack_buf_zeroize(&parsed);
+        let findings = audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             !findings.is_empty(),
             "audit_stack_buf_zeroize must flag {label}, got empty findings"
@@ -158,7 +158,7 @@ fn test_policy_ttl_hardening() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse HttpsIssuer test");
-        let findings = audit_primitive_policy_enums(&parsed);
+        let findings = audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.iter().any(|f| f.kind == "https_issuer_expect"),
             "expected `https_issuer_expect` for {label}, got: {findings:?}"
@@ -196,7 +196,9 @@ fn test_policy_ttl_hardening() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse ttl local binding test");
-        let findings = audit_ttl_store_hygiene(&parsed);
+        let findings = audit_ttl_store_hygiene(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -214,7 +216,9 @@ fn test_raw_secret_generic_wrapper() {
         }
     "#;
     let parsed = ParsedSource::parse(bad_src).expect("parse generic wrapper test");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -230,7 +234,9 @@ fn test_raw_secret_generic_wrapper() {
         }
     "#;
     let parsed = ParsedSource::parse(safe_src).expect("parse safe generic wrapper test");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         findings.is_empty(),
         "Zeroizing<String> and Holder<u64> must not be flagged, got: {findings:?}"
@@ -289,7 +295,9 @@ fn test_unconditional_generic_zeroize_positional_and_where_bounds() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse unconditional zeroize test");
-        let findings = audit_ttl_store_hygiene(&parsed);
+        let findings = audit_ttl_store_hygiene(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.iter().any(|f| {
                 f.kind == "unconditional_generic_zeroize_on_drop" && f.item_name == expected_item
@@ -334,7 +342,9 @@ fn test_unconditional_generic_zeroize_positional_and_where_bounds() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse safe unconditional zeroize test");
-        let findings = audit_ttl_store_hygiene(&parsed);
+        let findings = audit_ttl_store_hygiene(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings
                 .iter()

@@ -44,13 +44,14 @@ required-features = ["mmio-guard"]
 default = []
 mmio-guard = ["taint", "safety"]
 streaming = []
-safety = ["ex-ast-core/safety"]
-lifetime-audit = ["ex-ast-core/lifetime-audit"]
+safety = ["dep:ex-guard-audit"]
+lifetime-audit = ["dep:ex-guard-audit"]
 taint = ["ex-ast-core/taint", "dep:proc-macro2"]
-verifier-audit = ["ex-ast-core/verifier-audit"]
+verifier-audit = ["dep:ex-guard-audit"]
 
 [dependencies]
 ex-ast-core = { workspace = true }
+ex-guard-audit = { workspace = true, optional = true }
 proc-macro2 = { workspace = true, optional = true }
 syn = { workspace = true, features = ["full"] }
 

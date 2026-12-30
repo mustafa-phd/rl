@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 
 use ex_ast_core::ParsedSource;
-use ex_ast_core::secret_taxonomy::{
-    is_secret_field_name, is_token_issuer_fn_name, is_token_issuer_impl_type,
-    is_token_issuer_method_name,
-};
 use ex_ast_core::shared::{
     contains_ascii_case_insensitive, ident_eq_raw, ident_in_raw, ident_in_string_set,
     ident_to_owned, ident_to_owned_stripped, last_type_ident, pat_single_ident, push_ident,
@@ -36,29 +32,6 @@ fn check_shared_ident_and_taxonomy() {
             && !ident_in_raw(&plain_ident, &["ok", "err"])
     });
     assert!(in_ok);
-
-    let secret_hit = ALLOC.assert_zero_allocs("is_secret_field_name(secret)", || {
-        is_secret_field_name("password_hash")
-            && is_secret_field_name("csrf_token")
-            && is_secret_field_name("session_id")
-            && is_secret_field_name("session_token")
-    });
-    assert!(secret_hit);
-    let non_secret_hit = ALLOC.assert_zero_allocs("is_secret_field_name(non_secret)", || {
-        !is_secret_field_name("public_key")
-            && !is_secret_field_name("key_id")
-            && !is_secret_field_name("token_type")
-            && !is_secret_field_name("hash_alg")
-            && !is_secret_field_name("session_ttl")
-    });
-    assert!(non_secret_hit);
-    let issuer_hit = ALLOC.assert_zero_allocs("secret_taxonomy issuer helpers", || {
-        is_token_issuer_fn_name("create_session")
-            && !is_token_issuer_fn_name("create_user")
-            && is_token_issuer_impl_type("SessionManager")
-            && is_token_issuer_method_name("create_session")
-    });
-    assert!(issuer_hit);
 }
 
 fn check_ast_unwrappers() {
@@ -151,47 +124,6 @@ fn check_parsed_and_type_resolver() -> ParsedSource {
     parsed
 }
 
-#[cfg(feature = "verifier-audit")]
-fn check_verifier_audit(parsed: &ParsedSource) {
-    let findings =
-        ALLOC.assert_max_allocs("audit_parsed_verifiers", AllocDelta::new(160, 24), || {
-            ex_ast_core::audit_parsed_verifiers(parsed)
-        });
-    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-}
-
-#[cfg(feature = "safety")]
-fn check_trampoline_audit() {
-    let trampoline_sample = r#"
-        pub mod outer {
-            pub trait Ops<T> {
-                fn apply(&self, v: T) -> T;
-            }
-            pub struct Boxed<T>(T);
-            impl<T> Ops<T> for Boxed<T> {
-                fn apply(&self, v: T) -> T {
-                    fn inner_helper<U>(u: U) -> U { u }
-                    inner_helper(v)
-                }
-            }
-            impl<T> Boxed<T> {
-                pub fn wrap(v: T) -> Self { Self(v) }
-            }
-        }
-    "#;
-    let trampoline_parsed =
-        ParsedSource::parse(trampoline_sample).expect("parse trampoline_sample");
-    let trampoline_findings = ALLOC.assert_max_allocs(
-        "audit_safe_unsafe_fn_trampolines_for_parsed",
-        AllocDelta::new(96, 8),
-        || ex_ast_core::safety::audit_safe_unsafe_fn_trampolines_for_parsed(&trampoline_parsed),
-    );
-    assert!(
-        trampoline_findings.is_empty(),
-        "unexpected trampoline findings: {trampoline_findings:?}"
-    );
-}
-
 fn check_stack_ident_buf_helpers() {
     let raw_ident: syn::Ident = syn::parse_str("r#type").expect("parse r#type");
     let raw_match: syn::Ident = syn::parse_str("r#match").expect("parse r#match");
@@ -281,12 +213,6 @@ rl_alloc_counter::allocation_budget_suite! {
     check_stack_ident_buf_helpers();
     check_ast_unwrappers();
     let _parsed = check_parsed_and_type_resolver();
-
-    #[cfg(feature = "verifier-audit")]
-    check_verifier_audit(&_parsed);
-
-    #[cfg(feature = "safety")]
-    check_trampoline_audit();
 
     println!("ex-ast-core allocation_budgets: all checks passed.");
 }

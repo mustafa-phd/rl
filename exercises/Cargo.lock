@@ -235,6 +235,7 @@ name = "ex-guard-kit"
 version = "0.1.0"
 dependencies = [
  "ex-ast-core",
+ "ex-guard-audit",
  "proc-macro2",
  "rl-alloc-counter",
  "syn 2.0.119",

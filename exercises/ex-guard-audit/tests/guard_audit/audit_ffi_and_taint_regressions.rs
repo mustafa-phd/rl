@@ -8,11 +8,18 @@
 //! - وضع فحص FFI لكتل `Item::ForeignMod` (`inspect_foreign_mods`, `audit_foreign_mod_ffi`)
 
 use ex_guard_audit::{
-    CrateStringAliasContext, ParsedSource, audit_app_state_and_order_by, audit_foreign_mod_ffi,
-    audit_mac_verifier_ct, audit_primitive_policy_enums, audit_prod_panics,
-    audit_stack_buf_zeroize, audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
+    AuditContext, CrateStringAliasContext, ParsedSource, audit_app_state_and_order_by,
+    audit_foreign_mod_ffi, audit_mac_verifier_ct, audit_primitive_policy_enums, audit_prod_panics,
+    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_store_hygiene,
     inspect_foreign_mods,
 };
+
+fn all_ctx(p: &ParsedSource) -> AuditContext<'_> {
+    AuditContext::new(p)
+}
+fn prod_ctx(p: &ParsedSource) -> AuditContext<'_> {
+    AuditContext::new(p).with_skip_cfg_test(true)
+}
 
 fn test_recursive_raw_secret_detection() {
     let bad = r#"
@@ -29,7 +36,7 @@ fn test_recursive_raw_secret_detection() {
         }
     "#;
     let parsed = ParsedSource::parse(bad).expect("parse");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(&prod_ctx(&parsed));
     let raw_hits: Vec<&str> = findings
         .iter()
         .filter(|f| f.kind == "app_state_raw_secret_field")
@@ -49,7 +56,7 @@ fn test_recursive_raw_secret_detection() {
         }
     "#;
     let parsed_ok = ParsedSource::parse(clean).expect("parse");
-    let clean_findings = audit_app_state_and_order_by(&parsed_ok);
+    let clean_findings = audit_app_state_and_order_by(&prod_ctx(&parsed_ok));
     assert!(
         clean_findings.is_empty(),
         "Zeroizing / SecretString wrappers must not be flagged, got {clean_findings:?}"
@@ -69,7 +76,7 @@ fn test_macro_indexed_zeroize_rule() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_stack_buf_zeroize(&parsed);
+    let findings = audit_stack_buf_zeroize(&all_ctx(&parsed));
     assert!(
         findings.iter().any(|f| f.kind == "non_volatile_fill_zero"),
         "macro-invoked `.fill(0)` inside Drop must be caught via MacroIndex, got {findings:?}"
@@ -86,7 +93,7 @@ fn test_ufcs_prod_panics_detected() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_prod_panics(&parsed);
+    let findings = audit_prod_panics(&prod_ctx(&parsed));
     let unwrap_count = findings.iter().filter(|f| f.kind == "prod_unwrap").count();
     let expect_count = findings.iter().filter(|f| f.kind == "prod_expect").count();
     assert_eq!(unwrap_count, 2, "expected 2 UFCS prod_unwrap findings");
@@ -119,7 +126,7 @@ fn test_complementary_policy_and_ttl_rules() {
         }
     "#;
     let parsed_p = ParsedSource::parse(policy_src).expect("parse");
-    let p_findings = audit_primitive_policy_enums(&parsed_p);
+    let p_findings = audit_primitive_policy_enums(&all_ctx(&parsed_p));
     assert!(
         p_findings
             .iter()
@@ -148,7 +155,7 @@ fn test_complementary_policy_and_ttl_rules() {
     "#;
     let parsed_bad_zod = ParsedSource::parse(generic_zod_bad).expect("parse");
     assert!(
-        audit_ttl_store_hygiene(&parsed_bad_zod)
+        audit_ttl_store_hygiene(&prod_ctx(&parsed_bad_zod))
             .iter()
             .any(|f| f.kind == "unconditional_generic_zeroize_on_drop")
     );
@@ -159,7 +166,7 @@ fn test_complementary_policy_and_ttl_rules() {
     "#;
     let parsed_ok_zod = ParsedSource::parse(generic_zod_ok).expect("parse");
     assert!(
-        !audit_ttl_store_hygiene(&parsed_ok_zod)
+        !audit_ttl_store_hygiene(&prod_ctx(&parsed_ok_zod))
             .iter()
             .any(|f| f.kind == "unconditional_generic_zeroize_on_drop")
     );
@@ -181,7 +188,7 @@ fn test_complementary_policy_and_ttl_rules() {
         }
     "#;
     let parsed_t = ParsedSource::parse(ttl_src).expect("parse");
-    let t_findings = audit_ttl_store_hygiene(&parsed_t);
+    let t_findings = audit_ttl_store_hygiene(&prod_ctx(&parsed_t));
     assert!(
         t_findings
             .iter()
@@ -228,7 +235,7 @@ fn test_mac_verifier_ct_rule() {
     ];
     for (label, src) in bad_cases {
         let parsed = ParsedSource::parse(src).expect("parse bad mac verifier");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
         assert_eq!(
             findings.len(),
             1,
@@ -258,7 +265,7 @@ fn test_mac_verifier_ct_rule() {
     ];
     for (label, src) in good_cases {
         let parsed = ParsedSource::parse(src).expect("parse good mac verifier");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
         assert!(
             findings.is_empty(),
             "compliant `{label}` must pass: {findings:?}"
@@ -273,7 +280,7 @@ fn test_mac_verifier_ct_rule() {
     ] {
         let src = std::fs::read_to_string(repo_root.join(rel)).expect(rel);
         let parsed = ParsedSource::parse(&src).expect(rel);
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&all_ctx(&parsed));
         assert!(
             findings.is_empty(),
             "{rel} must produce 0 findings: {findings:?}"
@@ -294,7 +301,13 @@ fn test_cross_module_pub_type_string_alias() {
     .expect("parse");
 
     let ctx = CrateStringAliasContext::from_parsed_files([&types_mod, &issuer_mod]);
-    let findings = audit_token_issuer_secret_with_context(&issuer_mod, Some(&ctx));
+    let findings = audit_token_issuer_secret(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&issuer_mod).with_skip_cfg_test(true);
+        if let Some(_a) = Some(&ctx) {
+            _c = _c.with_string_aliases(_a);
+        }
+        _c
+    });
     assert_eq!(
         findings.len(),
         1,
@@ -321,7 +334,7 @@ fn test_foreign_mod_ffi_audit() {
     assert!(summary.statics[0].is_mut);
     assert!(summary.functions[0].is_variadic);
 
-    let findings = audit_foreign_mod_ffi(&parsed_bad);
+    let findings = audit_foreign_mod_ffi(&prod_ctx(&parsed_bad));
     let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
     assert!(kinds.contains(&"ffi_bare_extern_block"));
     assert!(kinds.contains(&"ffi_extern_mut_static"));
@@ -335,7 +348,7 @@ fn test_foreign_mod_ffi_audit() {
     "#;
     let parsed_clean = ParsedSource::parse(clean).expect("parse");
     assert!(
-        audit_foreign_mod_ffi(&parsed_clean).is_empty(),
+        audit_foreign_mod_ffi(&prod_ctx(&parsed_clean)).is_empty(),
         "well-formed Rust 2024 `unsafe extern \"C\"` must produce 0 findings"
     );
 }
@@ -357,7 +370,7 @@ fn test_outbound_extern_c_ffi_audit() {
         }
     "#;
     let parsed_bad = ParsedSource::parse(bad).expect("parse bad outbound");
-    let findings = audit_foreign_mod_ffi(&parsed_bad);
+    let findings = audit_foreign_mod_ffi(&prod_ctx(&parsed_bad));
     let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
     assert!(
         kinds.contains(&"ffi_missing_catch_unwind"),
@@ -417,7 +430,7 @@ fn test_outbound_extern_c_ffi_audit() {
         }
     "#;
     let parsed_clean = ParsedSource::parse(clean).expect("parse clean outbound");
-    let clean_findings = audit_foreign_mod_ffi(&parsed_clean);
+    let clean_findings = audit_foreign_mod_ffi(&prod_ctx(&parsed_clean));
     assert!(
         clean_findings.is_empty(),
         "clean outbound exports + cfg(test) helper must produce 0 findings, got {clean_findings:?}"
@@ -427,7 +440,7 @@ fn test_outbound_extern_c_ffi_audit() {
         .join("../../examples/level-07-unsafe-miri/src/ffi.rs");
     let ffi_src = std::fs::read_to_string(&ffi_path).expect("read level-07-unsafe-miri/src/ffi.rs");
     let parsed_ffi = ParsedSource::parse(&ffi_src).expect("parse level-07-unsafe-miri/src/ffi.rs");
-    let ffi_findings = audit_foreign_mod_ffi(&parsed_ffi);
+    let ffi_findings = audit_foreign_mod_ffi(&prod_ctx(&parsed_ffi));
     assert!(
         ffi_findings.is_empty(),
         "examples/level-07-unsafe-miri/src/ffi.rs must pass ffi_audit cleanly, got {ffi_findings:?}"
@@ -493,7 +506,7 @@ fn test_zeroize_rule_scalar_len_vs_secret_buf() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse valid zeroize case");
-        let findings = audit_stack_buf_zeroize(&parsed);
+        let findings = audit_stack_buf_zeroize(&all_ctx(&parsed));
         assert!(
             findings.is_empty(),
             "audit_stack_buf_zeroize must NOT flag scalar length/index reset ({label}): {findings:?}"
@@ -553,7 +566,7 @@ fn test_zeroize_rule_scalar_len_vs_secret_buf() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse bad zeroize case");
-        let findings = audit_stack_buf_zeroize(&parsed);
+        let findings = audit_stack_buf_zeroize(&all_ctx(&parsed));
         assert!(
             findings.iter().any(|f| f.kind == "non_volatile_fill_zero"),
             "audit_stack_buf_zeroize MUST flag non-volatile secret buffer write ({label}), got {findings:?}"

@@ -103,7 +103,9 @@ emit_items! {
 }
 "#;
     let parsed_ts = ParsedSource::parse(typestate_macro_src).expect("parse typestate macro src");
-    let ts_findings = audit_typestate(&parsed_ts, true, true);
+    let ts_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_ts).with_typestate_options(true, true),
+    );
     assert!(
         ts_findings.iter().any(|f| f.item_name == "Conn"),
         "expected typestate bypass inside Item::Macro to be flagged, got {ts_findings:?}"
@@ -151,27 +153,33 @@ emit_items! {
 "#;
     let parsed_sec = ParsedSource::parse(sec_macro_src).expect("parse security macro src");
     assert!(
-        !audit_jwt_claims(&parsed_sec).is_empty(),
+        !audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed_sec)).is_empty(),
         "JWT claims inside Item::Macro must be flagged"
     );
     assert!(
-        !audit_provenance_structs(&parsed_sec).is_empty(),
+        !audit_provenance_structs(&ex_guard_audit::AuditContext::new(&parsed_sec)).is_empty(),
         "provenance struct inside Item::Macro must be flagged"
     );
     assert!(
-        !audit_token_issuer_secret(&parsed_sec).is_empty(),
+        !audit_token_issuer_secret(
+            &ex_guard_audit::AuditContext::new(&parsed_sec).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "token issuer secret leak inside Item::Macro must be flagged"
     );
     assert!(
-        !audit_invariant_zeroize_guard(&parsed_sec, true).is_empty(),
+        !audit_invariant_zeroize_guard(
+            &ex_guard_audit::AuditContext::new(&parsed_sec).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "invariant zeroize violation inside Item::Macro must be flagged"
     );
     assert!(
-        !audit_constant_time_helpers(&parsed_sec).is_empty(),
+        !audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_sec)).is_empty(),
         "constant-time helper inside Item::Macro must be flagged"
     );
     assert!(
-        !audit_typestate_builder_option(&parsed_sec).is_empty(),
+        !audit_typestate_builder_option(&ex_guard_audit::AuditContext::new(&parsed_sec)).is_empty(),
         "typestate builder option inside Item::Macro must be flagged"
     );
 }
@@ -232,19 +240,23 @@ mod sneaky;
         "expected #[path = ...] mod unbounded unsafe fn to be flagged, got {lt_findings:?}"
     );
 
-    let ts_findings = audit_typestate(&parsed, true, true);
+    let ts_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, true),
+    );
     assert!(
         ts_findings.iter().any(|f| f.item_name == "HiddenConn"),
         "expected #[path = ...] mod typestate bypass to be flagged, got {ts_findings:?}"
     );
 
-    let jwt_findings = audit_jwt_claims(&parsed);
+    let jwt_findings = audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         !jwt_findings.is_empty(),
         "expected include! JWT Claims bypass to be flagged"
     );
 
-    let zeroize_findings = audit_invariant_zeroize_guard(&parsed, true);
+    let zeroize_findings = audit_invariant_zeroize_guard(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         !zeroize_findings.is_empty(),
         "expected #[path = ...] mod invariant zeroize bypass to be flagged"
@@ -297,20 +309,18 @@ fn test_include_and_path_mod_containment_and_cycle_safety() {
 }
 
 fn test_scoped_use_tree_rename_aliases_across_auditors() {
+    use ex_guard_audit::AuditContext;
+
     // 1. Renamed String + usize in JWT Claims
     let jwt_alias_src = r#"
 mod inner {
     use std::string::String as Str;
     use core::primitive::usize as Epoch;
-
-    pub struct Claims {
-        pub aud: Str,
-        pub exp: Epoch,
-    }
+    pub struct Claims { pub aud: Str, pub exp: Epoch }
 }
 "#;
     let parsed_jwt = ParsedSource::parse(jwt_alias_src).expect("parse jwt alias src");
-    let jwt_findings = audit_jwt_claims(&parsed_jwt);
+    let jwt_findings = audit_jwt_claims(&AuditContext::new(&parsed_jwt));
     assert!(
         jwt_findings.iter().any(|f| f.kind == "jwt_aud_string"),
         "renamed `String as Str` in `Claims::aud` must be flagged, got {jwt_findings:?}"
@@ -324,11 +334,7 @@ mod inner {
     let frp_alias_src = r#"
 mod auth {
     use axum::extract::FromRequestParts as Extractor;
-
-    pub struct AuthenticatedUser {
-        pub user_id: String,
-    }
-
+    pub struct AuthenticatedUser { pub user_id: String }
     impl<S> Extractor<S> for AuthenticatedUser {
         type Rejection = ();
         async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
@@ -339,12 +345,13 @@ mod auth {
 }
 "#;
     let parsed_frp = ParsedSource::parse(frp_alias_src).expect("parse frp alias src");
+    let frp_ctx = AuditContext::new(&parsed_frp);
     assert!(
-        !audit_auth_extractor_encapsulation(&parsed_frp).is_empty(),
+        !audit_auth_extractor_encapsulation(&frp_ctx).is_empty(),
         "renamed `FromRequestParts as Extractor` must still trigger encapsulation audit"
     );
     assert!(
-        !audit_from_request_parts_raw_headers(&parsed_frp).is_empty(),
+        !audit_from_request_parts_raw_headers(&frp_ctx).is_empty(),
         "renamed `FromRequestParts as Extractor` must still trigger raw-headers audit"
     );
 
@@ -361,7 +368,7 @@ mod routes {
 }
 "#;
     let parsed_sess = ParsedSource::parse(session_alias_src).expect("parse session alias src");
-    let _ = audit_session_auth_drift(&parsed_sess);
+    let _ = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed_sess));
 
     // 4. Renamed Deserialize in provenance structs
     let prov_alias_src = r#"
@@ -376,7 +383,7 @@ mod prov {
 "#;
     let parsed_prov = ParsedSource::parse(prov_alias_src).expect("parse provenance alias src");
     assert!(
-        !audit_provenance_structs(&parsed_prov).is_empty(),
+        !audit_provenance_structs(&ex_guard_audit::AuditContext::new(&parsed_prov)).is_empty(),
         "renamed `Deserialize as De` must still flag trusted_builder provenance struct"
     );
 
@@ -398,7 +405,7 @@ mod builder {
 "#;
     let parsed_opt = ParsedSource::parse(opt_alias_src).expect("parse option alias src");
     assert!(
-        !audit_typestate_builder_option(&parsed_opt).is_empty(),
+        !audit_typestate_builder_option(&ex_guard_audit::AuditContext::new(&parsed_opt)).is_empty(),
         "renamed `Option as Maybe` in generic *Builder must be flagged"
     );
 
@@ -419,7 +426,9 @@ mod secret {
 }
 "#;
     let parsed_z = ParsedSource::parse(zeroize_alias_src).expect("parse zeroize alias src");
-    let z_findings = audit_invariant_zeroize_guard(&parsed_z, true);
+    let z_findings = audit_invariant_zeroize_guard(
+        &ex_guard_audit::AuditContext::new(&parsed_z).with_skip_cfg_test(true),
+    );
     assert!(
         !z_findings.is_empty(),
         "renamed `Zeroize as Scrub` on `OutboundNonce` must be flagged, got {z_findings:?}"
@@ -440,7 +449,7 @@ mod b {
 }
 "#;
     let parsed_nl = ParsedSource::parse(non_leak_src).expect("parse non-leak src");
-    let nl_findings = audit_jwt_claims(&parsed_nl);
+    let nl_findings = audit_jwt_claims(&ex_guard_audit::AuditContext::new(&parsed_nl));
     assert!(
         nl_findings.is_empty(),
         "scoped alias `String as CustomAud` in `mod a` must NOT leak into sibling `mod b`, got {nl_findings:?}"

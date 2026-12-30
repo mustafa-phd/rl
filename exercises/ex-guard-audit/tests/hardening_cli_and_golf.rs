@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{
-    audit_anti_golfing, audit_auth_extractor_encapsulation, audit_session_auth_drift_with_cfg,
+    audit_anti_golfing, audit_auth_extractor_encapsulation, audit_session_auth_drift,
 };
 
 fn run_cli_stdin(args: &[&str], stdin_payload: &str) -> String {
@@ -108,7 +108,7 @@ pub struct FrameHeader {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_auth_extractor_encapsulation(&parsed);
+    let findings = audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed));
     let flagged: Vec<&str> = findings.iter().map(|f| f.item_name.as_str()).collect();
     assert!(
         flagged.contains(&"DispatchReceipt"),
@@ -137,7 +137,9 @@ pub fn gatekeeper_check(session: &Session, expected_token: &str) -> Result<bool,
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_session_auth_drift_with_cfg(&parsed, false);
+    let findings = audit_session_auth_drift(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+    );
     assert!(
         findings.iter().any(|f| f.item_name == "gatekeeper_check"),
         "expected structural auth check to catch custom-named helper taking Session + expected_token, got: {findings:?}"
@@ -175,7 +177,7 @@ pub fn violations(cond: bool, opt: Option<u8>) -> Result<u8, &'static str> {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
     assert!(
         kinds.contains(&"anti_golfing_inline_attr"),
@@ -239,7 +241,7 @@ pub fn golfed_discard_ufcs_then(cond: bool) {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     assert!(
         !findings.iter().any(|f| f.item_name == "idiomatic_ok"),
         "idiomatic single-line value if/else and non-unit then must pass, got: {findings:?}"
