@@ -757,7 +757,11 @@ pub fn inspect_l2_l4(pkt: &[u8]) -> XdpAction {
 ```
 
 **لماذا نسقط وسم `VLAN` الثالث وأي `ARP` مبتور؟** تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ`، فإذا بقي وسم ثالث بعد الحلقة يُرفض صراحةً بـ `XdpAction::Drop` بسياسة `Fail-Closed`، ولا يُقبل `ARP` إلا عند اكتمال `28` بايتًا قبل تفويض `L3`/`L4`.
-> **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` و`xdp_filter_packet` مع `ARP_MIN_HLEN` و`MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)، وطبّق مختبر البداية في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs).
+> **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` (التي تُعيد `ParsedPacket` و`L3Info`) و`xdp_filter_packet` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)، وطبّق مختبر البداية في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs).
+
+- **أطوال الترويسات في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs):** `ETH_HLEN`، `VLAN_TAG_LEN`، `ARP_MIN_HLEN`، `IPV4_MIN_HLEN`، `IPV6_HLEN`، `IPV6_FRAG_HLEN`، `L4_PORTS_LEN`، و`MAX_IPV6_EXT_HEADERS`.
+- **بروتوكولات الطبقة الثانية في [`xdp.rs`](../examples/level-10-nostd/src/xdp.rs):** `ETH_P_IPV4`، `ETH_P_ARP`، `ETH_P_8021Q`، `ETH_P_8021AD`، `ETH_P_QINQ1`، و`ETH_P_IPV6`.
+- **بروتوكولات الطبقة الثالثة والرابعة (`IPPROTO_*`) في [`xdp.rs`](../examples/level-10-nostd/src/xdp.rs):** `IPPROTO_HOPOPTS`، `IPPROTO_ICMP`، `IPPROTO_TCP`، `IPPROTO_UDP`، `IPPROTO_ROUTING`، `IPPROTO_FRAGMENT`، `IPPROTO_ESP`، `IPPROTO_AH`، `IPPROTO_ICMPV6`، و`IPPROTO_DSTOPTS`.
 
 ### 3. اعتبارات نموذج التهديد (`Threat-Model Caveats`) و`TOCTOU` في وكلاء `EDR`
 

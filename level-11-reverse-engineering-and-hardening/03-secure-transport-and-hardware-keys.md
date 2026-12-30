@@ -23,9 +23,15 @@
 2. نُصدر المقبض من بوابة واحدة فقط هي **`HmacVault::provision(slot_id, label, secret)`**، التي ترفض التسميات الفارغة وتعيد زوجًا مملوكًا `(HmacVault, VaultKeyRef)`.
 3. بذلك يفرض المترجم ثلاثة حواجز مستقلة وقت الترجمة: نقل المقبض مرتين يفشل بـ **`E0382`**، استدعاء `VaultKeyRef::new` من خارج الوحدة يفشل بـ **`E0624`**، ومحاولة بنائه كبنية حرفية `VaultKeyRef { ... }` تفشل بـ **`E0451`**.
 
-وإلى جانب عدم قابلية التزوير، نغلف المفتاح السري داخل **`SecretKeyBytes<32>`** ونشتق **`#[derive(ZeroizeOnDrop)]`** على الخزنة وغلافها المقيَّد بالحصة (`RateLimitedVault`) مع `#[zeroize(skip)]` للعدادات والبيانات غير السرية وحجب المفتاح بـ `"[REDACTED]"` في `Debug`.
+وإلى جانب عدم قابلية التزوير، نغلف المفتاح السري داخل **`SecretKeyBytes<32>`** ونشتق **`#[derive(ZeroizeOnDrop)]`** على `HmacVault` مع `#[zeroize(skip)]` للبيانات غير السرية وحجب المفتاح بـ `"[REDACTED]"` في `Debug`. بهذا تتكفل سمة `ZeroizeOnDrop` بتصفير بايتات المفتاح تلقائيًا عند الخروج من النطاق أو أثناء فك المكدس عند الذعر، دون الحاجة لكتابة كتل `impl Drop` يدوية عرضة للنسيان.
 
-بهذا تتكفل سمة `ZeroizeOnDrop` بتصفير بايتات المفتاح تلقائيًا عند الخروج من النطاق أو أثناء فك المكدس عند الذعر، دون الحاجة لكتابة كتل `impl Drop` يدوية عرضة للنسيان.
+### إيقاف «عرّاف التوقيع» (`Signing Oracle`) عبر `RateLimitedVault`
+
+لكن ماذا لو اخترق مهاجم ذاكرة العملية واستحوذ على مقبض `VaultKeyRef` صالح؟ صحيح أنه لن يقرأ بايتات المفتاح السري، لكنه يستطيع استدعاء `HmacVault::sign(&self, ...)` ملايين المرات لتوقيع رسائل مزوّرة. لذلك نغلّف الخزنة ببنية **`RateLimitedVault`** تحمل عدّادًا (`ops`) وسقفًا أقصى (`max_ops`) وتشتق هي الأخرى `ZeroizeOnDrop`.
+
+لاحظ الفرق الجوهري في التوقيع بين الدالتين قبل قراءة الشيفرة:
+- تأخذ `HmacVault::sign(&self, handle: &VaultKeyRef, message: &[u8])` مرجعًا غير متغيّر `&self` لأنها تقرأ المفتاح دون تعديل حالة.
+- أما **`RateLimitedVault::sign(&mut self, handle: &VaultKeyRef, message: &[u8])`** فتفرض مرجعًا حصريًا متغيّرًا **`&mut self`** لأنها تفحص سقف `max_ops` وترفع العدّاد `self.ops` قبل تفويض التوقيع إلى `self.inner.sign(handle, message)`.
 
 ```rust
 // [خارجي: يتطلب حزم hmac و sha2 و zeroize]
@@ -37,6 +43,7 @@ mod vault {
     pub enum VaultError {
         UnknownSlot,
         InvalidKeyLength,
+        RateLimitExceeded,
     }
 
     /// مقبض معتم غير قابل للاستنساخ ولا للتزوير: حقوله ودالة بنائه خاصة بالوحدة.
@@ -69,8 +76,8 @@ mod vault {
             Ok((vault, handle))
         }
 
-        pub fn sign(&self, key_ref: &VaultKeyRef, message: &[u8]) -> Result<[u8; 32], VaultError> {
-            if key_ref.slot_id != self.slot_id || key_ref.label != self.label {
+        pub fn sign(&self, handle: &VaultKeyRef, message: &[u8]) -> Result<[u8; 32], VaultError> {
+            if handle.slot_id != self.slot_id || handle.label != self.label {
                 return Err(VaultError::UnknownSlot);
             }
             let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.secret_key)
@@ -78,18 +85,47 @@ mod vault {
             Ok(mac.chain_update(message).finalize().into_bytes().into())
         }
     }
+
+    #[derive(ZeroizeOnDrop)]
+    pub struct RateLimitedVault {
+        inner: HmacVault,
+        #[zeroize(skip)]
+        ops: u32,
+        #[zeroize(skip)]
+        max_ops: u32,
+    }
+
+    impl RateLimitedVault {
+        pub const fn new(inner: HmacVault, max_ops: u32) -> Self {
+            Self { inner, ops: 0, max_ops }
+        }
+
+        pub fn sign(
+            &mut self,
+            handle: &VaultKeyRef,
+            message: &[u8],
+        ) -> Result<[u8; 32], VaultError> {
+            if self.ops >= self.max_ops {
+                return Err(VaultError::RateLimitExceeded);
+            }
+            let digest = self.inner.sign(handle, message)?;
+            self.ops += 1;
+            Ok(digest)
+        }
+    }
 }
 
 fn main() {
     let (vault, key_ref) =
         vault::HmacVault::provision(1, "tls", [0x42; 32]).expect("valid slot and label");
-    let tag = vault.sign(&key_ref, b"msg").expect("valid slot and key");
+    let mut guarded = vault::RateLimitedVault::new(vault, 2);
+    let tag = guarded.sign(&key_ref, b"msg").expect("within signing quota");
     println!("len={}", tag.len());
     // len=32
 }
 ```
 
-**كيف يجتمع عزل المفتاح مع عدم قابلية التزوير والتصفير التلقائي؟** من خارج وحدة `vault` لا توجد أي وسيلة لبناء `VaultKeyRef` إلا عبر `HmacVault::provision`، التي تربط المقبض بفتحة وتسمية صالحتين ولا تكشف بايتات المفتاح أبدًا.
+**كيف يجتمع عزل المفتاح مع عدم قابلية التزوير وسقف التوقيع والتصفير التلقائي؟** من خارج وحدة `vault` لا توجد أي وسيلة لبناء `VaultKeyRef` إلا عبر `HmacVault::provision`، التي تربط المقبض بفتحة وتسمية صالحتين ولا تكشف بايتات المفتاح أبدًا، بينما يقيّد `RateLimitedVault::sign(&mut self, ...)` عدد التوقيعات المسموحة قبل استهلاك الحصة.
 
 تتحقّق اختبارات التوثيق `compile_fail` من فشل النسخ (`E0382`) وفشل التزوير عبر دالة البناء (`E0624`) والبنية الحرفية (`E0451`) معًا وقت الترجمة.
 
@@ -180,7 +216,85 @@ fn main() {
 
 تمتاز `Noise_XX` و`Noise_IK` بـ **مقاومة انتحال الهوية بعد تسريب المفتاح (`KCI` — Key Compromise Impersonation)**: حتى لو سرق مهاجم المفتاح الثابت للضحية `A`، لا يستطيع انتحال طرف آخر `B` تجاه `A` لأن اشتقاق مفاتيح الجلسة يمزج تبادلات عابرة (`ee` و`se`/`es`) تتطلب مفتاح `B`. انتبه إلى أن حمولة `0-RTT` الأولى في `Noise_IK` تظل معرّضة لـ `KCI` حتى اكتمال `se` في الرسالة الثانية.
 
-وعند نقل إطارات `Noise` (حدها `65535` بايت) فوق `TCP`، اقرن كل رسالة ببادئة طول `u16` Big-Endian، وغلّف النص المفكوك بـ `zeroize::Zeroizing<Vec<u8>>`، وتحقّق فور اكتمال `Noise_XX` من `remote_static_public_key()` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`).
+وعند نقل إطارات `Noise` — التي يحدّد بروتوكول **`NOISE_XX_PATTERN`** (`"Noise_XX_25519_ChaChaPoly_SHA256"`) سلسلتها ويضبط ثابت **`MAX_NOISE_MESSAGE_LEN`** (`65_535` بايت) سقف رسالتها — فوق `TCP`، نقرن كل رسالة ببادئة طول `u16` Big-Endian ونغلّف النص المفكوك بـ `SecretBuffer` (`ZeroizeOnDrop`).
+
+### فرض تثبيت المفتاح وقت الترجمة عبر آلة حالة `NoiseSession<Pinned>`
+
+المشكلة الأمنية الأخطر في `Noise_XX` هي أن إتمام المصافحة يكشف المفتاح العام الثابت للطرف المقابل لكنه لا يثبت هويته بعد؛ فإذا نسي المبرمج مقارنة ذلك المفتاح بقائمة المفاتيح المثبَّتة، وقَع الاتصال فريسةً لـ **هجوم الوسيط (`MitM`)**.
+
+الحل في Rust هو تمثيل حالة التثبيت في نظام الأنواع عبر سمة مختومة **`PinState`** وحالتين بلا حجم وقت التشغيل (**`Unpinned`** و **`Pinned`**):
+1. تبدأ الجلسة بعد المصافحة من النوع **`NoiseSession<Unpinned>`**؛ في هذه الحالة لا تتوفر دوال التشفير أو فك التشفير أصلًا، فأي محاولة لاستدعاء `encrypt` أو `decrypt` تفشل فورًا وقت الترجمة (`E0599`).
+2. تستهلك دالة **`NoiseSession<Unpinned>::pin_remote_static(self, expected: &[u8; 32])`** الجلسة بالملكية (`self`)، وتقارن المفتاح العام الثابت للطرف المقابل (`remote_static_public_key()`) بالمفتاح المتوقَّع بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`).
+3. إن تطابق المفتاحان، تُرقّى الجلسة إلى **`NoiseSession<Pinned>`** حيث تصبح `encrypt` و`decrypt` و`encrypt_into` و`decrypt_into` متاحةً بأمان:
+
+```rust
+mod noise_pin {
+    use std::marker::PhantomData;
+
+    pub const NOISE_XX_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+    pub const MAX_NOISE_MESSAGE_LEN: usize = 65_535;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait PinState: sealed::Sealed {}
+    pub struct Unpinned(());
+    pub struct Pinned(());
+    impl sealed::Sealed for Unpinned {}
+    impl sealed::Sealed for Pinned {}
+    impl PinState for Unpinned {}
+    impl PinState for Pinned {}
+
+    pub struct NoiseSession<State: PinState> {
+        remote_static: [u8; 32],
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl NoiseSession<Unpinned> {
+        pub fn from_handshake(remote_static: [u8; 32]) -> Self {
+            Self { remote_static, _state: PhantomData }
+        }
+
+        pub fn pin_remote_static(
+            self,
+            expected: &[u8; 32],
+        ) -> Result<NoiseSession<Pinned>, &'static str> {
+            let mut diff = 0u8;
+            for (actual_byte, expected_byte) in self.remote_static.iter().zip(expected.iter()) {
+                diff |= actual_byte ^ expected_byte;
+            }
+            if diff != 0 {
+                return Err("remote static public key mismatch");
+            }
+            Ok(NoiseSession {
+                remote_static: self.remote_static,
+                _state: PhantomData,
+            })
+        }
+    }
+
+    impl NoiseSession<Pinned> {
+        pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, &'static str> {
+            if plaintext.len() > MAX_NOISE_MESSAGE_LEN {
+                return Err("payload exceeds MAX_NOISE_MESSAGE_LEN");
+            }
+            Ok(plaintext.to_vec())
+        }
+    }
+}
+
+let expected_peer_key = [0xA5u8; 32];
+let unpinned = noise_pin::NoiseSession::from_handshake(expected_peer_key);
+let mut pinned: noise_pin::NoiseSession<noise_pin::Pinned> = unpinned
+    .pin_remote_static(&expected_peer_key)
+    .expect("peer key matches pinned fingerprint");
+let frame = pinned.encrypt(b"hello-noise").expect("within Noise frame limit");
+println!("pattern={} bytes={}", noise_pin::NOISE_XX_PATTERN, frame.len());
+// pattern=Noise_XX_25519_ChaChaPoly_SHA256 bytes=11
+```
+
+**لماذا نستهلك `self` في `pin_remote_static` بدل `&mut self`؟** استهلاك `NoiseSession<Unpinned>` بالقيمة يضمن عدم بقاء أي نسخة غير مثبَّتة قابلة لإعادة الاستخدام، ويجبر كل مسار تشفير على امتلاك برهان `NoiseSession<Pinned>` وقت الترجمة (والتنفيذ الكامل عبر `snow` و`subtle::ConstantTimeEq` في [`examples/level-11-security/src/noise_transport.rs`](../examples/level-11-security/src/noise_transport.rs)).
 
 | التقنية / الحزمة | الدور الأمني | متى تختارها؟ |
 | --- | --- | --- |
@@ -232,9 +346,14 @@ impl HmacVault {
             .map_err(|_| VaultError::InvalidKeyLength)
     }
 
-    fn verify(&self, key_ref: &VaultKeyRef, message: &[u8], tag: &[u8]) -> bool {
-        self.compute_mac(key_ref, message)
-            .is_ok_and(|mac| mac.verify_slice(tag).is_ok())
+    fn verify(
+        &self,
+        handle: &VaultKeyRef,
+        message: &[u8],
+        tag: &[u8; 32],
+    ) -> Result<bool, VaultError> {
+        let mac = self.compute_mac(handle, message)?;
+        Ok(mac.verify_slice(tag).is_ok())
     }
 }
 ```

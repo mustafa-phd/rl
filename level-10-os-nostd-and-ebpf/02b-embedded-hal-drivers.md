@@ -323,7 +323,7 @@ fn isolates_spi_and_pin_faults() {
 ```
 
 **ماذا يثبت هذا الاختبار؟** عند تمرير `MockSpi(Err(1))` يفشل `SpiDevice::transfer` ويُحوَّل فورًا عبر `map_err(GaugeError::Spi)` إلى `Err(GaugeError::Spi(1))` قبل لمس الصمّام، وعند تمرير `MockSpi(Ok(80))` بحدّ `70` يستدعي المشغّل `OutputPin::set_high` فتُغلّف `sample_and_flag` الخطأ في `Err(GaugeError::Pin(2))`.
-- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية (`TempSensor` و`I2cTempSensor`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و`pulse_reset` في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 ---
 

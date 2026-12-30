@@ -80,8 +80,7 @@ println!("ok={} deep={}", xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within
 **لماذا نقيّد عمق التداخل قبل فكّ محتوى `XML-RPC`؟**
 مراقبة `depth` عبر `max_depth` تمنع استنزاف المكدس برسائل متداخلة عمدًا، وبدمجها مع تعطيل `<!DOCTYPE` و`<!ENTITY` وفرض حدّ حجم الحمولة يُغلق سطح هجمات `XXE` و`Billion Laughs` بالكامل.
 
-وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt/xmlrpc.rs) هذه الضوابط عبر تقسيم الرموز والتحقق من البنية بصفر نسخ على شريحة الإدخال،
-ثم يخصّص الحقول المملوكة (`String` لاسم الدالة و`Vec` للمعاملات) داخل `XmlRpcCall` فقط عند قبول حمولة صالحة.
+وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt/xmlrpc.rs) هذه الضوابط عبر تقسيم الرموز والتحقق من البنية بصفر نسخ على شريحة الإدخال، ثم يخصّص الحقول المملوكة داخل `XmlRpcCall` وقيمها `XmlRpcValue` فقط عند قبول حمولة صالحة.
 
 ---
 
@@ -333,7 +332,7 @@ println!(
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/rpc_mqtt.rs`](../exercises/ex-20-network-edge/src/rpc_mqtt.rs) لصدّ `XXE` في `XML-RPC` وفكّ `Protobuf VarInt` ومطابقة موضوعات `MQTT` مع حماية `$SYS/`.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/rpc_mqtt.rs`](../examples/level-20-network-edge/src/rpc_mqtt.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/rpc_mqtt.rs`](../examples/level-20-network-edge/src/rpc_mqtt.rs) الذي يعرّف أنواع السلك والحقول `ProtoWireType` و`ProtoField`، ورموز الحالة `GrpcStatus`، وقواعد الوصول ومستويات ومراحل التسليم `MqttAclRule` و`MqttQos` و`MqttQosStage`.
 
 ---
 

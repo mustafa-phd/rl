@@ -376,7 +376,7 @@ gate::publish(&p); // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نحذف `Deserialize` عن `SlsaProvenance`/`SbomComponent` ونفصل `TrustedRootPolicy`؟** إبقاء `Deserialize` يترك بابًا لتحليل JSON غير موقَّع؛ وحمل `trusted_builder` داخل ملف الإثبات يتيح للمهاجم تزويره! لذا نُزيل `Deserialize` وقت الترجمة ونثبّت جذر الثقة على الخادم.
+- **لماذا نحذف `Deserialize` عن أنواع الإثبات والمكوّنات ونفصل `TrustedRootPolicy`؟** إبقاء `Deserialize` يترك بابًا لتحليل JSON غير موقَّع؛ وحمل `trusted_builder` داخل ملف الإثبات يتيح للمهاجم تزويره! لذا نُزيل `Deserialize` وقت الترجمة ونثبّت جذر الثقة على الخادم (انظر `SlsaProvenance` و`SbomComponent` في [`examples/level-11-security/src/policy/provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع `SLSA` يثبت أن الثنائي بُني بأمان من التزام (`Commit`) محدَّد في `CI` معزول، لكنه لا يضمن خلو الكود المصدري من ثغرات أو تبعيات خبيثة؛ لذا يتكامل مع `cargo-vet`/`cargo-deny` والاختبار العشوائي ([الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **حدود `cargo-auditable`:** يغطي حزم Rust فقط؛ فتظل `Trivy`/`Syft` لازمة لمكتبات C في صورة الحاوية.
 
@@ -452,11 +452,13 @@ pub fn parse_span_link(header: &str) -> Option<(&str, &str, bool)> {
 
 ### 1. ظرف `DSSE` المبهم: فرض «التحقق قبل التحليل» وقت الترجمة وسقوف فك الترميز
 
-لو اشتقّت `SlsaProvenance` أو `SbomComponent` السمة `Deserialize` مباشرةً، لاستطاع أي مستدعٍ تمرير JSON غير موقَّع إلى `serde_json::from_str` متجاوزًا فحص التوقيع وفاتحًا باب هجمات **استنزاف الذاكرة وحجب الخدمة (`OOM DoS`)**. يغلق التصميم الجذري هذا الحدّ عبر ثلاث طبقات:
+لو اشتقّت `SlsaProvenance` أو `SbomComponent` في [`examples/level-11-security/src/policy/provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs) السمة `Deserialize` مباشرةً، لاستطاع أي مستدعٍ تمرير JSON غير موقَّع إلى `serde_json::from_str` متجاوزًا فحص التوقيع وفاتحًا باب هجمات **استنزاف الذاكرة (`OOM DoS`)**.
 
-1. **الإلزام وقت الترجمة (`E0277`) والتقسيم الوحداتي (`provenance/`):** إزالة `Deserialize` عن `SlsaProvenance` و`SbomComponent` تُجبر كل مدخل على المرور عبر **`SignedSlsaProvenance`**؛ وتنقسم الحزمة تحت `src/policy/provenance/` إلى `types.rs` للأنواع، `codec.rs` للترميز القانوني، `pae.rs` لـ **ترميز ما قبل المصادقة (`DSSE PAE`)**، و`verify.rs` للتحقق التشفيري.
+يغلق التصميم الجذري في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/) هذا الحدّ عبر ثلاث طبقات:
+
+1. **الإلزام وقت الترجمة (`E0277`) والتقسيم الوحداتي (`examples/level-11-security/src/policy/provenance/`):** إزالة `Deserialize` عن `SlsaProvenance` و`SbomComponent` تُجبر كل مدخل على المرور عبر **`SignedSlsaProvenance`** ونوع الحمولة الثابت **`DSSE_SLSA_PAYLOAD_TYPE`**؛ وتنقسم الحزمة إلى `types.rs` للأنواع، `codec.rs` للترميز القانوني، `pae.rs` لـ **ترميز ما قبل المصادقة (`DSSE PAE`)**، و`verify.rs` للتحقق التشفيري.
 2. **الظرف التدفّقي المغلق وتوحيد الترميز الست عشري:** يفرض الظرف `#[serde(deny_unknown_fields)]` وسقف **`MAX_PROVENANCE_PAYLOAD_BYTES` (`64 KiB`)** تدفّقيًا أثناء `Deserialize` قبل حجز ذاكرة غير مقيّدة، ويعيد استخدام `hex_decode_fixed` و`sha256_hex` من `token-primitives` إلى جانب `is_lower_hex_len` و`is_non_zero_lower_hex` من `stack-buf-primitives` لفك توقيع `Ed25519` (`64` بايت) وحساب والتحقق من بصمات `SHA-256` ومعرّفات التتبع (`traceparent`) على المكدّس دون جداول ترميز يدوية مكرّرة.
-3. **مسار `DSSE PAE` المكدّس أولًا في التوقيع والتحقق:** يشترك `SignedSlsaProvenance::sign` والتحقق التشفيري في مسار **`FixedBuf`** على المكدّس أولًا (من `stack-buf-primitives`) بلا تخصيص كومة للحمولات المعتادة، مع مسار كومة احتياطي مقفول السقف للحمولات الأكبر، ثم فكّ الحقول القانونية بالاستعارة مع سقفَي **`MAX_SBOM_COMPONENTS` (`256`)** و **`MAX_PROVENANCE_FIELD_LEN` (`256` بايت)** تحت `#![forbid(unsafe_code)]`.
+3. **مسار `DSSE PAE` المكدّس أولًا في التوقيع والتحقق (`examples/level-11-security`):** يشترك `SignedSlsaProvenance::sign` والتحقق التشفيري في مسار **`FixedBuf`** على المكدّس أولًا (من `stack-buf-primitives`) بلا تخصيص كومة للحمولات المعتادة، مع مسار كومة احتياطي مقفول السقف للحمولات الأكبر، ثم فكّ الحقول القانونية بالاستعارة مع سقفَي **`MAX_SBOM_COMPONENTS` (`256`)** و **`MAX_PROVENANCE_FIELD_LEN` (`256` بايت)** تحت `#![forbid(unsafe_code)]`.
 
 ### 2. خطّ سلسلة التوريد الإنتاجي (`cargo-auditable` و`cosign`)
 
@@ -604,14 +606,15 @@ fn demo_policy() {
 
 **كيف تحمي `TrustedRootPolicy` بوابة النشر؟** تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer` (`PolicyError::UntrustedIssuer`)، ثم تؤطّر الحقول داخل `encode_policy_pae` (عدد الحقول + طول كل حقل بـ `u64` داخل ظرف `DSSE PAE`) وتفحص توقيع `Ed25519` عبر `verify_strict`؛ فتُرفض الحزمة المزوّرة `"backdoor"` وكذلك أي محاولة حقن `\0` بين الحقول بخطأ `PolicyError::ForgedAttestation`.
 
-- **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
+- **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<S: ArtifactState>` من `Unverified` إلى `ProvenanceVerified`).
+- **ترويسة التتبع على المكدّس (`telemetry.rs`):** يعالج [`examples/level-11-security/src/telemetry.rs`](../examples/level-11-security/src/telemetry.rs) سياق التتبع الموزَّع عبر `TraceContext` و`TraceparentHeader` بلا تخصيص كومة.
 - **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).
 - **التحقق الكامل وبدائيات التوثيق والترميز الست عشري:** ينفّذ [`provenance/verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs) (`verify_artifact_provenance`) التحقق بالاعتماد على بدائيات التوثيق وحساب `sha256_hex` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs) وفحوصات الست عشري الخالية من التخصيص في [`examples/stack-buf-primitives/src/hex.rs`](../examples/stack-buf-primitives/src/hex.rs).
 
 ---
 
 - ضمّن شجرة التبعيات في `.dep-v0` بـ **`cargo-auditable`** لفحص ما بعد النشر (`cargo audit bin`)، وأرفق **SBOM** (`CycloneDX`/`VEX` للأمن أو `SPDX` للتراخيص).
-- اعتمد **SLSA Level 3** مع توقيع `Sigstore`/`Ed25519` (`DSSE`/`PAE`)، وأزِل `Deserialize` عن `SlsaProvenance`/`SbomComponent` لفرض التحقق قبل التحليل مع بوابة `Typestate` المختومة.
+- اعتمد **SLSA Level 3** مع توقيع خدمة توقيع المخرجات (Sigstore) وخوارزمية Ed25519 داخل ظرف DSSE/PAE، وأزِل `Deserialize` عن أنواع الإثبات والمكوّنات (مثل `SlsaProvenance` و`SbomComponent` في [`examples/level-11-security`](../examples/level-11-security/src/policy/provenance/types.rs)) لفرض التحقق قبل التحليل مع بوابة `Typestate` المختومة.
 - اربط الخدمات بـ **W3C `traceparent`** عبر `tracing` + `OpenTelemetry` (`OTLP`) مع `Head`/`Tail Sampling` و`BatchSpanProcessor` وحجب الأسرار بـ `#[instrument(skip(secret))]`.
 
 **المصادر:** [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable)، [CycloneDX](https://cyclonedx.org/specification/overview/) & [SPDX Specs](https://spdx.dev/use/specifications/)، [SLSA (`slsa.dev`)](https://slsa.dev/) & [Sigstore](https://docs.sigstore.dev/) ([`cosign`](https://docs.sigstore.dev/cosign/overview/)، [Fulcio](https://docs.sigstore.dev/certificate_authority/overview/)، [Rekor](https://docs.sigstore.dev/logging/overview/))، [OpenTelemetry Rust (`tracing-opentelemetry`)](https://opentelemetry.io/docs/languages/rust/) & [W3C Trace Context](https://www.w3.org/TR/trace-context/) | **السابق:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -147,7 +147,7 @@ println!(
 
 وعلى مستوى توجيه الحزم داخل `WireGuard`، فإن مسح قائمة النظراء وجميع بادئات `AllowedIPs` خطيًا لكل حزمة (`O(P * C)`) يبطئ المعالجة كلما زاد عدد النظراء.
 
-بدلًا من ذلك نفهرس البادئات عند البناء داخل **33 سلة حسب طول البادئة (`0..=32`)** مرتّبة تصاعديًا بعنوان الشبكة (على غرار `RoaTable` في الدرس 20.2)، بحيث يبحث الموجّه تنازليًا من `/32` إلى `/0` بالبحث الثنائي ويتوقف عند أول تطابق — لأن أول تطابق مضمون أنه **أطول بادئة (`Longest Prefix Match`)** — بزمن `O(32 * log R)` وبصفر تخصيص:
+بدلًا من ذلك نفهرس البادئات عند البناء داخل **33 سلة حسب طول البادئة (`0..=32`)** مرتّبة تصاعديًا بعنوان الشبكة (على غرار `RoaTable` في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) من الدرس 20.2)، بحيث يبحث الموجّه تنازليًا من `/32` إلى `/0` بالبحث الثنائي ويتوقف عند أول تطابق — لأن أول تطابق مضمون أنه أطول بادئة — بزمن `O(32 * log R)` وبصفر تخصيص:
 
 ```rust
 fn lpm_bucket_lookup<'a>(buckets: &[&'a [(u32, &'a str)]; 33], target_ip: u32) -> Option<&'a str> {
@@ -396,7 +396,11 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs`](../exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs) لكشف حارس خفض `TLS 1.3` وتوجيه `WireGuard AllowedIPs` وحساب `MTU` للأنفاق، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs`](../exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs) لفرض مصافحة `Noise` قبل تمرير أي حزمة.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/tls_pqc_tunnels.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/tls_pqc_tunnels.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs)، والذي يعرّف الأنواع والثوابت التالية:
+
+- **مصافحة النقل وحراس الخفض:** إصدار البروتوكول `TlsVersion` وثابتا كشف خفض الإصدار `TLS13_DOWNGRADE_TLS12_SENTINEL` و`TLS13_DOWNGRADE_TLS11_SENTINEL`.
+- **توجيه الأنفاق وميزانية التغليف:** تعريف النظير `WireGuardPeer`، وميزانية التغليف `TunnelMtuBudget`، وسياسة التغليف `WarpEncapsulationPolicy` مع `TunnelEncapsulation` و`TunnelRouteDecision`.
+- **حالة التوقيع لأسماء النطاقات:** سمة الحالة `DnssecState`، وعلامتا `UnverifiedDnssec` و`VerifiedDnssec`، ومفتاح التوقيع `DnssecSigningKey` ومجموعة السجلات `DnssecRrset`.
 
 ---
 

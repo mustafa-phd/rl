@@ -68,8 +68,8 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 **التشبيه:** يشبه `Rapid Reset` شخصًا يطلب وجبة ثم يلغيها في الثانية نفسها مئة ألف مرة: عدد الطاولات المشغولة يبقى صفرًا، لكن المطبخ ينهار من ضغط التحضير والإلغاء. ولحماية المطبخ نصدر بطاقة طاولة غير قابلة للاستنساخ (`!Clone`) تُعاد تلقائيًا للصندوق بمجرد مغادرة الزبون — حتى لو غادر فجأة — ونراقب عدد الإلغاءات بساعة لا تعود للخلف أبدًا.
 
 **أين ينكسر التشبيه:** نطبّق ذلك في Rust بثلاث آليات متكاملة بصفر تخصيص على الكومة:
-- **حارس اتصال فريد (`!Clone`):** يحتفظ `Http2ResetGuard` بعدّاد التدفقات النشطة داخل `Cell<u32>`، فيتيح فتح عدة تدفقات متزامنة عبر مرجع مشترك `&self` دون السماح باستنساخ ميزانية الاتصال.
-- **تصريح ملكية `RAII` (`Http2StreamGuard<'a>`):** غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
+- **حارس اتصال فريد (`!Clone`):** يحتفظ `Http2ResetGuard` في [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) بعدّاد التدفقات النشطة داخل `Cell<u32>`، فيتيح فتح عدة تدفقات متزامنة عبر مرجع مشترك `&self` دون السماح باستنساخ ميزانية الاتصال.
+- **تصريح ملكية مرتبط بعمر الكائن (`Http2StreamGuard<'a>`):** في الملف المرجعي نفسه [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs)، يكون غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
 - **علامة مائية رتيبة (`MonotonicWatermark`):** تُثبّت أي طابع زمني متراجع عند أعلى ثانية مرصودة (`max(last_seen, now_sec)`)، فيظل عدّاد `RST_STREAM` حصينًا ويطلق إطار **`GOAWAY`** فور تجاوز السقف.
 
 ```rust
@@ -136,7 +136,7 @@ println!("active={} goaway_1={goaway_1} goaway_2={goaway_2}", guard.active.get()
 // active=0 goaway_1=false goaway_2=true
 ```
 
-**لماذا يمنع `RAII` مع `!Clone` و`MonotonicWatermark` التسريب والالتفاف معًا؟**
+**لماذا يمنع تخصيص الموارد المرتبط بعمر الكائن (`RAII`) مع `!Clone` و`MonotonicWatermark` التسريب والالتفاف معًا؟**
 لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة، بينما يُحبط `monotonic_now` أي محاولة لتصفير نافذة `RST_STREAM` عبر تراجع الساعة.
 
 ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
@@ -377,7 +377,7 @@ println!(
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/http_edge.rs`](../exercises/ex-20-network-edge/src/http_edge.rs) للتحقق من تأطير `HTTP/1.1` وتطهير `X-Forwarded-For` واختيار `P2C`.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) الذي يعرّف تصنيف تأطير جسم الطلب `Http1BodyFraming` وحالة صحة الخادم الخلفي `BackendState` إلى جانب حراس التدفقات.
 
 ---
 

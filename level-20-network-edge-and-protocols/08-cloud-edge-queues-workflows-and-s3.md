@@ -154,49 +154,141 @@ println!("logs_prefix_count={count}");
 **لماذا يسهّل الفضاء المسطّح التوسّع الأفقي في `S3`؟**
 عدم وجود شجرة مجلدات حقيقية يعني أن `starts_with("logs/")` مجرد تصفية على بادئة المفتاح، مما يسمح بتقسيم المفاتيح وتوزيعها أفقيًا عبر آلاف العقد دون أقفال مجلدات مركزية.
 
-ولمنع تسريب فتحات الرفع متعدد الأجزاء عند الأخطاء المبكرة عبر `?` أو الذعر، يعيد [`S3BucketStore::begin_multipart`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) حارس ملكية (**`MultipartUploadGuard`**) يطبّق `Drop` لحذف الرفع الناقص تلقائيًا ما لم يُستهلك عبر `complete(self)` أو `abort(self)`، كما يفرض `upload_part` رقم جزء غير صفري (`NonZeroU16`) في نظام الأنواع بدل فحص `part_number == 0` وقت التشغيل:
+### سقوف بايتات الكائنات وحارس الرفع متعدد الأجزاء (`MultipartUploadGuard`)
+
+لكن الفضاء المسطّح وحده لا يحمي خادم الحافة من استنزاف الذاكرة (`OOM DoS`): إذا سمح المخزن لمهاجم برفع أجزاء غير محدودة الحجم أو فتح عشرات عمليات الرفع متعددة الأجزاء وتركها معلّقة عند حدوث خطأ مبكر عبر `?` أو ذعر، امتلأت الذاكرة بسرعة.
+
+لإغلاق هاتين الثغرتين معًا، يجمع التصميم في [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) بين طبقتين:
+1. **سقوف صريحة لحجم الكائنات والدلو (`S3BucketStore::with_object_byte_limits`):** بدل الاكتفاء بعدد الكائنات فقط، تفرض الدالة البانية سقوفًا واضحة بالبايت لكل جزء وللرفع المتعدد وللكائن الواحد (بقيمة افتراضية **`DEFAULT_S3_MAX_OBJECT_BYTES = 32 * 1024 * 1024`** أي `32 MiB`) ولإجمالي بايتات الدلو، فتُرفض أي حمولة متجاوزة قبل تخزينها كنسخة **`S3ObjectVersion`**.
+2. **حارس تخصيص الموارد المرتبط بعمر الكائن (`RAII`) عبر `MultipartUploadGuard`:** تعيد `S3BucketStore::begin_multipart` حارسًا يطبّق `Drop` لتحرير الفتحة عند الخروج المبكر. وتستلم **`MultipartUploadGuard::upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)`** رقم جزء غير صفري وملكية البايتات (`Vec<u8>`) لنقلها مباشرةً بلا `clone()` إضافي.
+
+نبدأ بضبط سقوف البايتات في المخزن `S3BucketStore::with_object_byte_limits` مع الثابت الافتراضي `DEFAULT_S3_MAX_OBJECT_BYTES`:
 
 ```rust
-use std::num::NonZeroU16;
+const DEFAULT_S3_MAX_OBJECT_BYTES: usize = 32 * 1024 * 1024;
 
-struct UploadSlot<'a> {
-    active: &'a mut usize,
-    completed: bool,
+struct S3BucketStore {
+    max_part_bytes: usize,
+    max_object_bytes: usize,
 }
 
-impl UploadSlot<'_> {
-    fn upload_part(&mut self, part: NonZeroU16) -> u16 {
-        part.get()
-    }
-
-    fn complete(mut self) {
-        self.completed = true;
-        *self.active -= 1;
-    }
-}
-
-impl Drop for UploadSlot<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            *self.active -= 1;
+impl S3BucketStore {
+    #[allow(clippy::too_many_arguments)]
+    fn with_object_byte_limits(
+        _bucket_name: &str,
+        _public_access_blocked: bool,
+        _max_objects: usize,
+        _max_versions_per_key: usize,
+        _max_multipart_uploads: usize,
+        _max_parts_per_upload: usize,
+        max_part_bytes: usize,
+        _max_multipart_total_bytes: usize,
+        max_object_bytes: usize,
+        _max_total_bytes: usize,
+    ) -> Self {
+        Self {
+            max_part_bytes: max_part_bytes.max(1),
+            max_object_bytes: max_object_bytes.max(1),
         }
     }
 }
 
-let mut active_uploads = 2usize;
-{
-    let mut guard = UploadSlot { active: &mut active_uploads, completed: false };
-    let part_num = guard.upload_part(NonZeroU16::new(1).unwrap());
-    assert_eq!(part_num, 1);
-    // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
-}
-assert_eq!(active_uploads, 1);
-let guard2 = UploadSlot { active: &mut active_uploads, completed: false };
-guard2.complete();
-assert_eq!(active_uploads, 0);
+let bucket = S3BucketStore::with_object_byte_limits(
+    "edge-assets", true, 64, 4, 8, 16, 1_024, 4_096, DEFAULT_S3_MAX_OBJECT_BYTES, 64 * 1024 * 1024,
+);
+assert_eq!(bucket.max_part_bytes, 1_024);
+assert_eq!(bucket.max_object_bytes, DEFAULT_S3_MAX_OBJECT_BYTES);
 ```
 
-يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، بينما ينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) الإصدارات وفحص `SHA-256` وحظر الوصول العام.
+**لماذا نفصل سقف الجزء (`max_part_bytes`) عن سقف الكائن (`max_object_bytes`) عند بناء المخزن؟**
+لأن المهاجم قد يرسل جزءًا واحدًا عملاقًا قبل اكتمال الرفع، أو يرسل مئات الأجزاء الصغيرة التي تتجاوز بمجموعها حجم الكائن المسموح؛ وضبط الحد الأدنى بـ `max(1)` يمنع تهيئة مخزن مشلول بسقف صفري.
+
+والآن ننتقل إلى المرحلة الثانية: حارس الرفع متعدد الأجزاء `MultipartUploadGuard` الذي يحرّر الفتحة تلقائيًا عبر `Drop` عند الخروج المبكر، ويستلم `bytes: Vec<u8>` بالملكية الكاملة داخل `upload_part`، ثم يُنتج `S3ObjectVersion` عند `complete`:
+
+```rust
+use std::collections::BTreeMap;
+use std::num::NonZeroU16;
+
+#[derive(Debug, PartialEq, Eq)]
+struct S3ObjectVersion {
+    version_id: u64,
+    bytes: Vec<u8>,
+}
+
+struct MultipartUploadGuard<'a> {
+    active_multiparts: Option<&'a mut usize>,
+    max_part_bytes: usize,
+    max_object_bytes: usize,
+    parts: BTreeMap<NonZeroU16, Vec<u8>>,
+}
+
+impl MultipartUploadGuard<'_> {
+    fn upload_part(
+        &mut self,
+        part_number: NonZeroU16,
+        bytes: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        if bytes.len() > self.max_part_bytes {
+            return Err("part exceeds max_part_bytes");
+        }
+        self.parts.insert(part_number, bytes);
+        Ok(())
+    }
+
+    fn complete(mut self) -> Result<S3ObjectVersion, &'static str> {
+        let active = self.active_multiparts.take().ok_or("already finished")?;
+        *active -= 1;
+        let combined: Vec<u8> = self.parts.values().flatten().copied().collect();
+        if combined.len() > self.max_object_bytes {
+            return Err("object exceeds max_object_bytes");
+        }
+        Ok(S3ObjectVersion { version_id: 1, bytes: combined })
+    }
+}
+
+impl Drop for MultipartUploadGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.active_multiparts.take() {
+            *active -= 1;
+        }
+    }
+}
+
+let mut active_multiparts = 0usize;
+{
+    active_multiparts += 1;
+    let mut leaked_guard = MultipartUploadGuard {
+        active_multiparts: Some(&mut active_multiparts),
+        max_part_bytes: 1_024,
+        max_object_bytes: 4_096,
+        parts: BTreeMap::new(),
+    };
+    leaked_guard
+        .upload_part(NonZeroU16::new(1).unwrap(), b"part-one".to_vec())
+        .unwrap();
+    // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
+}
+assert_eq!(active_multiparts, 0);
+
+active_multiparts += 1;
+let mut guard = MultipartUploadGuard {
+    active_multiparts: Some(&mut active_multiparts),
+    max_part_bytes: 1_024,
+    max_object_bytes: 4_096,
+    parts: BTreeMap::new(),
+};
+guard
+    .upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec())
+    .unwrap();
+guard
+    .upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec())
+    .unwrap();
+let version = guard.complete().unwrap();
+println!("version={} len={}", version.version_id, version.bytes.len());
+// version=1 len=8
+```
+
+يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، بينما تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
 
 ---
 
@@ -386,7 +478,10 @@ println!(
 
 ثم أكمل **تحدي الإنجاز الشامل للمستوى 20** في [`exercises/ex-20-network-edge/src/milestone.rs`](../exercises/ex-20-network-edge/src/milestone.rs) الذي يجمع طبقات الحافة من العنوان حتى بوابة الثقة الصفرية و`S3`.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدتي [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
+
+- [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) — أسماء الدلاء والطوابير وسير العمل (`InlineBucketName` و`QueueMessage` و`WorkflowLimits` و`WorkflowStepRecord`).
+- [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) — الرفع متعدد الأجزاء وتصاريح التوقيع (`SigV4State` و`UnsignedS3Request` و`PresignedS3Request` وثابت `MAX_SIGV4_EXPIRES_SECS`).
 
 ---
 

@@ -256,7 +256,7 @@ assert_eq!(dst[33], src[18]);
 
 > **ربط حاسم مع تصادم المجموعات:** عند تشغيل `transpose_tiled` على مصفوفة `n = 1024` من `u32` (خطوة صف `4096B`)، تسقط صفوف البلاطة الـ 16 كلها في **المجموعة 0** داخل L1d ذي 8 طرق. أضف حشو صف (`stride = n + 16`) أو خزّن المصفوفة بترتيب منحنى **`Z-order` / `Morton`** لتفادي التصادم.
 
-> **تطبيق عملي (`level-08-performance`):** جرّب `ParticleAos`/`ParticlesSoa`، و `CachePaddedCounters` (128B)، و `cache_set_index`/`count_unique_cache_sets`/`strided_sum_u64` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
+> **تطبيق عملي (`level-08-performance`):** جرّب `ParticleAos`/`ParticlesSoa`، و`UnpaddedCounters` ضد `CachePaddedCounters` (`CachePaddedU64`)، و`cache_set_index`/`count_unique_cache_sets`/`strided_sum_u64` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و[`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench layout_and_hot_path

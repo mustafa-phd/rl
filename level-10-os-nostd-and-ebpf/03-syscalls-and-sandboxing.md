@@ -334,7 +334,7 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 
 **لماذا يغلق `cap-std::fs::Dir` سباق `TOCTOU` والروابط الرمزية؟** يُفتح المجلد الجذري مرةً واحدةً عند الإقلاع عبر `open_ambient_dir`، ثم يفرض `dir.open(rel_path)` داخل `VFS` في النواة بقاء كل مكوّن ورابط رمزي تحت ذلك الواصف.
 
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompData` و`SeccompVerdict` و`eval_seccomp_filter` مع ثوابت `X32_SYSCALL_BIT` و`SYS_STATX` و`WORKER_ALLOWED_SYSCALLS` و`LandlockRelPath` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `eval_seccomp_filter` (فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق `validate_landlock_rel_path` في [`ex-10-nostd-mmio` (`sandbox.rs`)](../exercises/ex-10-nostd-mmio/src/sandbox.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 

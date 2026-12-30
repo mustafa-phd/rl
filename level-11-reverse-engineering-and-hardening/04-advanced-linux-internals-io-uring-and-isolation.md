@@ -473,6 +473,7 @@ assert_eq!(collect_bounded_syscalls(&["READ"]), Err(SyscallListError::InvalidSys
 **كيف تغلق `collect_bounded_syscalls` استنزاف الذاكرة؟** تفحص `out.len() >= MAX_ALLOWED_SYSCALLS` وصحة الاسم قبل استدعاء `name.to_owned()` فتتوقف عند العنصر الزائد بلا تخصيص إضافي، وهو المبدأ نفسه الذي يطبّقه `BoundedSyscallSet` تدفّقيًا عبر `de::IgnoredAny`.
 
 - **حصص الذاكرة والعمليات في `cgroup.rs`:** يضبط [`examples/level-11-security/src/cgroup.rs`](../examples/level-11-security/src/cgroup.rs) (`CgroupV2` و`CgroupError` و`try_admit`) قبول العمليات بتراجع ذرّي عند تجاوز السقف.
+- **آلة حالة سياسة العزل في `isolation.rs`:** يفرض [`examples/level-11-security/src/policy/isolation.rs`](../examples/level-11-security/src/policy/isolation.rs) انتقال `IsolationPolicy<S: PolicyState>` من `Unvalidated` إلى `Validated` مع `CapabilityPolicy` و`RootfsMode` و`PolicyViolation`.
 - **التحقق من التخصيص ومخازن المكدس:** تؤكّد [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync`) مع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) بقاء التخصيصات ضمن سقف صريح.
 
 ---
