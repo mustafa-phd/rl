@@ -130,24 +130,32 @@ impl TcpConnection<SynReceived> {
         self.state.next_expected_client_seq
     }
 
-    /// يستقبل حزمة `ACK` النهائية وينتقل استهلاكيًا إلى [`Established`] بعد التحقق من أرقام التتابع والإقرار.
+    /// يستقبل حزمة `ACK` النهائية وينتقل استهلاكيًا إلى [`Established`] بعد التحقق من أرقام التتابع والإقرار،
+    /// أو يعيد مقبض [`TcpConnection<SynReceived>`] غير مستهلَك مع خطأ عدم التطابق وفق `RFC 9293` §3.10.7.3.
     pub fn on_handshake_ack(
         self,
         client_seq: u32,
         client_ack: u32,
-    ) -> Result<TcpConnection<Established>, TransportError> {
+    ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TransportError)> {
         if client_seq != self.state.next_expected_client_seq {
-            return Err(TransportError::TcpSequenceMismatch {
-                expected: self.state.next_expected_client_seq,
-                got: client_seq,
-            });
+            let expected = self.state.next_expected_client_seq;
+            return Err((
+                self,
+                TransportError::TcpSequenceMismatch {
+                    expected,
+                    got: client_seq,
+                },
+            ));
         }
         let expected_ack = self.server_isn.wrapping_add(1);
         if client_ack != expected_ack {
-            return Err(TransportError::TcpSequenceMismatch {
-                expected: expected_ack,
-                got: client_ack,
-            });
+            return Err((
+                self,
+                TransportError::TcpSequenceMismatch {
+                    expected: expected_ack,
+                    got: client_ack,
+                },
+            ));
         }
         Ok(TcpConnection {
             server_isn: self.server_isn,

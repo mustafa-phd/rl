@@ -23,23 +23,27 @@ fn transport_tcp_syn_cookie_udp_guard_and_quic_migration_work() {
     let closed: TcpConnection<Closed> = time_wait.expire_time_wait();
     assert_eq!(closed.recv_window(), 65_535);
 
-    // Sequence/ACK mismatch still fails cleanly in SynReceived
+    // Sequence/ACK mismatch returns the live SynReceived handle so spoofed ACKs cannot abort handshake
     let (bad_seq_conn, _) = TcpConnection::listen(5000, 65_535).on_syn(1000);
+    let (recovered_conn, seq_err) = bad_seq_conn.on_handshake_ack(1002, 5001).unwrap_err();
     assert_eq!(
-        bad_seq_conn.on_handshake_ack(1002, 5001),
-        Err(TransportError::TcpSequenceMismatch {
+        seq_err,
+        TransportError::TcpSequenceMismatch {
             expected: 1001,
             got: 1002,
-        })
+        }
     );
-    let (bad_ack_conn, _) = TcpConnection::listen(5000, 65_535).on_syn(1000);
+    let (recovered_conn, ack_err) = recovered_conn.on_handshake_ack(1001, 5002).unwrap_err();
     assert_eq!(
-        bad_ack_conn.on_handshake_ack(1001, 5002),
-        Err(TransportError::TcpSequenceMismatch {
+        ack_err,
+        TransportError::TcpSequenceMismatch {
             expected: 5001,
             got: 5002,
-        })
+        }
     );
+    let recovered_est: TcpConnection<Established> =
+        recovered_conn.on_handshake_ack(1001, 5001).unwrap();
+    assert_eq!(recovered_est.server_isn(), 5000);
 
     let mut cc = CongestionController::new(2, 8);
     cc.on_rtt_ack();

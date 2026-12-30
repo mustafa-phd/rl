@@ -3,8 +3,9 @@
 
 use super::{
     CloudPrimitivesError, DEFAULT_S3_MAX_MULTIPART, DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES,
-    DEFAULT_S3_MAX_OBJECTS, DEFAULT_S3_MAX_PART_BYTES, DEFAULT_S3_MAX_PARTS,
-    DEFAULT_S3_MAX_VERSIONS, InlineBucketName, sha256_hex_bytes,
+    DEFAULT_S3_MAX_OBJECT_BYTES, DEFAULT_S3_MAX_OBJECTS, DEFAULT_S3_MAX_PART_BYTES,
+    DEFAULT_S3_MAX_PARTS, DEFAULT_S3_MAX_TOTAL_BYTES, DEFAULT_S3_MAX_VERSIONS, InlineBucketName,
+    sha256_hex_bytes,
 };
 use secret_primitives::constant_time_eq;
 use std::collections::btree_map::Entry;
@@ -34,7 +35,7 @@ struct MultipartUpload {
     total_bytes: usize,
 }
 
-/// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` مع سقوف بايتات لكل جزء وللرفع المتعدد الأجزاء.
+/// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` مع سقوف بايتات لكل كائن وإجمالي الدلو والرفع المتعدد الأجزاء.
 #[derive(Debug, Clone)]
 pub struct S3BucketStore {
     bucket_name: InlineBucketName,
@@ -45,6 +46,9 @@ pub struct S3BucketStore {
     max_parts_per_upload: usize,
     max_part_bytes: usize,
     max_multipart_total_bytes: usize,
+    max_object_bytes: usize,
+    max_total_bytes: usize,
+    stored_total_bytes: usize,
     objects: BoundedTtlStore<String, S3ObjectBucketEntry>,
     multipart: BoundedTtlStore<u64, MultipartUpload>,
 }
@@ -92,6 +96,33 @@ impl S3BucketStore {
         max_part_bytes: usize,
         max_multipart_total_bytes: usize,
     ) -> Self {
+        Self::with_object_byte_limits(
+            bucket_name,
+            public_access_blocked,
+            max_objects,
+            max_versions_per_key,
+            max_multipart_uploads,
+            max_parts_per_upload,
+            max_part_bytes,
+            max_multipart_total_bytes,
+            DEFAULT_S3_MAX_OBJECT_BYTES,
+            DEFAULT_S3_MAX_TOTAL_BYTES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_object_byte_limits(
+        bucket_name: &str,
+        public_access_blocked: bool,
+        max_objects: usize,
+        max_versions_per_key: usize,
+        max_multipart_uploads: usize,
+        max_parts_per_upload: usize,
+        max_part_bytes: usize,
+        max_multipart_total_bytes: usize,
+        max_object_bytes: usize,
+        max_total_bytes: usize,
+    ) -> Self {
         Self {
             bucket_name: InlineBucketName::from_str_truncated(bucket_name),
             public_access_blocked,
@@ -101,12 +132,19 @@ impl S3BucketStore {
             max_parts_per_upload: max_parts_per_upload.max(1),
             max_part_bytes: max_part_bytes.max(1),
             max_multipart_total_bytes: max_multipart_total_bytes.max(1),
+            max_object_bytes: max_object_bytes.max(1),
+            max_total_bytes: max_total_bytes.max(1),
+            stored_total_bytes: 0,
             objects: BoundedTtlStore::new(max_objects.max(1), OverflowPolicy::RejectOnFull),
             multipart: BoundedTtlStore::new(
                 max_multipart_uploads.max(1),
                 OverflowPolicy::RejectOnFull,
             ),
         }
+    }
+
+    pub const fn stored_total_bytes(&self) -> usize {
+        self.stored_total_bytes
     }
 
     pub fn multipart_count(&self) -> usize {
@@ -217,11 +255,30 @@ impl<'a> MultipartUploadGuard<'a> {
             if upload.parts.is_empty() {
                 return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
             }
-            if store.objects.get(upload.key.as_str()).is_none()
-                && store.objects.len() >= store.objects.max_entries()
-            {
+            if upload.total_bytes > store.max_object_bytes {
+                return Err(CloudPrimitivesError::ObjectTooLarge {
+                    size: upload.total_bytes,
+                    max_bytes: store.max_object_bytes,
+                });
+            }
+            let existing = store.objects.get(upload.key.as_str());
+            if existing.is_none() && store.objects.len() >= store.objects.max_entries() {
                 return Err(CloudPrimitivesError::BucketCapacityExceeded {
                     max_entries: store.objects.max_entries(),
+                });
+            }
+            let evicted_bytes = existing
+                .filter(|entry| entry.versions.len() >= store.max_versions_per_key)
+                .and_then(|entry| entry.versions.front())
+                .map_or(0, |ver| ver.bytes.len());
+            let next_total = store
+                .stored_total_bytes
+                .saturating_sub(evicted_bytes)
+                .saturating_add(upload.total_bytes);
+            if next_total > store.max_total_bytes {
+                return Err(CloudPrimitivesError::BucketByteLimitExceeded {
+                    size: next_total,
+                    max_bytes: store.max_total_bytes,
                 });
             }
         }
@@ -272,10 +329,32 @@ impl S3BucketStore {
                 bucket: self.bucket_name,
             });
         }
-        let key_exists = self.objects.get(key.as_ref()).is_some();
+        let payload_len = bytes.len();
+        if payload_len > self.max_object_bytes {
+            return Err(CloudPrimitivesError::ObjectTooLarge {
+                size: payload_len,
+                max_bytes: self.max_object_bytes,
+            });
+        }
+        let existing = self.objects.get(key.as_ref());
+        let key_exists = existing.is_some();
         let max_entries = self.objects.max_entries();
         if !key_exists && self.objects.len() >= max_entries {
             return Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries });
+        }
+        let evicted_bytes = existing
+            .filter(|entry| entry.versions.len() >= self.max_versions_per_key)
+            .and_then(|entry| entry.versions.front())
+            .map_or(0, |ver| ver.bytes.len());
+        let next_total = self
+            .stored_total_bytes
+            .saturating_sub(evicted_bytes)
+            .saturating_add(payload_len);
+        if next_total > self.max_total_bytes {
+            return Err(CloudPrimitivesError::BucketByteLimitExceeded {
+                size: next_total,
+                max_bytes: self.max_total_bytes,
+            });
         }
         let digest_bytes = sha256_hex_bytes(&bytes);
         if let Some(expected) = expected_sha256
@@ -297,10 +376,17 @@ impl S3BucketStore {
                 .objects
                 .get_mut(key.as_ref())
                 .ok_or(CloudPrimitivesError::ContentDigestMismatch)?;
-            if entry.versions.len() >= self.max_versions_per_key {
-                let _ = entry.versions.pop_front();
+            let mut removed_bytes = 0usize;
+            if entry.versions.len() >= self.max_versions_per_key
+                && let Some(evicted) = entry.versions.pop_front()
+            {
+                removed_bytes = evicted.bytes.len();
             }
             entry.versions.push_back(version);
+            self.stored_total_bytes = self
+                .stored_total_bytes
+                .saturating_sub(removed_bytes)
+                .saturating_add(payload_len);
             self.next_version += 1;
             return entry
                 .versions
@@ -315,6 +401,7 @@ impl S3BucketStore {
         self.objects
             .insert_permanent(key.into_owned(), entry)
             .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
+        self.stored_total_bytes = self.stored_total_bytes.saturating_add(payload_len);
         self.next_version += 1;
         self.objects
             .get(lookup_key.as_ref())

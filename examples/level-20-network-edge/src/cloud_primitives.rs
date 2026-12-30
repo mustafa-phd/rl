@@ -19,6 +19,8 @@ const DEFAULT_S3_MAX_MULTIPART: usize = 128;
 const DEFAULT_S3_MAX_PARTS: usize = 1_000;
 const DEFAULT_S3_MAX_PART_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const DEFAULT_S3_MAX_OBJECT_BYTES: usize = 32 * 1024 * 1024;
+const DEFAULT_S3_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
 /// اسم دلو `S3` مخزَّن على المكدس (حتى 64 بايت) بصفر تخصيص على الكومة للاستخدام في مسارات الخطأ.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,10 @@ pub enum CloudPrimitivesError {
     PublicAccessBlocked { bucket: InlineBucketName },
     #[error("S3 bucket capacity ({max_entries}) exceeded")]
     BucketCapacityExceeded { max_entries: usize },
+    #[error("S3 object size ({size} B) exceeds per-object limit ({max_bytes} B)")]
+    ObjectTooLarge { size: usize, max_bytes: usize },
+    #[error("S3 bucket total size ({size} B) exceeds byte limit ({max_bytes} B)")]
+    BucketByteLimitExceeded { size: usize, max_bytes: usize },
     #[error("S3 multipart upload {upload_id} missing or has invalid part order")]
     InvalidMultipartUpload { upload_id: u64 },
     #[error("S3 multipart part size ({size} B) exceeds limit ({max_bytes} B)")]
