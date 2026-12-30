@@ -432,10 +432,22 @@ fn session_cookie_policy_enforces_host_prefix_and_security_flags() {
             "cookie name {bad_name:?} must be rejected"
         );
     }
-    assert_eq!(
-        SessionCookiePolicy::try_new("__Host-sid", CookieSameSite::Lax, false, 600),
-        Err(SessionStoreError::InvalidCookiePolicy)
-    );
+    for prefix_name in [
+        "__Host-sid",
+        "__host-sid",
+        "__HOST-sid",
+        "__Secure-sid",
+        "__secure-sid",
+    ] {
+        assert_eq!(
+            SessionCookiePolicy::try_new(prefix_name, CookieSameSite::Lax, false, 600),
+            Err(SessionStoreError::InvalidCookiePolicy),
+            "cookie prefix {prefix_name:?} must require Secure=true"
+        );
+        let accepted =
+            SessionCookiePolicy::try_new(prefix_name, CookieSameSite::Lax, true, 600).unwrap();
+        assert_eq!(accepted.name(), prefix_name);
+    }
     assert_eq!(
         SessionCookiePolicy::try_new("sid", CookieSameSite::Strict, true, 0),
         Err(SessionStoreError::InvalidCookiePolicy)

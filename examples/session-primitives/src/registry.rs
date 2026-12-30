@@ -403,15 +403,16 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
     /// ببحث واحد `O(1)` وبصفر تخصيصات كومة وصفر عمليات `HMAC-SHA256`.
     #[inline]
     pub fn verify_status_blinded(&self, key: &BlindedKey<D>, now_unix: u64) -> SessionStatus<&C> {
-        let effective_now = self.store.observe_time(now_unix);
-        match self.store.get(key) {
-            Some(entry) if effective_now < entry.expires_at_unix => entry
+        let Some(entry) = self.store.get(key) else {
+            return SessionStatus::Unknown;
+        };
+        if self.store.observe_time(now_unix) < entry.expires_at_unix {
+            return entry
                 .claims
                 .as_ref()
-                .map_or(SessionStatus::Unknown, SessionStatus::Live),
-            Some(_) => SessionStatus::Expired,
-            None => SessionStatus::Unknown,
+                .map_or(SessionStatus::Unknown, SessionStatus::Live);
         }
+        SessionStatus::Expired
     }
 
     /// يُلغي جلسة بمفتاحها المُعمّى مسبقًا ويعيد `true` إذا كانت موجودة دون إجراء `HMAC-SHA256`.

@@ -290,14 +290,15 @@ impl SessionCookiePolicy {
     /// ينشئ سياسة ملف تعريف ارتباط جلسة بعد التحقق من:
     /// - اسم غير فارغ يحتوي فقط على أحرف/أرقام ASCII أو `-` أو `_`.
     /// - `ttl_secs > 0`.
-    /// - إذا بدأ الاسم بـ `"__Host-"` فيجب أن يكون `secure == true`.
+    /// - إذا بدأ الاسم بـ `"__Host-"` أو `"__Secure-"` (بصرف النظر عن حالة أحرف ASCII وفق
+    ///   RFC 6265bis §4.1.3.1 و§4.1.3.2) فيجب أن يكون `secure == true`.
     pub fn try_new(
         _name: &str,
         _same_site: CookieSameSite,
         _secure: bool,
         _ttl_secs: u64,
     ) -> Result<Self, SessionStoreError> {
-        todo!("تحقق من قواعد اسم الكوكي وبادئة __Host- وttl_secs")
+        todo!("تحقق من قواعد اسم الكوكي وبادئتَي __Host- و__Secure- وttl_secs")
     }
 
     /// يعيد اسم ملف تعريف الارتباط.
