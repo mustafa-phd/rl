@@ -73,27 +73,44 @@ fn failing_clock_propagates_fail_closed_clock_errors() {
 }
 
 #[test]
-fn monotonic_watermark_enforces_non_decreasing_time_and_saturating_deadlines() {
+fn monotonic_watermark_enforces_non_decreasing_time_and_checked_deadlines() {
     let mut wm = MonotonicWatermark::new();
     assert_eq!(wm.current(), None);
-    assert_eq!(wm.expires_at_unix(0), 1);
+    assert_eq!(
+        wm.try_expires_at_unix(0),
+        Ok(FutureDeadline::after(0, 1).unwrap())
+    );
 
     assert_eq!(wm.observe(1_000), 1_000);
     assert_eq!(wm.current(), Some(1_000));
     assert_eq!(wm.observe(900), 1_000);
     assert_eq!(wm.observe(1_050), 1_050);
 
-    // Rolled-back timestamp derives both watermark and expires_at_unix from 1_050.
-    assert_eq!(wm.observe_with_ttl(800, 30), (1_050, 1_080));
-    assert_eq!(wm.observe_with_ttl(800, 0), (1_050, 1_051));
-    assert_eq!(wm.expires_at_unix(15), 1_065);
-
-    let mut saturated = MonotonicWatermark::with_initial(u64::MAX - 2);
-    assert_eq!(saturated.observe_with_ttl(10, 10), (u64::MAX - 2, u64::MAX));
+    // Rolled-back timestamp derives both watermark and FutureDeadline from 1_050.
     assert_eq!(
-        saturated.observe_with_ttl(u64::MAX, 5),
-        (u64::MAX, u64::MAX)
+        wm.try_observe_with_ttl(800, 30),
+        Ok((1_050, FutureDeadline::after(1_050, 30).unwrap()))
     );
+    assert_eq!(
+        wm.try_observe_with_ttl(800, 0),
+        Ok((1_050, FutureDeadline::after(1_050, 1).unwrap()))
+    );
+    assert_eq!(
+        wm.try_expires_at_unix(15),
+        Ok(FutureDeadline::after(1_050, 15).unwrap())
+    );
+
+    let mut near_max = MonotonicWatermark::with_initial(u64::MAX - 2);
+    assert_eq!(
+        near_max.try_observe_with_ttl(10, 10),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(near_max.current(), Some(u64::MAX - 2));
+    assert_eq!(
+        near_max.try_observe_with_ttl(u64::MAX, 5),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(near_max.current(), Some(u64::MAX - 2));
 }
 
 #[test]

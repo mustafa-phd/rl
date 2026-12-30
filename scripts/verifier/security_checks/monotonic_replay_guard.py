@@ -204,6 +204,16 @@ def _verify_atomic_self_verification_watermark_guard(
                 f"`ApiKeyStore::{fn_name}` must advance "
                 "`self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
             )
+        if fn_name == "rotate_with_grace":
+            eff_pos = fn_body.find("clock_watermark.effective_now(")
+            chk_pos = fn_body.find("checked_add(")
+            obs_pos = fn_body.find("clock_watermark.observe(")
+            if eff_pos == -1 or chk_pos == -1 or obs_pos == -1 or not (eff_pos < chk_pos < obs_pos):
+                errors.append(
+                    f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
+                    "`ApiKeyStore::rotate_with_grace` must validate `checked_add` against "
+                    "`clock_watermark.effective_now(...)` before calling `clock_watermark.observe(...)`"
+                )
 
 
 def _extract_struct_body(text: str, struct_name: str) -> str | None:
@@ -540,5 +550,50 @@ def verify_monotonic_replay_watermark_guard(
             )
 
     _verify_atomic_self_verification_watermark_guard(repo_root, errors)
+    _verify_checked_clock_deadlines_guard(repo_root, errors)
     verify_revocation_tombstone_and_denylist_clock_guard(repo_root, errors)
     verify_level05_session_watermark_and_cookie_prefix_guard(repo_root, errors)
+
+
+_FORBIDDEN_SATURATING_CLOCK_FN_RE = re.compile(r"\bfn\s+(?:observe_with_ttl|expires_at_unix)\b")
+_FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE = re.compile(r"\.\s*observe_with_ttl\s*\(")
+_SATURATING_DEADLINE_RE = re.compile(
+    r"(?:\b(?:expires_at\w*|visible_at|grace_exp|deadline\w*)\s*=\s*[^;\n]*\.saturating_add\s*\("
+    r"|(?:\b(?:now|now_secs|now_unix|effective_now|watermark|candidate)\b|observe\s*\([^)]*\))\s*\.\s*saturating_add\s*\("
+    r"|\.saturating_add\s*\(\s*(?:self\.)?(?:ttl|idle_ttl|lease|grace|visibility_timeout)\w*)"
+)
+
+
+def _verify_checked_clock_deadlines_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Forbid saturating `observe_with_ttl` / `expires_at_unix` helpers and saturating deadline
+    arithmetic in `ttl-store/src/clock.rs` and monotonic clock consumers."""
+    clock_path = repo_root / _TTL_STORE_CLOCK_REL
+    if snapshot_is_file(clock_path):
+        clock_code = _sanitize_production_rust(snapshot_read_text(clock_path))
+        if _FORBIDDEN_SATURATING_CLOCK_FN_RE.search(clock_code):
+            errors.append(
+                f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: "
+                "saturating `MonotonicWatermark::observe_with_ttl` / `expires_at_unix` helpers "
+                "are forbidden; use checked `try_observe_with_ttl` / `try_expires_at_unix`"
+            )
+
+    for rel_path, _ in _REQUIRED_MONOTONIC_CONSUMERS:
+        target = repo_root / rel_path
+        if not snapshot_is_file(target):
+            continue
+        prod_code = _sanitize_production_rust(snapshot_read_text(target))
+        if _FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE.search(prod_code):
+            errors.append(
+                f"{rel_path}:1: clock-overflow-guard lint: "
+                "saturating `.observe_with_ttl(...)` is forbidden in production code; "
+                "use checked `FutureDeadline::after` or `.try_observe_with_ttl(...)`"
+            )
+        if _SATURATING_DEADLINE_RE.search(prod_code):
+            errors.append(
+                f"{rel_path}:1: clock-overflow-guard lint: "
+                "saturating deadline arithmetic (`saturating_add`) is forbidden in monotonic "
+                "clock consumers; validate `FutureDeadline::after` or `checked_add` before observing"
+            )

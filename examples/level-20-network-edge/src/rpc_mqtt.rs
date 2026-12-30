@@ -2,7 +2,7 @@
 //! وبروتوكول النشر والاشتراك الخفيف (`MQTT`).
 
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
 
@@ -31,6 +31,8 @@ pub enum RpcMqttError {
     InvalidQosTransition { packet_id: u16 },
     #[error("MQTT QoS inflight capacity ({max_inflight}) exceeded")]
     InflightLimitExceeded { max_inflight: usize },
+    #[error("clock timestamp or deadline overflowed u64::MAX")]
+    ClockOverflow,
 }
 
 /// نوع السلك (`Wire Type`) في تنسيق `Protobuf` الثنائي.
@@ -331,17 +333,23 @@ impl MqttQosTracker {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        let (watermark, expires_at_unix) = self.clock.observe_with_ttl(now_secs, ttl_secs);
+        let effective_now = self.clock.effective_now(now_secs);
+        let deadline =
+            FutureDeadline::after(effective_now, ttl_secs).ok_or(RpcMqttError::ClockOverflow)?;
         let stage = match qos {
-            MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
+            MqttQos::AtMostOnce0 => {
+                let _ = self.clock.observe(now_secs);
+                return Ok(MqttQosStage::Delivered);
+            }
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
-        if packet_id == 0 || self.inflight.get_live(&packet_id, watermark).is_some() {
+        if packet_id == 0 || self.inflight.get_live(&packet_id, effective_now).is_some() {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        let watermark = self.clock.observe(now_secs);
         self.inflight
-            .insert(packet_id, stage, expires_at_unix, watermark)
+            .insert(packet_id, stage, deadline.as_unix(), watermark)
             .map(|_| stage)
             .map_err(|_| RpcMqttError::InflightLimitExceeded {
                 max_inflight: self.inflight.max_entries(),

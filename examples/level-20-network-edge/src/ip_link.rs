@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy};
 
 const DEFAULT_NEIGHBOR_CACHE_CAPACITY: usize = 4_096;
 
@@ -34,6 +34,8 @@ pub enum IpLinkError {
     PortExhausted,
     #[error("source address {ip} is not permitted for CGNAT translation")]
     DisallowedCgnatSource { ip: Ipv4Addr },
+    #[error("clock timestamp or deadline overflowed u64::MAX")]
+    ClockOverflow,
 }
 
 /// بادئة `IPv4 CIDR` مقنَّعة قياسيًا (تُصفَّر بتّات المضيف عند الإنشاء).
@@ -284,6 +286,9 @@ impl NeighborCache {
                 Ok(())
             };
         }
+        let effective_now = self.clock.effective_now(now_secs);
+        let deadline =
+            FutureDeadline::after(effective_now, ttl_secs).ok_or(IpLinkError::ClockOverflow)?;
         let now = self.clock.observe(now_secs);
         let max_entries = self.entries.max_entries();
         let entry = NeighborEntry {
@@ -291,7 +296,7 @@ impl NeighborCache {
             state: NeighborState::Reachable,
         };
         self.entries
-            .insert(ip, entry, now.saturating_add(ttl_secs), now)
+            .insert(ip, entry, deadline.as_unix(), now)
             .map(|_| ())
             .map_err(|_| IpLinkError::TableCapacityExceeded { max_entries })
     }
@@ -530,9 +535,12 @@ impl DhcpLeaseTable {
         now_secs: u64,
         lease_secs: u64,
     ) -> Result<DhcpLease, IpLinkError> {
+        let effective_now = self.clock.effective_now(now_secs);
+        let deadline =
+            FutureDeadline::after(effective_now, lease_secs).ok_or(IpLinkError::ClockOverflow)?;
         let now = self.clock.observe(now_secs);
         self.evict_expired(now);
-        let expires_at = now.saturating_add(lease_secs);
+        let expires_at = deadline.as_unix();
         if let Some(existing) = self.leases_by_client.get_mut(client_id) {
             if !mode.matches_ip(existing.lease.ip) {
                 return Err(IpLinkError::DhcpAddressFamilyMismatch {

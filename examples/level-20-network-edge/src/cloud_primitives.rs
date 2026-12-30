@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy};
 
 const DEFAULT_DLQ_CAPACITY: usize = 256;
 const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
@@ -95,6 +95,8 @@ pub enum CloudPrimitivesError {
     PresignedExpired { expires_at: u64, now: u64 },
     #[error("S3 presigned SigV4 signature verification failed")]
     InvalidPresignedSignature,
+    #[error("clock timestamp or deadline overflowed u64::MAX")]
+    ClockOverflow,
 }
 
 /// رسالة داخل الطابور الدائم دون كشف رمز الإيجار الداخلي للعملاء.
@@ -261,8 +263,12 @@ impl EdgeQueue {
     }
 
     /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])،
-    /// أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
-    pub fn lease_next(&mut self, now: u64) -> Option<QueueLease> {
+    /// أو يرفض بفشل مغلق ([`CloudPrimitivesError::ClockOverflow`]) إذا فاضت مهلة الظهور فوق `u64::MAX`
+    /// دون تسميم الساعة أو سحب أي رسالة من الطابور.
+    pub fn try_lease_next(&mut self, now: u64) -> Result<Option<QueueLease>, CloudPrimitivesError> {
+        let effective_now = self.clock.effective_now(now);
+        let deadline = FutureDeadline::after(effective_now, self.visibility_timeout)
+            .ok_or(CloudPrimitivesError::ClockOverflow)?;
         let now = self.clock.observe(now);
         let mut lease = None;
         while let Some(&Reverse((vis, id))) = self.ready_heap.peek() {
@@ -286,7 +292,7 @@ impl EdgeQueue {
             self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
             entry.message.attempts += 1;
             entry.lease_token = self.next_lease_token;
-            entry.message.visible_at = now.saturating_add(self.visibility_timeout);
+            entry.message.visible_at = deadline.as_unix();
             self.ready_heap
                 .push(Reverse((entry.message.visible_at, id)));
             lease = Some(QueueLease {
@@ -302,7 +308,13 @@ impl EdgeQueue {
                     .is_some_and(|entry| entry.message.visible_at == vis)
             });
         }
-        lease
+        Ok(lease)
+    }
+
+    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])،
+    /// أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
+    pub fn lease_next(&mut self, now: u64) -> Option<QueueLease> {
+        self.try_lease_next(now).ok().flatten()
     }
 
     /// يُقرّ معالجة رسالة باستهلاك مقبض الإيجار بالملكية فقط إذا كان نشطًا ولم تنتهِ مهلة الظهور.
