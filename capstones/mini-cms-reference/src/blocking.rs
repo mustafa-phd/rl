@@ -35,6 +35,11 @@ impl BoundedBlockingExecutor {
         self.semaphore.available_permits()
     }
 
+    /// Closes the underlying semaphore so pending and future blocking tasks fail immediately.
+    pub fn close(&self) {
+        self.semaphore.close();
+    }
+
     /// Runs `f` on Tokio's blocking thread pool while holding an owned semaphore permit for the
     /// full lifetime of the blocking closure, even if the outer future is cancelled.
     pub async fn run_blocking<F, R>(&self, label: &'static str, f: F) -> Result<R, CmsError>

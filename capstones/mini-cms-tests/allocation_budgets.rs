@@ -15,12 +15,12 @@ use std::hint::black_box;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::http::header::IF_MATCH;
-use axum::http::{HeaderMap, HeaderValue};
-use mini_cms::CmsAppState;
-use mini_cms::auth::{Action, Role, can_perform};
-use mini_cms::db::{CmsStore, ContentKind};
+use axum::body::{Body, Bytes};
+use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, IF_MATCH};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use http_body_util::BodyExt;
+use mini_cms::auth::{Action, Role, can_perform, hash_password};
+use mini_cms::db::{CmsStore, ContentKind, Slug};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::media::{MediaFormat, MediaValidationError, strip_webp_metadata, validate_filename};
@@ -29,7 +29,13 @@ use mini_cms::security::{
     CachedIdempotentResponse, IdempotencyDecision, IdempotencyError, RateLimiter,
     new_cms_idempotency_store, reserve_cms_idempotency,
 };
+use mini_cms::templates::{
+    SanitizedHtmlCache, build_csp_header, generate_csp_nonce, render_markdown_safe,
+};
+use mini_cms::{CmsAppState, build_router};
+use rl_alloc_counter::AllocDelta;
 use tempfile::tempdir;
+use tower::ServiceExt;
 
 rl_alloc_counter::allocation_budget_suite! {
     runner hot_path_allocation_budgets {
@@ -39,6 +45,8 @@ rl_alloc_counter::allocation_budget_suite! {
         assert_if_match_parse_zero_allocs,
         assert_idempotency_replay_zero_allocs,
         assert_cms_app_state_clone_zero_allocs,
+        assert_stack_csp_and_sanitizer_budgets,
+        assert_public_probes_and_cached_post_html_budgets,
     }
 }
 
@@ -284,4 +292,264 @@ fn assert_cms_app_state_clone_zero_allocs() {
         let cloned = black_box(&state).clone();
         drop(black_box(cloned));
     });
+}
+
+fn assert_stack_csp_and_sanitizer_budgets() {
+    // 1. Stack-buffer CSP nonce and header formatting must perform zero heap allocations.
+    ALLOC.assert_zero_allocs("stack CSP nonce + header formatting", || {
+        let nonce1 = generate_csp_nonce().unwrap();
+        let nonce2 = generate_csp_nonce().unwrap();
+        assert_ne!(black_box(nonce1), black_box(nonce2));
+        assert_eq!(nonce1.len(), 22);
+
+        let csp = build_csp_header(&nonce1);
+        assert!(black_box(csp.as_str()).contains("script-src 'nonce-"));
+        assert!(!black_box(csp.as_str()).contains("unsafe-inline"));
+    });
+
+    // Constructing HeaderValue from stack CSP bytes must perform at most 1 heap allocation
+    // (for HeaderValue's internal Bytes storage) and zero intermediate String allocations.
+    let nonce = generate_csp_nonce().unwrap();
+    ALLOC.assert_max_allocs(
+        "CSP HeaderValue::from_bytes without intermediate String",
+        AllocDelta::new(1, 0),
+        || {
+            let csp = build_csp_header(&nonce);
+            let hv = HeaderValue::from_bytes(csp.as_bytes()).unwrap();
+            assert_eq!(black_box(hv.as_bytes()), csp.as_bytes());
+        },
+    );
+
+    // 2. Warm LazyLock ammonia::Builder reuse in render_markdown_safe.
+    let sample_md = "# Hello\n\nSafe **Markdown** with [link](https://example.com) and <script>alert(1)</script>.";
+    let warmed = render_markdown_safe(sample_md);
+    assert!(warmed.contains("<h1>Hello</h1>"));
+    assert!(warmed.contains("noopener noreferrer"));
+    assert!(!warmed.contains("<script"));
+
+    let (rendered, md_delta) = ALLOC.measure_allocs(|| render_markdown_safe(sample_md));
+    assert_eq!(rendered, warmed);
+    // Rebuilding ammonia::Builder::default() per call adds 50+ HashSet/HashMap allocations;
+    // a warm LazyLock sanitizer stays well under 60 allocs / 24 reallocs for this snippet.
+    assert!(
+        md_delta.allocs <= 60 && md_delta.reallocs <= 24,
+        "render_markdown_safe with warm LazyLock sanitizer exceeded budget: {md_delta:?}"
+    );
+
+    // 3. Warm SanitizedHtmlCache hit performs zero heap allocations.
+    let cache = SanitizedHtmlCache::default();
+    let cached_v1 = cache.get_or_render("cnt_budget", 1, sample_md);
+    ALLOC.assert_zero_allocs("SanitizedHtmlCache::get_or_render warm hit", || {
+        let hit = cache.get_or_render("cnt_budget", 1, sample_md);
+        assert_eq!(black_box(hit.as_str()), cached_v1.as_str());
+    });
+}
+
+fn assert_public_probes_and_cached_post_html_budgets() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let dir = tempdir().unwrap();
+    let store = rt.block_on(async { Arc::new(CmsStore::open_in_memory().await.unwrap()) });
+    let state = CmsAppState::try_new(Arc::clone(&store), dir.path(), HookRegistry::new()).unwrap();
+    let app = build_router(state);
+
+    // Warm /healthz and /readyz outside the measured window.
+    let (healthz_status, healthz_ct, healthz_body) = rt.block_on(async {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let ct = resp.headers().get(CONTENT_TYPE).cloned();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, ct, body)
+    });
+    assert_eq!(healthz_status, StatusCode::OK);
+    assert_eq!(
+        healthz_ct.as_ref().and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    assert_eq!(healthz_body.as_ref(), br#"{"status":"ok"}"#);
+
+    let (readyz_status, readyz_ct, readyz_body) = rt.block_on(async {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let ct = resp.headers().get(CONTENT_TYPE).cloned();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, ct, body)
+    });
+    assert_eq!(readyz_status, StatusCode::OK);
+    assert_eq!(
+        readyz_ct.as_ref().and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    assert_eq!(readyz_body.as_ref(), br#"{"status":"ready"}"#);
+
+    // Measure /healthz static Bytes response (no serde_json::json! map allocations).
+    let healthz_req = Request::builder()
+        .uri("/healthz")
+        .body(Body::empty())
+        .unwrap();
+    let (healthz_resp, healthz_delta) = ALLOC
+        .measure_allocs(|| rt.block_on(async { app.clone().oneshot(healthz_req).await.unwrap() }));
+    assert_eq!(healthz_resp.status(), StatusCode::OK);
+    assert!(
+        healthz_delta.allocs <= 26 && healthz_delta.reallocs == 0,
+        "GET /healthz exceeded static probe allocation budget: {healthz_delta:?}"
+    );
+
+    // Measure /readyz static Bytes response (DB ping + static Bytes payload).
+    let readyz_req = Request::builder()
+        .uri("/readyz")
+        .body(Body::empty())
+        .unwrap();
+    let (readyz_resp, readyz_delta) = ALLOC
+        .measure_allocs(|| rt.block_on(async { app.clone().oneshot(readyz_req).await.unwrap() }));
+    assert_eq!(readyz_resp.status(), StatusCode::OK);
+    assert!(
+        readyz_delta.allocs <= 45 && readyz_delta.reallocs <= 8,
+        "GET /readyz exceeded static probe allocation budget: {readyz_delta:?}"
+    );
+
+    // Seed a published post with non-trivial Markdown to verify sanitized HTML caching on GET /posts/:slug.
+    let (content_id, author_id) = rt.block_on(async {
+        let hash = hash_password("AllocationBudget-Pass-2026!").unwrap();
+        let author = store
+            .insert_user("budget-author", &hash, Role::Admin.as_str())
+            .await
+            .unwrap();
+        let (created, _) = store
+            .create_draft(
+                ContentKind::Post,
+                Slug::try_new("cached-public-post").unwrap(),
+                author.id(),
+                "Cached Public Post",
+                "# Heading\n\nParagraph with **bold**, `code`, [link](https://example.com), and <script>alert(1)</script>.\n\n| A | B |\n| - | - |\n| 1 | 2 |\n",
+            )
+            .await
+            .unwrap();
+        let _ = store
+            .publish_content(created.id(), None, created.version())
+            .await
+            .unwrap();
+        (created.id().to_owned(), author.id().to_owned())
+    });
+
+    // Warm the public rate-limiter bucket for the default client IP before measuring cold vs warm.
+    rt.block_on(async {
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/posts/nonexistent-warmup")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    });
+
+    // Cold GET /posts/cached-public-post (cache miss: runs pulldown-cmark + ammonia and populates cache).
+    let cold_req = Request::builder()
+        .uri("/posts/cached-public-post")
+        .body(Body::empty())
+        .unwrap();
+    let (cold_resp, cold_delta) = ALLOC
+        .measure_allocs(|| rt.block_on(async { app.clone().oneshot(cold_req).await.unwrap() }));
+    assert_eq!(cold_resp.status(), StatusCode::OK);
+    let cold_csp = cold_resp
+        .headers()
+        .get(CONTENT_SECURITY_POLICY)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // Warm GET /posts/cached-public-post (cache hit: skips pulldown-cmark + ammonia, fresh CSP nonce).
+    let warm_req = Request::builder()
+        .uri("/posts/cached-public-post")
+        .body(Body::empty())
+        .unwrap();
+    let (warm_resp, warm_delta) = ALLOC
+        .measure_allocs(|| rt.block_on(async { app.clone().oneshot(warm_req).await.unwrap() }));
+    assert_eq!(warm_resp.status(), StatusCode::OK);
+    let warm_csp = warm_resp
+        .headers()
+        .get(CONTENT_SECURITY_POLICY)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        cold_csp, warm_csp,
+        "cached GET /posts/:slug must still emit a fresh per-request CSP nonce"
+    );
+    assert!(
+        warm_delta.allocs < cold_delta.allocs,
+        "cached GET /posts/:slug must allocate fewer heap blocks than a cold miss: warm={warm_delta:?}, cold={cold_delta:?}"
+    );
+    assert!(
+        warm_delta.allocs <= 70 && warm_delta.reallocs <= 10,
+        "cached GET /posts/:slug exceeded allocation budget: warm={warm_delta:?}, cold={cold_delta:?}"
+    );
+
+    // Publishing a new revision must invalidate the cached v1 HTML automatically.
+    let v2_html = rt.block_on(async {
+        let current = store.get_content_by_id(&content_id).await.unwrap().unwrap();
+        let (updated, _) = store
+            .append_revision(
+                &content_id,
+                &author_id,
+                "Cached Public Post v2",
+                "Updated **v2** content.",
+                current.version(),
+                None,
+            )
+            .await
+            .unwrap();
+        let _ = store
+            .publish_content(&content_id, None, updated.version())
+            .await
+            .unwrap();
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/posts/cached-public-post")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap()
+    });
+    assert!(v2_html.contains("Updated <strong>v2</strong> content."));
+    assert!(!v2_html.contains("<h1>Heading</h1>"));
 }
