@@ -4,8 +4,8 @@ use super::*;
 fn fuzz_parse_tlv_decodes_empty_and_multi_record_streams() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("fuzzing.rs"))
         .expect("fuzzing.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/fuzzing.rs", &["TlvError"])
-        .expect("حارس #[non_exhaustive] على TlvError");
+    ast.assert_non_exhaustive("src/fuzzing.rs", &["TlvError", "DenylistError"])
+        .expect("حارس #[non_exhaustive] على TlvError و DenylistError");
 
     assert_eq!(fuzz_parse_tlv(b""), Ok(Vec::new()));
 
@@ -83,4 +83,53 @@ fn fuzz_parse_tlv_enforces_max_records_bound() {
 
     ok_64.extend_from_slice(&[0xFF, 0x00]);
     assert_eq!(fuzz_parse_tlv(&ok_64), Err(TlvError::TooManyRecords));
+}
+
+#[test]
+fn unstructured_cursor_decodes_bounded_zero_copy_fields_without_panic() {
+    let raw = [0x01, 0x02, 0x03, 0x05, b'a', b'b', b'c', b'd', b'e', 0xFF];
+    let mut cur = UnstructuredCursor::new(&raw);
+    assert_eq!(cur.remaining_len(), raw.len());
+    assert_eq!(cur.take_u8(), Some(0x01));
+    assert_eq!(cur.take_u16_be(), Some(0x0203));
+    // requested len = 5, capped by max_len = 3 => returns 3 zero-copy bytes
+    let slice = cur.take_bounded_bytes(3).expect("bounded slice");
+    assert_eq!(slice, b"abc");
+    assert_eq!(slice.as_ptr(), raw[4..7].as_ptr());
+
+    let mut short = UnstructuredCursor::new(&[0x01]);
+    assert_eq!(short.take_u16_be(), None);
+    let mut empty = UnstructuredCursor::new(&[]);
+    assert_eq!(empty.take_u8(), None);
+    assert_eq!(empty.take_bounded_bytes(16), None);
+}
+
+#[test]
+fn parse_crate_denylist_parses_zero_copy_and_enforces_cap_and_charset() {
+    let doc = "# banned crates\n\n  bincode \nlegacy-ffi\n# comment\nmy-crate_2\n";
+    let list = parse_crate_denylist(doc).expect("valid denylist");
+    assert_eq!(list, vec!["bincode", "legacy-ffi", "my-crate_2"]);
+
+    for bad in [
+        "-leading-dash",
+        "_leading_under",
+        "UPPERCASE",
+        "bad/path",
+        "has space",
+    ] {
+        assert_eq!(
+            parse_crate_denylist(bad),
+            Err(DenylistError::InvalidEntry),
+            "must reject invalid crate name {bad:?}"
+        );
+    }
+
+    let too_many = (0..=MAX_DENYLIST_ENTRIES)
+        .map(|i| format!("crate-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        parse_crate_denylist(&too_many),
+        Err(DenylistError::TooManyEntries)
+    );
 }

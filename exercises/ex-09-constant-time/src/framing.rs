@@ -42,7 +42,7 @@ pub struct BoundedFrame<'a> {
 
 impl<'a> BoundedFrame<'a> {
     /// ينشئ إطارًا محدودًا بعد التحقّق من الإصدار والأعلام المسموح بها وسقف الطول وتطابق طول الحمولة مع الترويسة.
-    pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
+    pub fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
         if header.version != PROTOCOL_VERSION {
             return Err(FrameError::UnsupportedVersion(header.version));
         }
@@ -52,7 +52,7 @@ impl<'a> BoundedFrame<'a> {
         if header.len > MAX_PAYLOAD {
             return Err(FrameError::PayloadTooLarge(header.len));
         }
-        if payload.len() != header.len as usize {
+        if payload.len() != usize::from(header.len) {
             return Err(FrameError::Truncated);
         }
         Ok(Self { header, payload })
@@ -81,6 +81,8 @@ pub enum FrameError {
     InvalidFlags(u8),
     /// طول الحمولة المعلَن يتجاوز [`MAX_PAYLOAD`].
     PayloadTooLarge(u16),
+    /// تجاوز عدد الإطارات الفارغة المتتالية (`len == 0`) السقف المسموح به (فيضان إطارات فارغة).
+    EmptyFrameFlood,
 }
 
 /// حلّل إطارًا ثنائيًا واحدًا بترتيب الشبكة (`Big-Endian`) دون نسخ ودون `panic!`.
@@ -105,6 +107,58 @@ pub fn parse_bounded_frame<'a>(
     input: &'a [u8],
 ) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> {
     todo!("أكمل parse_bounded_frame وفق المواصفة وترتيب الأولوية في تعليق التوثيق")
+}
+
+/// السقف الافتراضي لعدد الإطارات الفارغة المتتالية قبل رفض التيار بـ [`FrameError::EmptyFrameFlood`].
+pub const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 4;
+
+/// القيمة القصوى لعدد متغيّر الطول وفق `RFC 9000 §16` (`2^62 - 1`).
+pub const MAX_QUIC_VARINT: u64 = (1u64 << 62) - 1;
+
+/// أخطاء فكّ ترميز العدد متغيّر الطول وفق `RFC 9000 §16` (`QUIC Varint`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuicVarintError {
+    /// المدخل فارغ أو لا يحتوي بايتات كافية للعرض المعلَن في البتّين الأعليين.
+    Truncated,
+    /// الترميز غير قانوني (استخدم عرض بايتات أكبر من الحد الأدنى المطلوب لتمثيل القيمة).
+    NonCanonical,
+}
+
+/// فكّ ترميز عدد متغيّر الطول وفق `RFC 9000 §16` (1 أو 2 أو 4 أو 8 بايتات بترتيب `Big-Endian`)
+/// دون نسخ ودون `panic!`.
+///
+/// - يحدّد البتّان الأعليان (`first >> 6`) عدد البايتات: `0 => 1`، `1 => 2`، `2 => 4`، `3 => 8`.
+/// - يُقنَّع البتّان الأعليان في البايت الأول (`first & 0x3F`) وتُجمَّع بقية البايتات بترتيب `Big-Endian`.
+/// - تُعيد هذه الدالة القيمة وبقية الشريحة وتقبل الترميز غير الأدنى وفق `RFC 9000 §16`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn decode_quic_varint_raw(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
+    todo!("نفّذ فكّ ترميز QUIC varint وفق RFC 9000 §16 دون panic!")
+}
+
+/// فكّ ترميز عدد `QUIC Varint` مع فرض **القانونية الصارمة (`Canonical Encoding`)**:
+///
+/// - العرض `1` بايت: أي قيمة `0..=63`.
+/// - العرض `2` بايت: يجب أن تكون القيمة `>= 64` وإلا `Err(QuicVarintError::NonCanonical)`.
+/// - العرض `4` بايت: يجب أن تكون القيمة `>= 16_384` وإلا `Err(QuicVarintError::NonCanonical)`.
+/// - العرض `8` بايت: يجب أن تكون القيمة `>= 1_073_741_824` وإلا `Err(QuicVarintError::NonCanonical)`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn decode_quic_varint_canonical(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
+    todo!("نفّذ فكّ ترميز QUIC varint مع رفض الترميز غير الأدنى بـ NonCanonical")
+}
+
+/// حلّل تيارًا متتابعًا من الإطارات الثنائية عبر [`parse_bounded_frame`] مع صدّ فيضان الإطارات الفارغة.
+///
+/// - كل إطار بحمولة فارغة (`frame.payload().is_empty()`) يزيد عدّاد الإطارات الفارغة المتتالية؛
+///   وإذا تجاوز العدّاد `max_consecutive_empty` أعد `Err(FrameError::EmptyFrameFlood)` فورًا.
+/// - أي إطار بحمولة غير فارغة يعيد ضبط عدّاد الإطارات الفارغة المتتالية إلى الصفر.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+#[allow(clippy::needless_lifetimes)]
+pub fn parse_frame_stream<'a>(
+    input: &'a [u8],
+    max_consecutive_empty: usize,
+) -> Result<Vec<BoundedFrame<'a>>, FrameError> {
+    todo!("نفّذ تحليل تيار الإطارات مع كشف EmptyFrameFlood دون panic!")
 }
 
 #[cfg(test)]

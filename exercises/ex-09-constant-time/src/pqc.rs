@@ -110,6 +110,67 @@ pub fn hybrid_x25519_mlkem768_fits_mtu(overhead_bytes: usize, mtu_bytes: usize) 
     todo!("تحقّق من اتساع حصة X25519MLKEM768 مع overhead_bytes داخل mtu_bytes دون فيضان")
 }
 
+/// أخطاء سياسة قبول المصافحة الهجينة (`HybridPolicy`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HybridPolicyError {
+    /// رُفضت محاولة تخفيض المصافحة إلى خوارزمية كلاسيكية فقط أثناء تفعيل `require_pqc`.
+    PqcDowngradeRejected,
+    /// لم يكتمل الطرف الكلاسيكي (`x25519_ok == false`) في المصافحة الهجينة.
+    IncompleteHybridHandshake,
+}
+
+/// سياسة التحقق من اكتمال المصافحة الهجينة ورفض التخفيض (`Downgrade Resistance`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HybridPolicy {
+    suite_id: u16,
+    x25519_ok: bool,
+    mlkem_ok: bool,
+    require_pqc: bool,
+}
+
+impl HybridPolicy {
+    pub const fn new(suite_id: u16, x25519_ok: bool, mlkem_ok: bool, require_pqc: bool) -> Self {
+        Self {
+            suite_id,
+            x25519_ok,
+            mlkem_ok,
+            require_pqc,
+        }
+    }
+
+    /// تحقّق من قبول المصافحة وفق سياسة الهجين:
+    ///
+    /// - عند `require_pqc == true`: يجب أن يطابق `suite_id == SUITE_X25519_MLKEM768` وأن يكون
+    ///   `mlkem_ok == true`؛ وإلا `Err(HybridPolicyError::PqcDowngradeRejected)`.
+    /// - في جميع الحالات: يجب أن يكون `x25519_ok == true`؛ وإلا
+    ///   `Err(HybridPolicyError::IncompleteHybridHandshake)`.
+    pub fn evaluate(&self) -> Result<(), HybridPolicyError> {
+        todo!("نفّذ فحص HybridPolicy::evaluate لرفض التخفيض والمصافحة الناقصة")
+    }
+}
+
+/// السقف الأقصى لطول سياق التوقيع (`ctx`) في معيار `NIST FIPS 204` (`ML-DSA`).
+pub const MAX_ML_DSA_CONTEXT_LEN: usize = 255;
+
+/// أخطاء ترميز سياق التوقيع في `ML-DSA` (`FIPS 204 §5.2`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlDsaContextError {
+    /// طول السياق يتجاوز الحد المعياري [`MAX_ML_DSA_CONTEXT_LEN`] (`255` بايتًا).
+    ContextTooLong(usize),
+}
+
+/// رمّز بادئة فصل النطاق الصافية لتوقيع `ML-DSA` وفق `NIST FIPS 204 §5.2`:
+/// `[0x00, context.len() as u8, context...]`.
+///
+/// - إذا تجاوز `context.len()` السقف [`MAX_ML_DSA_CONTEXT_LEN`] أعد
+///   `Err(MlDsaContextError::ContextTooLong(context.len()))`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn encode_ml_dsa_context_prefix(context: &[u8]) -> Result<Vec<u8>, MlDsaContextError> {
+    todo!("نفّذ ترميز بادئة سياق ML-DSA وفق FIPS 204 §5.2")
+}
+
 #[cfg(test)]
 #[path = "pqc_tests.rs"]
 mod tests;

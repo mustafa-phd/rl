@@ -342,3 +342,107 @@ fn vm_exec_bounded_traps_gas_stack_overflow_underflow_and_arithmetic() {
     );
     assert_eq!(vm.exec_bounded(&[], 0), Err(VmError::MissingHalt));
 }
+
+#[test]
+fn validate_elf64_program_headers_enforces_wx_nx_and_segment_bounds() {
+    let mut raw = sample_elf64(true, 64, 56, 2, 64 + 56 * 2 + 64);
+    let write_phdr =
+        |buf: &mut [u8], p_type: u32, p_flags: u32, off: u64, filesz: u64, memsz: u64| {
+            buf[0..4].copy_from_slice(&p_type.to_le_bytes());
+            buf[4..8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[8..16].copy_from_slice(&off.to_le_bytes());
+            buf[16..24].copy_from_slice(&0x400000u64.to_le_bytes());
+            buf[32..40].copy_from_slice(&filesz.to_le_bytes());
+            buf[40..48].copy_from_slice(&memsz.to_le_bytes());
+        };
+    // Valid PT_LOAD (R|X) + valid PT_GNU_STACK (R|W, no X)
+    write_phdr(&mut raw[64..120], PT_LOAD, PF_R | PF_X, 64 + 112, 32, 64);
+    write_phdr(&mut raw[120..176], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+
+    let summary = parse_elf64_magic_and_class(&raw).expect("valid ELF64");
+    let phdrs = validate_elf64_program_headers(&raw, &summary).expect("valid W^X and NX");
+    assert_eq!(phdrs.len(), 2);
+
+    // W^X violation on PT_LOAD
+    let mut wx = raw.clone();
+    write_phdr(
+        &mut wx[64..120],
+        PT_LOAD,
+        PF_R | PF_W | PF_X,
+        64 + 112,
+        32,
+        64,
+    );
+    assert_eq!(
+        validate_elf64_program_headers(&wx, &summary),
+        Err(ElfError::WritableExecutableSegment)
+    );
+
+    // Executable stack violation on PT_GNU_STACK
+    let mut exec_stack = raw.clone();
+    write_phdr(
+        &mut exec_stack[120..176],
+        PT_GNU_STACK,
+        PF_R | PF_W | PF_X,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(
+        validate_elf64_program_headers(&exec_stack, &summary),
+        Err(ElfError::ExecutableStack)
+    );
+
+    // p_filesz > p_memsz
+    let mut bad_sz = raw.clone();
+    write_phdr(&mut bad_sz[64..120], PT_LOAD, PF_R, 64 + 112, 64, 32);
+    assert_eq!(
+        validate_elf64_program_headers(&bad_sz, &summary),
+        Err(ElfError::SegmentFileszExceedsMemsz)
+    );
+
+    // p_offset + p_filesz out of bounds
+    let mut oob = raw.clone();
+    write_phdr(&mut oob[64..120], PT_LOAD, PF_R, 64 + 112, 1024, 1024);
+    assert_eq!(
+        validate_elf64_program_headers(&oob, &summary),
+        Err(ElfError::SegmentOutOfBounds)
+    );
+}
+
+#[test]
+fn verified_program_checks_jumps_and_vm_handles_div_overflow_and_jumps() {
+    let valid_ops = [
+        Op::Push(20),
+        Op::Push(4),
+        Op::Div,
+        Op::Push(0),
+        Op::Jz(6),
+        Op::Push(999),
+        Op::Halt,
+    ];
+    let verified = CheckedProgram::verify(&valid_ops).expect("valid jump targets");
+    let mut vm = Vm::new();
+    assert_eq!(vm.exec_verified(&verified, 16), Ok(5));
+
+    // Invalid jump target rejected statically before execution
+    let bad_jump = [Op::Jmp(99), Op::Halt];
+    assert_eq!(
+        CheckedProgram::verify(&bad_jump),
+        Err(VmError::InvalidJumpTarget(99))
+    );
+
+    // Program exceeding MAX_VM_PROGRAM_LEN rejected statically
+    let huge = vec![Op::Halt; MAX_VM_PROGRAM_LEN + 1];
+    assert_eq!(CheckedProgram::verify(&huge), Err(VmError::ProgramTooLarge));
+
+    // Div by zero and i64::MIN / -1 overflow
+    assert_eq!(
+        vm.exec_bounded(&[Op::Push(10), Op::Push(0), Op::Div, Op::Halt], 10),
+        Err(VmError::DivisionByZero)
+    );
+    assert_eq!(
+        vm.exec_bounded(&[Op::Push(i64::MIN), Op::Push(-1), Op::Div, Op::Halt], 10),
+        Err(VmError::ArithmeticOverflow)
+    );
+}

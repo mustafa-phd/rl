@@ -10,8 +10,11 @@ use super::super::{default_claims, default_policy};
 fn validate_jwt_header_accepts_hs256_with_pinned_kid_and_rejects_alg_none() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("../../src/tokens.rs"))
         .expect("tokens.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/tokens.rs", &["TokenValidationError"])
-        .expect("حارس #[non_exhaustive] على TokenValidationError");
+    ast.assert_non_exhaustive(
+        "src/tokens.rs",
+        &["TokenValidationError", "PasetoFrameError"],
+    )
+    .expect("حارس #[non_exhaustive] على TokenValidationError و PasetoFrameError");
 
     let valid = JwtHeaderView {
         alg: "HS256",

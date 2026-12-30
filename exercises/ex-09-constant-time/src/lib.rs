@@ -50,25 +50,35 @@ pub mod pqc;
 pub mod tokens;
 
 pub use binary_vm::{
-    Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError, parse_elf64_magic_and_class,
+    CheckedProgram, Elf64Phdr, Elf64Summary, ElfError, Endianness, MAX_VM_PROGRAM_LEN,
+    MAX_VM_STACK, Op, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_LOAD, Vm, VmError,
+    parse_elf64_magic_and_class, validate_elf64_program_headers,
 };
 pub use framing::{
-    ALLOWED_FLAGS_MASK, BoundedFrame, FrameError, FrameHeader, MAX_PAYLOAD, PROTOCOL_VERSION,
-    parse_bounded_frame,
+    ALLOWED_FLAGS_MASK, BoundedFrame, FrameError, FrameHeader, MAX_CONSECUTIVE_EMPTY_FRAMES,
+    MAX_PAYLOAD, MAX_QUIC_VARINT, PROTOCOL_VERSION, QuicVarintError, decode_quic_varint_canonical,
+    decode_quic_varint_raw, parse_bounded_frame, parse_frame_stream,
 };
-pub use fuzzing::{MAX_TLV_RECORDS, TlvError, TlvRecord, fuzz_parse_tlv};
+pub use fuzzing::{
+    DenylistError, MAX_DENYLIST_ENTRIES, MAX_TLV_RECORDS, TlvError, TlvRecord, UnstructuredCursor,
+    fuzz_parse_tlv, parse_crate_denylist,
+};
 pub use milestone::{
     GatewayError, GatewayPolicy, HybridSessionContext, VerifiedGatewayRequest,
     compute_educational_gateway_tag, verify_gateway_packet,
 };
 pub use pqc::{
-    HybridCombinerError, MAX_PQC_CT_LEN, MLKEM768_CT_LEN, MLKEM768_EK_LEN, PqcParamSizes,
-    PqcScheme, SHARED_SECRET_LEN, SUITE_X25519_MLKEM768, X25519_KEY_LEN, build_hybrid_kdf_input,
-    fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
+    HybridCombinerError, HybridPolicy, HybridPolicyError, MAX_ML_DSA_CONTEXT_LEN, MAX_PQC_CT_LEN,
+    MLKEM768_CT_LEN, MLKEM768_EK_LEN, MlDsaContextError, PqcParamSizes, PqcScheme,
+    SHARED_SECRET_LEN, SUITE_X25519_MLKEM768, X25519_KEY_LEN, build_hybrid_kdf_input,
+    encode_ml_dsa_context_prefix, fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
 };
 pub use tokens::{
-    DEFAULT_MAX_TOKEN_AGE_SECS, JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy,
-    MAX_LEEWAY_SECS, TokenValidationError, ct_verify_pkce_s256_digest, pae_encode, pae_encoded_len,
+    DEFAULT_MAX_TOKEN_AGE_SECS, DpopProofView, JwtAccessHeaderView, JwtAudienceView, JwtClaimsView,
+    JwtHeaderView, JwtPolicy, MAX_LEEWAY_SECS, MAX_PASETO_V4_FOOTER_BYTES, PASETO_V4_LOCAL_PREFIX,
+    PASETO_V4_PUBLIC_PREFIX, PasetoFrameError, PasetoV4Frame, PasetoV4Purpose,
+    TokenValidationError, ct_verify_pkce_s256_digest, pae_encode, pae_encoded_len,
+    parse_paseto_v4_frame, validate_dpop_binding, validate_eddsa_access_header,
     validate_jwt_claims, validate_jwt_header,
 };
 

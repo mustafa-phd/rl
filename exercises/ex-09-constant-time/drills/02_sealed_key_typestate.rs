@@ -7,6 +7,13 @@
 
 #![crate_type = "lib"]
 
+pub fn scrub_key_bytes(buf: &mut [u8]) {
+    for slot in buf.iter_mut() {
+        *slot = std::hint::black_box(0);
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 pub mod key_gate {
     use std::marker::PhantomData;
 
@@ -26,6 +33,12 @@ pub mod key_gate {
         _state: PhantomData<fn() -> S>,
     }
 
+    impl<S: sealed::Sealed> Drop for KeyEnvelope<S> {
+        fn drop(&mut self) {
+            super::scrub_key_bytes(&mut self.key_bytes);
+        }
+    }
+
     impl KeyEnvelope<Unverified> {
         pub fn new(key_bytes: [u8; 32], binding_tag: u8) -> Self {
             Self {
@@ -40,12 +53,14 @@ pub mod key_gate {
             self,
             expected_tag: u8,
         ) -> Result<KeyEnvelope<Verified>, &'static str> {
-            if self.binding_tag != expected_tag {
+            if std::hint::black_box(self.binding_tag ^ expected_tag) != 0 {
                 return Err("key binding mismatch");
             }
+            let key_bytes = self.key_bytes;
+            let binding_tag = self.binding_tag;
             Ok(KeyEnvelope {
-                key_bytes: self.key_bytes,
-                binding_tag: self.binding_tag,
+                key_bytes,
+                binding_tag,
                 _state: PhantomData,
             })
         }

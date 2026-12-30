@@ -4,8 +4,8 @@ use super::*;
 fn parse_bounded_frame_decodes_valid_frame_and_trailing_bytes() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("framing.rs"))
         .expect("framing.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/framing.rs", &["FrameError"])
-        .expect("حارس #[non_exhaustive] على FrameError");
+    ast.assert_non_exhaustive("src/framing.rs", &["FrameError", "QuicVarintError"])
+        .expect("حارس #[non_exhaustive] على FrameError و QuicVarintError");
     assert!(
         ast.struct_all_fields_private("BoundedFrame", &["header", "payload"]),
         "حارس خصوصية حقول BoundedFrame (header, payload)"
@@ -170,4 +170,85 @@ fn parse_bounded_frame_and_constructor_reject_reserved_flags_in_priority_order()
             Err(FrameError::UnsupportedVersion(0x99))
         );
     }
+}
+
+#[test]
+fn quic_varint_decodes_rfc9000_and_enforces_canonical_encoding() {
+    // 1-byte: 37 (0x25)
+    assert_eq!(decode_quic_varint_raw(&[0x25, 0xAA]), Ok((37, &[0xAA][..])));
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x25, 0xAA]),
+        Ok((37, &[0xAA][..]))
+    );
+
+    // 2-byte non-canonical encoding of 37: accepted by decode_quic_varint_raw, rejected by canonical
+    assert_eq!(decode_quic_varint_raw(&[0x40, 0x25]), Ok((37, &[][..])));
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x40, 0x25]),
+        Err(QuicVarintError::NonCanonical)
+    );
+
+    // 2-byte canonical minimum (64 = 0x4040) and 4-byte / 8-byte boundaries
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x40, 0x40]),
+        Ok((64, &[][..]))
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x80, 0x00, 0x40, 0x00]),
+        Ok((16_384, &[][..]))
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x80, 0x00, 0x3F, 0xFF]),
+        Err(QuicVarintError::NonCanonical)
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0xC0, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00]),
+        Ok((1_073_741_824, &[][..]))
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0xC0, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF]),
+        Err(QuicVarintError::NonCanonical)
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]),
+        Ok((MAX_QUIC_VARINT, &[][..]))
+    );
+
+    // Truncated inputs
+    assert_eq!(decode_quic_varint_raw(&[]), Err(QuicVarintError::Truncated));
+    assert_eq!(
+        decode_quic_varint_raw(&[0x40]),
+        Err(QuicVarintError::Truncated)
+    );
+    assert_eq!(
+        decode_quic_varint_canonical(&[0x80, 0x01, 0x02]),
+        Err(QuicVarintError::Truncated)
+    );
+}
+
+#[test]
+fn parse_frame_stream_rejects_empty_frame_flood_and_resets_counter() {
+    let empty_frame = [PROTOCOL_VERSION, 0x00, 0x00, 0x00];
+    let data_frame = [PROTOCOL_VERSION, 0x01, 0x00, 0x02, b'h', b'i'];
+
+    // 2 empty frames followed by a non-empty frame resets the counter; 2 more empty frames ok
+    let mut ok_stream = Vec::new();
+    ok_stream.extend_from_slice(&empty_frame);
+    ok_stream.extend_from_slice(&empty_frame);
+    ok_stream.extend_from_slice(&data_frame);
+    ok_stream.extend_from_slice(&empty_frame);
+    ok_stream.extend_from_slice(&empty_frame);
+    let frames = parse_frame_stream(&ok_stream, 2).expect("resetting empty counter must succeed");
+    assert_eq!(frames.len(), 5);
+    assert_eq!(frames[2].payload(), b"hi");
+
+    // 3 consecutive empty frames exceed max_consecutive_empty == 2
+    let mut flood = Vec::new();
+    for _ in 0..=2 {
+        flood.extend_from_slice(&empty_frame);
+    }
+    assert_eq!(
+        parse_frame_stream(&flood, 2),
+        Err(FrameError::EmptyFrameFlood)
+    );
 }

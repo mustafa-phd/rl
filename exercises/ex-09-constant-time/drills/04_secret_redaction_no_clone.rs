@@ -9,6 +9,13 @@
 
 use std::fmt;
 
+pub fn scrub_secret_bytes(buf: &mut [u8]) {
+    for slot in buf.iter_mut() {
+        *slot = std::hint::black_box(0);
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 pub struct SessionSecret([u8; 32]);
 
 impl SessionSecret {
@@ -18,6 +25,12 @@ impl SessionSecret {
 
     pub fn byte_len(&self) -> usize {
         self.0.len()
+    }
+}
+
+impl Drop for SessionSecret {
+    fn drop(&mut self) {
+        scrub_secret_bytes(&mut self.0);
     }
 }
 
