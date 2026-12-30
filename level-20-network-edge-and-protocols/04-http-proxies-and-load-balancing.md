@@ -139,7 +139,7 @@ println!("active={} goaway_1={goaway_1} goaway_2={goaway_2}", guard.active.get()
 **لماذا يمنع `RAII` مع `!Clone` و`MonotonicWatermark` التسريب والالتفاف معًا؟**
 لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة، بينما يُحبط `monotonic_now` أي محاولة لتصفير نافذة `RST_STREAM` عبر تراجع الساعة.
 
-ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge.rs) هذا التصميم الكامل مع [`ttl_store::MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
+ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
 
 ---
 

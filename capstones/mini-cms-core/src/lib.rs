@@ -8,6 +8,7 @@
 //! server bootstrap utilities so starter and reference crates never duplicate plumbing while
 //! keeping all 5 learner stage implementations strictly isolated.
 
+pub mod csp;
 pub mod error;
 pub mod extractors;
 pub mod hooks;
