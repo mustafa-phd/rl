@@ -2,6 +2,8 @@
 1. Reject plain `KeyedTtlStore` in TTL-expiring `examples/level-06-web-security/src/modern_auth/`
    stores (require `MonotonicKeyedTtlStore` to prevent NTP clock-rollback revival).
 2. Flag calls to removed `JwtValidationPolicy::strict(` in doctests across `examples/`.
+3. Reject `[u8; 8]` auth digests, unbounded `HashMap`/`HashSet` auth stores, and ad-hoc
+   `fn zeroize` helpers in `exercises/ex-06-web-security/src/modern_auth/`.
 """
 
 from __future__ import annotations
@@ -42,6 +44,12 @@ _PERMANENT_WEBAUTHN_CREDS_CTOR_RE = re.compile(
 )
 _REMOVED_JWT_POLICY_STRICT_RE = re.compile(r"\bJwtValidationPolicy::strict\s*\(")
 _DOC_ATTR_RE = re.compile(r"^#!?\[\s*doc\s*=")
+_EX06_MODERN_AUTH_REL_DIR = "exercises/ex-06-web-security/src/modern_auth"
+_EX06_MODERN_AUTH_ROOT_REL = "exercises/ex-06-web-security/src/modern_auth.rs"
+_EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs")
+_WEAK_64BIT_DIGEST_RE = re.compile(r"\[\s*u8\s*;\s*8\s*\]")
+_UNBOUNDED_AUTH_MAP_RE = re.compile(r"\b(?:HashMap|HashSet)\s*(?:<|::)")
+_ADHOC_ZEROIZE_FN_RE = re.compile(r"\bfn\s+zeroize\s*\(")
 
 
 def _span_within_any(start: int, end: int, exempt_spans: List[Tuple[int, int]]) -> bool:
@@ -254,14 +262,81 @@ def _check_unconditional_generic_store_zeroize_on_drop(
                 errors.append(f"{rel_posix}:{line_no}: {detail}")
 
 
+def _check_ex06_auth_secret_and_ttl_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject `[u8; 8]` auth digests, unbounded `HashMap`/`HashSet` stores, and ad-hoc `fn zeroize` in Level 6 auth exercises."""
+    ex06_modern_dir = repo_root / _EX06_MODERN_AUTH_REL_DIR
+    ex06_modern_root = repo_root / _EX06_MODERN_AUTH_ROOT_REL
+    full_exercises = snapshot_is_file(repo_root / "exercises" / "Cargo.toml") or snapshot_is_file(
+        repo_root / "exercises" / "ex-06-web-security" / "Cargo.toml"
+    )
+    if not snapshot_is_dir(ex06_modern_dir):
+        if full_exercises:
+            errors.append(
+                f"{_EX06_MODERN_AUTH_REL_DIR}:1: level06-crate-hygiene lint: "
+                f"required directory `{_EX06_MODERN_AUTH_REL_DIR}` is missing or renamed"
+            )
+        if not snapshot_is_file(ex06_modern_root):
+            return
+
+    files_to_scan: List[pathlib.Path] = []
+    if snapshot_is_file(ex06_modern_root):
+        files_to_scan.append(ex06_modern_root)
+    if snapshot_is_dir(ex06_modern_dir):
+        for rs_file in snapshot_iter_rs_files(ex06_modern_dir):
+            if rs_file.name.startswith("tests_"):
+                continue
+            files_to_scan.append(rs_file)
+        if full_exercises:
+            for req_name in _EX06_HARDENED_AUTH_FILES:
+                req_path = ex06_modern_dir / req_name
+                if not snapshot_is_file(req_path):
+                    errors.append(
+                        f"{_EX06_MODERN_AUTH_REL_DIR}/{req_name}:1: level06-crate-hygiene lint: "
+                        f"required Level 6 auth exercise file `{req_name}` is missing or renamed"
+                    )
+
+    for rs_file in files_to_scan:
+        rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        raw = snapshot_read_text(rs_file)
+        prod_code = strip_comments_and_cfg_test(raw)
+        for match in _WEAK_64BIT_DIGEST_RE.finditer(prod_code):
+            line_no = line_number_at(prod_code, match.start())
+            errors.append(
+                f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
+                "Level 6 authentication exercises must not use 64-bit `[u8; 8]` digests; "
+                "use 256-bit `CtDigest32` with `sha2::Sha256`"
+            )
+
+        if rs_file.name not in _EX06_HARDENED_AUTH_FILES:
+            continue
+        for match in _UNBOUNDED_AUTH_MAP_RE.finditer(prod_code):
+            line_no = line_number_at(prod_code, match.start())
+            errors.append(
+                f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
+                f"Level 6 authentication stores in `{rs_file.name}` must use bounded "
+                "`MonotonicKeyedTtlStore` instead of unbounded `HashMap`/`HashSet`"
+            )
+        for match in _ADHOC_ZEROIZE_FN_RE.finditer(prod_code):
+            line_no = line_number_at(prod_code, match.start())
+            errors.append(
+                f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
+                "Level 6 authentication exercises must not define ad-hoc `fn zeroize(...)`; "
+                "use `SecretString` and `#[derive(ZeroizeOnDrop)]`"
+            )
+
+
 def verify_level06_crate_hygiene(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce monotonic TTL stores in `modern_auth`, bounded generic `ZeroizeOnDrop` stores, and forbid removed `JwtValidationPolicy::strict` in doctests."""
+    """Enforce monotonic TTL stores in `modern_auth`, bounded generic `ZeroizeOnDrop` stores, Level 6 exercise auth hygiene, and forbid removed `JwtValidationPolicy::strict` in doctests."""
     _check_modern_auth_monotonic_stores(repo_root, errors)
     _check_removed_jwt_policy_strict_in_doctests(repo_root, errors)
     _check_unconditional_generic_store_zeroize_on_drop(repo_root, errors)
+    _check_ex06_auth_secret_and_ttl_hygiene(repo_root, errors)
     if snapshot_is_file(repo_root / "examples" / "Cargo.toml") and snapshot_is_file(
         repo_root / "exercises" / "Cargo.toml"
     ):

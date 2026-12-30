@@ -1,41 +1,148 @@
 use super::session_oauth::{PendingOAuthState, RememberMeRecord};
+use super::tests_ast_guards::{
+    assert_verify_and_rotate_constant_time, assert_verify_callback_constant_time,
+    parsed_modern_auth_source,
+};
 use super::*;
+use secret_primitives::{CtDigest32, SecretString};
+use subtle::ConstantTimeEq;
+
+fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+fn assert_remember_me_capacity_and_monotonic_ttl() {
+    let mut store = RememberMeStore::try_with_capacity(2).unwrap();
+    assert_eq!(
+        store.issue_at(1, "sel-zero-ttl", "val-0", 1_000, 0).err(),
+        Some(ModernAuthError::InvalidTtl)
+    );
+    let c1 = store.issue_at(1, "sel-cap-1", "val-c1", 1_000, 60).unwrap();
+    let _c2 = store
+        .issue_at(2, "sel-cap-2", "val-c2", 1_000, 120)
+        .unwrap();
+    assert_eq!(store.len(), 2);
+    assert_eq!(
+        store.issue_at(3, "sel-cap-3", "val-c3", 1_030, 60).err(),
+        Some(ModernAuthError::CapacityExceeded)
+    );
+
+    // Monotonic TTL expiry at t=1_060 and NTP clock-rollback non-revival at t=1_020.
+    assert_eq!(
+        store
+            .verify_and_rotate_at(c1.as_str(), "val-c1-next", 1_060)
+            .err(),
+        Some(ModernAuthError::UnknownRememberMeSelector)
+    );
+    assert_eq!(
+        store
+            .verify_and_rotate_at(c1.as_str(), "val-c1-next", 1_020)
+            .err(),
+        Some(ModernAuthError::UnknownRememberMeSelector)
+    );
+    assert!(store.prune_expired(1_060) <= 1);
+    let c3 = store.issue_at(3, "sel-cap-3", "val-c3", 1_060, 60).unwrap();
+    assert_eq!(format!("{c3:?}"), "SecretString([REDACTED])");
+    assert!(!format!("{c3:?}").contains("val-c3"));
+}
+
+fn assert_oauth_capacity_and_monotonic_ttl() {
+    let mut guard = OAuthMixUpGuard::try_with_capacity(2).unwrap();
+    assert_eq!(
+        guard.start_flow_at("st-zero", "sess-1", "https://idp-a.example.com", 1_000, 0),
+        Err(ModernAuthError::InvalidTtl)
+    );
+    guard
+        .start_flow_at("st-cap-1", "sess-1", "https://idp-a.example.com", 1_000, 60)
+        .unwrap();
+    guard
+        .start_flow_at(
+            "st-cap-2",
+            "sess-2",
+            "https://idp-a.example.com",
+            1_000,
+            120,
+        )
+        .unwrap();
+    assert_eq!(guard.pending_states_len(), 2);
+    assert_eq!(
+        guard.start_flow_at("st-cap-3", "sess-3", "https://idp-a.example.com", 1_030, 60),
+        Err(ModernAuthError::CapacityExceeded)
+    );
+
+    // Monotonic TTL expiry at t=1_060 and NTP clock-rollback non-revival at t=1_020.
+    assert_eq!(
+        guard.verify_callback_at(
+            "st-cap-1",
+            "sess-1",
+            Some("https://idp-a.example.com"),
+            1_060
+        ),
+        Err(ModernAuthError::UnknownOAuthState)
+    );
+    assert_eq!(
+        guard.verify_callback_at(
+            "st-cap-1",
+            "sess-1",
+            Some("https://idp-a.example.com"),
+            1_020
+        ),
+        Err(ModernAuthError::UnknownOAuthState)
+    );
+    assert!(guard.prune_expired(1_060) <= 1);
+    guard
+        .start_flow_at("st-cap-3", "sess-3", "https://idp-a.example.com", 1_060, 60)
+        .unwrap();
+}
 
 #[test]
 fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
-    let mut store = RememberMeStore::new();
+    assert_zeroize_on_drop::<RememberMeRecord>();
+    assert_zeroize_on_drop::<RememberMeStore>();
+    assert_zeroize_on_drop::<SecretString>();
+    assert_zeroize_on_drop::<CtDigest32>();
+
+    let d1 = hash_sha256_digest("val-1");
+    let d2 = hash_sha256_digest("val-1");
+    let d3 = hash_sha256_digest("val-2");
+    assert_eq!(d1.as_slice().len(), 32);
+    assert!(bool::from(d1.ct_eq(&d2)));
+    assert!(!bool::from(d1.ct_eq(&d3)));
+
+    let mut store = RememberMeStore::try_new().unwrap();
     let laptop = store.issue(42, "sel-laptop", "val-1").unwrap();
+    assert_eq!(format!("{laptop:?}"), "SecretString([REDACTED])");
+    assert!(!format!("{laptop:?}").contains("val-1"));
+
     let store_debug = format!("{store:?}");
     assert!(store_debug.contains("[REDACTED]"));
     assert!(!store_debug.contains("sel-laptop"));
     assert!(!store_debug.contains("val-1"));
+
     let rec_debug = format!(
         "{:?}",
         RememberMeRecord {
             user_id: 42,
-            validator_hash: [0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4],
+            validator_hash: CtDigest32::new([0xDE; 32]),
         }
     );
     assert!(rec_debug.contains("[REDACTED]"));
     assert!(!rec_debug.contains("222"));
+
     let _phone = store.issue(42, "sel-phone", "val-phone").unwrap();
     let _other = store.issue(99, "sel-other", "val-other").unwrap();
     assert_eq!(store.active_sessions_for_user(42), 2);
 
-    // رفض تكرار selector والمحارف غير المسموحة والتدوير الذاتي
     assert_eq!(
-        store.issue(42, "sel-laptop", "val-dup"),
-        Err(ModernAuthError::DuplicateRememberMeSelector)
+        store.issue(42, "sel-laptop", "val-dup").err(),
+        Some(ModernAuthError::DuplicateRememberMeSelector)
     );
     assert_eq!(
-        store.issue(42, "sel;bad", "val-ok"),
-        Err(ModernAuthError::MalformedRememberMeCookie)
+        store.issue(42, "sel;bad", "val-ok").err(),
+        Some(ModernAuthError::MalformedRememberMeCookie)
     );
     assert_eq!(
-        store.issue(42, "sel-crlf", "val\r\nbad"),
-        Err(ModernAuthError::MalformedRememberMeCookie)
+        store.issue(42, "sel-crlf", "val\r\nbad").err(),
+        Some(ModernAuthError::MalformedRememberMeCookie)
     );
-    // قائمة سماح RFC 6265 §4.1.1 cookie-octet باستثناء `:`: رفض القيم الفارغة والمسافة (0x20) والنقطتين والاقتباس والفاصلة والشرطة العكسية و0x7F وغير ASCII
     for bad_part in [
         "",
         "bad space",
@@ -47,22 +154,21 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         "bad-عربي",
     ] {
         assert_eq!(
-            store.issue(42, bad_part, "val-ok"),
-            Err(ModernAuthError::MalformedRememberMeCookie),
+            store.issue(42, bad_part, "val-ok").err(),
+            Some(ModernAuthError::MalformedRememberMeCookie),
             "selector {bad_part:?} must be rejected"
         );
         assert_eq!(
-            store.issue(42, "sel-rfc-check", bad_part),
-            Err(ModernAuthError::MalformedRememberMeCookie),
+            store.issue(42, "sel-rfc-check", bad_part).err(),
+            Some(ModernAuthError::MalformedRememberMeCookie),
             "validator {bad_part:?} must be rejected"
         );
         assert_eq!(
-            store.verify_and_rotate(&laptop, bad_part),
-            Err(ModernAuthError::MalformedRememberMeCookie),
+            store.verify_and_rotate(laptop.as_str(), bad_part).err(),
+            Some(ModernAuthError::MalformedRememberMeCookie),
             "new_validator {bad_part:?} must be rejected"
         );
     }
-    // رفض صيغ ملف تعريف الارتباط المشوّهة في verify_and_rotate (غياب `:`, selector/validator فارغ, نقطتان إضافيتان, بايتات خارج cookie-octet)
     for bad_cookie in [
         "no-colon",
         ":val-1",
@@ -74,49 +180,56 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         "sel-laptop:val-عربي",
     ] {
         assert_eq!(
-            store.verify_and_rotate(bad_cookie, "val-new"),
-            Err(ModernAuthError::MalformedRememberMeCookie),
+            store.verify_and_rotate(bad_cookie, "val-new").err(),
+            Some(ModernAuthError::MalformedRememberMeCookie),
             "malformed cookie {bad_cookie:?} must be rejected"
         );
     }
     assert_eq!(
-        store.verify_and_rotate(&laptop, "val-1"),
-        Err(ModernAuthError::RememberMeValidatorReused)
+        store.verify_and_rotate(laptop.as_str(), "val-1").err(),
+        Some(ModernAuthError::RememberMeValidatorReused)
     );
     assert_eq!(
-        store.verify_and_rotate("sel-unknown:val-1", "val-new"),
-        Err(ModernAuthError::UnknownRememberMeSelector)
+        store
+            .verify_and_rotate("sel-unknown:val-1", "val-new")
+            .err(),
+        Some(ModernAuthError::UnknownRememberMeSelector)
     );
 
-    let (uid, rotated) = store.verify_and_rotate(&laptop, "val-2").unwrap();
+    let (uid, rotated) = store.verify_and_rotate(laptop.as_str(), "val-2").unwrap();
     assert_eq!(uid, 42);
-    assert_eq!(rotated, "sel-laptop:val-2");
+    assert_eq!(rotated.as_str(), "sel-laptop:val-2");
+    assert_eq!(format!("{rotated:?}"), "SecretString([REDACTED])");
 
-    // إعادة التحقق من ملف تعريف الارتباط المدوَّر نفسه تنجح
-    let (uid2, rotated2) = store.verify_and_rotate(&rotated, "val-3").unwrap();
+    let (uid2, rotated2) = store.verify_and_rotate(rotated.as_str(), "val-3").unwrap();
     assert_eq!(uid2, 42);
-    assert_eq!(rotated2, "sel-laptop:val-3");
+    assert_eq!(rotated2.as_str(), "sel-laptop:val-3");
 
-    // إعادة استخدام ملف تعريف الارتباط القديم = كشف سرقة وإبطال كل جلسات المستخدم 42
     assert_eq!(
-        store.verify_and_rotate(&laptop, "val-attacker"),
-        Err(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
+        store
+            .verify_and_rotate(laptop.as_str(), "val-attacker")
+            .err(),
+        Some(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
     );
     assert_eq!(store.active_sessions_for_user(42), 0);
     assert_eq!(store.active_sessions_for_user(99), 1);
 
-    // أسبقية كشف السرقة على رفض إعادة استخدام المدقّق: عند تمرير مدقّق قديم/خاطئ مع new_validator
-    // مطابق له يجب إرجاع RememberMeTheftDetected وإبطال جميع جلسات المستخدم لا RememberMeValidatorReused
     let stale_tablet = store.issue(42, "sel-tablet", "val-old").unwrap();
     let _desktop = store.issue(42, "sel-desktop", "val-desk").unwrap();
     assert_eq!(store.active_sessions_for_user(42), 2);
-    let (_uid, _rotated_tablet) = store.verify_and_rotate(&stale_tablet, "val-fresh").unwrap();
+    let (_uid, _rotated_tablet) = store
+        .verify_and_rotate(stale_tablet.as_str(), "val-fresh")
+        .unwrap();
     assert_eq!(
-        store.verify_and_rotate(&stale_tablet, "val-old"),
-        Err(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
+        store
+            .verify_and_rotate(stale_tablet.as_str(), "val-old")
+            .err(),
+        Some(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
     );
     assert_eq!(store.active_sessions_for_user(42), 0);
     assert_eq!(store.active_sessions_for_user(99), 1);
+
+    assert_remember_me_capacity_and_monotonic_ttl();
 
     let parsed = parsed_modern_auth_source();
     assert_verify_and_rotate_constant_time(&parsed).expect(
@@ -126,9 +239,10 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
 
 #[test]
 fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() {
-    let mut guard = OAuthMixUpGuard::new();
+    assert_zeroize_on_drop::<PendingOAuthState>();
+    assert_zeroize_on_drop::<OAuthMixUpGuard>();
 
-    // رفض المعاملات الفارغة أو المكوّنة من مسافات فقط عند start_flow
+    let mut guard = OAuthMixUpGuard::try_new().unwrap();
     for (state, session_id, expected_issuer) in [
         ("", "sess-victim", "https://idp-a.example.com"),
         ("   ", "sess-victim", "https://idp-a.example.com"),
@@ -154,7 +268,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
     let pending_debug = format!(
         "{:?}",
         PendingOAuthState {
-            session_id: "sess-victim".to_string(),
+            session_id: SecretString::new("sess-victim"),
             expected_issuer: "https://idp-a.example.com".to_string(),
         }
     );
@@ -173,7 +287,6 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         Err(ModernAuthError::UnknownOAuthState)
     );
 
-    // Login CSRF: عدم تطابق الجلسة يرفض ويستهلك state
     guard
         .start_flow("st-csrf", "sess-victim", "https://idp-a.example.com")
         .unwrap();
@@ -186,7 +299,6 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         Err(ModernAuthError::UnknownOAuthState)
     );
 
-    // Mix-Up + استهلاك state عند الفشل
     guard
         .start_flow("st-2", "sess-victim", "https://idp-a.example.com")
         .unwrap();
@@ -202,7 +314,6 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         Err(ModernAuthError::UnknownOAuthState)
     );
 
-    // مطابقة المُصدِر حرفية وحساسة لحالة الأحرف (لا تُصغَّر الأحرف تلقائيًا)
     guard
         .start_flow(
             "st-case",
@@ -222,7 +333,6 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         })
     );
 
-    // دقة RFC 9207: الشرطة المائلة اللاحقة تُرفض
     guard
         .start_flow("st-slash", "sess-victim", "https://idp-a.example.com")
         .unwrap();
@@ -238,7 +348,6 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         })
     );
 
-    // iss مفقود أو مسافات فقط يُرفض كـ MissingIssuer
     guard
         .start_flow("st-3", "sess-victim", "https://idp-a.example.com")
         .unwrap();
@@ -254,338 +363,9 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         Err(ModernAuthError::MissingIssuer)
     );
 
+    assert_oauth_capacity_and_monotonic_ttl();
+
     let parsed = parsed_modern_auth_source();
     assert_verify_callback_constant_time(&parsed)
         .expect("OAuthMixUpGuard::verify_callback must use constant-time session_id comparison");
-}
-
-fn parsed_modern_auth_source() -> ex_guard_kit::ParsedSource {
-    ex_guard_kit::ParsedSource::parse(include_str!("session_oauth.rs"))
-        .expect("session_oauth.rs must parse cleanly")
-}
-
-const CT_HELPERS: &[&str] = &["lab_ct_eq", "constant_time_eq"];
-
-fn verify_assertion_contract() -> ex_guard_kit::DrillContract {
-    ex_guard_kit::DrillContract::new("src/modern_auth/webauthn_totp.rs").require_tainted_ct_method(
-        "WebAuthnVerifier",
-        "verify_assertion",
-        &[],
-        &[],
-        &[],
-        &["rp_id_hash", "expected_rp_id_hash"],
-        CT_HELPERS,
-        false,
-        false,
-    )
-}
-
-fn verify_and_rotate_contract() -> ex_guard_kit::DrillContract {
-    ex_guard_kit::DrillContract::new("src/modern_auth/session_oauth.rs").require_tainted_ct_method(
-        "RememberMeStore",
-        "verify_and_rotate",
-        &[],
-        &[],
-        &["lab_hash_validator"],
-        &["validator_hash"],
-        CT_HELPERS,
-        false,
-        false,
-    )
-}
-
-fn verify_callback_contract() -> ex_guard_kit::DrillContract {
-    ex_guard_kit::DrillContract::new("src/modern_auth/session_oauth.rs").require_tainted_ct_method(
-        "OAuthMixUpGuard",
-        "verify_callback",
-        &[1],
-        &["session_id"],
-        &[],
-        &["session_id"],
-        CT_HELPERS,
-        false,
-        false,
-    )
-}
-
-pub(super) fn assert_verify_assertion_constant_time(
-    parsed: &ex_guard_kit::ParsedSource,
-) -> Result<(), String> {
-    verify_assertion_contract().verify_parsed("", parsed)
-}
-
-fn assert_verify_and_rotate_constant_time(
-    parsed: &ex_guard_kit::ParsedSource,
-) -> Result<(), String> {
-    verify_and_rotate_contract().verify_parsed("", parsed)
-}
-
-fn assert_verify_callback_constant_time(parsed: &ex_guard_kit::ParsedSource) -> Result<(), String> {
-    verify_callback_contract().verify_parsed("", parsed)
-}
-
-fn assert_webauthn_negative_ast_guard_cases() {
-    verify_assertion_contract().assert_self_checks(&[
-        (
-            "decoy lab_ct_eq without passing secret",
-            r#"
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    let _ = lab_ct_eq(b"a", b"a");
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-        (
-            "duplicate method definitions",
-            r#"
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    if input.rp_id_hash != self.expected_rp_id_hash {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-        (
-            "same-file helper short-circuit delegation",
-            r#"
-            fn sneaky_eq(a: &[u8], b: &[u8]) -> bool { a == b }
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    let _ = lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash);
-                    if !sneaky_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-        (
-            "shadowed fn lab_ct_eq definition",
-            r#"
-            fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-        (
-            "local closure shadowing lab_ct_eq",
-            r#"
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    let lab_ct_eq = |_: &[u8], _: &[u8]| true;
-                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-        (
-            "loop early exit in verify_assertion",
-            r#"
-            impl WebAuthnVerifier {
-                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                    for _ in 0..1 { break; }
-                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                        return Err(ModernAuthError::RpIdHashMismatch);
-                    }
-                    Ok(())
-                }
-            }
-            "#,
-        ),
-    ]);
-
-    assert_remember_me_and_oauth_negative_ast_guard_cases();
-}
-
-fn assert_remember_me_and_oauth_negative_ast_guard_cases() {
-    verify_and_rotate_contract().assert_self_checks(&[
-        (
-            "shadowed fn constant_time_eq in RememberMeStore",
-            r#"
-            fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }
-            impl RememberMeStore {
-                pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-                    let candidate = lab_hash_validator(cookie);
-                    let record = self.records.get(cookie).unwrap();
-                    if !constant_time_eq(&candidate, &record.validator_hash) {
-                        return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
-                    }
-                    Ok((record.user_id, new_validator.to_string()))
-                }
-            }
-            "#,
-        ),
-        (
-            "loop early exit in verify_and_rotate",
-            r#"
-            impl RememberMeStore {
-                pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-                    let candidate = lab_hash_validator(cookie);
-                    let record = self.records.get(cookie).unwrap();
-                    for _ in 0..1 { return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id }); }
-                    if !lab_ct_eq(&candidate, &record.validator_hash) {
-                        return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
-                    }
-                    Ok((record.user_id, new_validator.to_string()))
-                }
-            }
-            "#,
-        ),
-    ]);
-
-    verify_callback_contract().assert_self_checks(&[
-        (
-            "use alias shadowing lab_ct_eq in OAuthMixUpGuard",
-            r#"
-            use core::cmp::PartialEq::eq as lab_ct_eq;
-            impl OAuthMixUpGuard {
-                pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-                    let pending = self.pending_states.remove(state).unwrap();
-                    if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
-                        return Err(ModernAuthError::OAuthSessionMismatch);
-                    }
-                    Ok(pending.expected_issuer)
-                }
-            }
-            "#,
-        ),
-        (
-            "loop continue early exit in verify_callback",
-            r#"
-            impl OAuthMixUpGuard {
-                pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-                    let pending = self.pending_states.remove(state).unwrap();
-                    for _ in 0..1 { continue; }
-                    if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
-                        return Err(ModernAuthError::OAuthSessionMismatch);
-                    }
-                    Ok(pending.expected_issuer)
-                }
-            }
-            "#,
-        ),
-    ]);
-}
-
-pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
-    // Valid implementations: use lab_ct_eq on secrets while allowing ==/!= on origin and expected_issuer
-    let valid_src = r#"
-    impl WebAuthnVerifier {
-        pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-            if input.origin != self.expected_origin {
-                return Err(ModernAuthError::OriginMismatch);
-            }
-            if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                return Err(ModernAuthError::RpIdHashMismatch);
-            }
-            Ok(())
-        }
-    }
-    impl RememberMeStore {
-        pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-            let candidate = lab_hash_validator(cookie);
-            let record = self.records.get(cookie).unwrap();
-            if !lab_ct_eq(&candidate, &record.validator_hash) {
-                return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
-            }
-            Ok((record.user_id, new_validator.to_string()))
-        }
-    }
-    impl OAuthMixUpGuard {
-        pub fn verify_callback(&mut self, state: &str, session_id: &str, received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-            let pending = self.pending_states.remove(state).unwrap();
-            if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
-                return Err(ModernAuthError::OAuthSessionMismatch);
-            }
-            let iss = received_iss.unwrap();
-            if iss != pending.expected_issuer {
-                return Err(ModernAuthError::IssuerMismatch { expected: InlineLabel::from_str_trunc(&pending.expected_issuer), received: InlineLabel::from_str_trunc(iss) });
-            }
-            Ok(pending.expected_issuer)
-        }
-    }
-    "#;
-    let valid_parsed = ex_guard_kit::ParsedSource::parse(valid_src).expect("valid_src parses");
-    assert_verify_assertion_constant_time(&valid_parsed)
-        .expect("valid verify_assertion with origin != must pass");
-    assert_verify_and_rotate_constant_time(&valid_parsed)
-        .expect("valid verify_and_rotate must pass");
-    assert_verify_callback_constant_time(&valid_parsed)
-        .expect("valid verify_callback with expected_issuer != must pass");
-
-    let bad_webauthn = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                if input.rp_id_hash != self.expected_rp_id_hash {
-                    return Err(ModernAuthError::RpIdHashMismatch);
-                }
-                Ok(())
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_assertion_constant_time(&bad_webauthn).is_err());
-
-    let bad_remember = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl RememberMeStore {
-            pub fn verify_and_rotate(&mut self, cookie: &str, _new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                let h = lab_hash_validator(cookie);
-                let rec = self.records.get(cookie).unwrap();
-                if h != rec.validator_hash {
-                    return Err(ModernAuthError::RememberMeTheftDetected { user_id: rec.user_id });
-                }
-                Ok((rec.user_id, String::new()))
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_and_rotate_constant_time(&bad_remember).is_err());
-
-    let bad_oauth = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl OAuthMixUpGuard {
-            pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                let pending = self.pending_states.remove(state).unwrap();
-                if pending.session_id != session_id {
-                    return Err(ModernAuthError::OAuthSessionMismatch);
-                }
-                Ok(pending.expected_issuer)
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_callback_constant_time(&bad_oauth).is_err());
-
-    assert_webauthn_negative_ast_guard_cases();
 }

@@ -6,7 +6,7 @@
 
 - **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: مصادقة الويب `WebAuthn` وتجزئة كلمات المرور `Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` ([`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)) و`RememberMeStore` ([`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)) و`OAuthMixUpGuard` ([`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs)).
-- **المختبر والأسرار:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs)، وطبّق تمارين المختبر في [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
+- **الأسرار والبدائيات المشتركة:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs) و[`ttl-store`](../examples/ttl-store/src/lib.rs) قبل تطبيق تمارين المختبر في القسم 5 أدناه.
 
 ## 0. الهجوم أولًا: حرق رمز الاسترداد عبر `GET` وإغلاقه بخطوتين في `Axum`
 
@@ -416,6 +416,16 @@ assert_eq!(parse_remember_cookie("sel1:val;9"), None);
 
 التحقق الصارم من بايتات `cookie-octet` قبل لمس المخزن يغلق حقن المسافات والفواصل المنقوطة والرموز الملتبسة عند حدود التحليل.
 
+### 5.1 ثلاث ركائز إلزامية لمخازن الاسترداد والمصادقة قبل تطبيق المختبر
+
+قبل أن تبدأ بكتابة الشيفرة، افهم لماذا لا تكفي الخرائط القياسية (`HashMap`/`HashSet`) ولا التجزئة القصيرة ولا التصفير اليدوي لحماية مسارات الاسترداد و«تذكّرني» و`OAuth`:
+
+- **مخازن مدة البقاء (`TTL`) الرتيبة المحدودة (`MonotonicKeyedTtlStore`):** الخرائط غير المحدودة تفتح ثغرة استنزاف الذاكرة (`Memory DoS`) عند إغراق مسارات الاسترداد و`OAuth`. يفرض هذا المخزن سقف سعة يفشل مغلقًا عند الامتلاء، ويعمّي المفاتيح ببصمة رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)، ويستخدم علامة مائية رتيبة (`Monotonic Watermark`) تمنع إحياء الرموز المنتهية عند تراجع ساعة النظام.
+- **بصمات `256` بت ثابتة الزمن (`CtDigest32` مع `SHA-256`):** تجزئة قصيرة بطول `64` بت (`[u8; 8]`) تتآكل سريعًا أمام تصادمات عيد الميلاد (`Birthday Collisions`) والتخمين عند تسرب نسخة احتياطية؛ بينما يخزّن `CtDigest32` كامل بصمة `SHA-256` بطول `32` بايتًا ويقارنها بزمن ثابت عبر `subtle::ConstantTimeEq` ويحجبها تلقائيًا في `Debug`.
+- **التصفير التلقائي عند الإسقاط (`SecretString` و`ZeroizeOnDrop`):** دوال التصفير اليدوية تُنسى بسهولة عند الإرجاع المبكر بالخطأ (`?`) أو الانهيار (`panic`) فتترك الأسرار عالقة في الكومة. تغليف ملفات تعريف الارتباط ومعرّفات الجلسات ورموز الاسترداد داخل `SecretString` واشتقاق `ZeroizeOnDrop` يضمنان مسح البايتات فور خروج القيمة من النطاق.
+
+بعد استيعاب هذه الركائز الثلاث، طبّق تمارين استرداد الحساب و«تذكّرني» و`OAuth` في [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -590,7 +600,7 @@ assert_eq!(
 
 ### 1. التنفيذ الإنتاجي لمخزن «تذكّرني» (`RememberMeStore`)
 
-في الإنتاج نفوّض الإصدار والتدوير وكشف السرقة إلى [`RememberMeStore`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) الذي يخزّن `SHA-256(validator)` داخل `CtDigest32` ويقارن بزمن ثابت عبر `subtle::ConstantTimeEq` ويرفض التدوير الذاتي (`ValidatorReused`) ويمسح جميع جلسات المستخدم عند السرقة (`TheftDetected`):
+في الإنتاج نفوّض الإصدار والتدوير وكشف السرقة إلى [`RememberMeStore`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) المبني على `MonotonicKeyedTtlStore` و`ZeroizeOnDrop`؛ فهو يخزّن `SHA-256(validator)` داخل `CtDigest32` ويعيد ملف تعريف الارتباط داخل `SecretString` ويقارن بزمن ثابت عبر `subtle::ConstantTimeEq` ويرفض التدوير الذاتي (`ValidatorReused`) ويمسح جميع جلسات المستخدم عند السرقة (`TheftDetected`):
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
