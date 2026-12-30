@@ -2,13 +2,13 @@
 
 عندما تعبر حزمك الإنترنت فوق طبقة العنوان (`IP`)، لا تضمن الشبكة وصولها بالترتيب أو حتى وصولها أصلًا. هنا تتدخل طبقة النقل لتختار بين ثلاث مقايضات هندسية: الموثوقية الصارمة عبر **بروتوكول التحكم في النقل (`TCP`)**، أو الخفّة بلا حالة عبر **بروتوكول حزم البيانات الخفيف (`UDP`)**، أو النقل المشفّر متعدد التدفقات فوق `UDP` عبر **بروتوكول النقل السريع (`QUIC` — `RFC 9000`)**.
 
-**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` والحالة النوعية المختومة ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار المختومة ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين.
+**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← تحصين آلة حالة `TCP` بالحالة النوعية المختومة ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار المختومة ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين.
 
-## البوابة الأولى: المصافحة الثلاثية لـ `TCP` والحالة النوعية المختومة
+## البوابة الأولى: المصافحة الثلاثية لـ `TCP`
 
-**المشكلة:** كيف يتفق طرفان على بدء قناة موثوقة وتأكيد أن كليهما قادر على الإرسال والاستقبال قبل تبادل أي بايت تطبيق، وكيف نمنع الشيفرة من استدعاء انتقالات المصافحة بترتيب خاطئ أو حمل حقول وهمية قبل وجودها فعليًا؟
+**المشكلة:** كيف يتفق طرفان على بدء قناة موثوقة وتأكيد أن كليهما قادر على الإرسال والاستقبال قبل تبادل أي بايت تطبيق؟
 
-**التشبيه:** الأمر يشبه مكالمة هاتفية: تقول «ألو، هل تسمعني؟» (`SYN`)، فيرد الطرف الآخر «نعم أسمعك، هل تسمعني أنت؟» (`SYN-ACK`)، فتجيبه «نعم، لنبدأ» (`ACK`). ولا يصح أبدًا أن تبدأ الحديث أو تنهي المكالمة قبل أن يسمعك الطرف الآخر، كما لا معنى لتسجيل رقم تتابع العميل قبل أن تصل رسالته الأولى أصلًا.
+**التشبيه:** الأمر يشبه مكالمة هاتفية: تقول «ألو، هل تسمعني؟» (`SYN`)، فيرد الطرف الآخر «نعم أسمعك، هل تسمعني أنت؟» (`SYN-ACK`)، فتجيبه «نعم، لنبدأ» (`ACK`).
 
 **أين ينكسر التشبيه:** في `TCP` يختار كل طرف **رقم تتابع ابتدائي (`ISN`)** عشوائيًا ويستهلك علم `SYN` رقمًا واحدًا في فضاء الأرقام؛ لذا يكون رقم الإقرار (`ACK`) مساويًا دائمًا لـ `ISN + 1` بحساب جمع ملتفّ (`wrapping_add`).
 
@@ -26,133 +26,6 @@ fn main() {
 
 **لماذا نستخدم الجمع الملتفّ (`wrapping_add`) في أرقام التتابع؟**
 يستهلك علم `SYN` رقمًا واحدًا في فضاء الـ 32 بت (لذا يقرّ الخادم بـ `client_isn + 1` والعميل بـ `server_isn + 1`)؛ واعتماد `wrapping_add(1)` يحفظ سلامة الحساب عند التفاف العدّاد حول `u32::MAX` في الاتصالات الطويلة دون ذعر فيضان.
-
-### لماذا يفشل تعداد الحالة وقت التشغيل، وكيف تحميه الحالة النوعية المختومة؟
-
-في التصميم التقليدي، يُمثَّل اتصال `TCP` ببنية واحدة تحتوي على حقل `state: TcpState` (تعداد وقت التشغيل) وحقل `next_expected_client_seq: u32` يُهيَّأ بقيمة وهمية `0` في حالة `Listen`. هذا التصميم يفتح بابين للخطأ:
-- **حقول وهمية لا معنى لها:** في حالة `Listen` لم يرسل العميل أي `SYN` بعد، فوجود `next_expected_client_seq = 0` يجبر المبرمج على تذكّر ألا يقرأ هذا الحقل قبل وقته.
-- **انتقالات غير صالحة تُكتشف متأخرًا:** كل دالة (`on_syn`، `on_handshake_ack`، `enter_time_wait`، `expire_time_wait`) تضطر لإجراء فحص شرطي وقت التشغيل وإرجاع خطأ انتقال غير صالح إذا استُدعيت خارج الترتيب.
-
-لحلّ المشكلتين من جذورهما عند **وقت الترجمة**، نطبّق **نمط الحالة النوعية المختومة (`Sealed Typestate`)**:
-1. نُعرّف وحدة خاصة `mod sealed` تحتوي على سمة `pub trait Sealed {}`، ثم نجعل سمة الحالة العامة `pub trait TcpState: sealed::Sealed {}` ترث منها؛ وبذلك لا يمكن لأي وحدة خارجية تزوير حالة جديدة.
-2. نجعل كل مرحلة من دورة حياة `TCP` نوعًا مستقلًا بحقول خاصة غير قابلة للتزوير: `Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بلا أي حقول وهمية، بينما تحمل `SynReceived` وحدها حقل `next_expected_client_seq: u32` لأن هذا الرقم لا يوجد إلا بعد وصول `SYN`.
-3. نُعرّف `TcpConnection<S: TcpState>` مع `PhantomData<fn() -> S>` ودوال انتقالية **تستهلك `self` بالملكية**؛ فلا تتوفر `on_handshake_ack` إلا على `TcpConnection<SynReceived>`، ولا `enter_time_wait` إلا على `TcpConnection<Established>`، ولا `expire_time_wait` إلا على `TcpConnection<TimeWait>`. أي استدعاء خارج الترتيب يرفضه المترجم فورًا، ويزول أي فحص حالة وقت التشغيل.
-
-```rust
-mod tcp_fsm {
-    use std::marker::PhantomData;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-
-    pub trait TcpState: sealed::Sealed {}
-
-    pub struct Listen(());
-    pub struct SynReceived {
-        next_expected_client_seq: u32,
-    }
-    pub struct Established(());
-    pub struct TimeWait(());
-    pub struct Closed(());
-
-    impl sealed::Sealed for Listen {}
-    impl sealed::Sealed for SynReceived {}
-    impl sealed::Sealed for Established {}
-    impl sealed::Sealed for TimeWait {}
-    impl sealed::Sealed for Closed {}
-
-    impl TcpState for Listen {}
-    impl TcpState for SynReceived {}
-    impl TcpState for Established {}
-    impl TcpState for TimeWait {}
-    impl TcpState for Closed {}
-
-    pub struct TcpConnection<S: TcpState> {
-        server_isn: u32,
-        state: S,
-        _marker: PhantomData<fn() -> S>,
-    }
-
-    impl TcpConnection<Listen> {
-        pub const fn listen(server_isn: u32) -> Self {
-            Self {
-                server_isn,
-                state: Listen(()),
-                _marker: PhantomData,
-            }
-        }
-
-        pub const fn on_syn(self, client_isn: u32) -> (TcpConnection<SynReceived>, (u32, u32)) {
-            let ack = client_isn.wrapping_add(1);
-            let next = TcpConnection {
-                server_isn: self.server_isn,
-                state: SynReceived {
-                    next_expected_client_seq: ack,
-                },
-                _marker: PhantomData,
-            };
-            (next, (self.server_isn, ack))
-        }
-    }
-
-    impl TcpConnection<SynReceived> {
-        pub const fn next_expected_client_seq(&self) -> u32 {
-            self.state.next_expected_client_seq
-        }
-
-        pub fn on_handshake_ack(
-            self,
-            client_seq: u32,
-            client_ack: u32,
-        ) -> Result<TcpConnection<Established>, &'static str> {
-            if client_seq != self.state.next_expected_client_seq
-                || client_ack != self.server_isn.wrapping_add(1)
-            {
-                return Err("sequence_mismatch");
-            }
-            Ok(TcpConnection {
-                server_isn: self.server_isn,
-                state: Established(()),
-                _marker: PhantomData,
-            })
-        }
-    }
-
-    impl TcpConnection<Established> {
-        pub const fn enter_time_wait(self) -> TcpConnection<TimeWait> {
-            TcpConnection {
-                server_isn: self.server_isn,
-                state: TimeWait(()),
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl TcpConnection<TimeWait> {
-        pub const fn expire_time_wait(self) -> TcpConnection<Closed> {
-            TcpConnection {
-                server_isn: self.server_isn,
-                state: Closed(()),
-                _marker: PhantomData,
-            }
-        }
-    }
-}
-
-let listener = tcp_fsm::TcpConnection::listen(5_000);
-let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
-let expected_seq = syn_rcvd.next_expected_client_seq();
-let established = syn_rcvd.on_handshake_ack(1_001, 5_001).unwrap();
-let _closed = established.enter_time_wait().expire_time_wait();
-println!("syn_ack={syn_ack:?} expected_seq={expected_seq}");
-// syn_ack=(5000, 1001) expected_seq=1001
-```
-
-**لماذا يحمي هذا التصميم من الانتقالات غير الصالحة ومن تسرب البيانات الوهمية؟**
-بمجرد استدعاء `listener.on_syn(1_000)` تُستهلك قيمة `TcpConnection<Listen>` وتتحول إلى `TcpConnection<SynReceived>`؛ فلا يمكن إعادة استخدام المستمع أو القفز مباشرةً إلى `enter_time_wait()` أو قراءة `next_expected_client_seq()` في حالة `Listen`.
-
-وبذلك تختفي أخطاء الانتقال وقت التشغيل تمامًا لأن المترجم يضمن استحالة وقوعها. ستجد التنفيذ المرجعي الكامل لـ `TcpConnection` و`TcpState` مع اختبارات `compile_fail` في [`examples/level-20-network-edge/src/transport/tcp.rs`](../examples/level-20-network-edge/src/transport/tcp.rs).
 
 ---
 
@@ -233,7 +106,124 @@ println!("in_time_wait={still_waiting} ack_valid={ack_valid} ack_forged={ack_for
 
 ---
 
-## 4. بروتوكول `UDP`: الخفّة، حدود `MTU`، وصدّ التضخيم
+## 4. تحصين آلة حالة `TCP` بالحالة النوعية: منع الانتقالات غير الصالحة وإجهاض المصافحة
+
+**المشكلة:** بعد أن تعرّفنا على دورة حياة `TCP` الكاملة من المصافحة الثلاثية وحتى `TIME_WAIT`، كيف نمنع الشيفرة من استدعاء انتقالات الحالة بترتيب خاطئ، أو حمل حقول وهمية قبل وجودها، أو إسقاط اتصال نصف مفتوح بسبب حزمة `ACK` منتحَلة؟
+
+**التشبيه:** الأمر يشبه بطاقة عبور مختومة تتبدّل عند كل بوابة أمنية: لا يمكنك دخول قاعة المغادرة قبل ختم الجوازات، ولا يمكن لحارس البوابة تمزيق بطاقتك لمجرد أن شخصًا غريبًا صاح برقم رحلة خاطئ من خارج الصف.
+
+**أين ينكسر التشبيه:** في التصميم التقليدي، يُمثَّل اتصال `TCP` ببنية واحدة تحتوي على تعداد حالة وقت التشغيل وحقل `next_expected_client_seq: u32` يُهيَّأ بقيمة وهمية `0` في حالة `Listen`. لحلّ ذلك عند **وقت الترجمة**، نطبّق **نمط الحالة النوعية المختومة (`Sealed Typestate`)**:
+1. نُعرّف وحدة خاصة `mod sealed` تحتوي على `pub trait Sealed {}` ونجعل `pub trait TcpState: sealed::Sealed {}` ترث منها كي لا تستطيع أي وحدة خارجية تزوير حالة جديدة.
+2. نجعل كل مرحلة نوعًا مستقلًا بحقول خاصة: `Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بلا أي حقول وهمية، بينما تحمل `SynReceived` وحدها حقل `next_expected_client_seq: u32` لأن هذا الرقم لا يوجد إلا بعد استلام `SYN`.
+3. تمتلك البنية `TcpConnection<S: TcpState>` حقلًا فعليًا `state: S`؛ لذا لا تحتاج أي علامة إضافية، وتستهلك دوالها الانتقالية `self` بالملكية. أما `on_handshake_ack` فتعيد `(TcpConnection<SynReceived>, TcpHandshakeError)` عند عدم تطابق رقم التتابع أو الإقرار وفق `RFC 9293` §3.10.7.3 حتى لا يتمكن مهاجم خارج المسار من إسقاط المصافحة الجارية بحزمة `ACK` مزوّرة.
+
+> **ملاحظة معيارية (`RFC 9293` §3.3.2):** يبسّط هذا النموذج مرحلة الإغلاق بالانتقال المباشر من `Established` إلى `TimeWait` دون تفصيل الحالات الوسيطة (`FIN_WAIT_1` و`FIN_WAIT_2` و`CLOSING`) للتركيز على انضباط المصافحة وتصريف `TIME_WAIT`.
+
+```rust
+mod tcp_fsm {
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait TcpState: sealed::Sealed {}
+
+    pub struct Listen(());
+    pub struct SynReceived {
+        next_expected_client_seq: u32,
+    }
+    pub struct Established(());
+    pub struct TimeWait(());
+    pub struct Closed(());
+
+    impl sealed::Sealed for Listen {}
+    impl sealed::Sealed for SynReceived {}
+    impl sealed::Sealed for Established {}
+    impl sealed::Sealed for TimeWait {}
+    impl sealed::Sealed for Closed {}
+
+    impl TcpState for Listen {}
+    impl TcpState for SynReceived {}
+    impl TcpState for Established {}
+    impl TcpState for TimeWait {}
+    impl TcpState for Closed {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TcpHandshakeError {
+        SequenceMismatch,
+    }
+
+    pub struct TcpConnection<S: TcpState> {
+        server_isn: u32,
+        state: S,
+    }
+
+    impl TcpConnection<Listen> {
+        pub const fn listen(server_isn: u32) -> Self {
+            Self { server_isn, state: Listen(()) }
+        }
+
+        pub const fn on_syn(self, client_isn: u32) -> (TcpConnection<SynReceived>, (u32, u32)) {
+            let ack = client_isn.wrapping_add(1);
+            let next = TcpConnection {
+                server_isn: self.server_isn,
+                state: SynReceived { next_expected_client_seq: ack },
+            };
+            (next, (self.server_isn, ack))
+        }
+    }
+
+    impl TcpConnection<SynReceived> {
+        pub const fn next_expected_client_seq(&self) -> u32 {
+            self.state.next_expected_client_seq
+        }
+
+        pub fn on_handshake_ack(
+            self,
+            client_seq: u32,
+            client_ack: u32,
+        ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TcpHandshakeError)> {
+            if client_seq != self.state.next_expected_client_seq
+                || client_ack != self.server_isn.wrapping_add(1)
+            {
+                return Err((self, TcpHandshakeError::SequenceMismatch));
+            }
+            Ok(TcpConnection { server_isn: self.server_isn, state: Established(()) })
+        }
+    }
+
+    impl TcpConnection<Established> {
+        pub const fn enter_time_wait(self) -> TcpConnection<TimeWait> {
+            TcpConnection { server_isn: self.server_isn, state: TimeWait(()) }
+        }
+    }
+
+    impl TcpConnection<TimeWait> {
+        pub const fn expire_time_wait(self) -> TcpConnection<Closed> {
+            TcpConnection { server_isn: self.server_isn, state: Closed(()) }
+        }
+    }
+}
+
+let listener = tcp_fsm::TcpConnection::listen(5_000);
+let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
+let expected_seq = syn_rcvd.next_expected_client_seq();
+let (syn_rcvd, spoof_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
+let established = syn_rcvd.on_handshake_ack(1_001, 5_001).ok().unwrap();
+let _closed = established.enter_time_wait().expire_time_wait();
+println!("syn_ack={syn_ack:?} expected_seq={expected_seq} spoof_err={spoof_err:?}");
+// syn_ack=(5000, 1001) expected_seq=1001 spoof_err=SequenceMismatch
+```
+
+**لماذا يحمي هذا التصميم من الانتقالات غير الصالحة ومن هجمات إجهاض المصافحة؟**
+بمجرد استدعاء `listener.on_syn(1_000)` تُستهلك قيمة `TcpConnection<Listen>` وتتحول إلى `TcpConnection<SynReceived>`؛ فلا يمكن القفز مباشرةً إلى `enter_time_wait()` أو قراءة `next_expected_client_seq()` قبل وصول `SYN`.
+
+وعند وصول حزمة `ACK` منتحَلة، يعود مقبض `TcpConnection<SynReceived>` سليمًا داخل `Err((syn_rcvd, SequenceMismatch))` ليكمل المصافحة فور وصول الإقرار الحقيقي.
+
+ستجد التنفيذ المرجعي الكامل لـ `TcpConnection` و`TcpState` في [`examples/level-20-network-edge/src/transport/tcp.rs`](../examples/level-20-network-edge/src/transport/tcp.rs).
+
+---
+
+## 5. بروتوكول `UDP`: الخفّة، حدود `MTU`، وصدّ التضخيم
 
 **المشكلة:** يرسل `UDP` حزمًا مستقلة بلا مصافحة ولا حالة؛ فإذا أرسل مهاجم طلبًا صغيرًا بعنوان مصدر منتحَل، قد يرد الخادم بحزمة ضخمة تُستخدم في **هجوم تضخيم (`Amplification Attack`)** ضد الضحية.
 
@@ -257,15 +247,16 @@ println!("before={credit_before} after={credit_after}");
 
 ---
 
-## 5. `QUIC` (`RFC 9000`): استقلالية التدفقات وهجرة المسار المحمية بالحالة النوعية
+## 6. `QUIC` (`RFC 9000`): استقلالية التدفقات وهجرة المسار المحمية بالحالة النوعية
 
 **المشكلة:** فوق `TCP`، يُعطّل فقدان حزمة واحدة جميع الطلبات (**حجب رأس الطابور — `Head-of-Line Blocking`**)، وينقطع الاتصال فور تبدّل الشبكة من `Wi-Fi` إلى الجوال لأن `TCP` مربوط برباعية العناوين والمنافذ. وفي المقابل، إذا سمح خادم `QUIC` بتحديث عنوان النظير `peer_addr` بمجرد وصول حزمة تحمل `Connection ID` مطابقًا، فسيستغل المهاجم هجرة الاتصال لتوجيه سيل من حزم الخادم نحو عنوان ضحية منتحَل.
 
 **التشبيه:** يشبه `TCP` حارة مرور واحدة توقف كل السيارات خلف سيارة معطّلة، بينما يشبه `QUIC` طريقًا متعدد الحارات مع بطاقة تعريف ثابتة للرحلة (**معرّف الاتصال — `Connection ID`**) لا تتغير حتى لو بدّلت الطريق. وعندما تدّعي أنك انتقلت إلى عنوان جديد، لا يرسل إليك الخادم طرودك فورًا، بل يرسل إليك أولًا بطاقة تحدٍ مختومة (`PATH_CHALLENGE`) تحمل رمزًا عشوائيًا من 8 بايتات، ولا يغيّر عنوانك الفعلي إلا بعد أن تعيد له الرمز نفسه (`PATH_RESPONSE`).
 
-**أين ينكسر التشبيه:** في `QUIC` يدمج النقل **أمان طبقة النقل (`TLS 1.3`)** فوق `UDP` ليحمي ترويسات النقل نفسها؛ لكن في التنفيذ البرمجي لا يكفي وجود تحدٍّ نظريًا، بل يجب فرض ضمانين صارمين:
-1. **إغلاق المسار الجانبي عند وقت الترجمة:** تبقى دالة التبديل الداخلي للمسار خاصة (`fn`)، ويكون المسار العام الوحيد هو `initiate_path_challenge` ← `complete_path_migration` عبر سمة حالة مختومة `QuicPathState` (`PathChallenged(())` ← `PathValidated(())`).
-2. **ربط مقبض التحدي بالرمز النشط بزمن ثابت:** إذا أصدر الخادم تحديًا ثانيًا أحدث للعنوان نفسه (`candidate_addr`)، تقارن `complete_path_migration` رمز المقبض (`challenge_token`) مع التحدي المعلّق الحالي بزمن ثابت (`constant_time_eq`) فترفض المقبض القديم وتمنع تسريب التوقيت.
+**أين ينكسر التشبيه:** في `QUIC` يدمج النقل **أمان طبقة النقل (`TLS 1.3`)** فوق `UDP` ليحمي ترويسات النقل نفسها؛ لكن في التنفيذ البرمجي لا يكفي وجود تحدٍّ نظريًا، بل يجب فرض ثلاثة ضمانات صارمة:
+1. **حالة نوعية صفرية الحجم عبر `PhantomData<fn() -> S>`:** على خلاف `TcpConnection` التي امتلكت حقلًا فعليًا `state: S`، لا تخزّن `QuicPathMigration<S: QuicPathState>` قيمة من النوع `S` داخلها. يرفض مترجم Rust أي معامل نوعي غير مستخدم، ولذا نضيف الحقل الصفري الحجم `_state: PhantomData<fn() -> S>` لربط نوع الحالة بالبنية عند وقت الترجمة دون حجز أي بايت إضافي، ودون ادّعاء امتلاك قيمة من `S` (فلا يؤثر في قواعد الهدم `drop-check` ولا يفرض تباينًا غير مرغوب).
+2. **مقارنة غير قصيرة الدائرة (`ct_eq_8` و`black_box`):** تجمع `ct_eq_8` فروق البايتات عبر `XOR` داخل `std::hint::black_box` (أداة قياس أداء تعليمية بالمكتبة القياسية بلا ضمان تشفيري لثبات الزمن؛ الإنتاج يتطلب `subtle::ConstantTimeEq`). كما ندمج فحص `Connection ID` وفحص رمز الاستجابة بمعامل `&` البتّي بدل `||` كي يُفحص كلا الشرطين دائمًا.
+3. **استرداد المقبض عند الاستجابة المنتحَلة (`RFC 9000` §8.2.3):** إذا وصلت استجابة `PATH_RESPONSE` مزوّرة من مهاجم خارج المسار والتحدي ما زال نشطًا، تعيد `complete_path_migration` المقبض المعلّق داخل `PathMigrationError { error, pending: Some(migration) }` كي لا تُجهَض الهجرة، بينما تعيد `pending: None` عند تقادم المقبض أو غياب التحدي ليسقط فورًا.
 
 ```rust
 mod quic_migration {
@@ -284,6 +275,13 @@ mod quic_migration {
     impl QuicPathState for PathChallenged {}
     impl QuicPathState for PathValidated {}
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MigrationError {
+        NoPendingChallenge,
+        StaleHandle,
+        InvalidPathResponse,
+    }
+
     pub struct QuicPathMigration<S: QuicPathState> {
         candidate_addr: &'static str,
         challenge_token: [u8; 8],
@@ -296,10 +294,15 @@ mod quic_migration {
         }
     }
 
-    fn ct_eq_8(a: &[u8; 8], b: &[u8; 8]) -> bool {
+    pub struct PathMigrationError {
+        pub error: MigrationError,
+        pub pending: Option<QuicPathMigration<PathChallenged>>,
+    }
+
+    fn ct_eq_8(left: &[u8; 8], right: &[u8; 8]) -> bool {
         let mut diff = 0u8;
-        for i in 0..8 {
-            diff |= black_box(a[i] ^ b[i]);
+        for idx in 0..8 {
+            diff |= black_box(left[idx] ^ right[idx]);
         }
         black_box(diff) == 0
     }
@@ -322,62 +325,63 @@ mod quic_migration {
         ) -> QuicPathMigration<PathChallenged> {
             self.pending = Some((new_addr, token));
             QuicPathMigration {
-                candidate_addr: new_addr,
-                challenge_token: token,
-                _state: PhantomData,
+                candidate_addr: new_addr, challenge_token: token, _state: PhantomData,
             }
         }
 
         pub fn complete_path_migration(
             &mut self,
-            m: QuicPathMigration<PathChallenged>,
+            migration: QuicPathMigration<PathChallenged>,
             offered_cid: [u8; 8],
             resp_token: [u8; 8],
-        ) -> Result<QuicPathMigration<PathValidated>, &'static str> {
+        ) -> Result<QuicPathMigration<PathValidated>, PathMigrationError> {
+            let err = |error, pending| PathMigrationError { error, pending };
             let Some((addr, tok)) = self.pending else {
-                return Err("no_pending_challenge");
+                return Err(err(MigrationError::NoPendingChallenge, None));
             };
-            if m.candidate_addr != addr || !ct_eq_8(&m.challenge_token, &tok) {
-                return Err("stale_migration_handle");
+            let addr_ok = migration.candidate_addr == addr;
+            let handle_ok = ct_eq_8(&migration.challenge_token, &tok);
+            if !(addr_ok & handle_ok) {
+                return Err(err(MigrationError::StaleHandle, None));
             }
-            if !ct_eq_8(&offered_cid, &self.cid) || !ct_eq_8(&resp_token, &tok) {
-                return Err("invalid_path_response");
+            let cid_ok = ct_eq_8(&offered_cid, &self.cid);
+            let tok_ok = ct_eq_8(&resp_token, &tok);
+            if !(cid_ok & tok_ok) {
+                return Err(err(MigrationError::InvalidPathResponse, Some(migration)));
             }
             self.pending = None;
             self.peer_addr = addr;
             Ok(QuicPathMigration {
-                candidate_addr: m.candidate_addr,
-                challenge_token: m.challenge_token,
-                _state: PhantomData,
+                candidate_addr: addr, challenge_token: [0u8; 8], _state: PhantomData,
             })
         }
     }
 }
 
 let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];
-let deliverable = streams.iter().filter(|(_, gap, b)| !gap && *b > 0).count();
+let deliverable = streams.iter().filter(|(_, gap, bytes)| !gap && *bytes > 0).count();
 let mut conn = quic_migration::QuicEdgeConn::new([1; 8], "198.51.100.10:50000");
 let stale = conn.initiate_path_challenge("203.0.113.44:61000", [0x11; 8]);
 let fresh = conn.initiate_path_challenge("203.0.113.44:61000", [0x22; 8]);
-let stale_rejected = conn.complete_path_migration(stale, [1; 8], [0x22; 8]).is_err();
-let validated = conn.complete_path_migration(fresh, [1; 8], [0x22; 8]).unwrap();
-println!(
-    "deliverable={deliverable} stale_rejected={stale_rejected} migrated_peer={}",
-    validated.validated_peer_addr()
-);
-// deliverable=1 stale_rejected=true migrated_peer=203.0.113.44:61000
+let stale_err = conn.complete_path_migration(stale, [1; 8], [0x22; 8]).err().unwrap();
+let spoof_err = conn.complete_path_migration(fresh, [1; 8], [0x99; 8]).err().unwrap();
+let recovered = spoof_err.pending.unwrap();
+let validated = conn.complete_path_migration(recovered, [1; 8], [0x22; 8]).ok().unwrap();
+let peer = validated.validated_peer_addr();
+println!("deliverable={deliverable} stale={:?} migrated_peer={peer}", stale_err.error);
+// deliverable=1 stale=StaleHandle migrated_peer=203.0.113.44:61000
 ```
 
 **لماذا يجمع هذا النمط بين استقلالية التدفقات وأمان الهجرة؟**
 فجوة البيانات على التدفق `0` تُبقيه وحده في الانتظار بينما يُسلَّم التدفق `1` فورًا لأن كل تدفق يملك طابور إعادة تجميع مستقلًا.
 
-وعند الهجرة، يرفض الخادم المقبض القديم `stale` (`stale_rejected=true`) رغم استهدافه العنوان الجديد نفسه لأن رمز التحدي المربوط به لم يطابق التحدي الأحدث بزمن ثابت، ثم يرقّي `fresh` وحده إلى `PathValidated`.
+وعند الهجرة، يرفض الخادم المقبض القديم `stale` مع `pending: None` لأن رمز التحدي المربوط به لم يطابق التحدي الأحدث عبر `ct_eq_8`، بينما يعيد المقبض النشط `fresh` داخل `pending: Some(...)` عند وصول `PATH_RESPONSE` مزوّر ليكمل الهجرة فور وصول الاستجابة الصحيحة.
 
-يطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs) هذه الآلية مع `QuicConnection::complete_path_migration` و`QuicPathMigration` ومهلة صلاحية رتيبة عبر [`ttl-store`](../examples/ttl-store/)، واختبارات `compile_fail` تمنع أي تجاوز لمرحلة التحقق.
+يطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs) هذه الآلية عبر `QuicConnection::complete_path_migration` و`QuicPathMigration` و`PathMigrationError` مع حصر رمز التحدي داخل `PathChallenged` ومهلة صلاحية رتيبة عبر [`ttl-store`](../examples/ttl-store/).
 
 ---
 
-## 6. تأطير `QUIC` بالأعداد متغيرة الطول (`VarInt`)
+## 7. تأطير `QUIC` بالأعداد متغيرة الطول (`VarInt`)
 
 **المشكلة:** كيف يضغط `QUIC` أطوال الحقول الصغيرة داخل ترويسات الإطارات دون هدر 8 بايتات ثابتة لكل عدّاد صغير، وكيف يعرف المحلّل طول العدد فور قراءة أول بايت؟
 
@@ -401,7 +405,7 @@ println!("len1={} len2={}", decode_varint_len(0x25), decode_varint_len(0x7B));
 
 ---
 
-## 7. استئناف `QUIC` الفوري (`0-RTT`) ومخاطر إعادة التشغيل
+## 8. استئناف `QUIC` الفوري (`0-RTT`) ومخاطر إعادة التشغيل
 
 **المشكلة:** لماذا تُعدّ بيانات الاستئناف الفوري (**`0-RTT`**) التي تُرسل مع أول حزمة قبل اكتمال المصافحة خطيرة على العمليات المغيّرة للحالة مثل الدفع أو حذف الحساب؟
 
@@ -548,7 +552,7 @@ println!(
 
 ## ملحق التحصين الإنتاجي: صلابة طبقة النقل على الحافة
 
-- **صلابة مصافحة `TCP` ومقاومة فيضان `SYN`:** مثّل مصافحة `TCP` بحالات نوعية مختومة (`mod sealed` + `PhantomData<fn() -> S>`)، وفعّل `SYN Cookies` على مستوى النواة (`tcp_syncookies`) دون حجز ذاكرة قبل إتمام المصافحة.
+- **صلابة مصافحة `TCP` ومقاومة فيضان `SYN`:** مثّل مصافحة `TCP` بحالات نوعية مختومة (`mod sealed`) مع إعادة مقبض `SynReceived` عند أخطاء التتابع، وفعّل `SYN Cookies` على مستوى النواة (`tcp_syncookies`) دون حجز ذاكرة قبل إتمام المصافحة.
 - **حماية `UDP` وهجرة `QUIC`:** افرض سقف التضخيم `3x` ورمز `Retry` مصادَقًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)**، وأبقِ التبديل الداخلي للمسار خاصًا مع مقارنة رمز التحدي والاستجابة ومعرّف الاتصال بزمن ثابت.
 - **عزل `0-RTT` ومنع الإعادة الرتيب:** امنع `0-RTT` عن كل نقطة نهاية تغيّر الحالة، ووسم الطلبات المبكرة بترويسة `Early-Data: 1` (`RFC 8470`) لرفضها بـ `425 Too Early`، واحمِ سجل منع الإعادة من تراجع ساعة النظام بعلامة مائية رتيبة غير متناقصة.
 - **ضبط `TIME_WAIT` والازدحام:** تجنّب تعطيل `TIME_WAIT` عشوائيًا، واستخدم `BBR` أو `CUBIC` (`RFC 9438`) مع مراقبة نسب إعادة الإرسال والكمون المئيني (`p99`).

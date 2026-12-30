@@ -9,7 +9,6 @@ use super::quic_stream::{
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_time_eq_choice};
 use std::fmt;
-use std::marker::PhantomData;
 use std::net::SocketAddr;
 use ttl_store::{BoundedTtlStore, MonotonicReplayStore, MonotonicWatermark, OverflowPolicy};
 
@@ -37,11 +36,15 @@ mod sealed {
 /// ```
 pub trait QuicPathState: sealed::Sealed {}
 
-/// حالة مسار `QUIC` بعد إصدار تحدي `PATH_CHALLENGE` وقبل التحقق من `PATH_RESPONSE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathChallenged(());
+/// حالة مسار `QUIC` بعد إصدار تحدي `PATH_CHALLENGE` وقبل التحقق من `PATH_RESPONSE`؛
+/// تحمل رمز التحدي السريّ داخل هذه الحالة وحدها ليُصفَّر تلقائيًا فور الانتقال إلى [`PathValidated`].
+#[derive(Debug)]
+pub struct PathChallenged {
+    challenge_token: SecretKeyBytes<8>,
+}
 
-/// حالة مسار `QUIC` بعد التحقق بزمن ثابت من `PATH_RESPONSE` ومعرّف الاتصال `Connection ID`.
+/// حالة مسار `QUIC` بعد التحقق بزمن ثابت من `PATH_RESPONSE` ومعرّف الاتصال `Connection ID`؛
+/// لا تحتفظ بأي بايتات سرية بعد إتمام الهجرة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathValidated(());
 
@@ -50,7 +53,8 @@ impl sealed::Sealed for PathValidated {}
 impl QuicPathState for PathChallenged {}
 impl QuicPathState for PathValidated {}
 
-/// مقبض هجرة مسار `QUIC` مقيد بالحالة النوعية المختومة (`PathChallenged` -> `PathValidated`).
+/// مقبض هجرة مسار `QUIC` مقيد بالحالة النوعية المختومة (`PathChallenged` -> `PathValidated`)
+/// ومربوط بمعرّف الاتصال (`connection_id`).
 ///
 /// ```compile_fail,E0599
 /// use level_20_network_edge::transport::QuicConnection;
@@ -64,23 +68,29 @@ impl QuicPathState for PathValidated {}
 /// let _ = challenged.validated_peer_addr();
 /// ```
 pub struct QuicPathMigration<S: QuicPathState> {
+    connection_id: [u8; 8],
     candidate_addr: SocketAddr,
-    challenge_token: SecretKeyBytes<8>,
-    _state: PhantomData<fn() -> S>,
+    state: S,
 }
 
 impl<S: QuicPathState> fmt::Debug for QuicPathMigration<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QuicPathMigration")
+            .field("connection_id", &self.connection_id)
             .field("candidate_addr", &self.candidate_addr)
-            .field("challenge_token", &"[REDACTED]")
             .finish()
+    }
+}
+
+impl<S: QuicPathState> QuicPathMigration<S> {
+    pub const fn connection_id(&self) -> [u8; 8] {
+        self.connection_id
     }
 }
 
 impl QuicPathMigration<PathChallenged> {
     pub fn challenge_token(&self) -> [u8; 8] {
-        *self.challenge_token.as_bytes()
+        *self.state.challenge_token.as_bytes()
     }
 
     pub const fn candidate_addr(&self) -> SocketAddr {
@@ -91,6 +101,27 @@ impl QuicPathMigration<PathChallenged> {
 impl QuicPathMigration<PathValidated> {
     pub const fn validated_peer_addr(&self) -> SocketAddr {
         self.candidate_addr
+    }
+}
+
+/// خطأ إتمام هجرة مسار `QUIC` مخصّص على المكدس بصفر تخصيص على الكومة؛
+/// يعيد المقبض المعلّق في `pending` عند الاستجابة المنتحَلة القابلة لإعادة المحاولة (`RFC 9000` §8.2.3)،
+/// ويعيد `None` عند انتهاء الصلاحية أو تقادم المقبض أو انتمائه لاتصال آخر كي يُسقَط ويُصفَّر فورًا.
+#[derive(Debug)]
+pub struct PathMigrationError {
+    pub error: TransportError,
+    pub pending: Option<QuicPathMigration<PathChallenged>>,
+}
+
+impl fmt::Display for PathMigrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for PathMigrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
     }
 }
 
@@ -309,40 +340,72 @@ impl QuicConnection {
             self.pending_path_challenge = None;
         }
         QuicPathMigration {
+            connection_id: self.connection_id,
             candidate_addr: new_peer_addr,
-            challenge_token: SecretKeyBytes::new(challenge_token),
-            _state: PhantomData,
+            state: PathChallenged {
+                challenge_token: SecretKeyBytes::new(challenge_token),
+            },
         }
     }
 
     /// يُتمّ هجرة المسار بترقية [`QuicPathMigration<PathChallenged>`] إلى [`QuicPathMigration<PathValidated>`]
-    /// بعد التحقق بزمن ثابت من رمز التحدي المربوط بالمقبض و`Connection ID` و`PATH_RESPONSE`.
+    /// بعد التحقق بزمن ثابت من ارتباط المقبض بـ `connection_id` ورمز التحدي النشط و`PATH_RESPONSE`.
+    /// يعيد المقبض المعلّق داخل [`PathMigrationError::pending`] عند وصول استجابة منتحَلة قابلة لإعادة المحاولة.
     pub fn complete_path_migration(
         &mut self,
         migration: QuicPathMigration<PathChallenged>,
         offered_cid: [u8; 8],
         response_token: [u8; 8],
         now_sec: u64,
-    ) -> Result<QuicPathMigration<PathValidated>, TransportError> {
+    ) -> Result<QuicPathMigration<PathValidated>, PathMigrationError> {
+        if !constant_time_eq(&migration.connection_id, &self.connection_id) {
+            return Err(PathMigrationError {
+                error: TransportError::InvalidPathResponse,
+                pending: None,
+            });
+        }
         let Some(pending) = &self.pending_path_challenge else {
-            return Err(TransportError::InvalidPathResponse);
+            return Err(PathMigrationError {
+                error: TransportError::InvalidPathResponse,
+                pending: None,
+            });
         };
         let now = self.path_challenge_clock.observe(now_sec);
         if now >= pending.expires_at {
             self.pending_path_challenge = None;
-            return Err(TransportError::InvalidPathResponse);
+            return Err(PathMigrationError {
+                error: TransportError::InvalidPathResponse,
+                pending: None,
+            });
         }
-        if !constant_time_eq(
-            migration.challenge_token.as_slice(),
+        let addr_ok = pending.candidate_addr == migration.candidate_addr;
+        let tok_ok = constant_time_eq(
+            migration.state.challenge_token.as_slice(),
             pending.token.as_slice(),
-        ) {
-            return Err(TransportError::InvalidPathResponse);
+        );
+        if !(addr_ok & tok_ok) {
+            return Err(PathMigrationError {
+                error: TransportError::InvalidPathResponse,
+                pending: None,
+            });
         }
-        self.migrate_path(offered_cid, migration.candidate_addr, response_token, now)?;
+        if let Err(error) =
+            self.migrate_path(offered_cid, migration.candidate_addr, response_token, now)
+        {
+            return Err(PathMigrationError {
+                error,
+                pending: Some(migration),
+            });
+        }
+        let QuicPathMigration {
+            connection_id,
+            candidate_addr,
+            state: _zeroized_challenge,
+        } = migration;
         Ok(QuicPathMigration {
-            candidate_addr: migration.candidate_addr,
-            challenge_token: migration.challenge_token,
-            _state: PhantomData,
+            connection_id,
+            candidate_addr,
+            state: PathValidated(()),
         })
     }
 
@@ -367,7 +430,7 @@ impl QuicConnection {
         }
         let cid_ok = constant_time_eq(&offered_cid, &self.connection_id);
         let tok_ok = constant_time_eq(&response_token, pending.token.as_slice());
-        if !(cid_ok && tok_ok) {
+        if !(cid_ok & tok_ok) {
             return Err(TransportError::InvalidPathResponse);
         }
         self.pending_path_challenge = None;
@@ -517,11 +580,11 @@ mod tests {
         let mut quic = QuicConnection::new([1; 8], client, [0x77; 32], true);
 
         let overflow_mig = quic.initiate_path_challenge(cellular, [0xAA; 8], u64::MAX);
-        assert_eq!(
-            quic.complete_path_migration(overflow_mig, [1; 8], [0xAA; 8], u64::MAX)
-                .unwrap_err(),
-            TransportError::InvalidPathResponse
-        );
+        let overflow_err = quic
+            .complete_path_migration(overflow_mig, [1; 8], [0xAA; 8], u64::MAX)
+            .unwrap_err();
+        assert_eq!(overflow_err.error, TransportError::InvalidPathResponse);
+        assert!(overflow_err.pending.is_none());
 
         // Clock was not poisoned, so a subsequent valid challenge succeeds.
         let valid_mig = quic.initiate_path_challenge(cellular, [0xBB; 8], 1_000);

@@ -271,61 +271,88 @@ fn quic_rejects_unchallenged_migration_and_replayed_retry_tokens() {
         Err(TransportError::InvalidRetryToken)
     );
 
-    // Wrong response token fails without migrating
-    let bad_resp_challenge = quic.initiate_path_challenge(new_addr, [0x54; 8], 1_060);
-    assert_eq!(
-        quic.complete_path_migration(
-            bad_resp_challenge,
-            [1, 2, 3, 4, 5, 6, 7, 8],
-            [0x53; 8],
-            1_061
-        )
-        .unwrap_err(),
-        TransportError::InvalidPathResponse
-    );
+    // Wrong response token or spoofed CID fails without migrating AND returns the live handle
+    let active_challenge = quic.initiate_path_challenge(new_addr, [0x54; 8], 1_060);
+    let spoof_tok_err = quic
+        .complete_path_migration(active_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x53; 8], 1_061)
+        .unwrap_err();
+    assert_eq!(spoof_tok_err.error, TransportError::InvalidPathResponse);
     assert_eq!(quic.peer_addr(), client);
+    let recovered = spoof_tok_err
+        .pending
+        .expect("spoofed PATH_RESPONSE must return live handle");
+
+    let spoof_cid_err = quic
+        .complete_path_migration(recovered, [9, 9, 9, 9, 9, 9, 9, 9], [0x54; 8], 1_061)
+        .unwrap_err();
+    assert_eq!(spoof_cid_err.error, TransportError::InvalidPathResponse);
+    assert_eq!(quic.peer_addr(), client);
+    let recovered = spoof_cid_err
+        .pending
+        .expect("spoofed CID must return live handle");
+
+    let migrated_after_spoof = quic
+        .complete_path_migration(recovered, [1, 2, 3, 4, 5, 6, 7, 8], [0x54; 8], 1_061)
+        .expect("legitimate PATH_RESPONSE succeeds with recovered handle");
+    assert_eq!(migrated_after_spoof.validated_peer_addr(), new_addr);
+    assert_eq!(quic.peer_addr(), new_addr);
+
+    // Cross-connection handle is rejected with pending=None so it drops immediately
+    let mut other_quic = QuicConnection::new([9, 9, 9, 9, 9, 9, 9, 9], client, [0x77u8; 32], false);
+    let foreign_challenge = other_quic.initiate_path_challenge(client, [0x44; 8], 1_061);
+    let foreign_err = quic
+        .complete_path_migration(
+            foreign_challenge,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [0x44; 8],
+            1_061,
+        )
+        .unwrap_err();
+    assert_eq!(foreign_err.error, TransportError::InvalidPathResponse);
+    assert!(foreign_err.pending.is_none());
 
     // Stale QuicPathMigration<PathChallenged> targeting the same candidate_addr as a newer challenge
-    // must fail constant-time challenge_token verification without clearing the newer challenge.
-    let stale_challenge = quic.initiate_path_challenge(new_addr, [0x55; 8], 1_062);
-    let fresh_challenge = quic.initiate_path_challenge(new_addr, [0x77; 8], 1_063);
-    assert_eq!(
-        quic.complete_path_migration(stale_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x77; 8], 1_064)
-            .unwrap_err(),
-        TransportError::InvalidPathResponse
-    );
-    assert_eq!(quic.peer_addr(), client);
+    // must fail constant-time challenge_token verification with pending=None without clearing the newer challenge.
+    let stale_challenge = quic.initiate_path_challenge(client, [0x55; 8], 1_062);
+    let fresh_challenge = quic.initiate_path_challenge(client, [0x77; 8], 1_063);
+    let stale_err = quic
+        .complete_path_migration(stale_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x77; 8], 1_064)
+        .unwrap_err();
+    assert_eq!(stale_err.error, TransportError::InvalidPathResponse);
+    assert!(stale_err.pending.is_none());
+    assert_eq!(quic.peer_addr(), new_addr);
 
     let validated = quic
         .complete_path_migration(fresh_challenge, [1, 2, 3, 4, 5, 6, 7, 8], [0x77; 8], 1_065)
         .expect("valid migration before expiry");
-    assert_eq!(validated.validated_peer_addr(), new_addr);
+    assert_eq!(validated.validated_peer_addr(), client);
 
-    // Expired PATH_CHALLENGE clears pending state and rejects subsequent rolled-back timestamps
+    // Expired PATH_CHALLENGE clears pending state, returns pending=None, and rejects rolled-back timestamps
     let alt_addr: SocketAddr = "198.51.100.88:60001".parse().unwrap();
     let expired_challenge = quic.initiate_path_challenge(alt_addr, [0x66; 8], 1_100);
-    assert_eq!(
-        quic.complete_path_migration(
+    let expired_err = quic
+        .complete_path_migration(
             expired_challenge,
             [1, 2, 3, 4, 5, 6, 7, 8],
             [0x66; 8],
-            1_200
+            1_200,
         )
-        .unwrap_err(),
-        TransportError::InvalidPathResponse
-    );
+        .unwrap_err();
+    assert_eq!(expired_err.error, TransportError::InvalidPathResponse);
+    assert!(expired_err.pending.is_none());
+
     let rolled_back_challenge = quic.initiate_path_challenge(alt_addr, [0x67; 8], 1_105);
-    assert_eq!(
-        quic.complete_path_migration(
+    let rolled_back_err = quic
+        .complete_path_migration(
             rolled_back_challenge,
             [1, 2, 3, 4, 5, 6, 7, 8],
             [0x67; 8],
-            1_230
+            1_230,
         )
-        .unwrap_err(),
-        TransportError::InvalidPathResponse
-    );
-    assert_eq!(quic.peer_addr(), new_addr);
+        .unwrap_err();
+    assert_eq!(rolled_back_err.error, TransportError::InvalidPathResponse);
+    assert!(rolled_back_err.pending.is_none());
+    assert_eq!(quic.peer_addr(), client);
 }
 
 #[test]

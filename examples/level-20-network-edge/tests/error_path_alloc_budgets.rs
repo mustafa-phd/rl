@@ -73,6 +73,57 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
     });
     assert_eq!(digest_err, Err(CloudPrimitivesError::ContentDigestMismatch));
 
+    let mut capped_s3 =
+        S3BucketStore::with_object_byte_limits("capped-bucket", true, 4, 2, 2, 8, 8, 16, 8, 10);
+    let oversized_obj = vec![0xAAu8; 9];
+    let too_large_err =
+        ALLOC.assert_zero_allocs("S3BucketStore::put_object(object_too_large)", || {
+            capped_s3
+                .put_object("too-big.bin", oversized_obj, None, false)
+                .map(|_| ())
+        });
+    assert_eq!(
+        too_large_err,
+        Err(CloudPrimitivesError::ObjectTooLarge {
+            size: 9,
+            max_bytes: 8,
+        })
+    );
+    capped_s3
+        .put_object("seed.bin", vec![0x11u8; 6], None, false)
+        .unwrap();
+    let over_total_obj = vec![0x22u8; 5];
+    let total_err =
+        ALLOC.assert_zero_allocs("S3BucketStore::put_object(bucket_byte_limit)", || {
+            capped_s3
+                .put_object("second.bin", over_total_obj, None, false)
+                .map(|_| ())
+        });
+    assert_eq!(
+        total_err,
+        Err(CloudPrimitivesError::BucketByteLimitExceeded {
+            size: 11,
+            max_bytes: 10,
+        })
+    );
+
+    let mut mp_over = capped_s3.begin_multipart("mp-over.bin").unwrap();
+    mp_over
+        .upload_part(NonZeroU16::new(1).unwrap(), vec![0x33u8; 5])
+        .unwrap();
+    let mp_total_err = ALLOC
+        .assert_zero_allocs("MultipartUploadGuard::complete(bucket_byte_limit)", || {
+            mp_over.complete().map(|_| ())
+        });
+    assert_eq!(
+        mp_total_err,
+        Err(CloudPrimitivesError::BucketByteLimitExceeded {
+            size: 11,
+            max_bytes: 10,
+        })
+    );
+    assert_eq!(capped_s3.multipart_count(), 0);
+
     let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
     let oversized_dns = "a".repeat(65_536);
     let gw_reject =

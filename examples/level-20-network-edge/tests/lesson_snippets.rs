@@ -27,6 +27,71 @@ fn l202_extracted_rrsig_window_ok_enforces_bounds() {
 }
 
 #[test]
+fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
+    use l203_tcp_fsm::tcp_fsm::{TcpConnection, TcpHandshakeError};
+
+    l203_tcp_fsm::run();
+    let listener = TcpConnection::listen(5_000);
+    let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
+    assert_eq!(syn_ack, (5_000, 1_001));
+    assert_eq!(syn_rcvd.next_expected_client_seq(), 1_001);
+
+    let (syn_rcvd, seq_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
+    assert_eq!(seq_err, TcpHandshakeError::SequenceMismatch);
+    let (syn_rcvd, ack_err) = syn_rcvd.on_handshake_ack(1_001, 9_999).err().unwrap();
+    assert_eq!(ack_err, TcpHandshakeError::SequenceMismatch);
+
+    let established = syn_rcvd.on_handshake_ack(1_001, 5_001).ok().unwrap();
+    let _closed = established.enter_time_wait().expire_time_wait();
+}
+
+#[test]
+fn l203_extracted_quic_migration_rejects_stale_and_recovers_on_spoof() {
+    use l203_quic_migration::quic_migration::{MigrationError, QuicEdgeConn};
+
+    l203_quic_migration::run();
+    let cid = [1u8; 8];
+    let mut conn = QuicEdgeConn::new(cid, "198.51.100.10:50000");
+
+    let stale = conn.initiate_path_challenge("203.0.113.44:61000", [0x11; 8]);
+    let fresh = conn.initiate_path_challenge("203.0.113.44:61000", [0x22; 8]);
+
+    let stale_err = conn
+        .complete_path_migration(stale, cid, [0x22; 8])
+        .err()
+        .unwrap();
+    assert_eq!(stale_err.error, MigrationError::StaleHandle);
+    assert!(stale_err.pending.is_none());
+
+    let bad_cid = conn
+        .complete_path_migration(fresh, [9u8; 8], [0x22; 8])
+        .err()
+        .unwrap();
+    assert_eq!(bad_cid.error, MigrationError::InvalidPathResponse);
+    let recovered = bad_cid.pending.expect("spoofed CID keeps live handle");
+
+    let bad_tok = conn
+        .complete_path_migration(recovered, cid, [0xFF; 8])
+        .err()
+        .unwrap();
+    assert_eq!(bad_tok.error, MigrationError::InvalidPathResponse);
+    let recovered = bad_tok.pending.expect("spoofed token keeps live handle");
+
+    let validated = conn
+        .complete_path_migration(recovered, cid, [0x22; 8])
+        .ok()
+        .unwrap();
+    assert_eq!(validated.validated_peer_addr(), "203.0.113.44:61000");
+
+    let second = conn.initiate_path_challenge("203.0.113.55:62000", [0x33; 8]);
+    let _ = conn.initiate_path_challenge("203.0.113.55:62000", [0x44; 8]);
+    let _ = conn
+        .complete_path_migration(second, cid, [0x44; 8])
+        .err()
+        .unwrap();
+}
+
+#[test]
 fn l203_extracted_zero_rtt_endpoint_rejects_replay_and_non_idempotent() {
     l203_zero_rtt_endpoint::run();
     assert!(l203_zero_rtt_endpoint::allow_zero_rtt_endpoint(true, false));

@@ -1,15 +1,14 @@
+pub(crate) mod wave33;
 pub(crate) mod wave42;
 use super::ALLOC;
 use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
-use level_20_network_edge::ip_link::{
-    FiveTuple, Icmpv6Message, IpLinkError, NatMode, NatTable, TransportProto, parse_icmpv6,
-};
+use level_20_network_edge::ip_link::{FiveTuple, IpLinkError, NatMode, NatTable, TransportProto};
 use level_20_network_edge::routing_dns_edge::{
     DnssecSigningKey, Ed25519SigningKey, EdgeCache, RoutingEdgeError, compute_ds_digest,
     verify_dnssec_chain,
 };
 use level_20_network_edge::tls_pqc_tunnels::{TlsTunnelError, combine_hybrid_pqc_secrets};
-use level_20_network_edge::transport::{QuicConnection, QuicStreamBuffer, TransportError};
+use level_20_network_edge::transport::{Listen, QuicConnection, TcpConnection, TransportError};
 use level_20_network_edge::zero_trust_security::{
     AccessDenyReason, AuditSink, DevicePosture, DomainCategory, GatewayAuditRecord,
     OutboundGateway, SignedAccessRequest, ZeroTrustError, ZeroTrustVerifier,
@@ -24,11 +23,12 @@ impl AuditSink for NoopAuditSink {
 
 pub(super) fn check_additional_zero_alloc_budgets() {
     check_quic_retry_and_migrate_budgets();
+    check_tcp_typestate_budgets();
     check_zero_trust_all_reject_paths();
     check_dnssec_and_vary_reject_budgets();
     check_ed25519_sign_parts_budgets();
     check_http2_gateway_nat_and_pqc_budgets();
-    check_wave33_quic_and_icmpv6_budgets();
+    wave33::check_wave33_quic_and_icmpv6_budgets();
 }
 
 fn check_quic_retry_and_migrate_budgets() {
@@ -54,26 +54,85 @@ fn check_quic_retry_and_migrate_budgets() {
         });
     assert_eq!(replay_retry, Err(TransportError::InvalidRetryToken));
 
-    // 2) complete_path_migration: zero allocs on stale handle, wrong token, and valid migration
+    // 2) complete_path_migration: zero allocs on stale, cross-connection, spoofed recovery, and valid
     let stale = quic.initiate_path_challenge(migrated, [0xAA; 8], 110);
     let _active = quic.initiate_path_challenge(migrated, [0xAB; 8], 111);
-    let stale_err = ALLOC.assert_zero_allocs("complete_path_migration(stale)", || {
-        quic.complete_path_migration(stale, cid, [0xAB; 8], 112)
-    });
-    assert_eq!(stale_err.unwrap_err(), TransportError::InvalidPathResponse);
+    let stale_err = ALLOC
+        .assert_zero_allocs("complete_path_migration(stale)", || {
+            quic.complete_path_migration(stale, cid, [0xAB; 8], 112)
+        })
+        .unwrap_err();
+    assert_eq!(stale_err.error, TransportError::InvalidPathResponse);
+    assert!(stale_err.pending.is_none());
 
-    let bad = quic.initiate_path_challenge(migrated, [0xAC; 8], 113);
-    let wrong_tok = ALLOC.assert_zero_allocs("complete_path_migration(wrong_tok)", || {
-        quic.complete_path_migration(bad, cid, [0x00; 8], 114)
-    });
-    assert_eq!(wrong_tok.unwrap_err(), TransportError::InvalidPathResponse);
+    let mut other_quic = QuicConnection::new([0x99u8; 8], client, [0x77u8; 32], false);
+    let foreign = other_quic.initiate_path_challenge(migrated, [0xAF; 8], 112);
+    let foreign_err = ALLOC
+        .assert_zero_allocs("complete_path_migration(cross_conn)", || {
+            quic.complete_path_migration(foreign, cid, [0xAF; 8], 112)
+        })
+        .unwrap_err();
+    assert_eq!(foreign_err.error, TransportError::InvalidPathResponse);
+    assert!(foreign_err.pending.is_none());
 
-    let fresh = quic.initiate_path_challenge(migrated, [0xAD; 8], 115);
-    let token = fresh.challenge_token();
-    let ok = ALLOC.assert_zero_allocs("complete_path_migration(valid)", || {
-        quic.complete_path_migration(fresh, cid, token, 116)
+    let active = quic.initiate_path_challenge(migrated, [0xAC; 8], 113);
+    let wrong_tok = ALLOC
+        .assert_zero_allocs("complete_path_migration(wrong_tok)", || {
+            quic.complete_path_migration(active, cid, [0x00; 8], 114)
+        })
+        .unwrap_err();
+    assert_eq!(wrong_tok.error, TransportError::InvalidPathResponse);
+    let recovered = wrong_tok.pending.expect("spoofed response keeps handle");
+    let token = recovered.challenge_token();
+    let ok = ALLOC.assert_zero_allocs("complete_path_migration(valid_after_spoof)", || {
+        quic.complete_path_migration(recovered, cid, token, 116)
     });
     assert_eq!(ok.unwrap().validated_peer_addr(), migrated);
+}
+
+fn check_tcp_typestate_budgets() {
+    let listener = ALLOC.assert_zero_allocs("TcpConnection::listen", || {
+        TcpConnection::<Listen>::listen(5_000, 65_535)
+    });
+    let (syn_rcvd, syn_ack) =
+        ALLOC.assert_zero_allocs("TcpConnection::on_syn", || listener.on_syn(1_000));
+    assert_eq!(syn_ack, (5_000, 1_001));
+    let (syn_rcvd, seq_err) = ALLOC
+        .assert_zero_allocs("TcpConnection::on_handshake_ack(seq_mismatch)", || {
+            syn_rcvd.on_handshake_ack(9_999, 5_001)
+        })
+        .unwrap_err();
+    assert_eq!(
+        seq_err,
+        TransportError::TcpSequenceMismatch {
+            expected: 1_001,
+            got: 9_999,
+        }
+    );
+    let (syn_rcvd, ack_err) = ALLOC
+        .assert_zero_allocs("TcpConnection::on_handshake_ack(ack_mismatch)", || {
+            syn_rcvd.on_handshake_ack(1_001, 9_999)
+        })
+        .unwrap_err();
+    assert_eq!(
+        ack_err,
+        TransportError::TcpSequenceMismatch {
+            expected: 5_001,
+            got: 9_999,
+        }
+    );
+    let established = ALLOC
+        .assert_zero_allocs("TcpConnection::on_handshake_ack(valid)", || {
+            syn_rcvd.on_handshake_ack(1_001, 5_001)
+        })
+        .expect("recovered handshake succeeds");
+    let time_wait = ALLOC.assert_zero_allocs("TcpConnection::enter_time_wait", || {
+        established.enter_time_wait()
+    });
+    let closed = ALLOC.assert_zero_allocs("TcpConnection::expire_time_wait", || {
+        time_wait.expire_time_wait()
+    });
+    assert_eq!(closed.recv_window(), 65_535);
 }
 
 fn check_zero_trust_all_reject_paths() {
@@ -485,115 +544,4 @@ fn check_http2_gateway_nat_and_pqc_budgets() {
         combine_hybrid_pqc_secrets(&[0u8; 32], &mlkem, &transcript)
     });
     assert_eq!(pqc_err, Err(TlsTunnelError::WeakHybridSharedSecret));
-}
-
-fn check_wave33_quic_and_icmpv6_budgets() {
-    // ICMPv6 non-zero code maps to Other with zero heap allocations
-    for msg_type in [2u8, 128, 129, 133, 134, 135, 136] {
-        let pkt = [msg_type, 1, 0, 0, 0, 0, 0x05, 0x00];
-        let parsed = ALLOC.assert_zero_allocs("parse_icmpv6(nonzero_code)", || parse_icmpv6(&pkt));
-        assert_eq!(parsed, Ok(Icmpv6Message::Other { msg_type, code: 1 }));
-    }
-
-    // QuicStreamBuffer::push_frame rejecting overlapping frames exceeding pending byte cap: 0 allocs
-    let mut buf = QuicStreamBuffer::with_frame_limits(16, 16, 4);
-    buf.push_frame(4, b"1234").expect("seed 1");
-    buf.push_frame(10, b"abcd").expect("seed 2");
-    let byte_cap_err = ALLOC.assert_zero_allocs(
-        "QuicStreamBuffer::push_frame(overlap_byte_cap_reject)",
-        || buf.push_frame(4, b"123456abcd0123456789"),
-    );
-    assert_eq!(
-        byte_cap_err,
-        Err(TransportError::StreamBufferLimitExceeded {
-            stream_id: 0,
-            max_bytes: 16,
-        })
-    );
-
-    // QuicStreamBuffer::push_frame rejecting overlapping frame exceeding delivered byte cap: 0 allocs
-    let mut deliv_buf = QuicStreamBuffer::with_frame_limits(32, 8, 4);
-    deliv_buf.push_frame(4, b"1234").expect("seed pending");
-    let deliv_cap_err = ALLOC.assert_zero_allocs(
-        "QuicStreamBuffer::push_frame(overlap_delivered_cap_reject)",
-        || deliv_buf.push_frame(0, b"000012345"),
-    );
-    assert_eq!(
-        deliv_cap_err,
-        Err(TransportError::StreamBufferLimitExceeded {
-            stream_id: 0,
-            max_bytes: 8,
-        })
-    );
-
-    // QuicStreamBuffer::push_frame rejecting frame exceeding pending frame cap: 0 allocs
-    let mut frame_buf = QuicStreamBuffer::with_frame_limits(64, 64, 1);
-    frame_buf.push_frame(4, b"1234").expect("seed 1 frame");
-    let frame_cap_err = ALLOC
-        .assert_zero_allocs("QuicStreamBuffer::push_frame(frame_cap_reject)", || {
-            frame_buf.push_frame(10, b"abcd")
-        });
-    assert_eq!(
-        frame_cap_err,
-        Err(TransportError::StreamFrameLimitExceeded {
-            stream_id: 0,
-            max_frames: 1,
-        })
-    );
-    check_edge_queue_budgets();
-}
-
-fn check_edge_queue_budgets() {
-    use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, EdgeQueue};
-
-    let mut q = EdgeQueue::with_limits(8, 2, 10, 4, 8);
-    for i in 0..8u64 {
-        let key = format!("warm-{i}");
-        let _id = q.enqueue(&key, Vec::new(), 10).unwrap().unwrap();
-        let lease = q.lease_next(10).unwrap();
-        q.ack(lease, 11).unwrap();
-    }
-
-    // Fresh steady-state enqueue allocates at most 1 heap block (single Arc<str> key).
-    let (enq_res, enq_stats) = ALLOC.measure_stats(|| q.enqueue("steady-key", Vec::new(), 12));
-    let _id = enq_res.unwrap().unwrap();
-    assert!(
-        enq_stats.allocs <= 1,
-        "EdgeQueue::enqueue(steady) expected <= 1 alloc, got {}",
-        enq_stats.allocs
-    );
-    assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(dup)", || {
-            q.enqueue("steady-key", Vec::new(), 12)
-        }),
-        Ok(None)
-    );
-    let lease = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(steady)", || {
-        q.lease_next(12).unwrap()
-    });
-    assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::nack(steady)", || q.nack(lease, 13)),
-        Ok(false)
-    );
-    let lease2 = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(retry)", || {
-        q.lease_next(13).unwrap()
-    });
-    assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::ack(steady)", || q.ack(lease2, 14)),
-        Ok(())
-    );
-    assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(acked_dup)", || {
-            q.enqueue("steady-key", Vec::new(), 15)
-        }),
-        Ok(None)
-    );
-    let mut full = EdgeQueue::new(1, 1, 10);
-    let _ = full.enqueue("only-slot", Vec::new(), 0).unwrap().unwrap();
-    assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(queue_full)", || {
-            full.enqueue("overflow", Vec::new(), 0)
-        }),
-        Err(CloudPrimitivesError::QueueFull { capacity: 1 })
-    );
 }

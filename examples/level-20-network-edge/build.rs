@@ -42,6 +42,20 @@ fn main() {
         .with_replacements(&[("fn accepts_brotli(", "pub(crate) fn accepts_brotli(")])
         .with_module_and_run_from("let brotli_key ="),
         SnippetSpec::new(
+            "l203_tcp_fsm",
+            "03-transport-tcp-udp-and-quic.md",
+            &["mod tcp_fsm {"],
+        )
+        .with_replacements(&[("mod tcp_fsm {", "pub(crate) mod tcp_fsm {")])
+        .with_module_and_run_from("let listener ="),
+        SnippetSpec::new(
+            "l203_quic_migration",
+            "03-transport-tcp-udp-and-quic.md",
+            &["mod quic_migration {"],
+        )
+        .with_replacements(&[("mod quic_migration {", "pub(crate) mod quic_migration {")])
+        .with_module_and_run_from("let streams ="),
+        SnippetSpec::new(
             "l203_zero_rtt_endpoint",
             "03-transport-tcp-udp-and-quic.md",
             &["fn allow_zero_rtt_endpoint("],
