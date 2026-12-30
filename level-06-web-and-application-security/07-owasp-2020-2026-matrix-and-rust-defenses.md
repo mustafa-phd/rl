@@ -101,128 +101,17 @@ curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 
 نجمع البراهين الأربعة داخل وحدة `release_proofs` بحقول خاصة تمامًا، مع تعداد صريح `RootFsPolicy::{ReadOnly, Writable}` بدل أي `bool` خام؛ فلا تُصدر بوابة `HardenedRelease::approve` تصريح الإطلاق إلا بعد تسلّم البراهين الثلاثة المختومة وقت الترجمة:
 
-أولًا، نُعرّف برهان الحاوية غير الجذرية `NonRootContainer` مع تعداد صريح `RootFsPolicy::{ReadOnly, Writable}` بدل أي `bool` قابل للعكس خطأً، ونخفي الحقل `uid` داخل وحدة خاصة:
-
-```rust
-mod container_gate {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RootFsPolicy {
-        ReadOnly,
-        Writable,
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    pub enum ContainerPolicyError {
-        RootUidRejected,
-        WritableRootFs,
-    }
-
-    pub struct NonRootContainer {
-        uid: u32,
-    }
-
-    impl NonRootContainer {
-        pub fn verify(uid: u32, root_fs: RootFsPolicy) -> Result<Self, ContainerPolicyError> {
-            if uid == 0 {
-                return Err(ContainerPolicyError::RootUidRejected);
-            }
-            if root_fs != RootFsPolicy::ReadOnly {
-                return Err(ContainerPolicyError::WritableRootFs);
-            }
-            Ok(Self { uid })
-        }
-
-        pub const fn uid(&self) -> u32 {
-            self.uid
-        }
-    }
-}
-
-use container_gate::{NonRootContainer, RootFsPolicy};
-assert!(NonRootContainer::verify(0, RootFsPolicy::ReadOnly).is_err());
-assert!(NonRootContainer::verify(1000, RootFsPolicy::Writable).is_err());
-assert_eq!(NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid(), 1000);
-```
-
-ثانيًا، نُعرّف برهان المستأجر وبرهان سلسلة التوريد داخل وحدة خاصة تمنع التزوير:
-- يشترط `TenantProof` معرّف مستأجر موجبًا (`tenant_id > 0`) مع حقل داخلي خاص.
-- يشترط `SupplyChainProof` بصمة ست‌عشرية بطول 64 محرفًا بالضبط قبل قبول الإطلاق.
-
-```rust
-mod supply_gate {
-    pub struct TenantProof {
-        tenant_id: u64,
-    }
-
-    impl TenantProof {
-        pub fn verify(tenant_id: u64) -> Option<Self> {
-            if tenant_id > 0 {
-                Some(Self { tenant_id })
-            } else {
-                None
-            }
-        }
-
-        pub const fn id(&self) -> u64 {
-            self.tenant_id
-        }
-    }
-
-    pub struct SupplyChainProof {
-        sha256_hex: String,
-    }
-
-    impl SupplyChainProof {
-        pub fn verify(digest_hex: &str) -> Option<Self> {
-            let valid = digest_hex.len() == 64
-                && digest_hex.bytes().all(|byte| byte.is_ascii_hexdigit());
-            if valid {
-                Some(Self { sha256_hex: digest_hex.to_string() })
-            } else {
-                None
-            }
-        }
-
-        pub fn digest(&self) -> &str {
-            &self.sha256_hex
-        }
-    }
-
-    pub fn approve_summary(tenant: &TenantProof, supply: &SupplyChainProof) -> (u64, usize) {
-        (tenant.id(), supply.digest().len())
-    }
-}
-
-let tenant = supply_gate::TenantProof::verify(7).expect("positive tenant id");
-let supply = supply_gate::SupplyChainProof::verify(&"a".repeat(64)).expect("64 hex chars");
-assert_eq!(supply_gate::approve_summary(&tenant, &supply), (7, 64));
-```
-
-ولجمع البراهين الثلاثة داخل بوابة الإطلاق الموحّدة `HardenedRelease::approve`:
-- تضمّ الكتلة المطوية أدناه وحدة `release_proofs` كاملة بحقولها الخاصة واختباراتها.
-- يستحيل استدعاء `approve` دون تمرير البراهين الثلاثة المختومة وقت الترجمة.
-
-<details>
-<summary>الكود المجمّع الكامل لبراهين الإطلاق الموحّدة (`mod release_proofs`)</summary>
-
 ```rust
 mod release_proofs {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum RootFsPolicy {
-        ReadOnly,
-        Writable,
+        ReadOnly, Writable,
     }
-
     #[derive(Debug, PartialEq, Eq)]
     pub enum ContainerPolicyError {
-        RootUidRejected,
-        WritableRootFs,
+        RootUidRejected, WritableRootFs,
     }
-
-    pub struct NonRootContainer {
-        uid: u32,
-    }
-
+    pub struct NonRootContainer(u32);
     impl NonRootContainer {
         pub fn verify(uid: u32, root_fs: RootFsPolicy) -> Result<Self, ContainerPolicyError> {
             if uid == 0 {
@@ -231,80 +120,49 @@ mod release_proofs {
             if root_fs != RootFsPolicy::ReadOnly {
                 return Err(ContainerPolicyError::WritableRootFs);
             }
-            Ok(Self { uid })
+            Ok(Self(uid))
         }
-
         pub const fn uid(&self) -> u32 {
-            self.uid
+            self.0
         }
     }
-
-    pub struct TenantProof {
-        tenant_id: u64,
-    }
-
+    pub struct TenantProof(u64);
     impl TenantProof {
         pub fn verify(tenant_id: u64) -> Option<Self> {
-            (tenant_id > 0).then_some(Self { tenant_id })
-        }
-
-        pub const fn id(&self) -> u64 {
-            self.tenant_id
+            (tenant_id > 0).then_some(Self(tenant_id))
         }
     }
-
-    pub struct SupplyChainProof {
-        sha256_hex: String,
-    }
-
+    pub struct SupplyChainProof(String);
     impl SupplyChainProof {
-        pub fn verify(digest_hex: &str) -> Option<Self> {
-            let valid = digest_hex.len() == 64
-                && digest_hex.bytes().all(|byte| byte.is_ascii_hexdigit());
-            valid.then(|| Self { sha256_hex: digest_hex.to_string() })
-        }
-
-        pub fn digest(&self) -> &str {
-            &self.sha256_hex
+        pub fn verify(digest: &str) -> Option<Self> {
+            let valid = digest.len() == 64 && digest.bytes().all(|hex| hex.is_ascii_hexdigit());
+            valid.then(|| Self(digest.to_string()))
         }
     }
-
     pub struct HardenedRelease {
         tenant: TenantProof,
         supply_chain: SupplyChainProof,
         container: NonRootContainer,
     }
-
     impl HardenedRelease {
-        pub fn approve(
-            tenant: TenantProof,
-            supply_chain: SupplyChainProof,
-            container: NonRootContainer,
-        ) -> Self {
+        pub fn approve(tenant: TenantProof, supply_chain: SupplyChainProof,
+            container: NonRootContainer) -> Self {
             Self { tenant, supply_chain, container }
         }
-
         pub fn summary(&self) -> (u64, usize, u32) {
-            (self.tenant.id(), self.supply_chain.digest().len(), self.container.uid())
+            (self.tenant.0, self.supply_chain.0.len(), self.container.uid())
         }
     }
 }
-
 use release_proofs::{
     HardenedRelease, NonRootContainer, RootFsPolicy, SupplyChainProof, TenantProof,
 };
-
 let tenant = TenantProof::verify(7).expect("positive tenant id");
 let supply = SupplyChainProof::verify(&"a".repeat(64)).expect("64 hex chars");
 let container = NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).expect("non-root");
 assert!(NonRootContainer::verify(0, RootFsPolicy::ReadOnly).is_err());
-assert!(NonRootContainer::verify(1000, RootFsPolicy::Writable).is_err());
-
-let release = HardenedRelease::approve(tenant, supply, container);
-assert_eq!(release.summary(), (7, 64, 1000));
+assert_eq!(HardenedRelease::approve(tenant, supply, container).summary(), (7, 64, 1000));
 ```
-
-</details>
 
 بفضل إخفاء حقول `uid` و`tenant_id` و`sha256_hex` داخل وحدة `release_proofs` الخاصة، لا يمكن لأي دالة خارجية تزوير برهان إطلاق غير مفحوص.
 

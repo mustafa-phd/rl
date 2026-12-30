@@ -524,23 +524,4 @@ fn wave47_split_concept_blocks_run() {
         l61c_build_recovery_url::build_recovery_url("../evil"),
         Err(l61c_build_recovery_url::RecoveryUrlError::InvalidSelector)
     );
-    assert_eq!(
-        l65c_build_reset_link_part::run(),
-        (
-            Some("https://app.example.com/reset?code=abc123".to_string()),
-            true
-        )
-    );
-    assert_eq!(l65c_verify_redirect_layers_part::run(), (true, true));
-    assert_eq!(l65c_skip_graphql_string_part::run(), Some(10));
-    assert_eq!(l65c_measure_selection_depth_part::run(), (Some(1), true));
-    assert_eq!(
-        l66_decode_ascii_path_part::run().as_deref(),
-        Some("/metrics")
-    );
-    assert_eq!(l66_classify_normalized_path_part::run(), (true, true));
-    assert_eq!(l67_container_gate_part::run(), 1000);
-    assert_eq!(l67_supply_gate_part::run(), (7, 64));
-    assert_eq!(l61_session_tier_part::run(), "sess-primary-1");
-    assert_eq!(l61_auth_verifier_part::run(), "sess-2");
 }

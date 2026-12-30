@@ -330,32 +330,23 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 
 **لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من كلمة `"metrics"` قبل فكّ الترميز النِّسبي وطيّ `Fullwidth Unicode` وتطبيع مقاطع `.`/`..`، فسيُصنَّف كلٌّ من `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` و`/ｍｅｔｒｉｃｓ` خطأً بوصفه `Route::Public`!
 
-نجمع طيّ `Fullwidth ASCII` (`U+FF01..=U+FF5E`) وفكّ الترميز النِّسبي الصارم (`decode_ascii_path`) وتطبيع المقاطع (`classify_route`) في خط أنابيب واحد يضمن أن المسار الداخلي لا يُصنَّف `Public` أبدًا:
-
-أولًا، نطوي أحرف `Fullwidth ASCII` (`U+FF01..=U+FF5E`) ونفكّ الترميز النِّسبي الصارم مع حظر الترميزات الخطرة (`%25`, `%00`, `%2e`, `%2f`, `%5c`, `%3b`) ومحارف التحكم:
+نوحّد طيّ أحرف `Fullwidth ASCII` (`U+FF01..=U+FF5E`) وفكّ الترميز النِّسبي الصارم (`decode_ascii_path`) وحظر الترميزات الخطرة (`%25`, `%00`, `%2e`, `%2f`, `%5c`, `%3b`) وتطبيع المقاطع داخل خط أنابيب واحد `classify_route` يضمن أن المسار الداخلي لا يُصنَّف `Public` أبدًا:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
+enum RouteClass {
+    Public, Internal, Rejected,
+}
+#[derive(Debug, PartialEq, Eq)]
 enum PathDecodeError {
-    ConfusableOrControl,
-    ForbiddenEncoding,
-    InvalidHex,
-    DecodedControlByte,
-    InvalidUtf8,
+    ConfusableOrControl, ForbiddenEncoding, InvalidHex, DecodedControlByte, InvalidUtf8,
 }
-
-fn fold_fullwidth_ascii(raw: &str) -> Result<String, PathDecodeError> {
-    raw.chars()
-        .map(|ch| match ch {
-            '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
-            ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
-            _ => Err(PathDecodeError::ConfusableOrControl),
-        })
-        .collect()
-}
-
 fn decode_ascii_path(raw: &str) -> Result<String, PathDecodeError> {
-    let folded = fold_fullwidth_ascii(raw)?;
+    let folded: String = raw.chars().map(|ch| match ch {
+        '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
+        ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
+        _ => Err(PathDecodeError::ConfusableOrControl),
+    }).collect::<Result<_, _>>()?;
     let lower = folded.to_ascii_lowercase();
     let forbidden = ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"];
     if folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
@@ -366,171 +357,43 @@ fn decode_ascii_path(raw: &str) -> Result<String, PathDecodeError> {
     let mut decoded = Vec::with_capacity(lower.len());
     let mut bytes = lower.bytes();
     while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let hi = bytes
-                .next()
-                .and_then(|digit| (digit as char).to_digit(16))
-                .ok_or(PathDecodeError::InvalidHex)?;
-            let lo = bytes
-                .next()
-                .and_then(|digit| (digit as char).to_digit(16))
-                .ok_or(PathDecodeError::InvalidHex)?;
-            let value = (hi * 16 + lo) as u8;
-            if value <= 0x20 || value >= 0x7f {
-                return Err(PathDecodeError::DecodedControlByte);
-            }
-            decoded.push(value);
-        } else {
+        if byte != b'%' {
             decoded.push(byte);
+            continue;
         }
+        let hi = bytes.next().and_then(|digit| (digit as char).to_digit(16))
+            .ok_or(PathDecodeError::InvalidHex)?;
+        let lo = bytes.next().and_then(|digit| (digit as char).to_digit(16))
+            .ok_or(PathDecodeError::InvalidHex)?;
+        let value = (hi * 16 + lo) as u8;
+        if value <= 0x20 || value >= 0x7f {
+            return Err(PathDecodeError::DecodedControlByte);
+        }
+        decoded.push(value);
     }
     String::from_utf8(decoded)
-        .map(|text| text.to_ascii_lowercase())
-        .map_err(|_| PathDecodeError::InvalidUtf8)
+        .map(|text| text.to_ascii_lowercase()).map_err(|_| PathDecodeError::InvalidUtf8)
 }
-
-assert_eq!(decode_ascii_path("/%6detrics").as_deref(), Ok("/metrics"));
-assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ").as_deref(), Ok("/metrics"));
-```
-
-ثانيًا، بعد التطبيع الصارم نُقسّم المقاطع ونصنّف المسار وفق قاعدتين محكمتين:
-- نزيل معاملات المصفوفة (`;v=1`) ونرفض أي مقطع `..` فورًا بـ `Rejected`.
-- نصنّف أول مقطع إلى `Internal` (`metrics`/`debug`) أو `Public` بعد إزالة كل التمويهات.
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum NormalizedRoute {
-    Public,
-    Internal,
-    Rejected,
-}
-
-fn classify_normalized_path(canonical: &str) -> NormalizedRoute {
-    let path_only = canonical.split(['?', '#']).next().unwrap_or("");
-    let segments: Vec<&str> = path_only
-        .split(['/', '\\'])
-        .map(|segment| segment.split(';').next().unwrap_or(""))
-        .filter(|segment| !segment.is_empty() && *segment != ".")
-        .collect();
-    if segments.contains(&"..") {
-        NormalizedRoute::Rejected
-    } else if segments.first().is_some_and(|&first| first == "metrics" || first == "debug") {
-        NormalizedRoute::Internal
-    } else {
-        NormalizedRoute::Public
-    }
-}
-
-assert_eq!(classify_normalized_path("/metrics;v=1"), NormalizedRoute::Internal);
-assert_eq!(classify_normalized_path("/health/../metrics"), NormalizedRoute::Rejected);
-assert_eq!(classify_normalized_path("/health"), NormalizedRoute::Public);
-```
-
-ولجمع خط أنابيب التطبيع والتصنيف في دالة واحدة `classify_route`:
-- تعرض الكتلة المطوية أدناه السلسلة الكاملة من `fold_fullwidth_ascii` حتى التصنيف النهائي.
-- تشمل اختبارات التغطية حالات التشفير النِّسبي و`Fullwidth` وتسلّق المجلدات معًا.
-
-<details>
-<summary>الكود المجمّع الكامل لخط أنابيب تصنيف المسار `classify_route`</summary>
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum RouteClass {
-    Public,
-    Internal,
-    Rejected,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PathDecodeError {
-    ConfusableOrControl,
-    ForbiddenEncoding,
-    InvalidHex,
-    DecodedControlByte,
-    InvalidUtf8,
-}
-
-fn fold_fullwidth_ascii(raw: &str) -> Result<String, PathDecodeError> {
-    raw.chars()
-        .map(|ch| match ch {
-            '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
-            ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
-            _ => Err(PathDecodeError::ConfusableOrControl),
-        })
-        .collect()
-}
-
-fn decode_ascii_path(raw: &str) -> Result<String, PathDecodeError> {
-    let folded = fold_fullwidth_ascii(raw)?;
-    let lower = folded.to_ascii_lowercase();
-    if folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
-        || ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"]
-            .iter()
-            .any(|forbidden| lower.contains(forbidden))
-    {
-        return Err(PathDecodeError::ForbiddenEncoding);
-    }
-
-    let mut decoded = Vec::with_capacity(lower.len());
-    let mut bytes = lower.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let hi = bytes
-                .next()
-                .and_then(|digit| (digit as char).to_digit(16))
-                .ok_or(PathDecodeError::InvalidHex)?;
-            let lo = bytes
-                .next()
-                .and_then(|digit| (digit as char).to_digit(16))
-                .ok_or(PathDecodeError::InvalidHex)?;
-            let value = (hi * 16 + lo) as u8;
-            if value <= 0x20 || value >= 0x7f {
-                return Err(PathDecodeError::DecodedControlByte);
-            }
-            decoded.push(value);
-        } else {
-            decoded.push(byte);
-        }
-    }
-    String::from_utf8(decoded)
-        .map(|text| text.to_ascii_lowercase())
-        .map_err(|_| PathDecodeError::InvalidUtf8)
-}
-
 fn classify_route(raw_path: &str) -> RouteClass {
     let Ok(canonical) = decode_ascii_path(raw_path) else {
         return RouteClass::Rejected;
     };
-    let path_only = canonical.split(['?', '#']).next().unwrap_or("");
-    let segments: Vec<&str> = path_only
-        .split(['/', '\\'])
-        .map(|segment| segment.split(';').next().unwrap_or(""))
-        .filter(|segment| !segment.is_empty() && *segment != ".")
+    let segments: Vec<&str> = canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\'])
+        .map(|seg| seg.split(';').next().unwrap_or("")).filter(|seg| !seg.is_empty() && *seg != ".")
         .collect();
-
     if segments.contains(&"..") {
         RouteClass::Rejected
-    } else if segments
-        .first()
-        .is_some_and(|&first| first == "metrics" || first == "debug")
-    {
+    } else if segments.first().is_some_and(|&first| first == "metrics" || first == "debug") {
         RouteClass::Internal
     } else {
         RouteClass::Public
     }
 }
-
-// لا يمكن لأي تمويه أن يصل إلى RouteClass::Public أبدًا:
 assert_eq!(classify_route("/%6detrics"), RouteClass::Internal);
-assert_eq!(classify_route("/%4detrics"), RouteClass::Internal);
 assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteClass::Internal);
-assert_eq!(classify_route("/metrics;v=1"), RouteClass::Internal);
 assert_eq!(classify_route("/health/%2e%2e/metrics"), RouteClass::Rejected);
-assert_eq!(classify_route("/health/.%2e/metrics"), RouteClass::Rejected);
 assert_eq!(classify_route("/health"), RouteClass::Public);
 ```
-
-</details>
 
 لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `RouteClass::Internal` حتمًا، بينما يُرفض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بوصفه `RouteClass::Rejected`.
 

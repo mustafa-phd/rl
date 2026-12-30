@@ -64,7 +64,7 @@ fn l65c_specs() -> Vec<SnippetSpec<'static>> {
             "fn safe_redirect_path(",
             "pub(crate) fn safe_redirect_path(",
         )])
-        .with_module_and_run_from("assert_eq!(\n    build_reset_link("),
+        .with_module_and_run_from("assert_eq!(build_reset_link("),
         SnippetSpec::new(
             "l65c_safe_relative_redirect",
             "05c-routing-webhooks-and-graphql-security.md",
@@ -225,89 +225,5 @@ fn wave47_split_specs() -> Vec<SnippetSpec<'static>> {
             ("fn build_recovery_url(", "pub(crate) fn build_recovery_url("),
         ])
         .with_module_and_run_from("assert_eq!("),
-        SnippetSpec::new(
-            "l65c_build_reset_link_part",
-            "05c-routing-webhooks-and-graphql-security.md",
-            &[
-                "fn is_safe_redirect_layer(",
-                "assert!(is_safe_redirect_layer(\"/dashboard\")",
-            ],
-        )
-        .with_run_fn_return(
-            "(build_reset_link(\"abc123\"), is_safe_redirect_layer(\"/dashboard\"))",
-            "(Option<String>, bool)",
-        ),
-        SnippetSpec::new(
-            "l65c_verify_redirect_layers_part",
-            "05c-routing-webhooks-and-graphql-security.md",
-            &["fn verify_redirect_layers("],
-        )
-        .with_run_fn_return(
-            "(verify_redirect_layers(\"/dashboard\").is_some(), verify_redirect_layers(\"/%5cevil.com\").is_none())",
-            "(bool, bool)",
-        ),
-        SnippetSpec::new(
-            "l65c_skip_graphql_string_part",
-            "05c-routing-webhooks-and-graphql-security.md",
-            &["enum StringScanError", "fn skip_graphql_string("],
-        )
-        .with_run_fn_return(
-            "skip_graphql_string(br#\"\"a\\\"b { }\" rest\"#, 0).ok()",
-            "Option<usize>",
-        ),
-        SnippetSpec::new(
-            "l65c_measure_selection_depth_part",
-            "05c-routing-webhooks-and-graphql-security.md",
-            &["enum DepthError", "fn measure_selection_depth("],
-        )
-        .with_run_fn_return(
-            "(measure_selection_depth(\"query { id }\", 4096, 3).ok(), measure_selection_depth(&depth_31_attack, 4096, 3).is_err())",
-            "(Option<usize>, bool)",
-        ),
-        SnippetSpec::new(
-            "l66_decode_ascii_path_part",
-            "06-infrastructure-dos-and-patch-bypass.md",
-            &[
-                "enum PathDecodeError",
-                "assert_eq!(decode_ascii_path(\"/%6detrics\")",
-            ],
-        )
-        .with_run_fn_return("decode_ascii_path(\"/%6detrics\").ok()", "Option<String>"),
-        SnippetSpec::new(
-            "l66_classify_normalized_path_part",
-            "06-infrastructure-dos-and-patch-bypass.md",
-            &["enum NormalizedRoute", "fn classify_normalized_path("],
-        )
-        .with_run_fn_return(
-            "(classify_normalized_path(\"/metrics;v=1\") == NormalizedRoute::Internal, classify_normalized_path(\"/health\") == NormalizedRoute::Public)",
-            "(bool, bool)",
-        ),
-        SnippetSpec::new(
-            "l67_container_gate_part",
-            "07-owasp-2020-2026-matrix-and-rust-defenses.md",
-            &["mod container_gate", "NonRootContainer::verify(1000"],
-        )
-        .with_run_fn_return(
-            "NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid()",
-            "u32",
-        ),
-        SnippetSpec::new(
-            "l67_supply_gate_part",
-            "07-owasp-2020-2026-matrix-and-rust-defenses.md",
-            &["mod supply_gate", "approve_summary"],
-        )
-        .with_run_fn_return("supply_gate::approve_summary(&tenant, &supply)", "(u64, usize)"),
-        SnippetSpec::new(
-            "l61_session_tier_part",
-            "01-authentication-identity-and-ato.md",
-            &["mod session_tier", "issue_fresh"],
-        )
-        .with_run_fn_return("session.id().to_owned()", "String"),
-        SnippetSpec::new(
-            "l61_auth_verifier_part",
-            "01-authentication-identity-and-ato.md",
-            &["struct AuthVerifier", "fn upgrade("],
-        )
-        .with_run_fn_return("upgraded.session_id", "String"),
     ]
 }

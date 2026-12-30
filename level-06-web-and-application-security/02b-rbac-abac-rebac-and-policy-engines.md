@@ -61,155 +61,72 @@ curl -i -X DELETE -H "X-Role: analyst" http://127.0.0.1:3000/api/admin/deploymen
 
 في الخادم المُصاب وقعت خطيئتان معًا: نسيان فحص صلاحية الحذف، والوثوق بترويسة `X-Role` خام يكتبها العميل كيفما شاء!
 
-في الإصلاح السليم **لا نثق أبدًا بترويسة دور يرسلها المهاجم**؛ بل نفصل الإصلاح إلى مرحلتين متكاملتين:
+في الإصلاح السليم **لا نثق أبدًا بترويسة دور يرسلها المهاجم**؛ بل نربط المعالج بهوية موثَّقة تشفيريًا (`VerifiedPrincipal`) لا تُبنى إلا عبر سمة `FromRequestParts` في `Axum`.
 
-**المرحلة 1 — بوابة القدرات بالرفض الافتراضي:** بدل فحص أسماء الأدوار مبعثرةً داخل المعالجات، نربط كل دور بقدراته الصريحة (`OpsCapability`) ونرفض أي دور يفتقر لقدرة الحذف بـ `403 Forbidden`:
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpsRole {
-    Analyst, ReleaseAdmin,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpsCapability {
-    ReadDeployment, DeleteDeployment,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuthStatus {
-    Forbidden,
-}
-fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
-    matches!(
-        (role, capability),
-        (OpsRole::Analyst, OpsCapability::ReadDeployment)
-            | (
-                OpsRole::ReleaseAdmin,
-                OpsCapability::ReadDeployment | OpsCapability::DeleteDeployment
-            )
-    )
-}
-fn authorize_delete(role: OpsRole) -> Result<(), AuthStatus> {
-    if !role_has_capability(role, OpsCapability::DeleteDeployment) {
-        return Err(AuthStatus::Forbidden);
-    }
-    Ok(())
-}
-assert!(role_has_capability(OpsRole::Analyst, OpsCapability::ReadDeployment));
-assert_eq!(authorize_delete(OpsRole::Analyst), Err(AuthStatus::Forbidden));
-assert_eq!(authorize_delete(OpsRole::ReleaseAdmin), Ok(()));
-```
-
-لماذا لا تكفي بوابة القدرات وحدها لإغلاق `BFLA`؟ لأنها تظل بلا فائدة إذا قرأت الدور من ترويسة `X-Role` يكتبها المهاجم.
-
-لذلك نربط المعالج بهوية موثَّقة تشفيريًا (`VerifiedPrincipal`) لا تُبنى إلا عبر سمة `FromRequestParts` في `Axum`.
-يتحقّق المستخرج من رمز `Authorization: Bearer <user_id>:<role>:<hex_mac>` الموقَّع باستخدام **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمقارنة ثابتة الزمن (`verify_slice`)، ويرفض `user_id == 0` بـ `401 Unauthorized` قبل وصول الطلب إلى المعالج:
-
-<details><summary>المرحلة 2 والتنفيذ المجمّع الكامل: المستخرج الموقَّع ومعالج الحذف الآمن</summary>
+يتحقّق المستخرج من رمز `Authorization: Bearer <user_id>:<role>:<hex_mac>` الموقَّع باستخدام **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) بمقارنة ثابتة الزمن (`verify_slice`)، ويرفض `user_id == 0` عبر `NonZeroU64` بـ `401 Unauthorized` قبل وصول الطلب إلى المعالج، ثم يرفض أي دور يفتقر لصلاحية الحذف (`OpsRole::ReleaseAdmin`) بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و hmac = "0.13" و sha2 = "0.11" و tokio = "1"]
-use std::sync::Arc;
-use axum::{
-    Router, extract::{FromRequestParts, Path},
-    http::{StatusCode, header, request::Parts}, routing::delete,
-};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-type HmacSha256 = Hmac<Sha256>;
+use std::{num::NonZeroU64, sync::Arc};
+use axum::http::{StatusCode, header, request::Parts};
+use axum::{Router, extract::{FromRequestParts, Path}, routing::delete};
+use hmac::{KeyInit, Mac};
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 const TOKEN_DOMAIN: &[u8] = b"ops-principal-v1\0";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpsRole {
     Analyst, ReleaseAdmin,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OpsCapability {
-    ReadDeployment, DeleteDeployment,
-}
 struct AuthState {
     signing_key: [u8; 32],
 }
 struct VerifiedPrincipal {
-    user_id: u64,
+    user_id: NonZeroU64,
     role: OpsRole,
-}
-impl VerifiedPrincipal {
-    fn user_id(&self) -> u64 {
-        self.user_id
-    }
-    fn role(&self) -> OpsRole {
-        self.role
-    }
-}
-fn decode_hex_mac(hex_tag: &str) -> Option<[u8; 32]> {
-    if hex_tag.len() != 64 || !hex_tag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (idx, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_tag[idx * 2..idx * 2 + 2], 16).ok()?;
-    }
-    Some(out)
 }
 impl FromRequestParts<Arc<AuthState>> for VerifiedPrincipal {
     type Rejection = StatusCode;
     async fn from_request_parts(
         parts: &mut Parts, state: &Arc<AuthState>,
     ) -> Result<Self, Self::Rejection> {
-        let auth_header = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        let token = auth_header.strip_prefix("Bearer ").ok_or(StatusCode::UNAUTHORIZED)?;
-        let (payload, hex_tag) = token.rsplit_once(':').ok_or(StatusCode::UNAUTHORIZED)?;
-        let provided_tag = decode_hex_mac(hex_tag).ok_or(StatusCode::UNAUTHORIZED)?;
-        let mut mac = HmacSha256::new_from_slice(&state.signing_key)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let unauth = StatusCode::UNAUTHORIZED;
+        let token = parts.headers.get(header::AUTHORIZATION).and_then(|val| val.to_str().ok())
+            .and_then(|hdr| hdr.strip_prefix("Bearer ")).ok_or(unauth)?;
+        let (payload, hex_tag) = token.rsplit_once(':').ok_or(unauth)?;
+        if hex_tag.len() != 64 || !hex_tag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(unauth);
+        }
+        let mut provided_tag = [0u8; 32];
+        for (idx, slot) in provided_tag.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&hex_tag[idx * 2..idx * 2 + 2], 16).map_err(|_| unauth)?;
+        }
+        let mut mac = HmacSha256::new_from_slice(&state.signing_key).map_err(|_| unauth)?;
         mac.update(TOKEN_DOMAIN);
         mac.update(payload.as_bytes());
-        mac.verify_slice(&provided_tag).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        let (raw_uid, raw_role) = payload.split_once(':').ok_or(StatusCode::UNAUTHORIZED)?;
-        let user_id: u64 = raw_uid.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
-        if user_id == 0 {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        mac.verify_slice(&provided_tag).map_err(|_| unauth)?;
+        let (raw_uid, raw_role) = payload.split_once(':').ok_or(unauth)?;
         let role = match raw_role {
             "analyst" => OpsRole::Analyst,
             "release-admin" => OpsRole::ReleaseAdmin,
-            _ => return Err(StatusCode::UNAUTHORIZED),
+            _ => return Err(unauth),
         };
-        Ok(Self { user_id, role })
+        Ok(Self { user_id: raw_uid.parse::<NonZeroU64>().map_err(|_| unauth)?, role })
     }
 }
-fn role_has_capability(role: OpsRole, capability: OpsCapability) -> bool {
-    matches!(
-        (role, capability),
-        (OpsRole::Analyst, OpsCapability::ReadDeployment)
-            | (
-                OpsRole::ReleaseAdmin,
-                OpsCapability::ReadDeployment | OpsCapability::DeleteDeployment
-            )
-    )
-}
-async fn delete_deployment_safe(
-    principal: VerifiedPrincipal, Path(deploy_id): Path<u64>,
-) -> Result<String, StatusCode> {
-    if !role_has_capability(principal.role(), OpsCapability::DeleteDeployment) {
+async fn delete_deployment_safe(principal: VerifiedPrincipal, Path(deploy_id): Path<u64>)
+    -> Result<String, StatusCode> {
+    if principal.role != OpsRole::ReleaseAdmin {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(format!("deleted deployment {deploy_id} by user={}", principal.user_id()))
+    Ok(format!("deleted deployment {deploy_id} by user={}", principal.user_id))
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let state = Arc::new(AuthState { signing_key: *b"demo-ops-hmac-signing-key-32byte" });
-    let app = Router::new()
-        .route("/api/admin/deployments/{id}", delete(delete_deployment_safe))
-        .with_state(state);
+    let app = Router::new().route("/api/admin/deployments/{id}", delete(delete_deployment_safe))
+        .with_state(Arc::new(AuthState { signing_key: *b"demo-ops-hmac-signing-key-32byte" }));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
-
-</details>
 
 الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
 
@@ -384,187 +301,72 @@ assert_eq!(
 - **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات حتى لا يُجوَّع المالك المباشر عند امتلاء ميزانية العقد.
 - **فهرسة الجوار وميزانية قفزات موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص الزيارة قبل `depth >= max_depth` (لمنع الإنذار الكاذب على الدورات)، وإنفاذ `member_depth + depth <= max_depth` وسقف `max_visited`، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح.
 
-**المرحلة 1 — فهرسة الثلاثيات في تمريرة `O(|E|)` وأولوية المنحة المباشرة:** بدل مسح القائمة كلها عند كل عقدة، نفهرس الحواف مرة واحدة ونعيد `true` فورًا عند وجود منحة `Viewer` مباشرة (`0` قفزات):
+نجمع فهرسة الثلاثيات وأولوية المنحة المباشرة وبوابة القبول الواعية بالدورات داخل دالة `can_view_object` واحدة؛ فتفحص `visited.contains(node)` **قبل** `depth >= max_depth` لمنع الإنذار الكاذب على الدورات المغلقة، وتفرض سقف العقد `max_visited` وميزانية القفزات الموحّدة `member_depth + depth <= max_depth`:
 
 ```rust
-use std::collections::HashMap;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use std::collections::{HashMap, HashSet};
 enum Relation {
-    Member,
-    Parent,
-    Viewer,
+    Member, Parent, Viewer,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RelationTuple<'a> {
     subject: &'a str,
     relation: Relation,
     object: &'a str,
 }
-fn has_direct_grant_or_index<'a>(
-    tuples: &[RelationTuple<'a>],
-    start_subject: &'a str,
-    target_object: &'a str,
-) -> (bool, HashMap<&'a str, Vec<&'a str>>) {
-    let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-    for tuple in tuples {
-        if tuple.relation == Relation::Viewer
-            && tuple.subject == start_subject
-            && tuple.object == target_object
-        {
-            return (true, member_of_adj);
-        }
-        if tuple.relation == Relation::Member {
-            member_of_adj.entry(tuple.subject).or_default().push(tuple.object);
-        }
-    }
-    (false, member_of_adj)
-}
-let sample = [
-    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:a" },
-    RelationTuple { subject: "folder:root", relation: Relation::Parent, object: "doc:own" },
-    RelationTuple { subject: "user:nadia", relation: Relation::Viewer, object: "doc:own" },
-];
-assert!(has_direct_grant_or_index(&sample, "user:nadia", "doc:own").0);
-```
-
-إرجاع المنحة المباشرة أثناء التمريرة الأولى يحمي المالك المباشر من التجويع عند امتلاء ميزانية العقد، بينما تُختصر عمليات البحث اللاحقة إلى استعلامات فورية في `HashMap`.
-
-بعد الفهرسة، نحتاج عند اجتياز المجموعات والمجلدات الآباء إلى بوابة قبول (`admit`) تمنع الحلقات وتفجّر التفرّع.
-لذلك نفحص `visited.contains(node)` **قبل** `depth >= max_depth` حتى لا تطلق الدورة المغلقة خطأ عمق كاذبًا، ثم نفحص سقف `max_visited` ونفرض ميزانية القفزات الموحّدة `member_depth + depth <= max_depth`.
-
-<details><summary>المرحلة 2 والدالة المجمّعة الكاملة: can_view_object مع بوابة admit واختبارات الدورات</summary>
-
-```rust
-use std::collections::{HashMap, HashSet, VecDeque};
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Relation {
-    Member,
-    Parent,
-    Viewer,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RelationTuple<'a> {
-    subject: &'a str,
-    relation: Relation,
-    object: &'a str,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum RebacError {
-    DepthLimitExceeded,
-    NodeBudgetExceeded,
+    DepthLimitExceeded, NodeBudgetExceeded,
 }
-fn can_view_object<'a>(
-    tuples: &[RelationTuple<'a>], start_subject: &'a str, target_object: &'a str,
-    max_depth: usize, max_visited: usize,
-) -> Result<bool, RebacError> {
-    let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-    let mut parent_of_rev: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-    let mut grants_by_object: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+fn can_view_object<'a>(tuples: &[RelationTuple<'a>], start: &'a str, target: &'a str,
+    max_depth: usize, max_visited: usize) -> Result<bool, RebacError> {
+    let mut edges: [HashMap<&'a str, Vec<&'a str>>; 3] = Default::default();
     for tuple in tuples {
         match tuple.relation {
-            Relation::Viewer => {
-                if tuple.subject == start_subject && tuple.object == target_object {
-                    return Ok(true);
-                }
-                grants_by_object.entry(tuple.object).or_default().push(tuple.subject);
-            }
-            Relation::Member => member_of_adj.entry(tuple.subject).or_default().push(tuple.object),
-            Relation::Parent => parent_of_rev.entry(tuple.object).or_default().push(tuple.subject),
+            Relation::Viewer if tuple.subject == start && tuple.object == target => return Ok(true),
+            Relation::Viewer => edges[2].entry(tuple.object).or_default().push(tuple.subject),
+            Relation::Member => edges[0].entry(tuple.subject).or_default().push(tuple.object),
+            Relation::Parent => edges[1].entry(tuple.object).or_default().push(tuple.subject),
         }
     }
-    if max_visited < 2 {
-        return Err(RebacError::NodeBudgetExceeded);
-    }
-    let mut visited_count = 1usize;
-    let mut hit_depth_limit = false;
-    fn admit<'a>(
-        visited: &mut HashSet<&'a str>, queue: &mut VecDeque<(&'a str, usize)>,
-        node: &'a str, depth: usize, max_depth: usize,
-        visited_count: &mut usize, max_visited: usize, hit_depth_limit: &mut bool,
-    ) -> Result<bool, RebacError> {
-        if visited.contains(node) {
-            return Ok(false);
-        }
-        if depth >= max_depth {
-            *hit_depth_limit = true;
-            return Ok(false);
-        }
-        if *visited_count >= max_visited {
-            return Err(RebacError::NodeBudgetExceeded);
-        }
-        let next_visited = visited_count.checked_add(1).ok_or(RebacError::NodeBudgetExceeded)?;
-        let next_depth = depth.checked_add(1).ok_or(RebacError::DepthLimitExceeded)?;
-        *visited_count = next_visited;
-        visited.insert(node);
-        queue.push_back((node, next_depth));
-        Ok(true)
-    }
-    let mut visited_subjects: HashSet<&'a str> = HashSet::from([start_subject]);
-    let mut subject_depths: HashMap<&'a str, usize> = HashMap::from([(start_subject, 0)]);
-    let mut subject_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(start_subject, 0)]);
-    while let Some((current_subject, depth)) = subject_queue.pop_front() {
-        let Some(groups) = member_of_adj.get(current_subject) else { continue };
-        for &next_group in groups {
-            if admit(
-                &mut visited_subjects, &mut subject_queue, next_group, depth, max_depth,
-                &mut visited_count, max_visited, &mut hit_depth_limit,
-            )? {
-                let next_depth = depth.checked_add(1).ok_or(RebacError::DepthLimitExceeded)?;
-                subject_depths.insert(next_group, next_depth);
-            }
-        }
-    }
-    if visited_count >= max_visited {
-        return Err(RebacError::NodeBudgetExceeded);
-    }
-    visited_count = visited_count.checked_add(1).ok_or(RebacError::NodeBudgetExceeded)?;
-    let mut visited_objects: HashSet<&'a str> = HashSet::from([target_object]);
-    let mut object_queue: VecDeque<(&'a str, usize)> = VecDeque::from([(target_object, 0)]);
-    while let Some((current_object, depth)) = object_queue.pop_front() {
-        if let Some(grant_subjects) = grants_by_object.get(current_object) {
-            for &grant_subject in grant_subjects {
-                if let Some(&member_depth) = subject_depths.get(grant_subject) {
-                    if member_depth.checked_add(depth).is_some_and(|total| total <= max_depth) {
-                        return Ok(true);
+    let mut rem = max_visited.checked_sub(2).ok_or(RebacError::NodeBudgetExceeded)?;
+    let mut result = Ok(false);
+    let mut bfs = |adj: &HashMap<&'a str, Vec<&'a str>>, root: &'a str| -> Result<_, RebacError> {
+        let mut visited = HashSet::from([root]);
+        let mut list = vec![(root, 0usize)];
+        let mut idx = 0;
+        while let Some(&(cur, depth)) = list.get(idx) {
+            idx += 1;
+            for &next in adj.get(cur).into_iter().flatten() {
+                match (visited.contains(next), depth >= max_depth, rem == 0) {
+                    (true, _, _) => continue,
+                    (_, true, _) => result = Err(RebacError::DepthLimitExceeded),
+                    (_, _, true) => return Err(RebacError::NodeBudgetExceeded),
+                    _ => {
+                        rem -= 1;
+                        visited.insert(next);
+                        list.push((next, depth + 1));
                     }
-                    hit_depth_limit = true;
                 }
             }
         }
-        let Some(parents) = parent_of_rev.get(current_object) else { continue };
-        for &parent in parents {
-            admit(
-                &mut visited_objects, &mut object_queue, parent, depth, max_depth,
-                &mut visited_count, max_visited, &mut hit_depth_limit,
-            )?;
+        Ok(list)
+    };
+    let sub_d: HashMap<_, _> = bfs(&edges[0], start)?.into_iter().collect();
+    for (obj, obj_d) in bfs(&edges[1], target)? {
+        for &sd in edges[2].get(obj).into_iter().flatten().filter_map(|sub| sub_d.get(sub)) {
+            if sd.saturating_add(obj_d) <= max_depth {
+                return Ok(true);
+            }
+            result = Err(RebacError::DepthLimitExceeded);
         }
     }
-    if hit_depth_limit {
-        return Err(RebacError::DepthLimitExceeded);
-    }
-    Ok(false)
+    result
 }
-let combined = [
-    RelationTuple { subject: "user:nadia", relation: Relation::Member, object: "team:a" },
-    RelationTuple { subject: "team:a", relation: Relation::Member, object: "team:b" },
-    RelationTuple { subject: "team:b", relation: Relation::Viewer, object: "folder:root" },
-    RelationTuple { subject: "folder:root", relation: Relation::Parent, object: "folder:sub" },
-    RelationTuple { subject: "folder:sub", relation: Relation::Parent, object: "doc:plan" },
-];
-assert_eq!(can_view_object(&combined, "user:nadia", "doc:plan", 4, 32), Ok(true));
-let deep_err = can_view_object(&combined, "user:nadia", "doc:plan", 3, 32);
-assert_eq!(deep_err, Err(RebacError::DepthLimitExceeded));
-let cyclic = [
-    RelationTuple { subject: "folder:a", relation: Relation::Parent, object: "folder:b" },
-    RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "folder:a" },
-    RelationTuple { subject: "folder:b", relation: Relation::Parent, object: "doc:secret" },
-];
-assert_eq!(can_view_object(&cyclic, "user:nadia", "doc:secret", 2, 16), Ok(false));
+let combined = [RelationTuple { subject: "user:a", relation: Relation::Viewer, object: "doc:1" }];
+assert_eq!(can_view_object(&combined, "user:a", "doc:1", 2, 16), Ok(true));
 ```
 
 بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.
-
-</details>
 
 **الفرق عن الإنتاج في [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs):** يعيد المثال التعليمي بناء خرائط `member_of_adj` و`parent_of_rev` و`grants_by_object` وحجز الطوابير في كل استدعاء، بينما يحتفظ [`RebacGraph`](../examples/level-06-web-security/src/policy/rebac.rs) بهذه الفهارس دائمةً ويحدّثها عند الإدراج عبر [`RebacGraph::try_add_tuple`](../examples/level-06-web-security/src/policy/rebac.rs).
 

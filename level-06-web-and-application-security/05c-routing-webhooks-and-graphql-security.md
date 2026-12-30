@@ -124,96 +124,7 @@ curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 
 **لماذا يقع حقن `Host`؟** بناء رابط إعادة تعيين كلمة المرور من `req.host()` يسمح لمهاجم يرسل `Host: evil.com` بتسميم البريد الرسمي وسرقة رمز الاستعادة عند نقر الضحية. القاعدة الحتمية: ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط وتحقق من تنقية الرمز:
 
-أولًا، نبني رابط إعادة التعيين من ثابت `CANONICAL_BASE_URL` فقط مع تنقية الرمز وفحص طبقة مسار إعادة التوجيه `is_safe_redirect_layer`:
-
-```rust
-const CANONICAL_BASE_URL: &str = "https://app.example.com";
-
-fn build_reset_link(reset_code: &str) -> Option<String> {
-    if reset_code.is_empty() || !reset_code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(format!("{CANONICAL_BASE_URL}/reset?code={reset_code}"))
-}
-
-fn is_safe_redirect_layer(path: &str) -> bool {
-    path.starts_with('/')
-        && !path.starts_with("//")
-        && !path.chars().any(|ch| ch == '\\' || ch.is_control() || ch.is_whitespace())
-}
-
-assert_eq!(
-    build_reset_link("abc123").as_deref(),
-    Some("https://app.example.com/reset?code=abc123")
-);
-assert!(build_reset_link("x&host=evil.com").is_none());
-assert!(is_safe_redirect_layer("/dashboard") && !is_safe_redirect_layer("//evil.com"));
-```
-
-ثانيًا، نفكّ الترميز النِّسبي تكراريًا حتى أربع طبقات لمنع تهريب المسارات عبر الترميز المتعدد:
-- نشترط `is_ascii_hexdigit()` لكل زوج ست‌عشري ونفحص كل طبقة مفكّكة بـ `is_safe_redirect_layer`.
-- نرفض أي `%` متبقٍ بعد أربع جولات لإغلاق `/%5cevil.com` ومحرفَي إرجاع السطر (`CRLF`).
-
-```rust
-fn decode_percent_once(input: &str) -> Option<(String, bool)> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0usize;
-    let mut changed = false;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            let hex = input.get(idx + 1..idx + 3)?;
-            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return None;
-            }
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            idx += 3;
-            changed = true;
-        } else {
-            out.push(bytes[idx]);
-            idx += 1;
-        }
-    }
-    String::from_utf8(out).ok().map(|decoded| (decoded, changed))
-}
-
-fn verify_redirect_layers(next_path: &str) -> Option<&str> {
-    let safe = |path: &str| {
-        path.starts_with('/')
-            && !path.starts_with("//")
-            && !path.chars().any(|ch| ch == '\\' || ch.is_control() || ch.is_whitespace())
-    };
-    if !safe(next_path) {
-        return None;
-    }
-    let mut current = next_path.to_string();
-    for _ in 0..4 {
-        let (decoded, changed) = decode_percent_once(&current)?;
-        if !changed {
-            return Some(next_path);
-        }
-        if !safe(&decoded) {
-            return None;
-        }
-        current = decoded;
-    }
-    if current.contains('%') {
-        None
-    } else {
-        Some(next_path)
-    }
-}
-
-assert_eq!(verify_redirect_layers("/dashboard"), Some("/dashboard"));
-assert!(verify_redirect_layers("/%5cevil.com").is_none());
-```
-
-وللجمع بين بناء رابط الاستعادة والتحقق من طبقات إعادة التوجيه في وحدة واحدة قابلة للنسخ:
-- تُعيد النسخة المجمّعة أدناه الدالتين معًا مع فحوصات الاختبار الكاملة.
-- يُنصح بتشغيلها كاملة قبل اعتماد سياسة إعادة التوجيه في بوابة الدخول.
-
-<details>
-<summary>الكود المجمّع الكامل لحارس روابط الاستعادة وإعادة التوجيه `safe_redirect_path`</summary>
+نجمع هنا بناء رابط الاستعادة من الثابت `CANONICAL_BASE_URL` مع فاحص إعادة التوجيه `safe_redirect_path` الذي يفكّ الترميز النِّسبي تكراريًا حتى أربع طبقات بشرط `is_ascii_hexdigit()` ويفحص كل طبقة ضد `\\` والمسافات ومحارف التحكم، رافضًا أي `%` متبقٍ لإغلاق `/%5cevil.com` وحقن محرفَي إرجاع السطر (`CRLF`):
 
 ```rust
 const CANONICAL_BASE_URL: &str = "https://app.example.com";
@@ -269,18 +180,13 @@ fn safe_redirect_path(next_path: &str) -> Option<&str> {
     }
     Some(next_path)
 }
-assert_eq!(
-    build_reset_link("abc123").as_deref(),
-    Some("https://app.example.com/reset?code=abc123")
-);
+assert_eq!(build_reset_link("abc").as_deref(), Some("https://app.example.com/reset?code=abc"));
 assert!(build_reset_link("x&host=evil.com").is_none());
 assert_eq!(safe_redirect_path("/dashboard"), Some("/dashboard"));
 for bad in ["/%5cevil.com", "/%0a/evil.com", "/%0d%0aSet-Cookie:a=b", "/dashboard evil"] {
     assert!(safe_redirect_path(bad).is_none());
 }
 ```
-
-</details>
 
 بناء رابط الاستعادة من ثابت `CANONICAL_BASE_URL` يقطع حقن ترويسة `Host` من جذوره مهما أرسل المهاجم. وتفكّ `safe_redirect_path` الترميز النِّسبي تكراريًا حتى أربع طبقات بشرط `is_ascii_hexdigit()` وفحص `is_whitespace()` و`is_control()` ورفض أي `%` متبقٍ، فتغلق المسافات المرمَّزة ومحارف التحكم وحقن محرفَي إرجاع السطر (`CRLF`) والهروب التالف مثل `/%+a` و`/%2`. بذلك يبقى المستخدم داخل نطاق التطبيق الأصلي.
 
@@ -466,202 +372,77 @@ query GetOrder {
 
 في الحارس الموحّد التالي، نتخطى تعليقات `#` (المنتهية بـ `\n` أو `\r` وفق مواصفة `GraphQL`)، والسلاسل النصية العادية مع الهروب `\"`/`\\`، والسلاسل الكتلية `"""..."""` مع الهروب `\"""`، ونحسب عمق مجموعات الاختيار `{ ... }` بدقة فينهار أي استعلام بعمق 31 فورًا عند `max_depth = 3`:
 
-أولًا، نُعرّف متخطّي السلاسل النصية `skip_graphql_string` الذي يتعامل مع السلاسل الكتلية `"""..."""` (مع هروب `\"""`) والسلاسل العادية (مع هروب `\"` وحظر الأسطر الجديدة غير المهروبة) كي لا تُحسب الأقواس داخل النصوص:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum StringScanError {
-    UnterminatedBlockString,
-    TruncatedEscape,
-    UnescapedNewline,
-    UnterminatedString,
-}
-
-fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, StringScanError> {
-    if bytes[start..].starts_with(b"\"\"\"") {
-        let mut cursor = start + 3;
-        while cursor < bytes.len() {
-            if bytes[cursor..].starts_with(b"\\\"\"\"") {
-                cursor += 4;
-            } else if bytes[cursor..].starts_with(b"\"\"\"") {
-                return Ok(cursor + 3);
-            } else {
-                cursor += 1;
-            }
-        }
-        return Err(StringScanError::UnterminatedBlockString);
-    }
-    let mut cursor = start + 1;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => {
-                cursor += 2;
-                if cursor > bytes.len() {
-                    return Err(StringScanError::TruncatedEscape);
-                }
-            }
-            b'"' => return Ok(cursor + 1),
-            b'\n' | b'\r' => return Err(StringScanError::UnescapedNewline),
-            _ => cursor += 1,
-        }
-    }
-    Err(StringScanError::UnterminatedString)
-}
-
-assert_eq!(skip_graphql_string(br#""a\"b { }" rest"#, 0), Ok(10));
-```
-
-ثانيًا، يمسح فاحص العمق الاستعلام كاملًا قبل وصوله إلى محلّل `GraphQL`:
-- يتخطى تعليقات `#` حتى نهاية السطر ويفرض سقف البايتات وسقف العمق فورًا.
-- يتحقق من توازن الأقواس `}` وإغلاق جميع مجموعات الاختيار عند نهاية المدخل.
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum DepthError {
-    ExceedsByteBudget,
-    DepthLimitExceeded,
-    UnbalancedBrace,
-    UnclosedSelection,
-}
-
-fn measure_selection_depth(
-    query: &str,
-    max_bytes: usize,
-    max_depth: usize,
-) -> Result<usize, DepthError> {
-    let bytes = query.as_bytes();
-    if bytes.len() > max_bytes {
-        return Err(DepthError::ExceedsByteBudget);
-    }
-    let mut cursor = 0usize;
-    let mut current_depth = 0usize;
-    let mut max_seen = 0usize;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'#' => {
-                while cursor < bytes.len() && !matches!(bytes[cursor], b'\n' | b'\r') {
-                    cursor += 1;
-                }
-            }
-            b'{' => {
-                current_depth += 1;
-                if current_depth > max_depth {
-                    return Err(DepthError::DepthLimitExceeded);
-                }
-                max_seen = max_seen.max(current_depth);
-                cursor += 1;
-            }
-            b'}' => {
-                current_depth = current_depth.checked_sub(1).ok_or(DepthError::UnbalancedBrace)?;
-                cursor += 1;
-            }
-            _ => cursor += 1,
-        }
-    }
-    if current_depth != 0 {
-        return Err(DepthError::UnclosedSelection);
-    }
-    Ok(max_seen)
-}
-
-let depth_31_attack = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
-assert_eq!(
-    measure_selection_depth(&depth_31_attack, 4096, 3),
-    Err(DepthError::DepthLimitExceeded)
-);
-```
-
-ولربط متخطّي السلاسل النصية مع ماسح العمق في دالة فحص مسبق واحدة `preflight_depth`:
-- تعرض الكتلة المطوية أدناه التعداد الموحّد `GraphqlScanError` ومسار المسح الكامل.
-- يضمن الدمج عدم احتساب الأقواس الواقعة داخل السلاسل النصية أو الكتلية في عمق الاستعلام.
-
-<details>
-<summary>الكود المجمّع الكامل لفاحص عمق استعلامات GraphQL `preflight_depth`</summary>
-
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum GraphqlScanError {
     UnterminatedBlockString, TruncatedEscape, UnescapedNewline, UnterminatedString,
     ExceedsByteBudget, DepthLimitExceeded, UnbalancedBrace, UnclosedSelection,
 }
-fn skip_graphql_string(bytes: &[u8], start: usize) -> Result<usize, GraphqlScanError> {
-    if bytes[start..].starts_with(b"\"\"\"") {
-        let mut cursor = start + 3;
-        while cursor < bytes.len() {
-            if bytes[cursor..].starts_with(b"\\\"\"\"") {
-                cursor += 4;
-            } else if bytes[cursor..].starts_with(b"\"\"\"") {
-                return Ok(cursor + 3);
-            } else {
-                cursor += 1;
-            }
-        }
-        return Err(GraphqlScanError::UnterminatedBlockString);
-    }
-    let mut cursor = start + 1;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => {
-                cursor += 2;
-                if cursor > bytes.len() {
-                    return Err(GraphqlScanError::TruncatedEscape);
-                }
-            }
-            b'"' => return Ok(cursor + 1),
-            b'\n' | b'\r' => return Err(GraphqlScanError::UnescapedNewline),
-            _ => cursor += 1,
-        }
-    }
-    Err(GraphqlScanError::UnterminatedString)
-}
 fn preflight_depth(
     query: &str, max_bytes: usize, max_depth: usize,
 ) -> Result<usize, GraphqlScanError> {
+    let skip_graphql_string = |bytes: &[u8], start: usize| -> Result<usize, GraphqlScanError> {
+        if bytes[start..].starts_with(b"\"\"\"") {
+            let mut cursor = start + 3;
+            while cursor < bytes.len() {
+                match &bytes[cursor..] {
+                    rest if rest.starts_with(b"\\\"\"\"") => cursor += 4,
+                    rest if rest.starts_with(b"\"\"\"") => return Ok(cursor + 3),
+                    _ => cursor += 1,
+                }
+            }
+            return Err(GraphqlScanError::UnterminatedBlockString);
+        }
+        let mut cursor = start + 1;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                b'\\' if cursor + 2 > bytes.len() => return Err(GraphqlScanError::TruncatedEscape),
+                b'\\' => cursor += 2,
+                b'"' => return Ok(cursor + 1),
+                b'\n' | b'\r' => return Err(GraphqlScanError::UnescapedNewline),
+                _ => cursor += 1,
+            }
+        }
+        Err(GraphqlScanError::UnterminatedString)
+    };
     let bytes = query.as_bytes();
     if bytes.len() > max_bytes {
         return Err(GraphqlScanError::ExceedsByteBudget);
     }
     let mut cursor = 0usize;
-    let mut current_depth = 0usize;
-    let mut max_depth_seen = 0usize;
+    let mut depth = 0usize;
+    let mut max_seen = 0usize;
     while cursor < bytes.len() {
         match bytes[cursor] {
-            b'#' => {
+            b'#' => while cursor < bytes.len() && !matches!(bytes[cursor], b'\n' | b'\r') {
                 cursor += 1;
-                while cursor < bytes.len() && !matches!(bytes[cursor], b'\n' | b'\r') {
-                    cursor += 1;
-                }
-            }
+            },
             b'"' => cursor = skip_graphql_string(bytes, cursor)?,
             b'{' => {
-                current_depth += 1;
-                if current_depth > max_depth {
+                depth += 1;
+                if depth > max_depth {
                     return Err(GraphqlScanError::DepthLimitExceeded);
                 }
-                max_depth_seen = max_depth_seen.max(current_depth);
+                max_seen = max_seen.max(depth);
                 cursor += 1;
             }
             b'}' => {
-                current_depth = current_depth
-                    .checked_sub(1)
-                    .ok_or(GraphqlScanError::UnbalancedBrace)?;
+                depth = depth.checked_sub(1).ok_or(GraphqlScanError::UnbalancedBrace)?;
                 cursor += 1;
             }
             _ => cursor += 1,
         }
     }
-    if current_depth != 0 {
+    if depth != 0 {
         return Err(GraphqlScanError::UnclosedSelection);
     }
-    Ok(max_depth_seen)
+    Ok(max_seen)
 }
 let legitimate = "query { user(note: \"a\\\"b { { { }\") { name } # {{{ \n}";
 assert_eq!(preflight_depth(legitimate, 4096, 3), Ok(2));
-let depth_31_attack = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
-assert_eq!(preflight_depth(&depth_31_attack, 4096, 3), Err(GraphqlScanError::DepthLimitExceeded));
+let depth_31 = format!("query {{ {}id{} }}", "nested { ".repeat(30), " }".repeat(30));
+assert_eq!(preflight_depth(&depth_31, 4096, 3), Err(GraphqlScanError::DepthLimitExceeded));
 ```
-
-</details>
 
 | هجوم `GraphQL` | آلية الاستغلال | الدفاع المعماري في Rust (`graphql-guard-primitives`) |
 | --- | --- | --- |
