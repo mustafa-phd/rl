@@ -246,16 +246,15 @@ impl CmsStore {
                 .await?;
 
             if let Some(row) = rows.next().await? {
-                let view = PublicPostView {
-                    content_id: row.get(0)?,
-                    slug: Slug::try_new(row.get::<String>(1)?)?,
-                    version: row.get(2)?,
-                    title: row.get(3)?,
-                    body_md: row.get(4)?,
-                    author_username: row
-                        .get::<Option<String>>(5)?
+                let view = PublicPostView::new(
+                    row.get(0)?,
+                    Slug::try_new(row.get::<String>(1)?)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get::<Option<String>>(5)?
                         .unwrap_or_else(|| "unknown".to_string()),
-                };
+                );
                 return Ok(PublicPostLookup::Published(Box::new(view)));
             }
             drop(rows);

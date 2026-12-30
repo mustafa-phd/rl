@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use libsql::{TransactionBehavior, params};
 
 use crate::db::models::{
-    ContentKind, ContentRecord, ContentStatus, RevisionRecord, Slug, row_to_content,
-    row_to_revision,
+    ContentKind, ContentRecord, ContentRecordParts, ContentStatus, RevisionRecord, Slug,
+    row_to_content, row_to_revision,
 };
 use crate::db::{CmsStore, current_unix_secs, generate_random_id, map_unique_error};
 use crate::error::CmsError;
@@ -78,7 +78,7 @@ impl CmsStore {
 
         tx.commit().await?;
 
-        let content = ContentRecord {
+        let content = ContentRecord::from_parts(ContentRecordParts {
             id: content_id.clone(),
             kind,
             slug,
@@ -88,7 +88,7 @@ impl CmsStore {
             version: 1,
             created_at: now,
             updated_at: now,
-        };
+        });
         let revision = RevisionRecord {
             id: revision_id,
             content_id,
@@ -159,11 +159,11 @@ impl CmsStore {
             }
         };
 
-        if content.version != expected_version {
+        if content.version() != expected_version {
             let _ = tx.rollback().await;
             return Err(CmsError::VersionConflict {
                 expected: expected_version,
-                actual: content.version,
+                actual: content.version(),
             });
         }
 
@@ -175,7 +175,7 @@ impl CmsStore {
                 return Err(err);
             }
         };
-        let new_version = content.version + 1;
+        let new_version = content.version() + 1;
 
         let affected = tx
             .execute(
@@ -189,7 +189,7 @@ impl CmsStore {
             let _ = tx.rollback().await;
             return Err(CmsError::VersionConflict {
                 expected: expected_version,
-                actual: content.version,
+                actual: content.version(),
             });
         }
 
@@ -209,8 +209,7 @@ impl CmsStore {
 
         tx.commit().await?;
 
-        content.version = new_version;
-        content.updated_at = now;
+        content.apply_revision_commit(new_version, now);
         let revision = RevisionRecord {
             id: revision_id,
             content_id: content_id.to_string(),
@@ -252,11 +251,11 @@ impl CmsStore {
         };
         drop(content_rows);
 
-        if content.version != expected_version {
+        if content.version() != expected_version {
             let _ = tx.rollback().await;
             return Err(CmsError::VersionConflict {
                 expected: expected_version,
-                actual: content.version,
+                actual: content.version(),
             });
         }
 
@@ -306,7 +305,7 @@ impl CmsStore {
                 return Err(err);
             }
         };
-        let new_version = content.version + 1;
+        let new_version = content.version() + 1;
 
         let affected = tx
             .execute(
@@ -326,16 +325,13 @@ impl CmsStore {
             let _ = tx.rollback().await;
             return Err(CmsError::VersionConflict {
                 expected: expected_version,
-                actual: content.version,
+                actual: content.version(),
             });
         }
 
         tx.commit().await?;
 
-        content.status = ContentStatus::Published;
-        content.published_revision_id = Some(revision.id.clone());
-        content.version = new_version;
-        content.updated_at = now;
+        content.apply_publish_commit(revision.id.clone(), new_version, now);
         Ok((content, revision))
     }
 
@@ -368,12 +364,12 @@ impl CmsStore {
         };
         drop(rows);
 
-        if content.slug == new_slug {
+        if content.slug_ref() == &new_slug {
             tx.commit().await?;
             return Ok(content);
         }
 
-        let old_slug = content.slug.as_str().to_string();
+        let old_slug = content.slug().to_string();
         let now = match current_unix_secs() {
             Ok(ts) => ts,
             Err(err) => {
@@ -381,7 +377,7 @@ impl CmsStore {
                 return Err(err);
             }
         };
-        let new_version = content.version + 1;
+        let new_version = content.version() + 1;
 
         if let Err(err) = tx
             .execute(
@@ -409,9 +405,7 @@ impl CmsStore {
 
         tx.commit().await?;
 
-        content.slug = new_slug;
-        content.version = new_version;
-        content.updated_at = now;
+        content.apply_slug_rename(new_slug, new_version, now);
         Ok(content)
     }
 }

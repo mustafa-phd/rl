@@ -116,6 +116,18 @@ def _build_default_capstone_steps() -> list[GateStep]:
     """Build default capstone reference checks included in non-`--fast-only` local gates."""
     return [
         GateStep(
+            name="cargo-mini-cms-core-fmt",
+            cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms-core/Cargo.toml", "--check"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-core-clippy",
+            cmd=("cargo", "clippy", "--locked", "--manifest-path", "capstones/mini-cms-core/Cargo.toml", "--all-targets", "--", "-D", "warnings"),
+        ),
+        GateStep(
+            name="cargo-mini-cms-core-test",
+            cmd=("cargo", "test", "--locked", "--manifest-path", "capstones/mini-cms-core/Cargo.toml"),
+        ),
+        GateStep(
             name="cargo-mini-cms-reference-fmt",
             cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms-reference/Cargo.toml", "--check"),
         ),

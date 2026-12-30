@@ -46,6 +46,9 @@ _REQUIRED_CMS_TYPED_FROM_VARIANTS = (
     ("IdempotencyError", re.compile(r"#\[from\]\s*IdempotencyError\b")),
     ("SessionRegistryError", re.compile(r"#\[from\]\s*SessionRegistryError\b")),
 )
+_CMS_ERROR_CORE_REEXPORT_RE = re.compile(
+    r"\bpub\s+use\s+mini_cms_core\s*::\s*error\s*::\s*(?:CmsError|\*|\{[^}]*\bCmsError\b[^}]*\})\s*;"
+)
 
 _FORBIDDEN_TOKEN_FACADE_FN_RE = re.compile(
     r"\bpub\s+fn\s+(sign_jws_hs256(?:_with_typ)?|verify_jws_hs256(?:_with_typ)?)\b"
@@ -89,6 +92,68 @@ def _find_multiline_primitive_error_erasures(raw: str, masked: str, comment_span
         if _PRIMITIVE_ERROR_KEYWORD_RE.search(call_slice):
             lines.append(_line_number_at(masked, match.start()))
     return lines
+
+
+def _verify_cms_error_typed_from_variants(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `CmsError` retains typed `#[from]` variants across core/starter/reference."""
+    full_workspace = snapshot_is_file(repo_root / "capstones" / "Cargo.toml") or snapshot_is_file(
+        repo_root / "examples" / "Cargo.toml"
+    )
+    core_err_rel = "capstones/mini-cms-core/src/error.rs"
+    core_err_path = repo_root / core_err_rel
+    core_crate_present = (
+        snapshot_is_file(repo_root / "capstones" / "mini-cms-core" / "Cargo.toml")
+        or snapshot_is_file(core_err_path)
+        or snapshot_is_file(repo_root / "capstones" / "Cargo.toml")
+    )
+    core_err_exists = snapshot_is_file(core_err_path)
+    if core_crate_present:
+        if not core_err_exists:
+            errors.append(
+                f"{core_err_rel}:1: primitive-facade-guard lint: "
+                f"required capstone core error file `{core_err_rel}` is missing or renamed"
+            )
+        else:
+            core_err_code = lex_rust2024_via_audit(snapshot_read_text(core_err_path)).masked_code
+            for err_type, variant_re in _REQUIRED_CMS_TYPED_FROM_VARIANTS:
+                if not variant_re.search(core_err_code):
+                    errors.append(
+                        f"{core_err_rel}:1: primitive-facade-guard lint: "
+                        f"`CmsError` must retain a typed `#[from] {err_type}` variant "
+                        "instead of erasing primitive errors into `CmsError::Internal`"
+                    )
+
+    for rel_err in (
+        "capstones/mini-cms/src/error.rs",
+        "capstones/mini-cms-reference/src/error.rs",
+    ):
+        err_path = repo_root / rel_err
+        crate_dir = repo_root / pathlib.Path(rel_err).parts[0] / pathlib.Path(rel_err).parts[1]
+        if not snapshot_is_file(err_path):
+            if full_workspace or snapshot_is_file(crate_dir / "Cargo.toml"):
+                errors.append(
+                    f"{rel_err}:1: primitive-facade-guard lint: "
+                    f"required capstone error file `{rel_err}` is missing or renamed"
+                )
+            continue
+        err_code = lex_rust2024_via_audit(snapshot_read_text(err_path)).masked_code
+        if _CMS_ERROR_CORE_REEXPORT_RE.search(err_code):
+            if not core_err_exists:
+                errors.append(
+                    f"{rel_err}:1: primitive-facade-guard lint: "
+                    f"re-exports `mini_cms_core::error::CmsError` but `{core_err_rel}` is missing"
+                )
+            continue
+        for err_type, variant_re in _REQUIRED_CMS_TYPED_FROM_VARIANTS:
+            if not variant_re.search(err_code):
+                errors.append(
+                    f"{rel_err}:1: primitive-facade-guard lint: "
+                    f"`CmsError` must retain a typed `#[from] {err_type}` variant "
+                    "instead of erasing primitive errors into `CmsError::Internal`"
+                )
 
 
 def verify_primitive_facade_guard(
@@ -167,31 +232,7 @@ def verify_primitive_facade_guard(
                         "`#[from]` variants on `CmsError` instead"
                     )
 
-    # Verify both mini-cms starter and reference retain typed #[from] variants on CmsError.
-    full_workspace = snapshot_is_file(repo_root / "capstones" / "Cargo.toml") or snapshot_is_file(
-        repo_root / "examples" / "Cargo.toml"
-    )
-    for rel_err in (
-        "capstones/mini-cms/src/error.rs",
-        "capstones/mini-cms-reference/src/error.rs",
-    ):
-        err_path = repo_root / rel_err
-        crate_dir = repo_root / pathlib.Path(rel_err).parts[0] / pathlib.Path(rel_err).parts[1]
-        if not snapshot_is_file(err_path):
-            if full_workspace or snapshot_is_file(crate_dir / "Cargo.toml"):
-                errors.append(
-                    f"{rel_err}:1: primitive-facade-guard lint: "
-                    f"required capstone error file `{rel_err}` is missing or renamed"
-                )
-            continue
-        err_code = lex_rust2024_via_audit(snapshot_read_text(err_path)).masked_code
-        for err_type, variant_re in _REQUIRED_CMS_TYPED_FROM_VARIANTS:
-            if not variant_re.search(err_code):
-                errors.append(
-                    f"{rel_err}:1: primitive-facade-guard lint: "
-                    f"`CmsError` must retain a typed `#[from] {err_type}` variant "
-                    "instead of erasing primitive errors into `CmsError::Internal`"
-                )
+    _verify_cms_error_typed_from_variants(repo_root, errors)
 
     # 4) Ban thin HS256 wrapper facades and enforce canonical EdDSA + PASETO v4.public re-exports
     #    in `examples/level-09-crypto-pqc/src/tokens.rs`.

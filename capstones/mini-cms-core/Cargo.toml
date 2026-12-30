@@ -1,0 +1,27 @@
+[package]
+name = "mini-cms-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared non-stage infrastructure (errors, domain models, hook traits, router helpers) for Mini-CMS capstones"
+
+[dependencies]
+axum.workspace = true
+idempotency-primitives.workspace = true
+libsql.workspace = true
+media-primitives.workspace = true
+secret-primitives.workspace = true
+serde.workspace = true
+session-primitives.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

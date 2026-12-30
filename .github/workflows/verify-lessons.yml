@@ -266,6 +266,15 @@ jobs:
       - name: Run Clippy on ex-04-atomics under cfg(loom)
         run: RUSTFLAGS="--cfg loom" cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings
 
+      - name: Check formatting on capstones/mini-cms-core
+        run: cargo fmt --manifest-path capstones/mini-cms-core/Cargo.toml --check
+
+      - name: Run Clippy on capstones/mini-cms-core
+        run: cargo clippy --locked --manifest-path capstones/mini-cms-core/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run unit tests on capstones/mini-cms-core
+        run: cargo test --locked --manifest-path capstones/mini-cms-core/Cargo.toml
+
       - name: Check formatting on capstones/mini-cms-reference
         run: cargo fmt --manifest-path capstones/mini-cms-reference/Cargo.toml --check
 

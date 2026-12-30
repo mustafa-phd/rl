@@ -188,6 +188,54 @@ class PrimitiveFacadeGuardTests(unittest.TestCase):
                 errors,
             )
 
+    def test_accepts_core_error_with_reexport_shims_and_fails_closed_when_core_missing_or_erased(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            core_err = root / "capstones" / "mini-cms-core" / "src" / "error.rs"
+            core_err.parent.mkdir(parents=True)
+            (root / "capstones" / "mini-cms-core" / "Cargo.toml").write_text(
+                '[package]\nname = "mini-cms-core"\n', encoding="utf-8"
+            )
+            core_err.write_text(
+                "pub enum CmsError {\n"
+                "    Media(#[from] MediaValidationError),\n"
+                "    Idempotency(#[from] IdempotencyError),\n"
+                "    Session(#[from] SessionRegistryError),\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            for crate in ("mini-cms", "mini-cms-reference"):
+                shim = root / "capstones" / crate / "src" / "error.rs"
+                shim.parent.mkdir(parents=True)
+                shim.write_text(
+                    "pub use mini_cms_core::error::CmsError;\n",
+                    encoding="utf-8",
+                )
+
+            errors: list[str] = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertEqual(errors, [])
+
+            # Erasing typed #[from] variants in mini-cms-core/src/error.rs must fail closed.
+            core_err.write_text("pub enum CmsError { Internal }\n", encoding="utf-8")
+            errors = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertTrue(
+                any("capstones/mini-cms-core/src/error.rs" in e and "MediaValidationError" in e for e in errors),
+                errors,
+            )
+
+            # Deleting mini-cms-core/src/error.rs while shims re-export it must fail closed.
+            core_err.unlink()
+            errors = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertTrue(
+                any("capstones/mini-cms-core/src/error.rs" in e and "missing" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

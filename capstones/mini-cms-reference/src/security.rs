@@ -144,6 +144,12 @@ impl RateLimiter {
     }
 }
 
+impl mini_cms_core::extractors::RateLimitSink for RateLimiter {
+    fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
+        RateLimiter::check_parts(self, parts)
+    }
+}
+
 /// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
 /// and optional pre-validated `HeaderValue` `ETag` preserved on replay with zero heap allocations.
 #[derive(Debug, Clone)]
