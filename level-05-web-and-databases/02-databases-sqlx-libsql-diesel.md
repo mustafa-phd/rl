@@ -313,62 +313,107 @@ Tx2: UPDATE -> تعارض لقطة قديمة!                Tx2: تحصل عل
 
 > **تنبيه عزل الاتصال في `libsql`:** لا تشارك `libsql::Connection` واحدًا بلا قفل عبر مهام `async` متعددة لأن تداخل `.await` يخلط معاملاتها؛ استخدم مجمّع اتصالات لملف القاعدة (أو `tokio::sync::Mutex<Connection>` لقاعدة `:memory:`).
 
-### التراجع التلقائي في Rust عبر `Drop` (`RAII Rollback` — تحرير الموارد بربطها بعمر الكائن)
+### حراس دورة الحياة في Rust عبر `Drop` (`AcidWriteTx` و`LockGuard` و`PoolGuard`)
 
-**التشبيه:** تخيّل **قفل أمان تلقائيًا على خزنة بنكية** يلغي التحويل تلقائيًا إذا غادر الموظّف الغرفة قبل الضغط على زر «تأكيد» — وحدود التشبيه أن `Drop` يعمل بشكل متزامن ولا ينفّذ `.await` مباشرةً، لذلك يُستخدم لجدولة التراجع أو تعيين راية الإلغاء دون `panic!`. في Rust، نستغل دالة **`Drop::drop`** لتحقيق ذلك تلقائيًا عند خروج المتغير من النطاق.
+**المشكلة:** في قواعد البيانات لا تقتصر الموارد المعرَّضة للتسرّب عند الخروج المبكر (`?`) أو الذعر (`panic`) على التراجع عن المعاملة فقط؛ بل تشمل ثلاثة موارد مترابطة: **المعاملة غير المعتمدة**، و**قفل الكتابة المحجوز (`BEGIN IMMEDIATE`)**، و**فتحة الاتصال المستعارة من المجمّع (`Pool`)**. نسيان تحرير أي واحد منها يترك قاعدة `libsql` معلّقة أو يستنزف المجمّع بالكامل.
 
-نعرّف حارس المعاملة `TxGuard` الذي يستهلك نفسه بالملكية عند `commit(mut self)`، ويسجّل تراجعًا (`ROLLBACK`) تلقائيًا في `Drop::drop` عند أي خروج مبكر قبل التثبيت دون أي `panic!` أو `assert!` داخل `Drop`:
+**النموذج الذهني قبل الكود (`RAII` — تحرير الموارد بربطها بعمر الكائن):** تخيّل ثلاث بطاقات وصول مغناطيسية في خزنة بنكية لا تُنسَخ (`!Copy` و`!Clone`) وتُعاد تلقائيًا عند مغادرة الغرفة:
+1. **`AcidWriteTx` (حارس المعاملة):** يجمع التعديلات في منطقة تجهيز مؤقتة ويستهلك نفسه بالملكية عند الاعتماد النهائي؛ فإذا خرجت الدالة مبكرًا عبر `?` قبل الاعتماد، يُفرّغ `Drop::drop` التعديلات غير المعتمدة تلقائيًا (`ROLLBACK`).
+2. **`LockGuard` (حارس قفل المعاملة):** يمسك قفل `SHARED` أو `RESERVED` لمعاملة `BEGIN DEFERRED`/`BEGIN IMMEDIATE` في `libsql`، وعند خروجه من النطاق يحرّر القفل ويرقّي الكاتب التالي في طابور الانتظار (`FIFO`) تلقائيًا دون أي `panic!`.
+3. **`PoolGuard` (حارس فتحة المجمّع):** يحجز فتحة اتصال من مجمّع محدود السعة، وعند إسقاطه يُعيد الفتحة فورًا عبر طرح مشبَع (`saturating_sub(1)`) حتى لا تتسرب الاتصالات أبدًا.
+
+**حدّ التشبيه:** تعمل دالة `Drop::drop` بشكل متزامن ولا تستطيع استدعاء `.await` مباشرةً، كما يُحظَر وضع `panic!` أو `unwrap()` داخلها (لأن ذعرًا ثانيًا أثناء تفكيك المكدس يُجهض العملية فورًا بـ `Double-Panic`).
+
+إليك أولًا دورة حياة حارسي فتحة الاتصال وقفل الكتابة (`PoolGuard` و`LockGuard`) عند الخروج المبكر من النطاق:
 
 ```rust
-struct TxGuard<'a> {
-    rollbacks: &'a mut usize,
-    committed_ops: &'a mut usize,
-    committed: bool,
+use std::cell::Cell;
+
+struct PoolGuard<'a> {
+    active_slots: &'a Cell<usize>,
 }
 
-impl TxGuard<'_> {
-    fn commit(mut self) {
-        *self.committed_ops += 1;
-        self.committed = true;
+impl Drop for PoolGuard<'_> {
+    fn drop(&mut self) {
+        self.active_slots.set(self.active_slots.get().saturating_sub(1));
     }
 }
 
-impl Drop for TxGuard<'_> {
+struct LockGuard<'a> {
+    writer_busy: &'a Cell<bool>,
+}
+
+impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
+        self.writer_busy.set(false);
+    }
+}
+
+let active_slots = Cell::new(0usize);
+let writer_busy = Cell::new(false);
+{
+    active_slots.set(1);
+    let _pool_guard = PoolGuard { active_slots: &active_slots };
+    writer_busy.set(true);
+    let _lock_guard = LockGuard { writer_busy: &writer_busy };
+    assert_eq!(active_slots.get(), 1);
+    assert!(writer_busy.get());
+}
+println!("released: slots={}, writer_busy={}", active_slots.get(), writer_busy.get());
+// released: slots=0, writer_busy=false
+```
+
+أما على مستوى المعاملة، فيربط حارس المعاملة الأفيني (`AcidWriteTx`) منطقة التجهيز المؤقتة بدالة تثبيت تستهلك الحارس بالملكية (`mut self`)، مع ترك تنفيذ `Drop` الفعلي للتمرين:
+
+```rust
+struct AcidWriteTx<'a> {
+    committed_rows: &'a mut Vec<String>,
+    staged: Vec<String>,
+    committed: bool,
+}
+
+impl AcidWriteTx<'_> {
+    fn stage_row(&mut self, row: &str) {
+        self.staged.push(row.to_string());
+    }
+
+    fn finalize_commit(mut self) {
+        self.committed_rows.append(&mut self.staged);
+        self.committed = true;
+    }
+
+    fn rollback_uncommitted(&mut self) {
         if !self.committed {
-            *self.rollbacks += 1;
+            self.staged.clear();
         }
     }
 }
 
-let mut rollbacks = 0;
-let mut committed_ops = 0;
-
-// مسار خروج مبكر (مثلاً بعد ?): يسقط الحارس قبل commit فيُنفَّذ ROLLBACK تلقائيًا
+let mut committed_rows = Vec::new();
 {
-    let _tx = TxGuard {
-        rollbacks: &mut rollbacks,
-        committed_ops: &mut committed_ops,
+    let mut aborted = AcidWriteTx {
+        committed_rows: &mut committed_rows,
+        staged: Vec::new(),
         committed: false,
     };
+    aborted.stage_row("draft-uncommitted");
+    aborted.rollback_uncommitted();
 }
-println!("after_early_exit: rollbacks={rollbacks}, committed={committed_ops}");
-// after_early_exit: rollbacks=1, committed=0
-
-// مسار ناجح: تستهلك commit() الحارس بالملكية وتضبط committed = true
-let tx = TxGuard {
-    rollbacks: &mut rollbacks,
-    committed_ops: &mut committed_ops,
-    committed: false,
-};
-tx.commit();
-assert_eq!(committed_ops, 1);
-assert_eq!(rollbacks, 1);
+{
+    let mut committed = AcidWriteTx {
+        committed_rows: &mut committed_rows,
+        staged: Vec::new(),
+        committed: false,
+    };
+    committed.stage_row("order-101");
+    committed.finalize_commit();
+}
+assert_eq!(committed_rows, vec!["order-101".to_string()]);
 ```
 
-أخذ `mut self` بالملكية في `commit` يمنع استخدام المعاملة بعد تثبيتها، وفحص `!self.committed` داخل `Drop::drop` يضمن أن كل خروج مبكر (بما فيه عامل `?`) يُسجّل تراجعًا حتميًا دون الحاجة لتذكّر استدعاء `rollback()` يدويًا.
+لاحظ كيف تتكامل الحراس الثلاثة بملكية Rust وحدها: أخذ `mut self` في `finalize_commit` يمنع استخدام `AcidWriteTx` بعد تثبيته، بينما يعيد `LockGuard::drop` و`PoolGuard::drop` قفل الكتابة وفتحة الاتصال تلقائيًا عند أي خروج مبكر بـ `?`.
 
-قاعدة ذهبية: لا تضع `panic!` أو `unwrap()` داخل `Drop` أبدًا؛ لأن حدوث `panic` ثانٍ أثناء التراجع عن `panic` أول يُجهض البرنامج فورًا (`Double-Panic`).
+> **مختبر بداية عملي:** طبّق تنفيذ `Drop` الكامل لكل من `AcidWriteTx` و`LockGuard` في [`exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) وحارس `PoolGuard` في [`exercises/ex-05-web-db/src/sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs).
 
 ---
 

@@ -85,44 +85,6 @@ _NON_LOCAL_README_TERMS: frozenset[str] = frozenset(
     }
 )
 
-# Pre-existing cross-crate/multi-file re-export citations in unlocked lessons that are
-# outside Wave 38c's file scope. Keyed strictly by exact `(rel_md, rel_rs, symbol)` so
-# `pub use` re-exports still fail everywhere else without weakening the audit rule.
-_LEGACY_UNLOCKED_REEXPORT_ALLOWLIST: frozenset[Tuple[str, str, str]] = frozenset(
-    {
-        (
-            "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
-            "examples/level-05-web-db/src/auth/jwt.rs",
-            "verify_jwt_hs256",
-        ),
-        (
-            "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
-            "examples/level-05-web-db/src/auth.rs",
-            "seal_paseto_v4_local",
-        ),
-        (
-            "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
-            "examples/level-05-web-db/src/auth.rs",
-            "open_paseto_v4_local",
-        ),
-        (
-            "level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md",
-            "examples/ttl-store/src/keyed.rs",
-            "MonotonicKeyedTtlStore",
-        ),
-        (
-            "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
-            "examples/level-06-web-security/src/protocol/graphql.rs",
-            "check_graphql_budget",
-        ),
-        (
-            "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
-            "examples/level-09-fuzz/src/framing.rs",
-            "fuzz_frame_decoder",
-        ),
-    }
-)
-
 
 def _get_file_defined_symbols(
     rs_path: pathlib.Path,
@@ -355,8 +317,6 @@ def _check_symbol_against_file(
     errors: List[str],
 ) -> None:
     if sym in _NON_LOCAL_README_TERMS:
-        return
-    if (rel_md, rel_rs, sym) in _LEGACY_UNLOCKED_REEXPORT_ALLOWLIST:
         return
     if not _symbol_defined_in_file(sym, defined):
         actual = _find_actual_defining_sibling(sym, rs_path, resolved_root, file_cache)

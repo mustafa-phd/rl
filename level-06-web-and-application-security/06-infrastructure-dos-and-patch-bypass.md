@@ -556,10 +556,52 @@ assert!(!is_ca_authorized("letsencrypt.org", &[(0x80, "unknownext", "1")]));
 - **تقليص امتيازات الحاوية وحماية الذاكرة:** `runAsNonRoot: true`، `allowPrivilegeEscalation: false`، `capabilities.drop: ["ALL"]`، `readOnlyRootFilesystem: true`، وتعطيل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`).
 - **`Nginx`/`Envoy` والاتصالات طويلة العمر:** طابق `/` بين `location` و`alias`، وغلّف `Router` كاملًا بـ `GlobalConcurrencyLimitLayer`، وقيّد إطارات `WS` والأحداث المرسلة من الخادم (`SSE`) وبروتوكول استدعاء الإجراء البعيد الثنائي (`gRPC`) بقنوات محدودة `mpsc::channel(N)`.
 
+### جسر إلى مشروع التخرج المصغّر (`mini-cms`): عزل المهام الحاجزة وتضييق الإسقاطات الأمنية
+
+يربط [مشروع `mini-cms`](../capstones/mini-cms/README.md) دفاعات التوافر والتفويض والمصادقة من المستوى 6 في أربعة عقود نوعية واضحة:
+
+- **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) بـ `BoundedBlockingExecutor` ([`capstones/mini-cms/src/blocking.rs`](../capstones/mini-cms/src/blocking.rs)):** تشغيل `Argon2id` داخل `spawn_blocking` بلا سقف يتيح إغراق الخيوط الحاجزة ثم قطع الاتصال مبكرًا. يغلّف `BoundedBlockingExecutor` حقل `Arc<Semaphore>` خاصًا وينقل `OwnedSemaphorePermit` إلى داخل `spawn_blocking` ليبقى التصريح محجوزًا حتى انتهاء العمل ولو أُلغي الطلب الخارجي.
+- **إسقاطات أقل صلاحية ([`capstones/mini-cms-core/src/models.rs`](../capstones/mini-cms-core/src/models.rs) — `PublicPostView` و`UserAuthRecord`):** يعرض `PublicPostView` أعمدة القراءة العامة فقط دون تحميل `password_hash` أصلًا، بينما يُحصَر `UserAuthRecord` في التحقق من الدخول مع حجب التجزئة في `Debug`.
+- **إسقاط نطاق التحرير ([`capstones/mini-cms-core/src/extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) — `EditScope`):** يمنح المستخلص `CanEditPost` نطاق `EditScope::Any` أو `EditScope::OwnOnly { author_id }` فقط، فيُقصي الأدوار غير المخوَّلة وقت الترجمة.
+
+```rust
+// [خارجي: يتطلب tokio = { version = "1", features = ["rt", "sync"] }]
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+struct BoundedBlockingExecutor {
+    semaphore: Arc<Semaphore>,
+}
+
+impl BoundedBlockingExecutor {
+    fn new(max_concurrent: usize) -> Self {
+        Self { semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))) }
+    }
+
+    async fn run_blocking<F, R>(&self, work: F) -> Result<R, tokio::task::JoinError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let permit = Arc::clone(&self.semaphore)
+            .acquire_owned()
+            .await
+            .expect("executor semaphore stays open");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+    }
+}
+```
+
+نقل `let _permit = permit;` إلى داخل الإغلاق الممرَّر لـ `spawn_blocking` يضمن بقاء حدّ التزامن محترَمًا طوال تنفيذ `Argon2id` أو فحص الوسائط حتى لو ألغى العميل الطلب أثناء الانتظار.
+
 ---
 
 - امنع **Subdomain Takeover** بحذف سجلات `DNS` قبل الموارد السحابية، وأغلق **تعداد `IIS Tilde (~1)`**، وقيّد الشهادات بسجلات **`DNS CAA` (`RFC 8659`)** مع الرفض المغلق عند `flags & 0x80 != 0`.
 - حصّن التوافر ضد **DoS**: لا `unwrap()` ولا فهرسة غير مفحوصة، أبقِ `SipHash` ضد `HashDoS`، وافرض `StreamingInflationGuard` وطبقات `tower_http` وحدّث `h2`.
 - اهزم **Patch Bypass** بفكّ الترميز النِّسبي وتطبيع المقاطع **قبل** تصنيف المسار حتى لا يمرّ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` إلى `Public`.
 
-**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)، [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover)، [RFC 8659 (DNS CAA Resource Record)](https://www.rfc-editor.org/rfc/rfc8659)، [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)، [RustSec Advisory Database (`RUSTSEC-2024-0332` / `CVE-2024-28182`)](https://rustsec.org/)، [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)، [`docs.rs/tower-http`](https://docs.rs/tower-http/) | **السابق:** [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)، [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover)، [RFC 8659 (DNS CAA Resource Record)](https://www.rfc-editor.org/rfc/rfc8659)، [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)، [RustSec Advisory Database (`RUSTSEC-2024-0332` / `CVE-2024-28182`)](https://rustsec.org/)، [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)، [`docs.rs/tower-http`](https://docs.rs/tower-http/) | **السابق:** [6.5ج هجمات التوجيه وإشعارات الويب وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md) | **الدليل:** [دليل المستوى](./README.md)

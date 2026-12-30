@@ -163,7 +163,7 @@ pub trait Layer<S> {
 
 تفصل `Layer<S>` إعدادات الطبقة عن بروتوكول النقل تمامًا؛ إذ تكتفي `layer(&self, inner: S)` بتغليف أي خدمة داخلية `S` دون ذكر `Axum` أو `tonic`، فتعمل طبقة الوسيط نفسها على الاثنين فورًا.
 
-الآن وقد فهمت `tower::Service`، يمكنك رؤية كيف يربط `tonic` خادم `HTTP/2` وعميله تحت الغطاء عبر `UnaryService` و`NamedService` و`Service<http::Request<BoxBody>>` (وهي الشيفرة نفسها التي يولّدها `tonic-build` تلقائيًا في المشاريع الحقيقية):
+الآن وقد فهمت `tower::Service`، يمكنك رؤية كيف يربط `tonic` خادم `HTTP/2` وعميله داخليًا عبر `UnaryService` و`NamedService` و`Service<http::Request<BoxBody>>` (وهي الشيفرة نفسها التي يولّدها `tonic-build` تلقائيًا في المشاريع الحقيقية):
 
 <details><summary>مثال كامل: ربط خادم وعميل tonic فوق HTTP/2 يدويًا عبر tower::Service</summary>
 
@@ -247,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-يرفض الخادم أي مسار غير `SAY_HELLO_PATH` برمز `Status::unimplemented` قبل استدعاء `GreeterUnary`، بينما يتحقق العميل من جاهزية القناة عبر `client.ready().await?` (التي تستدعي `poll_ready` تحت الغطاء) قبل إرسال الإطار الثنائي فوق `HTTP/2`.
+يرفض الخادم أي مسار غير `SAY_HELLO_PATH` برمز `Status::unimplemented` قبل استدعاء `GreeterUnary`، بينما يتحقق العميل من جاهزية القناة عبر `client.ready().await?` (التي تستدعي `poll_ready` داخليًا) قبل إرسال الإطار الثنائي فوق `HTTP/2`.
 </details>
 
 ## 4. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق

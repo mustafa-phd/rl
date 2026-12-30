@@ -83,8 +83,9 @@ fn main() {
                    ^^^^^                   ^^^^^                   ^^^^^  حقول باردة تلوّث L1d!
 
   SoA — ParticlesSoa { xs, ys, vxs, vys, masses } (16 قيمة f32 متجاورة في كل سطر 64B!):
-  xs : | x0  | x1  | x2  | x3  | x4  | x5  | x6  | x7  | ... (16x f32 => تحميل AVX2/NEON مباشر)
+  xs : | x0  | x1  | x2  | x3  | x4  | x5  | x6  | x7  | ... (حتى x15 في السطر نفسه)
   vxs: | vx0 | vx1 | vx2 | vx3 | vx4 | vx5 | vx6 | vx7 | ... (عمود masses لا يدخل L1d أصلًا!)
+  SIMD: سطر 64B (16x f32) = حمّلان AVX2 (8x f32) أو 4 أحمال NEON (4x f32).
 ```
 
 ## 2. سمات تخطيط الذاكرة (`#[repr(...)]`) وتحسين الفراغ (`Niche Optimization`)

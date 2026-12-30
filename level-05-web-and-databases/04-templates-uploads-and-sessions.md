@@ -372,6 +372,75 @@ assert_eq!(
 - **ملفات تعريف الارتباط ونطاقات المفاتيح:** راجع [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
 - **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 
+### جسر إلى مشروع التخرج المصغّر (`mini-cms`): إسقاطات البيانات، نطاق التحرير، وعزل المهام الحاجزة
+
+عند الانتقال من دروس المستوى 5 إلى [مشروع `mini-cms`](../capstones/mini-cms/README.md)، تلتقي قواعد الويب وقواعد البيانات في أربعة عقود نوعية تحفظ الثوابت الأمنية وقت الترجمة:
+
+- **فصل القراءة العامة عن بيانات الاعتماد ([`capstones/mini-cms-core/src/models.rs`](../capstones/mini-cms-core/src/models.rs) — `PublicPostView` و`UserAuthRecord`):** يُسقِط `PublicPostView` المقال المنشور واسم المؤلف فقط عبر استعلام `LEFT JOIN users` واحد دون تحميل عمود `password_hash` أصلًا، بينما يُحصَر `UserAuthRecord` في مسار تسجيل الدخول فقط مع تغليف التجزئة داخل `SecretString` وحجب `Debug` بـ `"[REDACTED]"`.
+- **إسقاط نطاق التحرير وقت الترجمة ([`capstones/mini-cms-core/src/extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) — `EditScope`):** يُسقِط مستخلص القدرة `CanEditPost` النطاق إلى `EditScope::Any` (للمشرف والمحرّر) أو `EditScope::OwnOnly { author_id }` (للكاتب)، فيختفي دور `Viewer` تمامًا من معالج التعديل وقت الترجمة.
+- **عزل المهام المكلفة بأمان ضد الإلغاء ([`capstones/mini-cms/src/blocking.rs`](../capstones/mini-cms/src/blocking.rs) — `BoundedBlockingExecutor`):** يُغلّف `Arc<Semaphore>` كحقل خاص وينقل `OwnedSemaphorePermit` إلى داخل `tokio::task::spawn_blocking` حتى لا يحرّر انقطاع العميل التصريح قبل انتهاء خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) أو معالجة الصور.
+
+إليك نموذجًا مبسّطًا لثوابت فصل القراءة ونطاق التحرير (`PublicPostView` و`UserAuthRecord` و`EditScope`) في Rust 2024:
+
+```rust
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublicPostView {
+    slug: String,
+    title: String,
+    author_username: String,
+}
+
+struct UserAuthRecord {
+    username: String,
+    password_hash: String,
+}
+
+impl fmt::Debug for UserAuthRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserAuthRecord")
+            .field("username", &self.username)
+            .field("password_hash", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EditScope {
+    Any,
+    OwnOnly { author_id: String },
+}
+
+fn can_edit_post(scope: &EditScope, post_author: &str) -> bool {
+    match scope {
+        EditScope::Any => true,
+        EditScope::OwnOnly { author_id } => author_id == post_author,
+    }
+}
+
+let post = PublicPostView {
+    slug: "rust-2024".to_string(),
+    title: "Rust 2024".to_string(),
+    author_username: "sara".to_string(),
+};
+let auth_rec = UserAuthRecord {
+    username: "sara".to_string(),
+    password_hash: "$argon2id$secret".to_string(),
+};
+let debug_line = format!("{auth_rec:?}");
+assert!(auth_rec.password_hash.starts_with("$argon2id$"));
+assert!(!debug_line.contains("$argon2id$secret"));
+let sara_scope = EditScope::OwnOnly { author_id: "sara".to_string() };
+let omar_scope = EditScope::OwnOnly { author_id: "omar".to_string() };
+assert!(can_edit_post(&EditScope::Any, &post.author_username));
+assert!(can_edit_post(&sara_scope, &post.author_username));
+assert!(!can_edit_post(&omar_scope, &post.author_username));
+```
+
+بهذا الفصل يستحيل تسريب `password_hash` في قوالب العرض أو سجلات `Debug`، كما يفرض المترجم التعامل مع كلتا حالتي `EditScope` دون فروع ميتة.
+
 ---
 
 - هرّب كل مدخل مستخدم في قوالب `HTML` تلقائيًا، واستخدم `ammonia` فقط عند الحاجة إلى `HTML` منسّق مقصود.

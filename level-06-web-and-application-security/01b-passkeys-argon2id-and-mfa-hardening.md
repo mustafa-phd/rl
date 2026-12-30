@@ -402,7 +402,7 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 والأخطر في الإنتاج: إذا قُلّمت سجلات منع الإعادة المنتهية ثم تراجعت ساعة النظام عبر `NTP Clock Rollback` إلى نافذة أقدم، فإن مخزن مدة البقاء (`TTL`) الخام يقبل إعادة تشغيل رمز `TOTP` قديم سبق حذفه!
 
-`high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
+`high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
 
 نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر التنفيذ الرتيب في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
 
