@@ -12,16 +12,7 @@ use pulldown_cmark::{Options, Parser, html};
 use token_primitives::base64url_encode_into;
 
 use crate::error::CmsError;
-
-/// Exact ASCII byte length of a 128-bit Base64url-encoded (unpadded) CSP nonce.
-pub const CSP_NONCE_LEN: usize = 22;
-
-const CSP_PREFIX: &[u8] = b"default-src 'self'; script-src 'nonce-";
-const CSP_SUFFIX: &[u8] = b"'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
-
-/// Exact ASCII byte length of the formatted strict `Content-Security-Policy` header
-/// for a 22-byte [`CspNonce`].
-pub const CSP_HEADER_LEN: usize = CSP_PREFIX.len() + CSP_NONCE_LEN + CSP_SUFFIX.len();
+pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce};
 
 /// Default maximum number of cached published posts in [`SanitizedHtmlCache`].
 pub const DEFAULT_HTML_CACHE_MAX_ENTRIES: usize = 256;
@@ -34,81 +25,6 @@ static MARKDOWN_SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|
     builder.link_rel(Some("noopener noreferrer"));
     builder
 });
-
-/// Stack-allocated 128-bit CSPRNG `CSP` nonce encoded as 22-byte unpadded Base64url.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CspNonce([u8; CSP_NONCE_LEN]);
-
-impl CspNonce {
-    /// Borrows the nonce as a UTF-8 ASCII string slice.
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("base64url CSP nonce is always valid UTF-8")
-    }
-
-    /// Borrows the raw 22-byte ASCII nonce buffer.
-    pub const fn as_bytes(&self) -> &[u8; CSP_NONCE_LEN] {
-        &self.0
-    }
-}
-
-impl Deref for CspNonce {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for CspNonce {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Display for CspNonce {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Stack-allocated strict `Content-Security-Policy` header buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CspHeader {
-    buf: [u8; CSP_HEADER_LEN],
-    len: usize,
-}
-
-impl CspHeader {
-    /// Borrows the formatted CSP header as a UTF-8 string slice.
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len]).expect("CSP header is always valid UTF-8")
-    }
-
-    /// Borrows the formatted CSP header bytes for zero-intermediate-`String` `HeaderValue::from_bytes`.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-impl Deref for CspHeader {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for CspHeader {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Display for CspHeader {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// Renders untrusted `Markdown` into sanitized `HTML` using `pulldown-cmark` followed by
 /// a shared process-wide `ammonia` allowlist pass that strips `<script>`, `on*` handlers,
@@ -135,29 +51,20 @@ pub fn generate_csp_nonce() -> Result<CspNonce, CmsError> {
     let written = base64url_encode_into(&raw, &mut encoded)
         .map_err(|_| CmsError::Internal(Cow::Borrowed("CSP nonce encoding failed")))?;
     debug_assert_eq!(written.len(), CSP_NONCE_LEN);
-    Ok(CspNonce(encoded))
+    CspNonce::from_array(encoded)
+        .map_err(|_| CmsError::Internal(Cow::Borrowed("CSP nonce encoding produced non-ASCII")))
 }
 
 /// Builds a strict `Content-Security-Policy` header forbidding `unsafe-inline`,
 /// `<object>`, and clickjacking (`frame-ancestors 'none'`) in a fixed stack buffer
 /// with zero heap allocations.
 pub fn build_csp_header(nonce: &str) -> CspHeader {
-    let nonce_bytes = nonce.as_bytes();
-    assert!(
-        nonce_bytes.len() <= CSP_NONCE_LEN,
-        "CSP nonce exceeds fixed stack buffer capacity ({} > {CSP_NONCE_LEN})",
-        nonce_bytes.len()
-    );
-    let mut buf = [0u8; CSP_HEADER_LEN];
-    let prefix_len = CSP_PREFIX.len();
-    let nonce_end = prefix_len + nonce_bytes.len();
-    let total_len = nonce_end + CSP_SUFFIX.len();
-    buf[..prefix_len].copy_from_slice(CSP_PREFIX);
-    buf[prefix_len..nonce_end].copy_from_slice(nonce_bytes);
-    buf[nonce_end..total_len].copy_from_slice(CSP_SUFFIX);
-    CspHeader {
-        buf,
-        len: total_len,
+    match CspHeader::try_from_nonce(nonce) {
+        Ok(header) => header,
+        Err(_) => panic!(
+            "CSP nonce exceeds fixed stack buffer capacity ({} > {CSP_NONCE_LEN})",
+            nonce.len()
+        ),
     }
 }
 

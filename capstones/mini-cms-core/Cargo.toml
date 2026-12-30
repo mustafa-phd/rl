@@ -15,6 +15,7 @@ media-primitives.workspace = true
 secret-primitives.workspace = true
 serde.workspace = true
 session-primitives.workspace = true
+stack-buf-primitives.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower.workspace = true

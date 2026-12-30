@@ -356,6 +356,11 @@ fn assert_public_probes_and_cached_post_html_budgets() {
     let state = CmsAppState::try_new(Arc::clone(&store), dir.path(), HookRegistry::new()).unwrap();
     let app = build_router(state);
 
+    assert_public_probe_budgets(&rt, &app);
+    assert_cached_post_html_budgets(&rt, &store, &app);
+}
+
+fn assert_public_probe_budgets(rt: &tokio::runtime::Runtime, app: &axum::Router) {
     // Warm /healthz and /readyz outside the measured window.
     let (healthz_status, healthz_ct, healthz_body) = rt.block_on(async {
         let resp = app
@@ -428,7 +433,13 @@ fn assert_public_probes_and_cached_post_html_budgets() {
         readyz_delta.allocs <= 45 && readyz_delta.reallocs <= 8,
         "GET /readyz exceeded static probe allocation budget: {readyz_delta:?}"
     );
+}
 
+fn assert_cached_post_html_budgets(
+    rt: &tokio::runtime::Runtime,
+    store: &Arc<CmsStore>,
+    app: &axum::Router,
+) {
     // Seed a published post with non-trivial Markdown to verify sanitized HTML caching on GET /posts/:slug.
     let (content_id, author_id) = rt.block_on(async {
         let hash = hash_password("AllocationBudget-Pass-2026!").unwrap();
@@ -531,6 +542,7 @@ fn assert_public_probes_and_cached_post_html_budgets() {
             .unwrap();
 
         let resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/posts/cached-public-post")
