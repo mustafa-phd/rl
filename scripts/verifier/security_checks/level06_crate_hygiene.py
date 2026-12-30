@@ -256,7 +256,14 @@ def _check_unconditional_generic_store_zeroize_on_drop(
             skip_cfg_test=True,
         )
         for finding in findings:
-            if finding.get("kind") == "unbounded_generic_zeroize_on_drop":
+            kind = finding.get("kind")
+            if kind == "parse_error":
+                line_no = int(finding.get("line", 1))
+                detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-crate-hygiene lint (parse_error): {detail}"
+                )
+            elif kind == "unbounded_generic_zeroize_on_drop":
                 line_no = int(finding.get("line", 1))
                 detail = str(finding.get("detail", ""))
                 errors.append(f"{rel_posix}:{line_no}: {detail}")

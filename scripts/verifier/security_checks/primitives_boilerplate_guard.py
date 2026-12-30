@@ -56,6 +56,13 @@ def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[st
                 )
                 for finding in findings:
                     kind = str(finding.get("kind", ""))
+                    if kind == "parse_error":
+                        line_no = int(finding.get("line", 1))
+                        detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
+                        errors.append(
+                            f"{rel_posix}:{line_no}: primitives-boilerplate lint (parse_error): {detail}"
+                        )
+                        continue
                     if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble") and is_hex_exempt:
                         continue
                     if kind == "raw_global_allocator" and not is_alloc_budget:

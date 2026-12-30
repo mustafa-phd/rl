@@ -21,15 +21,26 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Tuple
 
+from verifier.rust_audit import (
+    count_inline_cfg_test_lines_via_audit,
+    get_cfg_test_spans_via_audit,
+)
 from verifier.snapshot import (
+    load_manifest,
     snapshot_is_dir,
     snapshot_is_file,
     snapshot_iter_rs_files,
     snapshot_read_text,
     snapshot_rel_posix,
 )
+
+from .rust_scan_utils import line_number_at
+
+_EX_GUARD_AUDIT_SRC_PREFIX = "exercises/ex-guard-audit/src/"
+_EX_GUARD_AUDIT_BIN_SRC_PREFIX = "exercises/ex-guard-audit/src/bin/"
+_EX_GUARD_AUDIT_CARGO_TOML = "exercises/ex-guard-audit/Cargo.toml"
 
 _ALLOWED_SCOPE_FILE = "exercises/ex-ast-core/src/ast/scope.rs"
 _ALLOWED_IDENT_TO_STRING_FILE = "exercises/ex-ast-core/src/shared/ident.rs"
@@ -50,11 +61,33 @@ _GUARD_TEST_REPO_PATH_RE = re.compile(
 )
 
 
+def _ex_guard_audit_harnesses_disabled(repo_root: pathlib.Path) -> Tuple[bool, bool]:
+    """Return `(lib_test_disabled, bin_test_disabled)` from `exercises/ex-guard-audit/Cargo.toml`."""
+    cargo_toml = repo_root / _EX_GUARD_AUDIT_CARGO_TOML
+    if not snapshot_is_file(cargo_toml):
+        return (True, True)
+    try:
+        manifest = load_manifest(cargo_toml)
+    except (OSError, ValueError):
+        return (True, True)
+    lib_section = manifest.get("lib")
+    lib_disabled = isinstance(lib_section, dict) and lib_section.get("test") is False
+    bin_sections = manifest.get("bin")
+    bin_disabled = (
+        isinstance(bin_sections, list)
+        and bool(bin_sections)
+        and all(isinstance(entry, dict) and entry.get("test") is False for entry in bin_sections)
+    )
+    return (lib_disabled, bin_disabled)
+
+
 def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Verify RAII scope-guard exclusivity, topic-grouped tests, StackIdentBuf, and test repo paths."""
+    """Verify RAII scope-guard exclusivity, topic-grouped tests, StackIdentBuf, dead cfg(test) ban, and test repo paths."""
     exercises_dir = repo_root / "exercises"
     if not snapshot_is_dir(exercises_dir):
         return
+
+    lib_tests_disabled, bin_tests_disabled = _ex_guard_audit_harnesses_disabled(repo_root)
 
     for rs_path in sorted(snapshot_iter_rs_files(exercises_dir)):
         rel_posix = snapshot_rel_posix(rs_path, repo_root)
@@ -72,10 +105,26 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
             and rel_posix != _ALLOWED_IDENT_TO_STRING_FILE
         )
         check_test_paths = rel_posix.startswith(_GUARD_TEST_PATH_PREFIXES)
-        if not check_scope and not check_ident and not check_test_paths:
+        is_ex_guard_src = rel_posix.startswith(_EX_GUARD_AUDIT_SRC_PREFIX)
+        is_ex_guard_bin_src = rel_posix.startswith(_EX_GUARD_AUDIT_BIN_SRC_PREFIX)
+        check_dead_cfg_test = is_ex_guard_src and (
+            bin_tests_disabled if is_ex_guard_bin_src else lib_tests_disabled
+        )
+        if not check_scope and not check_ident and not check_test_paths and not check_dead_cfg_test:
             continue
 
         text = snapshot_read_text(rs_path)
+        if check_dead_cfg_test and "cfg" in text and "test" in text:
+            if count_inline_cfg_test_lines_via_audit(text) > 0:
+                for span_start, span_end in get_cfg_test_spans_via_audit(text):
+                    if "test" not in text[span_start:span_end]:
+                        continue
+                    line_no = line_number_at(text, span_start)
+                    errors.append(
+                        f"{rel_posix}:{line_no}: forbidden `#[cfg(test)]` under "
+                        "`exercises/ex-guard-audit/src/` while `exercises/ex-guard-audit/Cargo.toml` "
+                        "sets `test = false`; move unit tests into `exercises/ex-guard-audit/tests/`."
+                    )
         has_scope_token = check_scope and ("enter_scope" in text or "leave_scope" in text)
         has_ident_to_string = check_ident and ".ident.to_string()" in text
         has_test_path_hint = check_test_paths and (

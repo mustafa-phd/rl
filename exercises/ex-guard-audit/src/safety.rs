@@ -397,28 +397,3 @@ fn scan_preceding_line_for_safety(
     }
     (saw_any, saw_safety_comment, code_prefix)
 }
-
-#[cfg(test)]
-mod trampoline_tests {
-    use super::*;
-
-    #[test]
-    fn trampoline_lint_rejects_and_accepts_expected_cases() {
-        let free = "pub fn invoke<T, A, R>(t: T, f: unsafe fn(T, A) -> R, a: A) -> R { // SAFETY: x\n unsafe { f(t, a) } }";
-        let err = check_safe_unsafe_fn_trampolines(free).unwrap_err();
-        assert!(err.contains(SAFE_UNSAFE_FN_TRAMPOLINE_TAG) && err.contains("invoke"));
-        let nested = "pub struct D; impl D { pub fn run(&self, _c: Option<unsafe extern \"C\" fn(u32)>) {} }\npub trait R { fn go(&self, _f: &[unsafe fn()]) {} }";
-        let parsed = ParsedSource::parse(nested).unwrap();
-        let found =
-            audit_safe_unsafe_fn_trampolines_for_parsed(&parsed, crate::CfgTestPolicy::SkipTests);
-        assert_eq!(found.len(), 2);
-        assert!(found[0].detail.contains("run") && found[1].detail.contains("go"));
-        let ok = "pub unsafe fn u(f: unsafe fn(u32) -> u32, x: u32) -> u32 { // SAFETY: c\n unsafe { f(x) } }\npub fn s(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }";
-        assert!(check_safe_unsafe_fn_trampolines(ok).is_ok());
-        let cfg = "pub fn ok(x: u32) -> u32 { x }\n#[cfg(test)] mod t { fn bad(f: unsafe fn()) { // SAFETY: t\n unsafe { f() } } }";
-        assert!(check_safe_unsafe_fn_trampolines(cfg).is_ok());
-        let all = audit_safety_comments_cfg_agnostic(cfg).unwrap();
-        assert!(all.len() == 1 && all[0].detail.contains(SAFE_UNSAFE_FN_TRAMPOLINE_TAG));
-        assert!(all[0].detail.contains("bad"));
-    }
-}

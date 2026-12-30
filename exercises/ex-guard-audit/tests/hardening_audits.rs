@@ -4,6 +4,8 @@
 mod audit_guards_regressions;
 #[path = "audit_guards/guard_audit_regressions.rs"]
 mod guard_audit_regressions;
+#[path = "audit_guards/hygiene_primitives_and_registry.rs"]
+mod hygiene_primitives_and_registry;
 
 use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{
