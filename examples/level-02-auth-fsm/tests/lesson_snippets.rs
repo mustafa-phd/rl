@@ -137,20 +137,77 @@ fn l27_extracted_sliding_window_max_sum_handles_overflow_and_bounds() {
 
 #[test]
 fn l2_companion_crate_parity_and_expanded_snippets() {
-    l21_port_or_default::run();
-    l21_classify_port::run();
-    l21_summarize_slice::run();
-    l22_count_nonzero::run();
-    l22_byte_size_of_val::run();
-    l23_hash_static::run();
-    l23_raw_codec::run();
-    l24_strip_cr::run();
-    l24_clamp_bytes::run();
-    l25_make_scaler::run();
-    l25_countdown_iter::run();
-    l26_fs_handle::run();
-    l27_btree_ports::run();
-    l27_min_heap::run();
+    assert_eq!(l21_port_or_default::run(), (443, 8080, 30));
+    assert_eq!(
+        l21_classify_port::run(),
+        ("غير صالح", "محجوز للنظام", "محجوز للنظام", "مخصص")
+    );
+    assert_eq!(
+        l21_summarize_slice::run(),
+        (
+            301,
+            String::from("not-found!"),
+            String::from("empty"),
+            String::from("single=7"),
+            String::from("range=10..30"),
+        )
+    );
+    assert_eq!(l21_format_addr::run(), "127.0.0.1:443");
+    assert_eq!(l21_rust_vs_c_layout::run(), (16, 24));
+    assert_eq!(l21_wire_status_repr::run(), (1, 0, 1));
+    l21_command_execute::run();
+    assert_eq!(
+        l21_command_execute::execute(&l21_command_execute::Command::Ping),
+        "PONG"
+    );
+    assert_eq!(
+        l21_command_execute::execute(&l21_command_execute::Command::Set {
+            key: String::from("ttl"),
+            value: 60,
+        }),
+        "SET ttl=60"
+    );
+    assert_eq!(
+        l21_command_execute::execute(&l21_command_execute::Command::Quit),
+        "BYE"
+    );
+
+    assert_eq!(l22_count_nonzero::run(), (4, 2));
+    assert_eq!(l22_byte_size_of_val::run(), (4, 3));
+    assert_eq!(l22_summarize_alert::run(), "[disk_full]");
+    assert_eq!(l22_turbofish_parse::run(), (8080, 0));
+    assert_eq!(l22_quota_default_from::run(), 6144);
+    assert_eq!(l22_protocol_assoc_const::run(), (1, 4096));
+
+    assert_eq!(l23_hash_static::run(), (4, 0));
+    assert_eq!(l23_raw_codec::run(), 7);
+    assert_eq!(l23_len_parser_assoc::run(), 4);
+    assert_eq!(l23_valid_port_try_from::run(), (true, true));
+    assert_eq!(l23_step_meter_dyn::run(), 1);
+
+    assert_eq!(l24_strip_cr::run(), (true, String::from("ab")));
+    assert_eq!(l24_clamp_bytes::run(), vec![1, 10, 3]);
+    assert_eq!(l24_expr_box_eval::run(), 42);
+    assert_eq!(l24_boxed_slice_sizes::run(), (true, 4));
+    assert_eq!(
+        l24_once_lazy_cell::run(),
+        (true, String::from("computed-once"), String::from("sys-v2"))
+    );
+
+    assert_eq!(l25_make_scaler::run(), (16, 30));
+    assert_eq!(l25_countdown_iter::run(), vec![13, 12, 11]);
+
+    assert_eq!(l26_fs_handle::run(), "hello");
+    assert_eq!(l26_valid_port_transparent::run(), (true, 8080));
+    assert_eq!(l26_deploy_draft_zst::run(), 0);
+    assert_eq!(l26b_secret_gate_byte_seal::run(), (true, false));
+    assert_eq!(l26b_zst_slot_sizes::run(), (0, 0, true));
+
+    assert_eq!(
+        l27_btree_ports::run(),
+        (3, Some("req1"), Some((5, "warn")))
+    );
+    assert_eq!(l27_min_heap::run(), (true, Some(10)));
 
     // Parity with `level_02_auth_fsm` sealed typestate Session & domain APIs.
     let uid = UserId::new(42).unwrap();

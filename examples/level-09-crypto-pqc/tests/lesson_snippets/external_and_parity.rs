@@ -145,11 +145,12 @@ fn l92_ext_snippets_and_differential_parity_against_companion_aead_and_hkdf() {
 
     // AeadOpener external snippet
     assert_zeroize_on_drop::<l92_ext_aead_opener::AeadOpener>();
-    let _opener = l92_ext_aead_opener::AeadOpener {
+    let opener = l92_ext_aead_opener::AeadOpener {
         cipher: Aes256Gcm::new(&[0x22u8; 32].into()),
         static_iv: SecretKeyBytes::new([0x33u8; 12]),
         replay_window: aead::ReplayWindow::default(),
     };
+    assert_eq!(opener.static_iv.as_slice(), &[0x33u8; 12]);
 
     // KekProvider trait external snippet
     struct DummyKms;
@@ -273,7 +274,7 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
     );
 
     // 2) PASETO v4.local external demo
-    l92b_ext_paseto_v4_local_demo::run().expect("paseto v4 local demo succeeds");
+    assert!(l92b_ext_paseto_v4_local_demo::run().is_ok());
 
     // 3) PKCE S256 differential parity (RFC 7636 Appendix B + edge cases)
     let rfc_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

@@ -106,7 +106,7 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "#[test]\nfn run_specs() {\n"
                 "    let _ = protocol::is_safe_ssrf_ip;\n"
-                "    let _ = l62_update_profile::update_profile();\n"
+                "    assert_eq!(l62_update_profile::update_profile(), ());\n"
                 '    rl_snippet_harness::assert_std_snippet_compile_fails("cf", "", "", None);\n'
                 "}\n",
                 encoding="utf-8",
@@ -126,7 +126,7 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
 
             # Referencing `l62_extract_actor` in a submodule under `tests/lesson_snippets/` passes.
             (ex / "tests" / "lesson_snippets" / "parity.rs").write_text(
-                "#[test]\nfn actor_ok() { let _ = crate::l62_extract_actor::extract_actor(); }\n",
+                "#[test]\nfn actor_ok() { assert_eq!(crate::l62_extract_actor::extract_actor(), ()); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -297,12 +297,12 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected bare-word false positive rejection for l11_intro, got: {errors}",
             )
 
-            # Using `use crate::l11_intro;` and importing `level_01_basics` satisfies the gate.
+            # Using `use crate::l11_intro::run;` with an assertion and importing `level_01_basics` satisfies the gate.
             (ex / "tests" / "lesson_snippets.rs").write_text(
                 "use level_01_basics::longest_slice;\n"
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
-                "use crate::l11_intro;\n"
-                "#[test]\nfn use_import_ok() { let _ = (longest_slice, l11_intro::run); }\n",
+                "use crate::l11_intro::run;\n"
+                "#[test]\nfn use_import_ok() { let _ = longest_slice; assert_eq!(run(), 1); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []

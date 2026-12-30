@@ -33,16 +33,25 @@ fn l73_extracted_codec_mode_try_from_rejects_unknown_c_discriminants() {
 
 #[test]
 fn l74_extracted_dealloc_guard_handles_zst_and_heap_allocation_safely() {
-    l74_dealloc_guard::run();
-    let layout = std::alloc::Layout::new::<u64>();
-    // SAFETY: `layout` has non-zero size for `u64`.
-    let raw = unsafe { std::alloc::alloc(layout) }.cast::<u64>();
-    let ptr = std::ptr::NonNull::new(raw).expect("non-null allocation");
-    // SAFETY: `ptr` is valid for writes of `u64` and then dropped via `drop_slot`.
-    unsafe {
-        ptr.as_ptr().write(0xDEAD_BEEF);
-        l74_dealloc_guard::drop_slot(ptr, layout);
+    struct DropSpy<'a>(&'a std::cell::Cell<usize>);
+    impl Drop for DropSpy<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
     }
+
+    l74_dealloc_guard::run();
+    let dropped = std::cell::Cell::new(0usize);
+    let layout = std::alloc::Layout::new::<DropSpy<'_>>();
+    // SAFETY: `layout` has non-zero size for `DropSpy`.
+    let raw = unsafe { std::alloc::alloc(layout) }.cast::<DropSpy<'_>>();
+    let ptr = std::ptr::NonNull::new(raw).expect("non-null allocation");
+    // SAFETY: `ptr` is valid for writes of `DropSpy` and then dropped + deallocated via `drop_slot`.
+    unsafe {
+        ptr.as_ptr().write(DropSpy(&dropped));
+        assert_eq!(l74_dealloc_guard::drop_slot(ptr, layout), ());
+    }
+    assert_eq!(dropped.get(), 1);
 }
 
 #[test]
@@ -71,13 +80,34 @@ fn l76_extracted_read_i32_uses_rust_2024_raw_const_pointer() {
 
 #[test]
 fn l7_companion_crate_parity_and_expanded_snippets() {
-    l71_null_ptr_size::run();
-    l72_update_and_read::run();
-    l73_offset_of_layout::run();
-    l73_ffi_size_of::run();
-    l75_get_mut_bounds::run();
-    l75_atomic_race_free::run();
-    l75_checked_slice::run();
+    assert_eq!(l71_null_ptr_size::run(), (true, true, true));
+    assert_eq!(l71_raw_mut_add::run(), 50);
+    assert_eq!(l71_base_add_two::run(), 30);
+    assert!(l71_maybe_uninit_string::run());
+
+    assert_eq!(l72_update_and_read::run(), (2, 42));
+    assert_eq!(l72_provenance_arr::run(), [11, 22]);
+    assert_eq!(l72_local_gauge::run(), 20);
+    assert_eq!(l72_raw_ptr_write::run(), 30);
+    assert_eq!(l72_packed_header::run(), (1, 200));
+
+    assert_eq!(l73_offset_of_layout::run(), (7, 12, 4, 8));
+    assert_eq!(l73_ffi_size_of::run(), 8);
+    assert_eq!(l73_cstring_borrowed::run(), 7);
+    assert!(l73_cstring_interior_nul::run());
+    assert_eq!(l73_nullable_cb::run(), 42);
+
+    assert_eq!(l74_init_squares::run(), [1, 4, 9, 16]);
+    assert!(l74_alloc_drop_string::run());
+    assert_eq!(l74_make_zero_to_n::run(), [0, 1, 2, 3, 4]);
+
+    assert_eq!(l75_get_mut_bounds::run(), vec![10, 20, 30, 255]);
+    assert_eq!(l75_atomic_race_free::run(), 20_000);
+    assert_eq!(l75_checked_slice::run(), (Some(vec![0x20, 0x30]), true));
+    assert_eq!(l75_wrapping_vs_checked::run(), (true, false));
+
+    assert_eq!(l76_toggle_flag_bit::run(), (0b0110, 0b0110));
+    assert_eq!(l76_parse_port_never::run(), (8080, 0));
 
     // Parity with `level_07_unsafe_miri` companion crate APIs.
     let val: u64 = 42;

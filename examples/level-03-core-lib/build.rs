@@ -11,6 +11,7 @@ fn main() {
     let repo_root = manifest_dir.join("../..");
 
     let mut specs = level3_specs();
+    specs.extend(level3_extended_specs());
     specs.extend(principal_judgment_specs());
     emit_snippet_modules(&repo_root, &out_dir, &specs);
 }
@@ -76,76 +77,177 @@ fn level3_specs() -> Vec<SnippetSpec<'static>> {
             "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
             &["fn bounded_io_primitives_demo()"],
         )
-        .with_replacements(&[(
-            "fn bounded_io_primitives_demo()",
-            "pub(crate) fn bounded_io_primitives_demo()",
-        )]),
+        .with_replacements(&[
+            ("#[test]\nfn bounded_io_primitives_demo()", "pub(crate) fn bounded_io_primitives_demo() -> usize"),
+            (
+                "assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());",
+                "assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());\n    lines.len()",
+            ),
+        ]),
+        SnippetSpec::new(
+            "l35_filter_zero_alloc",
+            "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
+            &["pub fn filter_zero_alloc<R: BufRead, W: Write>("],
+        ),
+        SnippetSpec::new(
+            "l35_write_audit",
+            "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
+            &["fn write_audit(sink: &mut dyn Write, msg: &str) -> io::Result<()> {"],
+        )
+        .with_run_fn_return("(file_buf, stdout_buf.is_empty())", "(Vec<u8>, bool)"),
+        SnippetSpec::new(
+            "l35_write_msg",
+            "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
+            &["fn write_msg() -> io::Result<Vec<u8>> {"],
+        )
+        .with_run_fn_return("String::from_utf8(write_msg().unwrap()).unwrap()", "String"),
+        SnippetSpec::new(
+            "l35_count_non_empty",
+            "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
+            &["fn count_non_empty<R: BufRead>(reader: R) -> io::Result<usize> {"],
+        )
+        .with_run_fn_return("non_empty", "usize"),
         SnippetSpec::new(
             "l31_core_auth_mod",
             "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
             &["mod core_auth {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("tok", "String"),
         SnippetSpec::new(
             "l31_release_gate_mod",
             "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
             &["mod release_gate {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "std::mem::size_of::<release_gate::Gate<release_gate::Approved>>() == std::mem::size_of::<String>()",
+            "bool",
+        ),
         SnippetSpec::new(
             "l32_safe_div",
             "level-03-tooling-errors-testing-macros/02-error-engineering.md",
             &["fn safe_div(numerator: i32, denominator: i32) -> Result<i32, &'static str> {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(divide_and_double(10, 2), divide_and_double(10, 0))",
+            "(Result<i32, &'static str>, Result<i32, &'static str>)",
+        ),
         SnippetSpec::new(
             "l32_bind_port_error",
             "level-03-tooling-errors-testing-macros/02-error-engineering.md",
             &["enum BindPortError {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(ok, out == BindPortError::OutOfRange(80))", "(bool, bool)"),
         SnippetSpec::new(
             "l32b_catch_unwind",
             "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
             &["let result = panic::catch_unwind(|| {"],
         )
-        .with_run_fn(),
+        .with_replacements(&[("result.ok()", "result.as_ref().ok()")])
+        .with_run_fn_return("result.ok()", "Option<u32>"),
+    ]
+}
+
+fn level3_extended_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l32b_extract_panic_msg",
+            "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
+            &["fn extract_panic_msg(payload: &dyn Any) -> &str {"],
+        )
+        .with_run_fn_return("extract_panic_msg(err.as_ref()).to_string()", "String"),
+        SnippetSpec::new(
+            "l32b_collect_chain",
+            "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
+            &["fn collect_chain(err: &(dyn Error + 'static)) -> Vec<String> {"],
+        )
+        .with_run_fn_return("collect_chain(&err)", "Vec<String>"),
         SnippetSpec::new(
             "l33_apply_discount",
             "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
             &["pub fn apply_discount(price: u64, percent: u64) -> u64 {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(apply_discount(1000, 15), apply_discount(1000, 150))", "(u64, u64)"),
         SnippetSpec::new(
             "l33_unprivileged_port",
             "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
             &["fn is_unprivileged_port(port: u16) -> bool {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(is_unprivileged_port(1024), is_unprivileged_port(1023))", "(bool, bool)"),
+        SnippetSpec::new(
+            "l33_clock_is_expired",
+            "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
+            &["trait Clock {", "fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {"],
+        )
+        .with_run_fn_return(
+            "(!is_expired(100, &FakeClock(99)), is_expired(100, &FakeClock(100)))",
+            "(bool, bool)",
+        ),
         SnippetSpec::new(
             "l34_double_macro",
             "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
             &["macro_rules! double {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("double!(21)", "i32"),
         SnippetSpec::new(
             "l34_twice_sum_macro",
             "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
             &["macro_rules! twice_sum {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(res, count)", "(i32, i32)"),
+        SnippetSpec::new(
+            "l34_str_map_macro",
+            "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
+            &["macro_rules! str_map {"],
+        )
+        .with_run_fn_return("(ports[\"http\"], ports[\"https\"])", "(u16, u16)"),
+        SnippetSpec::new(
+            "l34_policy_macro",
+            "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
+            &["macro_rules! policy {"],
+        )
+        .with_run_fn_return(
+            "(allow(\"admin\", \"write\"), allow(\"guest\", \"read\"), allow(\"guest\", \"write\"))",
+            "(bool, bool, bool)",
+        ),
         SnippetSpec::new(
             "l34b_clean_ident",
             "level-03-tooling-errors-testing-macros/04b-procedural-macros.md",
             &["fn clean_ident(raw: &str) -> &str {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(clean_ident(\"r#type\"), clean_ident(\"Policy\"))",
+            "(&'static str, &'static str)",
+        ),
+        SnippetSpec::new(
+            "l34b_strip_raw_ident",
+            "level-03-tooling-errors-testing-macros/04b-procedural-macros.md",
+            &["fn strip_raw_ident(raw: &str) -> &str {"],
+        )
+        .with_run_fn_return(
+            "(strip_raw_ident(\"r#type\"), strip_raw_ident(\"Policy\"))",
+            "(&'static str, &'static str)",
+        ),
         SnippetSpec::new(
             "l36_cargo_compat",
             "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
             &["fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(cargo_compat((0, 2, 1), (0, 2, 5)), cargo_compat((0, 2, 1), (0, 3, 0)))",
+            "(bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l36_request_id_copy_clone",
+            "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
+            &["pub struct RequestId {", "fn assert_copy_clone<T: Copy + Clone>() {"],
+        )
+        .with_run_fn_return("std::mem::size_of::<RequestId>()", "usize"),
+        SnippetSpec::new(
+            "l36_port_list_display",
+            "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
+            &["struct PortList(Vec<u16>);", "impl fmt::Display for PortList {"],
+        )
+        .with_run_fn_return("PortList(vec![8080, 8443]).to_string()", "String"),
         SnippetSpec::new(
             "l36_semver_compatible",
             "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
@@ -190,6 +292,12 @@ fn principal_judgment_specs() -> Vec<SnippetSpec<'static>> {
         .with_replacements(&[("fn lock_order(", "pub(crate) fn lock_order(")])
         .with_module_and_run_from("assert_eq!(lock_order("),
         SnippetSpec::new(
+            "pj03_get_disjoint_mut",
+            "principal-judgment/03-principal-code-review.md",
+            &["nums.get_disjoint_mut([0, 2])", "nums.get_disjoint_mut([1, 1])"],
+        )
+        .with_run_fn_return("(nums, same_idx)", "([i32; 3], bool)"),
+        SnippetSpec::new(
             "pj04_allow_retry",
             "principal-judgment/04-incident-postmortem.md",
             &["fn allow_retry("],
@@ -231,25 +339,31 @@ fn principal_judgment_specs() -> Vec<SnippetSpec<'static>> {
             "principal-judgment/04-incident-postmortem.md",
             &["fn amplified_pool_overload("],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(amplified_pool_overload(500, 0, 1_000), amplified_pool_overload(500, 3, 1_000))",
+            "(bool, bool)",
+        ),
         SnippetSpec::new(
             "pj05_consumed_budget",
             "principal-judgment/05-slos-slis-and-error-budgets.md",
             &["fn consumed_budget_pct("],
         )
-        .with_run_fn(),
+        .with_run_fn_return("pct", "f64"),
         SnippetSpec::new(
             "pj06_shed_priority",
             "principal-judgment/06-load-balancing-and-traffic-management.md",
             &["fn shed_priority("],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(shed_priority(85, 3), shed_priority(85, 2), shed_priority(99, 1))",
+            "(bool, bool, bool)",
+        ),
         SnippetSpec::new(
             "pj08_serial_availability",
             "principal-judgment/08-principal-design-reviews-and-rfc-defense.md",
             &["fn serial_availability("],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(down_4 > 170.0, down_2 < 90.0)", "(bool, bool)"),
         SnippetSpec::new(
             "pj08_canary_decision",
             "principal-judgment/08-principal-design-reviews-and-rfc-defense.md",

@@ -340,6 +340,9 @@ fn l62_inline_specs() -> Vec<SnippetSpec<'static>> {
             "02b-rbac-abac-rebac-and-policy-engines.md",
             &["fn authorize_export"],
         )
-        .with_module_and_run_from("let authorized_actor ="),
+        .with_run_fn_return(
+            "(authorize_export(&authorized_actor, &sensitive).is_ok(), authorize_export(&authorized_actor, &other).is_err(), authorize_export(&no_mfa_actor, &sensitive).is_err())",
+            "(bool, bool, bool)",
+        ),
     ]
 }

@@ -18,7 +18,7 @@ const L41_ASSERT_SEND_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l41_as
 #[test]
 fn l41_extracted_assert_send_accepts_refcell_and_rejects_rc() {
     l41_assert_send::run();
-    l41_assert_send::assert_send::<String>();
+    assert_eq!(l41_assert_send::assert_send::<String>(), ());
     rl_snippet_harness::assert_std_snippet_compile_fails(
         "l41_assert_send_rc_fails",
         L41_ASSERT_SEND_RAW,
@@ -83,17 +83,36 @@ async fn l45_ext_read_frame_and_dispatch_bounded_work_in_process() {
     assert_eq!(frame.as_deref(), Some(&b"hello"[..]));
 
     let sem = Arc::new(Semaphore::new(1));
-    l45_ext_dispatch_bounded::dispatch_bounded(Arc::clone(&sem), 42)
-        .await
-        .expect("dispatch acquires permit");
+    assert!(
+        l45_ext_dispatch_bounded::dispatch_bounded(Arc::clone(&sem), 42)
+            .await
+            .is_ok()
+    );
 
-    l41_logs_len::run();
-    l41_logs_split_at::run();
-    l42_atomic_hits::run();
-    l42_atomic_bool_u64::run();
-    l42_oncelock_mpsc::run();
-    l42_atomic_c5::run();
-    l43_atomic_max::run();
+    assert_eq!(l41_logs_len::run(), 6);
+    assert_eq!(l41_logs_split_at::run(), 3);
+    assert_eq!(l41_arc_mutex_counter::run(), 4);
+    assert_eq!(l42_atomic_hits::run(), 3);
+    assert_eq!(l42_atomic_bool_u64::run(), 0xCAFE_BABE);
+    let (cfg, closed) = l42_oncelock_mpsc::run();
+    assert_eq!(cfg.as_deref(), Some("إعدادات جاهزة"));
+    assert!(closed);
+    assert_eq!(l42_atomic_c5::run(), (5, 6));
+    assert_eq!(l43_atomic_max::run(), 92);
+    let (v2, final_head) = l43_cas_versioned_aba::run();
+    assert_ne!(v2, final_head);
+    assert_eq!(final_head >> 32, 3);
+    assert_eq!(l43_ttas_spinlock::run(), 225);
+    assert_eq!(l44_ready_future_poll::run(), 42);
+    assert_eq!(l44_pinned_frame_bytes::run(), b"rust".to_vec());
+    assert_eq!(l44_sync_channel_bounded::run(), (true, Ok("req-4")));
+    l45b_backoff_upper_bound::run();
+    assert_eq!(l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 4), 800);
+    assert_eq!(l45b_backoff_upper_bound::backoff_upper_bound_ms(100, 5_000, 99), 5_000);
+    assert_eq!(l46_quorum_majority::run(), (1, 3));
+    l46_log_up_to_date::run();
+    assert!(l46_log_up_to_date::is_log_up_to_date((3, 2), (2, 10)));
+    assert!(!l46_log_up_to_date::is_log_up_to_date((3, 4), (3, 5)));
 
     // Parity with `level_04_tokio` bounded request worker API.
     let (tx, handle) = spawn_request_worker(4);
@@ -125,7 +144,7 @@ fn l45b_extracted_compaction_policy_validates_zero_and_upper_bounds() {
 
 #[test]
 fn l45b_ext_checksum_primitives_matches_ieee_vector() {
-    l45b_ext_checksum_primitives::checksum_primitives_demo();
+    assert_eq!(l45b_ext_checksum_primitives::checksum_primitives_demo(), ());
 }
 
 #[test]

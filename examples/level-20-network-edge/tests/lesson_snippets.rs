@@ -314,10 +314,28 @@ fn l20_companion_crate_parity_and_expanded_network_snippets() {
         None
     );
 
-    l203_rwnd_send_budget::run();
+    assert_eq!(l203_rwnd_send_budget::run(), 5_840);
     l203_is_in_time_wait::run();
     assert!(l203_is_in_time_wait::is_in_time_wait(100, 159, 30));
     assert!(!l203_is_in_time_wait::is_in_time_wait(100, 160, 30));
+
+    assert_eq!(l204_ready_h3_streams::run(), 1);
+    assert_eq!(l204_can_strip_header::run(), (false, true));
+    assert_eq!(l204_accepts_new_traffic::run(), (true, false, false));
+
+    assert_eq!(l205_handshake_round_trips::run(), (Some(1), Some(2), None));
+    assert_eq!(
+        l205_select_openvpn_transport::run(),
+        ("udp", "tcp-fallback", "blocked")
+    );
+
+    assert_eq!(l207_xml_depth_within::run(), (true, false));
+    assert_eq!(l207_mqtt_packets_per_publish::run(), (1, 2, 4));
+    assert_eq!(l207_remaining_deadline::run(), (Some(800), None));
+
+    assert!(l208_backpressure_triggered::run());
+    assert_eq!(l208_replay_or_run::run(), ("cached:ok", "execute"));
+    assert_eq!(l208_count_steps_to_rollback::run(), (2, 0));
 
     // Behavioral parity with companion crate `level_20_network_edge`.
     let cidr = Ipv4Cidr::new(Ipv4Addr::new(192, 0, 2, 0), 24).expect("valid /24");

@@ -19,12 +19,7 @@ fn l111_extracted_abi_and_vtable_snippets_preserve_layout_and_dispatch() {
     assert!(dyn_gate.check(0xDEAD_BEEF));
     assert!(!dyn_gate.check(0x1234));
 
-    l111_niche_sizes::run();
-    assert_eq!(
-        core::mem::size_of::<Option<&u64>>(),
-        core::mem::size_of::<&u64>()
-    );
-    assert_eq!(core::mem::size_of::<Option<core::num::NonZeroU64>>(), 8);
+    assert_eq!(l111_niche_sizes::run(), (8, 8, 1));
 }
 
 #[test]
@@ -69,7 +64,7 @@ fn l112_extracted_ct_lookup_selects_every_sbox_entry_without_secret_indexing() {
     assert!(!bool::from(bad_choice));
     assert_eq!(bad_val, 0);
 
-    l112_ext_secret_primitives_demo::secret_primitives_demo();
+    assert_eq!(l112_ext_secret_primitives_demo::secret_primitives_demo(), ());
 }
 
 #[test]
@@ -190,10 +185,37 @@ fn l115_extracted_observability_snippets_propagate_trace_context() {
         None
     );
     assert_eq!(l115_parse_span_link::parse_span_link("invalid"), None);
-    l115_traceparent_format::run();
+    let (parent_tp, child_tp) = l115_traceparent_format::run();
+    assert_eq!(
+        parent_tp,
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+    );
+    assert!(child_tp.ends_with("-01"));
     l115_encode_dsse_pae::run();
+    let pae = l115_encode_dsse_pae::encode_dsse_pae(
+        "application/vnd.in-toto+json",
+        b"artifact=edge-gw;slsa=v1",
+    );
+    assert_eq!(pae.len(), 66);
+    assert!(pae.starts_with(b"DSSEv1 28 "));
     l113_noise_pin::run();
+    let key = [0xA5u8; 32];
+    assert!(
+        l113_noise_pin::noise_pin::NoiseSession::from_handshake(key)
+            .pin_remote_static(&key)
+            .is_ok()
+    );
+    assert!(
+        l113_noise_pin::noise_pin::NoiseSession::from_handshake(key)
+            .pin_remote_static(&[0x5Au8; 32])
+            .is_err()
+    );
     l113_pinned_noise_session::run();
+    let mut sess = l113_pinned_noise_session::PinnedNoiseSession {
+        remote_static: [0xA5u8; 32],
+    };
+    assert_eq!(sess.encrypt(b"hello-noise"), Ok(b"hello-noise".to_vec()));
+    assert!(sess.encrypt(&vec![0u8; 65_536]).is_err());
     let parsed =
         telemetry::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
             .expect("valid W3C traceparent");
@@ -217,8 +239,16 @@ fn l11_companion_crate_parity_matches_extracted_snippets() {
     );
     assert_eq!(l112_gate_value::gate_value(false, 0x1234), (0, 0));
 
-    l114_cq_drain::run();
+    assert_eq!(l114_cq_drain::run(), (vec![10, 20], vec![30, 40]));
     l114_cgroup_v2::run();
+    let mut snip_cg = l114_cgroup_v2::CgroupV2 {
+        mem_max_kb: 100,
+        mem_used_kb: 80,
+    };
+    assert!(!snip_cg.try_alloc(30));
+    snip_cg.release(50);
+    assert!(snip_cg.try_alloc(30));
+    assert_eq!(snip_cg.mem_used_kb, 60);
     let mut crate_cg = CrateCgroupV2::new(100, 4);
     assert_eq!(crate_cg.try_admit(80, 2), Ok(()));
     assert_eq!(

@@ -216,37 +216,41 @@ fn simd_and_scanner_specs() -> Vec<SnippetSpec<'static>> {
             "01-memory-layout-and-cache-locality.md",
             &["use std::num::NonZeroU32;"],
         )
-        .with_run_fn(),
+        .with_run_fn_return(
+            "(size_of::<Option<u32>>(), size_of::<Option<NonZeroU32>>())",
+            "(usize, usize)",
+        ),
         SnippetSpec::new(
             "l82_black_box_compute",
             "02-profiling-and-benchmarking.md",
             &["fn compute(val: u64) -> u64 {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("acc", "u64"),
         SnippetSpec::new(
             "l83_build_exact_page",
             "03-zero-allocation-and-hot-paths.md",
             &["fn build_exact_page(src: &[u64], limit: usize) -> Vec<u64> {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(page.len(), page.capacity(), page)", "(usize, usize, Vec<u64>)"),
         SnippetSpec::new(
             "l84_add_scalar",
             "04-simd-vectorization-and-intrinsics.md",
             &["fn add_scalar(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("out", "[i32; 5]"),
         SnippetSpec::new(
             "l85_bitmask_tzcnt",
             "05-simd-parsers-bitmasks-and-branchless-scanners.md",
             &["let mut mask: u8 = 0b0010_1000;"],
         )
-        .with_run_fn(),
+        .with_run_fn_return("(first, mask.trailing_zeros())", "(u32, u32)"),
         SnippetSpec::new(
             "l85_is_ascii_swar",
             "05-simd-parsers-bitmasks-and-branchless-scanners.md",
             &["fn is_ascii_swar(block: &[u8]) -> bool {"],
         )
-        .with_run_fn(),
+        .with_replacements(&[("fn is_ascii_swar(", "pub(crate) fn is_ascii_swar(")])
+        .with_module_and_run_from("assert!(is_ascii_swar("),
         SnippetSpec::new(
             "l85_ext_scanner_forbid_unsafe",
             "05-simd-parsers-bitmasks-and-branchless-scanners.md",
