@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import pathlib
 import re
-from typing import List, Optional, Set, Tuple
+from typing import FrozenSet, Iterable, List, Optional, Set, Tuple
 from verifier.core import LEVEL06_SHARED_CRATE_HINTS
-from verifier.snapshot import RUST_WORKSPACE_ROOTS
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_file
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     extract_brace_body,
@@ -253,8 +254,9 @@ def verify_app_state_and_order_by_guardrails(
                 break
 
 
+_BOOL_REF_PREFIX = r"&\s*(?:'(?:[A-Za-z_]\w*|_)\s+)?(?:mut\s+)?"
 _PRIMITIVE_RAW_BOOL_RE = re.compile(
-    r":\s*(?:&(?:\s*mut\s+)?)*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:&(?:\s*mut\s+)?)*bool\s*>|bool\b)"
+    rf":\s*(?:{_BOOL_REF_PREFIX})*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:{_BOOL_REF_PREFIX})*bool\s*>|bool\b)"
 )
 
 
@@ -484,9 +486,25 @@ _STARTER_POLICY_STRUCT_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("examples/level-04-tokio/src/raft_dst/sim_kernel.rs", "FaultConfig"),
         ("examples/level-12-verification/src/service.rs", "ServiceConfig"),
-        ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
     }
 )
+
+
+def verify_starter_policy_struct_allowlist_paths(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    allowlist: Optional[Iterable[Tuple[str, str]]] = None,
+) -> None:
+    """Fail closed if any path in `_STARTER_POLICY_STRUCT_ALLOWLIST` no longer exists on disk."""
+    entries = _STARTER_POLICY_STRUCT_ALLOWLIST if allowlist is None else allowlist
+    for rel_path, struct_name in sorted(entries):
+        if not snapshot_is_file(repo_root / rel_path):
+            errors.append(
+                f"{rel_path}:1: policy-struct-encapsulation lint: stale "
+                f"`_STARTER_POLICY_STRUCT_ALLOWLIST` entry for `{struct_name}` references "
+                "nonexistent file; remove stale exemptions instead of leaving dead allowlist paths"
+            )
 
 
 _STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:r#)?[a-z_][a-z0-9_]*\s*:")

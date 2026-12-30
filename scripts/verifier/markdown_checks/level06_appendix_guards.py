@@ -26,13 +26,16 @@ _JPEG_SOF_CLOSURE_SHADOW_RE = re.compile(
 _PNG_4BYTE_PREFIX_RE = re.compile(
     r'b"\\x89PNG"(?!.*\\r\\n\\x1a\\n)|&\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*\.\.\s*4\s*\]\s*==\s*b"\\x89PNG"'
 )
+_OTP_CONV = r"(?:\s*\.\s*(?:as_bytes|as_str)\s*\(\s*\))?"
+_OTP_TARGET = r"(?:self\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)|expected_otp)"
 _RAW_OTP_EQ_RE = re.compile(
-    r"&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*(?:&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?)(?!\s*\.\s*len\s*\()"
-    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?(?!\s*\.\s*len\s*\()"
-    r"|&?\bexpected_otp(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?"
-    r"|&?\*?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*(?:==|!=)\s*&?\bexpected_otp(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?"
-    r"|\b(?:self\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)|expected_otp)(?:\[\.\.\])?(?:\s*\.\s*as_bytes\s*\(\s*\))?\s*\.\s*eq\s*\("
-    r"|\.\s*eq\s*\(\s*&?\s*(?:self\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)|expected_otp)\b"
+    rf"&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?{_OTP_CONV}\s*(?:==|!=)\s*(?:&?\*?[A-Za-z_][A-Za-z0-9_]*{_OTP_CONV})(?!\s*\.\s*len\s*\()"
+    rf"|&?\*?[A-Za-z_][A-Za-z0-9_]*{_OTP_CONV}\s*(?:==|!=)\s*&?\bself\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\[\.\.\])?{_OTP_CONV}(?!\s*\.\s*len\s*\()"
+    rf"|&?\bexpected_otp(?:\[\.\.\])?{_OTP_CONV}\s*(?:==|!=)\s*&?\*?[A-Za-z_][A-Za-z0-9_]*{_OTP_CONV}"
+    rf"|&?\*?[A-Za-z_][A-Za-z0-9_]*{_OTP_CONV}\s*(?:==|!=)\s*&?\bexpected_otp(?:\[\.\.\])?{_OTP_CONV}"
+    rf"|\b{_OTP_TARGET}(?:\[\.\.\])?{_OTP_CONV}\s*\.\s*(?:eq|ne)\s*\("
+    rf"|\.\s*(?:eq|ne)\s*\(\s*&?\s*{_OTP_TARGET}\b"
+    rf"|\b(?:(?:core|std)::cmp::)?PartialEq::(?:eq|ne)\s*\([^;)]*\b{_OTP_TARGET}\b"
 )
 _RAW_OTP_ALLOWED_RHS = frozenset({"true", "false", "None", "0", "Self"})
 _UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
@@ -42,7 +45,7 @@ _VALIDATE_UPLOAD_DELEGATE_RE = re.compile(r"\bvalidate_image_upload(?:_with_limi
 _CLASSIFY_TSV_CELL_FN_RE = re.compile(r"\bfn\s+classify_tsv_cell\s*(?:<[^(){};]*>)?\s*\(")
 _INDIRECT_DISCARD_STMT_RE = re.compile(
     r"\blet\s+(?:mut\s+)?_[A-Za-z0-9_]*\s*(?::[^=;{}]*)?=\s*[^;{}]*;|\bdrop\s*\([^;{}]*\)\s*;"
-    r"|\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(?:is_ok|is_err|is_some|is_none)\s*\(\s*\)\s*;"
+    r"|\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(?:ok|err|is_ok|is_err|is_some|is_none)\s*\(\s*\)\s*;"
 )
 _LET_BINDING_STMT_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+)=\s*[^;{}]*;")
 _WRAPPER_PREFIX_RE = re.compile(
@@ -116,7 +119,7 @@ def _call_result_is_discarded(masked: str, match: re.Match[str]) -> bool:
     while pos < len(masked) and depth > 0:
         depth += 1 if masked[pos] == "(" else (-1 if masked[pos] == ")" else 0)
         pos += 1
-    tail_after = re.sub(r"^(?:\s|\)|\?|\.\s*(?:ok|is_ok|is_err|is_some|is_none)\s*\(\s*\))+", "", masked[pos:])
+    tail_after = re.sub(r"^(?:\s|\)|\?|\.\s*(?:ok|err|is_ok|is_err|is_some|is_none)\s*\(\s*\))+", "", masked[pos:])
     if tail_after.startswith(";") and not re.search(r"(?:\blet\s+|=$|\breturn$|\b(?:if|while|match)\b|\|\||&&|[(,])", unwrapped):
         return True
     live_bindings = [b for b in bindings if not b.startswith("_")]
@@ -464,7 +467,7 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
 def _has_raw_otp_eq(code: str) -> bool:
     for m in _RAW_OTP_EQ_RE.finditer(code):
         matched = m.group(0)
-        if ".eq" in matched and "==" not in matched and "!=" not in matched:
+        if "PartialEq::" in matched or ((".eq" in matched or ".ne" in matched) and "==" not in matched and "!=" not in matched):
             return True
         lhs, rhs = re.split(r"==|!=", matched, maxsplit=1)
         if lhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS or rhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS:

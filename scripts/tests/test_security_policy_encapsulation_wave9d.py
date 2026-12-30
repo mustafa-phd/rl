@@ -233,7 +233,6 @@ class TestSecurityPolicyEncapsulationWave9D(unittest.TestCase):
         audited_non_security = {
             ("examples/level-04-tokio/src/raft_dst/sim_kernel.rs", "FaultConfig"),
             ("examples/level-12-verification/src/service.rs", "ServiceConfig"),
-            ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
         }
         unexpected_exercise_entries = sorted(
             entry
@@ -245,6 +244,10 @@ class TestSecurityPolicyEncapsulationWave9D(unittest.TestCase):
             [],
             f"unexpected exercises/ex-* entries in _STARTER_POLICY_STRUCT_ALLOWLIST: "
             f"{unexpected_exercise_entries}",
+        )
+        self.assertNotIn(
+            ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
+            _STARTER_POLICY_STRUCT_ALLOWLIST,
         )
 
     def test_repo_exercise_policy_files_pass_policy_encapsulation(self) -> None:

@@ -166,6 +166,70 @@ class Level06CrateHygieneTests(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_nested_generic_bounds_non_store_assoc_where_and_alt_ctors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            modern_auth = root / "examples" / "level-06-web-security" / "src" / "modern_auth"
+            modern_auth.mkdir(parents=True)
+            (modern_auth / "oauth.rs").write_text(
+                "pub fn mk() {\n"
+                "    let _a = KeyedTtlStore::<OAuthDomain, String>::try_new(16, 60);\n"
+                "    let _b = KeyedTtlStore::with_capacity(16);\n"
+                "    let _c = KeyedTtlStore::default();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (modern_auth / "webauthn.rs").write_text(
+                "pub struct WebAuthnVerifier {\n"
+                "    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,\n"
+                "}\n"
+                "pub fn ok() {\n"
+                "    let credentials: KeyedTtlStore::<WebAuthnCredentialDomain, StoredPasskey>::try_new(8, 60);\n"
+                "    let bad = KeyedTtlStore::<OAuthDomain, String>::try_new(8, 60);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cache = root / "examples" / "ttl-store" / "src" / "replay_cache.rs"
+            cache.parent.mkdir(parents=True)
+            cache.write_text(
+                "struct ReplayCache<D, V>(std::marker::PhantomData<D>, V);\n"
+                "impl<D: KeyDomain + std::borrow::Borrow<[u8]>, V> ZeroizeOnDrop for ReplayCache<D, V> {}\n"
+                "struct AssocCache<D, V>(std::marker::PhantomData<D>, V);\n"
+                "impl<D: KeyDomain, V: Holder> ZeroizeOnDrop for AssocCache<D, V> where V::Assoc: ZeroizeOnDrop {}\n"
+                "struct GoodCache<D, V>(std::marker::PhantomData<D>, V);\n"
+                "impl<D: KeyDomain + std::borrow::Borrow<[u8]>, V> ZeroizeOnDrop for GoodCache<D, V> where V: ZeroizeOnDrop {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(any("oauth.rs:2" in e for e in errors), errors)
+            self.assertTrue(any("oauth.rs:3" in e for e in errors), errors)
+            self.assertTrue(any("oauth.rs:4" in e for e in errors), errors)
+            self.assertFalse(any("webauthn.rs:5" in e for e in errors), errors)
+            self.assertTrue(any("webauthn.rs:6" in e for e in errors), errors)
+            self.assertTrue(
+                any("replay_cache.rs:2" in e and "ReplayCache" in e and "V: ZeroizeOnDrop" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("replay_cache.rs:4" in e and "AssocCache" in e and "V: ZeroizeOnDrop" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("GoodCache" in e for e in errors), errors)
+
+    def test_fails_closed_when_modern_auth_dir_missing_in_full_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(
+                any("modern_auth" in e and "missing" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

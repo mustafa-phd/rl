@@ -381,6 +381,35 @@ class TestWave36BWorkstream3Guards(unittest.TestCase):
         errs_readme = _check_l06("README.md", "يحتوي المختبر على 27 تمرينًا.\n")
         self.assertTrue(any("stale `27`" in e for e in errs_readme), errs_readme)
 
+    def test_l06_appendix_otp_ne_partial_eq_as_str_and_ok_err_discards(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import (
+            _has_raw_otp_eq,
+            validate_upload_uses_sof_result,
+        )
+
+        for bad_otp in (
+            "impl Otp { fn check(&self, p: &[u8]) -> bool { !self.code.ne(p) } }",
+            "impl Otp { fn check(&self, p: &[u8]) -> bool { PartialEq::eq(&self.code, p) } }",
+            "impl Otp { fn check(&self, p: &[u8]) -> bool { std::cmp::PartialEq::ne(p, &self.code) } }",
+            "impl Otp { fn check(&self, p: &str) -> bool { self.code.as_str() == p } }",
+            "impl Otp { fn check(&self, p: &str) -> bool { p.as_str().eq(expected_otp.as_str()) } }",
+        ):
+            self.assertTrue(_has_raw_otp_eq(bad_otp), bad_otp)
+
+        for safe_otp in (
+            "impl Otp { fn check(&self) -> bool { self.ready == true } }",
+            "impl Otp { fn check(&self) -> bool { self.attempts != 0 } }",
+            "impl Otp { fn check(&self, p: &[u8]) -> bool { self.code.ct_eq(p).into() } }",
+        ):
+            self.assertFalse(_has_raw_otp_eq(safe_otp), safe_otp)
+
+        for bad_sof in (
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { let dims = jpeg_sof_dims(b); dims.ok(); Ok((1, 1)) }",
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { let dims = jpeg_sof_dims(b); dims.err(); Ok((1, 1)) }",
+            "fn validate_upload(b: &[u8]) -> Result<(u32, u32), &'static str> { jpeg_sof_dims(b).err(); Ok((1, 1)) }",
+        ):
+            self.assertFalse(validate_upload_uses_sof_result(bad_sof), bad_sof)
+
 
 if __name__ == "__main__":
     unittest.main()

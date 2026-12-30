@@ -112,42 +112,57 @@ def verify_opening_concept_ordering_guard(
     if not rust_blocks:
         return
 
-    opening_block = rust_blocks[0]
-    expectation, _ = classify_block(opening_block)
-    if expectation in ("compile_fail", "runtime_fail"):
-        return
-
-    masked_opening = lex_rust2024_via_audit(opening_block.body).masked_code
+    first_h2_line = next(
+        (ln for ln, raw in prose_lines if re.match(r"^##\s+", raw.strip())),
+        None,
+    )
+    opening_blocks = [
+        b
+        for idx, b in enumerate(rust_blocks)
+        if idx == 0 or first_h2_line is None or b.line_no < first_h2_line
+    ]
     headings = [
         (ln, m.group(1))
         for ln, raw in prose_lines
         if (m := _HEADING_LINE_RE.match(raw.strip())) is not None
     ]
 
-    for rule in _DEFERRED_OPENING_CONSTRUCTS:
-        if not rule.code_pattern.search(masked_opening):
+    for opening_block in opening_blocks:
+        expectation, _ = classify_block(opening_block)
+        if expectation in ("compile_fail", "runtime_fail"):
             continue
-        introduced_before = any(
-            ln < opening_block.line_no and rule.introducing_heading_pattern.search(title)
-            for ln, title in headings
-        )
-        if introduced_before:
-            continue
-        later_heading = next(
-            (
-                (ln, title)
+
+        masked_opening = lex_rust2024_via_audit(opening_block.body).masked_code
+
+        for rule in _DEFERRED_OPENING_CONSTRUCTS:
+            if not rule.code_pattern.search(masked_opening):
+                continue
+            introduced_before = any(
+                ln < opening_block.line_no and rule.introducing_heading_pattern.search(title)
                 for ln, title in headings
-                if ln > opening_block.end_line and rule.introducing_heading_pattern.search(title)
-            ),
-            None,
-        )
-        if later_heading is not None:
-            later_ln, later_title = later_heading
-            errors.append(
-                f"{rel_str}:{opening_block.line_no}: concept-ordering lint: opening Rust block "
-                f"uses {rule.name} before it is introduced at line {later_ln} (`{later_title}`); "
-                f"{rule.remediation}"
             )
+            if introduced_before:
+                continue
+            later_heading = next(
+                (
+                    (ln, title)
+                    for ln, title in headings
+                    if ln > opening_block.end_line and rule.introducing_heading_pattern.search(title)
+                ),
+                None,
+            )
+            if later_heading is not None:
+                later_ln, later_title = later_heading
+                errors.append(
+                    f"{rel_str}:{opening_block.line_no}: concept-ordering lint: opening Rust block "
+                    f"uses {rule.name} before it is introduced at line {later_ln} (`{later_title}`); "
+                    f"{rule.remediation}"
+                )
+            else:
+                errors.append(
+                    f"{rel_str}:{opening_block.line_no}: concept-ordering lint: opening Rust block "
+                    f"uses {rule.name} without an earlier introducing heading; {rule.remediation}"
+                )
 
 
 def verify_structural_multi_responsibility_guard(

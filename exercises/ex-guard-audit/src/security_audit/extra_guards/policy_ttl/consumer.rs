@@ -77,9 +77,8 @@ fn type_param_has_zeroize_or_marker_bound(generics: &syn::Generics, param_name: 
                 && tp.qself.is_none()
                 && tp
                     .path
-                    .segments
-                    .first()
-                    .is_some_and(|s| strip_raw_ident(&s.ident) == param_name)
+                    .get_ident()
+                    .is_some_and(|id| strip_raw_ident(id) == param_name)
                 && pt.bounds.iter().any(bound_is_zeroize_or_marker)
             {
                 return true;
@@ -92,7 +91,11 @@ fn type_param_has_zeroize_or_marker_bound(generics: &syn::Generics, param_name: 
 fn type_uses_param_outside_phantom(ty: &syn::Type, param_name: &str) -> bool {
     match ty {
         syn::Type::Path(tp) if tp.qself.is_none() => {
-            if tp.path.is_ident(param_name) {
+            if tp
+                .path
+                .get_ident()
+                .is_some_and(|id| strip_raw_ident(id) == param_name)
+            {
                 return true;
             }
             if let Some(last) = tp.path.segments.last() {
@@ -124,25 +127,104 @@ fn type_uses_param_outside_phantom(ty: &syn::Type, param_name: &str) -> bool {
     }
 }
 
-fn struct_or_enum_stores_param(parsed: &ParsedSource, type_name: &str, param_name: &str) -> bool {
+fn self_ty_non_lifetime_generic_args(ty: &syn::Type) -> Vec<&syn::GenericArgument> {
+    match ty {
+        syn::Type::Paren(p) => self_ty_non_lifetime_generic_args(&p.elem),
+        syn::Type::Group(g) => self_ty_non_lifetime_generic_args(&g.elem),
+        syn::Type::Path(tp) => tp
+            .path
+            .segments
+            .last()
+            .and_then(|seg| match &seg.arguments {
+                syn::PathArguments::AngleBracketed(ab) => Some(
+                    ab.args
+                        .iter()
+                        .filter(|arg| {
+                            matches!(
+                                arg,
+                                syn::GenericArgument::Type(_) | syn::GenericArgument::Const(_)
+                            )
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn declared_param_indices_for_impl_param(self_ty: &syn::Type, impl_param_name: &str) -> Vec<usize> {
+    self_ty_non_lifetime_generic_args(self_ty)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, arg)| match arg {
+            syn::GenericArgument::Type(arg_ty)
+                if type_uses_param_outside_phantom(arg_ty, impl_param_name) =>
+            {
+                Some(idx)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn target_declared_type_param_at(generics: &syn::Generics, pos: usize) -> Option<String> {
+    generics
+        .params
+        .iter()
+        .filter(|gp| !matches!(gp, syn::GenericParam::Lifetime(_)))
+        .nth(pos)
+        .and_then(|gp| match gp {
+            syn::GenericParam::Type(tp) => Some(strip_raw_ident(&tp.ident)),
+            _ => None,
+        })
+}
+
+fn struct_or_enum_stores_param(
+    parsed: &ParsedSource,
+    type_name: &str,
+    self_ty: &syn::Type,
+    impl_param_name: &str,
+) -> bool {
+    let has_self_ty_args = !self_ty_non_lifetime_generic_args(self_ty).is_empty();
+    let arg_positions = declared_param_indices_for_impl_param(self_ty, impl_param_name);
     let mut stores = false;
     walk_items_prod(&parsed.file().items, &mut |item| match item {
-        Item::Struct(s)
-            if strip_raw_ident(&s.ident) == type_name
-                && s.fields
+        Item::Struct(s) if strip_raw_ident(&s.ident) == type_name => {
+            let mapped_params: Vec<String> = if !has_self_ty_args {
+                vec![impl_param_name.to_owned()]
+            } else {
+                arg_positions
                     .iter()
-                    .any(|f| type_uses_param_outside_phantom(&f.ty, param_name)) =>
-        {
-            stores = true;
+                    .filter_map(|&pos| target_declared_type_param_at(&s.generics, pos))
+                    .collect()
+            };
+            if mapped_params.iter().any(|declared_param| {
+                s.fields
+                    .iter()
+                    .any(|f| type_uses_param_outside_phantom(&f.ty, declared_param))
+            }) {
+                stores = true;
+            }
         }
-        Item::Enum(e)
-            if strip_raw_ident(&e.ident) == type_name
-                && e.variants
+        Item::Enum(e) if strip_raw_ident(&e.ident) == type_name => {
+            let mapped_params: Vec<String> = if !has_self_ty_args {
+                vec![impl_param_name.to_owned()]
+            } else {
+                arg_positions
+                    .iter()
+                    .filter_map(|&pos| target_declared_type_param_at(&e.generics, pos))
+                    .collect()
+            };
+            if mapped_params.iter().any(|declared_param| {
+                e.variants
                     .iter()
                     .flat_map(|v| v.fields.iter())
-                    .any(|f| type_uses_param_outside_phantom(&f.ty, param_name)) =>
-        {
-            stores = true;
+                    .any(|f| type_uses_param_outside_phantom(&f.ty, declared_param))
+            }) {
+                stores = true;
+            }
         }
         _ => {}
     });
@@ -177,7 +259,7 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                     if let syn::GenericParam::Type(type_param) = gp {
                         let pname = strip_raw_ident(&type_param.ident);
                         if !type_param_has_zeroize_or_marker_bound(&imp.generics, &pname)
-                            && struct_or_enum_stores_param(parsed, &tname, &pname)
+                            && struct_or_enum_stores_param(parsed, &tname, &imp.self_ty, &pname)
                         {
                             findings.push(SecurityAuditFinding {
                                 line,
