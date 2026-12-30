@@ -1,10 +1,10 @@
 [package]
 name = "mini-cms"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.100.1"
-license = "MIT"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Learner starter crate and stage tests for the Mini-CMS capstone (Rust 2024)"
 
 [lib]
@@ -12,35 +12,36 @@ name = "mini_cms"
 path = "src/lib.rs"
 
 [dependencies]
-ammonia = "4"
-argon2 = "0.5"
-askama = "0.16"
-axum = "0.8"
-getrandom = "0.4"
-idempotency-primitives = { path = "../../examples/idempotency-primitives" }
-libsql = { version = "0.10", default-features = false, features = ["core"] }
-media-primitives = { path = "../../examples/media-primitives" }
-pulldown-cmark = "0.13"
-secret-primitives = { path = "../../examples/secret-primitives", features = ["hmac-framing"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-session-primitives = { path = "../../examples/session-primitives" }
-sha2 = { version = "0.11", features = ["zeroize"] }
-thiserror = "2"
-token-primitives = { path = "../../examples/token-primitives" }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
-tower = { version = "0.5", features = ["limit", "util"] }
-tower-http = { version = "0.6", features = ["timeout"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ttl-store = { path = "../../examples/ttl-store", features = ["keyed"] }
-zeroize = { version = "1.9", features = ["derive"] }
+ammonia.workspace = true
+argon2.workspace = true
+askama.workspace = true
+axum.workspace = true
+getrandom.workspace = true
+idempotency-primitives.workspace = true
+libsql.workspace = true
+media-primitives.workspace = true
+mini-cms-core.workspace = true
+pulldown-cmark.workspace = true
+secret-primitives.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+session-primitives.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+token-primitives.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+ttl-store.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-http-body-util = "0.1"
-rl-alloc-counter = { path = "../../examples/rl-alloc-counter" }
-rl-test-utils = { path = "../../examples/rl-test-utils", features = ["media-fixtures"] }
-tempfile = "3"
+http-body-util.workspace = true
+rl-alloc-counter.workspace = true
+rl-test-utils.workspace = true
+tempfile.workspace = true
 
 [[test]]
 name = "allocation_budgets"
@@ -70,9 +71,5 @@ path = "../mini-cms-tests/stage_05_hardening.rs"
 name = "stage_05_routes_security_hooks"
 path = "../mini-cms-tests/stage_05_routes_security_hooks.rs"
 
-[lints.rust]
-unsafe_code = "forbid"
-unsafe_op_in_unsafe_fn = "deny"
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true

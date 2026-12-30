@@ -1,5 +1,5 @@
 //! Stage 5: Separated Public, Auth, and RBAC/CSRF-protected Admin Axum routes
-//! wrapped with `tower` body limit, timeout, and server-wide `ConcurrencyLimitLayer`.
+//! assembled via [`mini_cms_core::routes`] helpers.
 
 mod admin;
 mod auth;
@@ -7,19 +7,15 @@ pub mod extractors;
 mod public;
 
 use std::fmt;
-use std::time::Duration;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
-use tower::ServiceBuilder;
-use tower::limit::{ConcurrencyLimit, ConcurrencyLimitLayer};
-use tower_http::timeout::TimeoutLayer;
+use tower::limit::ConcurrencyLimit;
 
 use crate::CmsAppState;
-use crate::db::{ContentKind, ContentRecord, RevisionRecord, Slug, generate_random_id};
+use crate::db::generate_random_id;
 use crate::error::CmsError;
 
 pub use self::admin::parse_if_match_version;
@@ -28,32 +24,10 @@ pub use self::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,
     Capability, ClientSourceIp, CsrfActor, CsrfAuthorizedActor, EditScope, ValidatedJson,
 };
-
-/// Server-wide in-flight request concurrency limit applied outside the Axum router.
-pub const MAX_CONCURRENT_REQUESTS: usize = 128;
-
-/// Request body for `POST /auth/login` with redacted `Debug` output for `password`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LoginRequest {
-    pub username: String,
-    pub password: String,
-}
-
-impl Drop for LoginRequest {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.password);
-    }
-}
-
-impl fmt::Debug for LoginRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoginRequest")
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .finish()
-    }
-}
+pub use mini_cms_core::routes::{
+    ContentWithRevisionResponse, CreateContentRequest, LoginRequest, MAX_CONCURRENT_REQUESTS,
+    RenameSlugRequest, UpdateContentRequest,
+};
 
 /// Response body for `POST /auth/login` with redacted `Debug` output for `csrf_token`.
 #[derive(Serialize, Deserialize)]
@@ -81,43 +55,8 @@ impl fmt::Debug for LoginResponse {
     }
 }
 
-/// Request body for `POST /admin/api/v1/contents`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateContentRequest {
-    pub kind: ContentKind,
-    pub slug: Slug,
-    pub title: String,
-    pub body_md: String,
-}
-
-/// Request body for `PUT /admin/api/v1/contents/{id}`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateContentRequest {
-    pub title: String,
-    pub body_md: String,
-}
-
-/// Request body for `POST /admin/api/v1/contents/{id}/rename-slug`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RenameSlugRequest {
-    pub new_slug: Slug,
-}
-
-/// Combined content + revision JSON payload.
-#[derive(Debug, Serialize)]
-pub struct ContentWithRevisionResponse {
-    pub content: ContentRecord,
-    pub revision: RevisionRecord,
-    pub etag: String,
-}
-
-/// Builds the complete Mini-CMS Axum router with clean separation between:
-/// - Health & Public routes (`/healthz`, `/readyz`, `/posts`, `/api/v1/...`, `/media/{id}`)
-/// - Auth routes (`/auth/login`, `/auth/logout`)
-/// - Admin routes (`/admin/api/v1/...`)
+/// Builds the complete Mini-CMS Axum router with clean separation between
+/// public, auth, and admin route groups.
 pub fn build_router(state: CmsAppState) -> Router {
     let public_routes = Router::new()
         .route("/healthz", get(public::healthz))
@@ -155,27 +94,19 @@ pub fn build_router(state: CmsAppState) -> Router {
             get(admin::admin_list_audit_logs),
         );
 
-    let body_limit = state.media_policy().max_bytes().saturating_add(64 * 1024);
-
-    Router::new()
-        .merge(public_routes)
-        .merge(auth_routes)
-        .merge(admin_routes)
-        .layer(DefaultBodyLimit::max(body_limit))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(15),
-        ))
-        .with_state(state)
+    let max_bytes = state.media_policy().max_bytes();
+    mini_cms_core::routes::assemble_cms_router(
+        public_routes,
+        auth_routes,
+        admin_routes,
+        max_bytes,
+        state,
+    )
 }
 
-/// Wraps [`build_router`] in an outer [`tower::ServiceBuilder`] carrying a server-wide
-/// [`ConcurrencyLimitLayer`] so the semaphore is shared across all routes and connections.
+/// Wraps [`build_router`] in an outer server-wide [`tower::limit::ConcurrencyLimitLayer`].
 pub fn build_service(state: CmsAppState) -> ConcurrencyLimit<Router> {
-    let router = build_router(state);
-    ServiceBuilder::new()
-        .layer(ConcurrencyLimitLayer::new(MAX_CONCURRENT_REQUESTS))
-        .service(router)
+    mini_cms_core::routes::wrap_with_concurrency_limit(build_router(state))
 }
 
 pub(super) fn request_id_from_headers(headers: &HeaderMap) -> Result<String, CmsError> {

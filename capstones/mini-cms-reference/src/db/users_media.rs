@@ -33,15 +33,10 @@ impl CmsStore {
         .await
         .map_err(|err| map_unique_error(err, "username already exists"))?;
 
-        Ok(UserAuthRecord {
-            identity: UserIdentity {
-                id,
-                username: username.to_string(),
-                role: role.to_string(),
-                created_at: now,
-            },
-            password_hash: SecretString::new(password_hash),
-        })
+        Ok(UserAuthRecord::new(
+            UserIdentity::new(id, username.to_string(), role.to_string(), now),
+            SecretString::new(password_hash),
+        ))
     }
 
     /// Looks up a user with their Argon2id `password_hash` strictly for login verification.
@@ -228,22 +223,17 @@ impl CmsStore {
 }
 
 fn row_to_user_identity(row: libsql::Row) -> Result<UserIdentity, CmsError> {
-    Ok(UserIdentity {
-        id: row.get(0)?,
-        username: row.get(1)?,
-        role: row.get(2)?,
-        created_at: row.get(3)?,
-    })
+    Ok(UserIdentity::new(
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+    ))
 }
 
 fn row_to_user_auth(row: libsql::Row) -> Result<UserAuthRecord, CmsError> {
-    Ok(UserAuthRecord {
-        identity: UserIdentity {
-            id: row.get(0)?,
-            username: row.get(1)?,
-            role: row.get(3)?,
-            created_at: row.get(4)?,
-        },
-        password_hash: SecretString::new(row.get::<String>(2)?),
-    })
+    Ok(UserAuthRecord::new(
+        UserIdentity::new(row.get(0)?, row.get(1)?, row.get(3)?, row.get(4)?),
+        SecretString::new(row.get::<String>(2)?),
+    ))
 }

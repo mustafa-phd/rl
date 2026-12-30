@@ -136,6 +136,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
+from verifier.security_checks.capstone_duplication_guard import verify_capstone_duplication_guard
 from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
 from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
@@ -442,6 +443,7 @@ def run_repo_wide_phase(
     verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
     verify_safe_raw_ptr_write_repo_guard(repo_root, errors)
     verify_guard_stack_hygiene(repo_root, errors)
+    verify_capstone_duplication_guard(repo_root, errors)
     verify_primitive_facade_guard(repo_root, errors)
     verify_primitives_boilerplate_guard(repo_root, errors)
     verify_level06_crate_hygiene(repo_root, errors)
