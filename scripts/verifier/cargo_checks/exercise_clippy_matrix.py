@@ -1,4 +1,4 @@
-"""Per-crate and `ex-ast-core` feature-matrix Clippy verification for `exercises/`."""
+"""Per-crate and helper feature-matrix Clippy verification for `exercises/`."""
 
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ from verifier.core import crate_package_name, first_diagnostic_line, parse_works
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir
 
 
-def _discover_ex_ast_core_features(exercises_dir: pathlib.Path) -> List[str]:
-    """Return sorted non-`default` feature names declared in `exercises/ex-ast-core/Cargo.toml`."""
-    manifest = exercises_dir / "ex-ast-core" / "Cargo.toml"
+_FEATURE_MATRIX_CRATES: Tuple[str, ...] = ("ex-ast-core", "ex-guard-audit")
+
+
+def _discover_crate_features(exercises_dir: pathlib.Path, crate_name: str) -> List[str]:
+    """Return sorted non-`default` feature names declared in `exercises/<crate_name>/Cargo.toml`."""
+    manifest = exercises_dir / crate_name / "Cargo.toml"
     if not snapshot_is_file(manifest):
         return []
     try:
@@ -82,20 +85,21 @@ def build_exercises_clippy_matrix_commands(
     for pkg in pkg_names:
         commands.append((f"{pkg} (default)", _clippy_cmd(pkg, [])))
 
-    if "ex-ast-core" in pkg_names:
-        commands.append(
-            ("ex-ast-core (--no-default-features)", _clippy_cmd("ex-ast-core", ["--no-default-features"]))
-        )
-        for feat in _discover_ex_ast_core_features(exercises_dir):
+    for matrix_pkg in _FEATURE_MATRIX_CRATES:
+        if matrix_pkg in pkg_names:
             commands.append(
-                (
-                    f"ex-ast-core (--no-default-features --features {feat})",
-                    _clippy_cmd("ex-ast-core", ["--no-default-features", "--features", feat]),
-                )
+                (f"{matrix_pkg} (--no-default-features)", _clippy_cmd(matrix_pkg, ["--no-default-features"]))
             )
-        commands.append(
-            ("ex-ast-core (--all-features)", _clippy_cmd("ex-ast-core", ["--all-features"]))
-        )
+            for feat in _discover_crate_features(exercises_dir, matrix_pkg):
+                commands.append(
+                    (
+                        f"{matrix_pkg} (--no-default-features --features {feat})",
+                        _clippy_cmd(matrix_pkg, ["--no-default-features", "--features", feat]),
+                    )
+                )
+            commands.append(
+                (f"{matrix_pkg} (--all-features)", _clippy_cmd(matrix_pkg, ["--all-features"]))
+            )
 
     return commands
 
