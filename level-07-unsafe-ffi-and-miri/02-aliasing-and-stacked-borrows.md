@@ -147,8 +147,8 @@ struct AlignedNode(u64);
 const TAG_MASK: usize = align_of::<AlignedNode>() - 1; // 0b111 (3 بتّات وسم)
 let node = AlignedNode(0xCAFE);
 let base = ptr::from_ref(&node);
-let tagged = base.map_addr(|a| a | 0b101);
-let untagged = tagged.map_addr(|a| a & !TAG_MASK);
+let tagged = base.map_addr(|addr| addr | 0b101);
+let untagged = tagged.map_addr(|addr| addr & !TAG_MASK);
 // SAFETY: `untagged` يستعيد العنوان المحاذى وProvenance الأصلي لـ `node`.
 let val = unsafe { (*untagged).0 };
 assert_eq!(tagged.addr() & TAG_MASK, 0b101);
@@ -214,8 +214,8 @@ use view::SharedView;
 
 let value = 42u64;
 let view = SharedView::from_ref(&value);
-let shared = thread::scope(|s| s.spawn(|| view.read()).join().unwrap());
-let sent = thread::scope(|s| s.spawn(move || view.read()).join().unwrap());
+let shared = thread::scope(|scope| scope.spawn(|| view.read()).join().unwrap());
+let sent = thread::scope(|scope| scope.spawn(move || view.read()).join().unwrap());
 println!("send={sent}, sync={shared}");
 // send=42, sync=42
 ```
@@ -254,17 +254,17 @@ println!("send={sent}, sync={shared}");
 
 ```rust
 // [أداة: مثال UB حقيقي للتحقق بـ `cargo +nightly miri run` — لا يصحّ تشغيله]
-let mut x: i32 = 10;
-let p: *mut i32 = &raw mut x; // (1) اشتقاق SharedReadWrite بوسم <519>
-x = 20;                       // (2) كتابة عبر x تطرد <519> من المكدّس!
-println!("x={x}");
+let mut target: i32 = 10;
+let raw_ptr: *mut i32 = &raw mut target; // (1) اشتقاق SharedReadWrite بوسم <519>
+target = 20;                             // (2) كتابة عبر target تطرد <519> من المكدّس!
+println!("target={target}");
 // SAFETY: (غير متحقق عمدًا — <519> طُرد من مكدّس الاستعارة بالسطر السابق)
 unsafe {
-    *p = 30;                  // (3) ❌ UB فوري: <519> لم يعد في المكدّس
+    *raw_ptr = 30;                       // (3) ❌ UB فوري: <519> لم يعد في المكدّس
 }
 ```
 
-رغم أن العنوان العددي لم يتغيّر وأن `rustc` يترجم الشيفرة بلا تحذير، فإن الكتابة المباشرة `x = 20;` تطرد وسم `<519>` (`SharedReadWrite`) من مكدّس الاستعارة؛ فيتوقّف `cargo +nightly miri run` فورًا عند `*p = 30;` بوصفه سلوكًا غير معرّف.
+رغم أن العنوان العددي لم يتغيّر وأن `rustc` يترجم الشيفرة بلا تحذير، فإن الكتابة المباشرة `target = 20;` تطرد وسم `<519>` (`SharedReadWrite`) من مكدّس الاستعارة؛ فيتوقّف `cargo +nightly miri run` فورًا عند `*raw_ptr = 30;` بوصفه سلوكًا غير معرّف.
 
 ### الخطوة 2 — تقرير Miri الحقيقي وكيف تقرأه؟
 
@@ -302,17 +302,17 @@ help: <519> was later invalidated at offsets [0x0..0x4] by a write access
 لإصلاح الكود، أنجز جميع الكتابات عبر `p` قبل الكتابة المباشرة في `x` (أو أعد اشتقاق `&raw mut x` بعد `x = 20;`). بهذه الصورة يجتاز الكود `cargo +nightly miri run` بصفر أخطاء:
 
 ```rust
-let mut x: i32 = 10;
-let p: *mut i32 = &raw mut x;
-// SAFETY: لم نكتب عبر `x` بعد اشتقاق `p`، والمؤشّر حيّ ومحاذٍ.
+let mut target: i32 = 10;
+let raw_ptr: *mut i32 = &raw mut target;
+// SAFETY: لم نكتب عبر `target` بعد اشتقاق `raw_ptr`، والمؤشّر حيّ ومحاذٍ.
 unsafe {
-    *p = 30;
+    *raw_ptr = 30;
 }
-println!("x={x}");
-// x=30
+println!("target={target}");
+// target=30
 ```
 
-إنجاز الكتابة `*p = 30;` قبل أي كتابة أخرى عبر `x` يُبقي وسم `SharedReadWrite` في أعلى المكدّس، فيجتاز البرنامج نموذجي Stacked Borrows وTree Borrows بصفر أخطاء.
+إنجاز الكتابة `*raw_ptr = 30;` قبل أي كتابة أخرى عبر `target` يُبقي وسم `SharedReadWrite` في أعلى المكدّس، فيجتاز البرنامج نموذجي Stacked Borrows وTree Borrows بصفر أخطاء.
 
 ---
 

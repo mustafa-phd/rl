@@ -289,15 +289,15 @@ mod quota {
     #[derive(Debug, PartialEq)]
     pub struct NonZeroQuota(u64);
     impl NonZeroQuota {
-        pub fn new(v: u64) -> Option<Self> {
-            (v > 0).then_some(Self(v))
+        pub fn new(val: u64) -> Option<Self> {
+            (val > 0).then_some(Self(val))
         }
         pub fn consume(self, units: u64) -> Option<Self> {
             self.0.checked_sub(units).and_then(Self::new)
         }
     }
 }
-let try_use = |u| quota::NonZeroQuota::new(100).unwrap().consume(u);
+let try_use = |units| quota::NonZeroQuota::new(100).unwrap().consume(units);
 println!("100 -> {:?}, 40 -> {:?}", try_use(100), try_use(40));
 ```
 

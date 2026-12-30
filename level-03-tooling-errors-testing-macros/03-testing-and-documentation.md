@@ -64,8 +64,8 @@ fn token_expires_at_boundary() {
 رغم أن `mod tests` تُكتب داخل نفس الملف، فهي وحدة فرعية منفصلة لها نطاق أسماء خاص بها؛ لذا فنسيان `use super::*;` يمنعها من رؤية دوال الوحدة الأب:
 
 ```rust
-fn double(x: i32) -> i32 {
-    x * 2
+fn double(val: i32) -> i32 {
+    val * 2
 }
 
 #[cfg(test)]
@@ -207,9 +207,9 @@ struct SplitMix64(u64);
 impl SplitMix64 {
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
     }
 }
 let mut rng = SplitMix64(0xCAFE_BABE);
@@ -256,9 +256,9 @@ assert!(is_unprivileged_port(1024) && !mutant_port(1024));
 هل ينجح هذا الاختبار الموسوم بـ `#[should_panic(expected = "صفر")]`؟
 
 ```rust
-fn must_nonzero(n: u32) -> u32 {
-    assert!(n > 0, "القيمة يجب ألا تساوي صفر");
-    n
+fn must_nonzero(val: u32) -> u32 {
+    assert!(val > 0, "القيمة يجب ألا تساوي صفر");
+    val
 }
 
 #[test]

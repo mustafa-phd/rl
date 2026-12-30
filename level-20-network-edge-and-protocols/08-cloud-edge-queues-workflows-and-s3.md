@@ -203,7 +203,33 @@ assert_eq!(bucket.max_object_bytes, DEFAULT_S3_MAX_OBJECT_BYTES);
 **لماذا نفصل سقف الجزء (`max_part_bytes`) عن سقف الكائن (`max_object_bytes`) عند بناء المخزن؟**
 لأن المهاجم قد يرسل جزءًا واحدًا عملاقًا قبل اكتمال الرفع، أو يرسل مئات الأجزاء الصغيرة التي تتجاوز بمجموعها حجم الكائن المسموح؛ وضبط الحد الأدنى بـ `max(1)` يمنع تهيئة مخزن مشلول بسقف صفري.
 
-والآن ننتقل إلى المرحلة الثانية: حارس الرفع متعدد الأجزاء `MultipartUploadGuard` الذي يحرّر الفتحة تلقائيًا عبر `Drop` عند الخروج المبكر، ويستلم `bytes: Vec<u8>` بالملكية الكاملة داخل `upload_part`، ثم يُنتج `S3ObjectVersion` عند `complete`:
+والآن ننتقل إلى المرحلة الثانية: أولًا نرى كيف يضمن `Drop` في `MultipartUploadGuard` تحرير الفتحة حتميًا عند أي خروج مبكر قبل استدعاء `complete`:
+
+```rust
+struct MultipartSlotGuard<'a> {
+    active_multiparts: Option<&'a mut usize>,
+}
+
+impl Drop for MultipartSlotGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.active_multiparts.take() {
+            *active -= 1;
+        }
+    }
+}
+
+let mut active_multiparts = 0usize;
+{
+    active_multiparts += 1;
+    let _leaked_guard = MultipartSlotGuard { active_multiparts: Some(&mut active_multiparts) };
+    // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
+}
+assert_eq!(active_multiparts, 0);
+```
+
+لماذا نستخدم `Option<&'a mut usize>` داخل الحارس؟ لأن استدعاء `.take()` عند `complete(self)` ينزع المرجع قبل تشغيل `Drop` فلا يُنقَص العدّاد مرتين، بينما يُحفظ التنظيف الحتمي عند أي خطأ أو ذعر.
+
+الآن نضيف استقبال الأجزاء عبر `NonZeroU16` وفحص `max_part_bytes` و`max_object_bytes` ثم إنتاج `S3ObjectVersion` في `complete`:
 
 ```rust
 use std::collections::BTreeMap;
@@ -223,11 +249,7 @@ struct MultipartUploadGuard<'a> {
 }
 
 impl MultipartUploadGuard<'_> {
-    fn upload_part(
-        &mut self,
-        part_number: NonZeroU16,
-        bytes: Vec<u8>,
-    ) -> Result<(), &'static str> {
+    fn upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>) -> Result<(), &'static str> {
         if bytes.len() > self.max_part_bytes {
             return Err("part exceeds max_part_bytes");
         }
@@ -254,36 +276,17 @@ impl Drop for MultipartUploadGuard<'_> {
     }
 }
 
-let mut active_multiparts = 0usize;
-{
-    active_multiparts += 1;
-    let mut leaked_guard = MultipartUploadGuard {
-        active_multiparts: Some(&mut active_multiparts),
-        max_part_bytes: 1_024,
-        max_object_bytes: 4_096,
-        parts: BTreeMap::new(),
-    };
-    leaked_guard
-        .upload_part(NonZeroU16::new(1).unwrap(), b"part-one".to_vec())
-        .unwrap();
-    // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
-}
-assert_eq!(active_multiparts, 0);
-
-active_multiparts += 1;
+let mut active_multiparts = 1usize;
 let mut guard = MultipartUploadGuard {
     active_multiparts: Some(&mut active_multiparts),
     max_part_bytes: 1_024,
     max_object_bytes: 4_096,
     parts: BTreeMap::new(),
 };
-guard
-    .upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec())
-    .unwrap();
-guard
-    .upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec())
-    .unwrap();
+guard.upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec()).unwrap();
+guard.upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec()).unwrap();
 let version = guard.complete().unwrap();
+assert_eq!(active_multiparts, 0);
 println!("version={} len={}", version.version_id, version.bytes.len());
 // version=1 len=8
 ```

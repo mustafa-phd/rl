@@ -124,20 +124,20 @@ proptest! {
 use proptest::prelude::*;
 
 fn vec_and_valid_index() -> impl Strategy<Value = (Vec<u32>, usize)> {
-    prop::collection::vec(any::<u32>(), 1..=32).prop_flat_map(|v| {
-        let len = v.len();
-        (Just(v), 0..len) // Just(v) يُبقي المتجه، والنطاق 0..len يعتمد على طوله
+    prop::collection::vec(any::<u32>(), 1..=32).prop_flat_map(|vec| {
+        let len = vec.len();
+        (Just(vec), 0..len) // Just(vec) يُبقي المتجه، والنطاق 0..len يعتمد على طوله
     })
 }
 
 fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
     (any::<u16>(), any::<u16>())
-        .prop_filter("values must differ", |(a, b)| a != b)
-        .prop_map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+        .prop_filter("values must differ", |(lhs, rhs)| lhs != rhs)
+        .prop_map(|(lhs, rhs)| if lhs < rhs { (lhs, rhs) } else { (rhs, lhs) })
 }
 ```
 
-**لماذا يتفوّق التوليد الإنشائي على الرفض؟** يضمن `prop_flat_map` فهرسًا صالحًا داخل `0..len` بصفر حالات مرفوضة مع تقليص المتجه والفهرس معًا دون كسر `idx < v.len()`، بينما لا تستخدم `distinct_sorted_pair` الرفض إلا للحالة النادرة `a == b` ثم ترتّب الزوج حتميًا عبر `prop_map`.
+**لماذا يتفوّق التوليد الإنشائي على الرفض؟** يضمن `prop_flat_map` فهرسًا صالحًا داخل `0..len` بصفر حالات مرفوضة مع تقليص المتجه والفهرس معًا دون كسر `idx < vec.len()`، بينما لا تستخدم `distinct_sorted_pair` الرفض إلا للحالة النادرة `lhs == rhs` ثم ترتّب الزوج حتميًا عبر `prop_map`.
 
 > **قاعدة ذهبية:** لتوليد `(a, b)` حيث `a <= b`، لا تستخدم `prop_filter` لرفض نصف الحالات؛ ولّد `(a, b)` ثم رتّبهما بـ `prop_map` — صفر حالات مرفوضة وتقليص أسرع بعشرات المرات.
 
@@ -207,10 +207,10 @@ let mut head = 0usize;
 let mut len = 0usize;
 let mut model = std::collections::VecDeque::new();
 for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
-    if let Some(v) = op && len < 2 {
-        buf[(head + len) % 2] = v;
+    if let Some(val) = op && len < 2 {
+        buf[(head + len) % 2] = val;
         len += 1;
-        model.push_back(v);
+        model.push_back(val);
     } else if op.is_none() && len > 0 {
         assert_eq!(Some(buf[head]), model.pop_front());
         head = (head + 1) % 2;
@@ -310,14 +310,14 @@ assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغي�
 ```rust
 fn check_sort_properties(orig: &[i32], sorted: &[i32]) -> bool {
     let same_len = orig.len() == sorted.len();
-    let ordered = sorted.windows(2).all(|w| w[0] <= w[1]);
+    let ordered = sorted.windows(2).all(|win| win[0] <= win[1]);
     same_len && ordered
 }
 
 let orig = [3, 1, 2];
-let mut s = orig;
-s.sort();
-println!("valid={}", check_sort_properties(&orig, &s));
+let mut sorted = orig;
+sorted.sort();
+println!("valid={}", check_sort_properties(&orig, &sorted));
 ```
 
 <details>
@@ -459,9 +459,9 @@ pub fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
     let mut head = 0usize;
     let mut model = std::collections::VecDeque::new();
     for &op in ops {
-        if let Some(v) = op && model.len() < N {
-            buf[(head + model.len()) % N] = v;
-            model.push_back(v);
+        if let Some(val) = op && model.len() < N {
+            buf[(head + model.len()) % N] = val;
+            model.push_back(val);
         } else if op.is_none() && !model.is_empty() {
             assert_eq!(Some(buf[head]), model.pop_front());
             head = (head + 1) % N;

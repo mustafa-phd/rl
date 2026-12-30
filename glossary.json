@@ -211,6 +211,11 @@
           "display": "**`ZST`** (النوع صفري الحجم)",
           "definition_ar": "نوع لا يشغل أي بايت في الذاكرة (`size_of::<T>() == 0`) مثل `()` أو `PhantomData<T>` ويُستخدم لحمل ضمانات وقت الترجمة دون كلفة تشغيلية.",
           "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`WTF-8`** (الترميز الداخلي لـ `OsStr`)",
+          "definition_ar": "ترميز داخلي مشتق من `UTF-8` (*Wobbly Transformation Format — 8-bit*) تستخدمه مكتبة Rust القياسية داخل `OsStr` لتمثيل سلاسل نظام التشغيل غير الصالحة كـ `UTF-8` دون فقدان بيانات.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
         }
       ]
     },
@@ -657,6 +662,16 @@
         {
           "display": "**`BFT`** (التحمّل البيزنطي للأعطال)",
           "definition_ar": "قدرة نظام موزّع على بلوغ الإجماع حتى عند وجود عقد خبيثة أو متناقضة السلوك.",
+          "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
+        },
+        {
+          "display": "**`PBFT`** (التسامح العملي مع الأعطال البيزنطية)",
+          "definition_ar": "بروتوكول إجماع عملي مقاوم للأعطال البيزنطية (*Practical Byzantine Fault Tolerance*) يتحمّل حتى `f` عقدة خبيثة ضمن `3f + 1` عقدة عبر جولات تصويت موقَّعة.",
+          "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
+        },
+        {
+          "display": "**`VOPR`** (محاكي اختبار حتمي — TigerBeetle)",
+          "definition_ar": "محاكي اختبار حتمي (`DST`) من `TigerBeetle` يحقن أعطال الشبكة والقرص والساعة ببذرة واحدة لاكتشاف أخطاء الإجماع والتخزين وإعادة إنتاجها بدقة.",
           "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
         }
       ]
@@ -1230,6 +1245,21 @@
           "display": "**`ReBAC`** (التحكم بالوصول المبني على العلاقات)",
           "definition_ar": "نموذج تفويض يحدّد الصلاحيات عبر ثلاثيات العلاقات (`subject#relation@object`) واجتياز الرسم البياني المقيَّد بعمق وسقف عقد (مثل Google Zanzibar).",
           "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`HIBP`** (فحص كلمات المرور المسرَّبة — *Have I Been Pwned*)",
+          "definition_ar": "خدمة فحص كلمات المرور المسرَّبة (*Have I Been Pwned*) عبر نموذج إخفاء الهوية `k-Anonymity` بإرسال أول 5 محارف فقط من تجزئة `SHA-1` للتحقق محليًا دون كشف كلمة المرور.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CICD-SEC`** (أمن خطوط التكامل والنشر المستمر)",
+          "definition_ar": "تصنيف `OWASP` لأبرز عشر مخاطر أمنية في خطوط التكامل والنشر المستمر (`CI/CD`) مثل تسميم التبعيات وخطوط البناء وسرقة أسرار النشر.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`COP`** (البرمجة الموجّهة بالاستدعاء)",
+          "definition_ar": "هجوم لإعادة استخدام الشيفرة (*Call-Oriented Programming*) عبر تسلسل استدعاءات دوال غير مباشرة بدل تعليمات العودة (`ROP`)، وتصدّه آليات `CFI`/`IBT`/`BTI`.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
         }
       ]
     },
@@ -5183,6 +5213,93 @@
         "تكامل مستمر",
         "خط",
         "خادم"
+      ]
+    },
+    {
+      "term": "WTF-8",
+      "section": "foundations",
+      "pattern": "WTF-8",
+      "definition_ar": "ترميز داخلي مشتق من `UTF-8` (*Wobbly Transformation Format — 8-bit*) تستخدمه مكتبة Rust القياسية داخل `OsStr` لتمثيل سلاسل نظام التشغيل غير الصالحة كـ `UTF-8` دون فقدان بيانات.",
+      "level_link": "[المستوى 1](level-01-foundations/README.md)",
+      "canonical_gloss": "الترميز الداخلي (`WTF-8`)",
+      "gloss_stems": [
+        "الترميز الداخلي",
+        "ترميز",
+        "OsStr",
+        "Wobbly"
+      ]
+    },
+    {
+      "term": "PBFT",
+      "section": "concurrency",
+      "pattern": "PBFT",
+      "definition_ar": "بروتوكول إجماع عملي مقاوم للأعطال البيزنطية (*Practical Byzantine Fault Tolerance*) يتحمّل حتى `f` عقدة خبيثة ضمن `3f + 1` عقدة عبر جولات تصويت موقَّعة.",
+      "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)",
+      "canonical_gloss": "التسامح العملي البيزنطي (`PBFT`)",
+      "gloss_stems": [
+        "التسامح العملي",
+        "بيزنط",
+        "إجماع",
+        "BFT"
+      ]
+    },
+    {
+      "term": "VOPR",
+      "section": "concurrency",
+      "pattern": "VOPR",
+      "definition_ar": "محاكي اختبار حتمي (`DST`) من `TigerBeetle` يحقن أعطال الشبكة والقرص والساعة ببذرة واحدة لاكتشاف أخطاء الإجماع والتخزين وإعادة إنتاجها بدقة.",
+      "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)",
+      "canonical_gloss": "محاكي الاختبار الحتمي (`VOPR`)",
+      "gloss_stems": [
+        "محاكي",
+        "حتمي",
+        "DST",
+        "TigerBeetle"
+      ]
+    },
+    {
+      "term": "HIBP",
+      "section": "security_verification",
+      "pattern": "HIBP",
+      "definition_ar": "خدمة فحص كلمات المرور المسرَّبة (*Have I Been Pwned*) عبر نموذج إخفاء الهوية `k-Anonymity` بإرسال أول 5 محارف فقط من تجزئة `SHA-1` للتحقق محليًا دون كشف كلمة المرور.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "فحص كلمات المرور المسرَّبة (`HIBP`)",
+      "gloss_stems": [
+        "المسرَّبة",
+        "المسربة",
+        "كلمات المرور",
+        "k-Anonymity",
+        "المصادقة"
+      ]
+    },
+    {
+      "term": "CICD-SEC",
+      "section": "security_verification",
+      "pattern": "CICD-SEC",
+      "definition_ar": "تصنيف `OWASP` لأبرز عشر مخاطر أمنية في خطوط التكامل والنشر المستمر (`CI/CD`) مثل تسميم التبعيات وخطوط البناء وسرقة أسرار النشر.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "أمن خطوط التكامل والنشر (`CICD-SEC`)",
+      "gloss_stems": [
+        "سلسلة التوريد",
+        "خطوط البناء",
+        "التكامل والنشر",
+        "التبعيات",
+        "OWASP"
+      ]
+    },
+    {
+      "term": "COP",
+      "section": "security_verification",
+      "pattern": "COP",
+      "definition_ar": "هجوم لإعادة استخدام الشيفرة (*Call-Oriented Programming*) عبر تسلسل استدعاءات دوال غير مباشرة بدل تعليمات العودة (`ROP`)، وتصدّه آليات `CFI`/`IBT`/`BTI`.",
+      "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)",
+      "canonical_gloss": "البرمجة الموجّهة بالاستدعاء (`COP`)",
+      "gloss_stems": [
+        "الاستدعاء",
+        "تدفق التحكم",
+        "Vtable",
+        "JOP",
+        "CFI"
       ]
     }
   ]

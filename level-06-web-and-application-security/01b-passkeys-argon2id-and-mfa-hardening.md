@@ -31,7 +31,7 @@ async fn finish_login(
     State(state): State<Arc<Mutex<AuthState>>>,
     headers: HeaderMap,
 ) -> Result<String, StatusCode> {
-    let challenge = headers.get("x-challenge").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let challenge = headers.get("x-challenge").and_then(|val| val.to_str().ok()).unwrap_or("");
     let mut guard = state.lock().unwrap_or_else(|err| err.into_inner());
     if guard.pending_challenges.contains(challenge) {
         // ثغرة: لم يُحذف التحدّي، فيستطيع المهاجم إعادة إرساله لإصدار جلسة ثانية!
@@ -93,10 +93,10 @@ async fn finish_login(
     State(state): State<Arc<Mutex<AuthState>>>,
     headers: HeaderMap,
 ) -> Result<String, StatusCode> {
-    let challenge = headers.get("x-challenge").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let challenge = headers.get("x-challenge").and_then(|val| val.to_str().ok()).unwrap_or("");
     let mut guard = state.lock().unwrap_or_else(|err| err.into_inner());
     let burned = guard.pending_challenges.remove(challenge);
-    let origin_matches = headers.get("origin").and_then(|v| v.to_str().ok())
+    let origin_matches = headers.get("origin").and_then(|val| val.to_str().ok())
         == Some("https://auth.example");
     if burned && origin_matches {
         let next = guard.issued_sessions.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;

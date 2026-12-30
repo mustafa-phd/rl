@@ -29,10 +29,6 @@ _ORDERING_SHADOW_ALIAS_RE = re.compile(
     r"|\buse\s+[^;]*\bAtomicU(?:size|8|16|32|64)\s+as\s+(?:Au|A8|A16|A32|A64)\b"
 )
 _JAMMED_CLOSING_BRACES_RE = re.compile(r"^\s*\}[ \t]+\}|\}[ \t]+\}[ \t]+\}", re.M)
-_CODE_GOLF_SEL_RE = re.compile(r"\blet\s*\(\s*s\s*,\s*e\s*,\s*l\s*\)\s*=")
-_CODE_GOLF_TAIL_RE = re.compile(r"\blet\s+t\s*=\s*self\.tail\b")
-_CODE_GOLF_HT_RE = re.compile(r"\blet\s*\(\s*h\s*,\s*t\s*\)\s*=")
-_SINGLE_LETTER_MACRO_RE = re.compile(r"\bmacro_rules!\s+[a-z]\b")
 _MAGIC_513_BOUND_RE = re.compile(r"\bn\s*<\s*513\b")
 _STALE_FIXED_BUF_UNSAFE_LINK_RE = re.compile(r"stack-buf-primitives/src/fixed_buf\.rs")
 _SPI_TX_FN_SIG_RE = re.compile(r"\bfn\s+transaction\b")
@@ -95,14 +91,6 @@ def verify_level10_common_code_hygiene(
             errors.append(f"{rel_posix}:{block.line_no}: level10-alias-shadowing lint: avoid aliasing `Ordering as Ord` or compact atomic aliases (`Au`/`A8`); use canonical `Ordering` / `AtomicUsize` / `AtomicU8` names")
         if _JAMMED_CLOSING_BRACES_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level10-jammed-braces lint: jammed closing braces `}} }}` in Level 10 snippet; format each closing brace on its own line")
-        if _CODE_GOLF_SEL_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid single-letter destructuring `let (s, e, l)`; use descriptive `let (start, end, len)`")
-        if _CODE_GOLF_TAIL_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid single-letter `let t = self.tail`; use descriptive `let tail = self.tail`")
-        if _CODE_GOLF_HT_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid single-letter destructuring `let (h, t)`; use descriptive `let (head, tail)`")
-        if _SINGLE_LETTER_MACRO_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid single-letter `macro_rules! s` alias; use explicit impls or a descriptive macro name")
         if _MAGIC_513_BOUND_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid magic `n < 513` code-golf; use clear `n <= 512` capacity bound")
 

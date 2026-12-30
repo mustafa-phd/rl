@@ -125,8 +125,8 @@ impl Builder<Set<String>, Set<u16>> {
         (self.0.0, self.1.0)
     }
 }
-let b: Builder<Set<String>, Unset> = Builder(Set("api.internal".into()), Unset(()));
-let _cfg = b.build(); // ❌ E0599: المنفذ Unset!
+let builder: Builder<Set<String>, Unset> = Builder(Set("api.internal".into()), Unset(()));
+let _cfg = builder.build(); // ❌ E0599: المنفذ Unset!
 ```
 
 **لماذا يفشل؟** لأن `build()` غير معرّفة إلا على `Builder<Set<String>, Set<u16>>`، وبما أن المنفذ ما زال `Unset` يتوقف المترجم بالخطأ **`E0599`** قبل التشغيل.

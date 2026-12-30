@@ -16,8 +16,8 @@
 use std::{any::Any, panic};
 
 fn extract_panic_msg(payload: &dyn Any) -> &str {
-    if let Some(s) = payload.downcast_ref::<&str>() { s }
-    else if let Some(s) = payload.downcast_ref::<String>() { s.as_str() }
+    if let Some(msg) = payload.downcast_ref::<&str>() { msg }
+    else if let Some(msg) = payload.downcast_ref::<String>() { msg.as_str() }
     else { "<non-str>" }
 }
 

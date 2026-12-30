@@ -198,15 +198,10 @@ println!("bounded stack backpressure verified");
 - **`release_capacity` (مسار سحب العامل من الطابور):** يُنقص `reserved_len` ويوقظ منتِجًا واحدًا **فقط** عندما يتحقق الشرطان معًا (`reserved_len < queue_capacity && !free_slots.is_empty()`).
 - **`release` (مسار `FrameLease::drop`):** يعيد `SlotIndex` إلى `free_slots` ويوقظ منتِجًا واحدًا **فقط** عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
 
-يستخدم المثال المصغّر التالي `Box<[Mutex<u8>]>` في `UnifiedSlotPool` **كبديلٍ توضيحي آمن** بدل مخزن `UnsafeCell` (`SlabStorage`) في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، لنركّز على إغلاق نافذة الحجز العابرة داخل `PoolState` وإبقاء كتابة الحمولة خارج الأقفال دون تكرار `unsafe`:
+يستخدم المثال المصغّر التالي `Box<[Mutex<u8>]>` في `UnifiedSlotPool` **كبديلٍ توضيحي آمن** بدل مخزن `UnsafeCell` (`SlabStorage`) في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، لنركّز أولًا على بنية الحالة الموحّدة وحارس التراجع التلقائي `RollbackGuard`:
 
 ```rust
 use std::sync::Mutex;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnqueueError {
-    BackpressureFull,
-}
 
 struct PoolState {
     free_slots: Vec<u32>,
@@ -214,12 +209,56 @@ struct PoolState {
     queue_capacity: usize,
 }
 
+struct RollbackGuard<'a> {
+    state: &'a Mutex<PoolState>,
+    slot: Option<u32>,
+}
+
+impl Drop for RollbackGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(slot_idx) = self.slot.take() {
+            let mut st = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            st.reserved_len = st.reserved_len.saturating_sub(1);
+            st.free_slots.push(slot_idx);
+        }
+    }
+}
+
+let state = Mutex::new(PoolState { free_slots: vec![0], reserved_len: 1, queue_capacity: 1 });
+{
+    let _guard = RollbackGuard { state: &state, slot: Some(1) };
+}
+let st = state.lock().unwrap();
+assert_eq!(st.reserved_len, 0);
+assert_eq!(st.free_slots.len(), 2);
+assert_eq!(st.queue_capacity, 1);
+```
+
+لماذا يكفي `Option<u32>` داخل `RollbackGuard` دون حقل `reserved: bool`؟ لأن وجود `Some(slot_idx)` يثبت بالبنية أن الحجز والخانة مملوكان معًا؛ فإذا خرج الحارس من النطاق قبل `take()` (مثلًا بسبب `panic!`)، أعاد `Drop` كلًا من `reserved_len` و`slot_idx` في قفل واحد.
+
+الآن نربط هذا الحارس بدالة الإدراج الذرّي `try_enqueue` التي تحجز السعة والخانة معًا، وتنسخ الحمولة خارج الأقفال، ثم تنشر الخانة في الطابور:
+
+```rust
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnqueueError {
+    BackpressureFull,
+}
+struct PoolState {
+    free_slots: Vec<u32>,
+    reserved_len: usize,
+    queue_capacity: usize,
+}
 struct UnifiedSlotPool {
     state: Mutex<PoolState>,
     slab: Box<[Mutex<u8>]>,
     queue: Mutex<Vec<u32>>,
 }
 
+fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
     struct RollbackGuard<'a> {
         pool: &'a UnifiedSlotPool,
@@ -228,15 +267,14 @@ fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
     impl Drop for RollbackGuard<'_> {
         fn drop(&mut self) {
             if let Some(slot_idx) = self.slot.take() {
-                let mut st = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut st = lock_unpoison(&self.pool.state);
                 st.reserved_len = st.reserved_len.saturating_sub(1);
                 st.free_slots.push(slot_idx);
             }
         }
     }
-
     let slot_idx = {
-        let mut st = pool.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = lock_unpoison(&pool.state);
         if st.reserved_len >= st.queue_capacity {
             return Err(EnqueueError::BackpressureFull);
         }
@@ -245,28 +283,20 @@ fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
         slot_idx
     };
     let mut guard = RollbackGuard { pool, slot: Some(slot_idx) };
-
-    // نسخ الحمولة داخل الشريحة المتصلة خارج قفل PoolState وقفل الطابور
     if let Some(slot_idx) = guard.slot {
-        *pool.slab[slot_idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
+        *lock_unpoison(&pool.slab[slot_idx as usize]) = byte;
     }
-
     let filled_slot = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
-    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(filled_slot);
+    lock_unpoison(&pool.queue).push(filled_slot);
     Ok(())
 }
 
 let pool = UnifiedSlotPool {
-    state: Mutex::new(PoolState {
-        free_slots: vec![0, 1],
-        reserved_len: 0,
-        queue_capacity: 1,
-    }),
+    state: Mutex::new(PoolState { free_slots: vec![0, 1], reserved_len: 0, queue_capacity: 1 }),
     slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
     queue: Mutex::new(Vec::new()),
 };
 assert_eq!(try_enqueue(&pool, 42), Ok(()));
-// الطابور ممتلئ (reserved_len == 1): تفشل المحاولة ذرّيًا دون سحب الفهرس الحر الثاني
 assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
 assert_eq!(pool.state.lock().unwrap().free_slots.len(), 1);
 ```
@@ -292,11 +322,11 @@ fn next_step(phase: Phase, queued: usize, shutdown: bool) -> Phase {
     match (phase, shutdown, queued) {
         (Phase::Running, true, _) => Phase::Draining,
         (Phase::Draining, _, 0) => Phase::Stopped,
-        (p, _, _) => p,
+        (other, _, _) => other,
     }
 }
-let p = next_step(Phase::Running, 3, true);
-assert_eq!(p, Phase::Draining);
+let next = next_step(Phase::Running, 3, true);
+assert_eq!(next, Phase::Draining);
 assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 ```
 

@@ -205,14 +205,14 @@ use level_08_performance::BumpArena;
 #[test]
 fn demo_bump_arena() {
     let mut arena = BumpArena::with_capacity(64);
-    let a = arena.alloc(10u64).unwrap();
-    let b = arena.alloc(20u32).unwrap();
+    let first = arena.alloc(10u64).unwrap();
+    let second = arena.alloc(20u32).unwrap();
     let raw = arena.alloc_bytes(b"hdr", 8).unwrap();
-    *a += 5;
-    assert_eq!(*a, 15);
-    assert_eq!(*b, 20);
+    *first += 5;
+    assert_eq!(*first, 15);
+    assert_eq!(*second, 20);
     assert_eq!(raw.as_ref(), &b"hdr"[..]);
-    assert_eq!((a as *const u64 as usize) % 8, 0);
+    assert_eq!((first as *const u64 as usize) % 8, 0);
     arena.reset();
     assert_eq!(arena.used(), 0);
 }
@@ -364,11 +364,11 @@ println!("len={}, cap={}", buffer.len(), buffer.capacity());
 use std::fmt::Write;
 fn append_csv(buf: &mut String, items: &[u32]) {
     buf.clear();
-    for (i, &n) in items.iter().enumerate() {
+    for (i, &num) in items.iter().enumerate() {
         if i > 0 {
             buf.push(',');
         }
-        let _ = write!(buf, "{n}");
+        let _ = write!(buf, "{num}");
     }
 }
 let mut buf = String::with_capacity(64);
@@ -378,7 +378,7 @@ assert_eq!(buf.as_str(), "10,20,30");
 assert_eq!(buf.capacity(), initial_cap);
 ```
 
-تُصفّر `buf.clear()` الطول مع الإبقاء على `initial_cap` محجوزًا، وتكتب `write!(buf, "{n}")` العناصر مباشرةً في المخزن نفسه فتثبت `assert_eq!` إنتاج `"10,20,30"` دون أي إعادة تخصيص.
+تُصفّر `buf.clear()` الطول مع الإبقاء على `initial_cap` محجوزًا، وتكتب `write!(buf, "{num}")` العناصر مباشرةً في المخزن نفسه فتثبت `assert_eq!` إنتاج `"10,20,30"` دون أي إعادة تخصيص.
 
 </details>
 
@@ -406,7 +406,7 @@ fn secure_zeroize(buf: &mut [u8]) {
 }
 let mut secret_buf = *b"top-secret-session-token";
 secure_zeroize(&mut secret_buf);
-assert!(secret_buf.iter().all(|&b| b == 0));
+assert!(secret_buf.iter().all(|&byte| byte == 0));
 println!("zeroized {} bytes safely", secret_buf.len());
 // zeroized 24 bytes safely
 ```
@@ -522,20 +522,20 @@ use std::mem::MaybeUninit;
 type Slot<'a, T> = (&'a mut T, &'a mut [MaybeUninit<u8>]);
 fn alloc_from<T: Copy>(buf: &mut [MaybeUninit<u8>], val: T) -> Option<Slot<'_, T>> {
     let pad = buf.as_ptr().align_offset(align_of::<T>());
-    let end = pad.checked_add(size_of::<T>()).filter(|&e| e <= buf.len())?;
+    let end = pad.checked_add(size_of::<T>()).filter(|&end| end <= buf.len())?;
     let (head, rest) = buf.split_at_mut(end);
     let slot = head[pad..].as_mut_ptr().cast::<MaybeUninit<T>>();
     // SAFETY: `head[pad..]` حصري ومحاذٍ لـ `T` ويتسع لـ `size_of::<T>()` بايت.
     Some((unsafe { (*slot).write(val) }, rest))
 }
 let mut buf = [MaybeUninit::uninit(); 32];
-let (a, rest) = alloc_from(&mut buf, 42u64).unwrap();
-let (b, _) = alloc_from(rest, 7u32).unwrap();
-println!("a={a}, b={b}");
-// a=42, b=7
+let (first, rest) = alloc_from(&mut buf, 42u64).unwrap();
+let (second, _) = alloc_from(rest, 7u32).unwrap();
+println!("first={first}, second={second}");
+// first=42, second=7
 ```
 
-قبول `&mut [MaybeUninit<u8>]` فقط يرفض تمرير أي مؤشر خام مثل `NonNull::dangling()` وقت الترجمة (`E0308`) ويربط عمر `&mut T` و`rest` بعمر `buf`، بينما تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل فتظل `a` و`b` حيّتين معًا بسلامة تامة تحت `Miri`، ويمنع `T: Copy` تسريب الهدّامات.
+قبول `&mut [MaybeUninit<u8>]` فقط يرفض تمرير أي مؤشر خام مثل `NonNull::dangling()` وقت الترجمة (`E0308`) ويربط عمر `&mut T` و`rest` بعمر `buf`، بينما تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل فتظل `first` و`second` حيّتين معًا بسلامة تامة تحت `Miri`، ويمنع `T: Copy` تسريب الهدّامات.
 
 وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل وحدة خاصة (`mod owned_arena`) بحقول خاصة تفرض ثوابته داخليًا: تعالج حالة السعة الصفرية (`bytes == 0`) عبر `NonNull::dangling()` دون استدعاء `std::alloc::alloc` (إذ إن تخصيص `0` بايت عبر `alloc` يسبّب سلوكًا غير معرّف `UB` فوريًا).
 

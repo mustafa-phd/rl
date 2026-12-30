@@ -191,6 +191,9 @@ fn l115_extracted_observability_snippets_propagate_trace_context() {
     );
     assert_eq!(l115_parse_span_link::parse_span_link("invalid"), None);
     l115_traceparent_format::run();
+    l115_encode_dsse_pae::run();
+    l113_noise_pin::run();
+    l113_pinned_noise_session::run();
     let parsed =
         telemetry::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
             .expect("valid W3C traceparent");

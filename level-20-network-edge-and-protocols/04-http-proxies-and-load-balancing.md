@@ -72,6 +72,8 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 - **تصريح ملكية مرتبط بعمر الكائن (`Http2StreamGuard<'a>`):** في الملف المرجعي نفسه [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs)، يكون غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
 - **علامة مائية رتيبة (`MonotonicWatermark`):** تُثبّت أي طابع زمني متراجع عند أعلى ثانية مرصودة (`max(last_seen, now_sec)`)، فيظل عدّاد `RST_STREAM` حصينًا ويطلق إطار **`GOAWAY`** فور تجاوز السقف.
 
+نبدأ ببنية حارس الاتصال `ConnResetGuard` وتصريح الملكية `StreamPermit<'a>` غير القابل للاستنساخ، مع `Drop` الذي يُنقص العدّاد تلقائيًا عند خروج التدفق دون تسريب:
+
 ```rust
 use std::cell::Cell;
 
@@ -120,11 +122,8 @@ impl Drop for StreamPermit<'_> {
 }
 
 let guard = ConnResetGuard {
-    max_streams: 2,
-    active: Cell::new(0),
-    max_resets: 1,
-    resets: Cell::new(0),
-    last_sec: Cell::new(0),
+    max_streams: 2, active: Cell::new(0), max_resets: 1,
+    resets: Cell::new(0), last_sec: Cell::new(0),
 };
 let first = guard.open().unwrap();
 let second = guard.open().unwrap();

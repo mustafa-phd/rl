@@ -18,26 +18,24 @@ from verifier.core.shared_patterns import ARABIC_WORD_RE
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_file, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
+    FILE_PATH_RE as _FILE_PATH_RE,
     GlossaryTermSpec,
+    MD_LINK_TARGET_RE as _MD_LINK_TARGET_RE,
     PROSE_ACRONYM_EXEMPTIONS,
+    PROSE_ACRONYM_RE as _PROSE_ACRONYM_RE,
     PROSE_MIXED_CASE_EXEMPTIONS,
     PROSE_SINGLE_WORD_EXEMPTIONS,
+    SLASH_ACRONYM_RE as _SLASH_ACRONYM_RE,
+    SOURCES_LINE_RE as _SOURCES_LINE_RE,
     TRACKED_GLOSSARY_TERMS,
     load_tracked_glossary_terms,
     normalize_arabic_diacritics,
 )
 
-_MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
-_FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
-_SLASH_ACRONYM_RE = re.compile(
-    r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)+$"
-)
 _ESCAPE_SEQ_RE = re.compile(r"\\[nrt0]")
 _ARABIC_WORD_RE = ARABIC_WORD_RE
 _SINGLE_FILE_GLOSS_RADIUS = 80
-_SOURCES_LINE_RE = re.compile(r"^\s*\*\*المصادر:\*\*")
 _LESSON_FILENAME_RE = re.compile(r"^0\d|advanced-hardening\.md$")
-_PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
 _PAREN_BACKTICK_ACRONYM_RE = re.compile(r"\(\s*`([A-Z]{2,}(?:-[A-Z0-9]+)?)`\s*\)")
 _BACKTICK_ACRONYM_EXEMPTIONS = frozenset(
     {"ACK", "ARP", "CA", "DSL", "GET", "GPS", "ILP", "NULL", "QPACK", "ROLLBACK", "RPC", "SAN"}

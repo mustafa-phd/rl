@@ -111,7 +111,7 @@ fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {
     if sql.contains("OR '1'='1'") {
         return users.to_vec(); // شرط WHERE يصبح صائبًا لكل صف!
     }
-    users.iter().copied().filter(|&u| u == input).collect()
+    users.iter().copied().filter(|&user| user == input).collect()
 }
 
 let table = ["alice", "bob", "admin"];
@@ -127,7 +127,7 @@ println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
 ```rust
 fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {
     // القالب ثابت و param يُقارَن كقيمة خام فقط — يستحيل تفسيره كأمر SQL
-    users.iter().copied().filter(|&u| u == param).collect()
+    users.iter().copied().filter(|&user| user == param).collect()
 }
 
 let table = ["alice", "bob", "admin"];

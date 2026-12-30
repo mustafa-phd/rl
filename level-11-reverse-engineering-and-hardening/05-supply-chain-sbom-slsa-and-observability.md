@@ -10,6 +10,31 @@
 
 **التشبيه:** قاعدة `Verify-Before-Parse` تشبه **فحص وزن الظرف وختم الشمع الرسمي عند البوابة قبل فتحه وقراءة ما بداخله**: أي ظرف مكسور الختم يُرفض مغلقًا فورًا؛ ويتوقف التشبيه لأن التوقيع السليم يثبت هوية المُصدِر فقط ولا يغني عن فحص حدود الحقول بعد فكّ الترميز.
 
+أولًا، نبني دالة **ترميز ما قبل المصادقة (`DSSE PAE`)** التي تسبق نوع الحمولة والحمولة نفسها بأطوالهما الدقيقة لمنع أي لبس في الحدود قبل التوقيع أو التحقق:
+
+```rust
+fn encode_dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DSSEv1 ");
+    out.extend_from_slice(payload_type.len().to_string().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload_type.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload.len().to_string().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(payload);
+    out
+}
+
+fn main() {
+    let pae = encode_dsse_pae("application/vnd.in-toto+json", b"artifact=edge-gw;slsa=v1");
+    println!("pae_bytes={}", pae.len());
+    // pae_bytes=66
+}
+```
+
+ثانيًا، تفرض `verify_and_decode` تسلسل قاعدة «التحقق قبل التحليل»: فحص سقف الحجم الكلي أولًا، ثم التحقق الصارم من توقيع `Ed25519` بالمفتاح العام المحقون، وبعدها فقط فكّ ترميز `UTF-8` وفحص سقف طول الحقل:
+
 ```rust
 // [خارجي: يتطلب حزمة ed25519-dalek]
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -26,30 +51,17 @@ enum ProvenanceError {
     FieldTooLong,
 }
 
-fn encode_dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"DSSEv1 ");
-    out.extend_from_slice(payload_type.len().to_string().as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload_type.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload.len().to_string().as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload);
-    out
-}
-
 fn verify_and_decode<'a>(
     verifying_key: &VerifyingKey,
     payload: &'a [u8],
+    pae: &[u8],
     signature: &Signature,
 ) -> Result<&'a str, ProvenanceError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(ProvenanceError::PayloadTooLarge);
     }
-    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
     verifying_key
-        .verify_strict(&pae, signature)
+        .verify_strict(pae, signature)
         .map_err(|_| ProvenanceError::InvalidSignature)?;
     let text = std::str::from_utf8(payload).map_err(|_| ProvenanceError::InvalidUtf8)?;
     if text.len() > MAX_FIELD_BYTES {
@@ -58,21 +70,24 @@ fn verify_and_decode<'a>(
     Ok(text)
 }
 
-fn main() {
+fn demo_verify_before_parse() {
     let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
     let verifying_key = signing_key.verifying_key();
     let payload = b"artifact=edge-gw;slsa=v1";
-    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
-    let valid_sig = signing_key.sign(&pae);
+    let pae = format!("DSSEv1 {} {DSSE_PAYLOAD_TYPE} {} ", DSSE_PAYLOAD_TYPE.len(), payload.len());
+    let mut pae_bytes = pae.into_bytes();
+    pae_bytes.extend_from_slice(payload);
+    let valid_sig = signing_key.sign(&pae_bytes);
 
-    let verified = verify_and_decode(&verifying_key, payload, &valid_sig).expect("valid sig");
+    let verified = verify_and_decode(&verifying_key, payload, &pae_bytes, &valid_sig)
+        .expect("valid sig");
     assert_eq!(verified, "artifact=edge-gw;slsa=v1");
     println!("verified: {verified}");
     // verified: artifact=edge-gw;slsa=v1
 
     let forged_sig = Signature::from_bytes(&[0u8; 64]);
     assert_eq!(
-        verify_and_decode(&verifying_key, &[0xff, 0xfe], &forged_sig),
+        verify_and_decode(&verifying_key, &[0xff, 0xfe], &pae_bytes, &forged_sig),
         Err(ProvenanceError::InvalidSignature),
     );
 }
@@ -151,16 +166,10 @@ fn main() {
 
 هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر بتوقيع غير متماثل **`Ed25519`** فوق **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بالطول بدل الفواصل النصية (`\0`) لأن سلاسل `&str` في Rust تسمح ببايتات `NUL` مضمّنة قد تصطدم حدودها؛ ويحمل `SlsaVerifier` مفتاح التحقق العام `VerifyingKey` المحقون فقط (دون أي سرّ مضمّن) لرفض الحزمة المزوّرة ومحاولات حقن `NUL`:
 
+نبدأ أولًا بدالة `encode_canonical_fields` التي تسبق كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) داخل ظرف `DSSE PAE` بحيث يستحيل تصادم حدود حقلين يحويان بايت `NUL`:
+
 ```rust
-// [خارجي: يتطلب حزمة ed25519-dalek]
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProvenanceError {
-    InvalidSignature,
-}
 
 fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
     let mut payload = Vec::new();
@@ -179,6 +188,32 @@ fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
     pae.push(b' ');
     pae.extend_from_slice(&payload);
     pae
+}
+
+assert_ne!(
+    encode_canonical_fields(&["edge-gw\0e3b0", "gha", ""]),
+    encode_canonical_fields(&["edge-gw", "e3b0\0gha", ""]),
+);
+```
+
+ثم نربط هذا الترميز القانوني ببنية `SlsaVerifier` التي تحقن مفتاح التحقق العام `VerifyingKey` فقط لرفض الحزم المزوّرة ومحاولات حقن `NUL` في الاختبار:
+
+```rust
+// [خارجي: يتطلب حزمة ed25519-dalek]
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProvenanceError {
+    InvalidSignature,
+}
+
+fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
+    let mut out = (fields.len() as u64).to_le_bytes().to_vec();
+    for field in fields {
+        out.extend_from_slice(&(field.len() as u64).to_le_bytes());
+        out.extend_from_slice(field.as_bytes());
+    }
+    out
 }
 
 struct SlsaVerifier {
@@ -365,9 +400,9 @@ mod gate {
     pub fn publish(_: &Signed) {
     }
 }
-let p = gate::pending();
+let pending = gate::pending();
 // ❌ محاولة نشر حزمة لم تجتَز التحقق من إثبات مصدر SLSA بعد!
-gate::publish(&p); // E0308: mismatched types
+gate::publish(&pending); // E0308: mismatched types
 ```
 
 **لماذا يفشل؟** فصل حالتي `gate::Pending` و `gate::Signed` داخل وحدة خاصة `mod gate` يمنع وقت الترجمة (`E0308`) تمرير حزمة غير موثّقة إلى `gate::publish` أو اصطناع `gate::Signed` من خارج الوحدة.

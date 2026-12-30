@@ -39,8 +39,8 @@ fn little_mm1(lambda_rps: f64, service_s: f64) -> Option<(f64, f64, f64, f64)> {
         return None;
     }
     let w_q = service_s * (rho / (1.0 - rho));
-    let w = w_q + service_s; // زمن البقاء الكلي W = W_q + S
-    Some((rho, w_q, w, lambda_rps * w)) // قانون ليتل: L = λ × W
+    let sojourn = w_q + service_s; // زمن البقاء الكلي W = W_q + S
+    Some((rho, w_q, sojourn, lambda_rps * sojourn)) // قانون ليتل: L = λ × W
 }
 let (r60, wq60, w60, l60) = little_mm1(15.0, 0.04).expect("stable M/M/1");
 let (r95, wq95, w95, l95) = little_mm1(23.75, 0.04).expect("stable M/M/1");
@@ -68,8 +68,8 @@ fn little_mm1(lambda_rps: f64, service_s: f64) -> Option<(f64, f64, f64, f64)> {
         return None;
     }
     let w_q = service_s * (rho / (1.0 - rho));
-    let w = w_q + service_s;
-    Some((rho, w_q, w, lambda_rps * w))
+    let sojourn = w_q + service_s;
+    Some((rho, w_q, sojourn, lambda_rps * sojourn))
 }
 #[test]
 fn littles_law_derives_rho_and_rejects_unstable_mm1() {
@@ -187,8 +187,8 @@ fn mm1_times_ms(service_ms: f64, rho: f64) -> (f64, f64) {
     let total_sojourn = service_ms / (1.0 - rho);
     (queue_wait, total_sojourn)
 }
-let (wq, w) = mm1_times_ms(10.0, 0.80);
-assert!((wq - 40.0).abs() < 1e-9 && (w - 50.0).abs() < 1e-9);
+let (wq, sojourn) = mm1_times_ms(10.0, 0.80);
+assert!((wq - 40.0).abs() < 1e-9 && (sojourn - 50.0).abs() < 1e-9);
 ```
 
 **لماذا يبلغ البقاء الكلي `5x` زمن الخدمة عند استغلال `80%`؟**

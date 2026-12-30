@@ -103,7 +103,7 @@ fn main() {
         SnippetSpec::new(
             "l16_split_at_ceil",
             "06-utf8-strings-and-os-paths.md",
-            &["fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {"],
+            &["fn split_at_ceil_boundary(text: &str, min_bytes: usize) -> (&str, &str) {"],
         )
         .with_run_fn(),
         SnippetSpec::new(
@@ -115,7 +115,7 @@ fn main() {
         SnippetSpec::new(
             "l18_call_on_local",
             "08-lifetime-variance.md",
-            &["fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {"],
+            &["fn call_on_local(callback: for<'a> fn(&'a str) -> usize) -> usize {"],
         )
         .with_run_fn(),
         SnippetSpec::new(

@@ -14,10 +14,10 @@
 
 ```rust
 let threshold = 20u32;
-let is_slow = |x: u32| x > threshold; // Fn: يستعير threshold للقراءة فقط
+let is_slow = |ms: u32| ms > threshold; // Fn: يستعير threshold للقراءة فقط
 
 let mut hits = 0u32;
-let mut count_hit = |x: u32| hits += u32::from(x > threshold); // FnMut: يعدّل hits
+let mut count_hit = |ms: u32| hits += u32::from(ms > threshold); // FnMut: يعدّل hits
 count_hit(45);
 count_hit(12);
 count_hit(30);
@@ -25,7 +25,7 @@ println!("45={} | hits={hits}", is_slow(45));
 // 45=true | hits=2
 ```
 
-توضع معاملات الدالة المغلقة بين خطّين عموديين **`|x|`**، وتلتقط تلقائيًا المتغيرات التي تستخدمها من النطاق المحيط. لأن `is_slow` تقرأ `threshold` فقط تصنّفها Rust كـ **`Fn`** وتُستدعى مرارًا، بينما تعدّل `count_hit` المتغير `hits` فتصبح **`FnMut`** وتتطلب أن يكون المتغير `mut`.
+توضع معاملات الدالة المغلقة بين خطّين عموديين **`|ms|`**، وتلتقط تلقائيًا المتغيرات التي تستخدمها من النطاق المحيط. لأن `is_slow` تقرأ `threshold` فقط تصنّفها Rust كـ **`Fn`** وتُستدعى مرارًا، بينما تعدّل `count_hit` المتغير `hits` فتصبح **`FnMut`** وتتطلب أن يكون المتغير `mut`.
 
 وإذا استهلك جسم الدالة قيمة ملتقطة (مثل `drop(secret)`), تصبح **`FnOnce`** ولا تُستدعى إلا مرة واحدة؛ أما الكلمة المفتاحية **`move`** فتحدّد فقط أن المتغيرات تدخل بالملكية بدل الاستعارة.
 
@@ -64,8 +64,8 @@ impl<const N: usize> VecN<N> {
         Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i]))
     }
 }
-let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
-println!("sum={:?}", d.vals);
+let sum_vec = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+println!("sum={:?}", sum_vec.vals);
 // sum=[4.0, 6.0]
 ```
 
@@ -83,13 +83,13 @@ println!("sum={:?}", d.vals);
 let latencies_ms = [12u32, 45, 8, 120, 30, 5];
 let threshold = 20;
 let slow_sum: u32 = latencies_ms.iter().copied()
-    .filter(|&x| x > threshold)
-    .map(|x| x - threshold)
+    .filter(|&ms| ms > threshold)
+    .map(|ms| ms - threshold)
     .sum();
 let mut hits = 0u32;
-let mut count_hit = |x: u32| hits += u32::from(x > threshold);
-for &x in &latencies_ms {
-    count_hit(x);
+let mut count_hit = |ms: u32| hits += u32::from(ms > threshold);
+for &ms in &latencies_ms {
+    count_hit(ms);
 }
 println!("slow_sum={slow_sum}, hits={hits}");
 // slow_sum=135, hits=3
@@ -109,20 +109,20 @@ println!("slow_sum={slow_sum}, hits={hits}");
 - **`Fn` / `FnMut` / `FnOnce`** تتحدد **بما يفعله جسم الدالة**: إذا قرأ الحقل المملوك فقط دون إتلافه تظل الدالة **`Fn`** وتُستدعى مرارًا:
 
 ```rust
-fn call_twice<F: Fn(&str) -> String>(f: F) -> (String, String) {
-    (f("a"), f("b"))
+fn call_twice<F: Fn(&str) -> String>(func: F) -> (String, String) {
+    (func("a"), func("b"))
 }
 
 let prefix = String::from("srv");
 let tagger = move |msg: &str| format!("{prefix}:{msg}"); // تملك prefix وتقرؤها فقط -> Fn!
 let (first, second) = call_twice(tagger);
 
-let add: fn(i32, i32) -> i32 = |a, b| a + b; // غير ملتقطة -> مؤشر دالة fn
+let add: fn(i32, i32) -> i32 = |lhs, rhs| lhs + rhs; // غير ملتقطة -> مؤشر دالة fn
 println!("{first} | {second} | sum={}", add(2, 3));
 // srv:a | srv:b | sum=5
 ```
 
-ينقل `move` ملكية `prefix` إلى `tagger`، لكن لأن جسمها يقرأها فقط دون إتلافها تظل تطبّق `Fn` وتُستدعى مرتين داخل `call_twice`. ولأن `|a, b| a + b` لا يلتقط أي متغير خارجي، يتحوّل تلقائيًا إلى مؤشر دالة عادي `fn(i32, i32) -> i32`.
+ينقل `move` ملكية `prefix` إلى `tagger`، لكن لأن جسمها يقرأها فقط دون إتلافها تظل تطبّق `Fn` وتُستدعى مرتين داخل `call_twice`. ولأن `|lhs, rhs| lhs + rhs` لا يلتقط أي متغير خارجي، يتحوّل تلقائيًا إلى مؤشر دالة عادي `fn(i32, i32) -> i32`.
 
 وبفضل **الالتقاط المنفصل للحقول (`Disjoint Capture`)**، إذا قرأت دالة مغلقة حقلًا واحدًا مثل `cfg.port` يلتقط المترجم ذلك الحقل وحده، فيظل بإمكانك تعديل `cfg.host`. وانتبه: عند استخدام `move` مع نوع `Copy` مثل `u32` تُنسخ القيمة داخل الدالة ويبقى الأصل دون تغيير:
 
@@ -187,9 +187,9 @@ struct SumStats {
 }
 impl FromIterator<u32> for SumStats {
     fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
-        iter.into_iter().fold(Self { count: 0, total: 0 }, |acc, x| Self {
+        iter.into_iter().fold(Self { count: 0, total: 0 }, |acc, val| Self {
             count: acc.count + 1,
-            total: acc.total + x,
+            total: acc.total + val,
         })
     }
 }
@@ -203,14 +203,14 @@ println!("count={} total={}", stats.count, stats.total);
 ولإرجاع دالة مغلقة من دالة: استخدم **`impl Fn(...) -> ...`** عند وجود مسار واحد (صفر تكلفة)، أو **`Box<dyn Fn(...) -> ...>`** عند إرجاع دوال مغلقة مختلفة في فروع `if/else`:
 
 ```rust
-fn make_scaler(k: u32) -> impl Fn(u32) -> u32 {
-    move |x| x * k
+fn make_scaler(factor: u32) -> impl Fn(u32) -> u32 {
+    move |val| val * factor
 }
 fn make_op(add_one: bool) -> Box<dyn Fn(u32) -> u32> {
     if add_one {
-        Box::new(|x| x + 1)
+        Box::new(|val| val + 1)
     } else {
-        Box::new(|x| x * 2)
+        Box::new(|val| val * 2)
     }
 }
 
@@ -237,14 +237,14 @@ let raw = ["80", "443", "not-a-port", "8080"];
 let mut evaluated = 0usize;
 let parsed: Result<Vec<u16>, _> = raw
     .iter()
-    .map(|s| {
+    .map(|entry| {
         evaluated += 1;
-        s.parse::<u16>()
+        entry.parse::<u16>()
     })
     .collect::<Result<Vec<_>, _>>();
 println!("is_err={} | evaluated={evaluated}", parsed.is_err());
 // is_err=true | evaluated=3
-let ok: Result<Vec<u16>, _> = ["80", "443"].iter().map(|s| s.parse::<u16>()).collect();
+let ok: Result<Vec<u16>, _> = ["80", "443"].iter().map(|entry| entry.parse::<u16>()).collect();
 println!("ok={ok:?}");
 // ok=Ok([80, 443])
 ```
@@ -280,19 +280,19 @@ println!("ok={ok:?}");
 كما رأينا مع مؤشرات الدوال في [الدرس 1.8](../level-01-foundations/08-lifetime-variance.md)، عندما تُنشئ دالةٌ متغيرًا محليًا بداخلها وتمرّر مرجعًا إليه لدالة مغلقة، يعني القيد **`where F: for<'a> Fn(&'a str) -> &'a str`** أن `F` تعمل لأي عمر محلي تختاره الدالة المناداة بنفسها (وليس عمرًا يختاره المستدعي في رأس الدالة):
 
 ```rust
-fn transform_local<F>(f: F) -> String
+fn transform_local<F>(transform: F) -> String
 where
     F: for<'a> Fn(&'a str) -> &'a str,
 {
     let local = String::from("  rust-systems  ");
-    f(&local).to_owned()
+    transform(&local).to_owned()
 }
 
-println!("cleaned={}", transform_local(|s| s.trim()));
+println!("cleaned={}", transform_local(|text| text.trim()));
 // cleaned=rust-systems
 ```
 
-يُنشئ `transform_local` النص المحلي `local` داخل الدالة ويمرّر `&local` إلى `f` لأن القيد `for<'a> Fn(&'a str) -> &'a str` يضمن قبولها لأي عمر داخلي، ثم نحوّل الشريحة العائدة إلى `String` مملوك بـ `.to_owned()` قبل إسقاط `local`.
+يُنشئ `transform_local` النص المحلي `local` داخل الدالة ويمرّر `&local` إلى `transform` لأن القيد `for<'a> Fn(&'a str) -> &'a str` يضمن قبولها لأي عمر داخلي، ثم نحوّل الشريحة العائدة إلى `String` مملوك بـ `.to_owned()` قبل إسقاط `local`.
 
 **لماذا نستخدم `for<'a>` بدل `<'a>` على رأس الدالة؟** رفع `'a` إلى توقيع الدالة يجعل المستدعي يختار عمرًا أطول من `local` فيرفضه المترجم بـ `E0597` — وقد برهنّا هذا الخطأ القريب تفصيلًا في [الدرس 1.8 (التباين و`for<'a>`)](../level-01-foundations/08-lifetime-variance.md).
 
@@ -315,8 +315,8 @@ println!("cleaned={}", transform_local(|s| s.trim()));
 ```rust
 let first_big = [1, 2, 10, 20, 30]
     .iter()
-    .inspect(|x| println!("check {x}"))
-    .find(|&&x| x >= 10);
+    .inspect(|val| println!("check {val}"))
+    .find(|&&val| val >= 10);
 println!("found={first_big:?}");
 ```
 

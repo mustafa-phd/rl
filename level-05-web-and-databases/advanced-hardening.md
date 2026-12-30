@@ -165,9 +165,9 @@ assert!(keys.len() <= max_entries, "unbounded store exceeded cap: {}", keys.len(
 ```rust
 fn pae(parts: &[&[u8]]) -> Vec<u8> {
     let mut out = (parts.len() as u64).to_le_bytes().to_vec();
-    for p in parts {
-        out.extend_from_slice(&(p.len() as u64).to_le_bytes());
-        out.extend_from_slice(p);
+    for part in parts {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
     }
     out
 }

@@ -281,7 +281,24 @@ pub fn build_route_arm(
 
 تجمع `build_route_arm` التحقق الدلالي وبناء الذراع في بوابة واحدة: أي طريقة خارج القائمة المسموحة أو مسار لا يبدأ بـ `'/'` يُوقف الترجمة بخطأ مرتبط بالرمز المخالف بالضبط، ولا تُمرّر إلى `quote!` إلا المسارات السليمة بصيغة `::core::option::Option::Some(#handler())`.
 
-الآن نجمع `build_route_arm` مع تحليل البنود ورفض التكرار في ماكرو دالّي متكامل `route_table!`: يقرأ كل بند بصيغة `METHOD "/path" => handler` محتفظًا بـ `Ident` لدقة موضع الخطأ، ويمرّره عبر `build_route_arm`، ثم يرفض أي تكرار لزوج `(method, path)` عبر `HashSet` و`syn::Error::new_spanned` — مطابقًا لثوابت [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs):
+الآن نقسّم بناء الماكرو الدالّي `route_table!` إلى خطوتين واضحتين: أولًا دالة التحليل `parse_route` التي تقرأ كل بند بصيغة `METHOD "/path" => handler` مع الحفاظ على `Ident` و`LitStr` لدقة موضع الخطأ (`Span`):
+
+```rust
+// [خارجي: proc-macro = true مع syn ("full") و quote]
+use syn::{Ident, LitStr, Token, parse::ParseStream};
+
+fn parse_route(input: ParseStream<'_>) -> syn::Result<(Ident, LitStr, Ident)> {
+    let method: Ident = input.parse()?;
+    let path: LitStr = input.parse()?;
+    input.parse::<Token![=>]>()?;
+    let handler: Ident = input.parse()?;
+    Ok((method, path, handler))
+}
+```
+
+لماذا نحفظ `Ident` و`LitStr` بدل تحويلهما فورًا إلى `String`؟ لأن الاحتفاظ برموز `syn` يتيح لـ `syn::Error::new_spanned` وضع التسطير الأحمر تحت الرمز المخالف بالضبط عند اكتشاف طريقة غير مدعومة أو مسار مكرّر.
+
+الآن نجمع التحليل مع التحقق الدلالي ومنع تكرار زوج `(method, path)` عبر `HashSet` في `expand_route_table` ثم نقطة دخول الماكرو `#[proc_macro] pub fn route_table` — مطابقًا لثوابت [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
@@ -291,21 +308,6 @@ use syn::{
     parse::{ParseStream, Parser},
     punctuated::Punctuated,
 };
-
-fn build_route_arm(
-    method: &Ident,
-    path: &LitStr,
-    handler: &Ident,
-) -> syn::Result<proc_macro2::TokenStream> {
-    let method_name = method.to_string();
-    if !matches!(method_name.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-        return Err(syn::Error::new_spanned(method, "طريقة غير مدعومة"));
-    }
-    if !path.value().starts_with('/') {
-        return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
-    }
-    Ok(quote::quote! { (#method_name, #path) => ::core::option::Option::Some(#handler()), })
-}
 
 fn parse_route(input: ParseStream<'_>) -> syn::Result<(Ident, LitStr, Ident)> {
     let method: Ident = input.parse()?;
@@ -324,14 +326,22 @@ fn expand_route_table(input: proc_macro::TokenStream) -> syn::Result<proc_macro2
     let mut arms = Vec::with_capacity(entries.len());
 
     for (method, path, handler) in &entries {
-        let arm = build_route_arm(method, path, handler)?;
-        if !seen.insert((method.to_string(), path.value())) {
+        let method_name = method.to_string();
+        if !matches!(method_name.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
+            return Err(syn::Error::new_spanned(method, "طريقة غير مدعومة"));
+        }
+        if !path.value().starts_with('/') {
+            return Err(syn::Error::new_spanned(path, "المسار يجب أن يبدأ بـ /"));
+        }
+        if !seen.insert((method_name.clone(), path.value())) {
             return Err(syn::Error::new_spanned(
                 path,
                 "مسار مكرّر في جدول التوجيه (نفس الطريقة والمسار)",
             ));
         }
-        arms.push(arm);
+        arms.push(quote::quote! {
+            (#method_name, #path) => ::core::option::Option::Some(#handler()),
+        });
     }
 
     Ok(quote::quote! {

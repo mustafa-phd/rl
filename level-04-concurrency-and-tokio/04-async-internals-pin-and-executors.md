@@ -135,10 +135,10 @@ struct SelfRef {
     _pin: PhantomPinned,
 }
 
-let mut a = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
-let mut b = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
+let mut first = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
+let mut second = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
 // ❌ خطأ ترجمة E0277: SelfRef لا يطبّق Unpin
-std::mem::swap(a.as_mut().get_mut(), b.as_mut().get_mut());
+std::mem::swap(first.as_mut().get_mut(), second.as_mut().get_mut());
 ```
 
 | أسلوب التثبيت | مكان التخصيص | متى تستخدمه؟ |

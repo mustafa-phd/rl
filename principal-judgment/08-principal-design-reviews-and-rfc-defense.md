@@ -137,8 +137,8 @@ println!("step_25pct={}", canary_decision(0.0025, 190, 0.001, 120));
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn serial_availability(a: f64, hops: i32) -> f64 {
-    a.powi(hops)
+fn serial_availability(avail: f64, hops: i32) -> f64 {
+    avail.powi(hops)
 }
 let down_4 = (1.0 - serial_availability(0.999, 4)) * 43_200.0;
 let down_2 = (1.0 - serial_availability(0.999, 2)) * 43_200.0;

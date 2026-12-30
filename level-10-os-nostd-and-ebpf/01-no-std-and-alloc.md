@@ -394,12 +394,12 @@ fn halt_forever() -> ! {
 }
 
 let flag = false;
-let x: u32 = if flag {
+let val: u32 = if flag {
     halt_forever()
 } else {
     7
 };
-println!("x={x}");
+println!("x={val}");
 ```
 
 <details>
@@ -433,7 +433,7 @@ impl<const N: usize> BumpSlab<N> {
     }
 }
 let mut slab = BumpSlab { buf: [0; 16], cursor: 0 };
-let got = [1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some());
+let got = [1, 4, 8, 1].map(|align| slab.alloc_aligned(align, align).is_some());
 assert_eq!(got, [true, true, true, false]);
 assert_eq!(slab.cursor, 16);
 ```

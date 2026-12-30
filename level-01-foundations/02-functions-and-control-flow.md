@@ -101,14 +101,14 @@ while retries > 0 {
 }
 
 let mut sum = 0u16;
-for n in 1..=3 {
-    sum += n;
+for step in 1..=3 {
+    sum += step;
 }
 println!("retries={retries}, sum={sum}");
 // retries=0, sum=6
 ```
 
-تنقص الحلقة `while` المتغير `retries` بمقدار `1` في كل دورة حتى يبلغ الصفر وتتوقف، بينما تجمع `for n in 1..=3` الأرقام `1` و`2` و`3` داخل `sum` بلا فهرسة يدوية.
+تنقص الحلقة `while` المتغير `retries` بمقدار `1` في كل دورة حتى يبلغ الصفر وتتوقف، بينما تجمع `for step in 1..=3` الأرقام `1` و`2` و`3` داخل `sum` بلا فهرسة يدوية.
 
 ### د. الحلقة المفتوحة (`loop` و`break value`)
 
@@ -117,18 +117,18 @@ println!("retries={retries}, sum={sum}");
 **التشبيه الملموس:** تخيّل **`loop`** كساعة توقيتٍ تدور بلا شرطٍ مسبقٍ حتى تضغط زرّ الإيقاف **`break`** فتسلّمك القيمة المسجّلة فورًا عبر **`break value;`**:
 
 ```rust
-let mut n = 1u8;
+let mut candidate = 1u8;
 let first_big = loop {
-    if n * n > 20 {
-        break n;
+    if candidate * candidate > 20 {
+        break candidate;
     }
-    n += 1;
+    candidate += 1;
 };
 println!("first_big = {first_big}");
 // first_big = 5
 ```
 
-تكرّر `loop` دون شرطٍ في ترويستها وتزيد `n` في كل دورة؛ وعندما يبلغ `n` القيمة `5` يتحقق `5 * 5 > 20` فينهي `break n;` الحلقة فورًا ويسلّم `5` مباشرةً إلى `first_big`.
+تكرّر `loop` دون شرطٍ في ترويستها وتزيد `candidate` في كل دورة؛ وعندما يبلغ `candidate` القيمة `5` يتحقق `5 * 5 > 20` فينهي `break candidate;` الحلقة فورًا ويسلّم `5` مباشرةً إلى `first_big`.
 
 ---
 
@@ -194,10 +194,10 @@ println!("port={port}, tier={tier}, is_web={is_web}");
 ```rust
 let matrix = [[10u16, 20, 30], [40, 55, 60]];
 let (found, row, col): (bool, usize, usize) = 'outer: {
-    for r in 0..matrix.len() {
-        for c in 0..matrix[r].len() {
-            if matrix[r][c] == 55 {
-                break 'outer (true, r, c);
+    for row_idx in 0..matrix.len() {
+        for col_idx in 0..matrix[row_idx].len() {
+            if matrix[row_idx][col_idx] == 55 {
+                break 'outer (true, row_idx, col_idx);
             }
         }
     }
@@ -207,19 +207,19 @@ println!("found={found}, pos=({row}, {col})");
 // found=true, pos=(1, 1)
 ```
 
-تمرّ الحلقتان على صفوف `matrix` وأعمدتها حتى تبلغ العنصر `55` عند `(1, 1)`، فيخرج `break 'outer (true, r, c);` من الحلقتين والكتلة معًا ويسلّم الصفّ إلى `(found, row, col)`، وإلا يعيد آخر سطر `(false, 0, 0)`.
+تمرّ الحلقتان على صفوف `matrix` وأعمدتها حتى تبلغ العنصر `55` عند `(1, 1)`، فيخرج `break 'outer (true, row_idx, col_idx);` من الحلقتين والكتلة معًا ويسلّم الصفّ إلى `(found, row, col)`، وإلا يعيد آخر سطر `(false, 0, 0)`.
 
 ### ب. التكرار على المصفوفات
 
 **المشكلة:** نريد قراءة كل عناصر مصفوفةٍ أو تعديلها في مكانها بطريقةٍ منظّمةٍ وآمنةٍ من تجاوز الحدود.
 
-**التشبيه الملموس:** تخيّل `for x in arr` كقراءة نسخةٍ من كل خزانةٍ بالترتيب، وتخيّل `for i in 0..ports.len()` كالمرور بالمفتاح على رقم كل خزانةٍ لتعديل محتواها في مكانها:
+**التشبيه الملموس:** تخيّل `for elem in arr` كقراءة نسخةٍ من كل خزانةٍ بالترتيب، وتخيّل `for i in 0..ports.len()` كالمرور بالمفتاح على رقم كل خزانةٍ لتعديل محتواها في مكانها:
 
 ```rust
 let arr: [u8; 3] = [1, 2, 3];
 let mut doubled = 0u8;
-for x in arr {
-    doubled += x * 2;
+for elem in arr {
+    doubled += elem * 2;
 }
 
 let mut ports: [u16; 3] = [80, 443, 8080];
@@ -230,7 +230,7 @@ println!("doubled={doubled}, ports={ports:?}");
 // doubled=12, ports=[81, 444, 8081]
 ```
 
-تنسخ `for x in arr` عناصر المصفوفة البدائية وتجمع ضعفها (`12`) مع بقاء `arr` صالحة بعدها، بينما تعدّل الفهرسة `0..ports.len()` كل منفذٍ في مكانه بزيادة `1` (وسنتعلّم في [1.4](04-borrowing-and-slices.md) التكرار بالمراجع والشرائح النصية `&str`، وفي [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) تمثيل الغياب والأخطاء بـ `Option`/`Result` وعامل `?`).
+تنسخ `for elem in arr` عناصر المصفوفة البدائية وتجمع ضعفها (`12`) مع بقاء `arr` صالحة بعدها، بينما تعدّل الفهرسة `0..ports.len()` كل منفذٍ في مكانه بزيادة `1` (وسنتعلّم في [1.4](04-borrowing-and-slices.md) التكرار بالمراجع والشرائح النصية `&str`، وفي [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) تمثيل الغياب والأخطاء بـ `Option`/`Result` وعامل `?`).
 
 ---
 
@@ -268,10 +268,10 @@ let val = {
 };
 let mut idx = 0;
 let picked = 'search: {
-    for n in [3, 8, 12] {
+    for num in [3, 8, 12] {
         idx += 1;
-        if n > 5 {
-            break 'search n + idx;
+        if num > 5 {
+            break 'search num + idx;
         }
     }
     0
@@ -283,7 +283,7 @@ println!("val = {val}, picked = {picked}");
 <summary>تحقق من توقعك</summary>
 
 ستطبع **`val = 10, picked = 10`**.
-الكتلة `{ ... }` تُرجع `base + 6 = 10` بلا `;`. داخل `'search`، عند `n = 3` يصبح `idx = 1`، وعند `n = 8` يصبح `idx = 2` ويتحقق `8 > 5` فيخرج `break 'search 8 + 2` بقيمة `10`.
+الكتلة `{ ... }` تُرجع `base + 6 = 10` بلا `;`. داخل `'search`، عند `num = 3` يصبح `idx = 1`، وعند `num = 8` يصبح `idx = 2` ويتحقق `8 > 5` فيخرج `break 'search 8 + 2` بقيمة `10`.
 
 </details>
 
@@ -311,14 +311,14 @@ println!("val = {val}, picked = {picked}");
 
 ```rust
 fn first_multiple_of_7(start: u32) -> (bool, u32) {
-    let mut n = start;
+    let mut candidate = start;
     loop {
-        if n.is_multiple_of(7) {
-            break (true, n);
-        } else if n == u32::MAX {
+        if candidate.is_multiple_of(7) {
+            break (true, candidate);
+        } else if candidate == u32::MAX {
             break (false, 0);
         }
-        n += 1;
+        candidate += 1;
     }
 }
 let out = [first_multiple_of_7(22).1, first_multiple_of_7(30).1, first_multiple_of_7(41).1];
@@ -326,7 +326,7 @@ println!("out={out:?}, max={:?}", first_multiple_of_7(u32::MAX));
 // out=[28, 35, 42], max=(false, 0)
 ```
 
-تبدأ `first_multiple_of_7` من `n = start` وتفحص داخل `loop` شرط القسمة `n.is_multiple_of(7)` لتعيد `(true, n)` عبر `break`، وتتحقق قبل الزيادة من `n == u32::MAX` لتفادي الفيضان وإرجاع `(false, 0)`.
+تبدأ `first_multiple_of_7` من `candidate = start` وتفحص داخل `loop` شرط القسمة `candidate.is_multiple_of(7)` لتعيد `(true, candidate)` عبر `break`، وتتحقق قبل الزيادة من `candidate == u32::MAX` لتفادي الفيضان وإرجاع `(false, 0)`.
 
 </details>
 

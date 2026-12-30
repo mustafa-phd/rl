@@ -229,8 +229,8 @@ pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
     catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
 }
 
-extern "C-unwind" fn double_ok(x: c_int) -> c_int {
-    x.saturating_mul(2)
+extern "C-unwind" fn double_ok(val: c_int) -> c_int {
+    val.saturating_mul(2)
 }
 
 /// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind` على الجانب المضيف.
@@ -268,14 +268,14 @@ const FFI_ERR_OVERFLOW: c_int = -3;
 const FFI_ERR_UNALIGNED: c_int = -4;
 
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
-pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
+pub unsafe extern "C" fn guarded_add(lhs: c_int, rhs: c_int, out: *mut c_int) -> c_int {
     if out.is_null() {
         return FFI_ERR_NULL;
     }
     if !out.is_aligned() {
         return FFI_ERR_UNALIGNED;
     }
-    let res = catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
+    let res = catch_unwind(AssertUnwindSafe(|| match lhs.checked_add(rhs) {
         Some(sum) => {
             // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
             unsafe { out.write(sum) };
@@ -370,14 +370,14 @@ use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
+pub unsafe extern "C" fn rust_add_checked(lhs: c_int, rhs: c_int, out: *mut c_int) -> c_int {
     if out.is_null() {
         return -1;
     }
     if !out.is_aligned() {
         return -4;
     }
-    let Some(sum) = a.checked_add(b) else { return -3; };
+    let Some(sum) = lhs.checked_add(rhs) else { return -3; };
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
     catch_unwind(AssertUnwindSafe(|| unsafe { out.write(sum) })).map_or(-2, |()| 0)
 }
@@ -517,13 +517,13 @@ use std::ffi::{c_char, c_int};
 
 type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
 
-extern "C" fn scale_by_two(x: c_int) -> c_int {
-    x.wrapping_mul(2)
+extern "C" fn scale_by_two(val: c_int) -> c_int {
+    val.wrapping_mul(2)
 }
 
 let cb: NullableCb = Some(scale_by_two);
 let _ch: c_char = b'A' as c_char;
-println!("cb={}", cb.map_or(-1, |f| f(21)));
+println!("cb={}", cb.map_or(-1, |func| func(21)));
 // cb=42
 ```
 

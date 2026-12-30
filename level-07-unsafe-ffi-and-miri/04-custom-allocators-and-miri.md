@@ -79,9 +79,9 @@ println!("squares={sq:?}");
 use std::mem::MaybeUninit;
 
 // ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون assume_init داخل unsafe
-let x: MaybeUninit<u32> = MaybeUninit::uninit();
-let y: u32 = x; // خطأ ترجمة E0308: expected `u32`, found `MaybeUninit<u32>`
-println!("{y}");
+let uninit_val: MaybeUninit<u32> = MaybeUninit::uninit();
+let ready: u32 = uninit_val; // خطأ ترجمة E0308: expected `u32`, found `MaybeUninit<u32>`
+println!("{ready}");
 ```
 
 **لماذا يفشل؟** `MaybeUninit<T>` حاجز نوعي يمنع القراءة العرضية لبايتات غير مهيّأة (وهو UB فوري حتى لـ `u8`) ويمنع تشغيل `Drop` التلقائي عليها.

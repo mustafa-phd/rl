@@ -201,3 +201,56 @@ def _detect_chained_assert_conditions(s: str) -> Optional[str]:
             )
     return None
 
+
+COHESION_MAX_MONOLITH_LINES = 60
+
+
+def _verify_rust_block_cohesion_impl(
+    file_path: "pathlib.Path",
+    text: str,
+    repo_root: "pathlib.Path",
+    errors: "list[str]",
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Flag main-body Rust fences > 60 lines that combine multiple top-level types, impls, and fns."""
+    import pathlib
+    from verifier.rust_audit import classify_block, symbol_index_via_audit
+    from verifier.snapshot import get_parsed_markdown_doc, is_course_lesson_path, snapshot_rel_posix
+    from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
+
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
+    if not is_course_lesson_path(rel):
+        return
+    parsed = get_parsed_markdown_doc(file_path, text)
+    appendix_line = next(
+        (ln for ln, raw in parsed.non_fenced_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
+        None,
+    )
+    in_details = _compute_details_line_flags(parsed.lines)
+    for block in parsed.rust_blocks:
+        if appendix_line is not None and block.line_no >= appendix_line:
+            continue
+        if in_details.get(block.line_no, False):
+            continue
+        expectation, _ = classify_block(block)
+        if expectation in ("compile_fail", "runtime_fail"):
+            continue
+        total_lines = len(block.body.splitlines())
+        if total_lines <= COHESION_MAX_MONOLITH_LINES:
+            continue
+        sym = symbol_index_via_audit(block.body)
+        if not sym.parse_ok:
+            continue
+        t_cnt = len(sym.structs) + len(sym.enums) + len(sym.traits)
+        i_cnt = len(sym.impls)
+        f_cnt = len(sym.functions)
+        if (t_cnt + i_cnt + f_cnt) >= 3 and (t_cnt >= 1 or f_cnt >= 3):
+            errors.append(
+                f"{rel.as_posix()}:{block.line_no}: rust-block-cohesion lint: main-body Rust block "
+                f"({total_lines} lines, {t_cnt} types, {i_cnt} impls, {f_cnt} fns) bundles multiple "
+                "top-level concerns past 60 lines; split along natural concept boundaries with "
+                "interleaved Arabic prose (no 15-line cap)"
+            )
+
+

@@ -22,7 +22,7 @@ use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
 const EXPECTED_KEY: &str = "sk_live_k01_9f8e7d6c5b4a3210";
 
 async fn orders(headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    let key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    let key = headers.get("x-api-key").and_then(|val| val.to_str().ok());
     if key == Some(EXPECTED_KEY) {
         Ok("orders: [101, 102]")
     } else {
@@ -77,8 +77,8 @@ enum EnvPrefix {
 }
 fn parse_key(raw: &str) -> Option<(EnvPrefix, &str, &str)> {
     let (env, rest) = raw
-        .strip_prefix("sk_live_").map(|r| (EnvPrefix::Live, r))
-        .or_else(|| raw.strip_prefix("sk_test_").map(|r| (EnvPrefix::Test, r)))?;
+        .strip_prefix("sk_live_").map(|rest| (EnvPrefix::Live, rest))
+        .or_else(|| raw.strip_prefix("sk_test_").map(|rest| (EnvPrefix::Test, rest)))?;
     let (key_id, secret) = rest.split_once('_')?;
     Some((env, key_id, secret))
 }

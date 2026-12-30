@@ -23,8 +23,10 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::HeaderMap, routing::get};
 async fn vulnerable_account_page(headers: HeaderMap) -> String {
-    let asset_host =
-        headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()).unwrap_or("cdn.example.com");
+    let asset_host = headers
+        .get("x-forwarded-host")
+        .and_then(|val| val.to_str().ok())
+        .unwrap_or("cdn.example.com");
     format!("<script src='https://{asset_host}/steal.js'></script><p>Account: sara@example.com</p>")
 }
 #[tokio::main]
@@ -127,6 +129,109 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 في الحارس الموحّد التالي نرفض البايتات المحظورة خامًا وبعد الفك، ثم نطبّع مقاطع `.` و`..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
 
+أولًا، نطبّق فكّ الترميز المفرد الصارم `percent_decode_once` الذي يرفض `is_ascii_hexdigit()` غير الصالح (مثل `%+a`) ويعيد `(decoded, changed)` لكشف الترميز المزدوج:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum DecodeError {
+    TruncatedEncoding,
+    InvalidHex,
+    InvalidUtf8,
+}
+
+fn percent_decode_once(input: &str) -> Result<(String, bool), DecodeError> {
+    let mut output = Vec::with_capacity(input.len());
+    let mut changed = false;
+    let mut bytes = input.as_bytes().iter();
+    while let Some(&byte) = bytes.next() {
+        if byte == b'%' {
+            let hi = *bytes.next().ok_or(DecodeError::TruncatedEncoding)?;
+            let lo = *bytes.next().ok_or(DecodeError::TruncatedEncoding)?;
+            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
+                return Err(DecodeError::InvalidHex);
+            }
+            let pair = [hi, lo];
+            let hex = std::str::from_utf8(&pair).map_err(|_| DecodeError::InvalidHex)?;
+            output.push(u8::from_str_radix(hex, 16).map_err(|_| DecodeError::InvalidHex)?);
+            changed = true;
+        } else {
+            output.push(byte);
+        }
+    }
+    let decoded = String::from_utf8(output).map_err(|_| DecodeError::InvalidUtf8)?;
+    Ok((decoded, changed))
+}
+
+assert_eq!(percent_decode_once("/account/x%2ecss"), Ok(("/account/x.css".into(), true)));
+assert_eq!(percent_decode_once("/account/%+a"), Err(DecodeError::InvalidHex));
+```
+
+ثانيًا، نطبّع مقاطع المسار ونحظر البايتات الخطرة والتنقل `..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
+- تُرفض البايتات `<= 0x20` و`0x7f` و`\` و`#` و`?` و`;` لأنها تُستغل في تفريق تفسير الخادم والوكيل.
+- يُقارن المسار بعد التطبيع مع كل بادئة محمية بدقة حدود المقطع (`lower == norm || starts_with("{norm}/")`).
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum PathGuardError {
+    ForbiddenByte,
+    InvalidPathPrefix,
+    DotTraversal,
+    CacheDeception,
+}
+
+fn is_forbidden_byte(byte: u8) -> bool {
+    byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
+}
+
+fn guard_decoded_path(
+    decoded_path: &str,
+    protected_prefixes: &[&str],
+) -> Result<String, PathGuardError> {
+    if !decoded_path.starts_with('/') {
+        return Err(PathGuardError::InvalidPathPrefix);
+    }
+    if decoded_path.bytes().any(is_forbidden_byte) {
+        return Err(PathGuardError::ForbiddenByte);
+    }
+    let mut segments = Vec::new();
+    for segment in decoded_path.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => return Err(PathGuardError::DotTraversal),
+            clean => segments.push(clean),
+        }
+    }
+    let canonical = format!("/{}", segments.join("/"));
+    let lower = canonical.to_ascii_lowercase();
+    let static_exts = [".css", ".js", ".png", ".ico", ".svg", ".woff2"];
+    let looks_static = static_exts.iter().any(|ext| lower.ends_with(ext));
+    let under_protected = protected_prefixes.iter().any(|prefix| {
+        let norm = prefix.trim_end_matches('/').to_ascii_lowercase();
+        lower == norm || lower.starts_with(&format!("{norm}/"))
+    });
+    if under_protected && looks_static {
+        return Err(PathGuardError::CacheDeception);
+    }
+    Ok(canonical)
+}
+
+assert_eq!(
+    guard_decoded_path("/account/x.css", &["/account"]),
+    Err(PathGuardError::CacheDeception),
+);
+assert_eq!(
+    guard_decoded_path("/accountant/logo.css", &["/account"]).as_deref(),
+    Ok("/accountant/logo.css"),
+);
+```
+
+يجمع التنفيذ الكامل أدناه بين فكّ الترميز الصارم وحظر الترميز المزدوج وتطبيع المسار داخل `check_cache_deception`:
+- يضمن الفحص الموحّد رفض الحمولات المزدوجة مثل `%252e%252e` قبل الوصول إلى طبقة التوجيه.
+- تُختبر هذه الشيفرة المجمّعة مباشرةً ضمن حزمة أمثلة المستوى السادس.
+
+<details>
+<summary>الكود المجمّع الكامل لحارس خداع الذاكرة المخبأة `check_cache_deception`</summary>
+
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CachePathError {
@@ -210,6 +315,8 @@ let ok_path = check_cache_deception("/accountant/logo.css", &protected);
 assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
 ```
 
+</details>
+
 بحظر البايتات الخطرة (`<= 0x20` و`0x7f` و`\` و`?` و`#` و`;`) قبل فكّ الترميز وبعده ثم تطبيع المقاطع **قبل** فحص البادئة والامتداد، تُرفَض حمولات الفواصل والمسافات (`/account;x.css` و`/account/x.css%20` و`/account/x.css;v=1`) وكذلك `/account/x%2ecss` و`/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
 
 ## 3. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
@@ -220,6 +327,112 @@ assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
 1. نفكّ ترميز كل مفتاح وقيمة **مرة واحدة** عبر `decode_strict` (التي تتحقق من صحة `UTF-8` وترفض الترميز المزدوج `%25`).
 2. نحتفظ بالمحارف العربية ومحارف `UTF-8` الصالحة كما هي دون إتلافها أو مضاعفة `%25`، ولا نرمّز نسبيًا إلا فواصل الاستعلام والمحارف الحساسة (`&`, `=`, `#`, `;`, `%`, المسافة، ومحارف التحكم).
 3. نفرز المفاتيح المسموحة داخل `BTreeMap` ونرفض أي مفتاح مكرر (`HPP`) أو فاصلة `;` (`Parameter Cloaking`).
+
+أولًا، نُعرّف فكّ الترميز الصارم `decode_strict` (الذي يرفض `%25` المزدوج) وإعادة الترميز الحافظة لـ `UTF-8` `encode_query_component_utf8` التي تُبقي الحروف العربية سليمة وتُرمّز الفواصل الحساسة فقط:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum QueryCodecError {
+    TruncatedEncoding,
+    InvalidHex,
+    DoubleEncoding,
+    InvalidUtf8,
+    ControlChar,
+}
+
+fn decode_strict(raw: &str) -> Result<String, QueryCodecError> {
+    let mut output = Vec::with_capacity(raw.len());
+    let mut bytes = raw.as_bytes().iter();
+    while let Some(&byte) = bytes.next() {
+        if byte == b'%' {
+            let hi = *bytes.next().ok_or(QueryCodecError::TruncatedEncoding)?;
+            let lo = *bytes.next().ok_or(QueryCodecError::TruncatedEncoding)?;
+            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
+                return Err(QueryCodecError::InvalidHex);
+            }
+            let pair = [hi, lo];
+            let hex = std::str::from_utf8(&pair).map_err(|_| QueryCodecError::InvalidHex)?;
+            let decoded = u8::from_str_radix(hex, 16).map_err(|_| QueryCodecError::InvalidHex)?;
+            if decoded == b'%' {
+                return Err(QueryCodecError::DoubleEncoding);
+            }
+            output.push(decoded);
+        } else {
+            output.push(byte);
+        }
+    }
+    String::from_utf8(output).map_err(|_| QueryCodecError::InvalidUtf8)
+}
+
+fn encode_query_component_utf8(text: &str) -> Result<String, QueryCodecError> {
+    let mut canonical = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            return Err(QueryCodecError::ControlChar);
+        }
+        if ch.is_ascii() {
+            let byte = ch as u8;
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                canonical.push(ch);
+            } else {
+                canonical.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            canonical.push(ch);
+        }
+    }
+    Ok(canonical)
+}
+
+assert_eq!(decode_strict("%D8%A3%D9%85%D9%86%20Rust").unwrap(), "أمن Rust");
+assert_eq!(encode_query_component_utf8("أمن Rust").unwrap(), "أمن%20Rust");
+```
+
+ثانيًا، نجمع المفاتيح المسموحة داخل `BTreeMap` مرتّبةً لبناء مفتاح تخزين موحّد ومحصّن:
+- نرفض فواصل الإخفاء (`;` و`#`) ومحارف التحكم لمنع تسلّل معاملات مخفية (`Parameter Cloaking`).
+- نرفض تكرار أي مفتاح مسموح به (`HPP`) حتى لا يختلف اختيار القيمة بين الوكيل والتطبيق.
+
+```rust
+use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParamFilterError {
+    CloakingDelimiter,
+    DuplicateParameter,
+}
+
+fn filter_allowed_params(
+    raw_query: &str,
+    allowed_keys: &[&str],
+) -> Result<BTreeMap<String, String>, ParamFilterError> {
+    let mut normalized = BTreeMap::new();
+    for pair in raw_query.split('&').filter(|part| !part.is_empty()) {
+        if pair.bytes().any(|byte| byte < 0x20 || byte == 0x7f || b";#".contains(&byte)) {
+            return Err(ParamFilterError::CloakingDelimiter);
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if allowed_keys.contains(&key)
+            && normalized.insert(key.to_owned(), value.to_owned()).is_some()
+        {
+            return Err(ParamFilterError::DuplicateParameter);
+        }
+    }
+    Ok(normalized)
+}
+
+assert_eq!(
+    filter_allowed_params("q=rust;cb=evil", &["q"]),
+    Err(ParamFilterError::CloakingDelimiter),
+);
+assert_eq!(filter_allowed_params("q=a&q=b", &["q"]), Err(ParamFilterError::DuplicateParameter));
+```
+
+يجمع التنفيذ الكامل أدناه بين فكّ الترميز الصارم وإعادة الترميز العربية وفرز المعاملات داخل `canonicalize_query_full`:
+- يعيد التابع سلسلة استعلام قياسية موحّدة لمفتاح التخزين المؤقت دون تشويه النص العربي.
+- تُختبر هذه الدالة المجمّعة مباشرةً ضمن حزمة `level-06-web-security`.
+
+<details>
+<summary>الكود المجمّع الكامل لتطبيع الاستعلامات العربية `canonicalize_query_full`</summary>
 
 ```rust
 use std::collections::BTreeMap;
@@ -307,6 +520,8 @@ assert!(canonicalize_query_full("/search", Some("q=%25D8%25A3"), &["q"]).is_err(
 assert!(canonicalize_query_full("/search", Some("q=rust;cb=evil"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=a&q=b"), &["q"]).is_err());
 ```
+
+</details>
 
 لاحظ أن الاستعلام العربي سواء وصل كـ `UTF-8` مباشر أم كـ `%D8%A3%D9%85%D9%86%20Rust` يتوحّد في مفتاح واحد نظيف (`/search?q=أمن%20Rust`) دون أي `%25` مزدوج.
 
@@ -575,7 +790,7 @@ let handles: Vec<_> = (0..8)
         })
     })
     .collect();
-let winners = handles.into_iter().filter_map(|h| h.join().ok()).filter(|&ok| ok).count();
+let winners = handles.into_iter().filter_map(|handle| handle.join().ok()).filter(|&ok| ok).count();
 println!("winners={winners}, balance={}", balance.load(Acquire));
 ```
 
@@ -597,7 +812,10 @@ enum IdempotencyKeyError { Invalid }
 
 fn normalize_idempotency_key(raw: &str) -> Result<&str, IdempotencyKeyError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+    {
         return Err(IdempotencyKeyError::Invalid);
     }
     Ok(trimmed)
@@ -654,7 +872,8 @@ enum CacheControlParseError {
 }
 
 fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, CacheControlParseError> {
-    if raw_header.bytes().any(|b| !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f) {
+    let bad = |byte: u8| !byte.is_ascii() || (byte < 0x20 && byte != b'\t') || byte == 0x7f;
+    if raw_header.bytes().any(bad) {
         return Err(CacheControlParseError::InvalidByte);
     }
     let mut directives = Vec::new();

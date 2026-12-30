@@ -122,8 +122,8 @@ impl<const N: usize> VecN<N> {
         Self { vals }
     }
 }
-let d = VecN::<2> { vals: [1.0, 2.0] }.add(VecN { vals: [3.0, 4.0] });
-println!("sum={:?}", d.vals);
+let sum_vec = VecN::<2> { vals: [1.0, 2.0] }.add(VecN { vals: [3.0, 4.0] });
+println!("sum={:?}", sum_vec.vals);
 // sum=[4.0, 6.0]
 ```
 
@@ -143,9 +143,9 @@ impl<const N: usize> VecN<N> {
     }
 }
 // ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
-let a = VecN::<2> { vals: [1.0, 2.0] };
-let b = VecN::<3> { vals: [3.0, 4.0, 5.0] };
-let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<2>`, found `VecN<3>`
+let vec2 = VecN::<2> { vals: [1.0, 2.0] };
+let vec3 = VecN::<3> { vals: [3.0, 4.0, 5.0] };
+let _ = vec2.add(vec3); // خطأ ترجمة E0308: expected `VecN<2>`, found `VecN<3>`
 ```
 
 **لماذا يفشل؟** لأن `const N` جزء من هوية النوع، فيرى المترجم `VecN<2>` و `VecN<3>` نوعين متنافرين (**`E0308`**) دون أي فحص وقت التشغيل.
@@ -349,13 +349,13 @@ println!("min={min_q:?}");
 
 ```rust
 fn count_nonzero_inner(data: &[u8]) -> usize {
-    let mut n = 0;
-    for &b in data {
-        if b != 0 {
-            n += 1;
+    let mut count = 0;
+    for &byte in data {
+        if byte != 0 {
+            count += 1;
         }
     }
-    n
+    count
 }
 fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize {
     count_nonzero_inner(input.as_ref())

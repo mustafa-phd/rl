@@ -163,7 +163,7 @@ write_reg(&x, 1);
 // [خارجي: نموذج استخدام PAC مولَّد عبر svd2rust مثل stm32f4]
 pub fn enable_usart1() {
     let dp = stm32f4::stm32f407::Peripherals::take().unwrap(); // Singleton: لن ينجح ثانيةً
-    dp.USART1.cr1().modify(|_, w| w.ue().set_bit().te().set_bit());
+    dp.USART1.cr1().modify(|_, writer| writer.ue().set_bit().te().set_bit());
 }
 ```
 
@@ -235,14 +235,14 @@ impl<const N: usize> SpscRing<N> {
     }
 }
 
-pub fn push_from_isr<const N: usize>(r: &SpscRing<N>, byte: u8) -> Result<(), u8> {
-    let tail = r.tail.load(Relaxed);
-    let head = r.head.load(Acquire);
+pub fn push_from_isr<const N: usize>(ring: &SpscRing<N>, byte: u8) -> Result<(), u8> {
+    let tail = ring.tail.load(Relaxed);
+    let head = ring.head.load(Acquire);
     if tail.wrapping_sub(head) == N {
         return Err(byte);
     }
-    r.buf[tail & (N - 1)].store(byte, Relaxed);
-    Ok(r.tail.store(tail.wrapping_add(1), Release))
+    ring.buf[tail & (N - 1)].store(byte, Relaxed);
+    Ok(ring.tail.store(tail.wrapping_add(1), Release))
 }
 ```
 
@@ -263,14 +263,14 @@ pub struct SpscRing<const N: usize> {
     head: AtomicUsize,
     tail: AtomicUsize,
 }
-pub fn pop_in_main<const N: usize>(r: &SpscRing<N>) -> Option<u8> {
-    let head = r.head.load(Relaxed);
-    let tail = r.tail.load(Acquire);
+pub fn pop_in_main<const N: usize>(ring: &SpscRing<N>) -> Option<u8> {
+    let head = ring.head.load(Relaxed);
+    let tail = ring.tail.load(Acquire);
     if head == tail {
         return None;
     }
-    let byte = r.buf[head & (N - 1)].load(Relaxed);
-    r.head.store(head.wrapping_add(1), Release);
+    let byte = ring.buf[head & (N - 1)].load(Relaxed);
+    ring.head.store(head.wrapping_add(1), Release);
     Some(byte)
 }
 ```
@@ -311,12 +311,12 @@ pub fn pop_in_main<const N: usize>(r: &SpscRing<N>) -> Option<u8> {
 
 ```rust
 let mut reg = 0u8;
-let p: *mut u8 = &mut reg;
-// SAFETY: `p` مشتق من `&mut reg` الحيّ والمحاذى والحصري داخل النطاق دون تشارك مؤشرات متزامن.
+let reg_ptr: *mut u8 = &mut reg;
+// SAFETY: `reg_ptr` مشتق من `&mut reg` الحيّ والمحاذى والحصري داخل النطاق دون تشارك مؤشرات متزامن.
 unsafe {
-    core::ptr::write_volatile(p, b'A');
-    core::ptr::write_volatile(p, b'A');
-    println!("final byte = {}", core::ptr::read_volatile(p) as char);
+    core::ptr::write_volatile(reg_ptr, b'A');
+    core::ptr::write_volatile(reg_ptr, b'A');
+    println!("final byte = {}", core::ptr::read_volatile(reg_ptr) as char);
 }
 ```
 
@@ -487,8 +487,8 @@ impl<T: MmioWord> MmioReg<T> {
         unsafe { core::ptr::write_volatile(self.0, val) }
     }
 
-    pub fn modify(&mut self, f: impl FnOnce(T) -> T) {
-        self.write(f(self.read()));
+    pub fn modify(&mut self, update: impl FnOnce(T) -> T) {
+        self.write(update(self.read()));
     }
 }
 ```

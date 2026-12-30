@@ -24,7 +24,7 @@ const INVOICES: &[(u64, u64, &str)] = &[
     (202, 2, "invoice #202 | tenant=2 | amount=$1,200 | IBAN=DE11-9900-1122"),
 ];
 async fn get_invoice(Path(id): Path<u64>, headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    let session = headers.get("x-session").and_then(|v| v.to_str().ok());
+    let session = headers.get("x-session").and_then(|val| val.to_str().ok());
     if !matches!(session, Some("sess-tenant-1" | "sess-tenant-2")) {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -67,7 +67,7 @@ const INVOICES: &[(u64, u64, &str)] = &[
 ];
 
 async fn get_invoice(Path(id): Path<u64>, headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    let tenant_id = match headers.get("x-session").and_then(|v| v.to_str().ok()) {
+    let tenant_id = match headers.get("x-session").and_then(|val| val.to_str().ok()) {
         Some("sess-tenant-1") => 1u64,
         Some("sess-tenant-2") => 2u64,
         _ => return Err(StatusCode::UNAUTHORIZED),
@@ -354,8 +354,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn extract_actor(headers: &HeaderMap, issuer: &AuthIssuer) -> Result<Actor, StatusCode> {
     let token = headers.get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|val| val.to_str().ok())
+        .and_then(|val| val.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(|_| StatusCode::UNAUTHORIZED)?.as_secs();
@@ -626,8 +626,8 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
         issuer_state: &Arc<AuthIssuer>,
     ) -> Result<Self, StatusCode> {
         let token = parts.headers.get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(|val| val.to_str().ok())
+            .and_then(|val| val.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| StatusCode::UNAUTHORIZED)?.as_secs();

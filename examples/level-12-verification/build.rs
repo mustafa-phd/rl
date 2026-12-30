@@ -268,6 +268,6 @@ fn capstone_specs() -> Vec<SnippetSpec<'static>> {
             ("enum Phase {", "pub(crate) enum Phase {"),
             ("fn next_step(", "pub(crate) fn next_step("),
         ])
-        .with_module_and_run_from("let p = next_step("),
+        .with_module_and_run_from("let next = next_step("),
     ]
 }

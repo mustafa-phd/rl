@@ -17,10 +17,10 @@
 **كود قصير:**
 
 ```rust
-let s = "ع🦀";
-println!("bytes={} | chars={}", s.len(), s.chars().count());
+let sample = "ع🦀";
+println!("bytes={} | chars={}", sample.len(), sample.chars().count());
 // bytes=6 | chars=2
-for (byte_idx, ch) in s.char_indices() {
+for (byte_idx, ch) in sample.char_indices() {
     println!("  byte[{byte_idx}] => '{ch}'");
     //   byte[0] => 'ع'
     //   byte[2] => '🦀'
@@ -201,9 +201,9 @@ println!("good=({ok_good}, {}), bad={ok_bad}", good_path.display());
 ما ناتج الطباعة في الكود التالي؟
 
 ```rust
-let s = "مَ";
-println!("bytes={} | chars={}", s.len(), s.chars().count());
-println!("boundary1={} | boundary2={}", s.is_char_boundary(1), s.is_char_boundary(2));
+let word = "مَ";
+println!("bytes={} | chars={}", word.len(), word.chars().count());
+println!("boundary1={} | boundary2={}", word.is_char_boundary(1), word.is_char_boundary(2));
 ```
 
 <details>
@@ -234,15 +234,15 @@ println!("boundary1={} | boundary2={}", s.is_char_boundary(1), s.is_char_boundar
 <summary>الحل المقترح</summary>
 
 ```rust
-fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {
-    if min_bytes >= s.len() {
-        return (s, "");
+fn split_at_ceil_boundary(text: &str, min_bytes: usize) -> (&str, &str) {
+    if min_bytes >= text.len() {
+        return (text, "");
     }
     let mut cut = min_bytes;
-    while !s.is_char_boundary(cut) {
+    while !text.is_char_boundary(cut) {
         cut += 1;
     }
-    s.split_at(cut)
+    text.split_at(cut)
 }
 let ar = split_at_ceil_boundary("سلام", 1);
 let pair = split_at_ceil_boundary("ع🦀!", 3);
@@ -251,7 +251,7 @@ println!("ar={ar:?} | pair={pair:?} | matches_std={}", pair == std_pair);
 // ar=("س", "لام") | pair=("ع🦀", "!") | matches_std=true
 ```
 
-تعيد `split_at_ceil_boundary` الزوج `(s, "")` فورًا إذا بلغ `min_bytes` طول السلسلة أو تجاوزه، وإلا تتقدم بـ `cut` حتى تصادف حدّ حرف `UTF-8` صالحًا عبر `is_char_boundary` وتطابق نتيجة `ceil_char_boundary` القياسية.
+تعيد `split_at_ceil_boundary` الزوج `(text, "")` فورًا إذا بلغ `min_bytes` طول السلسلة أو تجاوزه، وإلا تتقدم بـ `cut` حتى تصادف حدّ حرف `UTF-8` صالحًا عبر `is_char_boundary` وتطابق نتيجة `ceil_char_boundary` القياسية.
 
 </details>
 

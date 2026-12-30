@@ -147,7 +147,7 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 struct IdHasher(u64); // لمفاتيح u64 داخلية موثوقة فقط!
 impl std::hash::Hasher for IdHasher {
     fn write(&mut self, bytes: &[u8]) {
-        self.0 = bytes.iter().fold(self.0, |acc, &b| acc.rotate_left(8) ^ u64::from(b));
+        self.0 = bytes.iter().fold(self.0, |acc, &byte| acc.rotate_left(8) ^ u64::from(byte));
     }
     fn finish(&self) -> u64 {
         self.0
@@ -182,8 +182,8 @@ println!("101 -> {:?}", workers.get(&101));
 let mut min_heap = std::collections::BinaryHeap::from([
     std::cmp::Reverse(30), std::cmp::Reverse(10), std::cmp::Reverse(20),
 ]);
-while let Some(std::cmp::Reverse(v)) = min_heap.pop() {
-    print!("{v} ");
+while let Some(std::cmp::Reverse(val)) = min_heap.pop() {
+    print!("{val} ");
 }
 println!();
 ```
@@ -207,7 +207,7 @@ fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u64> {
         return None;
     }
     let mut win: std::collections::VecDeque<u32> = nums[..k].iter().copied().collect();
-    let mut sum: u64 = win.iter().map(|&v| u64::from(v)).sum();
+    let mut sum: u64 = win.iter().map(|&val| u64::from(val)).sum();
     let mut best = sum;
     for &next_val in &nums[k..] {
         if let Some(oldest) = win.pop_front() {

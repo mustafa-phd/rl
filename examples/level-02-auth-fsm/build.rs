@@ -33,7 +33,7 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l22_vecn_const_generics",
             "02-generics-and-trait-bounds.md",
-            &["struct VecN<const N: usize>", "let d = VecN::<2>"],
+            &["struct VecN<const N: usize>", "let sum_vec = VecN::<2>"],
         )
         .with_replacements(&[
             (
@@ -46,7 +46,7 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
                 "pub(crate) fn add(self, rhs: Self)",
             ),
         ])
-        .with_module_and_run_from("let d = VecN::<2>"),
+        .with_module_and_run_from("let sum_vec = VecN::<2>"),
         SnippetSpec::new(
             "l23_access_rule_dyn",
             "03-associated-types-and-trait-objects.md",
@@ -166,7 +166,7 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l24_strip_cr",
             "04-smart-pointers-and-interior-mutability.md",
-            &["fn strip_cr<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {"],
+            &["fn strip_cr<'a>(text: &'a str) -> std::borrow::Cow<'a, str> {"],
         )
         .with_run_fn(),
         SnippetSpec::new(
@@ -178,7 +178,7 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l25_make_scaler",
             "05-iterators-and-closures.md",
-            &["fn make_scaler(k: u32) -> impl Fn(u32) -> u32 {"],
+            &["fn make_scaler(factor: u32) -> impl Fn(u32) -> u32 {"],
         )
         .with_run_fn(),
         SnippetSpec::new(

@@ -270,11 +270,11 @@ println!("same={} | once={v1} | lazy={}", v1 == v2, *banner);
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
 
 ```rust
-fn strip_cr<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
-    if s.contains('\r') {
-        std::borrow::Cow::Owned(s.replace('\r', ""))
+fn strip_cr<'a>(text: &'a str) -> std::borrow::Cow<'a, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace('\r', ""))
     } else {
-        std::borrow::Cow::Borrowed(s)
+        std::borrow::Cow::Borrowed(text)
     }
 }
 let clean = strip_cr("safe-line");
@@ -282,7 +282,7 @@ println!("borrowed={}", matches!(clean, std::borrow::Cow::Borrowed(_)));
 // borrowed=true
 ```
 
-تفحص `strip_cr` وجود المحرف `\r` فتعيد `Cow::Borrowed(s)` بصفر نسخ إذا كان النص نظيفًا، ولا تُخصِّص `String` جديدًا عبر `Cow::Owned` إلا عند الحاجة الفعلية إلى إزالة المحرف.
+تفحص `strip_cr` وجود المحرف `\r` فتعيد `Cow::Borrowed(text)` بصفر نسخ إذا كان النص نظيفًا، ولا تُخصِّص `String` جديدًا عبر `Cow::Owned` إلا عند الحاجة الفعلية إلى إزالة المحرف.
 
 وبالأسلوب نفسه نطبّق النسخ عند الكتابة على شرائح البايتات عبر `Cow<'a, [u8]>` ودالة `out.to_mut()`:
 
@@ -363,16 +363,16 @@ println!("{} | {}", budget.record("timeout"), budget.last_reason.take());
 
 ## توقّع النتيجة
 
-ما قيمة `Rc::strong_count(&a)` في كل سطر طباعة؟
+ما قيمة `Rc::strong_count(&shared)` في كل سطر طباعة؟
 
 ```rust
-let a = std::rc::Rc::new(10);
-println!("1) {}", std::rc::Rc::strong_count(&a));
+let shared = std::rc::Rc::new(10);
+println!("1) {}", std::rc::Rc::strong_count(&shared));
 {
-    let _b = std::rc::Rc::clone(&a);
-    println!("2) {}", std::rc::Rc::strong_count(&a));
+    let _clone = std::rc::Rc::clone(&shared);
+    println!("2) {}", std::rc::Rc::strong_count(&shared));
 }
-println!("3) {}", std::rc::Rc::strong_count(&a));
+println!("3) {}", std::rc::Rc::strong_count(&shared));
 ```
 
 <details>
@@ -395,8 +395,8 @@ println!("3) {}", std::rc::Rc::strong_count(&a));
 ```rust
 fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
     let mut has_ctrl = false;
-    for b in line.bytes() {
-        has_ctrl |= b.is_ascii_control();
+    for byte in line.bytes() {
+        has_ctrl |= byte.is_ascii_control();
     }
     if !has_ctrl {
         return std::borrow::Cow::Borrowed(line);

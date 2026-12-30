@@ -15,8 +15,8 @@
 **كود قصير:**
 
 ```rust
-fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
-    if a.len() >= b.len() { a } else { b }
+fn longest<'a>(left: &'a str, right: &'a str) -> &'a str {
+    if left.len() >= right.len() { left } else { right }
 }
 
 let s1 = String::from("systems");
@@ -55,8 +55,8 @@ println!("{}", make_dangling());
 **كود قصير:**
 
 ```rust
-fn first_only<'a, 'b>(x: &'a str, _y: &'b str) -> &'a str {
-    x
+fn first_only<'a, 'b>(first: &'a str, _second: &'b str) -> &'a str {
+    first
 }
 
 let outer = String::from("systems");
@@ -117,13 +117,13 @@ println!("المقيدة: {:X?}", packet_header(&raw, 64));
 
 ```rust
 fn take_word<'a>(input: &mut &'a str) -> &'a str {
-    let s = input.trim_start();
+    let trimmed = input.trim_start();
     let mut i = 0;
-    while i < s.len() && s.as_bytes()[i] != b' ' {
+    while i < trimmed.len() && trimmed.as_bytes()[i] != b' ' {
         i += 1;
     }
-    *input = if i < s.len() { &s[i + 1..] } else { "" };
-    &s[..i]
+    *input = if i < trimmed.len() { &trimmed[i + 1..] } else { "" };
+    &trimmed[..i]
 }
 
 let mut rest = "GET /health HTTP/1.1";
@@ -222,8 +222,8 @@ println!("scores={scores:?}");
 هل يترجم الكود التالي بنجاح أم يرفضه مدقق الاستعارة؟ وما ناتجه إن نجح؟
 
 ```rust
-fn first_only<'a>(a: &'a str, _b: &str) -> &'a str {
-    a
+fn first_only<'a>(first: &'a str, _second: &str) -> &'a str {
+    first
 }
 
 let outer = String::from("ثابت");
@@ -238,7 +238,7 @@ println!("{result}");
 <details>
 <summary>تحقق من توقعك</summary>
 
-**ينجح ويطبع `ثابت`** لأن قاعدة الاستنتاج الأولى تمنح `_b` مدةً مستقلةً `'b` غير مرتبطة بـ `'a`؛ فإسقاط `inner` لا يُبطل `result`.
+**ينجح ويطبع `ثابت`** لأن قاعدة الاستنتاج الأولى تمنح `_second` مدةً مستقلةً `'b` غير مرتبطة بـ `'a`؛ فإسقاط `inner` لا يُبطل `result`.
 
 </details>
 
@@ -263,11 +263,11 @@ println!("{result}");
 <summary>الحل المقترح</summary>
 
 ```rust
-fn pick_first<'a>(a: &'a str, b: &'a str) -> &'a str {
-    if a.is_empty() {
-        b
+fn pick_first<'a>(first: &'a str, second: &'a str) -> &'a str {
+    if first.is_empty() {
+        second
     } else {
-        a
+        first
     }
 }
 
@@ -278,7 +278,7 @@ println!("env={active}");
 // env=prod
 ```
 
-تربط `pick_first<'a>` مدة الشريحة المعادة بمدة المدخلَين `a` و`b` لتضمن صلاحية المرجع الناتج؛ ولأن `primary` فارغة (`is_empty()` صحيح) تعيد الدالة الشريحة المستعارة من `fallback`.
+تربط `pick_first<'a>` مدة الشريحة المعادة بمدة المدخلَين `first` و`second` لتضمن صلاحية المرجع الناتج؛ ولأن `primary` فارغة (`is_empty()` صحيح) تعيد الدالة الشريحة المستعارة من `fallback`.
 
 </details>
 

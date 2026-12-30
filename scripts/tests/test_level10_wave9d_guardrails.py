@@ -314,7 +314,10 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
             self.assertTrue(any("mut seen_fragment" in e for e in e_bad), e_bad)
             self.assertTrue(any("parse_ipv6_frag(" in e for e in e_bad), e_bad)
             self.assertTrue(any("unconditionally drop `next_hdr == 44`" in e for e in e_bad), e_bad)
-            self.assertTrue(any("let (s, e, l)" in e for e in e_bad), e_bad)
+            from verifier.markdown_checks.parity_rules import verify_global_binding_clarity
+            e_bind: list[str] = []
+            verify_global_binding_clarity(p4, bad_ipv6, root, e_bind)
+            self.assertTrue(any("binding-clarity" in e and "`s`" in e and "`e`" in e and "`l`" in e for e in e_bind), e_bind)
 
             good_ipv6 = (
                 "```rust\n"
@@ -368,9 +371,8 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                 "```\n"
             )
             e_golf: list[str] = []
-            verify_level10_parity_guardrails(p2, bad_golf, root, e_golf)
-            self.assertTrue(any("let t = self.tail" in e for e in e_golf), e_golf)
-            self.assertTrue(any("let (h, t)" in e for e in e_golf), e_golf)
+            verify_global_binding_clarity(p2, bad_golf, root, e_golf)
+            self.assertTrue(any("binding-clarity" in e and "`t`" in e and "`h`" in e for e in e_golf), e_golf)
 
     def test_details_open_visibility_and_nested_details_stack(self) -> None:
         lines = [

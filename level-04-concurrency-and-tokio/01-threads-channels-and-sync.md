@@ -154,7 +154,7 @@ let caught = panic::catch_unwind(move || {
     panic!("فشل أثناء تحديث السجل");
 });
 assert!(caught.is_err() && shared.is_poisoned());
-let recovered = shared.lock().unwrap_or_else(|p| p.into_inner());
+let recovered = shared.lock().unwrap_or_else(|poison| poison.into_inner());
 assert_eq!(*recovered, vec![10, 20, 30]);
 println!("poisoned={} | len={}", shared.is_poisoned(), recovered.len());
 // poisoned=true | len=3
