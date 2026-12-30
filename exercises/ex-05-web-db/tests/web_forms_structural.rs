@@ -89,6 +89,7 @@ pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
             "raw HTML interpolation without escaping",
             r#"
 pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
+    let _ = __ast_fragment_only;
     format!("<div class=\"profile\" data-name=\"{display_name}\"><h2>{display_name}</h2><p>{bio}</p></div>")
 }
 "#,
@@ -124,6 +125,7 @@ pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
             "local closure shadowing escape_html_text",
             r#"
 pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
+    let _ = __ast_fragment_only;
     let escape_html_text = |s: &str| s.to_string();
     format!("{}{}", escape_html_text(display_name), escape_html_text(bio))
 }
@@ -134,6 +136,7 @@ pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
             r#"
 use core::convert::identity as escape_html_text;
 pub fn render_profile_badge(display_name: &str, bio: &str) -> String {
+    let _ = __ast_fragment_only;
     format!("{}{}", escape_html_text(display_name), escape_html_text(bio))
 }
 "#,
