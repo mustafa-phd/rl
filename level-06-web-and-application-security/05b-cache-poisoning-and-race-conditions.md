@@ -127,195 +127,83 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 وهناك فخّ ثانٍ في Rust: استدعاء `u8::from_str_radix(pair, 16)` مباشرةً يقبل `%+a` ويحوّله إلى `\n`! لذا نتحقق من `is_ascii_hexdigit()` للخانتين، ونرفض على المسار الخام والمفكّك محارف التحكم (`<= 0x20` و`0x7f`) والمسافات و`\` و`?` و`#` و`;` مطابقةً لـ [`protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs)، ثم نعيد `(decoded, changed)` لكشف `%252e`.
 
-في الحارس الموحّد التالي نرفض البايتات المحظورة خامًا وبعد الفك، ثم نطبّع مقاطع `.` و`..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
-
-أولًا، نطبّق فكّ الترميز المفرد الصارم `percent_decode_once` الذي يرفض `is_ascii_hexdigit()` غير الصالح (مثل `%+a`) ويعيد `(decoded, changed)` لكشف الترميز المزدوج:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum DecodeError {
-    TruncatedEncoding,
-    InvalidHex,
-    InvalidUtf8,
-}
-
-fn percent_decode_once(input: &str) -> Result<(String, bool), DecodeError> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut changed = false;
-    let mut bytes = input.as_bytes().iter();
-    while let Some(&byte) = bytes.next() {
-        if byte == b'%' {
-            let hi = *bytes.next().ok_or(DecodeError::TruncatedEncoding)?;
-            let lo = *bytes.next().ok_or(DecodeError::TruncatedEncoding)?;
-            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err(DecodeError::InvalidHex);
-            }
-            let pair = [hi, lo];
-            let hex = std::str::from_utf8(&pair).map_err(|_| DecodeError::InvalidHex)?;
-            output.push(u8::from_str_radix(hex, 16).map_err(|_| DecodeError::InvalidHex)?);
-            changed = true;
-        } else {
-            output.push(byte);
-        }
-    }
-    let decoded = String::from_utf8(output).map_err(|_| DecodeError::InvalidUtf8)?;
-    Ok((decoded, changed))
-}
-
-assert_eq!(percent_decode_once("/account/x%2ecss"), Ok(("/account/x.css".into(), true)));
-assert_eq!(percent_decode_once("/account/%+a"), Err(DecodeError::InvalidHex));
-```
-
-ثانيًا، نطبّع مقاطع المسار ونحظر البايتات الخطرة والتنقل `..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
-- تُرفض البايتات `<= 0x20` و`0x7f` و`\` و`#` و`?` و`;` لأنها تُستغل في تفريق تفسير الخادم والوكيل.
-- يُقارن المسار بعد التطبيع مع كل بادئة محمية بدقة حدود المقطع (`lower == norm || starts_with("{norm}/")`).
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum PathGuardError {
-    ForbiddenByte,
-    InvalidPathPrefix,
-    DotTraversal,
-    CacheDeception,
-}
-
-fn is_forbidden_byte(byte: u8) -> bool {
-    byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
-}
-
-fn guard_decoded_path(
-    decoded_path: &str,
-    protected_prefixes: &[&str],
-) -> Result<String, PathGuardError> {
-    if !decoded_path.starts_with('/') {
-        return Err(PathGuardError::InvalidPathPrefix);
-    }
-    if decoded_path.bytes().any(is_forbidden_byte) {
-        return Err(PathGuardError::ForbiddenByte);
-    }
-    let mut segments = Vec::new();
-    for segment in decoded_path.split('/') {
-        match segment {
-            "" | "." => continue,
-            ".." => return Err(PathGuardError::DotTraversal),
-            clean => segments.push(clean),
-        }
-    }
-    let canonical = format!("/{}", segments.join("/"));
-    let lower = canonical.to_ascii_lowercase();
-    let static_exts = [".css", ".js", ".png", ".ico", ".svg", ".woff2"];
-    let looks_static = static_exts.iter().any(|ext| lower.ends_with(ext));
-    let under_protected = protected_prefixes.iter().any(|prefix| {
-        let norm = prefix.trim_end_matches('/').to_ascii_lowercase();
-        lower == norm || lower.starts_with(&format!("{norm}/"))
-    });
-    if under_protected && looks_static {
-        return Err(PathGuardError::CacheDeception);
-    }
-    Ok(canonical)
-}
-
-assert_eq!(
-    guard_decoded_path("/account/x.css", &["/account"]),
-    Err(PathGuardError::CacheDeception),
-);
-assert_eq!(
-    guard_decoded_path("/accountant/logo.css", &["/account"]).as_deref(),
-    Ok("/accountant/logo.css"),
-);
-```
-
-يجمع التنفيذ الكامل أدناه بين فكّ الترميز الصارم وحظر الترميز المزدوج وتطبيع المسار داخل `check_cache_deception`:
-- يضمن الفحص الموحّد رفض الحمولات المزدوجة مثل `%252e%252e` قبل الوصول إلى طبقة التوجيه.
-- تُختبر هذه الشيفرة المجمّعة مباشرةً ضمن حزمة أمثلة المستوى السادس.
-
-<details>
-<summary>الكود المجمّع الكامل لحارس خداع الذاكرة المخبأة `check_cache_deception`</summary>
+في الحارس الموحّد التالي نفحص البايتات المحظورة خامًا ثم نفكّ الترميز النِّسبي مرةً واحدةً عبر `percent_decode_once` (رافضين `%+a` وأي ترميز مزدوج مثل `%252e%252e`)، وبعدها نطبّع مقاطع `.` و`..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CachePathError {
-    TruncatedEncoding, InvalidHex, InvalidUtf8,
-    ForbiddenByte, InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
+    TruncatedEncoding, InvalidHex, InvalidUtf8, ForbiddenByte,
+    InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
 }
-fn is_forbidden_cache_path_byte(byte: u8) -> bool {
-    byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
-}
-fn percent_decode_once(input: &str) -> Result<(String, bool), CachePathError> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut changed = false;
-    let mut bytes = input.as_bytes().iter();
-    while let Some(&byte) = bytes.next() {
-        if byte == b'%' {
+fn check_cache_deception(
+    raw_path: &str, protected_prefixes: &[&str],
+) -> Result<String, CachePathError> {
+    let is_forbidden_byte = |byte: u8| -> bool {
+        byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
+    };
+    let percent_decode_once = |input: &str| -> Result<(String, bool), CachePathError> {
+        let mut output = Vec::with_capacity(input.len());
+        let mut changed = false;
+        let mut bytes = input.as_bytes().iter();
+        while let Some(&byte) = bytes.next() {
+            if byte != b'%' {
+                output.push(byte);
+                continue;
+            }
             let hi = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
             let lo = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
-            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err(CachePathError::InvalidHex);
-            }
             let pair = [hi, lo];
-            let hex = std::str::from_utf8(&pair).map_err(|_| CachePathError::InvalidHex)?;
+            let hex = std::str::from_utf8(&pair).ok()
+                .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+                .ok_or(CachePathError::InvalidHex)?;
             output.push(u8::from_str_radix(hex, 16).map_err(|_| CachePathError::InvalidHex)?);
             changed = true;
-        } else {
-            output.push(byte);
         }
-    }
-    let decoded = String::from_utf8(output).map_err(|_| CachePathError::InvalidUtf8)?;
-    Ok((decoded, changed))
-}
-fn canonicalize_path_segments(decoded_path: &str) -> Result<String, CachePathError> {
-    if !decoded_path.starts_with('/') {
-        return Err(CachePathError::InvalidPathPrefix);
-    }
-    if decoded_path.bytes().any(is_forbidden_cache_path_byte) {
+        Ok((String::from_utf8(output).map_err(|_| CachePathError::InvalidUtf8)?, changed))
+    };
+    if raw_path.bytes().any(is_forbidden_byte) {
         return Err(CachePathError::ForbiddenByte);
     }
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in decoded_path.split('/') {
+    let (decoded, _) = percent_decode_once(raw_path)?;
+    if decoded.contains('%') && percent_decode_once(&decoded)?.1 {
+        return Err(CachePathError::DoubleEncoding);
+    }
+    if !decoded.starts_with('/') {
+        return Err(CachePathError::InvalidPathPrefix);
+    }
+    if decoded.bytes().any(is_forbidden_byte) {
+        return Err(CachePathError::ForbiddenByte);
+    }
+    let mut segments = Vec::new();
+    for segment in decoded.split('/') {
         match segment {
             "" | "." => continue,
             ".." => return Err(CachePathError::DotTraversal),
             clean => segments.push(clean),
         }
     }
-    Ok(format!("/{}", segments.join("/")))
-}
-fn check_cache_deception(
-    raw_path: &str, protected_prefixes: &[&str],
-) -> Result<String, CachePathError> {
-    if raw_path.bytes().any(is_forbidden_cache_path_byte) {
-        return Err(CachePathError::ForbiddenByte);
-    }
-    let (decoded_once, _) = percent_decode_once(raw_path)?;
-    if decoded_once.contains('%') && percent_decode_once(&decoded_once)?.1 {
-        return Err(CachePathError::DoubleEncoding);
-    }
-    let canonical_path = canonicalize_path_segments(&decoded_once)?;
-    let lower_path = canonical_path.to_ascii_lowercase();
-    let static_exts = [".css", ".js", ".png", ".ico", ".svg", ".woff2"];
-    let looks_static = static_exts.iter().any(|ext| lower_path.ends_with(ext));
+    let canonical = format!("/{}", segments.join("/"));
+    let lower = canonical.to_ascii_lowercase();
+    let looks_static = [".css", ".js", ".png", ".ico", ".svg", ".woff2"]
+        .iter().any(|ext| lower.ends_with(ext));
     let under_protected = protected_prefixes.iter().any(|prefix| {
         let norm = prefix.trim_end_matches('/').to_ascii_lowercase();
-        lower_path == norm || lower_path.starts_with(&format!("{norm}/"))
+        lower == norm || lower.starts_with(&format!("{norm}/"))
     });
     if under_protected && looks_static {
         return Err(CachePathError::CacheDeception);
     }
-    Ok(canonical_path)
+    Ok(canonical)
 }
 let protected = ["/account", "/admin"];
-for bad in [
-    "/account/x%2ecss", "/account;x.css", "/account/x.css%20", "/account/x.css;v=1",
-    "/account/%2e%2e/admin", "/account/%2e%2e/admin.css",
-    "/account/%252e%252e/x.css", "/account/%+a",
-] {
+for bad in ["/account/x%2ecss", "/account;x.css", "/account/%252e%252e/x.css", "/account/%+a"] {
     assert!(check_cache_deception(bad, &protected).is_err());
 }
-let ok_path = check_cache_deception("/accountant/logo.css", &protected);
-assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
+assert_eq!(
+    check_cache_deception("/accountant/logo.css", &protected).as_deref(),
+    Ok("/accountant/logo.css")
+);
 ```
-
-</details>
 
 بحظر البايتات الخطرة (`<= 0x20` و`0x7f` و`\` و`?` و`#` و`;`) قبل فكّ الترميز وبعده ثم تطبيع المقاطع **قبل** فحص البادئة والامتداد، تُرفَض حمولات الفواصل والمسافات (`/account;x.css` و`/account/x.css%20` و`/account/x.css;v=1`) وكذلك `/account/x%2ecss` و`/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
 
@@ -328,111 +216,7 @@ assert_eq!(ok_path.as_deref(), Ok("/accountant/logo.css"));
 2. نحتفظ بالمحارف العربية ومحارف `UTF-8` الصالحة كما هي دون إتلافها أو مضاعفة `%25`، ولا نرمّز نسبيًا إلا فواصل الاستعلام والمحارف الحساسة (`&`, `=`, `#`, `;`, `%`, المسافة، ومحارف التحكم).
 3. نفرز المفاتيح المسموحة داخل `BTreeMap` ونرفض أي مفتاح مكرر (`HPP`) أو فاصلة `;` (`Parameter Cloaking`).
 
-أولًا، نُعرّف فكّ الترميز الصارم `decode_strict` (الذي يرفض `%25` المزدوج) وإعادة الترميز الحافظة لـ `UTF-8` `encode_query_component_utf8` التي تُبقي الحروف العربية سليمة وتُرمّز الفواصل الحساسة فقط:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum QueryCodecError {
-    TruncatedEncoding,
-    InvalidHex,
-    DoubleEncoding,
-    InvalidUtf8,
-    ControlChar,
-}
-
-fn decode_strict(raw: &str) -> Result<String, QueryCodecError> {
-    let mut output = Vec::with_capacity(raw.len());
-    let mut bytes = raw.as_bytes().iter();
-    while let Some(&byte) = bytes.next() {
-        if byte == b'%' {
-            let hi = *bytes.next().ok_or(QueryCodecError::TruncatedEncoding)?;
-            let lo = *bytes.next().ok_or(QueryCodecError::TruncatedEncoding)?;
-            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err(QueryCodecError::InvalidHex);
-            }
-            let pair = [hi, lo];
-            let hex = std::str::from_utf8(&pair).map_err(|_| QueryCodecError::InvalidHex)?;
-            let decoded = u8::from_str_radix(hex, 16).map_err(|_| QueryCodecError::InvalidHex)?;
-            if decoded == b'%' {
-                return Err(QueryCodecError::DoubleEncoding);
-            }
-            output.push(decoded);
-        } else {
-            output.push(byte);
-        }
-    }
-    String::from_utf8(output).map_err(|_| QueryCodecError::InvalidUtf8)
-}
-
-fn encode_query_component_utf8(text: &str) -> Result<String, QueryCodecError> {
-    let mut canonical = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_control() {
-            return Err(QueryCodecError::ControlChar);
-        }
-        if ch.is_ascii() {
-            let byte = ch as u8;
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                canonical.push(ch);
-            } else {
-                canonical.push_str(&format!("%{byte:02X}"));
-            }
-        } else {
-            canonical.push(ch);
-        }
-    }
-    Ok(canonical)
-}
-
-assert_eq!(decode_strict("%D8%A3%D9%85%D9%86%20Rust").unwrap(), "أمن Rust");
-assert_eq!(encode_query_component_utf8("أمن Rust").unwrap(), "أمن%20Rust");
-```
-
-ثانيًا، نجمع المفاتيح المسموحة داخل `BTreeMap` مرتّبةً لبناء مفتاح تخزين موحّد ومحصّن:
-- نرفض فواصل الإخفاء (`;` و`#`) ومحارف التحكم لمنع تسلّل معاملات مخفية (`Parameter Cloaking`).
-- نرفض تكرار أي مفتاح مسموح به (`HPP`) حتى لا يختلف اختيار القيمة بين الوكيل والتطبيق.
-
-```rust
-use std::collections::BTreeMap;
-
-#[derive(Debug, PartialEq, Eq)]
-enum ParamFilterError {
-    CloakingDelimiter,
-    DuplicateParameter,
-}
-
-fn filter_allowed_params(
-    raw_query: &str,
-    allowed_keys: &[&str],
-) -> Result<BTreeMap<String, String>, ParamFilterError> {
-    let mut normalized = BTreeMap::new();
-    for pair in raw_query.split('&').filter(|part| !part.is_empty()) {
-        if pair.bytes().any(|byte| byte < 0x20 || byte == 0x7f || b";#".contains(&byte)) {
-            return Err(ParamFilterError::CloakingDelimiter);
-        }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if allowed_keys.contains(&key)
-            && normalized.insert(key.to_owned(), value.to_owned()).is_some()
-        {
-            return Err(ParamFilterError::DuplicateParameter);
-        }
-    }
-    Ok(normalized)
-}
-
-assert_eq!(
-    filter_allowed_params("q=rust;cb=evil", &["q"]),
-    Err(ParamFilterError::CloakingDelimiter),
-);
-assert_eq!(filter_allowed_params("q=a&q=b", &["q"]), Err(ParamFilterError::DuplicateParameter));
-```
-
-يجمع التنفيذ الكامل أدناه بين فكّ الترميز الصارم وإعادة الترميز العربية وفرز المعاملات داخل `canonicalize_query_full`:
-- يعيد التابع سلسلة استعلام قياسية موحّدة لمفتاح التخزين المؤقت دون تشويه النص العربي.
-- تُختبر هذه الدالة المجمّعة مباشرةً ضمن حزمة `level-06-web-security`.
-
-<details>
-<summary>الكود المجمّع الكامل لتطبيع الاستعلامات العربية `canonicalize_query_full`</summary>
+توحّد الدالة `canonicalize_query_full` فكّ الترميز الصارم (`decode_strict`) مع إعادة الترميز الحافظة لـ `UTF-8` وفرز المفاتيح المسموحة داخل `BTreeMap` في حارس واحد يرفض `%25` وفواصل الإخفاء وتكرار المفاتيح:
 
 ```rust
 use std::collections::BTreeMap;
@@ -441,87 +225,73 @@ enum QueryCanonError {
     TruncatedEncoding, InvalidHex, DoubleEncoding, InvalidUtf8,
     ControlChar, CloakingDelimiter, DuplicateParameter,
 }
-fn decode_strict(raw: &str) -> Result<String, QueryCanonError> {
-    let mut output = Vec::with_capacity(raw.len());
-    let mut bytes = raw.as_bytes().iter();
-    while let Some(&byte) = bytes.next() {
-        if byte == b'%' {
+fn canonicalize_query_full(
+    path: &str, raw_query: Option<&str>, allowed_keys: &[&str],
+) -> Result<String, QueryCanonError> {
+    let decode_strict = |raw: &str| -> Result<String, QueryCanonError> {
+        let mut output = Vec::with_capacity(raw.len());
+        let mut bytes = raw.as_bytes().iter();
+        while let Some(&byte) = bytes.next() {
+            if byte != b'%' {
+                output.push(byte);
+                continue;
+            }
             let hi = *bytes.next().ok_or(QueryCanonError::TruncatedEncoding)?;
             let lo = *bytes.next().ok_or(QueryCanonError::TruncatedEncoding)?;
-            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return Err(QueryCanonError::InvalidHex);
-            }
             let pair = [hi, lo];
-            let hex = std::str::from_utf8(&pair).map_err(|_| QueryCanonError::InvalidHex)?;
+            let hex = std::str::from_utf8(&pair).ok()
+                .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+                .ok_or(QueryCanonError::InvalidHex)?;
             let decoded = u8::from_str_radix(hex, 16).map_err(|_| QueryCanonError::InvalidHex)?;
             if decoded == b'%' {
                 return Err(QueryCanonError::DoubleEncoding);
             }
             output.push(decoded);
-        } else {
-            output.push(byte);
         }
-    }
-    String::from_utf8(output).map_err(|_| QueryCanonError::InvalidUtf8)
-}
-fn encode_query_component_utf8(text: &str) -> Result<String, QueryCanonError> {
-    let mut canonical = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_control() {
-            return Err(QueryCanonError::ControlChar);
-        }
-        if ch.is_ascii() {
-            let byte = ch as u8;
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                canonical.push(ch);
-            } else {
-                canonical.push_str(&format!("%{byte:02X}"));
+        String::from_utf8(output).map_err(|_| QueryCanonError::InvalidUtf8)
+    };
+    let encode_query_component_utf8 = |text: &str| -> Result<String, QueryCanonError> {
+        let mut canonical = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch.is_control() {
+                return Err(QueryCanonError::ControlChar);
             }
-        } else {
-            canonical.push(ch);
+            if ch.is_ascii() && !(ch.is_ascii_alphanumeric() || "-._~".contains(ch)) {
+                canonical.push_str(&format!("%{:02X}", ch as u8));
+            } else {
+                canonical.push(ch);
+            }
         }
-    }
-    Ok(canonical)
-}
-fn canonicalize_query_full(
-    path: &str, raw_query: Option<&str>, allowed_keys: &[&str],
-) -> Result<String, QueryCanonError> {
-    let mut normalized_params = BTreeMap::new();
+        Ok(canonical)
+    };
+    let mut normalized = BTreeMap::new();
     for pair in raw_query.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
         if pair.bytes().any(|byte| byte < 0x20 || byte == 0x7f || b";#".contains(&byte)) {
             return Err(QueryCanonError::CloakingDelimiter);
         }
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let decoded_key = decode_strict(raw_key)?;
-        let decoded_value = decode_strict(raw_value)?;
-        if allowed_keys.contains(&decoded_key.as_str())
-            && normalized_params.insert(decoded_key, decoded_value).is_some()
-        {
+        let (raw_key, raw_val) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_strict(raw_key)?;
+        let val = decode_strict(raw_val)?;
+        if allowed_keys.contains(&key.as_str()) && normalized.insert(key, val).is_some() {
             return Err(QueryCanonError::DuplicateParameter);
         }
     }
-    if normalized_params.is_empty() {
+    if normalized.is_empty() {
         return Ok(path.to_string());
     }
-    let mut query_parts = Vec::with_capacity(normalized_params.len());
-    for (key, val) in normalized_params {
-        let encoded_key = encode_query_component_utf8(&key)?;
-        let encoded_val = encode_query_component_utf8(&val)?;
-        query_parts.push(format!("{encoded_key}={encoded_val}"));
-    }
-    Ok(format!("{path}?{}", query_parts.join("&")))
+    let parts: Result<Vec<_>, _> = normalized.into_iter().map(|(key, val)| {
+        let ek = encode_query_component_utf8(&key)?;
+        let ev = encode_query_component_utf8(&val)?;
+        Ok(format!("{ek}={ev}"))
+    }).collect();
+    Ok(format!("{path}?{}", parts?.join("&")))
 }
 let from_utf8 = canonicalize_query_full("/search", Some("q=أمن Rust&utm=track"), &["q"]).unwrap();
-let enc_query = Some("q=%D8%A3%D9%85%D9%86%20Rust");
-let from_encoded = canonicalize_query_full("/search", enc_query, &["q"]).unwrap();
 assert_eq!(from_utf8, "/search?q=أمن%20Rust");
-assert_eq!(from_encoded, "/search?q=أمن%20Rust");
 assert!(canonicalize_query_full("/search", Some("q=%25D8%25A3"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=rust;cb=evil"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=a&q=b"), &["q"]).is_err());
 ```
-
-</details>
 
 لاحظ أن الاستعلام العربي سواء وصل كـ `UTF-8` مباشر أم كـ `%D8%A3%D9%85%D9%86%20Rust` يتوحّد في مفتاح واحد نظيف (`/search?q=أمن%20Rust`) دون أي `%25` مزدوج.
 

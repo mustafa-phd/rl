@@ -58,6 +58,7 @@ from .let_underscore_drop import (
     verify_level09_crate_symbol_parity, verify_level09_structure_and_anti_stub_guardrails,
 )
 from .level03_04_pedagogy_tables import verify_level03_macro_hygiene_and_route_table_parity
+from .level06_inline_guard_rules import verify_level06_inline_guard_rules
 from .level06_snippet_security import verify_level06_snippet_security_guards
 from .level07_regression_guards import verify_level07_regression_guards
 from .level08_level12_regression_guards import verify_level08_level12_markdown_regression_guards
@@ -291,6 +292,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         ),
     ),
     MarkdownRule("level03_macro_and_route_table", "lesson", _std(verify_level03_macro_hygiene_and_route_table_parity)),
+    MarkdownRule("level06_inline_guard_rules", "lesson", _std(verify_level06_inline_guard_rules)),
     MarkdownRule("level06_snippet_security", "lesson", _std(verify_level06_snippet_security_guards)),
     MarkdownRule("level05_03_refresh_token_rotation", "lesson", _std(verify_level05_03_refresh_token_rotation_guard)),
     MarkdownRule("level05_tower_middleware_ordering", "lesson", _std(verify_level05_tower_middleware_ordering)),

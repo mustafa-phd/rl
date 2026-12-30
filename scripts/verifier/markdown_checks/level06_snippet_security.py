@@ -21,6 +21,7 @@ from .security_markdown_rules import (
     is_l05_black_box_target, verify_l05_black_box_disclaimer,
     verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards, verify_l06_wave36_guards,
 )
+from .short_fn_main import _compute_details_line_flags
 from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
@@ -84,15 +85,15 @@ def _has_block_level_vulnerable_marker(body: str) -> bool:
     return False
 
 
-def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]:
-    blocks: List[CodeBlock] = []
-    for block in get_parsed_markdown_doc(file_path, text).rust_blocks:
-        if _has_block_level_vulnerable_marker(block.body):
-            continue
-        if any(tok in ("compile_fail", "runtime_fail") for tok in block.info_tokens):
-            continue
-        blocks.append(block)
-    return blocks
+def _positive_rust_blocks(file_path: pathlib.Path, text: str, *, include_details: bool = False) -> List[CodeBlock]:
+    doc = get_parsed_markdown_doc(file_path, text)
+    in_details = {} if include_details else _compute_details_line_flags(doc.lines)
+    return [
+        block for block in doc.rust_blocks
+        if not in_details.get(block.line_no, False)
+        and not _has_block_level_vulnerable_marker(block.body)
+        and not any(tok in ("compile_fail", "runtime_fail") for tok in block.info_tokens)
+    ]
 
 
 def _lex_masked_and_raw(body: str) -> tuple[str, str]:
@@ -561,24 +562,25 @@ def verify_level06_snippet_security_guards(
         return
     has_headings = bool(_HEADING_RE.search(text))
     rust_blocks = _positive_rust_blocks(file_path, text)
+    all_blocks = _positive_rust_blocks(file_path, text, include_details=True)
 
     if rel.name == _L06_01_NAME:
         verify_l06_01_auth_machine(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_01B_NAME:
         verify_l06_01b_passkey_status(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_01C_NAME:
-        verify_l06_01c_cookie_octet(rel_posix, rust_blocks, has_headings, errors)
-        verify_l06_01c_rotate_ok_part(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_01c_cookie_octet(rel_posix, all_blocks, has_headings, errors)
+        verify_l06_01c_rotate_ok_part(rel_posix, all_blocks, has_headings, errors)
     elif rel.name == _L06_02_NAME:
         _verify_l06_02_actor_verify(rel_posix, rust_blocks, errors)
         verify_l06_02_tsv_breakout(rel_posix, rust_blocks, has_headings, errors)
         verify_l06_02_actor_no_raw_admin(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_02B_NAME:
-        verify_l06_02b_policy_and_rebac(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_02b_policy_and_rebac(rel_posix, all_blocks, has_headings, errors)
     elif rel.name == _L06_03_NAME:
         _verify_l06_03_csrf_empty_sid(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_04_NAME:
-        _verify_l06_04_jpeg_sof_markers(rel_posix, rust_blocks, has_headings, errors)
+        _verify_l06_04_jpeg_sof_markers(rel_posix, all_blocks, has_headings, errors)
     elif rel.name == _L06_05_NAME:
         _verify_l06_05_ssrf_and_h2(rel_posix, rust_blocks, has_headings, errors)
         _verify_l06_05_h1_tchar(rel_posix, rust_blocks, has_headings, errors)

@@ -329,104 +329,14 @@ pub mod sealed_verifier {
 
 فكّر في بطاقة دخول فندق تُبطَل قديمتها وتُطبع بطاقة جديدة برقم مختلف فور ترقيتك إلى جناح خاص؛ فلا تنفع البطاقة القديمة إذا كانت منسوخة سابقًا. **حدّ التشبيه:** في Rust يُفرض هذا الإبطال بالملكية (`self` بالقيمة) فلا يمكن الاحتفاظ بنسخة من الجلسة السابقة بعد الترقية.
 
-نجمع هنا **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل مستوى الثقة وقت الترجمة) مع مخزن خادمي مغلق وتدوير إلزامي لمعرّف الجلسة عند كل انتقال (مع التذكير بأن `std::hint::black_box` توضيح تعليمي بالمكتبة القياسية فقط، وتجد البنية الإنتاجية الكاملة بـ **`subtle::ConstantTimeEq`** ومولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في الملحق):
+نجمع هنا **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل مستوى الثقة وقت الترجمة) مع مخزن خادمي مغلق وتدوير إلزامي لمعرّف الجلسة عند كل انتقال.
 
-أولًا، نُعرّف السمة المختومة `Tier` وحالتي `Primary` و`StepUp` مع `Session<T>` التي تحمل `PhantomData<fn() -> T>` لربط مستوى الثقة بنوع الجلسة وقت الترجمة، ودالة التدوير الإلزامي لمعرّف الجلسة:
-
-```rust
-mod session_tier {
-    use std::marker::PhantomData;
-
-    mod sealed {
-        pub trait Tier {}
-    }
-    pub trait Tier: sealed::Tier {}
-    pub struct Primary(());
-    impl sealed::Tier for Primary {}
-    impl Tier for Primary {}
-
-    pub struct Session<T: Tier> {
-        session_id: String,
-        _tier: PhantomData<fn() -> T>,
-    }
-
-    impl Session<Primary> {
-        pub fn issue_fresh(previous_id: &str, next_id: String) -> Option<Self> {
-            let trimmed = next_id.trim();
-            if trimmed.is_empty() || trimmed == previous_id {
-                return None;
-            }
-            Some(Self { session_id: trimmed.to_owned(), _tier: PhantomData })
-        }
-
-        pub fn id(&self) -> &str {
-            &self.session_id
-        }
-    }
-}
-
-let session = session_tier::Session::issue_fresh("anon-0", "sess-primary-1".into()).unwrap();
-assert_eq!(session.id(), "sess-primary-1");
-```
-
-ثانيًا، يحتفظ مخزن الخادم بالأسرار المتوقَّعة داخليًا ويتحقق منها قبل إصدار الجلسة الأولية أو ترقيتها إلى `StepUp`:
-- في الإنتاج نستخدم `subtle::ConstantTimeEq` للمقارنة الثابتة الزمن كما في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
-- تستهلك دالة `upgrade` جلسة `PrimarySession` بالملكية وتتحقق من تدوير `session_id` قبل إصدار `StepUpSession`.
+لاحظ أن دالة `ct_eq_demo` داخل المثال توضيح تعليمي بالمكتبة القياسية يعتمد على `std::hint::black_box` فقط، أما في الإنتاج فيجب استبدالها بـ **`subtle::ConstantTimeEq`** ومولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) كما في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md):
 
 ```rust
-struct PrimarySession {
-    session_id: String,
-}
-
-struct StepUpSession {
-    session_id: String,
-}
-
-struct AuthVerifier {
-    expected_password: [u8; 6],
-    expected_otp: [u8; 6],
-}
-
-impl AuthVerifier {
-    fn upgrade(
-        &self,
-        primary: PrimarySession,
-        candidate_otp: &[u8],
-        next_id: &str,
-    ) -> Option<StepUpSession> {
-        // للإنتاج استبدل هذه المقارنة بـ `subtle::ConstantTimeEq` (انظر الكود المجمّع أدناه).
-        let otp_diff = candidate_otp
-            .iter()
-            .zip(&self.expected_otp)
-            .fold(0u8, |acc, (&lhs, &rhs)| acc | std::hint::black_box(lhs ^ rhs));
-        let otp_ok = candidate_otp.len() == self.expected_otp.len()
-            && std::hint::black_box(otp_diff) == 0;
-        if !otp_ok || next_id == primary.session_id {
-            return None;
-        }
-        Some(StepUpSession { session_id: next_id.to_owned() })
-    }
-}
-
-let verifier = AuthVerifier { expected_password: *b"s3cr3t", expected_otp: *b"482910" };
-assert_eq!(&verifier.expected_password, b"s3cr3t");
-let primary = PrimarySession { session_id: "sess-1".into() };
-let upgraded = verifier.upgrade(primary, b"482910", "sess-2").unwrap();
-assert_eq!(upgraded.session_id, "sess-2");
-```
-
-يجمع الكود الكامل أدناه بين طبقة الحالة النوعية المغلفة وطبقة التحقق والتدوير المزدوج داخل وحدة واحدة:
-- تُبقي الوحدة `mod auth_flow` حقول الجلسات والأسرار خاصة تمامًا لمنع التزوير من خارجها.
-- توضيح تعليمي: دالة `ct_eq_demo` بالداخل تستخدم `std::hint::black_box` للشرح فقط، أما في الإنتاج فاستخدم `subtle::ConstantTimeEq`.
-
-<details>
-<summary>الكود المجمّع الكامل لآلة حالة المصادقة والتدوير المزدوج (`mod auth_flow`)</summary>
-
-```rust
-// توضيح تعليمي غير تشفيري — للإنتاج استخدم `subtle::ConstantTimeEq`.
+// توضيح تعليمي غير تشفيري بـ `std::hint::black_box` — للإنتاج استخدم `subtle::ConstantTimeEq`.
 mod auth_flow {
     use std::marker::PhantomData;
-
     mod sealed {
         pub trait Tier {}
     }
@@ -437,27 +347,18 @@ mod auth_flow {
     impl sealed::Tier for StepUp {}
     impl Tier for Primary {}
     impl Tier for StepUp {}
-
-    pub struct Session<T: Tier> {
-        session_id: String,
-        _tier: PhantomData<fn() -> T>,
-    }
-
+    pub struct Session<T: Tier>(String, PhantomData<fn() -> T>);
     pub struct ServerAuthStore {
         expected_password: [u8; 6],
         expected_otp: [u8; 6],
     }
-
     fn ct_eq_demo(expected: &[u8], provided: &[u8]) -> bool {
-        if expected.len() != provided.len() {
-            return false;
-        }
-        let diff = expected.iter().zip(provided).fold(0u8, |acc, (&exp, &prov)| {
-            acc | std::hint::black_box(exp ^ prov)
-        });
-        std::hint::black_box(diff) == 0
+        expected.len() == provided.len() && std::hint::black_box(
+            expected.iter().zip(provided).fold(0u8, |acc, (&exp, &prov)| {
+                acc | std::hint::black_box(exp ^ prov)
+            }),
+        ) == 0
     }
-
     fn issue_fresh_session_id(previous_id: &str, next_id: String) -> Option<String> {
         let trimmed = next_id.trim();
         if trimmed.is_empty() || trimmed == previous_id {
@@ -465,52 +366,34 @@ mod auth_flow {
         }
         Some(trimmed.to_owned())
     }
-
     impl ServerAuthStore {
         pub fn for_server() -> Self {
             Self { expected_password: *b"s3cr3t", expected_otp: *b"482910" }
         }
-
-        pub fn issue_primary(
-            &self,
-            previous_id: &str,
-            candidate_password: &[u8],
-            next_id: String,
-        ) -> Option<Session<Primary>> {
-            if !ct_eq_demo(&self.expected_password, candidate_password) {
+        pub fn issue_primary(&self, old: &str, pwd: &[u8], id: String) -> Option<Session<Primary>> {
+            if !ct_eq_demo(&self.expected_password, pwd) {
                 return None;
             }
-            let session_id = issue_fresh_session_id(previous_id, next_id)?;
-            Some(Session { session_id, _tier: PhantomData })
+            Some(Session(issue_fresh_session_id(old, id)?, PhantomData))
         }
-
         pub fn upgrade_to_step_up(
-            &self,
-            primary_session: Session<Primary>,
-            candidate_otp: &[u8],
-            next_id: String,
+            &self, primary_session: Session<Primary>, candidate_otp: &[u8], next_id: String,
         ) -> Option<Session<StepUp>> {
             if !ct_eq_demo(&self.expected_otp, candidate_otp) {
                 return None;
             }
-            let session_id = issue_fresh_session_id(&primary_session.session_id, next_id)?;
-            Some(Session { session_id, _tier: PhantomData })
+            Some(Session(issue_fresh_session_id(&primary_session.0, next_id)?, PhantomData))
         }
     }
-
-    pub fn perform_key_rotation(step_up_session: &Session<StepUp>) -> &'static str {
-        let _ = &step_up_session.session_id;
+    pub fn perform_key_rotation(_step_up_session: &Session<StepUp>) -> &'static str {
         "signing key rotated"
     }
 }
-
 let store = auth_flow::ServerAuthStore::for_server();
 let primary = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).unwrap();
 let step_up = store.upgrade_to_step_up(primary, b"482910", "sess-stepup-2".into()).unwrap();
 assert_eq!(auth_flow::perform_key_rotation(&step_up), "signing key rotated");
 ```
-
-</details>
 
 لاحظ ثلاثة ثوابت مدمجة في التصميم: لا يستطيع المستدعي تمرير السرّ المتوقَّع من عنده لأن `ServerAuthStore` يحتفظ به داخليًا.
 

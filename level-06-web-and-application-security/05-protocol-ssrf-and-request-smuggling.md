@@ -205,119 +205,25 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 
 تفرض طبقة الإرسال ثوابت متسلسلة قبل فتح المقبس: مسار نسبي سليم يبدأ بـ `/` دون `//` أو `@` أو `\`, ورفض أي مضيف رقمي أو `IP` حرفي قبل `Url::parse`, ثم التحقق من أن `url.scheme() == "https"` وأن `url.host()` هو `Host::Domain(_)` مطابق لـ `host` ومنفذ `pinned_addr`.
 
-بعد التأكد من عمومية `pinned_addr.ip()`، نثبّت العنوان عبر `.resolve(host, pinned_addr)` مع تعطيل إعادة التوجيه (`redirect::Policy::none()`) وقراءة الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`:
-
-أولًا، نُعرّف فاحص المضيف الرقمي أو الحرفي `is_numeric_or_ip_host` وفاحص عمومية العنوان `is_public_ip` (بما يشمل نطاقات `IPv4` المحجوزة وعناوين `IPv6` المحوَّلة من `IPv4`) قبل السماح بأي اتصال:
-
-```rust
-use std::net::{IpAddr, Ipv4Addr};
-
-fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
-    if matches!(
-        ipv4.octets(),
-        [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
-            | [192, 88, 99, _] | [198, 18 | 19, ..]
-    ) {
-        return false;
-    }
-    !(ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local()
-        || ipv4.is_unspecified() || ipv4.is_broadcast()
-        || ipv4.is_documentation() || ipv4.is_multicast())
-}
-
-fn is_numeric_or_ip_host(host: &str) -> bool {
-    let last_label = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
-    if host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok() {
-        return true;
-    }
-    last_label.bytes().all(|byte| byte.is_ascii_digit())
-        || last_label.starts_with("0x")
-        || last_label.starts_with("0X")
-}
-
-assert!(is_numeric_or_ip_host("0x7f000001"));
-assert!(!is_numeric_or_ip_host("api.example.com"));
-assert!(is_public_ipv4(Ipv4Addr::new(93, 184, 216, 34)));
-```
-
-ثانيًا، تربط طبقة الإرسال `reqwest::ClientBuilder::resolve` بالمضيف النصي المثبّت مع حجب عناوين IP الحرفية:
-- نتحقق صراحةً من رفض المضيفات الرقمية عبر `host.parse::<IpAddr>()` و`Host::Domain(_)` لأن عناوين IP الحرفية تتجاوز تثبيت `DNS`.
-- نعطّل إعادة التوجيه (`Policy::none()`) ونقرأ الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`.
+بعد التأكد من عمومية `pinned_addr.ip()` ورفض أي مضيف رقمي أو `IP` حرفي، نثبّت العنوان عبر `.resolve(host, pinned_addr)` مع تعطيل إعادة التوجيه (`redirect::Policy::none()`) وقراءة الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`:
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
 use reqwest::{Client, Url, redirect::Policy};
-use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
-use url::Host;
-
-const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-
-async fn fetch_pinned_https_body(
-    host: &str,
-    path: &str,
-    pinned_addr: SocketAddr,
-) -> Result<String, Box<dyn std::error::Error>> {
-    if host.parse::<IpAddr>().is_ok() {
-        return Err("numeric IP literal host blocked before pinning".into());
-    }
-    let path_is_safe =
-        path.starts_with('/') && !path.starts_with("//") && !path.contains(['@', '\\']);
-    if !path_is_safe {
-        return Err("unsafe request path blocked".into());
-    }
-    let url = Url::parse(&format!("https://{host}{path}"))?;
-    if url.scheme() != "https" || !matches!(url.host(), Some(Host::Domain(_))) {
-        return Err("URL must use HTTPS with a domain host".into());
-    }
-    if url.host_str() != Some(host) || url.port_or_known_default() != Some(pinned_addr.port()) {
-        return Err("URL mismatch against pinned socket".into());
-    }
-    let client = Client::builder().resolve(host, pinned_addr).redirect(Policy::none()).build()?;
-    let mut response = client.get(url).timeout(Duration::from_secs(5)).send().await?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        let next_len = body.len().checked_add(chunk.len()).ok_or("response size overflow")?;
-        if next_len > MAX_RESPONSE_BYTES {
-            return Err("upstream response exceeded size budget".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8(body)?)
-}
-```
-
-يجمع التنفيذ الكامل أدناه فحص `is_public_ip` ورفض المضيفات الرقمية مع طبقة الإرسال المثبّت في دالة واحدة `send_pinned_https_request`:
-- تمنع الدالة المجمّعة تمرير أي عنوان `IPv4` خاص أو `IPv6` محوَّل قبل فتح أي مقبس شبكة.
-- تُختبر هذه الشيفرة المجمّعة تلقائيًا ضمن حزمة `level-06-web-security` للتحقق من سلوك التثبيت.
-
-<details>
-<summary>الكود المجمّع الكامل لدالة الإرسال المثبّت `send_pinned_https_request`</summary>
-
-```rust
-// [خارجي: يتطلب reqwest = "0.12" و url = "2"]
-use reqwest::{Client, Url, redirect::Policy};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::{net::{IpAddr, Ipv4Addr, SocketAddr}, time::Duration};
 use url::Host;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-fn is_public_ipv4(ipv4: Ipv4Addr) -> bool {
-    if matches!(
-        ipv4.octets(),
-        [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
-            | [192, 88, 99, _] | [198, 18 | 19, ..]
-    ) {
-        return false;
-    }
-    if ipv4.is_private() || ipv4.is_loopback() {
-        return false;
-    }
-    if ipv4.is_link_local() || ipv4.is_unspecified() {
-        return false;
-    }
-    !(ipv4.is_broadcast() || ipv4.is_documentation() || ipv4.is_multicast())
-}
 fn is_public_ip(addr: IpAddr) -> bool {
+    let is_public_ipv4 = |ipv4: Ipv4Addr| -> bool {
+        let special = matches!(
+            ipv4.octets(),
+            [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
+                | [192, 88, 99, _] | [198, 18 | 19, ..]
+        );
+        !(special || ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local()
+            || ipv4.is_unspecified() || ipv4.is_broadcast() || ipv4.is_documentation()
+            || ipv4.is_multicast())
+    };
     match addr {
         IpAddr::V4(ipv4) => is_public_ipv4(ipv4),
         IpAddr::V6(ipv6) => {
@@ -331,37 +237,33 @@ fn is_public_ip(addr: IpAddr) -> bool {
             if seg0 == 0x3fff && seg1 < 0x1000 {
                 return false;
             }
-            let is_special_2001 = seg0 == 0x2001
-                && (matches!(seg1, 0 | 0x0db8 | 0x10..=0x2f) || (seg1, seg2) == (2, 0));
-            !is_special_2001
+            !(seg0 == 0x2001
+                && (matches!(seg1, 0 | 0x0db8 | 0x10..=0x2f) || (seg1, seg2) == (2, 0)))
         }
     }
-}
-fn is_numeric_or_ip_host(host: &str) -> bool {
-    let last_label = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
-    if host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok() {
-        return true;
-    }
-    last_label.bytes().all(|byte| byte.is_ascii_digit())
-        || last_label.starts_with("0x")
-        || last_label.starts_with("0X")
 }
 async fn send_pinned_https_request(
     host: &str, path: &str, pinned_addr: SocketAddr,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let path_is_safe =
-        path.starts_with('/') && !path.starts_with("//") && !path.contains(['@', '\\']);
-    if !path_is_safe || is_numeric_or_ip_host(host) || !is_public_ip(pinned_addr.ip()) {
+    let is_numeric_or_ip_host = |host: &str| -> bool {
+        let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+        if host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok() {
+            return true;
+        }
+        last.bytes().all(|byte| byte.is_ascii_digit())
+            || last.starts_with("0x") || last.starts_with("0X")
+    };
+    let path_ok = path.starts_with('/') && !path.starts_with("//") && !path.contains(['@', '\\']);
+    if !path_ok || is_numeric_or_ip_host(host) || !is_public_ip(pinned_addr.ip()) {
         return Err("SSRF pin, path, or numeric IP host blocked".into());
     }
     let url = Url::parse(&format!("https://{host}{path}"))?;
-    if url.scheme() != "https" || url.host_str() != Some(host) {
-        return Err("URL scheme or host mismatch against pinned socket".into());
+    let host_ok = url.host_str() == Some(host) && matches!(url.host(), Some(Host::Domain(_)));
+    if url.scheme() != "https" || !host_ok {
+        return Err("URL scheme or host mismatch".into());
     }
-    if url.port_or_known_default() != Some(pinned_addr.port())
-        || !matches!(url.host(), Some(Host::Domain(_)))
-    {
-        return Err("URL port or domain mismatch against pinned socket".into());
+    if url.port_or_known_default() != Some(pinned_addr.port()) {
+        return Err("URL port mismatch against pinned socket".into());
     }
     let client = Client::builder().resolve(host, pinned_addr).redirect(Policy::none()).build()?;
     let mut response = client.get(url).timeout(Duration::from_secs(5)).send().await?;
@@ -376,8 +278,6 @@ async fn send_pinned_https_request(
     Ok(String::from_utf8(body)?)
 }
 ```
-
-</details>
 
 بتوحيد التحقق الداخلي من عمومية العنوان والمسار والرابط والمنفذ مع قراءة الاستجابة ضمن سقف `MAX_RESPONSE_BYTES` في دالة واحدة، يستحيل أن ينزلق عنوان داخلي أو رقمي (`0x7f000001`) أو قفزة `302` أو استجابة ضخمة لاستنزاف الذاكرة.
 
