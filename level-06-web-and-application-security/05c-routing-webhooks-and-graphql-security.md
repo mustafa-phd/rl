@@ -1,13 +1,13 @@
-# 6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)
+# 6.5ج هجمات التوجيه وإشعارات الويب وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)
 
-حتى مع حصانة طبقة النقل وذاكرة التخزين المؤقت، تفتح هجمات التوجيه وتطبيع الروابط (**حقن ترويسة المضيف `Host Header Injection`**، و**إعادة التوجيه المفتوحة `Open Redirect`** عبر `/%5cevil.com` أو `%09` أو `%255c`)، والتحقق المختل من **خطافات الويب (`Webhooks`)**، وتضخيم استعلامات **`GraphQL`** مسارات استغلال مباشرة دون لمس الذاكرة.
+حتى مع حصانة طبقة النقل وذاكرة التخزين المؤقت، تفتح هجمات التوجيه وتطبيع الروابط (**حقن ترويسة المضيف `Host Header Injection`**، و**إعادة التوجيه المفتوحة `Open Redirect`** عبر `/%5cevil.com` أو `%09` أو `%255c`)، والتحقق المختل من **إشعارات الويب (`Webhooks`)**، وتضخيم استعلامات **`GraphQL`** مسارات استغلال مباشرة دون لمس الذاكرة.
 
 **خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` وإعادة التوجيه المفتوحة ← اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP`/`SSPP`) ← تحصين `Webhooks` بسمة `MacVerifier` المعمَّمة وتوقيع داخلي مسبوق بالطول ومنع الإعادة ← ماسح `GraphQL` الواعي بالرموز وحدّ العمق (رفض عمق 31) ← تفويض الحقول بـ `ActorContext` والتكلفة الضربية ← ملحق التحصين المتقدّم.
 
 > **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** ودفاعات الـ `Webhooks` والتوجيه؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader`.
 
 - **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري وتفويض الحقول على [`document/`](../examples/graphql-guard-primitives/src/document/) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) و[`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs).
-- **مدقّق خطافات الويب وإعادة التوجيه والمختبر:** راجع `WebhookVerifier` في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) و[`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs)، وطبّق `validate_safe_redirect` و`check_graphql_budget` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
+- **مدقّق إشعارات الويب وإعادة التوجيه والمختبر:** راجع `WebhookVerifier` في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) و[`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs)، وطبّق `validate_safe_redirect` و`check_graphql_budget` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
 
 ## 0. الهجوم أولًا: تصيّد المستخدمين عبر `Open Redirect` (`/%5cevil.com`) وإغلاقه في `Axum`
 
@@ -244,7 +244,7 @@ assert_eq!(
 
 ## مثال عملي
 
-### 3. تحصين خطافات الويب (`Webhooks`): حساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) داخليًا ومنع الإعادة
+### 3. تحصين إشعارات الويب (`Webhooks`): حساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) داخليًا ومنع الإعادة
 
 **لماذا تُخترَق معظم بوابات الـ `Webhooks`؟**
 1. **تمرير التوقيع المتوقَّع كمعامل من المستدعي:** خطأ كارثي يفرغ التحقق من مضمونه. يجب أن **يحتفظ المدقّق بالسرّ داخليًا** ويحسب التوقيع المتوقَّع بنفسه ثم يقارنه بزمن ثابت مع التوقيع الوارد.
@@ -735,7 +735,7 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
 
 ### 3. ماسح `GraphQL` الإنتاجي (`check_graphql_budget`) وبنية `graphql-guard-primitives`
 
-يتخطى [`check_graphql_budget`](../examples/level-06-web-security/src/protocol/graphql.rs) السلاسل النصية وتعليقات `#`، ويرفض استعلام عمق 31 عند `max_depth = 3` وتكديس الأسماء المستعارة واستكشاف المخطط:
+يتخطى [`check_graphql_budget`](../examples/graphql-guard-primitives/src/document/mod.rs) (المُعاد تصديره في [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs)) السلاسل النصية وتعليقات `#`، ويرفض استعلام عمق 31 عند `max_depth = 3` وتكديس الأسماء المستعارة واستكشاف المخطط:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]

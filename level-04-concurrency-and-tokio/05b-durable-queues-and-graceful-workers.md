@@ -23,41 +23,87 @@
 
 ---
 
-## مثال عملي: عقد الإيجار ورقم التسييج (`Lease + Fencing Token`)
+## مثال عملي: عقد الإيجار المملوك (`LeasedJob`) وعرض التوصيل (`JobDelivery`) ورقم التسييج
 
-**المشكلة في جملة:** إذا سحب عامل مهمةً ثم تجمّد مؤقتًا، فانتهت مهلتها وسحبها عامل ثانٍ، قد يستيقظ العامل الأول المتأخر ويكتب فوق نتيجة العامل الثاني!
+**المشكلة في جملة:** إذا سحب عامل مهمةً ثم تجمّد مؤقتًا، فانتهت مهلتها وسحبها عامل ثانٍ، قد يستيقظ العامل الأول المتأخر ويكتب فوق نتيجة العامل الثاني؛ وإذا مرّرت رقم التسييج كقيمة `u64` خام إلى `ack`، فبوسع أي دالة نسخ الرقم أو تزويره أو تأكيد المهمة نفسها مرتين.
 
-**تشبيه حسي واضح:** تخيّل غرفة فندق تُسلَّم لضيف ببطاقة إلكترونية إصدار `#1`. إذا تأخر الضيف وانتهت مدة حجزه، يبرمج الاستقبال القفل لبطاقة جديدة إصدار `#2` للضيف التالي؛ لو عاد الضيف الأول لاحقًا ببطاقة `#1` يرفض الباب فتحه تلقائيًا.
+**النموذج الذهني قبل الكود (الملكية الأفينية والتسييج):** تخيّل غرفة فندق تُسلَّم لضيف ببطاقة إلكترونية إصدار `#1`. إذا انتهت مدة إقامته وسُلّمت الغرفة لضيف جديد ببطاقة إصدار `#2`، يرفض القفل البطاقة `#1` تلقائيًا (**بوابة التسييج `Fencing Token`**).
 
-**كود قصير:**
+لكن في Rust نضيف طبقة حماية أقوى على مستوى الأنواع قبل التشغيل: بدل إعطاء الضيف رقم البطاقة مكتوبًا على ورقة يمكن تصويرها، نُغلق رقم التسييج (`lease_token`) كحقل **خاص** داخل نوع غير قابل للنسخ أو الاستنساخ يُسمّى **`LeasedJob`**.
+- **الانتقال النهائي بالملكية (`self` بالقيمة):** تستهلك دوال الإنهاء (`ack_completed` أو `fail_or_dlq`) مقبض `LeasedJob` بالقيمة، فيستحيل وقت الترجمة تأكيد المهمة مرتين بالمقبض نفسه.
+- **التمديد بالاستعارة (`&LeasedJob`):** يسمح تمديد الإيجار (`renew_lease`) باستعارة مشتركة دون نقل الملكية.
+- **فصل بيانات المعالجة في `JobDelivery`:** عندما يمرّر مجمّع العمّال تفاصيل المهمة (`id` و`payload` و`attempt`) إلى دالة المعالج، ينشئ نسخة قراءة فقط من النوع **`JobDelivery`** **خالية تمامًا من `lease_token`** عبر `LeasedJob::delivery(&self)`، فتبقى ملكية `LeasedJob` حصرية لدى حلقة العامل وحدها.
+
+إليك نموذجًا مضغوطًا يطبّق هذا التصميم بالضبط كما في الحزمة المرجعية [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) (`LeasedJob` و`JobDelivery`):
 
 ```rust
-mod lease_guard {
-    #[derive(Debug, PartialEq, Eq)]
-    pub struct FencedLease {
-        token: u64,
+mod lease_fencing {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LeaseToken(u64);
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct JobDelivery {
+        pub job_id: u64,
+        pub payload: String,
+        pub attempt: u32,
     }
 
-    pub struct Tracker {
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct LeasedJob {
+        job_id: u64,
+        payload: String,
+        lease_token: LeaseToken, // خاص: يستحيل تزويره أو تمريره كـ u64 خام
+        attempt: u32,
+    }
+
+    impl LeasedJob {
+        pub fn delivery(&self) -> JobDelivery {
+            JobDelivery {
+                job_id: self.job_id,
+                payload: self.payload.clone(),
+                attempt: self.attempt,
+            }
+        }
+    }
+
+    pub struct QueueLeaseSlot {
+        job_id: u64,
+        payload: String,
         active_token: u64,
+        attempt: u32,
         completed: bool,
     }
 
-    impl Tracker {
-        pub fn new() -> Self {
-            Self { active_token: 0, completed: false }
+    impl QueueLeaseSlot {
+        pub fn new(job_id: u64, payload: &str) -> Self {
+            Self {
+                job_id,
+                payload: payload.to_string(),
+                active_token: 0,
+                attempt: 0,
+                completed: false,
+            }
         }
 
-        pub fn claim(&mut self) -> Option<FencedLease> {
+        pub fn claim(&mut self) -> Option<LeasedJob> {
             if self.completed {
                 return None;
             }
             self.active_token += 1;
-            Some(FencedLease { token: self.active_token })
+            self.attempt += 1;
+            Some(LeasedJob {
+                job_id: self.job_id,
+                payload: self.payload.clone(),
+                lease_token: LeaseToken(self.active_token),
+                attempt: self.attempt,
+            })
         }
 
-        pub fn ack(&mut self, lease: FencedLease) -> bool {
-            if self.completed || lease.token != self.active_token {
+        pub fn ack_completed(&mut self, leased: LeasedJob) -> bool {
+            if self.completed
+                || leased.job_id != self.job_id
+                || leased.lease_token.0 != self.active_token
+            {
                 return false;
             }
             self.completed = true;
@@ -66,18 +112,20 @@ mod lease_guard {
     }
 }
 
-let mut tracker = lease_guard::Tracker::new();
-let old_lease = tracker.claim().unwrap();
-let fresh_lease = tracker.claim().unwrap();
-assert!(!tracker.ack(old_lease)); // رفض العامل المتأخر برقم 1 واستهلاك مقبضه
-assert!(tracker.ack(fresh_lease)); // استهلاك المقبض الأحدث برقم 2 بالقيمة
-println!("fenced_ack_ok token=2");
-// fenced_ack_ok token=2
+let mut slot = lease_fencing::QueueLeaseSlot::new(101, "invoice:2026");
+let stale_lease = slot.claim().unwrap();
+let fresh_lease = slot.claim().unwrap();
+let delivery = fresh_lease.delivery();
+assert_eq!(delivery.attempt, 2);
+assert!(!slot.ack_completed(stale_lease)); // رُفض العامل المتأخر واستُهلك مقبضه
+assert!(slot.ack_completed(fresh_lease)); // استُهلك المقبض الأحدث بالقيمة
+println!("leased_ack_ok job={} attempt={}", delivery.job_id, delivery.attempt);
+// leased_ack_ok job=101 attempt=2
 ```
 
-يجمع هذا التصميم بين طبقتي أمان: يمنع تغليف `FencedLease` (بحقول خاصة ودون اشتقاق `Copy` أو `Clone`) تزوير الأرقام أو استدعاء `ack` مرتين بالمقبض نفسه في زمن التصريف.
+تجمع هذه البنية بين ضمانين متكاملين: وقت الترجمة، إبقاء `lease_token` خاصًا داخل `LeasedJob` (دون `Copy` أو `Clone`) مع تمرير `JobDelivery` للمعالج يمنع المعالج من تزوير رمز التسييج أو تنفيذ `ack_completed` مرتين. ووقت التشغيل، ترفض المقارنة `leased.lease_token.0 != self.active_token` أي عامل متأخر يحمل مقبضًا قديمًا (`stale_lease`) بعد صدور عقد أحدث (`fresh_lease`).
 
-وفي وقت التشغيل، تعمل المقارنة `lease.token != self.active_token` كبوابة تسييج ترفض أي عامل متأخر يحمل مقبضًا أقدم (`old_lease`) بعد أن استلم عامل أحدث المهمة (`fresh_lease`). ويطبّق التمرين [`exercises/ex-04-atomics/src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) النمط نفسه عبر `FencedLeaseTracker` و`FencedLease`.
+> **مختبر بداية عملي:** يطبّق التمرين [`exercises/ex-04-atomics/src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) مبدأ التسييج الأفيني نفسه عبر `FencedLeaseTracker` و`FencedLease`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب يضيع المهام عند الانهيار
 

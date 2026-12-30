@@ -12,7 +12,7 @@ role = "helper"
 [lib]
 # تُشغَّل اختبارات الحزمة الذاتية عبر `tests/guard_kit_tests.rs` (`harness = false`) واختبارات
 # التوثيق (`doctest`) حتى يظل فحص فشل المختبرات المبدئية (`--workspace --tests`) خاليًا من
-# نتائج libtest ناجحة، بينما ينفّذ `cargo test -p ex-guard-kit` جميع اختبارات الحزمة بالكامل.
+# نتائج libtest ناجحة، بينما ينفّذ `cargo test -p ex-guard-kit --all-features` جميع اختبارات الحزمة بالكامل.
 test = false
 
 [[test]]

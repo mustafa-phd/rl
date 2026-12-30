@@ -21,7 +21,7 @@
 
 ### كيف تدرس هذا المستوى
 
-1. ادرس الدروس الـ 12 بالتسلسل من المصادقة والتفويض (`6.1`–`6.2ب`) إلى الحقن والبروتوكولات والذاكرة المخبأة والخطافات (`6.3`–`6.5ج`) ثم البنية التحتية ومصفوفة `OWASP` (`6.6`–`6.7`).
+1. ادرس الدروس الـ 12 بالتسلسل من المصادقة والتفويض (`6.1`–`6.2ب`) إلى الحقن والبروتوكولات والذاكرة المخبأة وإشعارات الويب (`6.3`–`6.5ج`) ثم البنية التحتية ومصفوفة `OWASP` (`6.6`–`6.7`).
 2. طبّق التمارين الـ 30 وتدريبات التشخيص الـ 4 ومشروع المرحلة في [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) قبل مقارنة حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
 3. تحقّق من الإنجاز عبر `cargo test` و`cargo clippy --all-targets -- -D warnings` وتأكد من اجتياز اختبارات ميزانية التخصيص بصفر `unsafe`.
 
@@ -40,7 +40,7 @@
 | 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | صدّ حقن قواعد البيانات (`SQLi`) بالاستعلامات المعلَّمة، حقن القوالب (`SSTI`)، البرمجة النصية عبر المواقع (`XSS`)، كيانات `XML` الخارجية (`XXE`)، `Zip Slip`، فحص `Magic Bytes`، وهجوم التعبيرات النمطية (`ReDoS`). |
 | 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ تزوير الطلبات من جهة الخادم (`SSRF`) وإعادة ربط نظام أسماء النطاقات (`DNS Rebinding`) وخدمة بيانات المثيل (`IMDSv2`)، وتهريب بروتوكول نقل النص الفائق (`HTTP` — `RFC 9112/9113/9114`) ومحلّل `chunked`. |
 | 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | تسميم وخداع التخزين المؤقت، تطبيع ترميز النصوص (`UTF-8`)/العربية، سباقات `Single-Packet` وفجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`) بـ `CAS`، `Idempotency`، ومنطق الأعمال. |
-| 6.5ج | [هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](./05c-routing-webhooks-and-graphql-security.md) | حقن `Host`، `Open Redirect` (`/%5cevil.com`)، تلوّث معاملات الطلب (`HPP`/`SSPP`)، توقيع `Webhooks` الداخلي، وحراس لغة استعلام واجهات البيانات (`GraphQL`) وتفويض الحقول. |
+| 6.5ج | [هجمات التوجيه وإشعارات الويب وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](./05c-routing-webhooks-and-graphql-security.md) | حقن `Host`، `Open Redirect` (`/%5cevil.com`)، تلوّث معاملات الطلب (`HPP`/`SSPP`)، توقيع `Webhooks` الداخلي، وحراس لغة استعلام واجهات البيانات (`GraphQL`) وتفويض الحقول. |
 | 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | الاستيلاء على النطاقات الفرعية وسجل تفويض سلطة الشهادات (`DNS CAA` — `RFC 8659`)، منع حجب الخدمة (`DoS` و`HashDoS` و`Zip Bombs` و`Slowloris`)، وهزيمة تجاوز الترقيعات (`Patch Bypass`). |
 | 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 70 ثغرة عبر 7 إصدارات (الويب، واجهات برمجة التطبيقات `API 2023`، التكامل والنشر المستمر `CI/CD`، `Kubernetes`، النماذج اللغوية الكبيرة `LLM`، والوكلاء `Agentic 2026`) ببراهين Rust. |
 

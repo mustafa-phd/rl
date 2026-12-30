@@ -19,7 +19,7 @@
 
 ### الوسائط والتزامن والأداء
 
-- **تغليف النطاق وإزالة البيانات الوصفية:** يحمي `Slug` و`MediaPolicy` و`PreparedMedia` و`ContentRecord` عبر مُنشئات مُتحقَّق منها، ويفكّك `Slug` مباشرةً عند حدود طلبات JSON عبر `ValidatedJson` (مع إرجاع `400 Bad Request` للمدخلات غير الصالحة وتمرير `Slug` إلى `CmsStore`)، ويزيل البيانات الوصفية في الصور (`PNG`/`WebP`) بلغة Rust الخالصة دون كود غير آمن (`#![forbid(unsafe_code)]`).
+- **تغليف النطاق وإزالة البيانات الوصفية:** يحمي `Slug` و`MediaPolicy` و`PreparedMedia` و`ContentRecord` عبر مُنشئات مُتحقَّق منها، ويفكّك `Slug` مباشرةً عند حدود طلبات JSON عبر `ValidatedJson` (مع إرجاع `400 Bad Request` للمدخلات غير الصالحة وتمرير `Slug` إلى `CmsStore`)، ويزيل البيانات الوصفية في الصور (`JPEG`/`PNG`/`WebP`) بلغة Rust الخالصة دون كود غير آمن (`#![forbid(unsafe_code)]`).
 - **حراسة الملفات وقراءة الوسائط المحدودة**: يحمي الملفات المؤقتة والملتزمة بحراس تخصيص الموارد المرتبط بعمر الكائن (`RAII`) عند الإلغاء أو فشل قاعدة البيانات، ويفرض حدّ المعدّل وقراءة قرص محدودة (`MediaStorage::read_bounded`).
 - **تزامن قاعدة البيانات والذاكرة وميزانيات التخصيص**: يجمع بين كاتب تسلسلي ومسبح قراء سجل الكتابة المسبقة (`WAL`) محدود لـ `libsql`، وحدّ تزامن على مستوى الخادم (`ConcurrencyLimitLayer`) خارج `Router` عبر `build_service` مع `into_make_service_with_connect_info::<SocketAddr>()`، واختبارات ميزانية تخصيص (`tests/allocation_budgets.rs`) عبر `rl-alloc-counter`.
 
