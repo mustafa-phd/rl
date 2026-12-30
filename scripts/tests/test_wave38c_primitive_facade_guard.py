@@ -138,10 +138,12 @@ class PrimitiveFacadeGuardTests(unittest.TestCase):
             tokens_rs.parent.mkdir(parents=True)
             tokens_rs.write_text(
                 "pub use token_primitives::{\n"
+                "    HttpsUrl, JwtAudienceRef, JwtClaimsRef, JwtHeaderRef, ValidatedAuthority,\n"
                 "    ValidatedJwtHeader, sign_jwt_eddsa, sign_jwt_eddsa_with_header,\n"
                 "    sign_jwt_eddsa_with_kid, sign_paseto_v4_public, sign_paseto_v4_public_into,\n"
                 "    verify_eddsa_signature_and_claims, verify_eddsa_signature_and_claims_with_hook,\n"
-                "    verify_jwt_eddsa, verify_paseto_v4_public, verify_paseto_v4_public_into,\n"
+                "    verify_jwt_eddsa, verify_jwt_hs256_with_claims_hook,\n"
+                "    verify_paseto_v4_public, verify_paseto_v4_public_into,\n"
                 "};\n",
                 encoding="utf-8",
             )

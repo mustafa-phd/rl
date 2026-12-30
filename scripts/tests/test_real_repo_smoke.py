@@ -880,6 +880,44 @@ class TestRealRepoSmoke(unittest.TestCase):
         self.assertGreater(matched_prim, 0)
         self.assertEqual(errors, [], "\n".join(errors))
 
+    def test_real_repo_passes_wave46_level06_and_level09_guards(self) -> None:
+        from verifier.markdown_checks import commonmark_spacing, snippet_harness_coverage
+        from verifier.security_checks import verify_level06_crate_hygiene
+
+        # Wave 46 Level 6 exercise auth hygiene check (migrated from test_wave46_level06_exercise_guards.py).
+        l6_errors: list[str] = []
+        verify_level06_crate_hygiene(REPO_ROOT, l6_errors)
+        self.assertEqual(l6_errors, [])
+
+        # Wave 46 Level 9 lesson 9.2 CommonMark spacing check (migrated from test_wave46_level09_guards.py).
+        lesson_9_2 = (
+            "level-09-networking-crypto-and-pqc/"
+            "02-classical-crypto-constant-time-and-zeroize.md"
+        )
+        self.assertNotIn(lesson_9_2, commonmark_spacing._LEGACY_MD022_MD031_BUDGET)
+        lesson_path = REPO_ROOT / lesson_9_2
+        spacing_errors: list[str] = []
+        commonmark_spacing.verify_commonmark_spacing(
+            lesson_path,
+            self._snapshot.read_text(lesson_path),
+            REPO_ROOT,
+            spacing_errors,
+            rel_posix=lesson_9_2,
+        )
+        self.assertEqual(spacing_errors, [])
+
+        # Wave 46 Level 9 snippet coverage floor check (migrated from test_wave46_level09_guards.py).
+        self.assertGreaterEqual(
+            snippet_harness_coverage.MIN_TRACK_BLOCK_COVERAGE_RATIO["level-09"], 0.70
+        )
+        self.assertGreaterEqual(
+            snippet_harness_coverage.MIN_LESSON_BLOCK_COVERAGE_RATIO["level-09"], 0.40
+        )
+        cov_errors: list[str] = []
+        snippet_harness_coverage.verify_curriculum_snippet_harness_coverage(REPO_ROOT, cov_errors)
+        level09_errors = [e for e in cov_errors if "level-09" in e]
+        self.assertEqual(level09_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

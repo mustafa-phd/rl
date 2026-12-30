@@ -15,12 +15,6 @@ from verifier.security_checks import verify_level06_crate_hygiene
 
 
 class Wave46Level06ExerciseGuardsTests(unittest.TestCase):
-    def test_current_repo_passes_level06_exercise_hygiene(self) -> None:
-        repo_root = _SCRIPTS_DIR.parent
-        errors: list[str] = []
-        verify_level06_crate_hygiene(repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_rejects_64bit_auth_digest_in_ex06_modern_auth(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
