@@ -1,14 +1,12 @@
 //! مطالبات `JWT` (`JwtClaims`، `JwtAudience`) والتحقق الزمني وفك ترميز المطالبات على المكدس.
 
 use super::{
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
-    InlineLabel, JwtError, MAX_ALLOWED_JWT_TOKEN_AGE_SECS, MAX_DECODED_JWT_CLAIMS_BYTES,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, InlineLabel, JwtError,
+    MAX_ALLOWED_JWT_TOKEN_AGE_SECS, decode_and_validate_jwt_claims_with_hook,
     deserialize_non_null_string, deserialize_non_null_u64, normalize_jwt_typ, validate_safe_kid,
 };
-use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use authority_primitives::{HttpsUrl, ValidatedAuthority};
 use serde::{Deserialize, Serialize};
-use stack_buf_primitives::StackScratch;
 use std::borrow::Cow;
 
 /// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
@@ -468,8 +466,8 @@ pub fn validate_jwt_temporal_claims(
     }
 
     let max_age = policy.max_token_age_secs;
-    let check_max = |lifetime_secs: u64| {
-        if lifetime_secs > max_age {
+    let check_max = |lifetime_secs: u64, limit_secs: u64| {
+        if lifetime_secs > limit_secs {
             return Err(JwtError::TokenLifetimeExceeded {
                 lifetime_secs,
                 max_token_age_secs: max_age,
@@ -478,10 +476,13 @@ pub fn validate_jwt_temporal_claims(
         Ok(())
     };
     if let Some(iat) = claims.iat {
-        check_max(claims.exp.saturating_sub(iat))?;
-        check_max(policy.now_unix.saturating_sub(iat))?;
+        check_max(claims.exp.saturating_sub(iat), max_age)?;
+        check_max(
+            policy.now_unix.saturating_sub(iat),
+            max_age.saturating_add(policy.exp_nbf_leeway_secs),
+        )?;
     } else {
-        check_max(claims.exp.saturating_sub(policy.now_unix))?;
+        check_max(claims.exp.saturating_sub(policy.now_unix), max_age)?;
     }
 
     Ok(())
@@ -497,58 +498,12 @@ pub fn revocation_retain_until_unix(
     Ok(token_exp_unix.saturating_add(leeway_secs))
 }
 
-/// يفك ترميز مطالبات `JWT` على مخزن مكدسي غير مهيّأ (`StackScratch` بسقف 12 KiB يهيّئ الطول الفعلي فقط)
-/// دون تخصيص `Vec<u8>` وسيط، ويتحقق من `iss` و `aud` والثوابت الزمنية وفق [`JwtValidationPolicy`].
+/// يفك ترميز مطالبات `JWT` كشرائح مستعارة على مخزن مكدسي غير مهيّأ (`StackScratch` بسقف 12 KiB)
+/// عبر [`decode_and_validate_jwt_claims_with_hook`] ويتحقق من `iss` و `aud` والثوابت الزمنية
+/// **قبل** أي تخصيص كومة لسلاسل [`JwtClaims`] المملوكة.
 pub fn decode_and_validate_jwt_claims(
     claims_b64: &str,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    validate_expected_iss_aud(policy.expected_iss, policy.expected_aud)?;
-    if claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
-        return Err(JwtError::TokenTooLarge {
-            actual: claims_b64.len(),
-            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
-        });
-    }
-    let decoded_len =
-        base64url_decoded_len_exact(claims_b64.len()).ok_or(JwtError::InvalidBase64Url)?;
-    let mut claims_scratch = StackScratch::<MAX_DECODED_JWT_CLAIMS_BYTES>::new();
-    let claims_buf = claims_scratch
-        .init_prefix_zeroed(decoded_len)
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-    let claims_bytes =
-        base64url_decode_into(claims_b64, claims_buf).map_err(|_| JwtError::InvalidBase64Url)?;
-    let claims: JwtClaims =
-        serde_json::from_slice(claims_bytes).map_err(|_| JwtError::InvalidJson)?;
-
-    if claims.iss != policy.expected_iss {
-        return Err(JwtError::InvalidIssuer {
-            expected: InlineLabel::from_str_trunc(policy.expected_iss),
-            actual: InlineLabel::from_str_trunc(&claims.iss),
-        });
-    }
-
-    if !claims.aud.contains(policy.expected_aud) {
-        return Err(JwtError::InvalidAudience {
-            expected: InlineLabel::from_str_trunc(policy.expected_aud),
-            actual: claims.aud.to_inline_label(),
-        });
-    }
-
-    let temporal_policy = JwtTemporalPolicy::new(
-        policy.now_unix,
-        policy.exp_nbf_leeway_secs,
-        policy.iat_leeway_secs,
-        policy.max_token_age_secs,
-    )?;
-    validate_jwt_temporal_claims(
-        &JwtTemporalClaims {
-            iat: claims.iat,
-            nbf: claims.nbf,
-            exp: claims.exp,
-        },
-        &temporal_policy,
-    )?;
-
-    Ok(claims)
+    decode_and_validate_jwt_claims_with_hook(claims_b64, policy, |_| Ok(()))
 }

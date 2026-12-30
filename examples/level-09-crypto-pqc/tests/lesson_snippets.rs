@@ -4,6 +4,11 @@
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_and_parity.rs"]
+mod external_and_parity;
+#[path = "lesson_snippets/std_extra.rs"]
+mod std_extra;
+
 const COMBINE_HYBRID_SNIPPET: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l93_combine_hybrid.rs"));
 
@@ -564,37 +569,4 @@ fn l93_ext_ml_dsa_sign_and_verify_release_succeeds_with_context_separation() {
         l93_ext_ml_dsa_sign_release::sign_and_verify_release(),
         Ok(())
     );
-}
-
-#[test]
-fn l95_extracted_parse_elf64_arch_validates_magic_class_endian_and_version() {
-    l95_parse_elf64_arch::run();
-    let mut elf = [0u8; 64];
-    elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    elf[18..20].copy_from_slice(&0xB7u16.to_le_bytes());
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(l95_parse_elf64_arch::parse_elf64_arch(&elf), Some(0xB7));
-
-    elf[20] = 2;
-    assert_eq!(l95_parse_elf64_arch::parse_elf64_arch(&elf), None);
-    assert_eq!(l95_parse_elf64_arch::parse_elf64_arch(&elf[..63]), None);
-}
-
-#[test]
-fn l95_extracted_slice_phdrs_rejects_overlap_bad_size_and_overflow() {
-    l95_slice_phdrs::run();
-    let img = [0u8; 176];
-    assert_eq!(l95_slice_phdrs::slice_phdrs(&img, 0, 56, 0), Some(&[][..]));
-    assert_eq!(l95_slice_phdrs::slice_phdrs(&img, 63, 56, 1), None);
-    assert_eq!(l95_slice_phdrs::slice_phdrs(&img, 64, 55, 1), None);
-    assert_eq!(l95_slice_phdrs::slice_phdrs(&img, 64, 56, 3), None);
-}
-
-#[test]
-fn l95_extracted_check_pt_load_enforces_wx_filesz_and_bounds() {
-    l95_check_pt_load::run();
-    assert!(l95_check_pt_load::check_pt_load(6, 0, 64, 128, 64));
-    assert!(!l95_check_pt_load::check_pt_load(3, 0, 64, 64, 64));
-    assert!(!l95_check_pt_load::check_pt_load(4, 0, 65, 64, 128));
-    assert!(!l95_check_pt_load::check_pt_load(4, 100, 64, 64, 150));
 }

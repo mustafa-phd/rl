@@ -1,0 +1,353 @@
+use std::io::ErrorKind;
+
+use aes_gcm::{Aes256Gcm, aead::KeyInit};
+use level_09_crypto_pqc::{aead, framing, tokens};
+use rl_test_utils::assert_zeroize_on_drop;
+use secret_primitives::{AesGcmNonceCounter, SecretKeyBytes};
+use stack_buf_primitives::FixedBuf;
+
+use super::*;
+
+#[test]
+fn l91_differential_parity_against_companion_framing_crate() {
+    // 1) parse_frame parity
+    let cases: &[&[u8]] = &[
+        &[0x01, 0x03, 0x00, 0x02, b'h', b'i'],
+        &[0x01, 0x00, 0x00, 0x00],
+        &[0x02, 0x00, 0x00, 0x00],
+        &[0x01, 0x10, 0x00, 0x00],
+        &[0x01, 0x00, 0x00, 0x05, 1, 2],
+    ];
+    for raw in cases {
+        let snippet_res = l91_parse_frame::parse_frame(raw);
+        let crate_res = framing::parse_frame(raw);
+        assert_eq!(snippet_res.is_ok(), crate_res.is_ok(), "raw={raw:?}");
+        if let (Ok((s_ver, s_flags, s_body, s_rest)), Ok((c_frame, c_rest))) =
+            (snippet_res, crate_res)
+        {
+            assert_eq!(s_ver, c_frame.version);
+            assert_eq!(s_flags, c_frame.flags);
+            assert_eq!(s_body, c_frame.payload);
+            assert_eq!(s_rest, c_rest);
+        }
+    }
+
+    // 2) read_bounded_frame parity (valid, bad version, reserved flags, oversized, EOF)
+    let stream_cases: &[&[u8]] = &[
+        &[1, 0x05, 0, 2, b'o', b'k'],
+        &[2, 0, 0, 0],
+        &[1, 0x80, 0, 0],
+        &[1, 0, 4, 1],
+        &[1, 0, 0, 4, 0xAA, 0xBB],
+    ];
+    for wire in stream_cases {
+        let mut s_buf = vec![0xEE; 3];
+        let mut c_buf = vec![0xEE; 3];
+        let s_res = l91_read_bounded_frame::read_bounded_frame(&mut &wire[..], &mut s_buf);
+        let c_res = framing::read_bounded_frame(&mut &wire[..], &mut c_buf);
+        match (s_res, c_res) {
+            (Ok(()), Ok(())) => assert_eq!(s_buf.as_slice(), &c_buf[4..]),
+            (Err(se), Err(ce)) => {
+                assert_eq!(se.kind(), ce.kind(), "wire={wire:?}");
+                assert!(s_buf.is_empty(), "snippet must clear buf on error");
+                assert!(c_buf.is_empty(), "crate must clear buf on error");
+            }
+            other => panic!("read_bounded_frame parity mismatch on {wire:?}: {other:?}"),
+        }
+    }
+
+    // 3) parse_tlv and decode_quic_varint parity
+    let tlv_cases: &[&[u8]] = &[
+        &[0x05, 0, 0xAA],
+        &[0x05, 2, b'a', b'b', 0xFF],
+        &[0x05],
+        &[0x05, 3, 1],
+    ];
+    for raw in tlv_cases {
+        assert_eq!(l91_parse_tlv::parse_tlv(raw), framing::parse_tlv(raw));
+    }
+
+    let varint_cases: &[&[u8]] = &[
+        &[],
+        &[0x25, 0x99],
+        &[0x7B, 0xBD, 0x01],
+        &[0x9D, 0x7F, 0x3E, 0x7D],
+        &[0xC0, 1, 2, 3],
+    ];
+    for raw in varint_cases {
+        assert_eq!(
+            l91_decode_quic_varint::decode_quic_varint(raw),
+            framing::decode_quic_varint(raw).ok()
+        );
+    }
+}
+
+#[test]
+fn l92_ext_snippets_and_differential_parity_against_companion_aead_and_hkdf() {
+    assert_eq!(l92_ext_aes_gcm_demo::run(), Ok(()));
+
+    let tag = [0x5Au8; 32];
+    let mut bad_tag = tag;
+    bad_tag[31] ^= 0x01;
+    assert_eq!(l92_ext_verify_mac_ct::verify_mac_ct(&tag, &tag), Ok(1));
+    assert_eq!(
+        l92_ext_verify_mac_ct::verify_mac_ct(&tag, &bad_tag),
+        Err(l92_ext_verify_mac_ct::MacError::Mismatch)
+    );
+    assert_eq!(
+        l92_ext_verify_mac_ct::verify_mac_ct(&tag, &tag).is_ok(),
+        tokens::constant_time_eq(&tag, &tag)
+    );
+
+    assert_eq!(l92_ext_zeroize_demo::zeroize_demo(), (32, 64));
+    assert_zeroize_on_drop::<l92_ext_zeroize_demo::EphemeralSeed>();
+
+    // HKDF determinism and domain separation
+    let salt = b"wave46-salt";
+    let ikm = [0x33u8; 32];
+    let snippet_key = l92_ext_derive_c2s_key::derive_c2s_key(salt, &ikm).expect("hkdf snippet");
+    let snippet_key_2 = l92_ext_derive_c2s_key::derive_c2s_key(salt, &ikm).expect("hkdf snippet");
+    let diff_salt_key =
+        l92_ext_derive_c2s_key::derive_c2s_key(b"other-salt", &ikm).expect("hkdf snippet");
+    assert_eq!(&*snippet_key, &*snippet_key_2);
+    assert_ne!(&*snippet_key, &*diff_salt_key);
+
+    // Counter nonce & ReplayWindow differential parity
+    let static_iv = [0xA5u8; 12];
+    for seq in [0u64, 1, 7, 42, 1023] {
+        let s_nonce = l92_derive_counter_nonce::derive_counter_nonce(static_iv, seq, 2048).unwrap();
+        let c_nonce = aead::derive_inbound_nonce(&static_iv, seq);
+        assert_eq!(&s_nonce, c_nonce.as_bytes());
+    }
+    let mut s_win = l92_replay_window::ReplayWindow::default();
+    let mut c_win = aead::ReplayWindow::default();
+    for seq in [0u64, 0, 5, 64, 0, 1, 1, 65] {
+        assert_eq!(s_win.check(seq), c_win.check(seq).is_ok(), "seq={seq}");
+        if s_win.check(seq) {
+            s_win.accept(seq);
+            c_win.accept(seq);
+        }
+    }
+
+    // NonceSequence external snippet
+    assert_zeroize_on_drop::<l92_ext_nonce_sequence::NonceSequence>();
+    let mut seq = l92_ext_nonce_sequence::NonceSequence {
+        counter: AesGcmNonceCounter::new([0x11u8; 12]),
+        emitted: 0,
+        max_messages: 2,
+    };
+    assert_eq!(seq.next_nonce().unwrap().1, 0);
+    assert_eq!(seq.next_nonce().unwrap().1, 1);
+    assert_eq!(
+        seq.next_nonce().unwrap_err(),
+        aead::AeadError::RekeyRequired
+    );
+
+    // AeadOpener external snippet
+    assert_zeroize_on_drop::<l92_ext_aead_opener::AeadOpener>();
+    let _opener = l92_ext_aead_opener::AeadOpener {
+        cipher: Aes256Gcm::new(&[0x22u8; 32].into()),
+        static_iv: SecretKeyBytes::new([0x33u8; 12]),
+        replay_window: aead::ReplayWindow::default(),
+    };
+
+    // KekProvider trait external snippet
+    struct DummyKms;
+    impl l92_ext_kek_provider::KekProvider for DummyKms {
+        fn wrap_dek_into(
+            &self,
+            _kek: &aead::KekHandle,
+            dek: &aead::SecretKey,
+            out: &mut FixedBuf<1024>,
+        ) -> Result<(), l92_ext_kek_provider::KmsError> {
+            out.clear();
+            for &byte in dek.as_bytes() {
+                out.push_byte(byte).map_err(|_| {
+                    l92_ext_kek_provider::KmsError::BufferTooSmall {
+                        capacity: out.capacity(),
+                    }
+                })?;
+            }
+            Ok(())
+        }
+        fn unwrap_dek(
+            &self,
+            _kek: &aead::KekHandle,
+            wrapped: &[u8],
+        ) -> Result<aead::SecretKey, l92_ext_kek_provider::KmsError> {
+            let arr: [u8; 32] = wrapped
+                .try_into()
+                .map_err(|_| l92_ext_kek_provider::KmsError::InvalidWrappedDek)?;
+            Ok(aead::SecretKey::new(arr))
+        }
+    }
+    let kms_obj: &dyn l92_ext_kek_provider::KekProvider = &DummyKms;
+    let kek = aead::KekHandle::new(1, 2).unwrap();
+    let dek = aead::SecretKey::new([0x77u8; 32]);
+    let mut wrapped = FixedBuf::<1024>::new();
+    kms_obj.wrap_dek_into(&kek, &dek, &mut wrapped).unwrap();
+    assert_eq!(
+        kms_obj
+            .unwrap_dek(&kek, wrapped.as_bytes())
+            .unwrap()
+            .as_bytes(),
+        dek.as_bytes()
+    );
+}
+
+#[test]
+fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_errors() {
+    struct FailIfCalledKms;
+    impl aead::KekProvider for FailIfCalledKms {
+        fn wrap_dek_into(
+            &self,
+            _kek: &aead::KekHandle,
+            _dek: &aead::SecretKey,
+            _out: &mut FixedBuf<{ aead::DEFAULT_MAX_WRAPPED_DEK_LEN }>,
+        ) -> Result<(), aead::KmsError> {
+            unreachable!("KMS must not be called")
+        }
+        fn unwrap_dek(
+            &self,
+            _kek: &aead::KekHandle,
+            _wrapped: &[u8],
+        ) -> Result<aead::SecretKey, aead::KmsError> {
+            unreachable!("preflight rejection must happen before KMS unwrap")
+        }
+    }
+
+    let kms = FailIfCalledKms;
+    let kek = aead::KekHandle::new(3, 5).unwrap();
+    let base_env = aead::SealedEnvelope {
+        slot_id: 3,
+        key_version: 5,
+        nonce: [0x11u8; 12],
+        key_commitment: [0x22u8; 32],
+        wrapped_dek: vec![0x33u8; 32],
+        ciphertext: vec![0x44u8; aead::AES_GCM_TAG_LEN + 8],
+    };
+
+    assert_eq!(
+        l92_ext_validate_record_before_kms::open_record(&kek, b"rec-1", &base_env, 16),
+        Ok(())
+    );
+
+    let mut bad_slot = base_env.clone();
+    bad_slot.slot_id = 99;
+    let mut bad_ver = base_env.clone();
+    bad_ver.key_version = 99;
+    let mut empty_dek = base_env.clone();
+    empty_dek.wrapped_dek.clear();
+    let mut short_ct = base_env.clone();
+    short_ct.ciphertext.truncate(aead::AES_GCM_TAG_LEN - 1);
+    let mut large_ct = base_env.clone();
+    large_ct.ciphertext = vec![0u8; aead::AES_GCM_TAG_LEN + 32];
+
+    for (record_id, env, max_pt) in [
+        (
+            vec![b'x'; aead::DEFAULT_MAX_RECORD_ID_LEN + 1],
+            base_env.clone(),
+            16usize,
+        ),
+        (b"rec-1".to_vec(), bad_slot, 16),
+        (b"rec-1".to_vec(), bad_ver, 16),
+        (b"rec-1".to_vec(), empty_dek, 16),
+        (b"rec-1".to_vec(), short_ct, 16),
+        (b"rec-1".to_vec(), large_ct, 16),
+    ] {
+        let snippet_err =
+            l92_ext_validate_record_before_kms::open_record(&kek, &record_id, &env, max_pt)
+                .unwrap_err();
+        let crate_err = aead::open_record(&kms, &kek, &record_id, &env, max_pt).unwrap_err();
+        assert_eq!(snippet_err, crate_err);
+    }
+}
+
+#[test]
+fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
+    // 1) PAE wire parity
+    let pieces: &[&[u8]] = &[b"v4.public.", b"payload", b"footer", b"implicit"];
+    assert_eq!(
+        l92b_encode_pae::encode_pae(pieces).unwrap(),
+        tokens::pae_encode(pieces).unwrap()
+    );
+
+    // 2) PASETO v4.local external demo
+    l92b_ext_paseto_v4_local_demo::run().expect("paseto v4 local demo succeeds");
+
+    // 3) PKCE S256 differential parity (RFC 7636 Appendix B + edge cases)
+    let rfc_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let rfc_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    for (verifier, challenge) in [
+        (rfc_verifier, rfc_challenge),
+        (rfc_verifier, "wrong-challenge"),
+        ("too-short", rfc_challenge),
+        (
+            "bad space in verifier 123456789012345678901234567890",
+            rfc_challenge,
+        ),
+    ] {
+        let snippet_ok = l92b_ext_verify_pkce_s256::verify_pkce_s256(verifier, challenge);
+        let crate_ok = tokens::verify_pkce_s256(verifier, challenge).unwrap_or(false);
+        assert_eq!(snippet_ok, crate_ok, "verifier={verifier}");
+    }
+
+    // 4) LeaseWindow vs token_primitives temporal claims leeway parity
+    let max_ttl_lease = l92b_lease_window::LeaseWindow {
+        principal: "svc-a",
+        iat: 1_000,
+        nbf: Some(1_000),
+        exp: 1_900,
+    };
+    let temporal = tokens::JwtTemporalClaims {
+        iat: Some(1_000),
+        nbf: Some(1_000),
+        exp: 1_900,
+    };
+    for now in [1_000u64, 1_900, 1_914, 1_915] {
+        let s_ok = l92b_lease_window::validate_lease(&max_ttl_lease, now).is_ok();
+        let pol = tokens::JwtTemporalPolicy::with_uniform_leeway(now, 15)
+            .unwrap()
+            .with_max_token_age(900)
+            .unwrap();
+        let c_ok = tokens::validate_jwt_temporal_claims(&temporal, &pol).is_ok();
+        assert_eq!(s_ok, c_ok, "now={now}");
+    }
+
+    // 5) PQC external snippets & hybrid IKM parity
+    assert_eq!(l93_ext_mlkem768_demo::run(), Ok(()));
+    let (ct, ss) = l93_ext_run_mlkem768_round::run_mlkem768_round().expect("ml-kem-768 round");
+    assert_eq!(ct.len(), 1088);
+    assert_eq!(ss.len(), 32);
+
+    let x_sec = [0x11u8; 32];
+    let p_sec = [0x22u8; 32];
+    let assembled = l93_ext_assemble_hybrid_ikm::assemble_hybrid_ikm(&x_sec, &p_sec).unwrap();
+    let built =
+        l93_ext_build_hybrid_ikm::build_hybrid_ikm(&SecretKeyBytes::new(x_sec), &p_sec).unwrap();
+    assert_eq!(&*assembled, &*built);
+    assert!(l93_ext_assemble_hybrid_ikm::assemble_hybrid_ikm(&[0u8; 32], &p_sec).is_none());
+    assert_eq!(
+        l93_ext_build_hybrid_ikm::build_hybrid_ikm(&SecretKeyBytes::new(x_sec), &[0u8; 32]),
+        Err(l93_ext_build_hybrid_ikm::HybridIkmError::ZeroSharedSecret)
+    );
+
+    // 6) MiniDecoder feed() -> TruncatedAtEof reachability
+    let mut dec = l91_mini_decoder::MiniDecoder::new();
+    assert_eq!(dec.feed(&[0x01, 0x00]), Ok(()));
+    assert_eq!(
+        dec.finish(),
+        Err(l91_mini_decoder::MiniError::TruncatedAtEof)
+    );
+    assert_eq!(
+        dec.feed(&[0x00]),
+        Err(l91_mini_decoder::MiniError::Poisoned)
+    );
+
+    // Verify ErrorKind import used for clarity
+    let mut buf = vec![0xAA; 4];
+    let err = l91_read_bounded_frame::read_bounded_frame(&mut &[1u8, 0x80, 0, 0][..], &mut buf)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert!(buf.is_empty());
+}

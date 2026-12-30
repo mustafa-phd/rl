@@ -402,14 +402,25 @@ pub(crate) fn assert_jwt_preauth_error_rejections_zero_allocs() {
         br#"{"sub":"u1","iss":"https://attacker.example","aud":"billing-api","iat":1750000000,"exp":1750000600}"#,
     );
     assert_eq!(
-        ALLOC.assert_exact_allocs(
-            "InvalidIssuer (3 JwtClaims strings only)",
-            AllocDelta::new(3, 0),
-            || { decode_and_validate_jwt_claims(&bad_iss_b64, &claims_policy) }
-        ),
+        assert_zero_allocs(&ALLOC, "InvalidIssuer zero-copy rejection", || {
+            decode_and_validate_jwt_claims(&bad_iss_b64, &claims_policy)
+        }),
         Err(JwtError::InvalidIssuer {
             expected: "https://auth.example.internal".into(),
             actual: "https://attacker.example".into(),
+        })
+    );
+
+    let bad_single_aud_b64 = base64url_encode(
+        br#"{"sub":"u1","iss":"https://auth.example.internal","aud":"wrong-api","iat":1750000000,"exp":1750000600}"#,
+    );
+    assert_eq!(
+        assert_zero_allocs(&ALLOC, "InvalidAudience single zero-copy rejection", || {
+            decode_and_validate_jwt_claims(&bad_single_aud_b64, &claims_policy)
+        }),
+        Err(JwtError::InvalidAudience {
+            expected: "billing-api".into(),
+            actual: "wrong-api".into(),
         })
     );
 
@@ -419,12 +430,13 @@ pub(crate) fn assert_jwt_preauth_error_rejections_zero_allocs() {
     let bad_aud_b64 = base64url_encode(
         br#"{"sub":"u1","iss":"https://auth.example.internal","aud":["svc-a","svc-b"],"iat":1750000000,"exp":1750000600}"#,
     );
-    let (ok_aud, aud_err) = ALLOC.assert_allocs_eq(
-        "InvalidAudience vs valid multi-audience claims",
-        || decode_and_validate_jwt_claims(&ok_multi_aud_b64, &claims_policy),
+    let ok_aud = decode_and_validate_jwt_claims(&ok_multi_aud_b64, &claims_policy);
+    assert!(ok_aud.is_ok());
+    let aud_err = ALLOC.assert_max_allocs(
+        "InvalidAudience multi-audience borrows strings without owned JwtClaims",
+        AllocDelta::new(1, 0),
         || decode_and_validate_jwt_claims(&bad_aud_b64, &claims_policy),
     );
-    assert!(ok_aud.is_ok());
     assert_eq!(
         aud_err,
         Err(JwtError::InvalidAudience {

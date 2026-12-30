@@ -351,12 +351,12 @@ fn validate_eddsa_segment_lengths(parts: SplitJwtParts<'_>) -> Result<(), JwtErr
     Ok(())
 }
 
-/// يتحقق بصرامة من رمز `JWT EdDSA` (`Ed25519`) كاملًا بخطوة واحدة:
+/// يتحقق بصرامة من رمز `JWT EdDSA` (`Ed25519`) كاملًا بخطوة واحدة بنمط التوقيع أولًا (`Signature-First`):
 /// 1. يفحص حدود هامش الساعة (`<= 30s`) وطول الرمز ومقاطعه.
-/// 2. يفك ترميز الترويسة على المكدس ويتحقق من `alg == "EdDSA"` و`typ` و`pinned_kid` و`crit` و`jku`/`x5u`
-///    لإصدار الإثبات المختوم [`ValidatedJwtHeader`].
-/// 3. يتحقق من توقيع `Ed25519` (`verify_strict`) عبر مفتاح قياسي غير ضعيف [`CanonicalEd25519Key`]
-///    ثم يفك ترميز المطالبات ويتحقق منها وفق [`JwtValidationPolicy`].
+/// 2. يتحقق من توقيع `Ed25519` (`verify_strict`) عبر مفتاح قياسي غير ضعيف [`CanonicalEd25519Key`]
+///    قبل أي تحليل `Base64url`/`JSON` أو روابط في الترويسة.
+/// 3. يفك ترميز الترويسة على المكدس ويتحقق من `alg == "EdDSA"` و`typ` و`pinned_kid` و`crit` و`jku`/`x5u`
+///    لإصدار الإثبات المختوم [`ValidatedJwtHeader`]، ثم يفك ترميز المطالبات ويتحقق منها وفق [`JwtValidationPolicy`].
 ///
 /// يمنع نظام الأنواع تمرير [`ed25519_dalek::VerifyingKey`] خام (قد يحمل نقطة ضعيفة أو ترميزًا غير قياسي) وقت الترجمة (`E0308`):
 /// ```compile_fail,E0308
@@ -397,8 +397,9 @@ pub fn verify_jwt_eddsa(
 
     let parts = split_jwt_parts(token, SignatureRequirement::Required)?;
     validate_eddsa_segment_lengths(parts)?;
+    verify_eddsa_signature_only(parts, verifying_key)?;
     let _validated_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)?;
-    verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
+    decode_and_validate_jwt_claims(parts.claims_b64(), policy)
 }
 
 /// يتحقق بصرامة من حدود طول مقاطع `JWT EdDSA` وتوقيع `Ed25519` (`verify_strict`) عبر مفتاح قياسي
@@ -519,13 +520,4 @@ fn verify_eddsa_signature_only(
         .verifying_key()
         .verify_strict(parts.signing_input().as_bytes(), &signature)
         .map_err(|_| JwtError::InvalidSignature)
-}
-
-fn verify_eddsa_signature_and_claims_checked(
-    parts: SplitJwtParts<'_>,
-    verifying_key: &CanonicalEd25519Key,
-    policy: &JwtValidationPolicy<'_>,
-) -> Result<JwtClaims, JwtError> {
-    verify_eddsa_signature_only(parts, verifying_key)?;
-    decode_and_validate_jwt_claims(parts.claims_b64(), policy)
 }

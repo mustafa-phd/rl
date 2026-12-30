@@ -276,21 +276,26 @@ fn parse_header_zerocopy(buf: &[u8]) -> Option<(&WireHeader, &[u8])> {
 use std::io::{self, ErrorKind, Read};
 
 fn read_bounded_frame(stream: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<()> {
+    buf.clear();
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr)?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if hdr[0] != 1 || len > 512 {
+    if hdr[0] != 1 || (hdr[1] & !0x0F) != 0 || len > 512 {
         return Err(io::Error::from(ErrorKind::InvalidData));
     }
     buf.resize(usize::from(len), 0);
-    stream.read_exact(buf)
+    if let Err(err) = stream.read_exact(buf) {
+        buf.clear();
+        return Err(err);
+    }
+    Ok(())
 }
 let mut out = Vec::new();
 assert!(read_bounded_frame(&mut &[1u8, 0, 0, 2, b'o', b'k'][..], &mut out).is_ok());
 assert_eq!(out, b"ok");
 ```
 
-**لماذا نفحص السقف قبل `buf.resize`؟** تقرأ `read_exact` الترويسة كاملةً حتى لو تجزّأت عبر `TCP`، ثم نفحص الإصدار وسقف `512` قبل أي تخصيص مع إرجاع `io::Error::from(ErrorKind::InvalidData)` بصفر تخصيصات كومة (وفي الخوادم غير الحاجزة نستخدم `BytesMut` مع `advance(4)` و`split_to(len).freeze()` بزمن $O(1)$).
+**لماذا نفحص السقف والأعلام قبل `buf.resize` ونفرّغ المخزن عند الفشل؟** تقرأ `read_exact` الترويسة كاملةً حتى لو تجزّأت عبر `TCP`، ثم نفحص الإصدار والأعلام المحجوزة `(hdr[1] & !0x0F) != 0` وسقف `512` قبل أي تخصيص مع إرجاع `ErrorKind::InvalidData` بصفر تخصيصات، ونفرّغ `buf` عند خطأ القراءة كي لا تبقى بايتات جزئية فاسدة.
 
 ### خطأ قريب: `read` واحدة دون `read_exact`
 
@@ -554,13 +559,11 @@ pub fn try_decode_zero_copy(
 ```rust,lib
 const MAX_PAYLOAD: usize = 1024;
 const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 8;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiniState {
     ReadingHeader,
     Poisoned,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiniError {
     Poisoned,
@@ -570,26 +573,32 @@ pub enum MiniError {
     EmptyFrameFlood,
     TruncatedAtEof,
 }
-
 pub struct MiniDecoder {
     buf: Vec<u8>,
     pos: usize,
     empty_run: usize,
     state: MiniState,
 }
-
 impl MiniDecoder {
     pub fn new() -> Self {
         Self { buf: Vec::new(), pos: 0, empty_run: 0, state: MiniState::ReadingHeader }
     }
-
     fn poison(&mut self, error: MiniError) -> MiniError {
         self.buf.clear();
         self.pos = 0;
         self.state = MiniState::Poisoned;
         error
     }
-
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), MiniError> {
+        if self.state == MiniState::Poisoned {
+            return Err(MiniError::Poisoned);
+        }
+        if self.buf.len().saturating_add(chunk.len()) > 4 + MAX_PAYLOAD {
+            return Err(self.poison(MiniError::BodyTooLarge));
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
+    }
     pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, MiniError> {
         if self.state == MiniState::Poisoned {
             return Err(MiniError::Poisoned);
@@ -614,7 +623,6 @@ impl MiniDecoder {
         }
         Ok(payload_len)
     }
-
     pub fn finish(&mut self) -> Result<(), MiniError> {
         if self.state == MiniState::Poisoned {
             return Err(MiniError::Poisoned);

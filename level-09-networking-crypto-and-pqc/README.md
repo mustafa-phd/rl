@@ -72,9 +72,9 @@
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --all-features
-cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
-cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz
-cargo test --manifest-path examples/Cargo.toml -p token-primitives
+cargo test --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
+cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz
+cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives
 cargo run --locked --manifest-path examples/Cargo.toml \
   -p level-09-crypto-pqc --example secure_session
 ```
@@ -84,20 +84,20 @@ cargo run --locked --manifest-path examples/Cargo.toml \
 - الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **48 اختبارًا** (**34 اختبار وحدة** و **14 اختبار تكامل** تشمل `tokens_tests` و`drills` و`tlv_differential` و`allocation_budgets`)، مع **5 اختبارات توثيقية `compile_fail`** (`BoundedFrame` و`GatewayPolicy` و`VerifiedGatewayRequest` و`JwtPolicy` و`HybridSessionContext`) تغطّي التأطير الثنائي و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`milestone.rs`.
 
 ```bash
-cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
+cargo test --locked --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 ```
 
 ---
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات النوع والطول والقيمة `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات النوع والطول والقيمة `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#![forbid(unsafe_code)]`).
 - **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزم المرجعية [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/) و [`../examples/secret-primitives/`](../examples/secret-primitives/) و [`../examples/token-primitives/`](../examples/token-primitives/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
-  && cargo clippy --manifest-path exercises/Cargo.toml \
+cargo test --locked --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
+  && cargo clippy --locked --manifest-path exercises/Cargo.toml \
     -p ex-09-constant-time --all-targets -- -D warnings
 ```
 

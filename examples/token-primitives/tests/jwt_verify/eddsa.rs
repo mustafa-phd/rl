@@ -349,3 +349,43 @@ fn phase2_eddsa_enforces_x5u_ipv6_provenance_and_pinned_kid_without_reparse() {
         })
     );
 }
+
+#[test]
+fn verify_jwt_eddsa_verifies_signature_before_parsing_malformed_or_untrusted_headers() {
+    use ed25519_dalek::SigningKey;
+
+    let key = SigningKey::from_bytes(&[0x55u8; 32]);
+    let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
+    let policy = JwtValidationPolicy::try_strict(
+        "https://auth.example.test",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+
+    let forged_sig_b64 = base64url_encode(&[0xAAu8; 64]);
+    let claims_b64 = base64url_encode(
+        br#"{"sub":"u1","iss":"https://auth.example.test","aud":"api.example.test","iat":1700000000,"exp":1700000600}"#,
+    );
+
+    // 1) Malformed JSON header with forged signature must return InvalidSignature, not InvalidJson.
+    let malformed_hdr_b64 = base64url_encode(b"{not-valid-json");
+    let forged_malformed = format!("{malformed_hdr_b64}.{claims_b64}.{forged_sig_b64}");
+    assert_eq!(
+        verify_jwt_eddsa(&forged_malformed, &vk, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+
+    // 2) Untrusted jku header with forged signature must return InvalidSignature, not UntrustedKeyUrl.
+    let untrusted_jku_hdr_b64 = base64url_encode(
+        br#"{"alg":"EdDSA","typ":"JWT","jku":"https://evil.attacker.invalid/jwks.json"}"#,
+    );
+    let forged_jku = format!("{untrusted_jku_hdr_b64}.{claims_b64}.{forged_sig_b64}");
+    assert_eq!(
+        verify_jwt_eddsa(&forged_jku, &vk, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+}

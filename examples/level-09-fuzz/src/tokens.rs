@@ -56,12 +56,10 @@ impl TokenFuzzBranchCoverage {
     }
 }
 
-static ALLOWED_HOSTS: OnceLock<
-    [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4],
-> = OnceLock::new();
+static ALLOWED_HOSTS: OnceLock<[tokens::ValidatedAuthority<'static, tokens::HttpsUrl>; 4]> =
+    OnceLock::new();
 
-fn allowed_hosts()
--> &'static [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4] {
+fn allowed_hosts() -> &'static [tokens::ValidatedAuthority<'static, tokens::HttpsUrl>; 4] {
     ALLOWED_HOSTS.get_or_init(|| {
         [
             "auth.example.com",
@@ -69,10 +67,7 @@ fn allowed_hosts()
             "[2001:db8::1]",
             "[2001:db8::1]:8443",
         ]
-        .map(|h| {
-            token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(h)
-                .unwrap()
-        })
+        .map(|h| tokens::ValidatedAuthority::<tokens::HttpsUrl>::parse_authority(h).unwrap())
     })
 }
 
@@ -170,8 +165,8 @@ fn fuzz_raw_token_surface(
     policy: &tokens::JwtValidationPolicy<'_>,
     at_jwt_policy: &tokens::JwtValidationPolicy<'_>,
     paseto_key: &tokens::PasetoLocalKey,
-    allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
-    empty_allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+    allowlist_policy: &tokens::JwtHeaderPolicy<'_>,
+    empty_allowlist_policy: &tokens::JwtHeaderPolicy<'_>,
 ) {
     if let Ok(claims) = tokens::verify_jwt_hs256(text, jws_key, policy) {
         assert_verified_jwt_claims(&claims, policy);
@@ -204,15 +199,15 @@ fn fuzz_raw_token_surface(
         );
         assert!(!s.chars().any(|c| c.is_control() || c.is_whitespace()));
     };
-    if token_primitives::is_allowed_https_url(text, allowed_hosts) {
+    if tokens::is_allowed_https_url(text, allowed_hosts) {
         assert_https_clean(text);
     }
 
     const BARE_ALLOWED_HOSTS: &[&str] = &["auth.example.com", "[2001:db8::1]"];
-    if token_primitives::is_allowed_https_url_with_ports(text, BARE_ALLOWED_HOSTS, &[443, 8443]) {
+    if tokens::is_allowed_https_url_with_ports(text, BARE_ALLOWED_HOSTS, &[443, 8443]) {
         assert_https_clean(text);
         for bad_ports in [&[0u16][..], &[]] {
-            assert!(!token_primitives::is_allowed_https_url_with_ports(
+            assert!(!tokens::is_allowed_https_url_with_ports(
                 text,
                 BARE_ALLOWED_HOSTS,
                 bad_ports,
@@ -222,15 +217,15 @@ fn fuzz_raw_token_surface(
 
     fuzz_canonical_ed25519_key(data);
 
-    if let Some(port) = token_primitives::parse_strict_port(text) {
+    if let Some(port) = tokens::parse_strict_port(text) {
         assert!(port > 0);
         assert_eq!(text.parse::<u16>().ok(), Some(port));
         assert!(!text.starts_with('0'));
     }
-    if let Some(norm_typ) = token_primitives::jwt::normalize_jwt_typ(text) {
+    if let Some(norm_typ) = tokens::normalize_jwt_typ(text) {
         assert!(!norm_typ.is_empty() && !norm_typ.contains('/'));
     }
-    if token_primitives::validate_safe_kid(text).is_ok() {
+    if tokens::validate_safe_kid(text).is_ok() {
         assert!(!text.is_empty());
         assert_ne!(text, ".");
         assert!(text.len() <= 128);
@@ -244,9 +239,9 @@ fn fuzz_raw_token_surface(
         .into_iter()
         .flatten()
     {
-        if let Ok(hdr) = token_primitives::decode_jwt_header(candidate) {
-            assert!(token_primitives::validate_jwt_header(&hdr, empty_allowlist_policy).is_err());
-            if token_primitives::validate_jwt_header(&hdr, allowlist_policy).is_ok() {
+        if let Ok(hdr) = tokens::decode_jwt_header(candidate) {
+            assert!(tokens::validate_jwt_header(&hdr, empty_allowlist_policy).is_err());
+            if tokens::validate_jwt_header(&hdr, allowlist_policy).is_ok() {
                 assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
                 assert!(!hdr.alg.is_empty());
                 assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
@@ -294,9 +289,9 @@ fn fuzz_tokens_with_scratch(
 
     utf8_lossy_into(data, &mut scratch.text);
     let allowlist_policy =
-        token_primitives::JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], Some("at+jwt"))
+        tokens::JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], Some("at+jwt"))
             .with_allowed_jku_hosts(allowed_hosts());
-    let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
+    let empty_allowlist_policy = tokens::JwtHeaderPolicy::with_allowlist(&[], None);
     let _ = encode_base64url_into_buf(data, &mut scratch.raw_b64);
 
     {

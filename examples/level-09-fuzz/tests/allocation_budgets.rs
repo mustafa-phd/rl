@@ -347,6 +347,10 @@ fn assert_aead_fuzz_steady_state_budgets() {
 }
 
 rl_alloc_counter::allocation_budget_suite! {
+    modules {
+        #[path = "allocation_budgets/pqc_and_envelope.rs"]
+        mod pqc_and_envelope;
+    }
     /// Runs all level-09-fuzz allocation budget assertions in a single test thread so the
     /// global `CountingAllocator` observes deterministic counts without parallel test noise.
     runner level_09_fuzz_allocation_budgets {
@@ -358,6 +362,7 @@ rl_alloc_counter::allocation_budget_suite! {
         assert_paseto_v4_public_fuzz_steady_state_zero_allocs,
         assert_paseto_into_stack_and_spillover_budgets,
         assert_fuzz_kms_zero_allocs,
+        pqc_and_envelope::assert_pqc_hkdf_hmac_and_envelope_fuzz_budgets,
     }
 }
 

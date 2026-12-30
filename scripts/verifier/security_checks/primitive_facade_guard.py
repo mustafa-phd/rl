@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Set
 
 from verifier.core import mask_spans, skip_balanced_delims
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
@@ -63,12 +63,124 @@ _REQUIRED_LEVEL09_TOKEN_REEXPORTS = (
     "verify_jwt_eddsa",
     "verify_eddsa_signature_and_claims",
     "verify_eddsa_signature_and_claims_with_hook",
+    "verify_jwt_hs256_with_claims_hook",
     "ValidatedJwtHeader",
+    "JwtHeaderRef",
+    "JwtClaimsRef",
+    "JwtAudienceRef",
+    "ValidatedAuthority",
+    "HttpsUrl",
     "sign_paseto_v4_public",
     "sign_paseto_v4_public_into",
     "verify_paseto_v4_public",
     "verify_paseto_v4_public_into",
 )
+_PUB_USE_TOKEN_PRIMITIVES_RE = re.compile(r"\bpub\s+use\s+token_primitives\s*::")
+_USE_ALIAS_RE = re.compile(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_VERIFY_JWT_EDDSA_FN_RE = re.compile(r"\bpub\s+fn\s+verify_jwt_eddsa\b")
+_EDDSA_SIG_FIRST_CALL_RE = re.compile(r"\bverify_eddsa_signature_only\s*\(")
+_EDDSA_HEADER_VALIDATE_RE = re.compile(r"\bValidatedJwtHeader\s*::\s*validate_eddsa\s*\(")
+
+
+def _split_top_level_commas(text: str) -> List[str]:
+    """Split `text` on commas outside nested `{...}` groups."""
+    parts: List[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _extract_use_tree_symbols(tree: str, out: Set[str]) -> None:
+    """Recursively collect exported symbol names from a Rust `use` tree suffix."""
+    for item in _split_top_level_commas(tree):
+        cleaned = item.strip()
+        if not cleaned or cleaned in ("self", "*"):
+            continue
+        brace_pos = cleaned.find("{")
+        if brace_pos != -1:
+            close_pos = cleaned.rfind("}")
+            if close_pos > brace_pos:
+                _extract_use_tree_symbols(cleaned[brace_pos + 1 : close_pos], out)
+            continue
+        alias_match = _USE_ALIAS_RE.search(cleaned)
+        if alias_match:
+            out.add(alias_match.group(1))
+            continue
+        leaf = cleaned.split("::")[-1].strip()
+        if leaf.isidentifier() and leaf not in ("self", "_"):
+            out.add(leaf)
+
+
+def _collect_pub_use_token_primitives_symbols(masked: str) -> Set[str]:
+    """Collect symbols canonically re-exported via `pub use token_primitives::...;`."""
+    exported: Set[str] = set()
+    n = len(masked)
+    for match in _PUB_USE_TOKEN_PRIMITIVES_RE.finditer(masked):
+        pos = match.end()
+        depth = 0
+        semi_pos = -1
+        while pos < n:
+            ch = masked[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            elif ch == ";" and depth == 0:
+                semi_pos = pos
+                break
+            pos += 1
+        if semi_pos != -1:
+            _extract_use_tree_symbols(masked[match.end() : semi_pos], exported)
+    return exported
+
+
+def _verify_eddsa_signature_first(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure `verify_jwt_eddsa` verifies the Ed25519 signature before parsing/validating headers."""
+    eddsa_rel = "examples/token-primitives/src/jwt/eddsa.rs"
+    eddsa_path = repo_root / eddsa_rel
+    if not snapshot_is_file(eddsa_path):
+        return
+    eddsa_code = lex_rust2024_via_audit(snapshot_read_text(eddsa_path)).masked_code
+    fn_match = _VERIFY_JWT_EDDSA_FN_RE.search(eddsa_code)
+    if fn_match is None:
+        errors.append(
+            f"{eddsa_rel}:1: primitive-facade-guard lint: "
+            f"`{eddsa_rel}` must define `pub fn verify_jwt_eddsa`"
+        )
+        return
+    brace_pos = eddsa_code.find("{", fn_match.end())
+    if brace_pos == -1:
+        return
+    body_end = skip_balanced_delims(eddsa_code, brace_pos, "{", "}")
+    body = eddsa_code[brace_pos:body_end] if body_end is not None else eddsa_code[brace_pos:]
+    sig_match = _EDDSA_SIG_FIRST_CALL_RE.search(body)
+    hdr_match = _EDDSA_HEADER_VALIDATE_RE.search(body)
+    fn_line = line_number_at(eddsa_code, fn_match.start())
+    if sig_match is None or hdr_match is None:
+        errors.append(
+            f"{eddsa_rel}:{fn_line}: primitive-facade-guard lint: "
+            "`verify_jwt_eddsa` must call `verify_eddsa_signature_only` before "
+            "`ValidatedJwtHeader::validate_eddsa` (signature-first defense in depth)"
+        )
+    elif hdr_match.start() < sig_match.start():
+        errors.append(
+            f"{eddsa_rel}:{fn_line}: primitive-facade-guard lint: "
+            "`verify_jwt_eddsa` parses/validates the untrusted header before verifying the "
+            "Ed25519 signature; call `verify_eddsa_signature_only` before "
+            "`ValidatedJwtHeader::validate_eddsa`"
+        )
 
 
 def _is_test_only_path(rel_posix: str) -> bool:
@@ -253,14 +365,18 @@ def verify_primitive_facade_guard(
                 "`pub enum TokenError` wrapper is forbidden in "
                 f"`{tokens_rel}`; expose `JwtError` and `PrimitiveError` directly"
             )
+        exported_syms = _collect_pub_use_token_primitives_symbols(tokens_code)
         missing_reexports = [
             sym
             for sym in _REQUIRED_LEVEL09_TOKEN_REEXPORTS
-            if not re.search(rf"\b{re.escape(sym)}\b", tokens_code)
+            if sym not in exported_syms
         ]
         if missing_reexports:
             errors.append(
                 f"{tokens_rel}:1: primitive-facade-guard lint: "
-                f"`{tokens_rel}` must canonically re-export EdDSA and PASETO v4.public "
-                f"APIs from `token_primitives` (missing: {', '.join(missing_reexports)})"
+                f"`{tokens_rel}` must canonically re-export EdDSA, HS256 hook, JWT ref/URL, "
+                f"and PASETO v4.public APIs via `pub use token_primitives::...` "
+                f"(missing: {', '.join(missing_reexports)})"
             )
+
+    _verify_eddsa_signature_first(repo_root, errors)
