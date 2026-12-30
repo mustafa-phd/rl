@@ -589,20 +589,26 @@ fn verify_capstone_invariants() {
 - **آلة حالة مختومة ومربوطة بالحمولة:** وجود `mod sealed` والحقول الخاصة داخل `pub mod capstone_gate` يجعل بناء `Order<Authorized>` أو تزوير حالة ثالثة مستحيلًا خارجيًا، ويُثبت التأكيد الثابت أن `PhantomData<fn() -> S>` صفري الكلفة.
 - **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` عند الخروج من النطاق، ويربط `HMAC-SHA256` تسمية `CAPSTONE_DOMAIN` مع بايتات `seq` و`amt` بترتيب Big-Endian لمنع تبديل المعاملات (`GateError::InvalidOrderTag`).
 - **ذرية التسوية وإغلاق التدقيق على الفشل:** تقرأ `SettlementCore::settle` القيم مباشرةً من `order: Order<Authorized>` وتفحص الرتابة (`SettlementError::ReplayDetected`) وسعة التدقيق (`SettlementError::AuditLogFull`) وسقف الحصة (`SettlementError::QuotaExceeded`) قبل أي تعديل للحالة، وهو ما يثبته الاختبار `verify_capstone_invariants`.
+
 </details>
 
 ---
+
 ## ملحق: التحصين المتقدّم للإنتاج
+
 يجمع هذا الملحق المرجع المعماري الكامل لمشروع التخرج: مخطط النظام، مصفوفة تتبّع المستويات L1–L12، عقود `CapstoneService` (`T: 'static` و `Send`/`Sync` و `Pin` و `Kani`)، قائمة النشر والمراقبة، ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`).
+
 ### 1. مخطط `capstone_system` ومصفوفة تتبّع المستويات (L1–L12)
+
 يتتبّع المخطط التالي رحلة البايتات غير الموثوقة عبر الطبقات الأربع للنظام المرجعي في `examples/level-12-verification`:
+
 ```text
   Untrusted Wire Bytes (&[u8])
                │
                ▼
   ┌──────────────────────────────────────────────────────────┐
   │ 1. protocol (Big-Endian Framed Codec, Zero-Panic)        │
-  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16 u32│
+  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16 u16│
   └───────────────────────────┬──────────────────────────────┘
                               │ FrameRef -> reserve SlotIndex -> lock-free copy into SlabStorage -> push index
                               ▼
@@ -635,8 +641,10 @@ fn verify_capstone_invariants() {
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
 ### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
+
 - **قيود الأعمار (`T: 'a` مقابل `T: 'static`):** `F: 'static` في `spawn` لا يعني أن البيانات تعيش للأبد، بل أنها **لا تحتوي مراجع قصيرة العمر** فتستطيع مهمة `tokio::spawn` امتلاكها وإسقاطها عند الانتهاء.
 - **`Send + Sync` وعقد `FrameLease` الملموس:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل نسخ الحمولة وقبل أي `.await`، ولا يحتفظ أي منتِج بـ `SlotIndex` أثناء الانتظار؛ بينما يمرّر العامل وحده `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn` وبصفر تخصيص إضافي) للمعالج فيُعيد `SlotIndex` إلى `SlotPool` عند `Drop` حتى عند `panic!`:
+
 ```rust
 // [خارجي: توقيع من examples/level-12-verification/src/service.rs (يتطلب tokio)]
 use core::future::Future;
@@ -650,8 +658,10 @@ fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
     let _ = &mut _handler;
 }
 ```
+
 يضمن قيد `F: Send + 'static` إمكانية نقل المعالج إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر، بينما يضمن `Fut: Send` سلامة تنقّل المستقبل الناتج بين خيوط المجدول عبر نقاط `.await`.
 - **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير الـ `Mutex` لمنع ضياع الإشعار:
+
 ```rust
 // [خارجي: نمط منع Lost Wakeup في examples/level-12-verification/src/service.rs (يتطلب tokio)]
 async fn wait_for_space(space_available: &tokio::sync::Notify) {
@@ -661,8 +671,10 @@ async fn wait_for_space(space_available: &tokio::sync::Notify) {
     notified.await;
 }
 ```
+
 **لماذا نستدعي `enable()` قبل تحرير القفل؟** لأن `tokio::pin!(notified)` يثبّت عنوان المستقبل على المكدس ثم يسجّله `enable()` في قائمة الإشعار قبل تحرير القفل، فيستحيل ضياع الإشعار (`Lost Wakeup`) بين التحقق والانتظار.
 - **حزمة برهان Kani لمحلّل البروتوكول (`decode_frame`):** تثبت عدم وقوع `panic!` لأي شريحة مشوّهة حتى 24 بايتًا (بحدّ `#[kani::unwind(26)]` يغطّي 22 بايتًا كحد أقصى في `fletcher16` زائد هامش الخروج):
+
 ```rust
 // [أداة: يتطلب cargo-kani — الملف الكامل في examples/level-12-verification/src/protocol.rs]
 #[cfg(kani)]
@@ -678,7 +690,9 @@ mod verification {
     }
 }
 ```
+
 يمثّل الزوج الرمزي `(buf, len)` جميع الإطارات الصالحة والمشوّهة حتى `24` بايتًا، فيُبرهن Kani تحت `#[kani::unwind(26)]` استحالة وقوع أي `panic!` أو فيضان أو قراءة خارج الحدود داخل `decode_frame`.
+
 ### 3. قوائم التحقق للإنتاج والمراقبة ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`)
 
 | البوابة | معيار القبول قبل الإطلاق الإنتاجي | أمر التحقق |

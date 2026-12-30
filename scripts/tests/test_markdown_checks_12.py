@@ -222,26 +222,32 @@ class TestLevel04Guardrails(unittest.TestCase):
                 verify_course.verify_pedagogical_ordering(lesson, tokio_md, root, errs)
                 self.assertEqual(errs, [], (fname, errs))
 
-    def test_lesson_line_count_cap_rejects_over_700_lines_and_allows_450(self) -> None:
+    def test_lesson_line_count_cap_disabled_by_default_and_honors_explicit_override(self) -> None:
+        from verifier.markdown_checks.markdown_bold_delimiters import DEFAULT_MAX_LESSON_LINES
+
+        self.assertEqual(DEFAULT_MAX_LESSON_LINES, 0)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l4_dir = root / "level-04-concurrency-and-tokio"
             l4_dir.mkdir(parents=True)
             lesson = l4_dir / "05-tokio-runtime-patterns-and-pitfalls.md"
 
-            ok_text = "\n".join(f"سطر {i}" for i in range(450)) + "\n"
-            lesson.write_text(ok_text, encoding="utf-8")
-            ok_errors: list[str] = []
-            verify_course.verify_lesson_line_count(lesson, ok_text, root, ok_errors)
-            self.assertEqual(ok_errors, [])
+            long_text = "\n".join(f"سطر {i}" for i in range(750)) + "\n"
+            lesson.write_text(long_text, encoding="utf-8")
 
-            bad_text = "\n".join(f"سطر {i}" for i in range(701)) + "\n"
-            lesson.write_text(bad_text, encoding="utf-8")
-            bad_errors: list[str] = []
-            verify_course.verify_lesson_line_count(lesson, bad_text, root, bad_errors)
-            self.assertEqual(len(bad_errors), 1, bad_errors)
-            self.assertIn("lesson-bloat lint", bad_errors[0])
-            self.assertIn("701 lines", bad_errors[0])
+            # Disabled by default: lessons exceeding 700 lines are allowed.
+            default_errors: list[str] = []
+            verify_course.verify_lesson_line_count(lesson, long_text, root, default_errors)
+            self.assertEqual(default_errors, [])
+
+            # Explicit positive max_lines override still enforces the ceiling deterministically.
+            override_errors: list[str] = []
+            verify_course.verify_lesson_line_count(
+                lesson, long_text, root, override_errors, max_lines=700
+            )
+            self.assertEqual(len(override_errors), 1, override_errors)
+            self.assertIn("lesson-bloat lint", override_errors[0])
+            self.assertIn("750 lines", override_errors[0])
 
 class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
     """Verify expanded REBUILT_*_LEVELS enforcement across Levels 5-12."""

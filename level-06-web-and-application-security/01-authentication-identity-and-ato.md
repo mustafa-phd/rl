@@ -318,6 +318,7 @@ pub mod sealed_verifier {
 لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم؛ وعند تخزين الجلسات في الإنتاج تُعمّى رموزها برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) قبل الحفظ.
 
 ### كيف يتوسّع الختم إلى حدّ جلسات مشترك وفصل التعمية خارج القفل (`session-primitives`)؟
+
 تخيّل خزينة مصرفية لا تسمح إلا لتعديل واحد في اللحظة: إذا أغلق موظّف الأمن الباب ثم بدأ **داخلها** بحساب التجزئة لكل بطاقة، تكدّس المراجعون؛ أمّا إذا حسب البصمة المُعمّاة **خارج** القفل ثم دخل لأقصر لحظة لإجراء بحث `O(1)` أو تبديل ذرّي `1:1`، بقي القفل شبه خالٍ من التزاحم.
 - **تعمية خارج القفل (`registry.rs`):** يفصل [`examples/session-primitives/src/registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry`) الزوج `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` عبر `try_split_with_capacity` وواجهات `*_blinded`، بحيث يُحسَب `BlindedKey` قبل لمس `RwLock` وتعمل `verify_status` بتمريرة وبحث واحد و`rotate_with_ttl` بعمليتَي تعمية على الأكثر.
 - **الحدّ المختوم والتدوير بقفل واحد:** يغلق [`examples/session-primitives/src/adapter.rs`](../examples/session-primitives/src/adapter.rs) (`AuthIssuer` و`SessionVerifier` و`SessionAdapter`) السمة عبر `mod sealed`، ويطبّق [`capstones/mini-cms-reference/src/auth.rs`](../capstones/mini-cms-reference/src/auth.rs) هذا الفصل مع تدوير بقفل كتابة واحد ومقبض `Arc<SecretString>` صفري التخصيص عند التحقق.
@@ -676,12 +677,16 @@ fn mfa_typestate_rotates_and_redacts() {
 - **عزل مزوّد الهوية (`IdP`) متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` مع مطابقة `idp_entity_id` (المُصدِر) **حرفيًا وبحساسية لحالة الأحرف (`==`)** حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
 
 ### 4. دورة حياة الجلسة: الإنتروبيا والمهلات والحدّ المختوم (`session-primitives`)
+
 - **التوليد والتخزين المُعمّى:** ولّد معرّفات الجلسة عبر `getrandom::fill` داخل `Zeroizing<[u8; 32]>` (`256` بت / `64` محرفًا سداسيًا) عند كل انتقال امتياز، وخزّنها في [`BlindedSessionRegistry`](../examples/session-primitives/src/registry.rs) ضمن [`session-primitives`](../examples/session-primitives/src/lib.rs) حتى لا يبقى أي رمز خام في الذاكرة.
 - **المهلات (`Idle` و`Absolute`) والعلامة المائية الرتيبة:** افرض مهلة خمول (`15–30` دقيقة) ومهلة مطلقة (`8–24` ساعة)، واحسب المهلة في `ttl-store` عبر `FutureDeadline::after(now_unix, ttl_secs)` لرفض فيضان `u64::MAX` مع منع إحياء الجلسات عند تراجع الساعة.
 - **الإبطال الخادمي والحدّ المختوم المشترك:** احذف الجلسة أو دوّرها ذرّيًا فور الخروج أو تغيير كلمة المرور، ووحّد مسار التحقق وسكّ القدرات عبر [`AuthIssuer`](../examples/session-primitives/src/adapter.rs) و[`SessionAdapter`](../examples/session-primitives/src/adapter.rs) و[`SessionVerifier`](../examples/session-primitives/src/adapter.rs) في `level-05-web-db` و`level-06-web-security` و`graphql-guard-primitives`.
+
 ### 5. حدود `jsonwebtoken::Validation::new` الافتراضية
+
 - يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
 - تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة وإعادة تصدير `JWT` (المفوَّضة إلى [`token-primitives`](../examples/token-primitives/src/lib.rs)) و[`otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) (`verify_otp_constant_time`).
+
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 
 | نمط الفشل في الإنتاج | سبب الكسر الأمني | الثابت الهندسي المطلوب في Rust |
