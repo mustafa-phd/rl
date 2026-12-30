@@ -58,6 +58,7 @@ pub use symbol_index::{
     extract_symbol_index,
 };
 pub use typestate_audit::{
-    CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_typestate,
-    audit_typestate_with_context, audit_typestate_with_context_and_cfg,
+    CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_transport_typestate,
+    audit_transport_typestate_with_cfg, audit_typestate, audit_typestate_with_context,
+    audit_typestate_with_context_and_cfg,
 };
