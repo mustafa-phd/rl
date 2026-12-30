@@ -294,7 +294,10 @@ fn principal_judgment_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "pj03_get_disjoint_mut",
             "principal-judgment/03-principal-code-review.md",
-            &["nums.get_disjoint_mut([0, 2])", "nums.get_disjoint_mut([1, 1])"],
+            &[
+                "nums.get_disjoint_mut([0, 2])",
+                "nums.get_disjoint_mut([1, 1])",
+            ],
         )
         .with_run_fn_return("(nums, same_idx)", "([i32; 3], bool)"),
         SnippetSpec::new(

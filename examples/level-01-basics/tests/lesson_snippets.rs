@@ -167,8 +167,14 @@ fn l1_companion_crate_parity_and_expanded_snippets() {
     );
 
     l16_split_at_ceil::run();
-    assert_eq!(l16_split_at_ceil::split_at_ceil_boundary("سلام", 1), ("س", "لام"));
-    assert_eq!(l16_split_at_ceil::split_at_ceil_boundary("ع🦀!", 3), ("ع🦀", "!"));
+    assert_eq!(
+        l16_split_at_ceil::split_at_ceil_boundary("سلام", 1),
+        ("س", "لام")
+    );
+    assert_eq!(
+        l16_split_at_ceil::split_at_ceil_boundary("ع🦀!", 3),
+        ("ع🦀", "!")
+    );
     l16_config_path::run();
     assert_eq!(
         l16_config_path::config_path(std::path::Path::new("/etc/app"), "settings.toml"),

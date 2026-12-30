@@ -84,8 +84,14 @@ fn l122_extracted_kani_snippets_demonstrate_bounds_and_counterexample() {
     assert!(l122_is_power_of_two_buggy::is_power_of_two_buggy(16));
     assert!(!l122_is_power_of_two_buggy::is_power_of_two_buggy(12));
 
-    assert_eq!(l122_saturate_add_capped::saturate_add_capped(10, 25, 100), 35);
-    assert_eq!(l122_saturate_add_capped::saturate_add_capped(10, u32::MAX, 100), 100);
+    assert_eq!(
+        l122_saturate_add_capped::saturate_add_capped(10, 25, 100),
+        35
+    );
+    assert_eq!(
+        l122_saturate_add_capped::saturate_add_capped(10, u32::MAX, 100),
+        100
+    );
 }
 
 #[test]
@@ -100,7 +106,10 @@ fn l123_extracted_deductive_verification_snippets_hold_postconditions() {
         l123_overflow_safe_mid::binary_search(&[2, 5, 9, 14], 14),
         Some(3)
     );
-    assert_eq!(l123_overflow_safe_mid::binary_search(&[2, 5, 9, 14], 7), None);
+    assert_eq!(
+        l123_overflow_safe_mid::binary_search(&[2, 5, 9, 14], 7),
+        None
+    );
     assert_eq!(l123_midpoint_overflow_guard::run(), usize::MAX - 2);
     assert_eq!(l123_halving_termination::run(), 4);
 }

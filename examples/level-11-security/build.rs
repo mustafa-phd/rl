@@ -253,7 +253,10 @@ fn expanded_security_specs() -> Vec<SnippetSpec<'static>> {
                 "struct PinnedNoiseSession {",
                 "pub(crate) struct PinnedNoiseSession {",
             ),
-            ("remote_static: [u8; 32],", "pub(crate) remote_static: [u8; 32],"),
+            (
+                "remote_static: [u8; 32],",
+                "pub(crate) remote_static: [u8; 32],",
+            ),
             ("fn encrypt(", "pub(crate) fn encrypt("),
         ])
         .with_module_and_run_from("let mut pinned ="),

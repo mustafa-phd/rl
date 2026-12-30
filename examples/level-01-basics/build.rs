@@ -169,7 +169,10 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "05-lifetimes.md",
             &["fn first_only<'a, 'b>(first: &'a str, _second: &'b str) -> &'a str {"],
         )
-        .with_replacements(&[("fn first_only<'a, 'b>(", "pub(crate) fn first_only<'a, 'b>(")])
+        .with_replacements(&[(
+            "fn first_only<'a, 'b>(",
+            "pub(crate) fn first_only<'a, 'b>(",
+        )])
         .with_module_and_run_from("let outer = String::from(\"systems\");"),
         SnippetSpec::new(
             "l16_split_at_ceil",
@@ -211,7 +214,10 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l18_reborrow_append_tag",
             "08-lifetime-variance.md",
-            &["let mut text = String::from(\"release\");", "let text_ref: &mut String = &mut text;"],
+            &[
+                "let mut text = String::from(\"release\");",
+                "let text_ref: &mut String = &mut text;",
+            ],
         )
         .with_run_fn_return("text", "String"),
         SnippetSpec::new(

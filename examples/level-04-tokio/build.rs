@@ -125,7 +125,10 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
             "02-atomics-and-memory-ordering.md",
             &["use std::sync::{OnceLock, mpsc};"],
         )
-        .with_run_fn_return("(config.get().cloned(), rx.recv().is_err())", "(Option<String>, bool)"),
+        .with_run_fn_return(
+            "(config.get().cloned(), rx.recv().is_err())",
+            "(Option<String>, bool)",
+        ),
         SnippetSpec::new(
             "l42_atomic_c5",
             "02-atomics-and-memory-ordering.md",
@@ -172,7 +175,10 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "04-async-internals-pin-and-executors.md",
             &["let (tx, rx) = mpsc::sync_channel::<&str>(2);"],
         )
-        .with_run_fn_return("(tx.try_send(\"req-4\").is_ok(), rx.try_recv())", "(bool, Result<&'static str, std::sync::mpsc::TryRecvError>)"),
+        .with_run_fn_return(
+            "(tx.try_send(\"req-4\").is_ok(), rx.try_recv())",
+            "(bool, Result<&'static str, std::sync::mpsc::TryRecvError>)",
+        ),
         SnippetSpec::new(
             "l45b_backoff_upper_bound",
             "05b-durable-queues-and-graceful-workers.md",
@@ -194,10 +200,7 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "06-distributed-consensus-and-dst.md",
             &["fn is_log_up_to_date("],
         )
-        .with_replacements(&[(
-            "fn is_log_up_to_date(",
-            "pub(crate) fn is_log_up_to_date(",
-        )])
+        .with_replacements(&[("fn is_log_up_to_date(", "pub(crate) fn is_log_up_to_date(")])
         .with_module_and_run_from("let cases ="),
         SnippetSpec::new(
             "l46_run_schedule",

@@ -231,7 +231,10 @@ fn simd_and_scanner_specs() -> Vec<SnippetSpec<'static>> {
             "03-zero-allocation-and-hot-paths.md",
             &["fn build_exact_page(src: &[u64], limit: usize) -> Vec<u64> {"],
         )
-        .with_run_fn_return("(page.len(), page.capacity(), page)", "(usize, usize, Vec<u64>)"),
+        .with_run_fn_return(
+            "(page.len(), page.capacity(), page)",
+            "(usize, usize, Vec<u64>)",
+        ),
         SnippetSpec::new(
             "l84_add_scalar",
             "04-simd-vectorization-and-intrinsics.md",

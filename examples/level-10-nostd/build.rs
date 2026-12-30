@@ -176,7 +176,10 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "03-syscalls-and-sandboxing.md",
             &["pub struct BootstrapPolicy(());", "pub fn run_worker("],
         )
-        .with_run_fn_return("sandbox::run_worker(&sandbox::BOOT.drop_privileges())", "bool"),
+        .with_run_fn_return(
+            "sandbox::run_worker(&sandbox::BOOT.drop_privileges())",
+            "bool",
+        ),
         SnippetSpec::new(
             "l103_aarch64_policy",
             "03-syscalls-and-sandboxing.md",
@@ -222,13 +225,19 @@ fn extended_specs() -> Vec<SnippetSpec<'static>> {
             "01-no-std-and-alloc.md",
             &["struct FixedBytes<const N: usize>"],
         )
-        .with_run_fn_return("(&store.buf[..store.used] == b\"O\", store.used)", "(bool, usize)"),
+        .with_run_fn_return(
+            "(&store.buf[..store.used] == b\"O\", store.used)",
+            "(bool, usize)",
+        ),
         SnippetSpec::new(
             "l101_fixed_vec",
             "01-no-std-and-alloc.md",
             &["struct FixedVec<const N: usize>"],
         )
-        .with_run_fn_return("(&readings.buf[..readings.len] == &[42, 99], readings.len)", "(bool, usize)"),
+        .with_run_fn_return(
+            "(&readings.buf[..readings.len] == &[42, 99], readings.len)",
+            "(bool, usize)",
+        ),
         SnippetSpec::new(
             "l101_bump_slab",
             "01-no-std-and-alloc.md",
