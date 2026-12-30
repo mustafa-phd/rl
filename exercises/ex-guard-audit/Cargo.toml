@@ -18,15 +18,53 @@ test = false
 [[test]]
 name = "guard_audit_tests"
 harness = false
+required-features = ["cli"]
 
 [[test]]
 name = "allocation_budgets"
 harness = false
+required-features = ["cli"]
+
+[[test]]
+name = "ffi_audit_soundness"
+required-features = ["cli"]
+
+[[test]]
+name = "hardening_audits"
+required-features = ["cli"]
+
+[[test]]
+name = "hardening_cli_and_golf"
+required-features = ["cli"]
+
+[[test]]
+name = "index_parity"
+required-features = ["cli"]
+
+[[test]]
+name = "moved_core_audits"
+required-features = ["cli"]
+
+[[test]]
+name = "security_bypasses"
+required-features = ["cli"]
+
+[[test]]
+name = "soundness_regressions"
+required-features = ["cli"]
 
 [[bin]]
 name = "ex-guard-audit"
 path = "src/bin/ex_guard_audit.rs"
 test = false
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+safety = []
+lifetime-audit = []
+verifier-audit = []
+cli = ["safety", "lifetime-audit", "verifier-audit"]
 
 [dependencies]
 ex-ast-core = { workspace = true, features = ["taint"] }

@@ -10,7 +10,13 @@ import pathlib
 import tempfile
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from verifier.snapshot import snapshot_iter_files, snapshot_rel_posix
+from verifier.snapshot import (
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_files,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 META_LINT_RULE_VERSION = "meta-lint-v6"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
@@ -327,4 +333,67 @@ def check_no_wave_filenames_under_verifier(
                 f"`{py_file.name}` is forbidden under `scripts/verifier/`; consolidate "
                 "rules into cohesive domain-oriented modules"
             )
+
+
+def _extract_registry_helper_modules(tree: ast.Module) -> Set[str]:
+    """Extract module names declared in `MARKDOWN_HELPER_MODULES` in `rule_registry.py`."""
+    helpers: Set[str] = set()
+    for stmt in tree.body:
+        target_name: Optional[str] = None
+        value_node: Optional[ast.AST] = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            target_name, value_node = stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            target_name, value_node = stmt.target.id, stmt.value
+        if target_name != "MARKDOWN_HELPER_MODULES" or value_node is None:
+            continue
+        if isinstance(value_node, ast.Dict):
+            for key in value_node.keys:
+                if key is not None and (name := _extract_const_str(key)) is not None:
+                    helpers.add(name)
+        elif isinstance(value_node, (ast.Set, ast.Tuple, ast.List)):
+            for elt in value_node.elts:
+                if (name := _extract_const_str(elt)) is not None:
+                    helpers.add(name)
+    return helpers
+
+
+def check_markdown_rule_registry_completeness(
+    verifier_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any unregistered `.py` module under `scripts/verifier/markdown_checks/`."""
+    md_dir = verifier_dir / "markdown_checks"
+    reg_path = md_dir / "rule_registry.py"
+    if not snapshot_is_dir(md_dir) or not snapshot_is_file(reg_path):
+        return
+    reg_rel = snapshot_rel_posix(reg_path, repo_root)
+    try:
+        reg_tree = ast.parse(snapshot_read_text(reg_path), filename=reg_rel)
+    except (OSError, SyntaxError):
+        return
+    imported_mods: Set[str] = set()
+    for node in ast.walk(reg_tree):
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+            imported_mods.add(node.module.split(".")[0])
+    helper_mods = _extract_registry_helper_modules(reg_tree)
+    disk_mods: Dict[str, pathlib.Path] = {}
+    for py_file in snapshot_iter_files(md_dir, suffix=".py"):
+        if py_file.parent != md_dir or py_file.stem in ("__init__", "rule_registry"):
+            continue
+        disk_mods[py_file.stem] = py_file
+    for mod_name in sorted(disk_mods):
+        if mod_name not in imported_mods and mod_name not in helper_mods:
+            rel = snapshot_rel_posix(disk_mods[mod_name], repo_root)
+            errors.append(
+                f"{rel}:1: verifier-meta-lint: unregistered Markdown check module `{mod_name}` "
+                "under `scripts/verifier/markdown_checks/`; register its rules in "
+                "`scripts/verifier/markdown_checks/rule_registry.py`"
+            )
+    for stale_helper in sorted(helper_mods - set(disk_mods)):
+        errors.append(
+            f"{reg_rel}:1: verifier-meta-lint: stale `MARKDOWN_HELPER_MODULES` entry "
+            f"`{stale_helper}` has no matching `.py` module under `scripts/verifier/markdown_checks/`"
+        )
 

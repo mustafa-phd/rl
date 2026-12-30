@@ -1,9 +1,8 @@
 use super::*;
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use rl_alloc_counter::AllocDelta;
 use token_primitives::base64url_encode;
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
+rl_alloc_counter::declare_counting_allocator!();
 
 const TEST_ISS: &str = "https://auth.example.test";
 const TEST_AUD: &str = "level-05-api";

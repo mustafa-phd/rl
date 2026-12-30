@@ -15,6 +15,7 @@ pub use trampoline::{
 };
 
 /// محوّل قاعدة `safety` إلى واجهة [`crate::AuditRule`] الموحّدة.
+#[cfg(feature = "cli")]
 #[must_use]
 pub fn audit_safety_rule(
     ctx: &crate::AuditContext<'_>,

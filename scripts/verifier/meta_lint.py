@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from verifier.meta_lint_cache import (
     META_LINT_RULE_VERSION, check_cached_bindings_against_prod_refs,
     check_cross_module_duplicate_regexes, check_direct_filesystem_walk_call,
+    check_markdown_rule_registry_completeness,
     check_no_wave_filenames_under_verifier, check_package_dag_cycles,
     check_verifier_self_hygiene_ast, extract_module_bindings,
     extract_re_compile_literals, is_re_compile_call, load_meta_lint_cache,
@@ -588,5 +589,6 @@ def verify_verifier_meta_lint(
     check_package_dag_cycles(package_edges, errors)
     check_cross_module_duplicate_regexes(verifier_re_literals, errors)
     check_no_wave_filenames_under_verifier(verifier_dir, repo_root, errors)
+    check_markdown_rule_registry_completeness(verifier_dir, repo_root, errors)
     for rel_posix, bindings in verifier_bindings:
         check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)
