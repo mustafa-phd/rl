@@ -16,10 +16,6 @@ use level_08_performance::simdxml::{
     scan_xml_simd, scan_xml_simd_into, scan_xml_simd_portable_into,
 };
 use level_08_performance::utf8::{ValidatedUtf8, validate_utf8_simd_checked};
-use rl_alloc_counter::CountingAllocator;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 fn verify_scanner_zero_alloc() {
     #[cfg(target_pointer_width = "64")]
@@ -286,13 +282,14 @@ fn verify_count_unique_cache_sets_zero_alloc() {
     );
 }
 
-/// تشغيل جميع إثباتات الصفر-تخصيص بالتتابع داخل اختبار واحد لمنع تداخل خيوط الاختبار
-/// المتوازية على عدّاد [`CountingAllocator`] العام.
-#[test]
-fn all_scanners_reuse_span_tapes_with_zero_heap_allocations() {
-    verify_scanner_zero_alloc();
-    verify_simdxml_zero_alloc();
-    verify_gigatoken_zero_alloc();
-    verify_returning_tape_single_pass_alloc();
-    verify_count_unique_cache_sets_zero_alloc();
+rl_alloc_counter::allocation_budget_suite! {
+    /// تشغيل جميع إثباتات الصفر-تخصيص بالتتابع داخل اختبار واحد لمنع تداخل خيوط الاختبار
+    /// المتوازية على عدّاد [`rl_alloc_counter::CountingAllocator`] العام.
+    runner all_scanners_reuse_span_tapes_with_zero_heap_allocations {
+        verify_scanner_zero_alloc,
+        verify_simdxml_zero_alloc,
+        verify_gigatoken_zero_alloc,
+        verify_returning_tape_single_pass_alloc,
+        verify_count_unique_cache_sets_zero_alloc,
+    }
 }

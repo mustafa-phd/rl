@@ -305,10 +305,14 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_normalize_path_code_guard', 'verify_vfmadd231ps_accuracy_guard',
     ),
     '.rule_registry': (
+        'MARKDOWN_HELPER_MODULES',
+        'MARKDOWN_REPO_RULE_REGISTRY',
         'MARKDOWN_RULE_REGISTRY',
         'MarkdownRule',
         'MarkdownRuleContext',
+        'RepoMarkdownRule',
         'dispatch_markdown_rules',
+        'dispatch_repo_markdown_rules',
     ),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})

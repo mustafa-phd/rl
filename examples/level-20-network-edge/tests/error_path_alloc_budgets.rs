@@ -9,20 +9,15 @@ use level_20_network_edge::zero_trust_security::{
     AuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway, ZeroTrustError,
     canonicalize_waf_input,
 };
-use rl_alloc_counter::CountingAllocator;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 struct NoopAuditSink;
 impl AuditSink for NoopAuditSink {
     fn record(&mut self, _entry: GatewayAuditRecord) {}
 }
 
-#[test]
-fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
+fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
     let mut s3 = S3BucketStore::with_limits("edge-bucket", true, 1, 2, 1, 8);
     s3.put_object("existing.bin", b"v1".to_vec(), None, false)
         .unwrap();
@@ -145,5 +140,11 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
     ] {
         let waf_err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
         assert_eq!(waf_err, Err(ZeroTrustError::MalformedEncoding));
+    }
+}
+
+rl_alloc_counter::allocation_budget_suite! {
+    runner cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc {
+        assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc,
     }
 }

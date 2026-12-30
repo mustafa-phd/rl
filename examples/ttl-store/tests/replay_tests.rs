@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 
-use rl_alloc_counter::CountingAllocator;
 use ttl_store::{MonotonicReplayStore, ReplayError};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
 
 fn assert_ttl_replay_and_clock_rollback() {
     let mut store = MonotonicReplayStore::<[u8; 16]>::new(2);
@@ -179,12 +175,13 @@ fn assert_clear_preserves_monotonic_watermark() {
     );
 }
 
-#[test]
-fn monotonic_replay_store_invariants_and_zero_alloc_rejections() {
-    assert_ttl_replay_and_clock_rollback();
-    assert_explicit_deadline_rollback_rejection();
-    assert_permanent_record_and_pruning();
-    assert_u64_max_and_initial_watermark();
-    assert_clear_preserves_monotonic_watermark();
-    assert_zero_alloc_hot_rejection_paths();
+rl_alloc_counter::allocation_budget_suite! {
+    runner monotonic_replay_store_invariants_and_zero_alloc_rejections {
+        assert_ttl_replay_and_clock_rollback,
+        assert_explicit_deadline_rollback_rejection,
+        assert_permanent_record_and_pruning,
+        assert_u64_max_and_initial_watermark,
+        assert_clear_preserves_monotonic_watermark,
+        assert_zero_alloc_hot_rejection_paths,
+    }
 }

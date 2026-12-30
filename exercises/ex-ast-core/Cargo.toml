@@ -26,10 +26,6 @@ cfg-normalize = ["syn/visit-mut"]
 quote-display = ["dep:quote"]
 extra-traits = ["syn/extra-traits"]
 taint = []
-# ميزات توافق فارغة فقط (نُقلت وحدات التدقيق نفسها إلى `ex-guard-audit` للحفاظ على نواة AST نقية).
-safety = []
-lifetime-audit = []
-verifier-audit = []
 
 [dependencies]
 proc-macro2 = { workspace = true, features = ["span-locations"] }

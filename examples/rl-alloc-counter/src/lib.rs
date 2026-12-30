@@ -518,6 +518,19 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
+/// ماكرو تصريحي يُعلن عن مخصّص عام (`#[global_allocator]`) من نوع [`CountingAllocator`]
+/// لوحدات الاختبار التي تحتوي على عدّة دوال اختبار ولا تستخدم قالب `allocation_budget_suite!`.
+#[macro_export]
+macro_rules! declare_counting_allocator {
+    () => {
+        $crate::declare_counting_allocator!(static ALLOC);
+    };
+    ($vis:vis static $name:ident) => {
+        #[global_allocator]
+        $vis static $name: $crate::CountingAllocator = $crate::CountingAllocator::new();
+    };
+}
+
 /// ماكرو تصريحي يُعلن عن `#[global_allocator] pub(crate) static ALLOC: CountingAllocator`
 /// ويربط الوحدات الفرعية اختياريًا ويولّد اختبارًا تسلسليًا وحيدًا حتميًا (`#[test]`) لميزانيات التخصيص
 /// دون تكرار شيفرة الإعداد عبر ملفات `allocation_budgets*.rs`.
@@ -532,8 +545,7 @@ macro_rules! allocation_budget_suite {
             $($check:path),* $(,)?
         }
     ) => {
-        #[global_allocator]
-        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+        $crate::declare_counting_allocator!(pub(crate) static ALLOC);
 
         $($(
             $(#[$mod_meta])*
@@ -553,8 +565,7 @@ macro_rules! allocation_budget_suite {
         $(#[$test_meta:meta])*
         test $test_name:ident $(-> $ret:ty)? $body:block
     ) => {
-        #[global_allocator]
-        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+        $crate::declare_counting_allocator!(pub(crate) static ALLOC);
 
         $($(
             $(#[$mod_meta])*
@@ -571,8 +582,7 @@ macro_rules! allocation_budget_suite {
         })?
         harness_main $body:block
     ) => {
-        #[global_allocator]
-        pub(crate) static ALLOC: $crate::CountingAllocator = $crate::CountingAllocator::new();
+        $crate::declare_counting_allocator!(pub(crate) static ALLOC);
 
         $($(
             $(#[$mod_meta])*

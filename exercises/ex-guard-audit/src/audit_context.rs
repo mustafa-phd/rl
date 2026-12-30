@@ -3,9 +3,12 @@
 //! تستبدل هذه الوحدة جميع أزواج الأغلفة المكرّرة `audit_*` / `audit_*_with_cfg`
 //! بنقطة دخول مطبّعة واحدة تمرّر الشجرة المحلَّلة وسياسة الاختبارات وسياق الحزمة الاختياري.
 
+#[cfg(feature = "cli")]
 use ex_ast_core::ParsedSource;
 
+#[cfg(feature = "cli")]
 use crate::security_audit::{CrateStringAliasContext, SecurityAuditFinding};
+#[cfg(feature = "cli")]
 use crate::typestate_audit::CrateTypestateContext;
 
 /// سياسة التعامل مع العناصر المعلَّمة بـ `#[cfg(test)]` أثناء التدقيق.
@@ -37,6 +40,7 @@ impl CfgTestPolicy {
 }
 
 /// سياق اختياري على مستوى الحزمة (عبر الملفات الشقيقة) لقواعد التدقيق الحساسة للحزمة.
+#[cfg(feature = "cli")]
 #[derive(Clone, Copy, Default)]
 pub struct CrateAuditContext<'a> {
     pub typestate: Option<&'a CrateTypestateContext>,
@@ -44,6 +48,7 @@ pub struct CrateAuditContext<'a> {
 }
 
 /// سياق التدقيق الموحّد المُمرَّر إلى جميع قواعد [`AuditRule`].
+#[cfg(feature = "cli")]
 #[derive(Clone, Copy)]
 pub struct AuditContext<'a> {
     pub parsed: &'a ParsedSource,
@@ -54,6 +59,7 @@ pub struct AuditContext<'a> {
     pub check_sealed_unit_markers: bool,
 }
 
+#[cfg(feature = "cli")]
 impl<'a> AuditContext<'a> {
     /// ينشئ سياق تدقيق افتراضيًا يشمل عناصر `#[cfg(test)]` (`CfgTestPolicy::IncludeTests`).
     #[must_use]
@@ -178,21 +184,25 @@ impl<'a> AuditContext<'a> {
 }
 
 /// الواجهة الموحّدة لجميع قواعد التدقيق في `ex-guard-audit`.
+#[cfg(feature = "cli")]
 pub trait AuditRule: Sync {
     /// ينفّذ القاعدة على السياق الموحّد ويعيد قائمة المخالفات.
     fn run(&self, ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding>;
 }
 
 /// غلاف صفري الكلفة يمكّن تسجيل دالة تدقيق عادية بوصفها `&'static dyn AuditRule` في جداول `const`.
+#[cfg(feature = "cli")]
 #[derive(Clone, Copy)]
 pub struct FnAuditRule(pub fn(&AuditContext<'_>) -> Vec<SecurityAuditFinding>);
 
+#[cfg(feature = "cli")]
 impl AuditRule for FnAuditRule {
     fn run(&self, ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
         (self.0)(ctx)
     }
 }
 
+#[cfg(feature = "cli")]
 impl AuditRule for fn(&AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     fn run(&self, ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
         self(ctx)

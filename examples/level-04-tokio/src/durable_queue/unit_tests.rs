@@ -21,7 +21,7 @@ use super::wal::{
     parent_dir_or_current, remove_wal_after_checkpoint, wal_parent_dir_sync_count, wal_path_for,
     wal_remove_parent_dir_sync_count,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use rl_alloc_counter::AllocDelta;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
@@ -30,8 +30,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::new();
+rl_alloc_counter::declare_counting_allocator!();
 
 const ATTEMPTS_2: NonZeroU32 = NonZeroU32::new(2).unwrap();
 const ATTEMPTS_3: NonZeroU32 = NonZeroU32::new(3).unwrap();

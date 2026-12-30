@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import pathlib
-from typing import Callable, Dict, List, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
@@ -24,122 +24,85 @@ from verifier.security_checks import (
 from verifier.snapshot_helpers import ParsedMarkdownDoc
 
 from .adjacent_fenced_blocks import (
-    verify_lesson_bullet_length,
-    verify_lesson_prose_length,
-    verify_lesson_table_row_length,
-    verify_list_block_limits,
-    verify_readme_table_row_length,
+    verify_lesson_bullet_length, verify_lesson_prose_length, verify_lesson_table_row_length,
+    verify_list_block_limits, verify_readme_table_row_length,
 )
+from .arabic_prose_coverage import verify_prose_acronym_coverage
 from .arabic_term_glossing import verify_first_use_term_glossing
-from .bincode_ban_markdown import (
-    verify_bincode_ban_markdown,
-    verify_clippy_lint_group_accuracy,
-)
+from .bincode_ban_markdown import verify_bincode_ban_markdown, verify_clippy_lint_group_accuracy
 from .blockquote_length import (
-    verify_blockquote_length,
-    verify_closing_takeaway_length,
-    verify_gfm_table_columns,
-    verify_heading_table_spacing,
-    verify_post_table_duplication,
+    verify_blockquote_length, verify_closing_takeaway_length, verify_gfm_table_columns,
+    verify_heading_table_spacing, verify_post_table_duplication,
 )
-from .concept_first_opening import (
-    verify_concept_first_opening,
-    verify_level10_prose_function_parity,
-)
+from .commonmark_spacing import verify_commonmark_spacing
+from .concept_first_opening import verify_concept_first_opening, verify_level10_prose_function_parity
 from .concept_ordering_and_structural_guards import (
-    verify_opening_concept_ordering_guard,
-    verify_structural_multi_responsibility_guard,
+    verify_opening_concept_ordering_guard, verify_structural_multi_responsibility_guard,
 )
 from .core_snippet_line import (
-    verify_appendix_snippet_guardrails,
-    verify_core_snippet_line_cap,
-    verify_main_body_table_lead_ins,
-    verify_no_mechanical_walkthrough_headings,
-    verify_per_section_four_step_flow,
-    verify_post_code_walkthroughs,
+    verify_appendix_snippet_guardrails, verify_core_snippet_line_cap, verify_main_body_table_lead_ins,
+    verify_no_mechanical_walkthrough_headings, verify_per_section_four_step_flow, verify_post_code_walkthroughs,
 )
-from .cross_level_topic import (
-    verify_relative_links,
-    verify_scientific_claims,
-)
+from .cross_level_topic import verify_relative_links, verify_scientific_claims
 from .curriculum_pedagogy import (
-    verify_curriculum_pedagogy,
-    verify_l10_l12_no_typestate_allow_pragmas,
-    verify_readme_no_obsolete_line_cap,
+    verify_curriculum_pedagogy, verify_l10_l12_no_typestate_allow_pragmas, verify_readme_no_obsolete_line_cap,
 )
 from .details_spacing import verify_details_spacing
+from .index_and_manifest import verify_bibliography_parity, verify_index_and_manifest_parity
+from .lesson_code_block import verify_external_snippet_hygiene, verify_lesson_code_block_governance
+from .lesson_nav_chain import verify_lesson_nav_chain
 from .lesson_readme_backlink import verify_lesson_readme_backlink
 from .let_underscore_drop import (
-    verify_arabic_terminology_hygiene,
-    verify_let_underscore_drop_myth,
-    verify_level09_crate_symbol_parity,
-    verify_level09_structure_and_anti_stub_guardrails,
+    verify_arabic_terminology_hygiene, verify_let_underscore_drop_myth,
+    verify_level09_crate_symbol_parity, verify_level09_structure_and_anti_stub_guardrails,
 )
-from .level03_04_pedagogy_tables import (
-    verify_level03_macro_hygiene_and_route_table_parity,
-)
+from .level03_04_pedagogy_tables import verify_level03_macro_hygiene_and_route_table_parity
 from .level06_snippet_security import verify_level06_snippet_security_guards
 from .level07_regression_guards import verify_level07_regression_guards
-from .level08_level12_regression_guards import (
-    verify_level08_level12_markdown_regression_guards,
-)
+from .level08_level12_regression_guards import verify_level08_level12_markdown_regression_guards
+from .level08_regression_guards import verify_level08_regression_guards
 from .level09_and_toolchain_guards import (
-    verify_cross_block_signature_arity,
-    verify_deny_toml_blocks,
-    verify_level09_quic_varint_and_vm_guards,
-    verify_level09_security_helper_and_vm_invariants,
-    verify_no_rustc_ubsan_recommendation,
+    verify_cross_block_signature_arity, verify_deny_toml_blocks, verify_level09_quic_varint_and_vm_guards,
+    verify_level09_security_helper_and_vm_invariants, verify_no_rustc_ubsan_recommendation,
 )
-from .level10_parity_guardrails import (
-    verify_excluded_platform_domains,
-    verify_level10_parity_guardrails,
-)
+from .level10_parity_guardrails import verify_excluded_platform_domains, verify_level10_parity_guardrails
 from .level10_xdp_mmio_guardrails import (
-    verify_ebpf_unchecked_ctx_data_add_guard,
-    verify_ebpf_verifier_invariants,
-    verify_level10_mmio_bitmask_add_guard,
+    verify_ebpf_unchecked_ctx_data_add_guard, verify_ebpf_verifier_invariants, verify_level10_mmio_bitmask_add_guard,
 )
 from .level11_regression_guards import (
-    verify_double_negation_sync_send_guard,
-    verify_level11_05_slsa_ed25519_dsse_pae_guard,
-    verify_level11_re_lab_regression_guard,
-    verify_level20_readme_and_snippet_harness_parity,
+    verify_double_negation_sync_send_guard, verify_level11_05_slsa_ed25519_dsse_pae_guard,
+    verify_level11_re_lab_regression_guard, verify_level20_readme_and_snippet_harness_parity,
     verify_w3c_traceparent_spec_guard,
 )
-from .markdown_bold_delimiters import (
-    verify_len_structure,
-    verify_markdown_bold_delimiters,
-)
+from .markdown_bold_delimiters import verify_len_structure, verify_markdown_bold_delimiters
 from .parity_rules import verify_level09_wave37_parity_and_glosses
 from .pedagogical_ordering import verify_pedagogical_ordering
 from .pedagogy_rules import (
-    verify_256bit_atoms_myth,
-    verify_dataloader_new_caching_myth,
-    verify_l5_l6_l11_analogy_and_walkthrough_guards,
+    verify_256bit_atoms_myth, verify_dataloader_new_caching_myth, verify_l5_l6_l11_analogy_and_walkthrough_guards,
 )
 from .predict_spoiler_guard import (
-    verify_no_duplicate_pub_mod_in_challenge_solution,
-    verify_predict_section_no_comment_spoilers,
+    verify_no_duplicate_pub_mod_in_challenge_solution, verify_predict_section_no_comment_spoilers,
 )
 from .protocol_math_guards import verify_protocol_math_guards
+from .readme_symbol_location import verify_level_readme_symbol_locations
+from .rust_block_length import (
+    verify_consecutive_rust_block_walls, verify_lesson_rust_line_lengths, verify_rust_block_length,
+)
 from .security_markdown_rules import (
-    verify_level05_03_refresh_token_rotation_guard,
-    verify_level05_tower_middleware_ordering,
+    verify_level05_03_refresh_token_rotation_guard, verify_level05_tower_middleware_ordering,
 )
 from .short_fn_main import verify_opening_fn_main_guard
+from .snippet_harness_coverage import verify_curriculum_snippet_harness_coverage
 from .source_urls import (
-    verify_companion_crate_links,
-    verify_course_exclusions,
-    verify_standalone_framing,
-    verify_starter_lab_no_facade_links,
-    verify_toolchain_policy_prose,
+    verify_companion_crate_links, verify_course_exclusions, verify_standalone_framing,
+    verify_starter_lab_no_facade_links, verify_toolchain_policy_prose,
 )
 from .stale_ttl_store_paths import verify_stale_ttl_store_paths
+from .structure_rules import verify_shared_primitive_crates_parity, verify_workspace_production_module_parity
 from .walkthrough_extra_checks import verify_no_lines_map_while_result_ok
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
 from .web_and_level09_guards import (
-    verify_axum_curl_response_parity,
-    verify_level09_pedagogy_and_parity_guards,
+    verify_axum_curl_response_parity, verify_level09_pedagogy_and_parity_guards,
     verify_opening_walkthrough_symbol_parity,
 )
 
@@ -458,18 +421,130 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("ext_per_section_four_step_flow", "extended_non_lesson", _std(verify_per_section_four_step_flow)),
     MarkdownRule("ext_no_mechanical_walkthrough_headings", "extended_non_lesson", _std(verify_no_mechanical_walkthrough_headings)),
     MarkdownRule("ext_post_code_walkthroughs", "extended_non_lesson", _std(verify_post_code_walkthroughs)),
+    # --- Delegated per-file rules (invoked via `verify_len_structure` to preserve direct-caller parity) ---
+    MarkdownRule("commonmark_spacing", "delegated", _std(verify_commonmark_spacing)),
+    MarkdownRule(
+        "level08_regression_guards",
+        "delegated",
+        lambda c: verify_level08_regression_guards(c.md_file, c.text, c.repo_root, c.errors),
+    ),
+    # --- Fenced-block per-file rules (opt-in via `include_block_rules=True`) ---
+    MarkdownRule(
+        "external_snippet_hygiene",
+        "block_common",
+        lambda c: verify_external_snippet_hygiene(
+            c.md_file, list(c.doc.rust_blocks), c.repo_root, c.errors, rel_posix=c.rel_md_posix,
+        ),
+    ),
+    MarkdownRule(
+        "lesson_code_block_governance",
+        "block_lesson",
+        lambda c: verify_lesson_code_block_governance(
+            c.md_file, c.text, list(c.doc.rust_blocks), c.repo_root, c.errors, rel_posix=c.rel_md_posix,
+        ),
+    ),
+    MarkdownRule(
+        "rust_block_length",
+        "block_extended_teaching",
+        lambda c: [
+            verify_rust_block_length(blk, c.repo_root, c.errors, max_lines=c.args.max_rust_block_lines)
+            for blk in c.doc.rust_blocks
+        ] and None,
+    ),
+    MarkdownRule(
+        "consecutive_rust_block_walls",
+        "block_extended_teaching",
+        lambda c: verify_consecutive_rust_block_walls(
+            c.md_file, c.text, list(c.doc.rust_blocks), c.repo_root, c.errors,
+            max_lines=c.args.max_consecutive_rust_lines,
+            min_prose_lines=c.args.min_interleaved_prose_lines,
+            rel_posix=c.rel_md_posix,
+        ),
+    ),
+    MarkdownRule(
+        "lesson_rust_line_lengths",
+        "block_extended_teaching",
+        lambda c: verify_lesson_rust_line_lengths(
+            c.md_file, list(c.doc.rust_blocks), c.repo_root, c.errors,
+            max_chars=c.args.max_rust_line_chars, rel_posix=c.rel_md_posix,
+        ),
+    ),
 )
 
+RepoRuleFn = Callable[[pathlib.Path, List[str], Optional[List[pathlib.Path]]], None]
 
-def dispatch_markdown_rules(ctx: MarkdownRuleContext) -> None:
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class RepoMarkdownRule:
+    """Declarative repository-wide Markdown verification rule entry."""
+
+    rule_id: str
+    runner: RepoRuleFn
+
+
+MARKDOWN_REPO_RULE_REGISTRY: Tuple[RepoMarkdownRule, ...] = (
+    RepoMarkdownRule("prose_acronym_coverage", lambda r, e, f: verify_prose_acronym_coverage(r, f or [], e)),
+    RepoMarkdownRule("index_and_manifest_parity", lambda r, e, _f: verify_index_and_manifest_parity(r, e)),
+    RepoMarkdownRule("bibliography_parity", lambda r, e, _f: verify_bibliography_parity(r, e)),
+    RepoMarkdownRule("lesson_nav_chain", lambda r, e, f: verify_lesson_nav_chain(r, e, lesson_files=f)),
+    RepoMarkdownRule("level_readme_symbol_locations", lambda r, e, _f: verify_level_readme_symbol_locations(r, e)),
+    RepoMarkdownRule("curriculum_snippet_harness_coverage", lambda r, e, _f: verify_curriculum_snippet_harness_coverage(r, e)),
+    RepoMarkdownRule("shared_primitive_crates_parity", lambda r, e, _f: verify_shared_primitive_crates_parity(r, e)),
+    RepoMarkdownRule("workspace_production_module_parity", lambda r, e, _f: verify_workspace_production_module_parity(r, e)),
+)
+
+# Shared helper / table submodules under `scripts/verifier/markdown_checks/` delegated by registered rule modules.
+MARKDOWN_HELPER_MODULES: Dict[str, str] = {
+    "arabic_glossary_registry": "arabic_term_glossing, arabic_prose_coverage, let_underscore_drop, parity_rules",
+    "level01_02_pedagogy_tables": "pedagogical_ordering, short_fn_main",
+    "level06_appendix_guards": "level06_snippet_security",
+    "level10_extra_guardrails": "level10_parity_guardrails",
+    "rust_line_delims": "rust_block_length",
+    "walkthrough_intro_and_single_word": "walkthrough_identifiers",
+}
+
+__all__ = [
+    "MARKDOWN_HELPER_MODULES",
+    "MARKDOWN_REPO_RULE_REGISTRY",
+    "MARKDOWN_RULE_REGISTRY",
+    "MarkdownRule",
+    "MarkdownRuleContext",
+    "RepoMarkdownRule",
+    "dispatch_markdown_rules",
+    "dispatch_repo_markdown_rules",
+]
+
+
+def dispatch_markdown_rules(
+    ctx: MarkdownRuleContext,
+    *,
+    include_block_rules: bool = False,
+) -> None:
     """Execute all declarative Markdown rules matching `ctx`'s document scope."""
     active_scopes = {"common"}
+    if include_block_rules:
+        active_scopes.add("block_common")
     if ctx.is_lesson:
         active_scopes.add("lesson")
+        if include_block_rules:
+            active_scopes.add("block_lesson")
     else:
         active_scopes.add("non_lesson")
         if ctx.is_extended_teaching:
             active_scopes.add("extended_non_lesson")
+    if include_block_rules and ctx.is_extended_teaching:
+        active_scopes.add("block_extended_teaching")
     for rule in MARKDOWN_RULE_REGISTRY:
         if rule.scope in active_scopes:
             rule.runner(ctx)
+
+
+def dispatch_repo_markdown_rules(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    all_files: Optional[List[pathlib.Path]] = None,
+) -> None:
+    """Execute all declarative repository-wide Markdown verification rules."""
+    for rule in MARKDOWN_REPO_RULE_REGISTRY:
+        rule.runner(repo_root, errors, all_files)
