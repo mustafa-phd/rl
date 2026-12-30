@@ -18,6 +18,7 @@ from verifier.snapshot import snapshot_is_file, snapshot_rel_posix
 from .arabic_glossary_registry import (
     BANNED_GENERIC_GLOSS_STEMS,
     GlossaryTermSpec,
+    SLASH_ACRONYM_RE,
     TRACKED_GLOSSARY_TERMS,
     load_glossary_manifest,
     normalize_arabic_diacritics,
@@ -208,7 +209,11 @@ def _mask_non_term_prose(line: str) -> str:
 
     def _replace_span(match: re.Match[str]) -> str:
         inner = match.group(1).strip()
-        if not inner or _CODE_LIKE_SPAN_RE.search(inner):
+        if not inner:
+            return " "
+        if SLASH_ACRONYM_RE.fullmatch(inner):
+            return f" {inner.replace('/', ' ')} "
+        if _CODE_LIKE_SPAN_RE.search(inner):
             return " "
         return f" {inner} "
 

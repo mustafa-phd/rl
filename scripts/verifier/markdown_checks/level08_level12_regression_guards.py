@@ -393,6 +393,30 @@ def _check_level12_05_capstone_block(
             )
 
 
+def verify_level12_slabstorage_unsafe_prose_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Reject any prose line in Lesson 12.5 pairing `SlabStorage` with `#![forbid(unsafe_code)]`."""
+    rel = rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
+    if rel != _L12_05_REL:
+        return
+    if "SlabStorage" not in text or "#![forbid(unsafe_code)]" not in text:
+        return
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if "SlabStorage" in line and "#![forbid(unsafe_code)]" in line:
+            errors.append(
+                f"{rel}:{line_no}: level12-slabstorage-unsafe-prose lint: Lesson 12.5 prose "
+                "must not claim `SlabStorage` runs under `#![forbid(unsafe_code)]`; state that "
+                "the crate root uses `#![deny(unsafe_code)]`, other modules use "
+                "`#[forbid(unsafe_code)]`, and `slot_pool` isolates `SlabStorage` under Miri"
+            )
+
+
 def verify_level08_level12_markdown_regression_guards(
     file_path: pathlib.Path,
     text: str,
@@ -407,6 +431,7 @@ def verify_level08_level12_markdown_regression_guards(
     verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors)
     verify_level12_sealed_handshake_markdown_guard(file_path, text, repo_root, errors)
     verify_level12_capstone_solution_guard(file_path, text, repo_root, errors)
+    verify_level12_slabstorage_unsafe_prose_guard(file_path, text, repo_root, errors, rel_posix=rel_posix)
 
     is_l12 = bool(rel.parts) and rel.parts[0] == _L12_DIR
     is_l12_05 = rel_posix == _L12_05_REL

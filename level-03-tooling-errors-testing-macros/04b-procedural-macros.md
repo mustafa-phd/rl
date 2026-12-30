@@ -115,7 +115,7 @@ impl Cache { // خطأ ترجمة E0107: missing generics for struct `Cache`
 
 ---
 
-## 3. ماكرو السمة (`#[proc_macro_attribute]`) وتحويل `ItemFn`
+## 2. ماكرو السمة (`#[proc_macro_attribute]`) وتحويل `ItemFn`
 
 ### أ) الخطوة 1: التحقق الدلالي المبكّر من الوسم والدالة
 
@@ -194,7 +194,7 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 ---
 
-## 4. الماكرو الدالّي (`#[proc_macro]`) وتنفيذ `syn::parse::Parse`
+## 3. الماكرو الدالّي (`#[proc_macro]`) وتنفيذ `syn::parse::Parse`
 
 ### أ) الخطوة 1: تحليل قواعد `DSL` إلى شجرة النحو المجردة (`AST`) عبر `Parse`
 
@@ -369,7 +369,7 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 
 ---
 
-## 5. تشخيصات الأخطاء الدقيقة (`syn::Error::new_spanned` مقابل `panic!`)
+## 4. تشخيصات الأخطاء الدقيقة (`syn::Error::new_spanned` مقابل `panic!`)
 
 تحديد موضع الخطأ (`Span`) هو الفارق الحاسم بين ماكرو هاوٍ وماكرو إنتاجي:
 
@@ -380,7 +380,7 @@ pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 
 ---
 
-## 6. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
+## 5. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
 
 **المشكلة في جملة:** عندما يولّد الماكرو كودًا خاطئًا أو رسالة خطأ غامضة، كيف نرى الكود الموسّع فعليًا ونثبّت نصوص أخطاء الترجمة ضد التراجع مستقبلًا؟
 

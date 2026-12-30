@@ -639,11 +639,11 @@ fn remember_me_rotates_and_revokes_on_theft() {
 - **مفاتيح `API Keys`:** اعتمد بادئة ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وخزّن **`HMAC-SHA256(pepper, PAE(...))`** داخل `Zeroizing<Vec<u8>>` مع تحقق **`MAC-First`** قبل فحص `revoked` أو `expires_at` (راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).
 - **`mTLS` (`RFC 8705`) و`DPoP` (`RFC 9449`):** اربط رموز `M2M` ببصمة شهادة العميل (`cnf.x5t#S256`) أو بإثبات حيازة المفتاح لإظهار الملكية (`cnf.jkt`) فلا ينفع الرمز المسروق من جهاز آخر أو عبر وكيل `AiTM` (راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 
-### 3. خلط مزوّدي التفويض `OAuth` (`RFC 9207`) و`SCIM 2.0` وأدلّة المؤسسة
+### 3. خلط مزوّدي التفويض `OAuth` (`RFC 9207`) وبروتوكول إدارة الهويات عبر النطاقات (`SCIM 2.0`) وأدلّة المؤسسة
 
 - **`OAuth Mix-Up` وتزوير طلبات الدخول (`Login CSRF`):** اربط `state` الفريد بـ `session_id` وبمُصدِر موثَّق (`HttpsIssuer` في `authority-primitives`)، واستهلك `state` ذرّيًا حتى عند الفشل، وطابق **`iss` حرفيًا وبحساسية لحالة الأحرف (`==`)** دون تحويله لأحرف صغيرة (`RFC 9207`).
-- **`SCIM 2.0` وانتحال المدير (`RFC 8693`):** عالج `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات ومفاتيح API وعزل `tenant_id`؛ وسجّل لانتحال المدير تدقيقًا ثنائي الفاعل `(actor_admin_id, subject_user_id, ticket_id, reason)` بعمر `15–30` دقيقة مع `WebAuthn/UV` حديث.
-- **أدلّة المؤسسة وربط `(iss, sub)`:** عطّل `NTLM` لصالح `Kerberos` (`AES-256` و`gMSA`)، وافرض `LDAPS` فوق أمان طبقة النقل (`TLS 1.3`) مع تهريب `RFC 4515`، واربط حسابات `OIDC` بثنائية **`(iss, sub)`** (مع مطابقة `iss` حرفيًا وبحساسية لحالة الأحرف).
+- **بروتوكول إدارة الهويات (`SCIM 2.0`) وانتحال المدير (`RFC 8693`):** عالج `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات ومفاتيح API وعزل `tenant_id`؛ وسجّل لانتحال المدير تدقيقًا ثنائي الفاعل `(actor_admin_id, subject_user_id, ticket_id, reason)` بعمر `15–30` دقيقة مع `WebAuthn/UV` حديث.
+- **أدلّة المؤسسة وربط `(iss, sub)`:** عطّل مصادقة التحدّي والاستجابة القديمة (**`NTLM`**) لصالح بروتوكول المصادقة بالتذاكر (**`Kerberos`** مع `AES-256` وحسابات الخدمة المُدارة جماعيًا **`gMSA`**)، وافرض **بروتوكول الوصول الخفيف للأدلة المشفّر (`LDAPS`)** فوق أمان طبقة النقل (`TLS 1.3`) مع تهريب `RFC 4515`، واربط حسابات `OIDC` بثنائية **`(iss, sub)`** مع مطابقة `iss` حرفيًا.
 
 ---
 

@@ -694,7 +694,7 @@ fn verify_capstone_invariants() {
 | **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`slot_pool`/`service`/`fuzz`) |
 | **L4–L5 التزامن والخدمات** | `service::CapstoneService` | حوض شريحة متصلة ونسخ حمولة خارج القفل وانتظار خالٍ من استئجار `SlotIndex` عبر `.await` مع `Notify` وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
-| **L7–L8 السلامة والأداء** | `SlabStorage` + `RingQueue<SlotIndex, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | شريحة كومة واحدة عند الإقلاع، صفر تخصيص في المسار الساخن، مقبض `FrameLease` بلا `dyn`، وتحت `#![forbid(unsafe_code)]` |
+| **L7–L8 السلامة والأداء** | `SlabStorage` + `RingQueue<SlotIndex, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | شريحة كومة واحدة عند الإقلاع، صفر تخصيص في المسار الساخن، مقبض `FrameLease` بلا `dyn`، وجذر `#![deny(unsafe_code)]` مع `#[forbid(unsafe_code)]` لسائر الوحدات وحصر `unsafe` داخل `slot_pool` المتحقَّق منه بـ `Miri` |
 | **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ `AEAD` و**التشفير ما بعد الكمّي (`PQC`)** في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
@@ -755,7 +755,7 @@ mod verification {
 
 | البوابة | معيار القبول قبل الإطلاق الإنتاجي | أمر التحقق |
 | --- | --- | --- |
-| **البناء والانضباط** | صفر تحذيرات تحت `#![forbid(unsafe_code)]` و `-D warnings` | `cargo clippy --all-targets -- -D warnings` |
+| **البناء والانضباط** | صفر تحذيرات تحت `#![deny(unsafe_code)]` (مع `#[forbid(unsafe_code)]` لسائر الوحدات وحصر `slot_pool` تحت `Miri`) و`-D warnings` | `cargo clippy --all-targets -- -D warnings` |
 | **الخصائص والعشوائية** | اجتياز `proptest` + `fuzz` + حفظ بذور `proptest-regressions/` | `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification` |
 | **البرهان الصوري** | نجاح `Kani` و `Verus` و `Creusot` بلا `UNREACHABLE` مريبة | `./examples/level-12-verification/verify_formal.sh --strict` |
 | **المراقبة والضغط العكسي** | عدّادات ذرية (`accepted`/`rejected`/`drained`) وتنبيه عند تشبّع الطابور | مراجعة `ServiceCounters` وسجلات `tracing` المهيكَلة |

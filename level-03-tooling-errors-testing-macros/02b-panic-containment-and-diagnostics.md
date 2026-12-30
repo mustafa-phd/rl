@@ -103,7 +103,7 @@ if ledger.from_bal + ledger.to_bal != ledger.total {
 
 ---
 
-## 3. سلسلة الأسباب و `std::backtrace::Backtrace` و `set_hook`
+## 2. سلسلة الأسباب و `std::backtrace::Backtrace` و `set_hook`
 
 **المشكلة في جملة:** كيف تجمع سلسلة الأسباب المنطقية وموضع الانهيار لتشخيص الأعطال الإنتاجية دون إبطاء المسارات الساخنة؟
 

@@ -120,7 +120,7 @@ let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
 
 ---
 
-## 4. نشر بيانات غير ذرّية بأمان (`OnceLock` و `mpsc`)
+## 3. نشر بيانات غير ذرّية بأمان (`OnceLock` و `mpsc`)
 
 **المشكلة في جملة:** الذرّيات تحمل أرقامًا أو مؤشرات فقط؛ فكيف ننشر قيمة كاملة مثل `String` من خيط لآخر بضمان `Release`/`Acquire` دون كتابة `unsafe`؟
 
