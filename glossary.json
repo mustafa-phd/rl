@@ -460,7 +460,7 @@
         },
         {
           "display": "**Nibble** (نصف بايت)",
-          "definition_ar": "مجموعة من `4` بتات (نصف بايت)، تكفي لتمثيل رقم ستّ‌عشري واحد (`0..=F`) أو فهرس جدول من `16` عنصرًا.",
+          "definition_ar": "مجموعة من `4` بتات (نصف بايت)، تكفي لتمثيل رقم ستّ عشري واحد (`0..=F`) أو فهرس جدول من `16` عنصرًا.",
           "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
         },
         {
@@ -1260,6 +1260,56 @@
           "display": "**`COP`** (البرمجة الموجّهة بالاستدعاء)",
           "definition_ar": "هجوم لإعادة استخدام الشيفرة (*Call-Oriented Programming*) عبر تسلسل استدعاءات دوال غير مباشرة بدل تعليمات العودة (`ROP`)، وتصدّه آليات `CFI`/`IBT`/`BTI`.",
           "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`SCIM`** (بروتوكول إدارة الهويات عبر النطاقات)",
+          "definition_ar": "بروتوكول قياسي (*System for Cross-domain Identity Management*) لأتمتة إنشاء الحسابات وتعطيلها ومزامنة صلاحياتها بين موفّر الهوية وتطبيقات المؤسسة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`NTLM`** (مصادقة التحدّي والاستجابة القديمة)",
+          "definition_ar": "بروتوكول مصادقة قديم في بيئات Windows (*NT LAN Manager*) يعتمد على تحدٍّ واستجابة بتجزئة ضعيفة عرضة لهجمات الترحيل، ويُعطَّل لصالح `Kerberos`.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`Kerberos`** (بروتوكول المصادقة بالتذاكر)",
+          "definition_ar": "بروتوكول مصادقة شبكي يعتمد على تذاكر مشفَّرة زمنية لإثبات الهوية داخل أدلّة المؤسسة دون إرسال كلمات المرور عبر الشبكة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`gMSA`** (حسابات الخدمة المُدارة جماعيًا)",
+          "definition_ar": "حسابات خدمة مُدارة جماعيًا (*Group Managed Service Accounts*) تتولى إدارة كلمات مرورها وتدويرها تلقائيًا داخل دليل المؤسسة لمنع الأسرار الثابتة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`LDAPS`** (بروتوكول الوصول الخفيف للأدلة المشفّر)",
+          "definition_ar": "بروتوكول الوصول الخفيف للأدلة (*LDAP*) مغلَّفًا داخل قناة `TLS` مشفّرة لحماية بيانات الاعتماد والاستعلامات من التنصّت والتعديل.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`LFI`** (تضمين الملفات المحلية)",
+          "definition_ar": "ثغرة تضمين الملفات المحلية (*Local File Inclusion*) تسمح للمهاجم بقراءة ملفات حساسة من الخادم أو تنفيذها عبر مسار غير موثوق.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`RCE`** (تنفيذ الشيفرة عن بُعد)",
+          "definition_ar": "ثغرة تنفيذ الشيفرة عن بُعد (*Remote Code Execution*) تُمكّن المهاجم من تشغيل أوامر أو شيفرة اختيارية على الخادم المستهدَف.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CAA`** (سجل تفويض سلطة الشهادات)",
+          "definition_ar": "سجل `DNS` (*Certification Authority Authorization* — `RFC 8659`) يحدّد سلطات الشهادات المصرَّح لها بإصدار شهادات `TLS` للنطاق لمنع الإصدار غير المصرَّح به.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`MCP`** (بروتوكول سياق النموذج)",
+          "definition_ar": "بروتوكول قياسي (*Model Context Protocol*) يربط وكلاء النماذج اللغوية بخوادم الأدوات ومصادر البيانات، ويتطلب تثبيت بصمات `SHA-256` وقائمة بيضاء مغلقة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`Pre-Hijacking`** (الاستيلاء الاستباقي على الحساب)",
+          "definition_ar": "هجوم يسجّل فيه المهاجم حسابًا ببريد الضحية مسبقًا قبل أن تنشئ الضحية حسابها عبر مزوّد `OAuth`/`OIDC`، فيرث المهاجم الجلسة عند الدمج غير المتحقق منه.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -3185,7 +3235,8 @@
         "رحلة ذهاب",
         "جولة اتصال",
         "دورة اتصال"
-      ]
+      ],
+      "exclude_context": "RTT/SWD"
     },
     {
       "term": "DMA",
@@ -4224,12 +4275,11 @@
       "term": "SIEM",
       "canonical_gloss": "منصة إدارة أحداث الأمن (`SIEM`)",
       "gloss_stems": [
-        "أحداث",
-        "أمن",
-        "سجل",
-        "تدقيق",
-        "مراقب",
-        "تنبيه"
+        "إدارة أحداث الأمن",
+        "إدارة معلومات وأحداث الأمن",
+        "معلومات وأحداث الأمن",
+        "منصة إدارة أحداث الأمن",
+        "نظام إدارة معلومات وأحداث الأمن"
       ]
     },
     {
@@ -5300,6 +5350,147 @@
         "Vtable",
         "JOP",
         "CFI"
+      ]
+    },
+    {
+      "term": "SCIM",
+      "section": "security_verification",
+      "pattern": "SCIM",
+      "definition_ar": "بروتوكول قياسي (*System for Cross-domain Identity Management*) لأتمتة إنشاء الحسابات وتعطيلها ومزامنة صلاحياتها بين موفّر الهوية وتطبيقات المؤسسة.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "بروتوكول إدارة الهويات عبر النطاقات (`SCIM`)",
+      "gloss_stems": [
+        "إدارة الهويات",
+        "مزامنة الهويات",
+        "تزويد الهويات",
+        "الهويات عبر النطاقات"
+      ]
+    },
+    {
+      "term": "NTLM",
+      "section": "security_verification",
+      "pattern": "NTLM",
+      "definition_ar": "بروتوكول مصادقة قديم في بيئات Windows (*NT LAN Manager*) يعتمد على تحدٍّ واستجابة بتجزئة ضعيفة عرضة لهجمات الترحيل، ويُعطَّل لصالح `Kerberos`.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "مصادقة التحدّي والاستجابة القديمة (`NTLM`)",
+      "gloss_stems": [
+        "التحدّي والاستجابة",
+        "التحدي والاستجابة",
+        "مصادقة قديمة",
+        "مصادقة التحدي",
+        "مصادقة التحدّي"
+      ]
+    },
+    {
+      "term": "Kerberos",
+      "section": "security_verification",
+      "pattern": "Kerberos",
+      "definition_ar": "بروتوكول مصادقة شبكي يعتمد على تذاكر مشفَّرة زمنية لإثبات الهوية داخل أدلّة المؤسسة دون إرسال كلمات المرور عبر الشبكة.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "بروتوكول المصادقة بالتذاكر (`Kerberos`)",
+      "gloss_stems": [
+        "المصادقة بالتذاكر",
+        "التذاكر المشفرة",
+        "التذاكر المشفّرة",
+        "بروتوكول التذاكر"
+      ]
+    },
+    {
+      "term": "gMSA",
+      "section": "security_verification",
+      "pattern": "gMSA",
+      "definition_ar": "حسابات خدمة مُدارة جماعيًا (*Group Managed Service Accounts*) تتولى إدارة كلمات مرورها وتدويرها تلقائيًا داخل دليل المؤسسة لمنع الأسرار الثابتة.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "حسابات الخدمة المُدارة جماعيًا (`gMSA`)",
+      "gloss_stems": [
+        "حسابات الخدمة",
+        "حساب خدمة",
+        "الخدمة المُدارة",
+        "الخدمة المدارة"
+      ]
+    },
+    {
+      "term": "LDAPS",
+      "section": "security_verification",
+      "pattern": "LDAPS",
+      "definition_ar": "بروتوكول الوصول الخفيف للأدلة (*LDAP*) مغلَّفًا داخل قناة `TLS` مشفّرة لحماية بيانات الاعتماد والاستعلامات من التنصّت والتعديل.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "بروتوكول الوصول الخفيف للأدلة المشفّر (`LDAPS`)",
+      "gloss_stems": [
+        "الوصول الخفيف للأدلة",
+        "بروتوكول الأدلة",
+        "الأدلة المشفّر",
+        "الأدلة المشفر",
+        "الدليل المشفر",
+        "الدليل المشفّر"
+      ]
+    },
+    {
+      "term": "LFI",
+      "section": "security_verification",
+      "pattern": "LFI",
+      "definition_ar": "ثغرة تضمين الملفات المحلية (*Local File Inclusion*) تسمح للمهاجم بقراءة ملفات حساسة من الخادم أو تنفيذها عبر مسار غير موثوق.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "تضمين الملفات المحلية (`LFI`)",
+      "gloss_stems": [
+        "تضمين الملفات المحلية",
+        "تضمين ملفات محلية",
+        "قراءة ملفات محلية"
+      ]
+    },
+    {
+      "term": "RCE",
+      "section": "security_verification",
+      "pattern": "RCE",
+      "definition_ar": "ثغرة تنفيذ الشيفرة عن بُعد (*Remote Code Execution*) تُمكّن المهاجم من تشغيل أوامر أو شيفرة اختيارية على الخادم المستهدَف.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "تنفيذ الشيفرة عن بُعد (`RCE`)",
+      "gloss_stems": [
+        "تنفيذ الشيفرة عن بُعد",
+        "تنفيذ الشيفرة عن بعد",
+        "تنفيذ الكود عن بعد",
+        "تنفيذ كود عن بعد"
+      ]
+    },
+    {
+      "term": "CAA",
+      "section": "security_verification",
+      "pattern": "CAA",
+      "definition_ar": "سجل `DNS` (*Certification Authority Authorization* — `RFC 8659`) يحدّد سلطات الشهادات المصرَّح لها بإصدار شهادات `TLS` للنطاق لمنع الإصدار غير المصرَّح به.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "سجل تفويض سلطة الشهادات (`CAA`)",
+      "gloss_stems": [
+        "تفويض سلطة الشهادات",
+        "تفويض سلطات الشهادات",
+        "سلطة الشهادات"
+      ]
+    },
+    {
+      "term": "MCP",
+      "section": "security_verification",
+      "pattern": "MCP",
+      "definition_ar": "بروتوكول قياسي (*Model Context Protocol*) يربط وكلاء النماذج اللغوية بخوادم الأدوات ومصادر البيانات، ويتطلب تثبيت بصمات `SHA-256` وقائمة بيضاء مغلقة.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "بروتوكول سياق النموذج (`MCP`)",
+      "gloss_stems": [
+        "سياق النموذج",
+        "بروتوكول سياق",
+        "خوادم سياق النموذج"
+      ]
+    },
+    {
+      "term": "Pre-Hijacking",
+      "section": "security_verification",
+      "pattern": "Pre-Hijacking",
+      "definition_ar": "هجوم يسجّل فيه المهاجم حسابًا ببريد الضحية مسبقًا قبل أن تنشئ الضحية حسابها عبر مزوّد `OAuth`/`OIDC`، فيرث المهاجم الجلسة عند الدمج غير المتحقق منه.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "الاستيلاء الاستباقي على الحساب (`Pre-Hijacking`)",
+      "gloss_stems": [
+        "الاستيلاء الاستباقي",
+        "الاختطاف المسبق",
+        "اختطاف مسبق",
+        "اختطاف استباقي",
+        "الاستيلاء المسبق"
       ]
     }
   ]

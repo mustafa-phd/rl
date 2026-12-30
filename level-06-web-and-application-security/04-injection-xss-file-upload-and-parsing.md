@@ -463,7 +463,7 @@ assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 
 ## 9. قراءة أبعاد `JPEG` من علامات بداية الإطار (`SOF`) وسقف البكسلات
 
-بخلاف `PNG`، لا تقع أبعاد `JPEG` عند إزاحة ثابتة (`bytes[3]`) لأن أغلب الصور الحقيقية تبدأ بمقاطع `APP0/JFIF` (`0xE0`) أو `APP1/EXIF` (`0xE1`) قبل علامة **بداية الإطار (`SOF`)**.
+بخلاف `PNG`، لا تقع أبعاد `JPEG` عند إزاحة ثابتة (`bytes[3]`) لأن أغلب الصور الحقيقية تبدأ بمقاطع `APP0/JFIF` (`0xE0`) أو مقاطع البيانات الوصفية للصور (`APP1/EXIF` `0xE1`) قبل علامة **بداية الإطار (`SOF`)**.
 
 تصفّح مقاطع `JPEG` يشبه قراءة فهرس فصول كتاب بالتخطي السريع باستخدام «عدد صفحات الفصل» حتى تصل إلى فصل «الأبعاد (`SOF`)» قبل دخول النص الخام (`SOS` `0xDA`). **حدّ التشبيه:** علامات الاستعادة (`0x01` و`0xD0..=0xD7`) لا تحمل حقل طول فيجب تخطّيها دون قراءة طول، وبعد استخراج `(width, height)` نتحقق من سقف `25_000_000` بكسل عبر `u64::from(width).checked_mul(u64::from(height))`:
 
@@ -665,7 +665,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **أنواع `SQLi` و`NoSQL`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و`Second-Order SQLi` (دمج قيمة مقروءة من قاعدتك في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى كائن نقل بيانات (`DTO`) صارم لرفض كائنات `$ne`/`$gt`.
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
-- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
+- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و**تضمين الملفات المحلية (`LFI`)** و**تنفيذ الشيفرة عن بُعد (`RCE`)**؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
 - **فحص حاويات المستندات:** راجع فحص تأطير المستندات الصفري التخصيص في [`media-primitives/src/pdf.rs`](../examples/media-primitives/src/pdf.rs).
 - **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور **WebP** (صيغة صور الويب) قبل الحفظ.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):

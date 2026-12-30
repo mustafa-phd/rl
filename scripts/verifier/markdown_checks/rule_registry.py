@@ -104,6 +104,10 @@ from .stale_ttl_store_paths import verify_stale_ttl_store_paths
 from .structure_rules import verify_shared_primitive_crates_parity, verify_workspace_production_module_parity
 from .walkthrough_extra_checks import verify_no_lines_map_while_result_ok
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
+from .prose_hygiene_and_h2_guards import (
+    verify_h2_numbering_continuity, verify_no_zwnj_in_glossary_json,
+    verify_no_zwnj_in_markdown, verify_owasp_matrix_bilingual_titles,
+)
 from .web_and_level09_guards import (
     verify_axum_curl_response_parity, verify_level09_pedagogy_and_parity_guards,
     verify_opening_walkthrough_symbol_parity,
@@ -171,6 +175,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("clippy_lint_group_accuracy", "common", _std(verify_clippy_lint_group_accuracy)),
     MarkdownRule("let_underscore_drop_myth", "common", _std(verify_let_underscore_drop_myth)),
     MarkdownRule("arabic_terminology_hygiene", "common", _std(verify_arabic_terminology_hygiene)),
+    MarkdownRule("no_zwnj_in_markdown", "common", _std(verify_no_zwnj_in_markdown)),
     MarkdownRule("scientific_claims", "common", _std(verify_scientific_claims)),
     MarkdownRule("256bit_atoms_myth", "common", _std(verify_256bit_atoms_myth)),
     MarkdownRule("dataloader_new_caching_myth", "common", _std(verify_dataloader_new_caching_myth)),
@@ -294,6 +299,8 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("level03_macro_and_route_table", "lesson", _std(verify_level03_macro_hygiene_and_route_table_parity)),
     MarkdownRule("level06_inline_guard_rules", "lesson", _std(verify_level06_inline_guard_rules)),
     MarkdownRule("level06_snippet_security", "lesson", _std(verify_level06_snippet_security_guards)),
+    MarkdownRule("owasp_matrix_bilingual_titles", "lesson", _std(verify_owasp_matrix_bilingual_titles)),
+    MarkdownRule("h2_numbering_continuity", "lesson", _std(verify_h2_numbering_continuity)),
     MarkdownRule("level05_03_refresh_token_rotation", "lesson", _std(verify_level05_03_refresh_token_rotation_guard)),
     MarkdownRule("level05_tower_middleware_ordering", "lesson", _std(verify_level05_tower_middleware_ordering)),
     MarkdownRule("level07_regression_guards", "lesson", _std(verify_level07_regression_guards)),
@@ -497,6 +504,7 @@ class RepoMarkdownRule:
 MARKDOWN_REPO_RULE_REGISTRY: Tuple[RepoMarkdownRule, ...] = (
     RepoMarkdownRule("prose_acronym_coverage", lambda r, e, f: verify_prose_acronym_coverage(r, f or [], e)),
     RepoMarkdownRule("glossary_acronym_completeness", lambda r, e, f: verify_glossary_acronym_completeness(r, f or [], e)),
+    RepoMarkdownRule("no_zwnj_in_glossary_json", lambda r, e, _f: verify_no_zwnj_in_glossary_json(r, e)),
     RepoMarkdownRule("index_and_manifest_parity", lambda r, e, _f: verify_index_and_manifest_parity(r, e)),
     RepoMarkdownRule("bibliography_parity", lambda r, e, _f: verify_bibliography_parity(r, e)),
     RepoMarkdownRule("lesson_nav_chain", lambda r, e, f: verify_lesson_nav_chain(r, e, lesson_files=f)),

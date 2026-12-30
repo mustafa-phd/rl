@@ -1,6 +1,6 @@
 # 6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)
 
-حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`** أو تعداد **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
+حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب **سجل تفويض سلطة الشهادات (`DNS CAA`)** أو تعداد **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
 **خريطة الدرس:** مختبر تسريب `/metrics` عبر `Patch Bypass` في `Axum` ← `Subdomain Takeover` و`IIS Tilde (~1)` و`DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس `Zip Bomb` الموحّد (`StreamingInflationGuard`) ← هزيمة `Patch Bypass` بفكّ الترميز وتطبيع المقاطع قبل تصنيف المسار ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم.
 
@@ -326,7 +326,7 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 
 ---
 
-## 4. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
+## 3. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
 
 **لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من كلمة `"metrics"` قبل فكّ الترميز النِّسبي وطيّ `Fullwidth Unicode` وتطبيع مقاطع `.`/`..`، فسيُصنَّف كلٌّ من `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` و`/ｍｅｔｒｉｃｓ` خطأً بوصفه `Route::Public`!
 
@@ -403,7 +403,7 @@ assert_eq!(classify_route("/health"), RouteClass::Public);
 
 ---
 
-## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
+## 4. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
 يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، كما يبني المسار خدمةً جديدة لكل طلب عند استدعاء المعالج؛ لذا نستخدم **`GlobalConcurrencyLimitLayer`** (ذي الـ `Arc<Semaphore>` المشترك بدل `ConcurrencyLimitLayer` المحلي لكل خدمة) مقترنًا بـ **`LoadShedLayer`** و **`HandleErrorLayer`** لردّ `503 Service Unavailable` عند الامتلاء، مع حدود حجم الجسم (`1 MiB`) والمهلة الزمنية (`10s`):
 

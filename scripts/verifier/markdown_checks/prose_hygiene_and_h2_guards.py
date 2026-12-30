@@ -1,0 +1,140 @@
+"""Permanent prose hygiene, Unicode ZWNJ, OWASP bilingual matrix, and H2 continuity guards."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List, Optional
+
+from verifier.core import strip_fenced_blocks_for_links
+from verifier.core.shared_patterns import ARABIC_WORD_RE, NUMBERED_H2_PREFIX_RE
+from verifier.snapshot import (
+    get_active_snapshot,
+    snapshot_is_file,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
+
+_ZWNJ = "\u200c"
+_OWASP_MATRIX_REL = "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md"
+_OWASP_RISK_CODE_RE = re.compile(
+    r"^(?:A\d{2}|CICD-SEC-\d+|K\d{2}|API\d+|LLM\d{2}|ASI\d{2})$"
+)
+_ITALIC_META_NOTE_RE = re.compile(r"\*\([^)]*\)\*")
+
+
+def _resolve_rel_posix(
+    file_path: pathlib.Path,
+    repo_root: pathlib.Path,
+    rel_posix: Optional[str],
+) -> str:
+    if rel_posix:
+        return rel_posix
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        return snap.rel_posix(file_path)
+    return snapshot_rel_posix(file_path, repo_root)
+
+
+def verify_no_zwnj_in_markdown(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Reject hidden Persian U+200C (ZWNJ) characters anywhere in Markdown files."""
+    if _ZWNJ not in text:
+        return
+    rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if _ZWNJ in line:
+            errors.append(
+                f"{rel}:{line_no}: unicode-zwnj lint: forbidden U+200C (ZWNJ) character "
+                "inside Arabic text breaks browser search and copy-paste; replace with a regular space"
+            )
+
+
+def verify_no_zwnj_in_glossary_json(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject hidden Persian U+200C (ZWNJ) characters inside `glossary.json`."""
+    glossary_path = repo_root / "glossary.json"
+    if not snapshot_is_file(glossary_path):
+        return
+    text = snapshot_read_text(glossary_path)
+    if _ZWNJ not in text:
+        return
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if _ZWNJ in line:
+            errors.append(
+                f"glossary.json:{line_no}: unicode-zwnj lint: forbidden U+200C (ZWNJ) character "
+                "found in glossary.json; replace with a regular space and regenerate GLOSSARY.md"
+            )
+
+
+def verify_owasp_matrix_bilingual_titles(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Require every OWASP risk row in Level 6.7 to pair its English title with Arabic in column 2."""
+    rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    if rel != _OWASP_MATRIX_REL:
+        return
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cols = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cols) < 2:
+            continue
+        code = cols[0].replace("*", "").replace("`", "").strip()
+        if not _OWASP_RISK_CODE_RE.match(code):
+            continue
+        col2_clean = _ITALIC_META_NOTE_RE.sub("", cols[1])
+        if not ARABIC_WORD_RE.search(col2_clean):
+            errors.append(
+                f"{rel}:{line_no}: owasp-bilingual-matrix lint: risk row `{code}` column 2 "
+                "must include a clear Arabic translation alongside the English OWASP risk title"
+            )
+
+
+def verify_h2_numbering_continuity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+) -> None:
+    """Enforce contiguous `## <N>.` heading numbering outside fenced code blocks in lessons."""
+    rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    prev_num: Optional[int] = None
+    prev_line = 0
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        m = NUMBERED_H2_PREFIX_RE.match(line)
+        if m is None:
+            continue
+        num = int(m.group(1))
+        if prev_num is not None and num != prev_num + 1:
+            errors.append(
+                f"{rel}:{line_no}: h2-continuity lint: numbered H2 heading `## {num}.` "
+                f"breaks contiguous numbering after `## {prev_num}.` at line {prev_line} "
+                f"(expected `## {prev_num + 1}.`)"
+            )
+        prev_num = num
+        prev_line = line_no
+
+
+__all__ = [
+    "verify_h2_numbering_continuity",
+    "verify_no_zwnj_in_glossary_json",
+    "verify_no_zwnj_in_markdown",
+    "verify_owasp_matrix_bilingual_titles",
+]
