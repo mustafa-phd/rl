@@ -230,6 +230,15 @@ jobs:
       - name: Run Clippy on ex-guard-kit without default features
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit --no-default-features --all-targets -- -D warnings
 
+      - name: Verify ex-guard-audit compiles without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --no-run
+
+      - name: Run ex-guard-audit doctests without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --doc
+
+      - name: Run Clippy on ex-guard-audit without default features
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --all-targets -- -D warnings
+
       - name: Verify ex-01-ownership compiles without default features
         run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features --no-run
 

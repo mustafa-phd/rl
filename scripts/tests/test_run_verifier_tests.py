@@ -338,6 +338,12 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         self.assertIn("--check-exercises-clippy-matrix", wf_text)
         self.assertRegex(wf_text, r"(?m)^on:\s*\n\s+workflow_dispatch:\s*$")
         self.assertIsNone(re.search(r"(?m)^\s+(?:pull_request|push):", wf_text))
+        for required_cmd in (
+            "cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --no-run",
+            "cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --doc",
+            "cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --all-targets -- -D warnings",
+        ):
+            self.assertIn(required_cmd, wf_text)
 
         for flag_kwargs in ({"include_cargo": True}, {"full_ci": True}):
             steps = verify_local_gate.build_gate_steps(
@@ -352,6 +358,15 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
                 self.assertNotIn("--all-features", ex_ws_cmd)
                 self.assertNotIn("--no-default-features", ex_ws_cmd)
                 self.assertNotIn("cargo-exercises-ex-ast-core-default-clippy", by_name)
+                for step_name in (
+                    "cargo-exercises-ex-guard-audit-no-default-compile",
+                    "cargo-exercises-ex-guard-audit-no-default-doctests",
+                    "cargo-exercises-ex-guard-audit-no-default-clippy",
+                ):
+                    self.assertIn(step_name, by_name)
+                    self.assertIn("-p", by_name[step_name])
+                    self.assertIn("ex-guard-audit", by_name[step_name])
+                    self.assertIn("--no-default-features", by_name[step_name])
 
         for flag_kwargs in (
             {"include_cargo": True, "fast_only": True},
@@ -368,11 +383,8 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         expected_features = (
             "cfg-normalize",
             "extra-traits",
-            "lifetime-audit",
             "quote-display",
-            "safety",
             "taint",
-            "verifier-audit",
         )
         for feat in expected_features:
             self.assertTrue(
@@ -384,6 +396,10 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
                 ),
                 f"Missing ex-ast-core Clippy matrix command for feature `{feat}`",
             )
+        self.assertTrue(
+            any("-p ex-guard-audit" in line for line in joined),
+            "Missing ex-guard-audit Clippy matrix command",
+        )
 
     def test_fallback_audit_worker_reused_when_snapshot_is_none_and_respects_run_mock(
         self,
