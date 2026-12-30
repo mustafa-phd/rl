@@ -27,7 +27,35 @@ pub enum VaultError {
     RateLimitExceeded,
 }
 
-/// مقبض مفتاح عتادي معتم لا يحمل أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`.
+/// مقبض مفتاح عتادي معتم لا يحمل أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`،
+/// ولا يُنشأ من خارج الوحدة إلا عبر [`HmacVault::provision`].
+///
+/// محاولة نقل المقبض مرتين تفشل وقت الترجمة (`E0382`):
+/// ```compile_fail,E0382
+/// use level_11_security::vault::{HmacVault, VaultKeyRef};
+///
+/// fn consume(_h: VaultKeyRef) {}
+/// let (_vault, handle) = HmacVault::provision(1, "tls-hmac-root", [0x42; 32]).unwrap();
+/// consume(handle);
+/// consume(handle);
+/// ```
+///
+/// محاولة تزوير المقبض عبر دالة البناء الخاصة تفشل وقت الترجمة (`E0624`):
+/// ```compile_fail,E0624
+/// use level_11_security::vault::VaultKeyRef;
+///
+/// let _forged = VaultKeyRef::new(1, "tls-hmac-root");
+/// ```
+///
+/// محاولة تزوير المقبض عبر بنية حرفية (`struct literal`) تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use level_11_security::vault::VaultKeyRef;
+///
+/// let _forged = VaultKeyRef {
+///     slot_id: 1,
+///     label: "tls-hmac-root",
+/// };
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct VaultKeyRef {
     slot_id: u32,
@@ -35,8 +63,8 @@ pub struct VaultKeyRef {
 }
 
 impl VaultKeyRef {
-    /// ينشئ مقبضًا معتمًا يشير إلى فتحة وتسمية داخل الخزنة.
-    pub const fn new(slot_id: u32, label: &'static str) -> Self {
+    /// ينشئ مقبضًا معتمًا يشير إلى فتحة وتسمية داخل الخزنة (خاص بالوحدة لمنع التزوير).
+    const fn new(slot_id: u32, label: &'static str) -> Self {
         Self { slot_id, label }
     }
 
@@ -83,6 +111,21 @@ impl HmacVault {
         }
     }
 
+    /// يهيّئ خزنة جديدة ويصكّ مقبضها المعتم الوحيد غير القابل للتزوير، مع رفض التسمية الفارغة.
+    pub fn provision(
+        slot_id: u32,
+        label: &'static str,
+        secret: [u8; 32],
+    ) -> Result<(Self, VaultKeyRef), VaultError> {
+        if label.is_empty() {
+            return Err(VaultError::UnknownSlot);
+        }
+        Ok((
+            Self::new(slot_id, label, secret),
+            VaultKeyRef::new(slot_id, label),
+        ))
+    }
+
     /// يوقّع الرسالة داخل الخزنة عبر `HMAC-SHA256` مفصول النطاق دون كشف المفتاح أبدًا.
     pub fn sign(&self, handle: &VaultKeyRef, message: &[u8]) -> Result<CtDigest32, VaultError> {
         if handle.slot_id != self.slot_id || handle.label.is_empty() || handle.label != self.label {
@@ -111,11 +154,13 @@ impl HmacVault {
     }
 }
 
-/// غلاف خزنة يفرض سقفًا أقصى لعمليات التوقيع للحد من هجوم `Signing Oracle`.
-#[derive(Debug)]
+/// غلاف خزنة يفرض سقفًا أقصى لعمليات التوقيع للحد من هجوم `Signing Oracle` ويصفّر الخزنة تلقائيًا عند `Drop`.
+#[derive(Debug, ZeroizeOnDrop)]
 pub struct RateLimitedVault {
     inner: HmacVault,
+    #[zeroize(skip)]
     ops: u32,
+    #[zeroize(skip)]
     max_ops: u32,
 }
 

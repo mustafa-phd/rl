@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
 stack-buf-primitives = { workspace = true }
+zeroize.workspace = true
 
 [dev-dependencies]
 ex-guard-kit = { workspace = true, features = ["safety", "taint"] }
