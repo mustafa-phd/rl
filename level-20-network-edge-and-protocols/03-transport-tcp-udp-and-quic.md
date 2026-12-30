@@ -187,19 +187,28 @@ mod tcp_fsm {
             {
                 return Err((self, TcpHandshakeError::SequenceMismatch));
             }
-            Ok(TcpConnection { server_isn: self.server_isn, state: Established(()) })
+            Ok(TcpConnection {
+                server_isn: self.server_isn,
+                state: Established(()),
+            })
         }
     }
 
     impl TcpConnection<Established> {
         pub const fn enter_time_wait(self) -> TcpConnection<TimeWait> {
-            TcpConnection { server_isn: self.server_isn, state: TimeWait(()) }
+            TcpConnection {
+                server_isn: self.server_isn,
+                state: TimeWait(()),
+            }
         }
     }
 
     impl TcpConnection<TimeWait> {
         pub const fn expire_time_wait(self) -> TcpConnection<Closed> {
-            TcpConnection { server_isn: self.server_isn, state: Closed(()) }
+            TcpConnection {
+                server_isn: self.server_isn,
+                state: Closed(()),
+            }
         }
     }
 }
@@ -544,7 +553,7 @@ println!(
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/transport.rs`](../exercises/ex-20-network-edge/src/transport.rs) لفك `QUIC VarInt` وحارس تضخيم `UDP` وحارس `0-RTT`، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/03_quic_zero_rtt_typestate.rs`](../exercises/ex-20-network-edge/drills/03_quic_zero_rtt_typestate.rs) لفرض التحقق المضاد لإعادة التشغيل وقت الترجمة.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) والوحدة الفرعية [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) (`CongestionController` و`UdpAmplificationGuard` و`QuicStreamBuffer`) والوحدة الفرعية [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs).
 
 ولحماية سجل منع الإعادة من تراجع ساعة النظام، راجع [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs) الذي يقيّد التقليم والفحص بعلامة مائية زمنية رتيبة (`MonotonicWatermark`).
 

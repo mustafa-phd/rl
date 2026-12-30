@@ -319,9 +319,9 @@ println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}"
 
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
 
-- [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) — الجدار الناري ذو الحالة وتقييم شذوذ جدار تطبيقات الويب.
-- [`examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs) — آلة حالة مصافحة TCP الثلاثية الصارمة.
-- [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) — وحدة بوابة الخروج الآمنة.
+- [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) — الجدار الناري ذو الحالة عبر `FirewallRule` و`FirewallAction` و`TrafficDirection` و`ConntrackEntry` و`ConntrackState` و`PacketMeta` و`AccessDenyReason`، مع قرار التصفية `WafVerdict` في [`examples/level-20-network-edge/src/zero_trust_security/waf.rs`](../examples/level-20-network-edge/src/zero_trust_security/waf.rs).
+- [`examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs) — آلة حالة المصافحة الثلاثية الصارمة وعلامة حالتها `TcpStateMarker`.
+- [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) — بوابة الخروج الآمنة والتحقق عبر `GatewayAuditRecord` و`AuditSink` و`DomainCategory` و`DevicePosture` و`SignedAccessRequest` و`ZeroTrustVerifier` وسمة الحالة `AccessAuthState` مع `UnauthenticatedAccess`.
 - [`examples/ttl-store/src/replay.rs`](../examples/ttl-store/src/replay.rs) — مخزن منع إعادة التشغيل الرتيب (`MonotonicReplayStore`) الذي يحمي تذاكر الجلسات ومعرّفات الرموز من هجمات تراجع ساعة النظام عبر علامة مائية رتيبة (`MonotonicWatermark`).
 
 ---

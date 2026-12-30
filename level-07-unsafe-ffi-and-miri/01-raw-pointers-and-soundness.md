@@ -321,7 +321,7 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 
 ## ملحق: `NonNull<T>` والتغاير (`Variance`) وتحسين الفجوة الصفرية (`NPO`) و`dropck`
 
-بعد إتقان أساسيات المؤشّرات الخام و`MaybeUninit<T>`، يغطّي هذا الملحق البنية الداخلية لـ **`std::ptr::NonNull<T>`** — اللبنة القياسية لبناء `Box<T>` و`Vec<T>` و`Arc<T>` و`RawBox<T>`.
+بعد إتقان أساسيات المؤشّرات الخام و`MaybeUninit<T>`، يغطّي هذا الملحق البنية الداخلية لـ **`std::ptr::NonNull<T>`** — اللبنة القياسية لبناء `Box<T>` و`Vec<T>` و`Arc<T>` و[`RawBox<T>`](../examples/level-07-unsafe-miri/src/raw_box.rs).
 
 ### 1. خصائص `NonNull<T>` وتحسين الفجوة الصفرية (`NPO`)
 
@@ -343,7 +343,7 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 - **`*const T` و`NonNull<T>` متغايران مشتركًا (`Covariant`):** يتيح ذلك للهياكل المالكة مثل `Vec<&'static str>` العمل مكان `Vec<&'a str>`.
 - **`*mut T` و`&mut T` غير متغايرَين (`Invariant`):** لو جاز تقليص `*mut &'static str` إلى `*mut &'local str`، لأمكن كتابة مرجع محلي قصير العمر داخل خانة `&'static str` فينشأ **Use-After-Free**.
 - **دور `PhantomData` و`dropck`:**
-  - إذا كان هيكلك **يملك `T`** وسيُسقطه عند التحرير (مثل `RawBox<T>`)، أضف **`PhantomData<T>`** لإبلاغ مدقّق الإسقاط (**`dropck`**) بذلك مع بقاء التغاير مشتركًا (راجع تفاصيل `dropck` في [7.4](04-custom-allocators-and-miri.md)).
+  - إذا كان هيكلك **يملك `T`** وسيُسقطه عند التحرير (مثل [`RawBox<T>`](../examples/level-07-unsafe-miri/src/raw_box.rs))، أضف **`PhantomData<T>`** لإبلاغ مدقّق الإسقاط بذلك مع بقاء التغاير مشتركًا (راجع التفاصيل في [7.4](04-custom-allocators-and-miri.md)).
   - إذا كان هيكلك يغلّف `NonNull<T>` ويسمح بالكتابة عبر مقبض مشترك، أضف **`PhantomData<*mut T>`** لفرض عدم التغاير صراحةً ومنع ثغرة التغاير.
 
 نبدأ بالتحقّق من **تحسين الفجوة الصفرية (`NPO` — *Null Pointer Optimization*)** وتعديل قيمة عبر `NonNull::from`:

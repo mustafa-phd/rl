@@ -240,7 +240,9 @@ println!("zero={rejected_key} bad={malformed_key}");
 
 وفي المسار الساخن لعقدة `CDN`، لا يكفي منع التسميم فحسب؛ بل إن تخصيص `String` جديد على الكومة لكل طلب صالح أو مقارنة ترويسات `Vary` بمسح تربيعي `O(V^2)` ومع ترويسات الطلب بمسح متداخل `O(V * H)` يلتهم ميزانية المعالج والذاكرة تحت ملايين الطلبات في الثانية.
 
-لذلك نعتمد نمط **مخزن المسوّدة القابل لإعادة الاستخدام (`Scratch Buffer`)**: يُمرّر المستدعي مخزنًا نصيًا مسبق السعة `&mut String` فتُفرّغه الدالة عبر `clear()` (مع الإبقاء على السعة المحجوزة دون تخصيص جديد)، ثم تطبّع ترويسات `Vary` على المكدّس وتُرتّبها وتزيل تكرارها وتطابقها بالبحث الثنائي في تمريرة واحدة بزمن `O(V log V + H log V)` وتعيد شريحة `&str` مباشرةً إلى `EdgeCache::lookup`:
+لذلك نعتمد نمط **مخزن المسوّدة القابل لإعادة الاستخدام (`Scratch Buffer`)**: يُمرّر المستدعي مخزنًا نصيًا مسبق السعة `&mut String` فتُفرّغه الدالة عبر `clear()` مع الإبقاء على السعة المحجوزة دون تخصيص جديد.
+
+بعدها تطبّع الدالة ترويسات التباين على المكدّس وتُرتّبها وتطابقها بالبحث الثنائي في تمريرة واحدة بزمن `O(V log V + H log V)` وتعيد شريحة `&str` مباشرةً للبحث في [`EdgeCache::lookup`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs):
 
 ```rust
 use std::fmt::Write as _;
@@ -266,7 +268,7 @@ println!("first={first_key} second={second_key} same_cap={}", scratch.capacity()
 
 وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs)، تنفّذ `EdgeCache::build_cache_key_into` هذا النمط مع تطبيع ترويسات التغاير على المكدّس ورفض البدل النجمي وترويسات التسميم بصفر تخصيص، وتُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
 
-وعندما تصل استجابة غير قابلة للتخزين (`no-store` أو `private` أو `no-cache` أو بلا مدة بقاء) لمفتاح مخزّن مسبقًا، تحذف `EdgeCache::store` المدخل القديم فورًا بدل تركه يُخدَم كنسخة طازجة أو قديمة (`stale-while-revalidate`).
+وعندما تصل استجابة غير قابلة للتخزين (`no-store` أو `private` أو `no-cache` أو بلا مدة بقاء) لمفتاح مخزّن مسبقًا، تحذف [`EdgeCache::store`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) المدخل القديم فورًا بدل تركه يُخدَم كنسخة طازجة أو قديمة (`stale-while-revalidate`).
 
 ---
 
@@ -353,7 +355,7 @@ println!("chain={short_chain:?} direct={direct_a:?} deep={too_deep:?}");
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/routing_dns_edge.rs`](../exercises/ex-20-network-edge/src/routing_dns_edge.rs)، وأصلح التدريب [`exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs`](../exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs) لفرض التحقق من أصل المسار وقت الترجمة.
 
-بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) والوحدة الفرعية [`examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs).
+بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) (`BgpRoute` و`AnycastPop` و`CacheDirectives` و`RpkiState`) والوحدة الفرعية [`examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) (`EdgeCache` و`CacheDecision`).
 
 ---
 

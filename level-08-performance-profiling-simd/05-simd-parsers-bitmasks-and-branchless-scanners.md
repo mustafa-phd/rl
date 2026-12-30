@@ -579,7 +579,7 @@ fn scanner_runs_under_forbid_unsafe() {
 
 تعمل دالة الاختبار بالكامل تحت `#![forbid(unsafe_code)]` لأن [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) تحصر جميع كتل `unsafe` داخل `load_u8x64` ومغلّفات `simd_ops::kernels` المربوطة برموز القدرات الملموسة، فيستدعيها `dispatch_simd!` و`dispatch_simd_clmul!` مباشرةً دون أي مؤشر `unsafe fn`.
 
-### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
+### 1. رمز الإثبات [`ValidatedUtf8`](../examples/level-08-performance/src/utf8.rs) والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
 قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**؛ أي بايت استمرار يتيم (`0x80`) أو ترميز مفرط الطول (مثل `C0 80`) أو بدائل UTF-16 (`U+D800..=U+DFFF`) يفتح ثغرات تجاوز مرشّحات أو خرق ثوابت `&str`.
 
@@ -638,7 +638,9 @@ println!("swar_ascii_ok");
 
 يختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة فوق `as_chunks::<8>()` قبل فحص الذيل القصير بشرط `b < 0x80`، فتُقبَل ترويسة ASCII وتُرفَض الشريحة التي تحوي محارف عربية متعددة البايتات.
 
-تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلّفات النوى المربوطة برموز القدرات (`simd_ops::kernels`) وبدائية `load_u8x64` المطبّعة دون أي بوابات `unsafe fn`، فتُجمَّع جميعها تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
+تشترك الماسحات الأربعة (`scanner.rs` بنوع `TokenKind`، و`gigatoken.rs` بنوعَي `PreToken` و`TokenClass`، و`utf8.rs` برمز `ValidatedUtf8`، و`simdxml.rs` مع `DelimiterMasks64` و`DelimiterCarry` في [`simdxml/types.rs`](../examples/level-08-performance/src/simdxml/types.rs)) في بنية موحّدة بلا كود غير آمن.
+
+وتعتمد جميعها على [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلّفات النوى المربوطة برموز القدرات (`simd_ops::kernels`) وبدائية `load_u8x64`، فتُجمَّع تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### 2. تحصين `simdxml` ضد `XXE` / `Billion-Laughs` والإنهاء المغلق على الفشل (`Fail-Closed EOF`)
 
@@ -655,6 +657,6 @@ println!("swar_ascii_ok");
 
 - صنّف كتل **64 بايت** بجدولَي Nibble (`_mm256_shuffle_epi8` + `_mm256_movemask_epi8`) لتحويل الفروع البايتية إلى أقنعة `u64` ثم اقفز إلى البتات المضاءة فقط بـ `trailing_zeros()` و `mask &= mask - 1`.
 - احسب سلاسل التهريب الزوجية والفردية عبر حدود الكتل بلا تفرّع بـ **`compute_escaped_mask_u64`** (`0x5555...` / `0xAAAA...` + `overflowing_add`)، واحسب قناع النصوص بـ **`PCLMULQDQ`** أو **`PMULL`** أو **`prefix_xor_u64`**.
-- أعد استخدام الأشرطة بصفر تخصيصات عبر **`SpanEntry<K>`** (`SpanTape<K>`) لكسر ثبات تباين `&mut Vec<Token<'a>>`، وحصّن المدخلات غير الموثوقة عبر **`ValidatedUtf8`** (`Keiser-Lemire 3-LUT`) والإنهاء المغلق على الفشل (`Fail-Closed EOF`).
+- أعد استخدام الأشرطة بصفر تخصيصات عبر **`SpanEntry<K>`** (`SpanTape<K>`) لكسر ثبات تباين `&mut Vec<Token<'a>>`، وحصّن المدخلات غير الموثوقة برمز التحقق المتجهي في [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`ValidatedUtf8` بخوارزمية Keiser-Lemire 3-LUT) والإنهاء المغلق على الفشل (`Fail-Closed EOF`).
 
 **المصادر:** [Langdale & Lemire (2019) — *Parsing Gigabytes of JSON per Second*](https://arxiv.org/abs/1902.08318)، [simdjson](https://github.com/simdjson/simdjson)، [Intel Intrinsics Guide](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html)، [Bit Twiddling Hacks (SWAR)](https://graphics.stanford.edu/~seander/bithacks.html) | **السابق:** [8.4 المعالجة المتجهية (SIMD)](04-simd-vectorization-and-intrinsics.md) | **التالي:** [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -259,7 +259,11 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 
 طبّق الدوال الخمس في [`exercises/ex-20-network-edge/src/ip_link.rs`](../exercises/ex-20-network-edge/src/ip_link.rs) وأصلح التدريب [`exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs`](../exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs) بحيث تجتاز اختبارات `ip_link` و`allocation_budgets` دون أي تخصيص على الكومة.
 
-بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
+بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بالمرجع الكامل:
+
+- **مفاتيح التوقيع الموحّدة في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey`.
+- **العنونة والطبقة الثانية في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، `NeighborState`، `IcmpMessage`، `Icmpv6Message`، `DhcpLease`، `DhcpLeaseTable`، و`DhcpMode`.
+- **ترجمة العناوين في [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs):** `FiveTuple`، `NatTable`، `TransportProto`، و`NatMode`.
 
 ---
 

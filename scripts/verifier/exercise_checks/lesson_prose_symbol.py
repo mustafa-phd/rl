@@ -13,6 +13,12 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
+from .companion_api_parity import (
+    COMPANION_INTERNAL_HELPER_OPT_OUT,
+    check_companion_public_api_coverage,
+    check_lesson_method_signature_parity,
+    should_enforce_strict_public_api_parity,
+)
 from .drill_comment_spoilers import (
     collect_exercise_todo_free_fns, discover_anti_spoiler_level_mappings,
 )
@@ -23,46 +29,6 @@ from .cross_level_drill import (
     _collect_exercise_public_types, _collect_prose_drift_exempt_lines,
 )
 
-
-# Curated opt-out list strictly for internal helper structs in companion crates so
-# bidirectional domain-type coverage stays high-signal across all 12 levels.
-COMPANION_INTERNAL_HELPER_OPT_OUT: frozenset[str] = frozenset(
-    {
-        "AppStateParts",
-        "ContentRecordParts",
-        "InternalScratch",
-        "TokenFuzzScratch",
-        "FuzzKms",
-        "StarterComponents",
-    }
-)
-
-# Core public domain types tracked across mapped companion crates (`exercises/`, `examples/`,
-# `capstones/`) for bidirectional lesson coverage verification.
-_CURATED_COMPANION_DOMAIN_TYPES: Dict[str, Tuple[str, ...]] = {
-    "level-01-basics": (),
-    "level-01-borrow-lab": (),
-    "level-01-log-scanner": ("LogRecord", "RedactedPreview"),
-    "level-02-auth-fsm": ("AuditLog", "AuthStore", "Authenticated", "Revoked", "Session"),
-    "level-03-cli": (),
-    "level-03-core-lib": (),
-    "level-03-derive": (),
-    "level-04-loom": ("BoundedCounter",),
-    "level-04-tokio": ("LeasedJob", "JobDelivery", "CompactionPolicy"),
-    "ex-05-web-db": ("AcidWriteTx", "LockGuard", "PoolGuard"),
-    "level-05-web-db": ("ApiKeyRecord", "AuthenticatedUser", "DataLoader"),
-    "level-06-web-security": ("Actor", "AtomicQuotaGuard", "CacheKeyPolicy"),
-    "mini-cms-core": ("PublicPostView", "UserAuthRecord", "EditScope"),
-    "mini-cms": ("BoundedBlockingExecutor",),
-    "level-07-unsafe-miri": ("CFrameHeader", "OpaqueHandle"),
-    "level-08-performance": ("BumpArena", "CachePaddedCounters", "ParticlesSoa"),
-    "level-09-crypto-pqc": ("AeadOpener", "HybridKeyBinding"),
-    "level-09-fuzz": ("BoundedFrameSpec", "EnvelopeMutation"),
-    "level-10-nostd": ("SeccompVerdict", "SecureFrame", "TempSensor"),
-    "level-11-security": ("HmacVault", "IsolationPolicy"),
-    "level-12-verification": ("FrameLease", "HandshakeVerifier"),
-    "level-20-network-edge": ("BoundedRingAuditSink", "EdgeQueue"),
-}
 
 _CAPSTONE_LEVEL_CRATES: Dict[str, Tuple[str, ...]] = {
     "05": ("mini-cms-core", "mini-cms"),
@@ -100,56 +66,6 @@ def discover_companion_crate_mappings(
                 cap_srcs.append(f"capstones/{cap_name}/src")
         result.append((level_dir_rel, exercise_src_rel, ex_examples, tuple(cap_srcs)))
     return result
-
-
-def _collect_tracked_companion_types(
-    src_rel: str,
-    repo_root: pathlib.Path,
-    generic_exempt: Set[str],
-) -> Dict[str, str]:
-    """Return `{TypeName: rel_src}` for core public domain types in a companion crate."""
-    src_dir = repo_root / src_rel
-    if not snapshot_is_dir(src_dir):
-        return {}
-    discovered = _collect_exercise_public_types(src_dir, repo_root=repo_root)
-    crate_name = pathlib.PurePosixPath(src_rel).parts[1] if len(pathlib.PurePosixPath(src_rel).parts) >= 2 else ""
-    curated = _CURATED_COMPANION_DOMAIN_TYPES.get(crate_name)
-    tracked: Dict[str, str] = {}
-    for type_name, rel_src in discovered.items():
-        if type_name in generic_exempt or type_name in COMPANION_INTERNAL_HELPER_OPT_OUT:
-            continue
-        if curated is not None and type_name not in curated:
-            continue
-        tracked[type_name] = rel_src
-    return tracked
-
-
-def _check_companion_domain_coverage(
-    level_dir_rel: str,
-    companion_srcs: Sequence[str],
-    level_texts: Sequence[str],
-    repo_root: pathlib.Path,
-    generic_exempt: Set[str],
-    errors: List[str],
-) -> Dict[str, Tuple[str, str]]:
-    """Verify core public domain types from mapped companion crates appear in the level's
-    lessons and return the tracked companion symbol map for prose-drift checks."""
-    combined_level_text = "\n".join(level_texts)
-    companion_watched: Dict[str, Tuple[str, str]] = {}
-    for src_rel in companion_srcs:
-        tracked = _collect_tracked_companion_types(src_rel, repo_root, generic_exempt)
-        kind = "capstone type" if src_rel.startswith("capstones/") else "example type"
-        if src_rel.startswith("exercises/"):
-            kind = "exercise type"
-        for type_name, rel_src in sorted(tracked.items()):
-            companion_watched.setdefault(type_name, (kind, rel_src))
-            if not re.search(rf"\b{re.escape(type_name)}\b", combined_level_text):
-                errors.append(
-                    f"{level_dir_rel}: companion-symbol-coverage lint: core domain {kind} "
-                    f"`{type_name}` (from {rel_src}) is omitted from all lessons in "
-                    f"`{level_dir_rel}`"
-                )
-    return companion_watched
 
 
 def _check_single_lesson_prose_drift(
@@ -285,16 +201,24 @@ def verify_lesson_prose_symbol_drift(
         level_texts = [snapshot_read_text(md_file) for md_file in md_files]
 
         companion_srcs: List[str] = [*example_srcs, *capstone_srcs]
-        if pathlib.PurePosixPath(exercise_src_rel).parts[1] in _CURATED_COMPANION_DOMAIN_TYPES:
-            companion_srcs.insert(0, exercise_src_rel)
-        companion_watched = _check_companion_domain_coverage(
-            level_dir_rel,
-            companion_srcs,
-            level_texts,
-            repo_root,
-            generic_exempt,
-            errors,
-        )
+        companion_watched: Dict[str, Tuple[str, str]] = {}
+        companion_methods = {}
+        if companion_srcs and should_enforce_strict_public_api_parity(level_dir_rel, level_dir):
+            companion_watched, companion_methods = check_companion_public_api_coverage(
+                level_dir_rel,
+                companion_srcs,
+                level_texts,
+                repo_root,
+                generic_exempt,
+                errors,
+            )
+            check_lesson_method_signature_parity(
+                md_files,
+                level_texts,
+                repo_root,
+                companion_methods,
+                errors,
+            )
         if not watched and not companion_watched:
             continue
 
