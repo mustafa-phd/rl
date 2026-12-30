@@ -59,7 +59,14 @@ def _check_jwt_validation_scope(scope_code: str, loc: str, errors: List[str], fn
                     f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) sets "
                     f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
                 )
-    if not JWT_VALIDATE_NBF_RE.search(scope_code):
+    has_deterministic_clock_checks = (
+        re.search(r"\.\s*validate_exp\s*=\s*false\b", scope_code) is not None
+        and re.search(r"\.\s*validate_nbf\s*=\s*false\b", scope_code) is not None
+        and "now_unix" in scope_code
+        and ".exp" in scope_code
+        and ".nbf" in scope_code
+    )
+    if not JWT_VALIDATE_NBF_RE.search(scope_code) and not has_deterministic_clock_checks:
         errors.append(
             f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enable `.validate_nbf = true`"
         )

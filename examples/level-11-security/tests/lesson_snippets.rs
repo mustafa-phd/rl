@@ -267,3 +267,133 @@ fn l11_companion_crate_parity_matches_extracted_snippets() {
         l114_is_valid_syscall_name::is_valid_syscall_name("open;rm")
     );
 }
+
+#[test]
+fn l115_ext_verify_and_decode_rejects_payload_substitution() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use l115_ext_verify_and_decode::{
+        DSSE_PAYLOAD_TYPE, ProvenanceError, encode_dsse_pae, verify_and_decode,
+    };
+
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let verifying_key = signing_key.verifying_key();
+    let payload = b"artifact=edge-gw;slsa=v1";
+    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
+    let valid_sig = signing_key.sign(&pae);
+
+    assert_eq!(
+        verify_and_decode(&verifying_key, payload, &valid_sig),
+        Ok("artifact=edge-gw;slsa=v1")
+    );
+    // Payload substitution with the same valid signature MUST fail.
+    assert_eq!(
+        verify_and_decode(&verifying_key, b"artifact=backdoor;slsa=v1", &valid_sig),
+        Err(ProvenanceError::InvalidSignature)
+    );
+    assert_eq!(
+        verify_and_decode(&verifying_key, &[0xff, 0xfe], &valid_sig),
+        Err(ProvenanceError::InvalidSignature)
+    );
+    let oversized = vec![b'a'; 64 * 1024 + 1];
+    assert_eq!(
+        verify_and_decode(&verifying_key, &oversized, &valid_sig),
+        Err(ProvenanceError::PayloadTooLarge)
+    );
+    let long_field = vec![b'x'; 257];
+    let long_sig = signing_key.sign(&encode_dsse_pae(DSSE_PAYLOAD_TYPE, &long_field));
+    assert_eq!(
+        verify_and_decode(&verifying_key, &long_field, &long_sig),
+        Err(ProvenanceError::FieldTooLong)
+    );
+}
+
+#[test]
+fn l115_ext_slsa_verifier_uses_big_endian_dsse_pae_framing() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use l115_ext_slsa_verifier::{ProvenanceError, SlsaVerifier, encode_canonical_fields};
+
+    let pae = encode_canonical_fields(&["edge-gw", "e3b0", "gha"]);
+    let expected_prefix = b"DSSEv1 28 application/vnd.in-toto+json ";
+    assert!(
+        pae.starts_with(expected_prefix),
+        "expected DSSEv1 PAE prefix, got {:?}",
+        String::from_utf8_lossy(&pae[..pae.len().min(48)])
+    );
+    let after_prefix = &pae[expected_prefix.len()..];
+    let space_pos = after_prefix
+        .iter()
+        .position(|&b| b == b' ')
+        .expect("payload length delimiter");
+    let framed_payload = &after_prefix[space_pos + 1..];
+    assert_eq!(&framed_payload[..8], &3u64.to_be_bytes());
+    assert_eq!(&framed_payload[8..16], &7u64.to_be_bytes());
+    assert_eq!(&framed_payload[16..23], b"edge-gw");
+
+    let signing_key = SigningKey::from_bytes(&[0x5Au8; 32]);
+    let verifier = SlsaVerifier::new(signing_key.verifying_key());
+    let sig = signing_key.sign(&pae);
+    assert_eq!(
+        verifier.verify_fields(&["edge-gw", "e3b0", "gha"], &sig),
+        Ok(())
+    );
+    assert_eq!(
+        verifier.verify_fields(&["backdoor", "e3b0", "gha"], &sig),
+        Err(ProvenanceError::InvalidSignature)
+    );
+}
+
+#[test]
+fn l113_ext_hsm_signing_key_matches_wrapped_signer_algorithm() {
+    use l113_ext_hsm_signing_key::{HsmKeyError, HsmSigningKey};
+    use rustls::{
+        SignatureAlgorithm, SignatureScheme,
+        sign::{Signer, SigningKey},
+    };
+
+    #[derive(Debug, Clone)]
+    struct MockHsmSigner(SignatureScheme);
+
+    impl Signer for MockHsmSigner {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+            Ok(message.to_vec())
+        }
+
+        fn scheme(&self) -> SignatureScheme {
+            self.0
+        }
+    }
+
+    let ed_key =
+        HsmSigningKey::try_new(MockHsmSigner(SignatureScheme::ED25519)).expect("valid Ed25519");
+    assert_eq!(ed_key.algorithm(), SignatureAlgorithm::ED25519);
+    assert!(ed_key.choose_scheme(&[SignatureScheme::ED25519]).is_some());
+    assert!(
+        ed_key
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .is_none()
+    );
+
+    let ecdsa_key = HsmSigningKey::try_new(MockHsmSigner(SignatureScheme::ECDSA_NISTP256_SHA256))
+        .expect("valid ECDSA P-256");
+    assert_eq!(ecdsa_key.algorithm(), SignatureAlgorithm::ECDSA);
+    assert!(
+        ecdsa_key
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .is_some()
+    );
+    assert!(
+        ecdsa_key
+            .choose_scheme(&[SignatureScheme::ED25519])
+            .is_none()
+    );
+
+    let rsa_key = HsmSigningKey::try_new(MockHsmSigner(SignatureScheme::RSA_PSS_SHA256))
+        .expect("valid RSA-PSS");
+    assert_eq!(rsa_key.algorithm(), SignatureAlgorithm::RSA);
+
+    let unknown = SignatureScheme::Unknown(0xFFFF);
+    assert_eq!(
+        HsmSigningKey::try_new(MockHsmSigner(unknown)).unwrap_err(),
+        HsmKeyError::UnsupportedScheme(unknown)
+    );
+}

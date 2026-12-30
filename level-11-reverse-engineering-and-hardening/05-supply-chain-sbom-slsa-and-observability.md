@@ -33,16 +33,14 @@ fn main() {
 }
 ```
 
-ثانيًا، تفرض `verify_and_decode` تسلسل قاعدة «التحقق قبل التحليل»: فحص سقف الحجم الكلي أولًا، ثم التحقق الصارم من توقيع `Ed25519` بالمفتاح العام المحقون، وبعدها فقط فكّ ترميز `UTF-8` وفحص سقف طول الحقل:
+ثانيًا، تفرض `verify_and_decode` تسلسل قاعدة «التحقق قبل التحليل»: فحص سقف الحجم الكلي أولًا، ثم بناء **ترميز ما قبل المصادقة (`DSSE PAE`)** داخليًا من `DSSE_PAYLOAD_TYPE` والحمولة `payload` نفسها قبل التحقق الصارم من توقيع `Ed25519` بالمفتاح العام المحقون، وبعدها فقط فكّ ترميز `UTF-8` وفحص سقف طول الحقل:
 
 ```rust
 // [خارجي: يتطلب حزمة ed25519-dalek]
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_FIELD_BYTES: usize = 256;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProvenanceError {
     PayloadTooLarge,
@@ -51,17 +49,24 @@ enum ProvenanceError {
     FieldTooLong,
 }
 
+fn encode_dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let hdr = format!("DSSEv1 {} {payload_type} {} ", payload_type.len(), payload.len());
+    let mut pae = hdr.into_bytes();
+    pae.extend_from_slice(payload);
+    pae
+}
+
 fn verify_and_decode<'a>(
     verifying_key: &VerifyingKey,
     payload: &'a [u8],
-    pae: &[u8],
     signature: &Signature,
 ) -> Result<&'a str, ProvenanceError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(ProvenanceError::PayloadTooLarge);
     }
+    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
     verifying_key
-        .verify_strict(pae, signature)
+        .verify_strict(&pae, signature)
         .map_err(|_| ProvenanceError::InvalidSignature)?;
     let text = std::str::from_utf8(payload).map_err(|_| ProvenanceError::InvalidUtf8)?;
     if text.len() > MAX_FIELD_BYTES {
@@ -70,34 +75,34 @@ fn verify_and_decode<'a>(
     Ok(text)
 }
 
+#[test]
 fn demo_verify_before_parse() {
     let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
     let verifying_key = signing_key.verifying_key();
     let payload = b"artifact=edge-gw;slsa=v1";
-    let pae = format!("DSSEv1 {} {DSSE_PAYLOAD_TYPE} {} ", DSSE_PAYLOAD_TYPE.len(), payload.len());
-    let mut pae_bytes = pae.into_bytes();
-    pae_bytes.extend_from_slice(payload);
-    let valid_sig = signing_key.sign(&pae_bytes);
+    let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
+    let valid_sig = signing_key.sign(&pae);
 
-    let verified = verify_and_decode(&verifying_key, payload, &pae_bytes, &valid_sig)
-        .expect("valid sig");
+    let verified = verify_and_decode(&verifying_key, payload, &valid_sig).expect("valid sig");
     assert_eq!(verified, "artifact=edge-gw;slsa=v1");
-    println!("verified: {verified}");
-    // verified: artifact=edge-gw;slsa=v1
 
-    let forged_sig = Signature::from_bytes(&[0u8; 64]);
+    // رفض استبدال الحمولة حتى مع تمرير التوقيع السليم نفسه
     assert_eq!(
-        verify_and_decode(&verifying_key, &[0xff, 0xfe], &pae_bytes, &forged_sig),
+        verify_and_decode(&verifying_key, b"artifact=backdoor;slsa=v1", &valid_sig),
+        Err(ProvenanceError::InvalidSignature),
+    );
+    assert_eq!(
+        verify_and_decode(&verifying_key, &[0xff, 0xfe], &valid_sig),
         Err(ProvenanceError::InvalidSignature),
     );
 }
 ```
 
-**لماذا نرتّب الفحوصات بهذا التسلسل الصارم مع توقيع `Ed25519`؟**
+**لماذا نبني `DSSE PAE` داخل `verify_and_decode` بدل قبوله من المستدعي؟**
 
-تفحص `verify_and_decode` أولًا سقف الحجم الكلي (`64 KiB`) ثم تبني **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بطول نوع الحمولة وطول الحمولة نفسها، وتتحقّق تشفيريًا عبر `verifying_key.verify_strict(&pae, signature)` باستخدام مفتاح التحقق العام `VerifyingKey` المحقون على الخادم (فلا يمتلك المدقّق مفتاح التوقيع الخاص أبدًا). لذلك تُرفض البايتات الفاسدة `[0xff, 0xfe]` فورًا بخطأ `ProvenanceError::InvalidSignature` قبل وصولها إلى `from_utf8`.
+لو قبلت الدالة بايتات `pae` منفصلةً عن `payload` لأمكن لأي مهاجم تمرير توقيعٍ سليمٍ مع حمولةٍ مستبدَلةٍ فيتجاوز التحقق! لذلك تفحص `verify_and_decode` سقف الحجم (`64 KiB`) أولًا، ثم تبني `DSSE PAE` مباشرةً من `DSSE_PAYLOAD_TYPE` و`payload` قبل استدعاء `verifying_key.verify_strict(&pae, signature)` بمفتاح التحقق العام المحقون؛ فتُرفض الحمولة المستبدَلة والبايتات الفاسدة `[0xff, 0xfe]` فورًا بخطأ `InvalidSignature` قبل بلوغ `from_utf8`.
 
-وعند اجتياز التوقيع الصحيح فقط، تفكّ الدالة ترميز `UTF-8` بخطأ مستقل (`ProvenanceError::InvalidUtf8`) ثم تتحقّق من سقف طول الحقل (`ProvenanceError::FieldTooLong`) قبل إعادة النص الموثَّق وطباعته.
+وعند اجتياز التوقيع الصحيح فقط، تفكّ الدالة ترميز `UTF-8` بخطأ مستقل (`ProvenanceError::InvalidUtf8`) ثم تتحقّق من سقف طول الحقل (`ProvenanceError::FieldTooLong`) قبل إعادة النص الموثَّق.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -202,18 +207,23 @@ assert_ne!(
 // [خارجي: يتطلب حزمة ed25519-dalek]
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
+const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProvenanceError {
     InvalidSignature,
 }
 
 fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
-    let mut out = (fields.len() as u64).to_le_bytes().to_vec();
+    let mut payload = (fields.len() as u64).to_be_bytes().to_vec();
     for field in fields {
-        out.extend_from_slice(&(field.len() as u64).to_le_bytes());
-        out.extend_from_slice(field.as_bytes());
+        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
     }
-    out
+    let hdr = format!("DSSEv1 {} {DSSE_PAYLOAD_TYPE} {} ", DSSE_PAYLOAD_TYPE.len(), payload.len());
+    let mut pae = hdr.into_bytes();
+    pae.extend_from_slice(&payload);
+    pae
 }
 
 struct SlsaVerifier {
