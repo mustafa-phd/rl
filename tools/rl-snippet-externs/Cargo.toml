@@ -135,6 +135,7 @@ tokio-uring = { version = "0.5", optional = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unused_crate_dependencies = "deny"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

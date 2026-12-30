@@ -37,6 +37,18 @@ _CI_FMT_MANIFESTS: tuple[tuple[str, str], ...] = (
     ("cargo-exercises-fmt", "exercises/Cargo.toml"),
 )
 
+_EXTERNS_LEVEL_FEATURES: tuple[str, ...] = (
+    "level-03",
+    "level-04",
+    "level-05",
+    "level-06",
+    "level-07",
+    "level-08",
+    "level-09",
+    "level-10",
+    "level-11",
+)
+
 _CI_EXAMPLES_NO_DEFAULT_TESTS: tuple[str, ...] = (
     "ttl-store",
     "secret-primitives",
@@ -160,6 +172,22 @@ def _build_cargo_steps() -> list[GateStep]:
         GateStep(
             name="cargo-rl-snippet-externs-check-no-default",
             cmd=("cargo", "check", "--locked", "--manifest-path", "tools/rl-snippet-externs/Cargo.toml", "--no-default-features"),
+        ),
+        *(
+            GateStep(
+                name=f"cargo-rl-snippet-externs-check-{level}",
+                cmd=(
+                    "cargo",
+                    "check",
+                    "--locked",
+                    "--manifest-path",
+                    "tools/rl-snippet-externs/Cargo.toml",
+                    "--no-default-features",
+                    "--features",
+                    level,
+                ),
+            )
+            for level in _EXTERNS_LEVEL_FEATURES
         ),
         GateStep(
             name="cargo-rl-snippet-externs-clippy",

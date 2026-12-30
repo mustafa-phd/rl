@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.rust_audit import strip_line_comments
 from verifier.snapshot import (
@@ -63,10 +64,210 @@ _FORBIDDEN_SUBPROCESS_RE = re.compile(
     r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
     r"compile_and_run_lib_consumer|compile_and_run_l06_\w+)\b"
 )
-_SNIPPET_SPEC_PAIR_RE = re.compile(
-    r'\bSnippetSpec::new\s*\(\s*"([A-Za-z0-9_]+)"\s*,\s*"([^"]+)"'
-)
+_SNIPPET_SPEC_CALL_RE = re.compile(r"\bSnippetSpec::new\s*\(")
 _TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?test\]")
+
+
+@dataclasses.dataclass(frozen=True)
+class _ParsedSnippetSpec:
+    name: str
+    lesson_arg: str
+    needles: Tuple[str, ...]
+    first_match: bool
+    raw_only: bool
+
+
+def _parse_rust_string_literal(src: str, pos: int) -> Tuple[Optional[str], int]:
+    """Parse a standard or raw Rust string literal starting at `pos`."""
+    n = len(src)
+    while pos < n and src[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return None, pos
+    if src[pos] == '"':
+        pos += 1
+        out: List[str] = []
+        escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+        while pos < n:
+            ch = src[pos]
+            if ch == "\\" and pos + 1 < n:
+                nxt = src[pos + 1]
+                out.append(escapes.get(nxt, nxt))
+                pos += 2
+                continue
+            if ch == '"':
+                return "".join(out), pos + 1
+            out.append(ch)
+            pos += 1
+        return None, pos
+    if src[pos] == "r":
+        j = pos + 1
+        hashes = 0
+        while j < n and src[j] == "#":
+            hashes += 1
+            j += 1
+        if j < n and src[j] == '"':
+            j += 1
+            closing = '"' + ("#" * hashes)
+            end = src.find(closing, j)
+            if end != -1:
+                return src[j:end], end + len(closing)
+    return None, pos
+
+
+def _scan_spec_chain_end(src: str, pos: int) -> int:
+    """Advance past chained builder methods on `SnippetSpec::new(...)` to the delimiting `,`, `;`, or `]`."""
+    n = len(src)
+    depth_p = 0
+    depth_b = 0
+    while pos < n:
+        ch = src[pos]
+        if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
+            lit, next_pos = _parse_rust_string_literal(src, pos)
+            if lit is not None:
+                pos = next_pos
+                continue
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            if depth_p == 0:
+                break
+            depth_p -= 1
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]":
+            if depth_b == 0:
+                break
+            depth_b -= 1
+        elif ch in ",;" and depth_p == 0 and depth_b == 0:
+            break
+        pos += 1
+    return pos
+
+
+def _parse_snippet_specs(build_text: str) -> List[_ParsedSnippetSpec]:
+    """Parse `SnippetSpec::new(name, lesson_file, &[needles...])` and chained flags from `build.rs`."""
+    specs: List[_ParsedSnippetSpec] = []
+    n = len(build_text)
+    for match in _SNIPPET_SPEC_CALL_RE.finditer(build_text):
+        pos = match.end()
+        name, pos = _parse_rust_string_literal(build_text, pos)
+        if not name:
+            continue
+        while pos < n and build_text[pos] in " \t\r\n,":
+            pos += 1
+        lesson_arg, pos = _parse_rust_string_literal(build_text, pos)
+        if not lesson_arg:
+            continue
+        while pos < n and build_text[pos] in " \t\r\n,":
+            pos += 1
+        needles: List[str] = []
+        if pos < n and build_text[pos] == "&":
+            pos += 1
+        while pos < n and build_text[pos].isspace():
+            pos += 1
+        if pos < n and build_text[pos] == "[":
+            pos += 1
+            while pos < n:
+                while pos < n and build_text[pos] in " \t\r\n,":
+                    pos += 1
+                if pos < n and build_text[pos] == "]":
+                    pos += 1
+                    break
+                lit, next_pos = _parse_rust_string_literal(build_text, pos)
+                if lit is None:
+                    break
+                needles.append(lit)
+                pos = next_pos
+        while pos < n and build_text[pos] != ")":
+            pos += 1
+        pos = min(pos + 1, n)
+        chain_end = _scan_spec_chain_end(build_text, pos)
+        chain = build_text[pos:chain_end]
+        specs.append(
+            _ParsedSnippetSpec(
+                name=name,
+                lesson_arg=lesson_arg,
+                needles=tuple(needles),
+                first_match=".with_first_match(" in chain,
+                raw_only=".with_raw_only(" in chain or name.endswith("_raw"),
+            )
+        )
+    return specs
+
+
+def _snippet_fingerprint(raw_block: str) -> str:
+    """Compute FNV-1a 64-bit hex fingerprint matching `rl_snippet_harness::snippet_fingerprint`."""
+    h = 0xCBF29CE484222325
+    for byte in raw_block.encode("utf-8"):
+        h ^= byte
+        h = (h * 0x00000100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+def _extract_rust_blocks(md_text: str) -> List[Tuple[str, bool]]:
+    """Extract `(raw_block_text, is_runnable)` pairs for every ```rust / ```rust,lib block."""
+    blocks: List[Tuple[str, bool]] = []
+    in_rust = False
+    buf: List[str] = []
+    first_non_empty: Optional[str] = None
+    for line in md_text.splitlines():
+        stripped = line.strip()
+        if not in_rust:
+            if stripped in ("```rust", "```rust,lib"):
+                in_rust = True
+                buf = []
+                first_non_empty = None
+        elif stripped == "```":
+            in_rust = False
+            is_runnable = first_non_empty is None or not first_non_empty.startswith("// ❌")
+            raw_block = "\n".join(buf) + ("\n" if buf else "")
+            blocks.append((raw_block, is_runnable))
+        else:
+            buf.append(line)
+            if first_non_empty is None and stripped:
+                first_non_empty = stripped
+    return blocks
+
+
+def _resolve_covered_block_fingerprints(
+    specs: List[_ParsedSnippetSpec],
+    blocks_by_lesson: Dict[str, List[Tuple[str, bool]]],
+) -> Dict[str, Set[str]]:
+    """Map each lesson filename to the set of unique runnable block fingerprints covered by `specs`."""
+    covered_by_lesson: Dict[str, Set[str]] = {name: set() for name in blocks_by_lesson}
+    for spec in specs:
+        if spec.raw_only or not spec.needles:
+            continue
+        lesson_name = pathlib.PurePosixPath(spec.lesson_arg).name
+        lesson_blocks = blocks_by_lesson.get(lesson_name)
+        if not lesson_blocks:
+            continue
+        matches = [
+            (raw_block, is_runnable)
+            for raw_block, is_runnable in lesson_blocks
+            if all(needle in raw_block for needle in spec.needles)
+        ]
+        if not matches:
+            continue
+        selected = matches[0] if spec.first_match else (matches[0] if len(matches) == 1 else None)
+        if selected is None or not selected[1]:
+            continue
+        covered_by_lesson[lesson_name].add(_snippet_fingerprint(selected[0]))
+    return covered_by_lesson
+
+
+def _snippet_module_is_invoked(name: str, test_text: str, includes_gen: bool) -> bool:
+    """Return True if `name` is included as `<name>.rs` or invoked as `<name>::` / `use ...::<name>`."""
+    if f"{name}.rs" in test_text:
+        return True
+    if not includes_gen:
+        return False
+    escaped = re.escape(name)
+    return bool(
+        re.search(rf"\b{escaped}\s*::", test_text)
+        or re.search(rf"\buse\s+[^;]*::\s*(?:\{{[^;}}]*\b)?{escaped}\b", test_text)
+    )
 
 
 def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, str, str]:
@@ -99,33 +300,12 @@ def _track_key_for_dir(track_name: str) -> str:
     return track_name[:8]
 
 
-def _count_runnable_rust_blocks(md_text: str) -> int:
-    """Count runnable ```rust / ```rust,lib blocks (excluding `// ❌` compile-fail blocks)."""
-    count = 0
-    in_rust = False
-    first_non_empty: str | None = None
-    for line in md_text.splitlines():
-        stripped = line.strip()
-        if not in_rust:
-            if stripped in ("```rust", "```rust,lib"):
-                in_rust = True
-                first_non_empty = None
-        else:
-            if stripped == "```":
-                if first_non_empty is None or not first_non_empty.startswith("// ❌"):
-                    count += 1
-                in_rust = False
-            elif first_non_empty is None and stripped:
-                first_non_empty = stripped
-    return count
-
-
 def _check_crate_harness_invariants(
     crate_rel: str,
     test_rel: str,
     build_text: str,
     test_text: str,
-    spec_pairs: List[Tuple[str, str]],
+    parsed_specs: List[_ParsedSnippetSpec],
     errors: List[str],
 ) -> None:
     """Enforce in-process `lesson_snippets_gen.rs` usage and ban runnable subprocess calls."""
@@ -146,13 +326,12 @@ def _check_crate_harness_invariants(
             f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
             "`#[test]` or `#[tokio::test]` exercising extracted lesson snippets"
         )
-    declared_snippets = sorted({name for name, _ in spec_pairs})
+    declared_snippets = sorted({spec.name for spec in parsed_specs})
     includes_gen = "lesson_snippets_gen.rs" in test_text
     unused_snippets = [
         name
         for name in declared_snippets
-        if f"{name}.rs" not in test_text
-        and not (includes_gen and re.search(rf"\b{re.escape(name)}\b", test_text))
+        if not _snippet_module_is_invoked(name, test_text, includes_gen)
     ]
     if unused_snippets:
         errors.append(
@@ -201,14 +380,16 @@ def verify_curriculum_snippet_harness_coverage(
         raw_build_text, raw_test_text, _ = _read_harness_sources(crate_dir)
         build_text = strip_line_comments(raw_build_text)
         test_text = strip_line_comments(raw_test_text)
-        spec_pairs = _SNIPPET_SPEC_PAIR_RE.findall(build_text)
+        parsed_specs = _parse_snippet_specs(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
             _check_crate_harness_invariants(
-                crate_rel, test_rel, build_text, test_text, spec_pairs, errors
+                crate_rel, test_rel, build_text, test_text, parsed_specs, errors
             )
 
-        combined = f"{build_text}\n{test_text}"
+        spec_lesson_names = {
+            pathlib.PurePosixPath(spec.lesson_arg).name for spec in parsed_specs
+        }
         lesson_files = sorted(
             p
             for p in snapshot_iterdir(track_dir)
@@ -217,7 +398,7 @@ def verify_curriculum_snippet_harness_coverage(
         missing_lessons = [
             snapshot_rel_posix(lf, repo_root)
             for lf in lesson_files
-            if lf.name not in combined
+            if lf.name not in spec_lesson_names
         ]
         if missing_lessons:
             errors.append(
@@ -225,18 +406,19 @@ def verify_curriculum_snippet_harness_coverage(
                 f"lesson(s) without `rl-snippet-harness` coverage: {', '.join(missing_lessons)}"
             )
 
-        lesson_names = {lf.name for lf in lesson_files}
-        total_runnable = sum(
-            _count_runnable_rust_blocks(snapshot_read_text(lf)) for lf in lesson_files
+        blocks_by_lesson = {
+            lf.name: _extract_rust_blocks(snapshot_read_text(lf))
+            for lf in lesson_files
+        }
+        runnable_by_lesson = {
+            name: sum(1 for _, is_runnable in blocks if is_runnable)
+            for name, blocks in blocks_by_lesson.items()
+        }
+        total_runnable = sum(runnable_by_lesson.values())
+        covered_by_lesson = _resolve_covered_block_fingerprints(
+            parsed_specs, blocks_by_lesson
         )
-        covered_blocks = len(
-            {
-                name
-                for name, lesson_arg in spec_pairs
-                if not name.endswith("_raw")
-                and pathlib.PurePosixPath(lesson_arg).name in lesson_names
-            }
-        )
+        covered_blocks = sum(len(fps) for fps in covered_by_lesson.values())
         min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 0.08)
         if total_runnable > 0 and (covered_blocks / total_runnable) < min_ratio:
             actual_pct = (covered_blocks / total_runnable) * 100.0
@@ -250,17 +432,10 @@ def verify_curriculum_snippet_harness_coverage(
         min_lesson_ratio = MIN_LESSON_BLOCK_COVERAGE_RATIO.get(track_key)
         if min_lesson_ratio is not None:
             for lf in lesson_files:
-                lesson_runnable = _count_runnable_rust_blocks(snapshot_read_text(lf))
+                lesson_runnable = runnable_by_lesson[lf.name]
                 if lesson_runnable == 0:
                     continue
-                lesson_covered = len(
-                    {
-                        name
-                        for name, lesson_arg in spec_pairs
-                        if not name.endswith("_raw")
-                        and pathlib.PurePosixPath(lesson_arg).name == lf.name
-                    }
-                )
+                lesson_covered = len(covered_by_lesson[lf.name])
                 if (lesson_covered / lesson_runnable) < min_lesson_ratio:
                     actual_pct = (lesson_covered / lesson_runnable) * 100.0
                     min_pct = min_lesson_ratio * 100.0

@@ -7,18 +7,15 @@
 //!   مع الرفض الصريح عند الغياب أو الغموض (أكثر من كتلة مطابقة).
 //! - إصدار توجيهات `cargo::rerun-if-changed=` وتوليد وحدات `OUT_DIR` وملف التضمين الموحّد
 //!   `lesson_snippets_gen.rs`.
-//! - دوال تشغيل اختبارات `rustc --edition=2024` المستقلة واختبارات `compile_fail` و`lib` consumer
-//!   ومقتطفات `cargo test --offline`.
+//! - دالة التحقق من فشل الترجمة `assert_std_snippet_compile_fails` لاختبارات `compile_fail` عبر `rustc --edition=2024`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
-static CARGO_HARNESS_LOCK: Mutex<()> = Mutex::new(());
 
 fn unique_temp_dir(prefix: &str, tag: &str) -> PathBuf {
     let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -408,146 +405,6 @@ pub fn emit_snippet_modules(lessons_dir: &Path, out_dir: &Path, specs: &[Snippet
     manifest.push_str("\n  ]\n}\n");
     write_module(out_dir, "lesson_snippets_gen.rs", &index_file);
     write_module(out_dir, "lesson_snippets_manifest.json", &manifest);
-}
-
-/// يترجم ويشغّل مقتطف `std` مستقل عبر `rustc --edition=2024 -D warnings`.
-pub fn compile_and_run_std_snippet(tag: &str, snippet: &str, extra_asserts: &str) {
-    let dir = unique_temp_dir("rl_snip_std", tag);
-    fs::create_dir_all(&dir).expect("create snippet temp dir");
-    let src = dir.join("main.rs");
-    let bin = dir.join("runner");
-    let wrapped = format!("fn main() {{\n{snippet}\n{extra_asserts}\n}}\n");
-    fs::write(&src, wrapped).expect("write snippet main.rs");
-
-    let compile = Command::new("rustc")
-        .args(["--edition=2024", "-D", "warnings"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .expect("rustc must run");
-    if !compile.status.success() {
-        let _ = fs::remove_dir_all(&dir);
-        panic!(
-            "snippet `{tag}` failed to compile:\n{}",
-            String::from_utf8_lossy(&compile.stderr)
-        );
-    }
-
-    let run = Command::new(&bin)
-        .output()
-        .expect("compiled snippet must run");
-    let _ = fs::remove_dir_all(&dir);
-    assert!(
-        run.status.success(),
-        "snippet `{tag}` failed behavioral assertions:\n{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-}
-
-/// يترجم مقتطف `rust,lib` كمكتبة ثم يترجم ويشغّل مستهلكًا خارجيًا يعتمد عليها.
-pub fn compile_and_run_lib_consumer(
-    tag: &str,
-    crate_name: &str,
-    lib_snippet: &str,
-    consumer_main: &str,
-) {
-    let dir = unique_temp_dir("rl_snip_lib", tag);
-    fs::create_dir_all(&dir).expect("create lib snippet temp dir");
-    let lib_src = dir.join("lib.rs");
-    let rlib = dir.join(format!("lib{crate_name}.rlib"));
-    let bin_src = dir.join("consumer.rs");
-    let bin = dir.join("consumer");
-    fs::write(&lib_src, lib_snippet).expect("write snippet lib.rs");
-
-    let lib_out = Command::new("rustc")
-        .args([
-            "--edition=2024",
-            "--crate-type=lib",
-            "-D",
-            "warnings",
-            "--crate-name",
-            crate_name,
-        ])
-        .arg(&lib_src)
-        .arg("-o")
-        .arg(&rlib)
-        .output()
-        .expect("rustc must compile lib snippet");
-    if !lib_out.status.success() {
-        let _ = fs::remove_dir_all(&dir);
-        panic!(
-            "rust,lib snippet `{tag}` failed to compile:\n{}",
-            String::from_utf8_lossy(&lib_out.stderr)
-        );
-    }
-
-    let wrapped = format!("fn main() {{\n{consumer_main}\n}}\n");
-    fs::write(&bin_src, wrapped).expect("write consumer.rs");
-    let bin_out = Command::new("rustc")
-        .args(["--edition=2024", "-D", "warnings", "--extern"])
-        .arg(format!("{crate_name}={}", rlib.display()))
-        .arg(&bin_src)
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .expect("rustc must compile external consumer");
-    if !bin_out.status.success() {
-        let _ = fs::remove_dir_all(&dir);
-        panic!(
-            "external consumer for `{tag}` failed to compile:\n{}",
-            String::from_utf8_lossy(&bin_out.stderr)
-        );
-    }
-
-    let run = Command::new(&bin)
-        .output()
-        .expect("compiled consumer must run");
-    let _ = fs::remove_dir_all(&dir);
-    assert!(
-        run.status.success(),
-        "external consumer for `{tag}` failed at runtime:\n{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-}
-
-/// يترجم ويشغّل مقتطفًا يعتمد على حزم Cargo عبر `cargo test --offline`.
-pub fn compile_and_run_cargo_snippet(
-    tag: &str,
-    snippet: &str,
-    extra_test_body: &str,
-    deps_toml: &str,
-) {
-    let _guard = CARGO_HARNESS_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = unique_temp_dir("rl_snip_cargo", tag);
-    let src_dir = dir.join("src");
-    let target_dir = std::env::temp_dir().join("rl_snippet_harness_cargo_target");
-    fs::create_dir_all(&src_dir).expect("create cargo snippet src dir");
-
-    let manifest = format!(
-        "[package]\nname = \"rl_snippet_runner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{deps_toml}\n"
-    );
-    fs::write(dir.join("Cargo.toml"), manifest).expect("write snippet Cargo.toml");
-    let lib_rs = format!(
-        "{snippet}\n\n#[test]\nfn harness_behavioral_assertions() {{\n{extra_test_body}\n}}\n"
-    );
-    fs::write(src_dir.join("lib.rs"), lib_rs).expect("write snippet lib.rs");
-
-    let out = Command::new("cargo")
-        .args(["test", "--offline", "--quiet", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
-        .expect("cargo test must run on extracted external snippet");
-    let _ = fs::remove_dir_all(&dir);
-    assert!(
-        out.status.success(),
-        "external snippet `{tag}` failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 /// يتحقق من فشل ترجمة مقتطف `std` (مثل محاولة تجاوز نوع خاص) مع فحص رمز الخطأ الاختياري.

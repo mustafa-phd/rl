@@ -269,6 +269,119 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"02-crypto.md meets floor and must not be flagged: {errors}",
             )
 
+    def test_bare_word_snippet_reference_does_not_satisfy_module_invocation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-01-foundations"
+            track.mkdir(parents=True)
+            (track / "01-intro.md").write_text("# Intro\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-01-basics"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() { let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])]; }\n',
+                encoding="utf-8",
+            )
+            # Mentioning `l11_intro` only as a bare identifier/string (no `::` or `use ...::`) must fail.
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn bare_word_only() {\n"
+                '    let l11_intro = "l11_intro";\n'
+                "    assert!(!l11_intro.is_empty());\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("l11_intro" in e and "not included/tested" in e for e in errors),
+                f"expected bare-word false positive rejection for l11_intro, got: {errors}",
+            )
+
+            # Using `use crate::l11_intro;` satisfies module invocation.
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "use crate::l11_intro;\n"
+                "#[test]\nfn use_import_ok() { let _ = l11_intro::run; }\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_substring_lesson_mention_without_snippet_spec_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-01-foundations"
+            track.mkdir(parents=True)
+            (track / "01-intro.md").write_text("# L1\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
+            (track / "02-missing.md").write_text("# L2\n```rust\nlet y = 2;\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-01-basics"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() {\n'
+                '    let _unrelated = "02-missing.md";\n'
+                '    let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])];\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn fake_lesson_mention() {\n"
+                '    let _ = "02-missing.md";\n'
+                "    l11_intro::run();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("02-missing.md" in e and "without `rl-snippet-harness` coverage" in e for e in errors),
+                f"expected missing lesson error despite substring mention, got: {errors}",
+            )
+
+    def test_duplicate_specs_for_same_block_do_not_inflate_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-06-web-and-application-security"
+            track.mkdir(parents=True)
+            # 10 runnable blocks; 5 distinct specs all target the same block `fn f0() {}`.
+            # Unique block coverage is 1/10 (10%) < 45% floor for level-06.
+            blocks = "\n".join(f"```rust\nfn f{i}() {{}}\n```\n" for i in range(10))
+            (track / "01-auth.md").write_text(f"# Auth\n{blocks}", encoding="utf-8")
+
+            ex = root / "examples" / "level-06-web-security"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            dup_specs = [
+                f'SnippetSpec::new("l61_dup_{i}", "01-auth.md", &["fn f0()"])'
+                for i in range(5)
+            ]
+            (ex / "build.rs").write_text(
+                "fn main() {\n    let _ = [\n        "
+                + ",\n        ".join(dup_specs)
+                + ",\n    ];\n}\n",
+                encoding="utf-8",
+            )
+            calls = [f"l61_dup_{i}::f0();" for i in range(5)]
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() {\n    " + "\n    ".join(calls) + "\n}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("1/10" in e and "below required floor" in e for e in errors),
+                f"expected duplicate block specs to count as 1/10, got: {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

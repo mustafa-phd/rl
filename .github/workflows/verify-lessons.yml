@@ -18,12 +18,17 @@ jobs:
 
       - name: Check toolchain versions
         run: |
+          set -euo pipefail
           python3 --version
-          rustc --version
+          rustup show active-toolchain
+          rustc_ver="$(rustc --version)"
+          echo "${rustc_ver}"
+          case "${rustc_ver}" in
+            "rustc 1.100.1 "*) ;;
+            *) echo "error: expected rustc 1.100.1 from rust-toolchain.toml, got: ${rustc_ver}" >&2; exit 1 ;;
+          esac
           cargo --version
-          rustup component add clippy
           cargo clippy --version
-          rustup component add rustfmt
           cargo fmt --version
 
       - name: Pre-fetch examples workspace dependencies
@@ -79,6 +84,18 @@ jobs:
 
       - name: Check isolated rl-snippet-externs workspace without default features
         run: cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features
+
+      - name: Check isolated rl-snippet-externs per-level features
+        run: |
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-03
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-04
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-05
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-06
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-07
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-08
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-09
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-10
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-11
 
       - name: Run Clippy on isolated rl-snippet-externs workspace
         run: cargo clippy --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --workspace --all-targets -- -D warnings
