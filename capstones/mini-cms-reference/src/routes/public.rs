@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, LOCATION, X_CONTENT_TYPE_OPTIONS,
@@ -18,8 +19,15 @@ use crate::routes::ContentWithRevisionResponse;
 use crate::routes::extractors::ClientSourceIp;
 use crate::templates::{PostListTemplate, PostPageTemplate, build_csp_header, generate_csp_nonce};
 
+const HEALTHZ_JSON: &[u8] = br#"{"status":"ok"}"#;
+const READYZ_JSON: &[u8] = br#"{"status":"ready"}"#;
+
 pub(super) async fn healthz() -> impl IntoResponse {
-    (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+    (
+        StatusCode::OK,
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        Bytes::from_static(HEALTHZ_JSON),
+    )
 }
 
 pub(super) async fn readyz(
@@ -28,7 +36,8 @@ pub(super) async fn readyz(
     state.store().ping().await?;
     Ok((
         StatusCode::OK,
-        Json(serde_json::json!({ "status": "ready" })),
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        Bytes::from_static(READYZ_JSON),
     ))
 }
 
@@ -63,12 +72,16 @@ pub(super) async fn get_public_post_html(
     match state.store().lookup_public_post_view_by_slug(&slug).await? {
         PublicPostLookup::Published(post) => {
             let nonce = generate_csp_nonce()?;
-            let tpl = PostPageTemplate::new(
+            let sanitized_body =
+                state
+                    .html_cache()
+                    .get_or_render(post.content_id(), post.version(), post.body_md());
+            let tpl = PostPageTemplate::from_sanitized(
                 post.title(),
                 post.slug(),
                 post.author_username(),
                 post.version(),
-                post.body_md(),
+                sanitized_body,
                 &nonce,
             );
             let html = tpl.render_html()?;
@@ -203,7 +216,7 @@ fn apply_html_security_headers(headers: &mut HeaderMap, nonce: &str) -> Result<(
     let csp = build_csp_header(nonce);
     headers.insert(
         CONTENT_SECURITY_POLICY,
-        HeaderValue::from_str(&csp)
+        HeaderValue::from_bytes(csp.as_bytes())
             .map_err(|_| CmsError::Internal(Cow::Borrowed("invalid CSP header")))?,
     );
     headers.insert(

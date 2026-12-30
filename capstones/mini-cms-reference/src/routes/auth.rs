@@ -104,7 +104,7 @@ pub(super) async fn login_handler(
                 password,
                 StoredHashInput::Static(DUMMY_PASSWORD_HASH),
             )
-            .await;
+            .await?;
             DUMMY_VERIFY_COUNT.fetch_add(1, Ordering::Relaxed);
             let req_id = request_id_from_headers(&headers)?;
             state

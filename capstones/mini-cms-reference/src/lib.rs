@@ -34,6 +34,7 @@ use crate::security::{
     CmsIdempotencyStore, CsrfProtector, DEFAULT_MAX_RATE_LIMIT_ENTRIES, RateLimiter,
     new_cms_idempotency_store,
 };
+use crate::templates::SanitizedHtmlCache;
 
 pub use mini_cms_core::{MAX_CONCURRENT_MEDIA_PREPARATIONS, MAX_CONCURRENT_PASSWORD_VERIFICATIONS};
 pub use routes::{build_router, build_service};
@@ -50,6 +51,7 @@ impl CmsRuntimeComponents for ReferenceComponents {
     type Storage = MediaStorage;
     type Hooks = HookRegistry;
     type Executor = BoundedBlockingExecutor;
+    type HtmlCache = SanitizedHtmlCache;
 
     fn try_build_parts(
         store: Arc<Self::Store>,
@@ -78,6 +80,7 @@ impl CmsRuntimeComponents for ReferenceComponents {
                 MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
             ),
             media_prepare_executor: BoundedBlockingExecutor::new(MAX_CONCURRENT_MEDIA_PREPARATIONS),
+            html_cache: Arc::new(SanitizedHtmlCache::default()),
         })
     }
 }

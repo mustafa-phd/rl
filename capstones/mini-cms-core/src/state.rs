@@ -18,6 +18,7 @@ pub trait CmsRuntimeComponents: Sized {
     type Storage: Clone;
     type Hooks: Clone;
     type Executor: Clone;
+    type HtmlCache;
 
     /// Builds the default production [`AppStateParts`] for this component bundle.
     fn try_build_parts(
@@ -40,6 +41,7 @@ pub struct AppStateParts<C: CmsRuntimeComponents> {
     pub hooks: C::Hooks,
     pub password_verify_executor: C::Executor,
     pub media_prepare_executor: C::Executor,
+    pub html_cache: Arc<C::HtmlCache>,
 }
 
 struct SharedAppStateInner<C: CmsRuntimeComponents> {
@@ -54,6 +56,7 @@ struct SharedAppStateInner<C: CmsRuntimeComponents> {
     hooks: C::Hooks,
     password_verify_executor: C::Executor,
     media_prepare_executor: C::Executor,
+    html_cache: Arc<C::HtmlCache>,
 }
 
 impl<C: CmsRuntimeComponents> Clone for SharedAppStateInner<C> {
@@ -70,6 +73,7 @@ impl<C: CmsRuntimeComponents> Clone for SharedAppStateInner<C> {
             hooks: self.hooks.clone(),
             password_verify_executor: self.password_verify_executor.clone(),
             media_prepare_executor: self.media_prepare_executor.clone(),
+            html_cache: Arc::clone(&self.html_cache),
         }
     }
 }
@@ -118,6 +122,7 @@ impl<C: CmsRuntimeComponents> SharedAppState<C> {
                 hooks: parts.hooks,
                 password_verify_executor: parts.password_verify_executor,
                 media_prepare_executor: parts.media_prepare_executor,
+                html_cache: parts.html_cache,
             }),
         }
     }
@@ -182,6 +187,10 @@ impl<C: CmsRuntimeComponents> SharedAppState<C> {
 
     pub fn media_prepare_executor(&self) -> &C::Executor {
         &self.inner.media_prepare_executor
+    }
+
+    pub fn html_cache(&self) -> &Arc<C::HtmlCache> {
+        &self.inner.html_cache
     }
 }
 

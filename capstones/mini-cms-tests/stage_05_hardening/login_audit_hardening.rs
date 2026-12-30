@@ -369,3 +369,88 @@ async fn tcp_server_connect_info_isolates_login_rate_limits_across_distinct_clie
     let _ = shutdown_tx.send(());
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn login_propagates_password_verify_errors_symmetrically_for_known_and_unknown_users() {
+    use http_body_util::BodyExt;
+
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let hash = hash_password(TEST_PW).unwrap();
+    store
+        .insert_user("alice", &hash, Role::Author.as_str())
+        .await
+        .unwrap();
+
+    let state = CmsAppState::try_new(Arc::clone(&store), dir.path(), HookRegistry::new()).unwrap();
+    state.password_verify_executor().close();
+    let app = build_router(state);
+
+    let dummy_before = dummy_login_verification_count();
+    let logs_before = store.list_audit_logs(50).await.unwrap().len();
+
+    let existing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-request-id", "req-verify-err-existing")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "alice",
+                        "password": "wrong-password",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let unknown_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-request-id", "req-verify-err-unknown")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "ghost-user",
+                        "password": "wrong-password",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(existing_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(unknown_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let existing_body = existing_resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let unknown_body = unknown_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        existing_body, unknown_body,
+        "existing-user and unknown-user password verification errors must return identical bodies"
+    );
+
+    assert_eq!(
+        dummy_login_verification_count(),
+        dummy_before,
+        "failed dummy password verification must not increment DUMMY_VERIFY_COUNT"
+    );
+    assert_eq!(
+        store.list_audit_logs(50).await.unwrap().len(),
+        logs_before,
+        "failed password verification must not append auth:login_failed audit rows"
+    );
+}
