@@ -60,30 +60,86 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 
 ## 2. `HTTP/2`: الإطارات الثنائية، ضغط `HPACK`، وصدّ هجوم `Rapid Reset`
 
-**المشكلة:** حلّ `HTTP/2` حجب التطبيق بتعدد التدفقات و**ضغط الترويسات (`HPACK`)**، لكنه بقي عرضة لهجوم **إعادة التعيين السريع (`Rapid Reset`)** حيث يفتح المهاجم تدفقًا ثم يلغيه فورًا بإطار إعادة تعيين التدفق (`RST_STREAM`) ليتحايل على سقف التدفقات المتزامنة.
+**المشكلة:** حلّ `HTTP/2` حجب التطبيق بتعدد التدفقات و**ضغط الترويسات (`HPACK`)**، لكنه بقي عرضة لهجوم **إعادة التعيين السريع (`Rapid Reset`)** حيث يفتح المهاجم تدفقًا ثم يلغيه فورًا بإطار إعادة تعيين التدفق (`RST_STREAM`) ليتحايل على سقف التدفقات المتزامنة. وفي التنفيذ البرمجي لحارس الاتصال تنشأ ثلاثة أخطاء خفية لا تقل خطورة:
+1. اشتقاق `Clone` على حارس الاتصال يُضاعف ميزانية التدفقات والإلغاءات لاتصال واحد.
+2. الاعتماد على أزواج يدوية (`open` ثم `complete`) يُسرّب فتحات التدفق عند أي عودة مبكرة بعامل `?` أو ذعر (`panic!`).
+3. طرح طوابع زمنية خام (`now_sec`) دون ساعة رتيبة يسمح لتراجع ساعة النظام (`Clock Rollback`) بإطالة نافذة الإلغاء أو تصفيرها.
 
-**التشبيه:** يشبه `Rapid Reset` شخصًا يطلب وجبة ثم يلغيها في الثانية نفسها مئة ألف مرة: عدد الطاولات المشغولة يبقى صفرًا، لكن المطبخ ينهار من ضغط التحضير والإلغاء.
+**التشبيه:** يشبه `Rapid Reset` شخصًا يطلب وجبة ثم يلغيها في الثانية نفسها مئة ألف مرة: عدد الطاولات المشغولة يبقى صفرًا، لكن المطبخ ينهار من ضغط التحضير والإلغاء. ولحماية المطبخ نصدر بطاقة طاولة غير قابلة للاستنساخ (`!Clone`) تُعاد تلقائيًا للصندوق بمجرد مغادرة الزبون — حتى لو غادر فجأة — ونراقب عدد الإلغاءات بساعة لا تعود للخلف أبدًا.
 
-**أين ينكسر التشبيه:** نصدّ `Rapid Reset` بفرض عدّاد صارم لعدد إطارات `RST_STREAM` لكل نافذة زمنية وإنهاء الاتصال بإطار الإغلاق التدريجي (**`GOAWAY`**) مع رمز `ENHANCE_YOUR_CALM` عند تجاوز السقف.
+**أين ينكسر التشبيه:** نطبّق ذلك في Rust بثلاث آليات متكاملة بصفر تخصيص على الكومة:
+- **حارس اتصال فريد (`!Clone`):** يحتفظ `Http2ResetGuard` بعدّاد التدفقات النشطة داخل `Cell<u32>`، فيتيح فتح عدة تدفقات متزامنة عبر مرجع مشترك `&self` دون السماح باستنساخ ميزانية الاتصال.
+- **تصريح ملكية `RAII` (`Http2StreamGuard<'a>`):** غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
+- **علامة مائية رتيبة (`MonotonicWatermark`):** تُثبّت أي طابع زمني متراجع عند أعلى ثانية مرصودة (`max(last_seen, now_sec)`)، فيظل عدّاد `RST_STREAM` حصينًا ويطلق إطار **`GOAWAY`** فور تجاوز السقف.
 
 ```rust
-let max_resets = 2u32;
-let mut resets = 0u32;
-let mut goaway = false;
-for _ in 0..3 {
-    resets += 1;
-    if resets > max_resets {
-        goaway = true;
+use std::cell::Cell;
+
+struct ConnResetGuard {
+    max_streams: u32,
+    active: Cell<u32>,
+    max_resets: u32,
+    resets: Cell<u32>,
+    last_sec: Cell<u64>,
+}
+
+struct StreamPermit<'a> {
+    guard: &'a ConnResetGuard,
+    released: bool,
+}
+
+impl ConnResetGuard {
+    fn open(&self) -> Option<StreamPermit<'_>> {
+        let cur = self.active.get();
+        if cur >= self.max_streams {
+            return None;
+        }
+        self.active.set(cur + 1);
+        Some(StreamPermit { guard: self, released: false })
     }
 }
-println!("resets={resets} goaway={goaway}");
-// resets=3 goaway=true
+
+impl StreamPermit<'_> {
+    fn reset(mut self, raw_now_sec: u64) -> bool {
+        self.released = true;
+        self.guard.active.set(self.guard.active.get().saturating_sub(1));
+        let monotonic_now = self.guard.last_sec.get().max(raw_now_sec);
+        self.guard.last_sec.set(monotonic_now);
+        let count = self.guard.resets.get() + 1;
+        self.guard.resets.set(count);
+        count > self.guard.max_resets
+    }
+}
+
+impl Drop for StreamPermit<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.guard.active.set(self.guard.active.get().saturating_sub(1));
+        }
+    }
+}
+
+let guard = ConnResetGuard {
+    max_streams: 2,
+    active: Cell::new(0),
+    max_resets: 1,
+    resets: Cell::new(0),
+    last_sec: Cell::new(0),
+};
+let first = guard.open().unwrap();
+let second = guard.open().unwrap();
+drop(first); // يفرّغ Drop الفتحة تلقائيًا
+let goaway_1 = second.reset(100);
+let third = guard.open().unwrap();
+let goaway_2 = third.reset(50); // تراجع الساعة يُثبّت عند 100 ولا يصفّر النافذة
+println!("active={} goaway_1={goaway_1} goaway_2={goaway_2}", guard.active.get());
+// active=0 goaway_1=false goaway_2=true
 ```
 
-**لماذا لا يكفي سقف التدفقات المتزامنة لصدّ `Rapid Reset`؟**
-إطار `RST_STREAM` يُحرر فتحة التدفق فورًا قبل انتهاء المعالجة الخلفية، فيبقى عدد التدفقات النشطة منخفضًا بينما ينهار المعالج؛ لذلك يرصد عدّاد `resets` وتيرة الإلغاءات ويطلق `goaway = true` فور تجاوز `max_resets`.
+**لماذا يمنع `RAII` مع `!Clone` و`MonotonicWatermark` التسريب والالتفاف معًا؟**
+لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة، بينما يُحبط `monotonic_now` أي محاولة لتصفير نافذة `RST_STREAM` عبر تراجع الساعة.
 
-ويجمع [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge.rs) هذا العدّاد مع سقف التدفقات المتزامنة في مسار واحد.
+ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge.rs) هذا التصميم الكامل مع [`ttl_store::MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
 
 ---
 

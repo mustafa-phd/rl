@@ -106,30 +106,60 @@ println!("mask={hit_mask:#b} both={}", hit_mask == (RULE_TRAVERSAL | RULE_SQLI))
 
 **المشكلة:** في الشبكات التقليدية، بمجرد أن يتصل الموظف عبر **الشبكة الخاصة الافتراضية (`VPN`)** يصبح «داخل **الشبكة المحلية (`LAN`)**» ويصل إلى عشرات الخوادم دون تحقق إضافي؛ فإذا اختُرق جهازه تحرّك المهاجم أفقيًا بحرية.
 
-**التشبيه:** نموذج الشبكة القديمة يشبه قلعة لها بوابة واحدة فقط، أما **الثقة الصفرية (`Zero-Trust`)** فتشبه مبنىً بحراسة على باب كل غرفة: يُفحص تصريحك وهويتك وحالة جهازك عند كل طلب جديد (**لا ثقة ضمنية بالموقع الشبكي**).
+وحتى بعد التحقق التشفيري من طلب واحد ومنع إعادة تشغيل معرّف الرمز (`jti`) في وقت التشغيل، يظل هناك خطر برمجي خفي: إذا كان نوع الرمز الموثَّق يشتقّ `Copy` أو `Clone`، فيستطيع كود المعالِج نسخه بصمت وتنفيذ عمليتَين حسّاستَين بالتصريح نفسه!
 
-**أين ينكسر التشبيه:** يعمل **وسيط الوصول المعتمد على الهوية (`Identity-Aware Proxy — IAP`)** أمام التطبيقات الخاصة ويطلب في كل طلب تأكيدًا تشفيريًا قصير العمر موقّعًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** أو **رمز الويب بصيغة JSON (`JWT`)** أو شهادة **أمان طبقة النقل المتبادل (`mTLS`)** مع فحص **سلامة الجهاز (`Device Posture`)** وتطبيق **أقل امتياز (`Least Privilege`)**.
+**التشبيه:** نموذج الشبكة القديمة يشبه قلعة لها بوابة واحدة فقط، أما **الثقة الصفرية (`Zero-Trust`)** فتشبه مبنىً بحراسة على باب كل غرفة: يُفحص تصريحك وهويتك وحالة جهازك عند كل طلب جديد (**لا ثقة ضمنية بالموقع الشبكي**)، ثم تُسلَّم قسيمة دخول ورقية أُحادية الاستخدام يثقبها الحارس فور العبور بحيث لا يمكن تصويرها أو إعادة تقديمها لباب آخر.
+
+**أين ينكسر التشبيه:** يعمل **وسيط الوصول المعتمد على الهوية (`Identity-Aware Proxy — IAP`)** أمام التطبيقات الخاصة ويطلب في كل طلب تأكيدًا تشفيريًا قصير العمر موقّعًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** أو **رمز الويب بصيغة JSON (`JWT`)** أو شهادة **أمان طبقة النقل المتبادل (`mTLS`)** مع فحص **سلامة الجهاز (`Device Posture`)** ومنع إعادة تشغيل `jti`.
+
+ولإغلاق فجوة النسخ الصامت داخل شيفرة Rust نفسها، نطبّق قاعدة **القدرة التآلفية أُحادية الملكية (`Affine Move-Only Capability`)** التي تعلّمناها في [`ScopedToken<S>`](../examples/level-06-web-security/src/modern_auth/recovery.rs) ضمن [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md).
+
+نحذف `Copy` و`Clone` عمدًا من الرمز الموثّق، ونجعل دالة التنفيذ تستهلكه بالقيمة (`self`)، فيمنع المترجم إعادة استخدامه فورًا بخطأ `E0382`:
 
 ```rust
-fn is_device_posture_compliant(
-    now_secs: u64,
-    expires_at_secs: u64,
-    disk_encrypted: bool,
-    role: &str,
-) -> bool {
-    now_secs < expires_at_secs && disk_encrypted && role == "ops"
+#[derive(PartialEq, Eq)]
+enum DeviceStatus {
+    Compliant,
+    Unencrypted,
 }
 
-let unencrypted_laptop = is_device_posture_compliant(1_000, 1_300, false, "ops");
-let compliant_laptop = is_device_posture_compliant(1_000, 1_300, true, "ops");
-println!("unencrypted={unencrypted_laptop} compliant={compliant_laptop}");
-// unencrypted=false compliant=true
+struct VerifiedPermit<'a> {
+    principal: &'a str,
+    role: &'a str,
+}
+
+impl<'a> VerifiedPermit<'a> {
+    fn execute_once<T>(self, action: impl FnOnce(&'a str, &'a str) -> T) -> T {
+        action(self.principal, self.role)
+    }
+}
+
+fn issue_verified_permit<'a>(
+    now_secs: u64,
+    expires_at_secs: u64,
+    posture: DeviceStatus,
+    principal: &'a str,
+    role: &'a str,
+) -> Option<VerifiedPermit<'a>> {
+    if now_secs < expires_at_secs && posture == DeviceStatus::Compliant && role == "ops" {
+        Some(VerifiedPermit { principal, role })
+    } else {
+        None
+    }
+}
+
+let unencrypted = issue_verified_permit(1_000, 1_300, DeviceStatus::Unencrypted, "eng-42", "ops");
+let permit = issue_verified_permit(1_000, 1_300, DeviceStatus::Compliant, "eng-42", "ops").unwrap();
+let executed = permit.execute_once(|who, role| format!("{who}:{role}"));
+// محاولة استخدام permit مرة ثانية هنا تفشل وقت الترجمة بـ E0382 لأن execute_once استهلكته بالقيمة
+println!("unencrypted={} executed={executed}", unencrypted.is_some());
+// unencrypted=false executed=eng-42:ops
 ```
 
-**لماذا لا يكفي التوقيع الصالح وحده؟**
-بعد التحقق التشفيري من التوقيع، يجب أن تجتمع بقاء صلاحية الرمز (`now_secs < expires_at_secs`) وسلامة الجهاز (`disk_encrypted`) والدور المخوَّل (`ops`)؛ وسقوط شرط واحد يغلق الباب فورًا.
+**لماذا نجمع بين فحص `jti` وقت التشغيل وحذف `Copy`/`Clone` وقت الترجمة؟**
+فحص `jti` عبر `MonotonicReplayStore` يمنع المهاجم الشبكي من إعادة إرسال الطلب الموقّع نفسه مرتين، بينما حذف `Copy` و`Clone` من [`ZeroTrustAccessToken<'a, VerifiedAccess>`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) مع دالة الاستهلاك بالقيمة `execute_once(self, ...)` يمنع الشيفرة الداخلية نفسها من مضاعفة تصريح موثّق عبر إجراءات متعددة.
 
-ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) التحقق التشفيري وسياسة الجهاز بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/).
+وبهذا تتوحّد قاعدة القدرات أُحادية الاستهلاك بين المستوى 6 والمستوى 20، وتعمل دالة [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/).
 
 ---
 

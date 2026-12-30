@@ -202,33 +202,68 @@ assert_eq!(active_uploads, 0);
 
 ## 6. توقيع `AWS SigV4` والروابط مسبقة التوقيع وحظر الوصول العام
 
-**المشكلة:** كيف تمنح عميل متصفح أو تطبيق جوال إذنًا بتنزيل ملف خاص أو رفعه مباشرةً إلى `S3` دون أن تُسرّب مفاتيح الوصول الثابتة الخاصة بـ **خدمات أمازون السحابية (`AWS`)**؟
+**المشكلة:** كيف تمنح عميل متصفح أو تطبيق جوال إذنًا بتنزيل ملف خاص أو رفعه مباشرةً إلى `S3` دون أن تُسرّب مفاتيح الوصول الثابتة الخاصة بـ **خدمات أمازون السحابية (`AWS`)**، وكيف تضمن في شيفرة خادم الحافة أن المظروف الموثَّق بعد التحقق من `SigV4` لا يُنسخ بصمت لتنفيذ أكثر من عملية تخزين؟
 
-**التشبيه:** **الرابط مسبق التوقيع (`Presigned URL`)** يشبه تذكرة دخول مؤقتة موقّعة بختم رسمي تسمح بدخول باب واحد فقط (`GET` لملف واحد محدد) لمدة خمس دقائق فقط، بدل تسليم الزائر مفتاح الخزنة الرئيسي.
+**التشبيه:** **الرابط مسبق التوقيع (`Presigned URL`)** يشبه تذكرة دخول مؤقتة موقّعة بختم رسمي تسمح بدخول باب واحد فقط (`GET` لملف واحد محدد) لمدة خمس دقائق فقط، بدل تسليم الزائر مفتاح الخزنة الرئيسي؛ وبعد أن يفحص الحارس الختم، يختم التذكرة بالاستهلاك الفوري حتى لا تُستنسخ لعملية ثانية.
 
 **أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`) وبسقف صلاحية لا يتجاوز `7` أيام (`604_800` ثانية)؛ ويُفعّل **حظر الوصول العام (`Public Access Block`)** على الدلو لمنع كشف البيانات بالخطأ.
 
+وعندما ينجح التحقق التشفيري من الرابط، تُعيد بوابة الحافة مظروفًا مختومًا يمثّل قدرة تنفيذ أُحادية الاستخدام (**`Affine Move-Only Capability`**) لا تشتقّ `Copy` ولا `Clone` — اتساقًا مع قاعدة [`ScopedToken<S>`](../examples/level-06-web-security/src/modern_auth/recovery.rs) في [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md).
+
+تستهلك عملية التخزين هذا المظروف بالقيمة (`self`)، فيرفض المترجم أي استخدام ثانٍ له فورًا بخطأ `E0382`:
+
 ```rust
-fn presigned_policy_allowed(
-    scope_service: &str,
-    expires_secs: u64,
-    public_access_blocked: bool,
-) -> bool {
-    const MAX_SIGV4_EXPIRY_SECS: u64 = 7 * 24 * 3_600;
-    scope_service == "s3"
-        && (1..=MAX_SIGV4_EXPIRY_SECS).contains(&expires_secs)
-        && public_access_blocked
+#[derive(PartialEq, Eq)]
+enum BucketPolicy {
+    PrivateOnly,
+    PublicExposed,
 }
 
-let valid_link = presigned_policy_allowed("s3", 300, true);
-let too_long = presigned_policy_allowed("s3", 800_000, true);
-let public_bucket = presigned_policy_allowed("s3", 300, false);
-println!("valid={valid_link} too_long={too_long} public={public_bucket}");
-// valid=true too_long=false public=false
+struct VerifiedObjectOp<'a> {
+    bucket: &'a str,
+    key: &'a str,
+}
+
+impl<'a> VerifiedObjectOp<'a> {
+    fn execute_once<T>(self, op: impl FnOnce(&'a str, &'a str) -> T) -> T {
+        op(self.bucket, self.key)
+    }
+}
+
+fn authorize_presigned<'a>(
+    scope_service: &str,
+    expires_secs: u64,
+    policy: BucketPolicy,
+    bucket: &'a str,
+    key: &'a str,
+) -> Option<VerifiedObjectOp<'a>> {
+    const MAX_SIGV4_EXPIRY_SECS: u64 = 7 * 24 * 3_600;
+    if scope_service == "s3"
+        && (1..=MAX_SIGV4_EXPIRY_SECS).contains(&expires_secs)
+        && policy == BucketPolicy::PrivateOnly
+    {
+        Some(VerifiedObjectOp { bucket, key })
+    } else {
+        None
+    }
+}
+
+let too_long =
+    authorize_presigned("s3", 800_000, BucketPolicy::PrivateOnly, "edge-artifacts", "v1.bin");
+let public_bucket =
+    authorize_presigned("s3", 300, BucketPolicy::PublicExposed, "edge-artifacts", "v1.bin");
+let envelope =
+    authorize_presigned("s3", 300, BucketPolicy::PrivateOnly, "edge-artifacts", "v1.bin").unwrap();
+let target = envelope.execute_once(|bucket, key| format!("s3://{bucket}/{key}"));
+// إعادة استدعاء envelope.execute_once(...) هنا تفشل وقت الترجمة بـ E0382 لغياب Copy/Clone
+println!("too_long={} public={} target={target}", too_long.is_some(), public_bucket.is_some());
+// too_long=false public=false target=s3://edge-artifacts/v1.bin
 ```
 
-**لماذا نقرِن نطاق `SigV4` بسقف الصلاحية وحظر الوصول العام؟**
-تقييد الخدمة بـ `"s3"` يضمن عدم إعادة استخدام مفتاح التوقيع لخدمة أخرى، وحدّ `MAX_SIGV4_EXPIRY_SECS` (`604_800` ثانية) يمنع إصدار روابط طويلة الأجل تصعب إبطالها، بينما يغلق `public_access_blocked` باب الكشف العرضي للدلو.
+**لماذا نقرِن نطاق `SigV4` وسقف الصلاحية بمظروف أُحادي الاستهلاك؟**
+تقييد الخدمة بـ `"s3"` يمنع إعادة استخدام مفتاح التوقيع لخدمة أخرى، وحدّ `MAX_SIGV4_EXPIRY_SECS` (`604_800` ثانية) يمنع إصدار روابط طويلة الأجل تصعب إبطالها، وإلزام الدلو بسياسة `BucketPolicy::PrivateOnly` يمنع الكشف العرضي للبيانات.
+
+ثم يأتي حذف `Copy` و`Clone` من [`S3PresignedEnvelope<'a, VerifiedS3Request>`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) مع `execute_once(self, ...)` ليضمن أن كل مظروف موثَّق يُستهلك في عملية كائن واحدة فقط.
 
 وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
 

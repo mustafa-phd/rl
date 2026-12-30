@@ -105,17 +105,32 @@ pub struct WireGuardPeer {
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 
-/// موجّه المفاتيح التشفيرية لـ `WireGuard` مع `DomainHmacVerifier` للتصفير وحجب `Debug` تلقائيًا.
+/// موجّه المفاتيح التشفيرية لـ `WireGuard` مفهرس حسب طول بادئة `IPv4` (`0..=32`)
+/// للبحث بأطول بادئة بزمن `O(32 * log R)` وبصفر تخصيص، مع `DomainHmacVerifier` للتصفير وحجب `Debug` تلقائيًا.
 #[derive(Debug)]
 pub struct WireGuardCryptokeyRouter {
-    peers: Vec<WireGuardPeer>,
+    by_prefix_len: [Vec<(u32, [u8; 32])>; 33],
     cookie_verifier: DomainHmacVerifier,
 }
 
 impl WireGuardCryptokeyRouter {
     pub fn new(peers: Vec<WireGuardPeer>, cookie_secret: [u8; 32]) -> Self {
+        let mut by_prefix_len: [Vec<(u32, [u8; 32])>; 33] = std::array::from_fn(|_| Vec::new());
+        for peer in peers {
+            for cidr in peer.allowed_ips {
+                let plen = usize::from(cidr.prefix_len());
+                if plen < by_prefix_len.len() {
+                    by_prefix_len[plen].push((u32::from(cidr.network()), peer.public_key));
+                }
+            }
+        }
+        for bucket in &mut by_prefix_len {
+            // الترتيب المستقر ثم إزالة التكرار يحفظ أول نظير مسجَّل عند تطابق البادئة والطول.
+            bucket.sort_by_key(|&(net, _)| net);
+            bucket.dedup_by_key(|&mut (net, _)| net);
+        }
         Self {
-            peers,
+            by_prefix_len,
             cookie_verifier: DomainHmacVerifier::new(
                 b"level20-wg-cookie-v1",
                 "WireGuardCookieVerifier",
@@ -124,19 +139,22 @@ impl WireGuardCryptokeyRouter {
         }
     }
 
-    /// توجيه صادر: يبحث عن النظير صاحب أطول بادئة `AllowedIPs` مطابقة لوجهة الحزمة.
+    /// توجيه صادر: يبحث تنازليًا من `/32` إلى `/0` عن النظير صاحب أطول بادئة `AllowedIPs`
+    /// مطابقة لوجهة الحزمة بزمن `O(32 * log R)` وبصفر تخصيص على الكومة.
     pub fn route_outbound(&self, dst_ip: Ipv4Addr) -> Option<[u8; 32]> {
-        let mut best: Option<(u8, [u8; 32])> = None;
-        for peer in &self.peers {
-            for cidr in &peer.allowed_ips {
-                if cidr.contains(dst_ip)
-                    && best.is_none_or(|(best_len, _)| cidr.prefix_len() > best_len)
-                {
-                    best = Some((cidr.prefix_len(), peer.public_key));
-                }
+        let target = u32::from(dst_ip);
+        for plen in (0u8..=32).rev() {
+            let bucket = &self.by_prefix_len[usize::from(plen)];
+            if bucket.is_empty() {
+                continue;
+            }
+            let mask = (!0u32).checked_shl(32 - u32::from(plen)).unwrap_or(0);
+            let masked_net = target & mask;
+            if let Ok(idx) = bucket.binary_search_by_key(&masked_net, |&(net, _)| net) {
+                return Some(bucket[idx].1);
             }
         }
-        best.map(|(_, key)| key)
+        None
     }
 
     /// فحص وارد (`Cryptokey Reverse-Path Check`): يتحقق أن `src_ip` مسموح للنظير صاحب `peer_key`.

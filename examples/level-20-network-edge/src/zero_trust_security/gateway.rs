@@ -188,6 +188,9 @@ pub(super) mod access {
 
     /// رمز وصول ثقة صفرية مقيد بحالة نوعية مختومة (`UnauthenticatedAccess` -> `VerifiedAccess`).
     ///
+    /// غير قابل للنسخ أو الاستنساخ (`!Copy` و`!Clone`) ليُستهلك بالقيمة مرة واحدة فقط
+    /// بالتوازي مع حماية إعادة تشغيل `jti` في وقت التشغيل.
+    ///
     /// ```compile_fail,E0599
     /// use level_20_network_edge::zero_trust_security::{
     ///     DevicePosture, ZeroTrustAccessToken, ZeroTrustVerifier,
@@ -205,7 +208,34 @@ pub(super) mod access {
     /// // ❌ لا يُترجم: لا يمكن قراءة principal() قبل اجتياز التحقق إلى VerifiedAccess
     /// let _ = unauth.principal();
     /// ```
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    ///
+    /// ```compile_fail,E0382
+    /// use level_20_network_edge::zero_trust_security::{
+    ///     DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access,
+    /// };
+    ///
+    /// let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
+    /// let posture = DevicePosture {
+    ///     disk_encrypted: true,
+    ///     os_patch_current: true,
+    ///     mtls_cert_valid: true,
+    ///     cert_sha256: [0x11u8; 32],
+    /// };
+    /// let req = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x22u8; 16], posture);
+    /// let verified = evaluate_zero_trust_access(
+    ///     &mut verifier,
+    ///     &req,
+    ///     posture,
+    ///     "prod-admin",
+    ///     &["sre"],
+    ///     150,
+    /// )
+    /// .unwrap();
+    /// let _first = verified.execute_once(|principal, _, _, _| principal.len());
+    /// // ❌ لا يُترجم (E0382): الرمز الموثّق أُحادي الاستهلاك وقد نُقلت ملكيته بالفعل
+    /// let _second = verified.execute_once(|principal, _, _, _| principal.len());
+    /// ```
+    #[derive(Debug, PartialEq, Eq)]
     pub struct ZeroTrustAccessToken<'a, S: AccessAuthState> {
         principal: &'a str,
         role: &'a str,
@@ -241,6 +271,15 @@ pub(super) mod access {
 
         pub const fn cert_sha256(&self) -> &[u8; 32] {
             &self.cert_sha256
+        }
+
+        /// يستهلك رمز الوصول الموثّق بالقيمة لتنفيذ إجراء محمي لمرة واحدة فقط،
+        /// فيمنع المترجم إعادة استخدام الرمز أو نسخه بعد الاستهلاك (`E0382`).
+        pub fn execute_once<T>(
+            self,
+            action: impl FnOnce(&'a str, &'a str, &'a str, &[u8; 32]) -> T,
+        ) -> T {
+            action(self.principal, self.role, self.audience, &self.cert_sha256)
         }
     }
 

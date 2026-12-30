@@ -238,7 +238,33 @@ println!("zero={rejected_key} bad={malformed_key}");
 
 لذلك يفحص `is_positive_qvalue` نحو `qvalue` حرفيًا (`1` مع حتى 3 أصفار عشرية، أو `0.` مع 1 إلى 3 أرقام عشرية منها رقم غير صفري واحد على الأقل) ويُطبّق **سياسة الفشل المغلق (`Fail-Closed`)**: تُقبَل المسافات الاختيارية حول الفاصلة المنقوطة `;` فقط (`br ; q=0.8`)، بينما تُرفَض أي مسافة حول علامة `=` (`br ; q = 0.8`) أو أي `qvalue` غير صالح أو صفري فورًا بإرجاع `false`.
 
-وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ وبناء مفتاح التخزين المؤقت المحمي من التسميم.
+وفي المسار الساخن لعقدة `CDN`، لا يكفي منع التسميم فحسب؛ بل إن تخصيص `String` جديد على الكومة لكل طلب صالح أو مقارنة ترويسات `Vary` بمسح تربيعي `O(V^2)` ومع ترويسات الطلب بمسح متداخل `O(V * H)` يلتهم ميزانية المعالج والذاكرة تحت ملايين الطلبات في الثانية.
+
+لذلك نعتمد نمط **مخزن المسوّدة القابل لإعادة الاستخدام (`Scratch Buffer`)**: يُمرّر المستدعي مخزنًا نصيًا مسبق السعة `&mut String` فتُفرّغه الدالة عبر `clear()` (مع الإبقاء على السعة المحجوزة دون تخصيص جديد)، ثم تطبّع ترويسات `Vary` على المكدّس وتُرتّبها وتزيل تكرارها وتطابقها بالبحث الثنائي في تمريرة واحدة بزمن `O(V log V + H log V)` وتعيد شريحة `&str` مباشرةً إلى `EdgeCache::lookup`:
+
+```rust
+use std::fmt::Write as _;
+
+fn build_key_into<'a>(host: &str, path: &str, encoding: &str, out: &'a mut String) -> &'a str {
+    out.clear();
+    let _ = write!(out, "{}:", host.len());
+    out.extend(host.chars().map(|ch| ch.to_ascii_lowercase()));
+    let _ = write!(out, "|{}:{path}|enc={encoding}", path.len());
+    out.as_str()
+}
+
+let mut scratch = String::with_capacity(128);
+let cap_before = scratch.capacity();
+let first_key = build_key_into("CDN.Example", "/app.js", "br", &mut scratch).to_owned();
+let second_key = build_key_into("CDN.Example", "/style.css", "gzip", &mut scratch).to_owned();
+println!("first={first_key} second={second_key} same_cap={}", scratch.capacity() == cap_before);
+// first=11:cdn.example|7:/app.js|enc=br second=11:cdn.example|10:/style.css|enc=gzip same_cap=true
+```
+
+**لماذا يحقّق `build_key_into` صفر تخصيص في المسار الساخن؟**
+استدعاء `out.clear()` يصفّر الطول المنطقي فقط دون تحرير مخزن الكومة، وبذلك تُكتب كل المفاتيح المتعاقبة في المساحة نفسها (`same_cap=true`) دون استدعاء المخصّص.
+
+وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs)، تنفّذ `EdgeCache::build_cache_key_into` هذا النمط مع تطبيع ترويسات التغاير على المكدّس ورفض البدل النجمي وترويسات التسميم بصفر تخصيص، وتُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
 
 وعندما تصل استجابة غير قابلة للتخزين (`no-store` أو `private` أو `no-cache` أو بلا مدة بقاء) لمفتاح مخزّن مسبقًا، تحذف `EdgeCache::store` المدخل القديم فورًا بدل تركه يُخدَم كنسخة طازجة أو قديمة (`stale-while-revalidate`).
 
