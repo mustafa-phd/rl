@@ -13,7 +13,7 @@ use std::{fs, process::Command};
 use crate::contract::{BypassCase, DrillContract};
 use ex_ast_core::ast::ParsedSource;
 #[cfg(feature = "verifier-audit")]
-use ex_ast_core::verifier_audit::{VerifierAuditKind, audit_parsed_verifiers};
+use ex_guard_audit::verifier_audit::{VerifierAuditKind, audit_parsed_verifiers};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -363,10 +363,9 @@ fn block_returns_empty_sig(block: &Block) -> Option<usize> {
 
 /// يدقّق تواقيع `Signer::sign` الفارغة عبر `syn` 2 AST مع تتبّع المتغيرات المحلية.
 #[must_use]
-pub fn audit_level11_empty_signer(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_level11_empty_signer(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     if !has_signer_context(parsed, skip_cfg_test) {
         return Vec::new();
     }

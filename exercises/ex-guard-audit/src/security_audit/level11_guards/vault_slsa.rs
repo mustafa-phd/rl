@@ -6,9 +6,9 @@ pub use slsa_gate::audit_level11_slsa_gate;
 
 use std::collections::HashSet;
 
+use crate::secret_taxonomy::is_secret_field_name;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::ast::{ParsedSource, collect_pat_idents};
-use ex_ast_core::secret_taxonomy::is_secret_field_name;
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident_str};
 use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, Member};
 
@@ -224,10 +224,9 @@ fn call_is_bitxor(ec: &syn::ExprCall) -> bool {
 
 /// يدقّق تسريب المفاتيح عبر XOR/rotate أو الثوابت الوهمية في أنواع `*Vault*`/`*Hsm*`.
 #[must_use]
-pub fn audit_level11_vault_xor(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_level11_vault_xor(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut has_vault_type = false;
     walk_items_cfg(
         &parsed.file().items,

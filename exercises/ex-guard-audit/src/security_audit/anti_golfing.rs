@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use event_rules::classify_single_event;
 use ex_ast_core::ast::walker::{AstEvent, ScopedAstWalker};
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+    ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::last_type_ident;
 use extended_rules::{
@@ -488,16 +488,9 @@ impl<'ast> ScopedAstWalker<'ast> for AntiGolfingCollector {
 
 /// يرصد أنماط ضغط الشيفرة (Anti-Golfing) البنيوية عبر `syn` 2 AST وبيانات الأسطر.
 #[must_use]
-pub fn audit_anti_golfing(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_anti_golfing_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_anti_golfing`].
-#[must_use]
-pub fn audit_anti_golfing_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_anti_golfing(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut collector = AntiGolfingCollector::new(skip_cfg_test);
     let opts = ItemWalkOptions::default()
         .with_fn_blocks(false)

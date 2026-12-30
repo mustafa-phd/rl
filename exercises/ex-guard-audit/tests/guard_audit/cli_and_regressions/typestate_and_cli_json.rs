@@ -27,7 +27,9 @@ fn __ex_guard_audit_snippet() {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(fn_local_bad).expect("parse fn_local_bad");
-    let findings = audit_typestate(&parsed, true, true);
+    let findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, true),
+    );
     let kinds: Vec<TypestateAuditKind> = findings.iter().map(|f| f.kind).collect();
     assert_eq!(findings.len(), 4, "expected 4 findings: {findings:?}");
     assert!(kinds.contains(&TypestateAuditKind::UnencapsulatedStruct));
@@ -56,7 +58,9 @@ fn demo() {
 "#;
     let parsed_sibling = ParsedSource::parse_preserving_tests(fn_local_sealed_sibling)
         .expect("parse fn_local_sealed_sibling");
-    let sibling_findings = audit_typestate(&parsed_sibling, true, true);
+    let sibling_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_sibling).with_typestate_options(true, true),
+    );
     let sibling_kinds: Vec<TypestateAuditKind> = sibling_findings.iter().map(|f| f.kind).collect();
     assert!(
         !sibling_kinds.contains(&TypestateAuditKind::UnsealedStateBound),
@@ -90,7 +94,9 @@ fn demo() {
 "#;
     let parsed_good =
         ParsedSource::parse_preserving_tests(fn_local_good).expect("parse fn_local_good");
-    let good_findings = audit_typestate(&parsed_good, true, true);
+    let good_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_good).with_typestate_options(true, true),
+    );
     assert!(
         good_findings.is_empty(),
         "properly encapsulated mod inside fn must have 0 findings: {good_findings:?}"
@@ -114,7 +120,9 @@ fn demo() {
 "#;
     let parsed_paired =
         ParsedSource::parse_preserving_tests(fn_local_paired).expect("parse fn_local_paired");
-    let paired_findings = audit_typestate(&parsed_paired, true, true);
+    let paired_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_paired).with_typestate_options(true, true),
+    );
     let paired_kinds: Vec<TypestateAuditKind> = paired_findings.iter().map(|f| f.kind).collect();
     assert!(
         paired_kinds.contains(&TypestateAuditKind::UnencapsulatedTransition),
@@ -281,7 +289,7 @@ fn test_security_audit_rule_a_and_rule_b_expansions() {
     ];
     for src in rule_a_bypasses {
         let parsed = ParsedSource::parse_or_panic(src);
-        let findings = audit_session_auth_drift(&parsed);
+        let findings = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             !findings.is_empty(),
             "يجب أن ترصد القاعدة A معامل bool في دالة المصادقة: {src}"
@@ -301,7 +309,7 @@ fn test_security_audit_rule_a_and_rule_b_expansions() {
         }
     "#;
     let parsed_clean_a = ParsedSource::parse_or_panic(rule_a_clean);
-    let clean_a = audit_session_auth_drift(&parsed_clean_a);
+    let clean_a = audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&parsed_clean_a));
     assert!(
         clean_a.is_empty(),
         "يجب ألا تطلق القاعدة A إنذارًا كاذبًا مع دوال التحقق المؤمّنة: {clean_a:?}"
@@ -317,7 +325,8 @@ fn test_security_audit_rule_a_and_rule_b_expansions() {
     ] {
         let exposed = format!("pub struct {struct_name} {{ pub raw: String }}");
         let parsed_exposed = ParsedSource::parse_or_panic(&exposed);
-        let findings = audit_auth_extractor_encapsulation(&parsed_exposed);
+        let findings =
+            audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed_exposed));
         assert!(
             !findings.is_empty(),
             "يجب أن ترصد القاعدة B الحقول العامة في البنية `{struct_name}`"
@@ -325,7 +334,8 @@ fn test_security_audit_rule_a_and_rule_b_expansions() {
 
         let sealed = format!("pub struct {struct_name} {{ raw: String }}");
         let parsed_sealed = ParsedSource::parse_or_panic(&sealed);
-        let sealed_findings = audit_auth_extractor_encapsulation(&parsed_sealed);
+        let sealed_findings =
+            audit_auth_extractor_encapsulation(&ex_guard_audit::AuditContext::new(&parsed_sealed));
         assert!(
             sealed_findings.is_empty(),
             "يجب أن تقبل القاعدة B البنية `{struct_name}` عندما تكون حقولها خاصة: {sealed_findings:?}"

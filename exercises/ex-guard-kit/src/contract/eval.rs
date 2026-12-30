@@ -4,7 +4,7 @@ mod rules;
 
 use ex_ast_core::ast::ParsedSource;
 #[cfg(feature = "safety")]
-use ex_ast_core::safety::check_safety_comments_for_parsed;
+use ex_guard_audit::safety::check_safety_comments_for_parsed;
 
 #[cfg(feature = "taint")]
 use super::security_rules;

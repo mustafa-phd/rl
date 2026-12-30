@@ -1,7 +1,7 @@
 //! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
 
+pub(super) use crate::security::format_macro::macro_is_format;
 pub(super) use ex_ast_core::index::collect_full_path_use_aliases;
-pub(super) use ex_ast_core::security::format_macro::macro_is_format;
 
 fn skip_sql_ws_and_comments(mut s: &str) -> &str {
     loop {

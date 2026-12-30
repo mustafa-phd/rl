@@ -6,8 +6,8 @@
 mod taint_scope;
 mod type_params;
 
+use crate::security::pointer::TypeResolutionCtx;
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
-use ex_ast_core::security::pointer::TypeResolutionCtx;
 use ex_ast_core::shared::{
     LocalTypeResolver, last_type_ident, strip_raw_ident, unwrap_expr_parens_groups,
 };

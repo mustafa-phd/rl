@@ -20,7 +20,9 @@ fn test_ffi_audit_rejects_dead_and_shadowed_catch_unwind() {
         }
     "#;
     let parsed_dead = ParsedSource::parse(dead_branch_src).expect("parse dead_guard");
-    let dead_findings = audit_foreign_mod_ffi(&parsed_dead);
+    let dead_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_dead).with_skip_cfg_test(true),
+    );
     assert!(
         dead_findings
             .iter()
@@ -37,7 +39,9 @@ fn test_ffi_audit_rejects_dead_and_shadowed_catch_unwind() {
         }
     "#;
     let parsed_shadow = ParsedSource::parse(local_shadow_src).expect("parse shadowed_guard");
-    let shadow_findings = audit_foreign_mod_ffi(&parsed_shadow);
+    let shadow_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_shadow).with_skip_cfg_test(true),
+    );
     assert!(
         shadow_findings
             .iter()
@@ -54,7 +58,9 @@ fn test_ffi_audit_rejects_dead_and_shadowed_catch_unwind() {
         }
     "#;
     let parsed_file_shadow = ParsedSource::parse(file_shadow_src).expect("parse file_shadowed");
-    let file_shadow_findings = audit_foreign_mod_ffi(&parsed_file_shadow);
+    let file_shadow_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_file_shadow).with_skip_cfg_test(true),
+    );
     assert!(
         file_shadow_findings
             .iter()
@@ -69,7 +75,9 @@ fn test_ffi_audit_rejects_dead_and_shadowed_catch_unwind() {
         }
     "#;
     let parsed_leaky = ParsedSource::parse(outside_fallible_src).expect("parse leaky");
-    let leaky_findings = audit_foreign_mod_ffi(&parsed_leaky);
+    let leaky_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_leaky).with_skip_cfg_test(true),
+    );
     assert!(
         leaky_findings
             .iter()
@@ -91,7 +99,8 @@ fn test_prod_panics_flags_extended_apis_and_panic_any() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse bad_panics");
-    let findings = audit_prod_panics(&parsed);
+    let findings =
+        audit_prod_panics(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     for expected_name in ["unwrap_err", "expect_err", "unwrap_unchecked", "panic_any"] {
         assert!(
             findings.iter().any(|f| f.item_name == expected_name),
@@ -111,7 +120,9 @@ fn test_empty_zeroize_on_drop_flagged_without_ttl_consumer() {
         impl zeroize::ZeroizeOnDrop for SecretKey {}
     "#;
     let parsed_bad = ParsedSource::parse(bad).expect("parse SecretKey");
-    let findings_bad = audit_ttl_store_hygiene(&parsed_bad);
+    let findings_bad = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed_bad).with_skip_cfg_test(true),
+    );
     assert!(
         findings_bad.iter().any(|f| {
             f.kind == "ttl_empty_zeroize_on_drop_without_drop" && f.item_name == "SecretKey"
@@ -129,7 +140,9 @@ fn test_empty_zeroize_on_drop_flagged_without_ttl_consumer() {
         impl zeroize::ZeroizeOnDrop for SecretKey {}
     "#;
     let parsed_ok = ParsedSource::parse(ok).expect("parse ok SecretKey");
-    let findings_ok = audit_ttl_store_hygiene(&parsed_ok);
+    let findings_ok = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed_ok).with_skip_cfg_test(true),
+    );
     assert!(
         findings_ok.is_empty(),
         "impl ZeroizeOnDrop paired with impl Drop must produce 0 findings: {findings_ok:?}"

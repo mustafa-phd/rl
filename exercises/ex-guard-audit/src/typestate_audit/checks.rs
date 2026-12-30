@@ -339,7 +339,7 @@ pub(super) struct ScopeSealedData {
     sealed_pairs: HashMap<&'static str, HashSet<String>>,
     outer_traits: Vec<(String, Vec<BoundPathSummary>)>,
     sealed_uses: Vec<SealedUseImport>,
-    leak_check: ex_ast_core::security::sealed::ScopeSealedLeakCheck,
+    leak_check: crate::security::sealed::ScopeSealedLeakCheck,
 }
 
 #[derive(Default)]

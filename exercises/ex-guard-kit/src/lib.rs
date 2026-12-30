@@ -37,11 +37,11 @@ mod symbol_shadow;
 
 pub use ex_ast_core::ast;
 #[cfg(feature = "lifetime-audit")]
-pub use ex_ast_core::lifetime_audit;
+pub use ex_guard_audit::lifetime_audit;
 #[cfg(feature = "safety")]
-pub use ex_ast_core::safety;
+pub use ex_guard_audit::safety;
 #[cfg(feature = "verifier-audit")]
-pub use ex_ast_core::verifier_audit;
+pub use ex_guard_audit::verifier_audit;
 
 pub use contract::{
     BypassCase, BypassMutator, DrillContract, assert_guard_rejects_bypasses,
@@ -51,17 +51,17 @@ pub use contract::{
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use ex_ast_core::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
 #[cfg(feature = "safety")]
-pub use ex_ast_core::{
+pub use ex_guard_audit::{
     SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
     check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
 };
 #[cfg(feature = "lifetime-audit")]
-pub use ex_ast_core::{
+pub use ex_guard_audit::{
     UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,
 };
 #[cfg(feature = "verifier-audit")]
-pub use ex_ast_core::{
+pub use ex_guard_audit::{
     VerifierAuditFinding, VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers,
     audit_verifier_sealing, check_verifier_sealing,
 };

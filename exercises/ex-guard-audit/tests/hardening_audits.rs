@@ -8,7 +8,7 @@ mod guard_audit_regressions;
 use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{
     TypestateAuditKind, audit_app_state_and_order_by, audit_foreign_mod_ffi,
-    audit_safe_raw_ptr_write, audit_typestate_with_context_and_cfg,
+    audit_safe_raw_ptr_write, audit_typestate,
 };
 
 #[test]
@@ -29,7 +29,15 @@ pub struct Machine<S: State> {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_typestate_with_context_and_cfg(&parsed, false, false, None, false);
+    let findings = audit_typestate(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&parsed)
+            .with_typestate_options(false, false)
+            .with_skip_cfg_test(false);
+        if let Some(_t) = None {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         findings
             .iter()
@@ -59,7 +67,15 @@ pub struct Machine<S: State> {{
 "#
         );
         let parsed = ParsedSource::parse(&src).expect("valid Rust");
-        let findings = audit_typestate_with_context_and_cfg(&parsed, false, false, None, false);
+        let findings = audit_typestate(&{
+            let mut _c = ex_guard_audit::AuditContext::new(&parsed)
+                .with_typestate_options(false, false)
+                .with_skip_cfg_test(false);
+            if let Some(_t) = None {
+                _c = _c.with_typestate_ctx(_t);
+            }
+            _c
+        });
         assert!(
             !findings
                 .iter()
@@ -95,7 +111,15 @@ pub struct ViaCycle<S: State> {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_typestate_with_context_and_cfg(&parsed, false, false, None, false);
+    let findings = audit_typestate(&{
+        let mut _c = ex_guard_audit::AuditContext::new(&parsed)
+            .with_typestate_options(false, false)
+            .with_skip_cfg_test(false);
+        if let Some(_t) = None {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     let covariant_items: Vec<&str> = findings
         .iter()
         .filter(|f| f.kind == TypestateAuditKind::CovariantPhantomData)
@@ -128,7 +152,9 @@ pub struct AppState {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_app_state_and_order_by(&parsed);
+    let findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         !findings.is_empty(),
         "expected cross-module two-hop raw secret finding, got empty"
@@ -149,7 +175,9 @@ pub fn sneaky_write(p: *mut u8, v: u8) {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_safe_raw_ptr_write(&parsed, false);
+    let findings = audit_safe_raw_ptr_write(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+    );
     assert!(
         !findings.is_empty(),
         "expected shadowed println! macro doing raw ptr write in Stmt::Local to be flagged"
@@ -193,7 +221,8 @@ mod b {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("valid Rust");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     let non_repr_fns: Vec<&str> = findings
         .iter()
         .filter(|f| f.kind == "ffi_non_repr_c_type")
@@ -233,7 +262,8 @@ impl SessionStore {
 }
 "#;
     let safe_parsed = ParsedSource::parse(safe_src).expect("valid safe verifier ctors");
-    let safe_findings = ex_guard_audit::audit_session_auth_drift(&safe_parsed);
+    let safe_findings =
+        ex_guard_audit::audit_session_auth_drift(&ex_guard_audit::AuditContext::new(&safe_parsed));
     assert!(
         safe_findings.is_empty(),
         "authoritative Verifier/Store constructors must not trigger caller_expected_secret_param; got: {safe_findings:?}"
@@ -268,7 +298,9 @@ impl HardenedReleaseGate {
 }
 "#;
     let bypass_parsed = ParsedSource::parse(bypass_src).expect("valid bypass cases");
-    let bypass_findings = ex_guard_audit::audit_session_auth_drift(&bypass_parsed);
+    let bypass_findings = ex_guard_audit::audit_session_auth_drift(
+        &ex_guard_audit::AuditContext::new(&bypass_parsed),
+    );
     let flagged_fns: Vec<&str> = bypass_findings
         .iter()
         .filter(|f| f.kind == "caller_expected_secret_param")

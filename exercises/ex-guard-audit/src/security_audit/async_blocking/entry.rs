@@ -1,6 +1,5 @@
 //! نقطة الدخول وتمرير العناصر لمدقّق `blocking_in_async`.
 
-use ex_ast_core::ast::ParsedSource;
 use syn::{Block, ImplItem, Item};
 
 use super::scanner::scan_block_stmts_blocking;
@@ -150,10 +149,9 @@ pub(super) fn audit_items_blocking_in_async(
 
 /// يرصد استدعاءات `std::fs::*` و`std::thread::sleep` و`std::net::Tcp*` المحجوبة داخل `async fn` وكتل `async`.
 #[must_use]
-pub fn audit_blocking_in_async(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_blocking_in_async(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let mut root_scope = AsyncBlockingScope::default();
     audit_items_blocking_in_async(

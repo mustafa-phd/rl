@@ -25,7 +25,7 @@ use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use paired_and_markers::{
     check_paired_transitions, check_sealed_markers, collect_phantom_data_inners,
 };
-pub use transport::{audit_transport_typestate, audit_transport_typestate_with_cfg};
+pub use transport::audit_transport_typestate;
 
 /// نوع مخالفة تدقيق حالات الأنواع.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,43 +71,31 @@ pub struct TypestateAuditFinding {
     pub detail: String,
 }
 
-/// يدقّق شجرة [`ParsedSource`] بحثًا عن مخالفات تحصين typestate.
+/// يدقّق شجرة [`ParsedSource`] بحثًا عن مخالفات تحصين typestate ويعيدها كـ [`crate::SecurityAuditFinding`].
 #[must_use]
-pub fn audit_typestate(
-    parsed: &ParsedSource,
-    require_inline_mod: bool,
-    check_sealed_unit_markers: bool,
-) -> Vec<TypestateAuditFinding> {
-    audit_typestate_with_context(parsed, require_inline_mod, check_sealed_unit_markers, None)
+pub fn audit_typestate_rule(
+    ctx: &crate::AuditContext<'_>,
+) -> Vec<crate::security_audit::SecurityAuditFinding> {
+    audit_typestate(ctx)
+        .into_iter()
+        .map(|f| crate::security_audit::SecurityAuditFinding {
+            audit: "typestate",
+            kind: f.kind.as_str(),
+            line: f.line,
+            item_name: f.item_name,
+            detail: f.detail,
+        })
+        .collect()
 }
 
-/// يدقّق شجرة [`ParsedSource`] مع سياق حزمة اختياري [`CrateTypestateContext`] لحل السمات
-/// المختومة ووسوم الحالة عبر الملفات الشقيقة داخل الحزمة الواحدة.
+/// يدقّق شجرة [`ParsedSource`] بحثًا عن مخالفات تحصين typestate عبر [`crate::AuditContext`].
 #[must_use]
-pub fn audit_typestate_with_context(
-    parsed: &ParsedSource,
-    require_inline_mod: bool,
-    check_sealed_unit_markers: bool,
-    crate_ctx: Option<&CrateTypestateContext>,
-) -> Vec<TypestateAuditFinding> {
-    audit_typestate_with_context_and_cfg(
-        parsed,
-        require_inline_mod,
-        check_sealed_unit_markers,
-        crate_ctx,
-        false,
-    )
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_typestate_with_context`].
-#[must_use]
-pub fn audit_typestate_with_context_and_cfg(
-    parsed: &ParsedSource,
-    require_inline_mod: bool,
-    check_sealed_unit_markers: bool,
-    crate_ctx: Option<&CrateTypestateContext>,
-    skip_cfg_test: bool,
-) -> Vec<TypestateAuditFinding> {
+pub fn audit_typestate(ctx: &crate::AuditContext<'_>) -> Vec<TypestateAuditFinding> {
+    let parsed = ctx.parsed;
+    let require_inline_mod = ctx.require_inline_mod;
+    let check_sealed_unit_markers = ctx.check_sealed_unit_markers;
+    let crate_ctx = ctx.typestate_ctx();
+    let skip_cfg_test = ctx.skip_cfg_test();
     let zst_structs = collect_zst_structs(parsed);
     let sealed_index = ScopeSealedIndex::from_parsed(parsed);
     let mut findings = Vec::new();

@@ -1,6 +1,5 @@
 //! فحص إسقاط نتيجة `append_audit_log(...)` صمتًا عبر `let _ = ...` في مسارات الإنتاج.
 
-use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::shared::{attrs_have_test_fn_attr, attrs_is_skipped_in_prod, line_of};
 use syn::spanned::Spanned;
@@ -121,10 +120,9 @@ fn walk_items_discarded_audit_log(
 
 /// يرصد `let _ = ...append_audit_log(...)` في شيفرة الإنتاج.
 #[must_use]
-pub fn audit_discarded_audit_log(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_discarded_audit_log(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     walk_items_discarded_audit_log(&parsed.file().items, skip_cfg_test, &mut findings);
     findings

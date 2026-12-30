@@ -291,12 +291,12 @@ impl ParsedSource {
         slot.get_or_init(|| crate::index::ExpandedFileIndex::build(self, skip_cfg_test))
     }
 
-    #[cfg(feature = "verifier-audit")]
-    pub(crate) fn cached_verifier_findings(
-        &self,
-        init: impl FnOnce() -> Vec<crate::verifier_audit::VerifierAuditFinding>,
-    ) -> &[crate::verifier_audit::VerifierAuditFinding] {
-        self.ast.verifier_findings.get_or_init(init)
+    /// يخزّن أو يعيد نتيجة تدقيق خارجية مخبّأة كسولًا ومرتبطة بهذه الشجرة المحلَّلة.
+    pub fn cached_ext<T: Send + Sync + 'static>(&self, init: impl FnOnce() -> T) -> Option<&T> {
+        self.ast
+            .ext_cache
+            .get_or_init(|| Box::new(init()))
+            .downcast_ref::<T>()
     }
 
     pub(crate) fn source_path(&self) -> Option<&Path> {

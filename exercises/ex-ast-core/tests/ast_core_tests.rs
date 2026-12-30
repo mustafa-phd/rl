@@ -2,205 +2,24 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "verifier-audit")]
-#[path = "common/drop_and_taxonomy_extended.rs"]
-mod drop_and_taxonomy_extended;
-#[cfg(feature = "verifier-audit")]
-#[path = "common/drop_and_taxonomy_hardening.rs"]
-mod drop_and_taxonomy_hardening;
-#[cfg(feature = "verifier-audit")]
-#[path = "common/drop_audit_bypasses.rs"]
-mod drop_audit_bypasses;
-#[cfg(feature = "verifier-audit")]
-#[path = "common/drop_audit_soundness.rs"]
-mod drop_audit_soundness;
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
 
 use std::path::{Path, PathBuf};
 
 use ex_ast_core::ParsedSource;
-#[cfg(feature = "verifier-audit")]
-use ex_ast_core::{VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing};
 
 fn crate_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-fn test_core_parse_and_verifier_audit() {
+fn test_core_parse_and_enum_inject() {
     let enum_src = "#[non_exhaustive]\npub enum Status { Ok, Err }\n";
     let enum_parsed = ParsedSource::parse(enum_src).expect("enum parses");
     let injected = enum_parsed
         .inject_enum_variant(enum_src, "Status", "__Canary")
         .expect("inject_enum_variant must succeed");
     assert!(injected.contains("__Canary"));
-
-    #[cfg(feature = "verifier-audit")]
-    test_verifier_audit_checks();
-}
-
-#[cfg(feature = "verifier-audit")]
-fn test_verifier_audit_checks() {
-    let smoke =
-        ParsedSource::parse("pub trait UnsealedSmokeVerifier {}").expect("smoke sample parses");
-    assert_eq!(
-        audit_parsed_verifiers(&smoke).len(),
-        1,
-        "audit_parsed_verifiers must flag unsealed *Verifier trait"
-    );
-
-    let src = r#"
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub enum GatewayAuth { ApiKey { raw_key: String, scope: String }, BearerToken { mac: [u8; 32] } }
-        #[derive(Clone, PartialEq, Eq)]
-        pub struct GatewayRequest { pub auth: GatewayAuth }
-        #[derive(Debug, Clone)]
-        pub enum SecretPayload { ApiKey(String), None }
-        pub struct OtpVerifier { expected_code: String }
-    "#;
-    let fs = audit_verifier_sealing(src).expect("parse");
-    let has = |n: &str, k: VerifierAuditKind| fs.iter().any(|f| f.item_name == n && f.kind == k);
-    let auth = fs
-        .iter()
-        .find(|f| {
-            f.item_name == "GatewayAuth" && f.kind == VerifierAuditKind::ForbiddenSecretDerive
-        })
-        .expect("GatewayAuth ForbiddenSecretDerive");
-    assert_eq!(
-        auth.forbidden_derives,
-        vec!["Clone", "Debug", "Eq", "PartialEq"]
-    );
-    assert!(has(
-        "GatewayAuth",
-        VerifierAuditKind::MissingSecretDropScrubbing
-    ));
-    assert!(has(
-        "GatewayRequest",
-        VerifierAuditKind::ForbiddenSecretDerive
-    ));
-    assert!(has(
-        "SecretPayload",
-        VerifierAuditKind::ForbiddenSecretDerive
-    ));
-    assert!(has(
-        "SecretPayload",
-        VerifierAuditKind::MissingSecretDropScrubbing
-    ));
-    assert!(has(
-        "OtpVerifier",
-        VerifierAuditKind::MissingSecretDropScrubbing
-    ));
-
-    let safe_src = r#"
-        pub enum SafeAuth<'a> {
-            ApiKey { raw_key: SecretString },
-            SessionToken { raw_token: SecretStr<'a> },
-            Bearer { mac: CtDigest32 },
-        }
-        #[derive(ZeroizeOnDrop)]
-        pub struct ScrubbedKey { raw_key: String }
-        pub struct ManualDropOtp { expected_code: String }
-        impl Drop for ManualDropOtp { fn drop(&mut self) { self.expected_code.zeroize(); } }
-    "#;
-    let findings = audit_verifier_sealing(safe_src).expect("parse");
-    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-
-    let clear_src = r#"
-        pub struct WeakDropOtp { expected_code: String }
-        impl Drop for WeakDropOtp { fn drop(&mut self) { self.expected_code.clear(); } }
-    "#;
-    let clear_findings = audit_verifier_sealing(clear_src).expect("parse");
-    assert!(clear_findings.iter().any(|f| {
-        f.item_name == "WeakDropOtp"
-            && f.kind == VerifierAuditKind::MissingSecretDropScrubbing
-            && f.detail.contains("expected_code")
-    }));
-
-    // Track 2: compositional secret taxonomy catches password_hash, csrf_token, session_id, session_token
-    let web_src = r#"
-        #[derive(Debug, Clone)]
-        pub struct UserRecord { pub id: u64, pub password_hash: String }
-        #[derive(Debug, Clone)]
-        pub struct SessionRecord { pub session_id: String, pub csrf_token: String }
-        #[derive(Debug, Clone)]
-        pub struct LoginResponse { pub session_token: String }
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub struct PublicMeta {
-            pub public_key: String,
-            pub key_id: String,
-            pub token_type: String,
-            pub token_count: usize,
-            pub hash_alg: String,
-            pub session_ttl: u64,
-            pub signature_mac: [u8; 32],
-        }
-    "#;
-    let web_findings = audit_verifier_sealing(web_src).expect("parse web_src");
-    let has_web = |n: &str, k: VerifierAuditKind| {
-        web_findings.iter().any(|f| f.item_name == n && f.kind == k)
-    };
-    for name in ["UserRecord", "SessionRecord", "LoginResponse"] {
-        assert!(
-            has_web(name, VerifierAuditKind::ForbiddenSecretDerive),
-            "{name} must trigger ForbiddenSecretDerive"
-        );
-        assert!(
-            has_web(name, VerifierAuditKind::MissingSecretDropScrubbing),
-            "{name} must trigger MissingSecretDropScrubbing"
-        );
-    }
-    assert!(
-        !web_findings.iter().any(|f| f.item_name == "PublicMeta"),
-        "PublicMeta must not be falsely flagged: {web_findings:?}"
-    );
-}
-
-fn test_secret_taxonomy_classifier() {
-    use ex_ast_core::secret_taxonomy::{
-        is_secret_field_name, is_token_issuer_fn_name, is_token_issuer_impl_type,
-        is_token_issuer_method_name,
-    };
-    for secret in [
-        "password_hash",
-        "csrf_token",
-        "session_id",
-        "session_token",
-        "reset_token",
-        "api_key",
-        "hmac_key",
-        "expected_mac",
-    ] {
-        assert!(
-            is_secret_field_name(secret),
-            "expected secret field: {secret}"
-        );
-    }
-    for non_secret in [
-        "public_key",
-        "key_id",
-        "token_type",
-        "token_count",
-        "hash_alg",
-        "session_ttl",
-        "signature_mac",
-        "expected_pkce_digest",
-    ] {
-        assert!(
-            !is_secret_field_name(non_secret),
-            "unexpected secret classification for non-secret field: {non_secret}"
-        );
-    }
-    assert!(is_token_issuer_fn_name("create_session"));
-    assert!(!is_token_issuer_fn_name("create_user"));
-    assert!(is_token_issuer_impl_type("SessionManager"));
-    assert!(is_token_issuer_method_name("create_session"));
-
-    use ex_ast_core::secret_taxonomy::is_secret_type_name;
-    assert!(is_secret_type_name("SecretConfig"));
-    assert!(is_secret_type_name("HmacGuard"));
-    assert!(!is_secret_type_name("SecretError"));
-    assert!(!is_secret_type_name("PublicKeyConfig"));
-    assert!(!is_secret_type_name("VerifiedTokenInfo"));
 }
 
 fn test_hygiene() {
@@ -401,15 +220,7 @@ fn test_diverging_preconds() {
 }
 
 fn main() {
-    test_core_parse_and_verifier_audit();
-    test_secret_taxonomy_classifier();
-    #[cfg(feature = "verifier-audit")]
-    {
-        drop_audit_bypasses::run();
-        drop_and_taxonomy_hardening::run();
-        drop_and_taxonomy_extended::run();
-        drop_audit_soundness::run();
-    }
+    test_core_parse_and_enum_inject();
     #[cfg(feature = "taint")]
     test_diverging_preconds();
     test_hygiene();

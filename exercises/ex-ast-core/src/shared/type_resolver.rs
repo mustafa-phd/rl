@@ -6,7 +6,7 @@ mod collect;
 mod mod_table;
 mod scope;
 mod subst;
-#[cfg(all(test, any(feature = "quote-display", feature = "verifier-audit")))]
+#[cfg(all(test, feature = "quote-display"))]
 mod tests;
 
 use std::borrow::Cow;

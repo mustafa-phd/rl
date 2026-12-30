@@ -19,7 +19,6 @@ harness = false
 
 [[test]]
 name = "hardening_regressions"
-required-features = ["safety"]
 
 [features]
 default = ["cfg-normalize", "quote-display"]
@@ -27,9 +26,10 @@ cfg-normalize = ["syn/visit-mut"]
 quote-display = ["dep:quote"]
 extra-traits = ["syn/extra-traits"]
 taint = []
+# ميزات توافق فارغة فقط (نُقلت وحدات التدقيق نفسها إلى `ex-guard-audit` للحفاظ على نواة AST نقية).
 safety = []
 lifetime-audit = []
-verifier-audit = ["dep:quote"]
+verifier-audit = []
 
 [dependencies]
 proc-macro2 = { workspace = true, features = ["span-locations"] }

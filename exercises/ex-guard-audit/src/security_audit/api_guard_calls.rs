@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren};
 use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, Pat, Stmt, TraitItem};
 
@@ -378,16 +378,9 @@ impl GuardCallCollector {
 /// Extracts all positive `assert_non_exhaustive`, `assert_newtype_private`, and
 /// `struct_all_fields_private` guard target type names from a Rust source/test file.
 #[must_use]
-pub fn audit_api_guard_calls(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_api_guard_calls_with_cfg(parsed, false)
-}
-
-/// `skip_cfg_test`-aware variant of [`audit_api_guard_calls`].
-#[must_use]
-pub fn audit_api_guard_calls_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut collector = GuardCallCollector {
         consts: HashMap::new(),
         locals: Vec::new(),

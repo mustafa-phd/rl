@@ -1,7 +1,7 @@
 use ex_guard_audit::{
     CrateTypestateContext, ParsedSource, TypestateAuditKind, audit_app_state_and_order_by,
     audit_blocking_in_async, audit_constant_time_helpers, audit_primitive_policy_enums,
-    audit_prod_panics, audit_ttl_store_hygiene, audit_typestate, audit_typestate_with_context,
+    audit_prod_panics, audit_ttl_store_hygiene, audit_typestate,
 };
 
 fn test_typestate_pass2_and_where_self_only() {
@@ -24,7 +24,9 @@ pub mod machine {
 }
 "#;
     let parsed = ParsedSource::parse(transitive_sealed).unwrap();
-    let findings = audit_typestate(&parsed, true, false);
+    let findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed).with_typestate_options(true, false),
+    );
     assert!(
         findings.is_empty(),
         "transitive sealed supertrait must pass typestate audit, got: {findings:?}"
@@ -52,7 +54,14 @@ pub mod conn {
     )
     .unwrap();
     let ctx = CrateTypestateContext::from_parsed_files([&sibling_a, &sibling_b]);
-    let cross_findings = audit_typestate_with_context(&sibling_b, true, false, Some(&ctx));
+    let cross_findings = audit_typestate(&{
+        let mut _c =
+            ex_guard_audit::AuditContext::new(&sibling_b).with_typestate_options(true, false);
+        if let Some(_t) = Some(&ctx) {
+            _c = _c.with_typestate_ctx(_t);
+        }
+        _c
+    });
     assert!(
         cross_findings.is_empty(),
         "cross-file transitive sealed trait must pass, got: {cross_findings:?}"
@@ -70,7 +79,9 @@ pub mod machine {
 }
 "#;
     let parsed_bad = ParsedSource::parse(bad_where).unwrap();
-    let bad_findings = audit_typestate(&parsed_bad, true, false);
+    let bad_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_bad).with_typestate_options(true, false),
+    );
     assert!(
         bad_findings
             .iter()
@@ -90,7 +101,9 @@ pub mod machine {
 }
 "#;
     let parsed_good = ParsedSource::parse(good_where).unwrap();
-    let good_findings = audit_typestate(&parsed_good, true, false);
+    let good_findings = audit_typestate(
+        &ex_guard_audit::AuditContext::new(&parsed_good).with_typestate_options(true, false),
+    );
     assert!(
         good_findings.is_empty(),
         "where Self: sealed::Sealed must be treated as sealed, got: {good_findings:?}"
@@ -105,7 +118,9 @@ pub async fn handler() {
 }
 "#;
     let parsed_eager = ParsedSource::parse(eager_arg).unwrap();
-    let findings_eager = audit_blocking_in_async(&parsed_eager, true);
+    let findings_eager = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed_eager).with_skip_cfg_test(true),
+    );
     assert!(
         !findings_eager.is_empty(),
         "blocking call in eager argument to spawn_blocking must be flagged"
@@ -121,7 +136,9 @@ pub async fn handler() {
 }
 "#;
     let parsed_shadowed = ParsedSource::parse(shadowed_sb).unwrap();
-    let findings_shadowed = audit_blocking_in_async(&parsed_shadowed, true);
+    let findings_shadowed = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed_shadowed).with_skip_cfg_test(true),
+    );
     assert!(
         !findings_shadowed.is_empty(),
         "shadowed local spawn_blocking must not exempt blocking calls"
@@ -136,7 +153,9 @@ pub async fn handler() {
 }
 "#;
     let parsed_valid = ParsedSource::parse(valid_sb).unwrap();
-    let findings_valid = audit_blocking_in_async(&parsed_valid, true);
+    let findings_valid = audit_blocking_in_async(
+        &ex_guard_audit::AuditContext::new(&parsed_valid).with_skip_cfg_test(true),
+    );
     assert!(
         findings_valid.is_empty(),
         "legitimate tokio::task::spawn_blocking closure must pass, got: {findings_valid:?}"
@@ -151,7 +170,7 @@ pub fn ct_eq(_a: &[u8], _b: &[u8]) -> bool {
 "#;
     let parsed_stub = ParsedSource::parse(pure_stub).unwrap();
     assert!(
-        audit_constant_time_helpers(&parsed_stub).is_empty(),
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_stub)).is_empty(),
         "pure todo!() stub ct_eq must be exempted"
     );
 
@@ -164,7 +183,8 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 "#;
     let parsed_non_stub = ParsedSource::parse(disguised_non_stub).unwrap();
-    let findings = audit_constant_time_helpers(&parsed_non_stub);
+    let findings =
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_non_stub));
     assert!(
         !findings.is_empty(),
         "non-stub ct_eq with trailing todo!() must NOT be exempted as a stub"
@@ -178,7 +198,9 @@ use crate::ttl_store::keyed::KeyBlinder;
 pub struct TupleStore(pub KeyBlinder);
 "#;
     let parsed_ttl = ParsedSource::parse(tuple_ttl).unwrap();
-    let ttl_findings = audit_ttl_store_hygiene(&parsed_ttl);
+    let ttl_findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed_ttl).with_skip_cfg_test(true),
+    );
     assert!(
         ttl_findings
             .iter()
@@ -209,7 +231,9 @@ pub fn check(a: i32, b: i32) {
 }
 "#;
     let parsed_panics = ParsedSource::parse(panics_src).unwrap();
-    let panic_findings = audit_prod_panics(&parsed_panics);
+    let panic_findings = audit_prod_panics(
+        &ex_guard_audit::AuditContext::new(&parsed_panics).with_skip_cfg_test(true),
+    );
     assert!(
         panic_findings.iter().any(|f| f.item_name == "assert!"),
         "assert! must be flagged in audit_prod_panics"
@@ -234,7 +258,9 @@ pub fn query(col: &str) {
 }
 "#;
     let parsed_macro = ParsedSource::parse(macro_order_by).unwrap();
-    let ob_findings = audit_app_state_and_order_by(&parsed_macro);
+    let ob_findings = audit_app_state_and_order_by(
+        &ex_guard_audit::AuditContext::new(&parsed_macro).with_skip_cfg_test(true),
+    );
     assert!(
         ob_findings
             .iter()
@@ -252,7 +278,8 @@ pub enum TokenPolicy {
 }
 "#;
     let parsed_policy = ParsedSource::parse(aliased_policy).unwrap();
-    let policy_findings = audit_primitive_policy_enums(&parsed_policy);
+    let policy_findings =
+        audit_primitive_policy_enums(&ex_guard_audit::AuditContext::new(&parsed_policy));
     assert!(
         policy_findings
             .iter()
@@ -277,7 +304,8 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 "#;
     let parsed_dead = ParsedSource::parse(dead_bb).unwrap();
-    let findings_dead = audit_constant_time_helpers(&parsed_dead);
+    let findings_dead =
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_dead));
     assert!(
         findings_dead.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "dead-branch black_box must not satisfy ct_helpers, got: {findings_dead:?}"
@@ -296,7 +324,8 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 "#;
     let parsed_shadow = ParsedSource::parse(shadowed_bb).unwrap();
-    let findings_shadow = audit_constant_time_helpers(&parsed_shadow);
+    let findings_shadow =
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_shadow));
     assert!(
         findings_shadow.iter().any(|f| f.kind == "ct_eq_unhardened"),
         "shadowed local black_box must not satisfy ct_helpers, got: {findings_shadow:?}"

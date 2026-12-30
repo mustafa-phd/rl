@@ -374,16 +374,9 @@ fn scan_ebpf_expr(
 
 /// يرصد الجمع غير المفحوص (`+` أو `+=`) على `ctx.data()` في شيفرة eBPF.
 #[must_use]
-pub fn audit_ebpf_unchecked_data_add(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_ebpf_unchecked_data_add_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_ebpf_unchecked_data_add`].
-#[must_use]
-pub fn audit_ebpf_unchecked_data_add_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let mut seen_lines = HashSet::new();
     let opts = ItemWalkOptions::default()
@@ -478,16 +471,11 @@ fn sig_is_non_unwind_extern(sig: &Signature) -> bool {
 /// يرفض دوال `extern "C" fn` في بيئة `std` التي لا تحيط جسمها بـ `std::panic::catch_unwind`
 /// (دون استثناء دوال الأعداد الصحيحة غير القابلة للذعر وفق القاعدة التعليمية).
 #[must_use]
-pub fn audit_extern_c_requires_catch_unwind(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_extern_c_requires_catch_unwind_with_cfg(parsed, false)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_extern_c_requires_catch_unwind`].
-#[must_use]
-pub fn audit_extern_c_requires_catch_unwind_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
+pub fn audit_extern_c_requires_catch_unwind(
+    ctx: &crate::AuditContext<'_>,
 ) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     if file_is_no_std(parsed) {
         return Vec::new();
     }

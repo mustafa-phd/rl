@@ -87,7 +87,9 @@ fn safe_raw_ptr_write_catches_enclosing_generics_scoped_let_for_assign_match_asy
 
     for (label, src) in cases {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "safe_raw_ptr_write must catch `{label}`"
@@ -107,7 +109,9 @@ fn safe_raw_ptr_write_catches_enclosing_generics_scoped_let_for_assign_match_asy
         }
     "#;
     let parsed_no_leak = ParsedSource::parse(no_leak).expect("parse");
-    let findings_no_leak = audit_safe_raw_ptr_write(&parsed_no_leak, true);
+    let findings_no_leak = audit_safe_raw_ptr_write(
+        &ex_guard_audit::AuditContext::new(&parsed_no_leak).with_skip_cfg_test(true),
+    );
     assert!(
         findings_no_leak.is_empty(),
         "if-let binding must not leak into else branch: {findings_no_leak:?}"
@@ -136,7 +140,9 @@ fn ffi_audit_rejects_fat_pointers_and_shadowed_safe_helpers() {
     ];
     for (label, src) in fat_ptr_cases {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "ffi_audit must reject fat pointer `{label}`"
@@ -150,7 +156,9 @@ fn ffi_audit_rejects_fat_pointers_and_shadowed_safe_helpers() {
         }
     "#;
     let parsed_shadow = ParsedSource::parse(shadowed_helper).expect("parse");
-    let findings_shadow = audit_foreign_mod_ffi(&parsed_shadow);
+    let findings_shadow = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&parsed_shadow).with_skip_cfg_test(true),
+    );
     assert!(
         !findings_shadow.is_empty(),
         "ffi_audit must reject shadowed local `fn null()` inside extern \"C\" fn"
@@ -203,7 +211,9 @@ fn slsa_gate_rejects_dead_branches_closure_decoys_and_bool_bypass_param() {
     ];
     for (label, src) in cases {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_level11_slsa_gate(&parsed, true);
+        let findings = audit_level11_slsa_gate(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(!findings.is_empty(), "slsa_gate must reject `{label}`");
     }
 
@@ -217,7 +227,9 @@ fn slsa_gate_rejects_dead_branches_closure_decoys_and_bool_bypass_param() {
         }
     "#;
     let parsed_valid = ParsedSource::parse(valid).expect("parse");
-    let valid_findings = audit_level11_slsa_gate(&parsed_valid, true);
+    let valid_findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&parsed_valid).with_skip_cfg_test(true),
+    );
     assert!(
         valid_findings.is_empty(),
         "reachable verify_signature must satisfy slsa_gate: {valid_findings:?}"
@@ -243,7 +255,8 @@ fn map_entry_lookup_isolates_branches_and_catches_ufcs_and_nested() {
         }
     "#;
     let parsed_ok = ParsedSource::parse(mutually_exclusive).expect("parse");
-    let findings_ok = audit_contains_key_before_insert(&parsed_ok);
+    let findings_ok =
+        audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed_ok));
     assert!(
         findings_ok.is_empty(),
         "mutually exclusive branches must not trigger contains_key_before_insert: {findings_ok:?}"
@@ -261,7 +274,8 @@ fn map_entry_lookup_isolates_branches_and_catches_ufcs_and_nested() {
         }
     "#;
     let parsed_bad = ParsedSource::parse(ufcs_and_nested).expect("parse");
-    let findings_bad = audit_contains_key_before_insert(&parsed_bad);
+    let findings_bad =
+        audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed_bad));
     assert!(
         !findings_bad.is_empty(),
         "UFCS contains_key + insert inside nested fn must be caught"
@@ -288,7 +302,7 @@ fn api_guard_calls_respects_boolean_polarity_and_pat_type() {
         }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let _ = audit_api_guard_calls(&parsed);
+    let _ = audit_api_guard_calls(&ex_guard_audit::AuditContext::new(&parsed));
 }
 
 #[test]
@@ -309,7 +323,7 @@ pub fn expressions(x: u32) -> u32 {
 }
 "#;
     let parsed = ParsedSource::parse(golfed).expect("parse");
-    let findings = audit_anti_golfing(&parsed);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed));
     let kinds: std::collections::HashSet<&str> = findings.iter().map(|f| f.kind).collect();
     for expected in [
         "anti_golfing_single_line_match",
@@ -344,7 +358,7 @@ pub fn clean(cond: bool, x: u32) -> u32 {
 }
 "#;
     let parsed_clean = ParsedSource::parse(idiomatic).expect("parse");
-    let clean_findings = audit_anti_golfing(&parsed_clean);
+    let clean_findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&parsed_clean));
     assert!(
         clean_findings.is_empty(),
         "idiomatic Rust must not trigger anti_golfing: {clean_findings:?}"

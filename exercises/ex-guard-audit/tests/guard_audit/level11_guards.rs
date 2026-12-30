@@ -21,7 +21,10 @@ fn parse_traceparent(h: &str) -> Option<()> {
 "#;
     let parsed = ParsedSource::parse_preserving_tests(valid_v00_len).expect("valid");
     assert!(
-        audit_level11_traceparent(&parsed, false).is_empty(),
+        audit_level11_traceparent(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "valid v00 length guard and value-computing flags if-expr must be allowed"
     );
 
@@ -59,7 +62,9 @@ fn parse_traceparent(h: &str) -> Option<()> {
     ];
     for (idx, src) in bad_cases.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
-        let findings = audit_level11_traceparent(&parsed, false);
+        let findings = audit_level11_traceparent(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+        );
         assert_eq!(
             findings.len(),
             1,
@@ -89,7 +94,9 @@ fn test_empty_signer_ast_audit() {
              }}\n"
         );
         let parsed = ParsedSource::parse_preserving_tests(&src).expect("valid");
-        let findings = audit_level11_empty_signer(&parsed, false);
+        let findings = audit_level11_empty_signer(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+        );
         assert_eq!(
             findings.len(),
             1,
@@ -109,7 +116,10 @@ impl Signer for RealKey {
 "#;
     let parsed = ParsedSource::parse_preserving_tests(populated).expect("valid");
     assert!(
-        audit_level11_empty_signer(&parsed, false).is_empty(),
+        audit_level11_empty_signer(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false)
+        )
+        .is_empty(),
         "mutated signature buffer must not be flagged"
     );
 }
@@ -174,7 +184,9 @@ impl NestedVault {
     ];
     for (idx, src) in bad_vaults.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
-        let findings = audit_level11_vault_xor(&parsed, false);
+        let findings = audit_level11_vault_xor(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+        );
         assert_eq!(
             findings.len(),
             1,
@@ -186,7 +198,9 @@ impl NestedVault {
 fn assert_slsa_gate_rejected_cases(group: &str, cases: &[&str]) {
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
-        let findings = audit_level11_slsa_gate(&parsed, false);
+        let findings = audit_level11_slsa_gate(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false),
+        );
         assert_eq!(
             findings.len(),
             1,
@@ -348,7 +362,10 @@ fn decode_payload(body: &[u8], strict_utf8: bool) -> Result<&str, &'static str> 
     ] {
         let parsed = ParsedSource::parse_preserving_tests(good_gate).expect("valid");
         assert!(
-            audit_level11_slsa_gate(&parsed, false).is_empty(),
+            audit_level11_slsa_gate(
+                &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(false)
+            )
+            .is_empty(),
             "valid verifier/non-bypass bool must be allowed: {good_gate}"
         );
     }
@@ -376,7 +393,9 @@ pub fn create_user(name: &str) -> String {
 }
 "#;
     let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
-    let findings = ex_guard_audit::audit_token_issuer_secret(&parsed);
+    let findings = ex_guard_audit::audit_token_issuer_secret(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert_eq!(
         findings.len(),
         2,

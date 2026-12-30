@@ -52,7 +52,7 @@ fn test_ct_helpers_reject_dead_branches() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).unwrap();
-        let findings = audit_constant_time_helpers(&parsed);
+        let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
             "ct_and_headers must reject dead-path bypass ({label}): {findings:?}"
@@ -67,7 +67,7 @@ fn test_ct_helpers_reject_dead_branches() {
         }
     "#;
     let parsed = ParsedSource::parse(valid_ct).unwrap();
-    assert!(audit_constant_time_helpers(&parsed).is_empty());
+    assert!(audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed)).is_empty());
 
     // Harness-false test functions (`fn test_*` without `#[test]`) must not be misclassified as
     // production constant-time helpers, while real non-test `*_ct_eq*` helpers still fail closed.
@@ -80,7 +80,8 @@ fn test_ct_helpers_reject_dead_branches() {
         }
     "#;
     let parsed_harness = ParsedSource::parse(harness_test_src).unwrap();
-    let harness_findings = audit_constant_time_helpers(&parsed_harness);
+    let harness_findings =
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed_harness));
     assert_eq!(harness_findings.len(), 1, "{harness_findings:?}");
     assert_eq!(harness_findings[0].item_name, "helper_test_ct_eq");
 }
@@ -125,7 +126,8 @@ fn test_from_request_parts_rejects_dead_auth_calls() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).unwrap();
-        let findings = audit_from_request_parts_raw_headers(&parsed);
+        let findings =
+            audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -144,7 +146,10 @@ fn test_from_request_parts_rejects_dead_auth_calls() {
         }
     "#;
     let parsed = ParsedSource::parse(valid_auth).unwrap();
-    assert!(audit_from_request_parts_raw_headers(&parsed).is_empty());
+    assert!(
+        audit_from_request_parts_raw_headers(&ex_guard_audit::AuditContext::new(&parsed))
+            .is_empty()
+    );
 }
 
 fn test_app_state_resolves_use_and_type_aliases_and_macros() {
@@ -172,7 +177,9 @@ fn test_app_state_resolves_use_and_type_aliases_and_macros() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).unwrap();
-        let findings = audit_app_state_and_order_by(&parsed);
+        let findings = audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -183,7 +190,12 @@ fn test_app_state_resolves_use_and_type_aliases_and_macros() {
 
     let clean_state = "struct AppState { hmac_key: Zeroizing<Vec<u8>> }";
     let parsed = ParsedSource::parse(clean_state).unwrap();
-    assert!(audit_app_state_and_order_by(&parsed).is_empty());
+    assert!(
+        audit_app_state_and_order_by(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true)
+        )
+        .is_empty()
+    );
 }
 
 fn test_stack_buf_zeroize_taint_engine() {
@@ -210,7 +222,7 @@ fn test_stack_buf_zeroize_taint_engine() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).unwrap();
-        let findings = audit_stack_buf_zeroize(&parsed);
+        let findings = audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             !findings.is_empty(),
             "audit_stack_buf_zeroize must flag ({label})"
@@ -229,7 +241,7 @@ fn test_stack_buf_zeroize_taint_engine() {
         ),
     ] {
         let parsed = ParsedSource::parse(src).unwrap();
-        let findings = audit_stack_buf_zeroize(&parsed);
+        let findings = audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.is_empty(),
             "audit_stack_buf_zeroize must NOT flag valid code ({label}): {findings:?}"

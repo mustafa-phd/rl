@@ -7,7 +7,7 @@ use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 // Shared AST helpers (backed by unified item-expansion & scoped-alias walker)
 // ---------------------------------------------------------------------------
 
-pub(super) fn visit_structs_with_cfg(
+pub(super) fn visit_structs(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
     f: &mut impl FnMut(&ItemStruct, &ItemWalkContext<'_>),
@@ -20,7 +20,7 @@ pub(super) fn visit_structs_with_cfg(
     });
 }
 
-pub(super) fn visit_impls_with_cfg(
+pub(super) fn visit_impls(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
     f: &mut impl FnMut(&ItemImpl, &ItemWalkContext<'_>),

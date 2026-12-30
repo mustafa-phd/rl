@@ -132,7 +132,7 @@ fn flags_short_circuit_inside_all_expression_forms() {
 
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(src).expect("parse ct bypass");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -237,7 +237,7 @@ fn flags_early_return_and_branch_ct_short_circuits() {
 
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(src).expect("parse early-return bypass");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -332,7 +332,7 @@ fn flags_try_let_else_and_lazy_combinator_ct_short_circuits() {
 
     for (desc, src) in bypasses {
         let parsed = ParsedSource::parse(src).expect("parse try/let-else/combinator bypass");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings
                 .iter()
@@ -409,7 +409,7 @@ fn accepts_constant_time_choice_and_single_check_controls() {
 
     for (desc, src) in valid_cases {
         let parsed = ParsedSource::parse(src).expect("parse valid ct control");
-        let findings = audit_mac_verifier_ct(&parsed);
+        let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&parsed));
         assert!(
             findings.is_empty(),
             "audit_mac_verifier_ct must accept ({desc}), got: {findings:?}"

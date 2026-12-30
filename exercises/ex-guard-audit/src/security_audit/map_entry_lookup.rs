@@ -3,7 +3,7 @@
 
 mod entry;
 mod normalize;
-pub use entry::{audit_contains_key_before_insert, audit_contains_key_before_insert_with_cfg};
+pub use entry::audit_contains_key_before_insert;
 use entry::{check_fn_body, check_impl_fns};
 
 use std::collections::hash_map::Entry;

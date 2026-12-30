@@ -1,10 +1,10 @@
 //! فحص معاملات الدوال والمعاملات العامة المحيطة (`impl` / `trait`) للبحث عن المؤشرات الخام
-//! عبر `ex_ast_core::security::pointer::TypeCapabilityScanner`.
+//! عبر `crate::security::pointer::TypeCapabilityScanner`.
 
 use std::collections::HashSet;
 
+use crate::security::pointer::{TypeCapabilityScanner, TypeResolutionCtx};
 use ex_ast_core::ast::collect_pat_idents;
-use ex_ast_core::security::pointer::{TypeCapabilityScanner, TypeResolutionCtx};
 use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
 use syn::{FnArg, GenericArgument, PathArguments, Type};
 

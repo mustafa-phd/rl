@@ -42,7 +42,9 @@ fn ffi_audit_rejects_local_and_closure_shadowed_safe_helpers_and_assert_unwind_s
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings
                 .iter()
@@ -63,7 +65,9 @@ fn ffi_audit_rejects_local_and_closure_shadowed_safe_helpers_and_assert_unwind_s
         "#,
     )
     .expect("parse genuine");
-    let genuine_findings = audit_foreign_mod_ffi(&genuine);
+    let genuine_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&genuine).with_skip_cfg_test(true),
+    );
     assert!(
         genuine_findings.is_empty(),
         "genuine AssertUnwindSafe must pass, got: {genuine_findings:?}"
@@ -98,7 +102,9 @@ fn ffi_audit_rejects_locally_shadowed_option_nonnull_and_primitives() {
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_foreign_mod_ffi(&parsed);
+        let findings = audit_foreign_mod_ffi(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
             "case {idx} must flag non-FFI-safe shadowed type, got: {findings:?}"
@@ -139,7 +145,9 @@ fn safe_raw_ptr_write_catches_ref_deref_assign_replace_swap_and_macros() {
 
     for (idx, src) in cases.iter().enumerate() {
         let parsed = ParsedSource::parse(src).expect("parse");
-        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        let findings = audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+        );
         assert!(
             !findings.is_empty(),
             "case {idx} must be flagged by audit_safe_raw_ptr_write"
@@ -158,7 +166,7 @@ fn mac_verifier_ct_handles_raw_idents_and_rejects_shadowed_ct_calls() {
     )
     .expect("parse");
     assert!(
-        !audit_mac_verifier_ct(&raw_ident_bypass).is_empty(),
+        !audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&raw_ident_bypass)).is_empty(),
         "r#verify_mac with == must be flagged"
     );
 
@@ -173,7 +181,7 @@ fn mac_verifier_ct_handles_raw_idents_and_rejects_shadowed_ct_calls() {
         "#,
     )
     .expect("parse");
-    let findings = audit_mac_verifier_ct(&shadowed_ct);
+    let findings = audit_mac_verifier_ct(&ex_guard_audit::AuditContext::new(&shadowed_ct));
     assert!(
         findings.iter().any(|f| f.item_name == "verify_mac"),
         "shadowed constant_time_eq must not satisfy verify_mac, got: {findings:?}"
@@ -194,7 +202,9 @@ fn slsa_gate_handles_raw_idents_bool_aliases_and_discarded_verifier_decoys() {
         "#,
     )
     .expect("parse");
-    let findings = audit_level11_slsa_gate(&raw_and_alias, true);
+    let findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&raw_and_alias).with_skip_cfg_test(true),
+    );
     assert!(
         findings.iter().any(|f| f.kind == "slsa_caller_gate"),
         "aliased bool bypass param on r#verify_slsa must be flagged, got: {findings:?}"
@@ -209,7 +219,9 @@ fn slsa_gate_handles_raw_idents_bool_aliases_and_discarded_verifier_decoys() {
         "#,
     )
     .expect("parse");
-    let decoy_findings = audit_level11_slsa_gate(&discarded_decoy, true);
+    let decoy_findings = audit_level11_slsa_gate(
+        &ex_guard_audit::AuditContext::new(&discarded_decoy).with_skip_cfg_test(true),
+    );
     assert!(
         !decoy_findings.is_empty(),
         "discarded `let _ = verify_signature(...)` must not satisfy SLSA crypto verifier"
@@ -232,7 +244,8 @@ fn zeroize_rule_catches_typed_self_raw_idents_and_destructured_bindings() {
     )
     .expect("parse");
     assert!(
-        !audit_stack_buf_zeroize(&typed_self_and_raw).is_empty(),
+        !audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&typed_self_and_raw))
+            .is_empty(),
         "impl r#Drop with fn r#drop(self: &mut Self) and plain overwrite must be flagged"
     );
 
@@ -246,7 +259,7 @@ fn zeroize_rule_catches_typed_self_raw_idents_and_destructured_bindings() {
     )
     .expect("parse");
     assert!(
-        !audit_stack_buf_zeroize(&destructured).is_empty(),
+        !audit_stack_buf_zeroize(&ex_guard_audit::AuditContext::new(&destructured)).is_empty(),
         "destructured stack secret buffer binding with plain fill(0) must be flagged"
     );
 }
@@ -281,7 +294,7 @@ fn map_entry_lookup_catches_macros_aliases_and_preserves_undo_log_branch_semanti
     )
     .expect("parse");
 
-    let findings = audit_contains_key_before_insert(&src);
+    let findings = audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&src));
     assert_eq!(
         findings.len(),
         3,
@@ -317,7 +330,7 @@ fn anti_golfing_catches_single_line_if_tuple_destructure_blocks_and_assoc_consts
         "#,
     )
     .expect("parse");
-    let findings = audit_anti_golfing(&bad);
+    let findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&bad));
     assert!(
         findings.len() >= 9,
         "expected >= 9 anti-golfing findings across all new rules, got: {findings:?}"
@@ -333,7 +346,7 @@ fn anti_golfing_catches_single_line_if_tuple_destructure_blocks_and_assoc_consts
         "#,
     )
     .expect("parse");
-    let idiomatic_findings = audit_anti_golfing(&idiomatic);
+    let idiomatic_findings = audit_anti_golfing(&ex_guard_audit::AuditContext::new(&idiomatic));
     assert!(
         idiomatic_findings.is_empty(),
         "idiomatic `let x = if c {{ 1 }} else {{ 2 }}` and `(a, b) = (b, a)` must pass, got: {idiomatic_findings:?}"
@@ -351,7 +364,9 @@ fn unified_helpers_resolve_ttl_aliases_and_skip_test_fn_in_ct_helpers() {
         "#,
     )
     .expect("parse");
-    let ttl_findings = audit_ttl_store_hygiene(&aliased_ttl);
+    let ttl_findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&aliased_ttl).with_skip_cfg_test(true),
+    );
     assert!(
         ttl_findings
             .iter()
@@ -368,7 +383,8 @@ fn unified_helpers_resolve_ttl_aliases_and_skip_test_fn_in_ct_helpers() {
         "#,
     )
     .expect("parse");
-    let ct_findings = audit_constant_time_helpers(&ct_with_test_fn);
+    let ct_findings =
+        audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&ct_with_test_fn));
     assert!(
         ct_findings.is_empty(),
         "#[test] fn must be skipped by unified attrs_is_skipped_in_prod, got: {ct_findings:?}"
@@ -392,7 +408,10 @@ fn taint_scope_outer_taint_persists_without_corrupting_inner_rollback() {
     )
     .expect("parse unseen_persists");
     assert!(
-        !audit_safe_raw_ptr_write(&unseen_persists, true).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&unseen_persists).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "tainting an unseen outer binding inside in_scope must persist after scope exit"
     );
 
@@ -412,7 +431,10 @@ fn taint_scope_outer_taint_persists_without_corrupting_inner_rollback() {
     )
     .expect("parse outer_preserved");
     assert!(
-        !audit_safe_raw_ptr_write(&outer_preserved, true).is_empty(),
+        !audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&outer_preserved).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "outer_alias must remain tainted after inner block taints unseen_outer"
     );
 
@@ -438,7 +460,10 @@ fn taint_scope_outer_taint_persists_without_corrupting_inner_rollback() {
     )
     .expect("parse inner_rolled_back");
     assert!(
-        audit_safe_raw_ptr_write(&inner_rolled_back, true).is_empty(),
+        audit_safe_raw_ptr_write(
+            &ex_guard_audit::AuditContext::new(&inner_rolled_back).with_skip_cfg_test(true)
+        )
+        .is_empty(),
         "inner_only and shadowed bindings must roll back after inner block exits"
     );
 }
@@ -462,7 +487,9 @@ fn taint_scope_scales_with_many_bindings_and_nested_scopes() {
     body.push_str("}\n");
 
     let parsed = ParsedSource::parse(&body).expect("parse scaling sample");
-    let findings = audit_safe_raw_ptr_write(&parsed, true);
+    let findings = audit_safe_raw_ptr_write(
+        &ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true),
+    );
     assert!(
         !findings.is_empty(),
         "large scope with 256+ bindings must detect outer taint cleanly"

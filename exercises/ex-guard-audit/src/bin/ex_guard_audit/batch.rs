@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use ex_guard_audit::{
-    ExerciseInspection, ParsedSource, SymbolIndex, extract_symbol_index, inspect_exercise_ast,
+    AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, SymbolIndex,
+    extract_symbol_index, inspect_exercise_ast,
 };
 
 use super::registry::{AuditDescriptor, AuditKind, AuditRunContext, find_audit};
@@ -40,13 +41,30 @@ pub(super) fn run_parsed_batch_checks<'a>(
 
     for desc in resolve_requested_audits(&item.checks) {
         match desc.kind {
-            AuditKind::Security(audit_fn) => {
+            AuditKind::Rule(rule) => {
                 let skip_cfg_test = if item.skip_cfg_test_explicit {
                     item.skip_cfg_test
                 } else {
                     desc.default_skip_cfg_test
                 };
-                push_security_findings(findings, id, line_offset, audit_fn(parsed, skip_cfg_test));
+                let mut audit_ctx = AuditContext::new(parsed)
+                    .with_skip_cfg_test(skip_cfg_test)
+                    .with_raw_src(effective_src)
+                    .with_typestate_options(
+                        item.require_inline_mod,
+                        item.check_sealed_unit_markers,
+                    );
+                if let Some(cid) = item.crate_id {
+                    let typestate = crate_contexts.typestate.get(cid);
+                    let string_aliases = crate_contexts.string_aliases.get(cid);
+                    if typestate.is_some() || string_aliases.is_some() {
+                        audit_ctx = audit_ctx.with_crate_ctx(CrateAuditContext {
+                            typestate,
+                            string_aliases,
+                        });
+                    }
+                }
+                push_security_findings(findings, id, line_offset, rule.run(&audit_ctx));
             }
             AuditKind::CustomFindings(run_fn) => run_fn(&ctx, findings),
             AuditKind::ExerciseInspect => {

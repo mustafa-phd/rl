@@ -5,7 +5,7 @@
 mod builder_option;
 mod entry;
 mod scanner;
-pub use builder_option::{audit_typestate_builder_option, audit_typestate_builder_option_with_cfg};
+pub use builder_option::audit_typestate_builder_option;
 pub use entry::audit_blocking_in_async;
 
 use syn::{Attribute, Block, Expr, Item, Path, Stmt, UseTree};

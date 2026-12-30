@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{strip_raw_ident, with_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
@@ -47,16 +47,9 @@ fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) ->
 
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
 #[must_use]
-pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_ttl_store_hygiene_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_ttl_store_hygiene`].
-#[must_use]
-pub fn audit_ttl_store_hygiene_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut manual_drop_types: HashSet<String> = HashSet::new();
     let mut is_consumer = false;
 
@@ -195,16 +188,9 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
 
 /// 4) فحص `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` في الشيفرة الإنتاجية (`prod_panics`).
 #[must_use]
-pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_prod_panics_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_prod_panics`].
-#[must_use]
-pub fn audit_prod_panics_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     use ex_ast_core::shared::ident_in_raw;
     let mut findings = Vec::new();
     walk_nodes_with_cfg(

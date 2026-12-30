@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
+    ItemWalkOptions, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
     walk_expanded_items,
 };
 use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_in_raw, ident_to_owned, with_raw_ident};
@@ -243,16 +243,9 @@ fn check_fn_sig(
 /// يدقّق دوال التحقق من Ed25519/EdDSA للتأكّد من قبولها `&CanonicalEd25519Key`
 /// بدلاً من `VerifyingKey` أو `[u8; 32]` الخام.
 #[must_use]
-pub fn audit_canonical_ed25519_key(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_canonical_ed25519_key_with_cfg(parsed, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_canonical_ed25519_key`].
-#[must_use]
-pub fn audit_canonical_ed25519_key_with_cfg(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_canonical_ed25519_key(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {

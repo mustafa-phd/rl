@@ -43,7 +43,8 @@ pub extern "C" fn leak(x: bad::u32) {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
         "expected ffi_non_repr_c_type for `bad::u32`, got: {findings:?}"
@@ -58,7 +59,10 @@ pub extern "C" fn takes_array(_x: [u8; 4]) -> u8 {
     0
 }
 "#;
-    let param_findings = audit_foreign_mod_ffi(&ParsedSource::parse(param_src).expect("parse"));
+    let param_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(param_src).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         param_findings
             .iter()
@@ -72,7 +76,10 @@ pub extern "C" fn returns_array() -> [u8; 4] {
     [0; 4]
 }
 "#;
-    let ret_findings = audit_foreign_mod_ffi(&ParsedSource::parse(ret_src).expect("parse"));
+    let ret_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(ret_src).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         ret_findings.iter().any(|f| f.kind == "ffi_non_repr_c_type"),
         "expected ffi_non_repr_c_type for by-value `[u8; 4]` return, got: {ret_findings:?}"
@@ -94,7 +101,8 @@ pub extern "C" fn take_arr_ptr(p: *const [u8; 4]) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.is_empty(),
         "expected zero findings for #[repr(C)] struct with array field and array ptr, got: {findings:?}"
@@ -117,7 +125,8 @@ pub extern "C" fn export_panic(f: &Foo) -> i32 {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings
             .iter()
@@ -141,7 +150,10 @@ pub extern "C" fn export_eq(a: &Evil, b: &Evil) -> bool {
     a == b
 }
 "#;
-    let eq_findings = audit_foreign_mod_ffi(&ParsedSource::parse(eq_src).expect("parse"));
+    let eq_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(eq_src).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         eq_findings
             .iter()
@@ -158,7 +170,10 @@ pub extern "C" fn export_xor(a: EvilBits, b: EvilBits) -> i32 {
     0
 }
 "#;
-    let xor_findings = audit_foreign_mod_ffi(&ParsedSource::parse(xor_src).expect("parse"));
+    let xor_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(xor_src).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         xor_findings
             .iter()
@@ -176,7 +191,8 @@ pub extern "C" fn safe_ops(p: *const u8, a: u32, b: u32) -> bool {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.is_empty(),
         "expected zero findings for primitive ptr/int ops, got: {findings:?}"
@@ -201,7 +217,8 @@ mod r#type {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         findings.is_empty(),
         "expected zero findings inside `mod r#type`, got: {findings:?}"
@@ -232,7 +249,10 @@ mod clean {
     }
 }
 "#;
-    let findings = audit_foreign_mod_ffi(&ParsedSource::parse(isolated).expect("parse"));
+    let findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(isolated).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         findings
             .iter()
@@ -261,7 +281,10 @@ pub extern "C" fn hoist_in_if(flag: bool) -> i32 {
     }
 }
 "#;
-    let hoist_findings = audit_foreign_mod_ffi(&ParsedSource::parse(hoisted).expect("parse"));
+    let hoist_findings = audit_foreign_mod_ffi(
+        &ex_guard_audit::AuditContext::new(&ParsedSource::parse(hoisted).expect("parse"))
+            .with_skip_cfg_test(true),
+    );
     assert!(
         hoist_findings
             .iter()
@@ -332,7 +355,8 @@ mod macro_shadowed {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         !findings.iter().any(|f| f.item_name == "take_macro_packet"),
         "macro-generated #[repr(C)] struct must be FFI-safe, got: {findings:?}"
@@ -395,7 +419,8 @@ pub extern "C" fn hoist_in_loop() -> i32 {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         !findings.iter().any(|f| f.item_name == "f3"),
         "real::f3 must have zero findings when sibling decoy shadows catch_unwind, got: {findings:?}"
@@ -449,7 +474,8 @@ pub extern "C" fn export_qualified_bad(p: r#mod::BadPair) -> i32 {
 }
 "#;
     let parsed = ParsedSource::parse(src).expect("parse r#mod");
-    let findings = audit_foreign_mod_ffi(&parsed);
+    let findings =
+        audit_foreign_mod_ffi(&ex_guard_audit::AuditContext::new(&parsed).with_skip_cfg_test(true));
     assert!(
         !findings
             .iter()

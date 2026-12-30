@@ -25,7 +25,7 @@ use ex_ast_core::shared::{
 // 9. Public token/cookie/CSRF issuers returning raw `String` (`token_issuer_secret`)
 // ---------------------------------------------------------------------------
 
-use ex_ast_core::secret_taxonomy::{
+use crate::secret_taxonomy::{
     is_token_issuer_fn_name, is_token_issuer_impl_type, is_token_issuer_method_name,
 };
 pub(crate) use ex_ast_core::shared::contains_ascii_case_insensitive;
@@ -113,8 +113,13 @@ fn type_contains_raw_string(
     visiting: &mut HashSet<usize>,
 ) -> bool {
     let crate_res = ctx.crate_aliases.map(|c| &c.resolver);
-    ex_ast_core::security::secret::SecretTypeClassifier::new(ctx.local_resolver)
-        .type_contains_raw_string(ty, ctx.use_aliases, ctx.mod_path, crate_res, visiting)
+    crate::security::secret::SecretTypeClassifier::new(ctx.local_resolver).type_contains_raw_string(
+        ty,
+        ctx.use_aliases,
+        ctx.mod_path,
+        crate_res,
+        visiting,
+    )
 }
 
 fn name_matches_issuer_impl_type(name: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
@@ -171,26 +176,10 @@ fn check_issuer_fn(
 
 /// يرصد دوال إصدار الرموز وملفات الارتباط وCSRF العامة التي تُرجع `String` خامًا بدل `SecretString`.
 #[must_use]
-pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_token_issuer_secret_with_context(parsed, None)
-}
-
-/// نسخة واعية بسياق `pub type` عبر وحدات الحزمة من [`audit_token_issuer_secret`].
-#[must_use]
-pub fn audit_token_issuer_secret_with_context(
-    parsed: &ParsedSource,
-    crate_aliases: Option<&CrateStringAliasContext<'_>>,
-) -> Vec<SecurityAuditFinding> {
-    audit_token_issuer_secret_with_context_and_cfg(parsed, crate_aliases, true)
-}
-
-/// نسخة تقبل `skip_cfg_test` من [`audit_token_issuer_secret_with_context`].
-#[must_use]
-pub fn audit_token_issuer_secret_with_context_and_cfg(
-    parsed: &ParsedSource,
-    crate_aliases: Option<&CrateStringAliasContext<'_>>,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let crate_aliases = ctx.string_aliases();
+    let skip_cfg_test = ctx.skip_cfg_test();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let local_resolver = parsed.local_type_resolver();
 
@@ -299,20 +288,10 @@ fn resolve_protected_secret_type(
 
 /// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
 #[must_use]
-pub fn audit_invariant_zeroize_guard(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
-    audit_invariant_zeroize_guard_with_context(parsed, skip_cfg_test, None)
-}
-
-/// نسخة واعية بسياق `pub type` عبر وحدات الحزمة من [`audit_invariant_zeroize_guard`].
-#[must_use]
-pub fn audit_invariant_zeroize_guard_with_context(
-    parsed: &ParsedSource,
-    skip_cfg_test: bool,
-    crate_aliases: Option<&CrateStringAliasContext<'_>>,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
+    let skip_cfg_test = ctx.skip_cfg_test();
+    let crate_aliases = ctx.string_aliases();
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let local_resolver = parsed.local_type_resolver();

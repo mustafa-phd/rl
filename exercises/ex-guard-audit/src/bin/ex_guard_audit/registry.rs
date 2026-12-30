@@ -1,32 +1,28 @@
 //! السجل التصريحي الموحّد لجميع فحوصات AST في `ex-guard-audit`.
 //!
-//! يوحّد هذا السجل جداول الفحوصات السابقة (`SIMPLE_SECURITY_AUDITS` و`CFG_AWARE_SECURITY_AUDITS`
-//! و`AST_CHECKS` وقائمة أخطاء التحليل اليدوية) في مصدر حقيقة واحد.
+//! يوحّد هذا السجل جميع القواعد عبر السمة [`AuditRule`] والسياق [`AuditContext`]
+//! في مصدر حقيقة واحد خالٍ من أغلفة `*_with_cfg` المكرّرة.
 
 use std::borrow::Cow;
 
 use ex_ast_core::ExpandedFileIndex;
 use ex_guard_audit::{
-    ParsedSource, SecurityAuditFinding, VerifierAuditKind, audit_anti_golfing_with_cfg,
-    audit_api_guard_calls_with_cfg, audit_app_state_and_order_by_with_cfg,
-    audit_auth_extractor_encapsulation_with_cfg, audit_blocking_in_async,
-    audit_canonical_ed25519_key_with_cfg, audit_constant_time_helpers_with_cfg,
-    audit_contains_key_before_insert_with_cfg, audit_discarded_audit_log,
-    audit_ebpf_unchecked_data_add_with_cfg, audit_extern_c_requires_catch_unwind_with_cfg,
-    audit_filtered_verifiers, audit_foreign_mod_ffi_with_cfg,
-    audit_from_request_parts_raw_headers_with_cfg, audit_invariant_zeroize_guard_with_context,
-    audit_jwt_claims_with_cfg, audit_level11_empty_signer, audit_level11_slsa_gate,
-    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct_with_cfg,
-    audit_newtype_privacy_with_cfg, audit_primitive_policy_enums_with_cfg,
-    audit_prod_panics_with_cfg, audit_provenance_structs_with_cfg, audit_safe_raw_ptr_write,
-    audit_safe_unsafe_fn_trampoline_with_cfg, audit_safety_comments_for_parsed,
-    audit_session_auth_drift_with_cfg, audit_stack_buf_zeroize_with_cfg,
-    audit_token_issuer_secret_with_context_and_cfg, audit_transport_typestate_with_cfg,
-    audit_ttl_store_hygiene_with_cfg, audit_typestate_builder_option_with_cfg,
-    audit_typestate_with_context_and_cfg,
+    AuditContext, AuditRule, FnAuditRule, ParsedSource, SecurityAuditFinding, VerifierAuditKind,
+    audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by,
+    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
+    audit_constant_time_helpers, audit_contains_key_before_insert, audit_discarded_audit_log,
+    audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind, audit_filtered_verifiers,
+    audit_foreign_mod_ffi, audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard,
+    audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
+    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
+    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
+    audit_safety_rule, audit_session_auth_drift, audit_stack_buf_zeroize,
+    audit_token_issuer_secret, audit_transport_typestate, audit_ttl_store_hygiene,
+    audit_typestate_builder_option, audit_typestate_rule,
 };
 
-use super::{CrateAuditContexts, JsonFinding, PreparedRequest, push_security_findings};
+use super::{CrateAuditContexts, JsonFinding, PreparedRequest};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CrateContextKind {
@@ -37,9 +33,11 @@ pub(super) enum CrateContextKind {
 
 pub(super) struct AuditRunContext<'req, 'a> {
     pub(super) item: &'req PreparedRequest<'a>,
+    #[allow(dead_code)]
     pub(super) effective_src: &'req str,
     pub(super) line_offset: usize,
     pub(super) parsed: &'req ParsedSource,
+    #[allow(dead_code)]
     pub(super) crate_contexts: &'req CrateAuditContexts<'a>,
 }
 
@@ -50,12 +48,11 @@ impl<'req> AuditRunContext<'req, '_> {
     }
 }
 
-type SecurityAuditFn = fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>;
 type CustomFindingsFn = for<'a> fn(&AuditRunContext<'_, 'a>, &mut Vec<JsonFinding<'a>>);
 
 #[derive(Clone, Copy)]
 pub(super) enum AuditKind {
-    Security(SecurityAuditFn),
+    Rule(&'static dyn AuditRule),
     CustomFindings(CustomFindingsFn),
     ExerciseInspect,
     SymbolIndex,
@@ -74,30 +71,59 @@ pub(super) struct AuditDescriptor {
     pub(super) kind: AuditKind,
 }
 
-const fn security_audit(name: &'static str, func: SecurityAuditFn) -> AuditDescriptor {
-    AuditDescriptor {
-        name,
-        crate_context: CrateContextKind::None,
-        emits_parse_error: true,
-        skip_cfg_test_sensitive: true,
-        default_skip_cfg_test: false,
-        require_inline_mod_sensitive: false,
-        check_sealed_unit_markers_sensitive: false,
-        kind: AuditKind::Security(func),
-    }
+macro_rules! rule_audit {
+    ($name:expr, $func:path) => {{
+        static RULE: FnAuditRule = FnAuditRule($func);
+        AuditDescriptor {
+            name: $name,
+            crate_context: CrateContextKind::None,
+            emits_parse_error: true,
+            skip_cfg_test_sensitive: true,
+            default_skip_cfg_test: false,
+            require_inline_mod_sensitive: false,
+            check_sealed_unit_markers_sensitive: false,
+            kind: AuditKind::Rule(&RULE),
+        }
+    }};
 }
 
-const fn security_audit_prod_default(name: &'static str, func: SecurityAuditFn) -> AuditDescriptor {
-    AuditDescriptor {
-        name,
-        crate_context: CrateContextKind::None,
-        emits_parse_error: true,
-        skip_cfg_test_sensitive: true,
-        default_skip_cfg_test: true,
-        require_inline_mod_sensitive: false,
-        check_sealed_unit_markers_sensitive: false,
-        kind: AuditKind::Security(func),
-    }
+macro_rules! rule_audit_prod_default {
+    ($name:expr, $func:path) => {{
+        static RULE: FnAuditRule = FnAuditRule($func);
+        AuditDescriptor {
+            name: $name,
+            crate_context: CrateContextKind::None,
+            emits_parse_error: true,
+            skip_cfg_test_sensitive: true,
+            default_skip_cfg_test: true,
+            require_inline_mod_sensitive: false,
+            check_sealed_unit_markers_sensitive: false,
+            kind: AuditKind::Rule(&RULE),
+        }
+    }};
+}
+
+macro_rules! rule_audit_with_options {
+    (
+        $name:expr,
+        $crate_context:expr,
+        $skip_cfg_test_sensitive:expr,
+        $require_inline_mod_sensitive:expr,
+        $check_sealed_unit_markers_sensitive:expr,
+        $func:path
+    ) => {{
+        static RULE: FnAuditRule = FnAuditRule($func);
+        AuditDescriptor {
+            name: $name,
+            crate_context: $crate_context,
+            emits_parse_error: true,
+            skip_cfg_test_sensitive: $skip_cfg_test_sensitive,
+            default_skip_cfg_test: false,
+            require_inline_mod_sensitive: $require_inline_mod_sensitive,
+            check_sealed_unit_markers_sensitive: $check_sealed_unit_markers_sensitive,
+            kind: AuditKind::Rule(&RULE),
+        }
+    }};
 }
 
 const fn custom_audit(
@@ -117,20 +143,6 @@ const fn custom_audit(
         require_inline_mod_sensitive,
         check_sealed_unit_markers_sensitive,
         kind: AuditKind::CustomFindings(func),
-    }
-}
-
-fn run_safety<'a>(ctx: &AuditRunContext<'_, 'a>, findings: &mut Vec<JsonFinding<'a>>) {
-    for f in audit_safety_comments_for_parsed(ctx.effective_src, ctx.parsed) {
-        findings.push(JsonFinding {
-            file: ctx.item.id,
-            line: f.line.saturating_sub(ctx.line_offset).max(1),
-            kind: "missing_safety_comment",
-            item_name: Cow::Borrowed(""),
-            forbidden_derives: Vec::new(),
-            detail: f.detail.into(),
-            audit: "safety",
-        });
     }
 }
 
@@ -169,90 +181,24 @@ fn run_verifier<'a>(ctx: &AuditRunContext<'_, 'a>, findings: &mut Vec<JsonFindin
     }
 }
 
-fn run_typestate<'a>(ctx: &AuditRunContext<'_, 'a>, findings: &mut Vec<JsonFinding<'a>>) {
-    let crate_ctx = ctx
-        .item
-        .crate_id
-        .and_then(|cid| ctx.crate_contexts.typestate.get(cid));
-    for f in audit_typestate_with_context_and_cfg(
-        ctx.parsed,
-        ctx.item.require_inline_mod,
-        ctx.item.check_sealed_unit_markers,
-        crate_ctx,
-        ctx.item.skip_cfg_test,
-    ) {
-        findings.push(JsonFinding {
-            file: ctx.item.id,
-            line: f.line.saturating_sub(ctx.line_offset).max(1),
-            kind: f.kind.as_str(),
-            item_name: Cow::Owned(f.item_name),
-            forbidden_derives: Vec::new(),
-            detail: f.detail.into(),
-            audit: "typestate",
-        });
-    }
-}
-
-fn run_token_issuer_secret<'a>(ctx: &AuditRunContext<'_, 'a>, findings: &mut Vec<JsonFinding<'a>>) {
-    let alias_ctx = ctx
-        .item
-        .crate_id
-        .and_then(|cid| ctx.crate_contexts.string_aliases.get(cid));
-    push_security_findings(
-        findings,
-        ctx.item.id,
-        ctx.line_offset,
-        audit_token_issuer_secret_with_context_and_cfg(
-            ctx.parsed,
-            alias_ctx,
-            ctx.item.skip_cfg_test,
-        ),
-    );
-}
-
-fn run_invariant_zeroize_guard<'a>(
-    ctx: &AuditRunContext<'_, 'a>,
-    findings: &mut Vec<JsonFinding<'a>>,
-) {
-    let alias_ctx = ctx
-        .item
-        .crate_id
-        .and_then(|cid| ctx.crate_contexts.string_aliases.get(cid));
-    push_security_findings(
-        findings,
-        ctx.item.id,
-        ctx.line_offset,
-        audit_invariant_zeroize_guard_with_context(ctx.parsed, ctx.item.skip_cfg_test, alias_ctx),
-    );
-}
+// Keep unused imports check clean if needed in tests
+const _: fn(&AuditContext<'_>) -> Vec<SecurityAuditFinding> = audit_jwt_claims;
 
 /// مسجَّل ومرتَّب أبجديًا حسب `name` لتمكين البحث الثنائي `O(log n)` في [`find_audit`].
 pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
-    security_audit("anti_golfing", audit_anti_golfing_with_cfg),
-    security_audit("api_guard_calls", audit_api_guard_calls_with_cfg),
-    security_audit(
-        "app_state_and_order_by",
-        audit_app_state_and_order_by_with_cfg,
-    ),
-    security_audit(
-        "auth_extractor",
-        audit_auth_extractor_encapsulation_with_cfg,
-    ),
-    security_audit("blocking_in_async", audit_blocking_in_async),
-    security_audit(
-        "canonical_ed25519_key",
-        audit_canonical_ed25519_key_with_cfg,
-    ),
-    security_audit_prod_default(
+    rule_audit!("anti_golfing", audit_anti_golfing),
+    rule_audit!("api_guard_calls", audit_api_guard_calls),
+    rule_audit!("app_state_and_order_by", audit_app_state_and_order_by),
+    rule_audit!("auth_extractor", audit_auth_extractor_encapsulation),
+    rule_audit!("blocking_in_async", audit_blocking_in_async),
+    rule_audit!("canonical_ed25519_key", audit_canonical_ed25519_key),
+    rule_audit_prod_default!(
         "contains_key_before_insert",
-        audit_contains_key_before_insert_with_cfg,
+        audit_contains_key_before_insert
     ),
-    security_audit("ct_helpers", audit_constant_time_helpers_with_cfg),
-    security_audit("discarded_audit_log", audit_discarded_audit_log),
-    security_audit(
-        "ebpf_unchecked_data_add",
-        audit_ebpf_unchecked_data_add_with_cfg,
-    ),
+    rule_audit!("ct_helpers", audit_constant_time_helpers),
+    rule_audit!("discarded_audit_log", audit_discarded_audit_log),
+    rule_audit!("ebpf_unchecked_data_add", audit_ebpf_unchecked_data_add),
     AuditDescriptor {
         name: "exercise_inspect",
         crate_context: CrateContextKind::None,
@@ -263,51 +209,42 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         check_sealed_unit_markers_sensitive: false,
         kind: AuditKind::ExerciseInspect,
     },
-    security_audit(
+    rule_audit!(
         "extern_c_catch_unwind",
-        audit_extern_c_requires_catch_unwind_with_cfg,
+        audit_extern_c_requires_catch_unwind
     ),
-    security_audit("ffi_audit", audit_foreign_mod_ffi_with_cfg),
-    security_audit(
-        "from_request_parts",
-        audit_from_request_parts_raw_headers_with_cfg,
-    ),
-    custom_audit(
+    rule_audit!("ffi_audit", audit_foreign_mod_ffi),
+    rule_audit!("from_request_parts", audit_from_request_parts_raw_headers),
+    rule_audit_with_options!(
         "invariant_zeroize_guard",
         CrateContextKind::StringAliases,
         true,
         false,
         false,
-        run_invariant_zeroize_guard,
+        audit_invariant_zeroize_guard
     ),
-    security_audit("jwt", audit_jwt_claims_with_cfg),
-    security_audit("level11_empty_signer", audit_level11_empty_signer),
-    security_audit("level11_slsa_gate", audit_level11_slsa_gate),
-    security_audit("level11_traceparent", audit_level11_traceparent),
-    security_audit("level11_vault_xor", audit_level11_vault_xor),
-    security_audit("mac_verifier_ct", audit_mac_verifier_ct_with_cfg),
-    security_audit("newtype_privacy", audit_newtype_privacy_with_cfg),
-    security_audit(
-        "primitive_policy_enums",
-        audit_primitive_policy_enums_with_cfg,
-    ),
-    security_audit_prod_default("prod_panics", audit_prod_panics_with_cfg),
-    security_audit("provenance", audit_provenance_structs_with_cfg),
-    security_audit("safe_raw_ptr_write", audit_safe_raw_ptr_write),
-    security_audit(
-        "safe_unsafe_fn_trampoline",
-        audit_safe_unsafe_fn_trampoline_with_cfg,
-    ),
-    custom_audit(
+    rule_audit!("jwt", audit_jwt_claims),
+    rule_audit!("level11_empty_signer", audit_level11_empty_signer),
+    rule_audit!("level11_slsa_gate", audit_level11_slsa_gate),
+    rule_audit!("level11_traceparent", audit_level11_traceparent),
+    rule_audit!("level11_vault_xor", audit_level11_vault_xor),
+    rule_audit!("mac_verifier_ct", audit_mac_verifier_ct),
+    rule_audit!("newtype_privacy", audit_newtype_privacy),
+    rule_audit!("primitive_policy_enums", audit_primitive_policy_enums),
+    rule_audit_prod_default!("prod_panics", audit_prod_panics),
+    rule_audit!("provenance", audit_provenance_structs),
+    rule_audit!("safe_raw_ptr_write", audit_safe_raw_ptr_write),
+    rule_audit!("safe_unsafe_fn_trampoline", audit_safe_unsafe_fn_trampoline),
+    rule_audit_with_options!(
         "safety",
         CrateContextKind::None,
         false,
         false,
         false,
-        run_safety,
+        audit_safety_rule
     ),
-    security_audit("session_auth", audit_session_auth_drift_with_cfg),
-    security_audit("stack_buf_zeroize", audit_stack_buf_zeroize_with_cfg),
+    rule_audit!("session_auth", audit_session_auth_drift),
+    rule_audit!("stack_buf_zeroize", audit_stack_buf_zeroize),
     AuditDescriptor {
         name: "symbol_index",
         crate_context: CrateContextKind::None,
@@ -318,28 +255,25 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         check_sealed_unit_markers_sensitive: false,
         kind: AuditKind::SymbolIndex,
     },
-    custom_audit(
+    rule_audit_with_options!(
         "token_issuer_secret",
         CrateContextKind::StringAliases,
         true,
         false,
         false,
-        run_token_issuer_secret,
+        audit_token_issuer_secret
     ),
-    security_audit("transport_typestate", audit_transport_typestate_with_cfg),
-    security_audit_prod_default("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
-    custom_audit(
+    rule_audit!("transport_typestate", audit_transport_typestate),
+    rule_audit_prod_default!("ttl_store_hygiene", audit_ttl_store_hygiene),
+    rule_audit_with_options!(
         "typestate",
         CrateContextKind::Typestate,
         true,
         true,
         true,
-        run_typestate,
+        audit_typestate_rule
     ),
-    security_audit(
-        "typestate_builder_option",
-        audit_typestate_builder_option_with_cfg,
-    ),
+    rule_audit!("typestate_builder_option", audit_typestate_builder_option),
     AuditDescriptor {
         name: "typestate_context",
         crate_context: CrateContextKind::None,
@@ -369,7 +303,7 @@ pub(super) fn render_registry_json() -> String {
             out.push(',');
         }
         let kind_str = match desc.kind {
-            AuditKind::Security(_) => "security",
+            AuditKind::Rule(_) => "security",
             AuditKind::CustomFindings(_) => "custom_findings",
             AuditKind::ExerciseInspect => "exercise_inspect",
             AuditKind::SymbolIndex => "symbol_index",

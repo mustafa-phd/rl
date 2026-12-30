@@ -11,7 +11,7 @@ use syn::{
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+    ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::{ident_to_owned, last_type_ident};
 
@@ -38,16 +38,8 @@ struct QuicMethodInfo {
 
 /// يدقّق حواجز حالات أنواع النقل (`TcpState`/`TcpHandshake`/`QuicConnection`) في شجرة [`ParsedSource`].
 #[must_use]
-pub fn audit_transport_typestate(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    audit_transport_typestate_with_cfg(parsed, true)
-}
-
-/// نسخة متوافقة مع `skip_cfg_test` من [`audit_transport_typestate`] تتخطى عناصر `#[cfg(test)]` دائمًا.
-#[must_use]
-pub fn audit_transport_typestate_with_cfg(
-    parsed: &ParsedSource,
-    _skip_cfg_test: bool,
-) -> Vec<SecurityAuditFinding> {
+pub fn audit_transport_typestate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let parsed = ctx.parsed;
     let mut findings = Vec::new();
     let mut quic_methods_by_scope: HashMap<usize, Vec<QuicMethodInfo>> = HashMap::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
