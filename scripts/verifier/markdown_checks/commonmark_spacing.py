@@ -35,7 +35,6 @@ _HTML_COMMENT_RE = re.compile(r"^\s*<!--.*-->\s*$")
 # and `</summary>` violations have zero budget everywhere.
 _LEGACY_MD022_MD031_BUDGET: Dict[str, int] = {
     "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
-    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 1,
     "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 2,
 }
 

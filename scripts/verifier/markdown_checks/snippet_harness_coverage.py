@@ -46,7 +46,7 @@ MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
     "level-06": 0.46,
     "level-07": 0.18,
     "level-08": 0.40,
-    "level-09": 0.40,
+    "level-09": 0.70,
     "level-10": 0.18,
     "level-11": 0.45,
     "level-12": 0.33,
@@ -57,7 +57,7 @@ MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
 # Opt-in minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
 # lesson file within a track (prevents single-lesson drift masked by high track averages).
 MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-09": 0.25,
+    "level-09": 0.40,
 }
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(

@@ -297,7 +297,7 @@ pub fn derive_c2s_key(
 }
 ```
 
-**لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`. ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519` ودوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
+**لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`. ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519`، ومع **`AES-GCM`** دوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) فوق بروتوكول حزم البيانات الخفيف (`UDP`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
 
 راجع التنفيذ المرجعي لاشتقاق المفاتيح في [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 
@@ -420,7 +420,7 @@ let formatted = format!("{:?}", SecretKeyWords(vec![1, 2]));
 assert_eq!(formatted, "SecretKeyWords { word_count: 2, .. }");
 ```
 
-**كيف يجمع الغلاف بين المسح الحتمي وإخفاء السجلات؟** يمسح `Drop` كلمات المفتاح عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` لمنع `DSE`، بينما يعرض `fmt::Debug` الحقل `word_count` فقط عبر `finish_non_exhaustive()`.
+**كيف يجمع الغلاف بين المسح الحتمي وإخفاء السجلات؟** يمسح `Drop` عناصر `0..len` عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` لمنع `DSE`، بينما يعرض `fmt::Debug` الحقل `word_count` فقط؛ ولأن `iter_mut()` لا يطال السعة الاحتياطية (`len..capacity`) التي قد تحتفظ ببقايا كلمات بعد تقليص أو نمو `Vec<u64>`، اعتمد في الإنتاج على `Zeroizing<Vec<u64>>` (الذي يصفّر السعة الاحتياطية أيضًا).
 
 </details>
 
@@ -567,7 +567,9 @@ pub fn open_in_place(
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
-خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*)؛ ووفق **Bellare & Hoang (EUROCRYPT 2022)**، نحقّق الالتزام الرباعي **`CMT-4`** باشتقاق `enc_key` ووسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)`.
+خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*).
+
+وفق **Bellare & Hoang (EUROCRYPT 2022)**، يمنح اشتقاق `HKDF-SHA256` فوق `(dek, nonce)` وحده التزامًا أحاديًا بالمفتاح والـ `Nonce` فقط (**`CMT-1`**)؛ أما الالتزام الرباعي الحقيقي (**`CMT-4`**) فيربط وسم `key_commitment` (`32` بايتًا) في `HKDF-Expand` بالبيانات الوصفية الكاملة (`slot_id`، `key_version`، `record_id`، `wrapped_dek`) كما في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
@@ -597,9 +599,7 @@ pub trait KekProvider: Send + Sync {
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان مسبوقان بالطول (**`Length-Prefixed`**): طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
-قبل أي نداء `KMS`، تتحقّق `open_record` من جميع السقوف المحلية (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext` نسبةً إلى `max_plaintext`، وفيضان طول `AAD`).
-
-بعد اجتياز البوابات المحلية وفك تغليف `dek`، تشتق الدالة مفتاح التشفير ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt` (التنفيذ الكامل في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`):
+قبل أي نداء `KMS`، تتحقّق بوابة الفحص المحلي في `open_record` من جميع السقوف (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext`، وفيضان `AAD`)، ثم تُتبع في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) بفك تغليف `dek` والتحقّق من التزام `CMT-4` بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt`:
 
 ```rust
 // [خارجي: يتطلب level-09-crypto-pqc]
@@ -607,14 +607,9 @@ use level_09_crypto_pqc::aead::{
     AES_GCM_TAG_LEN, DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError,
     KekHandle, SealedEnvelope,
 };
-
 const ENVELOPE_AAD_FIXED_OVERHEAD: usize = 75;
-
 pub fn open_record(
-    kek: &KekHandle,
-    record_id: &[u8],
-    envelope: &SealedEnvelope,
-    max_plaintext: usize,
+    kek: &KekHandle, record_id: &[u8], envelope: &SealedEnvelope, max_plaintext: usize,
 ) -> Result<(), EnvelopeError> {
     if record_id.len() > DEFAULT_MAX_RECORD_ID_LEN {
         return Err(EnvelopeError::RecordIdTooLarge {
@@ -666,6 +661,7 @@ pub fn open_record(
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 
 ### 4. ضوابط المعاملات الحرجة لـ `Argon2id` و `Ed25519` و `X25519`
+
 في توقيعات `Ed25519` يتكوّن التوقيع من زوج $(R, S)$ حيث $R$ نقطة الالتزام العشوائية و $S$ العدد القياسي مقابل رتبة المجموعة الفرعية الأولية $L$، وتمثّل $A$ نقطة المفتاح العام:
 | الخوارزمية | الخطر العملي الصامت عند الاستدعاء الافتراضي | الضابط الهندسي الإلزامي |
 | --- | --- | --- |
