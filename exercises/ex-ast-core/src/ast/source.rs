@@ -210,6 +210,7 @@ impl ParsedSource {
             file: &self.ast.file,
             use_aliases: Cow::Owned(use_aliases),
             cached_resolver: Some(self.local_type_resolver()),
+            parsed: Some(self),
         })
     }
 

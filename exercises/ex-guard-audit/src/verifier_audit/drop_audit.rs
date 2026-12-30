@@ -24,7 +24,7 @@ use super::{
     debug_impl_reads_secret_field, expr_root_ident, partial_eq_impl_has_short_circuit_secret_cmp,
     unwrap_expr,
 };
-use ex_ast_core::ast::{ident_matches_with_aliases, visit_prod_items};
+use ex_ast_core::ast::ident_matches_with_aliases;
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
 
 #[rustfmt::skip]
@@ -86,14 +86,14 @@ pub(super) struct DropScrubAudit {
 }
 
 pub(super) fn audit_drop_scrubbing(
-    file: &syn::File,
+    view: &ex_ast_core::ast::FilteredAstView<'_>,
     guarded: &HashMap<String, GuardedStructInfo>,
-    aliases: &HashMap<String, Vec<String>>,
 ) -> DropScrubAudit {
     let mut result = DropScrubAudit::default();
-    let helpers = collect_drop_helpers(file, aliases);
+    let file = view.file();
+    let helpers = collect_drop_helpers(file, view.use_aliases());
 
-    visit_prod_items(&file.items, &mut |item| {
+    super::visit_view_prod_items(view, &mut |item, aliases| {
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()

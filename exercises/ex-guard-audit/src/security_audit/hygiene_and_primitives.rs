@@ -1,5 +1,9 @@
 //! AST-level guards for generic `ZeroizeOnDrop` impl bounds and primitive boilerplate hygiene.
 
+use std::collections::HashMap;
+
+use ex_ast_core::UseAliasTable;
+use ex_ast_core::ast::alias_resolves_to;
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
 use syn::visit::{self, Visit};
 use syn::{
@@ -19,17 +23,42 @@ const MARKER_TRAIT_NAMES: &[&str] = &[
     "SessionAdapter",
 ];
 
-fn trait_bound_is_marker(bound: &TypeParamBound) -> bool {
+fn path_matches_trait(
+    path: &syn::Path,
+    target: &str,
+    root_aliases: &UseAliasTable,
+    scope_aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let Some(seg) = path.segments.last() else {
+        return false;
+    };
+    if path.segments.len() == 1 {
+        root_aliases.ident_matches(&seg.ident, target)
+            || alias_resolves_to(&strip_raw_ident(&seg.ident), target, scope_aliases)
+    } else {
+        strip_raw_ident(&seg.ident) == target
+    }
+}
+
+fn trait_bound_is_marker(
+    bound: &TypeParamBound,
+    root_aliases: &UseAliasTable,
+    scope_aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     let TypeParamBound::Trait(tb) = bound else {
         return false;
     };
-    tb.path
-        .segments
-        .last()
-        .is_some_and(|seg| MARKER_TRAIT_NAMES.contains(&strip_raw_ident(&seg.ident).as_str()))
+    MARKER_TRAIT_NAMES
+        .iter()
+        .any(|&target| path_matches_trait(&tb.path, target, root_aliases, scope_aliases))
 }
 
-fn where_clause_bounds_param(where_clause: &syn::WhereClause, pname: &str) -> bool {
+fn where_clause_bounds_param(
+    where_clause: &syn::WhereClause,
+    pname: &str,
+    root_aliases: &UseAliasTable,
+    scope_aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     for pred in &where_clause.predicates {
         let WherePredicate::Type(pt) = pred else {
             continue;
@@ -43,7 +72,12 @@ fn where_clause_bounds_param(where_clause: &syn::WhereClause, pname: &str) -> bo
         let Some(seg) = tp.path.segments.first() else {
             continue;
         };
-        if strip_raw_ident(&seg.ident) == pname && pt.bounds.iter().any(trait_bound_is_marker) {
+        if strip_raw_ident(&seg.ident) == pname
+            && pt
+                .bounds
+                .iter()
+                .any(|b| trait_bound_is_marker(b, root_aliases, scope_aliases))
+        {
             return true;
         }
     }
@@ -55,14 +89,15 @@ fn where_clause_bounds_param(where_clause: &syn::WhereClause, pname: &str) -> bo
 #[must_use]
 pub fn audit_generic_zeroize_on_drop(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    visit_impls(ctx.parsed, ctx.skip_cfg_test(), &mut |imp, _vctx| {
+    let root_aliases = ctx
+        .parsed
+        .expanded_index(ctx.skip_cfg_test())
+        .root_aliases();
+    visit_impls(ctx.parsed, ctx.skip_cfg_test(), &mut |imp, vctx| {
         let Some((_, trait_path, _)) = &imp.trait_ else {
             return;
         };
-        let is_zod = trait_path
-            .segments
-            .last()
-            .is_some_and(|seg| strip_raw_ident(&seg.ident) == "ZeroizeOnDrop");
+        let is_zod = path_matches_trait(trait_path, "ZeroizeOnDrop", root_aliases, vctx.aliases);
         if !is_zod || !imp.items.is_empty() {
             return;
         }
@@ -76,11 +111,15 @@ pub fn audit_generic_zeroize_on_drop(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                 continue;
             };
             let pname = strip_raw_ident(&tp.ident);
-            if tp.bounds.iter().any(trait_bound_is_marker) {
+            if tp
+                .bounds
+                .iter()
+                .any(|b| trait_bound_is_marker(b, root_aliases, vctx.aliases))
+            {
                 continue;
             }
             if let Some(wc) = &imp.generics.where_clause
-                && where_clause_bounds_param(wc, &pname)
+                && where_clause_bounds_param(wc, &pname, root_aliases, vctx.aliases)
             {
                 continue;
             }

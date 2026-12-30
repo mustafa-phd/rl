@@ -373,6 +373,17 @@ pub fn attrs_any_effective_meta(
         .any(|attr| any_effective_meta_with_polarity(&attr.meta, polarity, predicate))
 }
 
+/// يتحقق مما إذا كانت السمات تفعّل سمة مسارية بسيطة بالمعرّف `ident` حتمًا في بيئة الإنتاج
+/// (بما في ذلك عبر `#[cfg_attr(...)]` المتداخلة، مع تجاهل الشروط غير الحتمية مثل `doc` و`miri` و`windows`).
+#[must_use]
+pub fn attrs_has_effective_ident_in_prod(attrs: &[Attribute], ident: &str) -> bool {
+    attrs_any_effective_meta(
+        attrs,
+        CfgPolarity::MustHoldInProd,
+        &mut |meta| matches!(meta, Meta::Path(path) if path.is_ident(ident)),
+    )
+}
+
 fn any_effective_meta_polarity_bounded(
     meta: &Meta,
     accumulated: CfgOutcome,

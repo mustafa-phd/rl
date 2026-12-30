@@ -86,52 +86,85 @@ fn walk_items_with_cfg(items: &[Item], skip_cfg_test: bool, f: &mut impl FnMut(&
     }
 }
 
-fn walk_macro_node(mac: &syn::Macro, skip_cfg_test: bool, f: &mut impl FnMut(WalkNode<'_>)) {
+fn walk_macro_node_with_index(
+    mac: &syn::Macro,
+    skip_cfg_test: bool,
+    macro_index: Option<&ex_ast_core::ast::MacroIndex>,
+    f: &mut impl FnMut(WalkNode<'_>),
+) {
+    if mac.path.is_ident("macro_rules") {
+        return;
+    }
     f(WalkNode::Macro(mac));
-    let _ = walk_macro_tokens(mac, MacroWalkOptions::FULL, &mut |item| {
+    let nested_index = None;
+    let mut handle_token = |item: MacroTokenItem<'_>| {
         match item {
-            MacroTokenItem::Expr(expr) => walk_expr_nodes(expr, skip_cfg_test, f),
-            MacroTokenItem::Block(block) => walk_block_nodes(&block, skip_cfg_test, f),
+            MacroTokenItem::Expr(expr) => {
+                walk_expr_nodes_with_index(expr, skip_cfg_test, nested_index, f)
+            }
+            MacroTokenItem::Block(block) => {
+                walk_block_nodes_with_index(&block, skip_cfg_test, nested_index, f);
+            }
             MacroTokenItem::Stmt(stmt) => match *stmt {
                 Stmt::Local(loc) => {
                     if !is_skipped_attrs_cfg(&loc.attrs, skip_cfg_test)
                         && let Some(init) = loc.init
                     {
-                        walk_expr_nodes(&init.expr, skip_cfg_test, f);
+                        walk_expr_nodes_with_index(&init.expr, skip_cfg_test, nested_index, f);
                         if let Some((_, diverge)) = init.diverge {
-                            walk_expr_nodes(&diverge, skip_cfg_test, f);
+                            walk_expr_nodes_with_index(&diverge, skip_cfg_test, nested_index, f);
                         }
                     }
                 }
-                Stmt::Item(it) => walk_nodes_with_cfg(std::slice::from_ref(&it), skip_cfg_test, f),
-                Stmt::Expr(expr, _) => walk_expr_nodes(&expr, skip_cfg_test, f),
+                Stmt::Item(it) => walk_item_nodes_with_index(&it, skip_cfg_test, nested_index, f),
+                Stmt::Expr(expr, _) => {
+                    walk_expr_nodes_with_index(&expr, skip_cfg_test, nested_index, f);
+                }
                 Stmt::Macro(sm) => {
                     if !is_skipped_attrs_cfg(&sm.attrs, skip_cfg_test) {
-                        walk_macro_node(&sm.mac, skip_cfg_test, f);
+                        walk_macro_node_with_index(&sm.mac, skip_cfg_test, nested_index, f);
                     }
                 }
             },
-            MacroTokenItem::File(file) => walk_nodes_with_cfg(&file.items, skip_cfg_test, f),
+            MacroTokenItem::File(file) => {
+                walk_items_with_cfg(&file.items, skip_cfg_test, &mut |it| {
+                    walk_item_nodes_with_index(it, skip_cfg_test, nested_index, f);
+                });
+            }
             MacroTokenItem::TokenTrees(_) => {}
         }
         ControlFlow::Continue(())
-    });
+    };
+    if let Some(idx) = macro_index {
+        let _ = idx.walk_expanded_expr_or_stmt_macro(mac, &mut handle_token);
+    } else {
+        let _ = walk_macro_tokens(mac, MacroWalkOptions::FULL, &mut handle_token);
+    }
 }
 
 fn handle_walk_event(
     ev: AstEvent<'_>,
     skip_cfg_test: bool,
+    macro_index: Option<&ex_ast_core::ast::MacroIndex>,
     f: &mut impl FnMut(WalkNode<'_>),
 ) -> WalkAction {
     match ev {
         AstEvent::Item(it) => {
             if !is_skipped_attrs_cfg(item_attrs(it), skip_cfg_test) {
-                walk_nodes_with_cfg(std::slice::from_ref(it), skip_cfg_test, f);
+                if let Item::Mod(m) = it {
+                    if let Some((_, inner)) = &m.content {
+                        walk_items_with_cfg(inner, skip_cfg_test, &mut |nested| {
+                            walk_item_nodes_with_index(nested, skip_cfg_test, macro_index, f);
+                        });
+                    }
+                } else {
+                    walk_item_nodes_with_index(it, skip_cfg_test, macro_index, f);
+                }
             }
             WalkAction::SkipChildren
         }
         AstEvent::Macro(mac) => {
-            walk_macro_node(mac, skip_cfg_test, f);
+            walk_macro_node_with_index(mac, skip_cfg_test, macro_index, f);
             WalkAction::SkipChildren
         }
         AstEvent::Expr(expr) => {
@@ -144,36 +177,51 @@ fn handle_walk_event(
     }
 }
 
-fn walk_expr_nodes(expr: &Expr, skip_cfg_test: bool, f: &mut impl FnMut(WalkNode<'_>)) {
+fn walk_expr_nodes_with_index(
+    expr: &Expr,
+    skip_cfg_test: bool,
+    macro_index: Option<&ex_ast_core::ast::MacroIndex>,
+    f: &mut impl FnMut(WalkNode<'_>),
+) {
     let _ = walk_expr_prod_prunable(expr, skip_cfg_test, |ev, _| {
-        handle_walk_event(ev, skip_cfg_test, f)
+        handle_walk_event(ev, skip_cfg_test, macro_index, f)
     });
 }
 
 fn walk_block_nodes(block: &Block, skip_cfg_test: bool, f: &mut impl FnMut(WalkNode<'_>)) {
+    walk_block_nodes_with_index(block, skip_cfg_test, None, f);
+}
+
+fn walk_block_nodes_with_index(
+    block: &Block,
+    skip_cfg_test: bool,
+    macro_index: Option<&ex_ast_core::ast::MacroIndex>,
+    f: &mut impl FnMut(WalkNode<'_>),
+) {
     let _ = walk_block_prod_prunable(block, skip_cfg_test, |ev, _| {
-        handle_walk_event(ev, skip_cfg_test, f)
+        handle_walk_event(ev, skip_cfg_test, macro_index, f)
     });
 }
 
-fn walk_prod_nodes(items: &[Item], f: &mut impl FnMut(WalkNode<'_>)) {
-    walk_nodes_with_cfg(items, true, f);
-}
-
-fn walk_nodes_with_cfg(items: &[Item], skip_cfg_test: bool, f: &mut impl FnMut(WalkNode<'_>)) {
-    walk_items_with_cfg(items, skip_cfg_test, &mut |item| match item {
-        Item::Fn(func) => walk_block_nodes(&func.block, skip_cfg_test, f),
+fn walk_item_nodes_with_index(
+    item: &Item,
+    skip_cfg_test: bool,
+    macro_index: Option<&ex_ast_core::ast::MacroIndex>,
+    f: &mut impl FnMut(WalkNode<'_>),
+) {
+    match item {
+        Item::Fn(func) => walk_block_nodes_with_index(&func.block, skip_cfg_test, macro_index, f),
         Item::Impl(imp) => {
             for ii in &imp.items {
                 match ii {
                     ImplItem::Fn(m) if !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) => {
-                        walk_block_nodes(&m.block, skip_cfg_test, f);
+                        walk_block_nodes_with_index(&m.block, skip_cfg_test, macro_index, f);
                     }
                     ImplItem::Const(c) if !is_skipped_attrs_cfg(&c.attrs, skip_cfg_test) => {
-                        walk_expr_nodes(&c.expr, skip_cfg_test, f);
+                        walk_expr_nodes_with_index(&c.expr, skip_cfg_test, macro_index, f);
                     }
                     ImplItem::Macro(m) if !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) => {
-                        walk_macro_node(&m.mac, skip_cfg_test, f);
+                        walk_macro_node_with_index(&m.mac, skip_cfg_test, macro_index, f);
                     }
                     _ => {}
                 }
@@ -184,24 +232,46 @@ fn walk_nodes_with_cfg(items: &[Item], skip_cfg_test: bool, f: &mut impl FnMut(W
                 match ti {
                     TraitItem::Fn(m) if !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) => {
                         if let Some(b) = &m.default {
-                            walk_block_nodes(b, skip_cfg_test, f);
+                            walk_block_nodes_with_index(b, skip_cfg_test, macro_index, f);
                         }
                     }
                     TraitItem::Const(c) if !is_skipped_attrs_cfg(&c.attrs, skip_cfg_test) => {
                         if let Some((_, expr)) = &c.default {
-                            walk_expr_nodes(expr, skip_cfg_test, f);
+                            walk_expr_nodes_with_index(expr, skip_cfg_test, macro_index, f);
                         }
                     }
                     TraitItem::Macro(m) if !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) => {
-                        walk_macro_node(&m.mac, skip_cfg_test, f);
+                        walk_macro_node_with_index(&m.mac, skip_cfg_test, macro_index, f);
                     }
                     _ => {}
                 }
             }
         }
-        Item::Const(c) => walk_expr_nodes(&c.expr, skip_cfg_test, f),
-        Item::Static(s) => walk_expr_nodes(&s.expr, skip_cfg_test, f),
-        Item::Macro(m) => walk_macro_node(&m.mac, skip_cfg_test, f),
+        Item::Const(c) => walk_expr_nodes_with_index(&c.expr, skip_cfg_test, macro_index, f),
+        Item::Static(s) => walk_expr_nodes_with_index(&s.expr, skip_cfg_test, macro_index, f),
+        Item::Macro(m) => walk_macro_node_with_index(&m.mac, skip_cfg_test, macro_index, f),
         _ => {}
+    }
+}
+
+fn walk_prod_nodes(items: &[Item], f: &mut impl FnMut(WalkNode<'_>)) {
+    walk_items_with_cfg(items, true, &mut |item| {
+        walk_item_nodes_with_index(item, true, None, f);
+    });
+}
+
+fn walk_expanded_nodes_with_cfg(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+    f: &mut impl FnMut(WalkNode<'_>),
+) {
+    let macro_index = parsed.macro_index();
+    let opts = ex_ast_core::ast::ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _| {
+        if !is_skipped_attrs_cfg(item_attrs(item), skip_cfg_test) {
+            walk_item_nodes_with_index(item, skip_cfg_test, Some(macro_index), f);
+        }
     });
 }

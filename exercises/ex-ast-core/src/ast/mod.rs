@@ -27,7 +27,10 @@ pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 #[rustfmt::skip]
 pub use aliases::{alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name};
 pub use attrs::attrs_may_have_derive_with_aliases;
-pub use cfg::{attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
+pub use cfg::{
+    attrs_has_cfg_ident, attrs_has_effective_ident_in_prod, attrs_is_false_in_prod,
+    attrs_is_test_only, visit_prod_items,
+};
 #[rustfmt::skip]
 pub use expr_helpers::{any_expr_child, any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children, walk_expr_children};
 pub use fn_body::FnBody;

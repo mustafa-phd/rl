@@ -274,7 +274,7 @@ fn test_newtype_privacy_audit() {
         pub struct PrivateNewtype(String);
         struct InternalTuple(pub String);
         pub struct PublicPair(pub u8, pub u8);
-        pub struct NamedStruct { pub x: u8 }
+        pub struct NamedStruct { pub x: u8, pub y: u8 }
         #[cfg(test)]
         pub struct TestOnlyNewtype(pub String);
         "#,
@@ -285,6 +285,6 @@ fn test_newtype_privacy_audit() {
     );
     assert!(
         good_findings.is_empty(),
-        "private newtypes, private structs, multi-field tuples, named structs, and #[cfg(test)] structs must pass: {good_findings:?}"
+        "private newtypes, private structs, multi-field tuples, multi-field named structs, and #[cfg(test)] structs must pass: {good_findings:?}"
     );
 }

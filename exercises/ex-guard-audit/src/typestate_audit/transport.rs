@@ -1,36 +1,34 @@
 //! مدقّق ثوابت حالات أنواع النقل (`TcpState`، `TcpHandshake`، وهجرة مسار `QuicConnection`)
 //! عبر `syn` 2 AST ورسم بياني للاستدعاءات داخل الملف.
 
+mod body;
+
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::TokenTree;
 use syn::{
-    BinOp, Expr, FnArg, GenericArgument, ImplItem, Item, ItemEnum, ItemImpl, ItemStruct, Member,
-    PathArguments, PointerMutability, Type, UnOp, Visibility,
+    FnArg, GenericArgument, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemStruct, PathArguments,
+    Type, Visibility,
 };
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::ast::{
     ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{ident_to_owned, last_type_ident};
+use ex_ast_core::shared::{extract_type_ident, ident_to_owned, last_type_ident};
 
 use super::checks::type_mentions_ident;
 use crate::security_audit::SecurityAuditFinding;
+use body::{QuicAliasKind, analyze_quic_body};
 
 const TCP_RUNTIME_STATE_VARIANTS: &[&str] =
     &["Listen", "SynReceived", "Established", "TimeWait", "Closed"];
 
 const QUIC_PEER_ADDR_ALLOWED: &[&str] = &["new", "with_limits", "validate_retry_token"];
 
-const SOCKET_ADDR_MUTATORS: &[&str] = &["set_ip", "set_port", "set_flowinfo", "set_scope_id"];
-
-const MEM_OR_PTR_MUTATORS: &[&str] = &["replace", "swap", "write", "write_unaligned"];
-
 struct QuicMethodInfo {
     name: String,
     line: usize,
     is_private: bool,
+    is_inherent: bool,
     has_owned_path_challenged: bool,
     direct_mutates_peer_addr: bool,
     callees: HashSet<String>,
@@ -48,6 +46,7 @@ pub fn audit_transport_typestate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
         Item::Enum(en) => check_runtime_tcp_enum(en, &mut findings),
         Item::Struct(st) => check_runtime_tcp_handshake(st, &mut findings),
         Item::Impl(imp) => collect_quic_impl_methods(imp, ctx.scope_id, &mut quic_methods_by_scope),
+        Item::Fn(func) => collect_quic_free_fn(func, ctx.scope_id, &mut quic_methods_by_scope),
         _ => {}
     });
 
@@ -107,17 +106,30 @@ fn check_runtime_tcp_handshake(st: &ItemStruct, findings: &mut Vec<SecurityAudit
     }
 }
 
+fn collect_quic_param_pats(sig: &syn::Signature) -> Vec<(&syn::Pat, QuicAliasKind)> {
+    sig.inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pt)
+                if extract_type_ident(&pt.ty).is_some_and(|id| id == "QuicConnection")
+                    || extract_type_ident(&pt.ty).is_some_and(|id| id == "Self") =>
+            {
+                Some((pt.pat.as_ref(), QuicAliasKind::Conn))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn collect_quic_impl_methods(
     imp: &ItemImpl,
     scope_id: usize,
     by_scope: &mut HashMap<usize, Vec<QuicMethodInfo>>,
 ) {
-    if imp.trait_.is_some() {
-        return;
-    }
     if last_type_ident(&imp.self_ty).is_none_or(|id| id != "QuicConnection") {
         return;
     }
+    let is_trait_impl = imp.trait_.is_some();
     let bucket = by_scope.entry(scope_id).or_default();
     for item in &imp.items {
         let ImplItem::Fn(m) = item else {
@@ -128,18 +140,66 @@ fn collect_quic_impl_methods(
         }
         let name = ident_to_owned(&m.sig.ident);
         let line = m.sig.ident.span().start().line.max(1);
-        let is_private = matches!(m.vis, Visibility::Inherited);
+        let is_private = !is_trait_impl && matches!(m.vis, Visibility::Inherited);
         let has_owned_path_challenged = sig_has_owned_path_challenged_param(&m.sig);
-        let (direct_mutates_peer_addr, callees) = analyze_quic_method_body(&m.block);
+        let quic_pats = collect_quic_param_pats(&m.sig);
+        let initial_conns: &[&str] = if m.sig.receiver().is_some() {
+            &["self"]
+        } else {
+            &[]
+        };
+        let (direct_mutates_peer_addr, callees) =
+            analyze_quic_body(&m.block, initial_conns, &quic_pats);
         bucket.push(QuicMethodInfo {
             name,
             line,
             is_private,
+            is_inherent: !is_trait_impl,
             has_owned_path_challenged,
             direct_mutates_peer_addr,
             callees,
         });
     }
+}
+
+fn collect_quic_free_fn(
+    func: &ItemFn,
+    scope_id: usize,
+    by_scope: &mut HashMap<usize, Vec<QuicMethodInfo>>,
+) {
+    if attrs_is_test_only(&func.attrs) || attrs_is_false_in_prod(&func.attrs) {
+        return;
+    }
+    let quic_pats: Vec<(&syn::Pat, QuicAliasKind)> = func
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pt)
+                if extract_type_ident(&pt.ty).is_some_and(|id| id == "QuicConnection") =>
+            {
+                Some((pt.pat.as_ref(), QuicAliasKind::Conn))
+            }
+            _ => None,
+        })
+        .collect();
+    if quic_pats.is_empty() {
+        return;
+    }
+    let name = ident_to_owned(&func.sig.ident);
+    let line = func.sig.ident.span().start().line.max(1);
+    let is_private = matches!(func.vis, Visibility::Inherited);
+    let has_owned_path_challenged = sig_has_owned_path_challenged_param(&func.sig);
+    let (direct_mutates_peer_addr, callees) = analyze_quic_body(&func.block, &[], &quic_pats);
+    by_scope.entry(scope_id).or_default().push(QuicMethodInfo {
+        name,
+        line,
+        is_private,
+        is_inherent: false,
+        has_owned_path_challenged,
+        direct_mutates_peer_addr,
+        callees,
+    });
 }
 
 fn evaluate_quic_scope_methods(
@@ -152,7 +212,7 @@ fn evaluate_quic_scope_methods(
         .map(|m| m.name.as_str())
         .collect();
 
-    // Fixed-point propagation across private QuicConnection helper methods.
+    // Fixed-point propagation across private QuicConnection helper methods and free functions.
     loop {
         let mut changed = false;
         for m in methods {
@@ -198,7 +258,7 @@ fn evaluate_quic_scope_methods(
             }
             continue;
         }
-        if QUIC_PEER_ADDR_ALLOWED.contains(&m.name.as_str()) {
+        if m.is_inherent && QUIC_PEER_ADDR_ALLOWED.contains(&m.name.as_str()) {
             continue;
         }
         let mutates_peer_addr = m.direct_mutates_peer_addr
@@ -269,178 +329,4 @@ fn is_owned_quic_path_challenged(ty: &Type) -> bool {
         return false;
     };
     state_last.ident == "PathChallenged" && matches!(state_last.arguments, PathArguments::None)
-}
-
-fn analyze_quic_method_body(block: &syn::Block) -> (bool, HashSet<String>) {
-    let mut direct_mutates = false;
-    let mut callees = HashSet::new();
-
-    let _ = walk_block_prod_prunable(block, true, |ev, _ctx| {
-        match ev {
-            AstEvent::ExprAssign(ea) => {
-                if is_self_peer_addr(&ea.left) {
-                    direct_mutates = true;
-                }
-            }
-            AstEvent::ExprBinary(eb) => {
-                if is_compound_assign_op(&eb.op) && is_self_peer_addr(&eb.left) {
-                    direct_mutates = true;
-                }
-            }
-            AstEvent::ExprReference(er) => {
-                if er.mutability.is_some() && is_self_peer_addr(&er.expr) {
-                    direct_mutates = true;
-                }
-            }
-            AstEvent::ExprRawAddr(er) => {
-                if matches!(er.mutability, PointerMutability::Mut(_)) && is_self_peer_addr(&er.expr)
-                {
-                    direct_mutates = true;
-                }
-            }
-            AstEvent::ExprMethodCall(mc) => {
-                let mname = ident_to_owned(&mc.method);
-                if is_self_peer_addr(&mc.receiver) && SOCKET_ADDR_MUTATORS.contains(&mname.as_str())
-                {
-                    direct_mutates = true;
-                }
-                if is_self_receiver(&mc.receiver) {
-                    callees.insert(mname);
-                }
-            }
-            AstEvent::ExprCall(ec) => {
-                if let Some(callee) = quic_associated_callee(&ec.func) {
-                    callees.insert(callee);
-                }
-                if call_is_mem_or_ptr_mutator(&ec.func)
-                    && ec.args.iter().any(expr_references_self_peer_addr)
-                {
-                    direct_mutates = true;
-                }
-            }
-            AstEvent::Macro(mac)
-                if mac
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "addr_of_mut")
-                    && tokens_mention_self_peer_addr(&mac.tokens) =>
-            {
-                direct_mutates = true;
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
-
-    (direct_mutates, callees)
-}
-
-fn unwrap_transparent_expr(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            _ => return expr,
-        }
-    }
-}
-
-fn is_self_receiver(expr: &Expr) -> bool {
-    let mut cur = unwrap_transparent_expr(expr);
-    loop {
-        match cur {
-            Expr::Reference(r) => cur = unwrap_transparent_expr(&r.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => {
-                cur = unwrap_transparent_expr(&u.expr);
-            }
-            Expr::Path(ep) => return ep.qself.is_none() && ep.path.is_ident("self"),
-            _ => return false,
-        }
-    }
-}
-
-fn is_self_peer_addr(expr: &Expr) -> bool {
-    let Expr::Field(ef) = unwrap_transparent_expr(expr) else {
-        return false;
-    };
-    let Member::Named(ident) = &ef.member else {
-        return false;
-    };
-    ident == "peer_addr" && is_self_receiver(&ef.base)
-}
-
-fn is_compound_assign_op(op: &BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::AddAssign(_)
-            | BinOp::SubAssign(_)
-            | BinOp::MulAssign(_)
-            | BinOp::DivAssign(_)
-            | BinOp::RemAssign(_)
-            | BinOp::BitXorAssign(_)
-            | BinOp::BitAndAssign(_)
-            | BinOp::BitOrAssign(_)
-            | BinOp::ShlAssign(_)
-            | BinOp::ShrAssign(_)
-    )
-}
-
-fn quic_associated_callee(func: &Expr) -> Option<String> {
-    let Expr::Path(ep) = unwrap_transparent_expr(func) else {
-        return None;
-    };
-    if ep.qself.is_some() || ep.path.segments.len() < 2 {
-        return None;
-    }
-    let len = ep.path.segments.len();
-    let owner = &ep.path.segments[len - 2].ident;
-    if owner == "Self" || owner == "QuicConnection" {
-        Some(ident_to_owned(&ep.path.segments[len - 1].ident))
-    } else {
-        None
-    }
-}
-
-fn call_is_mem_or_ptr_mutator(func: &Expr) -> bool {
-    let Expr::Path(ep) = unwrap_transparent_expr(func) else {
-        return false;
-    };
-    let Some(last) = ep.path.segments.last() else {
-        return false;
-    };
-    let name = ident_to_owned(&last.ident);
-    MEM_OR_PTR_MUTATORS.contains(&name.as_str())
-}
-
-fn expr_references_self_peer_addr(expr: &Expr) -> bool {
-    if is_self_peer_addr(expr) {
-        return true;
-    }
-    match unwrap_transparent_expr(expr) {
-        Expr::Reference(r) => expr_references_self_peer_addr(&r.expr),
-        Expr::RawAddr(r) => expr_references_self_peer_addr(&r.expr),
-        Expr::Unary(u) => expr_references_self_peer_addr(&u.expr),
-        Expr::Cast(c) => expr_references_self_peer_addr(&c.expr),
-        Expr::Macro(m) => tokens_mention_self_peer_addr(&m.mac.tokens),
-        _ => false,
-    }
-}
-
-fn tokens_mention_self_peer_addr(tokens: &proc_macro2::TokenStream) -> bool {
-    let flat: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    for win in flat.windows(3) {
-        if let (TokenTree::Ident(a), TokenTree::Punct(dot), TokenTree::Ident(b)) =
-            (&win[0], &win[1], &win[2])
-            && a == "self"
-            && dot.as_char() == '.'
-            && b == "peer_addr"
-        {
-            return true;
-        }
-    }
-    flat.iter().any(|tt| match tt {
-        TokenTree::Group(g) => tokens_mention_self_peer_addr(&g.stream()),
-        _ => false,
-    })
 }

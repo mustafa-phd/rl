@@ -142,7 +142,7 @@ fn build_fn_symbol(
     end_line: usize,
 ) -> FnSymbol {
     let has_body = block.is_some();
-    let is_empty_body = block.is_some_and(|b| b.stmts.is_empty());
+    let is_empty_body = block.is_some_and(ex_ast_core::shared::block_is_noop);
     let has_todo = block.is_some_and(block_has_todo_or_unimplemented);
     let abi = sig.abi.as_ref().map(|a| {
         a.name
