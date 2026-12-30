@@ -155,6 +155,39 @@ class PrimitiveFacadeGuardTests(unittest.TestCase):
             verify_primitive_facade_guard(root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_multiline_format_erasure_ignores_block_comments_and_fails_closed_on_missing_error_rs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "capstones" / "mini-cms" / "src").mkdir(parents=True)
+            (root / "capstones" / "mini-cms" / "Cargo.toml").write_text(
+                '[package]\nname = "mini-cms"\n', encoding="utf-8"
+            )
+            (root / "capstones" / "mini-cms" / "src" / "routes.rs").write_text(
+                "/* pub enum AllowedMime { Png } */\n"
+                "fn handler(err: &str) -> Result<(), CmsError> {\n"
+                "    Err(CmsError::Internal(\n"
+                "        Cow::Owned(\n"
+                "            format!(\n"
+                '                "session registry failed: {}",\n'
+                "                err,\n"
+                "            )\n"
+                "        )\n"
+                "    ))\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_primitive_facade_guard(root, errors)
+            self.assertFalse(any("AllowedMime" in e for e in errors), errors)
+            self.assertTrue(any("routes.rs:3" in e and "must not erase" in e for e in errors), errors)
+            self.assertTrue(
+                any("capstones/mini-cms/src/error.rs" in e and "missing" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -237,9 +237,117 @@ fn test_raw_secret_generic_wrapper() {
     );
 }
 
+fn test_unconditional_generic_zeroize_positional_and_where_bounds() {
+    for (label, src, expected_item) in [
+        (
+            "renamed impl generic parameter",
+            r#"
+                struct KeyedTtlStore<K, V> {
+                    _marker: std::marker::PhantomData<K>,
+                    values: Vec<V>,
+                }
+                impl<D: KeyDomain, Val> ZeroizeOnDrop for KeyedTtlStore<D, Val> {}
+            "#,
+            "KeyedTtlStore::Val",
+        ),
+        (
+            "nested wrapper argument",
+            r#"
+                struct MyStore<D, V> {
+                    _marker: std::marker::PhantomData<D>,
+                    inner: V,
+                }
+                impl<D: KeyDomain, Val> ZeroizeOnDrop for MyStore<D, Vec<Val>> {}
+            "#,
+            "MyStore::Val",
+        ),
+        (
+            "associated-type where bound bypass",
+            r#"
+                trait Holder { type Assoc; }
+                struct KeyedTtlStore<D, V> {
+                    _marker: std::marker::PhantomData<D>,
+                    value: V,
+                }
+                impl<D: KeyDomain, V: Holder> ZeroizeOnDrop for KeyedTtlStore<D, V>
+                where
+                    V::Assoc: ZeroizeOnDrop,
+                {}
+            "#,
+            "KeyedTtlStore::V",
+        ),
+        (
+            "raw identifier generic param",
+            r#"
+                struct RawStore<D, r#type> {
+                    _marker: std::marker::PhantomData<D>,
+                    payload: r#type,
+                }
+                impl<D: KeyDomain, r#match> ZeroizeOnDrop for RawStore<D, r#match> {}
+            "#,
+            "RawStore::match",
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse unconditional zeroize test");
+        let findings = audit_ttl_store_hygiene(&parsed);
+        assert!(
+            findings.iter().any(|f| {
+                f.kind == "unconditional_generic_zeroize_on_drop" && f.item_name == expected_item
+            }),
+            "expected `unconditional_generic_zeroize_on_drop` for {label} ({expected_item}), got: {findings:?}"
+        );
+    }
+
+    // Positive controls: properly bounded or PhantomData-only params must NOT trigger unconditional_generic_zeroize_on_drop.
+    for (label, src) in [
+        (
+            "inline ZeroizeOnDrop bound on renamed param",
+            r#"
+                struct KeyedTtlStore<K, V> {
+                    _marker: std::marker::PhantomData<K>,
+                    values: Vec<V>,
+                }
+                impl<D: KeyDomain, Val: ZeroizeOnDrop> ZeroizeOnDrop for KeyedTtlStore<D, Val> {}
+            "#,
+        ),
+        (
+            "where-clause ZeroizeOnDrop bound on renamed param",
+            r#"
+                struct KeyedTtlStore<K, V> {
+                    _marker: std::marker::PhantomData<K>,
+                    values: Vec<V>,
+                }
+                impl<D: KeyDomain, Val> ZeroizeOnDrop for KeyedTtlStore<D, Val>
+                where
+                    Val: ZeroizeOnDrop,
+                {}
+            "#,
+        ),
+        (
+            "PhantomData-only generic param",
+            r#"
+                struct MarkerStore<D, V> {
+                    _marker: std::marker::PhantomData<(D, V)>,
+                }
+                impl<D: KeyDomain, Val> ZeroizeOnDrop for MarkerStore<D, Val> {}
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse safe unconditional zeroize test");
+        let findings = audit_ttl_store_hygiene(&parsed);
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.kind == "unconditional_generic_zeroize_on_drop"),
+            "safe case ({label}) must not trigger `unconditional_generic_zeroize_on_drop`, got: {findings:?}"
+        );
+    }
+}
+
 pub fn run() {
     test_canonical_ed25519_key_ast_audit();
     test_zeroize_rule_hardening();
     test_policy_ttl_hardening();
     test_raw_secret_generic_wrapper();
+    test_unconditional_generic_zeroize_positional_and_where_bounds();
 }

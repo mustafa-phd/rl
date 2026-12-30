@@ -442,6 +442,120 @@ class TestWave38CStaleExerciseCountDiagnostic(unittest.TestCase):
         )
         self.assertTrue(any("CorsAllowOrigin::validate_with_credentials" in e for e in cors_errs), cors_errs)
 
+    def test_wave42_tuple_struct_monotonic_missing_files_lifetime_bool_allowlist_and_wave36_tuples(
+        self,
+    ) -> None:
+        from verifier.core import CodeBlock
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_primitive_security_policy_enums_and_issuer_guardrails,
+            verify_session_auth_security_drift_guardrails,
+            verify_starter_policy_struct_allowlist_paths,
+        )
+        from verifier.security_checks.monotonic_replay_guard import _extract_struct_body
+
+        # 1) Tuple struct must stop at `;` and never bleed into a subsequent struct.
+        tuple_src = (
+            "use ttl_store::MonotonicReplayStore;\n"
+            "pub struct WebhookNonceState(std::collections::HashMap<String, u64>);\n"
+            "pub struct Unrelated { replay: MonotonicReplayStore }\n"
+        )
+        extracted = _extract_struct_body(tuple_src, "WebhookNonceState")
+        self.assertIsNotNone(extracted)
+        self.assertNotIn("MonotonicReplayStore", extracted or "")
+        self.assertIsNone(_extract_struct_body("pub struct UnitState;\npub struct Next { a: u8 }\n", "UnitState"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wh = root / "examples" / "level-06-web-security" / "src" / "protocol" / "webhook.rs"
+            wh.parent.mkdir(parents=True)
+            wh.write_text(tuple_src, encoding="utf-8")
+            # Unused import only (no real usage anywhere in file).
+            idem = root / "examples" / "idempotency-primitives" / "src" / "lib.rs"
+            idem.parent.mkdir(parents=True)
+            idem.write_text(
+                "use ttl_store::MonotonicWatermark;\n"
+                "pub struct IdempotencyTables { count: u64 }\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, errs)
+            self.assertTrue(any("WebhookNonceState" in e for e in errs), errs)
+            self.assertTrue(any("idempotency-primitives/src/lib.rs" in e and "MonotonicWatermark" in e for e in errs), errs)
+
+        # 2) Fail-closed missing ttl-store / api_keys files in full workspace.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+            missing_errs: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, missing_errs)
+            self.assertTrue(any("ttl-store/src/clock.rs" in e and "missing" in e for e in missing_errs), missing_errs)
+            self.assertTrue(any("ttl-store/src/replay.rs" in e and "missing" in e for e in missing_errs), missing_errs)
+            self.assertTrue(any("ttl-store/src/lib.rs" in e and "missing" in e for e in missing_errs), missing_errs)
+            self.assertTrue(any("level-05-web-db/src/api_keys.rs" in e and "missing" in e for e in missing_errs), missing_errs)
+
+        # 3) Lifetime-annotated bool refs in auth_extractor_encapsulation.py.
+        for sig in (
+            "pub fn verify_password_custom<'a>(ok: &'a bool) -> bool { *ok }\n",
+            "pub fn verify_password_custom(ok: &'_ bool) -> bool { *ok }\n",
+            "pub fn verify_password_custom<'a>(ok: Option<&'a mut bool>) -> bool { ok.is_some() }\n",
+        ):
+            auth_errs: list[str] = []
+            verify_session_auth_security_drift_guardrails(sig, "auth.rs", auth_errs)
+            self.assertTrue(any("raw `bool`" in e for e in auth_errs), (sig, auth_errs))
+
+        cors_lt_errs: list[str] = []
+        verify_primitive_security_policy_enums_and_issuer_guardrails(
+            "impl CorsAllowOrigin { pub fn validate_with_credentials<'a>(raw: &str, cred: Option<&'a mut bool>) {} }\n",
+            "examples/authority-primitives/src/cors.rs",
+            cors_lt_errs,
+        )
+        self.assertTrue(any("CorsAllowOrigin::validate_with_credentials" in e for e in cors_lt_errs), cors_lt_errs)
+
+        # 4) Stale allowlist path detection fails closed and real repo passes.
+        real_allow_errs: list[str] = []
+        verify_starter_policy_struct_allowlist_paths(_REPO_ROOT, real_allow_errs)
+        self.assertEqual(real_allow_errs, [])
+
+        fake_allow_errs: list[str] = []
+        verify_starter_policy_struct_allowlist_paths(
+            _REPO_ROOT,
+            fake_allow_errs,
+            allowlist=[("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig")],
+        )
+        self.assertTrue(any("value_taint.rs" in e and "stale" in e for e in fake_allow_errs), fake_allow_errs)
+
+        # 5) Wave 36 check_action_context balanced parens (tuple param) and Option<&'a bool>.
+        for bad_body in (
+            "fn check_action_context(pair: (u64, u64), mfa: bool) -> Result<(), ()> { Ok(()) }",
+            "fn check_action_context(mfa: Option<&bool>) -> Result<(), ()> { Ok(()) }",
+            "fn check_action_context<'a>(mfa: Option<&'a mut bool>) -> Result<(), ()> { Ok(()) }",
+            "fn check_action_context<'a>(mfa: &'a bool) -> Result<(), ()> { Ok(()) }",
+        ):
+            blk = CodeBlock(
+                file_path=pathlib.Path("02b.md"),
+                line_no=10,
+                end_line=12,
+                info="rust",
+                fence_len=3,
+                body=bad_body,
+            )
+            w36_errs: list[str] = []
+            verify_l06_wave36_guards("02b-rbac-abac-rebac-and-policy-engines.md", "02b.md", "", (blk,), w36_errs)
+            self.assertTrue(any("check_action_context" in e for e in w36_errs), (bad_body, w36_errs))
+
+        good_blk = CodeBlock(
+            file_path=pathlib.Path("02b.md"),
+            line_no=10,
+            end_line=12,
+            info="rust",
+            fence_len=3,
+            body="fn check_action_context(pair: (u64, u64), mfa: MfaVerification, win: MaintenanceWindow) -> Result<(), ()> { Ok(()) }",
+        )
+        good_errs: list[str] = []
+        verify_l06_wave36_guards("02b-rbac-abac-rebac-and-policy-engines.md", "02b.md", "", (good_blk,), good_errs)
+        self.assertEqual(good_errs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -156,6 +156,32 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def test_opening_guard_flags_second_pre_h2_block_and_missing_introducing_heading(self) -> None:
+        text = (
+            "# 5.1ب خدمات gRPC\n\n"
+            "مقتطف تمهيدي أول:\n\n"
+            "```rust\n"
+            "let x = 1u64;\n"
+            "```\n\n"
+            "مقتطف تمهيدي ثانٍ قبل أول عنوان:\n\n"
+            "```rust\n"
+            "type BoxFut = Pin<Box<dyn Future<Output = ()>>>;\n"
+            "```\n\n"
+            "## 1. الخلاصة\n\n"
+            "لا يوجد عنوان يقدّم التثبيت أو الخدمة هنا.\n"
+        )
+        errors: list[str] = []
+        verify_opening_concept_ordering_guard(
+            self.l05_path,
+            text,
+            self.repo_root,
+            errors,
+            rel_posix="level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("Pin<Box<dyn Future>>", errors[0])
+        self.assertIn("without an earlier introducing heading", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, extract_all_fn_bodies
+from verifier.core import CodeBlock, extract_all_fn_bodies, skip_balanced_delims
 from verifier.rust_audit import lex_rust2024_via_audit
 
 _EMPTY_H2_RE = re.compile(r"^##\s*$")
@@ -16,8 +16,41 @@ _STALE_27_EXERCISES_RE = re.compile(
 )
 _PEPPER_MIN_LEN_RE = re.compile(r"\bpepper_key\s*\.\s*len\s*\(\s*\)\s*(?:<\s*32|>=\s*32)")
 _USER_ID_ZERO_RE = re.compile(r"\buser_id\s*==\s*0\b|\b0\s*==\s*user_id\b|\bNonZeroU64\b")
-_CHECK_ACTION_CONTEXT_FN_RE = re.compile(r"\bfn\s+check_action_context\s*(?:<[^>]*>)?\s*\(([^)]*)\)")
-_ACTION_CONTEXT_BOOL_PARAM_RE = re.compile(r":\s*(?:&(?:\s*mut\s+)?)*(?:Option\s*<\s*)?bool\b")
+_CHECK_ACTION_CONTEXT_FN_START_RE = re.compile(r"\bfn\s+check_action_context\b")
+_BOOL_REF_PREFIX = r"&\s*(?:'(?:[A-Za-z_]\w*|_)\s+)?(?:mut\s+)?"
+_ACTION_CONTEXT_BOOL_PARAM_RE = re.compile(
+    rf":\s*(?:{_BOOL_REF_PREFIX})*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:{_BOOL_REF_PREFIX})*bool\s*>|bool\b)"
+)
+
+
+def _iter_check_action_context_params(masked_code: str) -> List[str]:
+    """Extract balanced `(...)` parameter lists for every `fn check_action_context` in `masked_code`."""
+    params_list: List[str] = []
+    n = len(masked_code)
+    for match in _CHECK_ACTION_CONTEXT_FN_START_RE.finditer(masked_code):
+        pos = match.end()
+        angle_depth = 0
+        open_paren: int | None = None
+        while pos < n:
+            ch = masked_code[pos]
+            if ch == "<":
+                angle_depth += 1
+            elif ch == ">" and angle_depth > 0:
+                if pos == 0 or masked_code[pos - 1] != "-":
+                    angle_depth -= 1
+            elif angle_depth == 0:
+                if ch == "(":
+                    open_paren = pos
+                    break
+                if ch in "{;":
+                    break
+            pos += 1
+        if open_paren is None:
+            continue
+        close_after = skip_balanced_delims(masked_code, open_paren, "(", ")")
+        if close_after is not None:
+            params_list.append(masked_code[open_paren + 1 : close_after - 1])
+    return params_list
 
 
 def verify_l06_wave36_guards(
@@ -89,8 +122,8 @@ def verify_l06_wave36_guards(
                         "`hash_password_argon2id` must reject `pepper_key.len() < 32`"
                     )
         elif rel_name == "02b-rbac-abac-rebac-and-policy-engines.md":
-            for match in _CHECK_ACTION_CONTEXT_FN_RE.finditer(code):
-                if _ACTION_CONTEXT_BOOL_PARAM_RE.search(match.group(1)):
+            for params in _iter_check_action_context_params(code):
+                if _ACTION_CONTEXT_BOOL_PARAM_RE.search(params):
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                         "`check_action_context` must use typed domain enums (`MfaVerification`, `MaintenanceWindow`) instead of raw `bool` parameters"

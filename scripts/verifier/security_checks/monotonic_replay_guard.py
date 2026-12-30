@@ -6,7 +6,13 @@ import pathlib
 import re
 from typing import List, Tuple
 
-from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
+from verifier.core import skip_balanced_delims
+from verifier.rust_audit import (
+    extract_fn_body,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
+    strip_cfg_test_via_audit,
+)
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
 
 _TTL_STORE_CLOCK_REL = "examples/ttl-store/src/clock.rs"
@@ -66,24 +72,74 @@ def _extract_brace_block_from(text: str, start_idx: int) -> str | None:
     brace_open = text.find("{", start_idx)
     if brace_open == -1:
         return None
-    depth = 0
-    for idx in range(brace_open, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace_open : idx + 1]
+    end_after = skip_balanced_delims(text, brace_open, "{", "}")
+    if end_after is None:
+        return None
+    return text[brace_open:end_after]
+
+
+def _extract_fn_body_by_name(raw: str, prod_code: str, fn_name: str) -> str | None:
+    """Extract the `{ ... }` body of `fn_name` using `ex-guard-audit` function spans."""
+    body = extract_fn_body(prod_code, fn_name, already_masked=True)
+    if body is not None:
+        return body
+    sym_idx = get_rust_symbol_index(raw)
+    if sym_idx.parse_ok:
+        lines = prod_code.splitlines(keepends=True)
+        for fn in sym_idx.functions:
+            if not fn.in_cfg_test and fn.name == fn_name and fn.has_body:
+                start_i = max(0, fn.start_line - 1)
+                end_i = min(len(lines), fn.end_line)
+                fn_slice = "".join(lines[start_i:end_i])
+                return _extract_brace_block_from(fn_slice, 0)
     return None
 
 
-def _extract_brace_block(text: str, marker: str) -> str | None:
-    """Return the `{ ... }` body following `marker`, or None if absent."""
-    start = text.find(marker)
-    if start == -1:
-        return None
-    return _extract_brace_block_from(text, start + len(marker))
+def _file_uses_required_type(raw: str, prod_code: str, required_type: str) -> bool:
+    """Return True if `required_type` is actually used in production code (not just in `use` imports)."""
+    ident_re = re.compile(rf"\b{re.escape(required_type)}\b")
+    sym_idx = get_rust_symbol_index(raw)
+    if sym_idx.parse_ok:
+        for st in sym_idx.structs:
+            if not st.in_cfg_test and any(ident_re.search(f.ty) for f in st.fields):
+                return True
+        for fn in sym_idx.functions:
+            if fn.in_cfg_test:
+                continue
+            if any(ident_re.search(pt) for pt in fn.param_types):
+                return True
+            if fn.return_type and ident_re.search(fn.return_type):
+                return True
+        for imp in sym_idx.impls:
+            if not imp.in_cfg_test and (
+                ident_re.search(imp.self_ty)
+                or (imp.trait_name is not None and ident_re.search(imp.trait_name))
+            ):
+                return True
+        for cst in sym_idx.consts:
+            if not cst.in_cfg_test and (ident_re.search(cst.ty) or ident_re.search(cst.expr)):
+                return True
+        # Check non-import production code (e.g. function bodies calling `Type::try_new(...)`)
+        # while excluding all `use ...;` lines so unused imports fail closed.
+        use_lines: set[int] = set()
+        for use_sym in sym_idx.uses:
+            for ln in range(use_sym.start_line, use_sym.end_line + 1):
+                use_lines.add(ln)
+        non_use_code = "\n".join(
+            line
+            for idx, line in enumerate(prod_code.splitlines(), 1)
+            if idx not in use_lines
+        )
+        return bool(ident_re.search(non_use_code))
+
+    # Fallback when `syn` parse fails on a partial snippet: strip `use ...;` statements.
+    non_use_code = re.sub(
+        r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\b[^;]*;",
+        "",
+        prod_code,
+        flags=re.MULTILINE,
+    )
+    return bool(ident_re.search(non_use_code))
 
 
 def _verify_atomic_self_verification_watermark_guard(
@@ -92,6 +148,11 @@ def _verify_atomic_self_verification_watermark_guard(
 ) -> None:
     """Reject security stores that check `&self` verification against non-atomic watermarks
     or fail to advance `ApiKeyStore::clock_watermark` in `verify` / `rotate_with_grace`."""
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
+        repo_root / _TTL_STORE_LIB_REL
+    )
+    l5_crate_dir = repo_root / "examples" / "level-05-web-db"
+
     for rel_path, _ in _REQUIRED_MONOTONIC_CONSUMERS:
         target = repo_root / rel_path
         if not snapshot_is_file(target):
@@ -120,38 +181,84 @@ def _verify_atomic_self_verification_watermark_guard(
                 )
 
     api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
-    if snapshot_is_file(api_keys_path):
-        api_keys_code = _sanitize_production_rust(snapshot_read_text(api_keys_path))
-        for fn_marker in ("pub fn verify(", "pub fn rotate_with_grace("):
-            fn_body = _extract_brace_block(api_keys_code, fn_marker)
-            if fn_body is None:
-                continue
-            if "clock_watermark.observe(" not in fn_body or ".current(" in fn_body:
-                errors.append(
-                    f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
-                    f"`ApiKeyStore::{fn_marker.split()[2].rstrip('(')}` must advance "
-                    "`self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
-                )
+    if not snapshot_is_file(api_keys_path):
+        if full_workspace or snapshot_is_file(l5_crate_dir / "Cargo.toml"):
+            errors.append(
+                f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
+                "required API key store file is missing or renamed"
+            )
+        return
+
+    api_keys_raw = snapshot_read_text(api_keys_path)
+    api_keys_code = _sanitize_production_rust(api_keys_raw)
+    for fn_name in ("verify", "rotate_with_grace"):
+        fn_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, fn_name)
+        if fn_body is None:
+            continue
+        if "clock_watermark.observe(" not in fn_body or ".current(" in fn_body:
+            errors.append(
+                f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
+                f"`ApiKeyStore::{fn_name}` must advance "
+                "`self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
+            )
 
 
 def _extract_struct_body(text: str, struct_name: str) -> str | None:
-    """Return the `{ ... }` field body of `[pub[(...)]] struct <struct_name>`, or None if absent."""
+    """Return the `{ ... }` or tuple `( ... )` field body of `[pub[(...)]] struct <struct_name>`, or None for unit/absent structs."""
     match = re.search(rf"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(struct_name)}\b", text)
     if match is None:
         return None
-    brace_open = text.find("{", match.end())
-    if brace_open == -1:
-        return None
-    depth = 0
-    for idx in range(brace_open, len(text)):
+    n = len(text)
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    tuple_body: str | None = None
+    idx = match.end()
+    while idx < n:
         ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace_open : idx + 1]
+        if ch == "<":
+            if paren_depth == 0 and bracket_depth == 0:
+                angle_depth += 1
+        elif ch == ">":
+            if paren_depth == 0 and bracket_depth == 0 and angle_depth > 0:
+                if idx == 0 or text[idx - 1] != "-":
+                    angle_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "(":
+            if angle_depth == 0 and paren_depth == 0 and bracket_depth == 0 and tuple_body is None:
+                end_after = skip_balanced_delims(text, idx, "(", ")")
+                if end_after is None:
+                    return None
+                tuple_body = text[idx:end_after]
+                idx = end_after
+                continue
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == ";" and angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            return tuple_body
+        elif ch == "{" and angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            end_after = skip_balanced_delims(text, idx, "{", "}")
+            return text[idx:end_after] if end_after is not None else None
+        idx += 1
     return None
+
+
+def _struct_embeds_field_type(raw: str, prod_code: str, struct_name: str, required_field_type: str) -> bool:
+    """Return True if `struct_name` declares a field whose type mentions `required_field_type`."""
+    ident_re = re.compile(rf"\b{re.escape(required_field_type)}\b")
+    sym_idx = get_rust_symbol_index(raw)
+    if sym_idx.parse_ok:
+        for st in sym_idx.structs:
+            if not st.in_cfg_test and st.name == struct_name:
+                if any(ident_re.search(f.ty) for f in st.fields):
+                    return True
+        return False
+    body = _extract_struct_body(prod_code, struct_name)
+    return body is not None and bool(ident_re.search(body))
 
 
 def verify_revocation_tombstone_and_denylist_clock_guard(
@@ -163,14 +270,17 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
        so revoked keys become permanent tombstones never evicted by `prune_expired`.
     2. `RevocationList` (JWT denylist) must NOT clamp timestamps upward with `MonotonicWatermark`,
        and must evaluate `is_revoked_at` / `revoke_until_inner` against unclamped `now_unix`."""
-    full_workspace = snapshot_is_file(repo_root / _TTL_STORE_LIB_REL)
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
+        repo_root / _TTL_STORE_LIB_REL
+    )
     l5_crate_dir = repo_root / "examples" / "level-05-web-db"
 
     # 1) ApiKeyStore::revoke tombstone detachment guard.
     api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
     if snapshot_is_file(api_keys_path):
-        api_keys_code = _sanitize_production_rust(snapshot_read_text(api_keys_path))
-        revoke_body = _extract_brace_block(api_keys_code, "pub fn revoke(")
+        api_keys_raw = snapshot_read_text(api_keys_path)
+        api_keys_code = _sanitize_production_rust(api_keys_raw)
+        revoke_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, "revoke")
         if (
             revoke_body is None
             or "occupied_entry(" not in revoke_body
@@ -183,6 +293,11 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
                 "`ApiKeyStatus::Revoked`, and call `update_expiry(None)` so revoked keys remain "
                 "permanent tombstones that `prune_expired` never evicts"
             )
+    elif full_workspace or snapshot_is_file(l5_crate_dir / "Cargo.toml"):
+        errors.append(
+            f"{_LEVEL05_API_KEYS_REL}:1: revocation-tombstone-guard lint: "
+            "required API key store file is missing or renamed"
+        )
 
     # 2) RevocationList denylist non-clamping clock guard.
     revocation_path = repo_root / _LEVEL05_REVOCATION_REL
@@ -194,7 +309,8 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
             )
         return
 
-    rev_code = _sanitize_production_rust(snapshot_read_text(revocation_path))
+    rev_raw = snapshot_read_text(revocation_path)
+    rev_code = _sanitize_production_rust(rev_raw)
     if (
         "MonotonicWatermark" in rev_code
         or "observe_now(" in rev_code
@@ -207,7 +323,7 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
             "fail-open revocation bypasses on clock rollback)"
         )
 
-    is_revoked_body = _extract_brace_block(rev_code, "pub fn is_revoked_at(")
+    is_revoked_body = _extract_fn_body_by_name(rev_raw, rev_code, "is_revoked_at")
     if (
         is_revoked_body is None
         or "get_live(" not in is_revoked_body
@@ -226,6 +342,13 @@ def verify_monotonic_replay_watermark_guard(
 ) -> None:
     """Verify `ttl-store` provides `MonotonicWatermark`/`MonotonicReplayStore` and critical
     auth/replay/protocol consumers enforce monotonic watermark protection against clock rollback."""
+    ttl_store_dir = repo_root / "examples" / "ttl-store"
+    lib_path = repo_root / _TTL_STORE_LIB_REL
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
+        lib_path
+    )
+    require_ttl_store_files = full_workspace or snapshot_is_file(ttl_store_dir / "Cargo.toml")
+
     clock_path = repo_root / _TTL_STORE_CLOCK_REL
     if snapshot_is_file(clock_path):
         clock_text = _sanitize_production_rust(snapshot_read_text(clock_path))
@@ -235,6 +358,11 @@ def verify_monotonic_replay_watermark_guard(
                     f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
                     f"`ttl-store` must define `pub struct {struct_name}`"
                 )
+    elif require_ttl_store_files:
+        errors.append(
+            f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
+            "required `ttl-store` clock module is missing or renamed"
+        )
 
     replay_path = repo_root / _TTL_STORE_REPLAY_REL
     if snapshot_is_file(replay_path):
@@ -247,8 +375,12 @@ def verify_monotonic_replay_watermark_guard(
                 f"{_TTL_STORE_REPLAY_REL}:1: monotonic-replay-guard lint: "
                 "`ttl-store` must define `pub struct MonotonicReplayStore` backed by `MonotonicWatermark`"
             )
+    elif require_ttl_store_files:
+        errors.append(
+            f"{_TTL_STORE_REPLAY_REL}:1: monotonic-replay-guard lint: "
+            "required `ttl-store` replay module is missing or renamed"
+        )
 
-    lib_path = repo_root / _TTL_STORE_LIB_REL
     if snapshot_is_file(lib_path):
         lib_text = _sanitize_production_rust(snapshot_read_text(lib_path))
         for symbol in ("MonotonicWatermark", "AtomicMonotonicWatermark", "MonotonicReplayStore"):
@@ -257,8 +389,11 @@ def verify_monotonic_replay_watermark_guard(
                     f"{_TTL_STORE_LIB_REL}:1: monotonic-replay-guard lint: "
                     f"`ttl-store` root must re-export `{symbol}`"
                 )
-
-    full_workspace = snapshot_is_file(lib_path)
+    elif require_ttl_store_files:
+        errors.append(
+            f"{_TTL_STORE_LIB_REL}:1: monotonic-replay-guard lint: "
+            "required `ttl-store` root lib file is missing or renamed"
+        )
 
     for rel_path, required_type in _REQUIRED_MONOTONIC_CONSUMERS:
         target = repo_root / rel_path
@@ -270,8 +405,9 @@ def verify_monotonic_replay_watermark_guard(
                     f"is missing or renamed (expected `{required_type}`)"
                 )
             continue
-        text = _sanitize_production_rust(snapshot_read_text(target))
-        if required_type not in text:
+        raw = snapshot_read_text(target)
+        text = _sanitize_production_rust(raw)
+        if not _file_uses_required_type(raw, text, required_type):
             errors.append(
                 f"{rel_path}:1: monotonic-replay-guard lint: must enforce monotonic clock "
                 f"protection via `{required_type}` instead of wall-clock-only or raw replay maps"
@@ -287,8 +423,9 @@ def verify_monotonic_replay_watermark_guard(
                     f"`{struct_name}` is missing or renamed"
                 )
             continue
-        body = _extract_struct_body(_sanitize_production_rust(snapshot_read_text(target)), struct_name)
-        if body is None or required_field_type not in body:
+        raw = snapshot_read_text(target)
+        prod_code = _sanitize_production_rust(raw)
+        if not _struct_embeds_field_type(raw, prod_code, struct_name, required_field_type):
             errors.append(
                 f"{rel_path}:1: monotonic-replay-guard lint: `pub struct {struct_name}` must "
                 f"embed a `{required_field_type}` field to prevent clock-rollback resurrection"
