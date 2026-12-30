@@ -206,16 +206,27 @@ fn l61_inline_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[
             (
-                "use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::SaltString};",
-                "use super::auth_and_access::argon2_stub::{Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::SaltString};",
-            ),
-            (
                 "enum HashPasswordError {",
                 "pub(crate) enum HashPasswordError {",
             ),
             (
                 "fn hash_password_argon2id(",
                 "pub(crate) fn hash_password_argon2id(",
+            ),
+        ]),
+        SnippetSpec::new(
+            "l61b_verify_login_equalized",
+            "01b-passkeys-argon2id-and-mfa-hardening.md",
+            &["fn verify_login_equalized("],
+        )
+        .with_replacements(&[
+            (
+                "enum LoginVerifyError {",
+                "pub(crate) enum LoginVerifyError {",
+            ),
+            (
+                "fn verify_login_equalized(",
+                "pub(crate) fn verify_login_equalized(",
             ),
         ]),
         SnippetSpec::new(

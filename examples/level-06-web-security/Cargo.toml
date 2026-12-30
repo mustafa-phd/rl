@@ -29,11 +29,13 @@ rl-snippet-harness = { workspace = true }
 
 [dev-dependencies]
 ammonia = { workspace = true }
+argon2 = { workspace = true }
 axum = { workspace = true }
 checksum-primitives = { workspace = true }
 hmac = { workspace = true }
 http-body-util = { workspace = true, features = ["channel"] }
 libsql = { workspace = true }
+reqwest = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true, features = ["media-fixtures", "zeroize"] }
@@ -41,6 +43,7 @@ secret-primitives = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { workspace = true, features = ["limit", "load-shed", "util"] }
 tower-http = { workspace = true, features = ["cors", "limit", "timeout"] }
+url = { workspace = true }
 
 [lints]
 workspace = true

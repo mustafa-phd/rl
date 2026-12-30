@@ -328,7 +328,8 @@ impl AtomicMonotonicWatermark {
         let mut current = self.last_seen.load(Ordering::Acquire);
         loop {
             let candidate = current.max(raw_now_unix);
-            let deadline = FutureDeadline::after(candidate, ttl).ok_or(ClockError::ClockOverflow)?;
+            let deadline =
+                FutureDeadline::after(candidate, ttl).ok_or(ClockError::ClockOverflow)?;
             if candidate == current {
                 self.observed.store(true, Ordering::Release);
                 return Ok((candidate, deadline));

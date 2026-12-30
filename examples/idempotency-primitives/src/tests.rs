@@ -363,9 +363,8 @@ fn reserve_at_and_complete_at_fail_closed_on_u64_max_deadline_overflow() {
 
     // Overflowing reserve_at or complete_at must not poison the watermark or wipe live completed records.
     let store3 = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
-    let IdempotencyDecision::Proceed(live_lease) = store3
-        .reserve_at("k-live", digest(0x74), 1_000)
-        .unwrap()
+    let IdempotencyDecision::Proceed(live_lease) =
+        store3.reserve_at("k-live", digest(0x74), 1_000).unwrap()
     else {
         panic!("expected Proceed");
     };
@@ -385,9 +384,8 @@ fn reserve_at_and_complete_at_fail_closed_on_u64_max_deadline_overflow() {
     );
 
     // Overflowing complete_at on a second key must also preserve watermark and live completed entries.
-    let IdempotencyDecision::Proceed(other_lease) = store3
-        .reserve_at("k-other", digest(0x76), 1_011)
-        .unwrap()
+    let IdempotencyDecision::Proceed(other_lease) =
+        store3.reserve_at("k-other", digest(0x76), 1_011).unwrap()
     else {
         panic!("expected Proceed");
     };

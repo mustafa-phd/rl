@@ -2,6 +2,8 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 12 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+use level_12_verification::{math_rle, queue::RingQueue};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 const API_TOKEN_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l124_api_token_raw.rs"));
@@ -301,4 +303,42 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
     assert_eq!(oob_pool.reserved.load(Ordering::Acquire), 0);
     assert_eq!(oob_pool.free_slots.lock().unwrap().as_slice(), &[99]);
     assert!(oob_pool.queue.lock().unwrap().is_empty());
+}
+
+#[test]
+fn l12_companion_crate_parity_and_expanded_verification_snippets() {
+    l121_check_sort_properties::run();
+    assert!(l121_check_sort_properties::check_sort_properties(
+        &[3, 1, 2],
+        &[1, 2, 3]
+    ));
+    assert!(!l121_check_sort_properties::check_sort_properties(
+        &[3, 1, 2],
+        &[3, 1, 2]
+    ));
+
+    l124_bank_slot::run();
+    l124_core_quota::run();
+    assert_eq!(
+        l124_core_quota::core_quota::QuotaState::new(50).bounds(),
+        (0, 50)
+    );
+    let pending = l125_order_state::order_state::Order::new(7, 250);
+    assert_eq!(pending.payload(), (7, 250));
+
+    // Behavioral parity with companion crate `level_12_verification`.
+    let mut crate_ring: RingQueue<u8, 2> = RingQueue::new();
+    let mut snippet_ring: l121_ring_buffer::RingBuffer<2> = l121_ring_buffer::RingBuffer::new();
+    assert_eq!(crate_ring.try_push(10).is_ok(), snippet_ring.push(10));
+    assert_eq!(crate_ring.try_push(20).is_ok(), snippet_ring.push(20));
+    assert_eq!(crate_ring.try_push(30).is_ok(), snippet_ring.push(30));
+    assert_eq!(crate_ring.try_pop(), snippet_ring.pop());
+    assert!(crate_ring.check_invariants());
+
+    assert_eq!(
+        math_rle::safe_midpoint(u32::MAX - 2, u32::MAX),
+        u32::MAX - 1
+    );
+    let encoded = math_rle::rle_encode(b"aaaabbbbbb");
+    assert_eq!(math_rle::rle_decode(&encoded, 10).unwrap(), b"aaaabbbbbb");
 }

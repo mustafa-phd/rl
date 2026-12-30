@@ -2,6 +2,8 @@
 
 use std::mem::MaybeUninit;
 
+use level_07_unsafe_miri::{MiniCell, TaggedRef, init_array_with, split_at_mut_raw};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -65,4 +67,33 @@ fn l76_extracted_read_i32_uses_rust_2024_raw_const_pointer() {
     // SAFETY: `&raw const x` points to initialized and aligned `x`.
     let v = unsafe { l76_read_i32::read_i32(&raw const x) };
     assert_eq!(v, 77);
+}
+
+#[test]
+fn l7_companion_crate_parity_and_expanded_snippets() {
+    l71_null_ptr_size::run();
+    l72_update_and_read::run();
+    l73_offset_of_layout::run();
+    l73_ffi_size_of::run();
+    l75_get_mut_bounds::run();
+    l75_atomic_race_free::run();
+    l75_checked_slice::run();
+
+    // Parity with `level_07_unsafe_miri` companion crate APIs.
+    let val: u64 = 42;
+    let tagged = TaggedRef::try_from_ref(&val, 0b101).expect("u64 alignment holds 3 tag bits");
+    assert_eq!(tagged.tag(), 0b101);
+    assert_eq!(*tagged.as_ref(), 42);
+
+    let initialized: [usize; 4] = init_array_with(|i| i * 10);
+    assert_eq!(initialized, [0, 10, 20, 30]);
+
+    let cell = MiniCell::new(7u32);
+    cell.set(99);
+    assert_eq!(cell.get(), 99);
+
+    let mut data = [1u32, 2, 3, 4];
+    let (left, right) = split_at_mut_raw(&mut data, 2);
+    assert_eq!(left, &[1, 2]);
+    assert_eq!(right, &[3, 4]);
 }

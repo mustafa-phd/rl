@@ -59,6 +59,66 @@ fn main() {
         .with_replacements(&[("fn next_retry(", "pub(crate) fn next_retry(")])
         .with_module_and_run_from("let task_name ="),
         SnippetSpec::new(
+            "l11_wrapping_add",
+            "01-cargo-variables-and-types.md",
+            &["let wrapped = 255u8.wrapping_add(1);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l11_narrowed_cast",
+            "01-cargo-variables-and-types.md",
+            &["let narrowed = 300u16 as u8;"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l12_clamp_port",
+            "02-functions-and-control-flow.md",
+            &["fn clamp_port(port: u16) -> u16 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l13_temp_buf_scope",
+            "03-memory-model-and-ownership.md",
+            &["let temp_buf = String::from(\"temporary-session-payload\");"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l14_first_word",
+            "04-borrowing-and-slices.md",
+            &["fn first_word(text: &str) -> &str {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l14_fat_pointer_size",
+            "04-borrowing-and-slices.md",
+            &["let thin = std::mem::size_of::<&u8>();"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l15_packet_header",
+            "05-lifetimes.md",
+            &["fn packet_header(raw: &[u8], len: usize) -> &[u8] {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l16_split_at_ceil",
+            "06-utf8-strings-and-os-paths.md",
+            &["fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l17_check_port",
+            "07-day-one-tooling-and-debugging.md",
+            &["fn check_port(port: u16) -> bool {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l18_call_on_local",
+            "08-lifetime-variance.md",
+            &["fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l18_pick_longer_lived",
             "08-lifetime-variance.md",
             &["fn pick_longer_lived<"],

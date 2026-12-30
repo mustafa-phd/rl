@@ -2,6 +2,8 @@
 
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 1 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+use level_01_basics::{longest_slice, safe_join_segment, safe_utf8_prefix, take_field};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -115,4 +117,41 @@ fn l18_extracted_pick_longer_lived_coerces_static_str_covariantly() {
         l18_pick_longer_lived::pick_longer_lived("short", &longer_local),
         "much-longer-local-string"
     );
+    assert_eq!(
+        l18_pick_longer_lived::pick_longer_lived("short", &longer_local),
+        longest_slice("short", &longer_local)
+    );
+}
+
+#[test]
+fn l1_companion_crate_parity_and_expanded_snippets() {
+    l11_wrapping_add::run();
+    l11_narrowed_cast::run();
+    l12_clamp_port::run();
+    l13_temp_buf_scope::run();
+    l14_first_word::run();
+    l14_fat_pointer_size::run();
+    l15_packet_header::run();
+    l16_split_at_ceil::run();
+    l17_check_port::run();
+    l18_call_on_local::run();
+
+    // Parity between lesson snippets and `level_01_basics` companion crate APIs.
+    let mut lesson_cur = "GET /health HTTP/1.1";
+    let mut crate_cur = "GET /health HTTP/1.1";
+    assert_eq!(
+        l15_take_word::take_word(&mut lesson_cur),
+        take_field(&mut crate_cur, ' ')
+    );
+    let (ok_good, good_path) = l16_safe_path::safe_path(
+        std::path::Path::new("/srv"),
+        std::path::Path::new("app.txt"),
+    );
+    assert!(ok_good);
+    assert_eq!(
+        Some(good_path),
+        safe_join_segment(std::path::Path::new("/srv"), "app.txt")
+    );
+    assert!(safe_join_segment(std::path::Path::new("/srv"), "../etc/passwd").is_none());
+    assert_eq!(safe_utf8_prefix("Aع€🦀", 4), "Aع");
 }

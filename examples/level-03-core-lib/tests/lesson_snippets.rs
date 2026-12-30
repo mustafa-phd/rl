@@ -4,6 +4,8 @@
 
 use std::io::BufReader;
 
+use level_03_core_lib::{FixedClock, filter_lines, is_expired, parse_port, percent};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -272,4 +274,44 @@ fn pj08_extracted_canary_decision_rolls_back_on_error_or_latency_breach() {
         pj08_canary_decision::canary_decision(0.0001, 121, 0.001, 120),
         "ROLLBACK"
     );
+}
+
+#[test]
+fn l3_companion_crate_parity_and_expanded_snippets() {
+    l31_core_auth_mod::run();
+    l31_release_gate_mod::run();
+    l32_safe_div::run();
+    l32_bind_port_error::run();
+    l32b_catch_unwind::run();
+    l33_apply_discount::run();
+    l33_unprivileged_port::run();
+    l34_double_macro::run();
+    l34_twice_sum_macro::run();
+    l34b_clean_ident::run();
+    l36_cargo_compat::run();
+    pj04_amplified_pool::run();
+    pj05_consumed_budget::run();
+    pj06_shed_priority::run();
+    pj08_serial_availability::run();
+
+    // Parity between lesson snippets and `level_03_core_lib` companion crate APIs.
+    for (part, total) in [(1, 0), (25, 100), (u64::MAX, u64::MAX)] {
+        assert_eq!(
+            l33_normalize_percent::normalize_percent(part, total),
+            percent(part, total)
+        );
+    }
+    let mut lesson_out = Vec::new();
+    let mut crate_out = Vec::new();
+    let sample = b"WARN a\nINFO b\nWARN c\n";
+    let lesson_n =
+        l35_filter_log::filter_log(BufReader::new(&sample[..]), &mut lesson_out, "WARN").unwrap();
+    let crate_n = filter_lines(BufReader::new(&sample[..]), &mut crate_out, "WARN").unwrap();
+    assert_eq!(lesson_n, crate_n);
+    assert_eq!(lesson_out, crate_out);
+    assert_eq!(parse_port("8080").unwrap(), 8080);
+    assert!(parse_port("0").is_err());
+    let clock = FixedClock::new(1_000);
+    assert!(is_expired(999, &clock));
+    assert!(!is_expired(1_001, &clock));
 }

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use bytes::BytesMut;
+use level_04_tokio::{JobRequest, spawn_request_worker};
 use tokio::sync::Semaphore;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
@@ -85,6 +86,27 @@ async fn l45_ext_read_frame_and_dispatch_bounded_work_in_process() {
     l45_ext_dispatch_bounded::dispatch_bounded(Arc::clone(&sem), 42)
         .await
         .expect("dispatch acquires permit");
+
+    l41_logs_len::run();
+    l41_logs_split_at::run();
+    l42_atomic_hits::run();
+    l42_atomic_bool_u64::run();
+    l42_oncelock_mpsc::run();
+    l42_atomic_c5::run();
+    l43_atomic_max::run();
+
+    // Parity with `level_04_tokio` bounded request worker API.
+    let (tx, handle) = spawn_request_worker(4);
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tx.send(JobRequest {
+        payload: 21,
+        reply: reply_tx,
+    })
+    .await
+    .expect("bounded channel accepts job");
+    assert_eq!(reply_rx.await.expect("worker replies"), 42);
+    drop(tx);
+    assert_eq!(handle.await.expect("worker finishes cleanly"), 1);
 }
 
 #[test]

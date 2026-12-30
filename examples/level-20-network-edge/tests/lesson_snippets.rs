@@ -2,6 +2,10 @@
 
 //! اختبارات انحدار مترجمة داخل العملية لمقتطفات دروس المستوى 20 المستخرجة عبر `rl-snippet-harness`.
 
+use std::net::Ipv4Addr;
+
+use level_20_network_edge::{ip_link::Ipv4Cidr, transport::TcpConnection as CrateTcpConn};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -259,4 +263,74 @@ fn l205_extracted_evaluate_handshake_enforces_rfc8446_downgrade_sentinel() {
         evaluate_handshake(&[0xFAFA, 0x0301], &[0xFAFA, 0x0301], &[0x0304, 0x0303]),
         None,
     );
+}
+
+#[test]
+fn l20_companion_crate_parity_and_expanded_network_snippets() {
+    l201_effective_v6_path_mtu::run();
+    assert_eq!(
+        l201_effective_v6_path_mtu::effective_v6_path_mtu(&[1_500, 1_280]),
+        Some(1_280)
+    );
+    assert_eq!(
+        l201_effective_v6_path_mtu::effective_v6_path_mtu(&[1_500, 1_200]),
+        None
+    );
+
+    l201_lease_needs_renewal::run();
+    assert!(!l201_lease_needs_renewal::lease_needs_renewal(1_799, 3_600));
+    assert!(l201_lease_needs_renewal::lease_needs_renewal(1_800, 3_600));
+
+    l201_count_active_sessions::run();
+    assert_eq!(
+        l201_count_active_sessions::count_active_sessions(&[120, 45, 300, 60], 60),
+        2
+    );
+
+    l201_clamp_path_mtu::run();
+    assert_eq!(l201_clamp_path_mtu::clamp_path_mtu(false, &[68]), Some(68));
+    assert_eq!(l201_clamp_path_mtu::clamp_path_mtu(false, &[67]), None);
+
+    l202_pick_pop::run();
+    assert_eq!(l202_pick_pop::pick_pop(42, &["fra", "ruh", "iad"]), "fra");
+
+    l202_has_poisoning_header::run();
+    assert!(l202_has_poisoning_header::has_poisoning_header(&[(
+        "X-Forwarded-Host",
+        "evil.test"
+    )]));
+    assert!(!l202_has_poisoning_header::has_poisoning_header(&[(
+        "Host",
+        "example.com"
+    )]));
+
+    l202_resolve_cname_ttl::run();
+    assert_eq!(
+        l202_resolve_cname_ttl::resolve_cname_ttl(&[300, 60], 120, 3),
+        Some(60)
+    );
+    assert_eq!(
+        l202_resolve_cname_ttl::resolve_cname_ttl(&[10, 20, 30, 40], 50, 3),
+        None
+    );
+
+    l203_rwnd_send_budget::run();
+    l203_is_in_time_wait::run();
+    assert!(l203_is_in_time_wait::is_in_time_wait(100, 159, 30));
+    assert!(!l203_is_in_time_wait::is_in_time_wait(100, 160, 30));
+
+    // Behavioral parity with companion crate `level_20_network_edge`.
+    let cidr = Ipv4Cidr::new(Ipv4Addr::new(192, 0, 2, 0), 24).expect("valid /24");
+    assert!(cidr.contains(Ipv4Addr::new(192, 0, 2, 42)));
+    assert!(!cidr.contains(Ipv4Addr::new(198, 51, 100, 1)));
+    assert_eq!(
+        l201_ipv4_prefix_count::ipv4_prefix_address_count(cidr.prefix_len()),
+        Some(256)
+    );
+
+    let crate_listener = CrateTcpConn::listen(5_000, 65_535);
+    let (_crate_syn, crate_syn_ack) = crate_listener.on_syn(1_000);
+    let snippet_listener = l203_tcp_fsm::tcp_fsm::TcpConnection::listen(5_000);
+    let (_snippet_syn, snippet_syn_ack) = snippet_listener.on_syn(1_000);
+    assert_eq!(crate_syn_ack, snippet_syn_ack);
 }

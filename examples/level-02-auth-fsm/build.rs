@@ -10,7 +10,13 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let lessons_dir = manifest_dir.join("../../level-02-domain-and-abstractions");
 
-    let specs = [
+    let mut specs = core_specs();
+    specs.extend(extended_specs());
+    emit_snippet_modules(&lessons_dir, &out_dir, &specs);
+}
+
+fn core_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
         SnippetSpec::new(
             "l21_api_error_adt",
             "01-structs-enums-and-adts.md",
@@ -110,6 +116,95 @@ fn main() {
             "pub(crate) struct ValidPort(pub(crate) u16);",
         )])
         .with_module_and_run_from("println!(\"parsed="),
+    ]
+}
+
+fn extended_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l21_port_or_default",
+            "01-structs-enums-and-adts.md",
+            &["fn port_or_default(line: &str) -> u16 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l21_classify_port",
+            "01-structs-enums-and-adts.md",
+            &["fn classify(port: u16) -> &'static str {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l21_summarize_slice",
+            "01-structs-enums-and-adts.md",
+            &["fn summarize(nums: &[u8]) -> String {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l22_count_nonzero",
+            "02-generics-and-trait-bounds.md",
+            &["fn count_nonzero_inner(data: &[u8]) -> usize {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l22_byte_size_of_val",
+            "02-generics-and-trait-bounds.md",
+            &["fn byte_size_of_val<T: ?Sized>(val: &T) -> usize {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l23_hash_static",
+            "03-associated-types-and-trait-objects.md",
+            &["fn hash_static<H: Hasher>(hasher: &H, data: &[u8]) -> u64 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l23_raw_codec",
+            "03-associated-types-and-trait-objects.md",
+            &["trait RawCodec {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l24_strip_cr",
+            "04-smart-pointers-and-interior-mutability.md",
+            &["fn strip_cr<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l24_clamp_bytes",
+            "04-smart-pointers-and-interior-mutability.md",
+            &["fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> std::borrow::Cow<'a, [u8]> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l25_make_scaler",
+            "05-iterators-and-closures.md",
+            &["fn make_scaler(k: u32) -> impl Fn(u32) -> u32 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l25_countdown_iter",
+            "05-iterators-and-closures.md",
+            &["struct Countdown(u32);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l26_fs_handle",
+            "06-typestate-and-invariants.md",
+            &["pub mod fs_handle {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l27_btree_ports",
+            "07-collections-complexity-and-hashing.md",
+            &["let ports = std::collections::BTreeMap::from(["],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l27_min_heap",
+            "07-collections-complexity-and-hashing.md",
+            &["let mut min_heap = std::collections::BinaryHeap::from(["],
+        )
+        .with_run_fn(),
         SnippetSpec::new(
             "l27_sliding_window_max_sum",
             "07-collections-complexity-and-hashing.md",
@@ -120,7 +215,5 @@ fn main() {
             "pub(crate) fn sliding_window_max_sum(",
         )])
         .with_module_and_run_from("let ok ="),
-    ];
-
-    emit_snippet_modules(&lessons_dir, &out_dir, &specs);
+    ]
 }

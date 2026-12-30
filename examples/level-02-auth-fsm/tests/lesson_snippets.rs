@@ -2,6 +2,8 @@
 
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 2 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+use level_02_auth_fsm::{AuditLog, AuthError, AuthStore, Role, Session, UserId, normalize_label};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 const L26_TYPESTATE_RAW: &str =
@@ -131,4 +133,41 @@ fn l27_extracted_sliding_window_max_sum_handles_overflow_and_bounds() {
         sliding_window_max_sum(&[u32::MAX, u32::MAX], 2),
         Some(2 * u64::from(u32::MAX))
     );
+}
+
+#[test]
+fn l2_companion_crate_parity_and_expanded_snippets() {
+    l21_port_or_default::run();
+    l21_classify_port::run();
+    l21_summarize_slice::run();
+    l22_count_nonzero::run();
+    l22_byte_size_of_val::run();
+    l23_hash_static::run();
+    l23_raw_codec::run();
+    l24_strip_cr::run();
+    l24_clamp_bytes::run();
+    l25_make_scaler::run();
+    l25_countdown_iter::run();
+    l26_fs_handle::run();
+    l27_btree_ports::run();
+    l27_min_heap::run();
+
+    // Parity with `level_02_auth_fsm` sealed typestate Session & domain APIs.
+    let uid = UserId::new(42).unwrap();
+    let mut store = AuthStore::new();
+    store.register(uid, "alice", Role::Admin, "s3cr3t").unwrap();
+    let audit = AuditLog::new();
+    let unauth = Session::new(uid, " Alice ", &audit).unwrap();
+    assert_eq!(
+        unauth.authenticate("wrong", &store, &audit).unwrap_err(),
+        AuthError::InvalidCredentials
+    );
+    let authed = Session::new(uid, " Alice ", &audit)
+        .unwrap()
+        .authenticate("s3cr3t", &store, &audit)
+        .expect("valid credentials must authenticate");
+    assert_eq!(authed.username(), "alice");
+    assert_eq!(authed.role(), Role::Admin);
+    let _revoked = authed.revoke(&audit);
+    assert_eq!(normalize_label("  Auth-API  "), "auth-api");
 }

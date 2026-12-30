@@ -85,6 +85,48 @@ fn main() {
             "pub(crate) fn checksum_primitives_demo()",
         )]),
         SnippetSpec::new(
+            "l41_logs_len",
+            "01-threads-channels-and-sync.md",
+            &["assert_eq!(logs.len(), 6);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l41_logs_split_at",
+            "01-threads-channels-and-sync.md",
+            &["let (left, right) = logs.split_at(logs.len() / 2);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l42_atomic_hits",
+            "02-atomics-and-memory-ordering.md",
+            &["let hits = AtomicU64::new(0);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l42_atomic_bool_u64",
+            "02-atomics-and-memory-ordering.md",
+            &["use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l42_oncelock_mpsc",
+            "02-atomics-and-memory-ordering.md",
+            &["use std::sync::{OnceLock, mpsc};"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l42_atomic_c5",
+            "02-atomics-and-memory-ordering.md",
+            &["let c = AtomicUsize::new(5);"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l43_atomic_max",
+            "03-lock-free-patterns.md",
+            &["fn atomic_max(target: &AtomicU64, candidate: u64) {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l46_run_schedule",
             "06-distributed-consensus-and-dst.md",
             &["fn run_schedule("],

@@ -63,6 +63,49 @@ fn main() {
         .with_replacements(&[("fn check_range(", "pub(crate) fn check_range(")])
         .with_module_and_run_from("assert_eq!(check_range("),
         SnippetSpec::new(
+            "l71_null_ptr_size",
+            "01-raw-pointers-and-soundness.md",
+            &["let null_ptr: *const i32 = ptr::null();"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l72_update_and_read",
+            "02-aliasing-and-stacked-borrows.md",
+            &["pub fn update_and_read(target: &mut u64, source: &u64) -> u64 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l73_offset_of_layout",
+            "03-c-ffi-and-abi.md",
+            &["use std::mem::{offset_of, size_of};"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l73_ffi_size_of",
+            "03-c-ffi-and-abi.md",
+            &["use std::mem::size_of;"],
+        )
+        .with_first_match()
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l75_get_mut_bounds",
+            "05-sanitizers-tracing-and-core-dumps.md",
+            &["if let Some(slot) = buf.get_mut(3) {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l75_atomic_race_free",
+            "05-sanitizers-tracing-and-core-dumps.md",
+            &["use std::sync::{Arc, atomic::{AtomicU64, Ordering}};"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l75_checked_slice",
+            "05-sanitizers-tracing-and-core-dumps.md",
+            &["fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l76_read_i32",
             "06-rust-2024-edition-features.md",
             &["unsafe fn read_i32("],

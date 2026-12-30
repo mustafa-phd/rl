@@ -4,6 +4,8 @@
 
 use std::borrow::Cow;
 
+use level_08_performance::{BumpArena, sum_squares};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -168,4 +170,22 @@ fn l85_extracted_bitmask_scanner_snippets_handle_boundaries_and_escapes() {
     );
 
     l85_ext_scanner_forbid_unsafe::scanner_runs_under_forbid_unsafe();
+}
+
+#[test]
+fn l8_companion_crate_parity_and_expanded_snippets() {
+    l81_nonzero_option::run();
+    l82_black_box_compute::run();
+    l83_build_exact_page::run();
+    l84_add_scalar::run();
+    l85_bitmask_tzcnt::run();
+    l85_is_ascii_swar::run();
+
+    // Parity with `level_08_performance` companion crate APIs.
+    assert_eq!(sum_squares(&[1, 2, 3, 4]), 30);
+    let arena = BumpArena::with_capacity(64);
+    let slice = arena
+        .alloc_bytes(b"hot-path", 1)
+        .expect("arena fits 8 bytes");
+    assert_eq!(slice, b"hot-path");
 }

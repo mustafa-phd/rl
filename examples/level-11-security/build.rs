@@ -182,6 +182,38 @@ fn linux_and_supply_chain_specs() -> Vec<SnippetSpec<'static>> {
         ])
         .with_module_and_run_from("let trace_id ="),
         SnippetSpec::new(
+            "l112_gate_value",
+            "02-memory-mitigations-and-side-channels.md",
+            &["fn gate_value("],
+        )
+        .with_replacements(&[("fn gate_value(", "pub(crate) fn gate_value(")])
+        .with_module_and_run_from("let (m_on, v_on) ="),
+        SnippetSpec::new(
+            "l114_cq_drain",
+            "04-advanced-linux-internals-io-uring-and-isolation.md",
+            &["let mut cq = vec![10, 20, 30, 40];"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l114_cgroup_v2",
+            "04-advanced-linux-internals-io-uring-and-isolation.md",
+            &["struct CgroupV2", "fn try_alloc("],
+        )
+        .with_replacements(&[
+            ("struct CgroupV2 {", "pub(crate) struct CgroupV2 {"),
+            ("mem_max_kb: u64,", "pub(crate) mem_max_kb: u64,"),
+            ("mem_used_kb: u64,", "pub(crate) mem_used_kb: u64,"),
+            ("fn try_alloc(", "pub(crate) fn try_alloc("),
+            ("fn release(", "pub(crate) fn release("),
+        ])
+        .with_module_and_run_from("let mut cg = CgroupV2"),
+        SnippetSpec::new(
+            "l115_traceparent_format",
+            "05-supply-chain-sbom-slsa-and-observability.md",
+            &["let parent = \"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00\";"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l115_parse_span_link",
             "05-supply-chain-sbom-slsa-and-observability.md",
             &["pub fn parse_span_link("],

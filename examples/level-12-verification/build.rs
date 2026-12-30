@@ -217,6 +217,34 @@ fn proof_and_capstone_specs() -> Vec<SnippetSpec<'static>> {
         ])
         .with_module_and_run_from("let pool = SlabPool"),
         SnippetSpec::new(
+            "l121_check_sort_properties",
+            "01-property-based-testing-proptest.md",
+            &["fn check_sort_properties("],
+        )
+        .with_replacements(&[(
+            "fn check_sort_properties(",
+            "pub(crate) fn check_sort_properties(",
+        )])
+        .with_module_and_run_from("let orig = [3, 1, 2];"),
+        SnippetSpec::new(
+            "l124_bank_slot",
+            "04-proof-oriented-invariant-design.md",
+            &["struct Bank<const N: usize>", "fn parse_slot("],
+        )
+        .with_module_and_run_from("let small = Bank([1, 2, 3, 4]);"),
+        SnippetSpec::new(
+            "l124_core_quota",
+            "04-proof-oriented-invariant-design.md",
+            &["mod core_quota {", "pub fn bounds("],
+        )
+        .with_replacements(&[("mod core_quota {", "pub(crate) mod core_quota {")])
+        .with_module_and_run_from("assert_eq!(core_quota::QuotaState::new("),
+        SnippetSpec::new(
+            "l125_order_state",
+            "05-capstone-principal-systems-architecture.md",
+            &["pub mod order_state {", "pub struct Order<S: State>"],
+        ),
+        SnippetSpec::new(
             "l125_shutdown_phase",
             "05-capstone-principal-systems-architecture.md",
             &["enum Phase", "fn next_step("],

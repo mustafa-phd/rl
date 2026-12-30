@@ -136,3 +136,24 @@ fn l104_ext_inspect_l2_l4_drops_truncated_and_triple_vlan_and_passes_arp() {
         CrateXdpAction::Drop
     );
 }
+
+#[test]
+fn l101_l102_expanded_nostd_and_hal_snippets_execute_cleanly() {
+    l101_fixed_bytes::run();
+    l101_fixed_vec::run();
+    l101_bump_slab::run();
+    l102_uart_volatile_ctrl::main();
+    l102b_activate_alarm::main();
+
+    struct FakePin(bool);
+    impl l102b_output_pin_error::OutputPin for FakePin {
+        type Error = l102b_output_pin_error::PinError;
+        fn set_high(&mut self) -> Result<(), Self::Error> {
+            self.0 = true;
+            Ok(())
+        }
+    }
+    let mut pin = FakePin(false);
+    assert_eq!(l102b_output_pin_error::enable_pin(&mut pin), Ok(()));
+    assert!(pin.0);
+}

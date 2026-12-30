@@ -1,63 +1,8 @@
 use super::*;
+use argon2::{Argon2, Params, PasswordHash, PasswordVerifier, password_hash::SaltString};
 use axum::routing::delete;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-
-#[allow(dead_code)]
-pub(crate) mod argon2_stub {
-    pub enum Algorithm {
-        Argon2id,
-    }
-    pub enum Version {
-        V0x13,
-    }
-    pub struct Params;
-    impl Params {
-        pub fn new(_m: u32, _t: u32, _p: u32, _out: Option<usize>) -> Result<Self, ()> {
-            Ok(Self)
-        }
-    }
-    pub struct Argon2<'a>(core::marker::PhantomData<&'a ()>);
-    impl<'a> Argon2<'a> {
-        pub fn new(_a: Algorithm, _v: Version, _p: Params) -> Self {
-            Self(core::marker::PhantomData)
-        }
-    }
-    pub mod password_hash {
-        pub struct SaltString(pub String);
-        impl SaltString {
-            pub fn from_b64(s: &str) -> Result<Self, ()> {
-                Ok(Self(s.to_string()))
-            }
-        }
-        pub struct PasswordHashString(pub String);
-        impl std::fmt::Display for PasswordHashString {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-        pub trait PasswordHasher {
-            fn hash_password(
-                &self,
-                password: &[u8],
-                salt: &SaltString,
-            ) -> Result<PasswordHashString, ()>;
-        }
-        impl<'a> PasswordHasher for super::Argon2<'a> {
-            fn hash_password(
-                &self,
-                _password: &[u8],
-                salt: &SaltString,
-            ) -> Result<PasswordHashString, ()> {
-                Ok(PasswordHashString(format!(
-                    "$argon2id$v=19$m=65536,t=3,p=1${}$hash",
-                    salt.0
-                )))
-            }
-        }
-    }
-    pub use password_hash::PasswordHasher;
-}
 
 const L61_SEALED_VERIFIER_RAW: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l61_sealed_verifier_raw.rs"));
@@ -215,7 +160,8 @@ fn l61b_passkeys_counter_guard_and_argon2id_invariants() {
     );
 
     assert!(L61B_HASH_SRC.contains("pepper_key.len() < 32") && !L61B_HASH_SRC.contains(".expect("));
-    let salt = argon2_stub::password_hash::SaltString::from_b64("c29tZXNhbHRmb3J0ZXN0cw").unwrap();
+    let salt = SaltString::from_b64("c29tZXNhbHRmb3J0ZXN0cw").unwrap();
+    let pepper = [0x5Au8; 32];
     assert_eq!(
         l61b_hash_password_argon2id::hash_password_argon2id(
             "correct-horse",
@@ -224,10 +170,53 @@ fn l61b_passkeys_counter_guard_and_argon2id_invariants() {
         ),
         Err(l61b_hash_password_argon2id::HashPasswordError::WeakPepperKey)
     );
-    let phc =
-        l61b_hash_password_argon2id::hash_password_argon2id("correct-horse", &[0x5Au8; 32], &salt)
-            .expect("32-byte pepper key must succeed");
-    assert!(phc.starts_with("$argon2id$"));
+    // Real argon2::Params rejects invalid cost parameters (e.g. m_cost = 0 or t_cost = 0).
+    assert!(Params::new(0, 2, 1, Some(32)).is_err());
+    assert!(Params::new(19_456, 0, 1, Some(32)).is_err());
+    assert!(Params::new(19_456, 2, 0, Some(32)).is_err());
+
+    let phc = l61b_hash_password_argon2id::hash_password_argon2id("correct-horse", &pepper, &salt)
+        .expect("32-byte pepper key must succeed");
+    assert!(
+        phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRmb3J0ZXN0cw$"),
+        "unexpected real Argon2id PHC string: {phc}"
+    );
+    let parsed_hash = PasswordHash::new(&phc).expect("real PHC string must parse");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&pepper).unwrap();
+    mac.update(b"correct-horse");
+    let expected_digest: [u8; 32] = mac.finalize().into_bytes().into();
+    assert!(
+        Argon2::default()
+            .verify_password(&expected_digest, &parsed_hash)
+            .is_ok()
+    );
+    let phc_other =
+        l61b_hash_password_argon2id::hash_password_argon2id("wrong-horse", &pepper, &salt)
+            .expect("different password must produce distinct hash");
+    assert_ne!(phc, phc_other);
+
+    // Exercise real Argon2id verification via verify_login_equalized.
+    use l61b_verify_login_equalized::{LoginVerifyError, verify_login_equalized};
+    assert_eq!(
+        verify_login_equalized(Some(&phc), &phc_other, "correct-horse", &pepper),
+        Ok(())
+    );
+    assert_eq!(
+        verify_login_equalized(Some(&phc), &phc_other, "wrong-horse", &pepper),
+        Err(LoginVerifyError::AuthenticationDenied)
+    );
+    assert_eq!(
+        verify_login_equalized(None, &phc_other, "correct-horse", &pepper),
+        Err(LoginVerifyError::AuthenticationDenied)
+    );
+    assert_eq!(
+        verify_login_equalized(Some(&phc), "not-a-phc", "correct-horse", &pepper),
+        Err(LoginVerifyError::InvalidDummyHash)
+    );
+    assert_eq!(
+        verify_login_equalized(Some(&phc), &phc_other, "correct-horse", b"short"),
+        Err(LoginVerifyError::WeakPepperKey)
+    );
 }
 
 #[test]
