@@ -100,11 +100,6 @@ class GuardStackHygieneTests(unittest.TestCase):
                 errors,
             )
 
-    def test_allows_clean_raii_scope_and_topic_tests_in_real_repo(self) -> None:
-        errors: list[str] = []
-        verify_guard_stack_hygiene(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()

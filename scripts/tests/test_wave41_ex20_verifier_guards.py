@@ -94,20 +94,6 @@ class TestWave41Level20VerifierGuards(unittest.TestCase):
             verify_exercise_security_parity(root, ok_errs, scoped_crates={"ex-20-network-edge"})
             self.assertEqual(ok_errs, [])
 
-    def test_live_repo_passes_ex20_parity_monotonic_and_utf8_guards(self) -> None:
-        parity_errs: list[str] = []
-        verify_exercise_security_parity(REPO_ROOT, parity_errs, scoped_crates={"ex-20-network-edge"})
-        self.assertEqual(parity_errs, [])
-
-        mono_errs: list[str] = []
-        verify_monotonic_replay_watermark_guard(REPO_ROOT, mono_errs)
-        self.assertEqual(mono_errs, [])
-
-        utf8_errs: list[str] = []
-        verify_course.verify_stack_buf_and_zeroization_guardrails(REPO_ROOT, utf8_errs)
-        l20_utf8 = [e for e in utf8_errs if "level-20-network-edge" in e]
-        self.assertEqual(l20_utf8, [])
-
     def test_level20_monotonic_structs_are_all_enforced(self) -> None:
         expected_l20 = (
             ("examples/level-20-network-edge/src/transport/quic.rs", "QuicConnection", "MonotonicWatermark"),

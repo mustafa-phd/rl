@@ -20,11 +20,6 @@ REPO_ROOT = _SCRIPTS_DIR.parent
 
 
 class Wave38BMiniCmsGuardsTests(unittest.TestCase):
-    def test_real_repo_passes_both_wave38b_guards(self) -> None:
-        errors: list[str] = []
-        verify_borrowed_semaphore_spawn_blocking_guard(REPO_ROOT, errors)
-        verify_minicms_projection_and_credential_guards(REPO_ROOT, errors)
-        self.assertEqual(errors, [], "\n".join(errors))
 
     def test_flags_borrowed_semaphore_acquire_with_spawn_blocking_in_same_fn(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

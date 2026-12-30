@@ -53,6 +53,7 @@ SLOW_TEST_MODULES: dict[str, str] = {
     "test_level10_wave9d_guardrails.py": "cargo Aya host compilation (~220s cold)",
     "test_real_repo_smoke.py": "consolidated full-repo snapshot smoke suite (~29s)",
     "test_security_checks_14.py": "full-repo stack-buf/zeroization audit (~26-30s)",
+    "test_verifier_performance.py": "cargo build --release ex-guard-audit + nm symbol verification",
     "test_wave11_lex_cache_spans.py": "multi-snapshot full-repo lex batch parity (~21-30s)",
 }
 
@@ -95,6 +96,18 @@ def _resolve_module_path(tests_dir: pathlib.Path, module_name: str) -> pathlib.P
     return direct
 
 
+def _detect_prebuilt_ex_guard_audit_bin() -> pathlib.Path | None:
+    """Return a fresh prebuilt `ex-guard-audit` binary path if present, without compiling."""
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    try:
+        from verifier.rust_audit.rust_comment_span import find_prebuilt_ex_guard_audit_bin
+
+        return find_prebuilt_ex_guard_audit_bin(REPO_ROOT)
+    except Exception:
+        return None
+
+
 def _prebuild_ex_guard_audit_bin() -> None:
     """Pre-build `ex-guard-audit` once and export `RL_EX_GUARD_AUDIT_BIN` for worker processes."""
     if os.environ.get("RL_EX_GUARD_AUDIT_BIN"):
@@ -120,14 +133,45 @@ def validate_slow_modules(
     return sorted(mod for mod in slow_modules if mod not in discovered_set)
 
 
-_LIVE_REPO_ROOT_NAMES = frozenset({"REPO_ROOT", "repo_root", "real_root"})
+_LIVE_REPO_ROOT_NAMES = frozenset({"REPO_ROOT", "_REPO_ROOT", "repo_root", "real_root", "ROOT"})
+
+_REPO_SCAN_HELPER_EXACT = frozenset(
+    {
+        "check_sloc_ceilings_zero_slack",
+        "discover_non_appendix_lessons",
+        "discover_companion_crate_mappings",
+    }
+)
+
+
+def _is_repo_scan_helper(func_name: str) -> bool:
+    return (
+        func_name.startswith("verify_")
+        or func_name.startswith("scan_repo")
+        or func_name.startswith("collect_repo")
+        or func_name in _REPO_SCAN_HELPER_EXACT
+    )
+
+
+def _live_root_expr_label(expr: ast.AST, temp_roots: set[str]) -> str | None:
+    if isinstance(expr, ast.Name) and expr.id in _LIVE_REPO_ROOT_NAMES and expr.id not in temp_roots:
+        return expr.id
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+        and expr.attr in _LIVE_REPO_ROOT_NAMES
+        and f"self.{expr.attr}" not in temp_roots
+    ):
+        return f"self.{expr.attr}"
+    return None
 
 
 def find_unguarded_live_repo_scans(
     tests_dir: pathlib.Path,
     fast_modules: Sequence[str],
 ) -> list[str]:
-    """Reject unguarded live `REPO_ROOT` disk walks or snapshot builds in fast-tier tests."""
+    """Reject unguarded live `REPO_ROOT` disk walks, snapshot builds, or `verify_*` calls in fast-tier tests."""
     violations: list[str] = []
     for mod in fast_modules:
         mod_path = _resolve_module_path(tests_dir, mod)
@@ -153,32 +197,59 @@ def find_unguarded_live_repo_scans(
                             if isinstance(tgt, ast.Name):
                                 temp_roots.add(tgt.id)
             for sub in ast.walk(node):
-                if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)):
+                if not isinstance(sub, ast.Call):
                     continue
-                if (
-                    sub.func.attr in ("glob", "rglob")
-                    and isinstance(sub.func.value, ast.Name)
-                    and sub.func.value.id in _LIVE_REPO_ROOT_NAMES
-                    and sub.func.value.id not in temp_roots
-                ):
+                if isinstance(sub.func, ast.Attribute):
+                    if (
+                        sub.func.attr in ("glob", "rglob")
+                        and isinstance(sub.func.value, ast.Name)
+                        and sub.func.value.id in _LIVE_REPO_ROOT_NAMES
+                        and sub.func.value.id not in temp_roots
+                    ):
+                        violations.append(
+                            f"{mod}:{sub.lineno} ({node.name}): unguarded live "
+                            f"`{sub.func.value.id}.{sub.func.attr}(...)` scan in fast-tier test; "
+                            "move to `scripts/tests/test_real_repo_smoke.py`"
+                        )
+                        continue
+                    if (
+                        sub.func.attr == "build"
+                        and isinstance(sub.func.value, ast.Name)
+                        and sub.func.value.id == "RepoSnapshot"
+                        and sub.args
+                        and isinstance(sub.args[0], ast.Name)
+                        and sub.args[0].id in _LIVE_REPO_ROOT_NAMES
+                        and sub.args[0].id not in temp_roots
+                    ):
+                        violations.append(
+                            f"{mod}:{sub.lineno} ({node.name}): unguarded live "
+                            f"`RepoSnapshot.build({sub.args[0].id})` in fast-tier test; "
+                            "move to `scripts/tests/test_real_repo_smoke.py`"
+                        )
+                        continue
+                    func_name = sub.func.attr
+                elif isinstance(sub.func, ast.Name):
+                    func_name = sub.func.id
+                else:
+                    continue
+
+                if not _is_repo_scan_helper(func_name):
+                    continue
+                live_arg_label: str | None = None
+                for arg in sub.args:
+                    live_arg_label = _live_root_expr_label(arg, temp_roots)
+                    if live_arg_label is not None:
+                        break
+                if live_arg_label is None:
+                    for kw in sub.keywords:
+                        live_arg_label = _live_root_expr_label(kw.value, temp_roots)
+                        if live_arg_label is not None:
+                            break
+                if live_arg_label is not None:
                     violations.append(
                         f"{mod}:{sub.lineno} ({node.name}): unguarded live "
-                        f"`{sub.func.value.id}.{sub.func.attr}(...)` scan in fast-tier test; "
-                        "move to `test_real_repo_smoke.py`"
-                    )
-                elif (
-                    sub.func.attr == "build"
-                    and isinstance(sub.func.value, ast.Name)
-                    and sub.func.value.id == "RepoSnapshot"
-                    and sub.args
-                    and isinstance(sub.args[0], ast.Name)
-                    and sub.args[0].id in _LIVE_REPO_ROOT_NAMES
-                    and sub.args[0].id not in temp_roots
-                ):
-                    violations.append(
-                        f"{mod}:{sub.lineno} ({node.name}): unguarded live "
-                        f"`RepoSnapshot.build({sub.args[0].id})` in fast-tier test; "
-                        "move to `test_real_repo_smoke.py`"
+                        f"`{func_name}(..., {live_arg_label}, ...)` call in fast-tier test; "
+                        "move live-repo assertions to `scripts/tests/test_real_repo_smoke.py`"
                     )
     return violations
 
@@ -588,25 +659,63 @@ def main(
         tiers_selected.append("slow")
         plan.extend((mod, "slow") for mod in slow_mods)
 
+    if "fast" in tiers_selected and fast_mods:
+        live_scan_violations = find_unguarded_live_repo_scans(args.tests_dir, fast_mods)
+        if live_scan_violations:
+            print(
+                "error: unguarded live-repository scan(s) detected in fast-tier test module(s):",
+                file=sys.stderr,
+            )
+            for violation in live_scan_violations:
+                print(f"  - {violation}", file=sys.stderr)
+            return 1
+
     fast_timeout = args.timeout if args.timeout is not None else DEFAULT_FAST_TIMEOUT_SECS
     slow_timeout = args.timeout if args.timeout is not None else DEFAULT_SLOW_TIMEOUT_SECS
 
-    if args.tests_dir.resolve() == DEFAULT_TESTS_DIR.resolve():
-        _prebuild_ex_guard_audit_bin()
+    is_default_dir = args.tests_dir.resolve() == DEFAULT_TESTS_DIR.resolve()
+    needs_slow_prebuild = (
+        is_default_dir
+        and args.tier in ("slow", "all")
+        and any(tier == "slow" for _, tier in plan)
+    )
+    prev_no_build = os.environ.get("RL_EX_GUARD_AUDIT_NO_BUILD")
+    prev_bin_env = os.environ.get("RL_EX_GUARD_AUDIT_BIN")
+    try:
+        if needs_slow_prebuild:
+            os.environ.pop("RL_EX_GUARD_AUDIT_NO_BUILD", None)
+            _prebuild_ex_guard_audit_bin()
+        elif is_default_dir and args.tier == "fast":
+            prebuilt = _detect_prebuilt_ex_guard_audit_bin()
+            if prebuilt is not None:
+                os.environ["RL_EX_GUARD_AUDIT_BIN"] = str(prebuilt)
+                os.environ.pop("RL_EX_GUARD_AUDIT_NO_BUILD", None)
+            else:
+                os.environ["RL_EX_GUARD_AUDIT_NO_BUILD"] = "1"
 
-    print(
-        f"Running {len(plan)} module(s) for tier={args.tier} "
-        f"with {args.workers} worker(s)...",
-        flush=True,
-    )
-    results, wall_secs = run_tier_plan(
-        tests_dir=args.tests_dir,
-        plan=plan,
-        workers=args.workers,
-        fast_timeout=fast_timeout,
-        slow_timeout=slow_timeout,
-        verbose=args.verbose,
-    )
+        print(
+            f"Running {len(plan)} module(s) for tier={args.tier} "
+            f"with {args.workers} worker(s)...",
+            flush=True,
+        )
+        results, wall_secs = run_tier_plan(
+            tests_dir=args.tests_dir,
+            plan=plan,
+            workers=args.workers,
+            fast_timeout=fast_timeout,
+            slow_timeout=slow_timeout,
+            verbose=args.verbose,
+        )
+    finally:
+        if prev_no_build is None:
+            os.environ.pop("RL_EX_GUARD_AUDIT_NO_BUILD", None)
+        else:
+            os.environ["RL_EX_GUARD_AUDIT_NO_BUILD"] = prev_no_build
+        if prev_bin_env is None:
+            os.environ.pop("RL_EX_GUARD_AUDIT_BIN", None)
+        else:
+            os.environ["RL_EX_GUARD_AUDIT_BIN"] = prev_bin_env
+
     print(format_summary(results, wall_secs, tiers_selected, verbose=args.verbose))
 
     has_failure = any(r.status != "OK" for r in results)

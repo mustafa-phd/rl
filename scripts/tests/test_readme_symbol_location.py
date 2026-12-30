@@ -196,14 +196,6 @@ class ReadmeSymbolLocationTests(unittest.TestCase):
             self.assertEqual(len(errs_bad), 1, errs_bad)
             self.assertIn("`GhostSymbol`", errs_bad[0])
 
-    def test_real_repo_level_readmes_pass(self) -> None:
-        from verifier.markdown_checks import readme_symbol_location
-
-        self.assertFalse(hasattr(readme_symbol_location, "_LEGACY_UNLOCKED_REEXPORT_ALLOWLIST"))
-        errs: list[str] = []
-        verify_level_readme_symbol_locations(REPO_ROOT, errs)
-        self.assertEqual(errs, [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,10 +31,6 @@ _REPO_ROOT = _SCRIPTS_DIR.parent
 
 class Wave37AAntiRegressionGuardsTests(unittest.TestCase):
     def test_monotonic_replay_watermark_guard_passes_on_real_repo_and_flags_regression(self) -> None:
-        errors: list[str] = []
-        verify_monotonic_replay_watermark_guard(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             # 1) Direct regression: sessions.rs drops BlindedSessionRegistry and api_keys.rs drops MonotonicWatermark.

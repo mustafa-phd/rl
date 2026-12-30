@@ -155,15 +155,6 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             self.assertTrue(any("jammed-line lint" in e for e in q_errors), q_errors)
 
     def test_level10_concept_first_headings_for_all_fenced_blocks_and_readme(self) -> None:
-        # Positive: all 6 real Level 10 Markdown files (including README.md) pass
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        for md_file in sorted((real_root / "level-10-os-nostd-and-ebpf").glob("*.md")):
-            verify_course.verify_concept_first_opening(
-                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
-            )
-        self.assertEqual(real_errors, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l10_dir = root / "level-10-os-nostd-and-ebpf"
@@ -275,15 +266,6 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             self.assertEqual(l07_good_errors, [])
 
     def test_level10_prose_function_symbol_parity(self) -> None:
-        # Positive: all 5 real Level 10 lesson files pass
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        for md_file in sorted((real_root / "level-10-os-nostd-and-ebpf").glob("0*.md")):
-            verify_course.verify_level10_prose_function_parity(
-                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
-            )
-        self.assertEqual(real_errors, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l10_dir = root / "level-10-os-nostd-and-ebpf"

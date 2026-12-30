@@ -30,9 +30,9 @@ def _make_mega_block(num_types: int = 4, num_asserts: int = 5, filler_lines: int
 
 class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.repo_root = pathlib.Path("/tmp/fake-repo")
-        self.l05_path = self.repo_root / "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md"
-        self.l06_path = self.repo_root / "level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md"
+        self.virtual_root = pathlib.Path("/tmp/fake-repo")
+        self.l05_path = self.virtual_root / "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md"
+        self.l06_path = self.virtual_root / "level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md"
 
     def test_default_max_rust_block_lines_remains_disabled_no_15_line_cap(self) -> None:
         self.assertEqual(
@@ -63,7 +63,7 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         verify_opening_concept_ordering_guard(
             self.l05_path,
             text,
-            self.repo_root,
+            self.virtual_root,
             errors,
             rel_posix="level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
         )
@@ -99,7 +99,7 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         verify_opening_concept_ordering_guard(
             self.l05_path,
             text,
-            self.repo_root,
+            self.virtual_root,
             errors,
             rel_posix="level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
         )
@@ -117,7 +117,7 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         verify_structural_multi_responsibility_guard(
             self.l06_path,
             text,
-            self.repo_root,
+            self.virtual_root,
             errors,
             rel_posix="level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md",
         )
@@ -150,7 +150,7 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         verify_structural_multi_responsibility_guard(
             self.l06_path,
             text,
-            self.repo_root,
+            self.virtual_root,
             errors,
             rel_posix="level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md",
         )
@@ -174,7 +174,7 @@ class Wave38CConceptOrderingAndStructuralGuardsTests(unittest.TestCase):
         verify_opening_concept_ordering_guard(
             self.l05_path,
             text,
-            self.repo_root,
+            self.virtual_root,
             errors,
             rel_posix="level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
         )

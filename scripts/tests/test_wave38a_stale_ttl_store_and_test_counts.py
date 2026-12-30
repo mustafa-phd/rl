@@ -67,19 +67,6 @@ class StaleTtlStorePathsGuardTests(unittest.TestCase):
             verify_stale_ttl_store_paths(doc, text, root, errors)
             self.assertEqual(errors, [])
 
-    def test_real_repo_updated_docs_pass_guard(self) -> None:
-        targets = (
-            "capstones/mini-cms/README.md",
-            "capstones/mini-cms-reference/README.md",
-            "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md",
-            "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
-        )
-        errors: list[str] = []
-        for rel in targets:
-            path = _REPO_ROOT / rel
-            verify_stale_ttl_store_paths(path, path.read_text(encoding="utf-8"), _REPO_ROOT, errors, rel_posix=rel)
-        self.assertEqual(errors, [])
-
 
 class TestCountHelpersTighteningTests(unittest.TestCase):
     def test_numbered_drills_parses_as_n_while_unnumbered_stays_one(self) -> None:

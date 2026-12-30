@@ -35,7 +35,6 @@ class TestWave9FZeroSlackSlocRatchet(unittest.TestCase):
         self.assertEqual(sloc_ceilings.SRC_FILE_SLOC_CEILINGS, {})
         self.assertEqual(sloc_ceilings.EXAMPLE_TEST_HELPER_FN_CEILINGS, {})
         self.assertEqual(sloc_ceilings.TEST_FN_SLOC_CEILINGS, {})
-        self.assertEqual(check_sloc_ceilings_zero_slack(REPO_ROOT), [])
 
     def test_non_empty_ceiling_dicts_fail_check_sloc_ceilings_zero_slack(self) -> None:
         cases = [
@@ -44,14 +43,16 @@ class TestWave9FZeroSlackSlocRatchet(unittest.TestCase):
             ("EXAMPLE_TEST_HELPER_FN_CEILINGS", {("examples/demo/tests/t.rs", "helper"): 160}),
             ("TEST_FN_SLOC_CEILINGS", {("examples/demo/tests/t.rs", "big_test"): 180}),
         ]
-        for dict_name, sample_entry in cases:
-            with self.subTest(ceiling_dict=dict_name):
-                target_dict = getattr(sloc_ceilings, dict_name)
-                with mock.patch.dict(target_dict, sample_entry, clear=True):
-                    issues = check_sloc_ceilings_zero_slack(REPO_ROOT)
-                self.assertEqual(len(issues), 1, issues)
-                self.assertIn(dict_name, issues[0])
-                self.assertIn("sloc-ceilings-zero-slack lint", issues[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for dict_name, sample_entry in cases:
+                with self.subTest(ceiling_dict=dict_name):
+                    target_dict = getattr(sloc_ceilings, dict_name)
+                    with mock.patch.dict(target_dict, sample_entry, clear=True):
+                        issues = check_sloc_ceilings_zero_slack(root)
+                    self.assertEqual(len(issues), 1, issues)
+                    self.assertIn(dict_name, issues[0])
+                    self.assertIn("sloc-ceilings-zero-slack lint", issues[0])
 
     def test_run_exercises_phase_wires_check_sloc_ceilings_zero_slack(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

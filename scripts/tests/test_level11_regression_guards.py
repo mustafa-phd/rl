@@ -7,8 +7,8 @@ import sys
 import tempfile
 import unittest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPTS_DIR = REPO_ROOT / "scripts"
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -33,7 +33,7 @@ def _make_rust_block(
     rel: str = "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md",
 ) -> CodeBlock:
     return CodeBlock(
-        file_path=REPO_ROOT / rel,
+        file_path=_VIRTUAL_ROOT / rel,
         line_no=20,
         end_line=20 + len(body.splitlines()),
         info=info,
@@ -47,7 +47,7 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
 
     def test_rejects_arabic_and_english_prose_claiming_all_four_parts_nonzero(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-11-reverse-engineering-and-hardening"
             / "05-supply-chain-sbom-slsa-and-observability.md"
         )
@@ -58,13 +58,13 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "For `traceparent`, `trace-flags` must be non-zero.\n"
         )
         errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, bad_md, REPO_ROOT, errors)
+        verify_w3c_traceparent_spec_guard(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 3, f"expected 3 errors, got {errors}")
         self.assertTrue(all("w3c-traceparent-spec lint" in e for e in errors))
 
     def test_allows_accurate_w3c_traceparent_prose(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-11-reverse-engineering-and-hardening"
             / "05-supply-chain-sbom-slsa-and-observability.md"
         )
@@ -76,12 +76,12 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "only `trace-id` and `parent-id` must be non-zero.\n"
         )
         errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, good_md, REPO_ROOT, errors)
+        verify_w3c_traceparent_spec_guard(md_path, good_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(errors, [])
 
     def test_rejects_rust_code_rejecting_zero_version_or_flags(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-05-web-and-databases"
             / "01-axum-and-tower-architecture.md"
         )
@@ -100,7 +100,7 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "```\n"
         )
         errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, bad_md, REPO_ROOT, errors)
+        verify_w3c_traceparent_spec_guard(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 1, f"expected 1 error, got {errors}")
         self.assertIn("w3c-traceparent-spec lint", errors[0])
 
@@ -118,7 +118,7 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
 
     def test_allows_valid_traceparent_parser_and_exempts_vulnerable_blocks(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-11-reverse-engineering-and-hardening"
             / "05-supply-chain-sbom-slsa-and-observability.md"
         )
@@ -145,12 +145,12 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "```\n"
         )
         errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, good_md, REPO_ROOT, errors)
+        verify_w3c_traceparent_spec_guard(md_path, good_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(errors, [])
 
     def test_repro_traceparent_prose_false_bypass_and_valid_code_branches(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-11-reverse-engineering-and-hardening"
             / "05-supply-chain-sbom-slsa-and-observability.md"
         )
@@ -161,7 +161,7 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "All four parts must be non-zero.\n"
         )
         prose_errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, bad_prose, REPO_ROOT, prose_errors)
+        verify_w3c_traceparent_spec_guard(md_path, bad_prose, _VIRTUAL_ROOT, prose_errors)
         self.assertEqual(len(prose_errors), 2, f"expected 2 prose errors, got {prose_errors}")
 
         # Valid W3C parser checking v00 part count and computing sampled flag must NOT be flagged.
@@ -178,7 +178,7 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
             "```\n"
         )
         valid_errors: list[str] = []
-        verify_w3c_traceparent_spec_guard(md_path, valid_code, REPO_ROOT, valid_errors)
+        verify_w3c_traceparent_spec_guard(md_path, valid_code, _VIRTUAL_ROOT, valid_errors)
         self.assertEqual(valid_errors, [])
 
         # Negated inner .all(|c| c == '0') closure must be flagged.
@@ -199,7 +199,7 @@ class TestDoubleNegationSyncSendGuard(unittest.TestCase):
 
     def test_rejects_arabic_and_english_double_negations(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-04-concurrency-and-tokio"
             / "01-threads-send-sync-and-channels.md"
         )
@@ -210,13 +210,13 @@ class TestDoubleNegationSyncSendGuard(unittest.TestCase):
             "- `Rc<T>` is not `!Sync` and is not !Send.\n"
         )
         errors: list[str] = []
-        verify_double_negation_sync_send_guard(md_path, bad_md, REPO_ROOT, errors)
+        verify_double_negation_sync_send_guard(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 4, f"expected 4 errors, got {errors}")
         self.assertTrue(all("double-negation-trait lint" in e for e in errors))
 
     def test_allows_correct_arabic_and_english_phrasing(self) -> None:
         md_path = (
-            REPO_ROOT
+            _VIRTUAL_ROOT
             / "level-11-reverse-engineering-and-hardening"
             / "03-secure-transport-and-hardware-keys.md"
         )
@@ -227,7 +227,7 @@ class TestDoubleNegationSyncSendGuard(unittest.TestCase):
             "- هذا النوع `Sync`، وليس `!Sync`.\n"
         )
         errors: list[str] = []
-        verify_double_negation_sync_send_guard(md_path, good_md, REPO_ROOT, errors)
+        verify_double_negation_sync_send_guard(md_path, good_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(errors, [])
 
 
@@ -253,7 +253,7 @@ class TestEmptyRustlsSignerStubGuard(unittest.TestCase):
                 "}\n"
             )
             errors: list[str] = []
-            verify_security_drift_guardrails(block, REPO_ROOT, errors)
+            verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
             self.assertTrue(
                 any("empty-signer-stub lint" in e for e in errors),
                 f"expected empty-signer-stub error for {stub_ret}, got {errors}",
@@ -268,7 +268,7 @@ class TestEmptyRustlsSignerStubGuard(unittest.TestCase):
             "}\n"
         )
         errors: list[str] = []
-        verify_security_drift_guardrails(good_block, REPO_ROOT, errors)
+        verify_security_drift_guardrails(good_block, _VIRTUAL_ROOT, errors)
         self.assertFalse(any("empty-signer-stub" in e for e in errors))
 
         for marker, info in (
@@ -285,7 +285,7 @@ class TestEmptyRustlsSignerStubGuard(unittest.TestCase):
                 info=info,
             )
             exempt_errors: list[str] = []
-            verify_security_drift_guardrails(exempt, REPO_ROOT, exempt_errors)
+            verify_security_drift_guardrails(exempt, _VIRTUAL_ROOT, exempt_errors)
             self.assertEqual(exempt_errors, [], f"marker={marker!r} info={info!r} should be exempt")
 
         cfg_test_errors: list[str] = []
@@ -337,7 +337,7 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
         for snippet in bad_vaults:
             block = _make_rust_block(snippet)
             errors: list[str] = []
-            verify_security_drift_guardrails(block, REPO_ROOT, errors)
+            verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
             self.assertTrue(
                 any("reversible-vault-xor lint" in e for e in errors),
                 f"expected reversible-vault-xor error for snippet:\n{snippet}\ngot {errors}",
@@ -416,14 +416,14 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
                 rel="level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md",
             )
             errors: list[str] = []
-            verify_security_drift_guardrails(block, REPO_ROOT, errors)
+            verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
             self.assertTrue(
                 any("slsa-caller-gate lint" in e for e in errors),
                 f"expected slsa-caller-gate error for snippet:\n{snippet}\ngot {errors}",
             )
 
         # Also verify `.rs` crate files reject `sig_ok: bool` and `dsse_ok: bool`.
-        crate_rs = REPO_ROOT / "examples" / "level-11-security" / "src" / "synthetic_gate.rs"
+        crate_rs = _VIRTUAL_ROOT / "examples" / "level-11-security" / "src" / "synthetic_gate.rs"
         for bad_crate_src in (
             "pub fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {\n"
             '    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;\n'
@@ -436,7 +436,7 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
         ):
             crate_errors: list[str] = []
             verify_rust_file_security_drift_guardrails(
-                crate_rs, bad_crate_src, REPO_ROOT, crate_errors
+                crate_rs, bad_crate_src, _VIRTUAL_ROOT, crate_errors
             )
             self.assertTrue(
                 any("slsa-caller-gate lint" in e for e in crate_errors),
@@ -472,7 +472,7 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
         verify_reversible_vault_xor_and_slsa_gate_guard(non_bypass_bool, "test:4", errors)
         self.assertEqual(errors, [])
 
-        prod_rs = REPO_ROOT / "examples" / "level-11-security" / "src" / "synthetic_vault.rs"
+        prod_rs = _VIRTUAL_ROOT / "examples" / "level-11-security" / "src" / "synthetic_vault.rs"
         prod_errors: list[str] = []
         verify_rust_file_security_drift_guardrails(
             prod_rs,
@@ -480,7 +480,7 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
             "impl ToyVault {\n"
             "    pub fn sign(&self, msg: u64) -> u64 { self.secret.rotate_left(7) ^ msg }\n"
             "}\n",
-            REPO_ROOT,
+            _VIRTUAL_ROOT,
             prod_errors,
         )
         self.assertTrue(any("reversible-vault-xor lint" in e for e in prod_errors))
@@ -506,17 +506,6 @@ class TestLevel11ReLabRegressionGuard(unittest.TestCase):
             self.assertTrue(any("re_vault_target" in e for e in errors))
             self.assertTrue(any("fast_xor_demo.rs" in e for e in errors))
             self.assertTrue(any("re_vault_target.rs" in e for e in errors))
-
-    def test_passes_on_real_level11_lesson_01_and_examples(self) -> None:
-        lesson = (
-            REPO_ROOT
-            / "level-11-reverse-engineering-and-hardening"
-            / "01-reverse-engineering-and-assembly.md"
-        )
-        text = lesson.read_text(encoding="utf-8")
-        errors: list[str] = []
-        verify_level11_re_lab_regression_guard(lesson, text, REPO_ROOT, errors)
-        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

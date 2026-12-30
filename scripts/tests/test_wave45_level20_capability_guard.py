@@ -6,8 +6,8 @@ import pathlib
 import sys
 import unittest
 
-_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS_DIR = _REPO_ROOT / "scripts"
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
@@ -30,9 +30,9 @@ class TestWave45Level20CapabilityGuard(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/zero_trust_security/gateway.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/zero_trust_security/gateway.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/zero_trust_security/gateway.rs",
         )
@@ -58,9 +58,9 @@ class TestWave45Level20CapabilityGuard(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
         )
@@ -91,9 +91,9 @@ class TestWave45Level20CapabilityGuard(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
         )
@@ -101,22 +101,6 @@ class TestWave45Level20CapabilityGuard(unittest.TestCase):
             any("S3PresignedEnvelope" in e and "implement `Clone`" in e for e in errors),
             f"expected manual Clone impl error, got: {errors}",
         )
-
-    def test_accepts_move_only_capabilities_in_real_repo_files(self) -> None:
-        for rel in (
-            "examples/level-20-network-edge/src/zero_trust_security/gateway.rs",
-            "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
-        ):
-            path = _REPO_ROOT / rel
-            errors: list[str] = []
-            verify_rust_file_typestate_compliance(
-                path,
-                path.read_text(encoding="utf-8"),
-                _REPO_ROOT,
-                errors,
-                rel_posix=rel,
-            )
-            self.assertEqual(errors, [], f"unexpected errors in {rel}: {errors}")
 
 
 if __name__ == "__main__":

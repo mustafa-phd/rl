@@ -167,18 +167,6 @@ class TestWave9BLevel1VerifierGuards(unittest.TestCase):
         ped_errs_explained, _, _ = self._run_l1_checks(L1_2_REL, good_l1_2_explained)
         self.assertEqual(ped_errs_explained, [])
 
-    def test_live_level_1_1_and_1_2_pass_all_pedagogy_and_quality_guards(self) -> None:
-        for rel in (L1_1_REL, L1_2_REL):
-            md_file = REPO_ROOT / rel
-            text = md_file.read_text(encoding="utf-8")
-            errs: list[str] = []
-            verify_pedagogical_ordering(md_file, text, REPO_ROOT, errs)
-            verify_concept_first_opening(md_file, text, REPO_ROOT, errs)
-            verify_short_fn_main_wrappers(md_file, text, REPO_ROOT, errs)
-            verify_level_quality_guardrails(md_file, text, REPO_ROOT, errs)
-            verify_course.verify_len_structure(md_file, text, REPO_ROOT, errs)
-            self.assertEqual(errs, [], f"{rel} failed checks: {errs}")
-
 
 if __name__ == "__main__":
     unittest.main()

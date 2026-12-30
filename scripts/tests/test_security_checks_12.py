@@ -393,17 +393,6 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
             self.assertEqual(errors, [])
 
     def test_typestate_compliance_ignores_negative_test_strings_and_passes_ex02(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        ex02 = repo_root / "exercises" / "ex-02-typestate" / "src" / "lib.rs"
-        ex02_errors: list[str] = []
-        verify_course.verify_rust_file_typestate_compliance(
-            ex02,
-            ex02.read_text(encoding="utf-8"),
-            repo_root,
-            ex02_errors,
-        )
-        self.assertEqual(ex02_errors, [])
-
         # Synthetic negative-test strings in normal, raw, byte, and C-string literals must not trigger false positives
         clean_code = (
             "mod auth {\n"

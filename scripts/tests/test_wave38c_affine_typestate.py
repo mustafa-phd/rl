@@ -6,8 +6,8 @@ import pathlib
 import sys
 import unittest
 
-_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS_DIR = _REPO_ROOT / "scripts"
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
@@ -30,9 +30,9 @@ class TestWave38cAffineTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
+            _VIRTUAL_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-04-tokio/src/durable_queue/types.rs",
         )
@@ -53,9 +53,9 @@ class TestWave38cAffineTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
+            _VIRTUAL_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-04-tokio/src/durable_queue/types.rs",
         )
@@ -74,9 +74,9 @@ class TestWave38cAffineTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
+            _VIRTUAL_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-04-tokio/src/durable_queue/types.rs",
         )
@@ -95,9 +95,9 @@ class TestWave38cAffineTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
+            _VIRTUAL_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-04-tokio/src/durable_queue/types.rs",
         )
@@ -179,31 +179,6 @@ class TestWave38cAffineTypestateGuards(unittest.TestCase):
         errors: list[str] = []
         verify_auth_extractor_encapsulation_guardrails(code, "routes/mod.rs", errors)
         self.assertEqual(errors, [])
-
-    def test_repo_files_pass_wave38c_guards(self) -> None:
-        dq_types = _REPO_ROOT / "examples/level-04-tokio/src/durable_queue/types.rs"
-        errors: list[str] = []
-        verify_rust_file_typestate_compliance(
-            dq_types,
-            dq_types.read_text(encoding="utf-8"),
-            _REPO_ROOT,
-            errors,
-            rel_posix="examples/level-04-tokio/src/durable_queue/types.rs",
-        )
-        self.assertEqual(errors, [])
-
-        for rel in (
-            "capstones/mini-cms-reference/src/routes/admin.rs",
-            "capstones/mini-cms-reference/src/routes/mod.rs",
-            "capstones/mini-cms/src/routes/admin.rs",
-            "capstones/mini-cms/src/routes/mod.rs",
-        ):
-            path = _REPO_ROOT / rel
-            file_errors: list[str] = []
-            verify_auth_extractor_encapsulation_guardrails(
-                path.read_text(encoding="utf-8"), rel, file_errors
-            )
-            self.assertEqual(file_errors, [], f"unexpected errors in {rel}: {file_errors}")
 
 
 if __name__ == "__main__":

@@ -549,6 +549,337 @@ class TestRealRepoSmoke(unittest.TestCase):
                     verify_opening_fn_main_guard(md_file, text, REPO_ROOT, errors)
         self.assertEqual(errors, [])
 
+    def test_real_repo_passes_capstone_ci_and_lockfile_hygiene(self) -> None:
+        from verifier.cargo_checks.capstone_parity import (
+            verify_borrowed_semaphore_spawn_blocking_guard,
+            verify_mini_cms_starter_parity,
+            verify_minicms_projection_and_credential_guards,
+        )
+        from verifier.cargo_checks.ci_example_parity import verify_ci_capstone_parity
+        from verifier.cargo_checks.ci_shared_crate import verify_ci_shared_crate_parity
+        from verifier.cargo_checks.lockfile_freshness import verify_offline_lockfile_drift
+        from verifier.markdown_checks.snippet_harness_coverage import (
+            verify_curriculum_snippet_harness_coverage,
+        )
+        from verifier.security_checks.capstone_duplication_guard import (
+            verify_capstone_duplication_guard,
+        )
+
+        errors: list[str] = []
+        verify_capstone_duplication_guard(REPO_ROOT, errors)
+        verify_mini_cms_starter_parity(REPO_ROOT, errors)
+        verify_ci_shared_crate_parity(REPO_ROOT, errors)
+        verify_ci_capstone_parity(REPO_ROOT, errors)
+        verify_offline_lockfile_drift(REPO_ROOT, errors)
+        verify_borrowed_semaphore_spawn_blocking_guard(REPO_ROOT, errors)
+        verify_minicms_projection_and_credential_guards(REPO_ROOT, errors)
+        verify_curriculum_snippet_harness_coverage(REPO_ROOT, errors)
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_real_repo_passes_exercise_and_authority_guardrails(self) -> None:
+        from verifier.exercise_checks.exercise_structural_and import (
+            verify_exercise_api_guard_coverage,
+        )
+        from verifier.exercise_checks.ex10_nostd_mmio import (
+            verify_ex10_nostd_mmio_parity,
+        )
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_starter_policy_struct_allowlist_paths,
+        )
+        from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
+        from verifier.security_checks.level06_crate_hygiene import (
+            verify_level06_crate_hygiene,
+        )
+        from verifier.security_checks.level12_backpressure_guard import (
+            verify_level12_backpressure_guard,
+        )
+        from verifier.security_checks.monotonic_replay_guard import (
+            verify_level05_session_watermark_and_cookie_prefix_guard,
+            verify_monotonic_replay_watermark_guard,
+        )
+        from verifier.security_checks.primitive_facade_guard import (
+            verify_primitive_facade_guard,
+        )
+
+        errors: list[str] = []
+        verify_course.verify_authority_primitives_boundaries(REPO_ROOT, errors)
+        verify_course.verify_protocol_struct_encapsulation(REPO_ROOT, errors)
+        verify_exercise_api_guard_coverage(REPO_ROOT, errors)
+        verify_monotonic_replay_watermark_guard(REPO_ROOT, errors)
+        verify_level05_session_watermark_and_cookie_prefix_guard(REPO_ROOT, errors)
+        verify_course.verify_level05_pedagogical_security_parity(REPO_ROOT, errors)
+        verify_guard_stack_hygiene(REPO_ROOT, errors)
+        verify_level06_crate_hygiene(REPO_ROOT, errors)
+        verify_primitive_facade_guard(REPO_ROOT, errors)
+        verify_starter_policy_struct_allowlist_paths(REPO_ROOT, errors)
+        verify_level12_backpressure_guard(REPO_ROOT, errors)
+        verify_ex10_nostd_mmio_parity(REPO_ROOT, errors)
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_real_repo_passes_readme_symbols_glossary_and_rs_arabic_hygiene(self) -> None:
+        from verifier.markdown_checks import readme_symbol_location
+        from verifier.markdown_checks.readme_symbol_location import (
+            verify_level_readme_symbol_locations,
+        )
+        from verifier.markdown_checks.stale_ttl_store_paths import (
+            verify_stale_ttl_store_paths,
+        )
+
+        self.assertFalse(hasattr(readme_symbol_location, "_LEGACY_UNLOCKED_REEXPORT_ALLOWLIST"))
+        errors: list[str] = []
+        verify_level_readme_symbol_locations(REPO_ROOT, errors)
+
+        glossary = REPO_ROOT / "GLOSSARY.md"
+        glossary_text = self._snapshot.read_text(glossary)
+        verify_course.verify_arabic_terminology_hygiene(glossary, glossary_text, REPO_ROOT, errors)
+        for term in (
+            "HRTB",
+            "PhantomData",
+            "Cow",
+            "Cancel Safety",
+            "libsql",
+            "WebAuthn",
+            "Argon2id",
+            "DPoP",
+            "Strict Provenance",
+            "Tree Borrows",
+            "CET",
+            "PAC",
+            "HSM",
+            "TPM",
+            "Noise",
+            "XDP",
+            "OTLP",
+        ):
+            self.assertIn(term, glossary_text, f"Expected flagship term `{term}` in GLOSSARY.md")
+
+        examples_readme = REPO_ROOT / "examples" / "README.md"
+        verify_course.verify_arabic_terminology_hygiene(
+            examples_readme, self._snapshot.read_text(examples_readme), REPO_ROOT, errors
+        )
+
+        for rs_file in self._snapshot.rs_files:
+            rel = self._snapshot.rel_posix(rs_file)
+            if not rel.startswith(("examples/", "exercises/")):
+                continue
+            verify_course.verify_arabic_terminology_hygiene(
+                rs_file, self._snapshot.read_text(rs_file), REPO_ROOT, errors
+            )
+
+        for rel in (
+            "capstones/mini-cms/README.md",
+            "capstones/mini-cms-reference/README.md",
+            "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md",
+            "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+        ):
+            path = REPO_ROOT / rel
+            verify_stale_ttl_store_paths(
+                path, self._snapshot.read_text(path), REPO_ROOT, errors, rel_posix=rel
+            )
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_real_repo_passes_level01_through_level12_lesson_regression_guards(self) -> None:
+        from verifier.core import extract_fenced_blocks
+        from verifier.markdown_checks import (
+            verify_level08_level12_markdown_regression_guards,
+            verify_level11_re_lab_regression_guard,
+            verify_vfmadd231ps_accuracy_guard,
+        )
+        from verifier.markdown_checks.commonmark_spacing import verify_commonmark_spacing
+        from verifier.markdown_checks.level09_and_toolchain_guards import (
+            verify_level09_quic_varint_and_vm_guards,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        from verifier.markdown_checks.parity_rules import (
+            verify_level09_wave37_parity_and_glosses,
+        )
+        from verifier.markdown_checks.level10_parity_guardrails import (
+            verify_level10_parity_guardrails,
+        )
+        from verifier.markdown_checks.walkthrough_identifiers import (
+            verify_walkthrough_identifier_parity,
+        )
+        from verifier.parsers import is_rust_fence_info
+        from verifier.markdown_checks.level06_snippet_security import (
+            verify_level06_snippet_security_guards,
+        )
+
+        errors: list[str] = []
+
+        # Level 1 README and lessons
+        l1_readme = REPO_ROOT / "level-01-foundations" / "README.md"
+        verify_course.verify_pedagogical_ordering(
+            l1_readme, self._snapshot.read_text(l1_readme), REPO_ROOT, errors
+        )
+        for md_file in self._snapshot.lesson_files:
+            rel = self._snapshot.rel_posix(md_file)
+            text = self._snapshot.read_text(md_file)
+            if rel.startswith(("level-", "principal-judgment/")):
+                verify_commonmark_spacing(md_file, text, REPO_ROOT, errors)
+            if rel.startswith("level-01-foundations/"):
+                verify_course.verify_pedagogical_ordering(md_file, text, REPO_ROOT, errors)
+                verify_course.verify_concept_first_opening(md_file, text, REPO_ROOT, errors)
+                verify_course.verify_short_fn_main_wrappers(md_file, text, REPO_ROOT, errors)
+                verify_course.verify_level_quality_guardrails(md_file, text, REPO_ROOT, errors)
+                verify_course.verify_len_structure(md_file, text, REPO_ROOT, errors)
+                blocks = extract_fenced_blocks(md_file, text)
+                rust_blocks = [b for b in blocks if b.info.strip().startswith("rust")]
+                self.assertGreater(len(rust_blocks), 0, f"{rel} should have Rust blocks")
+
+        # Level 5 & Level 6 snippet security guards
+        l6_targets = [
+            p
+            for p in (*self._snapshot.lesson_files, *self._snapshot.doc_files)
+            if self._snapshot.rel_posix(p).startswith("level-06-web-and-application-security/")
+        ] + [
+            REPO_ROOT / "level-05-web-and-databases" / "advanced-hardening.md",
+            REPO_ROOT / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md",
+        ]
+        for path in l6_targets:
+            verify_level06_snippet_security_guards(
+                path, self._snapshot.read_text(path), REPO_ROOT, errors
+            )
+
+        # Level 8 & Level 12 regression guards
+        l08_03 = REPO_ROOT / "level-08-performance-profiling-simd" / "03-zero-allocation-and-hot-paths.md"
+        l08_04 = REPO_ROOT / "level-08-performance-profiling-simd" / "04-simd-vectorization-and-intrinsics.md"
+        verify_vfmadd231ps_accuracy_guard(l08_04, self._snapshot.read_text(l08_04), REPO_ROOT, errors)
+        verify_course.verify_short_fn_main_wrappers(l08_03, self._snapshot.read_text(l08_03), REPO_ROOT, errors)
+        verify_course.verify_short_fn_main_wrappers(l08_04, self._snapshot.read_text(l08_04), REPO_ROOT, errors)
+        for rel in (
+            "level-12-formal-verification-and-capstone/04-proof-oriented-invariant-design.md",
+            "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md",
+        ):
+            p = REPO_ROOT / rel
+            verify_level08_level12_markdown_regression_guards(
+                p, self._snapshot.read_text(p), REPO_ROOT, errors
+            )
+
+        # Level 9 lessons
+        for md in self._snapshot.lesson_files:
+            rel = self._snapshot.rel_posix(md)
+            if not rel.startswith("level-09-networking-crypto-and-pqc/"):
+                continue
+            text = self._snapshot.read_text(md)
+            verify_level09_wave37_parity_and_glosses(md, text, REPO_ROOT, errors)
+            verify_level09_quic_varint_and_vm_guards(md, text, REPO_ROOT, errors)
+            verify_level09_security_helper_and_vm_invariants(md, text, REPO_ROOT, errors)
+            verify_walkthrough_identifier_parity(md, text, REPO_ROOT, errors)
+            if md.name in (
+                "02-classical-crypto-constant-time-and-zeroize.md",
+                "05-hardened-binary-parsers-and-bytecode-vms.md",
+            ):
+                for block in extract_fenced_blocks(md, text):
+                    if block.info_tokens and block.info_tokens[0] == "rust":
+                        verify_course.verify_level09_security_parity(block, REPO_ROOT, errors)
+
+        # Level 10 README and lessons
+        for md in (*self._snapshot.lesson_files, *self._snapshot.doc_files):
+            rel = self._snapshot.rel_posix(md)
+            if not rel.startswith("level-10-os-nostd-and-ebpf/"):
+                continue
+            text = self._snapshot.read_text(md)
+            verify_level10_parity_guardrails(md, text, REPO_ROOT, errors)
+            verify_course.verify_concept_first_opening(md, text, REPO_ROOT, errors)
+            if md.name.startswith("0"):
+                verify_course.verify_level10_prose_function_parity(md, text, REPO_ROOT, errors)
+
+        # Level 11 lesson 01
+        l11_01 = REPO_ROOT / "level-11-reverse-engineering-and-hardening" / "01-reverse-engineering-and-assembly.md"
+        verify_level11_re_lab_regression_guard(
+            l11_01, self._snapshot.read_text(l11_01), REPO_ROOT, errors
+        )
+
+        # Wave 10c 12 lessons typestate & terminology hygiene
+        for rel in (
+            "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
+            "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+            "level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md",
+            "level-04-concurrency-and-tokio/03-lock-free-patterns.md",
+            "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
+            "level-05-web-and-databases/01c-graphql-in-rust-and-security.md",
+            "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
+            "level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md",
+            "level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md",
+            "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md",
+            "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md",
+            "level-12-formal-verification-and-capstone/04-proof-oriented-invariant-design.md",
+        ):
+            path = REPO_ROOT / rel
+            text = self._snapshot.read_text(path)
+            verify_course.verify_arabic_terminology_hygiene(path, text, REPO_ROOT, errors)
+            for block in extract_fenced_blocks(path, text):
+                if is_rust_fence_info(block.info):
+                    verify_course.verify_typestate_compliance(block, REPO_ROOT, errors)
+
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_real_repo_passes_migrated_rust_file_security_and_typestate_guards(self) -> None:
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_auth_extractor_encapsulation_guardrails,
+        )
+        from verifier.security_checks.typestate_compliance import (
+            verify_rust_file_typestate_compliance,
+        )
+
+        errors: list[str] = []
+        for rel in (
+            "examples/level-04-tokio/src/durable_queue/types.rs",
+            "examples/level-20-network-edge/src/transport.rs",
+            "examples/level-20-network-edge/src/transport/tcp.rs",
+            "examples/level-20-network-edge/src/transport/quic.rs",
+            "examples/level-20-network-edge/src/zero_trust_security.rs",
+            "examples/level-20-network-edge/src/zero_trust_security/gateway.rs",
+            "examples/level-20-network-edge/src/cloud_primitives/sigv4.rs",
+            "exercises/ex-02-typestate/src/lib.rs",
+            "examples/authority-primitives/src/authority.rs",
+            "examples/authority-primitives/src/owned.rs",
+        ):
+            path = REPO_ROOT / rel
+            verify_rust_file_typestate_compliance(
+                path, self._snapshot.read_text(path), REPO_ROOT, errors, rel_posix=rel
+            )
+
+        for rel in (
+            "capstones/mini-cms-reference/src/routes/admin.rs",
+            "capstones/mini-cms-reference/src/routes/mod.rs",
+            "capstones/mini-cms/src/routes/admin.rs",
+            "capstones/mini-cms/src/routes/mod.rs",
+        ):
+            path = REPO_ROOT / rel
+            verify_auth_extractor_encapsulation_guardrails(
+                self._snapshot.read_text(path), rel, errors
+            )
+
+        for rel in (
+            "examples/level-03-cli/src/main.rs",
+            "examples/ttl-store/src/keyed.rs",
+            "examples/level-05-web-db/src/web.rs",
+            "examples/level-06-web-security/src/injection.rs",
+            "exercises/ex-guard-kit/src/contract/builders.rs",
+            "exercises/ex-guard-kit/src/contract/security_rules.rs",
+        ):
+            path = REPO_ROOT / rel
+            verify_rust_file_security_drift_guardrails(
+                path, self._snapshot.read_text(path), REPO_ROOT, errors
+            )
+
+        primitive_prefixes = (
+            "examples/token-primitives/src/",
+            "examples/authority-primitives/src/",
+            "examples/graphql-guard-primitives/src/",
+        )
+        matched_prim = 0
+        for rs_file in self._snapshot.rs_files:
+            rel = self._snapshot.rel_posix(rs_file)
+            if rel.startswith(primitive_prefixes):
+                matched_prim += 1
+                verify_rust_file_security_drift_guardrails(
+                    rs_file, self._snapshot.read_text(rs_file), REPO_ROOT, errors
+                )
+        self.assertGreater(matched_prim, 0)
+        self.assertEqual(errors, [], "\n".join(errors))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,11 +82,6 @@ class TestCompileFailProbeParity(unittest.TestCase):
             self.assertTrue(any("ex-20-network-edge" in e and "expect_external_compile_fail" in e and "expected at least 31" in e for e in errors), errors)
             self.assertTrue(any("ex-20-network-edge" in e and "forbid_trait_compile_fail" in e and "expected at least 31" in e for e in errors), errors)
 
-    def test_live_repo_passes_compile_fail_probe_parity(self) -> None:
-        errors: list[str] = []
-        verify_exercise_compile_fail_probe_parity(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_dropping_external_probe_fails_each_newly_hardened_crate(self) -> None:
         targets = (
             "ex-03-errors-and-macros",

@@ -78,11 +78,6 @@ class StackIdentBufHygieneTests(unittest.TestCase):
                 errors,
             )
 
-    def test_real_repo_has_zero_ident_to_string_violations(self) -> None:
-        errors: list[str] = []
-        verify_guard_stack_hygiene(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()

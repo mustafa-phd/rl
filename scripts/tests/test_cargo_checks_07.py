@@ -114,11 +114,6 @@ class AuthorityPrimitivesBoundaryTests(unittest.TestCase):
             self.assertEqual(len(bad_errors), 1, bad_errors)
             self.assertIn("exercises/ex-05-web-db/src/grpc_web.rs", bad_errors[0])
 
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        verify_course.verify_authority_primitives_boundaries(real_root, real_errors)
-        self.assertEqual(real_errors, [])
-
     def test_detects_missing_dep_and_raw_string_origin_issuer_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -433,12 +428,6 @@ class TestWave3CargoGuardrails(unittest.TestCase):
     def test_protocol_struct_encapsulation_passes_real_repo_and_catches_regressions(
         self,
     ) -> None:
-        # Positive: real repo passes for EntityTag, EntityTagRef, JwkEntry, StoredPasskey, GrpcWebCorsPolicy
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        real_errors: list[str] = []
-        verify_course.verify_protocol_struct_encapsulation(real_root, real_errors)
-        self.assertEqual(real_errors, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             rest = root / "examples" / "level-05-web-db" / "src" / "rest_patterns.rs"

@@ -250,18 +250,6 @@ class TestWave10ALevel09Guards(unittest.TestCase):
             verify_walkthrough_identifier_parity(md, aligned, root, ok_errors)
             self.assertEqual(ok_errors, [], f"Unexpected errors on aligned walkthrough:\n{ok_errors}")
 
-    def test_live_level09_lessons_pass_all_wave10a_guards(self) -> None:
-        l09_dir = REPO_ROOT / "level-09-networking-crypto-and-pqc"
-        for md in sorted(l09_dir.glob("*.md")):
-            if md.name == "README.md":
-                continue
-            text = md.read_text(encoding="utf-8")
-            errors: list[str] = []
-            verify_level09_quic_varint_and_vm_guards(md, text, REPO_ROOT, errors)
-            verify_level09_security_helper_and_vm_invariants(md, text, REPO_ROOT, errors)
-            verify_walkthrough_identifier_parity(md, text, REPO_ROOT, errors)
-            self.assertEqual(errors, [], f"Errors in {md.name}:\n" + "\n".join(errors))
-
 
 if __name__ == "__main__":
     unittest.main()

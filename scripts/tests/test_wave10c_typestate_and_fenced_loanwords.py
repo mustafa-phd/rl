@@ -203,34 +203,6 @@ class TestWave10CFencedLoanwords(unittest.TestCase):
             verify_arabic_terminology_hygiene(lesson, md_text, root, errors)
             self.assertEqual(errors, [])
 
-    def test_all_12_wave10c_lessons_pass_typestate_and_terminology_hygiene(self) -> None:
-        lessons = (
-            "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
-            "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
-            "level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md",
-            "level-04-concurrency-and-tokio/03-lock-free-patterns.md",
-            "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
-            "level-05-web-and-databases/01c-graphql-in-rust-and-security.md",
-            "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
-            "level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md",
-            "level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md",
-            "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md",
-            "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md",
-            "level-12-formal-verification-and-capstone/04-proof-oriented-invariant-design.md",
-        )
-        for rel in lessons:
-            path = REPO_ROOT / rel
-            text = path.read_text(encoding="utf-8")
-            term_errors: list[str] = []
-            verify_arabic_terminology_hygiene(path, text, REPO_ROOT, term_errors)
-            self.assertEqual(term_errors, [], f"Terminology errors in {rel}: {term_errors}")
-
-            ts_errors: list[str] = []
-            for block in extract_fenced_blocks(path, text):
-                if is_rust_fence_info(block.info):
-                    verify_typestate_compliance(block, REPO_ROOT, ts_errors)
-            self.assertEqual(ts_errors, [], f"Typestate errors in {rel}: {ts_errors}")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,12 +22,6 @@ import verify_course  # noqa: E402
 
 
 class TestLevel05PedagogicalSecurityParity(unittest.TestCase):
-    def test_real_repository_passes_level05_parity(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_level05_pedagogical_security_parity(repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_catches_missing_foundations_in_each_level05_lesson(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

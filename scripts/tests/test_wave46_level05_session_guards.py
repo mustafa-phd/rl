@@ -81,14 +81,6 @@ def _write_fixture(root: pathlib.Path, rel: str, content: str) -> None:
 
 
 class Wave46Level05SessionGuardsTests(unittest.TestCase):
-    def test_guards_pass_on_real_repo(self) -> None:
-        errors: list[str] = []
-        verify_level05_session_watermark_and_cookie_prefix_guard(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
-        full_errors: list[str] = []
-        verify_monotonic_replay_watermark_guard(_REPO_ROOT, full_errors)
-        self.assertEqual(full_errors, [])
 
     def test_passes_on_valid_synthetic_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

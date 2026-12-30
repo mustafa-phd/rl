@@ -151,17 +151,6 @@ class TestWave9GAllowFileRemovalAndScopedAllow(unittest.TestCase):
                     hits.append(rs_file.relative_to(REPO_ROOT).as_posix())
         self.assertEqual(hits, [], f"unexpected allow-file directives remain: {hits}")
 
-    def test_ex_guard_kit_contract_files_pass_with_scoped_exemptions(self) -> None:
-        for rel in (
-            "exercises/ex-guard-kit/src/contract/builders.rs",
-            "exercises/ex-guard-kit/src/contract/security_rules.rs",
-        ):
-            rs_file = REPO_ROOT / rel
-            text = rs_file.read_text(encoding="utf-8")
-            errors: list[str] = []
-            verify_rust_file_security_drift_guardrails(rs_file, text, REPO_ROOT, errors)
-            self.assertEqual(errors, [], f"{rel} failed security-drift guardrails: {errors}")
-
     def test_mid_file_allow_file_cannot_bypass_security_drift_or_stack_buf_lints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

@@ -6,8 +6,8 @@ import pathlib
 import sys
 import unittest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPTS_DIR = REPO_ROOT / "scripts"
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -25,7 +25,7 @@ from verifier.security_checks import (  # noqa: E402
 
 def _make_rust_block(body: str, info: str = "rust", rel: str = "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md") -> CodeBlock:
     return CodeBlock(
-        file_path=REPO_ROOT / rel,
+        file_path=_VIRTUAL_ROOT / rel,
         line_no=10,
         end_line=10 + len(body.splitlines()),
         info=info,
@@ -43,7 +43,7 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
             'assert_eq!(stored, "7:sk_live:3:k01:6:sec_v1");\n'
         )
         errors: list[str] = []
-        verify_security_drift_guardrails(block, REPO_ROOT, errors)
+        verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
         self.assertTrue(
             any("plaintext-secret-fingerprint lint" in e for e in errors),
             f"expected plaintext-secret-fingerprint error, got {errors}",
@@ -56,7 +56,7 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
             'let s = KeyStore { id: "k01", digest: "sec_v1" };\n'
         )
         errors: list[str] = []
-        verify_security_drift_guardrails(block, REPO_ROOT, errors)
+        verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
         matching = [e for e in errors if "plaintext-secret-fingerprint lint" in e]
         self.assertGreaterEqual(len(matching), 2, f"expected >=2 errors, got {errors}")
 
@@ -67,7 +67,7 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
             '}\n'
         )
         errors: list[str] = []
-        verify_security_drift_guardrails(block, REPO_ROOT, errors)
+        verify_security_drift_guardrails(block, _VIRTUAL_ROOT, errors)
         self.assertTrue(
             any("forgeable-fingerprint lint" in e for e in errors),
             f"expected forgeable-fingerprint error, got {errors}",
@@ -91,7 +91,7 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
             'let ok: bool = mac.ct_eq(&stored_mac).into();\n'
         )
         errors: list[str] = []
-        verify_security_drift_guardrails(good_block, REPO_ROOT, errors)
+        verify_security_drift_guardrails(good_block, _VIRTUAL_ROOT, errors)
         self.assertFalse(
             any(
                 "plaintext-secret-fingerprint" in e or "forgeable-fingerprint" in e
@@ -111,16 +111,16 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
                 info=info,
             )
             exempt_errors: list[str] = []
-            verify_security_drift_guardrails(exempt_block, REPO_ROOT, exempt_errors)
+            verify_security_drift_guardrails(exempt_block, _VIRTUAL_ROOT, exempt_errors)
             self.assertEqual(exempt_errors, [], f"marker={marker!r} info={info!r} should be exempt")
 
     def test_rust_file_guard_checks_prod_and_skips_cfg_test(self) -> None:
-        prod_rs = REPO_ROOT / "examples" / "level-05-web-db" / "src" / "synthetic_api_keys.rs"
+        prod_rs = _VIRTUAL_ROOT / "examples" / "level-05-web-db" / "src" / "synthetic_api_keys.rs"
         prod_errors: list[str] = []
         verify_rust_file_security_drift_guardrails(
             prod_rs,
             'pub fn bad() -> &\'static str { "7:sk_live:3:k01:6:sec_v1" }\n',
-            REPO_ROOT,
+            _VIRTUAL_ROOT,
             prod_errors,
         )
         self.assertTrue(any("plaintext-secret-fingerprint lint" in e for e in prod_errors))
@@ -130,7 +130,7 @@ class TestPlaintextSecretAndForgeableFingerprintGuard(unittest.TestCase):
             prod_rs,
             'pub fn ok() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn demo() {\n'
             '        let _ = "7:sk_live:3:k01:6:sec_v1";\n    }\n}\n',
-            REPO_ROOT,
+            _VIRTUAL_ROOT,
             cfg_test_errors,
         )
         self.assertEqual(cfg_test_errors, [])
@@ -165,17 +165,17 @@ class Test256BitUniverseAtomsMythGuard(unittest.TestCase):
     """Tests for the 2^256 universe-atoms myth guardrail across all 12 levels."""
 
     def test_rejects_arabic_and_english_false_claims(self) -> None:
-        md_path = REPO_ROOT / "level-09-networking-crypto-and-pqc" / "02-classical-crypto-constant-time-and-zeroize.md"
+        md_path = _VIRTUAL_ROOT / "level-09-networking-crypto-and-pqc" / "02-classical-crypto-constant-time-and-zeroize.md"
         bad_md = (
             "مفتاح 256-bit يمتلك $2^{256}$ احتمالًا — وهو رقم يفوق عدد الذرّات في الكون المنظور كله!\n"
             "A 2^256 keyspace exceeds the number of atoms in the observable universe.\n"
         )
         errors: list[str] = []
-        verify_256bit_atoms_myth(md_path, bad_md, REPO_ROOT, errors)
+        verify_256bit_atoms_myth(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 2, f"expected 2 errors, got {errors}")
 
     def test_allows_accurate_comparison_and_myth_debunking(self) -> None:
-        md_path = REPO_ROOT / "level-05-web-and-databases" / "03b-api-keys-and-modern-access-methods.md"
+        md_path = _VIRTUAL_ROOT / "level-05-web-and-databases" / "03b-api-keys-and-modern-access-methods.md"
         good_md = (
             "- مفتاح `256-bit` يمتلك $2^{256} \\approx 1.15 \\times 10^{77}$ احتمالًا — "
             "يقترب من عدد الذرّات في الكون المنظور ($10^{80}$ ذرّة، وإن كان أقلّ منه بنحو ثلاث رتب عشرية).\n"
@@ -183,7 +183,7 @@ class Test256BitUniverseAtomsMythGuard(unittest.TestCase):
             "- Note that 2^256 does not exceed the number of atoms in the observable universe (~10^80).\n"
         )
         errors: list[str] = []
-        verify_256bit_atoms_myth(md_path, good_md, REPO_ROOT, errors)
+        verify_256bit_atoms_myth(md_path, good_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(errors, [])
 
 
@@ -191,28 +191,28 @@ class TestDataLoaderNewCachingMythGuard(unittest.TestCase):
     """Tests for the DataLoader::new caching myth guardrail across all 12 levels."""
 
     def test_rejects_prose_claiming_dataloader_new_caches(self) -> None:
-        md_path = REPO_ROOT / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+        md_path = _VIRTUAL_ROOT / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
         bad_md = (
             "تُفعّل `DataLoader::new(AuthorLoader, tokio::spawn)` التخزين المؤقت للنتائج داخل الطلب.\n"
             "Calling `DataLoader::new` caches results across calls in the request.\n"
         )
         errors: list[str] = []
-        verify_dataloader_new_caching_myth(md_path, bad_md, REPO_ROOT, errors)
+        verify_dataloader_new_caching_myth(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 2, f"expected 2 errors, got {errors}")
 
     def test_rejects_non_vulnerable_rust_snippet_calling_dataloader_new_without_nocache(self) -> None:
-        md_path = REPO_ROOT / "level-06-web-and-application-security" / "05c-routing-webhooks-and-graphql-security.md"
+        md_path = _VIRTUAL_ROOT / "level-06-web-and-application-security" / "05c-routing-webhooks-and-graphql-security.md"
         bad_md = (
             "```rust\n"
             "let loader = DataLoader::new(AuthorLoader, tokio::spawn);\n"
             "```\n"
         )
         errors: list[str] = []
-        verify_dataloader_new_caching_myth(md_path, bad_md, REPO_ROOT, errors)
+        verify_dataloader_new_caching_myth(md_path, bad_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(len(errors), 1, f"expected 1 error, got {errors}")
 
     def test_allows_nocache_clarification_with_cache_and_vulnerable_exemptions(self) -> None:
-        md_path = REPO_ROOT / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+        md_path = _VIRTUAL_ROOT / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
         good_md = (
             "الدالة `DataLoader::new` تستخدم `NoCache` افتراضيًا ولا تخزّن النتائج عبر الاستدعاءات؛ "
             "لتفعيل التخزين المؤقت استخدم `DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`.\n\n"
@@ -233,7 +233,7 @@ class TestDataLoaderNewCachingMythGuard(unittest.TestCase):
             "```\n"
         )
         errors: list[str] = []
-        verify_dataloader_new_caching_myth(md_path, good_md, REPO_ROOT, errors)
+        verify_dataloader_new_caching_myth(md_path, good_md, _VIRTUAL_ROOT, errors)
         self.assertEqual(errors, [])
 
 

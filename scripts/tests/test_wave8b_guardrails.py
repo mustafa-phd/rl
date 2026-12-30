@@ -475,11 +475,6 @@ class TestWave8BWiredAuditChecksAndMetaLintParity(unittest.TestCase):
             self.assertTrue(any("LeakyGuard" in e and "KeyBlinder" in e for e in errors), errors)
 
     def test_meta_lint_consumer_parity_passes_on_repo_and_flags_orphan_check(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_verifier_meta_lint(repo_root, errors)
-        self.assertEqual(errors, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             vdir = root / "scripts" / "verifier" / "rust_audit"

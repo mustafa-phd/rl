@@ -40,10 +40,6 @@ def _seed_mini_cms_pair(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path,
 
 
 class MiniCmsStarterParityTests(unittest.TestCase):
-    def test_real_repo_mini_cms_starter_parity_passes(self) -> None:
-        errors: list[str] = []
-        verify_mini_cms_starter_parity(REPO_ROOT, errors)
-        self.assertEqual(errors, [], "\n".join(errors))
 
     def test_rejects_legacy_tests_dir_and_mismatched_manifest_test_targets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -129,14 +129,6 @@ class Wave38cLessonSymbolAuditTests(unittest.TestCase):
             verify_primitives_lesson_coverage(root, errs)
             self.assertEqual(errs, [])
 
-    def test_real_repo_all_lessons_and_primitives_pass(self) -> None:
-        from verifier.markdown_checks import readme_symbol_location
-
-        self.assertFalse(hasattr(readme_symbol_location, "_LEGACY_UNLOCKED_REEXPORT_ALLOWLIST"))
-        errs: list[str] = []
-        verify_level_readme_symbol_locations(REPO_ROOT, errs)
-        self.assertEqual(errs, [])
-
 
 if __name__ == "__main__":
     unittest.main()

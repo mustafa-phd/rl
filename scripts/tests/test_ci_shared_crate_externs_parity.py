@@ -61,11 +61,6 @@ _ALL_EXTERNS_COMMANDS: dict[str, list[str]] = {
 
 
 class CiSharedCrateExternsParityTests(unittest.TestCase):
-    def test_real_repo_passes_ci_and_local_gate_externs_parity(self) -> None:
-        errors: list[str] = []
-        verify_ci_shared_crate_parity(_REPO_ROOT, errors)
-        externs_errors = [e for e in errors if _MANIFEST in e]
-        self.assertEqual(externs_errors, [])
 
     def test_externs_workspace_parity_requires_base_and_per_level_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

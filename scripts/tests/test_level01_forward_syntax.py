@@ -222,29 +222,6 @@ class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
             f"Expected stale pointer error pointing to Lesson 2.1, got: {l1_1_errs}",
         )
 
-    def test_live_level_01_all_lessons_pass_guards(self) -> None:
-        readme_file = REPO_ROOT / L1_README_REL
-        readme_errs: list[str] = []
-        verify_pedagogical_ordering(
-            readme_file, readme_file.read_text(encoding="utf-8"), REPO_ROOT, readme_errs
-        )
-        self.assertEqual(readme_errs, [], f"{L1_README_REL} failed checks: {readme_errs}")
-
-        for rel in L1_ALL_LESSONS:
-            md_file = REPO_ROOT / rel
-            text = md_file.read_text(encoding="utf-8")
-            errs: list[str] = []
-            verify_pedagogical_ordering(md_file, text, REPO_ROOT, errs)
-            verify_concept_first_opening(md_file, text, REPO_ROOT, errs)
-            verify_short_fn_main_wrappers(md_file, text, REPO_ROOT, errs)
-            verify_level_quality_guardrails(md_file, text, REPO_ROOT, errs)
-            verify_course.verify_len_structure(md_file, text, REPO_ROOT, errs)
-            self.assertEqual(errs, [], f"{rel} failed checks: {errs}")
-
-            blocks = verify_course.extract_fenced_blocks(md_file, text)
-            rust_blocks = [b for b in blocks if b.info.strip().startswith("rust")]
-            self.assertGreater(len(rust_blocks), 0, f"{rel} should have Rust blocks")
-
 
 if __name__ == "__main__":
     unittest.main()
