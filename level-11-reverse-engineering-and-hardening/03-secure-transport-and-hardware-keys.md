@@ -6,56 +6,94 @@
 
 **خريطة الدرس:** برنامج عملي لمقبض مفتاح عتادي معتم ← حدّ العزل بين الذاكرة والسيليكون ← كائنات السمات والمشاركة الآمنة ودلالات النقل ← بروتوكولَا `TLS 1.3` و`QUIC` ← بروتوكول `Noise` ومقارنة النقل ← مثال عملي لـ `HSM` وربط `rustls` ← ملحق التحصين المتقدّم للإنتاج.
 
-## برنامجك الأول: مقبض مفتاح عتادي معتم بلا تصدير للذاكرة
+## برنامجك الأول: مقبض مفتاح عتادي معتم غير قابل للتزوير (`Unforgeable Handle`)
 
-**المشكلة:** كيف تمنح شيفرة التطبيق قدرة التوقيع بمفتاح خاص دون أن تلمس ذاكرة التطبيق أي بايت واحد من ذلك المفتاح؟
+**المشكلة:** كيف تمنح شيفرة التطبيق قدرة التوقيع بمفتاح خاص دون أن تلمس ذاكرة التطبيق أي بايت واحد من ذلك المفتاح، ودون أن يتمكّن أي مستدعٍ خارجي من تزوير مقبض ثانٍ لنفس الفتحة؟
 
-**التشبيه:** مقبض المفتاح المعتم (`VaultKeyRef`) يشبه **بطاقة استدعاء مرقّمة لخزنة محروسة**: تسلمها إلى أمين الخزنة مع الرسالة فيوقّعها بالداخل ويعيد التوقيع وحده دون أن تخرج نسخة المفتاح أبدًا؛ ويتوقف التشبيه لأن امتلاك البطاقة يسمح للمهاجم المخترق للعملية بطلب تواقيع غير مشروعة ما لم تُقيّد الصلاحيات.
+**التشبيه:** مقبض المفتاح المعتم (`VaultKeyRef`) يشبه **بطاقة استدعاء مرقّمة لخزنة محروسة لا يطبعها إلا أمين الخزنة لحظة تهيئة الفتحة (`provision`)**: تسلم البطاقة مع الرسالة فيوقّعها بالداخل ويعيد التوقيع وحده دون أن تخرج نسخة المفتاح أبدًا؛ ويتوقف التشبيه لأن امتلاك البطاقة يسمح للمهاجم المخترق للعملية بطلب تواقيع غير مشروعة ما لم تُقيّد الصلاحيات وسقوف التوقيع.
+
+### لماذا لا يكفي غياب `Copy` و`Clone` وحده لحماية المقبض؟
+
+من السهل أن نظن أن الامتناع عن اشتقاق `Copy` و`Clone` على `VaultKeyRef` يكفي لجعل المقبض «قدرةً فريدةً» (`Unique Capability`). في الحقيقة، غياب `Copy`/`Clone` يمنع المبرمج من **نسخ مقبض يملكه فعلًا** (فينتج الخطأ **`E0382`** عند محاولة نقله مرتين).
+
+لكن ذلك لا يمنع أي شيفرة خارجية من **صكّ مقبض جديد مطابق من الصفر** إذا بقيت دالة البناء `pub const fn new(...)` أو الحقول `slot_id` و`label` عامة! عندها يستطيع أي مستدعٍ اختلاق `VaultKeyRef::new(1, "tls")` وتمريره للخزنة أو توزيعه بحرية، فتنهار فكرة الملكية الحصرية تمامًا.
+
+الحل المعماري في Rust هو الجمع بين **دلالات النقل (`!Copy`/`!Clone`)** و**حدّ الخصوصية على مستوى الوحدة (`Module Privacy Boundary`)**:
+1. نُبقي حقول `VaultKeyRef` خاصة (`slot_id` و`label`)، ونجعل دالة بنائه `const fn new` **خاصة بالوحدة فقط** (بلا `pub`).
+2. نُصدر المقبض من بوابة واحدة فقط هي **`HmacVault::provision(slot_id, label, secret)`**، التي ترفض التسميات الفارغة وتعيد زوجًا مملوكًا `(HmacVault, VaultKeyRef)`.
+3. بذلك يفرض المترجم ثلاثة حواجز مستقلة وقت الترجمة: نقل المقبض مرتين يفشل بـ **`E0382`**، استدعاء `VaultKeyRef::new` من خارج الوحدة يفشل بـ **`E0624`**، ومحاولة بنائه كبنية حرفية `VaultKeyRef { ... }` تفشل بـ **`E0451`**.
+
+وإلى جانب عدم قابلية التزوير، نغلف المفتاح السري داخل **`SecretKeyBytes<32>`** ونشتق **`#[derive(ZeroizeOnDrop)]`** على الخزنة وغلافها المقيَّد بالحصة (`RateLimitedVault`) مع `#[zeroize(skip)]` للعدادات والبيانات غير السرية وحجب المفتاح بـ `"[REDACTED]"` في `Debug`.
+
+بهذا تتكفل سمة `ZeroizeOnDrop` بتصفير بايتات المفتاح تلقائيًا عند الخروج من النطاق أو أثناء فك المكدس عند الذعر، دون الحاجة لكتابة كتل `impl Drop` يدوية عرضة للنسيان.
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
-use hmac::{digest::KeyInit, Hmac, Mac};
+// [خارجي: يتطلب حزم hmac و sha2 و zeroize]
+mod vault {
+    use hmac::{digest::KeyInit, Hmac, Mac};
+    use zeroize::ZeroizeOnDrop;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VaultError {
-    UnknownSlot,
-    InvalidKeyLength,
-}
-
-struct VaultKeyRef {
-    slot_id: u32,
-    label: &'static str,
-}
-
-struct HmacVault {
-    secret_key: [u8; 32],
-}
-
-fn sign(
-    vault: &HmacVault,
-    key_ref: &VaultKeyRef,
-    message: &[u8],
-) -> Result<[u8; 32], VaultError> {
-    if key_ref.slot_id != 1 || key_ref.label.is_empty() {
-        return Err(VaultError::UnknownSlot);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum VaultError {
+        UnknownSlot,
+        InvalidKeyLength,
     }
-    let mac = Hmac::<sha2::Sha256>::new_from_slice(&vault.secret_key)
-        .map_err(|_| VaultError::InvalidKeyLength)?;
-    Ok(mac.chain_update(message).finalize().into_bytes().into())
+
+    /// مقبض معتم غير قابل للاستنساخ ولا للتزوير: حقوله ودالة بنائه خاصة بالوحدة.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct VaultKeyRef {
+        slot_id: u32,
+        label: &'static str,
+    }
+
+    #[derive(ZeroizeOnDrop)]
+    pub struct HmacVault {
+        #[zeroize(skip)]
+        slot_id: u32,
+        #[zeroize(skip)]
+        label: &'static str,
+        secret_key: [u8; 32],
+    }
+
+    impl HmacVault {
+        pub fn provision(
+            slot_id: u32,
+            label: &'static str,
+            secret_key: [u8; 32],
+        ) -> Result<(Self, VaultKeyRef), VaultError> {
+            if label.is_empty() {
+                return Err(VaultError::UnknownSlot);
+            }
+            let vault = Self { slot_id, label, secret_key };
+            let handle = VaultKeyRef { slot_id, label };
+            Ok((vault, handle))
+        }
+
+        pub fn sign(&self, key_ref: &VaultKeyRef, message: &[u8]) -> Result<[u8; 32], VaultError> {
+            if key_ref.slot_id != self.slot_id || key_ref.label != self.label {
+                return Err(VaultError::UnknownSlot);
+            }
+            let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.secret_key)
+                .map_err(|_| VaultError::InvalidKeyLength)?;
+            Ok(mac.chain_update(message).finalize().into_bytes().into())
+        }
+    }
 }
 
 fn main() {
-    let vault = HmacVault { secret_key: [0x42; 32] };
-    let key_ref = VaultKeyRef { slot_id: 1, label: "tls" };
-    let tag = sign(&vault, &key_ref, b"msg").expect("valid slot and key");
+    let (vault, key_ref) =
+        vault::HmacVault::provision(1, "tls", [0x42; 32]).expect("valid slot and label");
+    let tag = vault.sign(&key_ref, b"msg").expect("valid slot and key");
     println!("len={}", tag.len());
     // len=32
 }
 ```
 
-**كيف يحقّق هذا الفصل ثابت عزل المفتاح العتادي؟** لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`، بل يقتصر على بيانات وصفية غير حساسة (`slot_id` و`label`) تشير إلى موضع المفتاح فقط.
+**كيف يجتمع عزل المفتاح مع عدم قابلية التزوير والتصفير التلقائي؟** من خارج وحدة `vault` لا توجد أي وسيلة لبناء `VaultKeyRef` إلا عبر `HmacVault::provision`، التي تربط المقبض بفتحة وتسمية صالحتين ولا تكشف بايتات المفتاح أبدًا.
 
-في المقابل يحتفظ `HmacVault` بحقل `secret_key` داخل حدوده ولا يوفّر أي مسار لتصديره؛ فعند استدعاء `sign(&vault, &key_ref, message)` تحسب الخزنة **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` وتعيد الناتج (`32` بايتًا) وحده أو خطأ النطاق `VaultError` دون أن يغادر المفتاح الخام الخزنة أبدًا.
+تتحقّق اختبارات التوثيق `compile_fail` من فشل النسخ (`E0382`) وفشل التزوير عبر دالة البناء (`E0624`) والبنية الحرفية (`E0451`) معًا وقت الترجمة.
+
+> **مرجع التنفيذ والمختبر:** راجع `HmacVault` و`RateLimitedVault` بـ `SecretKeyBytes<32>` و`ZeroizeOnDrop` في [`vault.rs`](../examples/level-11-security/src/vault.rs)، وتمرّن على `HsmQuotaVault::provision` في [`exercises/ex-11-hardening/src/hsm_transport.rs`](../exercises/ex-11-hardening/src/hsm_transport.rs).
 
 يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD`)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
@@ -97,7 +135,7 @@ fn main() {
 - **`Box<dyn Signer>` (كائن سمة مملوك على الكومة):** تعيد الدالة `SigningKey::choose_scheme` مُوقِّعًا يختاره التطبيق وقت التشغيل (`Pkcs11Key` أو مفتاح `TPM`) دون أن تعرف `rustls` حجمه وقت الترجمة؛ وبخلاف `&dyn` المستعار، يملك `Box<dyn Signer>` الكائن فتحتفظ به `rustls` طوال المصافحة ثم تحرّره عند `Drop`.
 - **`Arc<Mutex<Session>>` (مشاركة آمنة للخيوط + استبعاد متبادل):** تعالج `rustls` مصافحات متوازية عبر عدة خيوط بينما جلسة `PKCS#11` (`Session`) **ليست `Sync` (أي إنها `!Sync`)**. يتيح **`Arc`** مشاركة الجلسة عبر `Arc::clone` بلا فتح جلسة جديدة، ويضمن **`Mutex`** دخول خيط واحد في اللحظة لتنفيذ `session.sign(...)` (وفي الإنتاج نستخدم مجمّع جلسات `Session Pool` كما في الملحق).
 - **`&'static str`:** مرجع لنص ثابت في `.rodata` بلا تخصيص كومة لتسميات المفاتيح ورسائل الأخطاء الحرجة.
-- **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يجعل المقبض موردًا فريدًا يُنقل مرة واحدة فقط فيمنع المترجم تكراره بـ `E0382`.
+- **دلالات النقل (`Move Semantics` — `E0382`) وخصوصية الصكّ (`E0624`/`E0451`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يمنع تكرار مقبض قائم (`E0382`)، وإغلاق حقوله ودالة `new` داخل الوحدة خلف `HmacVault::provision` يمنع المستدعين الخارجيين من تزوير مقبض جديد (`E0624` عند استدعاء `new` و`E0451` عند البناء الحرفي).
 
 ---
 
@@ -244,18 +282,19 @@ impl rustls::sign::Signer for Pkcs11Key {
 
 ### خطأ قريب (Near-Miss)
 
-بما أن مقبض المفتاح العتادي `VaultKeyRef` لا يشتق `Copy` ولا `Clone`، فإن محاولة تمريره مرتين في نفس التعبير تصطدم بقواعد الملكية الحصرية:
+غياب `Copy`/`Clone` يحظر نقل المقبض مرتين (`E0382`)، وبالمثل فإن خصوصية حقول المقبض داخل وحدته تحظر على الشيفرة الخارجية تزويره كبنية حرفية (`E0451`):
 
 ```rust
-struct VaultKeyRef { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
-// ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين (E0382: use of moved value)
-fn duplicate_key(h: VaultKeyRef) -> (VaultKeyRef, VaultKeyRef) {
-    (h, h)
+mod hsm {
+    pub struct VaultKeyRef {
+        slot_id: u32,
+    }
 }
-let _ = duplicate_key(VaultKeyRef { slot_id: 1 });
+// ❌ محاولة تزوير مقبض المفتاح العتادي مباشرة من خارج الوحدة (E0451: field is private)
+let _forged = hsm::VaultKeyRef { slot_id: 1 };
 ```
 
-**لماذا يفشل؟** غياب `Copy`/`Clone` يفرض الملكية الحصرية على مسار التوقيع (فيُطلق المترجم **`E0382`** عند ثاني استخدام لـ `h`)، وعدم وجود أي حقل سرّي يمنع تسرّب المفتاح إلى RAM أو السجلات.
+**لماذا يفشل؟** لأن `slot_id` خاص داخل وحدة `hsm`، يرفض المترجم تزوير المقبض بالخطأ **`E0451`** (كما يرفض استدعاء دالة بناء خاصة بـ **`E0624`**، ويرفض نقل مقبض غير قابل للنسخ مرتين بـ **`E0382`**). وهكذا تصبح `provision` البوابة الوحيدة لصكّ المقابض المعتمدة دون أي مسار جانبي.
 
 ---
 

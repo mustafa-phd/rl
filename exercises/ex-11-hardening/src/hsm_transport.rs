@@ -1,14 +1,17 @@
 //! # التمرين الإضافي (درس 11.3): النقل الآمن (`TLS 1.3`/`Noise`) ومقابض مفاتيح العتاد (`HSM`)
 //!
 //! الهدف: تطبيق ثلاثة ثوابت أمنية من الدرس 11.3 دون تبعيات خارجية إضافية وتحت `#![forbid(unsafe_code)]`:
-//! 1. **مقبض مفتاح عتادي معتم غير قابل للاستنساخ (`HsmKeyHandle`):** يحمل رقم الفتحة والتسمية فقط
-//!    ولا يشتق `Copy` ولا `Clone` لفرض الملكية الحصرية.
+//! 1. **مقبض مفتاح عتادي معتم غير قابل للاستنساخ أو التزوير (`HsmKeyHandle`):** يحمل رقم الفتحة والتسمية فقط،
+//!    ولا يشتق `Copy` ولا `Clone`، ولا يُصكّ من خارج الوحدة إلا عبر [`HsmQuotaVault::provision`].
 //! 2. **خزنة توقيع محكومة بحصة (`HsmQuotaVault`):** تمنع استغلال العتاد كـ `Signing Oracle`
-//!    عبر سقف `max_ops`، تحجب المفتاح في `Debug`، وتصفّره عند `Drop` عبر `stack_buf_primitives::volatile_zeroize`.
+//!    عبر سقف `max_ops`، تحجب المفتاح في `Debug`، وتحتفظ به داخل `SecretKeyBytes<32>` مع تصفير تلقائي عبر `ZeroizeOnDrop`.
 //! 3. **سياسة مصافحة النقل الآمن (`TransportHandshakePolicy` و`verify_noise_peer_pin`):** ترفض
 //!    تفعيل `0-RTT` لطلبات التعديل وتُلزم بتثبيت المفتاح الثابت للطرف المقابل في `Noise_XX`/`Noise_IK`.
 
 use std::fmt;
+
+use secret_primitives::SecretKeyBytes;
+use zeroize::ZeroizeOnDrop;
 
 /// بادئة فصل النطاق لتوقيع خزنة الـ HSM عبر `HMAC-SHA256`.
 pub const HSM_ORACLE_DOMAIN: &[u8] = b"ex-11-hardening/hsm-quota-vault/v1";
@@ -16,16 +19,34 @@ pub const HSM_ORACLE_DOMAIN: &[u8] = b"ex-11-hardening/hsm-quota-vault/v1";
 /// الحد الأقصى القياسي لطول رسالة بروتوكول Noise بالبايتات (65,535 بايت).
 pub const MAX_NOISE_WIRE_BYTES: usize = 65_535;
 
-/// مقبض مفتاح عتادي معتم لا يحمل أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`.
+/// مقبض مفتاح عتادي معتم لا يحمل أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`،
+/// ولا يُصكّ من خارج الوحدة إلا عبر [`HsmQuotaVault::provision`].
 ///
 /// محاولة نقل المقبض مرتين تفشل وقت الترجمة (`E0382`):
 /// ```compile_fail,E0382
-/// use ex_11_hardening::hsm_transport::HsmKeyHandle;
+/// use ex_11_hardening::hsm_transport::{HsmKeyHandle, HsmQuotaVault};
 ///
 /// fn consume(_h: HsmKeyHandle) {}
-/// let handle = HsmKeyHandle::new(1, "tls-edge-key");
+/// let (_vault, handle) = HsmQuotaVault::provision(1, "tls-edge-key", [0x11; 32], 2).unwrap();
 /// consume(handle);
 /// consume(handle);
+/// ```
+///
+/// محاولة تزوير المقبض عبر دالة البناء الخاصة تفشل وقت الترجمة (`E0624`):
+/// ```compile_fail,E0624
+/// use ex_11_hardening::hsm_transport::HsmKeyHandle;
+///
+/// let _forged = HsmKeyHandle::new(1, "tls-edge-key");
+/// ```
+///
+/// محاولة تزوير المقبض عبر بنية حرفية (`struct literal`) تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_11_hardening::hsm_transport::HsmKeyHandle;
+///
+/// let _forged = HsmKeyHandle {
+///     slot_id: 1,
+///     label: "tls-edge-key",
+/// };
 /// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct HsmKeyHandle {
@@ -34,8 +55,8 @@ pub struct HsmKeyHandle {
 }
 
 impl HsmKeyHandle {
-    /// ينشئ مقبضًا معتمًا يشير إلى فتحة وتسمية داخل وحدة الـ HSM.
-    pub const fn new(slot_id: u32, label: &'static str) -> Self {
+    /// ينشئ مقبضًا معتمًا يشير إلى فتحة وتسمية داخل وحدة الـ HSM (خاص بالوحدة لمنع التزوير).
+    const fn new(slot_id: u32, label: &'static str) -> Self {
         Self { slot_id, label }
     }
 
@@ -62,13 +83,18 @@ pub enum HsmOracleError {
     QuotaExceeded,
 }
 
-/// خزنة توقيع معتمة تحفظ مفتاح `HMAC-SHA256` بطول 32 بايت، تفرض سقفًا أقصى للتوقيعات،
-/// تحجب المفتاح في `Debug`، وتصفّره عند `Drop` عبر `stack_buf_primitives::volatile_zeroize`.
+/// خزنة توقيع معتمة تحفظ مفتاح `HMAC-SHA256` بطول 32 بايت داخل [`SecretKeyBytes<32>`]،
+/// تفرض سقفًا أقصى للتوقيعات، تحجب المفتاح في `Debug`، وتصفّره تلقائيًا عند `Drop` عبر `ZeroizeOnDrop`.
+#[derive(ZeroizeOnDrop)]
 pub struct HsmQuotaVault {
+    #[zeroize(skip)]
     slot_id: u32,
+    #[zeroize(skip)]
     label: &'static str,
-    secret: [u8; 32],
+    secret: SecretKeyBytes<32>,
+    #[zeroize(skip)]
     ops: u32,
+    #[zeroize(skip)]
     max_ops: u32,
 }
 
@@ -78,10 +104,26 @@ impl HsmQuotaVault {
         Self {
             slot_id,
             label,
-            secret,
+            secret: SecretKeyBytes::new(secret),
             ops: 0,
             max_ops,
         }
+    }
+
+    /// يهيّئ خزنة توقيع جديدة ويصكّ مقبضها المعتم الوحيد غير القابل للتزوير، مع رفض التسمية الفارغة.
+    pub fn provision(
+        slot_id: u32,
+        label: &'static str,
+        secret: [u8; 32],
+        max_ops: u32,
+    ) -> Result<(Self, HsmKeyHandle), HsmOracleError> {
+        if label.is_empty() {
+            return Err(HsmOracleError::UnknownSlot);
+        }
+        Ok((
+            Self::new(slot_id, label, secret, max_ops),
+            HsmKeyHandle::new(slot_id, label),
+        ))
     }
 
     /// يعيد عدد عمليات التوقيع المنفَّذة حتى الآن.
@@ -139,12 +181,6 @@ impl fmt::Debug for HsmQuotaVault {
             .field("max_ops", &self.max_ops)
             .field("secret", &"[REDACTED]")
             .finish()
-    }
-}
-
-impl Drop for HsmQuotaVault {
-    fn drop(&mut self) {
-        stack_buf_primitives::volatile_zeroize(&mut self.secret);
     }
 }
 
@@ -229,8 +265,8 @@ mod tests {
 
     #[test]
     fn hsm_quota_vault_signs_verifies_and_enforces_oracle_quota() {
-        let handle = HsmKeyHandle::new(7, "tls-edge-ed25519");
-        let mut vault = HsmQuotaVault::new(7, "tls-edge-ed25519", [0x42; 32], 2);
+        let (mut vault, handle) =
+            HsmQuotaVault::provision(7, "tls-edge-ed25519", [0x42; 32], 2).unwrap();
 
         let sig1 = vault.sign(&handle, b"handshake-transcript-1").unwrap();
         assert_ne!(sig1, [0u8; 32], "التوقيع الفعلي يجب ألا يكون مصفوفة أصفار");
@@ -274,13 +310,21 @@ mod tests {
 
     #[test]
     fn hsm_quota_vault_depends_on_secret_and_rejects_unknown_slot_on_verify() {
-        let handle = HsmKeyHandle::new(7, "tls-edge-ed25519");
-        let wrong_slot = HsmKeyHandle::new(99, "tls-edge-ed25519");
-        let wrong_label = HsmKeyHandle::new(7, "other-key");
-        let empty_label = HsmKeyHandle::new(7, "");
+        assert_eq!(
+            HsmQuotaVault::provision(7, "", [0xAB; 32], 3).unwrap_err(),
+            HsmOracleError::UnknownSlot
+        );
 
-        let mut vault_a = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xAB; 32], 3);
-        let mut vault_b = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xCD; 32], 3);
+        let (mut vault_a, handle_a) =
+            HsmQuotaVault::provision(7, "tls-edge-ed25519", [0xAB; 32], 3).unwrap();
+        let (mut vault_b, handle_b) =
+            HsmQuotaVault::provision(7, "tls-edge-ed25519", [0xCD; 32], 3).unwrap();
+
+        // مقابض مصكوكة من خزائن أخرى بفتحة أو تسمية مختلفة يجب أن تُرفض
+        let (_other_slot_vault, wrong_slot) =
+            HsmQuotaVault::provision(99, "tls-edge-ed25519", [0x11; 32], 1).unwrap();
+        let (_other_label_vault, wrong_label) =
+            HsmQuotaVault::provision(7, "other-key", [0x22; 32], 1).unwrap();
 
         assert_eq!(
             vault_a.sign(&wrong_slot, b"msg"),
@@ -290,20 +334,16 @@ mod tests {
             vault_a.sign(&wrong_label, b"msg"),
             Err(HsmOracleError::UnknownSlot)
         );
-        assert_eq!(
-            vault_a.sign(&empty_label, b"msg"),
-            Err(HsmOracleError::UnknownSlot)
-        );
         assert_eq!(vault_a.ops(), 0);
 
-        let tag_a = vault_a.sign(&handle, b"shared-msg").unwrap();
-        let tag_b = vault_b.sign(&handle, b"shared-msg").unwrap();
+        let tag_a = vault_a.sign(&handle_a, b"shared-msg").unwrap();
+        let tag_b = vault_b.sign(&handle_b, b"shared-msg").unwrap();
         assert_ne!(
             tag_a, tag_b,
             "توقيعان بمفتاحين سريين مختلفين يجب أن يختلفا (اعتماد حقيقي على secret)"
         );
-        assert_eq!(vault_a.verify(&handle, b"shared-msg", &tag_b), Ok(false));
-        assert_eq!(vault_b.verify(&handle, b"shared-msg", &tag_a), Ok(false));
+        assert_eq!(vault_a.verify(&handle_a, b"shared-msg", &tag_b), Ok(false));
+        assert_eq!(vault_b.verify(&handle_b, b"shared-msg", &tag_a), Ok(false));
 
         assert_eq!(
             vault_a.verify(&wrong_slot, b"shared-msg", &tag_a),
@@ -311,10 +351,6 @@ mod tests {
         );
         assert_eq!(
             vault_a.verify(&wrong_label, b"shared-msg", &tag_a),
-            Err(HsmOracleError::UnknownSlot)
-        );
-        assert_eq!(
-            vault_a.verify(&empty_label, b"shared-msg", &tag_a),
             Err(HsmOracleError::UnknownSlot)
         );
 
