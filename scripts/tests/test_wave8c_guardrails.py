@@ -20,7 +20,7 @@ from verifier.exercise_checks.starter_tests_fail import (  # noqa: E402
 from verifier.markdown_checks.concept_first_opening import (  # noqa: E402
     verify_concept_first_opening,
 )
-from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+from verifier.markdown_checks import (  # noqa: E402
     SHARED_PRIMITIVE_CRATES,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
     verify_no_uncompiled_ignore_or_no_run_regressions,
@@ -37,7 +37,7 @@ from verifier.security_checks.constant_time_helper import (  # noqa: E402
 from verifier.security_checks.token_issuer_secret import (  # noqa: E402
     verify_token_issuer_secret_string_returns,
 )
-from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+from verifier.security_checks.ffi_and_ed25519_guards import (  # noqa: E402
     verify_canonical_ed25519_key_guardrails,
     verify_ffi_foreign_mod_guardrails,
 )

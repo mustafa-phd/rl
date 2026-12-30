@@ -12,7 +12,6 @@ from verifier.core import (
     REBUILT_WORKING_OPENING_LEVELS,
     SKIP_COMMENT_PREFIXES,
     STRICT_MAX_NON_RUST_LINE_CHARS,
-    extract_fenced_blocks,
     DETAILS_CLOSE_TAG_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -23,6 +22,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.snapshot import (
+    get_parsed_markdown_doc,
     get_parsed_markdown_view_for_text,
     is_course_lesson_path,
     is_extended_teaching_markdown_path,
@@ -61,7 +61,7 @@ def resolve_opening_runnable_rust_block(
             boundary_line = line_no
             break
 
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if boundary_line is not None and block.line_no >= boundary_line:
             break
         if in_details.get(block.line_no, False):
@@ -116,7 +116,7 @@ def verify_short_fn_main_wrappers(
 
     opening_block = resolve_opening_runnable_rust_block(file_path, text)
     opening_line = opening_block.line_no if opening_block is not None else None
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         lowered_tokens = {tok.lower() for tok in block.info_tokens}
@@ -474,7 +474,7 @@ def verify_level_quality_guardrails(
         if in_predict:
             predict_lines.add(start_line)
 
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         lowered_tokens = {tok.lower() for tok in block.info_tokens}
@@ -533,7 +533,7 @@ def verify_rebuilt_non_rust_line_lengths(
     if rel.parts[0] not in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
         return
     rel_posix = rel.as_posix()
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if is_rust_fence_info(block.info):
             continue
         fence_kind = block.info.strip().split()[0] if block.info.strip() else "text"

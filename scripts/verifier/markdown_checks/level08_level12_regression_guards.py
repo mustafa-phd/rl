@@ -26,7 +26,6 @@ from typing import List, Tuple, Optional
 from verifier.core import (
     find_matching_paren_end,
     split_top_level_commas,
-    extract_fenced_blocks,
     strip_fenced_blocks_for_links,
     MOD_SEALED_RE,
 )
@@ -41,7 +40,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _L12_DIR = "level-12-formal-verification-and-capstone"
@@ -305,7 +304,7 @@ def verify_level12_capstone_solution_guard(
     details_end_line = text[: match.end(1)].count("\n") + 1
     rust_blocks = [
         b.body
-        for b in extract_fenced_blocks(file_path, text, repo_root=repo_root)
+        for b in get_parsed_markdown_doc(file_path, text).code_blocks
         if is_rust_fence_info(b.info) and details_start_line <= b.line_no <= details_end_line
     ]
     solution_rust = "\n".join(rust_blocks)
@@ -416,7 +415,7 @@ def verify_level08_level12_markdown_regression_guards(
     if not need_norm and not need_lb and not is_l12_05:
         return
 
-    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         expectation, _ = classify_block(block)

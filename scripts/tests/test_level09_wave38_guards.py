@@ -12,7 +12,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from verifier.markdown_checks.arabic_glossary_registry import LEVEL09_GLOSSARY_TERMS
-from verifier.markdown_checks.level09_wave37_guards import (
+from verifier.markdown_checks.parity_rules import (
     verify_level09_wave37_parity_and_glosses,
 )
 

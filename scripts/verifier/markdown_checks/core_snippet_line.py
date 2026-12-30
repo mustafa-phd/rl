@@ -10,7 +10,6 @@ from verifier.core import (
     REBUILT_APPENDIX_LEVELS,
     REBUILT_STRICT_NON_RUST_LINE_LEVELS,
     REBUILT_WORKING_OPENING_LEVELS,
-    extract_fenced_blocks,
     is_non_core_teaching_h2,
     strip_fenced_blocks_for_links,
 )
@@ -18,6 +17,7 @@ from verifier.core.shared_patterns import ARABIC_WORD_RE, NONEMPTY_BACKTICK_SPAN
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
 from verifier.snapshot import (
+    get_parsed_markdown_doc,
     is_course_lesson_path,
     is_extended_teaching_markdown_path,
     get_active_snapshot, snapshot_rel_posix,
@@ -73,7 +73,7 @@ def verify_core_snippet_line_cap(
     )
     capped_blocks = [
         b
-        for b in extract_fenced_blocks(file_path, text)
+        for b in get_parsed_markdown_doc(file_path, text).code_blocks
         if is_rust_fence_info(b.info)
         or (bool(b.info_tokens) and b.info_tokens[0].lower() == "toml")
     ]
@@ -118,7 +118,7 @@ def verify_per_section_four_step_flow(
     ]
     rust_blocks = [
         b
-        for b in extract_fenced_blocks(file_path, text)
+        for b in get_parsed_markdown_doc(file_path, text).code_blocks
         if is_rust_fence_info(b.info)
         and (appendix_line_no is None or b.line_no < appendix_line_no)
     ]
@@ -219,7 +219,7 @@ def verify_post_code_walkthroughs(
         None,
     )
     in_details = _compute_details_line_flags(lines)
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if in_details.get(block.line_no, False):
@@ -333,7 +333,7 @@ def verify_rebuilt_level_guardrails(
 
     if level_dir in REBUILT_WORKING_OPENING_LEVELS:
         rust_blocks = [
-            b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
+            b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)
         ]
         if not rust_blocks:
             errors.append(
@@ -444,7 +444,7 @@ def verify_appendix_snippet_guardrails(
     )
     if appendix_line_no is None:
         return
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if block.line_no < appendix_line_no:

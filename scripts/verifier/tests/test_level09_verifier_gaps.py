@@ -5,7 +5,7 @@ Covers:
    `assert_newtype_private`).
 2. `verifier.security_checks.exercise_security_parity` (`ex-09-constant-time/tests`
    scanned for `EX09_TOKEN_LIFETIME_VECTORS` and fails closed when empty/missing).
-3. `verifier.security_checks.wave8c_guardrails` (`examples/level-09-crypto-pqc/src`
+3. `verifier.security_checks.ffi_and_ed25519_guards` (`examples/level-09-crypto-pqc/src`
    included in `_CANONICAL_ED25519_TARGET_DIRS`).
 4. `verifier.exercise_checks.level09_structural_anti` (structural anti-spoiler
    coverage for `framing.rs`, `pqc.rs`, `fuzzing.rs`, `milestone.rs`,
@@ -40,7 +40,7 @@ from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E40
 from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_exercise_security_parity,
 )
-from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+from verifier.security_checks.ffi_and_ed25519_guards import (  # noqa: E402
     verify_canonical_ed25519_key_guardrails,
 )
 

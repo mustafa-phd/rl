@@ -46,7 +46,7 @@ from .level11_security_guards import (
     verify_level11_security_code_guardrails,
 )
 from .shared_primitive_deduplication import verify_shared_primitive_deduplication
-from .wave8c_guardrails import verify_ffi_foreign_mod_guardrails
+from .ffi_and_ed25519_guards import verify_ffi_foreign_mod_guardrails
 
 
 def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str]]:

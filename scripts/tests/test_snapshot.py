@@ -245,6 +245,38 @@ class TestRepoSnapshot(unittest.TestCase):
             self.assertNotIn("scripts/README.md", doc_rels)
             self.assertNotIn("scripts/verifier/NOTES.md", doc_rels)
 
+    def test_parsed_markdown_doc_ir_single_pass_fields_and_immutability(self) -> None:
+        from verifier.snapshot import get_parsed_markdown_doc
+
+        md = (
+            "# Title\n"
+            "Intro prose.\n"
+            "<details>\n"
+            "<summary>Click me</summary>\n"
+            "```rust\n"
+            "fn main() {}\n"
+            "```\n"
+            "</details>\n"
+            "## Section Two\n"
+            "```bash\n"
+            "echo hi\n"
+            "```\n"
+            "Closing prose.\n"
+        )
+        doc = get_parsed_markdown_doc(pathlib.Path("demo.md"), md)
+        self.assertEqual(len(doc.code_blocks), 2)
+        self.assertEqual(len(doc.rust_blocks), 1)
+        self.assertEqual(doc.rust_blocks[0].line_no, 5)
+        self.assertEqual(doc.rust_blocks[0].end_line, 7)
+        self.assertEqual(doc.code_blocks[1].info, "bash")
+        self.assertEqual(doc.heading_spans, ((1, 8, 1, "Title"), (9, 13, 2, "Section Two")))
+        self.assertEqual(doc.summary_tag_positions, ((4, "both"),))
+        self.assertEqual(doc.non_fence_prose_ranges, ((1, 4), (8, 9), (13, 13)))
+        self.assertEqual(doc.fence_delim_lines, frozenset({5, 7, 10, 12}))
+        self.assertEqual(doc.fenced_line_numbers, frozenset({6, 11}))
+        with self.assertRaises(AttributeError):
+            doc.text = "mutated"  # type: ignore[misc]
+
 
 if __name__ == "__main__":
     unittest.main()

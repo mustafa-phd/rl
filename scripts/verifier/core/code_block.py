@@ -7,8 +7,8 @@ import os
 import pathlib
 import re
 from typing import List, Optional, Tuple
-from verifier.parsers import parse_fence_info_tokens
-from verifier.snapshot import FENCE_OPEN_RE, get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import FENCE_OPEN_RE, get_parsed_markdown_doc, snapshot_rel_posix
+from verifier.snapshot_helpers import CodeBlock
 
 from .basic_syntax_reteach_rule import CrossLevelTopicOwnershipRule
 from .shared_patterns import UNCODED_COMPILE_FAIL_RE
@@ -258,21 +258,6 @@ CROSS_LEVEL_TOPIC_OWNERS: Tuple[CrossLevelTopicOwnershipRule, ...] = (
 
 
 @dataclasses.dataclass
-class CodeBlock:
-    file_path: pathlib.Path
-    line_no: int
-    fence_len: int
-    info: str
-    body: str
-    end_line: int = 0
-    rel_posix: str = ""
-
-    @property
-    def info_tokens(self) -> List[str]:
-        return parse_fence_info_tokens(self.info)
-
-
-@dataclasses.dataclass
 class Stats:
     files_checked: int = 0
     policy_files_checked: int = 0
@@ -344,39 +329,6 @@ def is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     return rest.strip(" \t") == ""
 
 
-def _parse_fenced_blocks_raw(
-    text: str,
-) -> Tuple[Tuple[Tuple[int, int, str, str, int], ...], Optional[int]]:
-    """Parse fenced code blocks from `text` into immutable tuples plus optional unclosed start line."""
-    raw_blocks: List[Tuple[int, int, str, str, int]] = []
-    lines = text.splitlines(keepends=True)
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    info = ""
-    start_line = 0
-    body_lines: List[str] = []
-
-    for idx, line in enumerate(lines, 1):
-        if not in_fence:
-            opened = parse_fence_open(line)
-            if opened is not None:
-                fence_char, fence_len, info = opened
-                in_fence = True
-                start_line = idx
-                body_lines = []
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                raw_blocks.append(
-                    (start_line, fence_len, info, "".join(body_lines), idx)
-                )
-                in_fence = False
-            else:
-                body_lines.append(line)
-
-    return tuple(raw_blocks), (start_line if in_fence else None)
-
-
 def extract_fenced_blocks(
     file_path: pathlib.Path,
     text: str,
@@ -384,33 +336,11 @@ def extract_fenced_blocks(
     repo_root: Optional[pathlib.Path] = None,
 ) -> List[CodeBlock]:
     """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
-    snap = get_active_snapshot()
-    block_rel = ""
-    if snap is not None:
-        view = snap.get_parsed_markdown(file_path, text)
-        raw_blocks, unclosed_start = view.raw_fenced_blocks, view.unclosed_fence_start
-        block_rel = view.rel_posix
-    else:
-        raw_blocks, unclosed_start = _parse_fenced_blocks_raw(text)
-
-    blocks = [
-        CodeBlock(
-            file_path=file_path,
-            line_no=start_line,
-            fence_len=fence_len,
-            info=info,
-            body=body,
-            end_line=end_line,
-            rel_posix=block_rel,
-        )
-        for start_line, fence_len, info, body, end_line in raw_blocks
-    ]
-
-    if unclosed_start is not None and errors is not None:
+    doc = get_parsed_markdown_doc(file_path, text)
+    if doc.unclosed_fence_start is not None and errors is not None:
         rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root)) if repo_root is not None else file_path
-        errors.append(f"{rel}:{unclosed_start}: unclosed fenced code block")
-
-    return blocks
+        errors.append(f"{rel}:{doc.unclosed_fence_start}: unclosed fenced code block")
+    return list(doc.code_blocks)
 
 
 MIRI_COMPILE_ONLY_TOOL_TAG_RE = re.compile(

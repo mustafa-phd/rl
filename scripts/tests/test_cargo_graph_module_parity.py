@@ -10,7 +10,7 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+from verifier.markdown_checks.structure_rules import (  # noqa: E402
     SHARED_PRIMITIVE_CRATES,
     verify_shared_primitive_crates_parity,
     verify_workspace_production_module_parity,

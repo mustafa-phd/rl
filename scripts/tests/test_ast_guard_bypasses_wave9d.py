@@ -13,7 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from verifier.rust_audit import lex_rust2024_via_audit  # noqa: E402
-from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+from verifier.security_checks.ffi_and_ed25519_guards import (  # noqa: E402
     verify_canonical_ed25519_key_guardrails,
 )
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
@@ -76,7 +76,7 @@ class TestWave9DCanonicalEd25519AstAudit(unittest.TestCase):
 
     def test_wave8c_guardrails_has_no_regex_type_checks(self) -> None:
         src = (
-            REPO_ROOT / "scripts" / "verifier" / "security_checks" / "wave8c_guardrails.py"
+            REPO_ROOT / "scripts" / "verifier" / "security_checks" / "ffi_and_ed25519_guards.py"
         ).read_text(encoding="utf-8")
         self.assertNotIn("re.compile", src)
         self.assertNotIn("import re", src)

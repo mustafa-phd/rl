@@ -38,7 +38,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'SOURCE_BOILERPLATE_RE', 'STRICT_MAX_NON_RUST_LINE_CHARS', 'STRICT_MAX_RUST_LINE_CHARS',
         'Stats', 'TOOLCHAIN_POLICY_PROSE_RULES', 'UNCODED_COMPILE_FAIL_MARKER_RE',
         'is_fence_close', 'parse_fence_open', 'parse_workspace_members',
-        'collect_markdown_files', 'extract_fenced_blocks', 'strip_fenced_blocks_for_links',
+        'collect_markdown_files', 'strip_fenced_blocks_for_links',
     ),
     'verifier.parsers': (
         'CargoWorkspaceResolver', 'FeatureActivation', 'YamlParseError',
@@ -66,7 +66,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'CURRICULUM_SNIPPET_HARNESS_MAP',
         'verify_curriculum_snippet_harness_coverage',
     ),
-    '.level09_wave37_guards': (
+    '.parity_rules': (
         'verify_level09_wave37_parity_and_glosses',
     ),
     '.stale_ttl_store_paths': (
@@ -240,9 +240,19 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_ebpf_verifier_invariants',
         'verify_level10_mmio_bitmask_add_guard',
     ),
-    '.level05_wave2_guards': (
+    '.pedagogy_rules': (
         'verify_256bit_atoms_myth',
         'verify_dataloader_new_caching_myth',
+        'verify_l5_l6_l11_analogy_and_walkthrough_guards',
+        'verify_no_uncompiled_ignore_or_no_run_regressions',
+    ),
+    '.security_markdown_rules': (
+        'has_local_black_box_disclaimer',
+        'is_l05_black_box_target',
+        'verify_l05_black_box_disclaimer',
+        'verify_l06_02b_policy_and_rebac',
+        'verify_l06_wave10a_guards',
+        'verify_l06_wave36_guards',
         'verify_level05_03_refresh_token_rotation_guard',
         'verify_level05_tower_middleware_ordering',
     ),
@@ -256,10 +266,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_level09_security_helper_and_vm_invariants',
         'verify_no_rustc_ubsan_recommendation',
     ),
-    '.wave8c_pedagogy_guards': (
-        'SHARED_PRIMITIVE_CRATES', 'verify_l5_l6_l11_analogy_and_walkthrough_guards',
-        'verify_no_uncompiled_ignore_or_no_run_regressions',
+    '.structure_rules': (
+        'SHARED_PRIMITIVE_CRATES',
         'verify_shared_primitive_crates_parity',
+        'verify_workspace_production_module_parity',
     ),
     '.readme_symbol_location': ('verify_level_readme_symbol_locations',),
     '.arabic_glossary_registry': (
@@ -293,6 +303,12 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_level12_capstone_solution_guard',
         'verify_level12_sealed_handshake_markdown_guard', 'verify_logical_blindness_code_guard',
         'verify_normalize_path_code_guard', 'verify_vfmadd231ps_accuracy_guard',
+    ),
+    '.rule_registry': (
+        'MARKDOWN_RULE_REGISTRY',
+        'MarkdownRule',
+        'MarkdownRuleContext',
+        'dispatch_markdown_rules',
     ),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})

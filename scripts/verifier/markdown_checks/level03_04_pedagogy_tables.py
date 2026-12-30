@@ -6,11 +6,10 @@ import pathlib
 import re
 from typing import Dict, List, Optional
 
-from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
 
 from .bincode_ban_markdown import _LessonPedagogySpec, _PedagogyConstructRule
 
@@ -205,7 +204,7 @@ def verify_level03_macro_hygiene_and_route_table_parity(
             )
         return
 
-    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info) or is_vulnerable_demo_block(block):
             continue
         if "compile_fail" in {tok.lower() for tok in block.info_tokens}:

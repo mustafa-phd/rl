@@ -2,7 +2,8 @@
 
 Enforces two repository-wide invariants across `examples/`, `exercises/`, and `capstones/`:
 1. No hand-rolled `const HEX*` lookup tables or `fn hex_nibble` helpers outside
-   `examples/stack-buf-primitives/` and `examples/token-primitives/`.
+   `examples/stack-buf-primitives/` and `examples/token-primitives/` (checked via
+   `ex-guard-audit`'s `primitives_boilerplate` AST rule).
 2. Every `allocation_budgets*.rs` harness must declare its global allocator and sequential
    runner via `rl_alloc_counter::allocation_budget_suite!` instead of raw
    `#[global_allocator]` boilerplate.
@@ -14,7 +15,7 @@ import pathlib
 import re
 from typing import List
 
-from verifier.rust_audit import strip_line_comments
+from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments
 from verifier.snapshot import (
     RUST_POLICY_WORKSPACE_ROOTS,
     snapshot_is_dir,
@@ -28,16 +29,7 @@ _HEX_PRIMITIVE_PREFIXES = (
     "examples/token-primitives/",
 )
 
-_HAND_ROLLED_HEX_TABLE_RE = re.compile(
-    r"\bconst\s+HEX[A-Z0-9_]*\s*:\s*(?:&\[u8\s*;\s*16\]|\[u8\s*;\s*16\]|&\[u8\])\s*="
-)
-_HAND_ROLLED_HEX_NIBBLE_RE = re.compile(r"\bfn\s+hex_nibble\b")
-_RAW_GLOBAL_ALLOC_ATTR_RE = re.compile(r"#\[\s*global_allocator\s*\]")
 _ALLOC_BUDGET_SUITE_MACRO_RE = re.compile(r"\ballocation_budget_suite\s*!")
-
-
-def _line_number_at(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
 
 
 def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -48,38 +40,33 @@ def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[st
             continue
         for rs_file in snapshot_iter_rs_files(root_dir):
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            is_alloc_budget = rs_file.name.startswith("allocation_budgets") and rs_file.name.endswith(".rs")
+            is_hex_exempt = rel_posix.startswith(_HEX_PRIMITIVE_PREFIXES)
             raw_text = snapshot_read_text(rs_file)
-            code_text = strip_line_comments(raw_text)
 
-            if not rel_posix.startswith(_HEX_PRIMITIVE_PREFIXES):
-                m_table = _HAND_ROLLED_HEX_TABLE_RE.search(code_text)
-                if m_table is not None:
-                    line = _line_number_at(code_text, m_table.start())
-                    errors.append(
-                        f"{rel_posix}:{line}: primitives-boilerplate lint: hand-rolled `const HEX` "
-                        "table is forbidden outside `examples/stack-buf-primitives/` and "
-                        "`examples/token-primitives/` (reuse `stack_buf_primitives::HEX_LOWER`, "
-                        "`HEX_UPPER`, `token_primitives::sha256_hex`, or `hex_encode_into` instead)"
-                    )
-                m_nibble = _HAND_ROLLED_HEX_NIBBLE_RE.search(code_text)
-                if m_nibble is not None:
-                    line = _line_number_at(code_text, m_nibble.start())
-                    errors.append(
-                        f"{rel_posix}:{line}: primitives-boilerplate lint: hand-rolled `fn hex_nibble` "
-                        "helper is forbidden outside `examples/stack-buf-primitives/` and "
-                        "`examples/token-primitives/` (reuse `stack_buf_primitives::hex_digit_value` "
-                        "or `token_primitives::hex_digit_value` instead)"
-                    )
+            needs_ast = (
+                is_alloc_budget
+                or (not is_hex_exempt and ("HEX" in raw_text or "hex_nibble" in raw_text))
+            )
+            if needs_ast:
+                findings = audit_ast_checks_via_audit(
+                    raw_text,
+                    ("primitives_boilerplate",),
+                    skip_cfg_test=False,
+                )
+                for finding in findings:
+                    kind = str(finding.get("kind", ""))
+                    if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble") and is_hex_exempt:
+                        continue
+                    if kind == "raw_global_allocator" and not is_alloc_budget:
+                        continue
+                    if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble", "raw_global_allocator"):
+                        line_no = int(finding.get("line", 1))
+                        detail = str(finding.get("detail", ""))
+                        errors.append(f"{rel_posix}:{line_no}: {detail}")
 
-            if rs_file.name.startswith("allocation_budgets") and rs_file.name.endswith(".rs"):
-                m_alloc = _RAW_GLOBAL_ALLOC_ATTR_RE.search(code_text)
-                if m_alloc is not None:
-                    line = _line_number_at(code_text, m_alloc.start())
-                    errors.append(
-                        f"{rel_posix}:{line}: primitives-boilerplate lint: raw `#[global_allocator]` "
-                        "boilerplate in `allocation_budgets*.rs` is forbidden; use "
-                        "`rl_alloc_counter::allocation_budget_suite!` instead"
-                    )
+            if is_alloc_budget:
+                code_text = strip_line_comments(raw_text)
                 if _ALLOC_BUDGET_SUITE_MACRO_RE.search(code_text) is None:
                     errors.append(
                         f"{rel_posix}:1: primitives-boilerplate lint: `allocation_budgets*.rs` "

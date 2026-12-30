@@ -23,7 +23,7 @@ from verifier.exercise_checks.test_count_helpers import (  # noqa: E402
     _count_crate_compile_fail_doctests,
 )
 from verifier.markdown_checks.cross_level_topic import verify_scientific_claims  # noqa: E402
-from verifier.markdown_checks.level06_wave10a_guards import (  # noqa: E402
+from verifier.markdown_checks.security_markdown_rules import (  # noqa: E402
     has_local_black_box_disclaimer,
     verify_l06_wave10a_guards,
 )

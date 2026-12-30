@@ -1,18 +1,27 @@
-"""Wave 8C Markdown pedagogy, uncompiled-snippet, and shared-primitive parity guardrails."""
+"""Domain rule pack: Shared-primitive crate and workspace production-module structure parity."""
 
 from __future__ import annotations
 
-import os
 import pathlib
 import re
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
-from verifier.core import (
-    CodeBlock,
-    parse_workspace_members,
-    strip_fenced_blocks_for_links,
+from verifier.core import parse_workspace_members
+from verifier.snapshot import (
+    TOMLDecodeError,
+    get_active_snapshot,
+    get_parsed_markdown_doc,
+    is_course_track_dir,
+    load_manifest,
+    snapshot_glob_dirs,
+    snapshot_glob_files,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_rs_entries,
+    snapshot_iterdir,
+    snapshot_read_text,
+    snapshot_rel_posix,
 )
-from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_dir, load_manifest, snapshot_glob_dirs, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 SHARED_PRIMITIVE_CRATES: Tuple[str, ...] = (
     "authority-primitives",
@@ -34,28 +43,25 @@ SHARED_PRIMITIVE_CRATES: Tuple[str, ...] = (
 )
 
 _SHARED_PRIMITIVE_COUNT_RE = re.compile(r"(\d+)\s+حزمة\s+بدائيات\s+مشتركة")
-
 _EXAMPLE_PRIMITIVE_REF_RE = re.compile(
     r"examples/(?!level-\d+-)([a-z0-9][a-z0-9-]+)(?:[/`)\s]|$)"
 )
-
 _LEVEL_PREFIX_RE = re.compile(r"^(level-\d+)-")
-
 _EXERCISE_LEVEL_RE = re.compile(r"^ex-(\d+)-")
-
 _NON_PROD_SHARED_CRATES: frozenset[str] = frozenset(
     {"rl-alloc-counter", "rl-snippet-harness", "rl-test-utils"}
 )
-
 _CORE_LEVEL_SHARED_DEP_CRATES: frozenset[str] = frozenset(
     crate for crate in SHARED_PRIMITIVE_CRATES if crate not in _NON_PROD_SHARED_CRATES
 )
-
 _INTERNAL_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-harness"})
-
 _EXCLUDED_EXERCISE_CRATES: frozenset[str] = frozenset({"ex-guard-kit", "ex-guard-audit"})
-
 _EXCLUDED_TEST_RS_NAMES: frozenset[str] = frozenset({"tests.rs", "unit_tests.rs"})
+
+
+def _extract_level_key(dir_name: str) -> Optional[str]:
+    m = _LEVEL_PREFIX_RE.match(dir_name)
+    return m.group(1) if m else None
 
 
 def _discover_shared_primitive_crates(
@@ -71,48 +77,6 @@ def _discover_shared_primitive_crates(
     if dynamic:
         return dynamic, ws_member_set
     return SHARED_PRIMITIVE_CRATES, ws_member_set
-
-
-def verify_l5_l6_l11_analogy_and_walkthrough_guards(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Compatibility hook retained after relaxing rigid 4-step walkthrough/analogy templates.
-
-    Lessons are free to explain *why* and the security/design invariant in cohesive Arabic
-    prose without mandatory `**التشبيه:**` or `**ما يحدث خطوة خطوة:**` / `**شرح خطوةً بخطوة:**`
-    mechanical templates. Post-code prose presence is still enforced by
-    `verify_post_code_walkthroughs`, and identifier parity for any explicit walkthrough is
-    still enforced by `verify_walkthrough_identifier_parity`.
-    """
-    _ = (file_path, text, repo_root, errors)
-
-
-def verify_no_uncompiled_ignore_or_no_run_regressions(
-    file_path: pathlib.Path,
-    rust_blocks: Sequence[CodeBlock],
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
-) -> None:
-    """Prevent new `rust,ignore` or `rust,no_run` regressions on host-compilable lesson snippets."""
-    rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
-    if not is_course_lesson_path(rel):
-        return
-    rel_posix = rel.as_posix()
-    for block in rust_blocks:
-        lowered = {tok.lower() for tok in block.info_tokens}
-        if "ignore" in lowered or "no_run" in lowered:
-            bad_tags = ", ".join(sorted(lowered & {"ignore", "no_run"}))
-            errors.append(
-                f"{rel_posix}:{block.line_no}: uncompiled-snippet lint: lesson Rust fence uses "
-                f"disallowed `{bad_tags}` tag (`{block.info}`); host-compilable snippets "
-                "(including Aya eBPF via `aya_ebpf` shim and runnable `build.rs`) must compile "
-                "without `ignore`/`no_run`"
-            )
 
 
 def verify_shared_primitive_crates_parity(
@@ -162,19 +126,23 @@ def verify_shared_primitive_crates_parity(
                 f"({declared}) does not match expected {len(expected_shared_crates)} crates"
             )
 
-    # Verify every shared-primitive reference in root README.md and track dirs exists on disk
-    # when an `examples/Cargo.toml` workspace is present.
     if snapshot_is_file(manifest):
         docs_to_scan: List[pathlib.Path] = [root_readme]
-        for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
+        for level_dir in sorted(
+            p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)
+        ):
             for md_file in snapshot_glob_files(level_dir, "*.md"):
                 docs_to_scan.append(md_file)
 
-        for doc in docs_to_scan:
-            rel_posix = (_s.rel_posix(doc) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(doc, repo_root))
-            doc_text = snapshot_read_text(doc)
+        for md_path in docs_to_scan:
+            rel_posix = (
+                _s.rel_posix(md_path)
+                if (_s := get_active_snapshot(repo_root)) is not None
+                else snapshot_rel_posix(md_path, repo_root)
+            )
+            parsed = get_parsed_markdown_doc(md_path)
             seen_missing: set[str] = set()
-            for line_no, raw_line in strip_fenced_blocks_for_links(doc_text):
+            for line_no, raw_line in parsed.non_fenced_lines:
                 for m in _EXAMPLE_PRIMITIVE_REF_RE.finditer(raw_line):
                     ref_crate = m.group(1)
                     if ref_crate in seen_missing:
@@ -191,15 +159,12 @@ def verify_shared_primitive_crates_parity(
     verify_workspace_production_module_parity(repo_root, errors, _level_prose=level_prose)
 
 
-def _extract_level_key(dir_name: str) -> Optional[str]:
-    m = _LEVEL_PREFIX_RE.match(dir_name)
-    return m.group(1) if m else None
-
-
 def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:
     """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`."""
     level_prose: Dict[str, Tuple[str, str]] = {}
-    for level_dir in sorted(p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)):
+    for level_dir in sorted(
+        p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)
+    ):
         lvl_key = _extract_level_key(level_dir.name)
         if not lvl_key:
             continue
@@ -207,8 +172,8 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
         for md_file in snapshot_glob_files(level_dir, "*.md"):
             if md_file.name == "README.md":
                 continue
-            raw_text = snapshot_read_text(md_file)
-            chunks.append("\n".join(line for _, line in strip_fenced_blocks_for_links(raw_text)))
+            parsed = get_parsed_markdown_doc(md_file)
+            chunks.append("\n".join(line for _, line in parsed.non_fenced_lines))
         level_prose[lvl_key] = (level_dir.name, "\n".join(chunks))
     return level_prose
 
@@ -247,7 +212,11 @@ def _verify_level_cargo_shared_crate_parity(
         crate for crate in discovered_shared if crate not in _NON_PROD_SHARED_CRATES
     )
     required_by_level: Dict[str, Dict[str, List[str]]] = {}
-    for ex_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p) and _extract_level_key(p.name) is not None):
+    for ex_dir in sorted(
+        p
+        for p in snapshot_iterdir(examples_dir)
+        if snapshot_is_dir(p) and _extract_level_key(p.name) is not None
+    ):
         manifest = ex_dir / "Cargo.toml"
         lvl_key = _extract_level_key(ex_dir.name)
         if not snapshot_is_file(manifest) or not lvl_key:
@@ -270,7 +239,6 @@ def _verify_level_cargo_shared_crate_parity(
 
 
 def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
-    """Return True for test-only Rust files under `examples/level-*/src/`."""
     if "tests" in rel_src_parts:
         return True
     return (
@@ -281,12 +249,19 @@ def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
 
 
 def _iter_non_test_rs_files(src_dir: pathlib.Path, repo_root: pathlib.Path) -> List[str]:
-    """Return sorted repo-relative POSIX paths of non-test `.rs` files under `src_dir`."""
     results: List[str] = []
-    src_rel = (_s.rel_posix(src_dir) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(src_dir, repo_root))
+    src_rel = (
+        _s.rel_posix(src_dir)
+        if (_s := get_active_snapshot(repo_root)) is not None
+        else snapshot_rel_posix(src_dir, repo_root)
+    )
     src_prefix = f"{src_rel}/" if src_rel and src_rel != "." else ""
     for rel_posix, rs_path in snapshot_iter_rs_entries(src_dir, repo_root):
-        sub_rel = rel_posix[len(src_prefix):] if src_prefix and rel_posix.startswith(src_prefix) else rel_posix
+        sub_rel = (
+            rel_posix[len(src_prefix) :]
+            if src_prefix and rel_posix.startswith(src_prefix)
+            else rel_posix
+        )
         sub_parts = pathlib.PurePosixPath(sub_rel).parts
         if "tests" in sub_parts or _is_excluded_test_rs(sub_parts, rs_path.name):
             continue
@@ -298,18 +273,14 @@ def _collect_level_with_readme_and_guides_prose(
     repo_root: pathlib.Path,
     level_prose: Dict[str, Tuple[str, str]],
 ) -> Tuple[Dict[str, Tuple[str, str]], str]:
-    """Return `(level_with_readme_prose, all_docs_prose)` combining lessons, level READMEs,
-    and shared architecture guides."""
     level_with_readme: Dict[str, Tuple[str, str]] = {}
     all_chunks: List[str] = []
     for lvl_key, (lvl_name, lesson_text) in level_prose.items():
         chunks = [lesson_text]
         readme = repo_root / lvl_name / "README.md"
         if snapshot_is_file(readme):
-            readme_text = "\n".join(
-                line for _, line in strip_fenced_blocks_for_links(snapshot_read_text(readme))
-            )
-            chunks.append(readme_text)
+            parsed_readme = get_parsed_markdown_doc(readme)
+            chunks.append("\n".join(line for _, line in parsed_readme.non_fenced_lines))
         joined = "\n".join(chunks)
         level_with_readme[lvl_key] = (lvl_name, joined)
         all_chunks.append(joined)
@@ -318,12 +289,8 @@ def _collect_level_with_readme_and_guides_prose(
         if not snapshot_is_dir(guide_dir):
             continue
         for md_file in snapshot_glob_files(guide_dir, "*.md"):
-            all_chunks.append(
-                "\n".join(
-                        line
-                        for _, line in strip_fenced_blocks_for_links(snapshot_read_text(md_file))
-                    )
-                )
+            parsed_guide = get_parsed_markdown_doc(md_file)
+            all_chunks.append("\n".join(line for _, line in parsed_guide.non_fenced_lines))
     return level_with_readme, "\n".join(all_chunks)
 
 
@@ -341,11 +308,19 @@ def verify_workspace_production_module_parity(
     if not snapshot_is_dir(examples_dir) and not snapshot_is_dir(exercises_dir):
         return
 
-    level_prose = _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
-    level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(repo_root, level_prose)
+    level_prose = (
+        _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
+    )
+    level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(
+        repo_root, level_prose
+    )
 
     if snapshot_is_dir(examples_dir):
-        for ex_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p) and _extract_level_key(p.name) is not None):
+        for ex_dir in sorted(
+            p
+            for p in snapshot_iterdir(examples_dir)
+            if snapshot_is_dir(p) and _extract_level_key(p.name) is not None
+        ):
             src_dir = ex_dir / "src"
             lvl_key = _extract_level_key(ex_dir.name)
             if not snapshot_is_dir(src_dir) or not lvl_key:

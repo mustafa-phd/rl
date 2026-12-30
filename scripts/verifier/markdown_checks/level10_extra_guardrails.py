@@ -10,14 +10,13 @@ from verifier.core import (
     H2_HEADING_PREFIX_RE,
     extract_all_fn_bodies,
     extract_braced_span,
-    extract_fenced_blocks,
     extract_fn_sig_and_body,
     skip_balanced,
     strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
+from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_parsed_markdown_doc
 
 from .level10_xdp_mmio_guardrails import (  # noqa: F401
     _has_unsafe_get_ptr,
@@ -88,7 +87,7 @@ def verify_level10_common_code_hygiene(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
 ) -> None:
     """Reject `Ordering as Ord` / atomic alias shadowing and jammed `} } }` closing braces in Level 10."""
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -142,7 +141,7 @@ def _verify_level10_04_guardrails(
     found_parse_l2_l3 = False
     found_parse_ipv6 = False
     rust_masked_blocks: List[str] = []
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -195,7 +194,7 @@ def verify_level10_02b_real_hal_mocks(
     """Ensure Lesson 10.2b Section 3.ب and 3.ج implement real `SpiDevice`/`OutputPin` traits on mocks."""
     prose_lines = list(strip_fenced_blocks_for_links(text))
     total_lines = len(text.splitlines())
-    rust_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)]
+    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
     sec3b = _find_h3_span(prose_lines, r"^##\s+3\.\s+", "### ب)", total_lines)
     if sec3b is not None:
         sec3b_blocks = [b for b in rust_blocks if sec3b[0] < b.line_no < sec3b[1]]
@@ -251,7 +250,7 @@ def verify_level10_01_qemu_workflow(
         return
     src_path = file_path or pathlib.Path(rel_posix)
     fenced_cmd = "\n".join(
-        b.body for b in extract_fenced_blocks(src_path, text)
+        b.body for b in get_parsed_markdown_doc(src_path, text).code_blocks
         if (b.info_tokens[0].lower() if b.info_tokens else "") in _QEMU_FENCE_LANGS
     )
     if "qemu-system-arm" not in fenced_cmd:
@@ -294,7 +293,7 @@ def verify_level10_02b_delay_ns_guards(
     """Enforce chunked `DelayNs` (no `saturating_mul`) and `delay_ms(10_000)` tests across Lesson 10.2b and HAL crates."""
     has_sec7 = bool(re.search(r"^##\s+7\.\s+", text, re.M))
     found_delay_block = found_10k_in_lesson = False
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -367,7 +366,7 @@ def verify_level10_02b_mock_driver_invocations(
     """Verify SPI/I2C mock sections and `embedded-hal-mock` appendix invoke real drivers against trait mocks."""
     prose_lines = list(strip_fenced_blocks_for_links(text))
     total_lines = len(text.splitlines())
-    rust_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)]
+    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
     has_appendix = "## ملحق:" in text
     has_sec6 = bool(re.search(r"^##\s+6\.\s+", text, re.M))
 

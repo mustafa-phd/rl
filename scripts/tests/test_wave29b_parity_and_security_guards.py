@@ -12,7 +12,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from verifier.core import CodeBlock  # noqa: E402
-from verifier.markdown_checks.level05_wave2_guards import (  # noqa: E402
+from verifier.markdown_checks import (  # noqa: E402
     verify_level05_03_refresh_token_rotation_guard,
 )
 from verifier.markdown_checks.level08_level12_regression_guards import (  # noqa: E402

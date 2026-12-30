@@ -21,10 +21,10 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
+from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix, get_parsed_markdown_doc
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -105,7 +105,7 @@ def verify_opening_concept_ordering_guard(
 
     rust_blocks = [
         b
-        for b in extract_fenced_blocks(file_path, text)
+        for b in get_parsed_markdown_doc(file_path, text).code_blocks
         if is_rust_fence_info(b.info)
         and (appendix_line is None or b.line_no < appendix_line)
     ]
@@ -191,7 +191,7 @@ def verify_structural_multi_responsibility_guard(
     appendix_line = _find_appendix_line(prose_lines)
     in_details = _compute_details_line_flags(lines)
 
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if appendix_line is not None and block.line_no >= appendix_line:

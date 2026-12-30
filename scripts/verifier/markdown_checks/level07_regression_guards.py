@@ -6,9 +6,8 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
 
 _L07_01_REL = "level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md"
 _L07_02_REL = "level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md"
@@ -30,7 +29,7 @@ def verify_level07_regression_guards(
 ) -> None:
     """Enforce technical-accuracy anti-regression gates across Level 7 lessons."""
     rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
-    blocks = extract_fenced_blocks(file_path, text)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
 
     if rel_posix == _L07_01_REL:
         if "from_raw_parts_mut" in text and "خلف المراجع" not in text:

@@ -8,12 +8,20 @@ import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS,
-    extract_fenced_blocks, strip_fenced_blocks_for_links,
+    strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import is_course_track_dir, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_rel_posix
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_parsed_markdown_doc,
+    is_course_track_dir,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_rs_files,
+    snapshot_rel_posix,
+)
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
 from .pedagogical_ordering import (
@@ -22,26 +30,6 @@ from .pedagogical_ordering import (
     _L1_1_CARGO_CLOSING_HEADING_RE, _L1_1_CAST_PITFALL_HEADING_RE, _L1_1_CLEAN_CAST_HEADING_RE,
     _L1_1_PREMATURE_CARGO_RE, _POST_CODE_SYNTAX_BREAKDOWN_RE, _strip_html_comment_state,
 )
-
-
-_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-
-
-def _parse_local_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
-    """Parse an opening Markdown fence line into `(char, length, info)`."""
-    m = _FENCE_OPEN_RE.match(line)
-    if not m:
-        return None
-    marker, info = m.group(1), m.group(2).strip()
-    if marker[0] == "`" and "`" in info:
-        return None
-    return marker[0], len(marker), info
-
-
-def _is_local_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
-    """Return True if `line` closes an active fence opened with `fence_char * fence_len`."""
-    stripped = line.strip()
-    return bool(stripped) and len(stripped) >= fence_len and set(stripped) == {fence_char}
 
 
 def _handle_concept_first_fence_open(
@@ -135,6 +123,7 @@ def verify_concept_first_opening(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce concept-first lesson openings across all course tracks."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -150,52 +139,70 @@ def verify_concept_first_opening(
     enforce_fnv1a_ban = True
     max_first_lines = 10 if is_l1_1 else 0
 
-    in_fence = in_html_comment = fence_is_rust = counting_first_rust = False
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    block_by_start = {b.line_no: b for b in parsed.code_blocks}
+    unclosed_start = parsed.unclosed_fence_start
+
+    in_html_comment = False
     seen_any_heading = reported_pre_rust_table = reported_pre_rust_fence = False
-    fence_char = ""
-    fence_len = first_rust_lines = arabic_prose_since_heading = 0
+    arabic_prose_since_heading = 0
     first_rust_start: Optional[int] = None
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
 
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if in_fence:
-            if _is_local_fence_close(line, fence_char, fence_len):
-                if counting_first_rust and max_first_lines > 0 and first_rust_lines > max_first_lines:
+    for line_no, line in enumerate(parsed.lines, 1):
+        block = block_by_start.get(line_no)
+        if block is not None:
+            fence_is_rust, first_rust_start, started_first, reported_pre_rust_fence = (
+                _handle_concept_first_fence_open(
+                    rel_posix, line_no, block.info, is_readme, enforce_working_opening,
+                    first_rust_start, seen_any_heading, arabic_prose_since_heading,
+                    reported_pre_rust_fence, errors,
+                )
+            )
+            body_lines = block.body.splitlines()
+            if started_first and max_first_lines > 0:
+                first_rust_lines = sum(1 for bl in body_lines if bl.strip())
+                if first_rust_lines > max_first_lines:
                     errors.append(
                         f"{rel_posix}:{first_rust_start}: concept-first lint: opening Rust code "
                         f"block has {first_rust_lines} non-empty lines (exceeds limit of "
                         f"{max_first_lines}); break into smaller concept-first micro-sections"
                     )
-                counting_first_rust = in_fence = fence_is_rust = False
-                continue
-            if counting_first_rust and line.strip():
-                first_rust_lines += 1
             if enforce_fnv1a_ban and fence_is_rust:
-                m_fnv = _FNV1A_BAN_RE.search(line)
-                if m_fnv:
-                    errors.append(
-                        f"{rel_posix}:{line_no}: concept-first lint: non-cryptographic FNV-1a "
-                        f"(`{m_fnv.group(0)}`) is forbidden in lesson Rust code; use a typed "
-                        "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
-                    )
+                for offset, bl in enumerate(body_lines, 1):
+                    m_fnv = _FNV1A_BAN_RE.search(bl)
+                    if m_fnv:
+                        errors.append(
+                            f"{rel_posix}:{block.line_no + offset}: concept-first lint: non-cryptographic FNV-1a "
+                            f"(`{m_fnv.group(0)}`) is forbidden in lesson Rust code; use a typed "
+                            "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
+                        )
             continue
 
-        opened = _parse_local_fence_open(line)
-        if opened is not None:
-            fence_char, fence_len, info = opened
-            in_fence = True
-            fence_is_rust, first_rust_start, started_first, reported_pre_rust_fence = (
-                _handle_concept_first_fence_open(
-                    rel_posix, line_no, info, is_readme, enforce_working_opening,
-                    first_rust_start, seen_any_heading, arabic_prose_since_heading,
-                    reported_pre_rust_fence, errors,
+        if unclosed_start is not None and line_no >= unclosed_start:
+            if line_no == unclosed_start:
+                info = line.lstrip(" \t").lstrip("`~").strip()
+                fence_is_rust, first_rust_start, _, reported_pre_rust_fence = (
+                    _handle_concept_first_fence_open(
+                        rel_posix, line_no, info, is_readme, enforce_working_opening,
+                        first_rust_start, seen_any_heading, arabic_prose_since_heading,
+                        reported_pre_rust_fence, errors,
+                    )
                 )
-            )
-            if started_first:
-                first_rust_lines = 0
-                counting_first_rust = True
+                if enforce_fnv1a_ban and fence_is_rust:
+                    for u_ln in range(unclosed_start + 1, len(parsed.lines) + 1):
+                        m_fnv = _FNV1A_BAN_RE.search(parsed.lines[u_ln - 1])
+                        if m_fnv:
+                            errors.append(
+                                f"{rel_posix}:{u_ln}: concept-first lint: non-cryptographic FNV-1a "
+                                f"(`{m_fnv.group(0)}`) is forbidden in lesson Rust code; use a typed "
+                                "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
+                            )
+            continue
+
+        if line_no in parsed.fenced_line_numbers or line_no in parsed.fence_delim_lines:
             continue
 
         visible_line, in_html_comment = _strip_html_comment_state(line, in_html_comment)
@@ -266,6 +273,7 @@ def verify_level10_prose_function_parity(
     *,
     crate_fn_symbols: Optional[Set[str]] = None,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify backticked function names promised in Level 10 lesson prose exist in code or Level 10 crates.
 
@@ -284,10 +292,9 @@ def verify_level10_prose_function_parity(
     ):
         return
 
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     code_idents: Set[str] = set()
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         masked_body = lex_rust2024_via_audit(block.body).masked_code
         code_idents.update(_L10_RUST_IDENT_RE.findall(masked_body))
 

@@ -27,10 +27,10 @@ from verifier.markdown_checks.level06_appendix_guards import (  # noqa: E402
 from verifier.markdown_checks.level06_snippet_security import (  # noqa: E402
     verify_level06_snippet_security_guards,
 )
-from verifier.markdown_checks.level06_wave36_guards import (  # noqa: E402
+from verifier.markdown_checks.security_markdown_rules import (  # noqa: E402
     verify_l06_wave36_guards,
 )
-from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+from verifier.markdown_checks.structure_rules import (  # noqa: E402
     _CORE_LEVEL_SHARED_DEP_CRATES,
     _verify_level_cargo_shared_crate_parity,
 )

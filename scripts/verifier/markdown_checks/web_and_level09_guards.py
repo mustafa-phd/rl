@@ -9,7 +9,6 @@ from verifier.core import (
     HARDENING_APPENDIX_HEADING_RE,
     CodeBlock,
     INLINE_CODE_RE,
-    extract_fenced_blocks,
     strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE, EXACT_ERROR_CODE_RE, FN_OPEN_RECORD_RE, NUMBERED_H2_PREFIX_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
@@ -17,7 +16,7 @@ from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
 
 
 _WEB_PARITY_LEVELS: frozenset[str] = frozenset(
@@ -170,7 +169,7 @@ def verify_opening_walkthrough_symbol_parity(
 
     rel_posix = rel.as_posix()
     lines = text.splitlines()
-    blocks = extract_fenced_blocks(file_path, text)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
     rust_blocks = [b for b in blocks if is_rust_fence_info(b.info)]
     if not rust_blocks:
         return
@@ -285,7 +284,7 @@ def verify_axum_curl_response_parity(
         return
 
     rel_posix = rel.as_posix()
-    blocks: Sequence[CodeBlock] = extract_fenced_blocks(file_path, text)
+    blocks: Sequence[CodeBlock] = get_parsed_markdown_doc(file_path, text).code_blocks
     for idx, blk in enumerate(blocks):
         if not is_rust_fence_info(blk.info):
             continue
@@ -415,7 +414,7 @@ def verify_level09_pedagogy_and_parity_guards(
         return
 
     lines = text.splitlines()
-    blocks = extract_fenced_blocks(file_path, text)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
 
     # 2. Every numbered core section (`## N.`) before appendix must have a positive snippet/command + walkthrough.
     appendix_line_no = next(

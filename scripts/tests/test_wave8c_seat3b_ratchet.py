@@ -33,7 +33,7 @@ from verifier.markdown_checks.level06_snippet_security import (  # noqa: E402
 from verifier.security_checks.from_request_parts import (  # noqa: E402
     verify_stack_buf_and_zeroization_guardrails,
 )
-from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+from verifier.security_checks.ffi_and_ed25519_guards import (  # noqa: E402
     verify_ffi_foreign_mod_guardrails,
 )
 from verifier.rust_audit.crate_id_for import (  # noqa: E402

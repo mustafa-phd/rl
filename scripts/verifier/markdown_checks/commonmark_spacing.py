@@ -16,12 +16,13 @@ from typing import Dict, List, Optional
 
 from verifier.core import MARKDOWN_HEADING_RE
 from verifier.snapshot import (
+    ParsedMarkdownDoc,
     get_active_snapshot,
+    get_parsed_markdown_doc,
     is_course_lesson_path,
     snapshot_rel_posix,
 )
 
-_ANY_FENCE_RE = re.compile(r"^(\s*(?:>\s*)*)(`{3,}|~{3,})")
 _DETAILS_CLOSE_RE = re.compile(r"^\s*</details\s*>\s*$", re.IGNORECASE)
 _HTML_WRAPPER_RE = re.compile(
     r"^\s*(?:</?(?:details|summary)(?:\s[^>]*)?>|<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>.*</summary>)\s*$",
@@ -54,6 +55,7 @@ def verify_commonmark_spacing(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce `</summary>`, MD022 heading, and MD031 top-level code-fence spacing."""
     rel_str = rel_posix or (
@@ -65,75 +67,57 @@ def verify_commonmark_spacing(
     if not is_course_lesson_path(rel):
         return
 
-    lines = text.splitlines()
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    lines = parsed.lines
     n = len(lines)
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    fence_is_top = False
-
     summary_errors: List[str] = []
     md_errors: List[str] = []
 
-    for idx, line in enumerate(lines):
-        line_no = idx + 1
-        m_fence = _ANY_FENCE_RE.match(line)
-        if m_fence:
-            prefix, tok = m_fence.group(1), m_fence.group(2)
-            if not in_fence:
-                is_top = prefix == ""
-                in_fence = True
-                fence_char = tok[0]
-                fence_len = len(tok)
-                fence_is_top = is_top
-                if is_top and idx > 0 and not _is_exempt_adjacent(lines[idx - 1]):
-                    md_errors.append(
-                        f"{rel_str}:{line_no}: commonmark-spacing (MD031): missing blank line "
-                        "before fenced code block"
-                    )
-                continue
-            if (
-                tok[0] == fence_char
-                and len(tok) >= fence_len
-                and re.match(
-                    r"^\s*(?:>\s*)*" + re.escape(tok[0]) + r"{" + str(fence_len) + r",}\s*$",
-                    line,
+    for block in parsed.code_blocks:
+        open_idx = block.line_no - 1
+        close_idx = block.end_line - 1
+        if 0 <= open_idx < n and lines[open_idx].startswith(("```", "~~~")):
+            if open_idx > 0 and not _is_exempt_adjacent(lines[open_idx - 1]):
+                md_errors.append(
+                    f"{rel_str}:{block.line_no}: commonmark-spacing (MD031): missing blank line "
+                    "before fenced code block"
                 )
-            ):
-                was_top = fence_is_top
-                in_fence = False
-                fence_is_top = False
-                if was_top and idx + 1 < n and not _is_exempt_adjacent(lines[idx + 1]):
-                    md_errors.append(
-                        f"{rel_str}:{line_no}: commonmark-spacing (MD031): missing blank line "
-                        "after fenced code block"
-                    )
-                continue
+            if 0 <= close_idx and close_idx + 1 < n and not _is_exempt_adjacent(lines[close_idx + 1]):
+                md_errors.append(
+                    f"{rel_str}:{block.end_line}: commonmark-spacing (MD031): missing blank line "
+                    "after fenced code block"
+                )
 
-        if in_fence:
+    for line_no, tag_kind in parsed.summary_tag_positions:
+        if tag_kind not in ("close", "both"):
             continue
+        idx = line_no - 1
+        if idx + 1 < n:
+            nxt = lines[idx + 1]
+            if nxt.strip() != "" and not _DETAILS_CLOSE_RE.match(nxt):
+                summary_errors.append(
+                    f"{rel_str}:{line_no}: commonmark-spacing: missing blank line after "
+                    "`</summary>` tag; insert an empty line so CommonMark parses inner Markdown"
+                )
 
+    for line_no, _level, _title in parsed.headings:
+        idx = line_no - 1
+        if idx < 0 or idx >= n:
+            continue
+        line = lines[idx]
+        if not MARKDOWN_HEADING_RE.match(line):
+            continue
         stripped = line.strip()
-        if "</summary>" in stripped.lower():
-            if idx + 1 < n:
-                nxt = lines[idx + 1]
-                if nxt.strip() != "" and not _DETAILS_CLOSE_RE.match(nxt):
-                    summary_errors.append(
-                        f"{rel_str}:{line_no}: commonmark-spacing: missing blank line after "
-                        "`</summary>` tag; insert an empty line so CommonMark parses inner Markdown"
-                    )
-
-        if MARKDOWN_HEADING_RE.match(line):
-            if idx > 0 and not _is_exempt_adjacent(lines[idx - 1]):
-                md_errors.append(
-                    f"{rel_str}:{line_no}: commonmark-spacing (MD022): missing blank line "
-                    f"before heading '{stripped}'"
-                )
-            if idx + 1 < n and not _is_exempt_adjacent(lines[idx + 1]):
-                md_errors.append(
-                    f"{rel_str}:{line_no}: commonmark-spacing (MD022): missing blank line "
-                    f"after heading '{stripped}'"
-                )
+        if idx > 0 and not _is_exempt_adjacent(lines[idx - 1]):
+            md_errors.append(
+                f"{rel_str}:{line_no}: commonmark-spacing (MD022): missing blank line "
+                f"before heading '{stripped}'"
+            )
+        if idx + 1 < n and not _is_exempt_adjacent(lines[idx + 1]):
+            md_errors.append(
+                f"{rel_str}:{line_no}: commonmark-spacing (MD022): missing blank line "
+                f"after heading '{stripped}'"
+            )
 
     # `</summary>` violations are never budgeted.
     errors.extend(summary_errors)

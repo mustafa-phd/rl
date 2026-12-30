@@ -240,7 +240,7 @@ class TestRunVerifierTestsExecution(unittest.TestCase):
                 expected.add(rel.as_posix())
         self.assertEqual(discovered, expected)
         self.assertIn("verifier/tests/test_level09_verifier_gaps.py", discovered)
-        self.assertIn("verifier/tests/test_level10_guardrails_wave11.py", discovered)
+        self.assertIn("verifier/tests/test_level10_guardrails.py", discovered)
 
 
 class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):

@@ -24,6 +24,8 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
+from .rust_scan_utils import line_number_at
+
 _FORBIDDEN_MIME_ENUM_NAMES = frozenset({"AllowedMime", "AllowedImageMime"})
 _MIRRORED_MIME_ENUM_RE = re.compile(r"\benum\s+(AllowedMime|AllowedImageMime)\b")
 _BESPOKE_SESSION_TTL_FIELD_RE = re.compile(
@@ -69,10 +71,6 @@ _REQUIRED_LEVEL09_TOKEN_REEXPORTS = (
 )
 
 
-def _line_number_at(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def _is_test_only_path(rel_posix: str) -> bool:
     parts = rel_posix.split("/")
     if "tests" in parts or "mini-cms-tests" in parts:
@@ -90,7 +88,7 @@ def _find_multiline_primitive_error_erasures(raw: str, masked: str, comment_span
         close_after = skip_balanced_delims(masked, open_paren, "(", ")")
         call_slice = no_comments[open_paren:close_after] if close_after is not None else no_comments[open_paren:]
         if _PRIMITIVE_ERROR_KEYWORD_RE.search(call_slice):
-            lines.append(_line_number_at(masked, match.start()))
+            lines.append(line_number_at(masked, match.start()))
     return lines
 
 
@@ -187,7 +185,7 @@ def verify_primitive_facade_guard(
                             )
                 else:
                     for match in _MIRRORED_MIME_ENUM_RE.finditer(masked):
-                        line = _line_number_at(masked, match.start())
+                        line = line_number_at(masked, match.start())
                         errors.append(
                             f"{rel_posix}:{line}: primitive-facade-guard lint: "
                             f"mirrored `enum {match.group(1)}` is forbidden outside "
@@ -214,7 +212,7 @@ def verify_primitive_facade_guard(
                 else:
                     for pattern in (_BESPOKE_SESSION_TTL_FIELD_RE, _BESPOKE_SESSION_TTL_TYPE_RE):
                         for match in pattern.finditer(masked):
-                            line = _line_number_at(masked, match.start())
+                            line = line_number_at(masked, match.start())
                             errors.append(
                                 f"{rel_posix}:{line}: primitive-facade-guard lint: "
                                 "bespoke `BoundedTtlStore` session map is forbidden outside "
@@ -241,7 +239,7 @@ def verify_primitive_facade_guard(
     if snapshot_is_file(tokens_path):
         tokens_code = lex_rust2024_via_audit(snapshot_read_text(tokens_path)).masked_code
         for match in _FORBIDDEN_TOKEN_FACADE_FN_RE.finditer(tokens_code):
-            line = _line_number_at(tokens_code, match.start())
+            line = line_number_at(tokens_code, match.start())
             errors.append(
                 f"{tokens_rel}:{line}: primitive-facade-guard lint: "
                 f"thin HS256 wrapper `pub fn {match.group(1)}` is forbidden in "
@@ -249,7 +247,7 @@ def verify_primitive_facade_guard(
                 "`verify_jwt_hs256` directly instead"
             )
         for match in _FORBIDDEN_TOKEN_ERROR_WRAPPER_RE.finditer(tokens_code):
-            line = _line_number_at(tokens_code, match.start())
+            line = line_number_at(tokens_code, match.start())
             errors.append(
                 f"{tokens_rel}:{line}: primitive-facade-guard lint: "
                 "`pub enum TokenError` wrapper is forbidden in "

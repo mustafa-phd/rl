@@ -1,4 +1,4 @@
-"""Wave 37A anti-regression guards for Level 9 API parity, glosses, and English glossary columns."""
+"""Domain rule pack: Level 9 API parity, descriptive bindings, glosses, and glossary column guards."""
 
 from __future__ import annotations
 
@@ -6,23 +6,20 @@ import pathlib
 import re
 from typing import List, Optional, Tuple
 
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.core.shared_patterns import ARABIC_CHAR_RE, ARABIC_WORD_RE
 from verifier.markdown_checks.arabic_glossary_registry import (
     LEVEL09_GLOSSARY_TERMS,
     normalize_arabic_diacritics,
 )
 from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
-from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 _L09_01_REL = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
 _L09_02B_REL = "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md"
 _L09_PREFIX = "level-09-networking-crypto-and-pqc/"
 
-# Wave 37A Level 9 technical terms that must have an inline Arabic gloss on first prose use.
 _L09_REQUIRED_GLOSSED_TERMS: Tuple[str, ...] = (
     "DF",
     "CBOR",
@@ -32,7 +29,6 @@ _L09_REQUIRED_GLOSSED_TERMS: Tuple[str, ...] = (
     "PRK",
 )
 
-# Standard loop-index identifiers exempt from the Level 9 descriptive-binding guard.
 _ALLOWED_SINGLE_LETTER_INDICES = frozenset({"i", "j", "k"})
 
 _SINGLE_LETTER_LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z])\s*(?::[^=;\n]+)?=")
@@ -43,7 +39,6 @@ _BINARY_OP_IN_BARS_RE = re.compile(r"(?:==|!=|\|\||>>|<<|\^|\+|[A-Za-z0-9_]\s*&&
 _FN_SIG_PARAMS_RE = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>{}\n]*>)?\s*\(([^){}]*)\)")
 _FN_PARAM_NAME_RE = re.compile(r"(?:^|,)\s*(?:mut\s+)?([a-z])\s*:")
 
-# Stale single-letter bindings fixed in Lesson 9.2b (commit 91d0ec63).
 _L09_02B_STALE_SINGLE_LETTER_RES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bfor\s+p\s+in\s+pieces\b"), "for p in pieces"),
     (re.compile(r"\|\s*acc\s*,\s*p\s*\|"), "|acc, p|"),
@@ -58,15 +53,15 @@ _ENGLISH_GLOSSARY_HEADER_RE = re.compile(r"^\|\s*المصطلح\s+الإنجلي
 
 
 def _verify_english_glossary_column_no_arabic(
-    text: str,
+    doc: ParsedMarkdownDoc,
     rel: str,
     errors: List[str],
 ) -> None:
     """Reject Arabic text duplicated inside the `المصطلح الإنجليزي` column of Markdown tables."""
-    if "المصطلح الإنجليزي" not in text:
+    if "المصطلح الإنجليزي" not in doc.text:
         return
     in_english_col_table = False
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    for line_no, raw_line in enumerate(doc.lines, start=1):
         stripped = raw_line.strip()
         if _ENGLISH_GLOSSARY_HEADER_RE.match(stripped):
             in_english_col_table = True
@@ -118,16 +113,18 @@ def verify_level09_wave37_parity_and_glosses(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Guard Level 9 crate-signature parity, descriptive bindings, Arabic term glosses,
-    and clean English glossary columns (Wave 37A + Wave 38A)."""
+    and clean English glossary columns."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    _verify_english_glossary_column_no_arabic(text, rel, errors)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    _verify_english_glossary_column_no_arabic(parsed, rel, errors)
 
     if not rel.startswith(_L09_PREFIX) or rel.endswith("/README.md"):
         return
 
-    prose_lines = strip_fenced_blocks_for_links(text)
+    prose_lines = parsed.non_fenced_lines
     prose_only = "\n".join(line for _, line in prose_lines)
     for term in _L09_REQUIRED_GLOSSED_TERMS:
         pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
@@ -159,8 +156,8 @@ def verify_level09_wave37_parity_and_glosses(
                 f"`{spec.term}` must include an inline Arabic gloss (e.g. `{spec.canonical_gloss}`)"
             )
 
-    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
-        if not is_rust_fence_info(block.info) or is_vulnerable_demo_block(block):
+    for block in parsed.rust_blocks:
+        if is_vulnerable_demo_block(block):
             continue
         if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
             continue
