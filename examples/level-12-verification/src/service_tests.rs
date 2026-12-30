@@ -549,10 +549,7 @@ async fn panicking_payload_writer_returns_slot_index_and_capacity() {
     assert!(panic_res.is_err());
 
     assert_eq!(service.shared.pool.free_slots_len(), 3);
-    assert_eq!(
-        service.shared.counters.reserved_len.load(Ordering::Acquire),
-        0
-    );
+    assert_eq!(service.shared.pool.reserved_len(), 0);
     assert_eq!(handle.queued_len(), 0);
 
     handle.submit_raw(&mk_lazy_wire(1)).await.unwrap();
