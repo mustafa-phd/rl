@@ -350,21 +350,6 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertIn("verify_volatile_wait_ready_guard(...)", companion_bad_errors[0])
 
 class TestLevel09SecurityParity(unittest.TestCase):
-    def test_repo_level09_lessons_pass_security_parity(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        for name in (
-            "02-classical-crypto-constant-time-and-zeroize.md",
-            "05-hardened-binary-parsers-and-bytecode-vms.md",
-        ):
-            lesson = repo_root / "level-09-networking-crypto-and-pqc" / name
-            text = lesson.read_text(encoding="utf-8")
-            for block in verify_course.extract_fenced_blocks(lesson, text):
-                if not block.info_tokens or block.info_tokens[0] != "rust":
-                    continue
-                verify_course.verify_level09_security_parity(block, repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_vm_unchecked_indexing_detected_and_near_miss_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

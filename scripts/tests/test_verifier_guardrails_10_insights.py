@@ -10,6 +10,7 @@ import unittest
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPTS_DIR.parent
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -88,10 +89,6 @@ class TestCapstoneCoverageGuardrails(unittest.TestCase):
             self.assertTrue(any("rust-version" in e for e in hyg_errs), hyg_errs)
 
     def test_capstone_ci_parity_and_per_route_concurrency_limit(self) -> None:
-        real_errs: list[str] = []
-        verify_ci_capstone_parity(REPO_ROOT, real_errs)
-        self.assertEqual(real_errs, [])
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "capstones" / "mini-cms" / "src").mkdir(parents=True)
@@ -169,14 +166,14 @@ class TestLevel10XdpMmioAndLayoutGuardrails(unittest.TestCase):
         self.assertTrue(any("parse_l2_l3" in e for e in errs), errs)
 
     def test_mmio_bitmask_add_guard(self) -> None:
-        md_path = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "02-mmio-volatile-and-interrupts.md"
+        md_path = _VIRTUAL_ROOT / "level-10-os-nostd-and-ebpf" / "02-mmio-volatile-and-interrupts.md"
         bad_md = (
             "```rust\n"
             "unsafe { core::ptr::write_volatile(reg, cur + ENABLE_IRQ); }\n"
             "```\n"
         )
         errs: list[str] = []
-        verify_level10_mmio_bitmask_add_guard(md_path, bad_md, REPO_ROOT, errs)
+        verify_level10_mmio_bitmask_add_guard(md_path, bad_md, _VIRTUAL_ROOT, errs)
         self.assertTrue(any("level10-mmio-bitmask-add" in e for e in errs), errs)
 
         good_md = (
@@ -189,11 +186,11 @@ class TestLevel10XdpMmioAndLayoutGuardrails(unittest.TestCase):
             "```\n"
         )
         ok_errs: list[str] = []
-        verify_level10_mmio_bitmask_add_guard(md_path, good_md, REPO_ROOT, ok_errs)
+        verify_level10_mmio_bitmask_add_guard(md_path, good_md, _VIRTUAL_ROOT, ok_errs)
         self.assertEqual(ok_errs, [])
 
     def test_repr_align_layout_and_parity_extensions(self) -> None:
-        md_path = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "01-no-std-and-alloc.md"
+        md_path = _VIRTUAL_ROOT / "level-10-os-nostd-and-ebpf" / "01-no-std-and-alloc.md"
         bad_layout = (
             "```rust\n"
             "#[repr(align(16))]\n"
@@ -233,7 +230,7 @@ class TestLevel10XdpMmioAndLayoutGuardrails(unittest.TestCase):
         self.assertTrue(any("WORKER_STRICT" in e for e in sb_errs), sb_errs)
 
     def test_l10_02b_fnmut_and_mock_spi_assertions(self) -> None:
-        md_path = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "02b-embedded-hal-drivers.md"
+        md_path = _VIRTUAL_ROOT / "level-10-os-nostd-and-ebpf" / "02b-embedded-hal-drivers.md"
         bad_02b = (
             "## 3. GPIO\n\n"
             "### ج) اختبار الماكينة\n\n"
@@ -262,7 +259,7 @@ class TestLevel10XdpMmioAndLayoutGuardrails(unittest.TestCase):
 
 class TestSecurityBlackBoxGuardrails(unittest.TestCase):
     def test_details_aware_black_box_guard_l6_l9_and_no_fp_l8(self) -> None:
-        md_l9 = REPO_ROOT / "level-09-security-cryptography-and-sandboxing" / "01-crypto.md"
+        md_l9 = _VIRTUAL_ROOT / "level-09-security-cryptography-and-sandboxing" / "01-crypto.md"
         bad_details = (
             "## 1. Constant time\n\n"
             "تنبيه: `black_box` لا يضمن زمنًا ثابتًا؛ استخدم `subtle::ConstantTimeEq` في الإنتاج.\n\n"
@@ -273,7 +270,7 @@ class TestSecurityBlackBoxGuardrails(unittest.TestCase):
             "</details>\n"
         )
         errs: list[str] = []
-        verify_scientific_claims(md_l9, bad_details, REPO_ROOT, errs)
+        verify_scientific_claims(md_l9, bad_details, _VIRTUAL_ROOT, errs)
         self.assertTrue(any("black_box(" in e for e in errs), errs)
 
         good_details = (
@@ -286,10 +283,10 @@ class TestSecurityBlackBoxGuardrails(unittest.TestCase):
             "</details>\n"
         )
         ok_errs: list[str] = []
-        verify_scientific_claims(md_l9, good_details, REPO_ROOT, ok_errs)
+        verify_scientific_claims(md_l9, good_details, _VIRTUAL_ROOT, ok_errs)
         self.assertEqual(ok_errs, [])
 
-        md_l6 = REPO_ROOT / "level-06-web-security-and-auth" / "03-session-auth.md"
+        md_l6 = _VIRTUAL_ROOT / "level-06-web-security-and-auth" / "03-session-auth.md"
         l6_errs: list[str] = []
         verify_l06_wave10a_guards(
             "level-06-web-security-and-auth/03-session-auth.md",
@@ -300,9 +297,9 @@ class TestSecurityBlackBoxGuardrails(unittest.TestCase):
         )
         self.assertTrue(any("black_box" in e for e in l6_errs), l6_errs)
 
-        md_l8 = REPO_ROOT / "level-08-performance-profiling-and-simd" / "01-benchmarking.md"
+        md_l8 = _VIRTUAL_ROOT / "level-08-performance-profiling-and-simd" / "01-benchmarking.md"
         l8_errs: list[str] = []
-        verify_scientific_claims(md_l8, bad_details, REPO_ROOT, l8_errs)
+        verify_scientific_claims(md_l8, bad_details, _VIRTUAL_ROOT, l8_errs)
         self.assertEqual(l8_errs, [])
 
         blk = CodeBlock(
@@ -329,8 +326,8 @@ class TestWalkthroughLinesAndCompileFailGuardrails(unittest.TestCase):
             "1. خطوة مكررة.\n"
         )
         errs: list[str] = []
-        p = REPO_ROOT / "level-02-generics-traits-and-iterators" / "01-demo.md"
-        verify_walkthrough_identifier_parity(p, md, REPO_ROOT, errs)
+        p = _VIRTUAL_ROOT / "level-02-generics-traits-and-iterators" / "01-demo.md"
+        verify_walkthrough_identifier_parity(p, md, _VIRTUAL_ROOT, errs)
         self.assertTrue(any("AllowAll" in e for e in errs), errs)
         self.assertTrue(any("self.1" in e for e in errs), errs)
         self.assertTrue(any("MAX_CUSTOM_CAP" in e for e in errs), errs)
@@ -339,15 +336,15 @@ class TestWalkthroughLinesAndCompileFailGuardrails(unittest.TestCase):
         self.assertTrue(any("duplicate-walkthrough-heading" in e for e in errs), errs)
 
     def test_lines_map_while_result_ok_lint(self) -> None:
-        p = REPO_ROOT / "level-01-foundations-and-ownership" / "01-io.md"
+        p = _VIRTUAL_ROOT / "level-01-foundations-and-ownership" / "01-io.md"
         bad = "```rust\nfor l in reader.lines().map_while(Result::ok) { println!(\"{l}\"); }\n```\n"
         errs: list[str] = []
-        verify_no_lines_map_while_result_ok(p, bad, REPO_ROOT, errs)
+        verify_no_lines_map_while_result_ok(p, bad, _VIRTUAL_ROOT, errs)
         self.assertTrue(any("lines-map-while-ok" in e for e in errs), errs)
 
         ignored = "```rust,compile_fail\nfor l in reader.lines().map_while(Result::ok) {}\n```\n"
         ok_errs: list[str] = []
-        verify_no_lines_map_while_result_ok(p, ignored, REPO_ROOT, ok_errs)
+        verify_no_lines_map_while_result_ok(p, ignored, _VIRTUAL_ROOT, ok_errs)
         self.assertEqual(ok_errs, [])
 
     def test_compile_fail_doc_fences_and_readme_count(self) -> None:
@@ -415,7 +412,7 @@ class TestSealedTypestateAndLevel12Guardrails(unittest.TestCase):
         self.assertEqual(ok_errs, [])
 
     def test_level12_05_caller_key_and_xor_toy_mac_guard(self) -> None:
-        p = REPO_ROOT / "level-12-formal-verification-and-capstone" / "05-capstone-principal-systems-architecture.md"
+        p = _VIRTUAL_ROOT / "level-12-formal-verification-and-capstone" / "05-capstone-principal-systems-architecture.md"
         bad = (
             "```rust\n"
             "pub fn verify_frame(key: [u8; 32], seq: u64, tag: u8) -> bool {\n"
@@ -425,7 +422,7 @@ class TestSealedTypestateAndLevel12Guardrails(unittest.TestCase):
             "```\n"
         )
         errs: list[str] = []
-        verify_level08_level12_markdown_regression_guards(p, bad, REPO_ROOT, errs)
+        verify_level08_level12_markdown_regression_guards(p, bad, _VIRTUAL_ROOT, errs)
         self.assertTrue(any("caller-supplied `key`/`secret`" in e for e in errs), errs)
         self.assertTrue(any("toy XOR MAC" in e for e in errs), errs)
 

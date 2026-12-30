@@ -132,11 +132,6 @@ class CompanionCrateProseSymbolTests(unittest.TestCase):
             verify_lesson_prose_symbol_drift(root, errors)
             self.assertEqual(errors, [])
 
-    def test_real_repo_passes_bidirectional_companion_checks(self) -> None:
-        errors: list[str] = []
-        verify_lesson_prose_symbol_drift(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()

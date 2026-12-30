@@ -109,19 +109,6 @@ class CommonMarkSpacingTests(unittest.TestCase):
         errors = self._run_check("level-08-performance-profiling-simd/99-synthetic.md", text)
         self.assertEqual(errors, [])
 
-    def test_real_repo_all_course_lessons_pass_commonmark_spacing(self) -> None:
-        lesson_files = sorted(
-            p
-            for pattern in ("level-*/*.md", "principal-judgment/*.md")
-            for p in _REPO_ROOT.glob(pattern)
-            if p.name != "README.md"
-        )
-        self.assertGreaterEqual(len(lesson_files), 90)
-        for lesson in lesson_files:
-            rel_posix = lesson.relative_to(_REPO_ROOT).as_posix()
-            errors = self._run_check(rel_posix, lesson.read_text(encoding="utf-8"))
-            self.assertEqual(errors, [], f"Unexpected errors in {rel_posix}: {errors}")
-
 
 if __name__ == "__main__":
     unittest.main()

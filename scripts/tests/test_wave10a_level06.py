@@ -134,18 +134,6 @@ class TestWave10ALevel06Guards(unittest.TestCase):
         )
         self.assertTrue(is_vulnerable_demo_block(top_block))
 
-    def test_live_level6_and_level5_files_pass_all_guards(self) -> None:
-        targets = sorted((REPO_ROOT / "level-06-web-and-application-security").glob("*.md")) + [
-            REPO_ROOT / "level-05-web-and-databases" / "advanced-hardening.md",
-            REPO_ROOT / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md",
-        ]
-        all_errors: list[str] = []
-        for path in targets:
-            verify_level06_snippet_security_guards(
-                path, path.read_text(encoding="utf-8"), REPO_ROOT, all_errors
-            )
-        self.assertEqual(all_errors, [], "\n".join(all_errors))
-
 
 if __name__ == "__main__":
     unittest.main()

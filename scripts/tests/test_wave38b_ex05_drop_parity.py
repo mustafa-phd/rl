@@ -68,10 +68,6 @@ def _write_synthetic_ex05(
 
 
 class Wave38BEx05DropParityTests(unittest.TestCase):
-    def test_real_repo_passes_ex05_raii_drop_parity(self) -> None:
-        errors: list[str] = []
-        verify_exercise_security_parity(_REPO_ROOT, errors, scoped_crates={"ex-05-web-db"})
-        self.assertEqual(errors, [])
 
     def test_synthetic_valid_drop_guards_and_lease_abort_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

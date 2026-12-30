@@ -15,6 +15,9 @@ from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files
 _EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
 
 
+_EX_GUARD_AUDIT_NO_BUILD_ENV = "RL_EX_GUARD_AUDIT_NO_BUILD"
+
+
 _REAL_SUBPROCESS_RUN = subprocess.run
 
 
@@ -380,6 +383,37 @@ def _is_ex_guard_audit_fresh(
     return _is_bin_fresh_against_src_mtime(bin_path, src_max_mtime_ns)
 
 
+def find_prebuilt_ex_guard_audit_bin(
+    repo_root: Optional[pathlib.Path] = None,
+) -> Optional[pathlib.Path]:
+    """Return path to a fresh prebuilt `ex-guard-audit` binary without invoking `cargo build`."""
+    snap = get_active_snapshot(repo_root)
+    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    base_root = (
+        snap.resolved_root
+        if (snap is not None and repo_root is None)
+        else (repo_root if repo_root is not None else _DEFAULT_REPO_ROOT)
+    )
+    exercises_dir = _find_exercises_workspace_for_audit(base_root).resolve()
+    src_max_mtime_ns = _get_cached_ex_guard_audit_src_max_mtime_ns(exercises_dir)
+
+    if env_override:
+        override_path = pathlib.Path(env_override).expanduser()
+        if _is_ex_guard_audit_fresh(override_path, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
+            return override_path
+
+    cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
+    if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
+        return cached
+
+    exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
+    bin_path = exercises_dir / "target" / "release" / exe_name
+    if _is_ex_guard_audit_fresh(bin_path, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
+        _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
+        return bin_path
+    return None
+
+
 def resolve_ex_guard_audit_bin(
     repo_root: Optional[pathlib.Path] = None,
 ) -> pathlib.Path:
@@ -416,6 +450,18 @@ def resolve_ex_guard_audit_bin(
         exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
         bin_path = exercises_dir / "target" / "release" / exe_name
         if not _is_ex_guard_audit_fresh(bin_path, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
+            if os.environ.get(_EX_GUARD_AUDIT_NO_BUILD_ENV, "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            ):
+                import unittest
+
+                raise unittest.SkipTest(
+                    "ex-guard-audit release binary is not prebuilt and "
+                    f"{_EX_GUARD_AUDIT_NO_BUILD_ENV}=1 is set; run `--tier slow` or `--tier all` "
+                    "to build and execute Rust-audit-backed tests"
+                )
             manifest = exercises_dir / "Cargo.toml"
             proc = subprocess.run(
                 [

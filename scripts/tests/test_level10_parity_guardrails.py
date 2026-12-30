@@ -470,15 +470,6 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         self.assertTrue(any("macro_rules! s" in e for e in errs), errs)
         self.assertTrue(any("n < 513" in e for e in errs), errs)
 
-    def test_real_repo_level10_files_pass_all_parity_guardrails(self) -> None:
-        l10_dir = REPO_ROOT / "level-10-os-nostd-and-ebpf"
-        for md_file in sorted(l10_dir.glob("*.md")):
-            errors: list[str] = []
-            verify_level10_parity_guardrails(
-                md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errors
-            )
-            self.assertEqual(errors, [], f"Unexpected errors in {md_file.name}: {errors}")
-
     # 6. Hardened Level 10 Verifier Regressions (#[ignore], assert_ne!, nested unsafe get_ptr, comment/trait hijacks)
     def test_ignored_tests_and_bodyless_declarations_are_excluded_from_ex10_coverage(self) -> None:
         masked = (

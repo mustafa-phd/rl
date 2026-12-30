@@ -512,18 +512,16 @@ class TestWave38CStaleExerciseCountDiagnostic(unittest.TestCase):
         )
         self.assertTrue(any("CorsAllowOrigin::validate_with_credentials" in e for e in cors_lt_errs), cors_lt_errs)
 
-        # 4) Stale allowlist path detection fails closed and real repo passes.
-        real_allow_errs: list[str] = []
-        verify_starter_policy_struct_allowlist_paths(_REPO_ROOT, real_allow_errs)
-        self.assertEqual(real_allow_errs, [])
-
-        fake_allow_errs: list[str] = []
-        verify_starter_policy_struct_allowlist_paths(
-            _REPO_ROOT,
-            fake_allow_errs,
-            allowlist=[("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig")],
-        )
-        self.assertTrue(any("value_taint.rs" in e and "stale" in e for e in fake_allow_errs), fake_allow_errs)
+        # 4) Stale allowlist path detection fails closed (real-repo check lives in test_real_repo_smoke.py).
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = pathlib.Path(tmp)
+            fake_allow_errs: list[str] = []
+            verify_starter_policy_struct_allowlist_paths(
+                fake_root,
+                fake_allow_errs,
+                allowlist=[("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig")],
+            )
+            self.assertTrue(any("value_taint.rs" in e and "stale" in e for e in fake_allow_errs), fake_allow_errs)
 
         # 5) Wave 36 check_action_context balanced parens (tuple param) and Option<&'a bool>.
         for bad_body in (

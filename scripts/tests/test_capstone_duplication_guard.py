@@ -19,11 +19,6 @@ from verifier.security_checks.capstone_duplication_guard import (
 
 
 class CapstoneDuplicationGuardTests(unittest.TestCase):
-    def test_current_repo_passes_capstone_duplication_guard(self) -> None:
-        repo_root = _SCRIPTS_DIR.parent
-        errors: list[str] = []
-        verify_capstone_duplication_guard(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_rejects_duplicated_non_stage_error_rs_and_missing_core_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

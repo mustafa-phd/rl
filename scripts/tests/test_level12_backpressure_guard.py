@@ -64,11 +64,6 @@ def _write_clean_fixture(root: pathlib.Path) -> None:
 
 
 class Level12BackpressureGuardTests(unittest.TestCase):
-    def test_current_repo_passes_level12_backpressure_guard(self) -> None:
-        repo_root = _SCRIPTS_DIR.parent
-        errors: list[str] = []
-        verify_level12_backpressure_guard(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_clean_synthetic_fixture_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

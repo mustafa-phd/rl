@@ -46,10 +46,6 @@ impl RevocationList {
 
 
 class Wave38BRevocationGuardTests(unittest.TestCase):
-    def test_guards_pass_on_real_repo(self) -> None:
-        errors: list[str] = []
-        verify_monotonic_replay_watermark_guard(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
 
     def test_flags_api_keys_revoke_missing_update_expiry_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

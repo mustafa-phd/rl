@@ -35,15 +35,6 @@ class TestLevel10GuardrailsWave11(unittest.TestCase):
             verify_level10_parity_guardrails(md, content, root, errors)
             return errors
 
-    def test_real_repo_level10_lessons_pass_wave11_guardrails(self) -> None:
-        l10_dir = REPO_ROOT / "level-10-os-nostd-and-ebpf"
-        for md in sorted(l10_dir.glob("*.md")):
-            errors: list[str] = []
-            verify_level10_parity_guardrails(
-                md, md.read_text(encoding="utf-8"), REPO_ROOT, errors
-            )
-            self.assertEqual(errors, [], f"{md.name}: {errors}")
-
     def test_rejects_broken_xdp_firewall_without_delegation_and_unsafe_get_ptr(self) -> None:
         bad = (
             "```rust\n"

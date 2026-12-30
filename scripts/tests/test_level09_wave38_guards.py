@@ -26,15 +26,6 @@ class Level09Wave38GuardsTests(unittest.TestCase):
         expected = {"QUIC", "Noise", "EOF", "Nonce", "AES-NI", "ARMv8", "X-Wing", "KMAC256"}
         self.assertTrue(expected.issubset(terms), f"missing terms: {expected - terms}")
 
-    def test_real_level09_lessons_pass_wave38_guards(self) -> None:
-        for path in sorted(_L09_DIR.glob("*.md")):
-            if path.name == "README.md":
-                continue
-            text = path.read_text(encoding="utf-8")
-            errors: list[str] = []
-            verify_level09_wave37_parity_and_glosses(path, text, _REPO_ROOT, errors)
-            self.assertEqual(errors, [], f"unexpected errors in {path.name}: {errors}")
-
     def test_unexplained_level09_glossary_term_is_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

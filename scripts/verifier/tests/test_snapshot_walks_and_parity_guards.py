@@ -79,11 +79,6 @@ class TestSnapshotWalkHelpers(unittest.TestCase):
 class TestMetaLintWalkAndRegexGates(unittest.TestCase):
     """Covers AST gates forbidding direct walks outside snapshot.py and cross-module duplicate regexes."""
 
-    def test_live_repo_passes_meta_lint_with_zero_errors(self) -> None:
-        errors: list[str] = []
-        verify_verifier_meta_lint(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_meta_lint_flags_direct_walks_and_duplicate_regexes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -134,11 +129,6 @@ class TestMetaLintWalkAndRegexGates(unittest.TestCase):
 
 class TestReadmeStudyWeekSumParity(unittest.TestCase):
     """Covers README.md total study-week summary arithmetic parity against per-level rows."""
-
-    def test_live_repo_readme_week_sum_and_manifest_parity_pass(self) -> None:
-        errors: list[str] = []
-        verify_index_and_manifest_parity(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
 
     def test_readme_week_sum_detects_mismatched_total_and_accepts_exact_sum(self) -> None:
         valid_readme = (

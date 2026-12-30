@@ -207,16 +207,6 @@ class TestFourStepBodySections(unittest.TestCase):
         self.assertEqual(cf_errs, [])
         self.assertEqual(wt_errs, [])
 
-    def test_modified_verifier_modules_pass_meta_lint(self) -> None:
-        meta_errs: list[str] = []
-        verify_verifier_meta_lint(REPO_ROOT, meta_errs)
-        relevant = [
-            e
-            for e in meta_errs
-            if "concept_first_opening.py" in e or "walkthrough_identifiers.py" in e
-        ]
-        self.assertEqual(relevant, [])
-
 
 if __name__ == "__main__":
     unittest.main()

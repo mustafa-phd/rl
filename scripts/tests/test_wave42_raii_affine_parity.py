@@ -68,14 +68,6 @@ def _write_synthetic(
 
 
 class Wave42RaiiAffineParityTests(unittest.TestCase):
-    def test_real_repo_passes_wave42_parity(self) -> None:
-        errors: list[str] = []
-        verify_exercise_security_parity(
-            _REPO_ROOT,
-            errors,
-            scoped_crates={"level-20-network-edge", "ex-04-atomics"},
-        )
-        self.assertEqual(errors, [])
 
     def test_synthetic_valid_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

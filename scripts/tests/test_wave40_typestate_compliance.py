@@ -6,8 +6,8 @@ import pathlib
 import sys
 import unittest
 
-_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS_DIR = _REPO_ROOT / "scripts"
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
@@ -32,9 +32,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
@@ -56,9 +56,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
@@ -106,9 +106,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
@@ -130,9 +130,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport.rs",
         )
@@ -144,24 +144,6 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             any("struct TcpHandshake" in e for e in errors),
             f"expected runtime struct TcpHandshake error, got: {errors}",
         )
-
-    def test_real_level20_transport_files_pass(self) -> None:
-        for rel in (
-            "examples/level-20-network-edge/src/transport.rs",
-            "examples/level-20-network-edge/src/transport/tcp.rs",
-            "examples/level-20-network-edge/src/transport/quic.rs",
-            "examples/level-20-network-edge/src/zero_trust_security.rs",
-        ):
-            path = _REPO_ROOT / rel
-            errors: list[str] = []
-            verify_rust_file_typestate_compliance(
-                path,
-                path.read_text(encoding="utf-8"),
-                _REPO_ROOT,
-                errors,
-                rel_posix=rel,
-            )
-            self.assertEqual(errors, [], f"unexpected errors in {rel}: {errors}")
 
     def test_allows_readonly_peer_addr_equality_check(self) -> None:
         code = """
@@ -176,9 +158,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
@@ -204,9 +186,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             """
             errors: list[str] = []
             verify_rust_file_typestate_compliance(
-                _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+                _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
                 code,
-                _REPO_ROOT,
+                _VIRTUAL_ROOT,
                 errors,
                 rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
             )
@@ -277,9 +259,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             """
             errors: list[str] = []
             verify_rust_file_typestate_compliance(
-                _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+                _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
                 code,
-                _REPO_ROOT,
+                _VIRTUAL_ROOT,
                 errors,
                 rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
             )
@@ -301,9 +283,9 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             cfg_test_code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
@@ -317,15 +299,15 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
         """
         allow_errors: list[str] = []
         verify_rust_file_typestate_compliance(
-            _REPO_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
+            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
             allow_rs_code,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             allow_errors,
             rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
         )
         self.assertEqual(allow_errors, [], f"line-scoped allow must exempt finding: {allow_errors}")
 
-        md_path = _REPO_ROOT / "level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md"
+        md_path = _VIRTUAL_ROOT / "level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md"
         compile_fail_block = CodeBlock(
             file_path=md_path,
             line_no=42,
@@ -335,7 +317,7 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             rel_posix="level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md",
         )
         cf_errors: list[str] = []
-        verify_typestate_compliance(compile_fail_block, _REPO_ROOT, cf_errors)
+        verify_typestate_compliance(compile_fail_block, _VIRTUAL_ROOT, cf_errors)
         self.assertEqual(cf_errors, [], f"compile_fail lesson block must be exempt: {cf_errors}")
 
         allow_md_block = CodeBlock(
@@ -347,11 +329,11 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             rel_posix="level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md",
         )
         allow_md_errors: list[str] = []
-        verify_typestate_compliance(allow_md_block, _REPO_ROOT, allow_md_errors)
+        verify_typestate_compliance(allow_md_block, _VIRTUAL_ROOT, allow_md_errors)
         self.assertEqual(allow_md_errors, [], f"// typestate-lint: allow lesson block must be exempt: {allow_md_errors}")
 
     def test_markdown_lesson_blocks_enforce_transport_typestate_guards(self) -> None:
-        md_path = _REPO_ROOT / "level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md"
+        md_path = _VIRTUAL_ROOT / "level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md"
         bad_md_body = """
         pub enum TcpState {
             Listen,
@@ -382,7 +364,7 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             rel_posix="level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md",
         )
         errors: list[str] = []
-        verify_typestate_compliance(block, _REPO_ROOT, errors)
+        verify_typestate_compliance(block, _VIRTUAL_ROOT, errors)
         self.assertTrue(
             any("enum TcpState" in e for e in errors),
             f"expected Markdown enum TcpState error, got: {errors}",

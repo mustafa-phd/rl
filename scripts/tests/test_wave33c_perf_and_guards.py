@@ -9,6 +9,7 @@ import unittest
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 _REPO_ROOT = _SCRIPTS_DIR.parent
+_VIRTUAL_ROOT = pathlib.Path("/virtual-repo")
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
@@ -172,9 +173,9 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
         )
         errs: list[str] = []
         verify_gfm_table_columns(
-            _REPO_ROOT / "level-01-foundations/02-functions-and-control-flow.md",
+            _VIRTUAL_ROOT / "level-01-foundations/02-functions-and-control-flow.md",
             bad_md,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errs,
         )
         self.assertEqual(len(errs), 1)
@@ -187,9 +188,9 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
         )
         ok_errs: list[str] = []
         verify_gfm_table_columns(
-            _REPO_ROOT / "level-01-foundations/02-functions-and-control-flow.md",
+            _VIRTUAL_ROOT / "level-01-foundations/02-functions-and-control-flow.md",
             good_md,
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             ok_errs,
         )
         self.assertEqual(ok_errs, [])
@@ -198,13 +199,13 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
         rel34 = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
         bad_kv = "```rust\nmacro_rules! kv_spec {\n    (@munch $out:ident; flag $k:ident;) => { kv_spec!(@munch $out;); };\n}\n```\n"
         errs: list[str] = []
-        verify_level03_macro_hygiene_and_route_table_parity(_REPO_ROOT / rel34, bad_kv, _REPO_ROOT, errs, rel_posix=rel34)
+        verify_level03_macro_hygiene_and_route_table_parity(_VIRTUAL_ROOT / rel34, bad_kv, _VIRTUAL_ROOT, errs, rel_posix=rel34)
         self.assertTrue(any("level03-macro-hygiene" in e for e in errs))
 
         rel34b = "level-03-tooling-errors-testing-macros/04b-procedural-macros.md"
         bad_rt = "```rust\npub fn route_table(input: TokenStream) -> TokenStream { quote! { Some(#handler) } }\n```\n"
         rt_errs: list[str] = []
-        verify_level03_macro_hygiene_and_route_table_parity(_REPO_ROOT / rel34b, bad_rt, _REPO_ROOT, rt_errs, rel_posix=rel34b)
+        verify_level03_macro_hygiene_and_route_table_parity(_VIRTUAL_ROOT / rel34b, bad_rt, _VIRTUAL_ROOT, rt_errs, rel_posix=rel34b)
         self.assertTrue(any("level03-route-table-parity" in e for e in rt_errs))
 
     def test_level05_tower_middleware_ordering_guard(self) -> None:
@@ -216,7 +217,7 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
             "```\n"
         )
         errs: list[str] = []
-        verify_level05_tower_middleware_ordering(_REPO_ROOT / rel, bad, _REPO_ROOT, errs, rel_posix=rel)
+        verify_level05_tower_middleware_ordering(_VIRTUAL_ROOT / rel, bad, _VIRTUAL_ROOT, errs, rel_posix=rel)
         self.assertGreaterEqual(len(errs), 3)
 
     def test_level06_02b_in_coverage(self) -> None:
@@ -229,9 +230,9 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
         rel = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
         errs: list[str] = []
         verify_level09_security_helper_and_vm_invariants(
-            _REPO_ROOT / rel,
+            _VIRTUAL_ROOT / rel,
             "يتبع هذا الدرس القالب الرباعي الصارم في كل فقرة.\n",
-            _REPO_ROOT,
+            _VIRTUAL_ROOT,
             errs,
             rel_posix=rel,
         )
@@ -257,12 +258,12 @@ class TestWave33CAntiRegressionGuards(unittest.TestCase):
     def test_level11_slsa_and_level20_guards(self) -> None:
         rel11 = "level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md"
         errs11: list[str] = []
-        verify_level11_05_slsa_ed25519_dsse_pae_guard(_REPO_ROOT / rel11, "```rust\nfn v() {}\n```\n", _REPO_ROOT, errs11, rel_posix=rel11)
+        verify_level11_05_slsa_ed25519_dsse_pae_guard(_VIRTUAL_ROOT / rel11, "```rust\nfn v() {}\n```\n", _VIRTUAL_ROOT, errs11, rel_posix=rel11)
         self.assertEqual(len(errs11), 2)
 
         rel20 = "level-20-network-edge-and-protocols/README.md"
         errs20: list[str] = []
-        verify_level20_readme_and_snippet_harness_parity(_REPO_ROOT / rel20, "# Empty L20 README\n", _REPO_ROOT, errs20, rel_posix=rel20)
+        verify_level20_readme_and_snippet_harness_parity(_VIRTUAL_ROOT / rel20, "# Empty L20 README\n", _VIRTUAL_ROOT, errs20, rel_posix=rel20)
         self.assertTrue(any("level20-readme-parity" in e for e in errs20))
         self.assertTrue(any("level20-cross-link" in e for e in errs20))
 

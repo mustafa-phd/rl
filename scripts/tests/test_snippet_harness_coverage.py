@@ -17,11 +17,6 @@ _REPO_ROOT = _SCRIPTS_DIR.parent
 
 
 class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
-    def test_real_repository_passes_curriculum_snippet_harness_coverage(self) -> None:
-        errors: list[str] = []
-        verify_curriculum_snippet_harness_coverage(_REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_missing_lesson_in_track_fails_coverage_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
