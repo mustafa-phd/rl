@@ -77,7 +77,7 @@ pub(crate) struct SlabStorage {
 // SAFETY: `FrameSlot` is `Send + Sync` (pure POD fields: `FrameKind`, `u32`, `usize`, `[u8; 1024]`).
 // `SlabStorage` never yields `&mut FrameSlot` or `&FrameSlot` without borrowing a unique linear
 // `SlotIndex` token (`!Copy`, `!Clone`) minted once per slot index in `SlotPool::new`. Every
-// cross-thread handoff of a `SlotIndex` passes through `free_slots: Mutex<Vec<SlotIndex>>` or
+// cross-thread handoff of a `SlotIndex` passes through `state: Mutex<PoolState>` or
 // `queue: Mutex<RingQueue<SlotIndex, N>>`, establishing release-acquire happens-before ordering
 // between producer writes (`with_slot_mut`), worker reads (`slot_ref`), and subsequent reuse.
 #[allow(unsafe_code)]
@@ -128,18 +128,26 @@ impl SlabStorage {
     }
 }
 
-/// حوض الخانات الملموس (غير مقيّد بـ `const N`) الذي يملك الشريحة المتصلة وقائمة الفهارس الحرة
-/// وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
+/// الحالة المتزامنة الموحّدة لحوض الخانات وسعة الطابور داخل قفل واحد لمنع أي نافذة
+/// حجز عابرة بين `reserved_len` وقائمة الفهارس الحرة `free_slots`.
+pub(crate) struct PoolState {
+    free_slots: Vec<SlotIndex>,
+    reserved_len: usize,
+    queue_capacity: usize,
+}
+
+/// حوض الخانات الملموس (غير مقيّد بـ `const N`) الذي يملك الشريحة المتصلة وحالة الفهارس
+/// وسعة الطابور الموحّدة وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
 /// دون أي `Arc<dyn SlotReleaser>` ودون `worker_scratch` أو نسخ ثانٍ للحمولة.
 pub(crate) struct SlotPool {
     slab: SlabStorage,
-    free_slots: Mutex<Vec<SlotIndex>>,
+    state: Mutex<PoolState>,
     space_available: Notify,
 }
 
 impl SlotPool {
-    /// إنشاء حوض خانات بشريحة متصلة واحدة لـ `slot_count` خانة.
-    pub(crate) fn new(slot_count: usize) -> Arc<Self> {
+    /// إنشاء حوض خانات بشريحة متصلة واحدة لـ `slot_count` خانة وسقف حجز `queue_capacity`.
+    pub(crate) fn new(slot_count: usize, queue_capacity: usize) -> Arc<Self> {
         let slab = SlabStorage::new(slot_count);
         let mut free_slots = Vec::with_capacity(slot_count);
         for idx in 0..slot_count {
@@ -147,23 +155,35 @@ impl SlotPool {
         }
         Arc::new(Self {
             slab,
-            free_slots: Mutex::new(free_slots),
+            state: Mutex::new(PoolState {
+                free_slots,
+                reserved_len: 0,
+                queue_capacity,
+            }),
             space_available: Notify::new(),
         })
     }
 
-    fn lock_free_slots(&self) -> MutexGuard<'_, Vec<SlotIndex>> {
-        self.free_slots
+    fn lock_state(&self) -> MutexGuard<'_, PoolState> {
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// سحب فهرس خانة حر تحت قفل قصير لقائمة الفهارس الحرة فقط.
-    pub(crate) fn try_acquire(&self) -> Option<SlotIndex> {
-        self.lock_free_slots().pop()
+    /// حجز سعة طابور وسحب فهرس خانة حر في عملية ذرّية واحدة تحت قفل `PoolState`.
+    /// لا يُعدَّل `reserved_len` ولا يُسحب أي فهرس إلا عند تحقق `reserved_len < queue_capacity`
+    /// وتوفّر خانة حرة في آنٍ واحد.
+    pub(crate) fn try_acquire_reserved(&self) -> Option<SlotIndex> {
+        let mut state = self.lock_state();
+        if state.reserved_len >= state.queue_capacity {
+            return None;
+        }
+        let slot = state.free_slots.pop()?;
+        state.reserved_len += 1;
+        Some(slot)
     }
 
-    /// نسخ الحمولة داخل الشريحة المتصلة مرةً واحدةً خارج قفل قائمة الفهارس وقفل الطابور الحلقي.
+    /// نسخ الحمولة داخل الشريحة المتصلة مرةً واحدةً خارج قفل حوض الخانات وقفل الطابور الحلقي.
     pub(crate) fn write_slot<F>(&self, slot: &mut SlotIndex, fill: F)
     where
         F: FnOnce(&mut FrameSlot),
@@ -176,13 +196,44 @@ impl SlotPool {
         self.slab.slot_ref(slot)
     }
 
-    /// إعادة فهرس الخانة إلى قائمة الفهارس الحرة وإيقاظ منتِج واحد ينتظر توفر سعة.
-    pub(crate) fn release(&self, slot: SlotIndex) {
-        {
-            let mut free = self.lock_free_slots();
-            free.push(slot);
+    /// تحرير حجز سعة طابور واحد عند إخراج العامل لفهرس من `RingQueue`،
+    /// مع إيقاظ منتِج واحد فقط عندما تتوفر سعة طابور وخانة حرة معًا.
+    pub(crate) fn release_capacity(&self) {
+        let should_notify = {
+            let mut state = self.lock_state();
+            state.reserved_len = state.reserved_len.saturating_sub(1);
+            state.reserved_len < state.queue_capacity && !state.free_slots.is_empty()
+        };
+        if should_notify {
+            self.space_available.notify_one();
         }
-        self.space_available.notify_one();
+    }
+
+    /// إعادة فهرس الخانة إلى قائمة الفهارس الحرة عند إسقاط [`FrameLease`]،
+    /// مع إيقاظ منتِج واحد فقط عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
+    pub(crate) fn release(&self, slot: SlotIndex) {
+        let should_notify = {
+            let mut state = self.lock_state();
+            state.free_slots.push(slot);
+            state.reserved_len < state.queue_capacity
+        };
+        if should_notify {
+            self.space_available.notify_one();
+        }
+    }
+
+    /// التراجع الذرّي لحارس الإدراج عند الذعر أو الإغلاق أو فشل النشر:
+    /// يُنقص `reserved_len` ويعيد `SlotIndex` إلى قائمة الفهارس الحرة ويوقظ منتِجًا واحدًا.
+    pub(crate) fn release_reserved_slot(&self, slot: SlotIndex) {
+        let should_notify = {
+            let mut state = self.lock_state();
+            state.reserved_len = state.reserved_len.saturating_sub(1);
+            state.free_slots.push(slot);
+            state.reserved_len < state.queue_capacity
+        };
+        if should_notify {
+            self.space_available.notify_one();
+        }
     }
 
     /// بناء مقبض استئجار ملموس (`FrameLease`) للعامل بصفر نسخ وبصفر أقفال وبصفر تخصيصات كومة.
@@ -197,6 +248,7 @@ impl SlotPool {
         &self.space_available
     }
 
+    #[cfg(test)]
     pub(crate) fn notify_space_available(&self) {
         self.space_available.notify_one();
     }
@@ -207,14 +259,19 @@ impl SlotPool {
 
     #[cfg(test)]
     pub(crate) fn free_slots_len(&self) -> usize {
-        self.lock_free_slots().len()
+        self.lock_state().free_slots.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserved_len(&self) -> usize {
+        self.lock_state().reserved_len
     }
 
     #[cfg(test)]
     pub(crate) fn try_lock_free_slots(
         &self,
-    ) -> std::sync::TryLockResult<MutexGuard<'_, Vec<SlotIndex>>> {
-        self.free_slots.try_lock()
+    ) -> std::sync::TryLockResult<MutexGuard<'_, PoolState>> {
+        self.state.try_lock()
     }
 
     #[cfg(test)]
@@ -302,7 +359,7 @@ mod tests {
         const CAP: usize = 3;
         const ROUNDS: u32 = 12;
 
-        let pool = SlotPool::new(CAP + 1);
+        let pool = SlotPool::new(CAP + 1, CAP);
         let queue = Mutex::new(RingQueue::<SlotIndex, CAP>::new());
 
         thread::scope(|s| {
@@ -311,7 +368,7 @@ mod tests {
             let producer = s.spawn(move || {
                 for seq in 0..ROUNDS {
                     let mut slot = loop {
-                        if let Some(slot) = prod_pool.try_acquire() {
+                        if let Some(slot) = prod_pool.try_acquire_reserved() {
                             break slot;
                         }
                         thread::yield_now();
@@ -353,6 +410,7 @@ mod tests {
                         q.try_pop()
                     };
                     if let Some(slot) = popped {
+                        worker_pool.release_capacity();
                         let lease = worker_pool.materialize_lease(slot);
                         assert_eq!(lease.kind(), FrameKind::Telemetry);
                         assert_eq!(lease.seq(), seen);
@@ -383,5 +441,58 @@ mod tests {
 
         assert_eq!(pool.slab_len(), CAP + 1);
         assert_eq!(pool.free_slots_len(), CAP + 1);
+        assert_eq!(pool.reserved_len(), 0);
+    }
+
+    #[test]
+    fn slot_pool_atomic_acquire_and_rollback_preserves_invariants() {
+        let pool = SlotPool::new(2, 1);
+        assert_eq!(pool.free_slots_len(), 2);
+        assert_eq!(pool.reserved_len(), 0);
+
+        // Acquire 1st slot: reserved_len == queue_capacity (1), 1 free slot remains.
+        let s1 = pool.try_acquire_reserved().expect("first acquire succeeds");
+        assert_eq!(pool.reserved_len(), 1);
+        assert_eq!(pool.free_slots_len(), 1);
+
+        // Queue capacity full -> must not pop the remaining free slot.
+        assert!(pool.try_acquire_reserved().is_none());
+        assert_eq!(pool.reserved_len(), 1);
+        assert_eq!(pool.free_slots_len(), 1);
+
+        // Worker dequeues s1 (releases capacity) while retaining lease -> reserved_len == 0, 1 free slot.
+        pool.release_capacity();
+        let lease1 = pool.materialize_lease(s1);
+        assert_eq!(pool.reserved_len(), 0);
+        assert_eq!(pool.free_slots_len(), 1);
+
+        // Acquire 2nd slot, worker dequeues and retains lease -> 0 free slots, reserved_len == 0.
+        let s2 = pool
+            .try_acquire_reserved()
+            .expect("second acquire succeeds");
+        pool.release_capacity();
+        let lease2 = pool.materialize_lease(s2);
+        assert_eq!(pool.reserved_len(), 0);
+        assert_eq!(pool.free_slots_len(), 0);
+
+        // No free slots -> try_acquire_reserved fails without transiently incrementing reserved_len.
+        assert!(pool.try_acquire_reserved().is_none());
+        assert_eq!(pool.reserved_len(), 0);
+        assert_eq!(pool.free_slots_len(), 0);
+
+        // Drop leases and verify atomic rollback helper.
+        drop(lease1);
+        drop(lease2);
+        assert_eq!(pool.free_slots_len(), 2);
+        assert_eq!(pool.reserved_len(), 0);
+
+        let s3 = pool
+            .try_acquire_reserved()
+            .expect("acquire before rollback");
+        assert_eq!(pool.reserved_len(), 1);
+        assert_eq!(pool.free_slots_len(), 1);
+        pool.release_reserved_slot(s3);
+        assert_eq!(pool.reserved_len(), 0);
+        assert_eq!(pool.free_slots_len(), 2);
     }
 }

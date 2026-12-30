@@ -11,7 +11,8 @@ fn main() {
     let lessons_dir = manifest_dir.join("../../level-12-formal-verification-and-capstone");
 
     let mut specs = verification_specs();
-    specs.extend(proof_and_capstone_specs());
+    specs.extend(proof_specs());
+    specs.extend(capstone_specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
@@ -107,7 +108,7 @@ fn verification_specs() -> Vec<SnippetSpec<'static>> {
     ]
 }
 
-fn proof_and_capstone_specs() -> Vec<SnippetSpec<'static>> {
+fn proof_specs() -> Vec<SnippetSpec<'static>> {
     vec![
         SnippetSpec::new(
             "l124_api_token",
@@ -159,6 +160,11 @@ fn proof_and_capstone_specs() -> Vec<SnippetSpec<'static>> {
             "04-proof-oriented-invariant-design.md",
             &["pub struct KeyedTxVerifier"],
         ),
+    ]
+}
+
+fn capstone_specs() -> Vec<SnippetSpec<'static>> {
+    vec![
         SnippetSpec::new(
             "l125_parse_header",
             "05-capstone-principal-systems-architecture.md",
@@ -191,31 +197,40 @@ fn proof_and_capstone_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l125_unified_state",
             "05-capstone-principal-systems-architecture.md",
-            &["struct SlabPool", "fn try_enqueue("],
+            &[
+                "struct PoolState",
+                "struct UnifiedSlotPool",
+                "fn try_enqueue(",
+            ],
         )
         .with_replacements(&[
             ("enum EnqueueError {", "pub(crate) enum EnqueueError {"),
-            ("struct SlabPool {", "pub(crate) struct SlabPool {"),
+            ("struct PoolState {", "pub(crate) struct PoolState {"),
+            ("free_slots: Vec<u32>,", "pub(crate) free_slots: Vec<u32>,"),
+            ("reserved_len: usize,", "pub(crate) reserved_len: usize,"),
             (
-                "free_slots: std::sync::Mutex<Vec<u32>>,",
-                "pub(crate) free_slots: std::sync::Mutex<Vec<u32>>,",
+                "queue_capacity: usize,",
+                "pub(crate) queue_capacity: usize,",
             ),
             (
-                "slab: Box<[std::sync::Mutex<u8>]>,",
-                "pub(crate) slab: Box<[std::sync::Mutex<u8>]>,",
+                "struct UnifiedSlotPool {",
+                "pub(crate) struct UnifiedSlotPool {",
             ),
             (
-                "queue: std::sync::Mutex<Vec<u32>>,",
-                "pub(crate) queue: std::sync::Mutex<Vec<u32>>,",
+                "state: Mutex<PoolState>,",
+                "pub(crate) state: Mutex<PoolState>,",
             ),
-            ("capacity: usize,", "pub(crate) capacity: usize,"),
             (
-                "reserved: std::sync::atomic::AtomicUsize,",
-                "pub(crate) reserved: std::sync::atomic::AtomicUsize,",
+                "slab: Box<[Mutex<u8>]>,",
+                "pub(crate) slab: Box<[Mutex<u8>]>,",
+            ),
+            (
+                "queue: Mutex<Vec<u32>>,",
+                "pub(crate) queue: Mutex<Vec<u32>>,",
             ),
             ("fn try_enqueue(", "pub(crate) fn try_enqueue("),
         ])
-        .with_module_and_run_from("let pool = SlabPool"),
+        .with_module_and_run_from("let pool = UnifiedSlotPool"),
         SnippetSpec::new(
             "l121_check_sort_properties",
             "01-property-based-testing-proptest.md",

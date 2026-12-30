@@ -169,83 +169,111 @@ println!("bounded stack backpressure verified");
 
 ## 3. طبقة الخدمة (`service`): حوض الشريحة المتصلة، النسخ خارج القفل، والإغلاق المنظّم
 
-### 3.1 حوض الشريحة المتصلة (`UnsafeCell` `SlabStorage`) والملكية الخطّية لـ `SlotIndex`
+### 3.1 حوض الشريحة المتصلة (`UnsafeCell` `SlabStorage`) والحجز الذرّي الموحّد في `SlotPool`
 
-**المشكلة:** تغليف كل خانة في `Box<[Mutex<FrameSlot>]>` يفرض نسختين كاملتين لكل حمولة `1 KiB` (عند الإدراج ثم إلى `worker_scratch` قبل `.await`) و`7` أقفال لكل إطار؛ ومع تزامن مقبضَي `FrameLease` يسقط المسار إلى `Box::new` على الكومة. كما أن إطلاق `notify_space_available()` دون إعادة خانة فعلية في `EnqueueSlotGuard::drop` يسبّب إيقاظًا ذاتيًا لانهائيًا تحت `WaitWithTimeout`.
+**المشكلة:** تغليف كل خانة في `Box<[Mutex<FrameSlot>]>` يفرض نسختين كاملتين لكل حمولة `1 KiB` (عند الإدراج ثم إلى `worker_scratch` قبل `.await`) و`7` أقفال لكل إطار؛ ومع تزامن مقبضَي `FrameLease` يسقط المسار إلى `Box::new` على الكومة.
 
-**التشبيه (مفتاح الخزانة الفريد):** تخيّل مستودع أرفف متلاصقة (`SlabStorage`) يملك فيه كل رفّ **مفتاحًا وحيدًا غير قابل للاستنساخ (`SlotIndex` — `!Copy` و`!Clone`)** يُصكّ مرةً واحدةً (`0..N + 1`). يكتب المنتِج الحمولة **مرةً واحدةً** دون قفل على الرفّ، وينقل المفتاح (`4B`) عبر الطابور في `service.rs`، ثم يقرأ العامل الطرد في مكانه عبر `FrameLease` (`<= 24B`) بتخصيص الموارد المرتبط بعمر الكائن (`RAII`) ليعيد المفتاح عند `Drop`.
+وفي المقابل، فصل عدّاد حجز السعة (`reserved_len` في `AtomicUsize` مستقل) عن قائمة الفهارس الحرة (`free_slots` في `Mutex` آخر) يفتح سباق **فقدان إيقاظ (`Lost Wakeup`)** تحت `WaitWithTimeout`: يحجز المنتِج الأول سعةً قبل اكتشاف خلوّ `free_slots`، فإذا سقط `FrameLease` وأيقظ منتِجًا ثانيًا اصطدم بالحجز العابر وعاد للنوم، بينما لا يطلق تراجع الأول إشعارًا تجنبًا للإيقاظ الذاتي — فينتهي الثاني بـ `BackpressureTimeout` زائف رغم توفر خانة وسعة!
+
+**التشبيه (مكتب المفاتيح والسعة الموحّد):** تخيّل مستودع أرفف متلاصقة (`SlabStorage`) يملك فيه كل رفّ **مفتاحًا وحيدًا غير قابل للاستنساخ (`SlotIndex` — `!Copy` و`!Clone`)** يُصكّ مرةً واحدةً (`0..N + 1`)، ويدير **مكتب استقبال واحد (`Mutex<PoolState>`)** دفتر السعة المحجوزة (`reserved_len` مقابل `queue_capacity`) ولوحة المفاتيح الحرة (`free_slots`) معًا.
+
+لا يصدر المكتب تذكرة حجز طابور أبدًا إلا بتسليم مفتاح رفّ حقيقي في الخطوة الذرّية نفسها. يكتب المنتِج الحمولة **مرةً واحدةً** دون أي قفل على الرفّ، وينقل المفتاح (`4B`) عبر الطابور في `service.rs`، ثم يقرأ العامل الطرد في مكانه عبر `FrameLease` (`<= 24B`) بتخصيص الموارد المرتبط بعمر الكائن (`RAII`) ليعيد المفتاح تلقائيًا عند `Drop`.
 
 **حدود التشبيه وعقد `// SAFETY:`:** نحصر `#[allow(unsafe_code)]` داخل `SlabStorage` فقط في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs) (مع `#![deny(unsafe_code)]` على جذر الحزمة و`#[forbid(unsafe_code)]` على سائر الوحدات)، ونتحقّق بـ `Miri` من ثلاثة شروط:
 
 1. **ملكية خطّية حصرية:** `&mut SlotIndex` يضمن كاتبًا وحيدًا، وملكية `FrameLease` تمنع عودة الفهرس قبل `Drop`.
 2. **سلامة الحدود:** كل وصول يمرّ عبر `self.slots.get(slot.as_usize())`.
-3. **مزامنة `Release-Acquire`:** انتقال `SlotIndex` عبر قفلَي `free_slots` والطابور يمنع سباق البيانات.
+3. **مزامنة `Release-Acquire`:** انتقال `SlotIndex` عبر قفل `PoolState` الموحّد وقفل الطابور الحلقي يمنع سباق البيانات.
 
-| البُعد المعماري | `Mutex<FrameSlot>` + `worker_scratch` | `UnsafeCell` `SlabStorage` + `SlotIndex` خطّي |
+| البُعد المعماري | `Mutex<FrameSlot>` + `worker_scratch` | `UnsafeCell` `SlabStorage` + `SlotIndex` خطّي + `PoolState` موحّد |
 | --- | --- | --- |
-| **نسخ الحمولة والأقفال** | نسختان و`7` أقفال لكل إطار | **نسخة واحدة** و`4` أقفال قصيرة فقط |
+| **نسخ الحمولة والأقفال** | نسختان و`7` أقفال لكل إطار | **نسخة واحدة** وأقفال قصيرة منفصلة بلا تعشيش |
 | **تزامن عدة `FrameLease`** | تخصيص كومة احتياطي من المقبض الثاني | `AllocDelta::ZERO` حتى تزامن جميع الخانات `N + 1` |
-| **الضغط العكسي بلا إيقاظ ذاتي** | إيقاظ عند `slot = None` يسبّب دورانًا لانهائيًا | إيقاظ عبر `release(slot)` فقط + فحص `Instant::now() >= target` |
+| **الضغط العكسي بلا دوران وبلا فقدان إيقاظ** | حجز منفصل يسبّب إيقاظًا ذاتيًا أو فقدان إيقاظ بين المنتِجين | حجز ذرّي موحّد في `Mutex<PoolState>` وإشعار مشروط بتوفّر السعة والخانة معًا + `Instant::now() >= target` |
 
-لو فحصنا `queue.len() >= capacity` ثم حرّرنا القفل قبل الكتابة، لوقع سباق فجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU`) وتجاوز منتِجان متزامنان السعة. لذلك يحجز `try_enqueue` السعة ذرّيًا عبر `reserved.try_update` قبل سحب خانة من `free_slots`، ثم يحرّر الأقفال أثناء الكتابة في الشريحة تحت حارس `Drop` يعيد الحجز والفهرس عند `NoFreeSlot` أو `panic!`:
+القاعدة الحاسمة هنا هي **الثابت الموحّد للحجز والخانة**: لا يُسمح لأي منتِج بأن يحمل حجز سعة (`reserved_len`) دون فهرس خانة فعلي (`SlotIndex`). بجمع `free_slots` و`reserved_len` و`queue_capacity` داخل `Mutex<PoolState>` واحد في `SlotPool` (مع إبقاء `SlotPool` غير عام ليبقى `FrameLease` مقبضًا ملموسًا `Arc<SlotPool>` بحجم `<= 24` بايتًا)، تتكامل أربع عمليات قصيرة وحاسمة:
+
+- **`try_acquire_reserved`:** تتحقق داخل القفل من `reserved_len < queue_capacity` وتسحب `SlotIndex` من `free_slots` ثم تزيد `reserved_len` معًا؛ وإن نقص أي شرط عادت بـ `None` دون تعديل أي حالة ودون إطلاق أي إشعار.
+- **`release_reserved_slot` (التراجع الذرّي في `EnqueueSlotGuard::drop`):** لأن حارس الإدراج لا يُبنى أصلًا إلا بفهرس `SlotIndex` مملوك (يستحيل وجوده مع `slot == None` وحجز نشط)، فإن أي `panic!` أثناء نسخ الحمولة خارج الأقفال أو إغلاق قبل النشر يُنقص `reserved_len` ويعيد `SlotIndex` ويوقظ منتِجًا واحدًا في خطوة ذرّية واحدة.
+- **`release_capacity` (مسار سحب العامل من الطابور):** يُنقص `reserved_len` ويوقظ منتِجًا واحدًا **فقط** عندما يتحقق الشرطان معًا (`reserved_len < queue_capacity && !free_slots.is_empty()`).
+- **`release` (مسار `FrameLease::drop`):** يعيد `SlotIndex` إلى `free_slots` ويوقظ منتِجًا واحدًا **فقط** عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
+
+يوضّح النموذج التالي كيف يغلق توحيد `PoolState` نافذة الحجز العابرة نهائيًا مع إبقاء كتابة الحمولة خارج الأقفال:
 
 ```rust
+use std::sync::Mutex;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnqueueError {
-    QueueFull,
-    NoFreeSlot,
+    BackpressureFull,
 }
-struct SlabPool {
-    free_slots: std::sync::Mutex<Vec<u32>>,
-    slab: Box<[std::sync::Mutex<u8>]>,
-    queue: std::sync::Mutex<Vec<u32>>,
-    capacity: usize,
-    reserved: std::sync::atomic::AtomicUsize,
+
+struct PoolState {
+    free_slots: Vec<u32>,
+    reserved_len: usize,
+    queue_capacity: usize,
 }
-fn try_enqueue(pool: &SlabPool, byte: u8) -> Result<(), EnqueueError> {
-    use std::sync::atomic::Ordering;
+
+struct UnifiedSlotPool {
+    state: Mutex<PoolState>,
+    slab: Box<[Mutex<u8>]>,
+    queue: Mutex<Vec<u32>>,
+}
+
+fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
     struct RollbackGuard<'a> {
-        pool: &'a SlabPool,
+        pool: &'a UnifiedSlotPool,
         slot: Option<u32>,
-        reserved: bool,
     }
     impl Drop for RollbackGuard<'_> {
         fn drop(&mut self) {
-            if self.reserved {
-                self.pool.reserved.fetch_sub(1, Ordering::Release);
-            }
-            if let Some(idx) = self.slot.take() {
-                let mut free = self.pool.free_slots.lock().unwrap_or_else(|p| p.into_inner());
-                free.push(idx);
+            if let Some(slot) = self.slot.take() {
+                let mut st = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
+                st.reserved_len = st.reserved_len.saturating_sub(1);
+                st.free_slots.push(slot);
             }
         }
     }
-    let next = |n: usize| (n < pool.capacity).then_some(n + 1);
-    pool.reserved
-        .try_update(Ordering::AcqRel, Ordering::Acquire, next)
-        .map_err(|_| EnqueueError::QueueFull)?;
-    let mut guard = RollbackGuard { pool, slot: None, reserved: true };
-    let idx = pool.free_slots.lock().unwrap_or_else(|p| p.into_inner()).pop();
-    let idx = idx.ok_or(EnqueueError::NoFreeSlot)?;
-    guard.slot = Some(idx);
-    // كتابة الحمولة داخل الشريحة المتصلة خارج قفل القائمة وقفل الطابور
-    *pool.slab[idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
-    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(idx);
-    (guard.slot, guard.reserved) = (None, false);
+
+    let slot = {
+        let mut st = pool.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.reserved_len >= st.queue_capacity {
+            return Err(EnqueueError::BackpressureFull);
+        }
+        let slot = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
+        st.reserved_len += 1;
+        slot
+    };
+    let mut guard = RollbackGuard { pool, slot: Some(slot) };
+
+    // نسخ الحمولة داخل الشريحة المتصلة خارج قفل PoolState وقفل الطابور
+    if let Some(idx) = guard.slot {
+        *pool.slab[idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
+    }
+
+    let filled = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
+    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(filled);
     Ok(())
 }
-let pool = SlabPool {
-    free_slots: std::sync::Mutex::new(vec![0, 1]),
-    slab: vec![std::sync::Mutex::new(0), std::sync::Mutex::new(0)].into_boxed_slice(),
-    queue: std::sync::Mutex::new(Vec::new()),
-    capacity: 1,
-    reserved: std::sync::atomic::AtomicUsize::new(0),
+
+let pool = UnifiedSlotPool {
+    state: Mutex::new(PoolState {
+        free_slots: vec![0, 1],
+        reserved_len: 0,
+        queue_capacity: 1,
+    }),
+    slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
+    queue: Mutex::new(Vec::new()),
 };
-assert_eq!(try_enqueue(&pool, 9), Ok(()));
-assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::QueueFull));
+assert_eq!(try_enqueue(&pool, 42), Ok(()));
+// الطابور ممتلئ (reserved_len == 1): تفشل المحاولة ذرّيًا دون سحب الفهرس الحر الثاني
+assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
+assert_eq!(pool.state.lock().unwrap().free_slots.len(), 1);
 ```
 
-عند `NoFreeSlot` يعيد `RollbackGuard` إنقاص `reserved` تلقائيًا، وعند `panic!` أثناء الكتابة يعيد كلًا من `reserved` و`slot_idx` بلا تسرّب. وفي `examples/level-12-verification/src/service.rs` يكتمل الضمان بـ `EnqueueSlotGuard` و`reserved_len`: فلا يطلق `slot = None` أي `notify_space_available()` (لا يوقظ إلا `pool.release(slot)`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود.
+تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا: وجود `Some(slot)` يثبت بالبنية أن الحجز والخانة مملوكان معًا. وعند امتلاء الشريحة بالمقابض المحتجزة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون أي إشعار؛ فلا يدور المنتِج حول نفسه ولا يسرق تصريح إيقاظ من منتِج نائم آخر.
+
+وفي `examples/level-12-verification/src/service.rs` و`src/slot_pool.rs` يكتمل الضمان بأن يُسقط قفل `PoolState` دائمًا قبل استدعاء `space_available.notify_one()` (عبر `release` و`release_capacity` و`release_reserved_slot`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود بدقة.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
 
@@ -325,7 +353,7 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) شريحة كومة متصلة `Box<[UnsafeCell<FrameSlot>]>` (`SlabStorage`) محروسةً برمز `SlotIndex` خطّي (`!Copy`, `!Clone`) مع حصر `#[allow(unsafe_code)]` داخل `SlabStorage` فقط.
 
-وفي `examples/level-12-verification/src/service.rs`، ينسخ `submit_raw` الحمولة **مرةً واحدةً** خارج الأقفال تحت `EnqueueSlotGuard` (بلا إيقاظ عند `slot = None`)، ويستعير العامل عبر `FrameLease` (`<= 24` بايتًا) من الشريحة مباشرةً ويعيد `SlotIndex` عند `Drop` بـ `AllocDelta::ZERO`.
+وفي `examples/level-12-verification/src/service.rs`، يحجز `submit_raw` سعة الطابور و`SlotIndex` ذرّيًا معًا عبر `SlotPool::try_acquire_reserved` ثم ينسخ الحمولة **مرةً واحدةً** خارج الأقفال تحت `EnqueueSlotGuard` (الذي يتراجع ذرّيًا عبر `release_reserved_slot` عند أي ذعر أو إغلاق)، ويستعير العامل عبر `FrameLease` (`<= 24` بايتًا) من الشريحة مباشرةً ويعيد `SlotIndex` عند `Drop` بـ `AllocDelta::ZERO`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -335,8 +363,8 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `unbounded_channel`، أو فهرسة `raw[..len]`، أو نسخ الحمولة مرتين عبر `worker_scratch`، أو إطلاق `notify_space_available` بلا خانة مُعادة، أو احتجاز `SlotIndex` أو `MutexGuard` عبر `.await`.
-> **التصحيح:** افرض سعة محدودة و`split_at_checked`، وانسخ مرةً واحدةً في شريحة `UnsafeCell` بـ `SlotIndex` خطّي واستعر مباشرةً في `FrameLease`، ولا توقظ المنتظرين إلا عبر `release(slot)` مع فحص `Instant::now() >= target`.
+> **الخطأ:** استخدام `unbounded_channel`، أو فهرسة `raw[..len]`، أو فصل حجز `reserved_len` عن `free_slots` عبر قفلين منفصلين (مما يسبّب فقدان إيقاظ أو إيقاظًا ذاتيًا)، أو احتجاز `SlotIndex` عبر `.await`.
+> **التصحيح:** افرض سعة محدودة و`split_at_checked`، وانسخ مرةً واحدةً في شريحة `UnsafeCell`، ووحّد `free_slots` و`reserved_len` و`queue_capacity` داخل `Mutex<PoolState>` واحد مع فحص `Instant::now() >= target`.
 
 ## توقّع النتيجة
 
