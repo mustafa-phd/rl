@@ -459,20 +459,26 @@ fn http2_reset_guard_anchors_first_window_on_first_reset() {
 
     let window_secs = 10;
     let max_resets = 3;
-    let mut guard = Http2ResetGuard::new(64, max_resets, window_secs);
+    let guard = Http2ResetGuard::new(64, max_resets, window_secs);
 
     // Send max_resets resets at t = window_secs - 1 (9s).
     for _ in 0..max_resets {
-        guard.on_rst_stream(window_secs - 1).unwrap();
+        let stream = guard.open_stream().unwrap();
+        stream.reset(window_secs - 1).unwrap();
     }
+    assert_eq!(guard.active_streams(), 0);
     // One more reset 1 second later at t = window_secs (10s) is still within the anchored window
     // [9, 19) and MUST trigger Http2RapidResetAbuse (no 2x burst doubling).
+    let abuse_stream = guard.open_stream().unwrap();
     assert_eq!(
-        guard.on_rst_stream(window_secs),
+        abuse_stream.reset(window_secs),
         Err(HttpEdgeError::Http2RapidResetAbuse {
             resets: max_resets + 1,
         })
     );
+    assert_eq!(guard.active_streams(), 0);
     // Once window_secs have elapsed since the first reset (9 + 10 = 19), a fresh window opens.
-    assert!(guard.on_rst_stream(window_secs * 2 - 1).is_ok());
+    let fresh_stream = guard.open_stream().unwrap();
+    assert!(fresh_stream.reset(window_secs * 2 - 1).is_ok());
+    assert_eq!(guard.active_streams(), 0);
 }

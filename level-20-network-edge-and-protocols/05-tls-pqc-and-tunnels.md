@@ -145,7 +145,39 @@ println!(
 **لماذا نضبط الحد الأقصى لحجم المقطع (`MSS`) على أساس `MTU` الداخلي للنفق؟**
 خصم `40` بايتًا (`IPv4+TCP`) أو `60` بايتًا (`IPv6+TCP`) من `1420` يُنتج قيمة `MSS` الآمنة (`1380` أو `1360`)، وعند العمل فوق خط `PPPoE` ذي `MTU` داخلي `1412` تهبط قيمة `MSS` لـ `IPv6` إلى `1352`؛ وهو ما يمنع تجزئة الحزم أو سقوطها بصمت عند حجب رسائل **بروتوكول رسائل التحكم في الإنترنت (`ICMP`)** الخاصة باكتشاف **أقصى وحدة نقل للمسار (`PMTU`)**.
 
-ويطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) مطابقة أطول بادئة لجدول البادئات المسموحة وفحص المسار العكسي للنظير.
+وعلى مستوى توجيه الحزم داخل `WireGuard`، فإن مسح قائمة النظراء وجميع بادئات `AllowedIPs` خطيًا لكل حزمة (`O(P * C)`) يبطئ المعالجة كلما زاد عدد النظراء.
+
+بدلًا من ذلك نفهرس البادئات عند البناء داخل **33 سلة حسب طول البادئة (`0..=32`)** مرتّبة تصاعديًا بعنوان الشبكة (على غرار `RoaTable` في الدرس 20.2)، بحيث يبحث الموجّه تنازليًا من `/32` إلى `/0` بالبحث الثنائي ويتوقف عند أول تطابق — لأن أول تطابق مضمون أنه **أطول بادئة (`Longest Prefix Match`)** — بزمن `O(32 * log R)` وبصفر تخصيص:
+
+```rust
+fn lpm_bucket_lookup<'a>(buckets: &[&'a [(u32, &'a str)]; 33], target_ip: u32) -> Option<&'a str> {
+    for prefix_len in (0u8..=32).rev() {
+        let bucket = buckets[usize::from(prefix_len)];
+        if bucket.is_empty() {
+            continue;
+        }
+        let mask = (!0u32).checked_shl(32 - u32::from(prefix_len)).unwrap_or(0);
+        let masked = target_ip & mask;
+        if let Ok(idx) = bucket.binary_search_by_key(&masked, |&(net, _)| net) {
+            return Some(bucket[idx].1);
+        }
+    }
+    None
+}
+
+let mut buckets: [&[(u32, &str)]; 33] = [&[]; 33];
+buckets[16] = &[(0x0A14_0000, "peer-16")];
+buckets[24] = &[(0x0A14_0500, "peer-24")];
+let host_match = lpm_bucket_lookup(&buckets, 0x0A14_0509);
+let wide_match = lpm_bucket_lookup(&buckets, 0x0A14_6301);
+println!("host={host_match:?} wide={wide_match:?}");
+// host=Some("peer-24") wide=Some("peer-16")
+```
+
+**لماذا يختصر البحث التنازلي من `/32` إلى `/0` زمن التوجيه؟**
+البحث يبدأ بأكثر البادئات تحديدًا (`/32`) وينزل حتى `/0`؛ فأول سلة ينجح فيها `binary_search_by_key` تعيد النظير الفائز فورًا دون فحص البادئات الأوسع.
+
+ويطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) هذا الجدول المفهرس ذي الـ 33 سلة (`[Vec<(u32, [u8; 32])>; 33]`) لمطابقة أطول بادئة مع كسر تعادل حتمي وفحص المسار العكسي للنظير (`verify_inbound_source`) بمقارنة ثابتة الزمن عبر `constant_time_eq`.
 
 ---
 

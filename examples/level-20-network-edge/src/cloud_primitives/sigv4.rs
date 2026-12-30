@@ -43,6 +43,8 @@ impl SigV4State for VerifiedS3Request {}
 
 /// مظروف طلب `S3` مسبق التوقيع محمي بحالة نوعية مختومة (`UnsignedS3Request` -> `VerifiedS3Request`).
 ///
+/// غير قابل للنسخ أو الاستنساخ (`!Copy` و`!Clone`) ليُستهلك بالقيمة مرة واحدة فقط عند تنفيذ عملية الكائن.
+///
 /// ```compile_fail,E0599
 /// use level_20_network_edge::cloud_primitives::{S3PresignedEnvelope, SigV4Signer, sign_presigned_s3_request};
 ///
@@ -63,7 +65,43 @@ impl SigV4State for VerifiedS3Request {}
 /// // ❌ لا يُترجم: لا يمكن قراءة authorized_key قبل اجتياز التحقق إلى VerifiedS3Request
 /// let _ = unverified.authorized_key();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// ```compile_fail,E0382
+/// use level_20_network_edge::cloud_primitives::{
+///     SigV4Signer, sign_presigned_s3_request, verify_presigned_s3_request,
+/// };
+///
+/// let signer = SigV4Signer::new([0xA5u8; 32]);
+/// let req = sign_presigned_s3_request(
+///     &signer,
+///     "20261227",
+///     "eu-central-1",
+///     "GET",
+///     "edge-artifacts",
+///     "releases/v1.bin",
+///     "UNSIGNED-PAYLOAD",
+///     &["host"],
+///     100,
+///     1_000,
+/// )
+/// .unwrap();
+/// let verified = verify_presigned_s3_request(
+///     &signer,
+///     "20261227",
+///     "eu-central-1",
+///     &req,
+///     "GET",
+///     "edge-artifacts",
+///     "releases/v1.bin",
+///     "UNSIGNED-PAYLOAD",
+///     500,
+/// )
+/// .unwrap();
+/// let _first = verified.execute_once(|_, _, key, _| key.len());
+/// // ❌ لا يُترجم (E0382): المظروف الموثّق أُحادي الاستهلاك وقد نُقلت ملكيته بالفعل
+/// let _second = verified.execute_once(|_, _, key, _| key.len());
+/// ```
+#[derive(Debug, PartialEq, Eq)]
 pub struct S3PresignedEnvelope<'a, S: SigV4State> {
     method: &'a str,
     bucket: &'a str,
@@ -99,6 +137,15 @@ impl<'a> S3PresignedEnvelope<'a, VerifiedS3Request> {
 
     pub const fn content_sha256(&self) -> &'a str {
         self.content_sha256
+    }
+
+    /// يستهلك مظروف `S3` الموثّق بالقيمة لتنفيذ عملية كائن واحدة مخوَّلة فقط،
+    /// فيمنع المترجم إعادة استخدام المظروف أو نسخه بعد الاستهلاك (`E0382`).
+    pub fn execute_once<T>(
+        self,
+        action: impl FnOnce(&'a str, &'a str, &'a str, &'a str) -> T,
+    ) -> T {
+        action(self.method, self.bucket, self.key, self.content_sha256)
     }
 }
 

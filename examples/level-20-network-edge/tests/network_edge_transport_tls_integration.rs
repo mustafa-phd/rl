@@ -144,19 +144,21 @@ fn http_edge_smuggling_rapid_reset_proxy_and_lb_work() {
         Err(HttpEdgeError::DuplicateContentLength)
     );
 
-    let mut h2 = Http2ResetGuard::new(2, 2, 10);
-    assert!(h2.on_stream_open().is_ok());
-    assert!(h2.on_stream_open().is_ok());
+    let h2 = Http2ResetGuard::new(2, 2, 10);
+    let s1 = h2.open_stream().unwrap();
+    let s2 = h2.open_stream().unwrap();
     assert_eq!(
-        h2.on_stream_open(),
-        Err(HttpEdgeError::MaxConcurrentStreamsExceeded { limit: 2 })
+        h2.open_stream().unwrap_err(),
+        HttpEdgeError::MaxConcurrentStreamsExceeded { limit: 2 }
     );
-    assert!(h2.on_rst_stream(100).is_ok());
-    assert!(h2.on_rst_stream(100).is_ok());
+    assert!(s1.reset(100).is_ok());
+    assert!(s2.reset(100).is_ok());
+    let s3 = h2.open_stream().unwrap();
     assert_eq!(
-        h2.on_rst_stream(100),
+        s3.reset(100),
         Err(HttpEdgeError::Http2RapidResetAbuse { resets: 3 })
     );
+    assert_eq!(h2.active_streams(), 0);
 
     let trusted = vec![Ipv4Cidr::new(Ipv4Addr::new(10, 0, 0, 0), 8).unwrap()];
     let sanitizer = ReverseProxySanitizer::new(trusted);

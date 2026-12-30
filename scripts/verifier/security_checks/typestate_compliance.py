@@ -83,6 +83,13 @@ _LEASED_JOB_STRUCT_RE = re.compile(
     r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+LeasedJob\b\s*\{", re.S
 )
 _LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
+_LEVEL20_CAPABILITY_STRUCT_RE = re.compile(
+    r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope)\b",
+    re.S,
+)
+_LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE = re.compile(
+    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope)\b"
+)
 _PEER_ADDR_ASSIGN_RE = re.compile(r"\bself\s*\.\s*peer_addr\s*=(?!=)")
 _QUIC_PEER_ADDR_ALLOWED = frozenset({"new", "with_limits", "validate_retry_token"})
 
@@ -151,6 +158,31 @@ def _verify_affine_leased_job_guardrails(code: str, loc: str, errors: List[str])
                     f"{loc}: typestate lint: affine `LeasedJob` must keep all fields private "
                     "(expose read-only getters and crate-private `lease_token()`) to prevent forgery"
                 )
+
+
+def _verify_affine_level20_capability_guardrails(code: str, loc: str, errors: List[str]) -> None:
+    """Enforce move-only affine Level 20 capabilities: forbid `Copy`/`Clone` on `ZeroTrustAccessToken` and `S3PresignedEnvelope`."""
+    if "ZeroTrustAccessToken" not in code and "S3PresignedEnvelope" not in code:
+        return
+    masked = lex_rust2024_via_audit(code).masked_code
+    for sm in _LEVEL20_CAPABILITY_STRUCT_RE.finditer(masked):
+        attrs_text, struct_name = sm.group(1), sm.group(2)
+        seen_forbidden: Set[str] = set()
+        for dm in _DERIVE_ATTR_RE.finditer(attrs_text):
+            traits = [t.strip().rsplit("::", 1)[-1] for t in split_top_level_commas(dm.group(1))]
+            for forbidden in ("Copy", "Clone"):
+                if forbidden in traits and forbidden not in seen_forbidden:
+                    seen_forbidden.add(forbidden)
+                    errors.append(
+                        f"{loc}: typestate lint: affine `{struct_name}` must not derive `{forbidden}`; "
+                        "keep verified capabilities move-only so single-use ownership is enforced at compile time"
+                    )
+    for im in _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE.finditer(masked):
+        trait_name, struct_name = im.group(1), im.group(2)
+        errors.append(
+            f"{loc}: typestate lint: affine `{struct_name}` must not implement `{trait_name}`; "
+            "keep verified capabilities move-only so single-use ownership is enforced at compile time"
+        )
 
 
 def _extract_angle_group(code: str, open_idx: int) -> Optional[Tuple[str, int]]:
@@ -262,6 +294,7 @@ def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, error
     _verify_typestate_code(block.body, loc, errors, require_inline_mod=True, check_sealed_unit_markers=True)
     _verify_typestate_wave10c_rules(block.body, loc, errors)
     _verify_transport_typestate_guardrails(block.body, loc, errors, repo_root=repo_root)
+    _verify_affine_level20_capability_guardrails(block.body, loc, errors)
 
 
 _SNAPSHOT_CRATE_TYPESTATE_SOURCES_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Tuple[Tuple[str, str], ...]]]" = (
@@ -342,6 +375,7 @@ def verify_rust_file_typestate_compliance(
     if is_structural_only_rs_file(rel_posix, cid):
         return
     _verify_affine_leased_job_guardrails(text, rel_posix, errors)
+    _verify_affine_level20_capability_guardrails(text, rel_posix, errors)
     for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(text):
         ln = text.count("\n", 0, allow_m.start()) + 1
         errors.append(f"{rel_posix}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")

@@ -25,6 +25,116 @@ struct CachedObject {
 }
 
 const POISON_HEADERS: [&str; 3] = ["x-forwarded-host", "x-original-url", "x-rewrite-url"];
+const MAX_STACK_VARY_HEADERS: usize = 32;
+
+#[derive(Clone, Copy)]
+struct VarySlot<'a> {
+    name: &'a str,
+    orig_idx: usize,
+    first_val: Option<&'a str>,
+    match_count: usize,
+}
+
+fn trim_ows(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+}
+
+fn lowercase_vary_value(vary: &str) -> bool {
+    [
+        "accept-encoding",
+        "accept-language",
+        "accept",
+        "accept-charset",
+    ]
+    .iter()
+    .any(|h| vary.eq_ignore_ascii_case(h))
+}
+
+fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|b| b.to_ascii_lowercase())
+        .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
+}
+
+fn validate_cache_key_inputs(
+    vary_headers: &[&str],
+    request_headers: &BTreeMap<String, String>,
+) -> Result<(), RoutingEdgeError> {
+    for key in request_headers.keys() {
+        if let Some(&p) = POISON_HEADERS
+            .iter()
+            .find(|&&p| key.eq_ignore_ascii_case(p))
+        {
+            return Err(RoutingEdgeError::CachePoisoningHeader { header: p });
+        }
+    }
+    if vary_headers.iter().any(|&v| trim_ows(v) == "*") {
+        return Err(RoutingEdgeError::UncacheableVaryWildcard);
+    }
+    Ok(())
+}
+
+fn write_vary_value(vary: &str, raw_val: &str, out: &mut String) {
+    let val = trim_ows(raw_val);
+    let _ = write!(out, "={}:", val.len());
+    if lowercase_vary_value(vary) {
+        out.extend(val.chars().map(|c| c.to_ascii_lowercase()));
+    } else {
+        out.push_str(val);
+    }
+}
+
+fn write_vary_slots<'a>(
+    slots: &mut [VarySlot<'a>],
+    request_headers: &'a BTreeMap<String, String>,
+    out: &mut String,
+) {
+    if slots.is_empty() {
+        return;
+    }
+    slots.sort_unstable_by(|a, b| {
+        cmp_ascii_case_insensitive(a.name, b.name).then_with(|| a.orig_idx.cmp(&b.orig_idx))
+    });
+    let mut unique = 0usize;
+    for idx in 0..slots.len() {
+        if unique == 0 || !slots[idx].name.eq_ignore_ascii_case(slots[unique - 1].name) {
+            slots[unique] = slots[idx];
+            unique += 1;
+        }
+    }
+    let unique_slots = &mut slots[..unique];
+    for (k, v) in request_headers {
+        if let Ok(pos) =
+            unique_slots.binary_search_by(|slot| cmp_ascii_case_insensitive(slot.name, k))
+        {
+            unique_slots[pos].match_count += 1;
+            if unique_slots[pos].first_val.is_none() {
+                unique_slots[pos].first_val = Some(v.as_str());
+            }
+        }
+    }
+    unique_slots.sort_unstable_by_key(|slot| slot.orig_idx);
+    for slot in unique_slots.iter() {
+        let _ = write!(out, "|{}:", slot.name.len());
+        out.extend(slot.name.chars().map(|c| c.to_ascii_lowercase()));
+        match slot.match_count {
+            0 => out.push_str("=-"),
+            1 => {
+                if let Some(raw_val) = slot.first_val {
+                    write_vary_value(slot.name, raw_val, out);
+                }
+            }
+            _ => {
+                for (_, v) in request_headers
+                    .iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(slot.name))
+                {
+                    write_vary_value(slot.name, v, out);
+                }
+            }
+        }
+    }
+}
 
 /// ذاكرة تخزين مؤقت طرفية `CDN` محدودة السعة عبر `BoundedTtlStore` مع `Arc<[u8]>` ومنع التسميم.
 #[derive(Debug)]
@@ -79,69 +189,95 @@ impl EdgeCache {
         self.in_flight.max_entries()
     }
 
+    /// يبني مفتاح التخزين المؤقت المطبَّع داخل مخزن نصي قابل لإعادة الاستخدام (`out`) بصفر تخصيص
+    /// على الكومة في المسارات الصالحة (عندما تكفي سعة `out`) وبزمن `O(V log V + H log V)`.
+    pub fn build_cache_key_into<'a>(
+        host: &str,
+        path: &str,
+        vary_headers: &[&str],
+        request_headers: &BTreeMap<String, String>,
+        out: &'a mut String,
+    ) -> Result<&'a str, RoutingEdgeError> {
+        validate_cache_key_inputs(vary_headers, request_headers)?;
+        Ok(Self::build_cache_key_into_validated(
+            host,
+            path,
+            vary_headers,
+            request_headers,
+            out,
+        ))
+    }
+
+    fn build_cache_key_into_validated<'a>(
+        host: &str,
+        path: &str,
+        vary_headers: &[&str],
+        request_headers: &BTreeMap<String, String>,
+        out: &'a mut String,
+    ) -> &'a str {
+        out.clear();
+        let _ = write!(out, "{}:", host.len());
+        out.extend(host.chars().map(|c| c.to_ascii_lowercase()));
+        let _ = write!(out, "|{}:{path}", path.len());
+
+        let mut stack_slots = [VarySlot {
+            name: "",
+            orig_idx: 0,
+            first_val: None,
+            match_count: 0,
+        }; MAX_STACK_VARY_HEADERS];
+        let mut count = 0usize;
+        let mut overflowed = false;
+        for (idx, &raw_vary) in vary_headers.iter().enumerate() {
+            let vary = trim_ows(raw_vary);
+            if vary.is_empty() {
+                continue;
+            }
+            if count < MAX_STACK_VARY_HEADERS {
+                stack_slots[count] = VarySlot {
+                    name: vary,
+                    orig_idx: idx,
+                    first_val: None,
+                    match_count: 0,
+                };
+                count += 1;
+            } else {
+                overflowed = true;
+                break;
+            }
+        }
+
+        if !overflowed {
+            write_vary_slots(&mut stack_slots[..count], request_headers, out);
+        } else {
+            let mut heap_slots: Vec<VarySlot<'_>> = vary_headers
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &raw_vary)| {
+                    let vary = trim_ows(raw_vary);
+                    (!vary.is_empty()).then_some(VarySlot {
+                        name: vary,
+                        orig_idx: idx,
+                        first_val: None,
+                        match_count: 0,
+                    })
+                })
+                .collect();
+            write_vary_slots(&mut heap_slots, request_headers, out);
+        }
+
+        out.as_str()
+    }
+
     pub fn build_cache_key(
         host: &str,
         path: &str,
         vary_headers: &[&str],
         request_headers: &BTreeMap<String, String>,
     ) -> Result<String, RoutingEdgeError> {
-        fn trim_ows(s: &str) -> &str {
-            s.trim_matches(|c| matches!(c, ' ' | '\t'))
-        }
-        fn lowercase_vary_value(vary: &str) -> bool {
-            [
-                "accept-encoding",
-                "accept-language",
-                "accept",
-                "accept-charset",
-            ]
-            .iter()
-            .any(|h| vary.eq_ignore_ascii_case(h))
-        }
-        for key in request_headers.keys() {
-            if let Some(&p) = POISON_HEADERS
-                .iter()
-                .find(|&&p| key.eq_ignore_ascii_case(p))
-            {
-                return Err(RoutingEdgeError::CachePoisoningHeader { header: p });
-            }
-        }
-        if vary_headers.iter().any(|&v| trim_ows(v) == "*") {
-            return Err(RoutingEdgeError::UncacheableVaryWildcard);
-        }
+        validate_cache_key_inputs(vary_headers, request_headers)?;
         let mut out = String::with_capacity(32 + host.len() + path.len() + vary_headers.len() * 32);
-        let _ = write!(&mut out, "{}:", host.len());
-        out.extend(host.chars().map(|c| c.to_ascii_lowercase()));
-        let _ = write!(&mut out, "|{}:{path}", path.len());
-        for (idx, &raw_vary) in vary_headers.iter().enumerate() {
-            let vary = trim_ows(raw_vary);
-            if vary.is_empty()
-                || vary_headers[..idx]
-                    .iter()
-                    .any(|p| trim_ows(p).eq_ignore_ascii_case(vary))
-            {
-                continue;
-            }
-            let _ = write!(&mut out, "|{}:", vary.len());
-            out.extend(vary.chars().map(|c| c.to_ascii_lowercase()));
-            let mut matched = false;
-            for (_, v) in request_headers
-                .iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case(vary))
-            {
-                matched = true;
-                let val = trim_ows(v);
-                let _ = write!(&mut out, "={}:", val.len());
-                if lowercase_vary_value(vary) {
-                    out.extend(val.chars().map(|c| c.to_ascii_lowercase()));
-                } else {
-                    out.push_str(val);
-                }
-            }
-            if !matched {
-                out.push_str("=-");
-            }
-        }
+        Self::build_cache_key_into_validated(host, path, vary_headers, request_headers, &mut out);
         Ok(out)
     }
 

@@ -8,6 +8,10 @@
 //! - موازن أحمال طبقة 7 (`L7`) يدعم اختيار «قوة خيارين» (`P2C`) وحلقة التجزئة المتسقة (`SHA-256`)،
 //!   وفحص الصحة، وطرد الشواذ (`Outlier Ejection`)، والتصريف الهادئ (`Graceful Draining`).
 
+mod h2_reset;
+
+pub use h2_reset::{Http2ResetGuard, Http2StreamGuard};
+
 use crate::ip_link::Ipv4Cidr;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -125,77 +129,6 @@ pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFrami
         Ok(Http1BodyFraming::ContentLength(len))
     } else {
         Ok(Http1BodyFraming::Empty)
-    }
-}
-
-/// حارس بروتوكول `HTTP/2` لفرض `MAX_CONCURRENT_STREAMS` وكشف هجوم `Rapid Reset` (`RST_STREAM`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Http2ResetGuard {
-    max_concurrent_streams: u32,
-    active_streams: u32,
-    max_resets_per_window: u32,
-    window_secs: u64,
-    window_start_sec: Option<u64>,
-    resets_in_window: u32,
-}
-
-impl Http2ResetGuard {
-    pub const fn new(
-        max_concurrent_streams: u32,
-        max_resets_per_window: u32,
-        window_secs: u64,
-    ) -> Self {
-        Self {
-            max_concurrent_streams,
-            active_streams: 0,
-            max_resets_per_window,
-            window_secs: if window_secs == 0 { 1 } else { window_secs },
-            window_start_sec: None,
-            resets_in_window: 0,
-        }
-    }
-
-    pub const fn active_streams(&self) -> u32 {
-        self.active_streams
-    }
-
-    /// يفتح تدفقًا جديدًا بعد التأكد من عدم تجاوز `MAX_CONCURRENT_STREAMS`.
-    pub fn on_stream_open(&mut self) -> Result<(), HttpEdgeError> {
-        if self.active_streams >= self.max_concurrent_streams {
-            return Err(HttpEdgeError::MaxConcurrentStreamsExceeded {
-                limit: self.max_concurrent_streams,
-            });
-        }
-        self.active_streams += 1;
-        Ok(())
-    }
-
-    /// يغلق تدفقًا بشكل طبيعي (`END_STREAM`).
-    pub fn on_stream_complete(&mut self) {
-        self.active_streams = self.active_streams.saturating_sub(1);
-    }
-
-    /// يعالج إطار `RST_STREAM` ويرفض الاتصال بـ `GOAWAY` عند تجاوز سقف الإلغاءات السريعة.
-    pub fn on_rst_stream(&mut self, now_sec: u64) -> Result<(), HttpEdgeError> {
-        self.active_streams = self.active_streams.saturating_sub(1);
-        match self.window_start_sec {
-            None => {
-                self.window_start_sec = Some(now_sec);
-                self.resets_in_window = 0;
-            }
-            Some(start) if now_sec.saturating_sub(start) >= self.window_secs => {
-                self.window_start_sec = Some(now_sec);
-                self.resets_in_window = 0;
-            }
-            Some(_) => {}
-        }
-        self.resets_in_window = self.resets_in_window.saturating_add(1);
-        if self.resets_in_window > self.max_resets_per_window {
-            return Err(HttpEdgeError::Http2RapidResetAbuse {
-                resets: self.resets_in_window,
-            });
-        }
-        Ok(())
     }
 }
 

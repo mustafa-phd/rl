@@ -179,9 +179,9 @@ fn check_pre_auth_reject_paths() {
 
 fn check_expanded_routing_and_dns_budgets() {
     use level_20_network_edge::routing_dns_edge::{
-        AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, DnssecSigningKey,
-        EdgeCache, RoaRecord, compute_ds_digest, decode_dns_qname, decode_dns_qname_into,
-        select_anycast_pop, select_best_bgp_path, verify_dnssec_chain,
+        AnycastPop, BgpOrigin, BgpRoute, CacheDirectives, DnssecSigningKey, RoaRecord,
+        compute_ds_digest, decode_dns_qname, decode_dns_qname_into, select_anycast_pop,
+        select_best_bgp_path, verify_dnssec_chain,
     };
 
     // BGP + Anycast
@@ -263,18 +263,14 @@ fn check_expanded_routing_and_dns_budgets() {
     let dirs = ALLOC.assert_zero_allocs("CacheDirectives::parse", || {
         CacheDirectives::parse("public, s-maxage=60, stale-while-revalidate=30")
     });
+    assert_eq!(dirs.effective_edge_ttl(), Some(60));
     let priv_dirs = ALLOC.assert_zero_allocs("CacheDirectives::parse(private_quoted)", || {
         CacheDirectives::parse("private=\"Set-Cookie, Authorization\", max-age=3600")
     });
     assert!(priv_dirs.private);
     assert_eq!(priv_dirs.max_age, Some(3600));
     assert_eq!(priv_dirs.effective_edge_ttl(), None);
-    let mut cache = EdgeCache::new();
-    assert!(cache.store("cdn:/app.js".into(), b"body".to_vec(), dirs, 100));
-    let hit = ALLOC.assert_zero_allocs("EdgeCache::lookup(hit)", || {
-        cache.lookup("cdn:/app.js", 120)
-    });
-    assert!(matches!(hit, CacheDecision::HitFresh(_)));
+    extra::wave45::check_wave45_zero_alloc_budgets();
 }
 
 fn check_expanded_transport_and_tunnel_budgets() {

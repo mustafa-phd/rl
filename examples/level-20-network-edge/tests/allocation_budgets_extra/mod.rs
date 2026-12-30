@@ -1,5 +1,6 @@
 pub(crate) mod wave33;
 pub(crate) mod wave42;
+pub(crate) mod wave45;
 use super::ALLOC;
 use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
 use level_20_network_edge::ip_link::{FiveTuple, IpLinkError, NatMode, NatTable, TransportProto};
@@ -424,21 +425,29 @@ fn check_ed25519_sign_parts_budgets() {
 }
 
 fn check_http2_gateway_nat_and_pqc_budgets() {
-    // 5) Http2ResetGuard::on_rst_stream
-    let mut h2 = Http2ResetGuard::new(100, 2, 10);
+    // 5) Http2ResetGuard RAII open_stream / Drop / reset
+    let h2 = Http2ResetGuard::new(100, 2, 10);
+    ALLOC.assert_zero_allocs("Http2ResetGuard::open_stream+drop", || {
+        let s = h2.open_stream().expect("permit");
+        drop(s);
+    });
+    assert_eq!(h2.active_streams(), 0);
     assert_eq!(
-        ALLOC.assert_zero_allocs("Http2ResetGuard::on_rst_stream(ok)", || {
-            h2.on_rst_stream(100)
+        ALLOC.assert_zero_allocs("Http2StreamGuard::reset(ok)", || {
+            let s = h2.open_stream()?;
+            s.reset(100)
         }),
         Ok(())
     );
-    assert_eq!(h2.on_rst_stream(101), Ok(()));
+    assert_eq!(h2.open_stream().and_then(|s| s.reset(101)), Ok(()));
     assert_eq!(
-        ALLOC.assert_zero_allocs("Http2ResetGuard::on_rst_stream(abuse)", || {
-            h2.on_rst_stream(102)
+        ALLOC.assert_zero_allocs("Http2StreamGuard::reset(abuse)", || {
+            let s = h2.open_stream()?;
+            s.reset(102)
         }),
         Err(HttpEdgeError::Http2RapidResetAbuse { resets: 3 })
     );
+    assert_eq!(h2.active_streams(), 0);
 
     // 6) OutboundGateway::evaluate_egress (zero-alloc on invalid DNS incl. 64 KiB, <=1 alloc on valid)
     let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
