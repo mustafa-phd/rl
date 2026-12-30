@@ -108,6 +108,22 @@ impl MacroIndex {
         })
     }
 
+    /// يوسّع استدعاء ماكرو في موضع تعبير أو جملة (`Expr::Macro` / `Stmt::Macro`) ويستدعي `visitor`
+    /// على وسائط الاستدعاء وعلى التعابير والجمل والكتل والعناصر الناتجة عن توسيع `macro_rules!`.
+    pub fn walk_expanded_expr_or_stmt_macro<F>(
+        &self,
+        mac: &syn::Macro,
+        visitor: &mut F,
+    ) -> ControlFlow<()>
+    where
+        F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+    {
+        if mac.path.is_ident("macro_rules") || is_non_executing_builtin_macro(&mac.path) {
+            return ControlFlow::Continue(());
+        }
+        self.walk_invoked_macro(mac, visitor)
+    }
+
     fn walk_named_invocation<F>(
         &self,
         name: &str,

@@ -148,6 +148,7 @@ pub struct FilteredAstView<'a> {
     pub(super) file: &'a File,
     pub(super) use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
     pub(super) cached_resolver: Option<&'a crate::shared::LocalTypeResolver<'static>>,
+    pub(super) parsed: Option<&'a ParsedSource>,
 }
 
 impl<'a> FilteredAstView<'a> {
@@ -158,7 +159,14 @@ impl<'a> FilteredAstView<'a> {
             file: parsed.file(),
             use_aliases: Cow::Borrowed(parsed.use_aliases()),
             cached_resolver: Some(parsed.local_type_resolver()),
+            parsed: Some(parsed),
         }
+    }
+
+    /// يعيد مرجعًا إلى [`ParsedSource`] المالك إن كان العرض مشتقًا منه.
+    #[must_use]
+    pub fn parsed(&self) -> Option<&'a ParsedSource> {
+        self.parsed
     }
 
     /// يعيد محلّل الأنواع المحلي المخبّأ إن كان العرض مشتقًا من [`ParsedSource`].

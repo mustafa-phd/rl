@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod ast_bypass_regressions {
+    pub mod batch_stdin;
+    pub mod ebpf_and_ffi;
+    pub mod macros_and_hygiene;
+    pub mod typestate_and_stubs;
+}
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 

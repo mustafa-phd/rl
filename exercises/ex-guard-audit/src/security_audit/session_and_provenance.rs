@@ -391,30 +391,111 @@ pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
     findings
 }
 
-/// يرفض البنى الصفّية العامة أحادية الحقل (Newtype) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
+fn type_is_zst_marker(
+    ty: &syn::Type,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    match ex_ast_core::shared::unwrap_type_parens_groups(ty) {
+        syn::Type::Tuple(t) => t.elems.is_empty(),
+        syn::Type::Array(arr) => matches!(
+            ex_ast_core::shared::unwrap_expr_parens_groups(&arr.len),
+            syn::Expr::Lit(el) if matches!(&el.lit, syn::Lit::Int(li) if li.base10_digits() == "0")
+        ),
+        syn::Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last().is_some_and(|seg| {
+            let name = strip_raw_ident(&seg.ident);
+            matches!(name.as_str(), "PhantomData" | "PhantomPinned")
+                || (tp.path.segments.len() == 1
+                    && (alias_resolves_to(&name, "PhantomData", aliases)
+                        || alias_resolves_to(&name, "PhantomPinned", aliases)))
+        }),
+        _ => false,
+    }
+}
+
+fn struct_has_dto_derive(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if let Some(last) = meta.path.segments.last() {
+                let name = strip_raw_ident(&last.ident);
+                if matches!(name.as_str(), "Serialize" | "Deserialize" | "Message") {
+                    found = true;
+                }
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn::Field) -> bool {
+    if !matches!(st.vis, Visibility::Public(_)) {
+        return true;
+    }
+    if struct_has_dto_derive(&st.attrs) {
+        return true;
+    }
+    let name = strip_raw_ident(&st.ident);
+    if name.starts_with("CachePadded")
+        || name.ends_with("Request")
+        || name.ends_with("Response")
+        || name.ends_with("Config")
+        || name.ends_with("Options")
+        || name.ends_with("Settings")
+    {
+        return true;
+    }
+    if let syn::Type::Path(tp) = ex_ast_core::shared::unwrap_type_parens_groups(&field.ty)
+        && tp.qself.is_none()
+        && let Some(last) = tp.path.segments.last()
+    {
+        let ty_name = strip_raw_ident(&last.ident);
+        if ty_name.starts_with("Atomic") {
+            return true;
+        }
+    }
+    false
+}
+
+/// يرفض البنى العامة أحادية الحقل الدلالي (Newtype — سواءً كانت صفّية أو مسمّاة أو مرفقة بحقول علامة
+/// صفرية الحجم مثل `PhantomData`) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
 #[must_use]
 pub fn audit_newtype_privacy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         let Item::Struct(st) = item else {
             return;
         };
         if matches!(st.vis, Visibility::Inherited) {
             return;
         }
-        let Fields::Unnamed(unnamed) = &st.fields else {
+        let (is_named, kind_label, fields): (bool, &str, Vec<&syn::Field>) = match &st.fields {
+            Fields::Unnamed(unnamed) => (false, "tuple", unnamed.unnamed.iter().collect()),
+            Fields::Named(named) => (true, "named", named.named.iter().collect()),
+            Fields::Unit => return,
+        };
+        let mut non_zst = fields
+            .into_iter()
+            .filter(|f| !type_is_zst_marker(&f.ty, walk_ctx.aliases));
+        let Some(only_field) = non_zst.next() else {
             return;
         };
-        if unnamed.unnamed.len() != 1 {
+        if non_zst.next().is_some() {
             return;
         }
-        if !matches!(unnamed.unnamed[0].vis, Visibility::Inherited) {
+        if is_named && named_struct_is_exempt_from_newtype_privacy(st, only_field) {
+            return;
+        }
+        if !matches!(only_field.vis, Visibility::Inherited) {
             let name = strip_raw_ident(&st.ident);
             let detail = format!(
-                "newtype-privacy lint: public single-field tuple struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
+                "newtype-privacy lint: public single-field {kind_label} struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
             );
             findings.push(SecurityAuditFinding {
                 audit: "newtype_privacy",

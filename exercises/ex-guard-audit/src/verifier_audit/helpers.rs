@@ -14,7 +14,7 @@ pub(super) use secret_types::{enum_raw_secret_info, struct_raw_secret_info, type
 type FieldTypeRefs = Vec<(String, Vec<(String, bool)>)>;
 
 pub(super) fn collect_guarded_structs_with_resolver(
-    file: &syn::File,
+    view: &FilteredAstView<'_>,
     verifier_impl_structs: &HashSet<String>,
     cached_resolver: Option<&LocalTypeResolver<'_>>,
 ) -> HashMap<String, GuardedStructInfo> {
@@ -22,14 +22,14 @@ pub(super) fn collect_guarded_structs_with_resolver(
     let resolver = match cached_resolver {
         Some(r) => r,
         None => {
-            owned_resolver = LocalTypeResolver::from_file(file);
+            owned_resolver = LocalTypeResolver::from_file(view.file());
             &owned_resolver
         }
     };
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
     let mut infos: Vec<GuardedStructInfo> = Vec::new();
     let mut raw_refs: Vec<(usize, FieldTypeRefs)> = Vec::new();
-    visit_prod_items(&file.items, &mut |item| {
+    visit_view_prod_items(view, &mut |item, _| {
         let (name, info, refs) = match item {
             Item::Struct(node) => {
                 let n = ident_to_owned(&node.ident);
@@ -183,12 +183,11 @@ pub(super) fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bo
 }
 
 pub(super) fn collect_safe_partial_eq_structs(
-    file: &syn::File,
+    view: &FilteredAstView<'_>,
     guarded_structs: &HashMap<String, GuardedStructInfo>,
-    aliases: &HashMap<String, Vec<String>>,
 ) -> HashSet<String> {
     let (mut safe, mut unsafe_set) = (HashSet::new(), HashSet::new());
-    visit_prod_items(&file.items, &mut |item| {
+    visit_view_prod_items(view, &mut |item, aliases| {
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")

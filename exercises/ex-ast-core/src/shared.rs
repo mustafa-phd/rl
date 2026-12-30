@@ -433,6 +433,33 @@ pub fn source_may_contain_slsa_tokens(raw_src: &str) -> bool {
         .any(|needle| contains_ascii_case_insensitive(raw_src, needle))
 }
 
+/// يتحقق مما إذا كانت كتلة `syn::Block` فارغة دلاليًا (لا تنفّذ أي أثر)،
+/// بما في ذلك `{}` و`{ () }` و`{ {} }` و`{ ; }` والتركيبات المتداخلة منها.
+#[must_use]
+pub fn block_is_noop(block: &syn::Block) -> bool {
+    block.stmts.iter().all(stmt_is_noop)
+}
+
+fn stmt_is_noop(stmt: &syn::Stmt) -> bool {
+    match stmt {
+        syn::Stmt::Expr(expr, _) => expr_is_noop(expr),
+        syn::Stmt::Local(_) | syn::Stmt::Item(_) | syn::Stmt::Macro(_) => false,
+    }
+}
+
+fn expr_is_noop(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Group(g) => expr_is_noop(&g.expr),
+        syn::Expr::Paren(p) => expr_is_noop(&p.expr),
+        syn::Expr::Tuple(t) => t.elems.is_empty(),
+        syn::Expr::Block(eb) => {
+            eb.attrs.is_empty() && eb.label.is_none() && block_is_noop(&eb.block)
+        }
+        syn::Expr::Verbatim(ts) => ts.is_empty(),
+        _ => false,
+    }
+}
+
 /// ينسّق تمثيل نوع `syn::Type` بصورة مدمجة خالية من المسافات الزائدة حول `<` و`>` و`::` و`(` و`)`.
 #[cfg(feature = "quote-display")]
 pub fn compact_type_display(ty: &Type) -> String {

@@ -26,11 +26,11 @@ use syn::{
 };
 
 use crate::security::sealed::file_publicly_reexports_sealed;
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
 use ex_ast_core::ast::{
-    FilteredAstView, ParsedSource, attrs_is_false_in_prod, collect_pat_idents, visit_prod_items,
+    FilteredAstView, ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, collect_pat_idents,
+    visit_prod_items, walk_expanded_items,
 };
-use ex_ast_core::shared::{ident_to_owned, with_raw_ident};
+use ex_ast_core::shared::{ident_to_owned, item_attrs, with_raw_ident};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 #[rustfmt::skip]
@@ -81,39 +81,44 @@ pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding
         .unwrap_or_else(|| audit_filtered_verifiers(&FilteredAstView::from_normalized(parsed)))
 }
 
+pub(super) fn visit_view_prod_items<F>(view: &FilteredAstView<'_>, f: &mut F)
+where
+    F: FnMut(&Item, &HashMap<String, Vec<String>>),
+{
+    if let Some(parsed) = view.parsed() {
+        let opts = ItemWalkOptions::default()
+            .with_skip_cfg_test(true)
+            .with_fn_blocks(true);
+        walk_expanded_items(parsed, opts, &mut |item, ctx| {
+            if view.is_prod_item(item_attrs(item)) {
+                f(item, ctx.aliases);
+            }
+        });
+    } else {
+        let aliases = view.use_aliases();
+        visit_prod_items(&view.file().items, &mut |item| {
+            if view.is_prod_item(item_attrs(item)) {
+                f(item, aliases);
+            }
+        });
+    }
+}
+
 /// يفحص عرضًا قرائيًا صفري النسخ ([`FilteredAstView`]) ويعيد جميع مخالفات ختم `*Verifier`
 /// واشتقاقات الأسرار المحظورة مع تخطي عناصر `#[cfg(test)]` دون استنساخ `syn::File`.
 #[must_use]
 pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAuditFinding> {
-    let verifier_impl_structs = collect_verifier_impl_structs(view.file());
+    let verifier_impl_structs = collect_verifier_impl_structs(view);
     let guarded_structs = collect_guarded_structs_with_resolver(
-        view.file(),
+        view,
         &verifier_impl_structs,
         view.local_type_resolver(),
     );
-    let drop_audit = audit_drop_scrubbing(view.file(), &guarded_structs, view.use_aliases());
-    let safe_partial_eq_structs =
-        collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());
+    let drop_audit = audit_drop_scrubbing(view, &guarded_structs);
+    let safe_partial_eq_structs = collect_safe_partial_eq_structs(view, &guarded_structs);
     let mut findings = Vec::new();
-    let _ = walk_file_prunable(view.file(), false, |ev, _| match ev {
-        AstEvent::ItemMod(node) => {
-            if view.is_prod_item(&node.attrs) {
-                WalkAction::Continue
-            } else {
-                WalkAction::SkipChildren
-            }
-        }
-        AstEvent::ItemFn(node) => {
-            if view.is_prod_item(&node.attrs) {
-                WalkAction::Continue
-            } else {
-                WalkAction::SkipChildren
-            }
-        }
-        AstEvent::ItemTrait(node) => {
-            if !view.is_prod_item(&node.attrs) {
-                return WalkAction::SkipChildren;
-            }
+    visit_view_prod_items(view, &mut |item, aliases| match item {
+        Item::Trait(node) => {
             if matches!(node.vis, Visibility::Public(_))
                 && with_raw_ident(&node.ident, |name| name.ends_with("Verifier"))
                 && !trait_has_private_sealed_supertrait(view, node)
@@ -130,12 +135,8 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                     detail,
                 });
             }
-            WalkAction::Continue
         }
-        AstEvent::ItemStruct(node) => {
-            if !view.is_prod_item(&node.attrs) {
-                return WalkAction::SkipChildren;
-            }
+        Item::Struct(node) => {
             with_raw_ident(&node.ident, |name| {
                 audit_guarded_item(
                     view,
@@ -147,12 +148,8 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                     &mut findings,
                 );
             });
-            WalkAction::Continue
         }
-        AstEvent::ItemEnum(node) => {
-            if !view.is_prod_item(&node.attrs) {
-                return WalkAction::SkipChildren;
-            }
+        Item::Enum(node) => {
             with_raw_ident(&node.ident, |name| {
                 audit_guarded_item(
                     view,
@@ -164,17 +161,13 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                     &mut findings,
                 );
             });
-            WalkAction::Continue
         }
-        AstEvent::ItemImpl(node) => {
-            if !view.is_prod_item(&node.attrs) {
-                return WalkAction::SkipChildren;
-            }
+        Item::Impl(node) => {
             if let Some((None, trait_path, _)) = &node.trait_
                 && let Some(struct_name) =
                     ex_ast_core::shared::last_type_ident(&node.self_ty).map(ToString::to_string)
                 && let Some(info) = guarded_structs.get(&struct_name)
-                && let Some(tr) = resolve_audited_secret_trait(trait_path, view.use_aliases())
+                && let Some(tr) = resolve_audited_secret_trait(trait_path, aliases)
             {
                 let detail = manual_secret_trait_detail(
                     tr,
@@ -193,9 +186,8 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                     });
                 }
             }
-            WalkAction::Continue
         }
-        _ => WalkAction::Continue,
+        _ => {}
     });
     findings
 }
@@ -220,9 +212,9 @@ pub fn check_verifier_sealing(raw_src: &str) -> Result<(), String> {
     Err(format!("انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{summary}"))
 }
 
-fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
+fn collect_verifier_impl_structs(view: &FilteredAstView<'_>) -> HashSet<String> {
     let mut structs = HashSet::new();
-    visit_prod_items(&file.items, &mut |item| {
+    visit_view_prod_items(view, &mut |item, _| {
         if let Item::Impl(node) = item
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
