@@ -18,6 +18,7 @@
 ### الخادم المصاب (`Vulnerable Server`)
 
 يكتفي الخادم التالي بفحص أن ترويسة `X-Target-Ip` غير فارغة؛ فإذا مرّر المهاجم `169.254.169.254` يتّصل الخادم بالخدمة الداخلية ويعيد بيانات اعتماد السحابة في الاستجابة:
+
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
@@ -38,7 +39,9 @@ async fn main() -> std::io::Result<()> {
     axum::serve(listener, app).await
 }
 ```
+
 لأن المعالج لم يحلّل العنوان إلى نوع `IpAddr` ولم يرفض النطاقات الداخلية، ينجح الهجوم بمجرد إرسال `169.254.169.254`:
+
 ```bash
 curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 200 OK
@@ -299,11 +302,11 @@ async fn send_pinned_https_request(
 
 ```text
   Attacker sends 1 HTTP/1.1 request with BOTH Content-Length & Transfer-Encoding:
-    POST / HTTP/1.1 | Content-Length: 43 | Transfer-Encoding: chunked
+    POST / HTTP/1.1 | Content-Length: 47 | Transfer-Encoding: chunked
     Body: 0\r\n\r\nDELETE /admin HTTP/1.1\r\nHost: internal\r\n\r\n
-  Front-End Proxy (uses Content-Length: 43)       Back-End Server (uses TE: chunked)
+  Front-End Proxy (uses Content-Length: 47)       Back-End Server (uses TE: chunked)
   +---------------------------------------+       +----------------------------------------+
-  | Forwards all 43 bytes on Keep-Alive   | ----> | Reads "0\r\n\r\n" -> Request 1 ends    |
+  | Forwards all 47 bytes on Keep-Alive   | ----> | Reads "0\r\n\r\n" -> Request 1 ends    |
   | TCP socket as a single request        |       | Executes smuggled "DELETE /admin" next!|
   +---------------------------------------+       +----------------------------------------+
 ```
@@ -311,7 +314,7 @@ async fn send_pinned_https_request(
 | النمط | حمولة الهجوم في `HTTP/1.1` | ثابت الحماية في Rust (`RFC 9112`) |
 | --- | --- | --- |
 | **`CL.TE`** | `Content-Length` مع `Transfer-Encoding: chunked` وجسم يحمل `DELETE /admin` بعد `0\r\n\r\n` | `RFC 9112 §6.3`: **رفض فوري** لأي طلب يجمع `CL` و`TE` بدل الترجيح |
-| **`TE.CL`** | `Content-Length: 3` مع `Transfer-Encoding: chunked` وجسم `1d\r\nDELETE /admin ...` | فرض قاعدة تأطير واحدة ورفض أي بايتات ذيل بعد `0\r\n\r\n` |
+| **`TE.CL`** | `Content-Length: 4` مع `Transfer-Encoding: chunked` وجسم `1d\r\nDELETE /admin ...` | فرض قاعدة تأطير واحدة ورفض أي بايتات ذيل بعد `0\r\n\r\n` |
 | **`TE.TE`** | ترويسة مموّهة مثل `Transfer-Encoding: xchunked` أو مسافة قبل `:` أو `obs-fold` | `RFC 9112 §5.1–5.2`: رفض تكرار `TE` وأي قيمة غير `chunked` والمسافة قبل `:` |
 
 ### أ) حارس ترويسات التأطير (`check_h1_framing` — `RFC 9112`)

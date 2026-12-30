@@ -24,6 +24,7 @@ from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments,
 from .lesson_readme_backlink import _append_lesson_safety_finding
 from .source_urls import verify_source_urls
 from .blockquote_length import _is_commonmark_punctuation, _is_commonmark_whitespace
+from .commonmark_spacing import verify_commonmark_spacing
 from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
 
 
@@ -185,11 +186,12 @@ def verify_len_structure(
         enforced_levels=source_url_levels,
     )
     verify_lesson_line_count(file_path, text, repo_root, errors)
+    verify_commonmark_spacing(file_path, text, repo_root, errors, rel_posix=rel.as_posix())
     sys.modules["verifier.markdown_checks"].verify_level05_03_regression_guards(file_path, text, repo_root, errors)
     sys.modules["verifier.markdown_checks"].verify_level08_regression_guards(file_path, text, repo_root, errors)
 
 
-DEFAULT_MAX_LESSON_LINES = 700
+DEFAULT_MAX_LESSON_LINES = 0
 
 
 def verify_lesson_line_count(

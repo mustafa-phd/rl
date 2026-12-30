@@ -372,6 +372,7 @@ class TestRealRepoSmoke(unittest.TestCase):
     def test_real_repo_strict_curriculum_pedagogy_and_rebuilt_levels(self) -> None:
         self.assertFalse(hasattr(verify_course, "CURRICULUM_PEDAGOGY_RATCHET"))
         self.assertFalse(hasattr(verify_course, "LEGACY_MAX_LESSON_LINES_RATCHET"))
+        from verifier.markdown_checks.commonmark_spacing import verify_commonmark_spacing
         from verifier.markdown_checks.wave8c_pedagogy_guards import (
             verify_l5_l6_l11_analogy_and_walkthrough_guards,
         )
@@ -389,6 +390,7 @@ class TestRealRepoSmoke(unittest.TestCase):
                 lesson, text, REPO_ROOT, errors, strict_all=True
             )
             verify_course.verify_lesson_line_count(lesson, text, REPO_ROOT, errors)
+            verify_commonmark_spacing(lesson, text, REPO_ROOT, errors)
             verify_l5_l6_l11_analogy_and_walkthrough_guards(
                 lesson, text, REPO_ROOT, errors
             )

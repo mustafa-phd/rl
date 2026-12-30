@@ -263,12 +263,16 @@ fn opens_valve_only_above_limit() {
     assert!(high_gauge.valve.is_open);
 }
 ```
+
 </details>
+
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
+
 **التشبيه:** حقن الأعطال عبر `Err(1)` و`Err(2)` يشبه فصل حساس الضغط أو تعليق صمّام الأمان عمدًا للتأكد أن لوحة التحكم تبلغ بالعطل الصحيح فورًا؛ وينكسر التشبيه في أن الاختبار هنا يتكرر حتميًا في أجزاء من المللي ثانية داخل `cargo test`.
 
 في الاختبار التالي نحقن عطل الناقل `Err(1)` وعطل الصمّام `Err(2)` لنثبت أن `PressureGauge::sample_and_flag` يعزل كل عطل في فرعه الصحيح داخل `GaugeError` قبل وصول الشيفرة إلى اللوحة.
 بهذا يضمن الاختبار عدم خلط أخطاء الاتصال على الناقل بأخطاء تشغيل الصمّام الميكانيكي:
+
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
@@ -317,11 +321,14 @@ fn isolates_spi_and_pin_faults() {
     assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
 }
 ```
+
 **ماذا يثبت هذا الاختبار؟** عند تمرير `MockSpi(Err(1))` يفشل `SpiDevice::transfer` ويُحوَّل فورًا عبر `map_err(GaugeError::Spi)` إلى `Err(GaugeError::Spi(1))` قبل لمس الصمّام، وعند تمرير `MockSpi(Ok(80))` بحدّ `70` يستدعي المشغّل `OutputPin::set_high` فتُغلّف `sample_and_flag` الخطأ في `Err(GaugeError::Pin(2))`.
 - **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و`pulse_reset` في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 ---
+
 ## 4. الاستخدام الحقيقي مع حزمة `embedded-hal` (الإصدار 1.0)
+
 **المشكلة في جملة واحدة:** كيف تكتب دالة مشغّل حقيقية تستورد `embedded-hal` 1.0 مع الحفاظ على فئة العطل المعيارية (`Error::kind()`) للتعافي المحمول؟
 **تشبيه ملموس وحدوده:** تخيّل رمز عطل سيارة موحّد (OBD-II) يعرض الفئة القياسية («خلل إشعال») مع الإبقاء على الرمز التفصيلي الخاص بالمصنّع. **أين ينكسر التشبيه؟** في Rust يحتفظ التعداد `ReadIdError<P::Error, S::Error>` بالخطأ الأصلي كاملًا دون تخصيص ديناميكي.
 
@@ -346,8 +353,11 @@ pub fn read_id<P: OutputPin, S: SpiDevice>(
 ```
 
 **لماذا نُبقي `P::Error` و`S::Error` داخل `ReadIdError` بدل محوهما؟** تقرأ الدالة معرّف الشريحة بالأمر `0x9F` مع التحكم بالمؤشّر `led` فوق سمتَي `embedded_hal` القياسيتين، وحفظ نوعَي الخطأ الأصليين يتيح للمستدعي فحص `Error::kind()` والتعافي بدقة.
+
 ### خطأ قريب (Near-Miss)
+
 يتطلّب التعميم الساكن في مشغّلات `embedded-hal` التصريح بقيد السمة (`P: OutputPin`) على المعامل العام كي يتمكّن المترجم من إيجاد دوال الدبوس وقت الترجمة:
+
 ```rust
 trait OutputPin {
     fn set_high(&mut self);
@@ -357,6 +367,7 @@ fn activate<P>(pin: &mut P) {
     pin.set_high(); // E0599: no method named `set_high` found
 }
 ```
+
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (`Monomorphization`) بلا `dyn` أو `Heap`.
 ---
 

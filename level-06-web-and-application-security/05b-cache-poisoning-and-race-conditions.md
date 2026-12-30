@@ -491,9 +491,11 @@ assert_eq!(compute_subtotal_cents(2_500, qty, Currency::Usd, Currency::Usd), Ok(
 let bad_curr = compute_subtotal_cents(9, NonZeroU32::new(1).unwrap(), Currency::Eur, Currency::Usd);
 assert_eq!(bad_curr, Err(LineError::CurrencyMismatch));
 ```
+
 فحص تطابق العملة وضرب الكمية عبر `checked_mul` يغلق هجمات تلاعب السعر والكميات الصفرية قبل تطبيق أي خصم. لكن حماية المجموع الفرعي وحدها لا تكفي إذا استطاع المهاجم تكديس عدة قسائم أو تجاوز سقف الخصم المسموح.
 
 **المرحلة 2 — منع تكديس القسائم وحساب الخصم بلا فيضان:** نفصل تطبيق القسيمة في نوع يملك `Option<AppliedDiscount>` (قسيمة واحدة بسقف `50%`) ونوسّع الضرب إلى `u128` لمنع فيضان `u64`:
+
 ```rust
 #[derive(Debug, Clone, Copy)]
 enum AppliedDiscount {
@@ -539,11 +541,16 @@ let stacked = checkout.apply_discount(AppliedDiscount::LoyaltyCents(500));
 assert_eq!(stacked, Err(DiscountError::CouponStacking));
 assert_eq!(checkout.payable_cents(), 8_000);
 ```
+
 توسيع الضرب إلى `u128` عند حساب النسبة المئوية يمنع فيضان `u64` على المبالغ الكبيرة، و`Option<AppliedDiscount>` يجعل تكديس أكثر من قسيمة مستحيلًا بنيويًا.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
+
 - **لماذا ينجح `Web Cache Deception` حتى مع مصادقة صحيحة؟** لأن الـ `CDN` يقرر التخزين حسب الامتداد الظاهر (`.css`) بينما يتجاهل الخادم اللاحقة أو يفكّ `%2e` في وقت مختلف؛ فكّ الترميز وتطبيع المقاطع قبل الفحص مع `Cache-Control: no-store, private` يُغلق التفاوت.
 - **أين يتوقف `AtomicU64` المحلي؟** يحمي نسخة خادم واحدة فقط؛ في النشر الأفقي يجب وضع قفل السباق في قاعدة البيانات (`UPDATE ... WHERE balance >= $1` + `UNIQUE(tenant_id, idempotency_key)`).
+
 ## خطأ شائع
+
 > **الخطأ:** فحص الامتداد `.css` قبل فكّ `%2e` وتطبيع `..`، أو إعادة ترميز استعلام عربي بـ `%25`، أو قبول `%+a` في `u8::from_str_radix`، أو قبول مفتاح تكافؤ فارغ `""`.
 > **التصحيح:** فكّ الترميز مرة واحدة مع `is_ascii_hexdigit()` وطبّع المقاطع قبل قواعد التخزين، واحفظ `UTF-8` العربي نظيفًا بلا ترميز مزدوج، وارفض مفاتيح التكافؤ الفارغة.
 

@@ -47,16 +47,12 @@ _LEGACY_DETAILS_SPACING_BUDGET: Dict[str, int] = {
     "level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md": 1,
     "level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md": 1,
     "level-08-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md": 2,
-    "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md": 1,
-    "level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md": 9,
-    "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md": 1,
     "principal-judgment/01-adr-writing.md": 2,
     "principal-judgment/02-tradeoff-analysis.md": 2,
     "principal-judgment/03-principal-code-review.md": 2,
     "principal-judgment/04-incident-postmortem.md": 2,
     "principal-judgment/05-slos-slis-and-error-budgets.md": 2,
     "principal-judgment/06-load-balancing-and-traffic-management.md": 2,
-    "principal-judgment/07-capacity-planning-and-cms-scale-architecture.md": 2,
     "principal-judgment/08-principal-design-reviews-and-rfc-defense.md": 2,
 }
 
