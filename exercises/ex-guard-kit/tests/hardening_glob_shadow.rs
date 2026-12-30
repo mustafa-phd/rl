@@ -6,6 +6,8 @@ mod ct_and_receiver_hardening;
 mod ct_interproc_and_reachability;
 #[path = "taint_and_typestate/ct_taint_hardening.rs"]
 mod ct_taint_hardening;
+#[path = "taint_and_typestate/import_shadow_and_defaults.rs"]
+mod import_shadow_and_defaults;
 #[path = "taint_and_typestate/sealed_typestate_default.rs"]
 mod sealed_typestate_default;
 

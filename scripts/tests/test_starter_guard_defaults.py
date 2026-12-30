@@ -168,6 +168,97 @@ class TestStarterGuardDefaultsAndNonExhaustiveGuards(unittest.TestCase):
             _check_non_exhaustive_enum_guards(root / "exercises", root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_ex_guard_kit_missing_default_features(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            gk_dir = root / "exercises" / "ex-guard-kit"
+            gk_dir.mkdir(parents=True)
+            (gk_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-guard-kit"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ndefault = []\ntaint = []\nverifier-audit = []\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_starter_guard_default_features(root / "exercises", root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("`taint`" in e for e in errors), errors)
+            self.assertTrue(any("`verifier-audit`" in e for e in errors), errors)
+
+    def test_rejects_default_features_false_on_ex_guard_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-99-demo"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-99-demo"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dev-dependencies]\n"
+                'ex-guard-kit = { workspace = true, default-features = false, features = ["taint"] }\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_starter_guard_default_features(root / "exercises", root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("default-features = false", errors[0])
+
+    def test_rejects_commented_out_and_canary_only_non_exhaustive_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-99-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[non_exhaustive]\npub enum CommentedError { A }\n"
+                "#[non_exhaustive]\npub enum CanaryOnlyError { B }\n"
+                "#[non_exhaustive]\npub enum NegTypeHasError { C }\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "guards.rs").write_text(
+                "#[test]\nfn guards(bad: &ex_guard_kit::ParsedSource) {\n"
+                '    // ast.assert_non_exhaustive("src/lib.rs", &["CommentedError"]).unwrap();\n'
+                '    /* if !ast.type_has_non_exhaustive("CommentedError") { return; } */\n'
+                '    assert!(bad.assert_non_exhaustive("canary", &["CanaryOnlyError"]).is_err());\n'
+                '    assert!(!bad.type_has_non_exhaustive("NegTypeHasError"));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_non_exhaustive_enum_guards(root / "exercises", root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            for name in ("CommentedError", "CanaryOnlyError", "NegTypeHasError"):
+                self.assertTrue(any(name in e for e in errors), (name, errors))
+
+    def test_accepts_slice_variable_and_positive_type_has_non_exhaustive_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-99-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[non_exhaustive]\npub enum SliceErrOne { A }\n"
+                "#[non_exhaustive]\npub enum SliceErrTwo { B }\n"
+                "#[non_exhaustive]\npub enum PortError { C }\n"
+                "#[non_exhaustive]\npub enum DirectTypeHasErr { D }\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "guards.rs").write_text(
+                "fn check_port(parsed: &ex_guard_kit::ParsedSource) -> Result<(), String> {\n"
+                '    if !parsed.type_has_non_exhaustive("PortError") {\n'
+                '        return Err("missing".to_string());\n'
+                "    }\n"
+                "    Ok(())\n"
+                "}\n"
+                "#[test]\nfn guards(parsed: &ex_guard_kit::ParsedSource) {\n"
+                '    let tys = ["SliceErrOne", "SliceErrTwo"];\n'
+                '    parsed.assert_non_exhaustive("src/lib.rs", &tys).unwrap();\n'
+                '    assert!(parsed.type_has_non_exhaustive("DirectTypeHasErr"));\n'
+                "    let _ = check_port(parsed);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _check_non_exhaustive_enum_guards(root / "exercises", root, errors)
+            self.assertEqual(errors, [])
+
     def test_details_disclosure_nested_fenced_and_impl_method_starter_leaks(self) -> None:
         from verifier.cargo_checks.starter_lab_symbol import (
             _details_disclosure_lines,

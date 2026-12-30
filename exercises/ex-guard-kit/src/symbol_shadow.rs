@@ -113,35 +113,66 @@ fn count_top_level_prod_fn_defs(parsed: &ParsedSource, sym: &str) -> usize {
 
 const STD_GLOB_ROOTS: &[&str] = &["std", "core", "alloc"];
 
-pub(crate) fn check_std_use_shadowing(
+pub(crate) const BLACK_BOX_STD_PATHS: &[&[&str]] = &[
+    &["core", "hint", "black_box"],
+    &["std", "hint", "black_box"],
+];
+#[cfg(feature = "mmio-guard")]
+pub(crate) const VOLATILE_MMIO_STD_PATHS: &[&[&str]] = &[
+    &["core", "ptr", "read_volatile"],
+    &["std", "ptr", "read_volatile"],
+    &["core", "ptr", "write_volatile"],
+    &["std", "ptr", "write_volatile"],
+];
+pub(crate) const VOLATILE_ZEROIZE_STD_PATHS: &[&[&str]] = &[
+    &["core", "ptr", "write_volatile"],
+    &["std", "ptr", "write_volatile"],
+    &["core", "sync", "atomic", "compiler_fence"],
+    &["std", "sync", "atomic", "compiler_fence"],
+];
+pub(crate) const PAE_HELPER_ALLOWED_PATHS: &[&[&str]] = &[
+    &["crate", "pae_encoded_len"],
+    &["crate", "tokens", "pae_encoded_len"],
+];
+pub(crate) const GATEWAY_CT_ALLOWED_PATHS: &[&[&str]] = &[
+    &["crate", "ct_eq"],
+    &["crate", "tokens", "ct_verify_pkce_s256_digest"],
+    &["crate", "ct_verify_pkce_s256_digest"],
+];
+pub(crate) const POSITIONAL_CT_ALLOWED_PATHS: &[&[&str]] = &[&["crate", "ct_eq"]];
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UseImportPolicy<'a> {
+    pub(crate) allowed_paths: &'a [&'a [&'a str]],
+    pub(crate) glob_policy: GlobAllowPolicy<'a>,
+}
+
+impl<'a> UseImportPolicy<'a> {
+    pub(crate) const fn std_globs_and_paths(allowed_paths: &'a [&'a [&'a str]]) -> Self {
+        Self {
+            allowed_paths,
+            glob_policy: GlobAllowPolicy::StartsWith(STD_GLOB_ROOTS),
+        }
+    }
+}
+
+pub(crate) fn check_crate_helper_shadowing(
     parsed: &ParsedSource,
     file_label: &str,
-    target_ident: &str,
-    allowed_std_paths: &[&[&str]],
+    symbols: &[&str],
+    policy: FnDefPolicy,
     guidance: &str,
 ) -> Result<(), String> {
-    let mut shadowed = false;
-    visit_prod_items(&parsed.file().items, &mut |item| {
-        if shadowed {
-            return;
-        }
-        if let Item::Use(u) = item
-            && use_tree_shadows_ident(
-                &u.tree,
-                target_ident,
-                allowed_std_paths,
-                GlobAllowPolicy::StartsWith(STD_GLOB_ROOTS),
-            )
-        {
-            shadowed = true;
-        }
-    });
-    if shadowed {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع استيراد `{target_ident}` من مسار غير قياسي في `{file_label}`؛ {guidance}"
-        ));
-    }
-    Ok(())
+    let allowed_paths: Vec<[&str; 2]> = symbols.iter().map(|&sym| ["crate", sym]).collect();
+    let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
+    check_symbol_shadowing(
+        parsed,
+        file_label,
+        symbols,
+        policy,
+        UseImportPolicy::std_globs_and_paths(&allowed_slices),
+        guidance,
+    )
 }
 
 pub(crate) fn check_symbol_shadowing(
@@ -149,6 +180,7 @@ pub(crate) fn check_symbol_shadowing(
     file_label: &str,
     symbols: &[&str],
     policy: FnDefPolicy,
+    import_policy: UseImportPolicy<'_>,
     guidance: &str,
 ) -> Result<(), String> {
     match policy {
@@ -186,6 +218,30 @@ pub(crate) fn check_symbol_shadowing(
         return Err(format!(
             "انتهاك التظليل: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `{}` في `{file_label}`؛ {guidance}",
             symbols.join("` أو `")
+        ));
+    }
+    let mut shadowed_use: Option<&str> = None;
+    visit_prod_items(&parsed.file().items, &mut |item| {
+        if shadowed_use.is_some() {
+            return;
+        }
+        if let Item::Use(u) = item {
+            for &sym in symbols {
+                if use_tree_shadows_ident(
+                    &u.tree,
+                    sym,
+                    import_policy.allowed_paths,
+                    import_policy.glob_policy,
+                ) {
+                    shadowed_use = Some(sym);
+                    return;
+                }
+            }
+        }
+    });
+    if let Some(sym) = shadowed_use {
+        return Err(format!(
+            "انتهاك التظليل: يُمنع استيراد `{sym}` من مسار غير مسموح به أو عبر استيراد شمولي غير قياسي في `{file_label}`؛ {guidance}"
         ));
     }
     if symbols
