@@ -298,7 +298,7 @@ def _build_full_ci_steps(python_exe: str) -> list[GateStep]:
         ),
         *(
             step
-            for pkg in ("ex-ast-core", "ex-guard-kit", "ex-01-ownership", "ex-03-errors-and-macros")
+            for pkg in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit", "ex-01-ownership", "ex-03-errors-and-macros")
             for step in (
                 GateStep(
                     name=f"cargo-exercises-{pkg}-no-default-compile",
