@@ -18,12 +18,14 @@ use syn::{
 
 mod crate_context;
 mod paired_and_markers;
+mod transport;
 
 pub use crate_context::CrateTypestateContext;
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use paired_and_markers::{
     check_paired_transitions, check_sealed_markers, collect_phantom_data_inners,
 };
+pub use transport::{audit_transport_typestate, audit_transport_typestate_with_cfg};
 
 /// نوع مخالفة تدقيق حالات الأنواع.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

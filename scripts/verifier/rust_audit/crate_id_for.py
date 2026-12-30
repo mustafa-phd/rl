@@ -133,6 +133,7 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
     "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy", "safe_raw_ptr_write",
     "discarded_audit_log", "anti_golfing", "ebpf_unchecked_data_add", "extern_c_catch_unwind",
+    "transport_typestate",
 )
 
 

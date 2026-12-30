@@ -41,6 +41,7 @@ _TEST_FILE_SECURITY_CHECKS: Tuple[str, ...] = (
     "discarded_audit_log",
     "api_guard_calls",
     "safe_unsafe_fn_trampoline",
+    "transport_typestate",
 )
 
 

@@ -21,8 +21,9 @@ use ex_guard_audit::{
     audit_prod_panics_with_cfg, audit_provenance_structs_with_cfg, audit_safe_raw_ptr_write,
     audit_safe_unsafe_fn_trampoline_with_cfg, audit_safety_comments_for_parsed,
     audit_session_auth_drift_with_cfg, audit_stack_buf_zeroize_with_cfg,
-    audit_token_issuer_secret_with_context_and_cfg, audit_ttl_store_hygiene_with_cfg,
-    audit_typestate_builder_option_with_cfg, audit_typestate_with_context_and_cfg,
+    audit_token_issuer_secret_with_context_and_cfg, audit_transport_typestate_with_cfg,
+    audit_ttl_store_hygiene_with_cfg, audit_typestate_builder_option_with_cfg,
+    audit_typestate_with_context_and_cfg,
 };
 
 use super::{CrateAuditContexts, JsonFinding, PreparedRequest, push_security_findings};
@@ -325,6 +326,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         false,
         run_token_issuer_secret,
     ),
+    security_audit("transport_typestate", audit_transport_typestate_with_cfg),
     security_audit_prod_default("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
     custom_audit(
         "typestate",

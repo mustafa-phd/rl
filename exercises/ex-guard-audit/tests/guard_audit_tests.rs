@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 use ex_ast_core::ParsedSource;
-use ex_guard_audit::{audit_app_state_and_order_by, audit_mac_verifier_ct};
+use ex_guard_audit::{
+    audit_app_state_and_order_by, audit_mac_verifier_ct, audit_transport_typestate,
+};
 
 mod guard_audit;
 
@@ -182,9 +184,76 @@ fn test_wave38a_mac_verifier_bool_then() {
     );
 }
 
+fn test_transport_typestate_ast_guards() {
+    let readonly_src = r#"
+        pub struct QuicConnection { peer_addr: u32 }
+        impl QuicConnection {
+            pub fn matches_peer(&self, expected: u32) -> bool {
+                self.peer_addr == expected && self.peer_addr != 0
+            }
+            #[cfg(test)]
+            pub fn test_override_peer(&mut self, addr: u32) {
+                self.peer_addr = addr;
+            }
+        }
+    "#;
+    let parsed_ok = ParsedSource::parse(readonly_src).expect("parse readonly quic");
+    assert!(
+        audit_transport_typestate(&parsed_ok).is_empty(),
+        "read-only peer_addr == and #[cfg(test)] must pass"
+    );
+
+    for (label, src) in [
+        (
+            "complete_path_migration missing param",
+            "impl QuicConnection { pub fn complete_path_migration(&mut self, a: u32) {} }",
+        ),
+        (
+            "borrowed &QuicPathMigration<PathChallenged>",
+            "impl QuicConnection { pub fn complete_path_migration(&mut self, m: &QuicPathMigration<PathChallenged>) {} }",
+        ),
+        (
+            "mut borrowed &mut QuicPathMigration<PathChallenged>",
+            "impl QuicConnection { pub fn complete_path_migration(&mut self, m: &mut QuicPathMigration<PathChallenged>) {} }",
+        ),
+        (
+            "wrapped Option<QuicPathMigration<PathChallenged>>",
+            "impl QuicConnection { pub fn complete_path_migration(&mut self, m: Option<QuicPathMigration<PathChallenged>>) {} }",
+        ),
+        (
+            "wrong state QuicPathMigration<PathValidated>",
+            "impl QuicConnection { pub fn complete_path_migration(&mut self, m: QuicPathMigration<PathValidated>) {} }",
+        ),
+        (
+            "std::mem::replace bypass",
+            "impl QuicConnection { pub fn swap_peer(&mut self, a: u32) { let _ = std::mem::replace(&mut self.peer_addr, a); } }",
+        ),
+        (
+            "std::mem::swap bypass",
+            "impl QuicConnection { pub fn swap_peer(&mut self, mut a: u32) { std::mem::swap(&mut self.peer_addr, &mut a); } }",
+        ),
+        (
+            "&mut self.peer_addr alias bypass",
+            "impl QuicConnection { pub fn alias_peer(&mut self, a: u32) { let p = &mut self.peer_addr; *p = a; } }",
+        ),
+        (
+            "transitive private helper bypass",
+            "impl QuicConnection { pub fn sneaky(&mut self, a: u32) { self.h1(a); } fn h1(&mut self, a: u32) { Self::h2(self, a); } fn h2(&mut self, a: u32) { self.peer_addr = a; } }",
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse adversarial quic case");
+        let findings = audit_transport_typestate(&parsed);
+        assert!(
+            !findings.is_empty(),
+            "{label}: expected transport_typestate finding, got none"
+        );
+    }
+}
+
 fn main() {
     guard_audit::run_all();
     test_wave38a_order_by_lexical_bindings();
     test_wave38a_mac_verifier_bool_then();
+    test_transport_typestate_ast_guards();
     println!("ex-guard-audit self-tests: all groups passed.");
 }
