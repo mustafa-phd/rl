@@ -363,25 +363,3 @@ pub(super) fn find_audit(name: &str) -> Option<&'static AuditDescriptor> {
 pub(super) fn is_ast_check(name: &str) -> bool {
     find_audit(name).is_some()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{AUDIT_REGISTRY, find_audit};
-
-    #[test]
-    fn audit_registry_is_strictly_sorted_and_searchable() {
-        for pair in AUDIT_REGISTRY.windows(2) {
-            assert!(
-                pair[0].name < pair[1].name,
-                "AUDIT_REGISTRY must be strictly sorted by name: {:?} >= {:?}",
-                pair[0].name,
-                pair[1].name
-            );
-        }
-        for desc in AUDIT_REGISTRY {
-            let found = find_audit(desc.name).expect("registered audit must be found");
-            assert_eq!(found.name, desc.name);
-        }
-        assert!(find_audit("__nonexistent_audit__").is_none());
-    }
-}

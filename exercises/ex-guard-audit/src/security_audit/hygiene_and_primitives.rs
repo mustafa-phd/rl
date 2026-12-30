@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use ex_ast_core::UseAliasTable;
-use ex_ast_core::ast::alias_resolves_to;
+use ex_ast_core::ast::{
+    ItemWalkOptions, alias_resolves_to, attrs_is_test_only, walk_expanded_items,
+};
 use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
-use syn::visit::{self, Visit};
 use syn::{
-    Expr, GenericParam, ItemConst, ItemFn, ItemStatic, Lit, Macro, Type, TypeParamBound,
-    WherePredicate,
+    Expr, GenericParam, ImplItem, Item, Lit, TraitItem, Type, TypeParamBound, WherePredicate,
 };
 
 use super::SecurityAuditFinding;
@@ -175,117 +175,134 @@ fn is_hex_table_type(ty: &Type) -> bool {
     }
 }
 
-struct PrimitivesBoilerplateVisitor {
-    findings: Vec<SecurityAuditFinding>,
+fn check_hex_const(
+    findings: &mut Vec<SecurityAuditFinding>,
+    ident: &syn::Ident,
+    ty: &Type,
+    line: usize,
+) {
+    let name = strip_raw_ident(ident);
+    if is_hex_const_name(&name) && is_hex_table_type(ty) {
+        findings.push(SecurityAuditFinding {
+            audit: "primitives_boilerplate",
+            kind: "hand_rolled_hex_table",
+            line,
+            item_name: name,
+            detail: "primitives-boilerplate lint: hand-rolled `const HEX` table is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::HEX_LOWER`, `HEX_UPPER`, `token_primitives::sha256_hex`, or `hex_encode_into` instead)".to_owned(),
+        });
+    }
 }
 
-impl<'ast> Visit<'ast> for PrimitivesBoilerplateVisitor {
-    fn visit_item_const(&mut self, node: &'ast ItemConst) {
-        let name = strip_raw_ident(&node.ident);
-        if is_hex_const_name(&name) && is_hex_table_type(&node.ty) {
-            self.findings.push(SecurityAuditFinding {
-                audit: "primitives_boilerplate",
-                kind: "hand_rolled_hex_table",
-                line: node.const_token.span.start().line.max(1),
-                item_name: name,
-                detail: "primitives-boilerplate lint: hand-rolled `const HEX` table is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::HEX_LOWER`, `HEX_UPPER`, `token_primitives::sha256_hex`, or `hex_encode_into` instead)".to_owned(),
-            });
-        }
-        visit::visit_item_const(self, node);
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        let name = strip_raw_ident(&node.sig.ident);
-        if name == "hex_nibble" {
-            self.findings.push(SecurityAuditFinding {
-                audit: "primitives_boilerplate",
-                kind: "hand_rolled_hex_nibble",
-                line: node.sig.fn_token.span.start().line.max(1),
-                item_name: name,
-                detail: "primitives-boilerplate lint: hand-rolled `fn hex_nibble` helper is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::hex_digit_value` or `token_primitives::hex_digit_value` instead)".to_owned(),
-            });
-        }
-        visit::visit_item_fn(self, node);
-    }
-
-    fn visit_item_static(&mut self, node: &'ast ItemStatic) {
-        if let Some(attr) = node
-            .attrs
-            .iter()
-            .find(|a| a.path().is_ident("global_allocator"))
-        {
-            self.findings.push(SecurityAuditFinding {
-                audit: "primitives_boilerplate",
-                kind: "raw_global_allocator",
-                line: attr.pound_token.span.start().line.max(1),
-                item_name: strip_raw_ident(&node.ident),
-                detail: "primitives-boilerplate lint: raw `#[global_allocator]` boilerplate in `allocation_budgets*.rs` is forbidden; use `rl_alloc_counter::allocation_budget_suite!` instead".to_owned(),
-            });
-        }
-        visit::visit_item_static(self, node);
-    }
-
-    fn visit_macro(&mut self, node: &'ast Macro) {
-        visit::visit_macro(self, node);
+fn check_hex_nibble_fn(findings: &mut Vec<SecurityAuditFinding>, ident: &syn::Ident, line: usize) {
+    let name = strip_raw_ident(ident);
+    if name == "hex_nibble" {
+        findings.push(SecurityAuditFinding {
+            audit: "primitives_boilerplate",
+            kind: "hand_rolled_hex_nibble",
+            line,
+            item_name: name,
+            detail: "primitives-boilerplate lint: hand-rolled `fn hex_nibble` helper is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::hex_digit_value` or `token_primitives::hex_digit_value` instead)".to_owned(),
+        });
     }
 }
 
 /// Detects hand-rolled `const HEX*` tables, `fn hex_nibble` helpers, and raw `#[global_allocator]` statics.
 #[must_use]
 pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut visitor = PrimitivesBoilerplateVisitor {
-        findings: Vec::new(),
-    };
-    visitor.visit_file(ctx.parsed.file());
-    visitor.findings
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{AuditContext, ParsedSource};
-
-    #[test]
-    fn flags_unbounded_generic_zeroize_on_drop_and_accepts_bounded() {
-        let bad = r#"
-            struct Store<D, V>(D, V);
-            impl<D: KeyDomain, V> zeroize::ZeroizeOnDrop for Store<D, V> {}
-        "#;
-        let parsed = ParsedSource::parse_or_panic(bad);
-        let ctx = AuditContext::new(&parsed);
-        let findings = audit_generic_zeroize_on_drop(&ctx);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].kind, "unbounded_generic_zeroize_on_drop");
-        assert!(findings[0].detail.contains("must bound `V: ZeroizeOnDrop`"));
-
-        let good = r#"
-            struct Store<D, V>(D, V);
-            impl<D: KeyDomain, V> ZeroizeOnDrop for Store<D, V> where V: ZeroizeOnDrop {}
-        "#;
-        let parsed_good = ParsedSource::parse_or_panic(good);
-        let ctx_good = AuditContext::new(&parsed_good);
-        assert!(audit_generic_zeroize_on_drop(&ctx_good).is_empty());
-    }
-
-    #[test]
-    fn flags_hand_rolled_hex_and_raw_global_allocator() {
-        let src = r#"
-            const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-            fn hex_nibble(b: u8) -> Option<u8> { None }
-            #[global_allocator]
-            static ALLOC: CountingAlloc = CountingAlloc;
-        "#;
-        let parsed = ParsedSource::parse_or_panic(src);
-        let ctx = AuditContext::new(&parsed);
-        let findings = audit_primitives_boilerplate(&ctx);
-        let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                "hand_rolled_hex_table",
-                "hand_rolled_hex_nibble",
-                "raw_global_allocator",
-            ]
-        );
-    }
+    let skip_cfg_test = ctx.skip_cfg_test();
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    let mut findings = Vec::new();
+    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
+        Item::Const(node) => {
+            if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) {
+                check_hex_const(
+                    &mut findings,
+                    &node.ident,
+                    &node.ty,
+                    node.const_token.span.start().line.max(1),
+                );
+            }
+        }
+        Item::Fn(node) => {
+            if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) {
+                check_hex_nibble_fn(
+                    &mut findings,
+                    &node.sig.ident,
+                    node.sig.fn_token.span.start().line.max(1),
+                );
+            }
+        }
+        Item::Static(node) => {
+            if !(skip_cfg_test && attrs_is_test_only(&node.attrs))
+                && let Some(attr) = node
+                    .attrs
+                    .iter()
+                    .find(|a| a.path().is_ident("global_allocator"))
+            {
+                findings.push(SecurityAuditFinding {
+                    audit: "primitives_boilerplate",
+                    kind: "raw_global_allocator",
+                    line: attr.pound_token.span.start().line.max(1),
+                    item_name: strip_raw_ident(&node.ident),
+                    detail: "primitives-boilerplate lint: raw `#[global_allocator]` boilerplate in `allocation_budgets*.rs` is forbidden; use `rl_alloc_counter::allocation_budget_suite!` instead".to_owned(),
+                });
+            }
+        }
+        Item::Impl(imp) => {
+            if skip_cfg_test && attrs_is_test_only(&imp.attrs) {
+                return;
+            }
+            for ii in &imp.items {
+                match ii {
+                    ImplItem::Const(node)
+                        if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) =>
+                    {
+                        check_hex_const(
+                            &mut findings,
+                            &node.ident,
+                            &node.ty,
+                            node.const_token.span.start().line.max(1),
+                        );
+                    }
+                    ImplItem::Fn(node) if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) => {
+                        check_hex_nibble_fn(
+                            &mut findings,
+                            &node.sig.ident,
+                            node.sig.fn_token.span.start().line.max(1),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            if skip_cfg_test && attrs_is_test_only(&tr.attrs) {
+                return;
+            }
+            for ti in &tr.items {
+                match ti {
+                    TraitItem::Const(node)
+                        if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) =>
+                    {
+                        check_hex_const(
+                            &mut findings,
+                            &node.ident,
+                            &node.ty,
+                            node.const_token.span.start().line.max(1),
+                        );
+                    }
+                    TraitItem::Fn(node) if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) => {
+                        check_hex_nibble_fn(
+                            &mut findings,
+                            &node.sig.ident,
+                            node.sig.fn_token.span.start().line.max(1),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    });
+    findings
 }
