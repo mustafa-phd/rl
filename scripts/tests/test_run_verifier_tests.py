@@ -338,6 +338,12 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
         self.assertIn("--check-exercises-clippy-matrix", wf_text)
         self.assertRegex(wf_text, r"(?m)^on:\s*\n\s+workflow_dispatch:\s*$")
         self.assertIsNone(re.search(r"(?m)^\s+(?:pull_request|push):", wf_text))
+        for required_cmd in (
+            "cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --no-run",
+            "cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --doc",
+            "cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit --no-default-features --all-targets -- -D warnings",
+        ):
+            self.assertIn(required_cmd, wf_text)
 
         for flag_kwargs in ({"include_cargo": True}, {"full_ci": True}):
             steps = verify_local_gate.build_gate_steps(
@@ -358,6 +364,9 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
                     "cargo-exercises-ex-guard-audit-no-default-clippy",
                 ):
                     self.assertIn(step_name, by_name)
+                    self.assertIn("-p", by_name[step_name])
+                    self.assertIn("ex-guard-audit", by_name[step_name])
+                    self.assertIn("--no-default-features", by_name[step_name])
 
         for flag_kwargs in (
             {"include_cargo": True, "fast_only": True},
