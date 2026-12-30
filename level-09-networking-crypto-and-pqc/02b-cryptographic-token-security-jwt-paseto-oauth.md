@@ -367,13 +367,11 @@ println!("frame_aad_envelope len={}", m1.len());
 
 ## ملحق التحصين الإنتاجي: `jsonwebtoken`، `serde_json`، وبوابات الزمن الخمس (اختياري ويمكن تخطيه في القراءة الأولى)
 
-> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع مثال التحقق الصارم لـ `JWT`، وداخليات `serde_json`، وفشل `crit` المغلق، وبوابات العقود الزمنية الخمس، وسقوف `PASETO` المطبَّقة في الحزمة المرافقة.
-
 ### 1. التحقق الصارم بـ `jsonwebtoken` (`v10+`) مع `Audience` وفحوصات الزمن
 
-نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` لرفض `jku`/`jwk`/`x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وتطبيع `typ` إلى `at+jwt` (`RFC 9068`)، وفحص أمان `kid` والزمن المشبّع.
+نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` لرفض `jku`/`jwk`/`x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وتطبيع `typ` إلى `at+jwt` (`RFC 9068`)، وفحص أمان `kid` وبوابات الزمن الحتمية مقابل الساعة المحقونة `now_unix`.
 
-ولأن بنية الترويسة في المكتبة لا تعرض `crit`، تفكّ [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً عبر `ValidatedJwtHeader::validate_eddsa` ثم تتحقّق `verify_eddsa_signature_and_claims` دون إعادة تحليل:
+أما ترويسة `crit` فلا تعرضها بنية الترويسة في المكتبة أصلًا؛ لذا تفكّ [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً عبر `ValidatedJwtHeader::validate_eddsa` لرفض `crit` بفشل مغلق قبل `verify_eddsa_signature_and_claims`:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+) و serde (derive)]
@@ -397,14 +395,11 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
             .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("application"))
             .map_or(typ, |(_, subtype)| subtype)
     }).is_some_and(|typ| typ.eq_ignore_ascii_case("at+jwt"));
-    if !typ_ok {
-        return Err(Error::from(ErrorKind::InvalidToken));
-    }
     let kid_ok = header.kid.as_deref().is_none_or(|kid| {
         (1..=128).contains(&kid.len()) && kid != "." && !kid.contains("..")
             && kid.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
     });
-    if !kid_ok {
+    if !typ_ok || !kid_ok {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(())
@@ -412,29 +407,35 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
 pub fn verify_eddsa_jwt(token: &str, ed_der_key: &[u8], now_unix: u64) -> Result<Claims, Error> {
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.leeway = 15;
-    validation.validate_nbf = true;
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
     validation.set_issuer(&["https://auth.example.internal"]);
     validation.set_audience(&["payments-api"]);
     validation.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
-    let decoding_key = DecodingKey::from_ed_der(ed_der_key);
-    let token_data = jsonwebtoken::decode::<Claims>(token, &decoding_key, &validation)?;
-    // ملاحظة: Header في jsonwebtoken لا يعرض `crit`؛ الإنتاج يستخدم `token-primitives` لرفضه.
+    let token_data =
+        jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_ed_der(ed_der_key), &validation)?;
     validate_eddsa_header(&token_data.header)?;
     let claims = token_data.claims;
+    if now_unix >= claims.exp.saturating_add(15) {
+        return Err(Error::from(ErrorKind::ExpiredSignature));
+    }
+    if claims.nbf > now_unix.saturating_add(15) {
+        return Err(Error::from(ErrorKind::ImmatureSignature));
+    }
     if claims.sub.trim().is_empty() || claims.iat > now_unix.saturating_add(15) {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
-    if claims.iat >= claims.exp || claims.nbf >= claims.exp {
-        return Err(Error::from(ErrorKind::InvalidToken));
-    }
-    if claims.exp.saturating_sub(claims.iat) > 900 {
+    if claims.iat >= claims.exp
+        || claims.nbf >= claims.exp || claims.exp.saturating_sub(claims.iat) > 900 {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(claims)
 }
 ```
 
-**لماذا نجمع فحص الترويسة ورفض `crit` وبوابات الزمن مع `sub`؟** تتحقّق `verify_eddsa_jwt` من التوقيع أولًا ثم ترفض أي ترويسة `crit` غير مدعومة، وتفرض `validate_eddsa_header` تطبيع `RFC 9068 §2.1` ورفض `jku`/`jwk`/`x5u`/`x5c` وقائمة `kid` الآمنة، ثم ترفض `sub` الفارغة و`iat` المستقبلية والنوافذ المقلوبة وتقيّد العمر الأقصى بـ `900` ثانية.
+**لماذا نُعطّل فحص ساعة النظام داخل `Validation` ونوحّد بوابات الزمن حول `now_unix`؟** لأن `jsonwebtoken::decode` يفحص `exp` و`nbf` بساعة النظام الحية إن بقيا مفعَّلين، فنعطّل `validate_exp` و`validate_nbf` مع إبقائهما في `required_spec_claims` لتقيّم `verify_eddsa_jwt` جميع حدود `exp` و`nbf` و`iat` وهامش `15` ثانية وسقف `900` ثانية مقابل `now_unix`.
+
+أما رفض ترويسات `crit` غير المدعومة فيُفرض بفشل مغلق داخل `token-primitives` عبر `ValidatedJwtHeader::validate_eddsa`.
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
 

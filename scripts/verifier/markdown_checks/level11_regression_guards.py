@@ -222,6 +222,15 @@ _L20_REQUIRED_CROSS_LINKS = (
 _L20_SNIPPET_TEST_PREFIXES = tuple(f"l20{i}_" for i in range(1, 9))
 
 
+_DSSE_ENCODER_DEF_RE = re.compile(
+    r"\bfn\s+(?:encode_canonical_fields|encode_policy_pae|encode_dsse_pae)\s*\("
+)
+_VERIFY_EDDSA_JWT_CRIT_PROSE_RE = re.compile(
+    r"verify_eddsa_jwt[^\n]{0,120}(?:ترفض|يرفض|rejects?)[^\n]{0,40}`?crit`?",
+    re.IGNORECASE,
+)
+
+
 def verify_level11_05_slsa_ed25519_dsse_pae_guard(
     file_path: pathlib.Path,
     text: str,
@@ -230,16 +239,47 @@ def verify_level11_05_slsa_ed25519_dsse_pae_guard(
     *,
     rel_posix: Optional[str] = None,
 ) -> None:
-    """Verify Lesson 11.5 retains real `ed25519_dalek` verification over `DSSEv1 ` PAE framing."""
+    """Enforce per-block big-endian DSSE PAE framing and JWT `crit` prose accuracy across all
+    levels, plus Lesson 11.5 Ed25519 + `DSSEv1 ` retention."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    if rel != _L11_05_REL:
-        return
-    rust_bodies = [
-        b.body
-        for b in get_parsed_markdown_doc(file_path, text).code_blocks
+    doc = get_parsed_markdown_doc(file_path, text)
+    non_vuln_rust = [
+        b
+        for b in doc.code_blocks
         if is_rust_fence_info(b.info) and not is_vulnerable_demo_block(b)
     ]
-    joined = "\n".join(rust_bodies)
+
+    # Per-block check across all 12 levels: every DSSE/canonical-fields encoder block must use
+    # big-endian lengths (`to_be_bytes`) and `"DSSEv1 "` framing, never `to_le_bytes()`.
+    for block in non_vuln_rust:
+        if not _DSSE_ENCODER_DEF_RE.search(block.body):
+            continue
+        loc = f"{rel}:{block.line_no}"
+        if ".to_le_bytes()" in block.body:
+            errors.append(
+                f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block uses "
+                "`to_le_bytes()`; use big-endian `u64::to_be_bytes()` inside `\"DSSEv1 \"` framing"
+            )
+        if 'b"DSSEv1 ' not in block.body and '"DSSEv1 ' not in block.body:
+            errors.append(
+                f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block omits "
+                '`"DSSEv1 "` PAE framing'
+            )
+
+    # Prose accuracy check across all 12 levels: never claim `verify_eddsa_jwt` (which uses
+    # `jsonwebtoken::Header`) rejects `crit` headers directly.
+    if "verify_eddsa_jwt" in text and "crit" in text:
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            if _VERIFY_EDDSA_JWT_CRIT_PROSE_RE.search(line):
+                errors.append(
+                    f"{rel}:{line_no}: jwt-crit-prose lint: prose inaccurately claims "
+                    "`verify_eddsa_jwt` rejects `crit` headers; `jsonwebtoken::Header` does not "
+                    "expose `crit` and fail-closed `crit` rejection is enforced by `token-primitives`"
+                )
+
+    if rel != _L11_05_REL:
+        return
+    joined = "\n".join(b.body for b in non_vuln_rust)
     if "ed25519_dalek" not in joined or "verify_strict" not in joined:
         errors.append(
             f"{rel}:1: level11-slsa-dsse lint: Lesson 11.5 must retain cryptographic "

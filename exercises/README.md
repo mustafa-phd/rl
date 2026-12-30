@@ -23,7 +23,7 @@
 - **ميزانية التخصيص (L7–L20):** `ex-07-unsafe-ffi/tests/allocation_budgets.rs`، `ex-08-perf-swar/tests/allocation_budgets.rs`، `ex-09-constant-time/tests/allocation_budgets.rs`، `ex-10-nostd-mmio/tests/allocation_budgets.rs`، `ex-11-hardening/tests/allocation_budgets.rs`، `ex-12-invariants/tests/allocation_budgets.rs`، `ex-20-network-edge/tests/allocation_budgets.rs`.
 - **أدوات الحراسة (`ex-ast-core`):** `ex-ast-core/tests/allocation_budgets.rs`، `ex-ast-core/tests/ast_core_tests.rs`، `ex-ast-core/tests/hardening_regressions.rs`.
 - **`ex-guard-audit` (الاختبارات الأساسية):** `ex-guard-audit/tests/allocation_budgets.rs`، `ex-guard-audit/tests/ffi_audit_soundness.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/hardening_audits.rs`، `ex-guard-audit/tests/hardening_cli_and_golf.rs`، `ex-guard-audit/tests/index_parity.rs`.
-- **`ex-guard-audit` (الانحدار والحراسة):** `ex-guard-audit/tests/moved_core_audits.rs`، `ex-guard-audit/tests/security_bypasses.rs`، `ex-guard-audit/tests/soundness_regressions.rs`.
+- **`ex-guard-audit` (الانحدار والحراسة):** `ex-guard-audit/tests/moved_core_audits.rs`، `ex-guard-audit/tests/security_bypasses.rs`، `ex-guard-audit/tests/slsa_gate_wave48.rs`، `ex-guard-audit/tests/soundness_regressions.rs`.
 - **أدوات الحراسة (`ex-guard-kit`):** `ex-guard-kit/tests/allocation_budgets.rs`، `ex-guard-kit/tests/guard_kit_tests.rs`، `ex-guard-kit/tests/hardening_glob_shadow.rs`، `ex-guard-kit/tests/level10_cfg_alias_hardening.rs`، `ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، `ex-guard-kit/tests/mmio_dedup.rs`.
 
 ## أوامر التشغيل السريع

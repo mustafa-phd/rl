@@ -544,29 +544,70 @@ fn enforces_signing_rate_limit() {
   3. **فصل النطاق (`Domain Separation`):** مفتاح خاص لتوقيع TLS يختلف عن مفتاح توقيع الشهادات أو التحديثات.
   4. **سجلات تدقيق مقاومة للتلاعب (`Audit Logging`):** تسجيل كل توقيع مع الطابع الزمني وهوية الطالب خارج الجهاز.
 
-### 4. تكامل `SigningKey` الكامل لربط `Pkcs11Key` بخادم `rustls`
+### 4. تكامل `SigningKey` العام لربط أي مقبض `HSM` بخادم `rustls`
 
-لتسليم مقبض التوقيع `Pkcs11Key` (الذي طبّقنا له `Signer` و`Clone` في القسم 3 أعلاه) إلى إعدادات خادم `rustls`، نطبّق سمة `SigningKey` عبر غلاف `HsmSigningKey<S>` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
+لتسليم مقبض التوقيع `Pkcs11Key` (أو أي موقّع `HSM` يطبّق `Signer + Clone + 'static`) إلى إعدادات خادم `rustls` دون تضارب بين خوارزمية الموقّع وما يُعلَن للخادم، نشتق `SignatureAlgorithm` من `signer.scheme()` ونتحقّق من دعمها عند الإنشاء داخل `HsmSigningKey::try_new`:
 
 ```rust
 // [خارجي: يتطلب حزمة rustls مع Pkcs11Key المعرَّف أعلاه]
-use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
+use rustls::{
+    SignatureAlgorithm, SignatureScheme,
+    sign::{Signer, SigningKey},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HsmKeyError {
+    UnsupportedScheme(SignatureScheme),
+}
+
+fn algorithm_for_scheme(scheme: SignatureScheme) -> Option<SignatureAlgorithm> {
+    match scheme {
+        SignatureScheme::ED25519 => Some(SignatureAlgorithm::ED25519),
+        SignatureScheme::ED448 => Some(SignatureAlgorithm::ED448),
+        SignatureScheme::ECDSA_NISTP256_SHA256
+        | SignatureScheme::ECDSA_NISTP384_SHA384
+        | SignatureScheme::ECDSA_NISTP521_SHA512 => Some(SignatureAlgorithm::ECDSA),
+        SignatureScheme::RSA_PSS_SHA256
+        | SignatureScheme::RSA_PSS_SHA384
+        | SignatureScheme::RSA_PSS_SHA512
+        | SignatureScheme::RSA_PKCS1_SHA256
+        | SignatureScheme::RSA_PKCS1_SHA384
+        | SignatureScheme::RSA_PKCS1_SHA512 => Some(SignatureAlgorithm::RSA),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
-struct HsmSigningKey<S>(S);
+struct HsmSigningKey<S> {
+    signer: S,
+    algorithm: SignatureAlgorithm,
+}
+
+impl<S: Signer> HsmSigningKey<S> {
+    fn try_new(signer: S) -> Result<Self, HsmKeyError> {
+        let scheme = signer.scheme();
+        let algorithm =
+            algorithm_for_scheme(scheme).ok_or(HsmKeyError::UnsupportedScheme(scheme))?;
+        Ok(Self { signer, algorithm })
+    }
+}
+
 impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S> {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered.contains(&self.0.scheme())
-            .then(|| Box::new(self.0.clone()) as Box<dyn Signer>)
+        offered
+            .contains(&self.signer.scheme())
+            .then(|| Box::new(self.signer.clone()) as Box<dyn Signer>)
     }
+
     fn algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::ED25519
+        self.algorithm
     }
 }
 ```
 
-**كيف توقّع `SigningKey` لـ `rustls` دون استنساخ المفتاح الخاص؟** تفحص `choose_scheme` تطابق خوارزمية الموقّع مع `offered` وتنشئ `Box<dyn Signer>` يستنسخ المقبض المشترك (`Arc<Mutex<Session>>` و`ObjectHandle`) فقط، بينما تعلن `algorithm()` عن `ED25519` أثناء تهيئة الشهادة.
+**كيف يمنع `HsmSigningKey<S>` تضارب الخوارزمية دون استنساخ المفتاح الخاص؟** يتحقّق الباني `try_new` مرةً واحدةً من مطابقة `signer.scheme()` إلى `SignatureAlgorithm` الموافق، سواء `Ed25519` أو توقيع المنحنى الإهليلجي (`ECDSA`) أو `RSA`، ويرفض أي مخطط غير مدعوم بفشل مغلق، فتُعيد `algorithm()` دائمًا الخوارزمية المطابقة للموقّع بينما تستنسخ `choose_scheme` المقبض المشترك فقط.
 
-راجع التطبيق القابل للتشغيل لمصافحة `TLS 1.3` كاملة عبر `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
+وللاطّلاع على التطبيق الملموس المخصّص لخوارزمية Ed25519 وحدها في مصافحة `TLS 1.3` كاملة، راجع `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
 
 ---
 

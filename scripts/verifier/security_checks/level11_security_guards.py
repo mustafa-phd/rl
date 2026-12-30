@@ -14,6 +14,9 @@ Thin Python wrappers delegating to `syn` 2 AST passes in `ex-guard-audit`
      using a caller-supplied boolean signature/verification bypass parameter (`sig_ok: bool`,
      `signature_ok: bool`, `sig_valid: bool`, `mac_ok: bool`, `attest_ok: bool`, `dsse_ok: bool`,
      etc.) or plain `==`/`!=` string comparison without invoking a cryptographic verifier.
+   - Rejects unlinked `(payload, pae)` verifiers, little-endian or unframed DSSE/canonical-field
+     encoders, generic `SigningKey` wrappers hardcoding `SignatureAlgorithm::*`, and split
+     `now_unix` + wall-clock `jsonwebtoken::decode` checks across all 12 levels.
 """
 
 from __future__ import annotations

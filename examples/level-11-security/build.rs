@@ -230,7 +230,7 @@ fn expanded_security_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l115_encode_dsse_pae",
             "05-supply-chain-sbom-slsa-and-observability.md",
-            &["fn encode_dsse_pae(payload_type: &str"],
+            &["fn encode_dsse_pae(payload_type: &str", "fn main()"],
         )
         .with_replacements(&[
             ("fn encode_dsse_pae(", "pub(crate) fn encode_dsse_pae("),
@@ -260,5 +260,59 @@ fn expanded_security_specs() -> Vec<SnippetSpec<'static>> {
             ("fn encrypt(", "pub(crate) fn encrypt("),
         ])
         .with_module_and_run_from("let mut pinned ="),
+        SnippetSpec::new(
+            "l113_ext_hsm_signing_key",
+            "03-secure-transport-and-hardware-keys.md",
+            &[
+                "struct HsmSigningKey<S>",
+                "impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S>",
+            ],
+        )
+        .with_replacements(&[
+            ("enum HsmKeyError {", "pub(crate) enum HsmKeyError {"),
+            (
+                "struct HsmSigningKey<S> {",
+                "pub(crate) struct HsmSigningKey<S> {",
+            ),
+            ("fn try_new(", "pub(crate) fn try_new("),
+        ]),
+        SnippetSpec::new(
+            "l115_ext_verify_and_decode",
+            "05-supply-chain-sbom-slsa-and-observability.md",
+            &["fn verify_and_decode<'a>(", "fn demo_verify_before_parse()"],
+        )
+        .with_replacements(&[
+            (
+                "const DSSE_PAYLOAD_TYPE: &str =",
+                "pub(crate) const DSSE_PAYLOAD_TYPE: &str =",
+            ),
+            (
+                "enum ProvenanceError {",
+                "pub(crate) enum ProvenanceError {",
+            ),
+            ("fn encode_dsse_pae(", "pub(crate) fn encode_dsse_pae("),
+            (
+                "fn verify_and_decode<'a>(",
+                "pub(crate) fn verify_and_decode<'a>(",
+            ),
+        ]),
+        SnippetSpec::new(
+            "l115_ext_slsa_verifier",
+            "05-supply-chain-sbom-slsa-and-observability.md",
+            &["struct SlsaVerifier", "fn verify_fields("],
+        )
+        .with_replacements(&[
+            (
+                "enum ProvenanceError {",
+                "pub(crate) enum ProvenanceError {",
+            ),
+            (
+                "fn encode_canonical_fields(",
+                "pub(crate) fn encode_canonical_fields(",
+            ),
+            ("struct SlsaVerifier {", "pub(crate) struct SlsaVerifier {"),
+            ("fn new(", "pub(crate) fn new("),
+            ("fn verify_fields(", "pub(crate) fn verify_fields("),
+        ]),
     ]
 }
