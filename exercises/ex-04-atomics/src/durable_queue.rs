@@ -37,6 +37,37 @@ struct LeaseSlot {
     completed: bool,
 }
 
+/// مقبض إيجار تآلفي (Affine Lease Handle) يربط معرّف المهمة برقم التسييج ولا يقبل النسخ أو الاستنساخ.
+///
+/// استهلاك المقبض بالقيمة في [`FencedLeaseTracker::ack_lease`] يمنع التأكيد المكرر أو التزوير
+/// في زمن التصريف:
+///
+/// ```compile_fail,E0382
+/// use ex_04_atomics::durable_queue::FencedLeaseTracker;
+///
+/// let mut tracker = FencedLeaseTracker::new();
+/// let lease = tracker.claim_lease(10).unwrap();
+/// let _ = tracker.ack_lease(lease);
+/// let _ = tracker.ack_lease(lease);
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct FencedLease {
+    job_id: u64,
+    token: u64,
+}
+
+impl FencedLease {
+    /// يعيد معرّف المهمة المرتبط بعقد الإيجار للقراءة فقط.
+    pub const fn job_id(&self) -> u64 {
+        self.job_id
+    }
+
+    /// يعيد رقم التسييج المرتبط بعقد الإيجار للقراءة فقط.
+    pub const fn fencing_token(&self) -> u64 {
+        self.token
+    }
+}
+
 /// متتبّع عقود الإيجار المسيَّجة للمهام برقم تسييج رتيب (`lease_token`).
 #[derive(Debug, Default)]
 pub struct FencedLeaseTracker {
@@ -59,19 +90,28 @@ impl FencedLeaseTracker {
     ///
     /// - إذا كانت المهمة مكتملة بالفعل، أعد `None` دون إصدار عقد إيجار جديد.
     /// - وإلا أصدر رقم تسييج جديدًا أعلى من كل الأرقام السابقة، حدّث `active_token` للمهمة،
-    ///   وأعد `Some(token)`.
-    pub fn claim_lease(&mut self, _job_id: u64) -> Option<u64> {
-        let _ = (self.next_token, &self.slots);
-        todo!("أصدر رقم تسييج متزايدًا للمهمة غير المكتملة أو أعد None إذا كانت مكتملة")
+    ///   وأعد `Some(FencedLease { job_id, token })`.
+    pub fn claim_lease(&mut self, _job_id: u64) -> Option<FencedLease> {
+        let _ = (
+            self.next_token,
+            &self.slots,
+            FencedLease {
+                job_id: 0,
+                token: 0,
+            },
+        );
+        todo!(
+            "أصدر مقبض FencedLease برقم تسييج متزايد للمهمة غير المكتملة أو أعد None إذا كانت مكتملة"
+        )
     }
 
-    /// ثبّت إكمال المهمة `job_id` فقط إذا طابق `worker_token` أحدث رقم تسييج نشط للمهمة.
+    /// ثبّت إكمال المهمة باستهلاك مقبض الإيجار `lease` بالقيمة فقط إذا طابق أحدث رقم تسييج نشط.
     ///
-    /// - إذا لم تكن `job_id` معروفة أعد `Err(LeaseAckError::UnknownJob(job_id))`.
+    /// - إذا لم تكن `lease.job_id()` معروفة أعد `Err(LeaseAckError::UnknownJob(job_id))`.
     /// - إذا كانت مكتملة مسبقًا أعد `Err(LeaseAckError::AlreadyCompleted)`.
-    /// - إذا خالف `worker_token` الرقم النشط أعد `Err(LeaseAckError::StaleToken { expected, got })`.
+    /// - إذا خالف `lease.fencing_token()` الرقم النشط أعد `Err(LeaseAckError::StaleToken { expected, got })`.
     /// - وإلا ثبّت الإكمال وأعد `Ok(())`.
-    pub fn ack_lease(&mut self, _job_id: u64, _worker_token: u64) -> Result<(), LeaseAckError> {
+    pub fn ack_lease(&mut self, _lease: FencedLease) -> Result<(), LeaseAckError> {
         let _ = (
             &self.slots,
             LeaseSlot {
@@ -80,7 +120,7 @@ impl FencedLeaseTracker {
             }
             .active_token,
         );
-        todo!("تحقّق من وجود المهمة وعدم اكتمالها ومطابقة رقم التسييج ثم ثبّت الإكمال")
+        todo!("تحقّق من وجود المهمة وعدم اكتمالها ومطابقة رقم التسييج في FencedLease ثم ثبّت الإكمال")
     }
 }
 

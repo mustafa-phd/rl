@@ -315,6 +315,7 @@ LESSON_EXERCISE_COVERAGE: Dict[str, Tuple[str, ...]] = {
     ),
     "level-20-network-edge-and-protocols/08-cloud-edge-queues-workflows-and-s3.md": (
         "exercises/ex-20-network-edge/src/cloud_primitives.rs",
+        "exercises/ex-20-network-edge/src/milestone.rs",
     ),
 }
 

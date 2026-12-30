@@ -399,16 +399,14 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
         .expect("id");
     assert_eq!(q.enqueue("ord-1", b"charge".to_vec(), 1), Ok(None));
 
-    let leased = q.lease_next(0).expect("lease 1");
-    assert_eq!(leased.id, m1);
-    assert_eq!(leased.attempts, 1);
-    let token1 = leased.lease_token;
+    let lease1 = q.lease_next(0).expect("lease 1");
+    assert_eq!(lease1.msg_id(), m1);
+    assert_eq!(q.leased_message(&lease1).unwrap().attempts, 1);
     assert!(q.lease_next(10).is_none()); // لا يزال مخفيًا ضمن مهلة الظهور.
-    assert_eq!(q.nack(m1, token1, 15), Ok(false));
-    let leased2 = q.lease_next(15).expect("lease 2");
-    assert_eq!(leased2.attempts, 2);
-    let token2 = leased2.lease_token;
-    assert_eq!(q.nack(m1, token2, 20), Ok(true)); // انتقلت الرسالة السامة إلى DLQ.
+    assert_eq!(q.nack(lease1, 15), Ok(false));
+    let lease2 = q.lease_next(15).expect("lease 2");
+    assert_eq!(q.leased_message(&lease2).unwrap().attempts, 2);
+    assert_eq!(q.nack(lease2, 20), Ok(true)); // انتقلت الرسالة السامة إلى DLQ.
     assert_eq!(q.dlq().len(), 1);
 
     let mut wf = WorkflowEngine::new();
@@ -444,10 +442,14 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
         .expect("private put");
     assert_eq!(v1.version_id, 1);
 
-    let uid = s3.begin_multipart("releases/v1.bin").expect("begin");
-    s3.upload_part(uid, 2, b"-part2".to_vec()).expect("p2");
-    s3.upload_part(uid, 1, b"part1".to_vec()).expect("p1");
-    let assembled = s3.complete_multipart(uid).expect("complete");
+    let mut upload = s3.begin_multipart("releases/v1.bin").expect("begin");
+    upload
+        .upload_part(std::num::NonZeroU16::new(2).unwrap(), b"-part2".to_vec())
+        .expect("p2");
+    upload
+        .upload_part(std::num::NonZeroU16::new(1).unwrap(), b"part1".to_vec())
+        .expect("p1");
+    let assembled = upload.complete().expect("complete");
     assert_eq!(assembled.bytes, b"part1-part2");
     assert_eq!(s3.list_prefix("releases/"), vec!["releases/v1.bin"]);
 

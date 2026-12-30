@@ -57,3 +57,39 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         .verify(src)
         .expect("std/core glob imports should remain allowed");
 }
+
+#[test]
+fn forbid_fn_sig_idents_rejects_raw_u64_lease_tokens_and_u16_part_numbers() {
+    let lease_contract = DrillContract::new("queue.rs")
+        .require_fn_sig_idents("ack", &["QueueLease"])
+        .forbid_fn_sig_idents("ack", &["u64"])
+        .require_fn_sig_idents("nack", &["QueueLease"])
+        .forbid_fn_sig_idents("nack", &["u64"]);
+
+    let valid_queue = r#"
+pub struct QueueLease { msg_id: u64, token: u64 }
+pub struct EdgeQueue;
+impl EdgeQueue {
+    pub fn ack(&mut self, _lease: QueueLease) {}
+    pub fn nack(&mut self, _lease: QueueLease) {}
+}
+"#;
+    assert!(lease_contract.verify(valid_queue).is_ok());
+    let raw_ack = valid_queue.replace("_lease: QueueLease", "_id: u64, _token: u64");
+    assert!(lease_contract.verify(&raw_ack).is_err());
+
+    let multipart_contract = DrillContract::new("multipart.rs")
+        .require_fn_sig_idents("upload_part", &["NonZeroU16"])
+        .forbid_fn_sig_idents("upload_part", &["u16"]);
+
+    let valid_multipart = r#"
+use std::num::NonZeroU16;
+pub struct MultipartUploadGuard;
+impl MultipartUploadGuard {
+    pub fn upload_part(&mut self, _part_number: NonZeroU16, _bytes: Vec<u8>) {}
+}
+"#;
+    assert!(multipart_contract.verify(valid_multipart).is_ok());
+    let raw_part = valid_multipart.replace("NonZeroU16", "u16");
+    assert!(multipart_contract.verify(&raw_part).is_err());
+}

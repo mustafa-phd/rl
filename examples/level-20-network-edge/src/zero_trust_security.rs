@@ -228,14 +228,21 @@ impl StatefulFirewall {
             } else {
                 ConntrackState::Established
             };
-                if self.conntrack.insert(
+            if self
+                .conntrack
+                .insert(
                     pkt.tuple,
-                    ConntrackEntry { state, initiator_direction: pkt.direction },
+                    ConntrackEntry {
+                        state,
+                        initiator_direction: pkt.direction,
+                    },
                     idle_deadline.as_unix(),
                     now,
-                ).is_err() {
-                    return FirewallAction::Deny;
-                }
+                )
+                .is_err()
+            {
+                return FirewallAction::Deny;
+            }
         }
         decision
     }
@@ -273,291 +280,17 @@ pub fn match_firewall_rule(
 }
 
 fn reverse_tuple(t: FiveTuple) -> FiveTuple {
-    FiveTuple { src_ip: t.dst_ip, src_port: t.dst_port, dst_ip: t.src_ip, dst_port: t.src_port, proto: t.proto }
+    FiveTuple {
+        src_ip: t.dst_ip,
+        src_port: t.dst_port,
+        dst_ip: t.src_ip,
+        dst_port: t.src_port,
+        proto: t.proto,
+    }
 }
 
-/// نتيجة فحص جدار تطبيقات الويب (`WAF`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WafVerdict {
-    pub canonical_input: String,
-    pub anomaly_score: u16,
-    pub matched_rules: Vec<&'static str>,
-    pub blocked: bool,
-}
-
-const MAX_WAF_DECODE_ROUNDS: usize = 4;
-const WAF_STACK_SCRATCH_BYTES: usize = 4_096;
-
-fn canonicalize_waf_slice(
-    buf: &mut [u8],
-    len: &mut usize,
-    reject_residual: bool,
-) -> Result<(usize, bool), ZeroTrustError> {
-    let mut decode_rounds = 0usize;
-    for round in 0..MAX_WAF_DECODE_ROUNDS {
-        let (new_len, changed) = percent_decode_in_place(&mut buf[..*len], round == 0)?;
-        *len = new_len;
-        if !changed {
-            break;
-        }
-        decode_rounds += 1;
-    }
-    let residual_encoding = contains_percent_encoding(&buf[..*len]);
-    if reject_residual && residual_encoding {
-        return Err(ZeroTrustError::MalformedEncoding);
-    }
-
-    // تحويل '+' إلى مسافة داخل سياق الاستعلام (بعد '?' أو عند تمرير استعلام خام) وتوحيد '\' والأحرف الصغيرة
-    let mut in_query = !buf[..*len].starts_with(b"/");
-    for byte in &mut buf[..*len] {
-        if *byte == b'?' {
-            in_query = true;
-        } else if in_query && *byte == b'+' {
-            *byte = b' ';
-        } else if *byte == b'\\' {
-            *byte = b'/';
-        } else {
-            byte.make_ascii_lowercase();
-        }
-    }
-
-    // إزالة تعليقات SQL المضمنة (/*...*/) واستبدالها بمسافة ثم ضغط المسافات المتتالية موضعيًا
-    *len = normalize_sql_comments_and_whitespace(&mut buf[..*len]);
-    let _ = std::str::from_utf8(&buf[..*len]).map_err(|_| ZeroTrustError::MalformedEncoding)?;
-    Ok((decode_rounds, residual_encoding))
-}
-
-fn canonicalize_waf_internal(
-    raw: &str,
-    max_bytes: usize,
-    reject_residual: bool,
-) -> Result<(String, usize, bool), ZeroTrustError> {
-    if raw.len() > max_bytes {
-        return Err(ZeroTrustError::PayloadTooLarge { max_bytes });
-    }
-    validate_percent_bytes(raw.as_bytes())?;
-    if raw.len() <= WAF_STACK_SCRATCH_BYTES {
-        let mut scratch = [0u8; WAF_STACK_SCRATCH_BYTES];
-        let mut len = raw.len();
-        scratch[..len].copy_from_slice(raw.as_bytes());
-        let (decode_rounds, residual_encoding) =
-            canonicalize_waf_slice(&mut scratch, &mut len, reject_residual)?;
-        let canonical = std::str::from_utf8(&scratch[..len])
-            .map_err(|_| ZeroTrustError::MalformedEncoding)?
-            .to_owned();
-        return Ok((canonical, decode_rounds, residual_encoding));
-    }
-
-    let mut buf = raw.as_bytes().to_vec();
-    let mut len = buf.len();
-    let (decode_rounds, residual_encoding) =
-        canonicalize_waf_slice(&mut buf, &mut len, reject_residual)?;
-    buf.truncate(len);
-    let canonical = String::from_utf8(buf).map_err(|_| ZeroTrustError::MalformedEncoding)?;
-    Ok((canonical, decode_rounds, residual_encoding))
-}
-
-/// يفكّ ترميز النسبة المئوية (`%XX`) حتى 4 جولات مع تطبيع `+` وتعليقات `SQL` والمسافات موضعيًا.
-pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, ZeroTrustError> {
-    let (canonical, _, _) = canonicalize_waf_internal(raw, max_bytes, true)?;
-    Ok(canonical)
-}
-
-fn contains_percent_encoding(bytes: &[u8]) -> bool {
-    let mut idx = 0;
-    while idx + 2 < bytes.len() {
-        if bytes[idx] == b'%'
-            && hex_digit_value(bytes[idx + 1]).is_some()
-            && hex_digit_value(bytes[idx + 2]).is_some()
-        {
-            return true;
-        }
-        idx += 1;
-    }
-    false
-}
-
-fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
-    let len = buf.len();
-    let mut read = 0usize;
-    let mut write = 0usize;
-    let mut prev_space = false;
-    let mut no_more_close_comment = false;
-
-    while read < len {
-        if !no_more_close_comment && read + 1 < len && buf[read] == b'/' && buf[read + 1] == b'*' {
-            let mut close = read + 2;
-            while close + 1 < len && !(buf[close] == b'*' && buf[close + 1] == b'/') {
-                close += 1;
-            }
-            if close + 1 < len {
-                let is_mysql_exec = read + 2 < close && buf[read + 2] == b'!';
-                if is_mysql_exec {
-                    let mut inner = read + 3;
-                    while inner < close && buf[inner].is_ascii_digit() {
-                        inner += 1;
-                    }
-                    if write > 0 && !prev_space {
-                        buf[write] = b' ';
-                        write += 1;
-                        prev_space = true;
-                    }
-                    while inner < close {
-                        let b = buf[inner];
-                        inner += 1;
-                        if b.is_ascii_whitespace() {
-                            if !prev_space {
-                                buf[write] = b' ';
-                                write += 1;
-                                prev_space = true;
-                            }
-                        } else {
-                            buf[write] = b;
-                            write += 1;
-                            prev_space = false;
-                        }
-                    }
-                    if !prev_space {
-                        buf[write] = b' ';
-                        write += 1;
-                        prev_space = true;
-                    }
-                } else if !prev_space {
-                    buf[write] = b' ';
-                    write += 1;
-                    prev_space = true;
-                }
-                read = close + 2;
-                continue;
-            }
-            no_more_close_comment = true;
-        }
-        let b = buf[read];
-        read += 1;
-        if b.is_ascii_whitespace() {
-            if !prev_space {
-                buf[write] = b' ';
-                write += 1;
-                prev_space = true;
-            }
-        } else {
-            buf[write] = b;
-            write += 1;
-            prev_space = false;
-        }
-    }
-    write
-}
-
-fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == 0 {
-            return Err(ZeroTrustError::MalformedEncoding);
-        }
-        if bytes[idx] == b'%' {
-            if idx + 2 >= bytes.len() {
-                return Err(ZeroTrustError::MalformedEncoding);
-            }
-            let hi = hex_digit_value(bytes[idx + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            let lo = hex_digit_value(bytes[idx + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            if ((hi << 4) | lo) == 0 {
-                return Err(ZeroTrustError::MalformedEncoding);
-            }
-            idx += 3;
-        } else {
-            idx += 1;
-        }
-    }
-    Ok(())
-}
-
-fn percent_decode_in_place(buf: &mut [u8], strict: bool) -> Result<(usize, bool), ZeroTrustError> {
-    let mut read = 0;
-    let mut write = 0;
-    let mut changed = false;
-    while read < buf.len() {
-        if buf[read] == b'%' {
-            let decoded = if read + 2 < buf.len() {
-                hex_digit_value(buf[read + 1])
-                    .zip(hex_digit_value(buf[read + 2]))
-                    .map(|(hi, lo)| (hi << 4) | lo)
-            } else {
-                None
-            };
-            if let Some(val) = decoded {
-                if val == 0 {
-                    return Err(ZeroTrustError::MalformedEncoding);
-                }
-                buf[write] = val;
-                write += 1;
-                read += 3;
-                changed = true;
-            } else if strict {
-                return Err(ZeroTrustError::MalformedEncoding);
-            } else {
-                buf[write] = b'%';
-                write += 1;
-                read += 1;
-            }
-        } else {
-            if buf[read] == 0 {
-                return Err(ZeroTrustError::MalformedEncoding);
-            }
-            buf[write] = buf[read];
-            write += 1;
-            read += 1;
-        }
-    }
-    Ok((write, changed))
-}
-
-/// يقيّم مدخلات الطلب (المسار والاستعلام) بنظام درجات الشذوذ (`Anomaly Scoring`) بزمن خطي.
-pub fn inspect_waf_request(
-    raw_target: &str,
-    block_threshold: u16,
-    max_bytes: usize,
-) -> Result<WafVerdict, ZeroTrustError> {
-    let (canonical, decode_rounds, residual_encoding) =
-        canonicalize_waf_internal(raw_target, max_bytes, false)?;
-    let mut score = 0u16;
-    let mut matched = Vec::new();
-
-    if canonical.contains("../") || canonical.ends_with("/..") || canonical == ".." {
-        score = score.saturating_add(5);
-        matched.push("PATH_TRAVERSAL");
-    }
-    if canonical.contains("union select")
-        || canonical.contains("' or 1=1")
-        || canonical.contains("' or '1'='1")
-        || canonical.contains("; drop table")
-    {
-        score = score.saturating_add(5);
-        matched.push("SQLI_SIGNATURE");
-    }
-    if canonical.contains("<script")
-        || canonical.contains("javascript:")
-        || canonical.contains("onerror=")
-    {
-        score = score.saturating_add(5);
-        matched.push("XSS_SIGNATURE");
-    }
-    if decode_rounds > 1 {
-        score = score.saturating_add(3);
-        matched.push("DOUBLE_ENCODING");
-    }
-    if residual_encoding {
-        score = score.saturating_add(5);
-        matched.push("EXCESSIVE_ENCODING");
-    }
-
-    Ok(WafVerdict {
-        canonical_input: canonical,
-        anomaly_score: score,
-        matched_rules: matched,
-        blocked: score >= block_threshold,
-    })
-}
+mod waf;
+pub use waf::{WafMatchedRules, WafVerdict, canonicalize_waf_input, inspect_waf_request};
 
 mod gateway;
 pub use gateway::access::{
@@ -576,18 +309,25 @@ mod tests {
     #[test]
     fn stateful_firewall_fails_closed_on_clock_overflow_without_poisoning_clock() {
         let rule = FirewallRule {
-            direction: TrafficDirection::Egress, proto: TransportProto::Udp,
+            direction: TrafficDirection::Egress,
+            proto: TransportProto::Udp,
             dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
-            dst_port: 53, action: FirewallAction::Allow,
+            dst_port: 53,
+            action: FirewallAction::Allow,
         };
         let mut fw = StatefulFirewall::new(vec![rule], 60);
         let pkt = PacketMeta {
             direction: TrafficDirection::Egress,
             tuple: FiveTuple {
-                src_ip: Ipv4Addr::new(10, 0, 0, 2), src_port: 40_000,
-                dst_ip: Ipv4Addr::new(93, 184, 216, 34), dst_port: 53, proto: TransportProto::Udp,
+                src_ip: Ipv4Addr::new(10, 0, 0, 2),
+                src_port: 40_000,
+                dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+                dst_port: 53,
+                proto: TransportProto::Udp,
             },
-            tcp_syn: false, tcp_ack: false, tcp_fin_or_rst: false,
+            tcp_syn: false,
+            tcp_ack: false,
+            tcp_fin_or_rst: false,
         };
         assert_eq!(fw.evaluate(pkt, 1_000), FirewallAction::Allow);
         assert_eq!(fw.evaluate(pkt, u64::MAX), FirewallAction::Deny);

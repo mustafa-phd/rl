@@ -86,6 +86,98 @@ pub struct BgpRoute {
     pub peer_id: u32,
 }
 
+/// جدول سجلات `ROA` مفهرس حسب طول بادئة `IPv4` (`0..=32`) للتحقق بزمن `O(32 * log R)`
+/// دون مسح خطي وبصفر تخصيص أثناء الاستعلام.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoaTable {
+    by_prefix_len: [Vec<RoaRecord>; 33],
+}
+
+impl Default for RoaTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RoaTable {
+    /// يُنشئ جدول `ROA` فارغًا.
+    pub fn new() -> Self {
+        Self {
+            by_prefix_len: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    /// يبني جدول `ROA` مفهرسًا ومرتّبًا حسب طول البادئة ثم عنوان الشبكة لتسريع التحقق `RPKI`.
+    pub fn from_records(roas: &[RoaRecord]) -> Self {
+        let mut table = Self::new();
+        for &roa in roas {
+            let plen = usize::from(roa.prefix.prefix_len());
+            if plen < table.by_prefix_len.len() {
+                table.by_prefix_len[plen].push(roa);
+            }
+        }
+        for bucket in &mut table.by_prefix_len {
+            bucket.sort_unstable_by_key(|roa| {
+                (
+                    u32::from(roa.prefix.network()),
+                    roa.origin_asn,
+                    roa.max_length,
+                )
+            });
+        }
+        table
+    }
+
+    /// يعيد عدد سجلات `ROA` المفهرسة في الجدول.
+    pub fn len(&self) -> usize {
+        self.by_prefix_len.iter().map(Vec::len).sum()
+    }
+
+    /// يعيد `true` إذا كان الجدول خاليًا من السجلات.
+    pub fn is_empty(&self) -> bool {
+        self.by_prefix_len.iter().all(Vec::is_empty)
+    }
+
+    /// يتحقق من مطابقة البادئة ورقم النظام المستقل الأصل (`Origin ASN`) وفق `RFC 6811`
+    /// بزمن `O(32 * log R)` وبصفر تخصيص على الكومة.
+    pub fn validate(&self, prefix: Ipv4Cidr, origin_asn: u32) -> RpkiState {
+        if origin_asn == 0 {
+            return RpkiState::Invalid;
+        }
+        let target_ip = u32::from(prefix.network());
+        let target_len = prefix.prefix_len();
+        let mut covered = false;
+
+        for plen in 0..=target_len {
+            let bucket = &self.by_prefix_len[usize::from(plen)];
+            if bucket.is_empty() {
+                continue;
+            }
+            let mask = (!0u32).checked_shl(32 - u32::from(plen)).unwrap_or(0);
+            let masked_net = target_ip & mask;
+            let start = bucket.partition_point(|roa| u32::from(roa.prefix.network()) < masked_net);
+            for roa in &bucket[start..] {
+                if u32::from(roa.prefix.network()) != masked_net {
+                    break;
+                }
+                covered = true;
+                if roa.origin_asn != 0
+                    && target_len <= roa.max_length
+                    && roa.origin_asn == origin_asn
+                {
+                    return RpkiState::Valid;
+                }
+            }
+        }
+
+        if covered {
+            RpkiState::Invalid
+        } else {
+            RpkiState::NotFound
+        }
+    }
+}
+
 /// يتحقق من مطابقة البادئة ورقم النظام المستقل الأصل (`Origin ASN`) مع سجلات `ROA` (RFC 6811).
 pub fn validate_rpki_roa(prefix: Ipv4Cidr, origin_asn: u32, roas: &[RoaRecord]) -> RpkiState {
     if origin_asn == 0 {
@@ -127,14 +219,14 @@ fn cmp_bgp_within_neighbor_as(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering 
         .then_with(|| a.peer_id.cmp(&b.peer_id))
 }
 
-/// يختار أفضل مسار `BGP` حتميًا وفق `RFC 4271` و`RFC 3345` بصفر تخصيص:
-/// يرفض البادئات المختلطة، وحلقات `AS-PATH`، و`RPKI Invalid`، ثم يختار الفائز بكل جوار `AS`
-/// وفق `MED` أولًا، ويقارن الفائزين بين الأنظمة المستقلة المختلفة دون `MED`.
-pub fn select_best_bgp_path<'a>(
+fn select_best_bgp_path_inner<'a, F>(
     local_asn: u32,
     candidates: &'a [BgpRoute],
-    roas: &[RoaRecord],
-) -> Result<&'a BgpRoute, RoutingEdgeError> {
+    mut validate_origin: F,
+) -> Result<&'a BgpRoute, RoutingEdgeError>
+where
+    F: FnMut(Ipv4Cidr, u32) -> RpkiState,
+{
     let Some(first) = candidates.first() else {
         return Err(RoutingEdgeError::NoEligibleBgpPath);
     };
@@ -153,7 +245,7 @@ pub fn select_best_bgp_path<'a>(
         };
         if route.as_path.contains(&0)
             || route.as_path.contains(&local_asn)
-            || validate_rpki_roa(route.prefix, origin_asn, roas) == RpkiState::Invalid
+            || validate_origin(route.prefix, origin_asn) == RpkiState::Invalid
         {
             continue;
         }
@@ -208,6 +300,69 @@ pub fn select_best_bgp_path<'a>(
     }
     best.map(|(_, r)| r)
         .ok_or(RoutingEdgeError::NoEligibleBgpPath)
+}
+
+/// يختار أفضل مسار `BGP` باستخدام جدول `RoaTable` المفهرس بزمن `O(C * log R)` وبصفر تخصيص.
+pub fn select_best_bgp_path_with_table<'a>(
+    local_asn: u32,
+    candidates: &'a [BgpRoute],
+    roa_table: &RoaTable,
+) -> Result<&'a BgpRoute, RoutingEdgeError> {
+    select_best_bgp_path_inner(local_asn, candidates, |prefix, origin_asn| {
+        roa_table.validate(prefix, origin_asn)
+    })
+}
+
+/// يختار أفضل مسار `BGP` حتميًا وفق `RFC 4271` و`RFC 3345` بصفر تخصيص:
+/// يرفض البادئات المختلطة، وحلقات `AS-PATH`، و`RPKI Invalid`، ثم يختار الفائز بكل جوار `AS`
+/// وفق `MED` أولًا، ويقارن الفائزين بين الأنظمة المستقلة المختلفة دون `MED`.
+pub fn select_best_bgp_path<'a>(
+    local_asn: u32,
+    candidates: &'a [BgpRoute],
+    roas: &[RoaRecord],
+) -> Result<&'a BgpRoute, RoutingEdgeError> {
+    let Some(first) = candidates.first() else {
+        return Err(RoutingEdgeError::NoEligibleBgpPath);
+    };
+    let target_prefix = first.prefix;
+    const VALID_ASN_STACK_CAP: usize = 64;
+    let mut covered = false;
+    let mut valid_asns = [0u32; VALID_ASN_STACK_CAP];
+    let mut valid_len = 0usize;
+    let mut overflowed = false;
+
+    for roa in roas {
+        if roa.prefix.prefix_len() <= target_prefix.prefix_len()
+            && roa.prefix.contains(target_prefix.network())
+        {
+            covered = true;
+            if roa.origin_asn != 0
+                && target_prefix.prefix_len() <= roa.max_length
+                && !valid_asns[..valid_len].contains(&roa.origin_asn)
+            {
+                if valid_len < VALID_ASN_STACK_CAP {
+                    valid_asns[valid_len] = roa.origin_asn;
+                    valid_len += 1;
+                } else {
+                    overflowed = true;
+                }
+            }
+        }
+    }
+
+    select_best_bgp_path_inner(local_asn, candidates, |prefix, origin_asn| {
+        if origin_asn == 0 {
+            RpkiState::Invalid
+        } else if !covered {
+            RpkiState::NotFound
+        } else if valid_asns[..valid_len].contains(&origin_asn) {
+            RpkiState::Valid
+        } else if overflowed {
+            validate_rpki_roa(prefix, origin_asn, roas)
+        } else {
+            RpkiState::Invalid
+        }
+    })
 }
 
 /// نقطة حضور طرفية (`PoP`) في شبكة `Anycast`.

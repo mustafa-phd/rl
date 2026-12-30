@@ -77,6 +77,7 @@ fn eval_contract_rule(
         ContractRule::UniqueFn { .. }
         | ContractRule::RequirePubFn { .. }
         | ContractRule::RequireFnSigIdents { .. }
+        | ContractRule::ForbidFnSigIdents { .. }
         | ContractRule::RequireUnsafeAttr { .. }
         | ContractRule::RequireExternAbi { .. }
         | ContractRule::RequireTypeParamBounds { .. }
@@ -373,6 +374,16 @@ fn eval_fn_rule(rule: &ContractRule, label: &str, parsed: &ParsedSource) -> Resu
                 if !body.sig_contains_ident(ident) {
                     return Err(format!(
                         "انتهاك توقيع الدالة `{fn_name}` في `{label}`: يجب أن يحتوي التوقيع المعرّف `{ident}`."
+                    ));
+                }
+            }
+        }
+        ContractRule::ForbidFnSigIdents { fn_name, idents } => {
+            let body = parsed.unique_fn_body(label, fn_name)?;
+            for &ident in idents {
+                if body.sig_contains_ident(ident) {
+                    return Err(format!(
+                        "انتهاك توقيع الدالة `{fn_name}` في `{label}`: يُمنع استخدام المعرّف البدائي `{ident}` في توقيع `{fn_name}`."
                     ));
                 }
             }

@@ -72,7 +72,33 @@ println!("probe={} normal={}", double_encoding_detected(probe), double_encoding_
 ```
 
 **لماذا نكشف `%25` خطيًا بصفر تخصيص قبل التطبيع؟**
-يرمّز المهاجم النقطتين `..` إلى `%252e%252e` بحيث يمرّ النص من مرشّح يفكّ الترميز مرة واحدة ثم يفكّه الخادم الخلفي مرة ثانية. فحص `windows(3)` يلتقط الترميز المضاعف في `probe` بزمن خطي دون تعابير نمطية عرضة لاستنزاف المعالج، ويطبّق [`inspect_waf_request`](../examples/level-20-network-edge/src/zero_trust_security.rs) التطبيع التكراري المحدود ورفض بايت الصفر `%00`.
+يرمّز المهاجم النقطتين `..` إلى `%252e%252e` بحيث يمرّ النص من مرشّح يفكّ الترميز مرة واحدة ثم يفكّه الخادم الخلفي مرة ثانية. فحص `windows(3)` يلتقط الترميز المضاعف في `probe` بزمن خطي دون تعابير نمطية عرضة لاستنزاف المعالج.
+
+وفي المسار الساخن داخل [`inspect_waf_request`](../examples/level-20-network-edge/src/zero_trust_security/waf.rs)، تُطبَّع الطلبات حتى `4 KiB` داخل مخزن مؤقت على المكدّس (`[u8; 4_096]`) دون تخصيص `String` على الكومة، ثم تُمسح جميع تواقيع الهجوم العشرة في تمريرة خطية واحدة، وتُسجَّل القواعد المطابقة في قناع بتّات مكدّسي (`WafMatchedRules`) بدل تخصيص `Vec`:
+
+```rust
+const RULE_TRAVERSAL: u8 = 1 << 0;
+const RULE_SQLI: u8 = 1 << 1;
+
+fn scan_signatures_mask(canonical: &[u8]) -> u8 {
+    let mut mask = 0u8;
+    for idx in 0..canonical.len() {
+        let rest = &canonical[idx..];
+        if (mask & RULE_TRAVERSAL) == 0 && rest.starts_with(b"../") {
+            mask |= RULE_TRAVERSAL;
+        } else if (mask & RULE_SQLI) == 0 && rest.starts_with(b"union select") {
+            mask |= RULE_SQLI;
+        }
+    }
+    mask
+}
+
+let hit_mask = scan_signatures_mask(b"/files/../q?x=union select 1");
+println!("mask={hit_mask:#b} both={}", hit_mask == (RULE_TRAVERSAL | RULE_SQLI));
+// mask=0b11 both=true
+```
+
+يجمع قناع البتّات `hit_mask` كل القواعد المطابقة داخل بايت واحد على المكدّس في مسح واحد للبايتات، مما يلغي تخصيصات الكومة بالكامل في المسار الساخن لـ `WAF` حتى مع الحمولة الكاملة البالغة `4 KiB`.
 
 ---
 

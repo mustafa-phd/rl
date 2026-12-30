@@ -32,21 +32,52 @@
 **كود قصير:**
 
 ```rust
-fn try_ack(current_token: u64, worker_token: u64, completed: &mut bool) -> bool {
-    if current_token != worker_token || *completed {
-        return false;
+mod lease_guard {
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct FencedLease {
+        token: u64,
     }
-    *completed = true;
-    true
+
+    pub struct Tracker {
+        active_token: u64,
+        completed: bool,
+    }
+
+    impl Tracker {
+        pub fn new() -> Self {
+            Self { active_token: 0, completed: false }
+        }
+
+        pub fn claim(&mut self) -> Option<FencedLease> {
+            if self.completed {
+                return None;
+            }
+            self.active_token += 1;
+            Some(FencedLease { token: self.active_token })
+        }
+
+        pub fn ack(&mut self, lease: FencedLease) -> bool {
+            if self.completed || lease.token != self.active_token {
+                return false;
+            }
+            self.completed = true;
+            true
+        }
+    }
 }
-let mut completed = false;
-assert!(!try_ack(2, 1, &mut completed)); // رفض العامل المتأخر برقم 1
-assert!(try_ack(2, 2, &mut completed));
+
+let mut tracker = lease_guard::Tracker::new();
+let old_lease = tracker.claim().unwrap();
+let fresh_lease = tracker.claim().unwrap();
+assert!(!tracker.ack(old_lease)); // رفض العامل المتأخر برقم 1 واستهلاك مقبضه
+assert!(tracker.ack(fresh_lease)); // استهلاك المقبض الأحدث برقم 2 بالقيمة
 println!("fenced_ack_ok token=2");
 // fenced_ack_ok token=2
 ```
 
-تعمل المقارنة `current_token != worker_token` كبوابة تسييج حتمية: لأن الطابور يمنح كل سحب رقمًا متزايدًا (`1` ثم `2`)، يُرفض تأكيد العامل المتأخر صاحب الرقم `1` فورًا ولا يُسمح بتثبيت `completed = true` إلا للعامل الذي يحمل أحدث رقم إيجار (`2`).
+يجمع هذا التصميم بين طبقتي أمان: يمنع تغليف `FencedLease` (بحقول خاصة ودون اشتقاق `Copy` أو `Clone`) تزوير الأرقام أو استدعاء `ack` مرتين بالمقبض نفسه في زمن التصريف.
+
+وفي وقت التشغيل، تعمل المقارنة `lease.token != self.active_token` كبوابة تسييج ترفض أي عامل متأخر يحمل مقبضًا أقدم (`old_lease`) بعد أن استلم عامل أحدث المهمة (`fresh_lease`). ويطبّق التمرين [`exercises/ex-04-atomics/src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) النمط نفسه عبر `FencedLeaseTracker` و`FencedLease`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب يضيع المهام عند الانهيار
 

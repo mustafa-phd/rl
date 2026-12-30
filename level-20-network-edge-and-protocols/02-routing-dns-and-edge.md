@@ -69,7 +69,9 @@ println!("alpha_wins={alpha_wins} incomplete_worst={}", Origin::Incomplete > Ori
 **لماذا يفوز `route_alpha` رغم ارتفاع `MED` لديه؟**
 يلزم معيار `RFC 4271` بترتيب كواسر التعادل بصرامة: نوع المصدر (`Igp < Egp < Incomplete`) يُحسم أولًا، ولا يُقارن `med` أصلًا إلا بين مسارين قادمين من النظام المستقل المجاور نفسه (`neighbor_asn`) لأن كل شبكة تضبط مقياسها الداخلي وفق معاييرها الخاصة.
 
-ويطبّق التنفيذ المرجعي `BgpOrigin` في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) هذا الترتيب الكامل دون تسامح.
+وفي المسار الساخن لاختيار المسارات، يفهرس [`RoaTable`](../examples/level-20-network-edge/src/routing_dns_edge.rs) سجلات `RoaRecord` مسبقًا حسب طول البادئة (`0..=32`) بحيث تعمل `RoaTable::validate` و`select_best_bgp_path_with_table` بزمن `O(32 * log R)` وبصفر تخصيص على الكومة بدل المسح التربيعي `O(C * R)`.
+
+كما يطبّق التنفيذ المرجعي `BgpOrigin` في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) هذا الترتيب الكامل دون تسامح.
 
 ---
 
@@ -238,6 +240,8 @@ println!("zero={rejected_key} bad={malformed_key}");
 
 وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ وبناء مفتاح التخزين المؤقت المحمي من التسميم.
 
+وعندما تصل استجابة غير قابلة للتخزين (`no-store` أو `private` أو `no-cache` أو بلا مدة بقاء) لمفتاح مخزّن مسبقًا، تحذف `EdgeCache::store` المدخل القديم فورًا بدل تركه يُخدَم كنسخة طازجة أو قديمة (`stale-while-revalidate`).
+
 ---
 
 ## مثال عملي
@@ -321,7 +325,7 @@ println!("chain={short_chain:?} direct={direct_a:?} deep={too_deep:?}");
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/routing_dns_edge.rs`](../exercises/ex-20-network-edge/src/routing_dns_edge.rs) وتحدي الإنجاز في [`exercises/ex-20-network-edge/src/milestone.rs`](../exercises/ex-20-network-edge/src/milestone.rs)، وأصلح التدريب [`exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs`](../exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs) لفرض التحقق من أصل المسار وقت الترجمة.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/routing_dns_edge.rs`](../exercises/ex-20-network-edge/src/routing_dns_edge.rs)، وأصلح التدريب [`exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs`](../exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs) لفرض التحقق من أصل المسار وقت الترجمة.
 
 بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) والوحدة الفرعية [`examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs).
 

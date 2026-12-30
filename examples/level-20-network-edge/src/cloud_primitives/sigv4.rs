@@ -1,22 +1,17 @@
 //! توقيع والتحقق من روابط `S3` مسبقة التوقيع وفق اشتقاق `AWS SigV4` القياسي ذي 4 خطوات
 //! وسقف الصلاحية 7 أيام (`604_800` ثانية) وربط `content_sha256` وحالة نوعية مختومة (`Sealed Typestate`).
 
-use super::{
-    CloudPrimitivesError, MultipartUpload, S3BucketStore, S3ObjectBucketEntry, S3ObjectVersion,
-    sha256_hex_bytes,
-};
+use super::CloudPrimitivesError;
 use secret_primitives::hmac_framing::{
     compute_hs256_mac_length_prefixed, finalize_hmac_digest, init_hmac_sha256,
 };
-use secret_primitives::{CtDigest32, SecretBuffer, constant_time_eq};
+use secret_primitives::{CtDigest32, SecretBuffer};
 use sha2::digest::Update as _;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 /// الحد الأقصى القياسي لمدة صلاحية رابط `AWS S3` مسبق التوقيع (7 أيام = `604_800` ثانية).
 pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;
+const MAX_STACK_SIGNED_HEADERS: usize = 16;
 
 mod sealed {
     pub trait Sealed {}
@@ -214,21 +209,107 @@ fn has_forbidden_sigv4_bytes(field: &str) -> bool {
         .any(|&b| b == b'\r' || b == b'\n' || b == 0)
 }
 
+fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
+fn validate_and_dedup_header_slices<'a>(
+    raw: &[&'a str],
+    buf: &mut [&'a str],
+) -> Result<usize, CloudPrimitivesError> {
+    if raw.is_empty() || raw.len() > buf.len() {
+        return Err(CloudPrimitivesError::InvalidSigV4Input);
+    }
+    for (slot, &header) in buf.iter_mut().zip(raw.iter()) {
+        let trimmed = header.trim();
+        if trimmed.is_empty() || has_forbidden_sigv4_bytes(trimmed) || trimmed.contains(';') {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
+        *slot = trimmed;
+    }
+    let slice = &mut buf[..raw.len()];
+    slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
+    let mut unique = 0usize;
+    for idx in 0..slice.len() {
+        if unique == 0 || !slice[idx].eq_ignore_ascii_case(slice[unique - 1]) {
+            slice[unique] = slice[idx];
+            unique += 1;
+        }
+    }
+    Ok(unique)
+}
+
+/// يطبّع ويرتّب ويزيل تكرار ترويسات `SigV4` الموقّعة (حتى 16 ترويسة) موضعيًا على المكدس
+/// ويكتبها بحروف صغيرة مفصولة بـ `;` داخل `out_buf` بصفر تخصيص على الكومة.
+pub fn canonicalize_signed_headers_into<'a>(
+    headers: &[&str],
+    out_buf: &'a mut [u8],
+) -> Result<&'a str, CloudPrimitivesError> {
+    let mut stack_headers = [""; MAX_STACK_SIGNED_HEADERS];
+    let unique = validate_and_dedup_header_slices(headers, &mut stack_headers)?;
+    let mut written = 0usize;
+    for (idx, header) in stack_headers[..unique].iter().enumerate() {
+        if idx > 0 {
+            if written >= out_buf.len() {
+                return Err(CloudPrimitivesError::InvalidSigV4Input);
+            }
+            out_buf[written] = b';';
+            written += 1;
+        }
+        if written.saturating_add(header.len()) > out_buf.len() {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
+        for byte in header.bytes() {
+            out_buf[written] = byte.to_ascii_lowercase();
+            written += 1;
+        }
+    }
+    std::str::from_utf8(&out_buf[..written]).map_err(|_| CloudPrimitivesError::InvalidSigV4Input)
+}
+
 fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitivesError> {
     if headers.is_empty() {
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
-    let mut lowered: Vec<String> = Vec::with_capacity(headers.len());
-    for &h in headers {
-        let trimmed = h.trim();
+    if headers.len() <= MAX_STACK_SIGNED_HEADERS {
+        let mut stack_headers = [""; MAX_STACK_SIGNED_HEADERS];
+        let unique = validate_and_dedup_header_slices(headers, &mut stack_headers)?;
+        let total_len: usize = stack_headers[..unique]
+            .iter()
+            .map(|h| h.len())
+            .sum::<usize>()
+            + unique.saturating_sub(1);
+        let mut out = String::with_capacity(total_len);
+        for (idx, header) in stack_headers[..unique].iter().enumerate() {
+            if idx > 0 {
+                out.push(';');
+            }
+            out.extend(header.chars().map(|ch| ch.to_ascii_lowercase()));
+        }
+        return Ok(out);
+    }
+
+    let mut slices: Vec<&str> = Vec::with_capacity(headers.len());
+    for &header in headers {
+        let trimmed = header.trim();
         if trimmed.is_empty() || has_forbidden_sigv4_bytes(trimmed) || trimmed.contains(';') {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
-        lowered.push(trimmed.to_ascii_lowercase());
+        slices.push(trimmed);
     }
-    lowered.sort_unstable();
-    lowered.dedup();
-    Ok(lowered.join(";"))
+    slices.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
+    slices.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    let total_len: usize = slices.iter().map(|h| h.len()).sum::<usize>() + slices.len() - 1;
+    let mut out = String::with_capacity(total_len);
+    for (idx, header) in slices.iter().enumerate() {
+        if idx > 0 {
+            out.push(';');
+        }
+        out.extend(header.chars().map(|ch| ch.to_ascii_lowercase()));
+    }
+    Ok(out)
 }
 
 /// طلب رابط مسبق التوقيع بنمط `AWS SigV4` بحقول خاصة وتوقيع محجوب في `Debug`.
@@ -299,6 +380,42 @@ impl PresignedS3Request {
     pub fn signature_bytes(&self) -> &[u8; 32] {
         self.signature.as_bytes()
     }
+}
+
+/// يحسب توقيع `SigV4` والترويسات المطبَّعة داخل مخزن مكدس `headers_buf` بصفر تخصيص على الكومة.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_presigned_s3_signature_into<'a>(
+    signer: &SigV4Signer,
+    date_scope: &str,
+    region: &str,
+    method: &str,
+    bucket: &str,
+    key: &str,
+    content_sha256: &str,
+    signed_headers: &[&str],
+    issued_at: u64,
+    expires_at: u64,
+    headers_buf: &'a mut [u8],
+) -> Result<(CtDigest32, &'a str), CloudPrimitivesError> {
+    if expires_at <= issued_at || expires_at - issued_at > MAX_SIGV4_EXPIRES_SECS {
+        return Err(CloudPrimitivesError::PresignedExpirationTooLong {
+            duration_secs: expires_at.saturating_sub(issued_at),
+            max_secs: MAX_SIGV4_EXPIRES_SECS,
+        });
+    }
+    let canonical_headers = canonicalize_signed_headers_into(signed_headers, headers_buf)?;
+    let signature = signer.compute_mac(
+        date_scope,
+        region,
+        method,
+        bucket,
+        key,
+        content_sha256,
+        canonical_headers,
+        issued_at,
+        expires_at,
+    )?;
+    Ok((signature, canonical_headers))
 }
 
 /// يوقّع طلب `S3` مسبق التوقيع عبر [`SigV4Signer`] مع فرض سقف 7 أيام (`604_800` ثانية)
@@ -400,190 +517,4 @@ pub fn verify_presigned_s3_request<'a>(
         content_sha256: req.content_sha256.as_str(),
         _state: PhantomData,
     })
-}
-
-impl S3BucketStore {
-    pub fn object_count(&self) -> usize {
-        self.objects.len()
-    }
-
-    fn put_object_in(
-        &mut self,
-        key: std::borrow::Cow<'_, str>,
-        bytes: Vec<u8>,
-        expected_sha256: Option<&str>,
-        public_read: bool,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        if public_read && self.public_access_blocked {
-            return Err(CloudPrimitivesError::PublicAccessBlocked {
-                bucket: self.bucket_name,
-            });
-        }
-        let key_exists = self.objects.get(key.as_ref()).is_some();
-        let max_entries = self.objects.max_entries();
-        if !key_exists && self.objects.len() >= max_entries {
-            return Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries });
-        }
-        let digest_bytes = sha256_hex_bytes(&bytes);
-        if let Some(expected) = expected_sha256
-            && !constant_time_eq(&digest_bytes, expected.as_bytes())
-        {
-            return Err(CloudPrimitivesError::ContentDigestMismatch);
-        }
-        let digest = std::str::from_utf8(&digest_bytes)
-            .unwrap_or_default()
-            .to_owned();
-        let version = S3ObjectVersion {
-            version_id: self.next_version,
-            sha256_hex: digest,
-            bytes,
-        };
-
-        if key_exists {
-            let entry = self
-                .objects
-                .get_mut(key.as_ref())
-                .ok_or(CloudPrimitivesError::ContentDigestMismatch)?;
-            if entry.versions.len() >= self.max_versions_per_key {
-                let _ = entry.versions.pop_front();
-            }
-            entry.versions.push_back(version);
-            self.next_version += 1;
-            return entry
-                .versions
-                .back()
-                .ok_or(CloudPrimitivesError::ContentDigestMismatch);
-        }
-        let entry = S3ObjectBucketEntry {
-            key: Arc::from(key.as_ref()),
-            versions: VecDeque::from([version]),
-        };
-        let lookup_key = Arc::clone(&entry.key);
-        self.objects
-            .insert_permanent(key.into_owned(), entry)
-            .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
-        self.next_version += 1;
-        self.objects
-            .get(lookup_key.as_ref())
-            .and_then(|e| e.versions.back())
-            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
-    }
-
-    pub fn put_object(
-        &mut self,
-        key: &str,
-        bytes: Vec<u8>,
-        expected_sha256: Option<&str>,
-        public_read: bool,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        self.put_object_in(
-            std::borrow::Cow::Borrowed(key),
-            bytes,
-            expected_sha256,
-            public_read,
-        )
-    }
-
-    pub fn begin_multipart(&mut self, key: &str) -> Result<u64, CloudPrimitivesError> {
-        let max_entries = self.multipart.max_entries();
-        if self.multipart.len() >= max_entries {
-            return Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries });
-        }
-        let id = self.next_upload_id;
-        self.multipart
-            .insert_permanent(
-                id,
-                MultipartUpload {
-                    key: key.to_string(),
-                    parts: BTreeMap::new(),
-                    total_bytes: 0,
-                },
-            )
-            .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
-        self.next_upload_id += 1;
-        Ok(id)
-    }
-
-    pub fn upload_part(
-        &mut self,
-        upload_id: u64,
-        part_number: u16,
-        bytes: Vec<u8>,
-    ) -> Result<(), CloudPrimitivesError> {
-        if part_number == 0 {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        }
-        if bytes.len() > self.max_part_bytes {
-            return Err(CloudPrimitivesError::MultipartPartTooLarge {
-                size: bytes.len(),
-                max_bytes: self.max_part_bytes,
-            });
-        }
-        let Some(upload) = self.multipart.get_mut(&upload_id) else {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        };
-        let current_len = upload.parts.len();
-        let new_part_len = bytes.len();
-        match upload.parts.entry(part_number) {
-            Entry::Occupied(mut slot) => {
-                let old_len = slot.get().len();
-                let next_total = upload
-                    .total_bytes
-                    .saturating_sub(old_len)
-                    .saturating_add(new_part_len);
-                if next_total > self.max_multipart_total_bytes {
-                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
-                        size: next_total,
-                        max_bytes: self.max_multipart_total_bytes,
-                    });
-                }
-                upload.total_bytes = next_total;
-                slot.insert(bytes);
-            }
-            Entry::Vacant(slot) => {
-                if current_len >= self.max_parts_per_upload {
-                    return Err(CloudPrimitivesError::BucketCapacityExceeded {
-                        max_entries: self.max_parts_per_upload,
-                    });
-                }
-                let next_total = upload.total_bytes.saturating_add(new_part_len);
-                if next_total > self.max_multipart_total_bytes {
-                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
-                        size: next_total,
-                        max_bytes: self.max_multipart_total_bytes,
-                    });
-                }
-                upload.total_bytes = next_total;
-                slot.insert(bytes);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn complete_multipart(
-        &mut self,
-        upload_id: u64,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        let Some(upload) = self.multipart.get(&upload_id) else {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        };
-        if upload.parts.is_empty() {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        }
-        if self.objects.get(upload.key.as_str()).is_none()
-            && self.objects.len() >= self.objects.max_entries()
-        {
-            return Err(CloudPrimitivesError::BucketCapacityExceeded {
-                max_entries: self.objects.max_entries(),
-            });
-        }
-        let Some(upload) = self.multipart.remove(&upload_id) else {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        };
-        let mut combined = Vec::with_capacity(upload.total_bytes);
-        for chunk in upload.parts.values() {
-            combined.extend_from_slice(chunk);
-        }
-        self.put_object_in(std::borrow::Cow::Owned(upload.key), combined, None, false)
-    }
 }

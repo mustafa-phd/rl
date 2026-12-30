@@ -44,7 +44,11 @@ println!("backpressure={backpressure_triggered}");
 ```
 
 **لماذا نفضّل رفض الإدخال عند السعة القصوى على التوسّع غير المحدود؟**
-بلوغ `queued >= capacity` يُطلق إشارة الضغط العكسي فورًا ليبطئ المنتج أو يعيد `503 Service Unavailable` بدل استنزاف ذاكرة الخادم وانهياره بالكامل. وينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والعزل التلقائي في `DLQ` مع التقييد عبر [`ttl-store`](../examples/ttl-store/).
+بلوغ `queued >= capacity` يُطلق إشارة الضغط العكسي فورًا ليبطئ المنتج أو يعيد `503 Service Unavailable` بدل استنزاف ذاكرة الخادم وانهياره بالكامل.
+
+وعند تسليم رسالة لعامل، لا نعيد رمز إيجار بدائيًا (`u64`) يمكن نسخه أو تزويره؛ بل يعيد [`EdgeQueue::lease_next`](../examples/level-20-network-edge/src/cloud_primitives.rs) مقبض إيجار تآلفيًا ([`QueueLease`](../examples/level-20-network-edge/src/cloud_primitives.rs)) لا يقبل `Copy` ولا `Clone` وحقوله خاصة.
+
+وتستهلك [`EdgeQueue::ack`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`EdgeQueue::nack`](../examples/level-20-network-edge/src/cloud_primitives.rs) هذا المقبض بالقيمة فيمنع المترجم الإقرار المكرّر أو التزوير في زمن التصريف، مع تقييد السعة عبر `BoundedTtlStore`.
 
 > **حدود التغطية والربط المتبادل:** يركّز هذا الدرس على دلالات طوابير السحابة والحافة ومهل الظهور و`DLQ` ونمط `Saga` وتخزين `S3`؛ أما بناء مجمّعات العمّال المتزامنة والطوابير المقيَّدة والإغلاق الهادئ فوق `Tokio` فيمتلكه [الدرس 4.5ب: الطوابير الدائمة والعمّال بإغلاق هادئ](../level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md).
 
@@ -148,7 +152,51 @@ println!("logs_prefix_count={count}");
 ```
 
 **لماذا يسهّل الفضاء المسطّح التوسّع الأفقي في `S3`؟**
-عدم وجود شجرة مجلدات حقيقية يعني أن `starts_with("logs/")` مجرد تصفية على بادئة المفتاح، مما يسمح بتقسيم المفاتيح وتوزيعها أفقيًا عبر آلاف العقد دون أقفال مجلدات مركزية. وينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإصدارات والرفع متعدد الأجزاء وفحص `SHA-256` وحظر الوصول العام.
+عدم وجود شجرة مجلدات حقيقية يعني أن `starts_with("logs/")` مجرد تصفية على بادئة المفتاح، مما يسمح بتقسيم المفاتيح وتوزيعها أفقيًا عبر آلاف العقد دون أقفال مجلدات مركزية.
+
+ولمنع تسريب فتحات الرفع متعدد الأجزاء عند الأخطاء المبكرة عبر `?` أو الذعر، يعيد [`S3BucketStore::begin_multipart`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) حارس ملكية (**`MultipartUploadGuard`**) يطبّق `Drop` لحذف الرفع الناقص تلقائيًا ما لم يُستهلك عبر `complete(self)` أو `abort(self)`، كما يفرض `upload_part` رقم جزء غير صفري (`NonZeroU16`) في نظام الأنواع بدل فحص `part_number == 0` وقت التشغيل:
+
+```rust
+use std::num::NonZeroU16;
+
+struct UploadSlot<'a> {
+    active: &'a mut usize,
+    completed: bool,
+}
+
+impl UploadSlot<'_> {
+    fn upload_part(&mut self, part: NonZeroU16) -> u16 {
+        part.get()
+    }
+
+    fn complete(mut self) {
+        self.completed = true;
+        *self.active -= 1;
+    }
+}
+
+impl Drop for UploadSlot<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            *self.active -= 1;
+        }
+    }
+}
+
+let mut active_uploads = 2usize;
+{
+    let mut guard = UploadSlot { active: &mut active_uploads, completed: false };
+    let part_num = guard.upload_part(NonZeroU16::new(1).unwrap());
+    assert_eq!(part_num, 1);
+    // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
+}
+assert_eq!(active_uploads, 1);
+let guard2 = UploadSlot { active: &mut active_uploads, completed: false };
+guard2.complete();
+assert_eq!(active_uploads, 0);
+```
+
+يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، بينما ينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) الإصدارات وفحص `SHA-256` وحظر الوصول العام.
 
 ---
 
@@ -183,6 +231,8 @@ println!("valid={valid_link} too_long={too_long} public={public_bucket}");
 تقييد الخدمة بـ `"s3"` يضمن عدم إعادة استخدام مفتاح التوقيع لخدمة أخرى، وحدّ `MAX_SIGV4_EXPIRY_SECS` (`604_800` ثانية) يمنع إصدار روابط طويلة الأجل تصعب إبطالها، بينما يغلق `public_access_blocked` باب الكشف العرضي للدلو.
 
 وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
+
+كما يطبّع `canonicalize_signed_headers_into` أسماء الترويسات الموقّعة ويحسب `sign_presigned_s3_signature_into` التوقيع مباشرةً على المكدّس بصفر تخصيص على الكومة لما يصل إلى `16` ترويسة مع ترتيب وإزالة تكرار غير حسّاس لحالة الأحرف اللاتينية.
 
 ### مقارنة سريعة بين البدائيات السحابية الثلاث
 
@@ -297,9 +347,11 @@ println!(
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، وأصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
+ثم أكمل **تحدي الإنجاز الشامل للمستوى 20** في [`exercises/ex-20-network-edge/src/milestone.rs`](../exercises/ex-20-network-edge/src/milestone.rs) الذي يجمع طبقات الحافة من العنوان حتى بوابة الثقة الصفرية و`S3`.
+
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدتي [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
 
 ---
 

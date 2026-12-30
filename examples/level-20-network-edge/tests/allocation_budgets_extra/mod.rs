@@ -1,3 +1,4 @@
+pub(crate) mod wave42;
 use super::ALLOC;
 use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
 use level_20_network_edge::ip_link::{
@@ -16,7 +17,6 @@ use level_20_network_edge::zero_trust_security::{
 };
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
-
 struct NoopAuditSink;
 impl AuditSink for NoopAuditSink {
     fn record(&mut self, _entry: GatewayAuditRecord) {}
@@ -549,14 +549,14 @@ fn check_edge_queue_budgets() {
     let mut q = EdgeQueue::with_limits(8, 2, 10, 4, 8);
     for i in 0..8u64 {
         let key = format!("warm-{i}");
-        let id = q.enqueue(&key, Vec::new(), 10).unwrap().unwrap();
-        let tok = q.lease_next(10).unwrap().lease_token;
-        q.ack(id, tok, 11).unwrap();
+        let _id = q.enqueue(&key, Vec::new(), 10).unwrap().unwrap();
+        let lease = q.lease_next(10).unwrap();
+        q.ack(lease, 11).unwrap();
     }
 
     // Fresh steady-state enqueue allocates at most 1 heap block (single Arc<str> key).
     let (enq_res, enq_stats) = ALLOC.measure_stats(|| q.enqueue("steady-key", Vec::new(), 12));
-    let id = enq_res.unwrap().unwrap();
+    let _id = enq_res.unwrap().unwrap();
     assert!(
         enq_stats.allocs <= 1,
         "EdgeQueue::enqueue(steady) expected <= 1 alloc, got {}",
@@ -568,18 +568,18 @@ fn check_edge_queue_budgets() {
         }),
         Ok(None)
     );
-    let tok = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(steady)", || {
-        q.lease_next(12).unwrap().lease_token
+    let lease = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(steady)", || {
+        q.lease_next(12).unwrap()
     });
     assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::nack(steady)", || q.nack(id, tok, 13)),
+        ALLOC.assert_zero_allocs("EdgeQueue::nack(steady)", || q.nack(lease, 13)),
         Ok(false)
     );
-    let tok2 = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(retry)", || {
-        q.lease_next(13).unwrap().lease_token
+    let lease2 = ALLOC.assert_zero_allocs("EdgeQueue::lease_next(retry)", || {
+        q.lease_next(13).unwrap()
     });
     assert_eq!(
-        ALLOC.assert_zero_allocs("EdgeQueue::ack(steady)", || q.ack(id, tok2, 14)),
+        ALLOC.assert_zero_allocs("EdgeQueue::ack(steady)", || q.ack(lease2, 14)),
         Ok(())
     );
     assert_eq!(

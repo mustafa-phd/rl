@@ -105,6 +105,16 @@ fn main() {
         )])
         .with_module_and_run_from("let probe ="),
         SnippetSpec::new(
+            "l206_scan_signatures_mask",
+            "06-zero-trust-firewall-waf-and-gateway.md",
+            &["fn scan_signatures_mask("],
+        )
+        .with_replacements(&[(
+            "fn scan_signatures_mask(",
+            "pub(crate) fn scan_signatures_mask(",
+        )])
+        .with_module_and_run_from("let hit_mask ="),
+        SnippetSpec::new(
             "l207_should_retry_rpc",
             "07-rpc-grpc-xmlrpc-and-mqtt.md",
             &["fn should_retry_rpc("],

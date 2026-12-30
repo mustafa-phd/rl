@@ -91,7 +91,7 @@ pub enum CloudPrimitivesError {
     InvalidPresignedSignature,
 }
 
-/// رسالة داخل الطابور الدائم مع رمز إيجار رتيب (`lease_token`) للحماية من التنازع.
+/// رسالة داخل الطابور الدائم دون كشف رمز الإيجار الداخلي للعملاء.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueMessage {
     pub id: u64,
@@ -99,10 +99,42 @@ pub struct QueueMessage {
     pub payload: Vec<u8>,
     pub attempts: u32,
     pub visible_at: u64,
-    pub lease_token: u64,
 }
 
-/// طابور رسائل محدود السعة بمهلة ظهور، رمز إيجار رتيب، `DLQ` محدود، وسجل `acked_keys`.
+/// مقبض إيجار خطّي أحادي الاستخدام (`Affine Handle`) يحمل معرّف الرسالة ورمز الإيجار داخليًا.
+/// لا يشتق `Copy` ولا `Clone`، ويُستهلك بالملكية في [`EdgeQueue::ack`] و[`EdgeQueue::nack`]
+/// لمنع الإقرار المكرر أو التزوير وقت الترجمة.
+///
+/// ```compile_fail,E0382
+/// use level_20_network_edge::cloud_primitives::EdgeQueue;
+///
+/// let mut queue = EdgeQueue::new(4, 2, 10);
+/// queue.enqueue("order-1", b"pay".to_vec(), 0).unwrap();
+/// let lease = queue.lease_next(0).unwrap();
+/// queue.ack(lease, 1).unwrap();
+/// // ❌ لا يُترجم: استُهلك مقبض الإيجار في الإقرار الأول ولا يمكن إقراره مرتين
+/// let _ = queue.ack(lease, 2);
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueueLease {
+    msg_id: u64,
+    lease_token: u64,
+}
+
+impl QueueLease {
+    /// يعيد معرّف الرسالة المرتبطة بهذا الإيجار (للقراءة فقط).
+    pub const fn msg_id(&self) -> u64 {
+        self.msg_id
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StoredQueueEntry {
+    message: QueueMessage,
+    lease_token: u64,
+}
+
+/// طابور رسائل محدود السعة بمهلة ظهور، مقبض إيجار أحادي الاستخدام، `DLQ` محدود، وسجل `acked_keys`.
 #[derive(Debug, Clone)]
 pub struct EdgeQueue {
     capacity: usize,
@@ -113,7 +145,7 @@ pub struct EdgeQueue {
     next_lease_token: u64,
     ack_seq: u64,
     clock: MonotonicWatermark,
-    messages: HashMap<u64, QueueMessage>,
+    messages: HashMap<u64, StoredQueueEntry>,
     ready_heap: BinaryHeap<Reverse<(u64, u64)>>,
     dlq: VecDeque<QueueMessage>,
     idempotency_index: HashSet<Arc<str>>,
@@ -188,12 +220,14 @@ impl EdgeQueue {
         self.idempotency_index.insert(Arc::clone(&shared_key));
         self.messages.insert(
             id,
-            QueueMessage {
-                id,
-                idempotency_key: shared_key,
-                payload,
-                attempts: 0,
-                visible_at,
+            StoredQueueEntry {
+                message: QueueMessage {
+                    id,
+                    idempotency_key: shared_key,
+                    payload,
+                    attempts: 0,
+                    visible_at,
+                },
                 lease_token: 0,
             },
         );
@@ -201,89 +235,101 @@ impl EdgeQueue {
         Ok(Some(id))
     }
 
-    fn validate(&mut self, id: u64, tok: u64, now: u64) -> Result<u64, CloudPrimitivesError> {
-        let eff = self.clock.current().map_or(now, |wm| wm.max(now));
-        let ok = self.messages.get(&id).is_some_and(|m| {
-            m.attempts > 0 && tok != 0 && m.lease_token == tok && eff < m.visible_at
-        });
-        ok.then(|| self.clock.observe(now))
-            .ok_or(CloudPrimitivesError::InvalidLease { msg_id: id })
+    /// يعيد مرجعًا للرسالة النشطة المرتبطة بمقبض الإيجار دون نقله.
+    pub fn leased_message(&self, lease: &QueueLease) -> Option<&QueueMessage> {
+        self.messages.get(&lease.msg_id).map(|entry| &entry.message)
     }
 
-    /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
-    pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
+    fn validate(&mut self, lease: &QueueLease, now: u64) -> Result<u64, CloudPrimitivesError> {
+        let eff = self.clock.current().map_or(now, |wm| wm.max(now));
+        let ok = self.messages.get(&lease.msg_id).is_some_and(|entry| {
+            entry.message.attempts > 0
+                && lease.lease_token != 0
+                && entry.lease_token == lease.lease_token
+                && eff < entry.message.visible_at
+        });
+        ok.then(|| self.clock.observe(now))
+            .ok_or(CloudPrimitivesError::InvalidLease {
+                msg_id: lease.msg_id,
+            })
+    }
+
+    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])،
+    /// أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
+    pub fn lease_next(&mut self, now: u64) -> Option<QueueLease> {
         let now = self.clock.observe(now);
-        let mut leased_id = None;
+        let mut lease = None;
         while let Some(&Reverse((vis, id))) = self.ready_heap.peek() {
             if vis > now {
                 break;
             }
             self.ready_heap.pop();
-            let Some(msg) = self.messages.get_mut(&id).filter(|m| m.visible_at == vis) else {
+            let Some(entry) = self
+                .messages
+                .get_mut(&id)
+                .filter(|entry| entry.message.visible_at == vis)
+            else {
                 continue;
             };
-            if msg.attempts >= self.max_attempts {
+            if entry.message.attempts >= self.max_attempts {
                 if let Some(poison) = self.messages.remove(&id) {
-                    self.push_dlq(poison);
+                    self.push_dlq(poison.message);
                 }
                 continue;
             }
             self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
-            msg.attempts += 1;
-            msg.lease_token = self.next_lease_token;
-            msg.visible_at = now.saturating_add(self.visibility_timeout);
-            self.ready_heap.push(Reverse((msg.visible_at, id)));
-            leased_id = Some(id);
+            entry.message.attempts += 1;
+            entry.lease_token = self.next_lease_token;
+            entry.message.visible_at = now.saturating_add(self.visibility_timeout);
+            self.ready_heap
+                .push(Reverse((entry.message.visible_at, id)));
+            lease = Some(QueueLease {
+                msg_id: id,
+                lease_token: self.next_lease_token,
+            });
             break;
         }
         if self.ready_heap.len() > self.capacity.saturating_mul(4) {
             self.ready_heap.retain(|&Reverse((vis, id))| {
-                self.messages.get(&id).is_some_and(|m| m.visible_at == vis)
+                self.messages
+                    .get(&id)
+                    .is_some_and(|entry| entry.message.visible_at == vis)
             });
         }
-        leased_id.and_then(|id| self.messages.get(&id))
+        lease
     }
 
-    /// يُقرّ معالجة رسالة فقط إذا كان الإيجار نشطًا، ورمز الإيجار مطابقًا، ولم تنتهِ مهلة الظهور.
-    pub fn ack(
-        &mut self,
-        msg_id: u64,
-        lease_token: u64,
-        now: u64,
-    ) -> Result<(), CloudPrimitivesError> {
-        self.validate(msg_id, lease_token, now)?;
-        if let Some(msg) = self.messages.remove(&msg_id) {
-            self.idempotency_index.remove(&msg.idempotency_key);
+    /// يُقرّ معالجة رسالة باستهلاك مقبض الإيجار بالملكية فقط إذا كان نشطًا ولم تنتهِ مهلة الظهور.
+    pub fn ack(&mut self, lease: QueueLease, now: u64) -> Result<(), CloudPrimitivesError> {
+        self.validate(&lease, now)?;
+        if let Some(entry) = self.messages.remove(&lease.msg_id) {
+            self.idempotency_index
+                .remove(&entry.message.idempotency_key);
             self.ack_seq = self.ack_seq.saturating_add(1);
             let _ = self
                 .acked_keys
-                .insert(msg.idempotency_key, (), self.ack_seq, 0);
+                .insert(entry.message.idempotency_key, (), self.ack_seq, 0);
         }
         Ok(())
     }
 
-    /// يرفض رسالة مستأجرة بعد التحقق من رمز الإيجار النشط وعدم انتهاء مهلة الظهور.
-    pub fn nack(
-        &mut self,
-        msg_id: u64,
-        lease_token: u64,
-        now: u64,
-    ) -> Result<bool, CloudPrimitivesError> {
-        let now = self.validate(msg_id, lease_token, now)?;
+    /// يرفض رسالة مستأجرة باستهلاك مقبض الإيجار بالملكية بعد التحقق من نشاط الإيجار وعدم انتهاء مهلة الظهور.
+    pub fn nack(&mut self, lease: QueueLease, now: u64) -> Result<bool, CloudPrimitivesError> {
+        let now = self.validate(&lease, now)?;
         if self
             .messages
-            .get(&msg_id)
-            .is_some_and(|m| m.attempts >= self.max_attempts)
+            .get(&lease.msg_id)
+            .is_some_and(|entry| entry.message.attempts >= self.max_attempts)
         {
-            if let Some(poison) = self.messages.remove(&msg_id) {
-                self.push_dlq(poison);
+            if let Some(poison) = self.messages.remove(&lease.msg_id) {
+                self.push_dlq(poison.message);
             }
             return Ok(true);
         }
-        if let Some(m) = self.messages.get_mut(&msg_id) {
-            m.visible_at = now;
-            m.lease_token = 0;
-            self.ready_heap.push(Reverse((now, msg_id)));
+        if let Some(entry) = self.messages.get_mut(&lease.msg_id) {
+            entry.message.visible_at = now;
+            entry.lease_token = 0;
+            self.ready_heap.push(Reverse((now, lease.msg_id)));
         }
         Ok(false)
     }
@@ -460,130 +506,18 @@ impl WorkflowEngine {
     }
 }
 
-/// نسخة محفوظة من كائن داخل مخزن `S3`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct S3ObjectVersion {
-    pub version_id: u64,
-    pub sha256_hex: String,
-    pub bytes: Vec<u8>,
-}
-
 /// يحسب بصمة `SHA-256` سداسية عشرية داخل مخزن مكدس `[u8; 64]` بصفر تخصيص على الكومة.
 pub(crate) use token_primitives::sha256_hex_bytes;
 
 /// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
 pub use token_primitives::sha256_hex;
 
-#[derive(Debug, Clone)]
-struct S3ObjectBucketEntry {
-    key: Arc<str>,
-    versions: VecDeque<S3ObjectVersion>,
-}
-
-#[derive(Debug, Clone)]
-struct MultipartUpload {
-    key: String,
-    parts: BTreeMap<u16, Vec<u8>>,
-    total_bytes: usize,
-}
-
-/// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` مع سقوف بايتات لكل جزء وللرفع المتعدد الأجزاء.
-#[derive(Debug, Clone)]
-pub struct S3BucketStore {
-    bucket_name: InlineBucketName,
-    public_access_blocked: bool,
-    next_version: u64,
-    next_upload_id: u64,
-    max_versions_per_key: usize,
-    max_parts_per_upload: usize,
-    max_part_bytes: usize,
-    max_multipart_total_bytes: usize,
-    objects: BoundedTtlStore<String, S3ObjectBucketEntry>,
-    multipart: BoundedTtlStore<u64, MultipartUpload>,
-}
-
-impl S3BucketStore {
-    pub fn new(bucket_name: &str, public_access_blocked: bool) -> Self {
-        Self::with_limits(
-            bucket_name,
-            public_access_blocked,
-            DEFAULT_S3_MAX_OBJECTS,
-            DEFAULT_S3_MAX_VERSIONS,
-            DEFAULT_S3_MAX_MULTIPART,
-            DEFAULT_S3_MAX_PARTS,
-        )
-    }
-
-    pub fn with_limits(
-        bucket_name: &str,
-        public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-    ) -> Self {
-        Self::with_byte_limits(
-            bucket_name,
-            public_access_blocked,
-            max_objects,
-            max_versions_per_key,
-            max_multipart_uploads,
-            max_parts_per_upload,
-            DEFAULT_S3_MAX_PART_BYTES,
-            DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_byte_limits(
-        bucket_name: &str,
-        public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-        max_part_bytes: usize,
-        max_multipart_total_bytes: usize,
-    ) -> Self {
-        Self {
-            bucket_name: InlineBucketName::from_str_truncated(bucket_name),
-            public_access_blocked,
-            next_version: 1,
-            next_upload_id: 1,
-            max_versions_per_key: max_versions_per_key.max(1),
-            max_parts_per_upload: max_parts_per_upload.max(1),
-            max_part_bytes: max_part_bytes.max(1),
-            max_multipart_total_bytes: max_multipart_total_bytes.max(1),
-            objects: BoundedTtlStore::new(max_objects.max(1), OverflowPolicy::RejectOnFull),
-            multipart: BoundedTtlStore::new(
-                max_multipart_uploads.max(1),
-                OverflowPolicy::RejectOnFull,
-            ),
-        }
-    }
-
-    pub fn multipart_count(&self) -> usize {
-        self.multipart.len()
-    }
-
-    pub fn list_prefix(&self, prefix: &str) -> Vec<&str> {
-        let mut out: Vec<&str> = self
-            .objects
-            .values()
-            .filter(|e| e.key.starts_with(prefix))
-            .map(|e| e.key.as_ref())
-            .collect();
-        out.sort_unstable();
-        out
-    }
-
-    pub fn latest_version(&self, key: &str) -> Option<&S3ObjectVersion> {
-        self.objects.get(key).and_then(|e| e.versions.back())
-    }
-}
+mod multipart;
+pub use multipart::{MultipartUploadGuard, S3BucketStore, S3ObjectVersion};
 
 mod sigv4;
 pub use sigv4::{
     MAX_SIGV4_EXPIRES_SECS, PresignedS3Request, S3PresignedEnvelope, SigV4Signer, SigV4State,
-    UnsignedS3Request, VerifiedS3Request, sign_presigned_s3_request, verify_presigned_s3_request,
+    UnsignedS3Request, VerifiedS3Request, canonicalize_signed_headers_into,
+    sign_presigned_s3_request, sign_presigned_s3_signature_into, verify_presigned_s3_request,
 };

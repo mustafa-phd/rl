@@ -11,6 +11,7 @@ use level_20_network_edge::zero_trust_security::{
 };
 use rl_alloc_counter::CountingAllocator;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU16;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -25,8 +26,6 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
     let mut s3 = S3BucketStore::with_limits("edge-bucket", true, 1, 2, 1, 8);
     s3.put_object("existing.bin", b"v1".to_vec(), None, false)
         .unwrap();
-    let uid = s3.begin_multipart("pending.bin").unwrap();
-    s3.upload_part(uid, 1, b"part1".to_vec()).unwrap();
 
     let empty_payload = Vec::new();
     let put_err = ALLOC.assert_zero_allocs("S3BucketStore::put_object(full_bucket)", || {
@@ -38,22 +37,19 @@ fn cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
     );
 
-    let begin_err = ALLOC.assert_zero_allocs("S3BucketStore::begin_multipart(full_table)", || {
-        s3.begin_multipart("overflow-mp.bin")
-    });
-    assert_eq!(
-        begin_err,
-        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
-    );
-
+    let mut upload = s3.begin_multipart("pending.bin").unwrap();
+    upload
+        .upload_part(NonZeroU16::new(1).unwrap(), b"part1".to_vec())
+        .unwrap();
     let complete_err = ALLOC
-        .assert_zero_allocs("S3BucketStore::complete_multipart(full_bucket)", || {
-            s3.complete_multipart(uid).map(|_| ())
+        .assert_zero_allocs("MultipartUploadGuard::complete(full_bucket)", || {
+            upload.complete().map(|_| ())
         });
     assert_eq!(
         complete_err,
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
     );
+    assert_eq!(s3.multipart_count(), 0);
 
     let mut bounded_wf = WorkflowEngine::with_limits(WorkflowLimits::new(4, 4, 8));
     let wf_err = ALLOC.assert_zero_allocs("WorkflowEngine::run_step(oversized_metadata)", || {

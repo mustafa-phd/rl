@@ -14,20 +14,20 @@ fn duplicate_idempotency_keys_rejected_across_active_queue_and_dlq() {
     assert_eq!(q.enqueue("order-1", b"dup".to_vec(), 1), Ok(None));
 
     // Lease attempt 1: duplicate still rejected while leased.
-    let leased1 = q.lease_next(1).unwrap();
-    assert_eq!(leased1.id, id1);
-    let tok1 = leased1.lease_token;
+    let lease1 = q.lease_next(1).unwrap();
+    assert_eq!(lease1.msg_id(), id1);
     assert_eq!(q.enqueue("order-1", b"dup".to_vec(), 2), Ok(None));
 
     // Nack attempt 1 -> visible again, still active and deduplicated.
-    assert_eq!(q.nack(id1, tok1, 2), Ok(false));
+    assert_eq!(q.nack(lease1, 2), Ok(false));
     assert_eq!(q.enqueue("order-1", b"dup".to_vec(), 3), Ok(None));
     assert_eq!(q.idempotency_index_len(), 1);
 
     // Lease attempt 2, then let visibility timeout expire without ack/nack.
-    let leased2 = q.lease_next(3).unwrap();
-    assert_eq!(leased2.id, id1);
-    assert_eq!(leased2.attempts, 2);
+    let lease2 = q.lease_next(3).unwrap();
+    assert_eq!(lease2.msg_id(), id1);
+    assert_eq!(q.leased_message(&lease2).unwrap().attempts, 2);
+    let _ = lease2;
     // At t=13, lease expired and attempts == max_attempts -> lease_next moves id1 to DLQ.
     assert!(q.lease_next(13).is_none());
     assert_eq!(q.dlq().len(), 1);
@@ -40,10 +40,12 @@ fn duplicate_idempotency_keys_rejected_across_active_queue_and_dlq() {
     // Enqueue a second message and move it to DLQ via nack exhaustion.
     let id2 = q.enqueue("order-2", b"b".to_vec(), 14).unwrap().unwrap();
     assert_eq!(q.idempotency_index_len(), 2);
-    let t2_a = q.lease_next(14).unwrap().lease_token;
-    assert_eq!(q.nack(id2, t2_a, 15), Ok(false));
-    let t2_b = q.lease_next(15).unwrap().lease_token;
-    assert_eq!(q.nack(id2, t2_b, 16), Ok(true));
+    let l2_a = q.lease_next(14).unwrap();
+    assert_eq!(l2_a.msg_id(), id2);
+    assert_eq!(q.nack(l2_a, 15), Ok(false));
+    let l2_b = q.lease_next(15).unwrap();
+    assert_eq!(l2_b.msg_id(), id2);
+    assert_eq!(q.nack(l2_b, 16), Ok(true));
     assert_eq!(q.dlq().len(), 2);
     assert_eq!(q.idempotency_index_len(), 2);
     assert_eq!(q.enqueue("order-2", b"dup-dlq".to_vec(), 17), Ok(None));
@@ -67,8 +69,9 @@ fn queue_full_does_not_pollute_idempotency_index_and_dedup_precedes_backpressure
     assert_eq!(q.idempotency_index_len(), 2);
 
     // Free one slot by acking k1; k3 can now be enqueued cleanly.
-    let tok1 = q.lease_next(1).unwrap().lease_token;
-    assert_eq!(q.ack(id1, tok1, 2), Ok(()));
+    let lease1 = q.lease_next(1).unwrap();
+    assert_eq!(lease1.msg_id(), id1);
+    assert_eq!(q.ack(lease1, 2), Ok(()));
     assert_eq!(q.idempotency_index_len(), 1);
     assert!(q.enqueue("k3", b"3".to_vec(), 2).unwrap().is_some());
     assert_eq!(q.idempotency_index_len(), 2);
@@ -80,8 +83,9 @@ fn ack_removes_key_from_index_and_allows_reenqueue_after_acked_keys_eviction() {
 
     let id1 = q.enqueue("ack-1", b"1".to_vec(), 0).unwrap().unwrap();
     assert_eq!(q.idempotency_index_len(), 1);
-    let tok1 = q.lease_next(0).unwrap().lease_token;
-    assert_eq!(q.ack(id1, tok1, 1), Ok(()));
+    let lease1 = q.lease_next(0).unwrap();
+    assert_eq!(lease1.msg_id(), id1);
+    assert_eq!(q.ack(lease1, 1), Ok(()));
 
     // Removed from active/DLQ index; still deduplicated by acked_keys.
     assert_eq!(q.idempotency_index_len(), 0);
@@ -91,8 +95,9 @@ fn ack_removes_key_from_index_and_allows_reenqueue_after_acked_keys_eviction() {
     // Ack two more keys so acked_keys (capacity 2) evicts "ack-1".
     for key in ["ack-2", "ack-3"] {
         let id = q.enqueue(key, b"x".to_vec(), 2).unwrap().unwrap();
-        let tok = q.lease_next(2).unwrap().lease_token;
-        assert_eq!(q.ack(id, tok, 3), Ok(()));
+        let lease = q.lease_next(2).unwrap();
+        assert_eq!(lease.msg_id(), id);
+        assert_eq!(q.ack(lease, 3), Ok(()));
     }
     assert_eq!(q.idempotency_index_len(), 0);
     assert_eq!(q.acked_keys_len(), 2);
@@ -113,8 +118,9 @@ fn dlq_eviction_cleans_index_bounds_size_and_allows_reenqueue() {
     for i in 0..4 {
         let key = format!("dlq-{i}");
         let id = q.enqueue(&key, b"poison".to_vec(), 0).unwrap().unwrap();
-        let tok = q.lease_next(0).unwrap().lease_token;
-        assert_eq!(q.nack(id, tok, 1), Ok(true));
+        let lease = q.lease_next(0).unwrap();
+        assert_eq!(lease.msg_id(), id);
+        assert_eq!(q.nack(lease, 1), Ok(true));
         assert!(q.idempotency_index_len() <= 2);
     }
 
@@ -133,10 +139,9 @@ fn dlq_eviction_cleans_index_bounds_size_and_allows_reenqueue() {
     assert_eq!(q.idempotency_index_len(), 4);
 
     // Also verify eviction via lease expiry path cleans the index.
-    let tok0 = q.lease_next(2).unwrap().lease_token;
-    let _ = tok0; // Do not ack or nack; let lease expire at t=12.
-    let tok1 = q.lease_next(2).unwrap().lease_token;
-    let _ = tok1;
+    let _lease0 = q.lease_next(2).unwrap();
+    // Do not ack or nack; let lease expire at t=12.
+    let _lease1 = q.lease_next(2).unwrap();
     // At t=12, lease_next moves both dlq-0 and dlq-1 into DLQ, evicting dlq-2 and dlq-3.
     assert!(q.lease_next(12).is_none());
     assert_eq!(q.dlq().len(), 2);
@@ -161,8 +166,9 @@ fn enqueue_is_o1_at_scale_with_thousands_of_active_and_dlq_messages() {
     let t0 = Instant::now();
     for k in &dlq_keys {
         let id = q.enqueue(k, vec![1], 0).unwrap().unwrap();
-        let tok = q.lease_next(0).unwrap().lease_token;
-        assert_eq!(q.nack(id, tok, 1), Ok(true));
+        let lease = q.lease_next(0).unwrap();
+        assert_eq!(lease.msg_id(), id);
+        assert_eq!(q.nack(lease, 1), Ok(true));
     }
     assert_eq!(q.dlq().len(), dlq_n);
     assert_eq!(q.idempotency_index_len(), dlq_n);

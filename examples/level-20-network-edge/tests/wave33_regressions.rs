@@ -195,28 +195,24 @@ fn quic_stream_buffer_rejects_oversized_overlapping_frames_atomically() {
 }
 
 #[test]
-fn s3_complete_multipart_restores_upload_on_bucket_capacity_error() {
+fn s3_complete_multipart_cleans_up_slot_on_bucket_capacity_error() {
     let mut store = S3BucketStore::with_limits("artifacts", true, 1, 2, 4, 4);
     store
         .put_object("existing.bin", b"full".to_vec(), None, false)
         .expect("fill bucket to max_objects=1");
 
-    let uid = store.begin_multipart("new.bin").expect("begin multipart");
-    store
-        .upload_part(uid, 1, b"hello ".to_vec())
+    let mut guard = store.begin_multipart("new.bin").expect("begin multipart");
+    guard
+        .upload_part(std::num::NonZeroU16::new(1).unwrap(), b"hello ".to_vec())
         .expect("part 1");
-    store
-        .upload_part(uid, 2, b"world".to_vec())
+    guard
+        .upload_part(std::num::NonZeroU16::new(2).unwrap(), b"world".to_vec())
         .expect("part 2");
 
-    // Completing into a full bucket fails with BucketCapacityExceeded
+    // Completing into a full bucket fails with BucketCapacityExceeded and deterministically frees the slot.
     assert_eq!(
-        store.complete_multipart(uid),
+        guard.complete(),
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
     );
-    // Upload must still be intact (not lost) so a retry fails the same way rather than InvalidMultipartUpload
-    assert_eq!(
-        store.complete_multipart(uid),
-        Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
-    );
+    assert_eq!(store.multipart_count(), 0);
 }

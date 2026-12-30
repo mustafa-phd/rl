@@ -79,6 +79,10 @@ pub(crate) enum ContractRule {
         fn_name: &'static str,
         idents: Vec<&'static str>,
     },
+    ForbidFnSigIdents {
+        fn_name: &'static str,
+        idents: Vec<&'static str>,
+    },
     RequireUnsafeAttr {
         fn_name: &'static str,
         attr_name: &'static str,

@@ -64,6 +64,19 @@ fn l206_extracted_double_encoding_detected_flags_percent25() {
 }
 
 #[test]
+fn l206_extracted_scan_signatures_mask_detects_traversal_and_sqli() {
+    l206_scan_signatures_mask::run();
+    assert_eq!(
+        l206_scan_signatures_mask::scan_signatures_mask(b"/clean/path"),
+        0
+    );
+    assert_eq!(
+        l206_scan_signatures_mask::scan_signatures_mask(b"/a/../b?q=union select 1"),
+        0b11
+    );
+}
+
+#[test]
 fn l207_extracted_should_retry_rpc_requires_transient_key_and_deadline() {
     l207_should_retry_rpc::run();
     assert!(l207_should_retry_rpc::should_retry_rpc(
