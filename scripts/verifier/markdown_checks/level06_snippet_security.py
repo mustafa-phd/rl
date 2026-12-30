@@ -6,10 +6,9 @@ import pathlib
 import re
 from typing import List, Sequence, Optional
 
-from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields, mask_spans
+from verifier.core import CodeBlock, find_struct_pub_fields, mask_spans
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import is_unvalidated_pending_order_input
 
 from .level06_appendix_guards import (
@@ -18,12 +17,11 @@ from .level06_appendix_guards import (
     verify_l06_02_tsv_breakout, verify_l06_04_upload_anti_regressions,
     verify_l06_06_classify_route_decode, verify_l06_07_owasp_proofs,
 )
-from .level06_wave10a_guards import (
+from .security_markdown_rules import (
     is_l05_black_box_target, verify_l05_black_box_disclaimer,
-    verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards,
+    verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards, verify_l06_wave36_guards,
 )
-from .level06_wave36_guards import verify_l06_wave36_guards
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
 _L06_01_NAME = "01-authentication-identity-and-ato.md"
@@ -88,9 +86,7 @@ def _has_block_level_vulnerable_marker(body: str) -> bool:
 
 def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]:
     blocks: List[CodeBlock] = []
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in get_parsed_markdown_doc(file_path, text).rust_blocks:
         if _has_block_level_vulnerable_marker(block.body):
             continue
         if any(tok in ("compile_fail", "runtime_fail") for tok in block.info_tokens):

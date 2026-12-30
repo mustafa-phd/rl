@@ -10,11 +10,10 @@ from verifier.core import (
     DETAILS_CLOSE_TAG_RE,
     DETAILS_OPEN_TAG_RE,
     SKIP_COMMENT_PREFIXES,
-    extract_fenced_blocks,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix
+from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix, get_parsed_markdown_doc
 
 _PREDICT_HEADING_RE = re.compile(r"^#{2,3}\s+توقّ?ع\s+النتيجة\b")
 _CHALLENGE_HEADING_RE = re.compile(r"^#{2,3}\s+تحد")
@@ -104,7 +103,7 @@ def verify_predict_section_no_comment_spoilers(
     if not prompt_lines:
         return
 
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if block.line_no not in prompt_lines:
             continue
         if is_rust_fence_info(block.info):
@@ -187,7 +186,7 @@ def verify_no_duplicate_pub_mod_in_challenge_solution(
 
     rel_posix = rel.as_posix()
     seen_by_group: Dict[int, Dict[str, int]] = {}
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         grp = solution_group_by_line.get(block.line_no)
         if grp is None or not is_rust_fence_info(block.info):
             continue

@@ -12,18 +12,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 # 1. Markdown Fence Info Parser
 # ---------------------------------------------------------------------------
 
-_FENCE_INFO_SPLIT_RE = re.compile(r"[,\s]+")
-
-
-def parse_fence_info_tokens(info: str) -> List[str]:
-    """Tokenize a Markdown code fence info string on commas and whitespace."""
-    return [tok.strip().lower() for tok in _FENCE_INFO_SPLIT_RE.split(info) if tok.strip()]
-
-
-def is_rust_fence_info(info: str) -> bool:
-    """Return True if a Markdown code fence info string denotes a Rust block."""
-    tokens = parse_fence_info_tokens(info)
-    return bool(tokens and tokens[0] == "rust")
+from verifier.snapshot_helpers import is_rust_fence_info, parse_fence_info_tokens
 
 
 # ---------------------------------------------------------------------------

@@ -17,12 +17,11 @@ from verifier.core import (
     MARKDOWN_HR_RE,
     UNCODED_COMPILE_FAIL_MARKER_RE,
     collect_markdown_files,
-    extract_fenced_blocks,
     flush_block_buffer,
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import is_course_lesson_path, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 
 def verify_lesson_readme_backlink(
@@ -129,7 +128,7 @@ def verify_no_duplicate_compile_fail_blocks(
             continue
         rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
-        for block in extract_fenced_blocks(md_file, text):
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             tokens = block.info_tokens
             if not tokens or tokens[0] != "rust":
                 continue
@@ -203,7 +202,7 @@ def verify_no_cross_level_duplicate_rust_blocks(
         level_dir = rel_path.parts[0]
         rel = rel_path.as_posix()
         text = snapshot_read_text(md_file)
-        for block in extract_fenced_blocks(md_file, text):
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             tokens = block.info_tokens
             if not tokens or tokens[0] != "rust":
                 continue
@@ -274,7 +273,7 @@ def verify_no_near_duplicate_positive_blocks(
             continue
         rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
-        for block in extract_fenced_blocks(md_file, text):
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             tokens = block.info_tokens
             if not tokens or tokens[0] != "rust" or "ignore" in tokens:
                 continue

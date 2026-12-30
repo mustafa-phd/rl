@@ -479,6 +479,101 @@ class VerifierMetaLintTests(unittest.TestCase):
                 self.assertEqual(len(parse_calls), 1)
                 self.assertTrue(any("_DEAD_RE" in e for e in edit_errors), edit_errors)
 
+    def test_self_hygiene_rejects_wave_filenames_in_fence_extract_fenced_blocks_and_dup_line_number_at(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_pkg = root / "scripts" / "verifier" / "markdown_checks"
+            sec_pkg = root / "scripts" / "verifier" / "security_checks"
+            vtests = root / "scripts" / "verifier" / "tests"
+            md_pkg.mkdir(parents=True)
+            sec_pkg.mkdir(parents=True)
+            vtests.mkdir(parents=True)
+
+            # 1) Chronological *wave*.py filenames (both prod and verifier/tests)
+            (md_pkg / "level09_wave99_guards.py").write_text(
+                "def check_wave_bad() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (vtests / "test_wave99_dummy.py").write_text(
+                "def test_ok() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            # 2) Hand-rolled in_fence and direct extract_fenced_blocks in markdown_checks
+            (md_pkg / "bad_md_check.py").write_text(
+                "def scan_bad(text: str) -> list:\n"
+                "    in_fence = False\n"
+                "    if in_fence:\n"
+                "        return []\n"
+                "    return extract_fenced_blocks(text)\n",
+                encoding="utf-8",
+            )
+            # 3) Duplicate _line_number_at in security_checks outside rust_scan_utils.py
+            (sec_pkg / "rust_scan_utils.py").write_text(
+                "def line_number_at(text: str, offset: int) -> int:\n"
+                "    return text.count('\\n', 0, offset) + 1\n",
+                encoding="utf-8",
+            )
+            (sec_pkg / "bad_sec_check.py").write_text(
+                "def _line_number_at(text: str, offset: int) -> int:\n"
+                "    return text.count('\\n', 0, offset) + 1\n"
+                "def run_sec(text: str) -> int:\n"
+                "    return _line_number_at(text, 0)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.level09_wave99_guards import check_wave_bad\n"
+                "from verifier.markdown_checks.bad_md_check import scan_bad\n"
+                "from verifier.security_checks.rust_scan_utils import line_number_at\n"
+                "from verifier.security_checks.bad_sec_check import run_sec\n"
+                "check_wave_bad(); scan_bad(''); line_number_at('', 0); run_sec('')\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("level09_wave99_guards.py", joined)
+            self.assertIn("test_wave99_dummy.py", joined)
+            self.assertIn("hand-rolled `in_fence`", joined)
+            self.assertIn("direct `extract_fenced_blocks(...)`", joined)
+            self.assertIn("duplicate `_line_number_at`", joined)
+            self.assertNotIn("rust_scan_utils.py", joined)
+
+    def test_self_hygiene_accepts_clean_domain_modules_and_rust_scan_utils(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_pkg = root / "scripts" / "verifier" / "markdown_checks"
+            sec_pkg = root / "scripts" / "verifier" / "security_checks"
+            md_pkg.mkdir(parents=True)
+            sec_pkg.mkdir(parents=True)
+            (md_pkg / "pedagogy_rules.py").write_text(
+                "def check_clean(doc_blocks: tuple) -> int:\n"
+                "    return len(doc_blocks)\n",
+                encoding="utf-8",
+            )
+            (sec_pkg / "rust_scan_utils.py").write_text(
+                "def line_number_at(text: str, offset: int) -> int:\n"
+                "    return text.count('\\n', 0, offset) + 1\n",
+                encoding="utf-8",
+            )
+            (sec_pkg / "clean_sec.py").write_text(
+                "from .rust_scan_utils import line_number_at\n"
+                "def run_clean(text: str) -> int:\n"
+                "    return line_number_at(text, 0)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.pedagogy_rules import check_clean\n"
+                "from verifier.security_checks.clean_sec import run_clean\n"
+                "check_clean(()); run_clean('')\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

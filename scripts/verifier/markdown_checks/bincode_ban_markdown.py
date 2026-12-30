@@ -7,8 +7,14 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.concept_manifest import CLOSURE_PARAM_RE
-from verifier.core import FN_MAIN_RE, is_fence_close
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_rel_posix
+from verifier.core import FN_MAIN_RE
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    RUST_WORKSPACE_ROOTS,
+    get_parsed_markdown_doc,
+    is_course_track_dir,
+    snapshot_rel_posix,
+)
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
 
@@ -37,6 +43,22 @@ def _is_bincode_ban_target(rel: pathlib.Path) -> bool:
     return False
 
 
+def _report_bincode_fence_lines(
+    rel: pathlib.PurePath,
+    fence_lines: List[Tuple[int, str]],
+    errors: List[str],
+) -> None:
+    if any("// ❌" in fline or "# ❌" in fline for _, fline in fence_lines):
+        return
+    for lno, fline in fence_lines:
+        if _BINCODE_WORD_RE.search(fline) and not _BINCODE_ADVISORY_RE.search(fline):
+            errors.append(
+                f"{rel}:{lno}: sunset-crate lint: `bincode` is archived/unmaintained "
+                "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
+                "unless explicitly framed as an advisory/warning"
+            )
+
+
 def verify_bincode_ban_markdown(
     file_path: pathlib.Path,
     text: str,
@@ -44,6 +66,7 @@ def verify_bincode_ban_markdown(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ban recommendations of archived/sunset `bincode` across repo READMEs, lessons,
     `مصادر.txt`, shell scripts (`*.sh`), and `.github/workflows/`.
@@ -58,58 +81,33 @@ def verify_bincode_ban_markdown(
     if not _BINCODE_WORD_RE.search(text):
         return
 
-    lines = text.splitlines()
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    fence_is_antipattern = False
-    fence_lines: List[Tuple[int, str]] = []
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, line in parsed.non_fenced_lines:
+        if (
+            _BINCODE_WORD_RE.search(line)
+            and not _BINCODE_ADVISORY_RE.search(line)
+            and "// ❌" not in line
+            and "# ❌" not in line
+        ):
+            errors.append(
+                f"{rel}:{line_no}: sunset-crate lint: `bincode` is archived/unmaintained "
+                "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
+                "unless explicitly framed as an advisory/warning"
+            )
 
-    def _flush_fence() -> None:
-        if fence_is_antipattern:
-            return
-        for lno, fline in fence_lines:
-            if _BINCODE_WORD_RE.search(fline) and not _BINCODE_ADVISORY_RE.search(fline):
-                errors.append(
-                    f"{rel}:{lno}: sunset-crate lint: `bincode` is archived/unmaintained "
-                    "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
-                    "unless explicitly framed as an advisory/warning"
-                )
+    for block in parsed.code_blocks:
+        fence_lines = [
+            (block.line_no + offset, fline)
+            for offset, fline in enumerate(block.body.splitlines(), 1)
+        ]
+        _report_bincode_fence_lines(rel, fence_lines, errors)
 
-    for line_no, line in enumerate(lines, 1):
-        stripped = line.lstrip()
-        if not in_fence:
-            fm = re.match(r"^(`{3,}|~{3,})", stripped)
-            if fm:
-                in_fence = True
-                fence_char = fm.group(1)[0]
-                fence_len = len(fm.group(1))
-                fence_is_antipattern = False
-                fence_lines = []
-                continue
-            if (
-                _BINCODE_WORD_RE.search(line)
-                and not _BINCODE_ADVISORY_RE.search(line)
-                and "// ❌" not in line
-                and "# ❌" not in line
-            ):
-                errors.append(
-                    f"{rel}:{line_no}: sunset-crate lint: `bincode` is archived/unmaintained "
-                    "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
-                    "unless explicitly framed as an advisory/warning"
-                )
-        else:
-            if is_fence_close(line, fence_char, fence_len):
-                _flush_fence()
-                in_fence = False
-                fence_lines = []
-                continue
-            if "// ❌" in line or "# ❌" in line:
-                fence_is_antipattern = True
-            fence_lines.append((line_no, line))
-
-    if in_fence:
-        _flush_fence()
+    if parsed.unclosed_fence_start is not None:
+        unclosed_lines = [
+            (lno, parsed.lines[lno - 1])
+            for lno in range(parsed.unclosed_fence_start + 1, len(parsed.lines) + 1)
+        ]
+        _report_bincode_fence_lines(rel, unclosed_lines, errors)
 
 
 _CLIPPY_RESTRICTION_LINTS_RE = re.compile(

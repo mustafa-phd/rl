@@ -10,7 +10,6 @@ from verifier.core import (
     H2_HEADING_PREFIX_RE,
     extract_all_fn_bodies,
     extract_braced_span,
-    extract_fenced_blocks,
     extract_fn_sig_and_body,
     has_leading_vulnerable_marker,
     skip_balanced,
@@ -23,7 +22,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
 
 _XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
 _XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
@@ -177,7 +176,7 @@ def verify_level10_04_xdp_operational_safety(
     found_inspect_l2_l4 = found_parse_l2_l3 = False
     shell_bodies: List[str] = []
 
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         lang = block.info_tokens[0].lower() if block.info_tokens else ""
         if lang in _SHELL_FENCE_LANGS:
             shell_bodies.append(block.body)
@@ -290,7 +289,7 @@ def verify_level10_mmio_bitmask_add_guard(
     if "write_volatile" not in text:
         return
     rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -379,7 +378,7 @@ def verify_ebpf_verifier_invariants(
     is_ebpf_lesson = rel_posix == _EBPF_L10_04_REL
     if "aya_ebpf" not in text and "XdpContext" not in text and not is_ebpf_lesson:
         return
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -429,7 +428,7 @@ def verify_ebpf_unchecked_ctx_data_add_guard(
     if "ctx.data()" not in text:
         return
     rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -463,7 +462,7 @@ def verify_level10_repr_align_layout_guard(
     """Reject `#[repr(align(...))]` without `C` or `transparent` on multi-field structs in Level 10."""
     if "repr(" not in text or "align(" not in text:
         return
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -493,7 +492,7 @@ def verify_level10_parity_extensions(
     errors: List[str],
 ) -> None:
     """Additional Level 10.1 (`BumpSlab`), 10.2 (`BatchRing::drain_to`), and 10.3 (`SandboxPolicy::WORKER_STRICT.check`) checks."""
-    rust_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)]
+    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
     if lesson_name == "01-no-std-and-alloc.md":
         require_bumpslab = (
             len(H2_HEADING_PREFIX_RE.findall(text)) >= 2

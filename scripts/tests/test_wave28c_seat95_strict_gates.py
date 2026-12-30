@@ -34,7 +34,7 @@ from verifier.markdown_checks.level01_02_pedagogy_tables import (  # noqa: E402
 from verifier.markdown_checks.pedagogical_ordering import (  # noqa: E402
     verify_pedagogical_ordering,
 )
-from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+from verifier.markdown_checks.pedagogy_rules import (  # noqa: E402
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
 )
 

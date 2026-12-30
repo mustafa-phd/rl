@@ -23,6 +23,7 @@ mod canonical_ed25519;
 mod ct_and_headers;
 mod ebpf_and_ffi_guards;
 mod extra_guards;
+mod hygiene_and_primitives;
 mod level11_guards;
 mod map_entry_lookup;
 mod safe_raw_ptr_write;
@@ -46,6 +47,7 @@ pub use extra_guards::{
     audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
     audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
+pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};
 pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
     audit_level11_vault_xor,

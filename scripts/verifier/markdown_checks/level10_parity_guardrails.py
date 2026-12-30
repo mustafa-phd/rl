@@ -12,13 +12,13 @@ from verifier.core import (
     LESSON_INCIDENTAL_MACHO_RE,
     LESSON_MACHO_TERM_RE,
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
-    extract_braced_span, extract_fenced_blocks,
+    extract_braced_span,
     strip_fenced_blocks_for_links,
     NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
@@ -46,7 +46,7 @@ def _verify_level10_01_guardrails(
     """Enforce Lesson 10.1 `FixedVec` stack-backed snippet and accurate `#[forbid(unsafe_code)]` scope."""
     has_headings = bool(re.search(r"^#+\s+", text, re.M))
     has_fixed_vec = False
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -94,7 +94,7 @@ def _verify_level10_02_guardrails(
     """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, `MmioReg`/`HwCell` `MmioWord` bounds, Section 7 structure, and 1-based appendix numbering."""
     has_h2 = bool(re.search(r"^##\s+", text, re.M))
     found_hwreg_update = False
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -218,7 +218,7 @@ def _verify_level10_02b_guardrails(
                 ),
                 sec3_end,
             )
-            sec3b_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end]
+            sec3b_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end]
             if not sec3b_blocks:
                 errors.append(f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: Section 3.ب has no Rust mock block for `PressureGauge`")
             else:
@@ -237,7 +237,7 @@ def _verify_level10_02b_guardrails(
             errors.append(f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`")
         else:
             sec3c_end = next((ln for ln, raw in prose_lines if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")), sec3_end)
-            sec3c_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end]
+            sec3c_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end]
             if not sec3c_blocks or not any(
                 (masked := lex_rust2024_via_audit(b.body).masked_code) and "GaugeError::Spi" in masked and "GaugeError::Pin" in masked
                 for b in sec3c_blocks
@@ -246,7 +246,7 @@ def _verify_level10_02b_guardrails(
 
     has_sec5 = any(re.match(r"^##\s+5\.\s+", raw.strip()) for _, raw in prose_lines)
     found_spi_tx_anchor = False
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -282,7 +282,7 @@ def _verify_level10_03_guardrails(
     """Enforce Lesson 10.3 `mod sandbox` typestate encapsulation around `BootstrapPolicy`/`WorkerPolicy`."""
     has_h2 = bool(re.search(r"^##\s+", text, re.M))
     found_policy_block = False
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -429,23 +429,19 @@ def verify_excluded_platform_domains(
     is_root_readme = rel == pathlib.Path("README.md")
 
     if file_path.suffix.lower() == ".md":
-        view = get_parsed_markdown_view_for_text(text)
-        non_fenced_lines = {ln for ln, _ in view.non_fenced_lines}
-        fence_delim_lines = {
-            ln for start_ln, _, _, _, end_ln in view.raw_fenced_blocks for ln in (start_ln, end_ln)
-        }
-        if view.unclosed_fence_start is not None:
-            fence_delim_lines.add(view.unclosed_fence_start)
-        iter_lines = enumerate(view.lines, 1)
+        doc = get_parsed_markdown_doc(file_path, text)
+        fenced_line_numbers = doc.fenced_line_numbers
+        fence_delim_lines = doc.fence_delim_lines
+        iter_lines = enumerate(doc.lines, 1)
     else:
-        non_fenced_lines = set()
-        fence_delim_lines = set()
+        fenced_line_numbers = frozenset()
+        fence_delim_lines = frozenset()
         iter_lines = enumerate(text.splitlines(), 1)
     is_md_file = file_path.suffix.lower() == ".md"
     for line_no, line in iter_lines:
         if line_no in fence_delim_lines:
             continue
-        in_fence = (line_no not in non_fenced_lines) if is_md_file else False
+        is_fenced = (line_no in fenced_line_numbers) if is_md_file else False
 
         line_low = line.lower()
         if not any(any(tok in line_low for tok in toks) for toks, _ in _EXCLUDED_PLATFORM_GROUPS):
@@ -469,7 +465,7 @@ def verify_excluded_platform_domains(
                 continue
             if (
                 rel_posix == "level-01-foundations/06-utf8-strings-and-os-paths.md"
-                and not in_fence
+                and not is_fenced
                 and matched_lower == "macos"
                 and "APFS" in line
             ):
@@ -481,7 +477,7 @@ def verify_excluded_platform_domains(
         if LESSON_MACHO_TERM_RE.search(line):
             stripped = line.strip()
             is_incidental = (
-                not in_fence
+                not is_fenced
                 and not stripped.startswith("#")
                 and bool(LESSON_INCIDENTAL_MACHO_RE.search(line))
             )
@@ -528,7 +524,7 @@ def verify_level05_03_regression_guards(
         expected_num = actual_num + 1
 
     # 2 & 3. Expired 2023/2024 Unix timestamps & tautological SQLi assertions in Rust blocks
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         tokens = block.info_tokens

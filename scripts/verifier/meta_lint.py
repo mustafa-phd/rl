@@ -23,17 +23,12 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from verifier.meta_lint_cache import (
-    META_LINT_RULE_VERSION,
-    check_cached_bindings_against_prod_refs,
-    check_cross_module_duplicate_regexes,
-    check_direct_filesystem_walk_call,
-    check_package_dag_cycles,
-    extract_module_bindings,
-    extract_re_compile_literals,
-    is_re_compile_call,
-    load_meta_lint_cache,
-    make_meta_lint_cache_key,
-    save_meta_lint_cache,
+    META_LINT_RULE_VERSION, check_cached_bindings_against_prod_refs,
+    check_cross_module_duplicate_regexes, check_direct_filesystem_walk_call,
+    check_no_wave_filenames_under_verifier, check_package_dag_cycles,
+    check_verifier_self_hygiene_ast, extract_module_bindings,
+    extract_re_compile_literals, is_re_compile_call, load_meta_lint_cache,
+    make_meta_lint_cache_key, save_meta_lint_cache,
 )
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
@@ -540,6 +535,7 @@ def verify_verifier_meta_lint(
                     )
                 bindings = extract_module_bindings(tree, rel_posix)
                 re_literals = extract_re_compile_literals(tree)
+                check_verifier_self_hygiene_ast(tree, rel_posix, file_errors)
                 if rel_posix == crate_id_rel:
                     file_declared.update(_extract_declared_ex_guard_checks(tree))
             if rel_posix == "scripts/verify_course.py":
@@ -591,5 +587,6 @@ def verify_verifier_meta_lint(
         errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
     check_package_dag_cycles(package_edges, errors)
     check_cross_module_duplicate_regexes(verifier_re_literals, errors)
+    check_no_wave_filenames_under_verifier(verifier_dir, repo_root, errors)
     for rel_posix, bindings in verifier_bindings:
         check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)

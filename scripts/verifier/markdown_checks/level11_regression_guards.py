@@ -20,13 +20,13 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import (
     is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
 
 # --- 1. W3C traceparent non-zero spec prose guard ---
 
@@ -129,7 +129,7 @@ def verify_w3c_traceparent_spec_guard(
                 "zero and ONLY `trace-id` and `parent-id` must be non-zero"
             )
 
-    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if is_vulnerable_demo_block(block):
@@ -177,7 +177,7 @@ def verify_level11_re_lab_regression_guard(
     if rel != _L11_01_REL:
         return
 
-    blocks = extract_fenced_blocks(file_path, text, repo_root=repo_root)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
     has_objdump_disasm = "objdump" in text and any(
         _OBJDUMP_FAST_XOR_SYMBOL_RE.search(block.body)
         and len(_X86_DISASM_INSN_RE.findall(block.body)) >= 3
@@ -236,7 +236,7 @@ def verify_level11_05_slsa_ed25519_dsse_pae_guard(
         return
     rust_bodies = [
         b.body
-        for b in extract_fenced_blocks(file_path, text, repo_root=repo_root)
+        for b in get_parsed_markdown_doc(file_path, text).code_blocks
         if is_rust_fence_info(b.info) and not is_vulnerable_demo_block(b)
     ]
     joined = "\n".join(rust_bodies)

@@ -6,8 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS,
-    extract_fenced_blocks, strip_fenced_blocks_for_links,
+    HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS, strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE, HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE, NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -20,7 +19,7 @@ from .arabic_glossary_registry import (
     normalize_arabic_diacritics,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
-from verifier.snapshot import snapshot_rel_posix
+from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
 
 
 def verify_let_underscore_drop_myth(
@@ -44,7 +43,7 @@ def verify_let_underscore_drop_myth(
     if suffix == ".md":
         for line_no, line in strip_fenced_blocks_for_links(text):
             _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
-        for block in extract_fenced_blocks(file_path, text):
+        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
             if not is_rust_fence_info(block.info):
                 continue
             for unit_line_no, unit_text in _iter_rust_comment_units(
@@ -298,7 +297,7 @@ def verify_arabic_terminology_hygiene(
     if suffix == ".md":
         for line_no, line in strip_fenced_blocks_for_links(text):
             _check_arabic_terminology_text(rel_posix, line_no, line, errors)
-        for block in extract_fenced_blocks(file_path, text):
+        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
             if is_rust_fence_info(block.info):
                 for unit_line_no, unit_text in _iter_rust_comment_units(
                     block.body.splitlines(), start_line_no=block.line_no + 1
@@ -374,7 +373,7 @@ def _collect_level09_self_contained_fn_defs(
 ) -> Set[str]:
     """Collect `fn` definitions from a lesson's own self-contained Rust blocks via AST `symbol_index`."""
     fn_defs: Set[str] = set()
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if _LEVEL_09_EXTERNAL_MARKER_RE.search(block.body):
@@ -520,7 +519,7 @@ def verify_level09_structure_and_anti_stub_guardrails(
             )
 
     # 3. Anti-stub guards in compiled positive Rust blocks.
-    for block in extract_fenced_blocks(file_path, text):
+    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         expectation, _ = classify_block(block)

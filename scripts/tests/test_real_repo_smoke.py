@@ -31,7 +31,7 @@ from verifier.exercise_checks.sloc_and_inline import (  # noqa: E402
     verify_level04_readme_parity,
     verify_sloc_and_inline_test_guardrails,
 )
-from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+from verifier.markdown_checks import (  # noqa: E402
     verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint  # noqa: E402
@@ -42,7 +42,7 @@ from verifier.security_checks.shared_primitive_deduplication import (  # noqa: E
     verify_canonical_encoder_no_panics,
     verify_shared_primitive_deduplication,
 )
-from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+from verifier.security_checks.ffi_and_ed25519_guards import (  # noqa: E402
     verify_canonical_ed25519_key_guardrails,
 )
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
@@ -373,7 +373,7 @@ class TestRealRepoSmoke(unittest.TestCase):
         self.assertFalse(hasattr(verify_course, "CURRICULUM_PEDAGOGY_RATCHET"))
         self.assertFalse(hasattr(verify_course, "LEGACY_MAX_LESSON_LINES_RATCHET"))
         from verifier.markdown_checks.commonmark_spacing import verify_commonmark_spacing
-        from verifier.markdown_checks.wave8c_pedagogy_guards import (
+        from verifier.markdown_checks import (
             verify_l5_l6_l11_analogy_and_walkthrough_guards,
         )
 

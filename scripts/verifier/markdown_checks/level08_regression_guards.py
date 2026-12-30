@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import pathlib
 from typing import List
-from verifier.core import extract_fenced_blocks
 from verifier.rust_audit import strip_line_comments
-from verifier.parsers import is_rust_fence_info
 
 from .level10_parity_guardrails import (
     _L08_02_MACOS_PROFILER_RE, _L08_02_REL_POSIX, _L08_04_ADD_AVX2_FN_RE, _L08_04_NEXT_FN_RE,
     _L08_04_REL_POSIX, _L08_04_TAIL_HANDLING_RE,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, get_parsed_markdown_doc, snapshot_rel_posix
 
 
 def verify_level08_regression_guards(
@@ -39,9 +37,7 @@ def verify_level08_regression_guards(
         return
 
     if rel_posix == _L08_04_REL_POSIX:
-        for block in extract_fenced_blocks(file_path, text):
-            if not is_rust_fence_info(block.info):
-                continue
+        for block in get_parsed_markdown_doc(file_path, text).rust_blocks:
             tokens = block.info_tokens
             if "compile_fail" in tokens or "// ❌" in block.body:
                 continue

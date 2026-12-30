@@ -19,23 +19,11 @@ from types import MappingProxyType
 from typing import AbstractSet, Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from verifier.snapshot_helpers import (
-    FENCE_OPEN_RE,
-    ParsedMarkdownView,
-    SnapshotFile,
-    SKIP_DIR_NAMES,
-    build_dir_children,
-    digest_text,
-    filter_entries_under,
-    is_course_lesson_path,
-    is_course_track_dir,
-    is_course_track_readme,
-    is_extended_teaching_markdown_path,
-    is_numbered_level_lesson_path,
-    iter_rel_tails_under,
-    match_glob_rel,
-    parse_markdown_view,
-    walk_dir_filtered as _walk_dir_filtered,
-    walk_dirs_filtered as _walk_dirs_filtered,
+    FENCE_OPEN_RE, ParsedMarkdownDoc, ParsedMarkdownView, SnapshotFile, SKIP_DIR_NAMES,
+    build_dir_children, digest_text, filter_entries_under, is_course_lesson_path,
+    is_course_track_dir, is_course_track_readme, is_extended_teaching_markdown_path,
+    is_numbered_level_lesson_path, iter_rel_tails_under, match_glob_rel, parse_markdown_doc,
+    walk_dir_filtered as _walk_dir_filtered, walk_dirs_filtered as _walk_dirs_filtered,
 )
 
 TOMLDecodeError = tomllib.TOMLDecodeError
@@ -355,36 +343,36 @@ class RepoSnapshot:
 
     def get_parsed_markdown(
         self, path: pathlib.Path, text: Optional[str] = None
-    ) -> ParsedMarkdownView:
-        """Return lazily cached `ParsedMarkdownView` keyed by `rel_posix` (or SHA-256 digest)."""
+    ) -> ParsedMarkdownDoc:
+        """Return lazily cached `ParsedMarkdownDoc` keyed by `rel_posix` (or SHA-256 digest)."""
         rel = self._rel_posix(path)
         if text is None:
             text = self.read_text(path)
         by_rel = self.get_cache("parsed_markdown")
         by_digest = self.get_cache("parsed_markdown_by_digest")
         if rel is not None and self.text_by_rel.get(rel) == text:
-            view = by_rel.get(rel)
-            if view is None:
-                view = parse_markdown_view(rel, text)
-                by_rel[rel] = view
-                by_digest[digest_text(text)] = view
-            return view
+            doc = by_rel.get(rel)
+            if doc is None:
+                doc = parse_markdown_doc(rel, text, file_path=path)
+                by_rel[rel] = doc
+                by_digest[digest_text(text)] = doc
+            return doc.with_path(path, rel)
         key = digest_text(text)
-        view = by_digest.get(key)
-        if view is None:
-            view = parse_markdown_view(rel or path.as_posix(), text)
-            by_digest[key] = view
-        return view
+        doc = by_digest.get(key)
+        if doc is None:
+            doc = parse_markdown_doc(rel or path.as_posix(), text, file_path=path)
+            by_digest[key] = doc
+        return doc.with_path(path, rel or path.as_posix())
 
-    def get_parsed_markdown_for_text(self, text: str) -> ParsedMarkdownView:
-        """Return lazily cached `ParsedMarkdownView` keyed by SHA-256 digest of `text`."""
+    def get_parsed_markdown_for_text(self, text: str) -> ParsedMarkdownDoc:
+        """Return lazily cached `ParsedMarkdownDoc` keyed by SHA-256 digest of `text`."""
         by_digest = self.get_cache("parsed_markdown_by_digest")
         key = digest_text(text)
-        view = by_digest.get(key)
-        if view is None:
-            view = parse_markdown_view("", text)
-            by_digest[key] = view
-        return view
+        doc = by_digest.get(key)
+        if doc is None:
+            doc = parse_markdown_doc("", text)
+            by_digest[key] = doc
+        return doc
 
 
 _ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[RepoSnapshot]] = contextvars.ContextVar(
@@ -456,18 +444,23 @@ def snapshot_rel_posix(path: pathlib.Path, repo_root: pathlib.Path) -> str:
     return path.relative_to(repo_root).as_posix()
 
 
-def get_parsed_markdown_view(path: pathlib.Path, text: Optional[str] = None) -> ParsedMarkdownView:
-    """Return cached `ParsedMarkdownView` from the active snapshot, or parse once if standalone."""
+def get_parsed_markdown_doc(path: pathlib.Path, text: Optional[str] = None) -> ParsedMarkdownDoc:
+    """Return cached `ParsedMarkdownDoc` from the active snapshot, or parse once if standalone."""
     snap = _ACTIVE_SNAPSHOT.get()
     if snap is not None:
         return snap.get_parsed_markdown(path, text)
-    return parse_markdown_view(path.as_posix(), path.read_text(encoding="utf-8") if text is None else text)
+    return parse_markdown_doc("", path.read_text(encoding="utf-8") if text is None else text, file_path=path)
 
 
-def get_parsed_markdown_view_for_text(text: str) -> ParsedMarkdownView:
-    """Return cached `ParsedMarkdownView` for raw Markdown `text` from the active snapshot."""
+def get_parsed_markdown_view(path: pathlib.Path, text: Optional[str] = None) -> ParsedMarkdownDoc:
+    """Backward-compatible alias for `get_parsed_markdown_doc`."""
+    return get_parsed_markdown_doc(path, text)
+
+
+def get_parsed_markdown_view_for_text(text: str) -> ParsedMarkdownDoc:
+    """Return cached `ParsedMarkdownDoc` for raw Markdown `text` from the active snapshot."""
     snap = _ACTIVE_SNAPSHOT.get()
-    return snap.get_parsed_markdown_for_text(text) if snap is not None else parse_markdown_view("", text)
+    return snap.get_parsed_markdown_for_text(text) if snap is not None else parse_markdown_doc("", text)
 
 
 def snapshot_read_text(path: pathlib.Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:

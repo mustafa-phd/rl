@@ -16,12 +16,10 @@ import pathlib
 import re
 from typing import List
 
-from verifier.rust_audit import (
-    extract_brace_body,
-    lex_rust2024_via_audit,
-    strip_cfg_test_via_audit,
-)
+from verifier.rust_audit import extract_brace_body, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_is_file, snapshot_read_text
+
+from .rust_scan_utils import line_number_at, strip_comments_and_cfg_test
 
 _SERVICE_RS_REL = "examples/level-12-verification/src/service.rs"
 _SLOT_POOL_RS_REL = "examples/level-12-verification/src/slot_pool.rs"
@@ -44,14 +42,6 @@ _COPY_SLOT_INTO_RE = re.compile(r"\bcopy_slot_into\b")
 _MODULE_ALLOW_UNSAFE_RE = re.compile(r"#!\s*\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]")
 
 
-def _strip_comments_and_cfg_test(text: str) -> str:
-    return lex_rust2024_via_audit(strip_cfg_test_via_audit(text)).masked_code
-
-
-def _line_number_at(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def _check_service_backpressure_invariants(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -59,14 +49,14 @@ def _check_service_backpressure_invariants(
     service_rs = repo_root / _SERVICE_RS_REL
     if not snapshot_is_file(service_rs):
         return
-    prod_code = _strip_comments_and_cfg_test(snapshot_read_text(service_rs))
+    prod_code = strip_comments_and_cfg_test(snapshot_read_text(service_rs))
 
     drop_match = _ENQUEUE_GUARD_DROP_RE.search(prod_code)
     if drop_match is not None:
         drop_body = extract_brace_body(prod_code, drop_match.end() - 1) or ""
         notify_match = _NOTIFY_SPACE_CALL_RE.search(drop_body)
         if notify_match is not None:
-            line_no = _line_number_at(prod_code, drop_match.end() - 1 + notify_match.start())
+            line_no = line_number_at(prod_code, drop_match.end() - 1 + notify_match.start())
             errors.append(
                 f"{_SERVICE_RS_REL}:{line_no}: level12-backpressure-guard lint: "
                 "`EnqueueSlotGuard::drop` must not call `notify_space_available()` unconditionally "
@@ -77,7 +67,7 @@ def _check_service_backpressure_invariants(
     if wait_match is not None:
         wait_body = extract_brace_body(prod_code, wait_match.end() - 1) or ""
         if not _DEADLINE_CHECK_RE.search(wait_body):
-            line_no = _line_number_at(prod_code, wait_match.start())
+            line_no = line_number_at(prod_code, wait_match.start())
             errors.append(
                 f"{_SERVICE_RS_REL}:{line_no}: level12-backpressure-guard lint: "
                 "`enqueue_wait_with_timeout` must check `Instant::now() >= target` before awaiting "
@@ -92,7 +82,7 @@ def _check_slot_pool_single_copy_invariants(
     slot_pool_rs = repo_root / _SLOT_POOL_RS_REL
     if not snapshot_is_file(slot_pool_rs):
         return
-    prod_code = _strip_comments_and_cfg_test(snapshot_read_text(slot_pool_rs))
+    prod_code = strip_comments_and_cfg_test(snapshot_read_text(slot_pool_rs))
 
     for pattern, label in (
         (_WORKER_SCRATCH_RE, "`worker_scratch` fallback"),
@@ -101,7 +91,7 @@ def _check_slot_pool_single_copy_invariants(
     ):
         match = pattern.search(prod_code)
         if match is not None:
-            line_no = _line_number_at(prod_code, match.start())
+            line_no = line_number_at(prod_code, match.start())
             errors.append(
                 f"{_SLOT_POOL_RS_REL}:{line_no}: level12-backpressure-guard lint: "
                 f"forbidden regression to {label} in `slot_pool.rs`; keep single-copy `UnsafeCell` "

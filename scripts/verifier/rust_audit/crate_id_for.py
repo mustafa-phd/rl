@@ -141,6 +141,8 @@ _RS_ONLY_AST_CHECKS: Tuple[str, ...] = (
     "api_guard_calls",
     "safe_unsafe_fn_trampoline",
     "contains_key_before_insert",
+    "generic_zeroize_on_drop",
+    "primitives_boilerplate",
 )
 
 _RS_BATCH_CHECKS: Tuple[str, ...] = (

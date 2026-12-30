@@ -13,9 +13,9 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.core import extract_fenced_blocks
 from verifier.snapshot import (
     get_active_snapshot,
+    get_parsed_markdown_doc,
     snapshot_is_file,
     snapshot_read_text,
     snapshot_rel_posix,
@@ -50,7 +50,7 @@ def _check_http_smuggling_byte_counts(
     rel: str,
     errors: List[str],
 ) -> None:
-    blocks = extract_fenced_blocks(file_path, text, repo_root=repo_root)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
     for block in blocks:
         if not block.info_tokens or block.info_tokens[0].lower() != "text":
             continue
@@ -143,7 +143,7 @@ def _check_mm1_queueing_math(
     rel: str,
     errors: List[str],
 ) -> None:
-    blocks = extract_fenced_blocks(file_path, text, repo_root=repo_root)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
     for block in blocks:
         if not block.info_tokens or block.info_tokens[0].lower() != "rust":
             continue

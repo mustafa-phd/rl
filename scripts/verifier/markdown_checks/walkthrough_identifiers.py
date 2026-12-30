@@ -6,11 +6,11 @@ import pathlib
 import re
 from typing import Dict, List, Set, Tuple, Optional
 from verifier.core import (
-    INLINE_CODE_RE, extract_fenced_blocks,
+    INLINE_CODE_RE,
     BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_active_snapshot, is_extended_teaching_markdown_path, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, is_extended_teaching_markdown_path, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
 
 from .walkthrough_extra_checks import (
     check_walkthrough_assertion_claim_parity, check_walkthrough_binding_and_assertion_parity,
@@ -442,7 +442,7 @@ def verify_walkthrough_identifier_parity(
 
     rel_posix = rel.as_posix()
     lines = text.splitlines()
-    blocks = extract_fenced_blocks(file_path, text)
+    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
     rust_blocks = [b for b in blocks if is_rust_fence_info(b.info)]
     if not rust_blocks:
         return

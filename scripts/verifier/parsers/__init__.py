@@ -8,7 +8,7 @@ from verifier.lazy_facade import make_lazy_facade
 
 _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.parse_fence_info': (
-        'CargoWorkspaceContext', 'FeatureActivation', '_FENCE_INFO_SPLIT_RE', '_HTTP_SCHEME_RE',
+        'CargoWorkspaceContext', 'FeatureActivation', '_HTTP_SCHEME_RE',
         '_parse_commonmark_link_destination', '_parse_commonmark_link_text_end',
         '_skip_inline_code_span', 'collect_all_declared_dep_extra_features',
         'expand_feature_activations', 'extract_markdown_http_link_urls', 'is_rust_fence_info',

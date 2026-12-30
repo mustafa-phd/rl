@@ -11,18 +11,17 @@ import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     BASIC_SYNTAX_RETEACH_RULES, CROSS_LEVEL_TOPIC_OWNERS, CrossLevelTopicOwnershipRule,
-    INLINE_CODE_RE, LEVEL_DIR_NUM_RE, LINK_RE, Stats, collect_markdown_files,
-    extract_fenced_blocks, strip_fenced_blocks_for_links,
+    INLINE_CODE_RE, LEVEL_DIR_NUM_RE, LINK_RE, Stats, collect_markdown_files, strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, strip_line_comments
-from verifier.snapshot import get_active_snapshot, snapshot_exists, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import get_active_snapshot, snapshot_exists, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, get_parsed_markdown_doc
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
     _split_non_fenced_sections,
 )
-from .level06_wave10a_guards import has_local_black_box_disclaimer
+from .security_markdown_rules import has_local_black_box_disclaimer
 
 try:
     import re._parser as _re_parser  # type: ignore[import-not-found]
@@ -322,7 +321,7 @@ def verify_scientific_claims(
             )
 
     if rel.startswith(("level-06-", "level-09-")) and not rel.endswith("/README.md") and "black_box(" in text:
-        for block in extract_fenced_blocks(file_path, text):
+        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
             if not is_rust_fence_info(block.info):
                 continue
             if classify_block(block)[0] == "compile_fail" or "// ❌" in block.body:

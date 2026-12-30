@@ -10,7 +10,9 @@ import pathlib
 import tempfile
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-META_LINT_RULE_VERSION = "meta-lint-v5"
+from verifier.snapshot import snapshot_iter_files, snapshot_rel_posix
+
+META_LINT_RULE_VERSION = "meta-lint-v6"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_LOADED_PATHS: Set[str] = set()
@@ -258,3 +260,71 @@ def check_cross_module_duplicate_regexes(
                 f"pattern `{pat}` (also compiled in `{first_rel}:{first_ln}`); consolidate into "
                 "Layer-0 or `verifier.core.shared_patterns`"
             )
+
+
+def check_verifier_self_hygiene_ast(
+    tree: ast.Module,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce permanent verifier self-hygiene invariants on a single module AST:
+    1. Zero hand-rolled `in_fence` state variables or direct `extract_fenced_blocks(...)`
+       calls in `scripts/verifier/markdown_checks/`.
+    2. Zero duplicated `_line_number_at` / `line_number_at` definitions in
+       `scripts/verifier/security_checks/` outside `rust_scan_utils.py`.
+    """
+    if rel_posix.startswith("scripts/verifier/markdown_checks/"):
+        reported_in_fence: Set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "in_fence":
+                if node.lineno not in reported_in_fence:
+                    reported_in_fence.add(node.lineno)
+                    errors.append(
+                        f"{rel_posix}:{node.lineno}: verifier-meta-lint: hand-rolled `in_fence` "
+                        "state variable is forbidden in `scripts/verifier/markdown_checks/`; "
+                        "consume `ParsedMarkdownDoc` (`get_parsed_markdown_doc`) instead"
+                    )
+            elif isinstance(node, ast.Call):
+                func = node.func
+                is_efb = (
+                    (isinstance(func, ast.Name) and func.id == "extract_fenced_blocks")
+                    or (isinstance(func, ast.Attribute) and func.attr == "extract_fenced_blocks")
+                )
+                if is_efb:
+                    errors.append(
+                        f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct "
+                        "`extract_fenced_blocks(...)` call is forbidden in "
+                        "`scripts/verifier/markdown_checks/`; consume `ParsedMarkdownDoc` "
+                        "(`get_parsed_markdown_doc`) instead"
+                    )
+    elif (
+        rel_posix.startswith("scripts/verifier/security_checks/")
+        and rel_posix != "scripts/verifier/security_checks/rust_scan_utils.py"
+    ):
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in ("_line_number_at", "line_number_at")
+            ):
+                errors.append(
+                    f"{rel_posix}:{node.lineno}: verifier-meta-lint: duplicate `{node.name}` "
+                    "helper is forbidden in `scripts/verifier/security_checks/`; import "
+                    "`line_number_at` from `verifier.security_checks.rust_scan_utils`"
+                )
+
+
+def check_no_wave_filenames_under_verifier(
+    verifier_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any chronological `*wave*.py` filename anywhere under `scripts/verifier/`."""
+    for py_file in snapshot_iter_files(verifier_dir, suffix=".py"):
+        if "wave" in py_file.name.lower():
+            rel = snapshot_rel_posix(py_file, repo_root)
+            errors.append(
+                f"{rel}:1: verifier-meta-lint: chronological `*wave*.py` filename "
+                f"`{py_file.name}` is forbidden under `scripts/verifier/`; consolidate "
+                "rules into cohesive domain-oriented modules"
+            )
+

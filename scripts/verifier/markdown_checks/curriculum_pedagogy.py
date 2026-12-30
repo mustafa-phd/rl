@@ -5,9 +5,12 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
-from verifier.core import extract_fenced_blocks
-from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_parsed_markdown_doc,
+    is_extended_teaching_markdown_path,
+    snapshot_rel_posix,
+)
 
 from .pedagogical_ordering import (
     DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
@@ -97,6 +100,7 @@ def verify_readme_no_obsolete_line_cap(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject obsolete `<= 15` / `≤ 15` snippet line-cap claims in root and level READMEs."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -106,14 +110,8 @@ def verify_readme_no_obsolete_line_cap(
     )
     if not is_target:
         return
-    in_fence = False
-    for line_no, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, line in parsed.non_fenced_lines:
         if _OBSOLETE_LINE_CAP_RE.search(line):
             errors.append(
                 f"{rel_posix}:{line_no}: readme-line-cap lint: obsolete `<= 15` snippet line-cap claim; "
@@ -128,6 +126,7 @@ def verify_l10_l12_no_typestate_allow_pragmas(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ban `// typestate-lint: allow` and `// security-drift-lint: allow` pragmas across all 12 levels."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -137,9 +136,8 @@ def verify_l10_l12_no_typestate_allow_pragmas(
     if not rel.parts[0].startswith(_ALL_LEVEL_PREFIXES):
         return
 
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.rust_blocks:
         for offset, code_line in enumerate(block.body.splitlines(), 1):
             if _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line):
                 errors.append(

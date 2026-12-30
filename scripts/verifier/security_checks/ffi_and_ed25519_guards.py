@@ -1,12 +1,17 @@
-"""Wave 8C security guardrails (`ffi_audit` consumer and `CanonicalEd25519Key` lint)."""
+"""Domain security guardrails (`ffi_audit` consumer and `CanonicalEd25519Key` lint)."""
 
 from __future__ import annotations
 
 import pathlib
-from typing import List, Tuple
+from typing import List
 
 from verifier.rust_audit import audit_ast_checks_via_audit
-from verifier.snapshot import snapshot_is_dir, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
+from verifier.snapshot import (
+    snapshot_is_dir,
+    snapshot_iter_rs_entries,
+    snapshot_iterdir,
+    snapshot_read_text,
+)
 
 from .constant_time_helper import _strip_rust_file_exemptions
 

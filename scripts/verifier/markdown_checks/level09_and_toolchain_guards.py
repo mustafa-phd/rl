@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 from verifier.snapshot import (
+    get_parsed_markdown_doc,
     TOMLDecodeError,
     get_parsed_markdown_view_for_text,
     load_toml_text,
@@ -17,7 +18,6 @@ from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.core import (
     CodeBlock,
     UNWRAP_DEK_CALL_RE,
-    extract_fenced_blocks,
     find_matching_paren_end,
     split_top_level_commas,
 )
@@ -155,7 +155,7 @@ def verify_deny_toml_blocks(
 ) -> None:
     """Validate fenced `deny.toml` TOML blocks and reject removed `version = 2` key."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
-    for block in extract_fenced_blocks(md_file, text, repo_root=repo_root):
+    for block in get_parsed_markdown_doc(md_file, text).code_blocks:
         if not block.info_tokens or block.info_tokens[0].lower() != "toml":
             continue
         has_hint = bool(_DENY_TOML_HINT_RE.search(block.body))
@@ -196,7 +196,7 @@ def verify_level09_quic_varint_and_vm_guards(
                 f"{rel}:1: level09-quic-varint lint: Lesson 9.1 must document RFC 9000 §16 "
                 "non-minimal varint example `0x4025` / `[0x40, 0x25]` for value 37"
             )
-        for block in extract_fenced_blocks(md_file, text, repo_root=repo_root):
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             if not block.info_tokens or block.info_tokens[0].lower() != "rust":
                 continue
             for match in _DECODE_QUIC_VARINT_FN_RE.finditer(block.body):
@@ -208,7 +208,7 @@ def verify_level09_quic_varint_and_vm_guards(
                         "in `decode_quic_frame_type` instead)"
                     )
     elif rel == _L09_05_REL:
-        for block in extract_fenced_blocks(md_file, text, repo_root=repo_root):
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             if not block.info_tokens or block.info_tokens[0].lower() != "rust":
                 continue
             for match in _RUN_SANDBOX_SIG_RE.finditer(block.body):
@@ -365,7 +365,7 @@ def verify_level09_security_helper_and_vm_invariants(
 
     rust_blocks = [
         (block, lex_rust2024_via_audit(block.body).masked_code)
-        for block in extract_fenced_blocks(md_file, text, repo_root=repo_root)
+        for block in get_parsed_markdown_doc(md_file, text).code_blocks
         if block.info_tokens
         and block.info_tokens[0].lower() == "rust"
         and not _is_exempt_negative_block(block)
@@ -575,7 +575,7 @@ def verify_cross_block_signature_arity(
 
     rust_blocks = [
         b
-        for b in extract_fenced_blocks(md_file, text, repo_root=repo_root)
+        for b in get_parsed_markdown_doc(md_file, text).code_blocks
         if b.info_tokens and b.info_tokens[0].lower() == "rust" and not _is_exempt_negative_block(b)
     ]
     for sec_start, sec_end in h3_ranges:

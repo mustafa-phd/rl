@@ -148,7 +148,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.bft_no_hardcoded': ('verify_bft_no_hardcoded_safety_preserved',),
     '.plaintext_secret_guard': ('verify_plaintext_secret_and_forgeable_fingerprint_guardrails',),
-    '.wave8c_guardrails': ('verify_canonical_ed25519_key_guardrails', 'verify_ffi_foreign_mod_guardrails'),
+    '.ffi_and_ed25519_guards': ('verify_canonical_ed25519_key_guardrails', 'verify_ffi_foreign_mod_guardrails'),
     '.level11_security_guards': (
         'verify_ebpf_unchecked_data_add_ast',
         'verify_empty_rustls_signer_stub_guard',
