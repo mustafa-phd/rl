@@ -46,6 +46,32 @@ pub enum ApiKeyError {
     CapacityExceeded,
     #[error("OS CSPRNG unavailable while initializing API key store")]
     RngUnavailable,
+    #[error("clock timestamp or grace-window deadline overflowed u64::MAX")]
+    ClockOverflow,
+}
+
+/// حالة دورة حياة مفتاح API بنوع مغلق يمنع الحالات المتناقضة (نشط ومُلغًى معًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyStatus {
+    /// مفتاح نشط بصلاحية اختيارية (`expires_at_unix`).
+    Active { expires_at_unix: Option<u64> },
+    /// مفتاح مُلغًى نهائيًا لا يقبل أي تحقق أو تدوير.
+    Revoked,
+}
+
+impl ApiKeyStatus {
+    /// يعيد `true` إذا كان المفتاح مُلغًى.
+    pub const fn is_revoked(self) -> bool {
+        matches!(self, Self::Revoked)
+    }
+
+    /// يعيد طابع انتهاء الصلاحية إذا كان المفتاح نشطًا، أو `None` إذا كان مُلغًى أو بلا انتهاء.
+    pub const fn expires_at_unix(self) -> Option<u64> {
+        match self {
+            Self::Active { expires_at_unix } => expires_at_unix,
+            Self::Revoked => None,
+        }
+    }
 }
 
 /// معرّف مفتاح API محقَّق الصحة (`[A-Za-z0-9-]+` وغير فارغ) بنوع جديد يمنع تمرير `&str` خام غير مفحوص.

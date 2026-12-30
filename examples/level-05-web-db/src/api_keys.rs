@@ -30,7 +30,7 @@ pub const DEFAULT_MAX_API_KEYS: usize = 10_000;
 
 mod types;
 use types::is_valid_key_id;
-pub use types::{ApiKeyError, ApiKeyId, ApiKeyScope, IssuedApiKey, OwnerId};
+pub use types::{ApiKeyError, ApiKeyId, ApiKeyScope, ApiKeyStatus, IssuedApiKey, OwnerId};
 
 /// يحسب بصمة `HMAC-SHA256` لمفتاح API بالتدفق المباشر فوق `PAE([env_prefix, key_id, secret])` دون أي تخصيص كومة.
 pub fn compute_api_key_mac(
@@ -160,30 +160,6 @@ impl fmt::Display for EnvPrefix {
 
 /// مرادف دلالي لبيئة مفتاح API ([`EnvPrefix`]) ببايت واحد على المكدس دون تخصيص كومة.
 pub type ApiKeyEnv = EnvPrefix;
-
-/// حالة دورة حياة مفتاح API بنوع مغلق يمنع الحالات المتناقضة (نشط ومُلغًى معًا).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApiKeyStatus {
-    /// مفتاح نشط بصلاحية اختيارية (`expires_at_unix`).
-    Active { expires_at_unix: Option<u64> },
-    /// مفتاح مُلغًى نهائيًا لا يقبل أي تحقق أو تدوير.
-    Revoked,
-}
-
-impl ApiKeyStatus {
-    /// يعيد `true` إذا كان المفتاح مُلغًى.
-    pub const fn is_revoked(self) -> bool {
-        matches!(self, Self::Revoked)
-    }
-
-    /// يعيد طابع انتهاء الصلاحية إذا كان المفتاح نشطًا، أو `None` إذا كان مُلغًى أو بلا انتهاء.
-    pub const fn expires_at_unix(self) -> Option<u64> {
-        match self {
-            Self::Active { expires_at_unix } => expires_at_unix,
-            Self::Revoked => None,
-        }
-    }
-}
 
 /// سجل مفتاح API المخزّن في قاعدة البيانات (بصمة `HMAC-SHA256` فقط — صفر نص خام!).
 ///
@@ -519,19 +495,37 @@ impl ApiKeyStore {
         new_expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
         let parsed_new_id = ApiKeyId::parse(new_key_id)?;
+        let candidate = self.clock_watermark.effective_now(now_unix);
+        let grace_exp = candidate
+            .checked_add(grace_window_secs)
+            .ok_or(ApiKeyError::ClockOverflow)?;
+        if new_expires_at_unix.is_some_and(|exp| exp <= candidate) {
+            return Err(ApiKeyError::Expired);
+        }
         let (env_prefix, owner_id, scopes) = {
             let old = self
                 .records
                 .get(old_key_id)
                 .ok_or(ApiKeyError::UnknownKeyId)?;
-            let effective_now = self.clock_watermark.observe(now_unix);
             match old.status {
-                ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
-                ApiKeyStatus::Active { expires_at_unix } => {
-                    if expires_at_unix.is_some_and(|exp| effective_now >= exp) {
-                        return Err(ApiKeyError::Expired);
-                    }
+                ApiKeyStatus::Revoked => {
+                    let _ = self.clock_watermark.observe(now_unix);
+                    return Err(ApiKeyError::Revoked);
                 }
+                ApiKeyStatus::Active { expires_at_unix }
+                    if expires_at_unix.is_some_and(|exp| candidate >= exp) =>
+                {
+                    let _ = self.clock_watermark.observe(now_unix);
+                    return Err(ApiKeyError::Expired);
+                }
+                ApiKeyStatus::Active { .. } => {}
+            }
+            if self
+                .records
+                .get_live(parsed_new_id.as_str(), candidate)
+                .is_some()
+            {
+                return Err(ApiKeyError::DuplicateKeyId);
             }
             (
                 old.env_prefix,
@@ -540,6 +534,7 @@ impl ApiKeyStore {
             )
         };
 
+        let _ = self.clock_watermark.observe(now_unix);
         let issued = self.insert_new_key(
             env_prefix,
             &parsed_new_id,
@@ -550,10 +545,6 @@ impl ApiKeyStore {
             Some(now_unix),
         )?;
 
-        let grace_exp = self
-            .clock_watermark
-            .observe(now_unix)
-            .saturating_add(grace_window_secs);
         if let Some(mut occ) = self.records.occupied_entry(old_key_id) {
             let updated_exp = match &mut occ.get_mut().status {
                 ApiKeyStatus::Active { expires_at_unix } => {

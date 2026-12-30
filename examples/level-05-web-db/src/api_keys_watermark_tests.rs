@@ -68,3 +68,42 @@ fn rotate_with_grace_advances_watermark_before_returning_expired_or_revoked() {
         Err(ApiKeyError::Expired)
     );
 }
+
+#[test]
+fn rotate_with_grace_rejects_clock_overflow_without_poisoning_watermark_or_expiring_keys() {
+    let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0xE4; 32])).unwrap();
+    let old_key = issue_live(&mut store, "k-1", "svc", &[0x51; 32], "r", Some(2_000)).unwrap();
+    let other_key =
+        issue_live(&mut store, "k-other", "svc", &[0x52; 32], "r", Some(2_000)).unwrap();
+
+    // Overflowing grace window at u64::MAX and u64::MAX - k must fail closed with ClockOverflow
+    // without mutating the watermark or inserting the new key.
+    assert_eq!(
+        store
+            .rotate_with_grace("k-1", "k-2", &[0x53; 32], u64::MAX, 60, None)
+            .unwrap_err(),
+        ApiKeyError::ClockOverflow
+    );
+    assert_eq!(
+        store
+            .rotate_with_grace("k-1", "k-2", &[0x53; 32], u64::MAX - 59, 60, None)
+            .unwrap_err(),
+        ApiKeyError::ClockOverflow
+    );
+    assert!(!store.records.contains_key("k-2"));
+
+    // Existing live keys must remain valid (watermark was not poisoned).
+    assert!(store.verify(old_key.expose_once(), "r", 1_500).is_ok());
+    assert!(store.verify(other_key.expose_once(), "r", 1_500).is_ok());
+
+    // Valid follow-up rotation succeeds and preserves the full grace window on the old key.
+    let new_key = store
+        .rotate_with_grace("k-1", "k-2", &[0x53; 32], 1_500, 300, Some(5_000))
+        .unwrap();
+    assert!(store.verify(old_key.expose_once(), "r", 1_799).is_ok());
+    assert_eq!(
+        store.verify(old_key.expose_once(), "r", 1_800),
+        Err(ApiKeyError::Expired)
+    );
+    assert!(store.verify(new_key.expose_once(), "r", 1_800).is_ok());
+}
