@@ -10,15 +10,79 @@ fn parsed_webauthn_source() -> ex_guard_kit::ParsedSource {
         .expect("modern_auth.rs + webauthn_totp.rs must parse cleanly")
 }
 
+fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+fn assert_recovery_capacity_and_monotonic_ttl() {
+    let mut recovery = RecoveryService::try_with_capacity(2).unwrap();
+    assert_eq!(
+        recovery
+            .issue_email_verify_at(1, "ev-zero", 1_000, 0)
+            .unwrap_err(),
+        ModernAuthError::InvalidTtl
+    );
+    let ev1 = recovery
+        .issue_email_verify_at(1, "ev-cap-1", 1_000, 60)
+        .unwrap();
+    let ev2 = recovery
+        .issue_email_verify_at(2, "ev-cap-2", 1_000, 120)
+        .unwrap();
+    assert_eq!(recovery.active_email_verifies_len(), 2);
+    assert_eq!(
+        recovery
+            .issue_email_verify_at(3, "ev-cap-3", 1_030, 60)
+            .unwrap_err(),
+        ModernAuthError::CapacityExceeded
+    );
+
+    // Monotonic TTL expiry at t=1_060 and NTP clock-rollback non-revival at t=1_020.
+    assert_eq!(
+        recovery.complete_email_verify_at(ev1, 1_060),
+        Err(ModernAuthError::TokenRevokedOrUnknown)
+    );
+    let ev_rollback = recovery
+        .issue_email_verify_at(4, "ev-rb", 1_060, 10)
+        .unwrap();
+    assert_eq!(
+        recovery.complete_email_verify_at(ev_rollback, 1_070),
+        Err(ModernAuthError::TokenRevokedOrUnknown)
+    );
+    assert!(recovery.prune_expired(1_070) <= 2);
+    assert_eq!(recovery.complete_email_verify_at(ev2, 1_070), Ok(2));
+
+    let pr1 = recovery
+        .issue_password_reset_at(10, "pr-cap-1", 2_000, 60)
+        .unwrap();
+    let pr2 = recovery
+        .issue_password_reset_at(20, "pr-cap-2", 2_000, 120)
+        .unwrap();
+    assert_eq!(recovery.active_password_resets_len(), 2);
+    assert_eq!(
+        recovery
+            .issue_password_reset_at(30, "pr-cap-3", 2_010, 60)
+            .unwrap_err(),
+        ModernAuthError::CapacityExceeded
+    );
+    assert_eq!(
+        recovery.complete_password_reset_at(pr1, 2_060),
+        Err(ModernAuthError::TokenRevokedOrUnknown)
+    );
+    assert_eq!(recovery.complete_password_reset_at(pr2, 2_060), Ok(2));
+    assert_eq!(recovery.session_versions_len(), 1);
+}
+
 #[test]
 fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens() {
+    assert_zeroize_on_drop::<ScopedToken<EmailVerifyScope>>();
+    assert_zeroize_on_drop::<ScopedToken<PasswordResetScope>>();
+    assert_zeroize_on_drop::<RecoveryService>();
+
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("../modern_auth.rs"))
         .expect("modern_auth.rs must parse cleanly");
     ast.assert_non_exhaustive("src/modern_auth.rs", &["ModernAuthError"])
         .expect("حارس #[non_exhaustive] على ModernAuthError");
 
-    let mut recovery = RecoveryService::new();
-    let mut other = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
+    let mut other = RecoveryService::try_new().unwrap();
     assert_eq!(recovery.session_version(7), 1);
 
     // رفض معرّفات الرموز الفارغة أو المكوّنة من مسافات فقط
@@ -42,6 +106,9 @@ fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens()
     let email_tok = recovery.issue_email_verify(7, "ev-1").unwrap();
     assert_eq!(email_tok.user_id(), 7);
     assert_eq!(email_tok.token_id(), "ev:7:ev-1");
+    let tok_debug = format!("{email_tok:?}");
+    assert!(tok_debug.contains("[REDACTED]"));
+    assert!(!tok_debug.contains("ev-1"));
     // إعادة إصدار نفس المعرّف أثناء كونه نشطًا تُرفض بـ DuplicateRecoveryToken
     assert_eq!(
         recovery.issue_email_verify(7, "ev-1").unwrap_err(),
@@ -98,6 +165,8 @@ fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens()
         recovery.complete_password_reset(foreign),
         Err(ModernAuthError::TokenRevokedOrUnknown)
     );
+
+    assert_recovery_capacity_and_monotonic_ttl();
 }
 
 fn assert_webauthn_origin_flags_and_owner_checks(
@@ -326,7 +395,7 @@ fn assert_webauthn_clone_freezing_and_synced_passkeys(
 
 #[test]
 fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
-    super::tests_session::assert_modern_auth_constant_time_ast_guard_self_tests();
+    super::tests_ast_guards::assert_modern_auth_constant_time_ast_guard_self_tests();
 
     let rp_hash = [0xAB; 32];
     let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
@@ -408,7 +477,7 @@ fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
     assert_webauthn_clone_freezing_and_synced_passkeys(&mut verifier, &valid);
 
     let parsed = parsed_webauthn_source();
-    super::tests_session::assert_verify_assertion_constant_time(&parsed)
+    super::tests_ast_guards::assert_verify_assertion_constant_time(&parsed)
         .expect("WebAuthnVerifier::verify_assertion must use constant-time rp_id_hash comparison");
 }
 

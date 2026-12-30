@@ -1,6 +1,6 @@
 //! # وحدة المصادقة الحديثة واسترداد الحسابات والهوية المؤسسية (الدرسان 6.1ب و 6.1ج)
 //!
-//! تغطي هذه الوحدة 5 ثوابت أمنية حديثة بصفر تبعيات خارجية (`std` فقط) وتحت `#![forbid(unsafe_code)]`:
+//! تغطي هذه الوحدة 5 ثوابت أمنية حديثة باستخدام بدائيات الأمان المشتركة (`secret-primitives`، `ttl-store`، `sha2`، `subtle`، `zeroize`) تحت `#![forbid(unsafe_code)]`:
 //! 1. **فصل نطاق رموز الاسترداد (`ScopedToken<S>` + `Sealed` + `RecoveryService`):**
 //!    منع خلط غرض الرموز (`Token Purpose Confusion`) وقت الترجمة مع استهلاك أحادي ورفع `session_version`.
 //! 2. **مدقّق تأكيدات `WebAuthn` / `Passkeys` (`WebAuthnVerifier`):**
@@ -14,9 +14,24 @@
 //! 5. **حارس هجوم خلط مزوّدي `OAuth` (`OAuthMixUpGuard` — `RFC 9207`):**
 //!    التحقق الحرفي من معرّف المصدِر `iss` مقابل المصدِر المتوقَّع المحفوظ في الجلسة.
 
-use std::collections::hash_map::DefaultHasher;
+use secret_primitives::CtDigest32;
+use sha2::{Digest, Sha256};
 use std::fmt;
-use std::hash::{Hash, Hasher};
+
+ttl_store::define_key_domains! {
+    /// نطاق معرّفات `selector` لجلسات «تذكّرني» في `ex-06-web-security::modern_auth::session_oauth`.
+    pub(crate) RememberMeSelectorDomain => b"ex06.modern_auth.remember_me_selector",
+    /// نطاق حالات تدفق `OAuth` المعلّقة (`state`) في `ex-06-web-security::modern_auth::session_oauth`.
+    pub(crate) OAuthStateDomain => b"ex06.modern_auth.oauth_state",
+    /// نطاق الرموز المستهلَكة في خدمة استرداد الحسابات `ex-06-web-security::modern_auth::scoped_token`.
+    pub(crate) RecoveryUsedTokenDomain => b"ex06.modern_auth.recovery_used_token",
+    /// نطاق رموز تفعيل البريد النشطة في `ex-06-web-security::modern_auth::scoped_token`.
+    pub(crate) RecoveryEmailVerifyDomain => b"ex06.modern_auth.recovery_email_verify",
+    /// نطاق رموز إعادة تعيين كلمة المرور النشطة في `ex-06-web-security::modern_auth::scoped_token`.
+    pub(crate) RecoveryPasswordResetDomain => b"ex06.modern_auth.recovery_password_reset",
+    /// نطاق إصدارات الجلسة (`session_version`) في `ex-06-web-security::modern_auth::scoped_token`.
+    pub(crate) RecoverySessionVersionDomain => b"ex06.modern_auth.recovery_session_version",
+}
 
 /// السعة المضمَّنة على المكدس لوسم خطأ مصادقة (`60` بايتًا) دون أي تخصيص كومة
 /// مع إبقاء حجم [`ModernAuthError`] ضمن سقف `128` بايت.
@@ -186,6 +201,12 @@ pub enum ModernAuthError {
         expected: InlineLabel,
         received: InlineLabel,
     },
+    /// امتلاء سعة أحد مخازن المصادقة أو الاسترداد المحدودة (فشل مغلق).
+    CapacityExceeded,
+    /// مهلة الصلاحية (`ttl_secs`) صفرية أو غير صالحة (فشل مغلق).
+    InvalidTtl,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
 }
 
 impl fmt::Display for ModernAuthError {
@@ -262,22 +283,20 @@ impl fmt::Display for ModernAuthError {
                     "OAuth issuer mismatch (expected '{expected}', received '{received}')"
                 )
             }
+            Self::CapacityExceeded => f.write_str("authentication store capacity exceeded"),
+            Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
         }
     }
 }
 
 impl std::error::Error for ModernAuthError {}
 
-/// دالة تجزئة حتمية تعليمية (`std` فقط) لمختبر البداية.
-///
-/// تحذير: في الإنتاج استخدم تجزئة تشفيرية مثل `sha2::Sha256` كما في
-/// `examples/level-06-web-security/src/modern_auth.rs`.
+/// يحسب بصمة `SHA-256` بطول `256` بت داخل [`CtDigest32`] لتخزين مدقّقات المصادقة ورموز الاسترداد
+/// ومقارنتها بزمن ثابت عبر `subtle::ConstantTimeEq` مع التصفير التلقائي عند الإسقاط.
 #[allow(dead_code)]
-pub(super) fn lab_hash_validator(validator: &str) -> [u8; 8] {
-    let mut hasher = DefaultHasher::new();
-    "ex-06-remember-me:".hash(&mut hasher);
-    validator.hash(&mut hasher);
-    hasher.finish().to_le_bytes()
+pub(super) fn hash_sha256_digest(input: &str) -> CtDigest32 {
+    CtDigest32::new(Sha256::digest(input.as_bytes()).into())
 }
 
 /// مقارنة ثابتة الزمن تعليمية لشريحتَي بايتات (`std` فقط) للاستخدام داخل هذه الوحدة
@@ -306,14 +325,20 @@ mod session_oauth;
 mod webauthn_totp;
 
 #[cfg(test)]
+mod tests_ast_guards;
+#[cfg(test)]
 mod tests_session;
 #[cfg(test)]
 mod tests_tokens;
 
 pub use scoped_token::{
+    DEFAULT_MAX_RECOVERY_ENTRIES, DEFAULT_RECOVERY_TOKEN_TTL_SECS, DEFAULT_USED_TOKEN_TTL_SECS,
     EmailVerifyScope, PasswordResetScope, RecoveryService, ScopedToken, TokenScope,
 };
-pub use session_oauth::{OAuthMixUpGuard, RememberMeStore};
+pub use session_oauth::{
+    DEFAULT_MAX_PENDING_OAUTH_STATES, DEFAULT_MAX_REMEMBER_ME_RECORDS,
+    DEFAULT_OAUTH_STATE_TTL_SECS, DEFAULT_REMEMBER_ME_TTL_SECS, OAuthMixUpGuard, RememberMeStore,
+};
 pub use webauthn_totp::{
     AssertionInput, FLAG_UP, FLAG_UV, PasskeyStatus, PasskeySyncMode, StoredPasskey,
     TotpReplayGuard, UserVerificationPolicy, WebAuthnVerifier,

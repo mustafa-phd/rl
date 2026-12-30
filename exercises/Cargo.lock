@@ -145,6 +145,10 @@ dependencies = [
  "ex-guard-kit",
  "rl-alloc-counter",
  "secret-primitives",
+ "sha2",
+ "subtle",
+ "ttl-store",
+ "zeroize",
 ]
 
 [[package]]
@@ -699,6 +703,16 @@ dependencies = [
  "target-tuple",
  "termcolor",
  "toml",
+]
+
+[[package]]
+name = "ttl-store"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "hashbrown",
+ "secret-primitives",
+ "zeroize",
 ]
 
 [[package]]

@@ -37,10 +37,14 @@ quote = "1"
 rl-alloc-counter = { path = "../examples/rl-alloc-counter" }
 rl-test-utils = { path = "../examples/rl-test-utils" }
 secret-primitives = { path = "../examples/secret-primitives" }
+sha2 = { version = "0.11", features = ["zeroize"] }
 stack-buf-primitives = { path = "../examples/stack-buf-primitives" }
+subtle = "2.6"
 syn = "2"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 trybuild = "1"
+ttl-store = { path = "../examples/ttl-store" }
+zeroize = { version = "1.9", features = ["derive"] }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
