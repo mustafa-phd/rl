@@ -14,32 +14,108 @@ use crate::ast::{
     pat_matches_const_val,
 };
 
+struct DualTaintScopes {
+    left: TaintScopes,
+    right: TaintScopes,
+}
+
+impl DualTaintScopes {
+    fn new(left: &str, right: &str) -> Self {
+        Self {
+            left: TaintScopes::new(left),
+            right: TaintScopes::new(right),
+        }
+    }
+
+    fn in_scope<R>(&mut self, f: impl FnOnce(&mut DualTaintScopesRef<'_>) -> R) -> R {
+        self.left
+            .in_scope(|l| self.right.in_scope(|r| f(&mut DualTaintScopesRef { l, r })))
+    }
+}
+
+struct DualTaintScopesRef<'a> {
+    l: &'a mut TaintScopes,
+    r: &'a mut TaintScopes,
+}
+
+impl DualTaintScopesRef<'_> {
+    fn in_scope<R>(&mut self, f: impl FnOnce(&mut DualTaintScopesRef<'_>) -> R) -> R {
+        self.l
+            .in_scope(|l| self.r.in_scope(|r| f(&mut DualTaintScopesRef { l, r })))
+    }
+
+    fn bind_pat(&mut self, pat: &syn::Pat, left: bool, right: bool) {
+        self.l.bind_pat(pat, left);
+        self.r.bind_pat(pat, right);
+    }
+
+    fn bind_local_pat(&mut self, pat: &syn::Pat, init: &Expr) {
+        bind_local_pat_taint(pat, init, self.l);
+        bind_local_pat_taint(pat, init, self.r);
+    }
+
+    fn bind_for_loop_pat(&mut self, pat: &syn::Pat, iter: &Expr) {
+        bind_for_loop_pat_taint(pat, iter, self.l);
+        bind_for_loop_pat_taint(pat, iter, self.r);
+    }
+
+    fn update_existing(&mut self, name: &str, left: bool, right: bool) {
+        self.l.update_existing(name, left);
+        self.r.update_existing(name, right);
+    }
+
+    fn expr_taint(&self, expr: &Expr) -> (bool, bool) {
+        (expr_is_tainted(expr, self.l), expr_is_tainted(expr, self.r))
+    }
+}
+
 #[derive(Default)]
 struct CtEqBitwiseFlags {
     seen_xor: bool,
     seen_or: bool,
+    loop_depth: usize,
 }
 
 impl CtEqBitwiseFlags {
     fn done(&self) -> bool {
         self.seen_xor && self.seen_or
     }
+
+    fn record_xor(&mut self, both_tainted: bool) {
+        if self.loop_depth > 0 && both_tainted {
+            self.seen_xor = true;
+        }
+    }
+
+    fn record_or(&mut self, both_tainted: bool) {
+        if self.loop_depth > 0 && both_tainted {
+            self.seen_or = true;
+        }
+    }
+
+    fn in_loop(&mut self, f: impl FnOnce(&mut Self)) {
+        self.loop_depth += 1;
+        f(self);
+        self.loop_depth -= 1;
+    }
 }
 
 pub(super) fn block_has_tainted_ct_cmp_bitwise_ops(block: &Block, params: &[&str]) -> bool {
-    if params.is_empty() {
+    if params.len() < 2 {
         return false;
     }
-    let mut scopes = TaintScopes::new_many(params);
+    let mut scopes = DualTaintScopes::new(params[0], params[1]);
     let mut const_bools = ConstBoolScope::for_block(block);
     let mut flags = CtEqBitwiseFlags::default();
-    scan_block_for_ct_cmp_ops(block, &mut scopes, &mut const_bools, &mut flags);
+    scopes.in_scope(|scopes| {
+        scan_block_for_ct_cmp_ops(block, scopes, &mut const_bools, &mut flags);
+    });
     flags.done()
 }
 
 fn scan_block_for_ct_cmp_ops(
     block: &Block,
-    scopes: &mut TaintScopes,
+    scopes: &mut DualTaintScopesRef<'_>,
     const_bools: &mut ConstBoolScope,
     flags: &mut CtEqBitwiseFlags,
 ) {
@@ -56,9 +132,9 @@ fn scan_block_for_ct_cmp_ops(
                             if let Some((_, diverge)) = &init.diverge {
                                 scan_expr_for_ct_cmp_ops(diverge, scopes, const_bools, flags);
                             }
-                            bind_local_pat_taint(&local.pat, &init.expr, scopes);
+                            scopes.bind_local_pat(&local.pat, &init.expr);
                         } else {
-                            scopes.bind_pat(&local.pat, false);
+                            scopes.bind_pat(&local.pat, false, false);
                         }
                         bind_local_const_bool(
                             const_bools,
@@ -83,22 +159,25 @@ fn scan_block_for_ct_cmp_ops(
 
 fn scan_method_call_for_ct_cmp_ops(
     mc: &syn::ExprMethodCall,
-    scopes: &mut TaintScopes,
+    scopes: &mut DualTaintScopesRef<'_>,
     const_bools: &mut ConstBoolScope,
     flags: &mut CtEqBitwiseFlags,
 ) {
     let method = ident_name(&mc.method);
-    let tainted =
-        expr_is_tainted(&mc.receiver, scopes) || mc.args.iter().any(|a| expr_is_tainted(a, scopes));
-    if tainted {
-        match method.as_str() {
-            "bitxor" | "bitxor_assign" => flags.seen_xor = true,
-            "bitor" | "bitor_assign" => flags.seen_or = true,
-            _ => {}
-        }
+    let (mut has_left, mut has_right) = scopes.expr_taint(&mc.receiver);
+    for arg in &mc.args {
+        let (al, ar) = scopes.expr_taint(arg);
+        has_left |= al;
+        has_right |= ar;
+    }
+    let both_tainted = has_left && has_right;
+    match method.as_str() {
+        "bitxor" | "bitxor_assign" => flags.record_xor(both_tainted),
+        "bitor" | "bitor_assign" => flags.record_or(both_tainted),
+        _ => {}
     }
     scan_expr_for_ct_cmp_ops(&mc.receiver, scopes, const_bools, flags);
-    let recv_tainted = expr_is_tainted(&mc.receiver, scopes);
+    let (recv_left, recv_right) = scopes.expr_taint(&mc.receiver);
     let is_fold = FOLD_ITER_METHODS.contains(&method.as_str());
     let is_elem = ELEM_ITER_METHODS.contains(&method.as_str());
     for (idx, arg) in mc.args.iter().enumerate() {
@@ -110,23 +189,25 @@ fn scan_method_call_for_ct_cmp_ops(
             }
             scopes.in_scope(|scopes| {
                 if is_fold && idx == 1 {
-                    let init_tainted = mc.args.first().is_some_and(|i| expr_is_tainted(i, scopes));
+                    let (init_l, init_r) = mc
+                        .args
+                        .first()
+                        .map_or((false, false), |i| scopes.expr_taint(i));
                     for (p_idx, p) in cl.inputs.iter().enumerate() {
-                        scopes.bind_pat(
-                            p,
-                            if p_idx == 0 {
-                                init_tainted
-                            } else {
-                                recv_tainted
-                            },
-                        );
+                        if p_idx == 0 {
+                            scopes.bind_pat(p, init_l, init_r);
+                        } else {
+                            scopes.bind_pat(p, recv_left, recv_right);
+                        }
                     }
                 } else {
                     for p in &cl.inputs {
-                        scopes.bind_pat(p, recv_tainted);
+                        scopes.bind_pat(p, recv_left, recv_right);
                     }
                 }
-                scan_expr_for_ct_cmp_ops(&cl.body, scopes, const_bools, flags);
+                flags.in_loop(|flags| {
+                    scan_expr_for_ct_cmp_ops(&cl.body, scopes, const_bools, flags);
+                });
             });
         } else {
             scan_expr_for_ct_cmp_ops(arg, scopes, const_bools, flags);
@@ -136,12 +217,12 @@ fn scan_method_call_for_ct_cmp_ops(
 
 fn scan_match_for_ct_cmp_ops(
     em: &syn::ExprMatch,
-    scopes: &mut TaintScopes,
+    scopes: &mut DualTaintScopesRef<'_>,
     const_bools: &mut ConstBoolScope,
     flags: &mut CtEqBitwiseFlags,
 ) {
     scan_expr_for_ct_cmp_ops(&em.expr, scopes, const_bools, flags);
-    let scrut_tainted = expr_is_tainted(&em.expr, scopes);
+    let (scrut_l, scrut_r) = scopes.expr_taint(&em.expr);
     let scrut_val = expr_const_val_in(&em.expr, const_bools);
     for arm in &em.arms {
         if let Some(ref sv) = scrut_val
@@ -151,7 +232,7 @@ fn scan_match_for_ct_cmp_ops(
         }
         scopes.in_scope(|scopes| {
             const_bools.in_scope(|const_bools| {
-                scopes.bind_pat(&arm.pat, scrut_tainted);
+                scopes.bind_pat(&arm.pat, scrut_l, scrut_r);
                 if let Some(ref sv) = scrut_val {
                     bind_pat_const_val_in(const_bools, &arm.pat, sv);
                 }
@@ -175,7 +256,7 @@ fn scan_match_for_ct_cmp_ops(
 
 fn scan_expr_for_ct_cmp_ops(
     expr: &Expr,
-    scopes: &mut TaintScopes,
+    scopes: &mut DualTaintScopesRef<'_>,
     const_bools: &mut ConstBoolScope,
     flags: &mut CtEqBitwiseFlags,
 ) {
@@ -184,12 +265,13 @@ fn scan_expr_for_ct_cmp_ops(
     }
     match expr {
         Expr::Binary(bin) => {
-            if expr_is_tainted(&bin.left, scopes) || expr_is_tainted(&bin.right, scopes) {
-                match bin.op {
-                    BinOp::BitXor(_) | BinOp::BitXorAssign(_) => flags.seen_xor = true,
-                    BinOp::BitOr(_) | BinOp::BitOrAssign(_) => flags.seen_or = true,
-                    _ => {}
-                }
+            let (l1, r1) = scopes.expr_taint(&bin.left);
+            let (l2, r2) = scopes.expr_taint(&bin.right);
+            let both_tainted = (l1 || l2) && (r1 || r2);
+            match bin.op {
+                BinOp::BitXor(_) | BinOp::BitXorAssign(_) => flags.record_xor(both_tainted),
+                BinOp::BitOr(_) | BinOp::BitOrAssign(_) => flags.record_or(both_tainted),
+                _ => {}
             }
             scan_expr_for_ct_cmp_ops(&bin.left, scopes, const_bools, flags);
             if !binary_rhs_is_dead(const_bools, bin) {
@@ -200,11 +282,17 @@ fn scan_expr_for_ct_cmp_ops(
         Expr::Call(ec) => {
             if let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
                 && let Some(seg) = ep.path.segments.last()
-                && ec.args.iter().any(|a| expr_is_tainted(a, scopes))
             {
+                let (mut has_left, mut has_right) = (false, false);
+                for arg in &ec.args {
+                    let (al, ar) = scopes.expr_taint(arg);
+                    has_left |= al;
+                    has_right |= ar;
+                }
+                let both_tainted = has_left && has_right;
                 match ident_name(&seg.ident).as_str() {
-                    "bitxor" | "bitxor_assign" => flags.seen_xor = true,
-                    "bitor" | "bitor_assign" => flags.seen_or = true,
+                    "bitxor" | "bitxor_assign" => flags.record_xor(both_tainted),
+                    "bitor" | "bitor_assign" => flags.record_or(both_tainted),
                     _ => {}
                 }
             }
@@ -219,25 +307,36 @@ fn scan_expr_for_ct_cmp_ops(
             }
             scan_expr_for_ct_cmp_ops(&fl.expr, scopes, const_bools, flags);
             scopes.in_scope(|scopes| {
-                bind_for_loop_pat_taint(&fl.pat, &fl.expr, scopes);
-                scan_block_for_ct_cmp_ops(&fl.body, scopes, const_bools, flags);
+                scopes.bind_for_loop_pat(&fl.pat, &fl.expr);
+                flags.in_loop(|flags| {
+                    scan_block_for_ct_cmp_ops(&fl.body, scopes, const_bools, flags);
+                });
             });
         }
         Expr::While(ew) => {
             if let Expr::Let(el) = unwrap_transparent_expr(&ew.cond) {
                 scan_expr_for_ct_cmp_ops(&el.expr, scopes, const_bools, flags);
+                let (el_l, el_r) = scopes.expr_taint(&el.expr);
                 scopes.in_scope(|scopes| {
-                    scopes.bind_pat(&el.pat, expr_is_tainted(&el.expr, scopes));
-                    scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
+                    scopes.bind_pat(&el.pat, el_l, el_r);
+                    flags.in_loop(|flags| {
+                        scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
+                    });
                 });
                 return;
             }
             scan_expr_for_ct_cmp_ops(&ew.cond, scopes, const_bools, flags);
             if expr_const_bool_in(&ew.cond, const_bools) != Some(false) {
-                scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
+                flags.in_loop(|flags| {
+                    scan_block_for_ct_cmp_ops(&ew.body, scopes, const_bools, flags);
+                });
             }
         }
-        Expr::Loop(el) => scan_block_for_ct_cmp_ops(&el.body, scopes, const_bools, flags),
+        Expr::Loop(el) => {
+            flags.in_loop(|flags| {
+                scan_block_for_ct_cmp_ops(&el.body, scopes, const_bools, flags);
+            });
+        }
         Expr::If(ei) => {
             scan_expr_for_ct_cmp_ops(&ei.cond, scopes, const_bools, flags);
             match expr_const_bool_in(&ei.cond, const_bools) {
@@ -260,12 +359,12 @@ fn scan_expr_for_ct_cmp_ops(
         Expr::Match(em) => scan_match_for_ct_cmp_ops(em, scopes, const_bools, flags),
         Expr::Assign(assign) => {
             scan_expr_for_ct_cmp_ops(&assign.right, scopes, const_bools, flags);
-            let rhs_tainted = expr_is_tainted(&assign.right, scopes);
+            let (rhs_l, rhs_r) = scopes.expr_taint(&assign.right);
             if let Expr::Path(ep) = unwrap_transparent_expr(&assign.left)
                 && ep.qself.is_none()
                 && let Some(id) = ep.path.get_ident()
             {
-                scopes.update_existing(&ident_name(id), rhs_tainted);
+                scopes.update_existing(&ident_name(id), rhs_l, rhs_r);
             }
             scan_expr_for_ct_cmp_ops(&assign.left, scopes, const_bools, flags);
         }

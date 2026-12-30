@@ -128,7 +128,7 @@ pub(crate) fn eval_ct_eq_fn(
             "{fn_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.cmp()` أو دالة مساعدة قصيرة الدائرة) على المعاملات أو أسمائها البديلة"
         ));
     }
-    if body.has_loop_early_exit() {
+    if fn_or_local_callees_have_loop_early_exit(parsed, &body) {
         return Err(format!(
             "{fn_name} في `{label}` يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break` أو `?`) داخل حلقة المقارنة"
         ));
@@ -161,14 +161,14 @@ pub(crate) fn eval_ct_eq_method(
     let method_label = format!("{type_name}::{method_name}");
     check_fn_local_shadowing(&body, &method_label, &["black_box", delegate_fn])?;
     if parsed.fn_params_have_short_circuit_with_helpers(&body, &[delegate_fn])
-        || body.has_loop_early_exit()
+        || fn_or_local_callees_have_loop_early_exit(parsed, &body)
         || body.contains_call(method_name)
     {
         return Err(format!(
             "{type_name}::{method_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة أو خروجًا مبكرًا أو استدعاءً ذاتيًا"
         ));
     }
-    let delegates = body.contains_call(delegate_fn)
+    let delegates = body.contains_reachable_call_in_source(parsed, delegate_fn)
         && body.has_call_with_tainted_arg(&[delegate_fn], &["self"], &[], &[])
         && body.param_names().first().is_some_and(|p| {
             body.has_call_with_tainted_arg(&[delegate_fn], &[p.as_str()], &[], &[])
@@ -293,12 +293,21 @@ pub(crate) fn eval_pkce_ct_fn(
             "{fn_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة على المعاملات أو أسمائها البديلة أو عبر دالة مساعدة"
         ));
     }
-    if body.has_loop_early_exit() {
+    if fn_or_local_callees_have_loop_early_exit(parsed, &body) {
         return Err(format!(
             "{fn_name} في `{label}` يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break` أو `?`) داخل حلقة"
         ));
     }
-    let delegates = body.has_call_with_tainted_param_arg(allowed_ct_helpers);
+    let params = body.param_names();
+    let has_reachable_delegate = allowed_ct_helpers
+        .iter()
+        .any(|&callee| body.contains_reachable_call_in_source(parsed, callee));
+    let delegates = has_reachable_delegate
+        && params.len() >= 2
+        && params
+            .iter()
+            .take(2)
+            .all(|p| body.has_call_with_tainted_arg(allowed_ct_helpers, &[p.as_str()], &[], &[]));
     if !delegates && !fn_has_ct_eq_impl(&body) {
         return Err(format!(
             "{fn_name} في `{label}` يجب أن تفوّض إلى `{}` بتمرير المعاملات فعليًا أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`",
@@ -455,12 +464,19 @@ pub(crate) fn eval_gateway_ct_flows(
             "{fn_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة (مباشرةً أو عبر دالة مساعدة) على وسم MAC أو بصمة PKCE"
         ));
     }
+    let has_reachable_ct_eq = body.contains_reachable_call_in_source(parsed, "ct_eq")
+        || body.contains_reachable_call_in_source(parsed, "constant_time_eq");
+    let has_reachable_pkce_ct =
+        body.contains_reachable_call_in_source(parsed, "ct_verify_pkce_s256_digest");
     let ct_eq_calls = body.count_calls("ct_eq") + body.count_calls("constant_time_eq");
-    let pkce_ct_calls = body.count_calls("ct_verify_pkce_s256_digest");
     let mac_flows =
         body.has_call_with_secret_arg(&["ct_eq", "constant_time_eq"], &[mac_producer], &[]);
     let pkce_flows = body.has_call_with_secret_arg(&safe_ct_calls, &[pkce_field], &[pkce_field]);
-    if !(ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1) && mac_flows && pkce_flows) {
+    if !(has_reachable_ct_eq
+        && (ct_eq_calls >= 2 || has_reachable_pkce_ct)
+        && mac_flows
+        && pkce_flows)
+    {
         return Err(format!(
             "{fn_name} في `{label}` يجب أن تمرّر وسم MAC المحسوب من `{mac_producer}` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` وأن تمرّر `{pkce_field}` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest` (دون استدعاءات وهمية)"
         ));

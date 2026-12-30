@@ -16,8 +16,9 @@ mod contracts;
 mod gateway_self_checks;
 
 use self::contracts::{
-    assert_contract_self_checks, assert_crate_compile_fail_probes, lib_contract,
-    milestone_contract, pqc_contract, tokens_contract,
+    assert_contract_self_checks, assert_crate_compile_fail_probes, binary_vm_contract,
+    framing_contract, fuzzing_contract, lib_contract, milestone_contract, pqc_contract,
+    tokens_contract,
 };
 use self::gateway_self_checks::assert_gateway_contract_self_checks;
 
@@ -163,6 +164,24 @@ fn anti_shortcut_invariants_hold() {
         .expect("قراءة src/pqc.rs للفحص البنيوي");
     pqc_contract()
         .verify(&pqc_raw)
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let framing_raw = fs::read_to_string(manifest_dir.join("src/framing.rs"))
+        .expect("قراءة src/framing.rs للفحص البنيوي");
+    framing_contract()
+        .verify(&framing_raw)
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let fuzzing_raw = fs::read_to_string(manifest_dir.join("src/fuzzing.rs"))
+        .expect("قراءة src/fuzzing.rs للفحص البنيوي");
+    fuzzing_contract()
+        .verify(&fuzzing_raw)
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let binary_vm_raw = fs::read_to_string(manifest_dir.join("src/binary_vm.rs"))
+        .expect("قراءة src/binary_vm.rs للفحص البنيوي");
+    binary_vm_contract()
+        .verify(&binary_vm_raw)
         .unwrap_or_else(|err| panic!("{err}"));
 }
 

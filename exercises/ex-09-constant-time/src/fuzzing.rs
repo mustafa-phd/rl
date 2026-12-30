@@ -44,6 +44,59 @@ pub fn fuzz_parse_tlv<'a>(input: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvErro
     todo!("نفّذ محلّل تيار TLV صفري النسخ وبسقف MAX_TLV_RECORDS دون panic!")
 }
 
+/// مؤشّر قراءة غير مهيكل محدود صفري النسخ (`std`-only) يحاكي `arbitrary::Unstructured<'a>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnstructuredCursor<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> UnstructuredCursor<'a> {
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    pub const fn remaining_len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// استهلك بايتًا واحدًا دون `panic!`.
+    pub fn take_u8(&mut self) -> Option<u8> {
+        todo!("نفّذ استهلاك بايت واحد من UnstructuredCursor دون panic!")
+    }
+
+    /// استهلك عدد `u16` بترتيب `Big-Endian` دون `panic!`.
+    pub fn take_u16_be(&mut self) -> Option<u16> {
+        todo!("نفّذ استهلاك u16 BE من UnstructuredCursor دون panic!")
+    }
+
+    /// استهلك شريحة بطول محدّد ببايت الطول الأول مقيدًا بسقف `max_len` وبالمتبقي في المخزن دون نسخ.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+    pub fn take_bounded_bytes(&mut self, max_len: usize) -> Option<&'a [u8]> {
+        todo!("نفّذ استهلاك شريحة محدودة الطول صفرية النسخ من UnstructuredCursor")
+    }
+}
+
+/// السقف الأقصى لعدد الحزم المحظورة في ملف سياسة سلسلة التوريد.
+pub const MAX_DENYLIST_ENTRIES: usize = 128;
+
+/// أخطاء تحليل قائمة الحظر لحزم سلسلة التوريد.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenylistError {
+    /// تجاوز عدد البنود السقف [`MAX_DENYLIST_ENTRIES`].
+    TooManyEntries,
+    /// اسم حزمة غير صالح (فارغ بعد الإزالة أو يبدأ بـ `-`/`_` أو يحتوي أحرفًا خارج ASCII `[a-z0-9_-]`).
+    InvalidEntry,
+}
+
+/// حلّل قائمة حظر لحزم Cargo (سطر لكل حزمة، مع تجاهل الأسطر الفارغة والتعليقات البادئة بـ `#`)
+/// بصفر نسخ وبسقف [`MAX_DENYLIST_ENTRIES`] دون `panic!`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+#[allow(clippy::needless_lifetimes)]
+pub fn parse_crate_denylist<'a>(input: &'a str) -> Result<Vec<&'a str>, DenylistError> {
+    todo!("نفّذ محلّل قائمة حظر الحزم الصفري النسخ بسقف MAX_DENYLIST_ENTRIES")
+}
+
 #[cfg(test)]
 #[path = "fuzzing_tests.rs"]
 mod tests;

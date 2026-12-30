@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "ast_resolver/ct_eq_bitwise_hardening.rs"]
+mod ct_eq_bitwise_hardening;
 #[path = "ast_resolver/generic_alias_resolution.rs"]
 mod generic_alias_resolution;
 #[path = "ast_resolver/raii_scope_modtable_walker.rs"]

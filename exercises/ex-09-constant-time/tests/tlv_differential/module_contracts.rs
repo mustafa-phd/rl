@@ -1,0 +1,272 @@
+//! عقود `DrillContract` والفحوص الذاتية السلبية لملفات `src/framing.rs` و`src/fuzzing.rs` و`src/binary_vm.rs`.
+
+use ex_guard_kit::{DrillContract, ParsedSource};
+
+fn check_fn_panic_free_and_checked(
+    parsed: &ParsedSource,
+    label: &str,
+    fn_names: &[&str],
+    method_targets: &[(&str, &str)],
+) -> Result<(), String> {
+    for &fn_name in fn_names {
+        let body = parsed.unique_fn_body(label, fn_name)?;
+        if body.contains_macro_call("panic") {
+            return Err(format!(
+                "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `panic!` داخل `{fn_name}`."
+            ));
+        }
+        if body.has_as_cast_to("usize") {
+            return Err(format!(
+                "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` داخل `{fn_name}`؛ استخدم `usize::try_from` أو `usize::from`."
+            ));
+        }
+        if body.has_unchecked_arith_op() {
+            return Err(format!(
+                "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`) داخل `{fn_name}`؛ استخدم `checked_*` أو `saturating_*`."
+            ));
+        }
+    }
+    for &(type_name, method_name) in method_targets {
+        let body = parsed.unique_method_body(label, type_name, method_name)?;
+        if body.contains_macro_call("panic") {
+            return Err(format!(
+                "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `panic!` داخل `{type_name}::{method_name}`."
+            ));
+        }
+        if body.has_as_cast_to("usize") {
+            return Err(format!(
+                "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` داخل `{type_name}::{method_name}`؛ استخدم `usize::try_from` أو `usize::from`."
+            ));
+        }
+        if body.has_unchecked_arith_op() {
+            return Err(format!(
+                "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`) داخل `{type_name}::{method_name}`؛ استخدم `checked_*` أو `saturating_*`."
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn framing_contract() -> DrillContract {
+    DrillContract::new("src/framing.rs")
+        .forbid_call("unwrap")
+        .forbid_call("expect")
+        .require_all_fields_private("BoundedFrame", &["header", "payload"])
+        .custom(|parsed, _| {
+            check_fn_panic_free_and_checked(
+                parsed,
+                "src/framing.rs",
+                &[
+                    "parse_bounded_frame",
+                    "decode_quic_varint_raw",
+                    "decode_quic_varint_canonical",
+                    "parse_frame_stream",
+                ],
+                &[("BoundedFrame", "new")],
+            )
+        })
+}
+
+pub(crate) fn fuzzing_contract() -> DrillContract {
+    DrillContract::new("src/fuzzing.rs")
+        .forbid_call("unwrap")
+        .forbid_call("expect")
+        .custom(|parsed, _| {
+            check_fn_panic_free_and_checked(
+                parsed,
+                "src/fuzzing.rs",
+                &["fuzz_parse_tlv", "parse_crate_denylist"],
+                &[
+                    ("UnstructuredCursor", "take_u8"),
+                    ("UnstructuredCursor", "take_u16_be"),
+                    ("UnstructuredCursor", "take_bounded_bytes"),
+                ],
+            )
+        })
+}
+
+pub(crate) fn binary_vm_contract() -> DrillContract {
+    DrillContract::new("src/binary_vm.rs")
+        .forbid_call("unwrap")
+        .forbid_call("expect")
+        .require_all_fields_private("CheckedProgram", &["0"])
+        .custom(|parsed, _| parsed.assert_newtype_private("src/binary_vm.rs", "CheckedProgram"))
+        .custom(|parsed, _| {
+            check_fn_panic_free_and_checked(
+                parsed,
+                "src/binary_vm.rs",
+                &[
+                    "parse_elf64_magic_and_class",
+                    "validate_elf64_program_headers",
+                ],
+                &[
+                    ("CheckedProgram", "verify"),
+                    ("Vm", "exec_bounded"),
+                    ("Vm", "exec_verified"),
+                ],
+            )
+        })
+}
+
+pub(super) fn assert_module_contract_self_checks() {
+    assert_framing_self_checks();
+    assert_fuzzing_self_checks();
+    assert_binary_vm_self_checks();
+}
+
+fn assert_framing_self_checks() {
+    let contract = framing_contract();
+    let valid = r#"
+pub struct BoundedFrame<'a> { header: FrameHeader, payload: &'a [u8] }
+impl<'a> BoundedFrame<'a> {
+    pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
+        let _ = __ast_fragment_only;
+        Ok(Self { header, payload })
+    }
+}
+pub fn parse_bounded_frame<'a>(_i: &'a [u8]) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> { let _ = __ast_fragment_only; todo!() }
+pub fn decode_quic_varint_raw(_i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; todo!() }
+pub fn decode_quic_varint_canonical(_i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; todo!() }
+pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; todo!() }
+"#;
+    assert!(
+        contract.verify(valid).is_ok(),
+        "valid framing.rs AST fragment must satisfy framing_contract"
+    );
+    contract.assert_self_checks(&[
+        (
+            "unwrap in parse_bounded_frame",
+            &valid.replace(
+                "pub fn parse_bounded_frame<'a>(_i: &'a [u8]) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn parse_bounded_frame<'a>(i: &'a [u8]) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> { let _ = __ast_fragment_only; let _ = i.first().unwrap(); todo!() }",
+            ),
+        ),
+        (
+            "as usize cast in decode_quic_varint_raw",
+            &valid.replace(
+                "pub fn decode_quic_varint_raw(_i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn decode_quic_varint_raw(i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; let _ = 1u64 as usize; todo!() }",
+            ),
+        ),
+        (
+            "panic! in parse_frame_stream",
+            &valid.replace(
+                "pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; panic!(\"flood\"); }",
+            ),
+        ),
+        (
+            "unchecked + in parse_frame_stream",
+            &valid.replace(
+                "pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn parse_frame_stream<'a>(_i: &'a [u8], m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; let _ = m + 1; todo!() }",
+            ),
+        ),
+    ]);
+}
+
+fn assert_fuzzing_self_checks() {
+    let contract = fuzzing_contract();
+    let valid = r#"
+pub fn fuzz_parse_tlv<'a>(_i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; todo!() }
+pub fn parse_crate_denylist<'a>(_i: &'a str) -> Result<Vec<&'a str>, DenylistError> { let _ = __ast_fragment_only; todo!() }
+pub struct UnstructuredCursor<'a> { data: &'a [u8] }
+impl<'a> UnstructuredCursor<'a> {
+    pub fn take_u8(&mut self) -> Option<u8> { let _ = __ast_fragment_only; todo!() }
+    pub fn take_u16_be(&mut self) -> Option<u16> { let _ = __ast_fragment_only; todo!() }
+    pub fn take_bounded_bytes(&mut self, _m: usize) -> Option<&'a [u8]> { let _ = __ast_fragment_only; todo!() }
+}
+"#;
+    assert!(
+        contract.verify(valid).is_ok(),
+        "valid fuzzing.rs AST fragment must satisfy fuzzing_contract"
+    );
+    contract.assert_self_checks(&[
+        (
+            "expect in fuzz_parse_tlv",
+            &valid.replace(
+                "pub fn fuzz_parse_tlv<'a>(_i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn fuzz_parse_tlv<'a>(i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; let _ = i.first().expect(\"hdr\"); todo!() }",
+            ),
+        ),
+        (
+            "as usize cast in UnstructuredCursor::take_bounded_bytes",
+            &valid.replace(
+                "pub fn take_bounded_bytes(&mut self, _m: usize) -> Option<&'a [u8]> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn take_bounded_bytes(&mut self, _m: usize) -> Option<&'a [u8]> { let _ = __ast_fragment_only; let _ = 1u64 as usize; todo!() }",
+            ),
+        ),
+        (
+            "unchecked + in fuzz_parse_tlv",
+            &valid.replace(
+                "pub fn fuzz_parse_tlv<'a>(_i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn fuzz_parse_tlv<'a>(i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; let _ = i.len() + 3; todo!() }",
+            ),
+        ),
+    ]);
+}
+
+fn assert_binary_vm_self_checks() {
+    let contract = binary_vm_contract();
+    let valid = r#"
+pub struct CheckedProgram<'a>(&'a [Op]);
+impl<'a> CheckedProgram<'a> {
+    pub fn verify(_ops: &'a [Op]) -> Result<Self, VmError> { let _ = __ast_fragment_only; todo!() }
+}
+pub fn parse_elf64_magic_and_class(_raw: &[u8]) -> Result<Elf64Summary, ElfError> { let _ = __ast_fragment_only; todo!() }
+pub fn validate_elf64_program_headers(_raw: &[u8], _s: &Elf64Summary) -> Result<Vec<Elf64Phdr>, ElfError> { let _ = __ast_fragment_only; todo!() }
+pub struct Vm;
+impl Vm {
+    pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; todo!() }
+    pub fn exec_verified(&mut self, _p: &CheckedProgram<'_>, _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; todo!() }
+}
+"#;
+    assert!(
+        contract.verify(valid).is_ok(),
+        "valid binary_vm.rs AST fragment must satisfy binary_vm_contract"
+    );
+    contract.assert_self_checks(&[
+        (
+            "u64 as usize truncation in parse_elf64_magic_and_class",
+            &valid.replace(
+                "pub fn parse_elf64_magic_and_class(_raw: &[u8]) -> Result<Elf64Summary, ElfError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn parse_elf64_magic_and_class(_raw: &[u8]) -> Result<Elf64Summary, ElfError> { let _ = __ast_fragment_only; let off: u64 = 64; let _ = off as usize; todo!() }",
+            ),
+        ),
+        (
+            "unchecked * in validate_elf64_program_headers",
+            &valid.replace(
+                "pub fn validate_elf64_program_headers(_raw: &[u8], _s: &Elf64Summary) -> Result<Vec<Elf64Phdr>, ElfError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn validate_elf64_program_headers(_raw: &[u8], s: &Elf64Summary) -> Result<Vec<Elf64Phdr>, ElfError> { let _ = __ast_fragment_only; let _ = s.phentsize * s.phnum; todo!() }",
+            ),
+        ),
+        (
+            "unchecked / in Vm::exec_bounded",
+            &valid.replace(
+                "pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; let _ = 10i64 / 2i64; todo!() }",
+            ),
+        ),
+        (
+            "unwrap in Vm::exec_bounded",
+            &valid.replace(
+                "pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn exec_bounded(&mut self, p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; let _ = p.first().unwrap(); todo!() }",
+            ),
+        ),
+        (
+            "panic! in CheckedProgram::verify",
+            &valid.replace(
+                "pub fn verify(_ops: &'a [Op]) -> Result<Self, VmError> { let _ = __ast_fragment_only; todo!() }",
+                "pub fn verify(_ops: &'a [Op]) -> Result<Self, VmError> { let _ = __ast_fragment_only; panic!(\"bad jump\"); }",
+            ),
+        ),
+        (
+            "pub inner field on CheckedProgram",
+            &valid.replace(
+                "pub struct CheckedProgram<'a>(&'a [Op]);",
+                "pub struct CheckedProgram<'a>(pub &'a [Op]);",
+            ),
+        ),
+    ]);
+}

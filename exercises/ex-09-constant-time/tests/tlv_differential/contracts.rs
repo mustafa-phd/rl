@@ -48,11 +48,17 @@ pub(super) fn pqc_contract() -> DrillContract {
         .require_positional_secret_ct_accum("build_hybrid_kdf_input", &[1, 2])
 }
 
+#[path = "module_contracts.rs"]
+mod module_contracts;
+
+pub(super) use module_contracts::{binary_vm_contract, framing_contract, fuzzing_contract};
+
 pub(super) fn assert_contract_self_checks() {
     assert_tokens_contract_self_checks();
     assert_lib_contract_self_checks();
     assert_milestone_shadow_self_checks();
     assert_pqc_contract_self_checks();
+    module_contracts::assert_module_contract_self_checks();
 }
 
 fn assert_tokens_contract_self_checks() {

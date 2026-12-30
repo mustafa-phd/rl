@@ -184,4 +184,25 @@ impl<'a> FnBody<'a> {
             )
         })
     }
+
+    /// يتحقق من وجود عملية حسابية غير مفحوصة (`+`, `-`, `*`, `/`, `+=`, `-=`, `*=`, `/=`) داخل جسم الدالة.
+    pub fn has_unchecked_arith_op(&self) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprBinary(node)
+                    if matches!(
+                        node.op,
+                        BinOp::Add(_)
+                            | BinOp::Sub(_)
+                            | BinOp::Mul(_)
+                            | BinOp::Div(_)
+                            | BinOp::AddAssign(_)
+                            | BinOp::SubAssign(_)
+                            | BinOp::MulAssign(_)
+                            | BinOp::DivAssign(_)
+                    )
+            )
+        })
+    }
 }

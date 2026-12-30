@@ -204,6 +204,12 @@ pub enum TokenValidationError {
     TokenNotYetValid,
     /// عمر الرمز يتجاوز السقف المسموح به `policy.max_token_age_secs`.
     TokenLifetimeExceeded,
+    /// نوع الرمز (`typ`) لا يطابق ملف `at+jwt` (`RFC 9068`) أو `dpop+jwt` (`RFC 9449`).
+    InvalidTokenType,
+    /// إثبات `DPoP` لا يطابق الطريقة (`htm`) أو الرابط (`htu`) أو نافذة الزمن المسموحة.
+    InvalidDpopProof,
+    /// بصمة مفتاح `DPoP` (`jkt`) لا تطابق البصمة المثبّتة (`cnf.jkt`) بزمن ثابت.
+    DpopBindingMismatch,
 }
 
 /// تحقّق بصرامة من ترويسة `JWT` وفق ترتيب فحص حتمي يغلق خلط الخوارزميات وحقن `kid`:
@@ -283,4 +289,123 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
     todo!("نفّذ مقارنة بصمة PKCE S256 ثابتة الزمن دون خروج مبكر")
+}
+
+/// عرض مستعار لترويسة رمز وصول `JWT` وفق `RFC 9068` (`at+jwt`) وخوارزمية `EdDSA`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtAccessHeaderView<'a> {
+    pub alg: &'a str,
+    pub typ: Option<&'a str>,
+    pub kid: &'a str,
+}
+
+/// تحقّق بصرامة من ترويسة رمز وصول `EdDSA` وفق `RFC 9068 §2.1`:
+///
+/// 1. اقبل `"EdDSA"` حرفيًا فقط؛ وإلا `Err(TokenValidationError::UnsupportedAlgorithm)`.
+/// 2. طبّع `header.typ` بإزالة بادئة `"application/"` (بلا حساسية لحالة أحرف ASCII)
+///    واشترط أن تساوي النتيجة `"at+jwt"` (بلا حساسية لحالة أحرف ASCII)؛ وإلا
+///    `Err(TokenValidationError::InvalidTokenType)`.
+/// 3. تحقّق من تثبيت `header.kid == pinned_kid` (`UnpinnedKeyId`) ثم أمان `kid` (`UnsafeKid`).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn validate_eddsa_access_header(
+    header: &JwtAccessHeaderView<'_>,
+    pinned_kid: &str,
+) -> Result<(), TokenValidationError> {
+    todo!("نفّذ التحقق من ترويسة EdDSA وملف RFC 9068 at+jwt")
+}
+
+/// بادئة رمز `PASETO v4.local`.
+pub const PASETO_V4_LOCAL_PREFIX: &str = "v4.local.";
+/// بادئة رمز `PASETO v4.public`.
+pub const PASETO_V4_PUBLIC_PREFIX: &str = "v4.public.";
+/// السقف الأقصى لطول تذييل `PASETO v4` المرمّز بـ `Base64URL` (`4 KiB`).
+pub const MAX_PASETO_V4_FOOTER_BYTES: usize = 4096;
+
+/// غرض رمز `PASETO v4` (`local` متماثل أو `public` غير متماثل).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasetoV4Purpose {
+    Local,
+    Public,
+}
+
+/// إطار رمز `PASETO v4` محلَّل صفري النسخ (`v4.<purpose>.<payload>[.<footer>]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasetoV4Frame<'a> {
+    purpose: PasetoV4Purpose,
+    payload: &'a str,
+    footer: Option<&'a str>,
+}
+
+impl<'a> PasetoV4Frame<'a> {
+    pub const fn new(purpose: PasetoV4Purpose, payload: &'a str, footer: Option<&'a str>) -> Self {
+        Self {
+            purpose,
+            payload,
+            footer,
+        }
+    }
+
+    pub const fn purpose(&self) -> PasetoV4Purpose {
+        self.purpose
+    }
+
+    pub const fn payload(&self) -> &'a str {
+        self.payload
+    }
+
+    pub const fn footer(&self) -> Option<&'a str> {
+        self.footer
+    }
+}
+
+/// أخطاء تأطير رمز `PASETO v4`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasetoFrameError {
+    /// الرمز لا يبدأ بـ `v4.local.` أو `v4.public.`.
+    InvalidPrefix,
+    /// مقطع الحمولة فارغ.
+    MissingPayload,
+    /// يحتوي الرمز على أكثر من 4 مقاطع مفصولة بنقطة `.`.
+    TooManySegments,
+    /// مقطع الحمولة أو التذييل يحتوي أحرفًا خارج `Base64URL` بلا حشو (`[A-Za-z0-9_-]`).
+    InvalidBase64Url,
+    /// التذييل فارغ بعد النقطة الرابعة أو يتجاوز [`MAX_PASETO_V4_FOOTER_BYTES`].
+    InvalidFooter,
+}
+
+/// حلّل تأطير رمز `PASETO v4` صفري النسخ (`v4.local.<payload>[.<footer>]` أو `v4.public.<payload>[.<footer>]`)
+/// دون تخصيص كومة ودون `panic!`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn parse_paseto_v4_frame(token: &str) -> Result<PasetoV4Frame<'_>, PasetoFrameError> {
+    todo!("نفّذ محلّل تأطير PASETO v4 وفق المواصفة دون panic!")
+}
+
+/// عرض مستعار لإثبات الحيازة `DPoP` (`RFC 9449`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DpopProofView<'a> {
+    pub typ: &'a str,
+    pub htm: &'a str,
+    pub htu: &'a str,
+    pub jkt: &'a [u8; 32],
+    pub iat: u64,
+}
+
+/// تحقّق من ربط إثبات `DPoP` (`RFC 9449`) بالطلب وببصمة المفتاح المثبّتة `cnf.jkt`:
+///
+/// 1. يجب أن يكون `proof.typ` مطابقًا لـ `"dpop+jwt"` (بلا حساسية لحالة أحرف ASCII)؛ وإلا `InvalidTokenType`.
+/// 2. يجب أن تطابق `proof.htm == expected_htm` و `proof.htu == expected_htu` وأن يقع `proof.iat`
+///    ضمن `now_unix.saturating_sub(max_skew_secs)..=now_unix.saturating_add(max_skew_secs)`؛
+///    وإلا `InvalidDpopProof`.
+/// 3. قارن `proof.jkt` مع `expected_cnf_jkt` بزمن ثابت (عبر `ct_eq`)؛ وإلا `DpopBindingMismatch`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn validate_dpop_binding(
+    proof: &DpopProofView<'_>,
+    expected_htm: &str,
+    expected_htu: &str,
+    expected_cnf_jkt: &[u8; 32],
+    now_unix: u64,
+    max_skew_secs: u64,
+) -> Result<(), TokenValidationError> {
+    todo!("نفّذ التحقق من إثبات DPoP وربط بصمة jkt بزمن ثابت")
 }

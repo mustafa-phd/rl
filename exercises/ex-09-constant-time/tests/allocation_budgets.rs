@@ -2,9 +2,9 @@
 
 use ex_09_constant_time::{
     DEFAULT_MAX_TOKEN_AGE_SECS, ElfError, Endianness, FrameError, JwtAudienceView, JwtClaimsView,
-    JwtHeaderView, JwtPolicy, PROTOCOL_VERSION, TokenValidationError, ct_eq, ct_select,
-    ct_verify_pkce_s256_digest, parse_bounded_frame, parse_elf64_magic_and_class,
-    validate_jwt_claims, validate_jwt_header,
+    JwtHeaderView, JwtPolicy, Op, PROTOCOL_VERSION, SecretBuf, TlvError, TokenValidationError, Vm,
+    ct_eq, ct_select, ct_verify_pkce_s256_digest, fuzz_parse_tlv, parse_bounded_frame,
+    parse_elf64_magic_and_class, validate_jwt_claims, validate_jwt_header, zeroize_bytes,
 };
 fn build_valid_elf64_header() -> [u8; 64] {
     let mut raw = [0u8; 64];
@@ -113,5 +113,35 @@ rl_alloc_counter::allocation_budget_suite! {
         parse_elf64_magic_and_class(&[0x7f, b'E', b'L'])
     });
     assert_eq!(elf_err, Err(ElfError::Truncated));
+
+    let tlv_empty = ALLOC.assert_zero_allocs("fuzz_parse_tlv(empty)", || fuzz_parse_tlv(b""));
+    assert_eq!(tlv_empty, Ok(Vec::new()));
+
+    let tlv_trunc = ALLOC.assert_zero_allocs("fuzz_parse_tlv(truncated)", || {
+        fuzz_parse_tlv(&[0x01, 0x00])
+    });
+    assert_eq!(tlv_trunc, Err(TlvError::Truncated));
+
+    let secret_a = SecretBuf::new([0xAAu8; 32]);
+    let secret_b = SecretBuf::new([0xBBu8; 32]);
+    let secret_eq = ALLOC.assert_zero_allocs("SecretBuf::constant_time_eq(equal)", || {
+        secret_a.constant_time_eq(&secret_a)
+    });
+    assert!(secret_eq);
+    let secret_neq = ALLOC.assert_zero_allocs("SecretBuf::constant_time_eq(diff)", || {
+        secret_a.constant_time_eq(&secret_b)
+    });
+    assert!(!secret_neq);
+
+    let mut scratch = [0x5Au8; 32];
+    ALLOC.assert_zero_allocs("zeroize_bytes", || zeroize_bytes(&mut scratch));
+    assert_eq!(scratch, [0u8; 32]);
+
+    let mut vm = Vm::new();
+    let vm_program = [Op::Push(19), Op::Push(23), Op::Add, Op::Halt];
+    let vm_res = ALLOC.assert_zero_allocs("Vm::exec_bounded", || {
+        vm.exec_bounded(&vm_program, 16)
+    });
+    assert_eq!(vm_res, Ok(42));
 }
 }

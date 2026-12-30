@@ -189,6 +189,8 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
         "01_oneshot_nonce_move.rs" => DrillContract::new("01_oneshot_nonce_move.rs")
             .forbid_trait_on_type("OneShotNonce", "Copy")
             .forbid_trait_on_type("OneShotNonce", "Clone")
+            .require_all_fields_private("OneShotNonce", &["0"])
+            .require_all_fields_private("NonceCounter", &["static_iv", "next_seq"])
             .require_param_owned_type("seal_record", "OneShotNonce")
             .custom(|parsed, _raw| {
                 if !parsed.contains_ident("OneShotNonce") || !parsed.contains_ident("NonceCounter")
@@ -200,11 +202,13 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
                 }
                 let seal_two_body =
                     parsed.unique_fn_body("01_oneshot_nonce_move.rs", "seal_two_records")?;
-                if seal_two_body.count_calls("next_nonce") < 2
+                if !seal_two_body.contains_reachable_call_in_source(parsed, "next_nonce")
+                    || !seal_two_body.contains_reachable_call_in_source(parsed, "seal_record")
+                    || seal_two_body.count_calls("next_nonce") < 2
                     || seal_two_body.count_calls("seal_record") < 2
                 {
                     return Err(
-                        "انتهاك استخراج Nonce مستقل: يجب أن تستدعي `seal_two_records` الدالة `next_nonce()` مرتين على الأقل و`seal_record` مرتين."
+                        "انتهاك استخراج Nonce مستقل: يجب أن تستدعي `seal_two_records` الدالة `next_nonce()` و`seal_record` في مسار قابل للوصول مرتين على الأقل."
                             .to_string(),
                     );
                 }
@@ -218,6 +222,7 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
                 &["key_bytes", "binding_tag", "_state"],
                 true,
             )
+            .require_zeroize_drop_impl("KeyEnvelope", "scrub_key_bytes")
             .require_fn_calls(
                 "verify_and_decrypt",
                 &["verify_binding", "decrypt_with_verified"],
@@ -234,6 +239,15 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
                 {
                     return Err(
                         "انتهاك انتقال الحالة: يجب الإبقاء على `#[must_use]` وإرجاع `KeyEnvelope<Verified>` في `verify_binding`."
+                            .to_string(),
+                    );
+                }
+                if verify_body.has_short_circuit_on_params(&[])
+                    || !verify_body.has_bitwise_op_or_trait_fn("^")
+                    || !verify_body.contains_reachable_call_in_source(parsed, "black_box")
+                {
+                    return Err(
+                        "انتهاك مقارنة الوسم ثابتة الزمن: يجب مقارنة `binding_tag` و`expected_tag` عبر `^` و`black_box` دون مقارنة قصيرة الدائرة في `KeyEnvelope::verify_binding`."
                             .to_string(),
                     );
                 }
@@ -280,6 +294,8 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
         "04_secret_redaction_no_clone.rs" => DrillContract::new("04_secret_redaction_no_clone.rs")
             .forbid_trait_on_type("SessionSecret", "Copy")
             .forbid_trait_on_type("SessionSecret", "Clone")
+            .require_all_fields_private("SessionSecret", &["0"])
+            .require_zeroize_drop_impl("SessionSecret", "scrub_secret_bytes")
             .require_trait_impl_for("Debug", "SessionSecret")
             .custom(|parsed, _raw| {
                 if !parsed.contains_ident("SessionSecret") {

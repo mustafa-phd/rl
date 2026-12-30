@@ -4,8 +4,15 @@ use super::*;
 fn build_hybrid_kdf_input_encodes_exact_domain_separated_layout() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("pqc.rs"))
         .expect("pqc.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/pqc.rs", &["HybridCombinerError"])
-        .expect("حارس #[non_exhaustive] على HybridCombinerError");
+    ast.assert_non_exhaustive(
+        "src/pqc.rs",
+        &[
+            "HybridCombinerError",
+            "HybridPolicyError",
+            "MlDsaContextError",
+        ],
+    )
+    .expect("حارس #[non_exhaustive] على أخطاء PQC");
 
     let label = b"X25519-MLKEM768-v1";
     let classical = [0x11u8; SHARED_SECRET_LEN];
@@ -197,4 +204,58 @@ fn hybrid_wire_budget_checks_mss_and_prevents_overflow() {
         usize::MAX - 1000,
         usize::MAX
     ));
+}
+
+#[test]
+fn hybrid_policy_rejects_pqc_downgrade_and_incomplete_handshake() {
+    let valid = HybridPolicy::new(SUITE_X25519_MLKEM768, true, true, true);
+    assert_eq!(valid.evaluate(), Ok(()));
+
+    // تخفيض إلى مجموعة كلاسيكية أو غياب mlkem_ok أثناء require_pqc == true
+    let wrong_suite = HybridPolicy::new(0x001D, true, true, true);
+    assert_eq!(
+        wrong_suite.evaluate(),
+        Err(HybridPolicyError::PqcDowngradeRejected)
+    );
+    let missing_mlkem = HybridPolicy::new(SUITE_X25519_MLKEM768, true, false, true);
+    assert_eq!(
+        missing_mlkem.evaluate(),
+        Err(HybridPolicyError::PqcDowngradeRejected)
+    );
+
+    // غياب x25519_ok يُرفض دائمًا حتى عند require_pqc == false
+    let missing_x25519 = HybridPolicy::new(SUITE_X25519_MLKEM768, false, true, false);
+    assert_eq!(
+        missing_x25519.evaluate(),
+        Err(HybridPolicyError::IncompleteHybridHandshake)
+    );
+
+    // السماح بالكلاسيكي فقط عند require_pqc == false و x25519_ok == true
+    let classical_allowed = HybridPolicy::new(0x001D, true, false, false);
+    assert_eq!(classical_allowed.evaluate(), Ok(()));
+}
+
+#[test]
+fn ml_dsa_context_prefix_encodes_fips204_pure_domain_and_caps_255() {
+    let empty = encode_ml_dsa_context_prefix(b"").expect("empty context valid");
+    assert_eq!(empty, vec![0x00, 0x00]);
+
+    let ctx = b"firmware-sign-v1";
+    let encoded = encode_ml_dsa_context_prefix(ctx).expect("short context valid");
+    assert_eq!(encoded[0], 0x00);
+    assert_eq!(encoded[1] as usize, ctx.len());
+    assert_eq!(&encoded[2..], ctx);
+
+    let max_ctx = [0x42u8; MAX_ML_DSA_CONTEXT_LEN];
+    let max_encoded = encode_ml_dsa_context_prefix(&max_ctx).expect("255-byte context valid");
+    assert_eq!(max_encoded.len(), 2 + MAX_ML_DSA_CONTEXT_LEN);
+    assert_eq!(max_encoded[1], 255);
+
+    let too_long = [0x42u8; MAX_ML_DSA_CONTEXT_LEN + 1];
+    assert_eq!(
+        encode_ml_dsa_context_prefix(&too_long),
+        Err(MlDsaContextError::ContextTooLong(
+            MAX_ML_DSA_CONTEXT_LEN + 1
+        ))
+    );
 }
