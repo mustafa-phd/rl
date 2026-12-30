@@ -198,7 +198,7 @@ println!("bounded stack backpressure verified");
 - **`release_capacity` (مسار سحب العامل من الطابور):** يُنقص `reserved_len` ويوقظ منتِجًا واحدًا **فقط** عندما يتحقق الشرطان معًا (`reserved_len < queue_capacity && !free_slots.is_empty()`).
 - **`release` (مسار `FrameLease::drop`):** يعيد `SlotIndex` إلى `free_slots` ويوقظ منتِجًا واحدًا **فقط** عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
 
-يوضّح النموذج التالي كيف يغلق توحيد `PoolState` نافذة الحجز العابرة نهائيًا مع إبقاء كتابة الحمولة خارج الأقفال:
+يستخدم المثال المصغّر التالي `Box<[Mutex<u8>]>` في `UnifiedSlotPool` **كبديلٍ توضيحي آمن** بدل مخزن `UnsafeCell` (`SlabStorage`) في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، لنركّز على إغلاق نافذة الحجز العابرة داخل `PoolState` وإبقاء كتابة الحمولة خارج الأقفال دون تكرار `unsafe`:
 
 ```rust
 use std::sync::Mutex;
@@ -227,32 +227,32 @@ fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
     }
     impl Drop for RollbackGuard<'_> {
         fn drop(&mut self) {
-            if let Some(slot) = self.slot.take() {
+            if let Some(slot_idx) = self.slot.take() {
                 let mut st = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
                 st.reserved_len = st.reserved_len.saturating_sub(1);
-                st.free_slots.push(slot);
+                st.free_slots.push(slot_idx);
             }
         }
     }
 
-    let slot = {
+    let slot_idx = {
         let mut st = pool.state.lock().unwrap_or_else(|p| p.into_inner());
         if st.reserved_len >= st.queue_capacity {
             return Err(EnqueueError::BackpressureFull);
         }
-        let slot = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
+        let slot_idx = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
         st.reserved_len += 1;
-        slot
+        slot_idx
     };
-    let mut guard = RollbackGuard { pool, slot: Some(slot) };
+    let mut guard = RollbackGuard { pool, slot: Some(slot_idx) };
 
     // نسخ الحمولة داخل الشريحة المتصلة خارج قفل PoolState وقفل الطابور
-    if let Some(idx) = guard.slot {
-        *pool.slab[idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
+    if let Some(slot_idx) = guard.slot {
+        *pool.slab[slot_idx as usize].lock().unwrap_or_else(|p| p.into_inner()) = byte;
     }
 
-    let filled = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
-    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(filled);
+    let filled_slot = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
+    pool.queue.lock().unwrap_or_else(|p| p.into_inner()).push(filled_slot);
     Ok(())
 }
 
@@ -271,7 +271,7 @@ assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
 assert_eq!(pool.state.lock().unwrap().free_slots.len(), 1);
 ```
 
-تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا: وجود `Some(slot)` يثبت بالبنية أن الحجز والخانة مملوكان معًا. وعند امتلاء الشريحة بالمقابض المحتجزة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون أي إشعار؛ فلا يدور المنتِج حول نفسه ولا يسرق تصريح إيقاظ من منتِج نائم آخر.
+تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا: وجود `Some(slot_idx)` يثبت بالبنية أن الحجز والخانة مملوكان معًا، فإذا تعثّرت الكتابة في `pool.slab[slot_idx as usize]` بـ `panic!` قبل استهلاك `guard.slot.take()` أعاد `Drop` كلًا من `reserved_len` و`slot_idx` ذرّيًا. وعند امتلاء الطابور أو نفاد الخانات الحرة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون أي إشعار؛ فلا يدور المنتِج حول نفسه ولا يسرق تصريح إيقاظ من منتِج نائم آخر.
 
 وفي `examples/level-12-verification/src/service.rs` و`src/slot_pool.rs` يكتمل الضمان بأن يُسقط قفل `PoolState` دائمًا قبل استدعاء `space_available.notify_one()` (عبر `release` و`release_capacity` و`release_reserved_slot`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود بدقة.
 

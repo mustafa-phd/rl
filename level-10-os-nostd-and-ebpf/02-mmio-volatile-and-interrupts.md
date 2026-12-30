@@ -503,41 +503,36 @@ impl<T: MmioWord> MmioReg<T> {
 
 لتطوير غلاف `HwReg<T>` البسيط إلى غلاف يمنع الكتابة في سجل قراءة-فقط (`RoCell`) أو قراءة سجل كتابة-فقط (`WoCell`) **وقت الترجمة بصفر بايت إضافي**، نغلق أوضاع الوصول خلف وحدة خاصة **`mod sealed`** ونربط الوضع بالهيكل عبر `PhantomData<fn() -> M>`:
 
-أولًا، نعرّف هرمية أوضاع الوصول المختومة (`RoCell` و`WoCell` و`RwCell`) وسمتَي الصلاحية `CanRead` و`CanWrite`:
+أولًا، نبني هرمية أوضاع الوصول المختومة كاملةً في وحدة واحدة: تُغلِق `mod sealed` الباب أمام أي تنفيذ خارجي لسمة `CellMode` أو لسمتَي الصلاحية `CanRead` و`CanWrite`، ثم نُوزّع الصلاحيات بدقّة على الأوضاع الثلاثة (`RoCell` للقراءة فقط، و`WoCell` للكتابة فقط، و`RwCell` للقراءة والكتابة معًا):
 
 ```rust,lib
 mod sealed {
     pub trait Sealed {}
 }
+
 pub trait CellMode: sealed::Sealed {}
 pub trait CanRead: sealed::Sealed + CellMode {}
 pub trait CanWrite: sealed::Sealed + CellMode {}
+
 pub struct RoCell(());
-impl sealed::Sealed for RoCell {}
-impl CellMode for RoCell {}
-impl CanRead for RoCell {}
-```
-
-**لماذا نختم أوضاع الوصول داخل `mod sealed`؟** يمنع الختم أي مستهلك خارجي من تزوير وضع جديد، فيحصل `RoCell` على `CanRead` فقط قبل استكمال `WoCell` و`RwCell`.
-
-ونكمل تنفيذ سمات الصلاحية المختومة لوضعَي الكتابة فقط (`WoCell`) والقراءة والكتابة (`RwCell`):
-
-```rust,lib
-mod sealed {
-    pub trait Sealed {}
-}
-pub trait CanRead: sealed::Sealed {}
-pub trait CanWrite: sealed::Sealed {}
 pub struct WoCell(());
 pub struct RwCell(());
+
+impl sealed::Sealed for RoCell {}
 impl sealed::Sealed for WoCell {}
 impl sealed::Sealed for RwCell {}
+
+impl CellMode for RoCell {}
+impl CellMode for WoCell {}
+impl CellMode for RwCell {}
+
+impl CanRead for RoCell {}
 impl CanWrite for WoCell {}
 impl CanRead for RwCell {}
 impl CanWrite for RwCell {}
 ```
 
-**كيف يُفصل سجل الكتابة-فقط عن القراءة والكتابة؟** يحصل `WoCell` على `CanWrite` المختومة وحدها فيمنع المترجم قراءته، بينما يجمع `RwCell` بين `CanRead` و`CanWrite` معًا.
+**لماذا نجمع الختم و`CellMode` وسمتَي الصلاحية في هرمية موحّدة؟** لأن إغلاق `sealed::Sealed` داخل وحدة خاصة يمنع أي شيفرة خارجية من اختلاق وضع وصول غير شرعي أو تمرير نوعٍ لا ينتمي إلى `CellMode`؛ وبذلك يحمل `RoCell` صلاحية `CanRead` وحدها فيرفض المترجم الكتابة فيه، ويحمل `WoCell` صلاحية `CanWrite` وحدها فيرفض المترجم قراءته، بينما يجمع `RwCell` بين الصلاحيتين معًا دون أي كلفة وقت التشغيل.
 
 ثانيًا، نعرّف `HwCell<T: MmioWord, M>` بتخطيط شفاف `#[repr(transparent)]` ونربط دوال `load` و`store` بسمتَي الصلاحية المختومتين:
 
