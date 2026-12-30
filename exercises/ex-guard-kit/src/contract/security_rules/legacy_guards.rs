@@ -42,15 +42,15 @@ pub(crate) fn fn_or_local_callees_have_loop_early_exit(
     }
     let mut fn_names = Vec::new();
     collect_item_fn_names(&parsed.file().items, &mut fn_names);
-    let mut visited = HashSet::new();
-    fn dfs(
+    let mut visited: HashSet<&str> = HashSet::new();
+    fn dfs<'a>(
         parsed: &ParsedSource,
         cur: &FnBody<'_>,
-        fn_names: &[String],
-        visited: &mut HashSet<String>,
+        fn_names: &'a [String],
+        visited: &mut HashSet<&'a str>,
     ) -> bool {
         for name in fn_names {
-            if cur.contains_call(name) && visited.insert(name.clone()) {
+            if cur.contains_call(name) && visited.insert(name.as_str()) {
                 for callee in parsed.fn_bodies(name) {
                     if callee.has_loop_early_exit() || dfs(parsed, &callee, fn_names, visited) {
                         return true;
@@ -267,20 +267,23 @@ pub(crate) fn eval_tainted_ct_check(
     check_fn_local_shadowing(&body, &target_label, &local_guarded)?;
 
     let params = body.param_names();
-    let mut seed_owned: Vec<String> = Vec::new();
+    let mut seed_refs: Vec<&str> = Vec::with_capacity(
+        secret_param_indices
+            .len()
+            .saturating_add(extra_secret_seeds.len()),
+    );
     for &idx in secret_param_indices {
         if let Some(p) = params.get(idx)
-            && !seed_owned.iter().any(|s| s == p)
+            && !seed_refs.contains(&p.as_str())
         {
-            seed_owned.push(p.clone());
+            seed_refs.push(p.as_str());
         }
     }
     for &extra in extra_secret_seeds {
-        if !seed_owned.iter().any(|s| s == extra) {
-            seed_owned.push(extra.to_string());
+        if !seed_refs.contains(&extra) {
+            seed_refs.push(extra);
         }
     }
-    let seed_refs: Vec<&str> = seed_owned.iter().map(String::as_str).collect();
 
     let mut safe_owned: Vec<String> = allowed_ct_helpers
         .iter()

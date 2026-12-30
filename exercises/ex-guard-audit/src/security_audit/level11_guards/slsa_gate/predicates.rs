@@ -2,9 +2,7 @@
 
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::shared::{
-    ident_in_raw, strip_raw_ident, strip_raw_ident_str, unwrap_expr, with_stripped_ident,
-};
+use ex_ast_core::shared::{ident_in_raw, strip_raw_ident_str, unwrap_expr, with_stripped_ident};
 use syn::{BinOp, Block, Expr, GenericArgument, Lit, PathArguments, ReturnType, Type, UnOp};
 
 use super::{
@@ -74,11 +72,16 @@ fn block_has_slsa_gate_marker(block: &Block) -> bool {
 }
 
 pub(super) fn is_slsa_gate_fn(sig: &syn::Signature, block: &Block) -> bool {
-    let name = strip_raw_ident(&sig.ident);
-    if SLSA_GATE_FN_NAMES.contains(&name.as_str()) {
+    let (is_direct_gate, is_generic_gate) = with_stripped_ident(&sig.ident, |name| {
+        (
+            SLSA_GATE_FN_NAMES.contains(&name),
+            matches!(name, "verify" | "admit" | "promote"),
+        )
+    });
+    if is_direct_gate {
         return true;
     }
-    if !matches!(name.as_str(), "verify" | "admit" | "promote") {
+    if !is_generic_gate {
         return false;
     }
     matches!(&sig.output, ReturnType::Type(_, ty) if type_has_slsa_gate_marker(ty))
@@ -99,10 +102,9 @@ pub(super) fn expr_is_str_lit_or_var(expr: &Expr) -> bool {
     match unwrap_expr(expr) {
         Expr::Lit(el) => matches!(el.lit, Lit::Str(_)),
         Expr::Path(_) | Expr::Field(_) => true,
-        Expr::MethodCall(mc) => matches!(
-            mc.method.to_string().as_str(),
-            "as_str" | "trim" | "to_string" | "to_owned"
-        ),
+        Expr::MethodCall(mc) => {
+            ident_in_raw(&mc.method, &["as_str", "trim", "to_string", "to_owned"])
+        }
         _ => false,
     }
 }

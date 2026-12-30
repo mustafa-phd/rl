@@ -2,10 +2,11 @@
 
 use super::TokenFuzzBranchCoverage;
 use super::jws_paseto::{PINNED_KID, assert_jws_roundtrip};
-use super::scratch::{TokenFuzzScratch, set_str, take_bounded_str_into};
+use super::scratch::{TokenFuzzScratch, encode_base64url_into_buf, set_str, take_bounded_str_into};
 use crate::take_bounded_bytes;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
+use std::borrow::Cow;
 
 fn assert_sign_jwt_hs256_variants(
     sign_key: &tokens::Hs256Key,
@@ -408,12 +409,24 @@ pub(super) fn fuzz_encoding_and_safe_header(
         }
     }
 
-    // 4) base64url_decode على النص الخام والتحقق من دورة الذهاب والإياب
-    if let Ok(decoded_b64) = token_primitives::base64url_decode(text) {
-        assert_eq!(token_primitives::base64url_encode(&decoded_b64), text);
+    // 4) base64url_decode_into و base64url_encode_into على النص الخام عبر مخازن المسودة دون تخصيص
+    scratch.enc_b64_decoded.resize(text.len(), 0);
+    if let Ok(decoded_b64) =
+        token_primitives::base64url_decode_into(text, &mut scratch.enc_b64_decoded)
+    {
+        let reencoded = encode_base64url_into_buf(decoded_b64, &mut scratch.enc_b64_reencoded);
+        assert_eq!(reencoded, text);
     }
 
-    // 5) SafeJwtHeader::{with_typ, with_kid, try_from_header} على مدخلات مهيكَلة مقيدة
+    // 5) SafeJwtHeader::{validate_ref, validate_fields} على مدخلات مهيكَلة مقيدة بصفر استنساخ
+    fuzz_safe_header_borrowed_validation(data, scratch, coverage);
+}
+
+fn fuzz_safe_header_borrowed_validation(
+    data: &[u8],
+    scratch: &mut TokenFuzzScratch,
+    coverage: &mut TokenFuzzBranchCoverage,
+) {
     if data.len() < 36 {
         return;
     }
@@ -428,11 +441,27 @@ pub(super) fn fuzz_encoding_and_safe_header(
     take_bounded_str_into(&mut u_hdr, 32, &mut scratch.enc_typ);
     take_bounded_str_into(&mut u_hdr, 64, &mut scratch.enc_kid);
 
-    let typ_res = tokens::SafeJwtHeader::hs256().with_typ(scratch.enc_typ.as_str());
-    let eddsa_typ_res = tokens::SafeJwtHeader::eddsa().with_typ(scratch.enc_typ.as_str());
+    let hs256_typ_hdr = tokens::JwtHeaderRef {
+        alg: Cow::Borrowed("HS256"),
+        typ: Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+        kid: None,
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let eddsa_typ_hdr = tokens::JwtHeaderRef {
+        alg: Cow::Borrowed("EdDSA"),
+        typ: Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+        kid: None,
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let typ_res = tokens::SafeJwtHeader::validate_ref(&hs256_typ_hdr);
+    let eddsa_typ_res = tokens::SafeJwtHeader::validate_ref(&eddsa_typ_hdr);
     if token_primitives::jwt::normalize_jwt_typ(&scratch.enc_typ).is_some() {
-        assert_eq!(typ_res.unwrap().typ(), Some(scratch.enc_typ.as_str()));
-        assert_eq!(eddsa_typ_res.unwrap().typ(), Some(scratch.enc_typ.as_str()));
+        assert_eq!(typ_res, Ok("HS256"));
+        assert_eq!(eddsa_typ_res, Ok("EdDSA"));
     } else {
         assert!(matches!(
             typ_res.unwrap_err(),
@@ -444,11 +473,27 @@ pub(super) fn fuzz_encoding_and_safe_header(
         ));
     }
 
-    let kid_res = tokens::SafeJwtHeader::hs256().with_kid(scratch.enc_kid.as_str());
-    let eddsa_kid_res = tokens::SafeJwtHeader::eddsa().with_kid(scratch.enc_kid.as_str());
+    let hs256_kid_hdr = tokens::JwtHeaderRef {
+        alg: Cow::Borrowed("HS256"),
+        typ: None,
+        kid: Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let eddsa_kid_hdr = tokens::JwtHeaderRef {
+        alg: Cow::Borrowed("EdDSA"),
+        typ: None,
+        kid: Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let kid_res = tokens::SafeJwtHeader::validate_ref(&hs256_kid_hdr);
+    let eddsa_kid_res = tokens::SafeJwtHeader::validate_ref(&eddsa_kid_hdr);
     if token_primitives::validate_safe_kid(&scratch.enc_kid).is_ok() {
-        assert_eq!(kid_res.unwrap().kid(), Some(scratch.enc_kid.as_str()));
-        assert_eq!(eddsa_kid_res.unwrap().kid(), Some(scratch.enc_kid.as_str()));
+        assert_eq!(kid_res, Ok("HS256"));
+        assert_eq!(eddsa_kid_res, Ok("EdDSA"));
     } else {
         assert_eq!(kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
         assert_eq!(eddsa_kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
@@ -472,22 +517,39 @@ pub(super) fn fuzz_encoding_and_safe_header(
     if has_crit {
         take_bounded_str_into(&mut u_hdr, 16, &mut scratch.enc_crit);
     }
-    let hdr = tokens::JwtHeader {
-        alg: scratch.enc_alg.clone(),
-        kid: (flags & 0x01 != 0).then(|| scratch.enc_kid.clone()),
-        typ: (flags & 0x02 != 0).then(|| scratch.enc_typ.clone()),
-        jku: has_jku.then(|| scratch.enc_jku.clone()),
-        x5u: has_x5u.then(|| scratch.enc_x5u.clone()),
-        crit: has_crit.then(|| vec![scratch.enc_crit.clone()]),
+    let opt_kid = (flags & 0x01 != 0).then_some(scratch.enc_kid.as_str());
+    let opt_typ = (flags & 0x02 != 0).then_some(scratch.enc_typ.as_str());
+    let opt_jku = has_jku.then_some(scratch.enc_jku.as_str());
+    let opt_x5u = has_x5u.then_some(scratch.enc_x5u.as_str());
+    let no_forbidden_fields = !has_jku && !has_x5u && !has_crit;
+    let validation = if has_crit {
+        let crit_slice = [scratch.enc_crit.as_str()];
+        tokens::SafeJwtHeader::validate_fields(
+            scratch.enc_alg.as_str(),
+            opt_typ,
+            opt_kid,
+            opt_jku,
+            opt_x5u,
+            Some(&crit_slice),
+        )
+    } else {
+        let hdr_ref = tokens::JwtHeaderRef {
+            alg: Cow::Borrowed(scratch.enc_alg.as_str()),
+            kid: opt_kid.map(Cow::Borrowed),
+            typ: opt_typ.map(Cow::Borrowed),
+            jku: opt_jku.map(Cow::Borrowed),
+            x5u: opt_x5u.map(Cow::Borrowed),
+            crit: None,
+        };
+        tokens::SafeJwtHeader::validate_ref(&hdr_ref)
     };
-    let no_forbidden_fields = hdr.jku.is_none() && hdr.x5u.is_none() && hdr.crit.is_none();
-    if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {
-        assert!(matches!(safe.alg(), "HS256" | "EdDSA"));
+    if let Ok(alg) = validation {
+        assert!(matches!(alg, "HS256" | "EdDSA"));
         assert!(no_forbidden_fields);
-        if let Some(k) = safe.kid() {
+        if let Some(k) = opt_kid {
             assert!(token_primitives::validate_safe_kid(k).is_ok());
         }
-        if let Some(t) = safe.typ() {
+        if let Some(t) = opt_typ {
             assert!(token_primitives::jwt::normalize_jwt_typ(t).is_some());
         }
     }

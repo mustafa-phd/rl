@@ -128,6 +128,45 @@ pub fn run() {
         &src_dir.join("security_audit/map_entry_lookup.rs"),
         &["base.clone()"],
     );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("self_audit.rs"),
+        &[".clone()", "strip_raw_ident("],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("verifier_audit/drop_audit/helpers.rs"),
+        &[".clone()"],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("security_audit/hygiene_and_primitives.rs"),
+        &[".clone()"],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("typestate_audit/transport.rs"),
+        &[".clone()"],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("typestate_audit/transport/body.rs"),
+        &[".tokens.clone()", ".into_iter().collect::<Vec<"],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &src_dir.join("security_audit/level11_guards/slsa_gate.rs"),
+        &[".clone()"],
+    );
+    let guard_kit_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ex-guard-kit/src");
+    assert_no_forbidden_patterns_in_file(
+        &guard_kit_src.join("contract/security_rules.rs"),
+        &[".clone()"],
+    );
+    assert_no_forbidden_patterns_in_file(
+        &guard_kit_src.join("contract/security_rules/legacy_guards.rs"),
+        &[".clone()"],
+    );
+    let fuzz_tokens_signing = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/level-09-fuzz/src/tokens/signing_and_encoding.rs");
+    assert_no_forbidden_patterns_in_file(
+        &fuzz_tokens_signing,
+        &[".clone()", "base64url_decode(", "base64url_encode("],
+    );
     assert_forbid_unsafe_code_preserved(&[
         src_dir.join("lib.rs"),
         src_dir.join("bin/ex_guard_audit.rs"),

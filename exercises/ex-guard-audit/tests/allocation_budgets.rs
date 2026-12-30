@@ -458,7 +458,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let map_findings = ALLOC.assert_max_allocs(
         "audit_contains_key_before_insert_branching_cold",
-        AllocDelta::new(640, 48),
+        AllocDelta::new(448, 24),
         || {
             audit_contains_key_before_insert(
                 &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
@@ -471,7 +471,7 @@ fn check_realistic_finding_and_branching_audits() {
     );
     let map_findings_warm = ALLOC.assert_max_allocs(
         "audit_contains_key_before_insert_branching_warm",
-        AllocDelta::new(512, 32),
+        AllocDelta::new(352, 20),
         || {
             audit_contains_key_before_insert(
                 &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
@@ -482,7 +482,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let ffi_findings = ALLOC.assert_max_allocs(
         "audit_foreign_mod_ffi_realistic",
-        AllocDelta::new(512, 64),
+        AllocDelta::new(512, 32),
         || {
             audit_foreign_mod_ffi(
                 &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
@@ -493,7 +493,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let ptr_findings = ALLOC.assert_max_allocs(
         "audit_safe_raw_ptr_write_realistic",
-        AllocDelta::new(512, 64),
+        AllocDelta::new(160, 12),
         || {
             audit_safe_raw_ptr_write(
                 &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),
@@ -504,7 +504,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let golf_findings = ALLOC.assert_max_allocs(
         "audit_anti_golfing_realistic",
-        AllocDelta::new(96, 16),
+        AllocDelta::new(72, 8),
         || audit_anti_golfing(&ex_guard_audit::AuditContext::new(&realistic_src)),
     );
     assert!(
@@ -514,7 +514,7 @@ fn check_realistic_finding_and_branching_audits() {
 
     let slsa_findings = ALLOC.assert_max_allocs(
         "audit_level11_slsa_gate_realistic",
-        AllocDelta::new(768, 96),
+        AllocDelta::new(192, 8),
         || {
             audit_level11_slsa_gate(
                 &ex_guard_audit::AuditContext::new(&realistic_src).with_skip_cfg_test(true),

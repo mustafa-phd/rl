@@ -8,7 +8,7 @@
 use syn::{ImplItem, Item, Visibility};
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::with_stripped_ident;
 
 use crate::audit_context::AuditContext;
 use crate::security_audit::SecurityAuditFinding;
@@ -27,36 +27,38 @@ pub fn audit_no_with_cfg_wrappers(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFi
     let opts = ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Fn(func) if !matches!(func.vis, Visibility::Inherited) => {
-            let name = strip_raw_ident(&func.sig.ident);
-            if is_forbidden_wrapper_name(&name) {
-                findings.push(SecurityAuditFinding {
-                    audit: "self_audit",
-                    kind: "forbidden_with_cfg_wrapper",
-                    line: func.sig.ident.span().start().line.max(1),
-                    item_name: name.clone(),
-                    detail: format!(
-                        "self-audit: public `*_with_cfg` wrapper `{name}` is forbidden; accept `&AuditContext<'_>` or `CfgTestPolicy` instead"
-                    ),
-                });
-            }
+            with_stripped_ident(&func.sig.ident, |name| {
+                if is_forbidden_wrapper_name(name) {
+                    findings.push(SecurityAuditFinding {
+                        audit: "self_audit",
+                        kind: "forbidden_with_cfg_wrapper",
+                        line: func.sig.ident.span().start().line.max(1),
+                        item_name: name.to_owned(),
+                        detail: format!(
+                            "self-audit: public `*_with_cfg` wrapper `{name}` is forbidden; accept `&AuditContext<'_>` or `CfgTestPolicy` instead"
+                        ),
+                    });
+                }
+            });
         }
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !matches!(m.vis, Visibility::Inherited)
                 {
-                    let name = strip_raw_ident(&m.sig.ident);
-                    if is_forbidden_wrapper_name(&name) {
-                        findings.push(SecurityAuditFinding {
-                            audit: "self_audit",
-                            kind: "forbidden_with_cfg_wrapper",
-                            line: m.sig.ident.span().start().line.max(1),
-                            item_name: name.clone(),
-                            detail: format!(
-                                "self-audit: public `*_with_cfg` wrapper method `{name}` is forbidden; accept `&AuditContext<'_>` or `CfgTestPolicy` instead"
-                            ),
-                        });
-                    }
+                    with_stripped_ident(&m.sig.ident, |name| {
+                        if is_forbidden_wrapper_name(name) {
+                            findings.push(SecurityAuditFinding {
+                                audit: "self_audit",
+                                kind: "forbidden_with_cfg_wrapper",
+                                line: m.sig.ident.span().start().line.max(1),
+                                item_name: name.to_owned(),
+                                detail: format!(
+                                    "self-audit: public `*_with_cfg` wrapper method `{name}` is forbidden; accept `&AuditContext<'_>` or `CfgTestPolicy` instead"
+                                ),
+                            });
+                        }
+                    });
                 }
             }
         }
@@ -71,18 +73,19 @@ pub fn audit_ast_core_pure_kernel(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFi
     let mut findings = Vec::new();
     for item in &ctx.parsed.file().items {
         if let Item::Mod(m) = item {
-            let name = strip_raw_ident(&m.ident);
-            if !ALLOWED_AST_CORE_MODULES.contains(&name.as_str()) {
-                findings.push(SecurityAuditFinding {
-                    audit: "self_audit",
-                    kind: "forbidden_ast_core_audit_module",
-                    line: m.ident.span().start().line.max(1),
-                    item_name: name.clone(),
-                    detail: format!(
-                        "self-audit: non-kernel module `mod {name}` is forbidden in `ex-ast-core/src/lib.rs`; allowed kernel modules: {ALLOWED_AST_CORE_MODULES:?}"
-                    ),
-                });
-            }
+            with_stripped_ident(&m.ident, |name| {
+                if !ALLOWED_AST_CORE_MODULES.contains(&name) {
+                    findings.push(SecurityAuditFinding {
+                        audit: "self_audit",
+                        kind: "forbidden_ast_core_audit_module",
+                        line: m.ident.span().start().line.max(1),
+                        item_name: name.to_owned(),
+                        detail: format!(
+                            "self-audit: non-kernel module `mod {name}` is forbidden in `ex-ast-core/src/lib.rs`; allowed kernel modules: {ALLOWED_AST_CORE_MODULES:?}"
+                        ),
+                    });
+                }
+            });
         }
     }
     findings

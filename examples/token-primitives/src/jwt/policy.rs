@@ -232,7 +232,7 @@ pub(crate) fn validate_expected_typ(
     Ok(())
 }
 
-fn validate_jwt_header_fields(
+pub(super) fn validate_jwt_header_fields(
     alg: &str,
     typ: Option<&str>,
     kid: Option<&str>,

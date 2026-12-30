@@ -72,7 +72,7 @@ fn where_clause_bounds_param(
         let Some(seg) = tp.path.segments.first() else {
             continue;
         };
-        if strip_raw_ident(&seg.ident) == pname
+        if ex_ast_core::shared::with_stripped_ident(&seg.ident, |s| s == pname)
             && pt
                 .bounds
                 .iter()
@@ -104,35 +104,37 @@ pub fn audit_generic_zeroize_on_drop(ctx: &crate::AuditContext<'_>) -> Vec<Secur
         let Some(type_ident) = last_type_ident(&imp.self_ty) else {
             return;
         };
-        let type_name = strip_raw_ident(type_ident);
         let line = imp.impl_token.span.start().line.max(1);
-        for param in &imp.generics.params {
-            let GenericParam::Type(tp) = param else {
-                continue;
-            };
-            let pname = strip_raw_ident(&tp.ident);
-            if tp
-                .bounds
-                .iter()
-                .any(|b| trait_bound_is_marker(b, root_aliases, vctx.aliases))
-            {
-                continue;
+        ex_ast_core::shared::with_stripped_ident(type_ident, |type_name| {
+            for param in &imp.generics.params {
+                let GenericParam::Type(tp) = param else {
+                    continue;
+                };
+                if tp
+                    .bounds
+                    .iter()
+                    .any(|b| trait_bound_is_marker(b, root_aliases, vctx.aliases))
+                {
+                    continue;
+                }
+                ex_ast_core::shared::with_stripped_ident(&tp.ident, |pname| {
+                    if let Some(wc) = &imp.generics.where_clause
+                        && where_clause_bounds_param(wc, pname, root_aliases, vctx.aliases)
+                    {
+                        return;
+                    }
+                    findings.push(SecurityAuditFinding {
+                        audit: "generic_zeroize_on_drop",
+                        kind: "unbounded_generic_zeroize_on_drop",
+                        line,
+                        item_name: type_name.to_owned(),
+                        detail: format!(
+                            "level06-crate-hygiene lint: generic `impl ZeroizeOnDrop for {type_name}` must bound `{pname}: ZeroizeOnDrop`"
+                        ),
+                    });
+                });
             }
-            if let Some(wc) = &imp.generics.where_clause
-                && where_clause_bounds_param(wc, &pname, root_aliases, vctx.aliases)
-            {
-                continue;
-            }
-            findings.push(SecurityAuditFinding {
-                audit: "generic_zeroize_on_drop",
-                kind: "unbounded_generic_zeroize_on_drop",
-                line,
-                item_name: type_name.clone(),
-                detail: format!(
-                    "level06-crate-hygiene lint: generic `impl ZeroizeOnDrop for {type_name}` must bound `{pname}: ZeroizeOnDrop`"
-                ),
-            });
-        }
+        });
     });
     findings
 }
@@ -154,7 +156,7 @@ fn is_u8_type(ty: &Type) -> bool {
             .path
             .segments
             .first()
-            .is_some_and(|s| strip_raw_ident(&s.ident) == "u8")
+            .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "u8"))
 }
 
 fn is_hex_table_type(ty: &Type) -> bool {

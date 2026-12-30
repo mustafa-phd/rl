@@ -266,36 +266,37 @@ fn record_block_zeroize_item<'a>(item: &'a Item, env: &mut DropEnv<'a>, top_leve
             }
         }
         Item::Trait(tr) => {
-            if strip_raw_ident(&tr.ident) == "Zeroize" {
+            if ex_ast_core::shared::ident_eq_raw(&tr.ident, "Zeroize") {
                 env.local_items
                     .bind("zeroize".to_owned(), BlockZeroizeItem::TraitMethod);
             }
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti {
-                    let mname = strip_raw_ident(&m.sig.ident);
-                    if is_zeroize_helper_name(&mname) {
-                        env.local_items
-                            .bind(mname.clone(), BlockZeroizeItem::TraitMethod);
-                        if let Some(def) = &m.default {
-                            env.local_items
-                                .bind(mname, BlockZeroizeItem::FieldImpl(def));
+                    ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                        if is_zeroize_helper_name(mname) {
+                            let kind = match &m.default {
+                                Some(def) => BlockZeroizeItem::TraitFieldImpl(def),
+                                None => BlockZeroizeItem::TraitMethod,
+                            };
+                            env.local_items.bind(mname.to_owned(), kind);
                         }
-                    }
+                    });
                 }
             }
         }
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    let mname = strip_raw_ident(&m.sig.ident);
-                    if is_zeroize_helper_name(&mname) {
-                        if imp.trait_.is_some() {
-                            env.local_items
-                                .bind(mname.clone(), BlockZeroizeItem::TraitMethod);
+                    ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                        if is_zeroize_helper_name(mname) {
+                            let kind = if imp.trait_.is_some() {
+                                BlockZeroizeItem::TraitFieldImpl(&m.block)
+                            } else {
+                                BlockZeroizeItem::FieldImpl(&m.block)
+                            };
+                            env.local_items.bind(mname.to_owned(), kind);
                         }
-                        env.local_items
-                            .bind(mname, BlockZeroizeItem::FieldImpl(&m.block));
-                    }
+                    });
                 }
             }
         }

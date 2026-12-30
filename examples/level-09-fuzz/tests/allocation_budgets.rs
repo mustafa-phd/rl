@@ -140,7 +140,7 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
         (
             "fuzz_tokens(36B >= 36 gate) steady-state",
             sample_36.as_slice(),
-            56,
+            48,
             TokenFuzzBranchCoverage {
                 encoding_safe_header_ran: true,
                 claims_hooks_ran: true,
@@ -152,7 +152,7 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
         (
             "fuzz_tokens(48B >= 40 gate) steady-state",
             sample_48.as_slice(),
-            96,
+            91,
             TokenFuzzBranchCoverage {
                 encoding_safe_header_ran: true,
                 claims_hooks_ran: true,
@@ -164,7 +164,7 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
         (
             "fuzz_tokens(128B full structured) steady-state",
             sample_128.as_slice(),
-            96,
+            91,
             TokenFuzzBranchCoverage {
                 encoding_safe_header_ran: true,
                 claims_hooks_ran: true,
