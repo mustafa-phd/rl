@@ -143,10 +143,7 @@ fn lockout_state_and_split_store_fail_closed_on_overflow_and_preserve_lockouts()
 
     let mut store = SplitLockoutStore::<TestIpLockoutDomain>::try_new(policy, 4).unwrap();
     assert_eq!(store.record_failure("198.51.100.7", 1_000), Ok(None));
-    assert_eq!(
-        store.record_failure("198.51.100.7", 1_001),
-        Ok(Some(1_121))
-    );
+    assert_eq!(store.record_failure("198.51.100.7", 1_001), Ok(Some(1_121)));
     assert_eq!(store.locked_len(), 1);
 
     assert_eq!(

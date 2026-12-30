@@ -38,20 +38,20 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
 # Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
 # build-time SnippetSpec declarations per curriculum track (anti-regression floor).
 MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.10,
-    "level-02": 0.08,
-    "level-03": 0.11,
-    "level-04": 0.15,
-    "level-05": 0.17,
-    "level-06": 0.45,
-    "level-07": 0.09,
-    "level-08": 0.30,
+    "level-01": 0.22,
+    "level-02": 0.20,
+    "level-03": 0.24,
+    "level-04": 0.24,
+    "level-05": 0.25,
+    "level-06": 0.46,
+    "level-07": 0.18,
+    "level-08": 0.40,
     "level-09": 0.40,
-    "level-10": 0.10,
-    "level-11": 0.35,
-    "level-12": 0.28,
-    "level-20": 0.15,
-    "principal-judgment": 0.22,
+    "level-10": 0.18,
+    "level-11": 0.45,
+    "level-12": 0.33,
+    "level-20": 0.28,
+    "principal-judgment": 0.40,
 }
 
 # Opt-in minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
@@ -63,6 +63,9 @@ MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
     r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
     r"compile_and_run_lib_consumer|compile_and_run_l06_\w+)\b"
+)
+_FORBIDDEN_STUB_RE = re.compile(
+    r"(?:\bmod\s+([A-Za-z0-9_]+_stub)\b|\b([A-Za-z0-9_]+_stub)\s*::|\bcrate::([A-Za-z0-9_]+_stub)\b)"
 )
 _SNIPPET_SPEC_CALL_RE = re.compile(r"\bSnippetSpec::new\s*\(")
 _TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?test\]")
@@ -338,6 +341,31 @@ def _check_crate_harness_invariants(
             f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
             f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
             f"{', '.join(unused_snippets)}"
+        )
+    stub_hits = sorted(
+        {
+            next(g for g in m.groups() if g is not None)
+            for src in (build_text, test_text)
+            for m in _FORBIDDEN_STUB_RE.finditer(src)
+        }
+    )
+    if stub_hits:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: no-op `*_stub` module or "
+            f"import replacement is forbidden in snippet harnesses (found: "
+            f"{', '.join(stub_hits)}; test against real crates instead)"
+        )
+    crate_ident = pathlib.PurePosixPath(crate_rel).name.replace("-", "_")
+    escaped_ident = re.escape(crate_ident)
+    imports_companion = bool(
+        re.search(rf"\b{escaped_ident}\s*::", test_text)
+        or re.search(rf"\buse\s+{escaped_ident}\b", test_text)
+    )
+    if not imports_companion:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: snippet harness `{test_rel}` "
+            f"is decoupled from its companion crate `{crate_ident}` (import `{crate_ident}` "
+            "and assert behavioral parity with the companion library)"
         )
 
 

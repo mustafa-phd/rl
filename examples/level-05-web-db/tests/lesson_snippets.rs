@@ -2,6 +2,7 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 5 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+use level_05_web_db::{CtDigest32, SecretKeyBytes};
 use token_primitives::Hs256Key;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
@@ -278,4 +279,25 @@ fn l51b_and_l53b_encapsulation_invariants_fail_closed() {
         "let mut v = vault::MiniVault::with_capacity(1); v.max_entries = 99;",
         Some("E0616"),
     );
+}
+
+#[test]
+fn l5_companion_crate_parity_and_expanded_snippets() {
+    l51_keyset_page::run();
+    l51_route_path::run();
+    l51_record_visit::run();
+    l51_admit::run();
+    l51_require_json_ct::run();
+    l51b_rewrite_path::run();
+    l51b_grpc_status::run();
+    l51b_call_res::run();
+    l51b_run_retries::run();
+
+    // Parity with `level_05_web_db` companion crate APIs.
+    let key = SecretKeyBytes::new([0xAB; 32]);
+    assert_eq!(key.as_bytes().len(), 32);
+    let d1 = CtDigest32::new([0x11; 32]);
+    let d2 = CtDigest32::new([0x11; 32]);
+    assert_eq!(d1, d2);
+    assert_ne!(d1, CtDigest32::new([0x22; 32]));
 }

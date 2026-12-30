@@ -81,6 +81,72 @@ fn level3_specs() -> Vec<SnippetSpec<'static>> {
             "pub(crate) fn bounded_io_primitives_demo()",
         )]),
         SnippetSpec::new(
+            "l31_core_auth_mod",
+            "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
+            &["mod core_auth {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l31_release_gate_mod",
+            "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
+            &["mod release_gate {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l32_safe_div",
+            "level-03-tooling-errors-testing-macros/02-error-engineering.md",
+            &["fn safe_div(numerator: i32, denominator: i32) -> Result<i32, &'static str> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l32_bind_port_error",
+            "level-03-tooling-errors-testing-macros/02-error-engineering.md",
+            &["enum BindPortError {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l32b_catch_unwind",
+            "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
+            &["let result = panic::catch_unwind(|| {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l33_apply_discount",
+            "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
+            &["pub fn apply_discount(price: u64, percent: u64) -> u64 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l33_unprivileged_port",
+            "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
+            &["fn is_unprivileged_port(port: u16) -> bool {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l34_double_macro",
+            "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
+            &["macro_rules! double {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l34_twice_sum_macro",
+            "level-03-tooling-errors-testing-macros/04-declarative-macros.md",
+            &["macro_rules! twice_sum {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l34b_clean_ident",
+            "level-03-tooling-errors-testing-macros/04b-procedural-macros.md",
+            &["fn clean_ident(raw: &str) -> &str {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l36_cargo_compat",
+            "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
+            &["fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l36_semver_compatible",
             "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md",
             &["struct SemVer", "fn compatible("],
@@ -160,6 +226,30 @@ fn principal_judgment_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[("fn origin_rps(", "pub(crate) fn origin_rps(")])
         .with_module_and_run_from("let total ="),
+        SnippetSpec::new(
+            "pj04_amplified_pool",
+            "principal-judgment/04-incident-postmortem.md",
+            &["fn amplified_pool_overload("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "pj05_consumed_budget",
+            "principal-judgment/05-slos-slis-and-error-budgets.md",
+            &["fn consumed_budget_pct("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "pj06_shed_priority",
+            "principal-judgment/06-load-balancing-and-traffic-management.md",
+            &["fn shed_priority("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "pj08_serial_availability",
+            "principal-judgment/08-principal-design-reviews-and-rfc-defense.md",
+            &["fn serial_availability("],
+        )
+        .with_run_fn(),
         SnippetSpec::new(
             "pj08_canary_decision",
             "principal-judgment/08-principal-design-reviews-and-rfc-defense.md",

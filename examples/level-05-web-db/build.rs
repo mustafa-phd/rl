@@ -159,6 +159,60 @@ fn auth_and_hardening_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_raw_only(),
         SnippetSpec::new(
+            "l51_keyset_page",
+            "01-web-apis-axum-hyper-reqwest.md",
+            &["fn keyset_page("],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51_route_path",
+            "01-web-apis-axum-hyper-reqwest.md",
+            &["fn route_path(method: &str, path: &str) -> (u16, String) {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51_record_visit",
+            "01-web-apis-axum-hyper-reqwest.md",
+            &["fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51_admit",
+            "01-web-apis-axum-hyper-reqwest.md",
+            &["fn admit(in_flight: usize, max: usize) -> u16 {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51_require_json_ct",
+            "01-web-apis-axum-hyper-reqwest.md",
+            &["fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51b_rewrite_path",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["fn rewrite_path(prefix: &str, uri: &str) -> Option<String> {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51b_grpc_status",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["enum GrpcStatus {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51b_call_res",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["enum CallRes {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
+            "l51b_run_retries",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["fn run_retries(max_retries: usize, fail_count: usize) -> usize {"],
+        )
+        .with_run_fn(),
+        SnippetSpec::new(
             "l5_adv_stack_label",
             "advanced-hardening.md",
             &["struct StackLabel {"],

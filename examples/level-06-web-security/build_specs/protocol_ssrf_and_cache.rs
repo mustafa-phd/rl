@@ -105,20 +105,10 @@ fn l65_specs() -> Vec<SnippetSpec<'static>> {
             "05-protocol-ssrf-and-request-smuggling.md",
             &["async fn send_pinned_https_request("],
         )
-        .with_replacements(&[
-            (
-                "use reqwest::{Client, Url, redirect::Policy};",
-                "use super::protocol_ssrf_and_http::reqwest_stub::{Client, Url, redirect::Policy};",
-            ),
-            (
-                "use url::Host;",
-                "use super::protocol_ssrf_and_http::url_stub::Host;",
-            ),
-            (
-                "async fn send_pinned_https_request(",
-                "pub(crate) async fn send_pinned_https_request(",
-            ),
-        ]),
+        .with_replacements(&[(
+            "async fn send_pinned_https_request(",
+            "pub(crate) async fn send_pinned_https_request(",
+        )]),
     ]
 }
 

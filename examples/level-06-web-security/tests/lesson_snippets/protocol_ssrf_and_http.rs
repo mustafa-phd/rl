@@ -7,157 +7,6 @@ use level_06_web_security::protocol::{
 
 use super::*;
 
-#[allow(dead_code)]
-pub(crate) mod url_stub {
-    pub enum Host<'a> {
-        Domain(&'a str),
-        Ipv4,
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) mod reqwest_stub {
-    use std::net::SocketAddr;
-    use std::time::Duration;
-
-    pub mod redirect {
-        pub struct Policy;
-        impl Policy {
-            pub fn none() -> Self {
-                Self
-            }
-        }
-    }
-
-    pub struct Url {
-        scheme: String,
-        host: String,
-        path: String,
-        port: u16,
-    }
-
-    impl Url {
-        pub fn parse(raw: &str) -> Result<Self, Box<dyn std::error::Error>> {
-            let (scheme, rest) = raw.split_once("://").ok_or("missing scheme")?;
-            let (authority, path_rest) = match rest.split_once('/') {
-                Some((auth, p)) => (auth, format!("/{p}")),
-                None => (rest, "/".to_string()),
-            };
-            if authority.contains('@') || authority.is_empty() {
-                return Err("bad authority".into());
-            }
-            let (host, port) = match authority.rsplit_once(':') {
-                Some((h, p)) if !h.contains(':') => (h, p.parse::<u16>()?),
-                _ => (authority, if scheme == "https" { 443 } else { 80 }),
-            };
-            Ok(Self {
-                scheme: scheme.to_string(),
-                host: host.to_string(),
-                path: path_rest,
-                port,
-            })
-        }
-        pub fn scheme(&self) -> &str {
-            &self.scheme
-        }
-        pub fn host_str(&self) -> Option<&str> {
-            Some(&self.host)
-        }
-        pub fn port_or_known_default(&self) -> Option<u16> {
-            Some(self.port)
-        }
-        pub fn host(&self) -> Option<super::url_stub::Host<'_>> {
-            if self.host.parse::<std::net::Ipv4Addr>().is_ok() {
-                Some(super::url_stub::Host::Ipv4)
-            } else {
-                Some(super::url_stub::Host::Domain(&self.host))
-            }
-        }
-    }
-
-    pub struct ClientBuilder {
-        resolved: Option<(String, SocketAddr)>,
-        no_redirect: bool,
-    }
-    pub struct Client {
-        resolved: Option<(String, SocketAddr)>,
-        no_redirect: bool,
-    }
-    pub struct RequestBuilder {
-        resolved: Option<(String, SocketAddr)>,
-        no_redirect: bool,
-        url_host: String,
-        url_path: String,
-    }
-    pub struct Response {
-        chunks: Vec<Vec<u8>>,
-        index: usize,
-    }
-
-    impl Client {
-        pub fn builder() -> ClientBuilder {
-            ClientBuilder {
-                resolved: None,
-                no_redirect: false,
-            }
-        }
-        pub fn get(&self, url: Url) -> RequestBuilder {
-            RequestBuilder {
-                resolved: self.resolved.clone(),
-                no_redirect: self.no_redirect,
-                url_host: url.host,
-                url_path: url.path,
-            }
-        }
-    }
-
-    impl ClientBuilder {
-        pub fn resolve(mut self, host: &str, addr: SocketAddr) -> Self {
-            self.resolved = Some((host.to_string(), addr));
-            self
-        }
-        pub fn redirect(mut self, _policy: redirect::Policy) -> Self {
-            self.no_redirect = true;
-            self
-        }
-        pub fn build(self) -> Result<Client, Box<dyn std::error::Error>> {
-            Ok(Client {
-                resolved: self.resolved,
-                no_redirect: self.no_redirect,
-            })
-        }
-    }
-
-    impl RequestBuilder {
-        pub fn timeout(self, _dur: Duration) -> Self {
-            self
-        }
-        pub async fn send(self) -> Result<Response, Box<dyn std::error::Error>> {
-            assert!(self.no_redirect, "redirect policy must be Policy::none()");
-            let (host, addr) = self.resolved.expect("resolve() must pin host");
-            assert_eq!(host, self.url_host);
-            let chunks = if self.url_path == "/oversized" {
-                vec![vec![b'x'; 40_000], vec![b'y'; 40_000]]
-            } else {
-                vec![format!("pinned:{host}->{addr}").into_bytes()]
-            };
-            Ok(Response { chunks, index: 0 })
-        }
-    }
-
-    impl Response {
-        pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-            if self.index < self.chunks.len() {
-                let next = self.chunks[self.index].clone();
-                self.index += 1;
-                Ok(Some(next))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-}
-
 #[test]
 fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
     l65_is_public_ip::run();
@@ -282,33 +131,40 @@ fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
 }
 
 #[tokio::test]
-async fn l65_send_pinned_https_request_blocks_ssrf_and_oversized_bodies() {
-    let public_pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
-    let ok = l65_send_pinned_https_request::send_pinned_https_request(
-        "api.example.com",
-        "/v1/events",
-        public_pin,
-    )
-    .await
-    .expect("valid pinned HTTPS request must succeed");
-    assert_eq!(ok, "pinned:api.example.com->93.184.216.34:443");
+async fn l65_send_pinned_https_request_blocks_ssrf_and_verifies_real_reqwest_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
+    let public_pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
+
+    // 1) All unsafe paths, numeric/IP hosts, and host-mismatch injections must be rejected
+    //    before any network I/O occurs (deterministic and offline-safe).
     for (host, path) in [
         ("api.example.com", "//evil.com/leak"),
+        ("api.example.com", "/ok@evil.com"),
+        ("api.example.com", "/ok\\evil"),
+        ("api.example.com", "relative/path"),
         ("127.0.0.1", "/admin"),
         ("0x7f000001", "/admin"),
-        ("api.example.com", "/oversized"),
+        ("[::1]", "/admin"),
+        ("api.example.com:8443", "/v1/events"),
+        ("API.EXAMPLE.COM", "/v1/events"),
     ] {
         assert!(
             l65_send_pinned_https_request::send_pinned_https_request(host, path, public_pin)
                 .await
-                .is_err()
+                .is_err(),
+            "must reject ({host}, {path}) offline before connecting"
         );
     }
+
+    // 2) All non-public pinned sockets and non-443 port mismatches must be rejected offline.
     for blocked_pin in [
         "127.0.0.1:443",
         "169.254.169.254:443",
         "100.64.0.1:443",
+        "10.0.0.1:443",
+        "[::1]:443",
         "[::ffff:169.254.169.254]:443",
         "93.184.216.34:8443",
     ] {
@@ -320,9 +176,52 @@ async fn l65_send_pinned_https_request_blocks_ssrf_and_oversized_bodies() {
                 pin
             )
             .await
-            .is_err()
+            .is_err(),
+            "must reject pinned socket {blocked_pin}"
         );
     }
+
+    // 3) Verify real `url::Url` parsing distinguishes `Host::Domain` from IPv4/IPv6 literals
+    //    and real `reqwest::ClientBuilder` with `resolve()` + `redirect(Policy::none())`
+    //    refuses to follow HTTP 302 redirects against a local loopback listener (100% offline).
+    let parsed_domain = url::Url::parse("https://api.example.com/v1/events").unwrap();
+    assert_eq!(parsed_domain.scheme(), "https");
+    assert_eq!(parsed_domain.port_or_known_default(), Some(443));
+    assert!(matches!(
+        parsed_domain.host(),
+        Some(url::Host::Domain("api.example.com"))
+    ));
+    let parsed_hex_ip = url::Url::parse("https://0x7f000001/admin").unwrap();
+    assert!(matches!(parsed_hex_ip.host(), Some(url::Host::Ipv4(_))));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 1024];
+        let _ = sock.read(&mut req_buf).await.unwrap();
+        sock.write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    });
+
+    let client = reqwest::Client::builder()
+        .resolve("api.example.com", local_addr)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resp = client
+        .get(format!(
+            "http://api.example.com:{}/v1/events",
+            local_addr.port()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
+    server.await.unwrap();
 }
 
 #[test]

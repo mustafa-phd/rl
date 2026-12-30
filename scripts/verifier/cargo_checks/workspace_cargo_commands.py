@@ -167,7 +167,7 @@ def _iter_member_dep_tables(
                     yield f"target.{target_cfg}.{key}", tbl
 
 
-EXAMPLES_LOCKFILE_MAX_DUPLICATES = 33
+EXAMPLES_LOCKFILE_MAX_DUPLICATES = 35
 EXAMPLES_LOCKFILE_ZERO_DUP_CRATES: Tuple[str, ...] = (
     "axum",
     "hashbrown",

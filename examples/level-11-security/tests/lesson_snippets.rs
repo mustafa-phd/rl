@@ -2,6 +2,11 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 11 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+use level_11_security::{
+    cgroup::{CgroupError, CgroupV2 as CrateCgroupV2},
+    hardening, policy, telemetry,
+};
+
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[test]
@@ -185,4 +190,44 @@ fn l115_extracted_observability_snippets_propagate_trace_context() {
         None
     );
     assert_eq!(l115_parse_span_link::parse_span_link("invalid"), None);
+    l115_traceparent_format::run();
+    let parsed =
+        telemetry::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
+            .expect("valid W3C traceparent");
+    assert_eq!(parsed.trace_id(), "4bf92f3577b34da6a3ce929d0e0e4736");
+}
+
+#[test]
+fn l11_companion_crate_parity_matches_extracted_snippets() {
+    let sbox = [0x63u8, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
+    for idx in 0..sbox.len() {
+        assert_eq!(
+            hardening::ct_lookup(&sbox, idx),
+            l112_ct_lookup::ct_lookup(&sbox, idx)
+        );
+    }
+
+    l112_gate_value::run();
+    assert_eq!(
+        l112_gate_value::gate_value(true, 0x1234),
+        (u32::MAX, 0x1234)
+    );
+    assert_eq!(l112_gate_value::gate_value(false, 0x1234), (0, 0));
+
+    l114_cq_drain::run();
+    l114_cgroup_v2::run();
+    let mut crate_cg = CrateCgroupV2::new(100, 4);
+    assert_eq!(crate_cg.try_admit(80, 2), Ok(()));
+    assert_eq!(
+        crate_cg.try_admit(30, 1),
+        Err(CgroupError::MemoryLimitExceeded)
+    );
+    assert_eq!(
+        policy::isolation::is_valid_syscall_name("io_uring_enter"),
+        l114_is_valid_syscall_name::is_valid_syscall_name("io_uring_enter")
+    );
+    assert_eq!(
+        policy::isolation::is_valid_syscall_name("open;rm"),
+        l114_is_valid_syscall_name::is_valid_syscall_name("open;rm")
+    );
 }

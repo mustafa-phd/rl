@@ -4,14 +4,14 @@
 
 **خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← فحص `IpAddr` و`IMDSv2` ← `DNS Rebinding` ونمط `PinnedPublicEndpoint` ← فخّ عناوين `IP` الرقمية في `reqwest` ← تهريب `HTTP/1.1` ومحلّل `chunked` الصارم (`+4` Smuggling Footgun) ← تهريب الطلبات عند خفض `HTTP/2` و`HTTP/3` ← نوع النطاق الموثَّق `ValidatedDnsName` (بينما يعيش `AuthorityHost<'a>` في `examples/authority-primitives/src/lib.rs`) ← ملحق التحصين المتقدّم للإنتاج.
 
-> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md)؛ ولخوارزميات موازنة الأحمال وبناء الوكيل العكسي التطبيقي راجع [20.4 الوكلاء العكسيون وموازنة الأحمال](../level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md).
+> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه ونداءات الويب العكسية وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md)؛ ولخوارزميات موازنة الأحمال وبناء الوكيل العكسي التطبيقي راجع [20.4 الوكلاء العكسيون وموازنة الأحمال](../level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md).
 
 - **التطبيق المرجعي المرافق:** راجع حراس `SSRF` في [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) (مع [`authority-primitives`](../examples/authority-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر البداية (`Starter Lab`):** طبّق `is_safe_ssrf_ip` وبقية تمارين البروتوكولات في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## 0. الهجوم أولًا: سرقة بيانات السحابة عبر `SSRF` وإغلاقها في `Axum`
 
-**المشكلة:** كيف يمنع خادم `Axum` مهاجمًا من توجيه طلب خطّاف الويب (`Webhook`) الصادر إلى خدمة البيانات الوصفية السحابية (`169.254.169.254`) وسرقة مفاتيح وصول `IAM` المؤقتة؟
+**المشكلة:** كيف يمنع خادم `Axum` مهاجمًا من توجيه طلب نداء الويب العكسي (`Webhook`) الصادر إلى خدمة البيانات الوصفية السحابية (`169.254.169.254`) وسرقة مفاتيح وصول `IAM` المؤقتة؟
 
 **التشبيه:** قبول عنوان `X-Target-Ip` كنص خام يشبه موظف استقبال يرسل ساعي البريد إلى أي رقم غرفة يكتبه زائر دون تمييز الغرف الداخلية السرية؛ **حدّ التشبيه** أن فحص `IpAddr` يمنع العناوين الخاصة المباشرة، لكن الإنتاج يتطلب أيضًا تثبيت `SocketAddr` بعد حلّ `DNS` مرة واحدة ضد `DNS Rebinding`.
 
@@ -201,11 +201,11 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 
 ## 2. فخّ عناوين `IP` الرقمية في `reqwest::ClientBuilder::resolve`
 
-**المشكلة:** دالة `.resolve(host, pinned_addr)` في `reqwest` تتجاوز `DNS` **لأسماء النطاقات فقط**، لكنها **تتجاهل التثبيت تمامًا إذا كان `host` عنوان `IP` حرفيًا** مثل `127.0.0.1` أو `0x7f000001`!
+دالة `reqwest::ClientBuilder::resolve(host, pinned_addr)` تتجاوز محلّل `DNS` **لأسماء النطاقات (`url::Host::Domain`) فقط**؛ أما إذا كان المضيف عنوان `IP` حرفيًا أو صيغة رقمية/ست‌عشرية مثل `127.0.0.1` أو `0x7f000001` فإن `reqwest` يتجاهل التثبيت ويتصل بالعنوان مباشرةً.
 
-**التشبيه:** `.resolve` يشبه دفتر هاتف يربط «الاسم» برقم محدّد؛ أما إذا كتبت رقمًا مباشرًا في خانة الاسم فيتصل الجهاز بالرقم المكتوب متجاهلًا الدفتر.
+تفرض طبقة الإرسال ثوابت متسلسلة قبل فتح المقبس: مسار نسبي سليم يبدأ بـ `/` دون `//` أو `@` أو `\`, ورفض أي مضيف رقمي أو `IP` حرفي قبل `Url::parse`, ثم التحقق من أن `url.scheme() == "https"` وأن `url.host()` هو `Host::Domain(_)` مطابق لـ `host` ومنفذ `pinned_addr`.
 
-لإغلاق هذا الفخ، نتحقق أولًا أن الرابط `https` وأن المضيف اسم نطاق صريح (`Host::Domain`) غير رقمي ولا ست‌عشري (`0x...`) وأن المنفذ يطابق `pinned_addr.port()` وأن `pinned_addr.ip()` عام عبر فحص داخلي غير قابل للتجاوز، ثم نثبّت العنوان ونعطّل إعادة التوجيه بـ `Policy::none()` ونقرأ الاستجابة على دفعات بسقف صارم للحجم بدل `.text().await?` غير المحدود:
+بعد التأكد من عمومية `pinned_addr.ip()`، نثبّت العنوان عبر `.resolve(host, pinned_addr)` مع تعطيل إعادة التوجيه (`redirect::Policy::none()`) وقراءة الاستجابة على دفعات ضمن سقف `MAX_RESPONSE_BYTES`:
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
@@ -625,7 +625,7 @@ assert_eq!(parse_strict_chunk_size(""), Err(ChunkSizeError::InvalidHex));
 
 ### 1. برهان الصادر الكامل (`validate_pinned_webhook_target`)
 
-نفوّض التحقق من رابط خطّاف الويب والمقبس المثبَّت إلى [`validate_pinned_webhook_target`](../examples/level-06-web-security/src/protocol/ssrf.rs) الذي يرفض `*.localhost` وعناوين IPv4 البديلة (`0x7f000001`، `0177.0.0.1`) وعناوين IPv6 الداخلية وتسميات DNS المخالفة لـ `RFC 1035`:
+نفوّض التحقق من رابط نداء الويب العكسي والمقبس المثبَّت إلى [`validate_pinned_webhook_target`](../examples/level-06-web-security/src/protocol/ssrf.rs) الذي يرفض `*.localhost` وعناوين IPv4 البديلة (`0x7f000001`، `0177.0.0.1`) وعناوين IPv6 الداخلية وتسميات DNS المخالفة لـ `RFC 1035`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]

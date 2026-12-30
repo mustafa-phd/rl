@@ -82,6 +82,41 @@ fn main() {
             &["pub fn validate_l4("],
         ),
         SnippetSpec::new(
+            "l101_fixed_bytes",
+            "01-no-std-and-alloc.md",
+            &["struct FixedBytes<const N: usize>"],
+        )
+        .with_module_and_run_from("let mut store = FixedBytes::<4>::new();"),
+        SnippetSpec::new(
+            "l101_fixed_vec",
+            "01-no-std-and-alloc.md",
+            &["struct FixedVec<const N: usize>"],
+        )
+        .with_module_and_run_from("let mut readings = FixedVec"),
+        SnippetSpec::new(
+            "l101_bump_slab",
+            "01-no-std-and-alloc.md",
+            &["struct BumpSlab<const N: usize>"],
+        )
+        .with_module_and_run_from("let mut slab = BumpSlab"),
+        SnippetSpec::new(
+            "l102_uart_volatile_ctrl",
+            "02-mmio-volatile-and-interrupts.md",
+            &["const TX_READY: u32 = 1;", "ptr::read_volatile"],
+        )
+        .with_replacements(&[("fn main()", "pub(crate) fn main()")]),
+        SnippetSpec::new(
+            "l102b_output_pin_error",
+            "02b-embedded-hal-drivers.md",
+            &["pub enum PinError", "pub fn enable_pin"],
+        ),
+        SnippetSpec::new(
+            "l102b_activate_alarm",
+            "02b-embedded-hal-drivers.md",
+            &["fn activate_alarm", "alarm_high="],
+        )
+        .with_replacements(&[("fn main()", "pub(crate) fn main()")]),
+        SnippetSpec::new(
             "l104_ext_inspect_l2_l4",
             "04-ebpf-kernel-observability-aya.md",
             &["pub fn inspect_l2_l4("],

@@ -107,8 +107,10 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (ex / "tests" / "lesson_snippets.rs").write_text(
+                "use level_06_web_security::protocol;\n"
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "#[test]\nfn run_specs() {\n"
+                "    let _ = protocol::is_safe_ssrf_ip;\n"
                 "    let _ = l62_update_profile::update_profile();\n"
                 '    rl_snippet_harness::assert_std_snippet_compile_fails("cf", "", "", None);\n'
                 "}\n",
@@ -300,11 +302,12 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected bare-word false positive rejection for l11_intro, got: {errors}",
             )
 
-            # Using `use crate::l11_intro;` satisfies module invocation.
+            # Using `use crate::l11_intro;` and importing `level_01_basics` satisfies the gate.
             (ex / "tests" / "lesson_snippets.rs").write_text(
+                "use level_01_basics::longest_slice;\n"
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "use crate::l11_intro;\n"
-                "#[test]\nfn use_import_ok() { let _ = l11_intro::run; }\n",
+                "#[test]\nfn use_import_ok() { let _ = (longest_slice, l11_intro::run); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -380,6 +383,67 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             self.assertTrue(
                 any("1/10" in e and "below required floor" in e for e in errors),
                 f"expected duplicate block specs to count as 1/10, got: {errors}",
+            )
+
+    def test_stub_module_and_build_rewrite_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-06-web-and-application-security"
+            track.mkdir(parents=True)
+            (track / "01-auth.md").write_text("# Auth\n```rust\nfn hash() {}\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-06-web-security"
+            (ex / "build_specs").mkdir(parents=True)
+            (ex / "tests" / "lesson_snippets").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build_specs" / "auth.rs").write_text(
+                'fn specs() { let _ = SnippetSpec::new("l61_hash", "01-auth.md", &["fn hash()"])'
+                '.with_replacements(&[("use argon2;", "use crate::argon2_stub as argon2;")]); }\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                "use level_06_web_security::protocol;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() { let _ = protocol::is_safe_ssrf_ip; l61_hash::hash(); }\n",
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets" / "auth.rs").write_text(
+                "mod reqwest_stub {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("argon2_stub" in e and "reqwest_stub" in e for e in errors),
+                f"expected forbidden stub error for both stubs, got: {errors}",
+            )
+
+    def test_decoupled_harness_without_companion_crate_import_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-01-foundations"
+            track.mkdir(parents=True)
+            (track / "01-intro.md").write_text("# Intro\n```rust\nlet x = 1;\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-01-basics"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() { let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])]; }\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() { l11_intro::run(); }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("decoupled from its companion crate `level_01_basics`" in e for e in errors),
+                f"expected decoupled harness error, got: {errors}",
             )
 
 

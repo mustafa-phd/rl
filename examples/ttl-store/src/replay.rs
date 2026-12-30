@@ -203,7 +203,10 @@ mod tests {
     #[test]
     fn overflow_and_expired_deadlines_do_not_poison_replay_watermark_or_live_entries() {
         let mut store: MonotonicReplayStore<String> = MonotonicReplayStore::new(4);
-        assert_eq!(store.check_and_record_with_ttl("live", 1_000, 60), Ok(1_000));
+        assert_eq!(
+            store.check_and_record_with_ttl("live", 1_000, 60),
+            Ok(1_000)
+        );
         assert_eq!(store.watermark(), Some(1_000));
 
         assert_eq!(
