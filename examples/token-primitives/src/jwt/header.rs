@@ -1,8 +1,9 @@
 //! تمثيل وفك ترميز ترويسات `JWT`/`JWS` (`JwtHeader`، `JwtHeaderRef`، و`SafeJwtHeader`).
 
+use super::policy::validate_jwt_header_fields;
 use super::{
     DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtError, JwtHeaderPolicy,
-    MAX_DECODED_JWT_HEADER_BYTES, normalize_jwt_typ, validate_jwt_header, validate_safe_kid,
+    MAX_DECODED_JWT_HEADER_BYTES, normalize_jwt_typ, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use serde::{Deserialize, Serialize};
@@ -282,16 +283,60 @@ impl SafeJwtHeader {
         Ok(self)
     }
 
-    fn validate_safe_policy(header: &JwtHeader) -> Result<&'static str, JwtError> {
+    fn validate_fields_inner(
+        alg: &str,
+        typ: Option<&str>,
+        kid: Option<&str>,
+        jku: Option<&str>,
+        x5u: Option<&str>,
+        crit: Option<&[impl AsRef<str>]>,
+    ) -> Result<&'static str, JwtError> {
         let policy = JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], None);
-        validate_jwt_header(header, &policy)?;
-        match header.alg.as_str() {
-            "HS256" => Ok("HS256"),
-            "EdDSA" => Ok("EdDSA"),
-            other => Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
-                other,
-            ))),
+        validate_jwt_header_fields(alg, typ, kid, jku, x5u, crit, &policy)?;
+        let pinned_alg = match alg {
+            "HS256" => "HS256",
+            "EdDSA" => "EdDSA",
+            other => {
+                return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+                    other,
+                )));
+            }
+        };
+        if let Some(typ_val) = typ
+            && normalize_jwt_typ(typ_val).is_none()
+        {
+            return Err(JwtError::InvalidTokenType {
+                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+                actual: Some(InlineLabel::from_str_trunc(typ_val)),
+            });
         }
+        Ok(pinned_alg)
+    }
+
+    /// يتحقق بصفر تخصيص كومة من ترويسة مستعارة ([`JwtHeaderRef`]) وفق قواعد [`SafeJwtHeader`]
+    /// الصارمة (`alg` ضمن `{"HS256", "EdDSA"}`، ورفض `jku`/`x5u`/`crit`، وفحص `kid` و`typ`).
+    pub fn validate_ref(header: &JwtHeaderRef<'_>) -> Result<&'static str, JwtError> {
+        Self::validate_fields_inner(
+            header.alg(),
+            header.typ(),
+            header.kid(),
+            header.jku(),
+            header.x5u(),
+            header.crit.as_deref(),
+        )
+    }
+
+    /// يتحقق بصفر تخصيص كومة من حقول ترويسة `JWT` مستعارة مباشرةً وفق قواعد [`SafeJwtHeader`]
+    /// (بما في ذلك شريحة `crit` مستعارة دون بناء `Vec`).
+    pub fn validate_fields(
+        alg: &str,
+        typ: Option<&str>,
+        kid: Option<&str>,
+        jku: Option<&str>,
+        x5u: Option<&str>,
+        crit: Option<&[&str]>,
+    ) -> Result<&'static str, JwtError> {
+        Self::validate_fields_inner(alg, typ, kid, jku, x5u, crit)
     }
 
     /// يحوّل [`JwtHeader`] مملوكًا إلى [`SafeJwtHeader`] دون أي استنساخ (`clone`) بعد التحقق من
@@ -320,15 +365,14 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
     type Error = JwtError;
 
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
-        let alg = Self::validate_safe_policy(&header)?;
-        if let Some(ref typ) = header.typ
-            && normalize_jwt_typ(typ).is_none()
-        {
-            return Err(JwtError::InvalidTokenType {
-                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
-                actual: Some(InlineLabel::from_str_trunc(typ)),
-            });
-        }
+        let alg = Self::validate_fields_inner(
+            &header.alg,
+            header.typ.as_deref(),
+            header.kid.as_deref(),
+            header.jku.as_deref(),
+            header.x5u.as_deref(),
+            header.crit.as_deref(),
+        )?;
         Ok(Self {
             alg,
             typ: header.typ,

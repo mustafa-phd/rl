@@ -325,6 +325,26 @@ pub(crate) fn assert_safe_jwt_header_try_from_owned_zero_allocs() {
         single_aud.as_display_string()
     });
     assert!(matches!(display, Cow::Borrowed("billing-api")));
+
+    let borrowed = token_primitives::JwtHeaderRef {
+        alg: Cow::Borrowed("EdDSA"),
+        typ: Some(Cow::Borrowed("JWT")),
+        kid: Some(Cow::Borrowed("ed25519-k1")),
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let ref_res = assert_zero_allocs(&ALLOC, "SafeJwtHeader::validate_ref", || {
+        SafeJwtHeader::validate_ref(&borrowed)
+    });
+    assert_eq!(ref_res, Ok("EdDSA"));
+    let crit_res = assert_zero_allocs(&ALLOC, "SafeJwtHeader::validate_fields crit", || {
+        SafeJwtHeader::validate_fields("HS256", Some("JWT"), Some("k1"), None, None, Some(&["exp"]))
+    });
+    assert_eq!(
+        crit_res,
+        Err(JwtError::UnsupportedCriticalHeader("exp".into()))
+    );
 }
 
 pub(crate) fn assert_jwt_preauth_error_rejections_zero_allocs() {

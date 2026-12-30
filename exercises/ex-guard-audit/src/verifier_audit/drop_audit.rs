@@ -176,6 +176,7 @@ pub(super) enum BlockZeroizeItem<'a> {
     FreeFn(&'a syn::Signature, &'a syn::Block),
     TraitMethod,
     FieldImpl(&'a syn::Block),
+    TraitFieldImpl(&'a syn::Block),
 }
 
 struct DropEnv<'a> {
@@ -249,7 +250,11 @@ impl<'a> DropEnv<'a> {
             .iter()
             .zip(self.local_items.values())
             .any(|(entry_name, &item)| {
-                entry_name == name && matches!(item, BlockZeroizeItem::TraitMethod)
+                entry_name == name
+                    && matches!(
+                        item,
+                        BlockZeroizeItem::TraitMethod | BlockZeroizeItem::TraitFieldImpl(_)
+                    )
             })
     }
 
@@ -265,7 +270,8 @@ impl<'a> DropEnv<'a> {
             .zip(self.local_items.values())
         {
             if entry_name == name
-                && let BlockZeroizeItem::FieldImpl(block) = item
+                && let BlockZeroizeItem::FieldImpl(block) | BlockZeroizeItem::TraitFieldImpl(block) =
+                    item
             {
                 out.push(block);
             }

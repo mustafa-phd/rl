@@ -211,6 +211,8 @@ pub(crate) struct TokenFuzzScratch {
     pub(crate) enc_jku: String,
     pub(crate) enc_x5u: String,
     pub(crate) enc_crit: String,
+    pub(crate) enc_b64_decoded: Vec<u8>,
+    pub(crate) enc_b64_reencoded: Vec<u8>,
 }
 
 impl TokenFuzzScratch {
@@ -260,6 +262,8 @@ impl TokenFuzzScratch {
             enc_jku: String::new(),
             enc_x5u: String::new(),
             enc_crit: String::new(),
+            enc_b64_decoded: Vec::new(),
+            enc_b64_reencoded: Vec::new(),
         }
     }
 
@@ -324,6 +328,8 @@ impl Drop for TokenFuzzScratch {
             enc_jku,
             enc_x5u,
             enc_crit,
+            enc_b64_decoded,
+            enc_b64_reencoded,
         } = self;
         text.zeroize();
         raw_b64.zeroize();
@@ -374,6 +380,8 @@ impl Drop for TokenFuzzScratch {
         enc_jku.zeroize();
         enc_x5u.zeroize();
         enc_crit.zeroize();
+        enc_b64_decoded.zeroize();
+        enc_b64_reencoded.zeroize();
     }
 }
 

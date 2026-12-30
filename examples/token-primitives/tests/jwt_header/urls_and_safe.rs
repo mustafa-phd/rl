@@ -207,6 +207,38 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
 }
 
 #[test]
+fn safe_jwt_header_validate_ref_and_fields_match_owned() {
+    let borrowed_valid = token_primitives::JwtHeaderRef {
+        alg: Cow::Borrowed("EdDSA"),
+        typ: Some(Cow::Borrowed("application/at+jwt")),
+        kid: Some(Cow::Borrowed("k-2026-01")),
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    assert_eq!(SafeJwtHeader::validate_ref(&borrowed_valid), Ok("EdDSA"));
+    assert_eq!(
+        SafeJwtHeader::validate_fields(
+            "HS256",
+            Some("JWT"),
+            Some("k-2026-01"),
+            None,
+            None,
+            Some(&["b64"]),
+        ),
+        Err(JwtError::UnsupportedCriticalHeader("b64".into()))
+    );
+    assert_eq!(
+        SafeJwtHeader::validate_fields("none", Some("JWT"), None, None, None, None),
+        Err(JwtError::AlgNoneForbidden("none".into()))
+    );
+    assert!(matches!(
+        SafeJwtHeader::validate_fields("HS256", Some("bad/typ/extra"), None, None, None, None),
+        Err(JwtError::InvalidTokenType { .. })
+    ));
+}
+
+#[test]
 fn decode_jwt_header_into_borrows_unescaped_handles_escapes_and_rejects_nulls() {
     let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
 

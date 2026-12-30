@@ -6,7 +6,9 @@ use ex_ast_core::ast::symbol_resolver::{
     block_has_used_crypto_verifier, type_resolves_to_primitive_alias_first,
 };
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident, strip_raw_ident_str};
+use ex_ast_core::shared::{
+    last_type_ident, strip_raw_ident, strip_raw_ident_str, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ImplItem, Item, Lit, Type};
 
@@ -158,8 +160,7 @@ fn is_public_slsa_verify_entrypoint_name(name: &str) -> bool {
 }
 
 fn caller_supplied_slsa_key_param(sig: &syn::Signature) -> Option<(String, usize)> {
-    let fn_name = strip_raw_ident(&sig.ident);
-    if !is_public_slsa_verify_entrypoint_name(&fn_name) {
+    if !with_stripped_ident(&sig.ident, is_public_slsa_verify_entrypoint_name) {
         return None;
     }
     for arg in &sig.inputs {
@@ -323,8 +324,8 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     let mut findings = Vec::new();
     collect_public_slsa_key_findings(&parsed.file().items, skip_cfg_test, &mut findings);
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        let fn_name = strip_raw_ident(&sig.ident);
         if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig, parsed) {
+            let fn_name = strip_raw_ident(&sig.ident);
             let detail = format!(
                 "slsa-caller-gate lint: function `{fn_name}` accepts caller-supplied boolean signature/verification bypass parameter `{param_name}: bool` without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature instead"
             );
@@ -351,14 +352,21 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             if let AstEvent::Expr(expr) = ev {
                 match expr {
                     Expr::MethodCall(mc) => {
-                        let m = strip_raw_ident(&mc.method);
-                        let is_bool_then = matches!(m.as_str(), "then" | "then_some")
-                            && expr_is_caller_bool_gate(&mc.receiver);
-                        let is_identity_cmp = matches!(
-                            m.as_str(),
-                            "eq" | "ne" | "starts_with" | "ends_with" | "contains"
-                        ) && (expr_is_slsa_identity(&mc.receiver)
-                            || mc.args.first().is_some_and(expr_is_slsa_identity));
+                        let (is_bool_then_name, is_identity_cmp_name) =
+                            with_stripped_ident(&mc.method, |m| {
+                                (
+                                    matches!(m, "then" | "then_some"),
+                                    matches!(
+                                        m,
+                                        "eq" | "ne" | "starts_with" | "ends_with" | "contains"
+                                    ),
+                                )
+                            });
+                        let is_bool_then =
+                            is_bool_then_name && expr_is_caller_bool_gate(&mc.receiver);
+                        let is_identity_cmp = is_identity_cmp_name
+                            && (expr_is_slsa_identity(&mc.receiver)
+                                || mc.args.first().is_some_and(expr_is_slsa_identity));
                         if is_bool_then || is_identity_cmp {
                             hit_line = Some(line_of(mc.method.span()));
                         }
@@ -393,6 +401,7 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             WalkAction::Continue
         });
         if let Some(line) = hit_line {
+            let fn_name = strip_raw_ident(&sig.ident);
             let detail = format!(
                 "slsa-caller-gate lint: SLSA/provenance gate `{fn_name}` promotes or verifies an artifact using only a caller-supplied boolean or plain string equality without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature bound to the artifact digest and issuer"
             );

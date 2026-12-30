@@ -510,22 +510,20 @@ pub(crate) fn collect_safe_ct_helper_names(
     root_fn_name: &str,
 ) -> Vec<String> {
     let mut safe = vec!["ct_eq".to_string(), "constant_time_eq".to_string()];
-    let mut fn_names = Vec::new();
-    collect_item_fn_names(&parsed.file().items, &mut fn_names);
+    let mut remaining = Vec::new();
+    collect_item_fn_names(&parsed.file().items, &mut remaining);
     loop {
-        let safe_refs: Vec<&str> = safe.iter().map(String::as_str).collect();
-        let mut newly_safe = Vec::new();
-        for name in &fn_names {
-            if name == root_fn_name
-                || safe.iter().any(|existing| existing == name)
-                || newly_safe.iter().any(|existing| existing == name)
-            {
+        let mut added = false;
+        let mut next_remaining = Vec::with_capacity(remaining.len());
+        for name in remaining {
+            if name == root_fn_name || safe.iter().any(|existing| existing == &name) {
                 continue;
             }
-            let bodies = parsed.fn_bodies(name);
+            let bodies = parsed.fn_bodies(&name);
             if bodies.is_empty() {
                 continue;
             }
+            let safe_refs: Vec<&str> = safe.iter().map(String::as_str).collect();
             let all_valid = bodies.iter().all(|helper| {
                 let params = helper.param_names();
                 helper.returns_scalar_or_bool()
@@ -537,13 +535,16 @@ pub(crate) fn collect_safe_ct_helper_names(
                         .any(|p| helper.has_reachable_bitwise_accum_from_in_source(parsed, p))
             });
             if all_valid {
-                newly_safe.push(name.clone());
+                safe.push(name);
+                added = true;
+            } else {
+                next_remaining.push(name);
             }
         }
-        if newly_safe.is_empty() {
+        if !added {
             break;
         }
-        safe.extend(newly_safe);
+        remaining = next_remaining;
     }
     safe
 }

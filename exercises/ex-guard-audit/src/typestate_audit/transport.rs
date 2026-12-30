@@ -13,7 +13,10 @@ use syn::{
 use ex_ast_core::ast::{
     ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{extract_type_ident, ident_to_owned, last_type_ident};
+use ex_ast_core::shared::{
+    extract_type_ident, ident_eq_raw, ident_in_raw, ident_to_owned, last_type_ident,
+    with_stripped_ident,
+};
 
 use super::checks::type_mentions_ident;
 use crate::security_audit::SecurityAuditFinding;
@@ -53,7 +56,7 @@ pub fn audit_transport_typestate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
     let mut scope_ids: Vec<usize> = quic_methods_by_scope.keys().copied().collect();
     scope_ids.sort_unstable();
     for scope_id in scope_ids {
-        if let Some(methods) = quic_methods_by_scope.get(&scope_id) {
+        if let Some(methods) = quic_methods_by_scope.remove(&scope_id) {
             evaluate_quic_scope_methods(methods, &mut findings);
         }
     }
@@ -62,45 +65,42 @@ pub fn audit_transport_typestate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
 }
 
 fn check_runtime_tcp_enum(en: &ItemEnum, findings: &mut Vec<SecurityAuditFinding>) {
-    let name = ident_to_owned(&en.ident);
     let runtime_variant_hits = en
         .variants
         .iter()
-        .filter(|v| {
-            let vname = ident_to_owned(&v.ident);
-            TCP_RUNTIME_STATE_VARIANTS.contains(&vname.as_str())
-        })
+        .filter(|v| ident_in_raw(&v.ident, TCP_RUNTIME_STATE_VARIANTS))
         .count();
-    if name == "TcpState" || (name.contains("Tcp") && runtime_variant_hits >= 3) {
-        findings.push(SecurityAuditFinding {
-            audit: "transport_typestate",
-            kind: "transport_runtime_tcp_state_enum",
-            line: en.ident.span().start().line.max(1),
-            item_name: name.clone(),
-            detail: format!(
-                "typestate lint: runtime TCP state enum `enum {name}` is forbidden; use sealed `TcpConnection<S: TcpState>`"
-            ),
-        });
-    }
+    with_stripped_ident(&en.ident, |name| {
+        if name == "TcpState" || (name.contains("Tcp") && runtime_variant_hits >= 3) {
+            findings.push(SecurityAuditFinding {
+                audit: "transport_typestate",
+                kind: "transport_runtime_tcp_state_enum",
+                line: en.ident.span().start().line.max(1),
+                item_name: name.to_owned(),
+                detail: format!(
+                    "typestate lint: runtime TCP state enum `enum {name}` is forbidden; use sealed `TcpConnection<S: TcpState>`"
+                ),
+            });
+        }
+    });
 }
 
 fn check_runtime_tcp_handshake(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>) {
-    let name = ident_to_owned(&st.ident);
-    if name != "TcpHandshake" {
+    if !ident_eq_raw(&st.ident, "TcpHandshake") {
         return;
     }
     let has_runtime_field = st.fields.iter().any(|f| {
-        f.ident.as_ref().is_some_and(|id| {
-            let fname = ident_to_owned(id);
-            fname == "state" || fname == "next_expected_client_seq"
-        }) || type_mentions_ident(&f.ty, "TcpState")
+        f.ident
+            .as_ref()
+            .is_some_and(|id| ident_in_raw(id, &["state", "next_expected_client_seq"]))
+            || type_mentions_ident(&f.ty, "TcpState")
     });
     if has_runtime_field {
         findings.push(SecurityAuditFinding {
             audit: "transport_typestate",
             kind: "transport_runtime_tcp_handshake_struct",
             line: st.ident.span().start().line.max(1),
-            item_name: name,
+            item_name: "TcpHandshake".to_owned(),
             detail: "typestate lint: runtime `struct TcpHandshake` is forbidden; use sealed `TcpConnection<S: TcpState>`".to_owned(),
         });
     }
@@ -203,27 +203,27 @@ fn collect_quic_free_fn(
 }
 
 fn evaluate_quic_scope_methods(
-    methods: &[QuicMethodInfo],
+    methods: Vec<QuicMethodInfo>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let mut private_mutators: HashSet<&str> = methods
+    let mut is_private_mutator: Vec<bool> = methods
         .iter()
-        .filter(|m| m.is_private && m.direct_mutates_peer_addr)
-        .map(|m| m.name.as_str())
+        .map(|m| m.is_private && m.direct_mutates_peer_addr)
         .collect();
 
     // Fixed-point propagation across private QuicConnection helper methods and free functions.
     loop {
         let mut changed = false;
-        for m in methods {
-            if !m.is_private || private_mutators.contains(m.name.as_str()) {
+        for (idx, m) in methods.iter().enumerate() {
+            if !m.is_private || is_private_mutator[idx] {
                 continue;
             }
-            if m.callees
+            if methods
                 .iter()
-                .any(|c| private_mutators.contains(c.as_str()))
+                .enumerate()
+                .any(|(j, other)| is_private_mutator[j] && m.callees.contains(other.name.as_str()))
             {
-                private_mutators.insert(m.name.as_str());
+                is_private_mutator[idx] = true;
                 changed = true;
             }
         }
@@ -232,7 +232,18 @@ fn evaluate_quic_scope_methods(
         }
     }
 
-    for m in methods {
+    let mutates_via_private: Vec<bool> = methods
+        .iter()
+        .map(|m| {
+            !m.is_private
+                && (m.direct_mutates_peer_addr
+                    || methods.iter().enumerate().any(|(j, other)| {
+                        is_private_mutator[j] && m.callees.contains(other.name.as_str())
+                    }))
+        })
+        .collect();
+
+    for (m, mutates_peer_addr) in methods.into_iter().zip(mutates_via_private) {
         if m.is_private {
             continue;
         }
@@ -241,7 +252,7 @@ fn evaluate_quic_scope_methods(
                 audit: "transport_typestate",
                 kind: "transport_quic_public_migrate_path",
                 line: m.line,
-                item_name: m.name.clone(),
+                item_name: m.name,
                 detail: "typestate lint: `QuicConnection::migrate_path` must be private; use `complete_path_migration`".to_owned(),
             });
             continue;
@@ -252,7 +263,7 @@ fn evaluate_quic_scope_methods(
                     audit: "transport_typestate",
                     kind: "transport_quic_invalid_migration_signature",
                     line: m.line,
-                    item_name: m.name.clone(),
+                    item_name: m.name,
                     detail: "typestate lint: public `QuicConnection::complete_path_migration` must accept an owned `QuicPathMigration<PathChallenged>` parameter".to_owned(),
                 });
             }
@@ -261,20 +272,17 @@ fn evaluate_quic_scope_methods(
         if m.is_inherent && QUIC_PEER_ADDR_ALLOWED.contains(&m.name.as_str()) {
             continue;
         }
-        let mutates_peer_addr = m.direct_mutates_peer_addr
-            || m.callees
-                .iter()
-                .any(|c| private_mutators.contains(c.as_str()));
         if mutates_peer_addr && !m.has_owned_path_challenged {
+            let detail = format!(
+                "typestate lint: public `QuicConnection::{}` mutates `self.peer_addr` without `QuicPathMigration<PathChallenged>`",
+                m.name
+            );
             findings.push(SecurityAuditFinding {
                 audit: "transport_typestate",
                 kind: "transport_quic_peer_addr_mutation",
                 line: m.line,
-                item_name: m.name.clone(),
-                detail: format!(
-                    "typestate lint: public `QuicConnection::{}` mutates `self.peer_addr` without `QuicPathMigration<PathChallenged>`",
-                    m.name
-                ),
+                item_name: m.name,
+                detail,
             });
         }
     }
