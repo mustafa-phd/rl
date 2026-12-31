@@ -1,0 +1,390 @@
+# Declarative lesson snippet manifest for level-08-performance.
+lessons_dir = "../../level-08-performance-profiling-simd"
+
+[[snippet]]
+module = "l81_unique_sets_touched"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["fn unique_sets_touched("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(unique_sets_touched("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l81_transpose_tiled"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["fn transpose_tiled("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let src: Vec<u32> ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l81_aligned_ring_desc"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["struct AlignedRingDesc"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let desc = AlignedRingDesc"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l82_median_ns"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["fn median_ns<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let data: Vec<u64> ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l82_p99_latency_ns"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["fn p99_latency_ns("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(p99_latency_ns("
+
+[[snippet]]
+module = "l83_normalize_path"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["pub fn normalize_path("]
+
+[[snippet]]
+module = "l83_stack_buf"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn push_str(&mut self, text: &str)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut key = StackBuf"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l83_sum_u64_ilp4"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn sum_u64_ilp4("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let data: Vec<u64> ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l83_next_aligned_range"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn next_aligned_range<T>("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let buf = [0u8; 64];"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l83_ext_demo_bump_arena"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn demo_bump_arena()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l84_dot_product_auto_simd"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["fn dot_product_auto_simd("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let dot = dot_product_auto_simd("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l84_xor_slices_fast"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["fn xor_slices_fast("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut buf = [0xAAu8; 19];"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l84_add_chunks8"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["fn add_chunks8("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut out = [-1i32; 16];"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_byte_lane_mask_u64"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn byte_lane_mask_u64("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut prev_cr = 0u8;"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_compute_escaped_mask_u64"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn compute_escaped_mask_u64("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut carry = 0u64;"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_prefix_xor_u64"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn prefix_xor_u64("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let quotes ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_cdata_end_mask"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn cdata_end_mask("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut carry = 0u64;"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_crlf_positions"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["pub fn crlf_positions("]
+
+[[snippet]]
+module = "l81_nonzero_option"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["use std::num::NonZeroU32;"]
+wrapper = "run_fn_return"
+return_expr = "(size_of::<Option<u32>>(), size_of::<Option<NonZeroU32>>())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l82_black_box_compute"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["fn compute(val: u64) -> u64 {"]
+wrapper = "run_fn_return"
+return_expr = "acc"
+return_ty = "u64"
+
+[[snippet]]
+module = "l83_build_exact_page"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn build_exact_page(src: &[u64], limit: usize) -> Vec<u64> {"]
+wrapper = "run_fn_return"
+return_expr = "(page.len(), page.capacity(), page)"
+return_ty = "(usize, usize, Vec<u64>)"
+
+[[snippet]]
+module = "l84_add_scalar"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["fn add_scalar(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {"]
+wrapper = "run_fn_return"
+return_expr = "out"
+return_ty = "[i32; 5]"
+
+[[snippet]]
+module = "l85_bitmask_tzcnt"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["let mut mask: u8 = 0b0010_1000;"]
+wrapper = "run_fn_return"
+return_expr = "(first, mask.trailing_zeros())"
+return_ty = "(u32, u32)"
+
+[[snippet]]
+module = "l85_is_ascii_swar"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn is_ascii_swar(block: &[u8]) -> bool {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(is_ascii_swar("
+
+[[snippet]]
+module = "l85_ext_scanner_forbid_unsafe"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn scanner_runs_under_forbid_unsafe()"]
+auto_pub_crate = true
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l81_padded_vs_compact_header"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["struct PaddedHeader {", "struct CompactHeader {"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (usize, usize)"],
+  ["println!(\"C={}B, Rust={}B\", size_of::<PaddedHeader>(), size_of::<CompactHeader>());", "(size_of::<PaddedHeader>(), size_of::<CompactHeader>())"],
+]
+
+[[snippet]]
+module = "l81_loose_vs_auto_ring_desc"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["struct LooseRingDesc {", "struct AutoRingDesc {"]
+wrapper = "run_fn_return"
+return_expr = "(size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>(), queue_id.0)"
+return_ty = "(usize, usize, u32)"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l82_black_box_wrapping_sum"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["let total = black_box(&data)", "let elapsed = start.elapsed();"]
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ["fn main()", "pub(crate) fn main() -> u64"],
+  ["println!(\"result={result}, elapsed={elapsed:?}\");", "let _ = elapsed;\n    result"],
+]
+
+[[snippet]]
+module = "l82_ext_criterion_sum_squares"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["use criterion::{criterion_group, criterion_main, Criterion};", "fn sum_squares("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l83_scratch_buffer_reuse"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["let mut scratch = String::with_capacity(32);", "for id in [7u32, 42, 108]"]
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ["fn main()", "pub(crate) fn main() -> (usize, usize)"],
+  ["println!(\"total_bytes={total_bytes}, cap={}\", scratch.capacity());", "(total_bytes, scratch.capacity())"],
+]
+
+[[snippet]]
+module = "l83_check_line_len"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn check_line_len(line: &[u8], max_bytes: usize)"]
+wrapper = "run_fn_return"
+return_expr = "(err.kind() == ErrorKind::InvalidData, check_line_len(b\"ok\", 5).is_ok())"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l83_vec_clear_keeps_cap"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["let mut buffer = Vec::with_capacity(100);", "buffer.clear();"]
+wrapper = "run_fn_return"
+return_expr = "(buffer.len(), buffer.capacity())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l83_ext_zeroize_session_key"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["use zeroize::{Zeroize, ZeroizeOnDrop};", "struct SessionKey([u8; 32]);"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l83_stack_buf_write"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["pub struct StackBuf<const N: usize> {", "impl<const N: usize> Write for StackBuf<N>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l83_bump_cursor_cell"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["struct BumpCursor {", "fn reserve_bytes(&self, len: usize)"]
+wrapper = "run_fn_return"
+return_expr = "(bump.reserve_bytes(65), bump.used())"
+return_ty = "(Option<usize>, usize)"
+
+[[snippet]]
+module = "l84_as_chunks_autovec"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["let (lhs_chunks, lhs_tail) = lhs.as_chunks::<8>();"]
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ["fn main()", "pub(crate) fn main() -> [i32; 10]"],
+  ["println!(\"first4={:?}, tail={:?}\", &out[..4], &out[8..]);", "out"],
+]
+
+[[snippet]]
+module = "l84_as_chunks_4"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["let data = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];"]
+wrapper = "run_fn_return"
+return_expr = "(chunks.len(), remainder.to_vec())"
+return_ty = "(usize, Vec<u32>)"
+
+[[snippet]]
+module = "l85_swar_commas_in_word"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["let word = u64::from_le_bytes(*b\"[1,-2,3]\");"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> Vec<u32>"],
+  ["println!(\"commas_at={hits:?}\");", "hits"],
+]
+
+[[snippet]]
+module = "l85_crlf_mask_lines"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["let hdrs = b\"Host: a\\r\\nOk: 1\\r\\n\";"]
+wrapper = "run_fn_return"
+return_expr = "lines.len()"
+return_ty = "usize"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_classify_struct_64_portable"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn classify_struct_64_portable(block: &[u8; 64]) -> u64"]
+wrapper = "run_fn_return"
+return_expr = "classify_struct_64_portable(&block)"
+return_ty = "u64"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_utf8_word_boundaries"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["let input = \"مرحبا 2026!\".as_bytes();"]
+wrapper = "run_fn_return"
+return_expr = "cuts"
+return_ty = "Vec<usize>"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l85_first_colon_before_cr"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize>"]
+wrapper = "run_fn_return"
+return_expr = "(first_colon_before_cr(*b\"Host:a\\r\\n\"), first_colon_before_cr(*b\"OK\\r\\nK:v \"))"
+return_ty = "(Option<usize>, Option<usize>)"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]

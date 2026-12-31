@@ -1,0 +1,380 @@
+# Declarative lesson snippet manifest for level-07-unsafe-miri.
+lessons_dir = "../../level-07-unsafe-ffi-and-miri"
+
+[[snippet]]
+module = "l71_copy_prefix_into_uninit"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["fn copy_prefix_into_uninit<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut buf ="
+
+[[snippet]]
+module = "l72_tagged_ref"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct TaggedRef<'a, T> {"]
+wrapper = "run_fn_return"
+return_expr = "(recovered_tag, *target)"
+return_ty = "(usize, u64)"
+
+[[snippet]]
+module = "l73_codec_mode"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub enum CodecMode"]
+
+[[snippet]]
+module = "l74_dealloc_guard"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["struct DeallocGuard {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "// SAFETY: `()`"
+
+[[snippet]]
+module = "l74_stage_guard"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["struct StageGuard<'a, A> {"]
+wrapper = "run_fn_return"
+return_expr = "(pair, drops.get())"
+return_ty = "((u8, u8), usize)"
+
+[[snippet]]
+module = "l75_check_range"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["fn check_range("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(check_range("
+
+[[snippet]]
+module = "l71_null_ptr_size"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["let null_ptr: *const i32 = ptr::null();"]
+wrapper = "run_fn_return"
+return_expr = "(null_ptr.is_null(), opt.is_none(), size_of::<Option<NonNull<i32>>>() == size_of::<*mut i32>())"
+return_ty = "(bool, bool, bool)"
+
+[[snippet]]
+module = "l71_raw_mut_add"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["let ptr: *mut i32 = &raw mut value;", "*ptr += 8;"]
+wrapper = "run_fn_return"
+return_expr = "value"
+return_ty = "i32"
+
+[[snippet]]
+module = "l71_base_add_two"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["let arr = [10i32, 20, 30];", "let third = unsafe { *base.add(2) };"]
+wrapper = "run_fn_return"
+return_expr = "third"
+return_ty = "i32"
+
+[[snippet]]
+module = "l71_maybe_uninit_string"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["let mut slot: MaybeUninit<String> = MaybeUninit::uninit();"]
+wrapper = "run_fn_return"
+return_expr = "true"
+return_ty = "bool"
+
+[[snippet]]
+module = "l72_update_and_read"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["pub fn update_and_read(target: &mut u64, source: &u64) -> u64 {"]
+wrapper = "run_fn_return"
+return_expr = "(update_and_read(&mut dst_value, &src_value), dst_value)"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l72_provenance_arr"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["let mut arr = [10, 20];", "*base.add(1) += 2;"]
+wrapper = "run_fn_return"
+return_expr = "arr"
+return_ty = "[i32; 2]"
+
+[[snippet]]
+module = "l72_local_gauge"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct LocalGauge(UnsafeCell<i64>);"]
+wrapper = "run_fn_return"
+return_expr = "gauge.record_delta(8)"
+return_ty = "i64"
+
+[[snippet]]
+module = "l72_raw_ptr_write"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["let mut target: i32 = 10;", "// SAFETY: لم نكتب عبر", "*raw_ptr = 30;"]
+wrapper = "run_fn_return"
+return_expr = "target"
+return_ty = "i32"
+
+[[snippet]]
+module = "l72_packed_header"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["#[repr(C, packed)]", "len_mut.write_unaligned(200);"]
+wrapper = "run_fn_return"
+return_expr = "(tag, len_val)"
+return_ty = "(u8, u32)"
+
+[[snippet]]
+module = "l73_offset_of_layout"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["use std::mem::{offset_of, size_of};"]
+wrapper = "run_fn_return"
+return_expr = "(hdr.tag, size_of::<CFrameHeader>(), offset_of!(CFrameHeader, length), offset_of!(CFrameHeader, flags))"
+return_ty = "(u8, usize, usize, usize)"
+
+[[snippet]]
+module = "l73_ffi_size_of"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["use std::mem::size_of;"]
+first_match = true
+wrapper = "run_fn_return"
+return_expr = "size_of::<RustFrameHeader>()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l73_cstring_borrowed"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["let owned = CString::new(\"node-v7\")"]
+wrapper = "run_fn_return"
+return_expr = "borrowed.to_bytes().len()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l73_cstring_interior_nul"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["CString::new(\"abc\\0def\").is_err()"]
+wrapper = "run_fn_return"
+return_expr = "CString::new(\"abc\\0def\").is_err()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l73_nullable_cb"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["type NullableCb = Option<extern \"C\" fn(c_int) -> c_int>;"]
+wrapper = "run_fn_return"
+return_expr = "cb.map_or(-1, |func| func(21))"
+return_ty = "std::ffi::c_int"
+
+[[snippet]]
+module = "l74_init_squares"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["fn init_squares() -> [u32; 4] {"]
+wrapper = "run_fn_return"
+return_expr = "sq"
+return_ty = "[u32; 4]"
+
+[[snippet]]
+module = "l74_alloc_drop_string"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["let layout = Layout::new::<String>();", "ptr.drop_in_place();"]
+wrapper = "run_fn_return"
+return_expr = "layout.size() > 0"
+return_ty = "bool"
+
+[[snippet]]
+module = "l74_make_zero_to_n"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["fn make_zero_to_n() -> [usize; 5] {"]
+wrapper = "run_fn_return"
+return_expr = "make_zero_to_n()"
+return_ty = "[usize; 5]"
+
+[[snippet]]
+module = "l75_get_mut_bounds"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["if let Some(slot) = buf.get_mut(3) {"]
+wrapper = "run_fn_return"
+return_expr = "buf"
+return_ty = "Vec<u8>"
+
+[[snippet]]
+module = "l75_atomic_race_free"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["use std::sync::{Arc, atomic::{AtomicU64, Ordering}};"]
+wrapper = "run_fn_return"
+return_expr = "counter.load(Ordering::Relaxed)"
+return_ty = "u64"
+
+[[snippet]]
+module = "l75_checked_slice"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {"]
+wrapper = "run_fn_return"
+return_expr = "(checked_slice(&packet, 1, 2).map(|s| s.to_vec()), checked_slice(&packet, usize::MAX, 1).is_none())"
+return_ty = "(Option<Vec<u8>>, bool)"
+
+[[snippet]]
+module = "l75_wrapping_vs_checked"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["let wrapped_ok = offset.wrapping_add(len) <= cap;"]
+wrapper = "run_fn_return"
+return_expr = "(wrapped_ok, checked_ok)"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l76_toggle_flag_bit"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32 {"]
+wrapper = "run_fn_return"
+return_expr = "(updated, observed)"
+return_ty = "(u32, u32)"
+
+[[snippet]]
+module = "l76_parse_port_never"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["fn abort_protocol(code: i32) -> ! {"]
+wrapper = "run_fn_return"
+return_expr = "(port, zeroed_u32)"
+return_ty = "(u16, u32)"
+
+[[snippet]]
+module = "l76_read_i32"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["unsafe fn read_i32("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let source = 77;"
+
+[[snippet]]
+module = "l71_split_pair_slice"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["fn split_pair(slice: &mut [i32], mid: usize)"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l71_as_mut_view"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["fn as_mut_view(slice: &mut [i32]) -> &mut [i32]"]
+wrapper = "run_fn_return"
+return_expr = "nums"
+return_ty = "[i32; 3]"
+
+[[snippet]]
+module = "l71_fill_prefix_uninit"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["fn fill_prefix<'a>(buf: &'a mut [MaybeUninit<u8>]"]
+wrapper = "run_fn_return"
+return_expr = "std::str::from_utf8(initialized).unwrap().to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l71_shrink_nonnull"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["fn shrink_nonnull<'a>(ptr: NonNull<&'static str>)"]
+wrapper = "run_fn_return"
+return_expr = "text.to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l71_dangling_empty_and_zst"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["let empty_ptr: NonNull<u32> = NonNull::dangling();"]
+wrapper = "run_fn_return"
+return_expr = "empty.len()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l72_unsafe_cell_interior"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["let cell = UnsafeCell::new(10i32);"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (i32, i32)"],
+  ["println!(\"before={before}, after={after}\");", "println!(\"before={before}, after={after}\");\n    (before, after)"],
+]
+
+[[snippet]]
+module = "l72_aligned_node_strict_provenance"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct AlignedNode(u64);", "const TAG_MASK: usize"]
+wrapper = "run_fn_return"
+return_expr = "(tagged.addr() & TAG_MASK, val)"
+return_ty = "(usize, u64)"
+
+[[snippet]]
+module = "l72_raw_pair_swap_fields"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct RawPair {", "fn swap_fields(&mut self)"]
+wrapper = "run_fn_return"
+return_expr = "(pair.a, pair.b)"
+return_ty = "(i32, i32)"
+
+[[snippet]]
+module = "l73_rust_count_digits_ffi"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub unsafe extern \"C\" fn rust_count_digits("]
+replacements = [
+  ["#[unsafe(no_mangle)]\n", ""],
+]
+
+[[snippet]]
+module = "l73_guarded_add_ffi"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub unsafe extern \"C\" fn guarded_add("]
+
+[[snippet]]
+module = "l73_unaligned_ptr_check"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["let unaligned: *mut c_int = unsafe { buf.as_mut_ptr().cast::<u8>().add(1).cast() };"]
+wrapper = "run_fn_return"
+return_expr = "unaligned.is_aligned()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l73_rust_add_checked_ffi"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub unsafe extern \"C\" fn rust_add_checked("]
+replacements = [
+  ["#[unsafe(no_mangle)]\n", ""],
+]
+
+[[snippet]]
+module = "l73_with_c_u16_samples"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub enum SliceBoundaryError {", "pub unsafe fn with_c_u16_samples<"]
+
+[[snippet]]
+module = "l74_alloc_dealloc_layout"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["let mut slot = MaybeUninit::<u32>::uninit();", "ptr.write(0x1337);"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (u32, u64)"],
+  ["println!(\"stack={stack_val}, heap={:#X}\", ptr.read());", "let heap_val = ptr.read();\n        println!(\"stack={stack_val}, heap={heap_val:#X}\");"],
+  ["dealloc(ptr.as_ptr().cast(), layout);\n    }", "dealloc(ptr.as_ptr().cast(), layout);\n        (stack_val, heap_val)\n    }"],
+]
+
+[[snippet]]
+module = "l74_stage_guard_uninit_drop"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);"]
+wrapper = "run_fn_return"
+return_expr = "pair"
+return_ty = "(String, u8)"
+replacements = [
+  ["println!(\"pair={:?}\", (unsafe { first.assume_init() }, second));", "let pair = (unsafe { first.assume_init() }, second);\nprintln!(\"pair={pair:?}\");"],
+]
+
+[[snippet]]
+module = "l74_cleanup_flag_unwind"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["struct CleanupFlag<'a>(&'a Cell<usize>);"]
+wrapper = "run_fn_return"
+return_expr = "(res.is_err(), freed.get())"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l75_ext_tracing_instrument_skip"
+lesson = "05-sanitizers-tracing-and-core-dumps.md"
+needles = ["#[tracing::instrument(skip(secret_key, payload)", "fn handle_request("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l76_raw_const_mut_static"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["static SAFE_REQUESTS: AtomicU64", "unsafe fn bump_raw()"]
+wrapper = "run_fn_return"
+return_expr = "(SAFE_REQUESTS.load(Ordering::Relaxed), raw)"
+return_ty = "(u64, u32)"

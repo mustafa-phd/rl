@@ -1,0 +1,339 @@
+# Declarative lesson snippet manifest for level-04-tokio.
+lessons_dir = "../../level-04-concurrency-and-tokio"
+
+[[snippet]]
+module = "l41_assert_send"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["fn assert_send<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_send::<RefCell<i32>>();"
+
+[[snippet]]
+module = "l41_assert_send_raw"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["fn assert_send<"]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l42_try_reserve"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["fn try_reserve("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let budget ="
+
+[[snippet]]
+module = "l43_try_debit"
+lesson = "03-lock-free-patterns.md"
+needles = ["fn try_debit("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let balance ="
+
+[[snippet]]
+module = "l44_yield_once"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["struct YieldOnce"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut future ="
+
+[[snippet]]
+module = "l45_ring_subscriber"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["pub struct RingSubscriber"]
+
+[[snippet]]
+module = "l45_ext_read_frame"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["async fn read_frame<"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l45_ext_dispatch_bounded"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["async fn dispatch_bounded("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l45b_compaction_policy"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["pub struct CompactionPolicy"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(policy::CompactionPolicy::new"
+
+[[snippet]]
+module = "l45b_ext_checksum_primitives"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["fn checksum_primitives_demo()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l41_logs_len"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["assert_eq!(logs.len(), 6);"]
+wrapper = "run_fn_return"
+return_expr = "logs.len()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l41_logs_split_at"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["let (left, right) = logs.split_at(logs.len() / 2);"]
+wrapper = "run_fn_return"
+return_expr = "total_errors"
+return_ty = "usize"
+
+[[snippet]]
+module = "l41_arc_mutex_counter"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["let counter = Arc::new(Mutex::new(0u32));"]
+wrapper = "run_fn_return"
+return_expr = "*counter.lock().unwrap()"
+return_ty = "u32"
+
+[[snippet]]
+module = "l42_atomic_hits"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["let hits = AtomicU64::new(0);"]
+wrapper = "run_fn_return"
+return_expr = "hits.load(Ordering::Relaxed)"
+return_ty = "u64"
+
+[[snippet]]
+module = "l42_atomic_bool_u64"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};"]
+wrapper = "run_fn_return"
+return_expr = "DATA.load(Ordering::Relaxed)"
+return_ty = "u64"
+
+[[snippet]]
+module = "l42_oncelock_mpsc"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["use std::sync::{OnceLock, mpsc};"]
+wrapper = "run_fn_return"
+return_expr = "(config.get().cloned(), rx.recv().is_err())"
+return_ty = "(Option<String>, bool)"
+
+[[snippet]]
+module = "l42_atomic_c5"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["let counter = AtomicUsize::new(5);"]
+wrapper = "run_fn_return"
+return_expr = "(prev, counter.load(Ordering::Relaxed))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l43_atomic_max"
+lesson = "03-lock-free-patterns.md"
+needles = ["fn atomic_max(target: &AtomicU64, candidate: u64) {"]
+wrapper = "run_fn_return"
+return_expr = "peak.load(Ordering::Relaxed)"
+return_ty = "u64"
+
+[[snippet]]
+module = "l43_cas_versioned_aba"
+lesson = "03-lock-free-patterns.md"
+needles = ["fn cas_versioned("]
+wrapper = "run_fn_return"
+return_expr = "(v2, head.load(Ordering::Acquire))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l43_ttas_spinlock"
+lesson = "03-lock-free-patterns.md"
+needles = ["fn add_with_ttas("]
+wrapper = "run_fn_return"
+return_expr = "total.load(Acquire)"
+return_ty = "u64"
+
+[[snippet]]
+module = "l44_ready_future_poll"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["let mut fut = std::pin::pin!(ready(42u16));"]
+wrapper = "run_fn_return"
+return_expr = "42u16"
+return_ty = "u16"
+
+[[snippet]]
+module = "l44_pinned_frame_bytes"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["struct PinnedFrame", "PhantomPinned"]
+wrapper = "run_fn_return"
+return_expr = "frame.as_ref().bytes().to_vec()"
+return_ty = "Vec<u8>"
+
+[[snippet]]
+module = "l44_sync_channel_bounded"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["let (tx, rx) = mpsc::sync_channel::<&str>(2);"]
+wrapper = "run_fn_return"
+return_expr = "(tx.try_send(\"req-4\").is_ok(), rx.try_recv())"
+return_ty = "(bool, Result<&'static str, std::sync::mpsc::TryRecvError>)"
+
+[[snippet]]
+module = "l45b_backoff_upper_bound"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["fn backoff_upper_bound_ms("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(backoff_upper_bound_ms("
+
+[[snippet]]
+module = "l46_quorum_majority"
+lesson = "06-distributed-consensus-and-dst.md"
+needles = ["const fn majority_size(", "fn record_leader("]
+wrapper = "run_fn_return"
+return_expr = "(majority_size(1), majority_size(5))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l46_log_up_to_date"
+lesson = "06-distributed-consensus-and-dst.md"
+needles = ["fn is_log_up_to_date("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let cases ="
+
+[[snippet]]
+module = "l46_run_schedule"
+lesson = "06-distributed-consensus-and-dst.md"
+needles = ["fn run_schedule("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(run_schedule(42)"
+
+[[snippet]]
+module = "l41_scoped_threads"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["let nums = [10, 20, 30, 40];", "thread::scope(|scope|"]
+wrapper = "run_fn_return"
+return_expr = "nums.iter().sum::<i32>()"
+return_ty = "i32"
+
+[[snippet]]
+module = "l41_sync_channel_mpsc"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["mpsc::sync_channel::<&str>(2)", "for job in rx"]
+wrapper = "run_fn_return"
+return_expr = "true"
+return_ty = "bool"
+
+[[snippet]]
+module = "l41_mutex_poison_recovery"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["shared.is_poisoned()", "poison.into_inner()"]
+wrapper = "run_fn_return"
+return_expr = "(shared.is_poisoned(), recovered.len())"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l42_atomic_counter_threads"
+lesson = "02-atomics-and-memory-ordering.md"
+needles = ["counter.load(Ordering::Relaxed), 4_000"]
+wrapper = "run_fn_return"
+return_expr = "counter.load(Ordering::Relaxed)"
+return_ty = "usize"
+
+[[snippet]]
+module = "l43_flag_guard_drop"
+lesson = "03-lock-free-patterns.md"
+needles = ["struct FlagGuard<'a>(&'a AtomicBool);"]
+wrapper = "run_fn_return"
+return_expr = "raw.load(Ordering::Acquire)"
+return_ty = "bool"
+
+[[snippet]]
+module = "l43_lock_ttas"
+lesson = "03-lock-free-patterns.md"
+needles = ["fn lock_ttas(flag: &AtomicBool)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let flag = AtomicBool::new(false);"
+
+[[snippet]]
+module = "l43_seq_point_seqlock"
+lesson = "03-lock-free-patterns.md"
+needles = ["struct SeqPoint {", "pt.seq.store(seq_before.wrapping_add(2), Release);"]
+wrapper = "run_fn_return"
+return_expr = "(pt.seq.load(std::sync::atomic::Ordering::Acquire), pt.x.load(Relaxed), pt.y.load(Relaxed))"
+return_ty = "(u64, u64, u64)"
+
+[[snippet]]
+module = "l43_atomic_try_update"
+lesson = "03-lock-free-patterns.md"
+needles = ["let balance = AtomicU64::new(10);", "balance.try_update("]
+wrapper = "run_fn_return"
+return_expr = "(res.is_ok(), balance.load(Ordering::Relaxed))"
+return_ty = "(bool, u64)"
+
+[[snippet]]
+module = "l44_handshake_fsm"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["enum Handshake {", "fn step(state: &mut Handshake)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut handshake = Handshake::WaitingAck"
+
+[[snippet]]
+module = "l44_thread_unparker_wake"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["struct ThreadUnparker {", "impl Wake for ThreadUnparker"]
+wrapper = "run_fn_return"
+return_expr = "unparker.ready.load(Ordering::Acquire)"
+return_ty = "bool"
+
+[[snippet]]
+module = "l44_block_on_mini"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["fn block_on_mini<F: Future>("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ready = AtomicBool::new(false);"
+
+[[snippet]]
+module = "l44_backoff_ticks_future"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["pub struct BackoffTicksFuture {"]
+
+[[snippet]]
+module = "l45_mpsc_drain_channel"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["let (tx, rx) = mpsc::sync_channel(4);", "let mut drained = Vec::new();"]
+wrapper = "run_fn_return"
+return_expr = "drained"
+return_ty = "Vec<&'static str>"
+
+[[snippet]]
+module = "l45_ext_graceful_worker"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["async fn graceful_worker(", "cancel.cancelled()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l45_ext_run_bounded_blocking"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["async fn run_bounded_blocking<F, R>("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l45b_ext_worker_pool"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["async fn worker_pool(", "accept_cancel.cancelled()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l45b_replay_stream"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["pub fn replay_stream<R: std::io::Read>("]
+
+[[snippet]]
+module = "l46_honest_overlap"
+lesson = "06-distributed-consensus-and-dst.md"
+needles = ["fn honest_overlap("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(honest_overlap(6, 3, 3, 1), None);"

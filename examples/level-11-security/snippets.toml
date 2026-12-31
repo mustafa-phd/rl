@@ -1,0 +1,238 @@
+# Declarative lesson snippet manifest for level-11-security.
+lessons_dir = "../../level-11-reverse-engineering-and-hardening"
+
+[[snippet]]
+module = "l111_verifier_vtable"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["trait Verifier", "struct Gate"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let gate = Gate"
+
+[[snippet]]
+module = "l111_niche_sizes"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["size_of::<Option<&u64>>()", "size_of::<Option<NonZeroU64>>()"]
+wrapper = "run_fn_return"
+return_expr = "(size_of::<Option<&u64>>(), size_of::<Option<NonZeroU64>>(), size_of::<Option<bool>>())"
+return_ty = "(usize, usize, usize)"
+
+[[snippet]]
+module = "l112_ct_lookup"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn ct_lookup<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let sbox ="
+
+[[snippet]]
+module = "l112_spectre_read_window"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn spectre_read_window("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let frame = [0xAA,"
+
+[[snippet]]
+module = "l112_ct_swap"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn ct_swap("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut left = 11;"
+
+[[snippet]]
+module = "l112_ext_verify_tag_and_select"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn verify_tag_and_select("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l112_ext_secret_primitives_demo"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn secret_primitives_demo()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l113_verify_pinned_key"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["fn verify_pinned_key("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = verify_pinned_key("
+
+[[snippet]]
+module = "l114_check_quota"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["fn check_quota("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = check_quota("
+
+[[snippet]]
+module = "l114_io_uring_sim"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["struct IoUringSim", "fn submit_batch("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut ring = IoUringSim::new();"
+
+[[snippet]]
+module = "l114_container_quota"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["struct ContainerQuota", "fn reserve("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut quota = ContainerQuota"
+
+[[snippet]]
+module = "l114_is_valid_syscall_name"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["fn is_valid_syscall_name("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(is_valid_syscall_name("
+
+[[snippet]]
+module = "l114_collect_bounded_syscalls"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["fn collect_bounded_syscalls("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(collect_bounded_syscalls("
+
+[[snippet]]
+module = "l115_otel_span"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["struct OtelSpan", "fn child_span("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let trace_id ="
+
+[[snippet]]
+module = "l112_gate_value"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn gate_value("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (m_on, v_on) ="
+
+[[snippet]]
+module = "l114_cq_drain"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["let mut cq = vec![10, 20, 30, 40];"]
+wrapper = "run_fn_return"
+return_expr = "(taken, cq)"
+return_ty = "(Vec<i32>, Vec<i32>)"
+
+[[snippet]]
+module = "l114_cgroup_v2"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["struct CgroupV2", "fn try_alloc("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut cg = CgroupV2"
+
+[[snippet]]
+module = "l115_traceparent_format"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["let parent = \"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00\";"]
+wrapper = "run_fn_return"
+return_expr = "(parent, child)"
+return_ty = "(&'static str, String)"
+
+[[snippet]]
+module = "l115_parse_span_link"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["pub fn parse_span_link("]
+
+[[snippet]]
+module = "l115_encode_dsse_pae"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["fn encode_dsse_pae(payload_type: &str", "fn main()"]
+auto_pub_crate = true
+replacements = [
+  ["fn main()", "pub(crate) fn run()"],
+]
+
+[[snippet]]
+module = "l113_noise_pin"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["mod noise_pin"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let expected_peer_key ="
+
+[[snippet]]
+module = "l113_pinned_noise_session"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["const NOISE_XX_PATTERN", "struct PinnedNoiseSession"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut pinned ="
+
+[[snippet]]
+module = "l113_ext_hsm_signing_key"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["struct HsmSigningKey<S>", "impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l115_ext_verify_and_decode"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["fn verify_and_decode<'a>(", "fn demo_verify_before_parse()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l115_ext_slsa_verifier"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["struct SlsaVerifier", "fn verify_fields("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l111_fast_xor"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["pub fn fast_xor(buf: &mut [u8], mut key: u8)"]
+
+[[snippet]]
+module = "l112_ext_zeroizing_lease"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["struct ZeroizingLease<'a> {", "stack_buf_primitives::volatile_zeroize"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l113_ext_hmac_vault_mod"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["mod vault {", "pub struct HmacVault {"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() -> Result<(), vault::VaultError>", "pub(crate) fn demo() -> Result<(), vault::VaultError>"],
+]
+
+[[snippet]]
+module = "l113_ext_rate_limited_vault"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["pub struct RateLimitedVault<V: zeroize::ZeroizeOnDrop>"]
+
+[[snippet]]
+module = "l113_ext_hmac_vault_verify"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["fn compute_mac(", "fn verify("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l113_ext_rate_limited_hsm"
+lesson = "03-secure-transport-and-hardware-keys.md"
+needles = ["struct RateLimitedHsm {", "fn enforces_signing_rate_limit()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l115_ext_ed25519_gate"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["pub mod gate {", "pub fn attest("]
+
+[[snippet]]
+module = "l115_ext_ed25519_policy"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["struct TrustedRootPolicy<'a> {", "fn demo_policy()"]
+auto_pub_crate = true

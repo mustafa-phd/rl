@@ -1,0 +1,299 @@
+# Declarative lesson snippet manifest for level-12-verification.
+lessons_dir = "../../level-12-formal-verification-and-capstone"
+
+[[snippet]]
+module = "l121_canonicalize_slug"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn canonicalize_slug("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let encode ="
+
+[[snippet]]
+module = "l121_ring_buffer"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["struct RingBuffer<const N: usize>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut ring: RingBuffer<2> ="
+
+[[snippet]]
+module = "l121_delta_codec"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn delta_encode(", "fn delta_decode("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let samples: [&[u16]; 5] ="
+
+[[snippet]]
+module = "l121_checked_decoded_len"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn checked_decoded_len("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(checked_decoded_len("
+
+[[snippet]]
+module = "l121_verify_trace"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["pub fn verify_trace<const N: usize>("]
+
+[[snippet]]
+module = "l121_ext_proptest_boundary_u32"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["pub fn boundary_u32()", "fn roundtrip_and_slug("]
+
+[[snippet]]
+module = "l122_snap_to_step"
+lesson = "02-bounded-model-checking-kani.md"
+needles = ["fn snap_to_step("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let cases ="
+
+[[snippet]]
+module = "l122_is_power_of_two_buggy"
+lesson = "02-bounded-model-checking-kani.md"
+needles = ["fn is_power_of_two_buggy("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"buggy(0)="
+
+[[snippet]]
+module = "l122_saturate_add_capped"
+lesson = "02-bounded-model-checking-kani.md"
+needles = ["fn saturate_add_capped("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l123_linear_max"
+lesson = "03-deductive-verification-verus-creusot-prusti.md"
+needles = ["fn linear_max("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(linear_max("
+
+[[snippet]]
+module = "l123_overflow_safe_mid"
+lesson = "03-deductive-verification-verus-creusot-prusti.md"
+needles = ["fn binary_search("]
+auto_pub_crate = true
+replacements = [
+  ["fn main()", "pub(crate) fn run()"],
+]
+
+[[snippet]]
+module = "l123_midpoint_overflow_guard"
+lesson = "03-deductive-verification-verus-creusot-prusti.md"
+needles = ["let lo = usize::MAX - 4;", "let mid = lo + (hi - lo) / 2;"]
+wrapper = "run_fn_return"
+return_expr = "mid"
+return_ty = "usize"
+
+[[snippet]]
+module = "l123_halving_termination"
+lesson = "03-deductive-verification-verus-creusot-prusti.md"
+needles = ["let mut hi = 10usize;", "let mut steps = 0;"]
+wrapper = "run_fn_return"
+return_expr = "steps"
+return_ty = "usize"
+
+[[snippet]]
+module = "l124_api_token"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct ApiToken(String);", "pub fn key_id("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(auth::ApiToken::parse("
+
+[[snippet]]
+module = "l124_api_token_raw"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct ApiToken(String);", "pub fn key_id("]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l124_server_gate"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct ServerGate([u8; 32]);", "pub fn verify("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let gate = gate::ServerGate::new("
+
+[[snippet]]
+module = "l124_server_gate_raw"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct ServerGate([u8; 32]);", "pub fn verify("]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l124_quota_state"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["struct QuotaState", "fn request("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut quota = QuotaState::new("
+
+[[snippet]]
+module = "l124_closed_interval"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct ClosedInterval", "pub fn span("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(interval::ClosedInterval::new("
+
+[[snippet]]
+module = "l124_ext_keyed_tx_verifier"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct KeyedTxVerifier"]
+
+[[snippet]]
+module = "l125_parse_header"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["fn parse_header("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(matches!(parse_header("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l125_bounded_stack"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["struct BoundedStack<T, const N: usize>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut stack: BoundedStack<String, 2> ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l125_unified_state"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["struct PoolState", "struct UnifiedSlotPool", "fn try_enqueue("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let pool = UnifiedSlotPool"
+
+[[snippet]]
+module = "l121_check_sort_properties"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn check_sort_properties("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let orig = [3, 1, 2];"
+
+[[snippet]]
+module = "l124_bank_slot"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["struct Bank<const N: usize>", "fn parse_slot("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let small = Bank([1, 2, 3, 4]);"
+
+[[snippet]]
+module = "l124_core_quota"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["mod core_quota {", "pub fn bounds("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(core_quota::QuotaState::new("
+
+[[snippet]]
+module = "l125_order_state"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["pub mod capstone_gate {", "pub struct Order<S: State>"]
+replacements = [
+  ["#![cfg_attr(not(test), no_std)]\n", ""],
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l125_shutdown_phase"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["enum Phase", "fn next_step("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let next = next_step("
+
+[[snippet]]
+module = "l121_ext_vec_and_valid_index"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn vec_and_valid_index()", "fn distinct_sorted_pair()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l121_ext_op_enum_strategy"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["enum Op {", "fn op_strategy() -> impl Strategy<Value = Op>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l121_ext_ring_proptest_macro"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn op_strategy() -> impl Strategy<Value = Option<u8>>", "fn ring_buffer_matches_model("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l121_ext_valid_port_strategy"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["fn valid_port() -> impl Strategy<Value = u16>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l122_ceil_div_u32"
+lesson = "02-bounded-model-checking-kani.md"
+needles = ["fn ceil_div_u32(dividend: u32, divisor: u32)"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l124_hw_register_id"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct RegisterId<const N: usize>", "pub fn from_wire<const N: usize>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l124_nonzero_quota"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub struct NonZeroQuota(u64);", "let try_use ="]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let try_use ="
+
+[[snippet]]
+module = "l124_ext_handshake_verifier_demo"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["use level_12_verification::handshake::{Authenticated, HandshakeVerifier, Session};"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() -> Result<(), HandshakeDemoError>", "pub(crate) fn demo() -> Result<(), HandshakeDemoError>"],
+]
+
+[[snippet]]
+module = "l125_admit_frame"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["enum AdmitError {", "fn admit_frame("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l125_ext_capstone_gate_hmac"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["pub mod capstone_gate {", "pub fn sign_order("]
+replacements = [
+  ["#![cfg_attr(not(test), no_std)]", ""],
+  ["#![forbid(unsafe_code)]", ""],
+]
+
+[[snippet]]
+module = "l125_ext_spawn_contract"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["fn spawn_contract<FrameLease, ServiceConfig, F, Fut>("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l125_ext_wait_for_space"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["async fn wait_for_space(space_available: &tokio::sync::Notify)"]
+auto_pub_crate = true

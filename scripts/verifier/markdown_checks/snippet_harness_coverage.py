@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import pathlib
 import re
@@ -20,7 +19,15 @@ from verifier.snapshot import (
 )
 
 from .snippet_assertion_gate import verify_snippet_assertions
-from .snippet_replacement_gate import verify_snippet_replacements
+from .snippet_replacement_gate import (
+    ParsedSnippetSpec as _ParsedSnippetSpec,
+    parse_rust_string_literal as _parse_rust_string_literal,
+    parse_snippets_toml,
+    scan_spec_chain_end as _scan_spec_chain_end,
+    verify_build_rs_function_lengths,
+    verify_manifest_replacements,
+    verify_snippet_replacements,
+)
 
 # Canonical mapping from curriculum track prefix to its behavioral snippet harness crate.
 CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
@@ -107,83 +114,6 @@ _FORBIDDEN_STUB_RE = re.compile(
 )
 _SNIPPET_SPEC_CALL_RE = re.compile(r"\bSnippetSpec::new\s*\(")
 _TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?test\]")
-
-
-@dataclasses.dataclass(frozen=True)
-class _ParsedSnippetSpec:
-    name: str
-    lesson_arg: str
-    needles: Tuple[str, ...]
-    first_match: bool
-    raw_only: bool
-
-
-def _parse_rust_string_literal(src: str, pos: int) -> Tuple[Optional[str], int]:
-    """Parse a standard or raw Rust string literal starting at `pos`."""
-    n = len(src)
-    while pos < n and src[pos].isspace():
-        pos += 1
-    if pos >= n:
-        return None, pos
-    if src[pos] == '"':
-        pos += 1
-        out: List[str] = []
-        escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
-        while pos < n:
-            ch = src[pos]
-            if ch == "\\" and pos + 1 < n:
-                nxt = src[pos + 1]
-                out.append(escapes.get(nxt, nxt))
-                pos += 2
-                continue
-            if ch == '"':
-                return "".join(out), pos + 1
-            out.append(ch)
-            pos += 1
-        return None, pos
-    if src[pos] == "r":
-        j = pos + 1
-        hashes = 0
-        while j < n and src[j] == "#":
-            hashes += 1
-            j += 1
-        if j < n and src[j] == '"':
-            j += 1
-            closing = '"' + ("#" * hashes)
-            end = src.find(closing, j)
-            if end != -1:
-                return src[j:end], end + len(closing)
-    return None, pos
-
-
-def _scan_spec_chain_end(src: str, pos: int) -> int:
-    """Advance past chained builder methods on `SnippetSpec::new(...)` to the delimiting `,`, `;`, or `]`."""
-    n = len(src)
-    depth_p = 0
-    depth_b = 0
-    while pos < n:
-        ch = src[pos]
-        if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
-            lit, next_pos = _parse_rust_string_literal(src, pos)
-            if lit is not None:
-                pos = next_pos
-                continue
-        if ch == "(":
-            depth_p += 1
-        elif ch == ")":
-            if depth_p == 0:
-                break
-            depth_p -= 1
-        elif ch == "[":
-            depth_b += 1
-        elif ch == "]":
-            if depth_b == 0:
-                break
-            depth_b -= 1
-        elif ch in ",;" and depth_p == 0 and depth_b == 0:
-            break
-        pos += 1
-    return pos
 
 
 def _parse_snippet_specs(build_text: str) -> List[_ParsedSnippetSpec]:
@@ -339,17 +269,22 @@ def _strip_rust_comments(code: str) -> str:
     return "".join(chars)
 
 
-def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, List[str], str]:
-    """Return `(comment_stripped_build_rs_text, test_file_raw_texts, test_rel_posix)` for an example crate."""
+def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, Optional[str], List[str], str]:
+    """Return `(comment_stripped_build_rs_text, manifest_toml_text, test_file_raw_texts, build_rs_raw)`."""
     build_parts: List[str] = []
     build_rs = crate_dir / "build.rs"
+    build_rs_raw = ""
     if snapshot_is_file(build_rs):
-        build_parts.append(_strip_rust_comments(snapshot_read_text(build_rs)))
+        build_rs_raw = snapshot_read_text(build_rs)
+        build_parts.append(_strip_rust_comments(build_rs_raw))
     build_specs_dir = crate_dir / "build_specs"
     if snapshot_is_dir(build_specs_dir):
         for child in sorted(snapshot_iterdir(build_specs_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
                 build_parts.append(_strip_rust_comments(snapshot_read_text(child)))
+
+    manifest_path = crate_dir / "snippets.toml"
+    manifest_text = snapshot_read_text(manifest_path) if snapshot_is_file(manifest_path) else None
 
     test_rs = crate_dir / "tests" / "lesson_snippets.rs"
     test_parts: List[str] = []
@@ -360,7 +295,7 @@ def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, List[str], str]
         for child in sorted(snapshot_iterdir(sub_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
                 test_parts.append(snapshot_read_text(child))
-    return "\n".join(build_parts), test_parts, test_rs.as_posix()
+    return "\n".join(build_parts), manifest_text, test_parts, build_rs_raw
 
 
 def _track_key_for_dir(track_name: str) -> str:
@@ -373,6 +308,8 @@ def _check_crate_harness_invariants(
     crate_rel: str,
     test_rel: str,
     build_masked: str,
+    manifest_text: Optional[str],
+    build_rs_raw: str,
     test_masked: str,
     includes_gen: bool,
     test_files_raw: List[str],
@@ -413,7 +350,7 @@ def _check_crate_harness_invariants(
     stub_hits = sorted(
         {
             next(g for g in m.groups() if g is not None)
-            for src in (build_masked, test_masked)
+            for src in (build_masked, manifest_text or "", test_masked)
             for m in _FORBIDDEN_STUB_RE.finditer(src)
         }
     )
@@ -423,7 +360,10 @@ def _check_crate_harness_invariants(
             f"import replacement is forbidden in snippet harnesses (found: "
             f"{', '.join(stub_hits)}; test against real crates instead)"
         )
+    if manifest_text is not None:
+        verify_manifest_replacements(crate_rel, test_rel, parsed_specs, errors)
     verify_snippet_replacements(crate_rel, test_rel, build_masked, errors)
+    verify_build_rs_function_lengths(crate_rel, build_rs_raw, errors)
     crate_ident = pathlib.PurePosixPath(crate_rel).name.replace("-", "_")
     escaped_ident = re.escape(crate_ident)
     imports_companion = bool(
@@ -438,6 +378,120 @@ def _check_crate_harness_invariants(
         )
 
 
+def _verify_track_snippet_coverage(
+    repo_root: pathlib.Path,
+    track_dir: pathlib.Path,
+    checked_crates: set[str],
+    errors: List[str],
+) -> Tuple[int, int]:
+    """Verify snippet harness coverage for one curriculum track; return `(ext_runnable, ext_covered)`."""
+    track_key = _track_key_for_dir(track_dir.name)
+    crate_rel = CURRICULUM_SNIPPET_HARNESS_MAP.get(track_key)
+    if crate_rel is None:
+        errors.append(
+            f"{track_dir.name}:1: snippet-harness-coverage lint: curriculum track "
+            f"`{track_dir.name}` has no registered `rl-snippet-harness` example crate"
+        )
+        return 0, 0
+
+    crate_dir = repo_root / crate_rel
+    test_rs = crate_dir / "tests" / "lesson_snippets.rs"
+    test_rel = f"{crate_rel}/tests/lesson_snippets.rs"
+    if not snapshot_is_file(test_rs):
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: missing behavioral snippet "
+            f"harness test file for `{track_dir.name}`"
+        )
+        return 0, 0
+
+    build_text, manifest_text, test_files_raw, build_rs_raw = _read_harness_sources(crate_dir)
+    test_lexes = [lex_rust2024_via_audit(part) for part in test_files_raw]
+    test_masked = "\n".join(lx.masked_code for lx in test_lexes)
+    includes_gen = any(
+        "lesson_snippets_gen.rs" in lx.source[s:e]
+        for lx in test_lexes
+        for s, e in lx.literal_spans
+    )
+    parsed_specs = (
+        parse_snippets_toml(manifest_text)[1]
+        if manifest_text is not None
+        else _parse_snippet_specs(build_text)
+    )
+    if crate_rel not in checked_crates:
+        checked_crates.add(crate_rel)
+        _check_crate_harness_invariants(
+            crate_rel, test_rel, build_text, manifest_text, build_rs_raw,
+            test_masked, includes_gen, test_files_raw, parsed_specs, errors,
+        )
+
+    spec_lesson_names = {pathlib.PurePosixPath(spec.lesson_arg).name for spec in parsed_specs}
+    lesson_files = sorted(
+        p for p in snapshot_iterdir(track_dir)
+        if snapshot_is_file(p) and p.suffix == ".md" and p.name != "README.md"
+    )
+    missing_lessons = [
+        snapshot_rel_posix(lf, repo_root) for lf in lesson_files if lf.name not in spec_lesson_names
+    ]
+    if missing_lessons:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` has "
+            f"lesson(s) without `rl-snippet-harness` coverage: {', '.join(missing_lessons)}"
+        )
+
+    blocks_by_lesson = {
+        lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf) for lf in lesson_files
+    }
+    runnable_by_lesson = {
+        name: sum(1 for _, is_runnable in blocks if is_runnable)
+        for name, blocks in blocks_by_lesson.items()
+    }
+    total_runnable = sum(runnable_by_lesson.values())
+    covered_by_lesson = _resolve_covered_block_fingerprints(parsed_specs, blocks_by_lesson)
+    covered_blocks = sum(len(fps) for fps in covered_by_lesson.values())
+    min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 0.08)
+    if total_runnable > 0 and (covered_blocks / total_runnable) < min_ratio:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
+            f"block-level snippet coverage {covered_blocks}/{total_runnable} "
+            f"({(covered_blocks / total_runnable) * 100.0:.1f}%) is below required floor {min_ratio * 100.0:.1f}%"
+        )
+
+    min_lesson_ratio = MIN_LESSON_BLOCK_COVERAGE_RATIO.get(track_key)
+    if min_lesson_ratio is not None:
+        for lf in lesson_files:
+            lesson_runnable = runnable_by_lesson[lf.name]
+            if lesson_runnable == 0:
+                continue
+            lesson_covered = len(covered_by_lesson[lf.name])
+            if (lesson_covered / lesson_runnable) < min_lesson_ratio:
+                lesson_rel = snapshot_rel_posix(lf, repo_root)
+                errors.append(
+                    f"{test_rel}:1: snippet-harness-coverage lint: lesson `{lesson_rel}` "
+                    f"block-level snippet coverage {lesson_covered}/{lesson_runnable} "
+                    f"({(lesson_covered / lesson_runnable) * 100.0:.1f}%) is below required per-lesson floor "
+                    f"{min_lesson_ratio * 100.0:.1f}%"
+                )
+
+    ext_runnable = 0
+    ext_covered = 0
+    for name, blocks in blocks_by_lesson.items():
+        cov_fps = covered_by_lesson[name]
+        for raw_block, is_runnable in blocks:
+            if is_runnable and _is_external_crate_block(raw_block):
+                ext_runnable += 1
+                if _snippet_fingerprint(raw_block) in cov_fps:
+                    ext_covered += 1
+    min_ext_ratio = MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO.get(track_key)
+    if min_ext_ratio is not None and ext_runnable > 0 and (ext_covered / ext_runnable) < min_ext_ratio:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
+            f"external-crate (`// [خارجي:`) snippet coverage {ext_covered}/{ext_runnable} "
+            f"({(ext_covered / ext_runnable) * 100.0:.1f}%) is below required external floor "
+            f"{min_ext_ratio * 100.0:.1f}%"
+        )
+    return ext_runnable, ext_covered
+
+
 def verify_curriculum_snippet_harness_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -446,9 +500,7 @@ def verify_curriculum_snippet_harness_coverage(
     if not snapshot_is_file(repo_root / "examples" / "Cargo.toml"):
         return
     track_dirs = sorted(
-        p
-        for p in snapshot_iterdir(repo_root)
-        if snapshot_is_dir(p) and is_course_track_dir(p.name)
+        p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)
     )
     if not track_dirs:
         return
@@ -457,125 +509,9 @@ def verify_curriculum_snippet_harness_coverage(
     total_ext_runnable = 0
     total_ext_covered = 0
     for track_dir in track_dirs:
-        track_key = _track_key_for_dir(track_dir.name)
-        crate_rel = CURRICULUM_SNIPPET_HARNESS_MAP.get(track_key)
-        if crate_rel is None:
-            errors.append(
-                f"{track_dir.name}:1: snippet-harness-coverage lint: curriculum track "
-                f"`{track_dir.name}` has no registered `rl-snippet-harness` example crate"
-            )
-            continue
-
-        crate_dir = repo_root / crate_rel
-        test_rs = crate_dir / "tests" / "lesson_snippets.rs"
-        test_rel = f"{crate_rel}/tests/lesson_snippets.rs"
-        if not snapshot_is_file(test_rs):
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: missing behavioral snippet "
-                f"harness test file for `{track_dir.name}`"
-            )
-            continue
-
-        build_text, test_files_raw, _ = _read_harness_sources(crate_dir)
-        test_lexes = [lex_rust2024_via_audit(part) for part in test_files_raw]
-        test_masked = "\n".join(lx.masked_code for lx in test_lexes)
-        includes_gen = any(
-            "lesson_snippets_gen.rs" in lx.source[s:e]
-            for lx in test_lexes
-            for s, e in lx.literal_spans
-        )
-        parsed_specs = _parse_snippet_specs(build_text)
-        if crate_rel not in checked_crates:
-            checked_crates.add(crate_rel)
-            _check_crate_harness_invariants(
-                crate_rel,
-                test_rel,
-                build_text,
-                test_masked,
-                includes_gen,
-                test_files_raw,
-                parsed_specs,
-                errors,
-            )
-
-        spec_lesson_names = {
-            pathlib.PurePosixPath(spec.lesson_arg).name for spec in parsed_specs
-        }
-        lesson_files = sorted(
-            p
-            for p in snapshot_iterdir(track_dir)
-            if snapshot_is_file(p) and p.suffix == ".md" and p.name != "README.md"
-        )
-        missing_lessons = [
-            snapshot_rel_posix(lf, repo_root)
-            for lf in lesson_files
-            if lf.name not in spec_lesson_names
-        ]
-        if missing_lessons:
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` has "
-                f"lesson(s) without `rl-snippet-harness` coverage: {', '.join(missing_lessons)}"
-            )
-
-        blocks_by_lesson = {
-            lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf)
-            for lf in lesson_files
-        }
-        runnable_by_lesson = {
-            name: sum(1 for _, is_runnable in blocks if is_runnable)
-            for name, blocks in blocks_by_lesson.items()
-        }
-        total_runnable = sum(runnable_by_lesson.values())
-        covered_by_lesson = _resolve_covered_block_fingerprints(
-            parsed_specs, blocks_by_lesson
-        )
-        covered_blocks = sum(len(fps) for fps in covered_by_lesson.values())
-        min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 0.08)
-        if total_runnable > 0 and (covered_blocks / total_runnable) < min_ratio:
-            actual_pct = (covered_blocks / total_runnable) * 100.0
-            min_pct = min_ratio * 100.0
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
-                f"block-level snippet coverage {covered_blocks}/{total_runnable} "
-                f"({actual_pct:.1f}%) is below required floor {min_pct:.1f}%"
-            )
-
-        min_lesson_ratio = MIN_LESSON_BLOCK_COVERAGE_RATIO.get(track_key)
-        if min_lesson_ratio is not None:
-            for lf in lesson_files:
-                lesson_runnable = runnable_by_lesson[lf.name]
-                if lesson_runnable == 0:
-                    continue
-                lesson_covered = len(covered_by_lesson[lf.name])
-                if (lesson_covered / lesson_runnable) < min_lesson_ratio:
-                    actual_pct = (lesson_covered / lesson_runnable) * 100.0
-                    min_pct = min_lesson_ratio * 100.0
-                    lesson_rel = snapshot_rel_posix(lf, repo_root)
-                    errors.append(
-                        f"{test_rel}:1: snippet-harness-coverage lint: lesson `{lesson_rel}` "
-                        f"block-level snippet coverage {lesson_covered}/{lesson_runnable} "
-                        f"({actual_pct:.1f}%) is below required per-lesson floor {min_pct:.1f}%"
-                    )
-
-        ext_runnable = 0
-        ext_covered = 0
-        for name, blocks in blocks_by_lesson.items():
-            cov_fps = covered_by_lesson[name]
-            for raw_block, is_runnable in blocks:
-                if is_runnable and _is_external_crate_block(raw_block):
-                    ext_runnable += 1
-                    if _snippet_fingerprint(raw_block) in cov_fps:
-                        ext_covered += 1
-        total_ext_runnable += ext_runnable
-        total_ext_covered += ext_covered
-        min_ext_ratio = MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO.get(track_key)
-        if min_ext_ratio is not None and ext_runnable > 0 and (ext_covered / ext_runnable) < min_ext_ratio:
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
-                f"external-crate (`// [خارجي:`) snippet coverage {ext_covered}/{ext_runnable} "
-                f"({(ext_covered / ext_runnable) * 100.0:.1f}%) is below required external floor "
-                f"{min_ext_ratio * 100.0:.1f}%"
-            )
+        ext_run, ext_cov = _verify_track_snippet_coverage(repo_root, track_dir, checked_crates, errors)
+        total_ext_runnable += ext_run
+        total_ext_covered += ext_cov
 
     if (
         len(track_dirs) >= 2

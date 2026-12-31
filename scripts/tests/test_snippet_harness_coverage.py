@@ -491,7 +491,7 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected nested import deletion rejection, got: {errors}",
             )
 
-    def test_pure_visibility_upgrade_and_non_destructive_tokio_main_attr_pass(self) -> None:
+    def test_non_destructive_tokio_main_attr_and_entrypoint_rename_pass_while_manual_pub_crate_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             track = root / "level-05-web-and-databases"
@@ -507,8 +507,6 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 '        SnippetSpec::new("l51_ok", "01-web.md", &["fn ok()"])\n'
                 '            .with_replacements(&[\n'
                 '                ("#[tokio::main]", ""),\n'
-                '                ("fn ok()", "pub(crate) fn ok()"),\n'
-                '                ("struct Wrap(u32);", "pub(crate) struct Wrap(pub(crate) u32);"),\n'
                 '                ("async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_demo() -> Result<(), Box<dyn std::error::Error>>"),\n'
                 '            ]),\n'
                 '    ];\n'
@@ -525,6 +523,23 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
             errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertEqual(errors, [])
+
+            # Manual visibility-only pub(crate) replacements are now rejected in favor of auto_pub_crate = true.
+            (ex / "build.rs").write_text(
+                'fn main() {\n'
+                '    let _ = [\n'
+                '        SnippetSpec::new("l51_ok", "01-web.md", &["fn ok()"])\n'
+                '            .with_replacements(&[("fn ok()", "pub(crate) fn ok()")]),\n'
+                '    ];\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            vis_errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, vis_errors)
+            self.assertTrue(
+                any("auto_pub_crate" in e for e in vis_errors),
+                f"expected manual pub(crate) replacement rejection, got: {vis_errors}",
+            )
 
 
 if __name__ == "__main__":

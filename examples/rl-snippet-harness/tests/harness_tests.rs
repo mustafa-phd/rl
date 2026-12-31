@@ -1,0 +1,294 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rl_snippet_harness::{
+    ManifestWrapper, emit_snippet_modules_from_manifest, parse_snippet_manifest, promote_pub_crate,
+};
+
+static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "rl_harness_test_{}_{seq}_{tag}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create test temp dir");
+    dir
+}
+
+#[test]
+fn promotes_all_top_level_private_items_and_preserves_attributes() {
+    let src = r#"
+#[inline]
+fn alpha() {}
+
+async fn beta() {}
+
+const fn gamma() -> u32 { 7 }
+
+unsafe fn delta() {}
+
+#[derive(Debug)]
+struct Point {
+    #[allow(dead_code)]
+    x: i32,
+    pub y: i32,
+}
+
+struct Wrapper(u64, pub u8);
+
+enum Mode { Fast, Safe }
+
+trait Verifier {
+    fn verify(&self) -> bool;
+}
+
+type Alias = u32;
+
+const LIMIT: usize = 16;
+
+const _: () = assert!(LIMIT > 0);
+
+static COUNTER: usize = 0;
+
+mod inner {
+    fn inside_mod() {}
+}
+"#;
+    let out = promote_pub_crate(src);
+    assert!(out.contains("#[inline]\npub(crate) fn alpha()"));
+    assert!(out.contains("pub(crate) async fn beta()"));
+    assert!(out.contains("pub(crate) const fn gamma()"));
+    assert!(out.contains("pub(crate) unsafe fn delta()"));
+    assert!(out.contains("#[derive(Debug)]\npub(crate) struct Point"));
+    assert!(out.contains("#[allow(dead_code)]\n    pub(crate) x: i32,"));
+    assert!(out.contains("    pub y: i32,"));
+    assert!(!out.contains("pub(crate) pub y"));
+    assert!(out.contains("pub(crate) struct Wrapper(pub(crate) u64, pub u8);"));
+    assert!(out.contains("pub(crate) enum Mode { Fast, Safe }"));
+    assert!(out.contains("pub(crate) trait Verifier {\n    fn verify(&self) -> bool;\n}"));
+    assert!(out.contains("pub(crate) type Alias = u32;"));
+    assert!(out.contains("pub(crate) const LIMIT: usize = 16;"));
+    assert!(out.contains("const _: () = assert!(LIMIT > 0);"));
+    assert!(!out.contains("pub(crate) const _:"));
+    assert!(out.contains("pub(crate) static COUNTER: usize = 0;"));
+    assert!(out.contains("pub(crate) mod inner {\n    pub(crate) fn inside_mod() {}\n}"));
+}
+
+#[test]
+fn skips_comments_strings_raw_strings_and_byte_strings() {
+    let src = r###"
+// fn in_line_comment() {}
+/* struct InBlockComment { x: u32 }
+   /* nested /* const NESTED: u8 = 1; */ enum StillComment { A } */
+   fn after_nested_close() {}
+*/
+const RAW: &str = r#"
+fn in_raw_string() {}
+struct AlsoInRaw { a: u8 }
+"#;
+const BYTES: &[u8] = br##"fn in_raw_bytes() {}"##;
+const REGULAR: &str = "fn in_string() {} \"struct Escaped {}\"";
+const BYTE_LIT: &[u8] = b"static IN_BYTES: u8 = 0;";
+fn real_fn() {
+    let _c = '"';
+    let _esc = '\'';
+}
+"###;
+    let out = promote_pub_crate(src);
+    assert!(out.contains("// fn in_line_comment() {}"));
+    assert!(out.contains("/* struct InBlockComment"));
+    assert!(out.contains("fn in_raw_string() {}"));
+    assert!(out.contains("fn in_raw_bytes() {}"));
+    assert!(out.contains("\"fn in_string() {} \\\"struct Escaped {}\\\"\""));
+    assert!(out.contains("b\"static IN_BYTES: u8 = 0;\""));
+    assert!(out.contains("pub(crate) const RAW: &str"));
+    assert!(out.contains("pub(crate) fn real_fn()"));
+}
+
+#[test]
+fn skips_already_public_items_trait_impls_and_nested_fn_items() {
+    let src = r#"
+pub fn already_pub() {}
+pub(crate) struct AlreadyCrate { pub(super) field: u8 }
+pub(super) enum AlreadySuper { A }
+
+struct Counter {
+    value: u32,
+}
+
+impl Counter {
+    fn new() -> Self {
+        fn nested_helper() -> u32 { 0 }
+        struct NestedLocal { x: u32 }
+        Self { value: nested_helper() }
+    }
+
+    pub fn already_pub_method(&self) -> u32 { self.value }
+}
+
+impl std::fmt::Display for Counter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.value)
+    }
+}
+
+impl<T: for<'a> From<&'a str>> Wrapper<T> {
+    fn build(v: T) -> Self { Self(v) }
+}
+"#;
+    let out = promote_pub_crate(src);
+    assert!(out.contains("pub fn already_pub()"));
+    assert!(!out.contains("pub(crate) pub fn already_pub"));
+    assert!(out.contains("pub(crate) struct AlreadyCrate { pub(super) field: u8 }"));
+    assert!(out.contains("pub(super) enum AlreadySuper"));
+    assert!(out.contains("impl Counter {\n    pub(crate) fn new()"));
+    assert!(!out.contains("pub(crate) impl Counter"));
+    assert!(out.contains("fn nested_helper() -> u32"));
+    assert!(!out.contains("pub(crate) fn nested_helper"));
+    assert!(out.contains("struct NestedLocal { x: u32 }"));
+    assert!(!out.contains("pub(crate) struct NestedLocal"));
+    assert!(out.contains("    pub fn already_pub_method(&self)"));
+    assert!(out.contains("impl std::fmt::Display for Counter {\n    fn fmt("));
+    assert!(!out.contains("pub(crate) fn fmt("));
+    assert!(out.contains("impl<T: for<'a> From<&'a str>> Wrapper<T> {\n    pub(crate) fn build("));
+}
+
+#[test]
+fn parses_declarative_manifest_with_all_wrappers_and_escapes() {
+    let manifest_text = r##"
+# Comment line
+lessons_dir = "../../level-01-foundations"
+
+[[snippet]]
+module = "l11_demo"
+lesson = "01-intro.md"
+needles = ["fn alpha(", "let x = \"hi\";"]
+auto_pub_crate = true
+first_match = true
+wrapper = "module_and_run_from"
+run_from = "let out ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ['fn main()', 'pub(crate) fn run()'],
+]
+
+[[snippet]]
+module = "l11_ret"
+lesson = "01-intro.md"
+needles = ["let a = 1;"]
+wrapper = "run_fn_return"
+return_expr = "a"
+return_ty = "u32"
+
+[[snippet]]
+module = "l11_raw"
+lesson = "01-intro.md"
+needles = ["compile_fail"]
+wrapper = "raw_only"
+"##;
+
+    let parsed = parse_snippet_manifest(manifest_text).expect("manifest parses");
+    assert_eq!(parsed.lessons_dir, "../../level-01-foundations");
+    assert_eq!(parsed.snippets.len(), 3);
+
+    let first = &parsed.snippets[0];
+    assert_eq!(first.module_name(), "l11_demo");
+    assert_eq!(first.lesson_file(), "01-intro.md");
+    assert_eq!(
+        first.required_needles(),
+        &["fn alpha(".to_owned(), "let x = \"hi\";".to_owned()]
+    );
+    assert!(first.auto_pub_crate());
+    assert!(first.first_match());
+    assert!(!first.strip_tokio_main());
+    assert_eq!(
+        first.wrapper(),
+        &ManifestWrapper::ModuleAndRunFrom("let out =".to_owned())
+    );
+    assert_eq!(
+        first.replacements(),
+        &[
+            ("#![forbid(unsafe_code)]\n".to_owned(), String::new()),
+            ("fn main()".to_owned(), "pub(crate) fn run()".to_owned()),
+        ]
+    );
+
+    assert_eq!(
+        parsed.snippets[1].wrapper(),
+        &ManifestWrapper::RunFnReturn {
+            return_expr: "a".to_owned(),
+            return_ty: "u32".to_owned(),
+        }
+    );
+    assert_eq!(parsed.snippets[2].wrapper(), &ManifestWrapper::RawOnly);
+}
+
+#[test]
+fn rejects_malformed_manifest_entries() {
+    assert!(parse_snippet_manifest("[[snippet]]\nmodule = \"a\"\n").is_err());
+    assert!(
+        parse_snippet_manifest(
+            "lessons_dir = \".\"\n[[snippet]]\nmodule = \"a\"\nlesson = \"01.md\"\nneedles = []\n"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_snippet_manifest(
+            "lessons_dir = \".\"\n[[snippet]]\nmodule = \"a\"\nlesson = \"01.md\"\nneedles = [\"x\"]\nwrapper = \"bogus\"\n"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn emits_gen_and_manifest_json_from_declarative_manifest() {
+    let dir = temp_dir("emit");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).expect("create lessons dir");
+    fs::create_dir_all(&out).expect("create out dir");
+
+    fs::write(
+        lessons.join("01-demo.md"),
+        "# Demo\n```rust\nstruct Pair { a: u32 }\nfn make() -> Pair { Pair { a: 7 } }\n```\n",
+    )
+    .expect("write lesson");
+
+    let manifest_path = dir.join("snippets.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+lessons_dir = "lessons"
+
+[[snippet]]
+module = "demo_pair"
+lesson = "01-demo.md"
+needles = ["struct Pair", "fn make()"]
+auto_pub_crate = true
+"#,
+    )
+    .expect("write manifest");
+
+    emit_snippet_modules_from_manifest(&dir, &manifest_path, &out);
+
+    let generated_mod = fs::read_to_string(out.join("demo_pair.rs")).expect("read demo_pair.rs");
+    assert!(generated_mod.contains("pub(crate) struct Pair { pub(crate) a: u32 }"));
+    assert!(generated_mod.contains("pub(crate) fn make() -> Pair"));
+
+    let gen_rs = fs::read_to_string(out.join("lesson_snippets_gen.rs")).expect("read gen");
+    assert!(gen_rs.contains("mod demo_pair {"));
+    assert!(gen_rs.contains("include!(concat!(env!(\"OUT_DIR\"), \"/demo_pair.rs\"));"));
+
+    let manifest_json =
+        fs::read_to_string(out.join("lesson_snippets_manifest.json")).expect("read json");
+    assert!(manifest_json.contains("\"schema_version\": 1"));
+    assert!(manifest_json.contains("\"module_name\": \"demo_pair\""));
+    assert!(manifest_json.contains("\"wrapper\": \"module\""));
+
+    let _ = fs::remove_dir_all(&dir);
+}

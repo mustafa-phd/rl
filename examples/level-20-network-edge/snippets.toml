@@ -1,0 +1,504 @@
+# Declarative lesson snippet manifest for level-20-network-edge.
+lessons_dir = "../../level-20-network-edge-and-protocols"
+
+[[snippet]]
+module = "l201_ipv4_prefix_count"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["fn ipv4_prefix_address_count("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let slash_24_total ="
+
+[[snippet]]
+module = "l202_rrsig_window"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn rrsig_window_ok("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let inception ="
+
+[[snippet]]
+module = "l202_accepts_brotli"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn accepts_brotli("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let brotli_key ="
+
+[[snippet]]
+module = "l203_tcp_fsm"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["mod tcp_fsm {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let listener ="
+
+[[snippet]]
+module = "l203_quic_migration"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["pub mod quic_migration {"]
+
+[[snippet]]
+module = "l203_zero_rtt_endpoint"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn allow_zero_rtt_endpoint("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let first_get ="
+
+[[snippet]]
+module = "l203_effective_send_window"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn effective_send_window("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let unvalidated_cellular ="
+
+[[snippet]]
+module = "l204_trim_http_ows"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn trim_http_ows("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let clean_ows ="
+
+[[snippet]]
+module = "l205_tcp_mss_from_mtu"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn tcp_mss_from_mtu("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l205_evaluate_handshake"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn evaluate_handshake("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let clean_v12 ="
+
+[[snippet]]
+module = "l206_double_encoding"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["fn double_encoding_detected("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let probe ="
+
+[[snippet]]
+module = "l206_scan_signatures_mask"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["fn scan_signatures_mask("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let hit_mask ="
+
+[[snippet]]
+module = "l207_should_retry_rpc"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn should_retry_rpc("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let safe ="
+
+[[snippet]]
+module = "l201_effective_v6_path_mtu"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["fn effective_v6_path_mtu("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = effective_v6_path_mtu("
+
+[[snippet]]
+module = "l201_lease_needs_renewal"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["fn lease_needs_renewal("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l201_count_active_sessions"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["fn count_active_sessions("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let session_expiries ="
+
+[[snippet]]
+module = "l201_clamp_path_mtu"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["fn clamp_path_mtu("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let v4_tight ="
+
+[[snippet]]
+module = "l202_pick_pop"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn pick_pop<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let pops ="
+
+[[snippet]]
+module = "l202_has_poisoning_header"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn has_poisoning_header("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let incoming_headers ="
+
+[[snippet]]
+module = "l202_resolve_cname_ttl"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn resolve_cname_ttl("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let short_chain ="
+
+[[snippet]]
+module = "l203_rwnd_send_budget"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["let rwnd_bytes = 32_768u32;"]
+wrapper = "run_fn_return"
+return_expr = "send_budget"
+return_ty = "u32"
+
+[[snippet]]
+module = "l203_is_in_time_wait"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn is_in_time_wait(", "fn verify_syn_cookie("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let still_waiting ="
+
+[[snippet]]
+module = "l204_ready_h3_streams"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn ready_h3_streams(stream_states: &[(u64, bool, bool)]) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "ready_h3_streams(&streams)"
+return_ty = "usize"
+
+[[snippet]]
+module = "l204_can_strip_header"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn can_strip_header(header_name: &str) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(attacker_attempt, standard_hop_header)"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l204_accepts_new_traffic"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn accepts_new_traffic(healthy: bool, draining: bool, err_streak: u32) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(ready, maint, bad)"
+return_ty = "(bool, bool, bool)"
+
+[[snippet]]
+module = "l205_handshake_round_trips"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn handshake_round_trips(tls_version: u16) -> Option<u8> {"]
+wrapper = "run_fn_return"
+return_expr = "(handshake_round_trips(0x0304), handshake_round_trips(0x0303), handshake_round_trips(0x0301))"
+return_ty = "(Option<u8>, Option<u8>, Option<u8>)"
+
+[[snippet]]
+module = "l205_select_openvpn_transport"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn select_openvpn_transport(udp_reachable: bool, allow_tcp_fallback: bool)"]
+wrapper = "run_fn_return"
+return_expr = "(select_openvpn_transport(true, true), select_openvpn_transport(false, true), select_openvpn_transport(false, false))"
+return_ty = "(&'static str, &'static str, &'static str)"
+
+[[snippet]]
+module = "l207_xml_depth_within"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn xml_depth_within(tags: &[i32], max_depth: i32) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within(&[1, 1, 1], 2))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l207_mqtt_packets_per_publish"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn mqtt_packets_per_publish(qos: u8) -> u8 {"]
+wrapper = "run_fn_return"
+return_expr = "(qos0_packets, qos1_packets, qos2_packets)"
+return_ty = "(u8, u8, u8)"
+
+[[snippet]]
+module = "l207_remaining_deadline"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn remaining_deadline(deadline_ms: u64, now_ms: u64) -> Option<u64> {"]
+wrapper = "run_fn_return"
+return_expr = "(ok, late)"
+return_ty = "(Option<u64>, Option<u64>)"
+
+[[snippet]]
+module = "l208_backpressure_triggered"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["let backpressure_triggered = queued >= capacity;"]
+wrapper = "run_fn_return"
+return_expr = "backpressure_triggered"
+return_ty = "bool"
+
+[[snippet]]
+module = "l208_replay_or_run"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["fn replay_or_run<'a>(history: &[(&'a str, &'a str)], step: &str) -> &'a str {"]
+wrapper = "run_fn_return"
+return_expr = "(first_step, third_step)"
+return_ty = "(&'static str, &'static str)"
+
+[[snippet]]
+module = "l208_count_steps_to_rollback"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["fn count_steps_to_rollback(outcomes: &[(&str, bool)]) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "(count_steps_to_rollback(&partial_fail), count_steps_to_rollback(&all_ok))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l208_retry_delay_ms"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["fn retry_delay_ms("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let attempt_0_ms ="
+
+[[snippet]]
+module = "l202_build_key_into"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn build_key_into<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut scratch ="
+
+[[snippet]]
+module = "l204_conn_reset_guard"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["struct ConnResetGuard {"]
+wrapper = "run_fn_return"
+return_expr = "(guard.active.get(), goaway_1, goaway_2, goaway_next_win)"
+return_ty = "(u32, bool, bool, bool)"
+
+[[snippet]]
+module = "l204_route_l4_bucket"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn route_l4_bucket("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l204_p2c_candidate"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["struct BackendCandidate<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "chosen"
+return_ty = "&'static str"
+
+[[snippet]]
+module = "l204_ewma_quiz"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["struct EwmaSample<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "(winner, eject_second_of_five, eject_third_of_five)"
+return_ty = "(&'static str, bool, bool)"
+
+[[snippet]]
+module = "l205_lpm_bucket_lookup"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn lpm_bucket_lookup<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut buckets:"
+
+[[snippet]]
+module = "l205_ipsec_udp_port"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn ipsec_udp_port("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l205_select_warp_transport"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn select_warp_transport("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l205_route_warp"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["fn route_warp("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let pop_ip ="
+
+[[snippet]]
+module = "l206_verified_permit"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["struct VerifiedPermit<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "(unencrypted.is_some(), executed)"
+return_ty = "(bool, String)"
+
+[[snippet]]
+module = "l206_is_valid_egress_target"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["fn is_valid_egress_target("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let https_ok ="
+
+[[snippet]]
+module = "l206_access_claim"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["struct AccessClaim<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "(ok, cross_app, expired)"
+return_ty = "(bool, bool, bool)"
+
+[[snippet]]
+module = "l206_assertion_window_quiz"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["fn assertion_window_valid("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let slight_skew ="
+
+[[snippet]]
+module = "l207_match_single_level"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn match_single_level("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let topic_filter ="
+
+[[snippet]]
+module = "l207_device_can_publish"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["fn device_can_publish("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l207_mqtt_acl_quiz"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["enum MqttRole<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "(own_lwt, prefix_spoof, device_sys, ops_sys)"
+return_ty = "(bool, bool, bool, bool)"
+
+[[snippet]]
+module = "l208_s3_byte_limits"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["const DEFAULT_S3_MAX_OBJECT_BYTES:"]
+wrapper = "run_fn_return"
+return_expr = "(bucket.max_part_bytes, bucket.max_object_bytes)"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l208_multipart_slot_guard"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["struct MultipartSlotGuard<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "active_multiparts"
+return_ty = "usize"
+
+[[snippet]]
+module = "l208_multipart_upload_guard"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["struct MultipartUploadGuard<'a> {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut active_multiparts = 1usize;"
+
+[[snippet]]
+module = "l208_verified_object_op"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["struct VerifiedObjectOp<'a> {"]
+wrapper = "run_fn_return"
+return_expr = "(too_long.is_some(), public_bucket.is_some(), target)"
+return_ty = "(bool, bool, String)"
+
+[[snippet]]
+module = "l208_canonical_query_quiz"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["fn canonical_query_and_ttl("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = canonical_query_and_ttl("
+
+[[snippet]]
+module = "l202_prefers_first_route"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn prefers_first_route("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let route_alpha ="
+
+[[snippet]]
+module = "l202_classify_dns_label_byte"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["fn classify_dns_label_byte("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l203_remaining_amp_credit"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn remaining_amp_credit("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let credit_before ="
+
+[[snippet]]
+module = "l203_decode_varint_len"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn decode_varint_len("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l203_early_data_status"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["fn early_data_status("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l203_tcp_handshake_isn"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["let client_isn = 1_000u32;", "let server_isn = 5_000u32;"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> ((u32, u32), bool)"],
+  ["println!(\"syn_ack={syn_ack:?} established={established}\");", "println!(\"syn_ack={syn_ack:?} established={established}\");\n    (syn_ack, established)"],
+]
+
+[[snippet]]
+module = "l203_cwnd_reno_vs_cubic"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["let cwnd_mss = 100u32;", "let reno_after_loss = cwnd_mss / 2;"]
+wrapper = "run_fn_return"
+return_expr = "(reno_after_loss, cubic_after_loss)"
+return_ty = "(u32, u32)"
+
+[[snippet]]
+module = "l203_quic_stream_deliverable"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];"]
+wrapper = "run_fn_return"
+return_expr = "deliverable"
+return_ty = "usize"
