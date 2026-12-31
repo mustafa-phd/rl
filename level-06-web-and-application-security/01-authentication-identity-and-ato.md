@@ -334,12 +334,9 @@ pub mod sealed_verifier {
 لاحظ أن دالة `ct_eq_demo` داخل المثال توضيح تعليمي بالمكتبة القياسية يعتمد على `std::hint::black_box` فقط، أما في الإنتاج فيجب استبدالها بـ **`subtle::ConstantTimeEq`** ومولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) كما في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md):
 
 ```rust
-// توضيح تعليمي غير تشفيري بـ `std::hint::black_box` — للإنتاج استخدم `subtle::ConstantTimeEq`.
 mod auth_flow {
     use std::marker::PhantomData;
-    mod sealed {
-        pub trait Tier {}
-    }
+    mod sealed { pub trait Tier {} }
     pub trait Tier: sealed::Tier {}
     pub struct Primary(());
     pub struct StepUp(());
@@ -353,28 +350,25 @@ mod auth_flow {
         expected_otp: [u8; 6],
     }
     fn ct_eq_demo(expected: &[u8], provided: &[u8]) -> bool {
-        expected.len() == provided.len() && std::hint::black_box(
-            expected.iter().zip(provided).fold(0u8, |acc, (&exp, &prov)| {
-                acc | std::hint::black_box(exp ^ prov)
-            }),
-        ) == 0
+        let fold = |acc, (&exp, &prov)| acc | std::hint::black_box(exp ^ prov);
+        let diff = expected.iter().zip(provided).fold(0u8, fold);
+        expected.len() == provided.len() && std::hint::black_box(diff) == 0
     }
     fn issue_fresh_session_id(previous_id: &str, next_id: String) -> Option<String> {
         let trimmed = next_id.trim();
-        if trimmed.is_empty() || trimmed == previous_id {
-            return None;
-        }
-        Some(trimmed.to_owned())
+        (!trimmed.is_empty() && trimmed != previous_id).then(|| trimmed.to_owned())
     }
     impl ServerAuthStore {
         pub fn for_server() -> Self {
             Self { expected_password: *b"s3cr3t", expected_otp: *b"482910" }
         }
-        pub fn issue_primary(&self, old: &str, pwd: &[u8], id: String) -> Option<Session<Primary>> {
-            if !ct_eq_demo(&self.expected_password, pwd) {
+        pub fn issue_primary(
+            &self, previous_id: &str, candidate_password: &[u8], next_id: String,
+        ) -> Option<Session<Primary>> {
+            if !ct_eq_demo(&self.expected_password, candidate_password) {
                 return None;
             }
-            Some(Session(issue_fresh_session_id(old, id)?, PhantomData))
+            Some(Session(issue_fresh_session_id(previous_id, next_id)?, PhantomData))
         }
         pub fn upgrade_to_step_up(
             &self, primary_session: Session<Primary>, candidate_otp: &[u8], next_id: String,
@@ -390,6 +384,12 @@ mod auth_flow {
     }
 }
 let store = auth_flow::ServerAuthStore::for_server();
+assert!(store.issue_primary("anon-0", b"wrong!", "sess-primary-1".into()).is_none());
+assert!(store.issue_primary("anon-0", b"s3cr3t", "anon-0".into()).is_none());
+let bad_otp = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).unwrap();
+assert!(store.upgrade_to_step_up(bad_otp, b"000000", "sess-stepup-2".into()).is_none());
+let reused = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).unwrap();
+assert!(store.upgrade_to_step_up(reused, b"482910", "sess-primary-1".into()).is_none());
 let primary = store.issue_primary("anon-0", b"s3cr3t", "sess-primary-1".into()).unwrap();
 let step_up = store.upgrade_to_step_up(primary, b"482910", "sess-stepup-2".into()).unwrap();
 assert_eq!(auth_flow::perform_key_rotation(&step_up), "signing key rotated");

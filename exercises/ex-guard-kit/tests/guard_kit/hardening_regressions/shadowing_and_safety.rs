@@ -1,11 +1,13 @@
 //! اختبارات منع التظليل بـ `const`/`static` ورفض إعادة تصدير الختم وتشديد فاحص `SAFETY:`.
 
+use ex_guard_kit::{DrillContract, ParsedSource, check_safety_comments_for_unsafe_blocks};
+#[cfg(feature = "mmio-guard")]
 use ex_guard_kit::{
-    DrillContract, ParsedSource, assert_guard_rejects_bypasses,
-    check_safety_comments_for_unsafe_blocks, verify_volatile_read_write_guard,
+    assert_guard_rejects_bypasses, verify_volatile_read_write_guard,
     verify_volatile_wait_ready_guard,
 };
 
+#[cfg(feature = "mmio-guard")]
 fn test_const_static_anti_shadowing_and_core_ptr_validation() {
     assert_guard_rejects_bypasses(
         "src/mmio.rs",
@@ -362,6 +364,7 @@ fn test_safety_hardening_and_rustfmt_patterns() {
 }
 
 pub(super) fn run() {
+    #[cfg(feature = "mmio-guard")]
     test_const_static_anti_shadowing_and_core_ptr_validation();
     test_sealed_typestate_pub_use_reexport_rejection();
     test_safety_hardening_and_rustfmt_patterns();

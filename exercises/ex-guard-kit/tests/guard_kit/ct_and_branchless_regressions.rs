@@ -6,12 +6,15 @@
 //! - تضييق `NON_VOLATILE_PTR_METHOD_CALLS` للسماح بـ `Option::as_ref` داخل `unsafe` مع استمرار
 //!   رفض أساليب المؤشرات الخام و`NonNull` و`UnsafeCell`.
 
+#[cfg(feature = "mmio-guard")]
 use ex_guard_kit::ast::ParsedSource;
 use ex_guard_kit::contract::DrillContract;
+#[cfg(feature = "mmio-guard")]
 use ex_guard_kit::mmio_guard::{
     verify_volatile_read_write_guard, verify_volatile_wait_ready_guard,
 };
 
+#[cfg(feature = "mmio-guard")]
 fn test_early_continue_before_spin_loop_rejected() {
     let bypass = r#"
 #![no_std]
@@ -68,6 +71,7 @@ impl VolatileReg {
     );
 }
 
+#[cfg(feature = "mmio-guard")]
 fn test_literal_prefix_macro_shadow_rejected() {
     let mmio_bypass = r#"
 #![no_std]
@@ -290,6 +294,7 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
     }
 }
 
+#[cfg(feature = "mmio-guard")]
 fn test_non_volatile_ptr_receiver_narrowing() {
     // Positive: Option::as_ref inside unsafe block passes
     let safe_option_as_ref = r#"
@@ -440,8 +445,11 @@ pub fn read_mmio(addr: *const u32, cell: &UnsafeCell<u32>) -> u32 {
 }
 
 pub fn run() {
+    #[cfg(feature = "mmio-guard")]
     test_early_continue_before_spin_loop_rejected();
+    #[cfg(feature = "mmio-guard")]
     test_literal_prefix_macro_shadow_rejected();
     test_volatile_zeroize_hardening();
+    #[cfg(feature = "mmio-guard")]
     test_non_volatile_ptr_receiver_narrowing();
 }

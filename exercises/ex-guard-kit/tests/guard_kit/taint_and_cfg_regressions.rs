@@ -7,6 +7,7 @@
 
 use ex_guard_kit::ast::ParsedSource;
 use ex_guard_kit::contract::DrillContract;
+#[cfg(feature = "mmio-guard")]
 use ex_guard_kit::mmio_guard::{
     verify_volatile_read_write_guard, verify_volatile_wait_ready_guard,
 };
@@ -129,6 +130,7 @@ fn test_unsafe_token_kind_in_macros() {
     );
 }
 
+#[cfg(feature = "mmio-guard")]
 fn test_mmio_parameterized_macro_shadowing_rejected() {
     let src = r#"
         macro_rules! read_volatile {
@@ -153,6 +155,7 @@ fn test_mmio_parameterized_macro_shadowing_rejected() {
     );
 }
 
+#[cfg(feature = "mmio-guard")]
 fn test_mmio_accepts_rust2024_ufcs_volatile_calls() {
     let src = r#"
         pub struct UartDriver { base: *mut u32 }
@@ -202,7 +205,9 @@ pub fn run() {
     test_map_sinks_flag_tainted_keys();
     test_const_bool_scope_in_value_taint();
     test_unsafe_token_kind_in_macros();
+    #[cfg(feature = "mmio-guard")]
     test_mmio_parameterized_macro_shadowing_rejected();
+    #[cfg(feature = "mmio-guard")]
     test_mmio_accepts_rust2024_ufcs_volatile_calls();
     test_volatile_zeroize_fn_rejects_local_shadowing();
 }

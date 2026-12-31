@@ -144,41 +144,64 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 نُغلّف اسم المضيف والمقبس المثبّت داخل نوع `PinnedPublicEndpoint` بحقول خاصة، فلا يُبنى إلا بعد التحقق من سلامة المضيف وعمومية العنوان:
 
 ```rust
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-fn is_valid_host(host: &str) -> bool {
-    if let Some(bracketed) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-        return bracketed.parse::<Ipv6Addr>().is_ok();
+mod ssrf_pin {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    fn is_valid_host(host: &str) -> bool {
+        if let Some(bracketed) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            return bracketed.parse::<Ipv6Addr>().is_ok();
+        }
+        !host.is_empty() && host.is_ascii() && !host.bytes().any(|byte| {
+            byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte)
+        })
     }
-    !host.is_empty()
-        && host.is_ascii()
-        && !host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte))
-}
-struct PinnedPublicEndpoint {
-    host: String,
-    pinned_addr: SocketAddr,
-}
-impl PinnedPublicEndpoint {
-    fn try_new(
-        host: &str,
+    pub struct PinnedPublicEndpoint {
+        host: String,
         pinned_addr: SocketAddr,
-        is_allowed_ip: fn(IpAddr) -> bool,
-    ) -> Option<Self> {
-        if is_valid_host(host) && is_allowed_ip(pinned_addr.ip()) {
-            Some(Self { host: host.to_string(), pinned_addr })
-        } else {
-            None
+    }
+    impl PinnedPublicEndpoint {
+        pub fn try_new(
+            host: &str, pinned_addr: SocketAddr, is_allowed_ip: fn(IpAddr) -> bool,
+        ) -> Option<Self> {
+            (is_valid_host(host) && is_allowed_ip(pinned_addr.ip()))
+                .then(|| Self { host: host.to_string(), pinned_addr })
+        }
+        pub fn host(&self) -> &str {
+            &self.host
+        }
+        pub const fn pinned_addr(&self) -> SocketAddr {
+            self.pinned_addr
         }
     }
 }
-let socket_addr: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
-let endpoint = PinnedPublicEndpoint::try_new(
-    "[2606:4700:4700::1111]",
-    socket_addr,
-    |ip| !ip.is_loopback(),
-)
-.unwrap();
-assert_eq!(endpoint.host, "[2606:4700:4700::1111]");
-assert_eq!(endpoint.pinned_addr.port(), 443);
+use ssrf_pin::PinnedPublicEndpoint;
+fn is_public_endpoint_ip(addr: std::net::IpAddr) -> bool {
+    let is_public_v4 = |ipv4: std::net::Ipv4Addr| {
+        let is_cgnat = matches!(ipv4.octets(), [100, 64..=127, ..]);
+        !(ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local()
+            || ipv4.is_unspecified() || ipv4.is_broadcast() || ipv4.is_documentation()
+            || ipv4.is_multicast() || is_cgnat)
+    };
+    match addr {
+        std::net::IpAddr::V4(ipv4) => is_public_v4(ipv4),
+        std::net::IpAddr::V6(ipv6) => ipv6.to_ipv4_mapped().map_or_else(
+            || {
+                let [seg0, seg1, ..] = ipv6.segments();
+                (seg0 & 0xe000) == 0x2000 && seg0 != 0x2002 && !(seg0 == 0x2001 && seg1 == 0x0db8)
+            },
+            is_public_v4,
+        ),
+    }
+}
+let addr: std::net::SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+let ep = PinnedPublicEndpoint::try_new("[2606:4700:4700::1111]", addr, is_public_endpoint_ip)
+    .unwrap();
+assert_eq!(ep.host(), "[2606:4700:4700::1111]");
+assert_eq!(ep.pinned_addr().port(), 443);
+let loopback: std::net::SocketAddr = "127.0.0.1:443".parse().unwrap();
+let imds: std::net::SocketAddr = "169.254.169.254:80".parse().unwrap();
+assert!(PinnedPublicEndpoint::try_new("api.example.io", loopback, is_public_endpoint_ip).is_none());
+assert!(PinnedPublicEndpoint::try_new("metadata.internal", imds, is_public_endpoint_ip).is_none());
+assert!(PinnedPublicEndpoint::try_new("evil@host", addr, is_public_endpoint_ip).is_none());
 ```
 
 بإخفاء الحقول خلف `try_new` لا يمكن لأي دالة إرسال قبول رابط لم يمرّ بفحص `IpAddr` والتثبيت.
@@ -283,9 +306,7 @@ async fn send_pinned_https_request(
 
 ---
 
-## مثال عملي
-
-### 3. تهريب طلبات `HTTP/1.1` (`CL.TE` / `TE.CL`) وفخّ `+4` في محلّل `chunked`
+## 3. مثال عملي: تهريب طلبات `HTTP/1.1` (`CL.TE` / `TE.CL`) وفخّ `+4` في محلّل `chunked`
 
 **لماذا يقع تهريب الطلبات (`HTTP Request Smuggling`)؟** حين يشترك الوكيل العكسي والخادم الخلفي في اتصال `Keep-Alive` واحد، ويحسب الوكيل طول الطلب عبر `Content-Length` بينما يحسبه الخادم الخلفي عبر `Transfer-Encoding: chunked`، تبقى البايتات التالية لـ `0\r\n\r\n` في مخزن المقبس فتُقرأ كبداية طلب جديد (`DELETE /admin HTTP/1.1`) ينفّذ بصلاحيات الخادم أو يُسمِّم طلب الضحية التالي:
 
@@ -431,7 +452,7 @@ assert_eq!(ChunkedBodyIter::new(smuggled, 1024).next_chunk(), Err(ChunkParseErro
 
 ---
 
-## 3. تهريب الطلبات عند خفض البروتوكول (`HTTP/2` و`HTTP/3` Downgrade)
+## 4. تهريب الطلبات عند خفض البروتوكول (`HTTP/2` و`HTTP/3` Downgrade)
 
 **المشكلة:** خفض وكيل الحافة `HTTP/2` أو `HTTP/3` إلى `HTTP/1.1` يُعيد التهريب (**`H2.CL`** و **`H2.TE`** و **`H3.CL`**) إذا سُمح بحقن `\r`/`\n` في أسماء الترويسات أو قيمها، أو بتمرير ترويسات `hop-by-hop` المحظورة.
 
@@ -481,7 +502,7 @@ assert!(!is_safe_h2_pair("proxy-connection", "keep-alive"));
 
 ---
 
-## 4. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
+## 5. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
 
 **المشكلة:** معاملة ترويسة `Host` أو `:authority` كنص خام تتيح تمرير `0x7f000001` أو منفذ بإشارة `:+443` أو بصفر بادئ `:080`، ما يُحدث تفاوتًا بين الوكيل والخادم الخلفي.
 

@@ -128,7 +128,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تملك قدرة `OpsCapability::DeleteDeployment` صراحةً.
+الآن يرفض المستخرج أي ترويسة `X-Role` خام أو معرّف صفري (`user_id == 0`) أو رمز مزوّر فورًا بـ `401 Unauthorized` قبل دخول المعالج أصلًا، ويعيد لرمز `analyst` الموقَّع صحيحًا حالة `403 Forbidden`، ولا يسمح بالحذف إلا لهوية `VerifiedPrincipal` موثَّقة تحمل دور `OpsRole::ReleaseAdmin` صراحةً.
 
 ### إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -301,7 +301,7 @@ assert_eq!(
 - **أولوية المنحة المباشرة (0 قفزات):** فحص `Viewer` المباشر على `(start_subject, target_object)` قبل توسيع المجموعات حتى لا يُجوَّع المالك المباشر عند امتلاء ميزانية العقد.
 - **فهرسة الجوار وميزانية قفزات موحّدة:** حفظ عمق كل مجموعة في `HashMap` مع فحص الزيارة قبل `depth >= max_depth` (لمنع الإنذار الكاذب على الدورات)، وإنفاذ `member_depth + depth <= max_depth` وسقف `max_visited`، وفصل الحواف البنيوية (`Member`/`Parent`) عن المنح.
 
-نجمع فهرسة الثلاثيات وأولوية المنحة المباشرة وبوابة القبول الواعية بالدورات داخل دالة `can_view_object` واحدة؛ فتفحص `visited.contains(node)` **قبل** `depth >= max_depth` لمنع الإنذار الكاذب على الدورات المغلقة، وتفرض سقف العقد `max_visited` وميزانية القفزات الموحّدة `member_depth + depth <= max_depth`:
+نجمع فهرسة الثلاثيات في الخرائط الثلاث (`member_of_adj` و`parent_of_rev` و`grants_by_object`) مع أولوية المنحة المباشرة وفحص `visited.contains(id)` قبل `depth >= max_depth` وميزانية القفزات الموحّدة عبر `checked_add` داخل دالة `can_view_object`:
 
 ```rust
 use std::collections::{HashMap, HashSet};
@@ -319,51 +319,51 @@ enum RebacError {
 }
 fn can_view_object<'a>(tuples: &[RelationTuple<'a>], start: &'a str, target: &'a str,
     max_depth: usize, max_visited: usize) -> Result<bool, RebacError> {
-    let mut edges: [HashMap<&'a str, Vec<&'a str>>; 3] = Default::default();
-    for tuple in tuples {
-        match tuple.relation {
-            Relation::Viewer if tuple.subject == start && tuple.object == target => return Ok(true),
-            Relation::Viewer => edges[2].entry(tuple.object).or_default().push(tuple.subject),
-            Relation::Member => edges[0].entry(tuple.subject).or_default().push(tuple.object),
-            Relation::Parent => edges[1].entry(tuple.object).or_default().push(tuple.subject),
+    let mut member_of_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut parent_of_rev: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut grants_by_object: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for rel in tuples {
+        match rel.relation {
+            Relation::Viewer if rel.subject == start && rel.object == target => return Ok(true),
+            Relation::Viewer => grants_by_object.entry(rel.object).or_default().push(rel.subject),
+            Relation::Member => member_of_adj.entry(rel.subject).or_default().push(rel.object),
+            Relation::Parent => parent_of_rev.entry(rel.object).or_default().push(rel.subject),
         }
     }
     let mut rem = max_visited.checked_sub(2).ok_or(RebacError::NodeBudgetExceeded)?;
-    let mut result = Ok(false);
+    let mut outcome = Ok(false);
     let mut bfs = |adj: &HashMap<&'a str, Vec<&'a str>>, root: &'a str| -> Result<_, RebacError> {
         let mut visited = HashSet::from([root]);
-        let mut list = vec![(root, 0usize)];
-        let mut idx = 0;
-        while let Some(&(cur, depth)) = list.get(idx) {
-            idx += 1;
+        let mut queue = vec![(root, 0usize)];
+        for idx in 0.. {
+            let Some(&(cur, depth)) = queue.get(idx) else { break };
             for &next in adj.get(cur).into_iter().flatten() {
-                match (visited.contains(next), depth >= max_depth, rem == 0) {
-                    (true, _, _) => continue,
-                    (_, true, _) => result = Err(RebacError::DepthLimitExceeded),
-                    (_, _, true) => return Err(RebacError::NodeBudgetExceeded),
+                match (visited.contains(next), depth >= max_depth) {
+                    (true, _) => continue,
+                    (_, true) => outcome = Err(RebacError::DepthLimitExceeded),
                     _ => {
-                        rem -= 1;
+                        rem = rem.checked_sub(1).ok_or(RebacError::NodeBudgetExceeded)?;
                         visited.insert(next);
-                        list.push((next, depth + 1));
+                        queue.push((next, depth + 1));
                     }
                 }
             }
         }
-        Ok(list)
+        Ok(queue)
     };
-    let sub_d: HashMap<_, _> = bfs(&edges[0], start)?.into_iter().collect();
-    for (obj, obj_d) in bfs(&edges[1], target)? {
-        for &sd in edges[2].get(obj).into_iter().flatten().filter_map(|sub| sub_d.get(sub)) {
-            if sd.saturating_add(obj_d) <= max_depth {
-                return Ok(true);
-            }
-            result = Err(RebacError::DepthLimitExceeded);
-        }
-    }
-    result
+    let subs: HashMap<_, _> = bfs(&member_of_adj, start)?.into_iter().collect();
+    bfs(&parent_of_rev, target)?.into_iter().try_fold(outcome, |acc, (obj, obj_depth)| {
+        grants_by_object.get(obj).into_iter().flatten().filter_map(|id| subs.get(id))
+            .try_fold(acc, |_, &mem| match mem.checked_add(obj_depth) {
+                Some(sum) if sum <= max_depth => Err(Ok(true)),
+                _ => Ok(Err(RebacError::DepthLimitExceeded)),
+            })
+    }).unwrap_or_else(|found| found)
 }
-let combined = [RelationTuple { subject: "user:a", relation: Relation::Viewer, object: "doc:1" }];
-assert_eq!(can_view_object(&combined, "user:a", "doc:1", 2, 16), Ok(true));
+let combined = [RelationTuple { subject: "u:a", relation: Relation::Member, object: "t:1" },
+    RelationTuple { subject: "t:1", relation: Relation::Viewer, object: "f:1" },
+    RelationTuple { subject: "f:1", relation: Relation::Parent, object: "d:1" }];
+assert_eq!(can_view_object(&combined, "u:a", "d:1", 2, 8), Ok(true));
 ```
 
 بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.

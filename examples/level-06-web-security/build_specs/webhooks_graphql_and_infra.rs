@@ -221,8 +221,14 @@ fn wave47_split_specs() -> Vec<SnippetSpec<'static>> {
             &["fn build_recovery_url("],
         )
         .with_replacements(&[
-            ("enum RecoveryUrlError {", "pub(crate) enum RecoveryUrlError {"),
-            ("fn build_recovery_url(", "pub(crate) fn build_recovery_url("),
+            (
+                "enum RecoveryUrlError {",
+                "pub(crate) enum RecoveryUrlError {",
+            ),
+            (
+                "fn build_recovery_url(",
+                "pub(crate) fn build_recovery_url(",
+            ),
         ])
         .with_module_and_run_from("assert_eq!("),
     ]
