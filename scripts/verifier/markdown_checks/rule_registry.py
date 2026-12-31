@@ -88,6 +88,7 @@ from .predict_spoiler_guard import (
     verify_no_duplicate_pub_mod_in_challenge_solution, verify_predict_section_no_comment_spoilers,
 )
 from .protocol_math_guards import verify_protocol_math_guards
+from .public_api_export_parity import verify_shared_crate_public_api_export_parity
 from .readme_symbol_location import verify_level_readme_symbol_locations
 from .rust_block_length import (
     verify_consecutive_rust_block_walls, verify_lesson_rust_line_lengths,
@@ -523,6 +524,7 @@ MARKDOWN_REPO_RULE_REGISTRY: Tuple[RepoMarkdownRule, ...] = (
     RepoMarkdownRule("bibliography_parity", lambda r, e, _f: verify_bibliography_parity(r, e)),
     RepoMarkdownRule("lesson_nav_chain", lambda r, e, f: verify_lesson_nav_chain(r, e, lesson_files=f)),
     RepoMarkdownRule("level_readme_symbol_locations", lambda r, e, _f: verify_level_readme_symbol_locations(r, e)),
+    RepoMarkdownRule("shared_crate_public_api_export_parity", lambda r, e, _f: verify_shared_crate_public_api_export_parity(r, e)),
     RepoMarkdownRule("curriculum_snippet_harness_coverage", lambda r, e, _f: verify_curriculum_snippet_harness_coverage(r, e)),
     RepoMarkdownRule("shared_primitive_crates_parity", lambda r, e, _f: verify_shared_primitive_crates_parity(r, e)),
     RepoMarkdownRule("workspace_production_module_parity", lambda r, e, _f: verify_workspace_production_module_parity(r, e)),

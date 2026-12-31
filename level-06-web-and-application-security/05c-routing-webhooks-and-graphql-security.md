@@ -692,11 +692,13 @@ assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة الرتيب
 
-يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق الـ `nonce` داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
+يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق الـ `nonce` المُعمّى داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
 
 **لماذا لا يكفي مخزن مدة البقاء (`TTL`) الخام لمنع إعادة تشغيل الـ `Webhooks`؟** لأنه إذا تقدّمت ساعة الخادم وقُلّمت الـ `nonces` المنتهية، ثم حدث **تراجع في ساعة النظام (`NTP Clock Rollback`)** إلى داخل نافذة الحداثة السابقة، فسيقبل المخزن الخام إعادة الطلب نفسه وكأنه جديد!
 
-أما ربط المخزن بعلامة مائية رتيبة (`MonotonicWatermark`) داخل `MonotonicReplayStore` فيجعل فحص الحداثة والتقليم يعتمدان دائمًا على أعلى طابع زمني مرصود، فيُرفض الطلب المُعاد بـ `StaleTimestamp` حتى بعد تراجع الساعة:
+ولمنع ذلك مع تفادي **إفساد العلامة المائية**، لا تُقدِّم `WebhookVerifier::verify` العلامة المائية الرتيبة (`MonotonicWatermark`) قبل التأكّد من صلاحية الطلب كاملًا. فبعد التحقق من التوقيع، تحسب الوقت الفعّال المرحلي `effective_now` (أعلى قيمة بين العلامة المائية الحالية والوقت الوارد) وتفحص حداثة الطابع الزمني مقابل `effective_now` أولًا.
+
+وعند القبول الفعلي فقط يُسجَّل الـ `nonce` وتُثبَّت العلامة المائية؛ أما إذا فشل الطلب لكونه مُعادًا (`ReplayedNonce`) أو قديمًا (`StaleTimestamp`) أو عند امتلاء السعة (`NonceCapacityExceeded`) فتبقى العلامة المائية دون أي تعديل:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -717,7 +719,7 @@ fn webhook_verifier_enforces_internal_hmac_and_replay() {
 }
 ```
 
-يؤكّد هذا الاختبار أن `WebhookVerifier` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي وإعادة التشغيل بعد تراجع `NTP`، بينما يمنع تأطير الطول تصادم حدود `nonce` مع جسم الطلب وتمنع `subtle::ConstantTimeEq` تسريب التوقيت.
+يؤكّد هذا الاختبار أن `WebhookVerifier::verify` يحسب التوقيع المتوقَّع داخليًا من السرّ المخزَّن ويصدّ الإعادة والتوقيع المزوَّر والطابع المنتهي وإعادة التشغيل بعد تراجع `NTP`، مع إبقاء العلامة المائية الرتيبة سليمة عند فشل الطلبات المرفوضة وتأطير الطول لمنع تصادم حدود `nonce` مع جسم الطلب و`subtle::ConstantTimeEq` لمنع تسريب التوقيت.
 
 ### 3. ماسح `GraphQL` الإنتاجي (`check_graphql_budget`) وبنية `graphql-guard-primitives`
 

@@ -250,7 +250,7 @@
 | [`bounded-io-primitives`](examples/bounded-io-primitives/) | قراءة الأسطر المقيَّدة الحجم عبر `BufRead` (`for_each_bounded_line` و`DEFAULT_MAX_LINE_BYTES`) لمنع نفاد الذاكرة `OOM DoS` |
 | [`checksum-primitives`](examples/checksum-primitives/) | مجاميع تدقيق `CRC-32` (`IEEE 802.3`) تحت `#![no_std]` بصفر تبعيات (`crc32_ieee` و`Crc32Ieee`) |
 | [`graphql-guard-primitives`](examples/graphql-guard-primitives/) | حارس أمان `GraphQL` (`validate_selection_tree`، `validate_fragment_graph`، `ActorContext` المختوم، و`FieldAuthzPolicy`) |
-| [`idempotency-primitives`](examples/idempotency-primitives/) | بدائيات مخزن التكافؤ فوق `ttl-store` (`IdempotencyStore`، `IdempotencyConfig`، `IdempotencyLease`، `IdempotencyDecision`، و`IdempotencyError`) |
+| [`idempotency-primitives`](examples/idempotency-primitives/) | بدائيات مخزن التكافؤ فوق `ttl-store` (`IdempotencyStore`، `FingerprintedIdempotencyStore`، `IdempotencyConfig`، `IdempotencyLease`، `IdempotencyDecision`، `LeaseSettlementError`، و`IdempotencyError`) |
 | [`media-primitives`](examples/media-primitives/) | التحقق صفري التخصيص من الوسائط وتجريد بياناتها الوصفية (`MediaFormat`، `SafeFilename`، `MediaLimits`، `ValidatedMedia`، و`strip_image_metadata`) |
 | [`quic-varint-primitives`](examples/quic-varint-primitives/) | ترميز وفك ترميز أعداد `QUIC Varint` (`RFC 9000 §16`) دون تخصيص كومة (`QUIC_VARINT_MAX`، `encode_quic_varint`، و`decode_quic_varint`) |
 | [`redact-primitives`](examples/redact-primitives/) | حجب الأسرار وتحليل السجلات صفري النسخ بـ `Cow<'a, str>` (`redact_secrets` و`safe_utf8_prefix` و`LogLevel`) |
@@ -261,7 +261,7 @@
 | [`session-primitives`](examples/session-primitives/) | سجل الجلسات المعتمة ومحوّل القدرات المختوم فوق `ttl-store` (`BlindedSessionRegistry`، `AuthIssuer`، `SessionVerifier`، و`CapabilityVerifier`) |
 | [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لحذف الكتابات الميتة `DSE` والمدقّق بـ Miri) |
 | [`token-primitives`](examples/token-primitives/) | بدائيات الرموز التشفيرية (`Base64url`، `CanonicalEd25519Key`، `SecretKey32<Domain>`، `PASETO v4.local`، `PKCE S256`، و`jwt`) |
-| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` و`MonotonicReplayStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
+| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore`، `KeyedTtlStore`، `MonotonicKeyedTtlStore`، `MonotonicReplayStore`، `PendingWatermarkGuard`، `FixedWindowLimiter`، و`SplitLockoutStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
 
 ---
 
