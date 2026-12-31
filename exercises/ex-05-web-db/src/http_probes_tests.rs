@@ -22,15 +22,16 @@ fn parse_user_id_extracts_valid_u64_and_distinguishes_400_vs_404() {
         .expect("auth_tokens.rs must parse cleanly")
         .assert_non_exhaustive(
             "src/auth_tokens.rs",
-            &[
-                "JwtHeaderError",
-                "RotationError",
-                "JtiRevocationError",
-                "JwksResolveError",
-                "SignedTokenError",
-            ],
+            &["RotationError", "JtiRevocationError", "SignedTokenError"],
         )
         .expect("حارس #[non_exhaustive] على تعدادات أخطاء auth_tokens.rs");
+    ex_guard_kit::ParsedSource::parse(include_str!("auth_tokens_jwks.rs"))
+        .expect("auth_tokens_jwks.rs must parse cleanly")
+        .assert_non_exhaustive(
+            "src/auth_tokens_jwks.rs",
+            &["JwtHeaderError", "JwksResolveError"],
+        )
+        .expect("حارس #[non_exhaustive] على تعدادات أخطاء auth_tokens_jwks.rs");
 
     assert_eq!(parse_user_id("/users/0"), Ok(0));
     assert_eq!(parse_user_id("/users/42"), Ok(42));
