@@ -133,6 +133,7 @@ name = "ex-05-web-db"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "graphql-guard-primitives",
  "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
@@ -276,6 +277,17 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "graphql-guard-primitives"
+version = "0.1.0"
+dependencies = [
+ "session-primitives",
+ "stack-buf-primitives",
+ "thiserror",
+ "ttl-store",
+ "zeroize",
+]
 
 [[package]]
 name = "hashbrown"
@@ -505,6 +517,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "session-primitives"
+version = "0.1.0"
+dependencies = [
+ "secret-primitives",
+ "ttl-store",
+ "zeroize",
+]
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -575,6 +596,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]

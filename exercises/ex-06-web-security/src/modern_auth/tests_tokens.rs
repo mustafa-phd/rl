@@ -86,6 +86,8 @@ fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens()
         ],
     )
     .expect("حارس #[non_exhaustive] على أخطاء modern_auth");
+    ast.assert_newtype_private("src/modern_auth.rs", "TotpMaxSkew")
+        .expect("حارس خصوصية الحقل الداخلي في TotpMaxSkew");
 
     let mut recovery = RecoveryService::try_new().unwrap();
     let mut other = RecoveryService::try_new().unwrap();
@@ -493,10 +495,11 @@ fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
 
 #[test]
 fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
+    let skew = TotpMaxSkew::DEFAULT;
     let mut guard = TotpReplayGuard::new();
-    assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
+    assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, skew), Ok(()));
     assert_eq!(
-        guard.accept_step(7, u64::MAX, 58_000_100, 1),
+        guard.accept_step(7, u64::MAX, 58_000_100, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 58_000_100,
             max_skew: 1,
@@ -505,23 +508,23 @@ fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
     );
     assert_eq!(guard.last_accepted_step(7), Some(58_000_100));
     assert_eq!(
-        guard.accept_step(7, 58_000_100, 58_000_100, 1),
+        guard.accept_step(7, 58_000_100, 58_000_100, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 58_000_100,
             received_step: 58_000_100,
         })
     );
     assert_eq!(
-        guard.accept_step(7, 58_000_099, 58_000_100, 1),
+        guard.accept_step(7, 58_000_099, 58_000_100, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 58_000_100,
             received_step: 58_000_099,
         })
     );
-    assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, 1), Ok(()));
-    assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
+    assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, skew), Ok(()));
+    assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, skew), Ok(()));
     assert_eq!(
-        guard.accept_step(11, 58_000_098, 58_000_100, 1),
+        guard.accept_step(11, 58_000_098, 58_000_100, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 58_000_100,
             max_skew: 1,
@@ -533,30 +536,31 @@ fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
     // Run 0 and u64::MAX boundary checks on fresh instances so the monotonic watermark
     // does not conflict across unrelated timelines.
     let mut zero_guard = TotpReplayGuard::new();
-    assert_eq!(zero_guard.accept_step(9, 0, 0, 1), Ok(()));
+    assert_eq!(zero_guard.accept_step(9, 0, 0, skew), Ok(()));
     assert_eq!(zero_guard.last_accepted_step(9), Some(0));
 
     let mut max_guard = TotpReplayGuard::new();
-    assert_eq!(max_guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
+    assert_eq!(max_guard.accept_step(10, u64::MAX, u64::MAX, skew), Ok(()));
     assert_eq!(max_guard.last_accepted_step(10), Some(u64::MAX));
 
     assert_totp_capacity_prune_and_monotonic_rollback();
 }
 
 fn assert_totp_capacity_prune_and_monotonic_rollback() {
+    let skew = TotpMaxSkew::DEFAULT;
     let mut bounded = TotpReplayGuard::try_with_capacity(2).unwrap();
-    assert_eq!(bounded.accept_step(1, 100, 100, 1), Ok(()));
-    assert_eq!(bounded.accept_step(2, 100, 100, 1), Ok(()));
+    assert_eq!(bounded.accept_step(1, 100, 100, skew), Ok(()));
+    assert_eq!(bounded.accept_step(2, 100, 100, skew), Ok(()));
     assert_eq!(bounded.len(), 2);
     assert_eq!(
-        bounded.accept_step(3, 100, 100, 1),
+        bounded.accept_step(3, 100, 100, skew),
         Err(TotpError::CapacityExceeded)
     );
     assert_eq!(bounded.last_accepted_step(3), None);
 
     // Monotonic clock rollback: current_step drops below watermark (100), so effective_step stays 100.
     assert_eq!(
-        bounded.accept_step(1, 50, 50, 1),
+        bounded.accept_step(1, 50, 50, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 100,
             max_skew: 1,
@@ -564,7 +568,7 @@ fn assert_totp_capacity_prune_and_monotonic_rollback() {
         })
     );
     assert_eq!(
-        bounded.accept_step(1, 100, 50, 1),
+        bounded.accept_step(1, 100, 50, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 100,
             received_step: 100,
@@ -574,6 +578,6 @@ fn assert_totp_capacity_prune_and_monotonic_rollback() {
     // Pruning past the skew window reclaims expired entries and frees capacity.
     assert_eq!(bounded.prune_expired(105), 2);
     assert!(bounded.is_empty());
-    assert_eq!(bounded.accept_step(3, 105, 105, 1), Ok(()));
+    assert_eq!(bounded.accept_step(3, 105, 105, skew), Ok(()));
     assert_eq!(bounded.last_accepted_step(3), Some(105));
 }

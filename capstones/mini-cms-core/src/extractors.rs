@@ -4,6 +4,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
@@ -101,12 +102,25 @@ where
 ///
 /// Eliminates unreachable role arms (such as `Role::Viewer`) inside edit handlers because
 /// the extractor only constructs [`EditScope`] for roles authorized to edit.
+/// Uses `Arc<str>` for `OwnOnly` so `PolicyActor::edit_scope` projects without per-request
+/// heap allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditScope {
     /// `Admin` and `Editor` may edit any content item.
     Any,
     /// `Author` is scoped to content owned by `author_id` (enforced in SQL `WHERE`).
-    OwnOnly { author_id: String },
+    OwnOnly { author_id: Arc<str> },
+}
+
+impl EditScope {
+    /// Returns the required author ID when scoped to [`Self::OwnOnly`], or `None` for [`Self::Any`].
+    #[inline]
+    pub fn required_author_id(&self) -> Option<&str> {
+        match self {
+            Self::Any => None,
+            Self::OwnOnly { author_id } => Some(author_id.as_ref()),
+        }
+    }
 }
 
 /// Minimal authorization actor surface required by compile-time [`Capability`] markers.

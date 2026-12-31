@@ -89,11 +89,9 @@ fn generate_storage_key(format: MediaFormat) -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
+    let hex = stack_buf_primitives::FixedAscii::<32>::from_lower_hex(&bytes);
     let mut out = String::with_capacity(32 + 1 + format.extension().len());
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
+    out.push_str(hex.as_str());
     out.push('.');
     out.push_str(format.extension());
     Ok(out)
@@ -165,14 +163,12 @@ impl MediaStorage {
         getrandom::fill(&mut nonce).map_err(|err| {
             CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}")))
         })?;
+        let hex = stack_buf_primitives::FixedAscii::<16>::from_lower_hex(&nonce);
         let mut name = String::with_capacity(1 + storage_key.len() + 1 + 16 + 4);
         name.push('.');
         name.push_str(storage_key);
         name.push('.');
-        for b in nonce {
-            use std::fmt::Write;
-            let _ = write!(&mut name, "{b:02x}");
-        }
+        name.push_str(hex.as_str());
         name.push_str(".tmp");
         Ok(self.root_dir.join(name))
     }

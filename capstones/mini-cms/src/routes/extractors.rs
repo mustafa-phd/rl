@@ -46,7 +46,7 @@ impl PolicyActor for AuthenticatedActor {
         match self.role() {
             Role::Admin | Role::Editor => Some(EditScope::Any),
             Role::Author => Some(EditScope::OwnOnly {
-                author_id: self.user_id().to_string(),
+                author_id: self.user_id_arc(),
             }),
             Role::Viewer => None,
         }

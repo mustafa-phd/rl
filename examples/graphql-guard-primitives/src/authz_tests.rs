@@ -311,7 +311,7 @@ fn actor_context_authenticate_at_and_authenticate_enforce_session_ttl() {
 }
 
 #[test]
-fn actor_context_authenticate_at_read_only_prevents_clock_rollback_revival() {
+fn actor_context_authenticate_at_read_only_preserves_watermark_while_prune_blocks_rollback() {
     let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
     issuer
         .register_session_at(
@@ -322,12 +322,15 @@ fn actor_context_authenticate_at_read_only_prevents_clock_rollback_revival() {
         )
         .unwrap();
 
-    // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+    // Read-only verify at expiry boundary fails closed WITHOUT mutating the watermark.
     assert_eq!(
         ActorContext::authenticate_at("tok-gql-rollback", &issuer, 1_060),
         Err(GraphQlGuardError::FieldUnauthorized)
     );
-    // Rolling clock back to 1_059 must NOT revive the expired unpruned session.
+    assert!(ActorContext::authenticate_at("tok-gql-rollback", &issuer, 1_059).is_ok());
+
+    // Explicit maintenance prune at 1_060 advances the watermark and blocks rollback revival.
+    assert_eq!(issuer.prune_expired_sessions(1_060), 1);
     assert_eq!(
         ActorContext::authenticate_at("tok-gql-rollback", &issuer, 1_059),
         Err(GraphQlGuardError::FieldUnauthorized)

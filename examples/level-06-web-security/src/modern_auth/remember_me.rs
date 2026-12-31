@@ -131,12 +131,11 @@ impl RememberMeStore {
     }
 
     fn is_valid_cookie_component(part: &str) -> bool {
-        // RFC 6265 §4.1.1 `cookie-octet` minus `:` (0x3A, used as selector:validator delimiter):
-        // %x21 / %x23-2B / %x2D-39 / %x3C-5B / %x5D-7E
+        // RFC 6265 §4.1.1 `cookie-octet` minus `:` (0x3A, used as selector:validator delimiter).
         !part.is_empty()
             && part
                 .bytes()
-                .all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
+                .all(|b| session_primitives::is_rfc6265_cookie_octet(b) && b != b':')
     }
 
     fn parse_cookie(cookie: &str) -> Result<(&str, &str), RememberMeError> {

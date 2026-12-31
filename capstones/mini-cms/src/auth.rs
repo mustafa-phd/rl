@@ -208,7 +208,7 @@ pub fn extract_session_cookie_from_headers(headers: &HeaderMap) -> Option<&str> 
 /// فاعل مصادَق عليه مستمد حصريًا من ملف تعريف ارتباط جلسة موقَّع وبحث حيّ في قاعدة البيانات
 /// (الحقول الخاصة تمنع تزوير الأدوار أو الهويات من خارج الوحدة).
 pub struct AuthenticatedActor {
-    user_id: String,
+    user_id: Arc<str>,
     username: String,
     role: Role,
     session_id: SecretString,
@@ -228,6 +228,11 @@ impl fmt::Debug for AuthenticatedActor {
 impl AuthenticatedActor {
     pub fn user_id(&self) -> &str {
         &self.user_id
+    }
+
+    /// يعيد مقبضًا مرجعيًا عدّادًا بصفر تخصيص لمعرّف المستخدم.
+    pub fn user_id_arc(&self) -> Arc<str> {
+        Arc::clone(&self.user_id)
     }
 
     pub fn username(&self) -> &str {

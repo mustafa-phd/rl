@@ -70,77 +70,103 @@ pub fn read_lesson(lessons_dir: &Path, file_name: &str) -> String {
     })
 }
 
-/// يستخرج كتلة ` ```rust ` أو ` ```rust,lib ` وحيدة تحتوي على جميع `required_needles`.
+/// يمسح كتل ` ```rust ` و` ```rust,lib ` داخل `md` عبر إزاحات بايت صفرية التخصيص
+/// ويستدعي `on_block` لكل كتلة مغلقة بشريحة `&'a str` مستعارة مباشرةً من `md`.
+fn visit_rust_blocks<'a>(md: &'a str, mut on_block: impl FnMut(&'a str) -> bool) {
+    let bytes = md.as_bytes();
+    let mut cursor = 0usize;
+    let mut block_start: Option<usize> = None;
+
+    while cursor < bytes.len() {
+        let line_start = cursor;
+        let next_nl = bytes[cursor..].iter().position(|&b| b == b'\n');
+        let (line_end, next_cursor) = match next_nl {
+            Some(rel) => (cursor + rel, cursor + rel + 1),
+            None => (bytes.len(), bytes.len()),
+        };
+        let trimmed = md[line_start..line_end].trim();
+        if let Some(start) = block_start {
+            if trimmed == "```" {
+                let block = &md[start..line_start];
+                block_start = None;
+                if !on_block(block) {
+                    return;
+                }
+            }
+        } else if matches!(trimmed, "```rust" | "```rust,lib") {
+            block_start = Some(next_cursor);
+        }
+        cursor = next_cursor;
+    }
+}
+
+/// يستخرج شريحة `&'a str` صفرية التخصيص لكتلة ` ```rust ` أو ` ```rust,lib ` وحيدة تحتوي على
+/// جميع `required_needles` مباشرةً من `md`.
 ///
 /// يفشل صراحةً (`panic!`) إذا لم تطابق أي كتلة، أو إذا طابقت أكثر من كتلة (غموض).
-pub fn extract_rust_block(md: &str, required_needles: &[&str], label: &str) -> String {
+pub fn extract_rust_block_str<'a>(md: &'a str, required_needles: &[&str], label: &str) -> &'a str {
     assert!(
         !required_needles.is_empty(),
         "rl-snippet-harness: required_needles must not be empty for `{label}`"
     );
 
-    let mut in_rust = false;
-    let mut current = String::new();
-    let mut matches = Vec::new();
-
-    for line in md.lines() {
-        let trimmed = line.trim();
-        if !in_rust {
-            if matches!(trimmed, "```rust" | "```rust,lib") {
-                in_rust = true;
-                current.clear();
+    let mut matched: Option<&'a str> = None;
+    let mut match_count = 0usize;
+    visit_rust_blocks(md, |block| {
+        if required_needles.iter().all(|needle| block.contains(needle)) {
+            match_count += 1;
+            if matched.is_none() {
+                matched = Some(block);
             }
-        } else if trimmed == "```" {
-            in_rust = false;
-            if required_needles
-                .iter()
-                .all(|needle| current.contains(needle))
-            {
-                matches.push(current.clone());
-            }
-        } else {
-            current.push_str(line);
-            current.push('\n');
         }
-    }
+        true
+    });
 
-    match matches.len() {
+    match match_count {
         0 => panic!("rl-snippet-harness: missing ```rust block for `{label}`"),
-        1 => matches.swap_remove(0),
+        1 => matched.expect("matched block present when match_count == 1"),
         n => {
             panic!("rl-snippet-harness: ambiguous ```rust block for `{label}`: matched {n} blocks")
         }
     }
 }
 
+/// اختصار صفري التخصيص لاستخراج كتلة وحيدة بإبرة بحث واحدة (يرفض الغموض إذا طابقت أكثر من كتلة).
+pub fn extract_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a str {
+    extract_rust_block_str(md, &[needle], needle)
+}
+
+/// يستخرج شريحة `&'a str` صفرية التخصيص لأول كتلة ` ```rust ` أو ` ```rust,lib ` تحتوي على `needle`.
+pub fn extract_first_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a str {
+    let mut found: Option<&'a str> = None;
+    visit_rust_blocks(md, |block| {
+        if block.contains(needle) {
+            found = Some(block);
+            return false;
+        }
+        true
+    });
+    found.unwrap_or_else(|| {
+        panic!("rl-snippet-harness: missing ```rust block containing `{needle}`")
+    })
+}
+
+/// يستخرج كتلة ` ```rust ` أو ` ```rust,lib ` وحيدة تحتوي على جميع `required_needles`.
+///
+/// يفشل صراحةً (`panic!`) إذا لم تطابق أي كتلة، أو إذا طابقت أكثر من كتلة (غموض).
+pub fn extract_rust_block(md: &str, required_needles: &[&str], label: &str) -> String {
+    extract_rust_block_str(md, required_needles, label).to_owned()
+}
+
 /// اختصار لاستخراج كتلة وحيدة بإبرة بحث واحدة (يرفض الغموض إذا طابقت أكثر من كتلة).
 pub fn extract_rust_block_by_needle(md: &str, needle: &str) -> String {
-    extract_rust_block(md, &[needle], needle)
+    extract_rust_block_by_needle_str(md, needle).to_owned()
 }
 
 /// يستخرج أول كتلة ` ```rust ` أو ` ```rust,lib ` تحتوي على `needle` (لتوافق المستدعين الذين
 /// يتوقعون أول ظهور عند وجود كتلة قابلة للاختراق تليها كتلة محصّنة في الدرس نفسه).
 pub fn extract_first_rust_block_by_needle(md: &str, needle: &str) -> String {
-    let mut in_rust = false;
-    let mut current = String::new();
-    for line in md.lines() {
-        let trimmed = line.trim();
-        if !in_rust {
-            if matches!(trimmed, "```rust" | "```rust,lib") {
-                in_rust = true;
-                current.clear();
-            }
-        } else if trimmed == "```" {
-            in_rust = false;
-            if current.contains(needle) {
-                return current;
-            }
-        } else {
-            current.push_str(line);
-            current.push('\n');
-        }
-    }
-    panic!("rl-snippet-harness: missing ```rust block containing `{needle}`");
+    extract_first_rust_block_by_needle_str(md, needle).to_owned()
 }
 
 /// يقتطع ذيل `#[tokio::main]` وما بعده إن وُجد لتحويل مقتطف تنفيذي إلى وحدة قابلة للاختبار.
@@ -212,35 +238,25 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn extract_first_rust_block(md: &str, required_needles: &[&str], label: &str) -> String {
+fn extract_first_rust_block_str<'a>(
+    md: &'a str,
+    required_needles: &[&str],
+    label: &str,
+) -> &'a str {
     assert!(
         !required_needles.is_empty(),
         "rl-snippet-harness: required_needles must not be empty for `{label}`"
     );
 
-    let mut in_rust = false;
-    let mut current = String::new();
-    for line in md.lines() {
-        let trimmed = line.trim();
-        if !in_rust {
-            if matches!(trimmed, "```rust" | "```rust,lib") {
-                in_rust = true;
-                current.clear();
-            }
-        } else if trimmed == "```" {
-            in_rust = false;
-            if required_needles
-                .iter()
-                .all(|needle| current.contains(needle))
-            {
-                return current;
-            }
-        } else {
-            current.push_str(line);
-            current.push('\n');
+    let mut found: Option<&'a str> = None;
+    visit_rust_blocks(md, |block| {
+        if required_needles.iter().all(|needle| block.contains(needle)) {
+            found = Some(block);
+            return false;
         }
-    }
-    panic!("rl-snippet-harness: missing ```rust block for `{label}`");
+        true
+    });
+    found.unwrap_or_else(|| panic!("rl-snippet-harness: missing ```rust block for `{label}`"))
 }
 
 fn apply_wrapper_with_promotion(
@@ -398,15 +414,15 @@ pub fn emit_snippet_modules(lessons_dir: &Path, out_dir: &Path, specs: &[Snippet
             .entry(spec.lesson_file)
             .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file));
         let raw = if spec.first_match {
-            extract_first_rust_block(md, spec.required_needles, spec.module_name)
+            extract_first_rust_block_str(md, spec.required_needles, spec.module_name)
         } else {
-            extract_rust_block(md, spec.required_needles, spec.module_name)
+            extract_rust_block_str(md, spec.required_needles, spec.module_name)
         };
-        let fingerprint = snippet_fingerprint(&raw);
+        let fingerprint = snippet_fingerprint(raw);
         let body = if spec.strip_tokio_main {
-            strip_tokio_main(&raw).to_owned()
+            strip_tokio_main(raw).to_owned()
         } else {
-            raw
+            raw.to_owned()
         };
         let transformed = apply_replacements(body, spec.replacements);
         let wrapped = apply_wrapper_with_promotion(
@@ -462,15 +478,15 @@ pub(crate) fn emit_manifest_specs(
             .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file()));
         let needle_refs: Vec<&str> = spec.required_needles().iter().map(String::as_str).collect();
         let raw = if spec.first_match() {
-            extract_first_rust_block(md, &needle_refs, spec.module_name())
+            extract_first_rust_block_str(md, &needle_refs, spec.module_name())
         } else {
-            extract_rust_block(md, &needle_refs, spec.module_name())
+            extract_rust_block_str(md, &needle_refs, spec.module_name())
         };
-        let fingerprint = snippet_fingerprint(&raw);
+        let fingerprint = snippet_fingerprint(raw);
         let body = if spec.strip_tokio_main() {
-            strip_tokio_main(&raw).to_owned()
+            strip_tokio_main(raw).to_owned()
         } else {
-            raw
+            raw.to_owned()
         };
         let repl_refs: Vec<(&str, &str)> = spec
             .replacements()

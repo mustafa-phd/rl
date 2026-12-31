@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 session-primitives.workspace = true
 sha2.workspace = true
+stack-buf-primitives.workspace = true
 thiserror.workspace = true
 token-primitives.workspace = true
 tokio.workspace = true

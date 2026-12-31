@@ -1,4 +1,4 @@
-use super::{TotpError, WebAuthnError};
+use super::{TotpError, TotpMaxSkew, WebAuthnError};
 use std::collections::HashMap;
 use std::fmt;
 use ttl_store::OverflowPolicy;
@@ -314,7 +314,7 @@ impl TotpReplayGuard {
         _user_id: u64,
         _time_step: u64,
         _current_step: u64,
-        _max_skew: u64,
+        _max_skew: TotpMaxSkew,
     ) -> Result<(), TotpError> {
         todo!("أكمل TotpReplayGuard::accept_step وفق المواصفة")
     }

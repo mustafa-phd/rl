@@ -3156,6 +3156,9 @@ version = "0.1.0"
 [[package]]
 name = "rl-snippet-harness"
 version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
+]
 
 [[package]]
 name = "rl-test-utils"
