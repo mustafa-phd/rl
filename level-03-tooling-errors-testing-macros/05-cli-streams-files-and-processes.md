@@ -276,7 +276,7 @@ struct Report {
 | **وسيطات سطر الأوامر** | `std::env::args_os()` / **`clap`** | `clap` يولّد `--help` والتحقق من الأنواع تلقائيًا |
 | **تبادل البيانات (`serde`)** | JSON / TOML / **`postcard`** / **`rkyv`** / **`borsh`** | تجنّب **`bincode`** (**`RUSTSEC-2025-0141`** — متوقف)، وقيّد حجم التخصيص دائمًا لمدخلات غير موثوقة |
 
-> **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
+> **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة في [`examples/level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
 > ```bash
 > printf 'INFO ok\nERROR disk full\n' \
 >   | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json

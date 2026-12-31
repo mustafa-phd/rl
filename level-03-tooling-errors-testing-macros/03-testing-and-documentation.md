@@ -177,7 +177,7 @@ fn handles_max_price_without_overflow() {
 
 يستورد `tests/billing_test.rs` الدالة `billing::apply_discount` كمستخدم خارجي حقيقي لا يرى سوى `pub`، ويستدعي `common::sample_price()` من `tests/common/mod.rs` بدل `tests/common.rs` حتى لا يعامله Cargo كملف اختبار مستقل؛ كما تغطي الاختبارات الثلاثة الخصم العادي، وتثبيت السقف عند `100%`، وحالة الحد الأقصى `u64::MAX` بلا فيضان.
 
-> **تطبيق عملي:** راجع [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`core_integration.rs`](../examples/level-03-core-lib/tests/core_integration.rs)، ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) و [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs).
+> **تطبيق عملي:** راجع [`examples/level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`examples/level-03-core-lib/tests/core_integration.rs`](../examples/level-03-core-lib/tests/core_integration.rs)، ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) و [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs).
 
 ## مقارنة أنواع الاختبارات في Rust
 

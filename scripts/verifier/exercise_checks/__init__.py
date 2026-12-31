@@ -165,7 +165,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.ex10_nostd_mmio': ('_verify_ex10_src_enums_and_guards', '_verify_ex10_xdp_module', 'verify_ex10_nostd_mmio_parity'),
     '.sloc_and_inline': (
-        '_EX04_MULTI_SEED_RE', '_L04_EXAMPLES_COUNT_RE', '_L04_README_TOKIO_COUNT_RE',
+        '_EX04_MULTI_SEED_RE', '_L04_README_TOKIO_COUNT_RE',
         '_L04_TOKIO_TEST_ATTR_RE', '_MAX_INLINE_CFG_TEST_RATIO_PCT', '_MAX_NON_TEST_FN_LINES',
         '_MAX_SRC_FILE_SLOC_BUDGET', '_is_dedicated_test_submodule_file',
         'check_sloc_ceilings_zero_slack', 'verify_ex04_concurrency_completeness',
