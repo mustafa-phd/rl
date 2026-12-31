@@ -5,7 +5,8 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use super::{
-    bind_cond_let_ebpf_opt, call_is_add_trait_method, call_is_ufcs_data, call_is_unchecked_add_op,
+    EbpfTaint, bind_cond_let_ebpf_opt, call_is_add_trait_method, call_is_ufcs_data,
+    call_is_unchecked_add_op,
 };
 use ex_ast_core::ast::{LexicalScopeStack, MacroIndex, MacroTokenItem};
 use ex_ast_core::shared::{
@@ -13,53 +14,6 @@ use ex_ast_core::shared::{
     with_stripped_ident,
 };
 use syn::{BinOp, Block, Expr, Member, Pat, Stmt};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum EbpfTaint {
-    Clean,
-    Tainted,
-    Tuple(Rc<Vec<EbpfTaint>>),
-}
-
-impl EbpfTaint {
-    pub(super) fn is_tainted(&self) -> bool {
-        matches!(self, Self::Tainted)
-    }
-
-    fn is_clean(&self) -> bool {
-        matches!(self, Self::Clean)
-    }
-
-    fn share(&self) -> Self {
-        match self {
-            Self::Clean => Self::Clean,
-            Self::Tainted => Self::Tainted,
-            Self::Tuple(elems) => Self::Tuple(Rc::clone(elems)),
-        }
-    }
-
-    fn merge(mut self, other: Self) -> Self {
-        self.merge_in_place(other);
-        self
-    }
-
-    fn merge_in_place(&mut self, other: Self) {
-        match (&mut *self, other) {
-            (Self::Tainted, _) | (_, Self::Clean) => {}
-            (_, Self::Tainted) => *self = Self::Tainted,
-            (Self::Clean, Self::Tuple(b)) => *self = Self::Tuple(b),
-            (Self::Tuple(a), Self::Tuple(b)) => {
-                let a = Rc::make_mut(a);
-                if b.len() > a.len() {
-                    a.resize(b.len(), Self::Clean);
-                }
-                for (slot, val) in a.iter_mut().zip(b.iter()) {
-                    slot.merge_in_place(val.share());
-                }
-            }
-        }
-    }
-}
 
 fn root_base_ident(mut expr: &Expr) -> Option<&syn::Ident> {
     loop {
@@ -246,6 +200,76 @@ fn apply_ebpf_assign_opt(
     apply_ebpf_assign_value(lhs, rhs_taint, tainted, monotonic);
 }
 
+fn method_call_taint(
+    mc: &syn::ExprMethodCall,
+    tainted: &mut LexicalScopeStack<EbpfTaint>,
+    macro_index: Option<&MacroIndex>,
+    monotonic: bool,
+) -> EbpfTaint {
+    let is_data = mc.args.is_empty() && ident_eq_raw(&mc.method, "data");
+    let is_add_like = ident_eq_raw(&mc.method, "add")
+        || ident_eq_raw(&mc.method, "wrapping_add")
+        || ident_eq_raw(&mc.method, "unchecked_add");
+    let is_tainted_add = mc.args.len() == 1
+        && is_add_like
+        && (expr_is_data_tainted_opt(&mc.receiver, tainted, macro_index, monotonic)
+            || expr_is_data_tainted_opt(&mc.args[0], tainted, macro_index, monotonic));
+    if is_data || is_tainted_add {
+        EbpfTaint::Tainted
+    } else {
+        EbpfTaint::Clean
+    }
+}
+
+fn call_taint(
+    ec: &syn::ExprCall,
+    tainted: &mut LexicalScopeStack<EbpfTaint>,
+    macro_index: Option<&MacroIndex>,
+    monotonic: bool,
+) -> EbpfTaint {
+    let is_ufcs_data = call_is_ufcs_data(&ec.func) && ec.args.len() == 1;
+    let is_tainted_add = (call_is_add_trait_method(&ec.func)
+        || call_is_unchecked_add_op(&ec.func).is_some())
+        && ec.args.len() == 2
+        && (expr_is_data_tainted_opt(&ec.args[0], tainted, macro_index, monotonic)
+            || expr_is_data_tainted_opt(&ec.args[1], tainted, macro_index, monotonic));
+    if is_ufcs_data || is_tainted_add {
+        EbpfTaint::Tainted
+    } else {
+        EbpfTaint::Clean
+    }
+}
+
+fn macro_expr_taint(
+    mac: &syn::Macro,
+    tainted: &mut LexicalScopeStack<EbpfTaint>,
+    macro_index: Option<&MacroIndex>,
+    monotonic: bool,
+) -> EbpfTaint {
+    let Some(idx) = macro_index else {
+        return EbpfTaint::Clean;
+    };
+    let mut acc = EbpfTaint::Clean;
+    let _ = idx.walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
+        let t = match tok {
+            MacroTokenItem::Expr(e) => expr_taint_opt(e, tainted, None, monotonic),
+            MacroTokenItem::Block(b) => block_taint_opt(&b, tainted, None, monotonic),
+            MacroTokenItem::Stmt(s) => match *s {
+                Stmt::Expr(e, None) => expr_taint_opt(&e, tainted, None, monotonic),
+                Stmt::Expr(e, Some(_)) => {
+                    let _ = expr_taint_opt(&e, tainted, None, monotonic);
+                    EbpfTaint::Clean
+                }
+                _ => EbpfTaint::Clean,
+            },
+            _ => EbpfTaint::Clean,
+        };
+        acc.merge_in_place(t);
+        ControlFlow::Continue(())
+    });
+    acc
+}
+
 fn expr_taint_opt(
     expr: &Expr,
     tainted: &mut LexicalScopeStack<EbpfTaint>,
@@ -253,34 +277,8 @@ fn expr_taint_opt(
     monotonic: bool,
 ) -> EbpfTaint {
     match unwrap_expr(expr) {
-        Expr::MethodCall(mc) => {
-            let is_data = mc.args.is_empty() && ident_eq_raw(&mc.method, "data");
-            let is_add_like = ident_eq_raw(&mc.method, "add")
-                || ident_eq_raw(&mc.method, "wrapping_add")
-                || ident_eq_raw(&mc.method, "unchecked_add");
-            let is_tainted_add = mc.args.len() == 1
-                && is_add_like
-                && (expr_is_data_tainted_opt(&mc.receiver, tainted, macro_index, monotonic)
-                    || expr_is_data_tainted_opt(&mc.args[0], tainted, macro_index, monotonic));
-            if is_data || is_tainted_add {
-                EbpfTaint::Tainted
-            } else {
-                EbpfTaint::Clean
-            }
-        }
-        Expr::Call(ec) => {
-            let is_ufcs_data = call_is_ufcs_data(&ec.func) && ec.args.len() == 1;
-            let is_tainted_add = (call_is_add_trait_method(&ec.func)
-                || call_is_unchecked_add_op(&ec.func).is_some())
-                && ec.args.len() == 2
-                && (expr_is_data_tainted_opt(&ec.args[0], tainted, macro_index, monotonic)
-                    || expr_is_data_tainted_opt(&ec.args[1], tainted, macro_index, monotonic));
-            if is_ufcs_data || is_tainted_add {
-                EbpfTaint::Tainted
-            } else {
-                EbpfTaint::Clean
-            }
-        }
+        Expr::MethodCall(mc) => method_call_taint(mc, tainted, macro_index, monotonic),
+        Expr::Call(ec) => call_taint(ec, tainted, macro_index, monotonic),
         Expr::Cast(ec) => expr_taint_opt(&ec.expr, tainted, macro_index, monotonic),
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => tainted
             .lookup_ref(&ep.path.segments[0].ident)
@@ -298,12 +296,18 @@ fn expr_taint_opt(
             apply_ebpf_assign_opt(&ea.left, &ea.right, tainted, macro_index, monotonic);
             EbpfTaint::Clean
         }
-        Expr::Tuple(et) => EbpfTaint::Tuple(Rc::new(
-            et.elems
+        Expr::Tuple(et) => {
+            let elems: Vec<EbpfTaint> = et
+                .elems
                 .iter()
                 .map(|e| expr_taint_opt(e, tainted, macro_index, monotonic))
-                .collect(),
-        )),
+                .collect();
+            if elems.iter().all(EbpfTaint::is_clean) {
+                EbpfTaint::Clean
+            } else {
+                EbpfTaint::Tuple(Rc::new(elems))
+            }
+        }
         Expr::Field(ef) => match (
             &ef.member,
             expr_taint_opt(&ef.base, tainted, macro_index, monotonic),
@@ -385,30 +389,7 @@ fn expr_taint_opt(
             });
             EbpfTaint::Clean
         }
-        Expr::Macro(em) => {
-            let Some(idx) = macro_index else {
-                return EbpfTaint::Clean;
-            };
-            let mut acc = EbpfTaint::Clean;
-            let _ = idx.walk_expanded_expr_or_stmt_macro(&em.mac, &mut |tok| {
-                let t = match tok {
-                    MacroTokenItem::Expr(e) => expr_taint_opt(e, tainted, None, monotonic),
-                    MacroTokenItem::Block(b) => block_taint_opt(&b, tainted, None, monotonic),
-                    MacroTokenItem::Stmt(s) => match *s {
-                        Stmt::Expr(e, None) => expr_taint_opt(&e, tainted, None, monotonic),
-                        Stmt::Expr(e, Some(_)) => {
-                            let _ = expr_taint_opt(&e, tainted, None, monotonic);
-                            EbpfTaint::Clean
-                        }
-                        _ => EbpfTaint::Clean,
-                    },
-                    _ => EbpfTaint::Clean,
-                };
-                acc.merge_in_place(t);
-                ControlFlow::Continue(())
-            });
-            acc
-        }
+        Expr::Macro(em) => macro_expr_taint(&em.mac, tainted, macro_index, monotonic),
         _ => EbpfTaint::Clean,
     }
 }

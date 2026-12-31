@@ -197,13 +197,13 @@ fn l10_external_linux_sandbox_and_cap_std_snippets() {
         // cap-std: allows in-root relative open and rejects parent traversal
         let dir = tempfile::tempdir().expect("create tempdir");
         std::fs::write(dir.path().join("hello.txt"), b"confined").expect("write fixture");
-        let mut opened = l103_ext_cap_std_open_confined::open_confined(
-            dir.path(),
-            Path::new("hello.txt"),
-        )
-        .expect("in-root open");
+        let mut opened =
+            l103_ext_cap_std_open_confined::open_confined(dir.path(), Path::new("hello.txt"))
+                .expect("in-root open");
         let mut read_back = String::new();
-        opened.read_to_string(&mut read_back).expect("read confined");
+        opened
+            .read_to_string(&mut read_back)
+            .expect("read confined");
         assert_eq!(read_back, "confined");
         assert!(
             l103_ext_cap_std_open_confined::open_confined(dir.path(), Path::new("../etc/passwd"))

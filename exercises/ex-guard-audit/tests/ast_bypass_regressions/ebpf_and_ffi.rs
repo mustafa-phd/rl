@@ -495,3 +495,59 @@ pub fn xdp_safe(ctx: &XdpContext) -> Option<usize> {
         );
     }
 }
+
+#[test]
+fn ebpf_unchecked_data_add_does_not_taint_clean_tuples_in_non_ebpf_structs() {
+    let clean_non_ebpf = r#"
+pub struct InlineQueryParams<'a> {
+    inline: [(&'a str, &'a str); 8],
+    inline_len: usize,
+}
+impl<'a> InlineQueryParams<'a> {
+    fn push(&mut self, key: &'a str, value: &'a str) {
+        if self.inline_len < 8 {
+            self.inline[self.inline_len] = (key, value);
+            self.inline_len += 1;
+        }
+    }
+}
+struct Holder {
+    pair: (usize, usize),
+    len: usize,
+}
+pub fn clean_struct_and_array_tuples(a: usize, b: usize) -> usize {
+    let mut h = Holder { pair: (a, b), len: 0 };
+    h.len += 1;
+    let arr = [(a, b); 2];
+    arr[0].0 + h.len
+}
+"#;
+    let parsed_clean = ParsedSource::parse(clean_non_ebpf).expect("parse clean non-ebpf");
+    let clean_findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed_clean));
+    assert!(
+        clean_findings.is_empty(),
+        "clean tuple assignments/literals must not falsely trigger ebpf-bounds: {clean_findings:?}"
+    );
+
+    let tainted_tuple_into_array = r#"
+pub struct Ring {
+    slots: [(usize, usize); 4],
+    len: usize,
+}
+impl Ring {
+    fn push_xdp(&mut self, ctx: &XdpContext) -> usize {
+        self.slots[self.len] = (ctx.data(), ctx.data_end());
+        self.slots[0].0 + 14
+    }
+}
+"#;
+    let parsed_tainted =
+        ParsedSource::parse(tainted_tuple_into_array).expect("parse tainted tuple array");
+    let tainted_findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed_tainted));
+    assert!(
+        tainted_findings
+            .iter()
+            .any(|f| f.kind == "ebpf_unchecked_data_add"),
+        "tainted tuple assigned into array element must still be flagged: {tainted_findings:?}"
+    );
+}

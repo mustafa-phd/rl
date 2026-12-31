@@ -300,6 +300,56 @@ impl BlindedSessionRegistry {
                 f"expected pre-lookup observe_time error, got: {errors}",
             )
 
+    def test_accepts_post_lookup_effective_now_and_flags_raw_now_unix_in_verify_status_blinded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            staged_registry = """\
+impl BlindedSessionRegistry {
+    pub fn verify_status_blinded(&self, key: &BlindedKey, now_unix: u64) -> SessionStatus {
+        let _ = __ast_fragment_only;
+        let Some(entry) = self.store.get(key) else {
+            return SessionStatus::Unknown;
+        };
+        if self.store.effective_now(now_unix) < entry.expires_at_unix {
+            SessionStatus::Live
+        } else {
+            SessionStatus::Expired
+        }
+    }
+}
+"""
+            _write_fixture(root, "examples/session-primitives/src/registry.rs", staged_registry)
+            _write_fixture(root, "examples/session-primitives/src/cookie.rs", _GOOD_COOKIE_RS)
+            _write_fixture(root, "examples/level-05-web-db/src/sessions.rs", _GOOD_SESSIONS_RS)
+
+            ok_errors: list[str] = []
+            verify_level05_session_watermark_and_cookie_prefix_guard(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Regression: bypassing monotonic clock entirely with raw now_unix must fail.
+            raw_clock_registry = """\
+impl BlindedSessionRegistry {
+    pub fn verify_status_blinded(&self, key: &BlindedKey, now_unix: u64) -> SessionStatus {
+        let _ = __ast_fragment_only;
+        let Some(entry) = self.store.get(key) else {
+            return SessionStatus::Unknown;
+        };
+        if now_unix < entry.expires_at_unix {
+            SessionStatus::Live
+        } else {
+            SessionStatus::Expired
+        }
+    }
+}
+"""
+            _write_fixture(root, "examples/session-primitives/src/registry.rs", raw_clock_registry)
+            bad_errors: list[str] = []
+            verify_level05_session_watermark_and_cookie_prefix_guard(root, bad_errors)
+            self.assertTrue(
+                any("session-watermark-lookup-guard" in e for e in bad_errors),
+                f"expected missing monotonic clock check error, got: {bad_errors}",
+            )
+
     def test_flags_case_sensitive_host_only_check_in_cookie_rs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

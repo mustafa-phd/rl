@@ -228,7 +228,10 @@ async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
         .expect("dataloader graphql resp");
     assert_eq!(dl_resp.status(), StatusCode::OK);
     let dl_body = body_text(dl_resp).await;
-    assert!(dl_body.contains(r#""ping":true"#), "unexpected ping: {dl_body}");
+    assert!(
+        dl_body.contains(r#""ping":true"#),
+        "unexpected ping: {dl_body}"
+    );
 
     // Block 1: SimpleObject User + QueryRoot::user(id)
     let schema1 = Schema::new(

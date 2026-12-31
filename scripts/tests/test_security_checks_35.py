@@ -154,6 +154,63 @@ class Wave48ClockOverflowGuardTests(unittest.TestCase):
                 f"expected validate-before-observe error for rotate_with_grace, got: {errors}",
             )
 
+    def test_accepts_staged_watermark_commit_and_rejects_uncommitted_stage_in_rotate_with_grace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            api_keys = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            api_keys.parent.mkdir(parents=True)
+            api_keys.write_text(
+                "pub struct ApiKeyStore { clock_watermark: AtomicMonotonicWatermark }\n"
+                "impl ApiKeyStore {\n"
+                "    fn insert_new_key(&mut self, now_unix: Option<u64>) {\n"
+                "        let staged = now_unix.map(|t| self.clock_watermark.stage(t));\n"
+                "        if let Some(guard) = staged { let _ = guard.commit(); }\n"
+                "    }\n"
+                "    pub fn rotate_with_grace(&mut self, now_unix: u64, grace: u64) -> Option<u64> {\n"
+                "        let staged = self.clock_watermark.stage(now_unix);\n"
+                "        let candidate = staged.effective_now();\n"
+                "        let grace_exp = candidate.checked_add(grace)?;\n"
+                "        drop(staged);\n"
+                "        self.insert_new_key(Some(candidate));\n"
+                "        Some(grace_exp)\n"
+                "    }\n"
+                "    pub fn revoke(&mut self) {\n"
+                "        let _ = self.occupied_entry();\n"
+                "        let _ = ApiKeyStatus::Revoked;\n"
+                "        self.update_expiry(None);\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, ok_errors)
+            relevant_ok = [e for e in ok_errors if "api_keys.rs" in e]
+            self.assertEqual(relevant_ok, [])
+
+            # Regression: staging without committing watermark must fail.
+            api_keys.write_text(
+                "pub struct ApiKeyStore { clock_watermark: AtomicMonotonicWatermark }\n"
+                "impl ApiKeyStore {\n"
+                "    pub fn rotate_with_grace(&mut self, now_unix: u64, grace: u64) -> Option<u64> {\n"
+                "        let staged = self.clock_watermark.stage(now_unix);\n"
+                "        let candidate = staged.effective_now();\n"
+                "        candidate.checked_add(grace)\n"
+                "    }\n"
+                "    pub fn revoke(&mut self) {\n"
+                "        let _ = self.occupied_entry();\n"
+                "        let _ = ApiKeyStatus::Revoked;\n"
+                "        self.update_expiry(None);\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, bad_errors)
+            self.assertTrue(
+                any("api_keys.rs" in e and "rotate_with_grace" in e for e in bad_errors),
+                f"expected uncommitted stage error for rotate_with_grace, got: {bad_errors}",
+            )
+
     def test_passes_clean_checked_deadline_fixtures_and_non_deadline_saturating_add(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
