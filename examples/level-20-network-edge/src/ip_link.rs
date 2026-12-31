@@ -344,6 +344,7 @@ impl DhcpMode {
 ///     ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
 ///     mode: DhcpMode::Ipv4Dora,
 ///     expires_at: u64::MAX,
+///     generation: 0,
 /// };
 /// ```
 ///
@@ -498,6 +499,9 @@ impl DhcpLeaseTable {
             lease.generation = generation;
             return Ok(lease.issue_handle(generation));
         }
+        if self.leases.len() >= self.leases.max_entries() {
+            return Err(IpLinkError::DhcpPoolExhausted);
+        }
         let chosen = self.pop_free_for_mode(mode)?;
         let shared_id: Arc<str> = Arc::from(client_id);
         let stored = DhcpLease {
@@ -507,10 +511,19 @@ impl DhcpLeaseTable {
             expires_at,
             generation: 0,
         };
-        let generation = self
+        let generation = match self
             .leases
             .insert(Arc::clone(&shared_id), stored, expires_at, now)
-            .map_err(|_| IpLinkError::DhcpPoolExhausted)?;
+        {
+            Ok(generation) => generation,
+            Err(_) => {
+                self.push_free(chosen);
+                return Err(IpLinkError::DhcpPoolExhausted);
+            }
+        };
+        if let Some(mut occ) = self.leases.occupied_entry(client_id) {
+            occ.get_mut().generation = generation;
+        }
         Ok(DhcpLease {
             client_id: shared_id,
             ip: chosen,

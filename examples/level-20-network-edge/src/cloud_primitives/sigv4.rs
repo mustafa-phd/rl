@@ -338,13 +338,15 @@ fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitiv
         return Ok(out);
     }
 
-    let mut slices: Vec<&str> = Vec::with_capacity(headers.len());
     for &header in headers {
         let trimmed = header.trim();
         if trimmed.is_empty() || has_forbidden_sigv4_bytes(trimmed) || trimmed.contains(';') {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
-        slices.push(trimmed);
+    }
+    let mut slices: Vec<&str> = Vec::with_capacity(headers.len());
+    for &header in headers {
+        slices.push(header.trim());
     }
     slices.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
     slices.dedup_by(|left, right| left.eq_ignore_ascii_case(right));

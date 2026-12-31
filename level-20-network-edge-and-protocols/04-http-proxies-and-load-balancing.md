@@ -72,24 +72,23 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 - **تصريح ملكية مرتبط بعمر الكائن (`Http2StreamGuard<'a>`):** في الملف المرجعي نفسه [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs)، يكون غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
 - **علامة مائية رتيبة (`MonotonicWatermark`):** تُثبّت أي طابع زمني متراجع عند أعلى ثانية مرصودة (`max(last_seen, now_sec)`)، فيظل عدّاد `RST_STREAM` حصينًا ويطلق إطار **`GOAWAY`** فور تجاوز السقف.
 
-نبدأ ببنية حارس الاتصال `ConnResetGuard` وتصريح الملكية `StreamPermit<'a>` غير القابل للاستنساخ، مع `Drop` الذي يُنقص العدّاد تلقائيًا عند خروج التدفق دون تسريب:
+نبدأ ببنية حارس الاتصال `ConnResetGuard` وتصريح الملكية `StreamPermit<'a>` غير القابل للاستنساخ، مع `Drop` الذي يُنقص العدّاد تلقائيًا عند خروج التدفق، ونافذة زمنية رتيبة (`window_start` و`window_secs`) تُصفّر عدّاد الإلغاءات عند انقضاء النافذة وتصمد أمام تراجع الساعة والفيض عبر `saturating_add(1)`:
 
 ```rust
 use std::cell::Cell;
-
 struct ConnResetGuard {
     max_streams: u32,
     active: Cell<u32>,
     max_resets: u32,
-    resets: Cell<u32>,
+    window_secs: u64,
     last_sec: Cell<u64>,
+    window_start: Cell<Option<u64>>,
+    resets: Cell<u32>,
 }
-
 struct StreamPermit<'a> {
     guard: &'a ConnResetGuard,
     released: bool,
 }
-
 impl ConnResetGuard {
     fn open(&self) -> Option<StreamPermit<'_>> {
         let cur = self.active.get();
@@ -100,19 +99,22 @@ impl ConnResetGuard {
         Some(StreamPermit { guard: self, released: false })
     }
 }
-
 impl StreamPermit<'_> {
     fn reset(mut self, raw_now_sec: u64) -> bool {
         self.released = true;
         self.guard.active.set(self.guard.active.get().saturating_sub(1));
-        let monotonic_now = self.guard.last_sec.get().max(raw_now_sec);
-        self.guard.last_sec.set(monotonic_now);
-        let count = self.guard.resets.get() + 1;
+        let now = self.guard.last_sec.get().max(raw_now_sec);
+        self.guard.last_sec.set(now);
+        let start = self.guard.window_start.get();
+        if start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs) {
+            self.guard.window_start.set(Some(now));
+            self.guard.resets.set(0);
+        }
+        let count = self.guard.resets.get().saturating_add(1);
         self.guard.resets.set(count);
         count > self.guard.max_resets
     }
 }
-
 impl Drop for StreamPermit<'_> {
     fn drop(&mut self) {
         if !self.released {
@@ -120,23 +122,24 @@ impl Drop for StreamPermit<'_> {
         }
     }
 }
-
 let guard = ConnResetGuard {
-    max_streams: 2, active: Cell::new(0), max_resets: 1,
-    resets: Cell::new(0), last_sec: Cell::new(0),
+    max_streams: 2, active: Cell::new(0), max_resets: 1, window_secs: 10,
+    last_sec: Cell::new(0), window_start: Cell::new(None), resets: Cell::new(0),
 };
 let first = guard.open().unwrap();
 let second = guard.open().unwrap();
 drop(first); // يفرّغ Drop الفتحة تلقائيًا
 let goaway_1 = second.reset(100);
-let third = guard.open().unwrap();
-let goaway_2 = third.reset(50); // تراجع الساعة يُثبّت عند 100 ولا يصفّر النافذة
-println!("active={} goaway_1={goaway_1} goaway_2={goaway_2}", guard.active.get());
-// active=0 goaway_1=false goaway_2=true
+let goaway_2 = guard.open().unwrap().reset(50); // تراجع الساعة يُثبّت عند 100 ولا يصفّر النافذة
+let goaway_next_win = guard.open().unwrap().reset(110); // انقضاء window_secs يفتح نافذة جديدة
+println!("active={} g1={goaway_1} g2={goaway_2} next={goaway_next_win}", guard.active.get());
+// active=0 g1=false g2=true next=false
 ```
 
-**لماذا يمنع تخصيص الموارد المرتبط بعمر الكائن (`RAII`) مع `!Clone` و`MonotonicWatermark` التسريب والالتفاف معًا؟**
-لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة، بينما يُحبط `monotonic_now` أي محاولة لتصفير نافذة `RST_STREAM` عبر تراجع الساعة.
+**لماذا يمنع تخصيص الموارد المرتبط بعمر الكائن (`RAII`) مع `!Clone` ونافذة `MonotonicWatermark` التسريب والالتفاف معًا؟**
+لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة.
+
+وفي الوقت نفسه، يُثبّت `monotonic_now` أي تراجع في الساعة عند أعلى ثانية مرصودة كي لا يتمكّن المهاجم من تصفير `resets` قبل بلوغ `window_secs`، بينما يفتح انقضاء النافذة (`monotonic_now.saturating_sub(start) >= window_secs`) عدّادًا جديدًا بأمان مع `saturating_add(1)` لمنع فيض العدّاد.
 
 ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
 

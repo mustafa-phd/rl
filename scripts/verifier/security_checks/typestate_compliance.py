@@ -73,12 +73,20 @@ _LEASED_JOB_STRUCT_RE = re.compile(
 )
 _LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
 _LEVEL20_CAPABILITY_STRUCT_RE = re.compile(
-    r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope)\b",
+    r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease)\b",
     re.S,
 )
 _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE = re.compile(
-    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope)\b"
+    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease)\b"
 )
+_LEVEL20_AFFINE_TOKENS = (
+    "ZeroTrustAccessToken",
+    "S3PresignedEnvelope",
+    "Http2StreamGuard",
+    "Http2ResetGuard",
+    "DhcpLease",
+)
+_LEVEL20_PRIVATE_FIELD_TYPES = ("DhcpLease", "BackendNode")
 _PEER_ADDR_ASSIGN_RE = re.compile(r"\bself\s*\.\s*peer_addr\s*=(?!=)")
 _QUIC_PEER_ADDR_ALLOWED = frozenset({"new", "with_limits", "validate_retry_token"})
 
@@ -150,28 +158,42 @@ def _verify_affine_leased_job_guardrails(code: str, loc: str, errors: List[str])
 
 
 def _verify_affine_level20_capability_guardrails(code: str, loc: str, errors: List[str]) -> None:
-    """Enforce move-only affine Level 20 capabilities: forbid `Copy`/`Clone` on `ZeroTrustAccessToken` and `S3PresignedEnvelope`."""
-    if "ZeroTrustAccessToken" not in code and "S3PresignedEnvelope" not in code:
+    """Enforce move-only affine Level 20 types (!Copy/!Clone) and private-field encapsulation."""
+    has_affine = any(tok in code for tok in _LEVEL20_AFFINE_TOKENS)
+    has_private_guarded = any(tok in code for tok in _LEVEL20_PRIVATE_FIELD_TYPES)
+    if not has_affine and not has_private_guarded:
         return
-    masked = lex_rust2024_via_audit(code).masked_code
-    for sm in _LEVEL20_CAPABILITY_STRUCT_RE.finditer(masked):
-        attrs_text, struct_name = sm.group(1), sm.group(2)
-        seen_forbidden: Set[str] = set()
-        for dm in _DERIVE_ATTR_RE.finditer(attrs_text):
-            traits = [t.strip().rsplit("::", 1)[-1] for t in split_top_level_commas(dm.group(1))]
-            for forbidden in ("Copy", "Clone"):
-                if forbidden in traits and forbidden not in seen_forbidden:
-                    seen_forbidden.add(forbidden)
+    if has_affine:
+        masked = lex_rust2024_via_audit(code).masked_code
+        for sm in _LEVEL20_CAPABILITY_STRUCT_RE.finditer(masked):
+            attrs_text, struct_name = sm.group(1), sm.group(2)
+            seen_forbidden: Set[str] = set()
+            for dm in _DERIVE_ATTR_RE.finditer(attrs_text):
+                traits = [t.strip().rsplit("::", 1)[-1] for t in split_top_level_commas(dm.group(1))]
+                for forbidden in ("Copy", "Clone"):
+                    if forbidden in traits and forbidden not in seen_forbidden:
+                        seen_forbidden.add(forbidden)
+                        errors.append(
+                            f"{loc}: typestate lint: affine `{struct_name}` must not derive `{forbidden}`; "
+                            "keep verified capabilities move-only so single-use ownership is enforced at compile time"
+                        )
+        for im in _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE.finditer(masked):
+            trait_name, struct_name = im.group(1), im.group(2)
+            errors.append(
+                f"{loc}: typestate lint: affine `{struct_name}` must not implement `{trait_name}`; "
+                "keep verified capabilities move-only so single-use ownership is enforced at compile time"
+            )
+    if has_private_guarded:
+        sym_idx = symbol_index_via_audit(code)
+        if sym_idx.parse_ok:
+            for st in sym_idx.structs:
+                if st.in_cfg_test or st.name not in _LEVEL20_PRIVATE_FIELD_TYPES:
+                    continue
+                if any(f.visibility != "private" for f in st.fields):
                     errors.append(
-                        f"{loc}: typestate lint: affine `{struct_name}` must not derive `{forbidden}`; "
-                        "keep verified capabilities move-only so single-use ownership is enforced at compile time"
+                        f"{loc}: typestate lint: `{st.name}` must keep all fields private "
+                        "to protect security and state-machine invariants from external mutation"
                     )
-    for im in _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE.finditer(masked):
-        trait_name, struct_name = im.group(1), im.group(2)
-        errors.append(
-            f"{loc}: typestate lint: affine `{struct_name}` must not implement `{trait_name}`; "
-            "keep verified capabilities move-only so single-use ownership is enforced at compile time"
-        )
 
 
 def _extract_angle_group(code: str, open_idx: int) -> Optional[Tuple[str, int]]:

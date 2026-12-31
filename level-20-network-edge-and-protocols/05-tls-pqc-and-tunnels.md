@@ -400,7 +400,6 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 
 - **مصافحة النقل وحراس الخفض:** إصدار البروتوكول `TlsVersion` وثابتا كشف خفض الإصدار `TLS13_DOWNGRADE_TLS12_SENTINEL` و`TLS13_DOWNGRADE_TLS11_SENTINEL`.
 - **توجيه الأنفاق وميزانية التغليف:** تعريف النظير `WireGuardPeer`، وميزانية التغليف `TunnelMtuBudget`، وسياسة التغليف `WarpEncapsulationPolicy` مع `TunnelEncapsulation` و`TunnelRouteDecision`.
-- **حالة التوقيع لأسماء النطاقات:** سمة الحالة `DnssecState`، وعلامتا `UnverifiedDnssec` و`VerifiedDnssec`، ومفتاح التوقيع `DnssecSigningKey` ومجموعة السجلات `DnssecRrset`.
 
 ---
 

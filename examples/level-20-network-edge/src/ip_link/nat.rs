@@ -118,7 +118,7 @@ impl NatTable {
         let (now, deadline) = self
             .clock
             .try_observe_with_ttl(now_secs, self.idle_ttl_secs)
-            .map_err(|_| IpLinkError::PortExhausted)?;
+            .map_err(|_| IpLinkError::ClockOverflow)?;
         self.evict_expired(now);
         let key = InternalEndpoint {
             ip: tuple.src_ip,

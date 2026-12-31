@@ -144,17 +144,27 @@ def _has_copy_or_clone(masked: str, sym_idx: object, type_name: str) -> bool:
     return bool(pat.search(masked))
 
 
+def _has_public_fields(sym_idx: object, type_name: str) -> bool:
+    return any(
+        f.visibility != "private"
+        for st in sym_idx.structs
+        if not st.in_cfg_test and st.name == type_name
+        for f in st.fields
+    )
+
+
 def _verify_wave42_raii_and_affine_leases(
     repo_root: pathlib.Path,
     errors: List[str],
     scoped_crates: Optional[set[str]] = None,
 ) -> None:
-    """Enforce RAII `MultipartUploadGuard` (`Drop` + `NonZeroU16`) and affine `QueueLease` / `FencedLease`."""
+    """Enforce RAII/affine/private-field guards in Level 20 and `ex-04-atomics`."""
     snap = get_active_snapshot(repo_root)
     rel_of = lambda p: snap.rel_posix(p) if snap is not None else snapshot_rel_posix(p, repo_root)
 
     if scoped_crates is None or "level-20-network-edge" in scoped_crates:
-        mp_file = repo_root / "examples" / "level-20-network-edge" / "src" / "cloud_primitives" / "multipart.rs"
+        l20_src = repo_root / "examples" / "level-20-network-edge" / "src"
+        mp_file = l20_src / "cloud_primitives" / "multipart.rs"
         if snapshot_is_file(mp_file):
             mp_rel, mp_idx = rel_of(mp_file), get_rust_symbol_index(mp_file)
             mp_code = lex_rust2024_via_audit(snapshot_read_text(mp_file)).masked_code
@@ -169,7 +179,7 @@ def _verify_wave42_raii_and_affine_leases(
                 if not fn.in_trait_impl and owner == "S3BucketStore" and fn.name in ("upload_part", "complete_multipart"):
                     errors.append(f"{mp_rel}:{fn.start_line}: security-parity lint: manual `S3BucketStore::{fn.name}` is forbidden; use `MultipartUploadGuard`")
 
-        cp_file = repo_root / "examples" / "level-20-network-edge" / "src" / "cloud_primitives.rs"
+        cp_file = l20_src / "cloud_primitives.rs"
         if snapshot_is_file(cp_file):
             cp_rel, cp_idx = rel_of(cp_file), get_rust_symbol_index(cp_file)
             cp_code = lex_rust2024_via_audit(snapshot_read_text(cp_file)).masked_code
@@ -181,6 +191,31 @@ def _verify_wave42_raii_and_affine_leases(
                 m = re.search(rf"\bpub\s+fn\s+{fn_name}\s*\(([^)]*)\)", cp_code, re.S)
                 if m and ("QueueLease" not in m.group(1) or len(re.findall(r":\s*u64\b", m.group(1))) >= 2):
                     errors.append(f"{cp_rel}: security-parity lint: `EdgeQueue::{fn_name}` must consume `QueueLease`, not raw `u64` lease tokens")
+
+        h2_file = l20_src / "http_edge" / "h2_reset.rs"
+        if snapshot_is_file(h2_file):
+            h2_rel, h2_idx = rel_of(h2_file), get_rust_symbol_index(h2_file)
+            h2_code = lex_rust2024_via_audit(snapshot_read_text(h2_file)).masked_code
+            if not _has_non_test_drop_impl(h2_idx, "Http2StreamGuard"):
+                errors.append(f"{h2_rel}: security-parity lint: `Http2StreamGuard` must implement `Drop` for RAII stream release")
+            for ty in ("Http2StreamGuard", "Http2ResetGuard"):
+                if _has_copy_or_clone(h2_code, h2_idx, ty):
+                    errors.append(f"{h2_rel}: security-parity lint: affine `{ty}` must not derive or implement `Copy`/`Clone`")
+
+        ip_file = l20_src / "ip_link.rs"
+        if snapshot_is_file(ip_file):
+            ip_rel, ip_idx = rel_of(ip_file), get_rust_symbol_index(ip_file)
+            ip_code = lex_rust2024_via_audit(snapshot_read_text(ip_file)).masked_code
+            if _has_copy_or_clone(ip_code, ip_idx, "DhcpLease"):
+                errors.append(f"{ip_rel}: security-parity lint: affine `DhcpLease` must not derive or implement `Copy`/`Clone`")
+            if _has_public_fields(ip_idx, "DhcpLease"):
+                errors.append(f"{ip_rel}: security-parity lint: `DhcpLease` must keep all fields private to prevent lease forgery")
+
+        http_file = l20_src / "http_edge.rs"
+        if snapshot_is_file(http_file):
+            http_rel, http_idx = rel_of(http_file), get_rust_symbol_index(http_file)
+            if _has_public_fields(http_idx, "BackendNode"):
+                errors.append(f"{http_rel}: security-parity lint: `BackendNode` must keep all fields private to protect hash-ring invariants")
 
     if scoped_crates is None or "ex-04-atomics" in scoped_crates:
         dq_file = repo_root / "exercises" / "ex-04-atomics" / "src" / "durable_queue.rs"
@@ -471,39 +506,21 @@ def verify_no_contains_key_before_insert(
             text = snapshot_read_text(rs_file)
             if "contains_key" not in text or ".insert(" not in text:
                 continue
-            reqs.append(
-                {
-                    "id": rel_posix,
-                    "source": text,
-                    "checks": ["contains_key_before_insert"],
-                }
-            )
+            reqs.append({"id": rel_posix, "source": text, "checks": ["contains_key_before_insert"]})
     if not reqs:
         return
     if get_active_snapshot(repo_root) is not None:
         for req in reqs:
             rel_posix = str(req["id"])
-            for finding in audit_ast_checks_via_audit(
-                str(req["source"]),
-                ("contains_key_before_insert",),
-                require_inline_mod=False,
-                skip_cfg_test=True,
-                repo_root=repo_root,
-            ):
-                line_no = int(finding.get("line", 1))
-                detail = str(finding.get("detail", ""))
-                errors.append(f"{rel_posix}:{line_no}: {detail}")
+            for finding in audit_ast_checks_via_audit(str(req["source"]), ("contains_key_before_insert",), require_inline_mod=False, skip_cfg_test=True, repo_root=repo_root):
+                errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: {finding.get('detail', '')}")
         return
     batch_out = run_ex_guard_audit_batch(reqs, repo_root=repo_root)
     for req in reqs:
         rel_posix = str(req["id"])
-        item_res = batch_out.get(rel_posix) or {}
-        for finding in item_res.get("findings") or ():
-            if finding.get("audit") != "contains_key_before_insert":
-                continue
-            line_no = int(finding.get("line", 1))
-            detail = str(finding.get("detail", ""))
-            errors.append(f"{rel_posix}:{line_no}: {detail}")
+        for finding in (batch_out.get(rel_posix) or {}).get("findings") or ():
+            if finding.get("audit") == "contains_key_before_insert":
+                errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: {finding.get('detail', '')}")
 
 
 def verify_single_global_alloc_harness(
@@ -550,45 +567,25 @@ def verify_single_global_alloc_harness(
                     if len(test_fns) > 1 or (has_alloc_suite and test_fns):
                         bad_fn = test_fns[0] if has_alloc_suite else test_fns[1]
                         total_tests = len(test_fns) + (1 if has_alloc_suite else 0)
-                        errors.append(
-                            f"{rel_posix}:{bad_fn.start_line}: global-alloc-harness lint: "
-                            f"`#[global_allocator]` integration test binary defines {total_tests} "
-                            "`#[test]` functions; combine all allocation-budget checks into a single "
-                            "sequential `#[test]` function so lock-free `CountingAllocator` counters "
-                            "cannot race under parallel `cargo test`"
-                        )
+                        errors.append(f"{rel_posix}:{bad_fn.start_line}: global-alloc-harness lint: `#[global_allocator]` integration test binary defines {total_tests} `#[test]` functions; combine all allocation-budget checks into a single sequential `#[test]` function so lock-free `CountingAllocator` counters cannot race under parallel `cargo test`")
                 for mod in sym_idx.mods:
                     if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
-                        errors.append(
-                            f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: "
-                            "`#[global_allocator]` integration test must import `rl-alloc-counter` "
-                            "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
-                        )
+                        errors.append(f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: `#[global_allocator]` integration test must import `rl-alloc-counter` via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`")
                 if len(rel_path.parts) == 4 and (has_alloc_suite or (test_fns and _COUNTING_ALLOCATOR_REF_RE.search(code_text))):
                     crates_with_alloc_budget_test.add((root_name, crate_name))
 
     examples_manifest = repo_root / "examples" / "Cargo.toml"
     if snapshot_is_file(examples_manifest):
         for member in parse_workspace_members(examples_manifest):
-            if "/" in member or member in ("rl-alloc-counter", "rl-snippet-harness"):
-                continue
-            if ("examples", member) not in crates_with_alloc_budget_test:
-                errors.append(
-                    f"examples/{member}: global-alloc-harness lint: missing `rl-alloc-counter` "
-                    "`#[global_allocator]` allocation-budget integration test under `tests/*.rs`"
-                )
+            if "/" not in member and member not in ("rl-alloc-counter", "rl-snippet-harness") and ("examples", member) not in crates_with_alloc_budget_test:
+                errors.append(f"examples/{member}: global-alloc-harness lint: missing `rl-alloc-counter` `#[global_allocator]` allocation-budget integration test under `tests/*.rs`")
 
     exercises_manifest = repo_root / "exercises" / "Cargo.toml"
     if snapshot_is_file(exercises_manifest):
         exercise_members = set(parse_workspace_members(exercises_manifest))
         for member in REQUIRED_ALLOC_BUDGET_EXERCISES:
-            if member not in exercise_members:
-                continue
-            if ("exercises", member) not in crates_with_alloc_budget_test:
-                errors.append(
-                    f"exercises/{member}: global-alloc-harness lint: missing `rl-alloc-counter` "
-                    "`#[global_allocator]` allocation-budget integration test under `tests/*.rs`"
-                )
+            if member in exercise_members and ("exercises", member) not in crates_with_alloc_budget_test:
+                errors.append(f"exercises/{member}: global-alloc-harness lint: missing `rl-alloc-counter` `#[global_allocator]` allocation-budget integration test under `tests/*.rs`")
 
     verify_no_contains_key_before_insert(repo_root, errors)
 

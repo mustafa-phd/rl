@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, EdgeQueue};
 use level_20_network_edge::ip_link::{
-    DhcpLeaseTable, DhcpMode, IpLinkError, MacAddr, NeighborCache, NeighborState,
+    DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, MacAddr, NatMode, NatTable, NeighborCache,
+    NeighborState, TransportProto,
 };
 use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosStage, MqttQosTracker, RpcMqttError};
+use level_20_network_edge::transport::{QuicConnection, TransportError};
 
 #[test]
 fn neighbor_cache_upsert_dynamic_rejects_overflow_and_zero_ttl_without_poisoning() {
@@ -163,4 +165,172 @@ fn mqtt_qos_tracker_publish_with_ttl_rejects_overflow_and_zero_ttl_without_poiso
         Ok(MqttQosStage::AwaitingPubAck)
     );
     assert_eq!(tracker.on_puback(3, 1_025), Ok(MqttQosStage::Delivered));
+}
+
+#[test]
+fn quic_path_migration_rejects_spoofed_u64_max_without_poisoning_clock() {
+    let cid = [1, 2, 3, 4, 5, 6, 7, 8];
+    let peer_a: SocketAddr = "198.51.100.10:50000".parse().unwrap();
+    let peer_b: SocketAddr = "203.0.113.44:61000".parse().unwrap();
+    let mut quic = QuicConnection::new(cid, peer_a, [0x42u8; 32], false);
+
+    let challenge = quic.initiate_path_challenge(peer_b, [0x54; 8], 1_000);
+
+    // Spoofed response_token with u64::MAX must NOT expire challenge or poison clock.
+    let bad_tok = quic
+        .complete_path_migration(challenge, cid, [0xFF; 8], u64::MAX)
+        .unwrap_err();
+    assert_eq!(bad_tok.error, TransportError::InvalidPathResponse);
+    let recovered = bad_tok
+        .pending
+        .expect("spoofed response_token must preserve live handle");
+
+    // Spoofed offered_cid with u64::MAX must NOT expire challenge or poison clock.
+    let bad_cid = quic
+        .complete_path_migration(recovered, [9u8; 8], [0x54; 8], u64::MAX)
+        .unwrap_err();
+    assert_eq!(bad_cid.error, TransportError::InvalidPathResponse);
+    let recovered = bad_cid
+        .pending
+        .expect("spoofed offered_cid must preserve live handle");
+
+    // Legitimate response at t=1_010 still succeeds because path_challenge_clock was untouched.
+    let validated = quic
+        .complete_path_migration(recovered, cid, [0x54; 8], 1_010)
+        .expect("active challenge must remain valid after spoofed u64::MAX attempts");
+    assert_eq!(validated.validated_peer_addr(), peer_b);
+    assert_eq!(quic.peer_addr(), peer_b);
+}
+
+#[test]
+fn mqtt_qos_handlers_reject_invalid_u64_max_without_poisoning_clock() {
+    let mut tracker = MqttQosTracker::new();
+    assert_eq!(
+        tracker.publish_with_ttl(1, MqttQos::AtLeastOnce1, 1_000, 60),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+    assert_eq!(
+        tracker.publish_with_ttl(2, MqttQos::ExactlyOnce2, 1_000, 60),
+        Ok(MqttQosStage::AwaitingPubRec)
+    );
+
+    // Spoofed packet_id=0, unknown ID, and wrong stage with u64::MAX must NOT poison clock.
+    assert_eq!(
+        tracker.on_puback(0, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 0 })
+    );
+    assert_eq!(
+        tracker.on_puback(99, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 99 })
+    );
+    assert_eq!(
+        tracker.on_puback(2, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 2 })
+    );
+    assert_eq!(
+        tracker.on_pubrec(0, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 0 })
+    );
+    assert_eq!(
+        tracker.on_pubrec(1, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 1 })
+    );
+    assert_eq!(
+        tracker.on_pubcomp(0, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 0 })
+    );
+    assert_eq!(
+        tracker.on_pubcomp(2, u64::MAX),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 2 })
+    );
+
+    // Live inflight packets still complete cleanly and future publishes do not overflow.
+    assert_eq!(tracker.inflight_count(), 2);
+    assert_eq!(tracker.on_puback(1, 1_010), Ok(MqttQosStage::Delivered));
+    assert_eq!(
+        tracker.on_pubrec(2, 1_015),
+        Ok(MqttQosStage::AwaitingPubComp)
+    );
+    assert_eq!(tracker.on_pubcomp(2, 1_020), Ok(MqttQosStage::Delivered));
+    assert_eq!(
+        tracker.publish_with_ttl(3, MqttQos::AtLeastOnce1, 1_025, 30),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+}
+
+#[test]
+fn edge_queue_leased_message_rejects_stale_and_expired_leases() {
+    let mut queue = EdgeQueue::new(4, 3, 10);
+    queue
+        .enqueue("job-stale", b"secret-v1".to_vec(), 100)
+        .unwrap();
+
+    let lease1 = queue.lease_next(100).expect("first lease");
+    assert_eq!(queue.leased_message(&lease1).unwrap().attempts, 1);
+
+    // Re-lease after visibility timeout expires invalidates lease1.
+    let lease2 = queue.lease_next(115).expect("second lease after expiry");
+    assert!(
+        queue.leased_message(&lease1).is_none(),
+        "stale lease1 must not read re-leased message"
+    );
+    assert_eq!(queue.leased_message(&lease2).unwrap().attempts, 2);
+
+    // Advancing clock past lease2's visibility timeout without re-leasing also invalidates lease2.
+    queue.enqueue("job-other", b"other".to_vec(), 130).unwrap();
+    let other_lease = queue.lease_next(130).expect("other lease advances clock");
+    assert!(
+        queue.leased_message(&lease2).is_none(),
+        "expired lease2 must return None once clock advances past visible_at"
+    );
+    assert!(queue.leased_message(&other_lease).is_some());
+}
+
+#[test]
+fn nat_table_translate_outbound_reports_clock_overflow() {
+    let mut nat = NatTable::new(
+        Ipv4Addr::new(198, 51, 100, 1),
+        NatMode::Pat,
+        40_000,
+        40_005,
+        60,
+    )
+    .unwrap();
+    let tuple = FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, 0, 5),
+        src_port: 50_000,
+        dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+        dst_port: 443,
+        proto: TransportProto::Udp,
+    };
+    assert_eq!(
+        nat.translate_outbound(tuple, u64::MAX),
+        Err(IpLinkError::ClockOverflow)
+    );
+    assert_eq!(
+        nat.translate_outbound(tuple, u64::MAX - 10),
+        Err(IpLinkError::ClockOverflow)
+    );
+    // Normal translation still works cleanly after overflow rejection.
+    let mapped = nat.translate_outbound(tuple, 1_000).unwrap();
+    assert_eq!(mapped.src_port, 40_000);
+}
+
+#[test]
+fn dhcp_lease_table_synchronizes_generation_and_preserves_pool() {
+    let ip1 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    let mut table = DhcpLeaseTable::new(vec![ip1]);
+
+    let lease = table
+        .allocate("client-1", DhcpMode::Ipv4Dora, 1_000, 60)
+        .unwrap();
+    assert_eq!(table.active_lease("client-1", 1_010), Some(&lease));
+
+    // Releasing consumes the handle and returns the IP to the pool.
+    assert!(table.release(lease));
+    let lease2 = table
+        .allocate("client-2", DhcpMode::Ipv4Dora, 1_020, 60)
+        .unwrap();
+    assert_eq!(lease2.ip(), ip1);
+    assert_eq!(table.active_lease("client-2", 1_025), Some(&lease2));
 }
