@@ -16,7 +16,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional
 
-from verifier.core import MARKDOWN_HEADING_RE
+from verifier.core import DETAILS_CLOSE_ONLY_LINE_RE, MARKDOWN_HEADING_RE
 from verifier.snapshot import (
     ParsedMarkdownDoc,
     get_active_snapshot,
@@ -25,7 +25,6 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
-_DETAILS_CLOSE_RE = re.compile(r"^\s*</details\s*>\s*$", re.IGNORECASE)
 _HTML_WRAPPER_RE = re.compile(
     r"^\s*(?:</?(?:details|summary)(?:\s[^>]*)?>|<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>.*</summary>)\s*$",
     re.IGNORECASE,
@@ -103,7 +102,7 @@ def verify_commonmark_spacing(
         idx = line_no - 1
         if idx + 1 < n:
             nxt = lines[idx + 1]
-            if nxt.strip() != "" and not _DETAILS_CLOSE_RE.match(nxt):
+            if nxt.strip() != "" and not DETAILS_CLOSE_ONLY_LINE_RE.match(nxt):
                 summary_errors.append(
                     f"{rel_str}:{line_no}: commonmark-spacing: missing blank line after "
                     "`</summary>` tag; insert an empty line so CommonMark parses inner Markdown"
@@ -143,7 +142,7 @@ def verify_commonmark_spacing(
         ):
             if end_idx + 1 < n:
                 nxt = lines[end_idx + 1]
-                if nxt.strip() != "" and not _DETAILS_CLOSE_RE.match(nxt):
+                if nxt.strip() != "" and not DETAILS_CLOSE_ONLY_LINE_RE.match(nxt):
                     table_errors.append(
                         f"{rel_str}:{end_idx + 1}: commonmark-spacing (MD058): missing blank line "
                         "after pipe table"

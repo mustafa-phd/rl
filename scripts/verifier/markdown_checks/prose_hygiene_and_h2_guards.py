@@ -13,6 +13,7 @@ from verifier.core.shared_patterns import (
     NUMBERED_H2_PREFIX_RE,
 )
 from verifier.snapshot import (
+    ParsedMarkdownDoc,
     get_active_snapshot,
     snapshot_is_file,
     snapshot_read_text,
@@ -47,12 +48,14 @@ def verify_no_zwnj_in_markdown(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject hidden Persian U+200C (ZWNJ) characters anywhere in Markdown files."""
     if _ZWNJ not in text:
         return
     rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    lines = doc.lines if doc is not None else text.splitlines()
+    for line_no, line in enumerate(lines, start=1):
         if _ZWNJ in line:
             errors.append(
                 f"{rel}:{line_no}: unicode-zwnj lint: forbidden U+200C (ZWNJ) character "
@@ -86,12 +89,14 @@ def verify_owasp_matrix_bilingual_titles(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Require every OWASP risk row in Level 6.7 to pair its English title with Arabic in column 2."""
     rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
     if rel != _OWASP_MATRIX_REL:
         return
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
@@ -116,13 +121,15 @@ def verify_h2_numbering_continuity(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce contiguous `## <N>.` heading numbering outside fenced code blocks in lessons."""
     rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
     prev_num: Optional[int] = None
     prev_line = 0
     seen_unnumbered_h2 = False
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         m = NUMBERED_H2_PREFIX_RE.match(line)
         if m is None:
             if prev_num is None and H2_HEADING_PREFIX_RE.match(line):

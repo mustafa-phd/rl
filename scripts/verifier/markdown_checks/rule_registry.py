@@ -161,6 +161,17 @@ def _std(
     return _run
 
 
+def _std_doc(
+    fn: Callable[..., None],
+) -> RuleFn:
+    """Adapt `(md_file, text, repo_root, errors, *, rel_posix=..., doc=...)` checks."""
+
+    def _run(ctx: MarkdownRuleContext) -> None:
+        fn(ctx.md_file, ctx.text, ctx.repo_root, ctx.errors, rel_posix=ctx.rel_md_posix, doc=ctx.doc)
+
+    return _run
+
+
 MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     # --- Common rules (run on every Markdown file) ---
     MarkdownRule(
@@ -168,37 +179,37 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "common",
         lambda c: verify_relative_links(
             c.md_file, c.text, c.repo_root, c.stats, c.errors,
-            heading_cache=c.heading_cache, rel_posix=c.rel_md_posix,
+            heading_cache=c.heading_cache, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("course_exclusions", "common", _std(verify_course_exclusions)),
-    MarkdownRule("excluded_platform_domains", "common", _std(verify_excluded_platform_domains)),
-    MarkdownRule("bincode_ban_markdown", "common", _std(verify_bincode_ban_markdown)),
+    MarkdownRule("course_exclusions", "common", _std_doc(verify_course_exclusions)),
+    MarkdownRule("excluded_platform_domains", "common", _std_doc(verify_excluded_platform_domains)),
+    MarkdownRule("bincode_ban_markdown", "common", _std_doc(verify_bincode_ban_markdown)),
     MarkdownRule("clippy_lint_group_accuracy", "common", _std(verify_clippy_lint_group_accuracy)),
-    MarkdownRule("let_underscore_drop_myth", "common", _std(verify_let_underscore_drop_myth)),
-    MarkdownRule("arabic_terminology_hygiene", "common", _std(verify_arabic_terminology_hygiene)),
-    MarkdownRule("no_zwnj_in_markdown", "common", _std(verify_no_zwnj_in_markdown)),
-    MarkdownRule("scientific_claims", "common", _std(verify_scientific_claims)),
-    MarkdownRule("256bit_atoms_myth", "common", _std(verify_256bit_atoms_myth)),
-    MarkdownRule("dataloader_new_caching_myth", "common", _std(verify_dataloader_new_caching_myth)),
-    MarkdownRule("w3c_traceparent_spec_guard", "common", _std(verify_w3c_traceparent_spec_guard)),
-    MarkdownRule("double_negation_sync_send", "common", _std(verify_double_negation_sync_send_guard)),
+    MarkdownRule("let_underscore_drop_myth", "common", _std_doc(verify_let_underscore_drop_myth)),
+    MarkdownRule("arabic_terminology_hygiene", "common", _std_doc(verify_arabic_terminology_hygiene)),
+    MarkdownRule("no_zwnj_in_markdown", "common", _std_doc(verify_no_zwnj_in_markdown)),
+    MarkdownRule("scientific_claims", "common", _std_doc(verify_scientific_claims)),
+    MarkdownRule("256bit_atoms_myth", "common", _std_doc(verify_256bit_atoms_myth)),
+    MarkdownRule("dataloader_new_caching_myth", "common", _std_doc(verify_dataloader_new_caching_myth)),
+    MarkdownRule("w3c_traceparent_spec_guard", "common", _std_doc(verify_w3c_traceparent_spec_guard)),
+    MarkdownRule("double_negation_sync_send", "common", _std_doc(verify_double_negation_sync_send_guard)),
     MarkdownRule("safe_raw_ptr_write_markdown", "common", _std(verify_safe_raw_ptr_write_markdown_guard)),
     MarkdownRule("cve_factual_guardrails", "common", _std(verify_cve_factual_guardrails)),
-    MarkdownRule("standalone_framing", "common", _std(verify_standalone_framing)),
-    MarkdownRule("toolchain_policy_prose", "common", _std(verify_toolchain_policy_prose)),
-    MarkdownRule("no_rustc_ubsan_recommendation", "common", _std(verify_no_rustc_ubsan_recommendation)),
-    MarkdownRule("deny_toml_blocks", "common", _std(verify_deny_toml_blocks)),
-    MarkdownRule("markdown_bold_delimiters", "common", _std(verify_markdown_bold_delimiters)),
-    MarkdownRule("heading_table_spacing", "common", _std(verify_heading_table_spacing)),
+    MarkdownRule("standalone_framing", "common", _std_doc(verify_standalone_framing)),
+    MarkdownRule("toolchain_policy_prose", "common", _std_doc(verify_toolchain_policy_prose)),
+    MarkdownRule("no_rustc_ubsan_recommendation", "common", _std_doc(verify_no_rustc_ubsan_recommendation)),
+    MarkdownRule("deny_toml_blocks", "common", _std_doc(verify_deny_toml_blocks)),
+    MarkdownRule("markdown_bold_delimiters", "common", _std_doc(verify_markdown_bold_delimiters)),
+    MarkdownRule("heading_table_spacing", "common", _std_doc(verify_heading_table_spacing)),
     MarkdownRule("details_spacing", "common", _std(verify_details_spacing)),
     MarkdownRule("protocol_math_guards", "common", _std(verify_protocol_math_guards)),
-    MarkdownRule("gfm_table_columns", "common", _std(verify_gfm_table_columns)),
+    MarkdownRule("gfm_table_columns", "common", _std_doc(verify_gfm_table_columns)),
     MarkdownRule(
         "level09_parity_and_glosses",
         "common",
         lambda c: verify_level09_wave37_parity_and_glosses(
-            c.md_file, c.text, c.repo_root, c.errors, rel_posix=c.rel_md_posix, check_bindings=False,
+            c.md_file, c.text, c.repo_root, c.errors, rel_posix=c.rel_md_posix, check_bindings=False, doc=c.doc,
         ),
     ),
     MarkdownRule("stale_ttl_store_paths", "common", _std(verify_stale_ttl_store_paths)),
@@ -223,7 +234,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "common",
         lambda c: verify_lesson_bullet_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_lesson_bullet_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_lesson_bullet_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -233,7 +244,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
             c.md_file, c.text, c.repo_root, c.errors,
             max_chars=c.args.max_list_block_chars,
             max_items=c.args.max_list_block_items,
-            rel_posix=c.rel_md_posix,
+            rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -241,7 +252,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "common",
         lambda c: verify_lesson_prose_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_lesson_prose_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_lesson_prose_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -252,13 +263,13 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
             max_line_chars=c.args.max_blockquote_line_chars,
             max_bullet_chars=c.args.max_lesson_bullet_chars,
             max_block_chars=c.args.max_blockquote_block_chars,
-            rel_posix=c.rel_md_posix,
+            rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule("pedagogical_ordering", "common", _std(verify_pedagogical_ordering)),
     # --- Lesson-only rules ---
-    MarkdownRule("lesson_readme_backlink", "lesson", _std(verify_lesson_readme_backlink)),
-    MarkdownRule("upper_lesson_intra_gates", "lesson", _std(verify_upper_lesson_intra_duplication_and_guards)),
+    MarkdownRule("lesson_readme_backlink", "lesson", _std_doc(verify_lesson_readme_backlink)),
+    MarkdownRule("upper_lesson_intra_gates", "lesson", _std_doc(verify_upper_lesson_intra_duplication_and_guards)),
     MarkdownRule(
         "curriculum_pedagogy",
         "lesson",
@@ -267,8 +278,8 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
             strict_all=c.args.strict_pedagogy_all, rel_posix=c.rel_md_posix,
         ),
     ),
-    MarkdownRule("level10_prose_function_parity", "lesson", _std(verify_level10_prose_function_parity)),
-    MarkdownRule("l10_l12_no_typestate_allow_pragmas", "lesson", _std(verify_l10_l12_no_typestate_allow_pragmas)),
+    MarkdownRule("level10_prose_function_parity", "lesson", _std_doc(verify_level10_prose_function_parity)),
+    MarkdownRule("l10_l12_no_typestate_allow_pragmas", "lesson", _std_doc(verify_l10_l12_no_typestate_allow_pragmas)),
     MarkdownRule(
         "len_structure",
         "lesson",
@@ -276,11 +287,11 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
             c.md_file, c.text, c.repo_root, c.errors,
             strict_source_urls=c.args.strict_source_urls,
             source_url_levels=c.source_url_levels,
-            rel_posix=c.rel_md_posix,
+            rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("companion_crate_links", "lesson", _std(verify_companion_crate_links)),
-    MarkdownRule("starter_lab_no_facade_links", "lesson", _std(verify_starter_lab_no_facade_links)),
+    MarkdownRule("companion_crate_links", "lesson", _std_doc(verify_companion_crate_links)),
+    MarkdownRule("starter_lab_no_facade_links", "lesson", _std_doc(verify_starter_lab_no_facade_links)),
     MarkdownRule(
         "starter_lab_symbol_parity",
         "lesson",
@@ -300,46 +311,46 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         ),
     ),
     MarkdownRule("level03_macro_and_route_table", "lesson", _std(verify_level03_macro_hygiene_and_route_table_parity)),
-    MarkdownRule("level06_inline_guard_rules", "lesson", _std(verify_level06_inline_guard_rules)),
-    MarkdownRule("level06_snippet_security", "lesson", _std(verify_level06_snippet_security_guards)),
-    MarkdownRule("owasp_matrix_bilingual_titles", "lesson", _std(verify_owasp_matrix_bilingual_titles)),
-    MarkdownRule("h2_numbering_continuity", "lesson", _std(verify_h2_numbering_continuity)),
-    MarkdownRule("level05_03_refresh_token_rotation", "lesson", _std(verify_level05_03_refresh_token_rotation_guard)),
-    MarkdownRule("level05_tower_middleware_ordering", "lesson", _std(verify_level05_tower_middleware_ordering)),
-    MarkdownRule("level07_regression_guards", "lesson", _std(verify_level07_regression_guards)),
-    MarkdownRule("level08_level12_markdown_regression", "lesson", _std(verify_level08_level12_markdown_regression_guards)),
+    MarkdownRule("level06_inline_guard_rules", "lesson", _std_doc(verify_level06_inline_guard_rules)),
+    MarkdownRule("level06_snippet_security", "lesson", _std_doc(verify_level06_snippet_security_guards)),
+    MarkdownRule("owasp_matrix_bilingual_titles", "lesson", _std_doc(verify_owasp_matrix_bilingual_titles)),
+    MarkdownRule("h2_numbering_continuity", "lesson", _std_doc(verify_h2_numbering_continuity)),
+    MarkdownRule("level05_03_refresh_token_rotation", "lesson", _std_doc(verify_level05_03_refresh_token_rotation_guard)),
+    MarkdownRule("level05_tower_middleware_ordering", "lesson", _std_doc(verify_level05_tower_middleware_ordering)),
+    MarkdownRule("level07_regression_guards", "lesson", _std_doc(verify_level07_regression_guards)),
+    MarkdownRule("level08_level12_markdown_regression", "lesson", _std_doc(verify_level08_level12_markdown_regression_guards)),
     MarkdownRule(
         "level09_crate_symbol_parity",
         "lesson",
         lambda c: verify_level09_crate_symbol_parity(
             c.md_file, c.text, c.repo_root, c.errors,
-            example_symbols_cache=c.example_symbol_cache, rel_posix=c.rel_md_posix,
+            example_symbols_cache=c.example_symbol_cache, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("level09_structure_and_anti_stub", "lesson", _std(verify_level09_structure_and_anti_stub_guardrails)),
-    MarkdownRule("level09_pedagogy_and_parity", "lesson", _std(verify_level09_pedagogy_and_parity_guards)),
-    MarkdownRule("level09_quic_varint_and_vm", "lesson", _std(verify_level09_quic_varint_and_vm_guards)),
-    MarkdownRule("level09_security_helper_and_vm", "lesson", _std(verify_level09_security_helper_and_vm_invariants)),
-    MarkdownRule("cross_block_signature_arity", "lesson", _std(verify_cross_block_signature_arity)),
-    MarkdownRule("opening_walkthrough_symbol_parity", "lesson", _std(verify_opening_walkthrough_symbol_parity)),
+    MarkdownRule("level09_structure_and_anti_stub", "lesson", _std_doc(verify_level09_structure_and_anti_stub_guardrails)),
+    MarkdownRule("level09_pedagogy_and_parity", "lesson", _std_doc(verify_level09_pedagogy_and_parity_guards)),
+    MarkdownRule("level09_quic_varint_and_vm", "lesson", _std_doc(verify_level09_quic_varint_and_vm_guards)),
+    MarkdownRule("level09_security_helper_and_vm", "lesson", _std_doc(verify_level09_security_helper_and_vm_invariants)),
+    MarkdownRule("cross_block_signature_arity", "lesson", _std_doc(verify_cross_block_signature_arity)),
+    MarkdownRule("opening_walkthrough_symbol_parity", "lesson", _std_doc(verify_opening_walkthrough_symbol_parity)),
     MarkdownRule("walkthrough_identifier_parity", "lesson", _std(verify_walkthrough_identifier_parity)),
     MarkdownRule("no_lines_map_while_result_ok", "lesson", _std(verify_no_lines_map_while_result_ok)),
     MarkdownRule("predict_section_no_comment_spoilers", "lesson", _std(verify_predict_section_no_comment_spoilers)),
     MarkdownRule("no_duplicate_pub_mod_in_challenge", "lesson", _std(verify_no_duplicate_pub_mod_in_challenge_solution)),
-    MarkdownRule("first_use_term_glossing", "lesson", _std(verify_first_use_term_glossing)),
-    MarkdownRule("axum_curl_response_parity", "lesson", _std(verify_axum_curl_response_parity)),
-    MarkdownRule("ebpf_unchecked_ctx_data_add", "lesson", _std(verify_ebpf_unchecked_ctx_data_add_guard)),
-    MarkdownRule("ebpf_verifier_invariants", "lesson", _std(verify_ebpf_verifier_invariants)),
-    MarkdownRule("level10_mmio_bitmask_add", "lesson", _std(verify_level10_mmio_bitmask_add_guard)),
-    MarkdownRule("level10_parity_guardrails", "lesson", _std(verify_level10_parity_guardrails)),
-    MarkdownRule("level11_re_lab_regression", "lesson", _std(verify_level11_re_lab_regression_guard)),
-    MarkdownRule("level11_05_slsa_ed25519_dsse_pae", "lesson", _std(verify_level11_05_slsa_ed25519_dsse_pae_guard)),
+    MarkdownRule("first_use_term_glossing", "lesson", _std_doc(verify_first_use_term_glossing)),
+    MarkdownRule("axum_curl_response_parity", "lesson", _std_doc(verify_axum_curl_response_parity)),
+    MarkdownRule("ebpf_unchecked_ctx_data_add", "lesson", _std_doc(verify_ebpf_unchecked_ctx_data_add_guard)),
+    MarkdownRule("ebpf_verifier_invariants", "lesson", _std_doc(verify_ebpf_verifier_invariants)),
+    MarkdownRule("level10_mmio_bitmask_add", "lesson", _std_doc(verify_level10_mmio_bitmask_add_guard)),
+    MarkdownRule("level10_parity_guardrails", "lesson", _std_doc(verify_level10_parity_guardrails)),
+    MarkdownRule("level11_re_lab_regression", "lesson", _std_doc(verify_level11_re_lab_regression_guard)),
+    MarkdownRule("level11_05_slsa_ed25519_dsse_pae", "lesson", _std_doc(verify_level11_05_slsa_ed25519_dsse_pae_guard)),
     MarkdownRule(
         "lesson_table_row_length",
         "lesson",
         lambda c: verify_lesson_table_row_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_lesson_table_row_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_lesson_table_row_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -347,7 +358,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "lesson",
         lambda c: verify_closing_takeaway_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_closing_takeaway_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_closing_takeaway_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -355,7 +366,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "lesson",
         lambda c: verify_post_table_duplication(
             c.md_file, c.text, c.repo_root, c.errors,
-            enabled=c.args.check_post_table_duplication, rel_posix=c.rel_md_posix,
+            enabled=c.args.check_post_table_duplication, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -363,53 +374,53 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "lesson",
         lambda c: verify_core_snippet_line_cap(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_non_empty_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix,
+            max_non_empty_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule("opening_fn_main_guard", "lesson", _std(verify_opening_fn_main_guard)),
-    MarkdownRule("opening_concept_ordering_guard", "lesson", _std(verify_opening_concept_ordering_guard)),
-    MarkdownRule("structural_multi_responsibility", "lesson", _std(verify_structural_multi_responsibility_guard)),
+    MarkdownRule("opening_concept_ordering_guard", "lesson", _std_doc(verify_opening_concept_ordering_guard)),
+    MarkdownRule("structural_multi_responsibility", "lesson", _std_doc(verify_structural_multi_responsibility_guard)),
     MarkdownRule("rust_block_cohesion", "lesson", _std(verify_rust_block_cohesion)),
-    MarkdownRule("global_binding_clarity", "lesson", _std(verify_global_binding_clarity)),
+    MarkdownRule("global_binding_clarity", "lesson", _std_doc(verify_global_binding_clarity)),
     MarkdownRule(
         "appendix_snippet_guardrails",
         "lesson",
         lambda c: verify_appendix_snippet_guardrails(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix,
+            max_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("per_section_four_step_flow", "lesson", _std(verify_per_section_four_step_flow)),
-    MarkdownRule("no_mechanical_walkthrough_headings", "lesson", _std(verify_no_mechanical_walkthrough_headings)),
-    MarkdownRule("post_code_walkthroughs", "lesson", _std(verify_post_code_walkthroughs)),
+    MarkdownRule("per_section_four_step_flow", "lesson", _std_doc(verify_per_section_four_step_flow)),
+    MarkdownRule("no_mechanical_walkthrough_headings", "lesson", _std_doc(verify_no_mechanical_walkthrough_headings)),
+    MarkdownRule("post_code_walkthroughs", "lesson", _std_doc(verify_post_code_walkthroughs)),
     MarkdownRule(
         "l5_l6_l11_analogy_and_walkthrough",
         "lesson",
         lambda c: verify_l5_l6_l11_analogy_and_walkthrough_guards(
-            c.md_file, c.text, c.repo_root, c.errors,
+            c.md_file, c.text, c.repo_root, c.errors, doc=c.doc,
         ),
     ),
-    MarkdownRule("main_body_table_lead_ins", "lesson", _std(verify_main_body_table_lead_ins)),
+    MarkdownRule("main_body_table_lead_ins", "lesson", _std_doc(verify_main_body_table_lead_ins)),
     # --- Non-lesson rules (READMEs & auxiliary docs) ---
-    MarkdownRule("concept_first_opening", "non_lesson", _std(verify_concept_first_opening)),
-    MarkdownRule("non_lesson_first_use_term_glossing", "non_lesson", _std(verify_first_use_term_glossing)),
-    MarkdownRule("readme_no_obsolete_line_cap", "non_lesson", _std(verify_readme_no_obsolete_line_cap)),
-    MarkdownRule("non_lesson_level06_snippet_security", "non_lesson", _std(verify_level06_snippet_security_guards)),
+    MarkdownRule("concept_first_opening", "non_lesson", _std_doc(verify_concept_first_opening)),
+    MarkdownRule("non_lesson_first_use_term_glossing", "non_lesson", _std_doc(verify_first_use_term_glossing)),
+    MarkdownRule("readme_no_obsolete_line_cap", "non_lesson", _std_doc(verify_readme_no_obsolete_line_cap)),
+    MarkdownRule("non_lesson_level06_snippet_security", "non_lesson", _std_doc(verify_level06_snippet_security_guards)),
     MarkdownRule(
         "readme_table_row_length",
         "non_lesson",
         lambda c: verify_readme_table_row_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_readme_table_row_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_readme_table_row_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("non_lesson_level10_parity", "non_lesson", _std(verify_level10_parity_guardrails)),
+    MarkdownRule("non_lesson_level10_parity", "non_lesson", _std_doc(verify_level10_parity_guardrails)),
     MarkdownRule(
         "non_lesson_table_row_length",
         "non_lesson",
         lambda c: verify_lesson_table_row_length(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_chars=c.args.max_lesson_table_row_chars, rel_posix=c.rel_md_posix,
+            max_chars=c.args.max_lesson_table_row_chars, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     # --- Extended teaching non-lesson rules ---
@@ -429,7 +440,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "extended_non_lesson",
         lambda c: verify_core_snippet_line_cap(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_non_empty_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix,
+            max_non_empty_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
     MarkdownRule(
@@ -437,18 +448,18 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         "extended_non_lesson",
         lambda c: verify_appendix_snippet_guardrails(
             c.md_file, c.text, c.repo_root, c.errors,
-            max_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix,
+            max_lines=c.args.max_rust_block_lines, rel_posix=c.rel_md_posix, doc=c.doc,
         ),
     ),
-    MarkdownRule("ext_per_section_four_step_flow", "extended_non_lesson", _std(verify_per_section_four_step_flow)),
-    MarkdownRule("ext_no_mechanical_walkthrough_headings", "extended_non_lesson", _std(verify_no_mechanical_walkthrough_headings)),
-    MarkdownRule("ext_post_code_walkthroughs", "extended_non_lesson", _std(verify_post_code_walkthroughs)),
+    MarkdownRule("ext_per_section_four_step_flow", "extended_non_lesson", _std_doc(verify_per_section_four_step_flow)),
+    MarkdownRule("ext_no_mechanical_walkthrough_headings", "extended_non_lesson", _std_doc(verify_no_mechanical_walkthrough_headings)),
+    MarkdownRule("ext_post_code_walkthroughs", "extended_non_lesson", _std_doc(verify_post_code_walkthroughs)),
     # --- Delegated per-file rules (invoked via `verify_len_structure` to preserve direct-caller parity) ---
-    MarkdownRule("commonmark_spacing", "delegated", _std(verify_commonmark_spacing)),
+    MarkdownRule("commonmark_spacing", "delegated", _std_doc(verify_commonmark_spacing)),
     MarkdownRule(
         "level08_regression_guards",
         "delegated",
-        lambda c: verify_level08_regression_guards(c.md_file, c.text, c.repo_root, c.errors),
+        lambda c: verify_level08_regression_guards(c.md_file, c.text, c.repo_root, c.errors, doc=c.doc),
     ),
     # --- Fenced-block per-file rules (opt-in via `include_block_rules=True`) ---
     MarkdownRule(

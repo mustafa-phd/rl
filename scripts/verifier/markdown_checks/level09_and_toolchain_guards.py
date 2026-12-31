@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pathlib
 from verifier.snapshot import (
+    ParsedMarkdownDoc,
     get_parsed_markdown_doc,
     TOMLDecodeError,
-    get_parsed_markdown_view_for_text,
     load_toml_text,
     snapshot_rel_posix,
 )
@@ -104,17 +104,13 @@ _DOC_RUSTC_NO_UBSAN_RE = re.compile(
 
 
 def verify_no_rustc_ubsan_recommendation(
-    md_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ban recommending UBSan (`-Z sanitizer=undefined`) as a rustc sanitizer across all levels."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
     doc_clarifies_no_rustc_ubsan = bool(_DOC_RUSTC_NO_UBSAN_RE.search(text))
-    view = get_parsed_markdown_view_for_text(text)
+    view = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
 
     for start_line, _fence_len, info, body, _end_line in view.raw_fenced_blocks:
         fence_lang = info.split()[0].lower() if info.split() else ""
@@ -146,16 +142,13 @@ def verify_no_rustc_ubsan_recommendation(
 
 
 def verify_deny_toml_blocks(
-    md_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Validate fenced `deny.toml` TOML blocks and reject removed `version = 2` key."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
-    for block in get_parsed_markdown_doc(md_file, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
+    for block in parsed.code_blocks:
         if not block.info_tokens or block.info_tokens[0].lower() != "toml":
             continue
         has_hint = bool(_DENY_TOML_HINT_RE.search(block.body))
@@ -181,12 +174,8 @@ def verify_deny_toml_blocks(
 
 
 def verify_level09_quic_varint_and_vm_guards(
-    md_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Guard RFC 9000 §16 QUIC varint accuracy in 9.1 and VerifiedProgram run_sandbox in 9.5."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
@@ -196,9 +185,8 @@ def verify_level09_quic_varint_and_vm_guards(
                 f"{rel}:1: level09-quic-varint lint: Lesson 9.1 must document RFC 9000 §16 "
                 "non-minimal varint example `0x4025` / `[0x40, 0x25]` for value 37"
             )
-        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
-            if not block.info_tokens or block.info_tokens[0].lower() != "rust":
-                continue
+        parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
+        for block in parsed.rust_blocks:
             masked = lex_rust2024_via_audit(block.body).masked_code
             for match in _DECODE_QUIC_VARINT_FN_RE.finditer(masked):
                 body = extract_fn_body(masked, match.end(), already_masked=True)
@@ -209,9 +197,8 @@ def verify_level09_quic_varint_and_vm_guards(
                         "in `decode_quic_frame_type` instead)"
                     )
     elif rel == _L09_05_REL:
-        for block in get_parsed_markdown_doc(md_file, text).code_blocks:
-            if not block.info_tokens or block.info_tokens[0].lower() != "rust":
-                continue
+        parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
+        for block in parsed.rust_blocks:
             masked = lex_rust2024_via_audit(block.body).masked_code
             for match in _RUN_SANDBOX_SIG_RE.finditer(masked):
                 params = match.group(1)
@@ -242,11 +229,11 @@ def _is_exempt_negative_block(block: CodeBlock) -> bool:
     return bool(_COMPILE_FAIL_HINT_RE.match(first_non_empty))
 
 
-def _check_hkdf_zeroize_claims(rel: str, text: str, errors: List[str]) -> None:
+def _check_hkdf_zeroize_claims(rel: str, lines: Tuple[str, ...], errors: List[str]) -> None:
     """Reject Level 9 claims that `hkdf 0.13` enables a `zeroize` Cargo feature."""
     if not rel.startswith(_L09_DIR_PREFIX):
         return
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    for line_no, line in enumerate(lines, start=1):
         if _HKDF_TOML_ZEROIZE_RE.search(line):
             errors.append(
                 f"{rel}:{line_no}: level09-hkdf-zeroize lint: `hkdf 0.13` does not define a "
@@ -275,10 +262,10 @@ _RETIRED_15_LINE_CAP_RE = re.compile(r"(?:في\s+15\s+سطر[ًًا]+|15\s+سط�
 _UNCHECKED_LEN_AS_U32_RE = re.compile(r"\.len\s*\(\s*\)\s+as\s+u32\b")
 
 
-def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None:
+def _check_zeroize_on_drop_prose(rel: str, parsed: ParsedMarkdownDoc, errors: List[str]) -> None:
     """Reject retired 15-line cap framing in headings/maps, retired 4-step phrasing, and false ZeroizeOnDrop prose."""
     is_l09 = rel.startswith(_L09_DIR_PREFIX)
-    for line_no, line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+    for line_no, line in parsed.non_fenced_lines:
         s = line.lstrip()
         if (s.startswith("#") or "خريطة الدرس" in line) and _RETIRED_15_LINE_CAP_RE.search(line):
             errors.append(
@@ -350,27 +337,20 @@ def _check_typ_case_insensitive(rel: str, block: CodeBlock, errors: List[str]) -
 
 
 def verify_level09_security_helper_and_vm_invariants(
-    md_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Guard against uncalled security helpers, unguarded bytecode loops, no-op verify stubs,
     Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, false `hkdf`/`ZeroizeOnDrop`
     claims, incomplete `validate_lease` gates, public `KekHandle` fields, and case-sensitive
     `application/` prefix stripping."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
-    _check_hkdf_zeroize_claims(rel, text, errors)
-    _check_zeroize_on_drop_prose(rel, text, errors)
-
+    parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
+    _check_hkdf_zeroize_claims(rel, parsed.lines, errors)
+    _check_zeroize_on_drop_prose(rel, parsed, errors)
     rust_blocks = [
         (block, lex_rust2024_via_audit(block.body).masked_code)
-        for block in get_parsed_markdown_doc(md_file, text).code_blocks
-        if block.info_tokens
-        and block.info_tokens[0].lower() == "rust"
-        and not _is_exempt_negative_block(block)
+        for block in parsed.rust_blocks if not _is_exempt_negative_block(block)
     ]
     if not rust_blocks:
         return
@@ -549,17 +529,13 @@ def _check_block_against_known_arities(
 
 
 def verify_cross_block_signature_arity(
-    md_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify `fn name(...)` definitions match function-pointer parameters and direct free calls
     across consecutive Rust blocks within the same `###` section."""
     rel = (rel_posix or snapshot_rel_posix(md_file, repo_root))
-    view = get_parsed_markdown_view_for_text(text)
+    view = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
     h3_ranges: List[Tuple[int, int]] = []
     headings = [
         (ln, raw.lstrip())
@@ -575,11 +551,7 @@ def verify_cross_block_signature_arity(
     if not h3_ranges:
         return
 
-    rust_blocks = [
-        b
-        for b in get_parsed_markdown_doc(md_file, text).code_blocks
-        if b.info_tokens and b.info_tokens[0].lower() == "rust" and not _is_exempt_negative_block(b)
-    ]
+    rust_blocks = [b for b in view.rust_blocks if not _is_exempt_negative_block(b)]
     for sec_start, sec_end in h3_ranges:
         sec_blocks = [b for b in rust_blocks if sec_start < b.line_no < sec_end]
         if len(sec_blocks) < 2:

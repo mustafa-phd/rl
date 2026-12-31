@@ -20,13 +20,12 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.core import strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import (
     is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
 
 # --- 1. W3C traceparent non-zero spec prose guard ---
 
@@ -93,17 +92,19 @@ def verify_w3c_traceparent_spec_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject W3C `traceparent` prose claiming all 4 parts (or `version`/`trace-flags`) must be
     non-zero, and reject non-vulnerable Rust blocks that reject `version == "00"` or `flags == "00"`."""
     if not _TRACEPARENT_PROSE_RE.search(text) and "trace_flags" not in text:
         return
     rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
 
     heading_has_traceparent = False
     para_has_traceparent = False
     prev_line_no = 0
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    for line_no, line in parsed.non_fenced_lines:
         if prev_line_no and line_no > prev_line_no + 1:
             para_has_traceparent = False
         prev_line_no = line_no
@@ -129,9 +130,7 @@ def verify_w3c_traceparent_spec_guard(
                 "zero and ONLY `trace-id` and `parent-id` must be non-zero"
             )
 
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         if is_vulnerable_demo_block(block):
             continue
         verify_traceparent_rust_code_guard(
@@ -148,12 +147,14 @@ def verify_double_negation_sync_send_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject Arabic/English double-negation errors like `ليست !Sync` or `is not !Send`."""
     if "!Sync" not in text and "!Send" not in text:
         return
     rel = (rel_posix or snapshot_rel_posix(file_path, repo_root))
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, line in parsed.non_fenced_lines:
         match = _DOUBLE_NEGATION_SYNC_SEND_RE.search(line)
         if match and not _CONTRASTIVE_AR_SYNC_SEND_RE.search(line):
             errors.append(
@@ -170,6 +171,7 @@ def verify_level11_re_lab_regression_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify Lesson 11.1 retains real verbatim `objdump` disassembly (`fast_xor`), the
     stripped-binary lab reference (`re_vault_target`), and both companion example files."""
@@ -177,7 +179,8 @@ def verify_level11_re_lab_regression_guard(
     if rel != _L11_01_REL:
         return
 
-    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    blocks = parsed.code_blocks
     has_objdump_disasm = "objdump" in text and any(
         _OBJDUMP_FAST_XOR_SYMBOL_RE.search(block.body)
         and len(_X86_DISASM_INSN_RE.findall(block.body)) >= 3
@@ -238,15 +241,14 @@ def verify_level11_05_slsa_ed25519_dsse_pae_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce per-block big-endian DSSE PAE framing and JWT `crit` prose accuracy across all
     levels, plus Lesson 11.5 Ed25519 + `DSSEv1 ` retention."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    doc = get_parsed_markdown_doc(file_path, text)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     non_vuln_rust = [
-        b
-        for b in doc.code_blocks
-        if is_rust_fence_info(b.info) and not is_vulnerable_demo_block(b)
+        b for b in parsed.rust_blocks if not is_vulnerable_demo_block(b)
     ]
 
     # Per-block check across all 12 levels: every DSSE/canonical-fields encoder block must use
@@ -269,7 +271,7 @@ def verify_level11_05_slsa_ed25519_dsse_pae_guard(
     # Prose accuracy check across all 12 levels: never claim `verify_eddsa_jwt` (which uses
     # `jsonwebtoken::Header`) rejects `crit` headers directly.
     if "verify_eddsa_jwt" in text and "crit" in text:
-        for line_no, line in strip_fenced_blocks_for_links(text):
+        for line_no, line in parsed.non_fenced_lines:
             if _VERIFY_EDDSA_JWT_CRIT_PROSE_RE.search(line):
                 errors.append(
                     f"{rel}:{line_no}: jwt-crit-prose lint: prose inaccurately claims "

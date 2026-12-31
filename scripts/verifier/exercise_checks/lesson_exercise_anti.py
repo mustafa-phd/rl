@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    DETAILS_OPEN_TAG_RE, extract_fenced_blocks,
+    CHALLENGE_H2_HEADING_RE, DETAILS_OPEN_TAG_RE, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
     classify_block,
@@ -30,7 +30,7 @@ def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
     ranges: List[Tuple[int, int]] = []
     start: Optional[int] = None
     for line_no, line in view.non_fenced_lines:
-        if _CHALLENGE_HEADING_RE.match(line):
+        if CHALLENGE_H2_HEADING_RE.match(line):
             if start is not None:
                 ranges.append((start, line_no))
             start = line_no
@@ -275,7 +275,6 @@ def verify_lesson_exercise_anti_spoilers(
                         )
 
 
-_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحدي\b")
 
 
 _CHALLENGE_NEXT_SECTION_RE = re.compile(r"^(?:##\s+|---\s*$)")
@@ -390,7 +389,7 @@ def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
             continue
 
         if challenge_line is None:
-            if _CHALLENGE_HEADING_RE.match(line):
+            if CHALLENGE_H2_HEADING_RE.match(line):
                 challenge_line = idx
         else:
             if _CHALLENGE_DETAILS_OPEN_RE.search(line) or _CHALLENGE_NEXT_SECTION_RE.match(line):

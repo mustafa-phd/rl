@@ -6,6 +6,7 @@ import pathlib
 import re
 import sys
 from typing import List, Tuple
+from verifier.concept_manifest import LEVEL_DIR_NUM_RE
 from verifier.snapshot import get_active_snapshot, is_course_track_dir, snapshot_is_dir, snapshot_resolve
 
 from .shared_patterns import (
@@ -190,6 +191,11 @@ LABELED_SUMMARY_HEADING_RE = re.compile(
 
 WALKTHROUGH_MARKER_RE = re.compile(
     r"\*\*(?:ما يحدث خطوة خطوة|شرح خطوةً? بخطوة|خطوةً? بخطوة)\s*:\*\*"
+)
+
+
+WALKTHROUGH_OR_PITFALL_HEADING_RE = re.compile(
+    rf"^(?:{WALKTHROUGH_MARKER_RE.pattern}|##\s+خطأ شائع\b)"
 )
 
 
@@ -380,9 +386,6 @@ COURSE_FORBIDDEN_ROADMAP_FRAMING_RE = re.compile(
 README_OUT_OF_SCOPE_DISCLAIMER_RE = re.compile(
     r"^\s*-\s+\*\*خارج النطاق \(مستبعَد صراحةً\):\*\*"
 )
-
-
-LEVEL_DIR_NUM_RE = re.compile(r"^level-(\d+)(?:-|$)")
 
 
 RUNTIME_MARKER_RE = re.compile(

@@ -13,12 +13,11 @@ from verifier.core import (
     LESSON_MACHO_TERM_RE,
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
     extract_braced_span,
-    strip_fenced_blocks_for_links,
     NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
@@ -38,15 +37,14 @@ from .level10_xdp_mmio_guardrails import (
 
 
 def _verify_level10_01_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Lesson 10.1 `FixedVec` stack-backed snippet and accurate `#[forbid(unsafe_code)]` scope."""
     has_headings = bool(re.search(r"^#+\s+", text, re.M))
     has_fixed_vec = False
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -60,7 +58,7 @@ def _verify_level10_01_guardrails(
         )
 
     has_scope_line = False
-    for line_no, raw in strip_fenced_blocks_for_links(text):
+    for line_no, raw in parsed.non_fenced_lines:
         if "forbid(unsafe_code)" in raw and "level-10-nostd" in raw:
             has_scope_line = True
             for req_mod in ("fixed_buf", "frame", "hal", "sandbox", "xdp", "mmio"):
@@ -89,12 +87,14 @@ _L10_02_HWCELL_REPR_RE = re.compile(
 
 
 def _verify_level10_02_guardrails(
-    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str]
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, `MmioReg`/`HwCell` `MmioWord` bounds, Section 7 structure, and 1-based appendix numbering."""
     has_h2 = bool(re.search(r"^##\s+", text, re.M))
     found_hwreg_update = False
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -123,7 +123,7 @@ def _verify_level10_02_guardrails(
     if has_h2 and not found_hwreg_update:
         errors.append(f"{rel_posix}:1: level10-hwreg-parity lint: Lesson 10.2 is missing required `struct HwReg` with `fn update` snippet")
 
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    prose_lines = list(parsed.non_fenced_lines)
     sec7_start = next(
         (ln for ln, raw in prose_lines if re.match(r"^##\s+7\.\s+", raw.strip())),
         None,
@@ -135,7 +135,7 @@ def _verify_level10_02_guardrails(
     elif sec7_start is not None:
         sec7_end = next(
             (ln for ln, raw in prose_lines if ln > sec7_start and raw.strip().startswith("## ")),
-            len(text.splitlines()) + 1,
+            len(parsed.lines) + 1,
         )
         sec7_text = "\n".join(raw for ln, raw in prose_lines if sec7_start < ln < sec7_end)
         if "المشكلة في جملة واحدة:" not in sec7_text:
@@ -176,13 +176,12 @@ def _verify_level10_02_guardrails(
 
 
 def _verify_level10_02b_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Lesson 10.2b Section 3.ب `PressureGauge` mock continuity and `run_tx` explicit arms."""
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = list(parsed.non_fenced_lines)
     sec3_start = next(
         (ln for ln, raw in prose_lines if re.match(r"^##\s+3\.\s+", raw.strip())),
         None,
@@ -194,7 +193,7 @@ def _verify_level10_02b_guardrails(
     else:
         sec3_end = next(
             (ln for ln, raw in prose_lines if ln > sec3_start and raw.strip().startswith("## ")),
-            len(text.splitlines()) + 1,
+            len(parsed.lines) + 1,
         )
         sec3b_start = next(
             (
@@ -218,7 +217,7 @@ def _verify_level10_02b_guardrails(
                 ),
                 sec3_end,
             )
-            sec3b_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end]
+            sec3b_blocks = [b for b in parsed.rust_blocks if sec3b_start < b.line_no < sec3b_end]
             if not sec3b_blocks:
                 errors.append(f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: Section 3.ب has no Rust mock block for `PressureGauge`")
             else:
@@ -237,7 +236,7 @@ def _verify_level10_02b_guardrails(
             errors.append(f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`")
         else:
             sec3c_end = next((ln for ln, raw in prose_lines if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")), sec3_end)
-            sec3c_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end]
+            sec3c_blocks = [b for b in parsed.rust_blocks if sec3c_start < b.line_no < sec3c_end]
             if not sec3c_blocks or not any(
                 (masked := lex_rust2024_via_audit(b.body).masked_code) and "GaugeError::Spi" in masked and "GaugeError::Pin" in masked
                 for b in sec3c_blocks
@@ -246,7 +245,7 @@ def _verify_level10_02b_guardrails(
 
     has_sec5 = any(re.match(r"^##\s+5\.\s+", raw.strip()) for _, raw in prose_lines)
     found_spi_tx_anchor = False
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
@@ -274,15 +273,14 @@ def _verify_level10_02b_guardrails(
 
 
 def _verify_level10_03_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Lesson 10.3 `mod sandbox` typestate encapsulation around `BootstrapPolicy`/`WorkerPolicy`."""
     has_h2 = bool(re.search(r"^##\s+", text, re.M))
     found_policy_block = False
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -315,10 +313,8 @@ def _verify_level10_03_guardrails(
 
 
 def verify_level10_parity_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path,
+    errors: List[str], *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None) -> None:
     """Enforce Level 10 Bidi list parity, XDP parity, lesson-specific anti-regression guards,
     and `level-10-os-nostd-and-ebpf/README.md` doc-test count parity."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
@@ -334,7 +330,8 @@ def verify_level10_parity_guardrails(
                 actual_doctests += len(
                     _LEVEL_10_COMPILE_FAIL_DOC_RE.findall(snapshot_read_text(rs_file))
                 )
-            for line_no, raw_line in strip_fenced_blocks_for_links(text):
+            parsed_readme = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+            for line_no, raw_line in parsed_readme.non_fenced_lines:
                 for m in _LEVEL_10_README_DOCTEST_COUNT_RE.finditer(raw_line):
                     claimed = int(m.group(1) or m.group(2))
                     if claimed != actual_doctests:
@@ -345,8 +342,9 @@ def verify_level10_parity_guardrails(
                         )
         return
 
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     # 1. Bidi control-character list parity (`U+061C`, `U+200E`, `U+200F`).
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    for line_no, raw_line in parsed.non_fenced_lines:
         if _LEVEL_10_BIDI_RANGE_RE.search(raw_line):
             missing_bidi = [
                 tok for tok in _LEVEL_10_REQUIRED_BIDI_TOKENS if tok not in raw_line
@@ -357,25 +355,25 @@ def verify_level10_parity_guardrails(
                     f"list omits {', '.join(missing_bidi)}"
                 )
 
-    verify_level10_common_code_hygiene(file_path, text, rel_posix, errors)
-    verify_level10_repr_align_layout_guard(file_path, text, rel_posix, errors)
-    verify_level10_parity_extensions(file_path, text, rel_posix, rel.name, errors)
+    verify_level10_common_code_hygiene(file_path, text, rel_posix, errors, doc=parsed)
+    verify_level10_repr_align_layout_guard(file_path, text, rel_posix, errors, doc=parsed)
+    verify_level10_parity_extensions(file_path, text, rel_posix, rel.name, errors, doc=parsed)
     if rel.name == "01-no-std-and-alloc.md":
-        _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
-        verify_level10_01_unsafe_count(text, rel_posix, errors)
-        verify_level10_01_qemu_workflow(text, rel_posix, errors, file_path=file_path)
+        _verify_level10_01_guardrails(file_path, text, rel_posix, errors, doc=parsed)
+        verify_level10_01_unsafe_count(text, rel_posix, errors, doc=parsed)
+        verify_level10_01_qemu_workflow(text, rel_posix, errors, file_path=file_path, doc=parsed)
     elif rel.name == "02-mmio-volatile-and-interrupts.md":
-        _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
+        _verify_level10_02_guardrails(file_path, text, rel_posix, errors, doc=parsed)
     elif rel.name == "02b-embedded-hal-drivers.md":
-        _verify_level10_02b_guardrails(file_path, text, rel_posix, errors)
-        verify_level10_02b_real_hal_mocks(file_path, text, rel_posix, errors)
-        verify_level10_02b_delay_ns_guards(file_path, text, repo_root, rel_posix, errors)
-        verify_level10_02b_mock_driver_invocations(file_path, text, rel_posix, errors)
+        _verify_level10_02b_guardrails(file_path, text, rel_posix, errors, doc=parsed)
+        verify_level10_02b_real_hal_mocks(file_path, text, rel_posix, errors, doc=parsed)
+        verify_level10_02b_delay_ns_guards(file_path, text, repo_root, rel_posix, errors, doc=parsed)
+        verify_level10_02b_mock_driver_invocations(file_path, text, rel_posix, errors, doc=parsed)
     elif rel.name == "03-syscalls-and-sandboxing.md":
-        _verify_level10_03_guardrails(file_path, text, rel_posix, errors)
+        _verify_level10_03_guardrails(file_path, text, rel_posix, errors, doc=parsed)
     elif rel.name == "04-ebpf-kernel-observability-aya.md":
-        _verify_level10_04_guardrails(file_path, text, rel_posix, errors)
-        verify_level10_04_xdp_operational_safety(file_path, text, rel_posix, errors, repo_root=repo_root)
+        _verify_level10_04_guardrails(file_path, text, rel_posix, errors, doc=parsed)
+        verify_level10_04_xdp_operational_safety(file_path, text, rel_posix, errors, repo_root=repo_root, doc=parsed)
 
 
 _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})
@@ -413,10 +411,8 @@ _EXCLUDED_PLATFORM_GROUPS = (
 
 
 def verify_excluded_platform_domains(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str], *, rel_posix: Optional[str] = None) -> None:
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path,
+    errors: List[str], *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None) -> None:
     """Reject excluded Windows PE/COFF & MSVC, macOS/XNU/apple-darwin/Mach-O, and WordPress terms across lessons, READMEs, and مصادر.txt."""
     low = text.lower()
     if not any(
@@ -429,7 +425,7 @@ def verify_excluded_platform_domains(
     is_root_readme = rel == pathlib.Path("README.md")
 
     if file_path.suffix.lower() == ".md":
-        doc = get_parsed_markdown_doc(file_path, text)
+        doc = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
         fenced_line_numbers = doc.fenced_line_numbers
         fence_delim_lines = doc.fence_delim_lines
         iter_lines = enumerate(doc.lines, 1)
@@ -494,10 +490,8 @@ def verify_excluded_platform_domains(
 
 
 def verify_level05_03_regression_guards(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Permanent anti-regression gate for Level 5.3 (`03-auth-oauth2-oidc-jwt-paseto.md`):
     1. Numbered H2 headings (`## N. ...`) must increment consecutively without skips.
@@ -511,7 +505,8 @@ def verify_level05_03_regression_guards(
 
     # 1. Sequential numbered H2 headings (no skipped numbers)
     expected_num = 1
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, raw_line in parsed.non_fenced_lines:
         m_h2 = NUMBERED_H2_PREFIX_RE.match(raw_line.strip())
         if not m_h2:
             continue
@@ -524,7 +519,7 @@ def verify_level05_03_regression_guards(
         expected_num = actual_num + 1
 
     # 2 & 3. Expired 2023/2024 Unix timestamps & tautological SQLi assertions in Rust blocks
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         tokens = block.info_tokens

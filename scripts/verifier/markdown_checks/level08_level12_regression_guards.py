@@ -26,7 +26,6 @@ from typing import List, Tuple, Optional
 from verifier.core import (
     find_matching_paren_end,
     split_top_level_commas,
-    strip_fenced_blocks_for_links,
     MOD_SEALED_RE,
 )
 from verifier.core.shared_patterns import PROPOSED_SOLUTION_DETAILS_RE
@@ -40,7 +39,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _L12_DIR = "level-12-formal-verification-and-capstone"
@@ -201,6 +200,8 @@ def verify_vfmadd231ps_accuracy_guard(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ensure Level 8.4 never claims plain `acc[i] += x[i] * y[i]` auto-emits `vfmadd231ps`
     without `mul_add` + `+fma`."""
@@ -217,7 +218,8 @@ def verify_vfmadd231ps_accuracy_guard(
             "emits `vmulps`+`vaddps`, not `vfmadd231ps`)"
         )
 
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, line in parsed.non_fenced_lines:
         if not _VFMADD_RE.search(line):
             continue
         if _VFMADD_NEGATION_RE.search(line):
@@ -288,6 +290,8 @@ def verify_level12_capstone_solution_guard(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ensure Lesson 12.5 `<details>` capstone solution enforces sealed typestate invariants."""
     rel_posix = (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
@@ -302,10 +306,11 @@ def verify_level12_capstone_solution_guard(
         return
     details_start_line = text[: match.start(1)].count("\n") + 1
     details_end_line = text[: match.end(1)].count("\n") + 1
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     rust_blocks = [
         b.body
-        for b in get_parsed_markdown_doc(file_path, text).code_blocks
-        if is_rust_fence_info(b.info) and details_start_line <= b.line_no <= details_end_line
+        for b in parsed.rust_blocks
+        if details_start_line <= b.line_no <= details_end_line
     ]
     solution_rust = "\n".join(rust_blocks)
     if not _CAPSTONE_MOD_GATE_RE.search(solution_rust):
@@ -400,6 +405,7 @@ def verify_level12_slabstorage_unsafe_prose_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject any prose line in Lesson 12.5 pairing `SlabStorage` with `#![forbid(unsafe_code)]`."""
     rel = rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))
@@ -407,7 +413,8 @@ def verify_level12_slabstorage_unsafe_prose_guard(
         return
     if "SlabStorage" not in text or "#![forbid(unsafe_code)]" not in text:
         return
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for line_no, line in parsed.non_fenced_lines:
         if "SlabStorage" in line and "#![forbid(unsafe_code)]" in line:
             errors.append(
                 f"{rel}:{line_no}: level12-slabstorage-unsafe-prose lint: Lesson 12.5 prose "
@@ -424,14 +431,15 @@ def verify_level08_level12_markdown_regression_guards(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Run all Level 8 & Level 12 Markdown anti-regression guards on a single lesson file."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     rel_posix = rel.as_posix()
-    verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors)
+    verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors, doc=doc)
     verify_level12_sealed_handshake_markdown_guard(file_path, text, repo_root, errors)
-    verify_level12_capstone_solution_guard(file_path, text, repo_root, errors)
-    verify_level12_slabstorage_unsafe_prose_guard(file_path, text, repo_root, errors, rel_posix=rel_posix)
+    verify_level12_capstone_solution_guard(file_path, text, repo_root, errors, doc=doc)
+    verify_level12_slabstorage_unsafe_prose_guard(file_path, text, repo_root, errors, rel_posix=rel_posix, doc=doc)
 
     is_l12 = bool(rel.parts) and rel.parts[0] == _L12_DIR
     is_l12_05 = rel_posix == _L12_05_REL
@@ -440,9 +448,8 @@ def verify_level08_level12_markdown_regression_guards(
     if not need_norm and not need_lb and not is_l12_05:
         return
 
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.rust_blocks:
         expectation, _ = classify_block(block)
         if expectation != "positive" or is_vulnerable_demo_block(block):
             continue

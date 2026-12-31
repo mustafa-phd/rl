@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
 from verifier.core import (
     ANTI_SPOILER_LEVEL_DIR_RE,
-    WALKTHROUGH_MARKER_RE,
+    WALKTHROUGH_OR_PITFALL_HEADING_RE,
     extract_fenced_blocks,
     DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
@@ -46,9 +46,6 @@ from .lesson_exercise_anti import (
 _APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\b")
 _APPENDIX_REF_RE = re.compile(r"(?:الملحق|\bappendix\b)", re.I)
 _NEXT_H2_RE = H2_HEADING_PREFIX_RE
-_WALKTHROUGH_HEADING_RE = re.compile(
-    rf"^(?:{WALKTHROUGH_MARKER_RE.pattern}|##\s+خطأ شائع\b)"
-)
 _SECTION_BOUNDARY_RE = re.compile(r"^(?:##\s+|###\s+|---\s*$)")
 _COPY_CLAIM_RE = re.compile(
     r"(?:يطبّق|تطبّق|يحقق|تحقق|تشتق|يشتق|أخطاء\s+`Copy`|نوع\s+`Copy`|implements\s+`Copy`|derives\s+`Copy`)",
@@ -440,7 +437,7 @@ def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
         prev_idx = idx
         non_fence_lines[idx] = line
         stripped = line.strip()
-        if _WALKTHROUGH_HEADING_RE.match(stripped):
+        if WALKTHROUGH_OR_PITFALL_HEADING_RE.match(stripped):
             in_walkthrough = True
             walkthrough_lines.add(idx)
             continue

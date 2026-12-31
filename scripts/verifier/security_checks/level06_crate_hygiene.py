@@ -12,6 +12,7 @@ import pathlib
 import re
 from typing import List, Optional, Tuple
 
+from verifier.core import split_top_level_commas
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     lex_rust2024_via_audit,
@@ -118,38 +119,6 @@ def _find_matching_angle(text: str, open_idx: int) -> Optional[int]:
     return None
 
 
-def _split_top_level_commas(text: str) -> List[str]:
-    """Split `text` on commas at delimiter depth 0 (`<>`, `()`, `[]`, `{}`)."""
-    parts: List[str] = []
-    start = 0
-    angle = paren = bracket = brace = 0
-    for idx, ch in enumerate(text):
-        if ch == "(":
-            paren += 1
-        elif ch == ")" and paren > 0:
-            paren -= 1
-        elif ch == "[":
-            bracket += 1
-        elif ch == "]" and bracket > 0:
-            bracket -= 1
-        elif ch == "{":
-            brace += 1
-        elif ch == "}" and brace > 0:
-            brace -= 1
-        elif ch == "<":
-            angle += 1
-        elif ch == ">":
-            if idx > 0 and text[idx - 1] == "-":
-                continue
-            if angle > 0:
-                angle -= 1
-        elif ch == "," and angle == 0 and paren == 0 and bracket == 0 and brace == 0:
-            parts.append(text[start:idx])
-            start = idx + 1
-    parts.append(text[start:])
-    return parts
-
-
 def _check_modern_auth_monotonic_stores(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -207,7 +176,7 @@ def _check_modern_auth_monotonic_stores(
             ctor_name = suffix_m.group(1)
             if is_webauthn and ctor_name == "try_new":
                 args_inner = prod_code[match.end() : close_angle]
-                norm_args = [a.strip() for a in _split_top_level_commas(args_inner) if a.strip()]
+                norm_args = [a.strip() for a in split_top_level_commas(args_inner) if a.strip()]
                 if (
                     norm_args == ["WebAuthnCredentialDomain", "StoredPasskey"]
                     and _WEBAUTHN_CREDS_PREFIX_RE.search(prod_code[max(0, match.start() - 64) : match.start()])

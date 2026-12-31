@@ -13,7 +13,7 @@ from verifier.core import (
     snapshot_read_text,
     strip_fenced_blocks_for_links,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_file, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     BANNED_GENERIC_GLOSS_STEMS,
@@ -295,6 +295,7 @@ def verify_first_use_term_glossing(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce an inline Arabic gloss on first prose appearance of each tracked technical acronym.
 
@@ -307,7 +308,7 @@ def verify_first_use_term_glossing(
         return
 
     rel_posix = rel.as_posix()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    prose_lines = list(doc.non_fenced_lines) if doc is not None else list(strip_fenced_blocks_for_links(text))
     searchable_lines: List[Tuple[int, int, str, str]] = []
     for idx, (line_no, raw_line) in enumerate(prose_lines):
         stripped = raw_line.lstrip()

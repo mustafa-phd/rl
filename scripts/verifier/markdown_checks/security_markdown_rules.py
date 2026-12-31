@@ -9,6 +9,7 @@ from typing import List, Optional, Sequence
 from verifier.core import (
     CodeBlock,
     DETAILS_CLOSE_TAG_RE,
+    DETAILS_OPEN_SEARCH_RE,
     extract_all_fn_bodies,
     skip_balanced_delims,
 )
@@ -74,7 +75,6 @@ _BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
 _BLACK_BOX_CT_OP_RE = re.compile(r"(?:\^|==|!=|\bct_eq\s*\()")
 _STRING_LITERAL_RE = re.compile(r'r#*"[^"]*"#*|"(?:\\.|[^"\\])*"')
 _LOCAL_HEADING_BOUNDARY_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
-_DETAILS_OPEN_RE = re.compile(r"<\s*details\b", re.I)
 
 _L06_02B_DELETE_SAFE_RE = re.compile(r"\bfn\s+delete_deployment_safe\s*(?:<[^>]*>)?\s*\(")
 _L06_02B_AUTH_EXPORT_RE = re.compile(r"\bfn\s+authorize_export\s*(?:<[^>]*>)?\s*\(")
@@ -193,12 +193,12 @@ def has_local_black_box_disclaimer(text: str, block: CodeBlock) -> bool:
         if DETAILS_CLOSE_TAG_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
             break
         before.append(ln)
-        if _DETAILS_OPEN_RE.search(ln):
+        if DETAILS_OPEN_SEARCH_RE.search(ln):
             break
     after: List[str] = []
     for idx in range(end_idx, min(n, end_idx + 18)):
         ln = lines[idx]
-        if _DETAILS_OPEN_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
+        if DETAILS_OPEN_SEARCH_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
             break
         after.append(ln)
         if DETAILS_CLOSE_TAG_RE.search(ln):

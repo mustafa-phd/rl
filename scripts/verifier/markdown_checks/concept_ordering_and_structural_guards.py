@@ -19,12 +19,15 @@ from __future__ import annotations
 import pathlib
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from verifier.core import strip_fenced_blocks_for_links
-from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_parsed_markdown_doc,
+    is_course_lesson_path,
+    snapshot_rel_posix,
+)
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -79,7 +82,7 @@ _DEFERRED_OPENING_CONSTRUCTS: Tuple[_DeferredOpeningConstruct, ...] = (
 )
 
 
-def _find_appendix_line(prose_lines: List[Tuple[int, str]]) -> Optional[int]:
+def _find_appendix_line(prose_lines: Sequence[Tuple[int, str]]) -> Optional[int]:
     return next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
@@ -93,6 +96,7 @@ def verify_opening_concept_ordering_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject deferred advanced constructs in a lesson's opening Rust block before their heading."""
     rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
@@ -100,14 +104,14 @@ def verify_opening_concept_ordering_guard(
         return
     rel_str = rel.as_posix()
 
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = parsed.non_fenced_lines
     appendix_line = _find_appendix_line(prose_lines)
 
     rust_blocks = [
         b
-        for b in get_parsed_markdown_doc(file_path, text).code_blocks
-        if is_rust_fence_info(b.info)
-        and (appendix_line is None or b.line_no < appendix_line)
+        for b in parsed.rust_blocks
+        if appendix_line is None or b.line_no < appendix_line
     ]
     if not rust_blocks:
         return
@@ -172,6 +176,7 @@ def verify_structural_multi_responsibility_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Flag main-body multi-responsibility mega-blocks outside appendices and `<details>`.
 
@@ -186,14 +191,11 @@ def verify_structural_multi_responsibility_guard(
         return
     rel_str = rel.as_posix()
 
-    lines = text.splitlines()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
-    appendix_line = _find_appendix_line(prose_lines)
-    in_details = _compute_details_line_flags(lines)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    appendix_line = _find_appendix_line(parsed.non_fenced_lines)
+    in_details = _compute_details_line_flags(parsed.lines)
 
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         if appendix_line is not None and block.line_no >= appendix_line:
             continue
         if in_details.get(block.line_no, False):

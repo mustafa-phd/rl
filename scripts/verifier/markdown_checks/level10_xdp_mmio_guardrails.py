@@ -22,7 +22,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
 
 _XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
 _XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
@@ -168,6 +168,8 @@ def verify_level10_04_xdp_operational_safety(
     rel_posix: str,
     errors: List[str],
     repo_root: pathlib.Path | None = None,
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Lesson 10.4 XDP fail-open (`ARP`/`IPv6`/`ICMP`), fail-closed IPv4/TCP bounds,
     fragment and protocol ordering checks, `DropEvent._pad`, safe `get_ptr`, and `veth`/`bpf-linker`."""
@@ -176,7 +178,8 @@ def verify_level10_04_xdp_operational_safety(
     found_inspect_l2_l4 = found_parse_l2_l3 = False
     shell_bodies: List[str] = []
 
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         lang = block.info_tokens[0].lower() if block.info_tokens else ""
         if lang in _SHELL_FENCE_LANGS:
             shell_bodies.append(block.body)
@@ -283,13 +286,15 @@ def verify_level10_mmio_bitmask_add_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Flag arithmetic `+` combining MMIO bitmask constants or bit-flag variables in the
     value argument of `ptr::write_volatile(dst, val)` (use bitwise OR `|` instead)."""
     if "write_volatile" not in text:
         return
     rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -372,13 +377,15 @@ def verify_ebpf_verifier_invariants(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject indirect `fn(...)` params and non-`#[inline(always)]` `XdpContext` helpers in eBPF blocks."""
     rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
     is_ebpf_lesson = rel_posix == _EBPF_L10_04_REL
     if "aya_ebpf" not in text and "XdpContext" not in text and not is_ebpf_lesson:
         return
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -423,12 +430,14 @@ def verify_ebpf_unchecked_ctx_data_add_guard(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Flag unchecked `ctx.data() + ...` pointer arithmetic in non-vulnerable Rust blocks."""
     if "ctx.data()" not in text:
         return
     rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -458,11 +467,14 @@ def verify_level10_repr_align_layout_guard(
     text: str,
     rel_posix: str,
     errors: List[str],
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject `#[repr(align(...))]` without `C` or `transparent` on multi-field structs in Level 10."""
     if "repr(" not in text or "align(" not in text:
         return
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
@@ -490,9 +502,12 @@ def verify_level10_parity_extensions(
     rel_posix: str,
     lesson_name: str,
     errors: List[str],
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Additional Level 10.1 (`BumpSlab`), 10.2 (`BatchRing::drain_to`), and 10.3 (`SandboxPolicy::WORKER_STRICT.check`) checks."""
-    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    rust_blocks = list(parsed.rust_blocks)
     if lesson_name == "01-no-std-and-alloc.md":
         require_bumpslab = (
             len(H2_HEADING_PREFIX_RE.findall(text)) >= 2

@@ -14,7 +14,7 @@ import pathlib
 import re
 from typing import List, Set
 
-from verifier.core import mask_spans, skip_balanced_delims
+from verifier.core import mask_spans, skip_balanced_delims, split_top_level_commas
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import (
     snapshot_is_dir,
@@ -82,26 +82,9 @@ _EDDSA_SIG_FIRST_CALL_RE = re.compile(r"\bverify_eddsa_signature_only\s*\(")
 _EDDSA_HEADER_VALIDATE_RE = re.compile(r"\bValidatedJwtHeader\s*::\s*validate_eddsa\s*\(")
 
 
-def _split_top_level_commas(text: str) -> List[str]:
-    """Split `text` on commas outside nested `{...}` groups."""
-    parts: List[str] = []
-    depth = 0
-    start = 0
-    for idx, ch in enumerate(text):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            parts.append(text[start:idx])
-            start = idx + 1
-    parts.append(text[start:])
-    return parts
-
-
 def _extract_use_tree_symbols(tree: str, out: Set[str]) -> None:
     """Recursively collect exported symbol names from a Rust `use` tree suffix."""
-    for item in _split_top_level_commas(tree):
+    for item in split_top_level_commas(tree):
         cleaned = item.strip()
         if not cleaned or cleaned in ("self", "*"):
             continue

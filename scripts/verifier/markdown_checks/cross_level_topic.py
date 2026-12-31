@@ -15,7 +15,16 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, strip_line_comments
-from verifier.snapshot import get_active_snapshot, snapshot_exists, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, get_parsed_markdown_doc
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_active_snapshot,
+    get_parsed_markdown_doc,
+    snapshot_exists,
+    snapshot_is_file,
+    snapshot_read_text,
+    snapshot_rel_posix,
+    snapshot_resolve,
+)
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
@@ -282,6 +291,7 @@ def verify_scientific_claims(
     exempt_files: Optional[frozenset[str]] = None,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject scientifically inaccurate complexity, Rust layout, and `black_box` timing claims in Markdown prose:
     1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
@@ -293,7 +303,8 @@ def verify_scientific_claims(
     if exempt_files and rel in exempt_files:
         return
 
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         if _HASH_DOS_LOOKUP_O_N2_RE.search(line) and not _HASH_DOS_SINGLE_LOOKUP_ON_RE.search(line):
             errors.append(
                 f"{rel}:{line_no}: scientific-accuracy lint: inaccurate HashDoS complexity "
@@ -321,9 +332,8 @@ def verify_scientific_claims(
             )
 
     if rel.startswith(("level-06-", "level-09-")) and not rel.endswith("/README.md") and "black_box(" in text:
-        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-            if not is_rust_fence_info(block.info):
-                continue
+        parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+        for block in parsed.rust_blocks:
             if classify_block(block)[0] == "compile_fail" or "// ❌" in block.body:
                 continue
             if "black_box(" not in strip_line_comments(block.body):
@@ -447,11 +457,13 @@ def verify_relative_links(
     heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     cache = heading_cache if heading_cache is not None else {}
     snap = get_active_snapshot(repo_root)
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
             raw_target = m.group(1).strip()

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 from typing import Callable, FrozenSet, List, Optional, Sequence, Tuple
 
-LEVEL_DIR_NUM_RE = re.compile(r"^level-(\d{2})-")
+LEVEL_DIR_NUM_RE = re.compile(r"^level-(\d+)(?:-|$)")
 _LEVEL_DIR_RE = LEVEL_DIR_NUM_RE
 CLOSURE_PARAM_RE = re.compile(r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)")
 QUESTION_MARK_OP_RE = re.compile(r"\?")

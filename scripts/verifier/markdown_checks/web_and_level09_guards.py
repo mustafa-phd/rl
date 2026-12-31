@@ -9,14 +9,13 @@ from verifier.core import (
     HARDENING_APPENDIX_HEADING_RE,
     CodeBlock,
     INLINE_CODE_RE,
-    strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE, EXACT_ERROR_CODE_RE, FN_OPEN_RECORD_RE, NUMBERED_H2_PREFIX_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE
-from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_rel_posix, get_parsed_markdown_doc
 
 
 _WEB_PARITY_LEVELS: frozenset[str] = frozenset(
@@ -156,6 +155,7 @@ def verify_opening_walkthrough_symbol_parity(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify backticked Rust symbols in opening walkthroughs across all 12 levels exist in the opening Rust snippet(s)."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -168,9 +168,9 @@ def verify_opening_walkthrough_symbol_parity(
         return
 
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
-    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
-    rust_blocks = [b for b in blocks if is_rust_fence_info(b.info)]
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    lines = parsed.lines
+    rust_blocks = parsed.rust_blocks
     if not rust_blocks:
         return
 
@@ -272,6 +272,7 @@ def verify_axum_curl_response_parity(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify expected HTTP 2xx body comments in companion `curl` blocks match the paired Axum Rust snippet."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -284,7 +285,8 @@ def verify_axum_curl_response_parity(
         return
 
     rel_posix = rel.as_posix()
-    blocks: Sequence[CodeBlock] = get_parsed_markdown_doc(file_path, text).code_blocks
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    blocks: Sequence[CodeBlock] = parsed.code_blocks
     for idx, blk in enumerate(blocks):
         if not is_rust_fence_info(blk.info):
             continue
@@ -379,6 +381,7 @@ def verify_level09_pedagogy_and_parity_guards(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce 12-level `توكن` terminology hygiene and Level 9 anti-regression guards:
     1. Ban the loanword `توكن` outside explicit anti-pattern/advisory quotes across all 12 levels.
@@ -395,7 +398,8 @@ def verify_level09_pedagogy_and_parity_guards(
         return
 
     rel_posix = rel.as_posix()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = parsed.non_fenced_lines
 
     # 1. Ban loanword `توكن` across all 12 levels outside explicit anti-pattern/advisory quotes.
     token_hits = [
@@ -413,8 +417,8 @@ def verify_level09_pedagogy_and_parity_guards(
     if rel.parts[0] != _LEVEL_09_DIR_NAME:
         return
 
-    lines = text.splitlines()
-    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
+    lines = parsed.lines
+    blocks = parsed.code_blocks
 
     # 2. Every numbered core section (`## N.`) before appendix must have a positive snippet/command + walkthrough.
     appendix_line_no = next(

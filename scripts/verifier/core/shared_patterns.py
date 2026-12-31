@@ -39,3 +39,16 @@ UNCODED_COMPILE_FAIL_RE = re.compile(r"^//\s*verify:\s*uncoded-compile-fail\b", 
 INNER_ATTR_LINE_RE = re.compile(r"^\s*#!\[")
 CRATE_FEATURE_ATTR_RE = re.compile(r"^\s*#!\[feature\(", re.M)
 NONEMPTY_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+DETAILS_OPEN_LINE_RE = re.compile(r"^\s*<details(?:\s|>)", re.IGNORECASE)
+DETAILS_CLOSE_LINE_RE = re.compile(r"^\s*</details\s*>", re.IGNORECASE)
+DETAILS_CLOSE_ONLY_LINE_RE = re.compile(r"^\s*</details\s*>\s*$", re.IGNORECASE)
+DETAILS_OPEN_SEARCH_RE = re.compile(r"<\s*details\b", re.I)
+CHALLENGE_H2_HEADING_RE = re.compile(r"^##\s+تحدي\b")
+CHALLENGE_HEADING_RE = re.compile(r"^#{2,3}\s+تحد")
+WALKTHROUGH_BOLD_HEADING_RE = re.compile(
+    r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
+)
+CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
+ASSERT_MACRO_RE = re.compile(r"\b(assert|assert_eq|assert_ne)\s*!\s*([(\[{])")
+RUST_LINE_COMMENT_FULL_RE = re.compile(r"^\s*(///|//!|//)(.*)$")
+RUST_LINE_COMMENT_TAIL_RE = re.compile(r"\s*//.*$")

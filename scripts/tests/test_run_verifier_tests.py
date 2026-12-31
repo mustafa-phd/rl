@@ -39,7 +39,8 @@ class TestRunVerifierTestsClassification(unittest.TestCase):
         self.assertIn("test_security_checks_15.py", fast)
         self.assertIn("test_exercise_checks_01.py", slow)
         self.assertIn("test_cargo_checks_09.py", slow)
-        self.assertIn("test_level10_wave9d_guardrails.py", slow)
+        self.assertIn("test_exercise_checks_16.py", slow)
+        self.assertIn("test_core_lex_cache_spans.py", slow)
 
     def test_unknown_slow_module_raises_and_exits_nonzero(self) -> None:
         discovered = ["test_alpha.py", "test_beta.py"]

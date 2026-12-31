@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
+from verifier.core import RUST_LINE_COMMENT_FULL_RE
 from verifier.snapshot import (
     ParsedMarkdownDoc,
     get_parsed_markdown_doc,
@@ -244,7 +245,6 @@ _LET_UNDERSCORE_DROP_NEGATION_RE = re.compile(
 )
 
 
-_RUST_LINE_COMMENT_RE = re.compile(r"^\s*(///|//!|//)(.*)$")
 
 
 _RUST_COMMENT_BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s")
@@ -280,7 +280,7 @@ def _iter_rust_comment_units(
                 in_block = False
             continue
 
-        m = _RUST_LINE_COMMENT_RE.match(line)
+        m = RUST_LINE_COMMENT_FULL_RE.match(line)
         if m:
             prefix, body = m.group(1), m.group(2)
             stripped_body = body.strip()

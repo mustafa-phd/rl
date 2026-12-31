@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS, strip_fenced_blocks_for_links,
+    HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS,
     ARABIC_CHAR_RE, HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE, NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -19,7 +19,7 @@ from .arabic_glossary_registry import (
     normalize_arabic_diacritics,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
-from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 
 def verify_let_underscore_drop_myth(
@@ -29,6 +29,7 @@ def verify_let_underscore_drop_myth(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject claims in `.md` lessons/READMEs or `.rs` comments that `let _ = <ident>;` drops `<ident>` immediately.
 
@@ -41,11 +42,10 @@ def verify_let_underscore_drop_myth(
     rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
     suffix = file_path.suffix.lower()
     if suffix == ".md":
-        for line_no, line in strip_fenced_blocks_for_links(text):
+        parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+        for line_no, line in parsed.non_fenced_lines:
             _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
-        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-            if not is_rust_fence_info(block.info):
-                continue
+        for block in parsed.rust_blocks:
             for unit_line_no, unit_text in _iter_rust_comment_units(
                 block.body.splitlines(), start_line_no=block.line_no + 1
             ):
@@ -283,6 +283,7 @@ def verify_arabic_terminology_hygiene(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
     repo `.md` files (prose, fenced Rust comments, `text` diagrams, and `bash` comments)
@@ -295,9 +296,10 @@ def verify_arabic_terminology_hygiene(
     rel_posix = rel.as_posix()
     suffix = rel.suffix.lower()
     if suffix == ".md":
-        for line_no, line in strip_fenced_blocks_for_links(text):
+        parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+        for line_no, line in parsed.non_fenced_lines:
             _check_arabic_terminology_text(rel_posix, line_no, line, errors)
-        for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+        for block in parsed.code_blocks:
             if is_rust_fence_info(block.info):
                 for unit_line_no, unit_text in _iter_rust_comment_units(
                     block.body.splitlines(), start_line_no=block.line_no + 1
@@ -369,13 +371,15 @@ _LEVEL_09_NON_CRATE_PROSE_SYMBOLS = frozenset(
 
 
 def _collect_level09_self_contained_fn_defs(
-    file_path: pathlib.Path, text: str
+    file_path: pathlib.Path,
+    text: str,
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> Set[str]:
     """Collect `fn` definitions from a lesson's own self-contained Rust blocks via AST `symbol_index`."""
     fn_defs: Set[str] = set()
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.rust_blocks:
         if _LEVEL_09_EXTERNAL_MARKER_RE.search(block.body):
             continue
         sym_idx = symbol_index_via_audit(block.body)
@@ -391,6 +395,7 @@ def verify_level09_crate_symbol_parity(
     *,
     example_symbols_cache: Optional[Dict[str, object]] = None,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify Rust symbols cited in Level 9 lessons alongside `level-09-crypto-pqc` or `token-primitives`.
 
@@ -420,10 +425,11 @@ def verify_level09_crate_symbol_parity(
     )
 
     non_crate = NON_CRATE_EXAMPLE_PROSE_SYMBOLS | _LEVEL_09_NON_CRATE_PROSE_SYMBOLS
-    inline_fn_defs = _collect_level09_self_contained_fn_defs(file_path, text)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    inline_fn_defs = _collect_level09_self_contained_fn_defs(file_path, text, doc=parsed)
     section_crates: List[str] = []
 
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    for line_no, line in parsed.non_fenced_lines:
         stripped = line.strip()
         if stripped.startswith("#"):
             section_crates = sorted(set(_LEVEL_09_CRATE_REF_RE.findall(line)))
@@ -479,6 +485,7 @@ def verify_level09_structure_and_anti_stub_guardrails(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce Level 9 sequential `## N.` headings, 4-step section structure, and anti-stub guards."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
@@ -491,9 +498,10 @@ def verify_level09_structure_and_anti_stub_guardrails(
     ):
         return
 
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     # 1. Sequential `## N.` heading numbering (`1, 2, 3, ...`).
     numbered_headings: List[Tuple[int, int, str]] = []
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    for line_no, raw_line in parsed.non_fenced_lines:
         m = NUMBERED_H2_PREFIX_RE.match(raw_line.strip())
         if m:
             numbered_headings.append((line_no, int(m.group(1)), raw_line.strip()))
@@ -519,9 +527,7 @@ def verify_level09_structure_and_anti_stub_guardrails(
             )
 
     # 3. Anti-stub guards in compiled positive Rust blocks.
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         expectation, _ = classify_block(block)
         if expectation != "positive" or should_skip_block(block) is not None:
             continue

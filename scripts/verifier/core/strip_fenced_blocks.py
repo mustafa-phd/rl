@@ -153,8 +153,8 @@ def skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str)
     return None
 
 
-def split_top_level_commas(body: str) -> List[str]:
-    """Split a struct field list by top-level commas (ignoring commas inside `<>`, `()`, `[]`, `{}`)."""
+def split_top_level_commas(body: str, *, track_angles: bool = True) -> List[str]:
+    """Split `body` on commas at delimiter depth 0 (`()`, `[]`, `{}`, and optionally `<>`)."""
     parts: List[str] = []
     depth_angle = 0
     depth_paren = 0
@@ -162,10 +162,13 @@ def split_top_level_commas(body: str) -> List[str]:
     depth_brace = 0
     start = 0
     for idx, ch in enumerate(body):
-        if ch == "<":
+        if track_angles and ch == "<":
             depth_angle += 1
-        elif ch == ">" and depth_angle > 0:
-            depth_angle -= 1
+        elif track_angles and ch == ">":
+            if idx > 0 and body[idx - 1] == "-":
+                continue
+            if depth_angle > 0:
+                depth_angle -= 1
         elif ch == "(":
             depth_paren += 1
         elif ch == ")" and depth_paren > 0:
@@ -188,6 +191,51 @@ def split_top_level_commas(body: str) -> List[str]:
             parts.append(body[start:idx])
             start = idx + 1
     parts.append(body[start:])
+    return parts
+
+
+def split_top_level_commas_paired(
+    raw: str,
+    masked: str,
+    *,
+    track_angles: bool = False,
+) -> List[Tuple[str, str]]:
+    """Split `(raw, masked)` on top-level commas respecting balanced delimiters in `masked`."""
+    parts: List[Tuple[str, str]] = []
+    start = 0
+    depth_angle = depth_paren = depth_bracket = depth_brace = 0
+    for idx, ch in enumerate(masked):
+        if track_angles and ch == "<":
+            depth_angle += 1
+        elif track_angles and ch == ">":
+            if idx > 0 and masked[idx - 1] == "-":
+                continue
+            if depth_angle > 0:
+                depth_angle -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}" and depth_brace > 0:
+            depth_brace -= 1
+        elif (
+            ch == ","
+            and depth_angle == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_brace == 0
+        ):
+            parts.append((raw[start:idx].strip(), masked[start:idx].strip()))
+            start = idx + 1
+    tail_r, tail_m = raw[start:].strip(), masked[start:].strip()
+    if tail_r or tail_m:
+        parts.append((tail_r, tail_m))
     return parts
 
 
