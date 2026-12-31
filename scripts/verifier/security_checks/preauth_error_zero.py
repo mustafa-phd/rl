@@ -389,7 +389,7 @@ def verify_rust_file_security_drift_guardrails(
     drift_raw, drift_ast, drift_code = _for_rule("security_drift")
     _verify_security_drift_code(
         drift_raw, drift_code, rel_posix, errors,
-        check_external_serde=False, ast_raw=drift_ast, crate_id=cid,
+        check_external_serde=False, ast_raw=drift_ast, crate_id=cid, skip_cfg_test=True,
     )
     if not rel_posix.startswith(
         ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
@@ -398,10 +398,10 @@ def verify_rust_file_security_drift_guardrails(
             _for_rule("ct_helpers")[1], rel_posix, errors, skip_cfg_test=True
         )
     verify_auth_extractor_encapsulation_guardrails(
-        _for_rule("auth_extractor")[1], rel_posix, errors
+        _for_rule("auth_extractor")[1], rel_posix, errors, skip_cfg_test=True
     )
     verify_session_auth_security_drift_guardrails(
-        _for_rule("session_auth")[1], rel_posix, errors
+        _for_rule("session_auth")[1], rel_posix, errors, skip_cfg_test=True
     )
     _, app_state_ast, app_state_code = _for_rule("app_state")
     verify_app_state_and_order_by_guardrails(app_state_ast, app_state_code, rel_posix, errors)
@@ -411,7 +411,7 @@ def verify_rust_file_security_drift_guardrails(
             frp_ast, frp_code, rel_posix, errors, skip_cfg_test=True
         )
         verify_no_self_attesting_provenance_structs(
-            _for_rule("provenance")[1], rel_posix, errors
+            _for_rule("provenance")[1], rel_posix, errors, skip_cfg_test=True
         )
         verify_blocking_in_async_guardrails(
             _for_rule("blocking_in_async")[1], rel_posix, errors, skip_cfg_test=True
@@ -515,9 +515,12 @@ def verify_jwt_claims_guardrails(
     errors: List[str],
     *,
     crate_id: Optional[str] = None,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Reject single-string `aud` (`String`, `&str`, `&'a str`, or qualified `std::string::String`) and `usize` timestamps on JWT Claims structs."""
-    for finding in audit_ast_checks_via_audit(code, ["jwt"], crate_id=crate_id):
+    for finding in audit_ast_checks_via_audit(
+        code, ["jwt"], crate_id=crate_id, skip_cfg_test=skip_cfg_test
+    ):
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")

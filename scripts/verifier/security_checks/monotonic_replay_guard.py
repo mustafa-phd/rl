@@ -160,21 +160,30 @@ def _verify_atomic_self_verification_watermark_guard(
             continue
         code = _sanitize_production_rust(snapshot_read_text(target))
         self_verify_matches = list(
-            re.finditer(r"\bfn\s+verify\w*\s*(?:<[^>]*>)?\s*\(\s*&self\b", code)
+            re.finditer(
+                r"\bfn\s+verify\w*\s*(?:<[^>]*>)?\s*\(\s*&\s*(?:'[A-Za-z_]\w*\s+)?self\b", code
+            )
         )
         if not self_verify_matches:
             continue
-        if re.search(r":\s*MonotonicWatermark\b", code):
+        if re.search(r":\s*(?:[A-Za-z_]\w*::)*MonotonicWatermark\b", code):
             errors.append(
                 f"{rel_path}:1: monotonic-replay-guard lint: security store with `&self` "
                 "verification path must use `AtomicMonotonicWatermark` instead of non-atomic "
                 "`MonotonicWatermark` so read-only verification advances the watermark"
             )
+        wm_fields = {
+            re.escape(f)
+            for f in re.findall(
+                r"\b([A-Za-z_]\w*)\s*:\s*(?:[A-Za-z_]\w*::)*(?:Atomic)?MonotonicWatermark\b", code
+            )
+        }
+        readonly_wm_re = re.compile(
+            rf"\b(?:{'|'.join(sorted(wm_fields | {'watermark', r'clock\w*'}))})\s*\.\s*(?:current|effective_now)\s*\("
+        )
         for match in self_verify_matches:
             body = _extract_brace_block_from(code, match.end())
-            if body is not None and re.search(
-                r"(?:watermark|clock\w*)\s*\.\s*(?:current|effective_now)\s*\(", body
-            ):
+            if body is not None and readonly_wm_re.search(body):
                 errors.append(
                     f"{rel_path}:1: monotonic-replay-guard lint: `&self` verification method "
                     "must advance `AtomicMonotonicWatermark` via `.observe(...)` instead of "

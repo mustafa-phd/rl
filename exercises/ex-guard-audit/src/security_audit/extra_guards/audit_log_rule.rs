@@ -1,7 +1,10 @@
 //! فحص إسقاط نتيجة `append_audit_log(...)` صمتًا عبر `let _ = ...` في مسارات الإنتاج.
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_ast_core::shared::{attrs_have_test_fn_attr, attrs_is_skipped_in_prod, line_of};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, attrs_is_skipped_in_prod, line_of, unwrap_expr_parens_groups,
+    with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Pat, Stmt, TraitItem};
 
@@ -10,9 +13,18 @@ use crate::security_audit::SecurityAuditFinding;
 fn pat_is_discard_wildcard(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
+        Pat::Ident(pi) => with_stripped_ident(&pi.ident, |name| name.starts_with('_')),
         Pat::Type(pt) => pat_is_discard_wildcard(&pt.pat),
         Pat::Paren(pp) => pat_is_discard_wildcard(&pp.pat),
         Pat::Tuple(pt) => !pt.elems.is_empty() && pt.elems.iter().all(pat_is_discard_wildcard),
+        _ => false,
+    }
+}
+
+fn expr_is_discard_lhs(expr: &Expr) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Infer(_) => true,
+        Expr::Tuple(t) => !t.elems.is_empty() && t.elems.iter().all(expr_is_discard_lhs),
         _ => false,
     }
 }
@@ -47,24 +59,69 @@ fn expr_calls_append_audit_log(expr: &Expr) -> bool {
     found
 }
 
+fn expr_discards_audit_log_stmt(expr: &Expr, has_semi: bool) -> Option<&'static str> {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Assign(ea)
+            if expr_is_discard_lhs(&ea.left) && expr_calls_append_audit_log(&ea.right) =>
+        {
+            Some("_ = ...")
+        }
+        Expr::Call(ec) => {
+            if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
+                && ep.path.segments.last().is_some_and(|s| s.ident == "drop")
+                && ec.args.iter().any(expr_calls_append_audit_log)
+            {
+                return Some("drop(...)");
+            }
+            None
+        }
+        Expr::MethodCall(mc)
+            if has_semi
+                && mc.method == "ok"
+                && expr_calls_append_audit_log(&mc.receiver) =>
+        {
+            Some(".ok();")
+        }
+        _ => None,
+    }
+}
+
 fn scan_block_discarded_audit_log(
     block: &Block,
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let _ = walk_block_prunable(block, skip_cfg_test, |ev, _| {
-        if let AstEvent::Stmt(Stmt::Local(loc)) = ev
-            && pat_is_discard_wildcard(&loc.pat)
-            && let Some(init) = &loc.init
-            && expr_calls_append_audit_log(&init.expr)
-        {
-            findings.push(SecurityAuditFinding {
-                audit: "discarded_audit_log",
-                kind: "discarded_audit_log",
-                line: line_of(loc.let_token.span()),
-                item_name: "append_audit_log".to_owned(),
-                detail: "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `let _ = ...` swallows audit write failures; propagate or handle the error explicitly".to_owned(),
-            });
+        match ev {
+            AstEvent::Stmt(Stmt::Local(loc))
+                if pat_is_discard_wildcard(&loc.pat)
+                    && loc
+                        .init
+                        .as_ref()
+                        .is_some_and(|init| expr_calls_append_audit_log(&init.expr)) =>
+            {
+                findings.push(SecurityAuditFinding {
+                    audit: "discarded_audit_log",
+                    kind: "discarded_audit_log",
+                    line: line_of(loc.let_token.span()),
+                    item_name: "append_audit_log".to_owned(),
+                    detail: "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `let _ = ...` swallows audit write failures; propagate or handle the error explicitly".to_owned(),
+                });
+            }
+            AstEvent::Stmt(Stmt::Expr(expr, semi)) => {
+                if let Some(form) = expr_discards_audit_log_stmt(expr, semi.is_some()) {
+                    findings.push(SecurityAuditFinding {
+                        audit: "discarded_audit_log",
+                        kind: "discarded_audit_log",
+                        line: line_of(expr.span()),
+                        item_name: "append_audit_log".to_owned(),
+                        detail: format!(
+                            "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `{form}` swallows audit write failures; propagate or handle the error explicitly"
+                        ),
+                    });
+                }
+            }
+            _ => {}
         }
         WalkAction::Continue
     });

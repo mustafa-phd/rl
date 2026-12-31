@@ -61,13 +61,6 @@ def dump_audit_registry(
 
 _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
 _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
-# Legacy workspace callers (`preauth_error_zero.py`, `auth_extractor_encapsulation.py`)
-# query these checks with default `skip_cfg_test=False` against `skip_cfg_test=True`
-# snapshot prewarms; keep them cache-coherent while preserving `skip_cfg_test` for all
-# other checks (including `api_guard_calls`, `prod_panics`, `ttl_store_hygiene`, etc.).
-_LEGACY_PREWARM_COMPAT_CHECKS: frozenset[str] = frozenset(
-    {"jwt", "auth_extractor", "session_auth", "provenance"}
-)
 
 _OPTION_SENSITIVE_AST_CHECKS: frozenset[str] = (
     _CRATE_CONTEXT_AST_CHECKS
@@ -86,19 +79,15 @@ def canonical_ast_cache_key_for_check(
 ) -> AstCacheKey:
     """Return the sound canonical cache key for `check` under the given options.
 
-    `skip_cfg_test` is preserved in the key by default so test-aware and
-    production-only audits cannot poison each other across cache lookups.
+    `skip_cfg_test` is always preserved in the key for every check so test-aware
+    and production-only audits cannot poison each other across cache lookups.
     Other option dimensions are retained for the checks that depend on them.
     """
-    keep_skip_cfg = not (
-        check in _LEGACY_PREWARM_COMPAT_CHECKS
-        or (check == "typestate" and crate_id is not None)
-    )
     return (
         canon,
         require_inline_mod if check in _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS else False,
         check_sealed_unit_markers if check in _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS else False,
-        bool(skip_cfg_test) if keep_skip_cfg else False,
+        bool(skip_cfg_test),
         crate_id if check in _CRATE_CONTEXT_AST_CHECKS else None,
     )
 

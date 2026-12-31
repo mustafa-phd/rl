@@ -236,11 +236,66 @@ def _is_allowed_entrypoint_rename(from_str: str, to_str: str) -> bool:
     )
 
 
+_NOOP_ADAPTER_TARGETS = frozenset({"()", "();", "{}", "{ }", "{()}", "{ () }", ";"})
+_PRESERVE_VERBATIM_PREFIXES = ("assert!(", "assert_eq!(", "assert_ne!(", "dealloc(")
+
+
+def _find_matching_paren_end(src: str, open_idx: int) -> Optional[int]:
+    """Return index of the matching `)` for `src[open_idx] == '('`, skipping string literals."""
+    n = len(src)
+    if open_idx < 0 or open_idx >= n or src[open_idx] != "(":
+        return None
+    depth = 0
+    pos = open_idx
+    while pos < n:
+        ch = src[pos]
+        if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
+            lit, next_pos = parse_rust_string_literal(src, pos)
+            if lit is not None:
+                pos = next_pos
+                continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    return None
+
+
 def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
     stripped_from = from_str.strip()
-    if not stripped_from.startswith(_RETURN_ADAPTER_PREFIXES):
+    stripped_to = to_str.strip()
+    if not stripped_to or stripped_to in _NOOP_ADAPTER_TARGETS:
         return False
-    return bool(to_str.strip())
+    matched_prefix = next(
+        (p for p in _RETURN_ADAPTER_PREFIXES if stripped_from.startswith(p)),
+        None,
+    )
+    if matched_prefix is None:
+        return False
+    open_paren = len(matched_prefix) - 1
+    close_paren = _find_matching_paren_end(stripped_from, open_paren)
+    if close_paren is None:
+        return False
+    tail = stripped_from[close_paren + 1 :].strip()
+    if matched_prefix == "dealloc(":
+        if tail != ";" and not (tail.startswith(";") and tail[1:].strip() == "}"):
+            return False
+    elif tail != ";":
+        return False
+    if matched_prefix in _PRESERVE_VERBATIM_PREFIXES:
+        core_stmt = stripped_from[: close_paren + 1] + ";"
+        idx = stripped_to.find(core_stmt)
+        if idx == -1:
+            return False
+        after = stripped_to[idx + len(core_stmt) :].strip()
+        if matched_prefix == "dealloc(" and after.endswith("}"):
+            after = after[:-1].strip()
+        if not after or after in _NOOP_ADAPTER_TARGETS:
+            return False
+    return True
 
 
 def classify_replacement_violation(from_str: str, to_str: str) -> Optional[str]:

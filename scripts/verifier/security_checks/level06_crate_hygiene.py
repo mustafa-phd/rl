@@ -52,7 +52,7 @@ _EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs")
 _U8_ARRAY_LEN_RE = re.compile(r"\[\s*u8\s*;\s*([0-9][0-9A-Fa-f_xXoObB]*(?:_?usize)?)\s*\]")
 _UNBOUNDED_STD_COLLECTIONS = frozenset({"HashMap", "HashSet", "BTreeMap", "BTreeSet"})
 _UNBOUNDED_AUTH_MAP_RE = re.compile(r"\b(?:HashMap|HashSet|BTreeMap|BTreeSet)\s*(?:<|::)")
-_ADHOC_ZEROIZE_FN_RE = re.compile(r"\bfn\s+zeroize\s*\(")
+_ADHOC_ZEROIZE_FN_RE = re.compile(r"\bfn\s+zeroize\s*(?:<[^(){};]*>)?\s*\(")
 
 
 def _parse_rust_usize_literal(tok: str) -> Optional[int]:

@@ -85,14 +85,12 @@ def _verify_projection_and_slug_boundary_guardrails(
 
 
 def verify_auth_extractor_encapsulation_guardrails(
-    code: str,
-    loc: str,
-    errors: List[str],
+    code: str, loc: str, errors: List[str], *, skip_cfg_test: bool = False,
 ) -> None:
     """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
     (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`) plus security-critical domain structs."""
     already_reported: Set[str] = set()
-    for finding in audit_ast_checks_via_audit(code, ["auth_extractor"]):
+    for finding in audit_ast_checks_via_audit(code, ["auth_extractor"], skip_cfg_test=skip_cfg_test):
         detail = str(finding.get("detail", ""))
         item_name = str(finding.get("item_name", ""))
         if detail:
@@ -185,14 +183,12 @@ def _verify_policy_authority_capability_guardrails(
 
 
 def verify_session_auth_security_drift_guardrails(
-    code: str,
-    loc: str,
-    errors: List[str],
+    code: str, loc: str, errors: List[str], *, skip_cfg_test: bool = False,
 ) -> None:
     """Detect raw-bool auth/MFA/password transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
     already_reported_bool_fns: Set[str] = set()
-    for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
+    for finding in audit_ast_checks_via_audit(code, ["session_auth"], skip_cfg_test=skip_cfg_test):
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
@@ -239,9 +235,7 @@ def verify_session_auth_security_drift_guardrails(
 
 
 def verify_no_self_attesting_provenance_structs(
-    code: str,
-    loc: str,
-    errors: List[str],
+    code: str, loc: str, errors: List[str], *, skip_cfg_test: bool = False,
 ) -> None:
     """Reject `#[derive(..., Deserialize, ...)]` structs in `examples/` defining `trusted_builder`.
 
@@ -249,7 +243,7 @@ def verify_no_self_attesting_provenance_structs(
     provenance struct allows self-attesting forgery; trusted roots must live on a
     server-pinned, non-`Deserialize` policy type (e.g., `TrustedRootPolicy`).
     """
-    for finding in audit_ast_checks_via_audit(code, ["provenance"]):
+    for finding in audit_ast_checks_via_audit(code, ["provenance"], skip_cfg_test=skip_cfg_test):
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
