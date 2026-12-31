@@ -171,6 +171,35 @@ def normalize_rust_block_lines(body: str) -> List[str]:
     return [" ".join(line.split()) for line in masked.splitlines() if line.strip()]
 
 
+def _get_cached_block_shingle_data(
+    body: str,
+    shingle_cache: Optional[Dict[str, Tuple[int, str, int, frozenset[Tuple[str, ...]]]]],
+) -> Tuple[int, str, int, frozenset[Tuple[str, ...]]]:
+    """Return `(non_empty_line_count, norm_digest, token_count, 5gram_shingles)` with snapshot caching."""
+    if shingle_cache is not None and (cached := shingle_cache.get(body)) is not None:
+        return cached
+    norm_lines = normalize_rust_block_lines(body)
+    norm_text = "\n".join(norm_lines)
+    digest = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()
+    code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(norm_text)
+    if len(code_tokens) >= 5:
+        shingles = frozenset(
+            zip(
+                code_tokens,
+                code_tokens[1:],
+                code_tokens[2:],
+                code_tokens[3:],
+                code_tokens[4:],
+            )
+        )
+    else:
+        shingles = frozenset()
+    result = (len(norm_lines), digest, len(code_tokens), shingles)
+    if shingle_cache is not None:
+        shingle_cache[body] = result
+    return result
+
+
 def verify_no_cross_level_duplicate_rust_blocks(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -192,11 +221,15 @@ def verify_no_cross_level_duplicate_rust_blocks(
     else:
         resolved_lessons = list(lesson_files)
 
-    entries: List[Tuple[str, str, int, int, str, Set[Tuple[str, ...]]]] = []
+    active_snap = get_active_snapshot(repo_root)
+    shingle_cache = (
+        active_snap.get_cache("_positive_block_shingles") if active_snap is not None else None
+    )
+    entries: List[Tuple[str, str, int, int, str, frozenset[Tuple[str, ...]]]] = []
     for md_file in resolved_lessons:
         if not snapshot_is_file(md_file):
             continue
-        rel_path = pathlib.PurePosixPath((_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root)))
+        rel_path = pathlib.PurePosixPath((active_snap.rel_posix(md_file) if active_snap is not None else snapshot_rel_posix(md_file, repo_root)))
         if not is_course_lesson_path(rel_path):
             continue
         level_dir = rel_path.parts[0]
@@ -206,42 +239,57 @@ def verify_no_cross_level_duplicate_rust_blocks(
             tokens = block.info_tokens
             if not tokens or tokens[0] != "rust":
                 continue
-            norm_lines = normalize_rust_block_lines(block.body)
-            if len(norm_lines) < min_normalized_lines:
-                continue
-            norm_text = "\n".join(norm_lines)
-            digest = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()
-            code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(norm_text)
-            shingles = (
-                {tuple(code_tokens[k : k + 5]) for k in range(len(code_tokens) - 4)}
-                if len(code_tokens) >= 5
-                else set()
+            line_count, digest, _tok_count, shingles = _get_cached_block_shingle_data(
+                block.body, shingle_cache
             )
-            entries.append((level_dir, rel, block.line_no, len(norm_lines), digest, shingles))
+            if line_count < min_normalized_lines:
+                continue
+            entries.append((level_dir, rel, block.line_no, line_count, digest, shingles))
 
     skip = _skip_pairs or set()
-    for i in range(len(entries)):
-        lvl_a, rel_a, line_a, count_a, hash_a, shingles_a = entries[i]
-        for j in range(i + 1, len(entries)):
-            lvl_b, rel_b, line_b, count_b, hash_b, shingles_b = entries[j]
+    by_digest: Dict[str, List[int]] = defaultdict(list)
+    shingle_to_entries: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
+    for idx, (_lvl, _rel, _ln, _cnt, digest, shingles) in enumerate(entries):
+        by_digest[digest].append(idx)
+        for sh in shingles:
+            shingle_to_entries[sh].append(idx)
+
+    for i, (lvl_a, rel_a, line_a, _count_a, hash_a, shingles_a) in enumerate(entries):
+        exact_js: Set[int] = set()
+        for j in by_digest[hash_a]:
+            if j <= i:
+                continue
+            lvl_b, rel_b, line_b, count_b, _hash_b, _shingles_b = entries[j]
             if lvl_a == lvl_b:
                 continue
             if (rel_a, line_a, rel_b, line_b) in skip or (rel_b, line_b, rel_a, line_a) in skip:
                 continue
-            if hash_a == hash_b:
-                errors.append(
-                    f"{rel_b}:{line_b}: cross-level-duplicate-rust lint: normalized Rust block "
-                    f"({count_b} lines >= {min_normalized_lines}) is identical to "
-                    f"{rel_a}:{line_a} ({lvl_a}); consolidate shared engines into a workspace crate "
-                    "and link across levels"
-                )
+            exact_js.add(j)
+            errors.append(
+                f"{rel_b}:{line_b}: cross-level-duplicate-rust lint: normalized Rust block "
+                f"({count_b} lines >= {min_normalized_lines}) is identical to "
+                f"{rel_a}:{line_a} ({lvl_a}); consolidate shared engines into a workspace crate "
+                "and link across levels"
+            )
+        if not shingles_a:
+            continue
+        overlap_counts: Dict[int, int] = defaultdict(int)
+        for sh in shingles_a:
+            bucket = shingle_to_entries[sh]
+            if len(bucket) < 2:
                 continue
-            if not shingles_a or not shingles_b:
+            for j in bucket:
+                if j > i and j not in exact_js:
+                    overlap_counts[j] += 1
+        len_a = len(shingles_a)
+        for j in sorted(overlap_counts):
+            lvl_b, rel_b, line_b, count_b, _hash_b, shingles_b = entries[j]
+            if lvl_a == lvl_b:
                 continue
-            inter = len(shingles_a & shingles_b)
-            if inter == 0:
+            if (rel_a, line_a, rel_b, line_b) in skip or (rel_b, line_b, rel_a, line_a) in skip:
                 continue
-            sim = inter / len(shingles_a | shingles_b)
+            inter = overlap_counts[j]
+            sim = inter / (len_a + len(shingles_b) - inter)
             if sim >= similarity_threshold:
                 errors.append(
                     f"{rel_b}:{line_b}: cross-level-duplicate-rust lint: normalized Rust block "
@@ -267,11 +315,15 @@ def verify_no_near_duplicate_positive_blocks(
     else:
         resolved_lessons = list(lesson_files)
 
-    indexed: List[Tuple[str, int, Set[Tuple[str, ...]]]] = []
+    active_snap = get_active_snapshot(repo_root)
+    shingle_cache = (
+        active_snap.get_cache("_positive_block_shingles") if active_snap is not None else None
+    )
+    indexed: List[Tuple[str, int, frozenset[Tuple[str, ...]]]] = []
     for md_file in resolved_lessons:
         if not snapshot_is_file(md_file):
             continue
-        rel = (_s.rel_posix(md_file) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(md_file, repo_root))
+        rel = (active_snap.rel_posix(md_file) if active_snap is not None else snapshot_rel_posix(md_file, repo_root))
         text = snapshot_read_text(md_file)
         for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             tokens = block.info_tokens
@@ -282,17 +334,10 @@ def verify_no_near_duplicate_positive_blocks(
             expectation, _ = classify_block(block)
             if expectation not in ("positive", "positive_norun"):
                 continue
-            masked = lex_rust2024_via_audit(block.body).masked_code
-            non_empty_lines = [ln.strip() for ln in masked.splitlines() if ln.strip()]
-            if len(non_empty_lines) < min_lines:
-                continue
-            code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(masked)
-            if len(code_tokens) < min_tokens:
-                continue
-            shingles = {
-                tuple(code_tokens[i : i + 5]) for i in range(len(code_tokens) - 4)
-            }
-            if not shingles:
+            line_count, _digest, tok_count, shingles = _get_cached_block_shingle_data(
+                block.body, shingle_cache
+            )
+            if line_count < min_lines or tok_count < min_tokens or not shingles:
                 continue
             indexed.append((rel, block.line_no, shingles))
 
@@ -305,7 +350,10 @@ def verify_no_near_duplicate_positive_blocks(
     for i, (rel_a, line_a, shingles_a) in enumerate(indexed):
         overlap_counts: Dict[int, int] = defaultdict(int)
         for sh in shingles_a:
-            for j in shingle_to_blocks[sh]:
+            bucket = shingle_to_blocks[sh]
+            if len(bucket) < 2:
+                continue
+            for j in bucket:
                 if j > i:
                     overlap_counts[j] += 1
         len_a = len(shingles_a)

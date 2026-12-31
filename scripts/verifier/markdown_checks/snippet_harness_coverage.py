@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.rust_audit import strip_line_comments
 from verifier.snapshot import (
+    get_parsed_markdown_doc,
     is_course_track_dir,
     snapshot_is_dir,
     snapshot_is_file,
@@ -215,17 +217,33 @@ def _parse_snippet_specs(build_text: str) -> List[_ParsedSnippetSpec]:
 
 
 def _snippet_fingerprint(raw_block: str) -> str:
-    """Compute FNV-1a 64-bit hex fingerprint matching `rl_snippet_harness::snippet_fingerprint`."""
-    h = 0xCBF29CE484222325
-    for byte in raw_block.encode("utf-8"):
-        h ^= byte
-        h = (h * 0x00000100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return f"{h:016x}"
+    """Compute a fast 64-bit hex fingerprint for deduplicating covered lesson snippet blocks."""
+    return hashlib.blake2b(raw_block.encode("utf-8"), digest_size=8).hexdigest()
 
 
-def _extract_rust_blocks(md_text: str) -> List[Tuple[str, bool]]:
+def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -> List[Tuple[str, bool]]:
     """Extract `(raw_block_text, is_runnable)` pairs for every ```rust / ```rust,lib block."""
-    blocks: List[Tuple[str, bool]] = []
+    if md_file is not None:
+        blocks: List[Tuple[str, bool]] = []
+        for blk in get_parsed_markdown_doc(md_file, md_text).code_blocks:
+            if blk.info.strip() not in ("rust", "rust,lib"):
+                continue
+            first_non_empty = next(
+                (st for ln in blk.body.splitlines() if (st := ln.strip())),
+                None,
+            )
+            is_proc_macro_external = (
+                first_non_empty is not None
+                and first_non_empty.startswith("// [خارجي:")
+                and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
+            )
+            is_runnable = first_non_empty is None or (
+                not first_non_empty.startswith("// ❌") and not is_proc_macro_external
+            )
+            raw_block = blk.body if (not blk.body or blk.body.endswith("\n")) else (blk.body + "\n")
+            blocks.append((raw_block, is_runnable))
+        return blocks
+    blocks = []
     in_rust = False
     buf: List[str] = []
     first_non_empty: Optional[str] = None
@@ -284,16 +302,16 @@ def _resolve_covered_block_fingerprints(
 
 
 def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, List[str], str]:
-    """Return `(build_rs_text, test_file_raw_texts, test_rel_posix)` for an example crate."""
+    """Return `(comment_stripped_build_rs_text, test_file_raw_texts, test_rel_posix)` for an example crate."""
     build_parts: List[str] = []
     build_rs = crate_dir / "build.rs"
     if snapshot_is_file(build_rs):
-        build_parts.append(snapshot_read_text(build_rs))
+        build_parts.append(strip_line_comments(snapshot_read_text(build_rs)))
     build_specs_dir = crate_dir / "build_specs"
     if snapshot_is_dir(build_specs_dir):
         for child in sorted(snapshot_iterdir(build_specs_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
-                build_parts.append(snapshot_read_text(child))
+                build_parts.append(strip_line_comments(snapshot_read_text(child)))
 
     test_rs = crate_dir / "tests" / "lesson_snippets.rs"
     test_parts: List[str] = []
@@ -417,9 +435,8 @@ def verify_curriculum_snippet_harness_coverage(
             )
             continue
 
-        raw_build_text, test_files_raw, _ = _read_harness_sources(crate_dir)
-        build_text = strip_line_comments(raw_build_text)
-        test_text = strip_line_comments("\n".join(test_files_raw))
+        build_text, test_files_raw, _ = _read_harness_sources(crate_dir)
+        test_text = "\n".join(strip_line_comments(part) for part in test_files_raw)
         parsed_specs = _parse_snippet_specs(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
@@ -447,7 +464,7 @@ def verify_curriculum_snippet_harness_coverage(
             )
 
         blocks_by_lesson = {
-            lf.name: _extract_rust_blocks(snapshot_read_text(lf))
+            lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf)
             for lf in lesson_files
         }
         runnable_by_lesson = {

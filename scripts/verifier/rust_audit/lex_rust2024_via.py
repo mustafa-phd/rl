@@ -19,7 +19,12 @@ from .ast_cache import (
     canonical_ast_cache_key_for_check,
     store_ast_findings_by_check,
 )
-from .close_snapshot_audit import run_ex_guard_audit_batch
+from .close_snapshot_audit import (
+    _FALLBACK_WORKERS,
+    _LIVE_WORKERS,
+    _SNAPSHOT_WORKERS,
+    run_ex_guard_audit_batch,
+)
 from .crate_id_for import (
     _RS_ONLY_AST_CHECKS, _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_EXERCISE_CACHE,
     _SNAPSHOT_LEX_CACHE, _SNAPSHOT_RS_BATCH_DONE, _SNAPSHOT_SYMBOL_INDEX_CACHE,
@@ -224,6 +229,25 @@ def _audit_ast_checks_standalone(
     return tuple(f for f in findings if isinstance(f, dict))
 
 
+def _source_is_cfg_test_free(
+    snap: object,
+    canon: str,
+) -> bool:
+    """Return True if cached inspection proves `canon` has no `#[cfg(test)]`/`#[test]` items."""
+    insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)  # type: ignore[arg-type]
+    if insp_cache is None:
+        return False
+    insp = insp_cache.get(canon)
+    if not isinstance(insp, dict) or insp.get("cfg_test_spans"):
+        return False
+    return (
+        "#[cfg(" not in canon
+        and "#[test" not in canon
+        and "::test]" not in canon
+        and "cfg_attr(" not in canon
+    )
+
+
 def _lookup_snapshot_ast_cache_entry(
     sec_cache: Dict[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
     snap: object,
@@ -235,7 +259,6 @@ def _lookup_snapshot_ast_cache_entry(
     crate_id: Optional[str],
 ) -> Optional[_AstFindingsCacheEntry]:
     """Assemble cached findings strictly from each check's own canonical option key (no cross-option merging)."""
-    _ = snap
     found_checks: set[str] = set()
     found_findings: List[Dict[str, object]] = []
     checks_by_key: Dict[Tuple[str, bool, bool, bool, Optional[str]], List[str]] = {}
@@ -244,14 +267,27 @@ def _lookup_snapshot_ast_cache_entry(
             canon, chk, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id
         )
         checks_by_key.setdefault(ckey, []).append(chk)
+    cfg_test_free: Optional[bool] = None
     for ckey, bucket_checks in checks_by_key.items():
         entry = sec_cache.get(ckey)
-        if entry is None:
-            continue
-        present = [c for c in bucket_checks if c in entry.executed_checks]
-        if present:
-            found_checks.update(present)
-            found_findings.extend(_filter_cached_findings(entry.findings, present))
+        present: List[str] = []
+        if entry is not None:
+            present = [c for c in bucket_checks if c in entry.executed_checks]
+            if present:
+                found_checks.update(present)
+                found_findings.extend(_filter_cached_findings(entry.findings, present))
+        missing_in_bucket = [c for c in bucket_checks if c not in present]
+        if missing_in_bucket:
+            if cfg_test_free is None:
+                cfg_test_free = _source_is_cfg_test_free(snap, canon)
+            if cfg_test_free:
+                alt_key = (ckey[0], ckey[1], ckey[2], not ckey[3], ckey[4])
+                alt_entry = sec_cache.get(alt_key)
+                if alt_entry is not None:
+                    alt_present = [c for c in missing_in_bucket if c in alt_entry.executed_checks]
+                    if alt_present:
+                        found_checks.update(alt_present)
+                        found_findings.extend(_filter_cached_findings(alt_entry.findings, alt_present))
     if not found_checks:
         return None
     return _AstFindingsCacheEntry(
@@ -460,3 +496,95 @@ def count_inline_cfg_test_lines_via_audit(code: str) -> int:
     insp = inspect_exercise_via_audit(code)
     val = insp.get("inline_cfg_test_lines", 0)
     return int(val) if isinstance(val, int) else 0
+
+
+def detach_inherited_audit_workers() -> None:
+    """Fork-pool child initializer: detach inherited worker pipes without killing parent workers."""
+    workers = list(_LIVE_WORKERS)
+    _LIVE_WORKERS.clear()
+    _SNAPSHOT_WORKERS.clear()
+    _FALLBACK_WORKERS.clear()
+    for worker in workers:
+        proc, worker.proc = worker.proc, None
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+
+def prewarm_extra_audit_inputs(
+    snap: object,
+    structural_snippets: Sequence[str],
+    ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]],
+) -> None:
+    """Batch-prewarm structural drill literals and extra AST check/option pairs in ONE IPC call."""
+    lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})  # type: ignore[arg-type]
+    insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})  # type: ignore[arg-type]
+    sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})  # type: ignore[arg-type]
+    sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})  # type: ignore[arg-type]
+    batch_reqs: List[Dict[str, object]] = []
+    struct_meta: Dict[str, Tuple[str, str]] = {}
+    seen_struct: set[str] = set()
+    for snip in structural_snippets:
+        canon = _canonical_cache_key(snip) if snip else ""
+        if not canon or canon in seen_struct or (canon in lex_cache and canon in insp_cache and canon in sym_cache):
+            continue
+        seen_struct.add(canon)
+        req_id = f"exstruct:{len(batch_reqs)}"
+        struct_meta[req_id] = (canon, snip)
+        batch_reqs.append({
+            "id": req_id, "source": snip, "checks": ["lex", "exercise_inspect", "symbol_index"],
+            "options": {"require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False},
+        })
+    grouped_ast: Dict[Tuple[str, bool, Optional[str]], Tuple[str, List[str]]] = {}
+    for code, checks, skip_cfg_test, crate_id in ast_requests:
+        if not code or not checks:
+            continue
+        canon = _canonical_cache_key(code)
+        cached = _lookup_snapshot_ast_cache_entry(sec_cache, snap, canon, checks, False, True, skip_cfg_test, crate_id)
+        missing = [c for c in checks if cached is None or c not in cached.executed_checks]
+        if not missing:
+            continue
+        bucket = grouped_ast.setdefault((canon, skip_cfg_test, crate_id), (code, []))[1]
+        for chk in missing:
+            if chk not in bucket:
+                bucket.append(chk)
+    ast_meta: Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]] = {}
+    for (canon, skip_cfg_test, crate_id), (code, checks_list) in grouped_ast.items():
+        req_id = f"exast:{len(batch_reqs)}"
+        ast_meta[req_id] = (canon, tuple(checks_list), skip_cfg_test, crate_id)
+        req: Dict[str, object] = {
+            "id": req_id, "source": code, "checks": checks_list,
+            "options": {"require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": skip_cfg_test},
+        }
+        if crate_id is not None:
+            req["crate_id"] = crate_id
+        batch_reqs.append(req)
+    if not batch_reqs:
+        return
+    results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(
+        batch_reqs, repo_root=getattr(snap, "resolved_root", None)
+    )
+    for req_id, (canon, snip) in struct_meta.items():
+        item = results.get(req_id)
+        if not item:
+            continue
+        if isinstance(raw_lex := item.get("lex"), dict):
+            lex_cache[canon] = (snip, raw_lex)  # type: ignore[assignment]
+            if isinstance(mc := raw_lex.get("masked_code"), str):
+                lex_cache.setdefault(_canonical_cache_key(mc), ("masked", snip, raw_lex))  # type: ignore[arg-type]
+        if isinstance(raw_insp := item.get("exercise_inspect"), dict):
+            insp_cache[canon] = raw_insp
+        if isinstance(raw_sym := item.get("symbol_index"), dict):
+            sym_cache[canon] = raw_sym  # type: ignore[assignment]
+    for req_id, (canon, checks_tuple, skip_cfg_test, crate_id) in ast_meta.items():
+        item = results.get(req_id)
+        if item:
+            store_ast_findings_by_check(
+                sec_cache, canon, [f for f in item.get("findings", []) if isinstance(f, dict)],
+                checks_tuple, require_inline_mod=False, check_sealed_unit_markers=True,
+                skip_cfg_test=skip_cfg_test, crate_id=crate_id,
+            )

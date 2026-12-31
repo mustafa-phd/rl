@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
@@ -106,7 +106,8 @@ from verifier.markdown_checks import (
     verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
-from verifier.rust_audit import close_snapshot_audit_worker, crate_id_for_rs_path, is_structural_only_rs_file
+from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
+from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
     verify_bft_no_hardcoded_safety_preserved,
     verify_canonical_ed25519_key_guardrails,
@@ -190,7 +191,39 @@ def run_rust_compile_phase(
             )
 
 
-def _run_exercises_phase(
+def _build_static_exercise_tasks(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    skip_compile: bool,
+) -> List[Callable[[List[str]], None]]:
+    if not snapshot_is_dir(repo_root / "exercises"):
+        return []
+    return [
+        lambda errs: verify_exercise_security_parity(repo_root, errs),
+        lambda errs: verify_exercise_guard_anti_regression(repo_root, errs),
+        lambda errs: errs.extend(check_sloc_ceilings_zero_slack(repo_root)),
+        lambda errs: verify_exercise_structural_and_level3_parity(repo_root, errs),
+        lambda errs: verify_ex04_concurrency_completeness(repo_root, errs),
+        lambda errs: verify_ex10_nostd_mmio_parity(repo_root, errs),
+        lambda errs: verify_lesson_exercise_anti_spoilers(repo_root, errs),
+        lambda errs: verify_cross_level_challenge_anti_spoilers(repo_root, errs),
+        lambda errs: verify_cross_level_drill_anti_spoilers(repo_root, errs),
+        lambda errs: verify_drill_harness_guard_coverage(repo_root, errs),
+        lambda errs: verify_drill_comment_spoilers(repo_root, errs),
+        lambda errs: verify_exercise_typestate_compile_fail_coverage(repo_root, errs),
+        lambda errs: verify_exercise_compile_fail_probe_parity(repo_root, errs),
+        lambda errs: verify_untested_public_todo_starter_apis(repo_root, errs),
+        lambda errs: verify_no_exercise_test_fallback_engines(repo_root, errs),
+        lambda errs: verify_embedded_drill_solutions_and_l05_anti_spoilers(
+            repo_root, errs, tmp_dir=tmp_dir, skip_compile=skip_compile
+        ),
+        lambda errs: verify_level08_abi_and_anti_spoilers(repo_root, errs),
+        lambda errs: verify_level09_structural_anti_spoilers(repo_root, errs),
+        lambda errs: verify_lesson_prose_symbol_drift(repo_root, errs),
+    ]
+
+
+def _run_exercises_compile_phase(
     repo_root: pathlib.Path,
     tmp_dir: pathlib.Path,
     args: argparse.Namespace,
@@ -199,27 +232,6 @@ def _run_exercises_phase(
 ) -> None:
     if not snapshot_is_dir(repo_root / "exercises"):
         return
-    verify_exercise_security_parity(repo_root, errors)
-    verify_exercise_guard_anti_regression(repo_root, errors)
-    errors.extend(check_sloc_ceilings_zero_slack(repo_root))
-    verify_exercise_structural_and_level3_parity(repo_root, errors)
-    verify_ex04_concurrency_completeness(repo_root, errors)
-    verify_ex10_nostd_mmio_parity(repo_root, errors)
-    verify_lesson_exercise_anti_spoilers(repo_root, errors)
-    verify_cross_level_challenge_anti_spoilers(repo_root, errors)
-    verify_cross_level_drill_anti_spoilers(repo_root, errors)
-    verify_drill_harness_guard_coverage(repo_root, errors)
-    verify_drill_comment_spoilers(repo_root, errors)
-    verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
-    verify_exercise_compile_fail_probe_parity(repo_root, errors)
-    verify_untested_public_todo_starter_apis(repo_root, errors)
-    verify_no_exercise_test_fallback_engines(repo_root, errors)
-    verify_embedded_drill_solutions_and_l05_anti_spoilers(
-        repo_root, errors, tmp_dir=tmp_dir, skip_compile=args.skip_compile
-    )
-    verify_level08_abi_and_anti_spoilers(repo_root, errors)
-    verify_level09_structural_anti_spoilers(repo_root, errors)
-    verify_lesson_prose_symbol_drift(repo_root, errors)
     if not args.skip_compile:
         verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         if args.check_starter_fail:
@@ -228,6 +240,18 @@ def _run_exercises_phase(
             verify_exercises_clippy_matrix(repo_root, errors, verbose=args.verbose)
     if args.check_drill_stub_rejection:
         verify_drill_stub_rejection(repo_root, errors, verbose=args.verbose)
+
+
+def _run_exercises_phase(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    args: argparse.Namespace,
+    stats: Stats,
+    errors: List[str],
+) -> None:
+    for task in _build_static_exercise_tasks(repo_root, tmp_dir, args.skip_compile):
+        task(errors)
+    _run_exercises_compile_phase(repo_root, tmp_dir, args, stats, errors)
 
 
 from .scoped_level_phase import (
@@ -344,12 +368,127 @@ def _check_single_policy_extra_file(
 
 
 _FORK_POLICY_CTX: Optional[Tuple[pathlib.Path, object]] = None
+_FORK_REPO_TASKS: Optional[Sequence[Callable[[List[str]], None]]] = None
 
 
 def _fork_check_policy_extra_file(extra_file: pathlib.Path) -> List[str]:
     assert _FORK_POLICY_CTX is not None
     repo_root, active_snap = _FORK_POLICY_CTX
     return _check_single_policy_extra_file(extra_file, repo_root, active_snap)
+
+
+def _fork_run_repo_task(task_idx: int) -> List[str]:
+    assert _FORK_REPO_TASKS is not None
+    local_errors: List[str] = []
+    _FORK_REPO_TASKS[task_idx](local_errors)
+    return local_errors
+
+
+def _run_cached_offline_lockfile_drift(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    active_snap: object,
+) -> None:
+    if active_snap is not None:
+        cache = active_snap.get_cache("_offline_lockfile_drift")  # type: ignore[attr-defined]
+        cached = cache.get("errors")
+        if cached is not None:
+            errors.extend(cached)
+            return
+    local_errors: List[str] = []
+    verify_offline_lockfile_drift(repo_root, local_errors)
+    if active_snap is not None:
+        active_snap.get_cache("_offline_lockfile_drift")["errors"] = list(local_errors)  # type: ignore[attr-defined]
+    errors.extend(local_errors)
+
+
+def _build_repo_readonly_tasks(
+    lesson_files: List[pathlib.Path],
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    args: argparse.Namespace,
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+    active_snap: object,
+    *,
+    include_static_exercises: bool = True,
+) -> Tuple[List[Callable[[List[str]], None]], int]:
+    tasks: List[Callable[[List[str]], None]] = [
+        lambda errs: verify_level1_redaction_hardening(repo_root, errs),
+        lambda errs: verify_level05_pedagogical_security_parity(repo_root, errs),
+        lambda errs: verify_lesson_challenge_self_spoilers(repo_root, errs),
+        lambda errs: verify_lesson_challenge_solution_parity(repo_root, errs),
+        lambda errs: verify_lesson_walkthrough_consistency(repo_root, errs),
+    ]
+    if include_static_exercises:
+        tasks.extend(_build_static_exercise_tasks(repo_root, tmp_dir, args.skip_compile))
+    if args.skip_compile:
+        tasks.append(lambda errs: verify_compile_fail_doctest_pins(repo_root, errs))
+    tasks.extend([
+        lambda errs: verify_index_and_manifest_parity(repo_root, errs),
+        lambda errs: verify_shared_primitive_crates_parity(repo_root, errs),
+        lambda errs: verify_curriculum_snippet_harness_coverage(repo_root, errs),
+        lambda errs: verify_level_readme_symbol_locations(repo_root, errs),
+        lambda errs: verify_bibliography_parity(repo_root, errs),
+        lambda errs: verify_exercise_test_counts(repo_root, errs),
+        lambda errors: verify_lesson_exercise_coverage(repo_root, errors),
+        lambda errs: verify_exercise_readme_inventory(repo_root, errs),
+        lambda errs: verify_exercises_catalog_subcrate_parity(repo_root, errs),
+        lambda errs: verify_exercise_readme_symbol_parity(repo_root, errs, crate_symbols_cache=exercise_symbol_cache),
+        lambda errs: verify_examples_readme_inventory(repo_root, errs),
+        lambda errs: verify_examples_reverse_pub_mod_coverage(repo_root, errs),
+        lambda errs: verify_examples_lesson_range_parity(repo_root, errs),
+        lambda errs: verify_examples_readme_symbol_parity(repo_root, errs, example_symbols_cache=example_symbol_cache),
+        lambda errs: verify_workspace_primitive_coverage(repo_root, errs),
+        lambda errs: verify_authority_primitives_boundaries(repo_root, errs),
+        lambda errs: verify_canonical_auth_ownership(repo_root, errs),
+        lambda errs: verify_canonical_transport_hsm_ownership(repo_root, errs),
+        lambda errs: verify_exercise_zero_dependency_claims(repo_root, errs),
+        lambda errs: verify_workspace_manifest_hygiene(repo_root, errs),
+    ])
+    lockfile_task_idx = len(tasks)
+    tasks.append(lambda errs: _run_cached_offline_lockfile_drift(repo_root, errs, active_snap))
+    tasks.extend([
+        lambda errs: verify_capstone_manifest_hygiene(repo_root, errs),
+        lambda errs: verify_capstone_readme_security(repo_root, errs),
+        lambda errs: verify_bincode_ban_manifests(repo_root, errs),
+        lambda errs: verify_manifest_split_debuginfo(repo_root, errs),
+        lambda errs: verify_unsafe_code_governance(repo_root, errs),
+        lambda errs: verify_verifier_sealing_and_secret_derives(repo_root, errs),
+        lambda errs: verify_no_duplicate_compile_fail_blocks(repo_root, errs, lesson_files=lesson_files),
+        lambda errs: verify_no_near_duplicate_positive_blocks(repo_root, errs, lesson_files=lesson_files),
+        lambda errs: verify_lesson_nav_chain(repo_root, errs, lesson_files=lesson_files),
+        lambda errs: verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errs),
+        lambda errs: verify_examples_target_feature_safety(repo_root, errs),
+        lambda errs: verify_single_global_alloc_harness(repo_root, errs),
+        lambda errs: verify_token_issuer_secret_string_returns(repo_root, errs),
+        lambda errs: verify_canonical_ed25519_key_guardrails(repo_root, errs),
+        lambda errs: verify_ttl_store_consumer_hygiene(repo_root, errs),
+        lambda errs: verify_monotonic_replay_watermark_guard(repo_root, errs),
+        lambda errs: verify_invariant_secret_zeroize_guard(repo_root, errs),
+        lambda errs: verify_verifier_meta_lint(repo_root, errs),
+        lambda errs: verify_stack_buf_and_zeroization_guardrails(repo_root, errs),
+        lambda errs: verify_protocol_struct_encapsulation(repo_root, errs),
+        lambda errs: verify_canonical_encoder_no_panics(repo_root, errs),
+        lambda errs: verify_durable_persistent_honesty(repo_root, errs),
+        lambda errs: verify_bft_no_hardcoded_safety_preserved(repo_root, errs),
+        lambda errs: verify_safe_raw_ptr_write_repo_guard(repo_root, errs),
+        lambda errs: verify_guard_stack_hygiene(repo_root, errs),
+        lambda errs: verify_capstone_duplication_guard(repo_root, errs),
+        lambda errs: verify_primitive_facade_guard(repo_root, errs),
+        lambda errs: verify_primitives_boilerplate_guard(repo_root, errs),
+        lambda errs: verify_level06_crate_hygiene(repo_root, errs),
+        lambda errs: verify_level12_backpressure_guard(repo_root, errs),
+        lambda errs: verify_level08_level12_repo_regression_guards(repo_root, errs),
+        lambda errs: verify_ci_example_parity(repo_root, errs),
+        lambda errs: verify_ci_capstone_parity(repo_root, errs),
+        lambda errs: verify_mini_cms_starter_parity(repo_root, errs),
+        lambda errs: verify_ffi_c_interop_crates(repo_root, errs),
+        lambda errs: verify_ci_exercise_loom_parity(repo_root, errs),
+        lambda errs: verify_ci_shared_crate_parity(repo_root, errs),
+        lambda errs: verify_workflow_policy(repo_root, errs),
+    ])
+    return tasks, lockfile_task_idx
 
 
 def run_repo_wide_phase(
@@ -363,99 +502,45 @@ def run_repo_wide_phase(
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
 ) -> None:
-    global _FORK_POLICY_CTX
+    global _FORK_POLICY_CTX, _FORK_REPO_TASKS
     active_snap = get_active_snapshot(repo_root)
-    workers = min(max(1, os.cpu_count() or 1), len(policy_extra_files))
-    if (
-        os.name == "posix"
-        and workers > 1
-        and len(policy_extra_files) >= 16
-        and active_snap is not None
-    ):
-        close_snapshot_audit_worker(active_snap)
+    cpu_workers = max(1, os.cpu_count() or 1)
+    can_fork = os.name == "posix" and cpu_workers > 1 and active_snap is not None
+    tasks, lockfile_task_idx = _build_repo_readonly_tasks(
+        lesson_files, repo_root, tmp_dir, args, exercise_symbol_cache,
+        example_symbol_cache, active_snap, include_static_exercises=can_fork,
+    )
+    if can_fork:
+        pool_workers = min(cpu_workers, max(len(policy_extra_files), len(tasks)))
         _FORK_POLICY_CTX = (repo_root, active_snap)
+        _FORK_REPO_TASKS = tasks
         try:
             ctx = multiprocessing.get_context("fork")
-            with ctx.Pool(processes=workers) as pool:
-                for local_errors in pool.map(_fork_check_policy_extra_file, policy_extra_files):
-                    errors.extend(local_errors)
+            with ctx.Pool(processes=pool_workers, initializer=detach_inherited_audit_workers) as pool:
+                if len(policy_extra_files) >= 16:
+                    for local_errors in pool.map(_fork_check_policy_extra_file, policy_extra_files):
+                        errors.extend(local_errors)
+                else:
+                    for extra_file in policy_extra_files:
+                        errors.extend(_check_single_policy_extra_file(extra_file, repo_root, active_snap))
+                task_results = pool.map(_fork_run_repo_task, range(len(tasks)), chunksize=1)
         finally:
             _FORK_POLICY_CTX = None
+            _FORK_REPO_TASKS = None
+        if active_snap is not None:
+            active_snap.get_cache("_offline_lockfile_drift")["errors"] = list(task_results[lockfile_task_idx])  # type: ignore[attr-defined]
+        for local_errors in task_results:
+            errors.extend(local_errors)
+        _run_exercises_compile_phase(repo_root, tmp_dir, args, stats, errors)
     else:
         for extra_file in policy_extra_files:
             errors.extend(_check_single_policy_extra_file(extra_file, repo_root, active_snap))
-    verify_level1_redaction_hardening(repo_root, errors)
-    verify_level05_pedagogical_security_parity(repo_root, errors)
-    verify_lesson_challenge_self_spoilers(repo_root, errors)
-    verify_lesson_challenge_solution_parity(repo_root, errors)
-    verify_lesson_walkthrough_consistency(repo_root, errors)
-    _run_exercises_phase(repo_root, tmp_dir, args, stats, errors)
+        for task in tasks:
+            task(errors)
+        _run_exercises_phase(repo_root, tmp_dir, args, stats, errors)
     if not args.skip_compile:
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         verify_workspace_formatting(repo_root, errors)
-    else:
-        verify_compile_fail_doctest_pins(repo_root, errors)
-    verify_index_and_manifest_parity(repo_root, errors)
-    verify_shared_primitive_crates_parity(repo_root, errors)
-    verify_curriculum_snippet_harness_coverage(repo_root, errors)
-    verify_level_readme_symbol_locations(repo_root, errors)
-    verify_bibliography_parity(repo_root, errors)
-    verify_exercise_test_counts(repo_root, errors)
-    verify_lesson_exercise_coverage(repo_root, errors)
-    verify_exercise_readme_inventory(repo_root, errors)
-    verify_exercises_catalog_subcrate_parity(repo_root, errors)
-    verify_exercise_readme_symbol_parity(
-        repo_root, errors, crate_symbols_cache=exercise_symbol_cache
-    )
-    verify_examples_readme_inventory(repo_root, errors)
-    verify_examples_reverse_pub_mod_coverage(repo_root, errors)
-    verify_examples_lesson_range_parity(repo_root, errors)
-    verify_examples_readme_symbol_parity(repo_root, errors, example_symbols_cache=example_symbol_cache)
-    verify_workspace_primitive_coverage(repo_root, errors)
-    verify_authority_primitives_boundaries(repo_root, errors)
-    verify_canonical_auth_ownership(repo_root, errors)
-    verify_canonical_transport_hsm_ownership(repo_root, errors)
-    verify_exercise_zero_dependency_claims(repo_root, errors)
-    verify_workspace_manifest_hygiene(repo_root, errors)
-    verify_offline_lockfile_drift(repo_root, errors)
-    verify_capstone_manifest_hygiene(repo_root, errors)
-    verify_capstone_readme_security(repo_root, errors)
-    verify_bincode_ban_manifests(repo_root, errors)
-    verify_manifest_split_debuginfo(repo_root, errors)
-    verify_unsafe_code_governance(repo_root, errors)
-    verify_verifier_sealing_and_secret_derives(repo_root, errors)
-    verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
-    verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
-    verify_lesson_nav_chain(repo_root, errors, lesson_files=lesson_files)
-    verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
-    verify_examples_target_feature_safety(repo_root, errors)
-    verify_single_global_alloc_harness(repo_root, errors)
-    verify_token_issuer_secret_string_returns(repo_root, errors)
-    verify_canonical_ed25519_key_guardrails(repo_root, errors)
-    verify_ttl_store_consumer_hygiene(repo_root, errors)
-    verify_monotonic_replay_watermark_guard(repo_root, errors)
-    verify_invariant_secret_zeroize_guard(repo_root, errors)
-    verify_verifier_meta_lint(repo_root, errors)
-    verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
-    verify_protocol_struct_encapsulation(repo_root, errors)
-    verify_canonical_encoder_no_panics(repo_root, errors)
-    verify_durable_persistent_honesty(repo_root, errors)
-    verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
-    verify_safe_raw_ptr_write_repo_guard(repo_root, errors)
-    verify_guard_stack_hygiene(repo_root, errors)
-    verify_capstone_duplication_guard(repo_root, errors)
-    verify_primitive_facade_guard(repo_root, errors)
-    verify_primitives_boilerplate_guard(repo_root, errors)
-    verify_level06_crate_hygiene(repo_root, errors)
-    verify_level12_backpressure_guard(repo_root, errors)
-    verify_level08_level12_repo_regression_guards(repo_root, errors)
-    verify_ci_example_parity(repo_root, errors)
-    verify_ci_capstone_parity(repo_root, errors)
-    verify_mini_cms_starter_parity(repo_root, errors)
-    verify_ffi_c_interop_crates(repo_root, errors)
-    verify_ci_exercise_loom_parity(repo_root, errors)
-    verify_ci_shared_crate_parity(repo_root, errors)
-    verify_workflow_policy(repo_root, errors)
 
 
 def print_summary_and_exit(
