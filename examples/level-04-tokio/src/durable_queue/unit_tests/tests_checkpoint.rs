@@ -12,7 +12,7 @@ fn checkpoint_encode_capacity_is_overflow_safe() {
 #[test]
 fn decode_snapshot_rejects_oversized_bytes_and_excessive_job_count() {
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
     let inner = StoreInner::default();
     let valid = encode_snapshot(&inner, now, now_ms);
 
@@ -45,7 +45,7 @@ fn open_store_blocking_enforces_snapshot_and_wal_byte_caps() {
     let db_path = dir.join("jobs.snapshot");
     let wal_path = wal_path_for(&db_path);
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
 
     let empty = StoreInner::default();
     let snapshot_bytes = encode_snapshot(&empty, now, now_ms);
@@ -196,6 +196,7 @@ async fn extract_checkpoint_data_shares_dead_letter_last_error_arc() {
     assert_extract_excess_nonzero_prunes_and_warm_zero_allocs().await;
     assert_encode_reuses_encoded_buffer_with_zero_warm_allocs().await;
     assert_scratch_shrinks_oversized_buffers_after_spike_subsides().await;
+    assert_decode_snapshot_and_open_reject_u64_max_persisted_timestamps().await;
 }
 
 async fn build_store_with_jobs(completed: usize, active_queued: usize) -> DurableJobStore {
@@ -295,7 +296,7 @@ async fn assert_extract_excess_nonzero_prunes_and_warm_zero_allocs() {
 async fn assert_encode_reuses_encoded_buffer_with_zero_warm_allocs() {
     let store = build_store_with_jobs(32, 16).await;
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
     let mut scratch = CheckpointScratch::default();
 
     let header = {
@@ -323,7 +324,7 @@ async fn assert_scratch_shrinks_oversized_buffers_after_spike_subsides() {
     let spike_store = build_store_with_jobs(2_048, 0).await;
     let small_store = build_store_with_jobs(8, 0).await;
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
     let mut scratch = CheckpointScratch::default();
 
     // 1) ذروة حمل مع تقليم 1,024 مهمة نهائية لتوسيع جميع المخازن الأربعة
@@ -427,7 +428,7 @@ pub(super) async fn assert_post_rename_scratch_parity(
 #[test]
 fn prune_terminal_ids_preserves_fifo_order_and_skips_active_jobs_and_tombstones() {
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
     let mut inner = StoreInner::default();
 
     let mut apply = |entry: WalEntry, live: Option<Instant>| {
@@ -513,4 +514,82 @@ fn prune_terminal_ids_preserves_fifo_order_and_skips_active_jobs_and_tombstones(
     inner.prune_terminal_ids(&scratch.pruned_terminal_ids);
     assert!(inner.terminal_order.is_empty() && !inner.jobs.contains_key(&jid(3)));
     assert!(inner.jobs.contains_key(&jid(4)) && inner.jobs.contains_key(&jid(5)));
+}
+
+fn build_corrupted_timestamp_snapshot(
+    run_at_ms: u64,
+    leased_locked_until_ms: Option<u64>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&2u64.to_le_bytes()); // next_id
+    out.extend_from_slice(&2u64.to_le_bytes()); // next_lease_token
+    out.extend_from_slice(&1u64.to_le_bytes()); // checkpoint_wal_seq
+    out.extend_from_slice(&1u64.to_le_bytes()); // job_count = 1
+
+    out.extend_from_slice(&1u64.to_le_bytes()); // id = 1
+    push_len_prefixed_str(&mut out, "corrupt:ts");
+    push_len_prefixed_str(&mut out, "payload");
+    out.extend_from_slice(&1u32.to_le_bytes()); // attempts
+    out.extend_from_slice(&3u32.to_le_bytes()); // max_attempts
+    out.extend_from_slice(&run_at_ms.to_le_bytes());
+    match leased_locked_until_ms {
+        None => out.push(0), // JobStatus::Queued
+        Some(locked_until_ms) => {
+            out.push(1); // JobStatus::Leased
+            push_len_prefixed_str(&mut out, "worker-corrupt");
+            out.extend_from_slice(&1u64.to_le_bytes()); // lease_token
+            out.extend_from_slice(&locked_until_ms.to_le_bytes());
+        }
+    }
+    let crc = crc32_ieee(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+async fn assert_decode_snapshot_and_open_reject_u64_max_persisted_timestamps() {
+    let now = Instant::now();
+    let now_ms = try_now_epoch_ms().unwrap();
+
+    // 1) طابع run_at_ms تالف يساوي u64::MAX في مهمة Queued يرفض بفشل مغلق دون panic!
+    let bad_run_at = build_corrupted_timestamp_snapshot(u64::MAX, None);
+    let err_run_at = decode_snapshot(&bad_run_at, now, now_ms)
+        .err()
+        .expect("u64::MAX run_at_ms in snapshot must return StoreError::Persistence");
+    assert!(matches!(err_run_at, StoreError::Persistence(_)));
+
+    // 2) طابع locked_until_ms تالف يساوي u64::MAX في مهمة Leased يرفض بفشل مغلق دون panic!
+    let bad_locked_until = build_corrupted_timestamp_snapshot(now_ms, Some(u64::MAX));
+    let err_locked = decode_snapshot(&bad_locked_until, now, now_ms)
+        .err()
+        .expect("u64::MAX locked_until_ms in snapshot must return StoreError::Persistence");
+    assert!(matches!(err_locked, StoreError::Persistence(_)));
+
+    // 3) التحقّق عبر المسار الكامل DurableJobStore::open_with_policy
+    let dir = TempDirGuard::new("corrupt_snapshot_ts");
+    let run_at_path = dir.join("bad_run_at.snapshot");
+    let run_at_write_path = run_at_path.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(run_at_write_path, bad_run_at))
+        .await
+        .unwrap()
+        .unwrap();
+    let open_run_at_err =
+        DurableJobStore::open_with_policy(&run_at_path, CompactionPolicy::default())
+            .await
+            .err()
+            .expect("open_with_policy must fail closed on u64::MAX snapshot run_at");
+    assert!(matches!(open_run_at_err, StoreError::Persistence(_)));
+
+    let locked_path = dir.join("bad_locked_until.snapshot");
+    let locked_write_path = locked_path.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(locked_write_path, bad_locked_until))
+        .await
+        .unwrap()
+        .unwrap();
+    let open_locked_err =
+        DurableJobStore::open_with_policy(&locked_path, CompactionPolicy::default())
+            .await
+            .err()
+            .expect("open_with_policy must fail closed on u64::MAX snapshot locked_until");
+    assert!(matches!(open_locked_err, StoreError::Persistence(_)));
 }

@@ -4,8 +4,8 @@
 use super::state::StoreInner;
 use super::types::{CompactionPolicy, JobId, JobRecord, JobStatus, StoreError};
 use super::wal::{
-    BinaryReader, crc32_ieee, epoch_ms_to_instant, instant_to_epoch_ms, now_epoch_ms,
-    parent_dir_or_current, persistence_err, push_len_prefixed_str, remove_wal_after_checkpoint,
+    BinaryReader, crc32_ieee, instant_to_epoch_ms, parent_dir_or_current, persistence_err,
+    push_len_prefixed_str, remove_wal_after_checkpoint, try_epoch_ms_to_instant, try_now_epoch_ms,
 };
 use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -350,7 +350,7 @@ pub(super) fn decode_snapshot_with_limits(
         let payload_str = reader.read_arc_str()?;
         let attempts = reader.read_u32()?;
         let max_attempts = reader.read_nonzero_u32("snapshot max_attempts")?;
-        let run_at = epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms);
+        let run_at = try_epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms)?;
 
         let status = match reader.read_u8()? {
             0 => {
@@ -365,7 +365,8 @@ pub(super) fn decode_snapshot_with_limits(
                         "snapshot next_lease_token ({next_lease_token}) must exceed lease_token ({lease_token})"
                     )));
                 }
-                let locked_until = epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms);
+                let locked_until =
+                    try_epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms)?;
                 inner.leased_index.insert((locked_until, id));
                 JobStatus::Leased {
                     owner,
@@ -508,6 +509,7 @@ pub(super) fn compact_checkpoint_blocking(
     commit_state: &mut DiskCommitState,
     #[cfg(test)] faults: Option<&FaultInjector>,
 ) -> Result<(), StoreError> {
+    let now_ms = try_now_epoch_ms()?;
     let header = {
         let inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
         extract_checkpoint_data_into(
@@ -516,12 +518,7 @@ pub(super) fn compact_checkpoint_blocking(
             &mut commit_state.scratch,
         )
     };
-    encode_checkpoint_data_into(
-        header,
-        &mut commit_state.scratch,
-        Instant::now(),
-        now_epoch_ms(),
-    );
+    encode_checkpoint_data_into(header, &mut commit_state.scratch, Instant::now(), now_ms);
 
     let result = match persist_checkpoint_atomic(
         checkpoint_path,

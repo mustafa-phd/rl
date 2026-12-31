@@ -10,7 +10,8 @@ use super::types::{
     LeaseToken, LeasedJob, StoreError,
 };
 use super::wal::{
-    SequencedWalEntry, WalBatch, WalEntry, instant_to_epoch_ms, now_epoch_ms, wal_path_for,
+    SequencedWalEntry, WalBatch, WalEntry, instant_to_epoch_ms, persistence_err, try_now_epoch_ms,
+    wal_path_for,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -82,7 +83,7 @@ impl DurableJobStore {
         let checkpoint_path = Arc::new(path.into());
         let wal_path = Arc::new(wal_path_for(checkpoint_path.as_path()));
         let now_instant = Instant::now();
-        let now_ms = now_epoch_ms();
+        let now_ms = try_now_epoch_ms()?;
         let path_for_open = Arc::clone(&checkpoint_path);
 
         let recovered = tokio::task::spawn_blocking(move || {
@@ -155,7 +156,7 @@ impl DurableJobStore {
             }
             PersistenceBackend::Disk { commit_lock, .. } => {
                 let tx_guard = Arc::clone(commit_lock).lock_owned().await;
-                let now_ms = now_epoch_ms();
+                let now_ms = try_now_epoch_ms()?;
                 let (id, sequenced) = {
                     let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(&existing_id) =
@@ -205,7 +206,7 @@ impl DurableJobStore {
             }
             PersistenceBackend::Disk { commit_lock, .. } => {
                 let tx_guard = Arc::clone(commit_lock).lock_owned().await;
-                let now_ms = now_epoch_ms();
+                let now_ms = try_now_epoch_ms()?;
                 let Some((batch, leased_job)) = ({
                     let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
                     inner.plan_disk_claim(worker_id, lease_duration, now, now_ms)?
@@ -228,7 +229,7 @@ impl DurableJobStore {
         job_id: JobId,
         lease_token: LeaseToken,
         now: Instant,
-        plan_entry: impl FnOnce(&JobRecord, u64) -> (R, WalEntry, Option<Instant>),
+        plan_entry: impl FnOnce(&JobRecord, u64) -> Result<(R, WalEntry, Option<Instant>), StoreError>,
     ) -> Result<Option<R>, StoreError> {
         match &self.backend {
             PersistenceBackend::InMemory => {
@@ -245,7 +246,7 @@ impl DurableJobStore {
                 ) {
                     return Ok(None);
                 }
-                let (outcome, entry, live_instant) = plan_entry(job, 0);
+                let (outcome, entry, live_instant) = plan_entry(job, 0)?;
                 inner.apply_wal_entry(entry, live_instant, now, 0)?;
                 Ok(Some(outcome))
             }
@@ -265,8 +266,8 @@ impl DurableJobStore {
                     ) {
                         return Ok(None);
                     }
-                    let now_ms = now_epoch_ms();
-                    let (outcome, entry, live_instant) = plan_entry(job, now_ms);
+                    let now_ms = try_now_epoch_ms()?;
+                    let (outcome, entry, live_instant) = plan_entry(job, now_ms)?;
                     let wal_seq = inner.wal_seq.saturating_add(1);
                     (
                         outcome,
@@ -298,11 +299,13 @@ impl DurableJobStore {
     ) -> Result<bool, StoreError> {
         let job_id = job.id();
         let lease_token = job.lease_token();
-        let new_locked_until = now + lease_duration;
+        let new_locked_until = now
+            .checked_add(lease_duration)
+            .ok_or_else(|| persistence_err("lease renewal deadline overflows monotonic Instant"))?;
         Ok(self
             .transition_leased(job_id, lease_token, now, |_job, now_ms| {
                 let locked_until_ms = instant_to_epoch_ms(new_locked_until, now, now_ms);
-                (
+                Ok((
                     (),
                     WalEntry::RenewLease {
                         id: job_id,
@@ -310,7 +313,7 @@ impl DurableJobStore {
                         locked_until_ms,
                     },
                     Some(new_locked_until),
-                )
+                ))
             })
             .await?
             .is_some())
@@ -341,14 +344,14 @@ impl DurableJobStore {
         let lease_token = job.lease_token();
         Ok(self
             .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
-                (
+                Ok((
                     (),
                     WalEntry::AckCompleted {
                         id: job_id,
                         lease_token,
                     },
                     None,
-                )
+                ))
             })
             .await?
             .is_some())
@@ -367,7 +370,7 @@ impl DurableJobStore {
         let outcome = self
             .transition_leased(job_id, lease_token, now, |record, now_ms| {
                 if record.attempts >= record.max_attempts.get() {
-                    (
+                    Ok((
                         FailOutcome::MovedToDlq,
                         WalEntry::DeadLetter {
                             id: job_id,
@@ -375,11 +378,13 @@ impl DurableJobStore {
                             last_error: error_msg.into(),
                         },
                         None,
-                    )
+                    ))
                 } else {
-                    let run_at = now + backoff_delay;
+                    let run_at = now.checked_add(backoff_delay).ok_or_else(|| {
+                        persistence_err("retry backoff deadline overflows monotonic Instant")
+                    })?;
                     let run_at_ms = instant_to_epoch_ms(run_at, now, now_ms);
-                    (
+                    Ok((
                         FailOutcome::Rescheduled,
                         WalEntry::Requeue {
                             id: job_id,
@@ -387,7 +392,7 @@ impl DurableJobStore {
                             run_at_ms,
                         },
                         Some(run_at),
-                    )
+                    ))
                 }
             })
             .await?;
@@ -410,7 +415,7 @@ impl DurableJobStore {
         let lease_token = job.lease_token();
         let moved = self
             .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
-                (
+                Ok((
                     (),
                     WalEntry::DeadLetter {
                         id: job_id,
@@ -418,7 +423,7 @@ impl DurableJobStore {
                         last_error: error_msg.into(),
                     },
                     None,
-                )
+                ))
             })
             .await?
             .is_some();
@@ -437,7 +442,7 @@ impl DurableJobStore {
         let released = self
             .transition_leased(job_id, lease_token, now, |_job, now_ms| {
                 let run_at_ms = instant_to_epoch_ms(now, now, now_ms);
-                (
+                Ok((
                     (),
                     WalEntry::ReleaseLease {
                         id: job_id,
@@ -445,7 +450,7 @@ impl DurableJobStore {
                         run_at_ms,
                     },
                     Some(now),
-                )
+                ))
             })
             .await?
             .is_some();

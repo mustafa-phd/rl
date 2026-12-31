@@ -284,6 +284,18 @@ assert!(policy::CompactionPolicy::new(0, 1024).is_err());
 
 إبقاء حقلي `max_entries` و`max_bytes` خاصّين داخل وحدة `mod policy` يجعل البناء المباشر مستحيلًا وقت الترجمة (خطأ حقل خاص)، فلا تدخل أي سياسة إلى المخزن إلا عبر بوابة `CompactionPolicy::new` التي ترفض القيم الصفرية والسقوف الفلكية بخطأ واضح بلا `panic!`. راجع التنفيذ الإنتاجي الكامل مع نوع الخطأ المهيكل `CompactionPolicyError` في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
 
+### قراءة الساعة الجدارية بالفشل المغلق واسترداد المواعيد بحساب مُحقَّق
+
+**المشكلة في جملة:** لا يمكن حفظ `Instant` الرتيبة مباشرةً على القرص لأنها تبدأ من لحظة إقلاع النظام، لذا نُحوّل مواعيد الاستحقاق (`run_at`) وعقود الإيجار (`locked_until`) إلى ملّي-ثوانٍ منذ `UNIX_EPOCH` عبر `SystemTime::now()`.
+
+التعامل المتساهل مع هذا التحويل يفتح بابين للفشل الصامت أو الانهيار:
+- **إخفاء تراجع الساعة الجدارية:** إذا قفزت ساعة الخادم (`RTC`) إلى ما قبل عام 1970 فأرجعت `duration_since(UNIX_EPOCH)` خطأً، فإن `.unwrap_or_default()` تكتب `0` في `WAL` ونقطة التحقّق، فتظهر كل عقود الإيجار منتهية فورًا ويُسحب العمل نفسه أكثر من مرة.
+- **ذعر (`panic!`) عند استرداد طابع تالف:** عند إعادة التشغيل نُحوّل الطابع المحفوظ `target_ms: u64` إلى `Instant` جديد؛ وإذا احتوى الملف التالف قيمة مثل `u64::MAX`، فإن الجمع غير المحقَّق `now_instant + Duration::from_millis(delta)` يفيض ويُسقط الخدمة لحظة الإقلاع.
+
+**النموذج الذهني:** فكّر في ساعة الاستقبال الفندقي؛ إذا تعطّلت الساعة الجدارية لا يكتب الموظف «سنة 1970» على بطاقات النزلاء ليكمل العمل، بل يوقف الإصدار بفشل مغلق (`StoreError::ClockUnavailable`) حتى تُصحَّح الساعة.
+
+وعند قراءة سجلّ قديم يزعم أن موعد المغادرة بعد 500 مليون سنة (`u64::MAX`)، يتحقّق المخزن أولًا من أفق استرداد معقول ثم يجمع الفارق عبر `Instant::checked_add` ليُرجع `StoreError::Persistence` دون `panic!`. راجع التنفيذ الإنتاجي لـ `try_now_epoch_ms` و`try_epoch_ms_to_instant` في [`examples/level-04-tokio/src/durable_queue/wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs).
+
 ---
 
 ## 4. حزمة مساحة العمل المشتركة: بدائية مجموع التدقيق (`checksum-primitives`)
@@ -358,6 +370,7 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
 - **الاسترداد المقيَّد وسقوف الموارد (سياسة الفشل المغلق `Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
+- **ساعة فشل مغلق وحساب استرداد مُحقَّق:** تفشل قراءات الساعة الجدارية مغلقًا بـ `StoreError::ClockUnavailable` عند تراجع الساعة قبل `UNIX_EPOCH` بدل كتابة `0`، وتُستردّ الطوابع الزمنية عبر `Instant::checked_add` مع سقف أفق استرداد في [`examples/level-04-tokio/src/durable_queue/wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs) لمنع `panic!` أمام القيم التالفة مثل `u64::MAX`.
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
 - **استخراج اللقطات بلا نسخ نصّي تحت القفل:** يُخزَّن `last_error` داخل `JobStatus::DeadLetter` كـ `Arc<str>` (مثل `idempotency_key` و `payload`) حتى لا ينسخ استخراج لقطة الضغط تحت قفل `Mutex` أي سلاسل نصية على الكومة.
 

@@ -124,12 +124,22 @@ pub(super) fn parent_dir_or_current(path: &Path) -> &Path {
     }
 }
 
-pub(super) fn now_epoch_ms() -> u64 {
-    let millis = SystemTime::now()
+/// أقصى أفق مستقبلي مسموح به عند استرداد طابع زمني محفوظ (100 عام بالملي-ثانية) لمنع قبول قيم تالفة مثل `u64::MAX`.
+pub(super) const MAX_RECOVERY_HORIZON_MS: u64 = 100 * 365 * 24 * 60 * 60 * 1_000;
+
+/// تحويل طابع [`SystemTime`] إلى ملّي-ثانية منذ `UNIX_EPOCH` بفشل مغلق ([`StoreError::ClockUnavailable`])
+/// عند تراجع الساعة إلى ما قبل 1970 أو تجاوز سعة `u64`.
+pub(super) fn system_time_to_epoch_ms(time: SystemTime) -> Result<u64, StoreError> {
+    let millis = time
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .map_err(|_| StoreError::ClockUnavailable)?
         .as_millis();
-    u64::try_from(millis).unwrap_or(u64::MAX)
+    u64::try_from(millis).map_err(|_| StoreError::ClockUnavailable)
+}
+
+/// قراءة الساعة الجدارية الحالية بالملي-ثانية منذ `UNIX_EPOCH` بفشل مغلق دون إسقاط أخطاء الساعة إلى `0`.
+pub(super) fn try_now_epoch_ms() -> Result<u64, StoreError> {
+    system_time_to_epoch_ms(SystemTime::now())
 }
 
 pub(super) fn instant_to_epoch_ms(target: Instant, now_instant: Instant, now_ms: u64) -> u64 {
@@ -144,12 +154,29 @@ pub(super) fn instant_to_epoch_ms(target: Instant, now_instant: Instant, now_ms:
     }
 }
 
-pub(super) fn epoch_ms_to_instant(target_ms: u64, now_instant: Instant, now_ms: u64) -> Instant {
-    if target_ms > now_ms {
-        now_instant + Duration::from_millis(target_ms - now_ms)
-    } else {
-        now_instant
+/// تحويل طابع زمني محفوظ بالملي-ثانية إلى [`Instant`] رتيب باستخدام `checked_add` وأفق استرداد محدود،
+/// مع رفض الفيضان أو القيم المستقبلية التالفة (مثل `u64::MAX`) عبر [`StoreError::Persistence`] دون `panic!`.
+pub(super) fn try_epoch_ms_to_instant(
+    target_ms: u64,
+    now_instant: Instant,
+    now_ms: u64,
+) -> Result<Instant, StoreError> {
+    if target_ms <= now_ms {
+        return Ok(now_instant);
     }
+    let delta_ms = target_ms - now_ms;
+    if delta_ms > MAX_RECOVERY_HORIZON_MS {
+        return Err(persistence_err(format!(
+            "persisted timestamp delta ({delta_ms} ms) exceeds maximum recovery horizon ({MAX_RECOVERY_HORIZON_MS} ms)"
+        )));
+    }
+    now_instant
+        .checked_add(Duration::from_millis(delta_ms))
+        .ok_or_else(|| {
+            persistence_err(format!(
+                "persisted timestamp delta ({delta_ms} ms) overflows monotonic Instant"
+            ))
+        })
 }
 
 pub(super) fn push_len_prefixed_str(out: &mut Vec<u8>, s: &str) {

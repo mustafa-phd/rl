@@ -17,9 +17,10 @@ use super::types::{
 };
 use super::wal::{
     SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WalEntry,
-    append_wal_bytes_blocking, crc32_ieee, decode_wal_body, encode_wal_frames, now_epoch_ms,
-    parent_dir_or_current, remove_wal_after_checkpoint, wal_parent_dir_sync_count, wal_path_for,
-    wal_remove_parent_dir_sync_count,
+    append_wal_bytes_blocking, crc32_ieee, decode_wal_body, encode_wal_frames,
+    parent_dir_or_current, push_len_prefixed_str, remove_wal_after_checkpoint,
+    system_time_to_epoch_ms, try_epoch_ms_to_instant, try_now_epoch_ms, wal_parent_dir_sync_count,
+    wal_path_for, wal_remove_parent_dir_sync_count,
 };
 use rl_alloc_counter::AllocDelta;
 use std::collections::BTreeMap;
